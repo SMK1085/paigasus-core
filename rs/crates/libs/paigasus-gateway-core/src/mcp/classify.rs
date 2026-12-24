@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The MCP allowlist (spec § 5.4.2). One `match` on (direction, kind, method). No default arm forwards.
+//! The MCP allowlists: the legacy table (spec § 5.4.2) and the 2026-07-28 table (SMA-934 § 5.6). One
+//! `match` on (era, direction, kind, method). No default arm forwards.
 
+use super::era::Era;
 use super::message::{Kind, Message};
 
 /// Which way a message travels.
@@ -10,7 +12,7 @@ pub enum Direction {
     ToClient,
 }
 
-/// A row of the § 5.4.2 table. `as_str` is a metric label value: keep it snake case and stable.
+/// A row of the allowlist tables. `as_str` is a metric label value: keep it snake case and stable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Class {
@@ -27,12 +29,15 @@ pub enum Class {
     ServerRequestRefused,
     OtherNotification,
     Response,
+    Discover,
+    ModernRefused,
+    ServerRequestOnModernStream,
 }
 
 impl Class {
     /// Every class, for a metric primer. A new variant fails `as_str` to compile; add it here too
     /// (the `every_class_is_listed_once` test counts them).
-    pub const ALL: [Class; 13] = [
+    pub const ALL: [Class; 16] = [
         Self::Initialize,
         Self::InitializeResult,
         Self::Initialized,
@@ -46,6 +51,9 @@ impl Class {
         Self::ServerRequestRefused,
         Self::OtherNotification,
         Self::Response,
+        Self::Discover,
+        Self::ModernRefused,
+        Self::ServerRequestOnModernStream,
     ];
 
     #[must_use]
@@ -64,6 +72,9 @@ impl Class {
             Self::ServerRequestRefused => "server_request_refused",
             Self::OtherNotification => "other_notification",
             Self::Response => "response",
+            Self::Discover => "discover",
+            Self::ModernRefused => "modern_refused",
+            Self::ServerRequestOnModernStream => "server_request_on_modern_stream",
         }
     }
 }
@@ -87,33 +98,54 @@ pub enum Route {
     Accept202,
     /// Drop the message and count it.
     Drop,
+    /// Answer the client `-32600`. Do not forward.
+    AnswerInvalidRequest,
+    /// Do not answer and do not forward. End the held call as a malformed upstream result.
+    EndCall,
 }
 
-/// Classify one parsed message. `pending_initialize` marks a response to the `initialize` request
-/// that the gateway forwarded.
+/// Classify one parsed legacy message. See [`classify_in`].
 #[must_use]
 pub fn classify(direction: Direction, m: &Message, pending_initialize: bool) -> (Class, Route) {
+    classify_in(Era::Legacy, direction, m, pending_initialize)
+}
+
+/// Classify one parsed message of `era`. `pending_initialize` marks a response to the `initialize`
+/// request that the gateway forwarded. The modern table has no `initialize`, so it ignores it.
+#[must_use]
+pub fn classify_in(era: Era, direction: Direction, m: &Message, pending_initialize: bool) -> (Class, Route) {
     use Direction::{ToClient, ToServer};
+    use Era::{Legacy, Modern};
     let method = m.method.as_deref();
-    match (direction, m.kind, method) {
-        (ToServer, Kind::Request, Some("initialize")) => (Class::Initialize, Route::Rewrite),
-        (ToClient, Kind::Response, None) if pending_initialize => (Class::InitializeResult, Route::Rewrite),
-        (ToServer, Kind::Notification, Some("notifications/initialized")) => (Class::Initialized, Route::Forward),
-        (ToServer, Kind::Request, Some("ping")) => (Class::Ping, Route::Forward),
-        (ToClient, Kind::Request, Some("ping")) => (Class::Ping, Route::AnswerPingToServer),
-        (_, Kind::Notification, Some("notifications/cancelled")) => (Class::Cancelled, Route::Forward),
-        (_, Kind::Notification, Some("notifications/progress")) => (Class::Progress, Route::Forward),
-        (ToServer, Kind::Request, Some("tools/list")) => (Class::ToolsList, Route::Forward),
-        (ToServer, Kind::Request, Some("tools/call")) => (Class::ToolsCall, Route::Decide),
-        (ToClient, Kind::Notification, Some("notifications/tools/list_changed")) => (Class::ToolsListChanged, Route::Forward),
-        (ToServer, Kind::Request, _) => (Class::ClientRefused, Route::AnswerMethodNotFound),
-        (ToClient, Kind::Request, _) => (Class::ServerRequestRefused, Route::AnswerMethodNotFoundToServer),
-        (ToServer, Kind::Notification, _) => (Class::OtherNotification, Route::Accept202),
-        (ToClient, Kind::Notification, _) => (Class::OtherNotification, Route::Drop),
-        (ToServer, Kind::Response, _) => (Class::Response, Route::Accept202),
+    match (era, direction, m.kind, method) {
+        (Legacy, ToServer, Kind::Request, Some("initialize")) => (Class::Initialize, Route::Rewrite),
+        (Legacy, ToClient, Kind::Response, None) if pending_initialize => (Class::InitializeResult, Route::Rewrite),
+        (Legacy, ToServer, Kind::Notification, Some("notifications/initialized")) => (Class::Initialized, Route::Forward),
+        (Legacy, ToServer, Kind::Request, Some("ping")) => (Class::Ping, Route::Forward),
+        (Legacy, ToClient, Kind::Request, Some("ping")) => (Class::Ping, Route::AnswerPingToServer),
+        (Legacy, _, Kind::Notification, Some("notifications/cancelled")) => (Class::Cancelled, Route::Forward),
+        (Legacy, _, Kind::Notification, Some("notifications/progress")) => (Class::Progress, Route::Forward),
+        (Legacy, ToServer, Kind::Request, Some("tools/list")) => (Class::ToolsList, Route::Forward),
+        (Legacy, ToServer, Kind::Request, Some("tools/call")) => (Class::ToolsCall, Route::Decide),
+        (Legacy, ToClient, Kind::Notification, Some("notifications/tools/list_changed")) => (Class::ToolsListChanged, Route::Forward),
+        (Legacy, ToServer, Kind::Request, _) => (Class::ClientRefused, Route::AnswerMethodNotFound),
+        (Legacy, ToClient, Kind::Request, _) => (Class::ServerRequestRefused, Route::AnswerMethodNotFoundToServer),
+        (Legacy, ToServer, Kind::Notification, _) => (Class::OtherNotification, Route::Accept202),
+        (Legacy, ToClient, Kind::Notification, _) => (Class::OtherNotification, Route::Drop),
+        (Legacy, ToServer, Kind::Response, _) => (Class::Response, Route::Accept202),
         // A server response to a request the gateway forwarded. The service screens a `tools/list`
         // and a `tools/call` result itself, and drops a response whose id it did not issue.
-        (ToClient, Kind::Response, _) => (Class::Response, Route::Forward),
+        (Legacy, ToClient, Kind::Response, _) => (Class::Response, Route::Forward),
+        (Modern, ToServer, Kind::Request, Some("server/discover")) => (Class::Discover, Route::Forward),
+        (Modern, ToServer, Kind::Request, Some("tools/list")) => (Class::ToolsList, Route::Forward),
+        (Modern, ToServer, Kind::Request, Some("tools/call")) => (Class::ToolsCall, Route::Decide),
+        (Modern, ToServer, Kind::Request, _) => (Class::ModernRefused, Route::AnswerMethodNotFound),
+        (Modern, ToServer, Kind::Notification | Kind::Response, _) => (Class::ModernRefused, Route::AnswerInvalidRequest),
+        (Modern, ToClient, Kind::Notification, Some("notifications/progress")) => (Class::Progress, Route::Forward),
+        (Modern, ToClient, Kind::Notification, _) => (Class::OtherNotification, Route::Drop),
+        (Modern, ToClient, Kind::Request, _) => (Class::ServerRequestOnModernStream, Route::EndCall),
+        // As on the legacy path, the service matches the response id itself.
+        (Modern, ToClient, Kind::Response, _) => (Class::Response, Route::Forward),
     }
 }
 
@@ -124,7 +156,7 @@ mod tests {
     #[test]
     fn every_class_is_listed_once() {
         let labels: BTreeSet<&str> = Class::ALL.iter().map(Class::as_str).collect();
-        assert_eq!(labels.len(), 13, "{labels:?}");
+        assert_eq!(labels.len(), 16, "{labels:?}");
         // An exhaustive match: a new variant does not compile until it is placed here and in `ALL`.
         for c in Class::ALL {
             match c {
@@ -140,7 +172,10 @@ mod tests {
                 | Class::ClientRefused
                 | Class::ServerRequestRefused
                 | Class::OtherNotification
-                | Class::Response => {}
+                | Class::Response
+                | Class::Discover
+                | Class::ModernRefused
+                | Class::ServerRequestOnModernStream => {}
             }
         }
     }
@@ -229,6 +264,69 @@ mod tests {
         assert_eq!(classify(ToServer, &resp(), false), (Class::Response, Route::Accept202));
         // A client cannot answer the gateway's initialize.
         assert_eq!(classify(ToServer, &resp(), true), (Class::Response, Route::Accept202));
+    }
+
+    // The modern tables (SMA-934 § 5.6): rows 1 to 5 are client to server, rows 6 to 9 are server to
+    // client. `pending_initialize` must not change a row.
+    fn modern(direction: Direction, m: &Message) -> (Class, Route) {
+        let got = classify_in(Era::Modern, direction, m, false);
+        assert_eq!(classify_in(Era::Modern, direction, m, true), got, "pending_initialize changed a modern row");
+        got
+    }
+
+    #[test]
+    fn modern_row_1_discover() {
+        assert_eq!(modern(ToServer, &req("server/discover")), (Class::Discover, Route::Forward));
+    }
+    #[test]
+    fn modern_row_2_tools_list() {
+        assert_eq!(modern(ToServer, &req("tools/list")), (Class::ToolsList, Route::Forward));
+    }
+    #[test]
+    fn modern_row_3_tools_call() {
+        assert_eq!(modern(ToServer, &req("tools/call")), (Class::ToolsCall, Route::Decide));
+    }
+    #[test]
+    fn modern_row_4_modern_refused() {
+        for m in [
+            note("notifications/cancelled"),
+            note("notifications/progress"),
+            note("notifications/initialized"),
+            note("tools/call"),
+            resp(),
+        ] {
+            assert_eq!(modern(ToServer, &m), (Class::ModernRefused, Route::AnswerInvalidRequest), "{:?}", m.method);
+        }
+    }
+    #[test]
+    fn modern_row_5_modern_refused() {
+        for m in ["subscriptions/listen", "resources/list", "tasks/get", "skills/list", "initialize", "ping", "Tools/Call", "whatever"] {
+            assert_eq!(modern(ToServer, &req(m)), (Class::ModernRefused, Route::AnswerMethodNotFound), "{m}");
+        }
+    }
+    #[test]
+    fn modern_row_6_progress() {
+        assert_eq!(modern(ToClient, &note("notifications/progress")), (Class::Progress, Route::Forward));
+    }
+    #[test]
+    fn modern_row_7_other_notification() {
+        for m in ["notifications/cancelled", "notifications/message", "notifications/initialized", "whatever"] {
+            assert_eq!(modern(ToClient, &note(m)), (Class::OtherNotification, Route::Drop), "{m}");
+        }
+    }
+    #[test]
+    fn modern_row_8_server_request_on_modern_stream() {
+        for m in ["ping", "sampling/createMessage", "elicitation/create", "roots/list", "tools/call", "whatever"] {
+            assert_eq!(modern(ToClient, &req(m)), (Class::ServerRequestOnModernStream, Route::EndCall), "{m}");
+        }
+    }
+    #[test]
+    fn modern_row_9_response() {
+        assert_eq!(modern(ToClient, &resp()), (Class::Response, Route::Forward));
+    }
+    #[test]
+    fn modern_list_changed_is_dropped() {
+        assert_eq!(modern(ToClient, &note("notifications/tools/list_changed")), (Class::OtherNotification, Route::Drop));
     }
 
     #[test]
@@ -349,6 +447,47 @@ mod tests {
                     }
                     if m.kind == Kind::Response && direction == ToServer {
                         prop_assert_eq!(route, Route::Accept202);
+                    }
+                }
+            }
+        }
+
+        const MODERN_EXTRA: [&str; 3] = ["server/discover", "subscriptions/listen", "skills/list"];
+
+        // The modern allowlist, written a second time from the SMA-934 § 5.6 tables.
+        fn allowed_modern(direction: Direction, kind: Kind, method: Option<&str>) -> bool {
+            matches!(
+                (direction, kind, method),
+                (ToServer, Kind::Request, Some("server/discover" | "tools/list" | "tools/call")) | (ToClient, Kind::Notification, Some("notifications/progress")) | (ToClient, Kind::Response, None)
+            )
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(2048))]
+            #[test]
+            fn no_modern_message_outside_the_tables_is_forwarded(
+                idx in 0usize..45,
+                random in "[ -~]{0,12}",
+                shape in 0u8..4,
+                esc in 0u8..3,
+                to_client in any::<bool>(),
+                pending in any::<bool>(),
+            ) {
+                let method = POOL.iter().chain(MODERN_EXTRA.iter()).nth(idx).map_or_else(|| random.replace(['"', '\\'], ""), |m| (*m).to_owned());
+                let (jsonrpc, id, mk) = (escape_key("jsonrpc", esc), escape_key("id", esc), escape_key("method", esc));
+                let raw = match shape {
+                    0 => format!(r#"{{"{jsonrpc}":"2.0","{id}":7,"{mk}":"{method}"}}"#),
+                    1 => format!(r#"{{"{jsonrpc}":"2.0","{mk}":"{method}"}}"#),
+                    2 => format!(r#"{{"{jsonrpc}":"2.0","{id}":"a","result":{{}}}}"#),
+                    _ => format!(r#"{{"{jsonrpc}":"2.0","{id}":"a","error":{{"code":1,"message":"m"}}}}"#),
+                };
+                // A refused parse never reaches `classify_in`.
+                if let Ok(m) = parse_message(raw.as_bytes()) {
+                    let direction = if to_client { ToClient } else { ToServer };
+                    let (_, route) = classify_in(Era::Modern, direction, &m, pending);
+                    prop_assert_ne!(route, Route::Rewrite);
+                    if matches!(route, Route::Forward | Route::Decide) {
+                        prop_assert!(allowed_modern(direction, m.kind, m.method.as_deref()), "{raw} {direction:?}");
                     }
                 }
             }

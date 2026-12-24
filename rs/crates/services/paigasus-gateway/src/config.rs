@@ -1160,6 +1160,11 @@ const fn default_mcp_export_max_pages() -> u32 {
 const fn default_mcp_export_max_bytes() -> usize {
     4_194_304
 }
+const fn default_mcp_list_ttl_max_ms() -> u64 {
+    60_000
+}
+/// The highest value of `mcp.list_ttl_max_ms`: one day.
+const MCP_LIST_TTL_CEILING_MS: u64 = 86_400_000;
 
 /// `[mcp]` (SMA-756 § 5.12): the MCP proxy. Off by default: with `enabled = false` the gateway behaves as before. A
 /// misspelt key fails extraction. `enabled = true` needs `[tool_policy] enabled = true` with `source = { kind = "iam" }`,
@@ -1193,6 +1198,10 @@ pub struct McpConfig {
     pub extra_ca_bundle_path: Option<String>,
     /// TOML only (figment's environment provider cannot express an array of tables).
     pub private_target: Vec<PrivateTarget>,
+    /// MCP protocol version 2026-07-28 (SMA-934 D13). `false` gives every request of that version the phase 1 answer.
+    pub modern_enabled: bool,
+    /// The highest `ttlMs` of a `tools/list` and a `server/discover` answer. 0 to 86400000.
+    pub list_ttl_max_ms: u64,
 }
 
 impl Default for McpConfig {
@@ -1212,6 +1221,8 @@ impl Default for McpConfig {
             export_max_bytes: default_mcp_export_max_bytes(),
             extra_ca_bundle_path: None,
             private_target: Vec::new(),
+            modern_enabled: true,
+            list_ttl_max_ms: default_mcp_list_ttl_max_ms(),
         }
     }
 }
@@ -1278,6 +1289,9 @@ impl McpConfig {
             if v == 0 {
                 return Err(format!("{key} must be at least 1"));
             }
+        }
+        if self.list_ttl_max_ms > MCP_LIST_TTL_CEILING_MS {
+            return Err(format!("mcp.list_ttl_max_ms must be at most {MCP_LIST_TTL_CEILING_MS}"));
         }
         if let Some(path) = self.extra_ca_bundle_path.as_deref() {
             if path.trim().is_empty() {
@@ -4724,6 +4738,37 @@ mod tests {
     }
 
     #[test]
+    fn modern_is_on_by_default_with_a_60_s_ttl_limit() {
+        let cfg = tp_load(valid_toml()).expect("loads");
+        assert!(cfg.mcp.modern_enabled);
+        assert_eq!(cfg.mcp.list_ttl_max_ms, 60_000);
+    }
+
+    #[test]
+    fn list_ttl_max_ms_bounds() {
+        for ok in [0_u64, 86_400_000] {
+            let cfg = mcp_load(&format!("[mcp]\nlist_ttl_max_ms = {ok}"));
+            assert_eq!(cfg.mcp.list_ttl_max_ms, ok);
+            assert!(cfg.validate().is_ok(), "{ok}: {:?}", cfg.validate());
+        }
+        let err = mcp_load("[mcp]\nlist_ttl_max_ms = 86400001").validate().expect_err("86400001");
+        assert!(err.contains("mcp.list_ttl_max_ms"), "{err}");
+    }
+
+    #[test]
+    fn the_modern_keys_read_from_the_environment() {
+        figment::Jail::expect_with(|jail| {
+            jail.create_file("gateway.toml", valid_toml())?;
+            jail.set_env("GATEWAY_MCP__MODERN_ENABLED", "false");
+            jail.set_env("GATEWAY_MCP__LIST_TTL_MAX_MS", "250");
+            let cfg = GatewayConfig::figment().extract::<GatewayConfig>().expect("loads");
+            assert!(!cfg.mcp.modern_enabled);
+            assert_eq!(cfg.mcp.list_ttl_max_ms, 250);
+            Ok(())
+        });
+    }
+
+    #[test]
     fn mcp_rejects_an_unknown_key() {
         let err = tp_load(&format!("{}\n[mcp]\ntypo = 1\n", valid_toml())).expect_err("deny_unknown_fields");
         assert!(err.contains("typo"), "{err}");
@@ -5018,6 +5063,12 @@ mod tests {
         let cfg = tp_load(&format!("{}\n{}\n", valid_toml(), block.join("\n"))).expect("the uncommented block parses");
         assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
         assert!(!cfg.mcp.enabled, "the example keeps MCP off");
+        // The two values equal the defaults, so also require that the lines exist.
+        for key in ["modern_enabled", "list_ttl_max_ms"] {
+            assert!(block.iter().any(|l| l.starts_with(key)), "the example holds {key}");
+        }
+        assert!(cfg.mcp.modern_enabled);
+        assert_eq!(cfg.mcp.list_ttl_max_ms, 60_000);
         assert_eq!(cfg.mcp.extra_ca_bundle_path.as_deref(), Some("/etc/paigasus/mcp-ca.pem"));
         assert_eq!(cfg.mcp.private_target.len(), 1);
         assert_eq!(cfg.mcp.private_target[0].cidrs.len(), 2);

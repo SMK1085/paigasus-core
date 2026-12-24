@@ -502,7 +502,7 @@ fn describe_gateway_metrics() {
     );
     describe_counter!(
         names::GATEWAY_MCP_MESSAGES_TOTAL,
-        "MCP messages that the gateway classified, labeled by direction (to_server, to_client), class and outcome (forwarded, dropped, answered, refused, rewritten, accepted, upstream_unavailable)."
+        "MCP messages that the gateway classified, labeled by era (legacy, modern), direction (to_server, to_client), class and outcome (forwarded, dropped, answered, refused, rewritten, accepted, upstream_unavailable, legacy_upstream)."
     );
     describe_histogram!(
         names::GATEWAY_MCP_UPSTREAM_DURATION_SECONDS,

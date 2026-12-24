@@ -25,7 +25,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use paigasus_net_guard::{AddressPolicy, Lookup, literal_ip, redact_url};
 use paigasus_observability::names;
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderValue, RETRY_AFTER};
+use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER};
 use reqwest::{Method, Url};
 use secrecy::{ExposeSecret, SecretString};
 use tokio::time::Instant;
@@ -42,8 +42,40 @@ pub const MCP_CA_KEY: &str = "mcp.extra_ca_bundle_path";
 pub const MCP_SESSION_ID: &str = "mcp-session-id";
 /// The header of the negotiated MCP version (§ 5.2.4).
 pub const MCP_PROTOCOL_VERSION: &str = "mcp-protocol-version";
+/// The header that names the JSON-RPC method of a 2026-07-28 request (SMA-934 § 5.3).
+pub const MCP_METHOD: &str = "mcp-method";
+/// The header that names the tool of a 2026-07-28 `tools/call`.
+pub const MCP_NAME: &str = "mcp-name";
+/// The start of the name of a header that mirrors a tool argument.
+pub const MCP_PARAM_PREFIX: &str = "mcp-param-";
 /// The one request id header that the gateway sends to the server (§ 5.2.4).
 pub const REQUEST_ID: &str = "paigasus-request-id";
+
+/// The `Mcp-Param-*` headers of a request, in the order of the client. It holds no other header.
+/// The values mirror tool arguments, so `Debug` prints the names only (ADR-0027 (g)).
+#[derive(Clone, Default)]
+pub struct McpParamHeaders(Vec<(HeaderName, HeaderValue)>);
+
+impl McpParamHeaders {
+    /// Add one header. `false`, and nothing stored, for a name that does not start with
+    /// [`MCP_PARAM_PREFIX`].
+    pub fn push(&mut self, name: &HeaderName, mut value: HeaderValue) -> bool {
+        if !name.as_str().starts_with(MCP_PARAM_PREFIX) {
+            return false;
+        }
+        // The HTTP stack prints no sensitive value.
+        value.set_sensitive(true);
+        self.0.push((name.clone(), value));
+        true
+    }
+}
+
+impl std::fmt::Debug for McpParamHeaders {
+    // Manual: names only.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.0.iter().map(|(name, _)| name)).finish()
+    }
+}
 
 /// One request to an MCP server. Only the § 5.2.4 headers exist here, so no other client header
 /// can reach the server.
@@ -56,6 +88,12 @@ pub struct UpstreamRequest {
     pub version: Option<HeaderValue>,
     /// The value of `paigasus-upstream-authorization`, sent as `Authorization` to this server only.
     pub authorization: Option<SecretString>,
+    /// `Mcp-Method` of a 2026-07-28 request, `None` on the legacy path.
+    pub mcp_method: Option<HeaderValue>,
+    /// `Mcp-Name` of a 2026-07-28 `tools/call`.
+    pub mcp_name: Option<HeaderValue>,
+    /// The `Mcp-Param-*` headers of a 2026-07-28 request. Each one is sent.
+    pub mcp_params: McpParamHeaders,
     pub request_id: Uuid,
 }
 
@@ -70,6 +108,9 @@ impl std::fmt::Debug for UpstreamRequest {
             .field("session", &self.session)
             .field("version", &self.version)
             .field("authorization", &self.authorization.as_ref().map(|_| format_args!("<redacted>")))
+            .field("mcp_method", &self.mcp_method)
+            .field("mcp_name", &self.mcp_name)
+            .field("mcp_params", &self.mcp_params)
             .field("request_id", &self.request_id)
             .finish()
     }
@@ -117,6 +158,13 @@ impl std::fmt::Debug for UpstreamResponse {
 }
 
 impl UpstreamResponse {
+    /// The time left until the deadline of the send. An SSE answer that holds one response ends
+    /// there, as a JSON answer does in [`UpstreamResponse::read_capped`].
+    #[must_use]
+    pub fn time_left(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+
     /// Read a JSON answer. The cap applies while the body is read (SMA-759): a declared
     /// `Content-Length` over `max_bytes` stops before the first chunk, and the read stops at the
     /// chunk that passes the cap. The `json_timeout_ms` deadline of the send also covers the read.
@@ -182,7 +230,8 @@ impl McpClients {
     }
 
     /// Send `req` to `url` for `org`. The `json_timeout_ms` limit applies until the response
-    /// headers arrive; [`UpstreamResponse::read_capped`] keeps the same deadline.
+    /// headers arrive; [`UpstreamResponse::read_capped`] and [`UpstreamResponse::time_left`] keep the
+    /// same deadline.
     ///
     /// # Errors
     /// A [`Refusal`]. Each one with a metric reason adds 1 to `gateway_mcp_upstream_refusals_total`.
@@ -201,12 +250,6 @@ impl McpClients {
             counted(*refusal);
         }
         result
-    }
-
-    /// `[mcp] json_timeout_ms`.
-    #[must_use]
-    pub fn json_timeout(&self) -> Duration {
-        self.json_timeout
     }
 
     /// The address policy that the client for `org` and `scheme` gives its resolver and its
@@ -236,10 +279,16 @@ impl McpClients {
             (CONTENT_TYPE.as_str(), req.content_type),
             (MCP_SESSION_ID, req.session),
             (MCP_PROTOCOL_VERSION, req.version),
+            (MCP_METHOD, req.mcp_method),
+            (MCP_NAME, req.mcp_name),
         ] {
             if let Some(value) = value {
                 builder = builder.header(name, value);
             }
+        }
+        // `header` appends, so a duplicate header of the client stays a duplicate.
+        for (name, value) in req.mcp_params.0 {
+            builder = builder.header(name, value);
         }
         if let Some(secret) = &req.authorization {
             // A value that is not a valid header value is not sent; the request fails as a build error.
@@ -315,5 +364,32 @@ impl std::fmt::Display for ErrorChain<'_> {
             next = e.source();
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn name(n: &'static str) -> HeaderName {
+        HeaderName::from_static(n)
+    }
+
+    #[test]
+    fn mcp_param_headers_accept_only_the_prefix() {
+        let mut params = McpParamHeaders::default();
+        assert!(params.push(&name("mcp-param-region"), HeaderValue::from_static("eu")));
+        for other in ["authorization", "mcp-session-id", "x-mcp-param-a", "mcp-param"] {
+            assert!(!params.push(&name(other), HeaderValue::from_static("v")), "{other}");
+        }
+        assert_eq!(params.0.len(), 1);
+    }
+
+    #[test]
+    fn mcp_param_debug_prints_names_only() {
+        let mut params = McpParamHeaders::default();
+        params.push(&name("mcp-param-region"), HeaderValue::from_static("secret-v"));
+        let text = format!("{params:?}");
+        assert!(text.contains("mcp-param-region") && !text.contains("secret-v"), "{text}");
     }
 }
