@@ -336,6 +336,16 @@ IAM does not start on a database that holds this migration. The error is `Migrat
 **You lose the stored `api_support` values.** After the next upgrade, an administrator must set
 them again.
 
+**The rollback removes the route restriction.** The gateway then reads each OpenAI-family model as
+`both`. A request to `/v1/responses` for a model that was `chat_completions` can reach the
+upstream. A request to `/v1/chat/completions` for a model that was `responses` can also reach the
+upstream. The gateway does not answer `model-api-unsupported` for these requests. Record the stored
+values before you start:
+
+```sql
+SELECT id, api_support FROM model WHERE api_support IS NOT NULL;
+```
+
 The gateway needs no rollback for this migration. A new gateway on an old IAM reads each
 OpenAI-family model as `both`. Do these steps:
 

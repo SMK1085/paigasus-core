@@ -411,7 +411,7 @@ Cases (file stem → variant): `invalid_credential` → `InvalidCredential` (401
 ### Task 2.5: The agents console
 
 **Files:**
-- Modify: `AC/app/(console)/orgs/[org]/agents/create-command.ts` (the switch at 63-67), `AC/app/(console)/orgs/[org]/agents/setup-state.ts` (failure union), `AC/app/_components/setup-copy.ts`, `AC/app/_components/create-agent-view.tsx` (branch at about 70, only if it switches on the failure kind), `AC/README.md:32-33`
+- Modify: `AC/app/(console)/orgs/[org]/agents/create-command.ts` (the switch at 63-67), `AC/app/(console)/orgs/[org]/agents/setup-state.ts` (failure union), `AC/app/_components/setup-copy.ts`, `AC/app/_components/create-agent-view.tsx` (branch at about 70, only if it switches on the failure kind)
 - Test: `AC/tests/integration/create-agent.test.ts` (the `it.each` table at about 150-175)
 
 **Interfaces:**
@@ -419,7 +419,7 @@ Cases (file stem → variant): `invalid_credential` → `InvalidCredential` (401
 
 - [ ] **Step 1: Write the failing test:** add the row `['model-api-unsupported', Code.InvalidArgument, { model: 'gpt-pro', api_support: 'responses' }, { kind: 'failure', failure: 'model-api-unsupported' }]` to the table.
 - [ ] **Step 2:** `moon run agents-console-ts:test`. Expected: FAIL.
-- [ ] **Step 3: Implement**, and change the README lines to: "The models are the models in IAM of the organization of the agent host, of the providers `anthropic`, `openai` and `openai_compatible`. A model that supports only the Responses API is not offered. Another organization gets no model."
+- [ ] **Step 3: Implement.** Do not change `AC/README.md` in this part. The agent host does not offer OpenAI-family models before Part 3, so Task 3.9 changes the README.
 - [ ] **Step 4:** Run Step 2 again with `ts:fmt ts:lint agents-console-ts:typecheck`. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(ts): explain a model that supports only the Responses API`.
 
@@ -445,7 +445,7 @@ D11 / spec § 6: the OpenAI provider needs core 0.9.8; the lockfile holds 0.9.6.
 
 **Files:** Modify `rs/Cargo.lock`.
 
-- [ ] **Step 1:** `cd rs && cargo update -p paigasus-helikon-core --precise 0.9.8` (or the core version Task H.5 Step 4 recorded). Expected: only core and its own new dependencies move; read `git diff rs/Cargo.lock`, every changed entry has a crates.io source.
+- [ ] **Step 1:** `cd rs && cargo update -p paigasus-helikon-core --precise 0.9.8` (or the core version Task H.5 Step 4 recorded). Expected: only core and its own new dependencies move; read `git diff -- Cargo.lock`, every changed entry has a crates.io source.
 - [ ] **Step 2:** `cargo nextest run -p paigasus-agent-host` (the full suite, Docker on). Expected: PASS. The core changes after 0.9.6 include permission and command-match changes, so a failure here is a finding, not a flake: stop and report it.
 - [ ] **Step 3:** `moon run repo:deny repo:osv`. Expected: PASS.
 - [ ] **Step 4: Commit** `build(rs): move helikon-core to 0.9.8 for the openai provider`.
@@ -593,7 +593,7 @@ D11 / spec § 6: the OpenAI provider needs core 0.9.8; the lockfile holds 0.9.6.
 ### Task 3.9: The docs (spec § 5.6, D6)
 
 **Files:**
-- Modify: `AH/README.md` (199-200, 206, 211, 221-226, 387, 522, 625), `AH/agent-host.toml.example` (36-37), `docs/ops/RUNBOOK-agent-host.md` (379-380, 414-415), `docs/ops/RUNBOOK-model-credentials.md` (§ 4.3 at 187, § 7.3 at 300, § 12.3 at 645), `docs/superpowers/specs/2026-12-21-sma-986-byok-org-models-design.md` (Q10 row at 103 and § 5.6 at 442-447: a "Superseded by SMA-996 (`docs/superpowers/specs/2026-12-23-sma-996-agent-host-openai-adapter-design.md`)" note)
+- Modify: `ts/apps/agents-console/README.md` (lines 32-33, to this text: "The models are the models in IAM of the organization of the agent host, of the providers `anthropic`, `openai` and `openai_compatible`. A model that supports only the Responses API is not offered. Another organization gets no model."), `AH/README.md` (199-200, 206, 211, 221-226, 387, 522, 625), `AH/agent-host.toml.example` (36-37), `docs/ops/RUNBOOK-agent-host.md` (379-380, 414-415), `docs/ops/RUNBOOK-model-credentials.md` (§ 4.3 at 187, § 7.3 at 300, § 12.3 at 645), `docs/superpowers/specs/2026-12-21-sma-986-byok-org-models-design.md` (Q10 row at 103 and § 5.6 at 442-447: a "Superseded by SMA-996 (`docs/superpowers/specs/2026-12-23-sma-996-agent-host-openai-adapter-design.md`)" note)
 
 Content: agents call `anthropic` models on `/v1/messages` and `openai`/`openai_compatible` models on `/v1/chat/completions`; only `anthropic` agents need `[messages] enabled = true`; the `prompt_cache` policy has no effect on OpenAI-family models, which cache a long prefix automatically (D6). The runbook adds the five lines of spec § 5.6 (Chat only, `RESPONSES` cannot serve an agent; `CHAT_COMPLETIONS` for a vendor without Responses; `RESPONSES` for GPT-6-type models; a compatible vendor must return usage on a stream; `PutModel` keeps the stored `api_support` when the field is absent), the D14 way to stop agents on one model, the D7 tool-call id limit, and the `strict` note: the host sends `strict: true` for every tool; OpenAI applies it; for vLLM, Ollama and llama.cpp write what each vendor's own documentation says and mark it "not measured".
 
