@@ -10,6 +10,9 @@
 // the decimal text of the person. Before a submit, the form refuses a price with a comma and a token
 // limit that is not a whole number. IAM checks all other rules.
 //
+// The "Supported API" select is in the form only for an OpenAI-family key (SMA-1030). A hidden
+// select is not in the FormData, so IAM keeps the stored value. IAM refuses a value for any other key.
+//
 // The fields are uncontrolled, and the submit handler stops the default submit, so React does not
 // reset the form after an error.
 //
@@ -21,12 +24,12 @@ import { useId, useState, type ReactElement } from 'react';
 import { Field, Input, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
 import { ErrorReason } from '@paigasus/sdk/errors/types';
 import { MODELS_COPY } from '../(console)/models/copy';
-import { PROVIDER_LABEL, type KeyRow, type ModelRowView, type WriteFailure } from '../(console)/models/view';
+import { API_SUPPORT_LABEL, PROVIDER_LABEL, type ApiSupportName, type KeyRow, type ModelRowView, type WriteFailure } from '../(console)/models/view';
 import { formMessage } from './error-copy';
 import { FormError } from './form-error';
 import { fieldOf, messageOf } from './panel-action';
 
-type InputName = 'name' | 'credentialId' | 'vendorModel' | 'maxOutputTokens' | 'contextWindowTokens' | 'priceInput' | 'priceOutput' | 'priceCacheRead' | 'priceCacheWrite';
+type InputName = 'name' | 'credentialId' | 'vendorModel' | 'maxOutputTokens' | 'contextWindowTokens' | 'priceInput' | 'priceOutput' | 'priceCacheRead' | 'priceCacheWrite' | 'apiSupport';
 
 /** `metadata.field` of IAM, and the input of the form that it names. */
 const FIELDS: Readonly<Record<string, InputName>> = {
@@ -39,7 +42,11 @@ const FIELDS: Readonly<Record<string, InputName>> = {
   'prices.output': 'priceOutput',
   'prices.cache_read': 'priceCacheRead',
   'prices.cache_write': 'priceCacheWrite',
+  api_support: 'apiSupport',
 };
+
+/** The options of the "Supported API" select, in this order. */
+const API_SUPPORTS: readonly ApiSupportName[] = ['chat_completions', 'responses', 'both'];
 
 const TOKENS = ['maxOutputTokens', 'contextWindowTokens'] as const;
 
@@ -100,6 +107,8 @@ export function ModelForm({ scopePrn, target, keys, busy, failure, onSubmit, onT
   const [credentialId, setCredentialId] = useState(target?.keyId ?? '');
   const title = target === null ? MODELS_COPY.addModel : `${MODELS_COPY.editModel} "${target.name}"`;
   const at = fieldOf(failure, FIELDS);
+  const provider = keys.find((key) => key.id === credentialId)?.provider;
+  const openaiFamily = provider === 'openai' || provider === 'openai-compatible';
 
   const errorAt = (name: InputName): { readonly error?: string } => {
     const own = local[name];
@@ -146,6 +155,17 @@ export function ModelForm({ scopePrn, target, keys, busy, failure, onSubmit, onT
           ))}
         </select>
       </Field>
+      {openaiFamily ? (
+        <Field label={MODELS_COPY.apiSupportLabel} htmlFor={`${id}-api-support`} description={MODELS_COPY.apiSupportHelp} {...errorAt('apiSupport')}>
+          <select name="apiSupport" disabled={busy} defaultValue={target?.apiSupport ?? 'both'} className="border-input rounded-pgs border px-2 py-1 text-sm">
+            {API_SUPPORTS.map((value) => (
+              <option key={value} value={value}>
+                {API_SUPPORT_LABEL[value]}
+              </option>
+            ))}
+          </select>
+        </Field>
+      ) : null}
       <Field label={MODELS_COPY.vendorModelLabel} htmlFor={`${id}-vendor-model`} description={MODELS_COPY.vendorModelHelp} {...errorAt('vendorModel')}>
         <Input name="vendorModel" required autoComplete="off" readOnly={busy} defaultValue={target?.vendorModel ?? ''} />
       </Field>
