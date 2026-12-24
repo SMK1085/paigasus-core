@@ -139,6 +139,9 @@ rustls = { workspace = true }
 # `adapters::permissions::recorder` (SMA-793): the agent decision record, its limits, its subject and
 # the keyed argument digest. The agent host shares these with the gateway.
 paigasus-gateway-core = { workspace = true }
+# `adapters::iam::client` — the effective `api_support` of a listed model (SMA-996 D12). The same
+# rule as IAM and the gateway. `{ workspace = true }`, so `moon.yml` hand-declares the `dependsOn` edge.
+paigasus-iam-core = { workspace = true }
 # `adapters::permissions::recorder` encodes the `AgentToolDecisionEvent` (SMA-793) and sets its
 # `decided_at` timestamp.
 prost = { workspace = true }

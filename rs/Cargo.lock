@@ -3645,6 +3645,7 @@ dependencies = [
  "paigasus-helikon",
  "paigasus-helikon-providers-anthropic",
  "paigasus-helikon-sessions-testkit",
+ "paigasus-iam-core",
  "paigasus-kernel",
  "paigasus-logging",
  "paigasus-nats-creds",

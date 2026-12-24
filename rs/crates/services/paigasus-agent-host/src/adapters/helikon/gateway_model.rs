@@ -377,6 +377,7 @@ mod tests {
             provider: crate::adapters::iam::AvailableProvider::Anthropic,
             max_output_tokens: limit,
             context_window_tokens: 200_000,
+            api_support: None,
         }
     }
 

@@ -134,7 +134,7 @@ impl FakeIam {
     /// The answer of `ListAvailableModels` (SMA-986): one model of each `(name, provider)`, with
     /// the limits 16000 and 200000.
     pub fn set_available_models(&self, models: &[(&str, pb::ModelProvider)]) {
-        *self.available_models.lock().expect("the models lock") = models
+        let rows = models
             .iter()
             .map(|(name, provider)| pb::AvailableModel {
                 name: (*name).to_owned(),
@@ -144,6 +144,12 @@ impl FakeIam {
                 ..Default::default()
             })
             .collect();
+        self.set_available_model_rows(rows);
+    }
+
+    /// The answer of `ListAvailableModels`, as the wire rows that a test builds.
+    pub fn set_available_model_rows(&self, models: Vec<pb::AvailableModel>) {
+        *self.available_models.lock().expect("the models lock") = models;
     }
 
     /// Add an active OIDC user: `Introspect` answers `token` with `principal` and a membership of

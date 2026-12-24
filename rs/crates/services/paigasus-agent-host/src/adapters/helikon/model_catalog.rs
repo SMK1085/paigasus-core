@@ -245,6 +245,7 @@ impl ServedModels for ModelCatalog {
 
 #[cfg(test)]
 mod tests {
+    use paigasus_iam_core::model_registry::effective_api_support;
     use std::sync::Mutex;
 
     use async_trait::async_trait;
@@ -335,6 +336,7 @@ mod tests {
             provider,
             max_output_tokens: 1000,
             context_window_tokens: 100_000,
+            api_support: effective_api_support(provider.registry_provider(), None),
         }
     }
 
