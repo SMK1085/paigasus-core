@@ -22,7 +22,7 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 | `metrics.addr` | `AGENT_HOST_METRICS__ADDR` | none | Separate metrics listener. Its port must differ from the port of `http_addr`. |
 | `migration.lock_wait_secs` | `AGENT_HOST_MIGRATION__LOCK_WAIT_SECS` | `120` | Seconds to wait for the migration lock. Range 1 to 3600. |
 | `worker.enabled` | `AGENT_HOST_WORKER__ENABLED` | `true` | Start the worker pool. `memory.backend = "s3"` needs `false`. |
-| `worker.host_fault_pause_after` | `AGENT_HOST_WORKER__HOST_FAULT_PAUSE_AFTER` | `3` | Number of host faults in a row after which the worker pool pauses its claims. Range 1 to 100. |
+| `worker.host_fault_pause_after` | `AGENT_HOST_WORKER__HOST_FAULT_PAUSE_AFTER` | `3` | Number of host faults in a row on one key after which that key pauses. The key is the host, or one model. See "The pause after host faults". Range 1 to 100. |
 | `worker.host_fault_pause_secs` | `AGENT_HOST_WORKER__HOST_FAULT_PAUSE_SECS` | `30` | Length of the first pause. Each next pause is double, up to 600 seconds. Range 1 to 600. |
 | `gateway.base_url` | `AGENT_HOST_GATEWAY__BASE_URL` | none (required in `[gateway]`) | URL of the AI Gateway. The scheme is `https`, or `http` for a loopback host. No user name, password, query or fragment. A path prefix is allowed. |
 | `gateway.api_key_file` | `AGENT_HOST_GATEWAY__API_KEY_FILE` | none (required in `[gateway]`) | Path of the file that holds the gateway API key. No config key holds the key. The path has no space at the start or end. |
@@ -500,6 +500,7 @@ A host fault is a fault of the host or of the gateway link. It is not a fault of
 A host fault gives the attempt back and never moves an event to `dead`, with one exception. See Known limit. The run row gets `status = 'failed'` and `error_class = 'host_fault'`.
 The event gets a delay of at least `retry_after`, up to 86400 seconds. No memory commit happens.
 The worker writes one `error` log line for each host fault. The line never holds the key.
+Each host fault counts on one breaker key: the host, or one model. See "The pause after host faults".
 
 **Known limit.** A gateway stall on a later model turn can last until the outer run timeout. The read timeout does not shrink to the time left in the run.
 The run then ends as `RunError::Timeout`. This error stays deterministic and costs an attempt. A long gateway outage can so move an event to `dead`.
@@ -510,23 +511,42 @@ So the boot budget check is a lower bound, not a guarantee. A total deadline for
 
 | Error of the model call | Class |
 |---|---|
-| Status 401 or 403 (the gateway rejected the agent host credential) | host fault |
-| Status 404 (the route is off, or the model id is unknown) | host fault |
-| Rate limit or budget refusal, after the in-run retries | host fault, delay at least `retry_after` |
-| `Unavailable` or `Transport`, after the in-run retries (connect failure, read timeout, redirect) | host fault |
+| Status 401 (the gateway rejected the agent host credential) | host fault, key: host |
+| Status 403 (a disabled vendor key, or a permission or scope that the agent host key does not have) | host fault, key: model |
+| Status 404 (the route is off, or the model id is unknown) | host fault, key: model |
+| Rate limit or budget refusal, after the in-run retries | host fault, key: host, delay at least `retry_after` |
+| `Unavailable` or `Transport`, after the in-run retries (5xx, connect failure, read timeout, redirect) | host fault, key: host |
 | Status 400 or 413 | deterministic |
 | `Refused` (a model refusal) | deterministic |
 | `ContextLengthExceeded` | deterministic, and the thread closes |
+| `Completed` or `Stopped` whose last call ends with `content_filter` | deterministic, and the thread stays open. The cut output is not committed. A memory flush with this finish gives `Failed`. |
 | `Completed` or `Stopped` whose last call ends with `Length` (or has no recorded finish, or an unknown `Other` finish) and fills the window | deterministic, and the thread closes |
 | `ToolCallsNotRun` with `Length` whose last call fills the window | deterministic, and the thread closes |
 | Other error | transient |
 
-**The pool pause.** The worker pool counts host faults in a row. After `worker.host_fault_pause_after` faults (default 3), every worker waits before its next claim.
-The first pause is `worker.host_fault_pause_secs` (default 30). Each further host fault doubles the pause, up to 600 seconds.
-A completed or stopped run resets the count and ends the pause. The pause check runs before every claim, also between claims inside one lease.
-A host fault of a run that started before the current pause began does not double the pause.
+**The pause after host faults.** The breaker counts host faults in a row for each key.
+There are two kinds of key:
 
-**Metrics.** The counter `agent_host_runs_total{class="host_fault"}` counts the host faults. The gauge `agent_host_worker_host_fault_paused` is 1 during a pause and 0 at other times.
+- The host key. A 401, a rate limit or budget refusal, a 5xx, a transport error and a sandbox fault count on it. Its pause stops every claim of the worker pool.
+- A model key, one for each model name. A 403 or a 404 counts only on the key of the model of the run. Its pause stops only the runs of that model.
+
+A model pause never starts a host pause, also when many models pause.
+A 403 that is about the agent host key is host-wide in fact. The agent host cannot see this, so it pauses the models one at a time.
+
+A key pauses after `worker.host_fault_pause_after` faults in a row (default 3).
+The first pause is `worker.host_fault_pause_secs` (default 30). Each further fault on the key doubles the pause, up to 600 seconds.
+A fault of a run that started before the current pause of its key does not count.
+A completed, stopped or deferred run resets the host key and the key of its model. It does not reset the key of another model.
+
+The worker checks the host pause before every claim, also between claims inside one lease.
+It learns the model only after the claim. If that model pauses, the worker gives the events back with no model call.
+Each event gets a delay of at least the rest of the pause, and it keeps its attempt. The run counts as `host_fault`.
+This give-back is not a new fault, so it does not make the pause longer.
+
+**Metrics.** The counter `agent_host_runs_total{class="host_fault"}` counts the runs that ended as host faults. It includes the give-backs for a paused model.
+The gauge `agent_host_worker_host_fault_paused` is 1 during a host pause and 0 at other times. A model pause does not set it.
+The gauge `agent_host_worker_models_paused` (no label) is the number of models whose runs pause.
+The log line `the runs of one model pause after host faults in a row` names the model.
 
 **The boot probe.** At boot, the host sends `GET <base_url>/v1/models` with the key. Any status that is not 2xx, or a connect failure, writes one `warn` line.
 The boot does not stop, because the gateway can be down for a short time during a deploy.

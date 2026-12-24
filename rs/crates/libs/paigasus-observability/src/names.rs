@@ -254,7 +254,8 @@ pub const AGENT_HOST_COMMIT_MEMORY_CONFLICTS_TOTAL: &str = "agent_host_commit_me
 pub const AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL: &str = "agent_host_commit_outcome_unknown_total";
 /// Restarts of a worker of the pool. No label.
 pub const AGENT_HOST_WORKER_RESTARTS_TOTAL: &str = "agent_host_worker_restarts_total";
-/// A gauge: 1 while the worker pool pauses after host faults in a row, else 0. No label.
+/// A gauge: 1 while the worker pool pauses after host-wide host faults in a row, else 0. A
+/// model-scoped fault does not set it (see `AGENT_HOST_WORKER_MODELS_PAUSED`). No label.
 pub const AGENT_HOST_WORKER_HOST_FAULT_PAUSED: &str = "agent_host_worker_host_fault_paused";
 /// A gauge: the number of models whose runs pause after model-scoped host faults in a row (spec
 /// D16). No label: a model name is org data. Primed at 0.

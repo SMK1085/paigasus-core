@@ -691,7 +691,7 @@ Content: agents call `anthropic` models on `/v1/messages` and `openai`/`openai_c
 ### Task 3.10: Part 3 verification
 
 - [ ] **Step 1:** Run the full `moon ci` target list of Task 1.10 Step 2 with `--base origin/main --include-relations`, plus the bash-4 re-runs. Expected: PASS, including `:deny`, `:osv` and `:machete` with the new dependency.
-- [ ] **Step 2:** Hand off to the PR stage (base: `feature/sma-1030-console-api-support`). After each merge of PR 1, 2 and 3, check the state of SMA-996 in Linear (spec § 10).
+- [ ] **Step 2:** Hand off to the PR stage (base: `main`). After each merge of PR 1, 2 and 3, check the state of SMA-996 in Linear (spec § 10).
 
 ---
 
