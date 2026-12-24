@@ -30,6 +30,11 @@ pub const HOST_FAULT_PAUSE_CAP: Duration = Duration::from_secs(600);
 /// A model key with no running pause and no fault for this long is dropped: two times the pause cap.
 pub const MODEL_KEY_IDLE: Duration = Duration::from_secs(1200);
 
+// A pause starts at a fault. So an idle time that is longer than the longest pause means that the
+// sweep never drops the key of a paused model. A dropped key would lose its fault count, and the
+// next pause would not be longer.
+const _: () = assert!(MODEL_KEY_IDLE.as_secs() > HOST_FAULT_PAUSE_CAP.as_secs());
+
 /// The most model keys that the breaker holds.
 pub const MAX_MODEL_KEYS: usize = 512;
 
@@ -413,18 +418,6 @@ mod tests {
         assert_eq!(b.model_keys(), 1);
         b.pause_left(t0 + Duration::from_secs(1200));
         assert_eq!(b.model_keys(), 0);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_paused_model_key_is_not_dropped_as_idle() {
-        let b = breaker();
-        let t0 = Instant::now();
-        for _ in 0..9 {
-            b.record_host_fault(FaultKey::Model("a"), t0, t0);
-        }
-        assert_eq!(b.model_pause_left("a", t0), secs(600));
-        b.pause_left(t0 + Duration::from_secs(599));
-        assert_eq!(b.model_keys(), 1);
     }
 
     #[tokio::test(start_paused = true)]

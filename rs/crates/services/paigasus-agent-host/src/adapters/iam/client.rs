@@ -101,16 +101,6 @@ pub enum AvailableProvider {
 }
 
 impl AvailableProvider {
-    /// The name of the provider, as the proto value names it in lower case.
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Anthropic => "anthropic",
-            Self::OpenAi => "openai",
-            Self::OpenAiCompatible => "openai_compatible",
-        }
-    }
-
     /// The provider as the model registry names it, for the rules that IAM and the gateway share.
     #[must_use]
     pub fn registry_provider(self) -> ModelProvider {
