@@ -50,9 +50,12 @@ export const addModelForm = z.object({
   priceOutput: priceField,
   priceCacheRead: priceField,
   priceCacheWrite: priceField,
-  /** Absent for a key that is not of the OpenAI family: the form has no select then. FormData gives null. */
+  /**
+   * A key that is not of the OpenAI family has no select. The form then sends `unspecified` to clear
+   * the value of a model that has one, and no field for any other model. FormData gives null.
+   */
   apiSupport: z
-    .enum(['chat_completions', 'responses', 'both'])
+    .enum(['chat_completions', 'responses', 'both', 'unspecified'])
     .nullish()
     .transform((value) => value ?? undefined),
 });
@@ -114,7 +117,8 @@ function presentPrices(prices: Prices): { input?: string; output?: string; cache
 
 const given = (price: string): string | undefined => (price === '' ? undefined : price);
 
-const API_SUPPORT: Readonly<Record<ApiSupportName, ModelApiSupport>> = {
+const API_SUPPORT: Readonly<Record<ApiSupportName | 'unspecified', ModelApiSupport>> = {
+  unspecified: ModelApiSupport.UNSPECIFIED,
   chat_completions: ModelApiSupport.CHAT_COMPLETIONS,
   responses: ModelApiSupport.RESPONSES,
   both: ModelApiSupport.BOTH,
@@ -131,7 +135,7 @@ function formRecord(input: ModelInput, state: ModelState) {
     maxOutputTokens: input.maxOutputTokens,
     contextWindowTokens: input.contextWindowTokens,
     prices: presentPrices({ input: given(input.priceInput), output: given(input.priceOutput), cacheRead: given(input.priceCacheRead), cacheWrite: given(input.priceCacheWrite) }),
-    // Absent keeps the stored value in IAM.
+    // Absent keeps the stored value in IAM. UNSPECIFIED clears it.
     ...(input.apiSupport !== undefined && { apiSupport: API_SUPPORT[input.apiSupport] }),
   };
 }

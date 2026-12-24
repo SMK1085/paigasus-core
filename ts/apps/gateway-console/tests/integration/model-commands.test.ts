@@ -241,11 +241,15 @@ describe('editModel', () => {
 describe('apiSupport', () => {
   const OPENAI_KEY = id(3);
   const OPENAI_MODEL = id(13);
+  const ANTHROPIC_KEY = id(4);
 
   beforeEach(() => {
     iam.setHandlers(
       modelWorldHandlers({
-        credentials: [{ id: OPENAI_KEY, scopePrn: ORG, name: 'openai-main', provider: ModelProvider.OPENAI }],
+        credentials: [
+          { id: OPENAI_KEY, scopePrn: ORG, name: 'openai-main', provider: ModelProvider.OPENAI },
+          { id: ANTHROPIC_KEY, scopePrn: ORG, name: 'anthropic-main', provider: ModelProvider.ANTHROPIC },
+        ],
         models: [
           {
             id: OPENAI_MODEL,
@@ -282,6 +286,17 @@ describe('apiSupport', () => {
     expect(await editModel(deps(), input)).toMatchObject({ ok: true });
     expect((calls('models.putModel')[0]?.request as { apiSupport?: unknown }).apiSupport).toBeUndefined();
     expect(await stored('gpt-main')).toMatchObject({ apiSupport: ModelApiSupport.RESPONSES });
+  });
+
+  it('clears the stored value when an edit moves the model to an Anthropic key', async () => {
+    const calls = callsSince(iam);
+    const edit = (credentialId: string, apiSupport: string | undefined) =>
+      editModel(deps(), editModelForm.parse({ ...FIELDS, name: 'gpt-main', modelId: OPENAI_MODEL, credentialId, apiSupport }));
+    expect(await edit(ANTHROPIC_KEY, 'unspecified')).toMatchObject({ ok: true });
+    expect(calls('models.putModel')[0]?.request).toMatchObject({ apiSupport: ModelApiSupport.UNSPECIFIED });
+    // IAM reads UNSPECIFIED for each Anthropic model. A move back to the OpenAI key shows the stored value.
+    expect(await edit(OPENAI_KEY, undefined)).toMatchObject({ ok: true });
+    expect(await stored('gpt-main')).toMatchObject({ apiSupport: ModelApiSupport.BOTH });
   });
 
   it('refuses a value that is not in the list, at its field', () => {

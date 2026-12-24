@@ -390,6 +390,18 @@ describe('the supported API', () => {
     expect(sent[0]).not.toHaveProperty('apiSupport');
   });
 
+  it('clears the stored value when an edit changes the key to Anthropic', async () => {
+    const user = userEvent.setup();
+    const { sent, action } = recorder();
+    panel({ edit: action }, [OPENAI_ROW], KEYS);
+    await user.click(screen.getByRole('button', { name: `Edit ${ROW.name}` }));
+    await chooseKey(user, 'key-1');
+    expect(select()).toBeNull();
+    await save(user);
+    await screen.findByText('Model saved.');
+    expect(sent[0]).toMatchObject({ credentialId: 'key-1', apiSupport: 'unspecified' });
+  });
+
   it('sends the stored value on an edit that does not touch the select', async () => {
     const user = userEvent.setup();
     const { sent, action } = recorder();
