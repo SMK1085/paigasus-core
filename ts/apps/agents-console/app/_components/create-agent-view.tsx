@@ -72,8 +72,8 @@ function Message({ outcome, orgHref, returnTo }: Pick<CreateAgentViewProps, 'out
       : `${PRESENTATION_COPY[outcome.presentation].title}. ${PRESENTATION_COPY[outcome.presentation].body}`;
   return (
     <>
-      {/* A taken name shows at the Name field, so here it is only for a screen reader. */}
-      <p {...(failure === 'name-taken' ? { className: 'sr-only' } : {})}>{text}</p>
+      {/* A taken name and a refused model show at their field, so here they are only for a screen reader. */}
+      <p {...(failure === 'name-taken' || failure === 'model-api-unsupported' ? { className: 'sr-only' } : {})}>{text}</p>
       {failure === 'unknown' ? (
         <Link prefetch={false} href={orgHref} className="underline">
           {CHECK_LIST_LINK}
@@ -88,6 +88,7 @@ export function CreateAgentView(props: CreateAgentViewProps): ReactElement {
   const { values, outcome } = props;
   const errorOf = (field: AgentField): { error?: string } => (outcome?.kind === 'invalid' && outcome.field === field ? { error: CREATE_FIELD_COPY[field] } : {});
   const nameError = outcome?.kind === 'failure' && outcome.failure === 'name-taken' ? { error: CREATE_FAILURE_COPY['name-taken'] } : errorOf('name');
+  const modelError = outcome?.kind === 'failure' && outcome.failure === 'model-api-unsupported' ? { error: CREATE_FAILURE_COPY['model-api-unsupported'] } : errorOf('model');
   const toolsError = errorOf('tools').error;
   const timerRule = props.tools.includes('schedule_follow_up') || props.tools.includes('create_schedule');
   const toolsDescribedBy = [timerRule ? TOOLS_HINT_ID : null, toolsError === undefined ? null : TOOLS_ERROR_ID].filter((id) => id !== null).join(' ');
@@ -113,10 +114,12 @@ export function CreateAgentView(props: CreateAgentViewProps): ReactElement {
           }}
         />
       </Field>
-      <Field label="Model" htmlFor={FIELD_IDS.model} {...errorOf('model')}>
+      <Field label="Model" htmlFor={FIELD_IDS.model} {...modelError}>
         <select
           className={`${CONTROL_CLASS} h-9`}
           value={values.model}
+          // The answer can say that this model is refused, so the choice stays as it was sent.
+          disabled={props.busy}
           aria-required="true"
           onChange={(event) => {
             props.onChange({ model: event.currentTarget.value });

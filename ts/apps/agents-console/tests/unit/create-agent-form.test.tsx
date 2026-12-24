@@ -124,6 +124,14 @@ describe('CreateAgentView', () => {
     expectTypedValues(html);
   });
 
+  it('links the model-api-unsupported error to the Model field, and announces it', () => {
+    const html = view({ outcome: failure('model-api-unsupported') });
+    expect(html).toMatch(new RegExp(`<select[^>]*id="${FIELD_IDS.model}"[^>]*aria-invalid="true"`));
+    expect(html).toContain(`aria-describedby="${FIELD_IDS.model}-error"`);
+    expect(html).toMatch(/role="alert"[^>]*><p class="sr-only">The model supports only the Responses API\./);
+    expectTypedValues(html);
+  });
+
   it('says the limit of the instructions with no byte count', () => {
     const html = view({ outcome: { kind: 'invalid', field: 'instructions' } });
     expect(html).toContain('The limit is 32,768 characters. Some characters, for example accented letters and emoji, count as two or more.');
@@ -174,6 +182,10 @@ describe('focusTarget', () => {
     expect(focusTarget(null)).toBeNull();
   });
 
+  it('is the Model field for a refused model', () => {
+    expect(focusTarget(failure('model-api-unsupported'))).toBe(FIELD_IDS.model);
+  });
+
   it('is the Name field for a taken name', () => {
     expect(focusTarget(failure('name-taken'))).toBe(FIELD_IDS.name);
   });
@@ -184,6 +196,17 @@ describe('outcomeAfterChange', () => {
     const name = new RegExp(`<input[^>]*id="${FIELD_IDS.name}"[^>]*>`);
     expect(view({ busy: true }).match(name)?.[0]).toContain('readOnly=""');
     expect(view().match(name)?.[0]).not.toContain('readOnly');
+  });
+
+  it('drops the model-api-unsupported error when the user changes the model, and only then', () => {
+    expect(outcomeAfterChange(failure('model-api-unsupported'), { model: 'm2' })).toBeNull();
+    expect(outcomeAfterChange(failure('model-api-unsupported'), { name: 'x' })).toEqual(failure('model-api-unsupported'));
+  });
+
+  it('keeps the model while a create runs, so a late model error is about the shown model', () => {
+    const model = new RegExp(`<select[^>]*id="${FIELD_IDS.model}"[^>]*>`);
+    expect(view({ busy: true }).match(model)?.[0]).toContain('disabled=""');
+    expect(view().match(model)?.[0]).not.toContain('disabled=""');
   });
 
   it('drops the name-taken error when the user changes the name, and only then', () => {
