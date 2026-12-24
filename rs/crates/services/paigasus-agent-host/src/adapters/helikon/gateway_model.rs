@@ -286,6 +286,11 @@ fn build_model(model: &AvailableModel, gateway: &GatewayConfig, key: &GatewayKey
             let built = OpenAiModel::chat(name)
                 .base_url(chat_base_url(&gateway.base_url))
                 .api_key(key.as_str())
+                // The provider reads `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID` of the host process.
+                // Those values must not reach the gateway, and a bad value makes it panic. An
+                // empty value sends no header.
+                .organization("")
+                .project("")
                 .http_client(client.clone())
                 .with_capabilities(openai_capabilities(provider))
                 .output_limit_field(output_limit_field(provider))
@@ -602,6 +607,37 @@ mod tests {
             assert_eq!(body["model"], name);
             assert_eq!(body[field], 64, "{name}: {body}");
             assert!(body.get(absent).is_none(), "{name}: {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_openai_env_of_the_host_does_not_reach_the_gateway() {
+        // The test sets process-wide variables. It is safe only with one test per process, which
+        // nextest gives. Under `cargo test` the other tests of this binary share the process, so
+        // the test does nothing there.
+        if std::env::var("NEXTEST_EXECUTION_MODE").as_deref() != Ok("process-per-test") {
+            eprintln!("the_openai_env_of_the_host_does_not_reach_the_gateway runs only under cargo nextest (one test per process); skipped");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let key = write(&dir, "k", KEY.as_bytes());
+        let (url, requests) = fake_any().await;
+        let config = gateway(&url, &key, None);
+        // A value with a newline is not a header value: the provider panics if it keeps it.
+        for value in ["org-of-the-host", "bad\nvalue"] {
+            // SAFETY: nextest runs each test in its own process (checked above). The runtime of
+            // this test has one thread, and the fake gateway task reads no environment variable.
+            unsafe {
+                std::env::set_var("OPENAI_ORG_ID", value);
+                std::env::set_var("OPENAI_PROJECT_ID", value);
+            }
+            let models = snapshot(&config, &[listed_as("gpt", AvailableProvider::OpenAi, 800)]);
+            if let Ok(mut answer) = models["gpt"].0.invoke(request_with_args(["a", "b", "c"]), CancellationToken::new()).await {
+                while answer.next().await.is_some() {}
+            }
+            let (_, headers, _) = requests.lock().unwrap().pop().expect("one request");
+            assert!(!headers.contains_key("openai-organization"), "{value:?}: {headers:?}");
+            assert!(!headers.contains_key("openai-project"), "{value:?}: {headers:?}");
         }
     }
 
