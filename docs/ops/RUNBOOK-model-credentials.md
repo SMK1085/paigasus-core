@@ -532,6 +532,7 @@ vendor key or a blob.
 | `the gateway ignores this setting of gateway.toml; vendor keys come from IAM` | `setting` | Boot: a removed key setting is in `gateway.toml`. |
 | `the model routes could not be loaded` | `org`, `scope` (`org`, `team/<id>` or `project/<id>`), `kind` (`unavailable`, `decode`, `timeout`, `unsupported`) | IAM did not answer, the answer was not valid, the call took too long, or IAM does not have the call. |
 | `a model with no usable credential was left out` | `org`, `scope`, `model_id` | IAM sent a model with no credential that the gateway can use. The other models stay. |
+| `the model has an unknown api_support value; the gateway does not route it` | `org`, `scope`, `model_id`, `model` (the name), `value` (the wire number) | IAM is newer than the gateway. Only that model gets 404. Deploy the new gateway. |
 | `the model credential could not be resolved` | `org`, `credential_id`, `reason` | The blob did not open (`unknown_key_id`, `aad_mismatch`, `format`, `internal`), IAM sent no blob (`missing`), or the gateway has no key resolver (`no_resolver`). |
 | `the model client was refused` | `org`, `credential_id`, `provider`, `reason` (`scheme`, `address`, `provider_off`) | The gateway made no client for a model call. For `scheme` and `address`, see section 6. |
 | `model credential test finished` | See section 11.5. | The end of one key test. |

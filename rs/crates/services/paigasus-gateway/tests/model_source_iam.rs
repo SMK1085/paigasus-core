@@ -448,6 +448,10 @@ async fn an_unknown_api_support_warns_once_until_it_decodes_again() {
     let text = logs.text();
     let line = text.lines().find(|l| l.contains(UNKNOWN_API_SUPPORT)).expect("the warning");
     assert!(line.contains("WARN") && line.contains("model=odd") && line.contains("value=99"), "{line}");
+    let model_id = answer_with_odd(99).models.into_iter().find(|m| m.name == "odd").expect("odd").id;
+    for field in [format!("org={}", org()), "scope=org".to_owned(), format!("model_id={model_id}")] {
+        assert!(line.contains(&field), "no {field}: {line}");
+    }
 
     // An answer of another scope that does not hold the model keeps the memory of it.
     iam.set_answer(team_prn(org(), id(50)), pb::GetScopeModelRoutesResponse::default());

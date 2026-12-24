@@ -303,7 +303,7 @@ pub(crate) fn routes_from_response(key: ScopeKey, r: pb::GetScopeModelRoutesResp
             WireApiSupport::Value(value) => Some(value),
             WireApiSupport::Unknown(n) => {
                 if unknown.record(model.id) {
-                    tracing::warn!(model = %model.name, value = n, "the model has an unknown api_support value; the gateway does not route it");
+                    tracing::warn!(org = %key.org, scope = %key.label(), model_id = %model.id, model = %model.name, value = n, "the model has an unknown api_support value; the gateway does not route it");
                 }
                 continue;
             }
