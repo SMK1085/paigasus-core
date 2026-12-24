@@ -88,6 +88,12 @@ async function fillAdd(user: User, over: Record<string, string> = {}): Promise<H
 
 const save = (user: User) => user.click(screen.getByRole('button', { name: 'Save' }));
 
+/** The text of an error can show before the save ends, and the fields are read only until then. */
+const saveEnds = () =>
+  waitFor(() => {
+    expect(field('Name').readOnly).toBe(false);
+  });
+
 function recorder(answer: ModelSaveState = { ok: true, replacedExisting: false }) {
   const sent: Record<string, FormDataEntryValue>[] = [];
   const action = vi.fn((_previous: unknown, form: FormData) => {
@@ -246,6 +252,7 @@ describe('add', () => {
     await save(user);
     await screen.findByText(FORM_REASON_COPY[ErrorReason.MODEL_DUPLICATE_NAME]!);
     expect(field('Name').getAttribute('aria-invalid')).toBe('true');
+    await saveEnds();
     answer = { ok: false, error: errorWith('invalid-input', ErrorReason.MODEL_CREDENTIAL_SCOPE_MISMATCH) };
     await save(user);
     expect((await within(form).findByRole('alert')).textContent).toContain(FORM_REASON_COPY[ErrorReason.MODEL_CREDENTIAL_SCOPE_MISMATCH]!);
@@ -443,6 +450,7 @@ describe('an old server error', () => {
     await fillAdd(user);
     await save(user);
     await screen.findByText(FORM_REASON_COPY[ErrorReason.MODEL_DUPLICATE_NAME]!);
+    await saveEnds();
     await user.clear(field('Name'));
     await user.type(field('Name'), 'another');
     await user.clear(field('Max output tokens'));
@@ -461,6 +469,7 @@ describe('an old server error', () => {
     await fillAdd(user);
     await save(user);
     await screen.findByText(FORM_REASON_COPY[ErrorReason.MODEL_CREDENTIAL_SCOPE_MISMATCH]!);
+    await saveEnds();
     await user.clear(field('Name'));
     await save(user);
     expect(add).toHaveBeenCalledTimes(1);

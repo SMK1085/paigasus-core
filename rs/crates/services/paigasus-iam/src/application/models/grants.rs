@@ -260,7 +260,7 @@ mod tests {
     use crate::application::models::models::{ModelInput, PriceInput};
     use crate::application::models::{FileSealer, ModelLimits, ModelRegistryDeps, SecretInput};
     use async_trait::async_trait;
-    use paigasus_iam_core::model_registry::{CredentialRow, GrantFilter, GrantedModelRow, ModelProvider, ModelRegistryRepository, RecordState, RouteSet};
+    use paigasus_iam_core::model_registry::{CallerScope, CredentialRow, GrantFilter, GrantedModelRow, ModelProvider, ModelRegistryRepository, RecordState, RouteCredential, RouteSet, SealedBlobs};
     use paigasus_iam_core::{EventType, RepositoryError, Transaction};
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -865,6 +865,12 @@ mod tests {
         }
         async fn route_set(&self, org: Uuid) -> Result<(RouteSet, HashMap<Uuid, Vec<u8>>), RepositoryError> {
             self.inner.route_set(org).await
+        }
+        async fn scope_route_set(&self, org: Uuid, caller: CallerScope, blobs: SealedBlobs) -> Result<(RouteSet, HashMap<Uuid, Vec<u8>>), RepositoryError> {
+            self.inner.scope_route_set(org, caller, blobs).await
+        }
+        async fn route_credential(&self, org: Uuid, owner: OwnerScope, id: Uuid) -> Result<Option<(RouteCredential, Option<Vec<u8>>)>, RepositoryError> {
+            self.inner.route_credential(org, owner, id).await
         }
     }
 

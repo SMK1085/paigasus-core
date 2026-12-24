@@ -13,9 +13,12 @@ use std::time::Duration;
 use axum::Router;
 use axum::http::StatusCode;
 use base64::Engine as _;
+use paigasus_iam::adapters::grpc;
 use paigasus_iam::adapters::http::{AppState, router, traced_app_routes};
 use paigasus_iam_core::PrincipalId;
 use paigasus_kernel::Prn;
+use paigasus_proto::paigasus::iam::v1 as pb;
+use paigasus_proto::paigasus::iam::v1::model_service_client::ModelServiceClient;
 use serde_json::{Value, json};
 use support::{MockIdp, send};
 use tempfile::TempDir;
@@ -282,6 +285,8 @@ async fn the_routes_answer_capability_disabled_without_the_key_file() {
         ("GET", format!("{base}/model-credentials"), None),
         ("GET", format!("{base}/models"), None),
         ("GET", format!("{base}/model-routes"), None),
+        ("GET", format!("{base}/scope-model-routes"), None),
+        ("GET", format!("{base}/route-credentials/00000000-0000-0000-0000-000000000005"), None),
         ("GET", format!("{base}/model-grants/given"), None),
     ] {
         let (status, body) = env.call(method, &uri, body).await;
@@ -401,6 +406,228 @@ async fn grants_of_a_model_and_of_a_grantee_round_trip() {
     // A bad uuid is an envelope error, not a plain-text rejection.
     let (status, bad) = env.call("GET", "/v1/models/not-a-uuid/grants", None).await;
     assert_eq!((status, bad["error"]["code"].clone()), (StatusCode::BAD_REQUEST, json!("invalid-uuid")), "{bad}");
+}
+
+/// `GetScopeModelRoutes` over gRPC, served from the same state as the HTTP routes.
+async fn grpc_scope_routes(env: &Env, scope_prn: &str) -> pb::GetScopeModelRoutesResponse {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
+    let router = grpc::router(env.state.clone(), Duration::from_secs(10)).await;
+    let server = tokio::spawn(async move { router.serve_with_incoming(incoming).await.unwrap() });
+    let channel = tonic::transport::Endpoint::new(format!("http://{addr}")).unwrap().connect().await.unwrap();
+    let mut request = tonic::Request::new(pb::GetScopeModelRoutesRequest { scope_prn: scope_prn.to_owned() });
+    support::grpc_bearer(&mut request, &env.admin);
+    let routes = ModelServiceClient::new(channel).get_scope_model_routes(request).await.expect("the gRPC read").into_inner();
+    server.abort();
+    routes
+}
+
+/// `(id, scope_prn, name, credential_id, state)` of each model and
+/// `(id, scope_prn, generation, blob)` of each credential.
+type RouteIds = (Vec<(String, String, String, String, String)>, Vec<(String, String, i64, Option<String>)>);
+
+fn json_ids(v: &Value) -> RouteIds {
+    let text = |v: &Value| v.as_str().expect("a text field").to_owned();
+    (
+        v["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| (text(&m["id"]), text(&m["scope_prn"]), text(&m["name"]), text(&m["credential_id"]), text(&m["state"])))
+            .collect(),
+        v["credentials"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                (
+                    text(&c["id"]),
+                    text(&c["scope_prn"]),
+                    c["generation"].as_i64().unwrap(),
+                    c["sealed"]["blob"].as_str().map(str::to_owned),
+                )
+            })
+            .collect(),
+    )
+}
+
+fn pb_ids(r: &pb::GetScopeModelRoutesResponse) -> RouteIds {
+    let state = |raw: i32| match pb::ModelState::try_from(raw) {
+        Ok(pb::ModelState::Active) => "active".to_owned(),
+        Ok(pb::ModelState::Disabled) => "disabled".to_owned(),
+        other => panic!("no state: {other:?}"),
+    };
+    (
+        r.models
+            .iter()
+            .map(|m| (m.id.clone(), m.scope_prn.clone(), m.name.clone(), m.credential_id.clone(), state(m.state)))
+            .collect(),
+        r.credentials
+            .iter()
+            .map(|c| {
+                let blob = c
+                    .source
+                    .as_ref()
+                    .map(|pb::route_credential::Source::Sealed(s)| base64::engine::general_purpose::STANDARD.encode(&s.blob));
+                (c.id.clone(), c.scope_prn.clone(), c.generation, blob)
+            })
+            .collect(),
+    )
+}
+
+#[tokio::test]
+async fn the_scope_routes_of_each_level_are_those_of_grpc() {
+    let Some(env) = setup(true).await else { return };
+    let levels = env.levels().await;
+    for (level, id) in &levels {
+        let base = format!("/v1/{level}/{id}");
+        let (_, put) = env.call("PUT", &format!("{base}/model-credentials/main"), Some(cred_body(Some(SECRET)))).await;
+        let cred_id = put["credential"]["id"].as_str().unwrap().to_owned();
+        let (status, model) = env.call("PUT", &format!("{base}/models/own-{level}"), Some(model_body(&cred_id))).await;
+        assert_eq!(status, StatusCode::OK, "{model}");
+    }
+    // The project level also holds a disabled model and a model with a disabled credential.
+    let base = format!("/v1/projects/{}", levels[2].1);
+    let mut off = cred_body(Some(SECRET));
+    off["state"] = json!("disabled");
+    let (status, put) = env.call("PUT", &format!("{base}/model-credentials/off"), Some(off)).await;
+    assert_eq!(status, StatusCode::OK, "{put}");
+    let off_cred = put["credential"]["id"].as_str().unwrap().to_owned();
+    let (status, model) = env.call("PUT", &format!("{base}/models/cred-off"), Some(model_body(&off_cred))).await;
+    assert_eq!(status, StatusCode::OK, "{model}");
+    let (_, list) = env.call("GET", &format!("{base}/model-credentials"), None).await;
+    let main_cred = list["credentials"].as_array().unwrap().iter().find(|c| c["name"] == "main").unwrap()["id"].as_str().unwrap().to_owned();
+    let mut disabled = model_body(&main_cred);
+    disabled["state"] = json!("disabled");
+    let (status, model) = env.call("PUT", &format!("{base}/models/model-off"), Some(disabled)).await;
+    assert_eq!(status, StatusCode::OK, "{model}");
+    let team_prn = env.state.teams.get(uuid::Uuid::parse_str(&levels[1].1).unwrap()).await.unwrap().node.id.canonical();
+    let project_prn = env.state.projects.get(uuid::Uuid::parse_str(&levels[2].1).unwrap()).await.unwrap().node.id.canonical();
+    let org_prn = paigasus_iam_core::OrganizationId::from_uuid(uuid::Uuid::parse_str(&env.org).unwrap()).canonical();
+    for ((level, id), prn) in levels.iter().zip([org_prn, team_prn, project_prn]) {
+        let (status, routes) = env.call("GET", &format!("/v1/{level}/{id}/scope-model-routes"), None).await;
+        assert_eq!(status, StatusCode::OK, "{level}: {routes}");
+        assert_eq!(keys(&routes), ["credentials", "models"], "{level}");
+        let want = pb_ids(&grpc_scope_routes(&env, &prn).await);
+        assert_eq!(json_ids(&routes), want, "{level}");
+        let project = *level == "projects";
+        assert_eq!(want.0.len(), if project { 3 } else { 1 }, "{level}");
+        assert_eq!(want.1.len(), if project { 2 } else { 1 }, "{level}");
+        for credential in routes["credentials"].as_array().unwrap() {
+            if credential["id"] == off_cred.as_str() {
+                assert_eq!(credential.get("sealed"), Some(&Value::Null), "{level}: a disabled credential has no blob");
+            } else {
+                assert!(credential["sealed"]["blob"].is_string(), "{level}: an active credential carries its blob");
+            }
+        }
+        if project {
+            assert!(want.0.iter().any(|m| m.2 == "model-off" && m.4 == "disabled"), "{level}: {want:?}");
+            assert!(want.1.iter().any(|c| c.0 == off_cred && c.3.is_none()), "{level}: {want:?}");
+        }
+        assert!(!routes.to_string().contains(SECRET), "no clear key in a response");
+    }
+}
+
+#[tokio::test]
+async fn the_scope_routes_refuse_an_org_admin_and_answer_404_for_an_unknown_node() {
+    let Some(env) = setup(true).await else { return };
+    let levels = env.levels().await;
+    let org_prn = paigasus_iam_core::OrganizationId::from_uuid(uuid::Uuid::parse_str(&env.org).unwrap()).canonical();
+    let org_admin = env.idp.bearer("model-org-admin", Some("model-org-admin@example.com"), "paigasus", 3600);
+    let org_admin_prn = support::provision(&env.state, &org_admin).await;
+    support::seed_org_role(&env.state, &org_admin_prn, &org_prn, "org_admin").await;
+    for (level, id) in &levels {
+        let (status, body) = send(&env.app, "GET", &format!("/v1/{level}/{id}/scope-model-routes"), None, Some(&org_admin)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{level}: {body}");
+    }
+    // An unknown team or project is 404 before the authorization check. An unknown organization has
+    // no such lookup, so the check refuses the caller.
+    for (level, want) in [("teams", StatusCode::NOT_FOUND), ("projects", StatusCode::NOT_FOUND), ("organizations", StatusCode::FORBIDDEN)] {
+        let uri = format!("/v1/{level}/{}/scope-model-routes", uuid::Uuid::from_u128(5));
+        let (status, body) = send(&env.app, "GET", &uri, None, Some(&org_admin)).await;
+        assert_eq!(status, want, "{level}: {body}");
+    }
+}
+
+/// `GetRouteCredential` over gRPC, served from the same state as the HTTP routes.
+async fn grpc_route_credential(env: &Env, scope_prn: &str, credential_id: &str) -> pb::RouteCredential {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let incoming = tokio_stream::wrappers::TcpListenerStream::new(listener);
+    let router = grpc::router(env.state.clone(), Duration::from_secs(10)).await;
+    let server = tokio::spawn(async move { router.serve_with_incoming(incoming).await.unwrap() });
+    let channel = tonic::transport::Endpoint::new(format!("http://{addr}")).unwrap().connect().await.unwrap();
+    let mut request = tonic::Request::new(pb::GetRouteCredentialRequest {
+        scope_prn: scope_prn.to_owned(),
+        credential_id: credential_id.to_owned(),
+    });
+    support::grpc_bearer(&mut request, &env.admin);
+    let answer = ModelServiceClient::new(channel).get_route_credential(request).await.expect("the gRPC read").into_inner();
+    server.abort();
+    answer.credential.expect("a credential")
+}
+
+#[tokio::test]
+async fn the_route_credential_of_each_level_is_that_of_grpc() {
+    let Some(env) = setup(true).await else { return };
+    let levels = env.levels().await;
+    let team_prn = env.state.teams.get(uuid::Uuid::parse_str(&levels[1].1).unwrap()).await.unwrap().node.id.canonical();
+    let project_prn = env.state.projects.get(uuid::Uuid::parse_str(&levels[2].1).unwrap()).await.unwrap().node.id.canonical();
+    let org_prn = paigasus_iam_core::OrganizationId::from_uuid(uuid::Uuid::parse_str(&env.org).unwrap()).canonical();
+    let mut ids = Vec::new();
+    for ((level, id), prn) in levels.iter().zip([org_prn, team_prn, project_prn]) {
+        let base = format!("/v1/{level}/{id}");
+        let (_, put) = env.call("PUT", &format!("{base}/model-credentials/main"), Some(cred_body(Some(SECRET)))).await;
+        let cred = put["credential"]["id"].as_str().unwrap().to_owned();
+        let (status, body) = env.call("GET", &format!("{base}/route-credentials/{cred}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{level}: {body}");
+        assert_eq!(keys(&body), ["credential"], "{level}");
+        // The same shape as an entry of the scope routes.
+        assert_eq!(keys(&body["credential"]), ["base_url", "generation", "id", "provider", "scope_prn", "sealed", "state"], "{level}");
+        let want = grpc_route_credential(&env, &prn, &cred).await;
+        let Some(pb::route_credential::Source::Sealed(sealed)) = &want.source else {
+            panic!("{level}: an active credential carries its blob");
+        };
+        let got = &body["credential"];
+        assert_eq!(
+            (got["id"].as_str(), got["scope_prn"].as_str(), got["generation"].as_i64()),
+            (Some(want.id.as_str()), Some(want.scope_prn.as_str()), Some(want.generation)),
+            "{level}"
+        );
+        assert_eq!(got["sealed"]["blob"], json!(base64::engine::general_purpose::STANDARD.encode(&sealed.blob)), "{level}");
+        assert!(!body.to_string().contains(SECRET), "no clear key in a response");
+        ids.push(cred);
+    }
+    // Another level owns the id.
+    for (i, (level, id)) in levels.iter().enumerate() {
+        let other = &ids[(i + 1) % ids.len()];
+        let (status, body) = env.call("GET", &format!("/v1/{level}/{id}/route-credentials/{other}"), None).await;
+        assert_eq!((status, body["error"]["code"].clone()), (StatusCode::NOT_FOUND, json!("model-credential-not-found")), "{level}: {body}");
+        let (status, body) = env.call("GET", &format!("/v1/{level}/{id}/route-credentials/not-a-uuid"), None).await;
+        assert_eq!((status, body["error"]["code"].clone()), (StatusCode::BAD_REQUEST, json!("invalid-uuid")), "{level}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn the_route_credential_refuses_an_org_admin_and_answers_404_for_an_unknown_node() {
+    let Some(env) = setup(true).await else { return };
+    let levels = env.levels().await;
+    let org_prn = paigasus_iam_core::OrganizationId::from_uuid(uuid::Uuid::parse_str(&env.org).unwrap()).canonical();
+    let org_admin = env.idp.bearer("model-org-admin", Some("model-org-admin@example.com"), "paigasus", 3600);
+    let org_admin_prn = support::provision(&env.state, &org_admin).await;
+    support::seed_org_role(&env.state, &org_admin_prn, &org_prn, "org_admin").await;
+    let credential = uuid::Uuid::from_u128(5);
+    for (level, id) in &levels {
+        let (status, body) = send(&env.app, "GET", &format!("/v1/{level}/{id}/route-credentials/{credential}"), None, Some(&org_admin)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{level}: {body}");
+    }
+    // The order of the 404 is that of the scope routes.
+    for (level, want) in [("teams", StatusCode::NOT_FOUND), ("projects", StatusCode::NOT_FOUND), ("organizations", StatusCode::FORBIDDEN)] {
+        let uri = format!("/v1/{level}/{}/route-credentials/{credential}", uuid::Uuid::from_u128(5));
+        let (status, body) = send(&env.app, "GET", &uri, None, Some(&org_admin)).await;
+        assert_eq!(status, want, "{level}: {body}");
+    }
 }
 
 /// The `given` twin lists the grants of the models that a scope owns. Each grant list names its

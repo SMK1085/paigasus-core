@@ -17,7 +17,7 @@
 //
 // The vendor keys, models and grants are the stateful ModelService of
 // @paigasus/console-core/testing (SMA-1019). With `gatewayPublicKey`, the world also answers the
-// gateway's GetModelRoutes from that same state (model-routes.ts).
+// gateway's model route reads from that same state (model-routes.ts).
 //
 // PRNs are literal strings: @paigasus/console-core's prn-tenancy.ts imports server-only, which
 // throws under Playwright. NodeStatus and ApiKeyStatus come from @paigasus/sdk's guard-free
@@ -90,7 +90,7 @@ export type WorldOptions = {
    * one model E2E_MODEL that uses it. The playground project always sets it.
    */
   readonly seedModels?: boolean;
-  /** The public key of the gateway: with it, the world answers `models.getModelRoutes`. */
+  /** The public key of the gateway: with it, the world answers the model route reads. */
   readonly gatewayPublicKey?: Buffer;
 };
 

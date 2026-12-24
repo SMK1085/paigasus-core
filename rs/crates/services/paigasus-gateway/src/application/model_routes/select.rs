@@ -8,7 +8,7 @@
 //! - `not_configured`: the caller has no model with this name;
 //! - `disabled`: the model or its credential is disabled (404 or 403);
 //! - `protocol_mismatch`: the provider does not fit the endpoint;
-//! - `registry_unavailable`: the routes of the org could not be read.
+//! - `registry_unavailable`: the routes of the scope could not be read.
 //!
 //! A key scope that can call no model (root, another service) does no lookup and counts nothing.
 //! No label holds an org, a model name or a key.
@@ -71,24 +71,23 @@ fn count(outcome: &'static str) {
 /// # Errors
 ///
 /// - 403 [`GatewayError::ModelScopeInvalid`]: the key scope is root or another service.
-/// - 503 [`GatewayError::ModelRegistryUnavailable`]: the routes of the org cannot be read.
+/// - 503 [`GatewayError::ModelRegistryUnavailable`]: the routes of the scope cannot be read.
 /// - 404 [`GatewayError::ModelNotConfigured`]: no model of this name, or the model is disabled.
 /// - 400 [`GatewayError::ModelProtocolMismatch`]: the provider does not fit `family`.
 /// - 403 [`GatewayError::ModelCredentialDisabled`]: the credential is disabled.
 pub async fn select_route(cache: &ModelRouteCache, caller: &CallerContext, model: &str, family: EndpointFamily) -> Result<Selected, GatewayError> {
-    let Some((org, scope)) = caller_scope_of(&caller.scope_prn) else {
+    let Some(key) = caller_scope_of(&caller.scope_prn) else {
         return Err(GatewayError::ModelScopeInvalid);
     };
-    let view = match cache.org(org).await {
-        Ok(view) => view,
+    let routes = match cache.scope(key).await {
+        Ok(routes) => routes,
         Err(_) => {
             count("registry_unavailable");
             return Err(GatewayError::ModelRegistryUnavailable);
         }
     };
     let not_configured = GatewayError::ModelNotConfigured { model: ModelLabel::new(model) };
-    let resolved = view.for_caller(scope);
-    let Some(route) = resolved.get(model) else {
+    let Some(route) = routes.models.get(model) else {
         count("not_configured");
         return Err(not_configured);
     };
@@ -108,9 +107,9 @@ pub async fn select_route(cache: &ModelRouteCache, caller: &CallerContext, model
     count("hit");
     Ok(Selected {
         route: route.clone(),
-        org,
-        caller: scope,
-        sealed: view.routes.sealed.get(&route.credential.id).cloned(),
+        org: key.org,
+        caller: key.caller,
+        sealed: routes.sealed.get(&route.credential.id).cloned(),
     })
 }
 
@@ -121,13 +120,16 @@ mod tests {
 
     use chrono::Utc;
     use metrics_util::debugging::DebuggingRecorder;
-    use paigasus_iam_core::model_registry::{Grantee, OwnerScope, Prices, RouteCredential, RouteGrant, RouteModel, RouteSet};
+    use paigasus_iam_core::model_registry::{Grantee, OwnerScope, Prices, RouteCredential, RouteGrant, RouteModel, RouteSet, resolve};
+    use paigasus_proto::paigasus::iam::v1 as pb;
+    use prost::Message as _;
 
     use super::*;
+    use crate::adapters::model_source::iam::routes_from_response;
     use crate::application::model_routes::{ModelRouteSettings, NoopObserver};
     use crate::domain::Credential;
     use crate::domain::limits::SystemClock;
-    use crate::domain::model_routes::{ModelRouteSource, OrgRoutes, SourceError};
+    use crate::domain::model_routes::{ModelRouteSource, ResolvedRoute, ScopeKey, ScopeRoutes, SourceError};
     use crate::test_support::counter;
 
     const ORG: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000a1);
@@ -167,14 +169,14 @@ mod tests {
     /// The org has `fast` (openai), `claude` (anthropic), `off` (a disabled model), `keyless`
     /// (a disabled credential) and `shadowed` (granted to the team, which has a disabled
     /// `shadowed` of its own). The team has its own `fast`.
-    fn routes() -> OrgRoutes {
+    fn route_set() -> RouteSet {
         let org_fast = model("fast", OwnerScope::Org, CRED_ORG, RecordState::Active);
         let shadowed = model("shadowed", OwnerScope::Org, CRED_ORG, RecordState::Active);
         let grants = vec![RouteGrant {
             model_id: shadowed.id,
             grantee: Grantee::Team(TEAM),
         }];
-        let set = RouteSet {
+        RouteSet {
             org: ORG,
             credentials: vec![
                 cred(CRED_ORG, OwnerScope::Org, ModelProvider::OpenAi, RecordState::Active),
@@ -193,9 +195,24 @@ mod tests {
             ],
             grants,
             project_teams: HashMap::new(),
-        };
+        }
+    }
+
+    /// The answer of IAM for `caller`: the real `resolve`, and the blobs.
+    fn routes(caller: CallerScope) -> ScopeRoutes {
+        let set = route_set();
+        let models = resolve(&set, caller)
+            .into_iter()
+            .map(|(name, r)| {
+                let route = ResolvedRoute {
+                    model: r.model.clone(),
+                    credential: Arc::new(r.credential.clone()),
+                };
+                (name.to_owned(), route)
+            })
+            .collect();
         let sealed = HashMap::from([(CRED_ORG, SealedSecret::new(vec![1, 2, 3])), (CRED_TEAM, SealedSecret::new(vec![4, 5]))]);
-        OrgRoutes { set, sealed }
+        ScopeRoutes { models, sealed }
     }
 
     struct FakeSource {
@@ -204,8 +221,8 @@ mod tests {
 
     #[async_trait::async_trait]
     impl ModelRouteSource for FakeSource {
-        async fn routes(&self, _org: Uuid) -> Result<OrgRoutes, SourceError> {
-            if self.up { Ok(routes()) } else { Err(SourceError::Unavailable("down".to_owned())) }
+        async fn routes(&self, key: ScopeKey) -> Result<ScopeRoutes, SourceError> {
+            if self.up { Ok(routes(key.caller)) } else { Err(SourceError::Unavailable("down".to_owned())) }
         }
     }
 
@@ -339,6 +356,69 @@ mod tests {
         let got = select_route(&c, &user, "fast", EndpointFamily::OpenAi).await.expect("the org model");
         assert_eq!(got.caller, CallerScope::Org);
         assert_eq!(got.route.credential.id, CRED_ORG);
+    }
+
+    /// The checked-in answer of IAM for a project caller. The IAM test
+    /// `the_encoded_scope_routes_match_the_shared_fixture` pins its bytes.
+    const FIXTURE: &str = include_str!("../../../../../libs/paigasus-iam-core/src/model_registry/testdata/scope_model_routes.hex");
+
+    fn fixture() -> pb::GetScopeModelRoutesResponse {
+        let hex: String = FIXTURE.split_whitespace().collect();
+        let bytes: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("hex")).collect();
+        pb::GetScopeModelRoutesResponse::decode(bytes.as_slice()).expect("the fixture decodes")
+    }
+
+    struct FixtureSource;
+
+    #[async_trait::async_trait]
+    impl ModelRouteSource for FixtureSource {
+        async fn routes(&self, key: ScopeKey) -> Result<ScopeRoutes, SourceError> {
+            routes_from_response(key, fixture())
+        }
+    }
+
+    #[tokio::test]
+    async fn the_shared_iam_fixture_selects_as_before() {
+        let org = Uuid::from_u128(0x0a);
+        let team = Uuid::from_u128(0x31);
+        let project = Uuid::from_u128(0x41);
+        let cache = ModelRouteCache::new(Arc::new(FixtureSource), ModelRouteSettings::default(), Arc::new(SystemClock), Arc::new(NoopObserver));
+        let caller = key(&format!("prn:pgs:iam::{org}:project/{project}"));
+
+        let (got, n) = counted("hit", select_route(&cache, &caller, "hit", EndpointFamily::Anthropic)).await;
+        let got = got.expect("a route");
+        assert_eq!(n, 1);
+        assert_eq!((got.org, got.caller), (org, CallerScope::Project(project)));
+        assert_eq!(got.route.model.owner, OwnerScope::Org);
+        assert_eq!(got.route.credential.id, Uuid::from_u128(0xc1));
+        let prices = &got.route.model.prices;
+        assert_eq!(prices.input.as_ref().map(|p| p.as_str()), Some("3"));
+        assert_eq!(prices.output.as_ref().map(|p| p.as_str()), Some("15.5"));
+        assert_eq!((&prices.cache_read, &prices.cache_write), (&None, &None));
+        assert_eq!(got.sealed.as_ref().map(SealedSecret::as_bytes), Some(&[1u8, 2, 3, 0xc1][..]));
+
+        let (got, n) = counted("disabled", select_route(&cache, &caller, "off", EndpointFamily::Anthropic)).await;
+        assert_eq!(got.unwrap_err(), GatewayError::ModelNotConfigured { model: ModelLabel::new("off") });
+        assert_eq!(n, 1);
+        let routes = cache
+            .scope(ScopeKey {
+                org,
+                caller: CallerScope::Project(project),
+            })
+            .await
+            .expect("cached");
+        assert_eq!(routes.models["off"].model.owner, OwnerScope::Team(team), "the disabled team model stays and shadows");
+
+        let got = select_route(&cache, &caller, "cred-off", EndpointFamily::Anthropic).await;
+        assert_eq!(got.unwrap_err(), GatewayError::ModelCredentialDisabled);
+
+        let got = select_route(&cache, &caller, "shadowed", EndpointFamily::OpenAi).await.expect("a route");
+        assert_eq!(got.route.model.owner, OwnerScope::Project(project));
+        assert_eq!(got.route.model.id, Uuid::from_u128(0xa4));
+        assert_eq!(got.route.credential.id, Uuid::from_u128(0xc4));
+        assert_eq!(got.route.credential.generation, 2);
+        assert_eq!(got.route.credential.base_url.as_deref(), Some("https://llm.example.test"));
+        assert_eq!(got.sealed.as_ref().map(SealedSecret::as_bytes), Some(&[1u8, 2, 3, 0xc4][..]));
     }
 
     #[test]

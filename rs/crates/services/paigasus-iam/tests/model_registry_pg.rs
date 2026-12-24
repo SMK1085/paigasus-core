@@ -10,10 +10,12 @@ use chrono::Utc;
 use paigasus_iam::adapters::persistence::{Migrator, PgModelRegistryRepository, SeaOrmUnitOfWork};
 use paigasus_iam_core::UnitOfWork;
 use paigasus_iam_core::model_registry::{
-    CredentialRow, GrantFilter, GrantRow, GrantedModelRow, Grantee, ModelProvider, ModelRegistryRepository, ModelRow, OwnerScope, Prices, RecordState, SourceKind, parse_price,
+    CallerScope, CredentialRow, GrantFilter, GrantRow, GrantedModelRow, Grantee, ModelProvider, ModelRegistryRepository, ModelRow, OwnerScope, Prices, RecordState, RouteSet, SealedBlobs, SourceKind,
+    parse_price, resolve,
 };
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, RuntimeErr, Statement};
 use sea_orm_migration::MigratorTrait;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -794,6 +796,342 @@ async fn route_set_keeps_a_team_model_granted_to_a_project_and_drops_a_grant_to_
     assert_eq!(set.grants[0].model_id, id(0xa2));
 }
 
+/// The callers that `seed_scopes` builds: the org, both teams and all three projects.
+const CALLERS: [CallerScope; 6] = [
+    CallerScope::Org,
+    CallerScope::Team(Uuid::from_u128(0x31)),
+    CallerScope::Team(Uuid::from_u128(0x32)),
+    CallerScope::Project(Uuid::from_u128(0x41)),
+    CallerScope::Project(Uuid::from_u128(0x42)),
+    CallerScope::Project(Uuid::from_u128(0x43)),
+];
+
+/// Teams 0x31 and 0x32. Projects 0x41 and 0x43 are in team 0x31, project 0x42 is in team 0x32.
+/// Each owner has one active credential. The org has one more, disabled credential (0xc2), and
+/// project 0x41 has one that no model uses (0xc8).
+async fn seed_scopes(db: &DatabaseConnection, repo: &PgModelRegistryRepository) {
+    seed_tenancy(db).await;
+    for (p, team, slug) in [(0x42u32, TEAM2, "p2"), (0x43, TEAM, "p3")] {
+        let p = uid(p);
+        ok(
+            db,
+            &format!(
+                r#"INSERT INTO "project" (id, team_id, org_id, prn, slug, name, status, created_at, updated_at)
+                   VALUES ('{p}', '{team}', '{ORG}', 'prn:pgs:iam:::project/{p}', '{slug}', '{slug}', 'active', now(), now())"#
+            ),
+        )
+        .await;
+    }
+    let team = OwnerScope::Team(id(0x31));
+    let team2 = OwnerScope::Team(id(0x32));
+    let project = |n: u32| OwnerScope::Project(id(n));
+    for (n, owner, name, state) in [
+        (0xc1, OwnerScope::Org, "main", RecordState::Active),
+        (0xc2, OwnerScope::Org, "off", RecordState::Disabled),
+        (0xc3, team, "core-key", RecordState::Active),
+        (0xc4, team2, "ops-key", RecordState::Active),
+        (0xc5, project(0x41), "p1-key", RecordState::Active),
+        (0xc6, project(0x42), "p2-key", RecordState::Active),
+        (0xc7, project(0x43), "p3-key", RecordState::Active),
+        (0xc8, project(0x41), "unused", RecordState::Active),
+    ] {
+        put_credential(db, repo, &cred_row(n, owner, name, state)).await;
+    }
+    for (n, owner, name, credential, state) in [
+        (0xa1, OwnerScope::Org, "shared", 0xc1, RecordState::Active),
+        (0xa2, OwnerScope::Org, "ungranted", 0xc1, RecordState::Active),
+        (0xa3, OwnerScope::Org, "off-key", 0xc2, RecordState::Active),
+        (0xa4, team, "core-granted", 0xc3, RecordState::Active),
+        (0xa5, team, "core-own", 0xc3, RecordState::Active),
+        // A model of another team that project 0x41 has a grant for.
+        (0xa6, team2, "ops-model", 0xc4, RecordState::Active),
+        (0xa7, project(0x41), "shared", 0xc5, RecordState::Disabled),
+        (0xa8, project(0x42), "p2-model", 0xc6, RecordState::Active),
+        (0xa9, project(0x43), "p3-model", 0xc7, RecordState::Active),
+    ] {
+        put_model(db, repo, &model_row(n, owner, name, credential, state)).await;
+    }
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    let tx = uow.begin().await.unwrap();
+    for (n, model, grantee) in [
+        (0xb1, 0xa1, Grantee::Team(id(0x31))),
+        (0xb2, 0xa1, Grantee::Project(id(0x41))),
+        (0xb3, 0xa3, Grantee::Project(id(0x41))),
+        (0xb4, 0xa4, Grantee::Project(id(0x41))),
+        (0xb5, 0xa6, Grantee::Project(id(0x41))),
+    ] {
+        let grant = GrantRow {
+            id: id(n),
+            org: org_id(),
+            model_id: id(model),
+            grantee,
+            created_at: Utc::now(),
+            created_by: "u".to_string(),
+        };
+        assert!(repo.insert_grant_in(&*tx, &grant).await.unwrap());
+    }
+    tx.commit().await.unwrap();
+}
+
+fn sorted(ids: impl Iterator<Item = Uuid>) -> Vec<Uuid> {
+    let mut out: Vec<Uuid> = ids.collect();
+    out.sort();
+    out
+}
+
+fn ids(n: &[u32]) -> Vec<Uuid> {
+    n.iter().map(|n| id(*n)).collect()
+}
+
+fn model_ids(set: &RouteSet) -> Vec<Uuid> {
+    sorted(set.models.iter().map(|m| m.id))
+}
+
+async fn scoped(repo: &PgModelRegistryRepository, org: Uuid, caller: CallerScope) -> (RouteSet, HashMap<Uuid, Vec<u8>>) {
+    repo.scope_route_set(org, caller, SealedBlobs::Include).await.unwrap()
+}
+
+fn empty_set(org: Uuid) -> RouteSet {
+    RouteSet {
+        org,
+        credentials: vec![],
+        models: vec![],
+        grants: vec![],
+        project_teams: HashMap::new(),
+    }
+}
+
+#[tokio::test]
+async fn scope_route_set_reads_only_the_rows_of_the_caller() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let repo = PgModelRegistryRepository::new(db.clone());
+    seed_scopes(&db, &repo).await;
+
+    // (models, grants as (model, grantee), credentials, blobs, project_teams)
+    type Expected<'a> = (&'a [u32], Vec<(u32, Grantee)>, &'a [u32], &'a [u32], &'a [(u32, u32)]);
+    let to_team = Grantee::Team(id(0x31));
+    let to_project = Grantee::Project(id(0x41));
+    let expected: [Expected; 6] = [
+        (&[0xa1, 0xa2, 0xa3], vec![], &[0xc1, 0xc2], &[0xc1], &[]),
+        (&[0xa1, 0xa4, 0xa5], vec![(0xa1, to_team)], &[0xc1, 0xc3], &[0xc1, 0xc3], &[]),
+        (&[0xa6], vec![], &[0xc4], &[0xc4], &[]),
+        (
+            &[0xa1, 0xa3, 0xa4, 0xa7],
+            vec![(0xa1, to_project), (0xa3, to_project), (0xa4, to_project)],
+            &[0xc1, 0xc2, 0xc3, 0xc5],
+            &[0xc1, 0xc3, 0xc5],
+            &[(0x41, 0x31)],
+        ),
+        (&[0xa8], vec![], &[0xc6], &[0xc6], &[(0x42, 0x32)]),
+        (&[0xa9], vec![], &[0xc7], &[0xc7], &[(0x43, 0x31)]),
+    ];
+    for (caller, (models, grants, credentials, blob_ids, project_teams)) in CALLERS.into_iter().zip(expected) {
+        let (set, blobs) = scoped(&repo, org_id(), caller).await;
+        assert_eq!(set.org, org_id(), "{caller:?}");
+        assert_eq!(model_ids(&set), ids(models), "models of {caller:?}");
+        let got: HashSet<(Uuid, Grantee)> = set.grants.iter().map(|g| (g.model_id, g.grantee)).collect();
+        assert_eq!(got, grants.iter().map(|(m, g)| (id(*m), *g)).collect(), "grants of {caller:?}");
+        assert_eq!(set.grants.len(), grants.len(), "grants of {caller:?}");
+        assert_eq!(sorted(set.credentials.iter().map(|c| c.id)), ids(credentials), "credentials of {caller:?}");
+        assert_eq!(sorted(blobs.keys().copied()), ids(blob_ids), "blobs of {caller:?}");
+        let teams: HashMap<Uuid, Uuid> = project_teams.iter().map(|(p, t)| (id(*p), id(*t))).collect();
+        assert_eq!(set.project_teams, teams, "project_teams of {caller:?}");
+    }
+}
+
+/// `(name, model, credential, model state, credential state, blob)` of each resolved model.
+type ResolvedRow = (String, Uuid, Uuid, RecordState, RecordState, Option<Vec<u8>>);
+
+fn resolved(set: &RouteSet, blobs: &HashMap<Uuid, Vec<u8>>, caller: CallerScope) -> Vec<ResolvedRow> {
+    resolve(set, caller)
+        .into_iter()
+        .map(|(name, r)| (name.to_string(), r.model.id, r.credential.id, r.model.state, r.credential.state, blobs.get(&r.credential.id).cloned()))
+        .collect()
+}
+
+#[tokio::test]
+async fn scope_route_set_resolves_as_the_full_route_set() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let repo = PgModelRegistryRepository::new(db.clone());
+    seed_scopes(&db, &repo).await;
+    let (full, full_blobs) = repo.route_set(org_id()).await.unwrap();
+    for caller in CALLERS {
+        let (set, blobs) = scoped(&repo, org_id(), caller).await;
+        let want = resolved(&full, &full_blobs, caller);
+        assert!(!want.is_empty(), "{caller:?}");
+        assert_eq!(resolved(&set, &blobs, caller), want, "{caller:?}");
+    }
+}
+
+#[tokio::test]
+async fn scope_route_set_is_empty_for_a_scope_that_is_not_live() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let repo = PgModelRegistryRepository::new(db.clone());
+    seed_scopes(&db, &repo).await;
+    let other_org = Uuid::from_u128(2);
+    for (org, caller) in [
+        (org_id(), CallerScope::Team(id(0x99))),
+        (org_id(), CallerScope::Project(id(0x99))),
+        (other_org, CallerScope::Org),
+        (other_org, CallerScope::Team(id(0x31))),
+        (other_org, CallerScope::Project(id(0x41))),
+    ] {
+        assert_eq!(scoped(&repo, org, caller).await, (empty_set(org), HashMap::new()), "{org} {caller:?}");
+    }
+
+    let cases: [(String, &[CallerScope]); 3] = [
+        (format!(r#"UPDATE "project" SET status = 'archived' WHERE id = '{}'"#, uid(0x43)), &[CALLERS[5]]),
+        // Team 0x32 and project 0x42 in it. The status of the project stays active.
+        (format!(r#"UPDATE "team" SET status = 'archived' WHERE id = '{TEAM2}'"#), &[CALLERS[2], CALLERS[4]]),
+        (format!(r#"UPDATE "organization" SET status = 'archived' WHERE id = '{ORG}'"#), &[CALLERS[0], CALLERS[1], CALLERS[3]]),
+    ];
+    for (sql, callers) in cases {
+        for caller in callers {
+            assert!(!scoped(&repo, org_id(), *caller).await.0.models.is_empty(), "before the archive: {caller:?}");
+        }
+        ok(&db, &sql).await;
+        for caller in callers {
+            assert_eq!(scoped(&repo, org_id(), *caller).await, (empty_set(org_id()), HashMap::new()), "{caller:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn scope_route_set_follows_a_project_to_its_new_team() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let repo = PgModelRegistryRepository::new(db.clone());
+    seed_scopes(&db, &repo).await;
+    let caller = CallerScope::Project(id(0x41));
+    assert_eq!(model_ids(&scoped(&repo, org_id(), caller).await.0), ids(&[0xa1, 0xa3, 0xa4, 0xa7]));
+
+    ok(&db, &format!(r#"UPDATE "project" SET team_id = '{TEAM2}' WHERE id = '{PROJECT}'"#)).await;
+    let (set, _) = scoped(&repo, org_id(), caller).await;
+    assert_eq!(model_ids(&set), ids(&[0xa1, 0xa3, 0xa6, 0xa7]));
+    assert_eq!(set.project_teams, HashMap::from([(id(0x41), id(0x32))]));
+}
+
+#[tokio::test]
+async fn scope_route_set_omits_blobs_on_request() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let repo = PgModelRegistryRepository::new(db.clone());
+    seed_scopes(&db, &repo).await;
+    for caller in CALLERS {
+        let (with, blobs) = scoped(&repo, org_id(), caller).await;
+        let (without, none) = repo.scope_route_set(org_id(), caller, SealedBlobs::Omit).await.unwrap();
+        assert!(!blobs.is_empty() && none.is_empty(), "{caller:?}");
+        assert_eq!(without, with, "{caller:?}");
+    }
+}
+
+/// A second active organization 0x02, with team 0x33 and project 0x44. It has one org credential
+/// (0xd1) and one org model (0xe1) with the name `shared`. The team and the project have a grant.
+async fn seed_second_org(db: &DatabaseConnection, repo: &PgModelRegistryRepository) {
+    let (org, team, project) = (uid(0x02), uid(0x33), uid(0x44));
+    ok(
+        db,
+        &format!(
+            r#"INSERT INTO "organization" (id, prn, slug, name, status, created_at, updated_at)
+               VALUES ('{org}', 'prn:pgs:iam:::organization/{org}', 'globex', 'Globex', 'active', now(), now())"#
+        ),
+    )
+    .await;
+    ok(
+        db,
+        &format!(
+            r#"INSERT INTO "team" (id, org_id, prn, slug, name, status, created_at, updated_at)
+               VALUES ('{team}', '{org}', 'prn:pgs:iam:::team/{team}', 'core', 'Core', 'active', now(), now())"#
+        ),
+    )
+    .await;
+    ok(
+        db,
+        &format!(
+            r#"INSERT INTO "project" (id, team_id, org_id, prn, slug, name, status, created_at, updated_at)
+               VALUES ('{project}', '{team}', '{org}', 'prn:pgs:iam:::project/{project}', 'svc', 'Svc', 'active', now(), now())"#
+        ),
+    )
+    .await;
+    let org = id(0x02);
+    let credential = CredentialRow {
+        org,
+        ..cred_row(0xd1, OwnerScope::Org, "main", RecordState::Active)
+    };
+    put_credential(db, repo, &credential).await;
+    let model = ModelRow {
+        org,
+        ..model_row(0xe1, OwnerScope::Org, "shared", 0xd1, RecordState::Active)
+    };
+    put_model(db, repo, &model).await;
+    let uow = SeaOrmUnitOfWork::new(db.clone());
+    let tx = uow.begin().await.unwrap();
+    for (n, grantee) in [(0xf1, Grantee::Team(id(0x33))), (0xf2, Grantee::Project(id(0x44)))] {
+        let grant = GrantRow {
+            id: id(n),
+            org,
+            model_id: id(0xe1),
+            grantee,
+            created_at: Utc::now(),
+            created_by: "u".to_string(),
+        };
+        assert!(repo.insert_grant_in(&*tx, &grant).await.unwrap());
+    }
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn scope_route_set_reads_only_the_rows_of_the_organization() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let repo = PgModelRegistryRepository::new(db.clone());
+    seed_scopes(&db, &repo).await;
+    seed_second_org(&db, &repo).await;
+    let second = id(0x02);
+    for (org, models, credentials, blob_ids) in [(org_id(), &[0xa1, 0xa2, 0xa3][..], &[0xc1, 0xc2][..], &[0xc1][..]), (second, &[0xe1][..], &[0xd1][..], &[0xd1][..])] {
+        let (set, blobs) = scoped(&repo, org, CallerScope::Org).await;
+        assert_eq!(model_ids(&set), ids(models), "models of {org}");
+        assert_eq!(sorted(set.credentials.iter().map(|c| c.id)), ids(credentials), "credentials of {org}");
+        assert_eq!(sorted(blobs.keys().copied()), ids(blob_ids), "blobs of {org}");
+    }
+    // A team or a project of the second organization, with the id of the first organization.
+    for caller in [CallerScope::Team(id(0x33)), CallerScope::Project(id(0x44))] {
+        assert_eq!(model_ids(&scoped(&repo, second, caller).await.0), ids(&[0xe1]), "control: {caller:?}");
+        assert_eq!(scoped(&repo, org_id(), caller).await, (empty_set(org_id()), HashMap::new()), "{caller:?}");
+    }
+}
+
+/// `[model_grant_team_idx, model_grant_project_idx]`: true when the index exists.
+async fn grantee_indexes(db: &DatabaseConnection) -> [bool; 2] {
+    let mut out = [false; 2];
+    for (i, name) in ["model_grant_team_idx", "model_grant_project_idx"].into_iter().enumerate() {
+        let stmt = Statement::from_sql_and_values(DbBackend::Postgres, "SELECT 1 AS one FROM pg_indexes WHERE tablename = 'model_grant' AND indexname = $1", [name.into()]);
+        out[i] = db.query_one_raw(stmt).await.unwrap().is_some();
+    }
+    out
+}
+
+#[tokio::test]
+async fn the_migration_creates_and_drops_the_two_grantee_indexes() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    assert_eq!(grantee_indexes(&db).await, [true; 2]);
+    Migrator::down(&db, Some(support::steps_down_to("m0024_model_registry"))).await.expect("m0025 down");
+    assert_eq!(grantee_indexes(&db).await, [false; 2]);
+    Migrator::up(&db, None).await.expect("m0025 up again");
+    assert_eq!(grantee_indexes(&db).await, [true; 2]);
+}
+
 /// Allows every action. The registry tests below check the commit, not the policy.
 struct AllowAllAuthorizer;
 
@@ -884,4 +1222,93 @@ async fn a_put_and_a_delete_commit_the_row_the_audit_entry_and_the_event() {
         0,
         "the audit detail holds no secret and no hint"
     );
+}
+
+/// The id of the credential that `route_credential` finds, and whether it has a blob.
+async fn owned(repo: &PgModelRegistryRepository, org: Uuid, owner: OwnerScope, credential: u32) -> Option<(Uuid, OwnerScope, bool)> {
+    let found = repo.route_credential(org, owner, id(credential)).await.unwrap();
+    found.map(|(c, blob)| (c.id, c.owner, blob.is_some()))
+}
+
+#[tokio::test]
+async fn route_credential_finds_only_a_credential_that_the_scope_owns() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let repo = PgModelRegistryRepository::new(db.clone());
+    seed_scopes(&db, &repo).await;
+    seed_second_org(&db, &repo).await;
+    let (team, team2) = (OwnerScope::Team(id(0x31)), OwnerScope::Team(id(0x32)));
+    let project = |n| OwnerScope::Project(id(n));
+    let second = id(0x02);
+
+    // Each level finds its own credential. 0xc8 has no model. 0xc2 is disabled and has no blob.
+    for (org, owner, credential, blob) in [
+        (org_id(), OwnerScope::Org, 0xc1, true),
+        (org_id(), OwnerScope::Org, 0xc2, false),
+        (org_id(), team, 0xc3, true),
+        (org_id(), project(0x41), 0xc5, true),
+        (org_id(), project(0x41), 0xc8, true),
+        (second, OwnerScope::Org, 0xd1, true),
+    ] {
+        assert_eq!(owned(&repo, org, owner, credential).await, Some((id(credential), owner, blob)), "{owner:?} {credential:x}");
+    }
+    let (found, _) = repo.route_credential(org_id(), OwnerScope::Org, id(0xc1)).await.unwrap().expect("found");
+    let listed = scoped(&repo, org_id(), CallerScope::Org).await.0.credentials;
+    assert_eq!(Some(&found), listed.iter().find(|c| c.id == id(0xc1)), "the same record as the scope read");
+
+    // Another owner of the same organization, another organization and an unknown id.
+    for (org, owner, credential) in [
+        (org_id(), OwnerScope::Org, 0xc3),
+        (org_id(), OwnerScope::Org, 0xc5),
+        (org_id(), team, 0xc1),
+        (org_id(), team, 0xc4),
+        (org_id(), team, 0xc5),
+        (org_id(), team2, 0xc3),
+        (org_id(), project(0x41), 0xc1),
+        (org_id(), project(0x41), 0xc3),
+        (org_id(), project(0x42), 0xc5),
+        (second, OwnerScope::Org, 0xc1),
+        (org_id(), OwnerScope::Org, 0xd1),
+        (second, team, 0xc3),
+        (second, project(0x41), 0xc5),
+        (org_id(), OwnerScope::Org, 0x99),
+        (org_id(), team, 0x99),
+        (org_id(), project(0x41), 0x99),
+    ] {
+        assert_eq!(owned(&repo, org, owner, credential).await, None, "{org} {owner:?} {credential:x}");
+    }
+}
+
+#[tokio::test]
+async fn route_credential_finds_nothing_in_a_scope_that_is_not_live() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let repo = PgModelRegistryRepository::new(db.clone());
+    seed_scopes(&db, &repo).await;
+    let cases = [
+        (
+            format!(r#"UPDATE "project" SET status = 'archived' WHERE id = '{}'"#, uid(0x43)),
+            vec![(OwnerScope::Project(id(0x43)), 0xc7)],
+        ),
+        // Team 0x32 and project 0x42 in it. The status of the project stays active.
+        (
+            format!(r#"UPDATE "team" SET status = 'archived' WHERE id = '{TEAM2}'"#),
+            vec![(OwnerScope::Team(id(0x32)), 0xc4), (OwnerScope::Project(id(0x42)), 0xc6)],
+        ),
+        (
+            format!(r#"UPDATE "organization" SET status = 'archived' WHERE id = '{ORG}'"#),
+            vec![(OwnerScope::Org, 0xc1), (OwnerScope::Team(id(0x31)), 0xc3), (OwnerScope::Project(id(0x41)), 0xc5)],
+        ),
+    ];
+    for (sql, owners) in cases {
+        for (owner, credential) in &owners {
+            assert!(owned(&repo, org_id(), *owner, *credential).await.is_some(), "before the archive: {owner:?}");
+        }
+        ok(&db, &sql).await;
+        for (owner, credential) in &owners {
+            assert_eq!(owned(&repo, org_id(), *owner, *credential).await, None, "{owner:?}");
+        }
+    }
 }

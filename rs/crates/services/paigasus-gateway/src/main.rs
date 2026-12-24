@@ -215,7 +215,10 @@ async fn serve() -> anyhow::Result<()> {
     // SMA-986: one IAM source of the model routes. The cache reads it, and so does the vendor key
     // test (SMA-995), which does not use the cache.
     let model_source = runtime::build_model_source(&config)?;
-    let model_routes = runtime::build_model_routes(Arc::clone(&model_source), Arc::clone(&secrets) as Arc<dyn ModelRouteObserver>);
+    let model_routes = runtime::build_model_routes(
+        Arc::clone(&model_source) as Arc<dyn paigasus_gateway::domain::model_routes::ModelRouteSource>,
+        Arc::clone(&secrets) as Arc<dyn ModelRouteObserver>,
+    );
     let credential_test = runtime::build_credential_test(Arc::clone(&iam), model_source, Arc::clone(&secrets), Arc::clone(&clients));
     let state = AppState {
         decision_trace,

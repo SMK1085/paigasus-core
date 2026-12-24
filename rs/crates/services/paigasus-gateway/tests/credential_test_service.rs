@@ -4,7 +4,7 @@
 //! of the steps (scope, `ManageModels`, list, state, slot, load, find, open, probe), the outcome
 //! table, the slots, the metric and the log line. No test calls the internet or sleeps.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,8 +15,8 @@ use paigasus_gateway::adapters::iam::client::CredentialSummary;
 use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError, IamHealth};
 use paigasus_gateway::application::credential_test::{CredentialOpener, CredentialTest, Outcome, Person, ProbeResult, TestLimits, TestReport, TestRequest, VendorProbe, prime_credential_test_metrics};
 use paigasus_gateway::application::model_routes::{ResolveError, UpstreamKey};
-use paigasus_gateway::domain::model_routes::{ModelRouteSource, OrgRoutes, SealedSecret, SourceError};
-use paigasus_iam_core::model_registry::{ModelProvider, OwnerScope, RecordState, RouteCredential, RouteSet};
+use paigasus_gateway::domain::model_routes::{CredentialSource, ScopeKey, SealedSecret, SourceError, StoredCredential, caller_scope_of};
+use paigasus_iam_core::model_registry::{ModelProvider, OwnerScope, RecordState, RouteCredential};
 use paigasus_logging::test_support::capture_logs;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
 use tokio::sync::Semaphore;
@@ -97,44 +97,42 @@ impl Iam for FakeIam {
 }
 
 enum Load {
-    /// These credentials, each with a sealed blob.
+    /// The first of these credentials, with a sealed blob. The fake does not check the id or the
+    /// owner, so a test can give the use case a wrong one.
     Serve(Vec<RouteCredential>),
-    /// The credentials with no blob.
+    /// The first credential with no blob.
     NoBlob(Vec<RouteCredential>),
     Fail,
     Decode,
+    Unsupported,
     Hang,
 }
 
 struct FakeSource {
     load: Mutex<Load>,
-    orgs: Mutex<Vec<Uuid>>,
+    /// The `(scope, credential id)` of each load.
+    loads: Mutex<Vec<(ScopeKey, Uuid)>>,
 }
 
 #[async_trait]
-impl ModelRouteSource for FakeSource {
-    async fn routes(&self, org: Uuid) -> Result<OrgRoutes, SourceError> {
-        self.orgs.lock().unwrap().push(org);
+impl CredentialSource for FakeSource {
+    async fn credential(&self, scope: ScopeKey, id: Uuid) -> Result<Option<StoredCredential>, SourceError> {
+        self.loads.lock().unwrap().push((scope, id));
         let (credentials, blobs) = match &*self.load.lock().unwrap() {
             Load::Serve(c) => (c.clone(), true),
             Load::NoBlob(c) => (c.clone(), false),
             Load::Fail => return Err(SourceError::Unavailable("scripted".into())),
             Load::Decode => return Err(SourceError::Decode("scripted".into())),
+            Load::Unsupported => return Err(SourceError::Unsupported),
             Load::Hang => (Vec::new(), false),
         };
         if matches!(*self.load.lock().unwrap(), Load::Hang) {
             std::future::pending::<()>().await;
         }
-        let sealed: HashMap<Uuid, SealedSecret> = credentials.iter().filter(|_| blobs).map(|c| (c.id, SealedSecret::new(b"blob".to_vec()))).collect();
-        let set = RouteSet {
-            org,
-            credentials,
-            // No model uses a key here: the test of a key does not need one.
-            models: Vec::new(),
-            grants: Vec::new(),
-            project_teams: HashMap::new(),
-        };
-        Ok(OrgRoutes { set, sealed })
+        Ok(credentials.into_iter().next().map(|credential| StoredCredential {
+            credential,
+            sealed: blobs.then(|| SealedSecret::new(b"blob".to_vec())),
+        }))
     }
 }
 
@@ -200,7 +198,7 @@ impl Fakes {
             }),
             source: Arc::new(FakeSource {
                 load: Mutex::new(Load::Serve(vec![credential()])),
-                orgs: Mutex::default(),
+                loads: Mutex::default(),
             }),
             opener: Arc::default(),
             probe: Arc::new(FakeProbe {
@@ -225,7 +223,7 @@ impl Fakes {
 
     /// `(loads, opens, probes)`.
     fn counts(&self) -> (usize, usize, usize) {
-        (self.source.orgs.lock().unwrap().len(), self.opener.opens.lock().unwrap().len(), self.probe.calls.lock().unwrap().len())
+        (self.source.loads.lock().unwrap().len(), self.opener.opens.lock().unwrap().len(), self.probe.calls.lock().unwrap().len())
     }
 }
 
@@ -265,7 +263,7 @@ async fn a_test_asks_iam_then_loads_opens_and_probes() {
     );
     assert_eq!(*fakes.iam.asked.lock().unwrap(), [(PRINCIPAL.to_owned(), "ManageModels".to_owned(), team_prn(ORG))]);
     assert_eq!(*fakes.iam.lists.lock().unwrap(), [team_prn(ORG)]);
-    assert_eq!(*fakes.source.orgs.lock().unwrap(), [ORG]);
+    assert_eq!(*fakes.source.loads.lock().unwrap(), [(caller_scope_of(&team_prn(ORG)).unwrap(), CRED)]);
     assert_eq!(*fakes.opener.opens.lock().unwrap(), [(ORG, 3)]);
     assert_eq!(
         *fakes.probe.calls.lock().unwrap(),
@@ -510,13 +508,6 @@ async fn a_key_that_was_disabled_between_the_list_and_the_load_is_refused() {
     assert_eq!(fakes.counts(), (1, 0, 0));
 }
 
-/// `FakeSource` gives a route set with no model.
-#[tokio::test]
-async fn a_key_that_no_model_uses_is_tested() {
-    let fakes = Fakes::new();
-    assert_eq!(run(&fakes.service()).await.expect("a report").outcome, Outcome::Answered);
-}
-
 #[tokio::test]
 async fn an_organization_and_a_project_key_are_tested() {
     for (scope, owner) in [(org_prn(ORG), OwnerScope::Org), (format!("prn:pgs:iam::{ORG}:project/{PROJECT}"), OwnerScope::Project(PROJECT))] {
@@ -524,7 +515,7 @@ async fn an_organization_and_a_project_key_are_tested() {
         *fakes.source.load.lock().unwrap() = Load::Serve(vec![RouteCredential { owner, ..credential() }]);
         let report = fakes.service().run(&person(), request(&scope)).await.expect("a report");
         assert_eq!(report.outcome, Outcome::Answered, "{scope}");
-        assert_eq!(*fakes.source.orgs.lock().unwrap(), [ORG]);
+        assert_eq!(*fakes.source.loads.lock().unwrap(), [(caller_scope_of(&scope).unwrap(), CRED)]);
     }
 }
 
@@ -753,16 +744,44 @@ async fn the_cause_of_a_failed_load_names_the_kind() {
     let (logs, _guard) = capture_logs();
     let fakes = Fakes::new();
     let svc = fakes.service();
-    for load in [Load::Fail, Load::Decode, Load::Hang] {
+    for load in [Load::Fail, Load::Decode, Load::Hang, Load::Unsupported] {
         *fakes.source.load.lock().unwrap() = load;
         assert_err(run(&svc).await, GatewayError::ModelRegistryUnavailable);
     }
     let text = logs.text();
     let lines = run_lines(&text);
-    assert_eq!(lines.len(), 3, "{text}");
-    for (line, cause) in lines.iter().zip(["load_unavailable", "load_decode", "load_timeout"]) {
+    assert_eq!(lines.len(), 4, "{text}");
+    for (line, cause) in lines.iter().zip(["load_unavailable", "load_decode", "load_timeout", "load_unsupported"]) {
         // The key was listed, so its generation is known with no load.
         assert_fields(line, &[&format!("cause=\"{cause}\""), "generation=3"]);
+    }
+}
+
+/// Each way in which the loaded key stops the run has its own word in the log.
+#[tokio::test]
+async fn a_loaded_key_that_cannot_be_tested_has_a_fixed_cause_in_the_log() {
+    let (logs, _guard) = capture_logs();
+    // The load, the listed generation and the word.
+    let cases = [
+        (Load::Serve(Vec::new()), 3, "key_absent"),
+        (Load::Serve(vec![credential()]), 4, "lower_generation"),
+        (Load::NoBlob(vec![credential()]), 3, "no_sealed_key"),
+        (Load::Unsupported, 3, "load_unsupported"),
+    ];
+    let mut causes = Vec::new();
+    for (load, listed, cause) in cases {
+        let fakes = Fakes::new();
+        *fakes.iam.listed.lock().unwrap() = Ok(vec![summary(RecordState::Active, listed)]);
+        *fakes.source.load.lock().unwrap() = load;
+        assert_err(run(&fakes.service()).await, GatewayError::ModelRegistryUnavailable);
+        assert_eq!(fakes.counts(), (1, 0, 0), "{cause}");
+        causes.push(cause);
+    }
+    let text = logs.text();
+    let lines = run_lines(&text);
+    assert_eq!(lines.len(), causes.len(), "{text}");
+    for (line, cause) in lines.iter().zip(causes) {
+        assert_fields(line, &["outcome=\"model-registry-unavailable\"", &format!("cause=\"{cause}\"")]);
     }
 }
 

@@ -2,9 +2,12 @@
 //
 // The model routes that the REAL gateway reads (SMA-986, SMA-1019). The gateway sends a chat call
 // only to a model of the caller's organization, and it reads the vendor key from a sealed blob that
-// IAM sends in `GetModelRoutes`. The fake IAM is not IAM, so this file does what IAM does: it reads
-// the vendor keys, models and grants of the model world (@paigasus/console-core/testing's
-// modelWorldHandlers), and it seals each active key to the gateway's public key.
+// IAM sends. The fake IAM is not IAM, so this file does what IAM does: it reads the vendor keys,
+// models and grants of the model world (@paigasus/console-core/testing's modelWorldHandlers), it
+// resolves the models of one caller scope, and it seals each active key to the gateway's public key.
+//
+// The gateway reads the routes of a chat call with `GetScopeModelRoutes` (SMA-1014). Its test of a
+// stored vendor key (SMA-995) reads the key with `GetRouteCredential` (SMA-1014).
 //
 // The seal is RFC 9180 HPKE in base mode with DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and
 // AES-256-GCM, the suite of `paigasus-model-seal`. The blob and the AAD copy
@@ -180,7 +183,14 @@ export type RouteNodes = {
 };
 
 type Timestamp = { readonly seconds: bigint; readonly nanos: number };
-type ListedCredential = { readonly id: string; readonly scopePrn: string; readonly provider: ModelProvider; readonly baseUrl?: string; readonly state: ModelState; readonly generation: bigint };
+type ListedCredential = {
+  readonly id: string;
+  readonly scopePrn: string;
+  readonly provider: ModelProvider;
+  readonly baseUrl?: string;
+  readonly state: ModelState;
+  readonly generation: bigint;
+};
 type ListedModel = {
   readonly id: string;
   readonly scopePrn: string;
@@ -193,7 +203,7 @@ type ListedModel = {
   readonly maxOutputTokens: number;
   readonly contextWindowTokens: number;
 };
-type ListedGrant = { readonly modelId: string; readonly granteePrn: string };
+type ListedGrant = { readonly modelId: string };
 
 const idOf = (prn: string): string => prn.slice(prn.lastIndexOf('/') + 1);
 
@@ -204,57 +214,94 @@ function aadScope(prn: string): AadScope {
 }
 
 /**
- * The `models.getModelRoutes` handler over a model world, as IAM's `route_set` gives it: each record
- * whose node is not archived, the project parents, and a sealed key for each ACTIVE credential only.
- * `world` must be the handlers that modelWorldHandlers() returned, not ones that a test replaced:
- * a test that denies a person's read must not change what the gateway reads.
+ * The model route handlers over a model world.
+ *
+ * `models.getScopeModelRoutes` gives what IAM gives for one caller scope: the models of
+ * `resolve()` (paigasus-iam-core), sorted by name, and only the credentials that these models use.
+ * A disabled model or credential stays in the answer. The answer has no grants and no project
+ * parents. A scope that is not live gives an empty answer.
+ *
+ * `models.getRouteCredential` is the read of the key test: the credential with this id that the
+ * scope itself owns. An unknown id, another owner and a scope that is not live give NOT_FOUND.
+ *
+ * Each answer has a sealed key for each ACTIVE credential only. No handler checks the caller: IAM
+ * permits these calls only to the service identity of the gateway. A request for another
+ * organization is refused. `world` must be the handlers that modelWorldHandlers() returned, not
+ * ones that a test replaced: a test that denies a person's read must not change what the gateway
+ * reads.
  */
 export function modelRouteHandlers(world: FakeIamHandlers & { readonly secrets: ReadonlyMap<string, string> }, nodes: RouteNodes, gatewayPublicKey: Buffer): FakeIamHandlers {
   // The world's handlers are synchronous and take no context.
   const call = <T>(method: FakeIamMethod, request: unknown): T => (world[method] as unknown as (request: unknown) => T)(request);
   const orgId = idOf(nodes.orgPrn);
+  const liveTeams = () => nodes.teams.filter((team) => team.archived !== true);
+  const liveProjects = () => nodes.projects.filter((project) => project.archived !== true && liveTeams().some((team) => team.prn === project.teamPrn));
+  const credentialsOf = (scopePrn: string): ListedCredential[] => call<{ credentials: ListedCredential[] }>('models.listModelCredentials', { scopePrn }).credentials;
+  const modelsOf = (scopePrn: string): ListedModel[] => call<{ models: ListedModel[] }>('models.listModels', { scopePrn }).models;
+
+  /** The credential as a route answer holds it, with a sealed key when it is active. */
+  const routeCredential = (credential: ListedCredential) => {
+    const route = {
+      id: credential.id,
+      scopePrn: credential.scopePrn,
+      provider: credential.provider,
+      ...(credential.baseUrl !== undefined && { baseUrl: credential.baseUrl }),
+      state: credential.state,
+      generation: credential.generation,
+    };
+    if (credential.state !== ModelState.ACTIVE) return route;
+    const secret = world.secrets.get(credential.id);
+    const provider = PROVIDER_TEXT[credential.provider];
+    if (secret === undefined || provider === undefined) throw new Error(`the model world has no key or no provider for the credential ${credential.id}`);
+    const aad = credentialAad({
+      org: orgId,
+      scope: aadScope(credential.scopePrn),
+      credentialId: credential.id,
+      generation: credential.generation,
+      provider,
+      baseUrl: credential.baseUrl ?? '',
+    });
+    return { ...route, source: { case: 'sealed' as const, value: { blob: sealBlob(gatewayPublicKey, aad, secret) } } };
+  };
+
+  /**
+   * The levels of a caller scope, the lowest level first: each level is an owner scope and whether
+   * the caller needs a grant for its models. A scope that is not live has no level.
+   */
+  const levelsOf = (scopePrn: string): readonly { readonly ownerPrn: string; readonly granted: boolean }[] => {
+    const org = { ownerPrn: nodes.orgPrn, granted: true };
+    if (scopePrn === nodes.orgPrn) return [{ ownerPrn: nodes.orgPrn, granted: false }];
+    if (liveTeams().some((team) => team.prn === scopePrn)) return [org, { ownerPrn: scopePrn, granted: false }];
+    const project = liveProjects().find((candidate) => candidate.prn === scopePrn);
+    if (project === undefined) return [];
+    return [org, { ownerPrn: project.teamPrn, granted: true }, { ownerPrn: scopePrn, granted: false }];
+  };
 
   return {
-    // It refuses another organization. It does not check the caller: IAM permits this call only to
-    // the service identity of the gateway.
-    'models.getModelRoutes': (request) => {
-      if ((request as { readonly orgPrn: string }).orgPrn !== nodes.orgPrn) throw new ConnectError('resource not found', Code.NotFound);
-      const teams = nodes.teams.filter((team) => team.archived !== true);
-      const projects = nodes.projects.filter((project) => project.archived !== true && teams.some((team) => team.prn === project.teamPrn));
-      const scopes = [nodes.orgPrn, ...teams.map((team) => team.prn), ...projects.map((project) => project.prn)];
-      const grantees = new Set(scopes.slice(1));
-      const credentials = scopes.flatMap((scopePrn) => call<{ credentials: ListedCredential[] }>('models.listModelCredentials', { scopePrn }).credentials);
-      const models = scopes.flatMap((scopePrn) => call<{ models: ListedModel[] }>('models.listModels', { scopePrn }).models);
-      // A project owns no grants.
-      const grants = [nodes.orgPrn, ...teams.map((team) => team.prn)]
-        .flatMap((value) => call<{ grants: ListedGrant[] }>('models.listModelGrants', { subject: { case: 'ownerScopePrn', value } }).grants)
-        .filter((grant) => grantees.has(grant.granteePrn));
-      // IAM sends the parent team only of a project that owns a model or receives a grant.
-      const named = new Set([...models.map((model) => model.scopePrn), ...grants.map((grant) => grant.granteePrn)]);
+    'models.getScopeModelRoutes': (request) => {
+      const { scopePrn } = request as { readonly scopePrn: string };
+      if (scopePrn !== nodes.orgPrn && !scopePrn.startsWith(`prn:pgs:iam::${orgId}:`)) throw new ConnectError('resource not found', Code.NotFound);
+      const levels = levelsOf(scopePrn);
+      // An organization caller receives no grant.
+      const grants = scopePrn === nodes.orgPrn || levels.length === 0 ? [] : call<{ grants: ListedGrant[] }>('models.listModelGrants', { subject: { case: 'granteePrn', value: scopePrn } }).grants;
+      const granted = new Set(grants.map((grant) => grant.modelId));
+      const credentials = new Map(levels.flatMap((level) => credentialsOf(level.ownerPrn)).map((credential) => [credential.id, credential]));
+      const byName = new Map<string, ListedModel>();
+      for (const level of levels) {
+        for (const model of modelsOf(level.ownerPrn)) {
+          if (level.granted && !granted.has(model.id)) continue;
+          // A model with no credential of its own scope is left out, and it still hides its name.
+          if (credentials.get(model.credentialId)?.scopePrn === model.scopePrn) byName.set(model.name, model);
+          else byName.delete(model.name);
+        }
+      }
+      const models = [...byName.values()].sort((a, b) => (a.name < b.name ? -1 : 1));
+      const used = [...new Set(models.map((model) => model.credentialId))].sort();
 
       return {
-        credentials: credentials.map((credential) => {
-          const route = {
-            id: credential.id,
-            scopePrn: credential.scopePrn,
-            provider: credential.provider,
-            ...(credential.baseUrl !== undefined && { baseUrl: credential.baseUrl }),
-            state: credential.state,
-            generation: credential.generation,
-          };
-          if (credential.state !== ModelState.ACTIVE) return route;
-          const secret = world.secrets.get(credential.id);
-          const provider = PROVIDER_TEXT[credential.provider];
-          if (secret === undefined || provider === undefined) throw new Error(`the model world has no key or no provider for the credential ${credential.id}`);
-          const aad = credentialAad({
-            org: orgId,
-            scope: aadScope(credential.scopePrn),
-            credentialId: credential.id,
-            generation: credential.generation,
-            provider,
-            baseUrl: credential.baseUrl ?? '',
-          });
-          return { ...route, source: { case: 'sealed' as const, value: { blob: sealBlob(gatewayPublicKey, aad, secret) } } };
+        credentials: used.flatMap((id) => {
+          const credential = credentials.get(id);
+          return credential === undefined ? [] : [routeCredential(credential)];
         }),
         models: models.map((model) => ({
           id: model.id,
@@ -268,9 +315,14 @@ export function modelRouteHandlers(world: FakeIamHandlers & { readonly secrets: 
           maxOutputTokens: model.maxOutputTokens,
           contextWindowTokens: model.contextWindowTokens,
         })),
-        grants: grants.map((grant) => ({ modelId: grant.modelId, granteePrn: grant.granteePrn })),
-        projectParents: projects.filter((project) => named.has(project.prn)).map((project) => ({ projectId: idOf(project.prn), teamId: idOf(project.teamPrn) })),
       };
+    },
+    'models.getRouteCredential': (request) => {
+      const { scopePrn, credentialId } = request as { readonly scopePrn: string; readonly credentialId: string };
+      // A scope that is not live has no level.
+      const credential = levelsOf(scopePrn).length === 0 ? undefined : credentialsOf(scopePrn).find((candidate) => candidate.id === credentialId && candidate.scopePrn === scopePrn);
+      if (credential === undefined) throw new ConnectError('resource not found', Code.NotFound);
+      return { credential: routeCredential(credential) };
     },
   };
 }

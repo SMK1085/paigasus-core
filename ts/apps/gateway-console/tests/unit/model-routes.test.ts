@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // SMA-986: the e2e seal (tests/e2e/support/model-routes.ts) must produce what the gateway opens.
+// SMA-1014: the fake scope routes of that file must follow `resolve()` of IAM for a team and a
+// project. The e2e rows use only a little of those branches.
 // The HPKE steps are checked against the RFC 9180 test vector that paigasus-model-seal also uses
 // (A.1-style base mode, DHKEM(X25519, HKDF-SHA256), HKDF-SHA256, AES-256-GCM).
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { modelWorldHandlers, type FakeIamHandlers } from '@paigasus/console-core/testing';
+import { ModelProvider } from '@paigasus/sdk/iam/types';
 import { describe, expect, it } from 'vitest';
-import { makeKeyPair, credentialAad, publicKeyOf, sealBlob, sealFirst, setupBase } from '../e2e/support/model-routes';
+import { makeKeyPair, credentialAad, modelRouteHandlers, publicKeyOf, sealBlob, sealFirst, setupBase } from '../e2e/support/model-routes';
 
 type Vector = {
   info: string;
@@ -98,5 +102,90 @@ describe('the e2e model credential seal', () => {
         .subarray(-4)
         .toString('hex'),
     ).toBe('00000000');
+  });
+});
+
+describe('the fake scope model routes', () => {
+  const id = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+  const ORG_ID = id(1);
+  const orgPrn = `prn:pgs:iam:::organization/${ORG_ID}`;
+  const teamPrn = `prn:pgs:iam::${ORG_ID}:team/${id(2)}`;
+  const projectPrn = `prn:pgs:iam::${ORG_ID}:project/${id(3)}`;
+  const nodes = { orgPrn, teams: [{ prn: teamPrn }], projects: [{ prn: projectPrn, teamPrn }] };
+  // Each credential: its id and its owner. The last one is the one that a test can hide.
+  const [ORG_KEY, TEAM_KEY, PROJECT_KEY, LOST_KEY] = [id(11), id(12), id(13), id(14)];
+  const credential = (credentialId: string, scopePrn: string, name: string) => ({ id: credentialId, scopePrn, name, provider: ModelProvider.OPENAI });
+  const model = (n: number, scopePrn: string, name: string, credentialId: string) => ({ id: id(n), scopePrn, name, credentialId, vendorModel: name });
+
+  const world = modelWorldHandlers({
+    nodes,
+    credentials: [credential(ORG_KEY, orgPrn, 'org'), credential(TEAM_KEY, teamPrn, 'team'), credential(PROJECT_KEY, projectPrn, 'project'), credential(LOST_KEY, projectPrn, 'lost')],
+    models: [
+      model(21, orgPrn, 'shared', ORG_KEY),
+      model(22, orgPrn, 'ungranted', ORG_KEY),
+      model(23, orgPrn, 'lost', ORG_KEY),
+      model(24, orgPrn, 'team-name', ORG_KEY),
+      model(31, teamPrn, 'team-name', TEAM_KEY),
+      model(32, teamPrn, 'team-granted', TEAM_KEY),
+      model(33, teamPrn, 'team-only', TEAM_KEY),
+      model(41, projectPrn, 'shared', PROJECT_KEY),
+      model(42, projectPrn, 'lost', LOST_KEY),
+    ],
+    grants: [
+      { modelId: id(21), granteePrn: teamPrn },
+      { modelId: id(21), granteePrn: projectPrn },
+      { modelId: id(23), granteePrn: projectPrn },
+      { modelId: id(24), granteePrn: teamPrn },
+      { modelId: id(32), granteePrn: projectPrn },
+    ],
+  });
+
+  type Routes = { models: { id: string; name: string }[]; credentials: { id: string }[] };
+  const routesOf = (from: FakeIamHandlers & { readonly secrets: ReadonlyMap<string, string> }, scopePrn: string) => {
+    const handlers = modelRouteHandlers(from, nodes, makeKeyPair().publicKey);
+    const answer = (handlers['models.getScopeModelRoutes'] as unknown as (request: unknown) => Routes)({ scopePrn });
+    return { models: answer.models.map((m) => [m.name, m.id]), credentials: answer.credentials.map((c) => c.id) };
+  };
+
+  it('gives a team the org models that are granted to it, and its own models', () => {
+    expect(routesOf(world, teamPrn)).toEqual({
+      models: [
+        ['shared', id(21)],
+        ['team-granted', id(32)],
+        // The team model hides the org model of the same name.
+        ['team-name', id(31)],
+        ['team-only', id(33)],
+      ],
+      credentials: [ORG_KEY, TEAM_KEY],
+    });
+  });
+
+  it('gives a project the granted org and team models, and its own models', () => {
+    // `team-only` and `team-name` have no grant to the project: the grant to the team does not count.
+    expect(routesOf(world, projectPrn)).toEqual({
+      models: [
+        ['lost', id(42)],
+        ['shared', id(41)],
+        ['team-granted', id(32)],
+      ],
+      credentials: [TEAM_KEY, PROJECT_KEY, LOST_KEY],
+    });
+  });
+
+  it('leaves out a model with no credential of its scope, and the model still hides its name', () => {
+    // The world does not let a model lose its credential, so the list of the scope hides it here.
+    const list = world['models.listModelCredentials'] as unknown as (request: unknown) => { credentials: { id: string }[] };
+    const broken: typeof world = {
+      ...world,
+      'models.listModelCredentials': (request: unknown) => ({ credentials: list(request).credentials.filter((c) => c.id !== LOST_KEY) }),
+    };
+    // The org model `lost` is granted to the project, and it does not come back.
+    expect(routesOf(broken, projectPrn)).toEqual({
+      models: [
+        ['shared', id(41)],
+        ['team-granted', id(32)],
+      ],
+      credentials: [TEAM_KEY, PROJECT_KEY],
+    });
   });
 });

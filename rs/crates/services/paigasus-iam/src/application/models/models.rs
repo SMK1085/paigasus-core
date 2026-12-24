@@ -211,7 +211,9 @@ mod tests {
     };
     use crate::application::models::{FileSealer, ModelLimits, ModelRegistryDeps, SecretInput};
     use async_trait::async_trait;
-    use paigasus_iam_core::model_registry::{CredentialRow, GrantFilter, GrantRow, GrantedModelRow, Grantee, ModelProvider, ModelRegistryRepository, OwnerScope, RouteSet};
+    use paigasus_iam_core::model_registry::{
+        CallerScope, CredentialRow, GrantFilter, GrantRow, GrantedModelRow, Grantee, ModelProvider, ModelRegistryRepository, OwnerScope, RouteCredential, RouteSet, SealedBlobs,
+    };
     use paigasus_iam_core::{EventType, OrganizationId, ProjectId, TeamId};
     use paigasus_iam_core::{RepositoryError, Transaction};
     use std::collections::HashMap;
@@ -618,6 +620,12 @@ mod tests {
         }
         async fn route_set(&self, org: Uuid) -> Result<(RouteSet, HashMap<Uuid, Vec<u8>>), RepositoryError> {
             self.0.route_set(org).await
+        }
+        async fn scope_route_set(&self, org: Uuid, caller: CallerScope, blobs: SealedBlobs) -> Result<(RouteSet, HashMap<Uuid, Vec<u8>>), RepositoryError> {
+            self.0.scope_route_set(org, caller, blobs).await
+        }
+        async fn route_credential(&self, org: Uuid, owner: OwnerScope, id: Uuid) -> Result<Option<(RouteCredential, Option<Vec<u8>>)>, RepositoryError> {
+            self.0.route_credential(org, owner, id).await
         }
     }
 

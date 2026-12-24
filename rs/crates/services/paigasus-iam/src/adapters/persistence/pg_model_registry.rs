@@ -17,14 +17,14 @@ use super::map_err;
 use super::uow::recover_txn;
 use async_trait::async_trait;
 use paigasus_iam_core::model_registry::{
-    CredentialRow, Decimal, GrantFilter, GrantRow, GrantedModelRow, Grantee, ModelProvider, ModelRegistryRepository, ModelRow, OwnerScope, Prices, RecordState, RouteCredential, RouteGrant,
-    RouteModel, RouteSet, SourceKind, parse_price,
+    CallerScope, CredentialRow, Decimal, GrantFilter, GrantRow, GrantedModelRow, Grantee, ModelProvider, ModelRegistryRepository, ModelRow, OwnerScope, Prices, RecordState, RouteCredential,
+    RouteGrant, RouteModel, RouteSet, SealedBlobs, SourceKind, parse_price,
 };
 use paigasus_iam_core::{RepositoryError, Transaction};
 use sea_orm::sea_query::OnConflict;
 use sea_orm::{
-    AccessMode, ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, IsolationLevel, PaginatorTrait, QueryFilter, QueryOrder, QueryResult, QuerySelect,
-    Statement, TransactionTrait, Value,
+    AccessMode, ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, EntityTrait, IsolationLevel, PaginatorTrait, QueryFilter, QueryOrder, QueryResult,
+    QuerySelect, Statement, TransactionTrait, Value,
 };
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
@@ -203,6 +203,138 @@ fn to_model(r: &QueryResult) -> Result<ModelRow, RepositoryError> {
         created_by: r.try_get("", "created_by").map_err(map_err)?,
         updated_by: r.try_get("", "updated_by").map_err(map_err)?,
     })
+}
+
+/// The sealed blob of each credential, by credential id.
+type Blobs = HashMap<Uuid, Vec<u8>>;
+
+/// The router form of credential rows, and the blob of each active credential that has one.
+fn route_credentials(rows: Vec<cred::Model>) -> Result<(Vec<RouteCredential>, Blobs), RepositoryError> {
+    let mut credentials = Vec::with_capacity(rows.len());
+    let mut blobs = HashMap::new();
+    for row in rows {
+        let c = to_credential(row)?;
+        if c.state == RecordState::Active
+            && let Some(blob) = c.sealed
+        {
+            blobs.insert(c.id, blob);
+        }
+        credentials.push(RouteCredential {
+            id: c.id,
+            owner: c.owner,
+            provider: c.provider,
+            base_url: c.base_url,
+            state: c.state,
+            generation: c.generation,
+        });
+    }
+    Ok((credentials, blobs))
+}
+
+/// The router form of a model row.
+fn route_model(r: &QueryResult) -> Result<RouteModel, RepositoryError> {
+    let m = to_model(r)?;
+    Ok(RouteModel {
+        id: m.id,
+        owner: m.owner,
+        name: m.name,
+        vendor_model: m.vendor_model,
+        credential_id: m.credential_id,
+        state: m.state,
+        max_output_tokens: m.max_output_tokens,
+        context_window_tokens: m.context_window_tokens,
+        prices: m.prices,
+        created_at: m.created_at,
+    })
+}
+
+/// One read-only snapshot, so that a concurrent write cannot give a skewed set.
+async fn read_snapshot(db: &DatabaseConnection) -> Result<DatabaseTransaction, RepositoryError> {
+    db.begin_with_config(Some(IsolationLevel::RepeatableRead), Some(AccessMode::ReadOnly)).await.map_err(map_err)
+}
+
+/// The liveness read of a caller scope. It gives one row when the scope is in organization `$1`
+/// and neither the scope nor a parent is archived. A project row holds the parent team.
+fn live_caller(org: Uuid, caller: CallerScope) -> Statement {
+    let (sql, values) = live_caller_query(org, caller);
+    stmt(sql.to_string(), values)
+}
+
+/// The text and the values of [`live_caller`]: `$1` is the organization, and `$2` is the team or
+/// the project.
+fn live_caller_query(org: Uuid, caller: CallerScope) -> (&'static str, Vec<Value>) {
+    match caller {
+        CallerScope::Org => (r#"SELECT o.id FROM "organization" o WHERE o.id = $1 AND o.status <> 'archived'"#, vec![org.into()]),
+        CallerScope::Team(t) => (
+            r#"SELECT t.id FROM "team" t JOIN "organization" o ON o.id = t.org_id
+               WHERE t.org_id = $1 AND t.id = $2 AND t.status <> 'archived' AND o.status <> 'archived'"#,
+            vec![org.into(), t.into()],
+        ),
+        CallerScope::Project(p) => (
+            r#"SELECT p.team_id FROM "project" p JOIN "team" t ON t.id = p.team_id JOIN "organization" o ON o.id = p.org_id
+               WHERE p.org_id = $1 AND p.id = $2 AND p.status <> 'archived' AND t.status <> 'archived' AND o.status <> 'archived'"#,
+            vec![org.into(), p.into()],
+        ),
+    }
+}
+
+/// The models that `caller` needs, by owner (spec section 5.2). `team` is the parent team of a
+/// project caller. An org or parent team model is in the result only with a grant to the caller.
+fn scope_models(org: Uuid, caller: CallerScope, team: Option<Uuid>) -> Statement {
+    let cols = MODEL_COLS.replace("m.", "r.");
+    let granted = |col: &str| format!("EXISTS (SELECT 1 FROM model_grant g WHERE g.org_id = $1 AND g.model_id = r.id AND g.{col} = $2)");
+    let (owned, values): (String, Vec<Value>) = match caller {
+        CallerScope::Org => ("r.team_id IS NULL AND r.project_id IS NULL".to_string(), vec![org.into()]),
+        CallerScope::Team(t) => (
+            format!("(r.team_id IS NULL AND r.project_id IS NULL AND {}) OR r.team_id = $2", granted("team_id")),
+            vec![org.into(), t.into()],
+        ),
+        CallerScope::Project(p) => (
+            format!("(r.project_id IS NULL AND (r.team_id IS NULL OR r.team_id = $3) AND {}) OR r.project_id = $2", granted("project_id")),
+            vec![org.into(), p.into(), team.into()],
+        ),
+    };
+    stmt(format!("SELECT {cols} FROM model r WHERE r.org_id = $1 AND ({owned}) ORDER BY r.name, r.id"), values)
+}
+
+/// The columns of a `model_credential` read, with `sealed` as the expression of the blob.
+fn credential_cols(sealed: &str) -> String {
+    format!(
+        "id, org_id, team_id, project_id, name, name_key, provider, base_url, state, source_kind, {sealed}, \
+         source_ref, secret_hint, generation, created_at, updated_at, created_by, updated_by"
+    )
+}
+
+/// The credential `id` that `owner` itself owns, when the owner scope is live.
+fn owned_credential(org: Uuid, owner: OwnerScope, id: Uuid) -> Statement {
+    let (caller, owned) = match owner {
+        OwnerScope::Org => (CallerScope::Org, "team_id IS NULL AND project_id IS NULL"),
+        OwnerScope::Team(t) => (CallerScope::Team(t), "team_id = $2 AND project_id IS NULL"),
+        OwnerScope::Project(p) => (CallerScope::Project(p), "project_id = $2 AND team_id IS NULL"),
+    };
+    let (live, mut values) = live_caller_query(org, caller);
+    values.push(id.into());
+    let id_at = values.len();
+    stmt(
+        format!(
+            "SELECT {} FROM model_credential WHERE org_id = $1 AND id = ${id_at} AND {owned} AND EXISTS ({live})",
+            credential_cols("sealed_secret")
+        ),
+        values,
+    )
+}
+
+/// The credentials `ids` of organization `org`. With `Omit` the statement does not read the
+/// blob column.
+fn scope_credentials(org: Uuid, ids: Vec<Uuid>, blobs: SealedBlobs) -> Statement {
+    let sealed = match blobs {
+        SealedBlobs::Include => "sealed_secret",
+        SealedBlobs::Omit => "NULL::bytea AS sealed_secret",
+    };
+    stmt(
+        format!("SELECT {} FROM model_credential WHERE org_id = $1 AND id = ANY($2::uuid[]) ORDER BY id", credential_cols(sealed)),
+        vec![org.into(), ids.into()],
+    )
 }
 
 fn stmt(sql: String, values: Vec<Value>) -> Statement {
@@ -493,8 +625,7 @@ impl ModelRegistryRepository for PgModelRegistryRepository {
                  AND COALESCE(p.status, 'active') <> 'archived' AND COALESCE(pt.status, 'active') <> 'archived'"
             )
         };
-        // One read-only snapshot, so that a concurrent write cannot give a skewed set.
-        let txn = self.db.begin_with_config(Some(IsolationLevel::RepeatableRead), Some(AccessMode::ReadOnly)).await.map_err(map_err)?;
+        let txn = read_snapshot(&self.db).await?;
         let credentials = cred::Entity::find()
             .from_raw_sql(stmt(format!("SELECT r.* {}", live("model_credential")), vec![org.into()]))
             .all(&txn)
@@ -506,40 +637,8 @@ impl ModelRegistryRepository for PgModelRegistryRepository {
             .await
             .map_err(map_err)?;
 
-        let mut route_credentials = Vec::new();
-        let mut blobs = HashMap::new();
-        for c in credentials.into_iter().map(to_credential) {
-            let c = c?;
-            if c.state == RecordState::Active
-                && let Some(blob) = &c.sealed
-            {
-                blobs.insert(c.id, blob.clone());
-            }
-            route_credentials.push(RouteCredential {
-                id: c.id,
-                owner: c.owner,
-                provider: c.provider,
-                base_url: c.base_url,
-                state: c.state,
-                generation: c.generation,
-            });
-        }
-        let mut models = Vec::new();
-        for r in &model_rows {
-            let m = to_model(r)?;
-            models.push(RouteModel {
-                id: m.id,
-                owner: m.owner,
-                name: m.name,
-                vendor_model: m.vendor_model,
-                credential_id: m.credential_id,
-                state: m.state,
-                max_output_tokens: m.max_output_tokens,
-                context_window_tokens: m.context_window_tokens,
-                prices: m.prices,
-                created_at: m.created_at,
-            });
-        }
+        let (credentials, blobs) = route_credentials(credentials)?;
+        let models = model_rows.iter().map(route_model).collect::<Result<Vec<_>, _>>()?;
         let model_ids: std::collections::HashSet<Uuid> = models.iter().map(|m| m.id).collect();
         // A grant to an archived team or project is left out, with the grants of a model that is not in the set.
         let grant_rows = txn
@@ -589,12 +688,79 @@ impl ModelRegistryRepository for PgModelRegistryRepository {
         Ok((
             RouteSet {
                 org,
-                credentials: route_credentials,
+                credentials,
                 models,
                 grants,
                 project_teams,
             },
             blobs,
         ))
+    }
+
+    async fn scope_route_set(&self, org: Uuid, caller: CallerScope, blobs: SealedBlobs) -> Result<(RouteSet, HashMap<Uuid, Vec<u8>>), RepositoryError> {
+        let mut set = RouteSet {
+            org,
+            credentials: Vec::new(),
+            models: Vec::new(),
+            grants: Vec::new(),
+            project_teams: HashMap::new(),
+        };
+        let txn = read_snapshot(&self.db).await?;
+        let Some(live) = txn.query_one_raw(live_caller(org, caller)).await.map_err(map_err)? else {
+            txn.commit().await.map_err(map_err)?;
+            return Ok((set, HashMap::new()));
+        };
+        let team = match caller {
+            CallerScope::Project(p) => {
+                let team: Uuid = live.try_get("", "team_id").map_err(map_err)?;
+                set.project_teams.insert(p, team);
+                Some(team)
+            }
+            CallerScope::Org | CallerScope::Team(_) => None,
+        };
+        let rows = txn.query_all_raw(scope_models(org, caller, team)).await.map_err(map_err)?;
+        set.models = rows.iter().map(route_model).collect::<Result<_, _>>()?;
+
+        // An organization caller receives no grant.
+        let grantee = match caller {
+            CallerScope::Org => None,
+            CallerScope::Team(t) => Some(("team_id", Grantee::Team(t), t)),
+            CallerScope::Project(p) => Some(("project_id", Grantee::Project(p), p)),
+        };
+        if let Some((col, grantee, id)) = grantee {
+            let model_ids: Vec<Uuid> = set.models.iter().map(|m| m.id).collect();
+            let rows = txn
+                .query_all_raw(stmt(
+                    format!("SELECT model_id FROM model_grant WHERE org_id = $1 AND {col} = $2 AND model_id = ANY($3::uuid[])"),
+                    vec![org.into(), id.into(), model_ids.into()],
+                ))
+                .await
+                .map_err(map_err)?;
+            for r in &rows {
+                set.grants.push(RouteGrant {
+                    model_id: r.try_get("", "model_id").map_err(map_err)?,
+                    grantee,
+                });
+            }
+        }
+
+        let mut credential_ids: Vec<Uuid> = set.models.iter().map(|m| m.credential_id).collect();
+        credential_ids.sort();
+        credential_ids.dedup();
+        let rows = cred::Entity::find().from_raw_sql(scope_credentials(org, credential_ids, blobs)).all(&txn).await.map_err(map_err)?;
+        let (credentials, sealed) = route_credentials(rows)?;
+        set.credentials = credentials;
+        txn.commit().await.map_err(map_err)?;
+        Ok((set, sealed))
+    }
+
+    async fn route_credential(&self, org: Uuid, owner: OwnerScope, id: Uuid) -> Result<Option<(RouteCredential, Option<Vec<u8>>)>, RepositoryError> {
+        // One statement, so it reads one snapshot.
+        let row = cred::Entity::find().from_raw_sql(owned_credential(org, owner, id)).one(&self.db).await.map_err(map_err)?;
+        let (mut credentials, mut blobs) = route_credentials(row.into_iter().collect())?;
+        Ok(credentials.pop().map(|c| {
+            let blob = blobs.remove(&c.id);
+            (c, blob)
+        }))
     }
 }
