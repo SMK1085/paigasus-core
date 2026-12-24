@@ -203,6 +203,13 @@ describe('outcomeAfterChange', () => {
     expect(outcomeAfterChange(failure('model-api-unsupported'), { name: 'x' })).toEqual(failure('model-api-unsupported'));
   });
 
+  it('marks the model as fixed while a create runs, and keeps the select focusable', () => {
+    const model = new RegExp(`<select[^>]*id="${FIELD_IDS.model}"[^>]*>`);
+    expect(view({ busy: true }).match(model)?.[0]).toContain('aria-disabled="true"');
+    expect(view({ busy: true }).match(model)?.[0]).not.toContain('disabled=""');
+    expect(view().match(model)?.[0]).not.toContain('aria-disabled="');
+  });
+
   it('drops the name-taken error when the user changes the name, and only then', () => {
     expect(outcomeAfterChange(failure('name-taken'), { name: 'Other' })).toBeNull();
     expect(outcomeAfterChange(failure('name-taken'), { instructions: 'x' })).toEqual(failure('name-taken'));

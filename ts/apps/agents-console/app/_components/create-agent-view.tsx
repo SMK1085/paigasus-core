@@ -116,11 +116,15 @@ export function CreateAgentView(props: CreateAgentViewProps): ReactElement {
       </Field>
       <Field label="Model" htmlFor={FIELD_IDS.model} {...modelError}>
         <select
-          className={`${CONTROL_CLASS} h-9`}
+          className={`${CONTROL_CLASS} h-9 aria-disabled:opacity-50`}
           value={values.model}
           aria-required="true"
+          // The answer can say that this model is refused, so the choice stays as it was sent. Not
+          // `disabled`: a disabled control takes no focus, and the focus can come here with the answer.
+          {...(props.busy ? { 'aria-disabled': true } : {})}
           onChange={(event) => {
-            props.onChange({ model: event.currentTarget.value });
+            // With no change of the state, React sets the select back to the sent model.
+            if (!props.busy) props.onChange({ model: event.currentTarget.value });
           }}
         >
           {props.models.map((model) => (
