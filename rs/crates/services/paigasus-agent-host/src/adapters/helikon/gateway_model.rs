@@ -33,6 +33,9 @@ pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The `anthropic-version` header value of the probe.
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 
+/// The provider name of an `openai_compatible` model in `Model::provider` and in traces.
+const OPENAI_COMPATIBLE_PROVIDER: &str = "openai_compatible";
+
 /// The environment variable of the OpenAI admin key. The agent host never uses it.
 pub const OPENAI_ADMIN_KEY_ENV: &str = "OPENAI_ADMIN_KEY";
 
@@ -304,7 +307,14 @@ fn build_model(model: &AvailableModel, gateway: &GatewayConfig, key: &GatewayKey
         }
         provider @ (AvailableProvider::OpenAi | AvailableProvider::OpenAiCompatible) => {
             // Never format this builder: it holds the key.
-            let built = OpenAiModel::chat(name)
+            let builder = OpenAiModel::chat(name);
+            // `Model::provider` and the `gen_ai.provider.name` of a trace give the IAM provider.
+            // The builder default is `openai`.
+            let builder = match provider {
+                AvailableProvider::OpenAiCompatible => builder.provider_name(OPENAI_COMPATIBLE_PROVIDER),
+                _ => builder,
+            };
+            let built = builder
                 .base_url(chat_base_url(&gateway.base_url))
                 .api_key(key.as_str())
                 // The provider reads `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID` of the host process.
@@ -579,7 +589,8 @@ mod tests {
         assert_eq!(models["a"].1, both(16000));
         assert_eq!(models["gpt-6-luna"].1, both(800));
         assert_eq!(models["local"].1, both(900));
-        for (name, provider) in [("a", "anthropic"), ("gpt-6-luna", "openai"), ("local", "openai")] {
+        // The literal names: an `openai_compatible` model reports its own provider, not `openai`.
+        for (name, provider) in [("a", "anthropic"), ("gpt-6-luna", "openai"), ("local", "openai_compatible")] {
             assert_eq!(models[name].0.provider(), provider, "{name}");
             assert_eq!(models[name].0.model(), name);
         }
