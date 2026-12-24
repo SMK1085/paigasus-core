@@ -207,7 +207,8 @@ a gate. Do not copy it here.
 
   **Step 2 — why.** `cat .moon/cache/states/<project>/<task>/stdout.log` and `stderr.log`. This is
   the only place task output exists. It works for a task that never started: a missing binary
-  leaves `stdout.log` empty and `stderr.log` holding `command not found` (exit 127).
+  leaves `stdout.log` empty and `stderr.log` holding `command not found` (exit 127). Exception: for a
+  `timed-out` task both logs are empty (measured on moon 2.6.6, SMA-722), so read the console output.
 
   **Step 2a — prove the logs belong to this run. Mandatory.** Compare the report action's
   `finishedAt` against `lastRun.json`'s `lastRunTime`. `finishedAt` is a UTC time with no zone
