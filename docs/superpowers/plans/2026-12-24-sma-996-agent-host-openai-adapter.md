@@ -62,6 +62,8 @@ The reference mapping is the Anthropic provider: `crates/paigasus-helikon-provid
 
 ### Task H.2: Gateway 4xx answers give `Rejected`, an in-band `api_error` gives `Unavailable`
 
+> Pre-flight amendment (C3): also update the existing tests that expect the old mapping: in `transport.rs` `status_mapping`, `stopped_read_gives_other_with_the_reason`, `an_error_object_with_no_message_keeps_a_reason`, the quota table near `status_401_and_403_give_refused`, `stopped_read_logs_the_status_and_no_body`; in `tests/error_body_limit_wire.rs` `stalled_400_on_the_responses_api`, the trickled 400 body test, `cut_400_body_is_not_retried`, `body_over_the_limit_loses_its_code` and the helper `assert_not_read_400`. 400/404/413 become `Rejected`; 422 stays `Other`. The "error object has no message" rewrite in `map_error_status` now applies to `Rejected` (401/403): `Rejected` with the fixed reason text as `message`.
+
 **Files:**
 - Modify: `OAI/src/error.rs` (`classify_api_error`, module doc lines 9-16), `OAI/src/backend/transport.rs` (`map_error_status` and its doc), `OAI/src/backend/inband.rs` (only the `parity_with_http_path` table)
 - Test: `OAI/src/error.rs` `mod tests`, `OAI/src/backend/transport.rs` `mod tests`, `OAI/tests/error_body_limit_wire.rs`, `OAI/tests/chat_streaming.rs`
@@ -141,6 +143,8 @@ Paths relative to the worktree root. `IAM` = `rs/crates/services/paigasus-iam`, 
 - [ ] **Step 1:** `git switch -c feature/sma-1029-api-support feature/sma-996-openai-adapter`. Expected: `git log --oneline -2` shows `docs(repo): add the implementation plan for the agent-host OpenAI adapter` and `docs(repo): add the design for the agent-host OpenAI adapter`. PR 1 carries the spec and plan commits.
 
 ### Task 1.2: The contract and the shared error code
+
+> Pre-flight amendment (C7): the proto comment on `model-api-unsupported` says that only the agent host sends the metadata `model` and `api_support`. The gateway's envelope has no metadata.
 
 **Files:**
 - Modify: `contracts/proto/paigasus/iam/v1/models.proto`, `contracts/proto/paigasus/common/v1/error.proto`, `rs/crates/libs/paigasus-proto/src/error.rs` (`EXPECTED_REASONS`), `ts/packages/paigasus-sdk/src/errors/presentation.ts`
@@ -230,6 +234,8 @@ Paths relative to the worktree root. `IAM` = `rs/crates/services/paigasus-iam`, 
 
 ### Task 1.5: IAM write rules, reads and audit
 
+> Pre-flight amendment (C2): this task also changes `adapters/grpc/models.rs` (near line 378) and `adapters/http/models.rs` (near line 375) so that they compile: pass `api_support: ApiSupportInput::Absent` and read `.row` from the `ModelView`. Task 1.6 then replaces these with the real mapping.
+
 **Files:**
 - Modify: `IAM/src/application/models/models.rs` (`ModelInput`, `put_model`, `audit_detail`, `list_models`), `IAM/src/application/models/routes.rs` (`AvailableModel`, `list_available`), `IAM/src/application/models/mod.rs` (export), callers in `routes.rs:198` and `grants.rs:381` tests
 - Test: `IAM/src/application/models/models.rs` `mod tests`, `IAM/src/application/models/routes.rs` tests, `IAM/src/application/models/credentials.rs` tests
@@ -272,6 +278,8 @@ Paths relative to the worktree root. `IAM` = `rs/crates/services/paigasus-iam`, 
 - [ ] **Step 5: Commit** `feat(rs): expose api_support in the IAM model API`.
 
 ### Task 1.7: The gateway reads `RouteModel.api_support` (D12)
+
+> Pre-flight amendment (C6): the gateway source warns once per model for an unknown `api_support` value, until that model decodes again, like Task 3.3. Add the test `an_unknown_api_support_warns_once_until_it_decodes_again` for the gateway source.
 
 **Files:**
 - Modify: `GW/src/adapters/model_source/iam.rs` (`routes_from_response` at 152; `RouteModel` literal at 171)
@@ -487,6 +495,8 @@ D11 / spec § 6: the OpenAI provider needs core 0.9.8; the lockfile holds 0.9.6.
 
 ### Task 3.5: The catalog filter and the admission port
 
+> Pre-flight amendment (D1): remove `ModelCatalog::provider_of` when it loses its last production caller. Keep `AdminError::ModelProviderUnsupported` per spec § 5.4.1, with its changed doc.
+
 **Files:**
 - Create: `AH/src/application/agents/model_admission.rs`
 - Modify: `AH/src/application/agents/mod.rs` (imports at 38-39; `catalog` field type; `with_catalog` at 101-108; `check_model` at 325-366; doc comments), `AH/src/application/agents/error.rs` (new variant; the doc of `ModelProviderUnsupported` says "a provider that the host does not know; no current provider gives it"), `AH/src/adapters/http/agents/error.rs` (mapping at about 60), `AH/src/adapters/grpc/status.rs` (the `InvalidArgument` arm at 41), `AH/src/adapters/helikon/model_catalog.rs` (filter at 96; docs at 5-6, 49, 238; the port impl; a skip-log memory), `AH/src/main.rs` (the `with_catalog` call, if the coercion needs it)
@@ -527,6 +537,8 @@ D11 / spec § 6: the OpenAI provider needs core 0.9.8; the lockfile holds 0.9.6.
 
 ### Task 3.6: The failure-class contract (spec § 5.4.3)
 
+> Pre-flight amendment (C1): a Chat `finish_reason: content_filter` gives `FinishReason::ContentFilter`, not `Refused`, so the turn ends `Completed`. Planned work in this task: `classify.rs` gives `deterministic(_, false)` when the last model call finished with `ContentFilter`. Update the classify tests near line 755. If the helper `start_with_prefix` is first used in Task 3.7, add it in 3.7 instead (D4).
+
 **Files:**
 - Modify: `AH/tests/support/fake_gateway.rs` (route `POST /v1/chat/completions` beside `/v1/messages`; `Recorded` gets `path: String`; an optional path prefix, `FakeGateway::start_with_prefix(prefix: &str, replies: Vec<Reply>)`), `AH/moon.yml` (test input `/rs/crates/services/paigasus-gateway/tests/fixtures/errors/**/*`)
 - Create: `AH/tests/fixtures/openai/` with HAND-AUTHORED SSE files `chat_text.sse`, `chat_tool_call.sse`, `chat_content_filter.sse`, `chat_no_usage.sse` (a `README.md` labels each one and the shape it follows) and `context_length_exceeded.body.json` (`{"error":{"message":"…","type":"invalid_request_error","param":"messages","code":"context_length_exceeded"}}`)
@@ -544,6 +556,8 @@ D11 / spec § 6: the OpenAI provider needs core 0.9.8; the lockfile holds 0.9.6.
 - [ ] **Step 5: Commit** `test(rs): prove the same failure class for openai and anthropic agents`.
 
 ### Task 3.7: End to end on Chat, the body, D7 and the usage limit
+
+> Pre-flight amendment (C5, D2): add a unit test that converts every host tool schema with the OpenAI provider's strict conversion and checks the strict rules: `additionalProperties: false` on every object, every property in `required`, no keyword that strict mode refuses. In `a_chat_stream_without_usage_completes_with_no_usage`, assert exact column values, not "what `to_run_usage` gives".
 
 **Files:**
 - Test: `AH/tests/gateway_e2e_pg.rs`, `AH/tests/gateway_model_pg.rs`, `AH/src/adapters/helikon/gateway_model.rs` tests (R11a)
