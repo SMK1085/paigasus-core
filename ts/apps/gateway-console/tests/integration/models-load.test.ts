@@ -223,6 +223,10 @@ describe('loadModels: the views', () => {
     for (const provider of ['anthropic', 'unknown', null] as const) expect(apiSupportName(ModelApiSupport.UNSPECIFIED, provider)).toBeNull();
   });
 
+  it.each(['openai', 'openai-compatible', 'anthropic'] as const)('gives no name for a value that this build does not know, for %s', (provider) => {
+    expect(apiSupportName(99 as ModelApiSupport, provider)).toBeNull();
+  });
+
   it.each(['openai', 'openai-compatible'] as const)('reads UNSPECIFIED on an %s model as both', (provider) => {
     expect(apiSupportName(ModelApiSupport.UNSPECIFIED, provider)).toBe('both');
   });

@@ -413,6 +413,18 @@ describe('the supported API', () => {
     expect(sent[0]).toMatchObject({ apiSupport: 'responses' });
   });
 
+  // A row has no value for an enum value that this build does not know. The save then writes `both`.
+  it('shows and sends both on an edit of an OpenAI model with no value', async () => {
+    const user = userEvent.setup();
+    const { sent, action } = recorder();
+    panel({ edit: action }, [{ ...OPENAI_ROW, apiSupport: null }], KEYS);
+    await user.click(screen.getByRole('button', { name: `Edit ${ROW.name}` }));
+    expect(select()?.value).toBe('both');
+    await save(user);
+    await screen.findByText('Model saved.');
+    expect(sent[0]).toMatchObject({ apiSupport: 'both' });
+  });
+
   it('shows the error of IAM for api_support at the select', async () => {
     const user = userEvent.setup();
     panel({ edit: () => Promise.resolve({ ok: false, error: errorWith('invalid-input', ErrorReason.MODEL_FIELD_INVALID, { field: 'api_support' }) }) }, [OPENAI_ROW], KEYS);
