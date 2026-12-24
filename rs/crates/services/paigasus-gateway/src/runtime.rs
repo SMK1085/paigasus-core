@@ -45,7 +45,7 @@ use crate::application::detectors::judge_cache::JudgeCache;
 use crate::application::detectors::pipeline::{JudgeSelect, JudgeStage};
 use crate::application::detectors::{prime_judge_metrics, prime_judge_not_configured};
 use crate::application::limits::Limits;
-use crate::application::mcp::{McpPolicy, McpProxy, McpSettings, StreamCounter, prime_mcp_metrics};
+use crate::application::mcp::{McpPolicy, McpProxy, McpSettings, ModernSettings, StreamCounter, prime_mcp_metrics};
 use crate::application::tool_history::ToolHistory;
 use crate::application::tool_policy::{CacheSettings, CedarDecider, FindingLabels, Invalidate, PolicyCache, RequestToolPolicy, prime_tool_policy_metrics};
 use crate::config::{
@@ -699,7 +699,11 @@ pub async fn build_mcp(config: &GatewayConfig, rt: &ToolPolicyRuntime) -> anyhow
     let streams = StreamCounter::new(config.mcp.max_streams_per_org, config.mcp.max_streams_per_principal);
     prime_mcp_metrics();
     tracing::info!("the MCP routes are on (SMA-756)");
-    Ok(Some(Arc::new(McpProxy::new(clients, Arc::clone(cache), streams, settings, policy))))
+    let modern = ModernSettings {
+        enabled: config.mcp.modern_enabled,
+        list_ttl_max_ms: config.mcp.list_ttl_max_ms,
+    };
+    Ok(Some(Arc::new(McpProxy::new(clients, Arc::clone(cache), streams, settings, policy).with_modern(modern))))
 }
 
 /// How [`resolve_dependencies`] waits for DNS at boot.

@@ -163,9 +163,9 @@ pub const GATEWAY_DECISION_TRACE_EXPORTS_TOTAL: &str = "gateway_decision_trace_e
 /// MCP upstream requests that the gateway refused or did not forward (SMA-756 § 5.8, § 5.2.5); `reason` = `address` |
 /// `redirect` | `cap` | `status`. A connect failure and a timeout count only under the upstream duration family.
 pub const GATEWAY_MCP_UPSTREAM_REFUSALS_TOTAL: &str = "gateway_mcp_upstream_refusals_total";
-/// MCP messages that the gateway classified (SMA-756 § 5.4.2); `direction` = `to_server` | `to_client`, `class` =
-/// `Class::as_str()` or `malformed`, `outcome` = what the gateway did. No label carries a server label, a tool name, an
-/// org or a principal.
+/// MCP messages that the gateway classified (SMA-756 § 5.4.2, SMA-934 § 5.16); `era` = `legacy` | `modern`, `direction` =
+/// `to_server` | `to_client`, `class` = `Class::as_str()` or `malformed`, `outcome` = what the gateway did. No label
+/// carries a server label, a tool name, an org or a principal.
 pub const GATEWAY_MCP_MESSAGES_TOTAL: &str = "gateway_mcp_messages_total";
 /// Seconds from the start of one MCP upstream request to its response headers, or to its failure (SMA-756 § 5.11);
 /// `outcome` = `ok` (the server answered a status that the gateway handles, 404 and 429 included) | `address` |

@@ -230,6 +230,9 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.MCP_UPSTREAM_UNAVAILABLE]: 'from-transport',
   [ErrorReason.MCP_UPSTREAM_UNAUTHORIZED]: 'from-transport',
   [ErrorReason.MCP_PROTOCOL_UNSUPPORTED]: 'from-transport',
+  // SMA-934. The reason arrives inside a JSON-RPC error of an MCP client, not in an HTTP
+  // envelope. No console copy of its own.
+  [ErrorReason.MCP_CAPABILITY_REMOVED]: 'from-transport',
   // SMA-986. The gateway model route reasons (403, 404, 400, 503). Each status has a row in the
   // transport status table, so the transport answer applies.
   [ErrorReason.MODEL_SCOPE_INVALID]: 'from-transport',

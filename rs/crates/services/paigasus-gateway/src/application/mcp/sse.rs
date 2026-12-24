@@ -23,6 +23,10 @@
 //! an oversized event, and for a malformed message in enforce mode), else a JSON-RPC error with the
 //! reason `mcp-upstream-unavailable`. A stream slot
 //! ([`StreamGuard`]) in the context is held until the relay ends or the client goes away.
+//!
+//! On a 2026-07-28 stream (`RelayCtx.era`, SMA-934 § 5.6, § 5.11, § 5.14) the relay parses with the
+//! modern key set and uses the modern server table: only `notifications/progress` reaches the
+//! client, and a server request is not answered and ends the call as [`Failure::Malformed`].
 
 use std::collections::VecDeque;
 use std::pin::Pin;
@@ -32,7 +36,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures::future::BoxFuture;
 use futures::{Stream, StreamExt};
-use paigasus_gateway_core::mcp::{Class, Direction, JsonRpcError, Kind, Message, Route, classify, error_response, parse_message, ping_result};
+use paigasus_gateway_core::mcp::{Class, Direction, Era, JsonRpcError, Kind, Message, Route, classify_in, error_response, parse_message, parse_modern_message, ping_result};
 use paigasus_gateway_core::sse::{SseItem, SseSplitter, frame};
 use paigasus_net_guard::redact_url;
 use reqwest::header::HeaderValue;
@@ -44,6 +48,7 @@ use uuid::Uuid;
 
 use super::proxy::{APPLICATION_JSON, MALFORMED, UPSTREAM_UNAVAILABLE, count, is_upstream_unavailable, request_id};
 use super::streams::StreamGuard;
+use crate::adapters::mcp::client::McpParamHeaders;
 use crate::adapters::mcp::{McpClients, UpstreamRequest};
 
 /// The longest wait for the gateway's own answer to a server request. The relay waits for it, so
@@ -64,6 +69,9 @@ pub enum ResultDecision {
     Pass,
     /// Send this message instead.
     Replace(Value),
+    /// The server's message is dropped (it cannot be decided); send this answer instead. The
+    /// relay counts it once, as a dropped response (SMA-934 § 5.7).
+    Dropped(Value),
 }
 
 /// The decision on the response of a call. It gets the parsed response and may wait (for example
@@ -142,6 +150,8 @@ pub(crate) struct RelayCtx {
     pub idle_timeout: Duration,
     pub max_stream: Duration,
     pub max_event_bytes: usize,
+    /// The era of the request: it selects the parse and the server table (SMA-934 § 5.6, § 5.11).
+    pub era: Era,
     /// The open-stream slot of the stream. Never read: it is held, and dropped when the relay ends.
     pub _guard: Option<StreamGuard>,
 }
@@ -226,25 +236,30 @@ where
 
     /// Read until a message for the client, the response with the id `expected`, or the end.
     async fn step(&mut self, expected: Option<&Value>) -> Step {
+        let era = self.ctx.era;
         while let Some(item) = self.next_item().await {
             let SseItem::Record(record) = item else {
-                count(Direction::ToClient, MALFORMED, "dropped");
+                count(era, Direction::ToClient, MALFORMED, "dropped");
                 tracing::warn!(target_url = %redact_url(self.ctx.url.as_str()), "MCP SSE event over max_event_bytes; stream ended");
                 return Step::End(Failure::TooLarge);
             };
             if record.event.as_deref().is_some_and(|e| e != MESSAGE_EVENT) {
-                count(Direction::ToClient, MALFORMED, "dropped");
+                count(era, Direction::ToClient, MALFORMED, "dropped");
                 continue;
             }
-            let Ok(message) = parse_message(&record.data) else {
-                count(Direction::ToClient, MALFORMED, "dropped");
+            let parsed = match era {
+                Era::Legacy => parse_message(&record.data),
+                Era::Modern => parse_modern_message(&record.data),
+            };
+            let Ok(message) = parsed else {
+                count(era, Direction::ToClient, MALFORMED, "dropped");
                 // On a call stream the bad message may be the response: fail closed (§ 5.4.1).
                 if expected.is_some() {
                     return Step::End(Failure::Malformed);
                 }
                 continue;
             };
-            let (class, route) = classify(Direction::ToClient, &message, false);
+            let (class, route) = classify_in(era, Direction::ToClient, &message, false);
             let id = message.id.clone().unwrap_or(Value::Null);
             match (route, message.kind) {
                 (Route::Forward, Kind::Response) => {
@@ -252,15 +267,15 @@ where
                     if expected.is_some_and(|id| message.id.as_ref() == Some(id)) {
                         return Step::Response(message, record.data);
                     }
-                    count(Direction::ToClient, class.as_str(), "dropped");
+                    count(era, Direction::ToClient, class.as_str(), "dropped");
                 }
                 (Route::Forward, _) if self.forward => {
-                    count(Direction::ToClient, class.as_str(), "forwarded");
+                    count(era, Direction::ToClient, class.as_str(), "forwarded");
                     return Step::Client(frame(None, &record.data));
                 }
                 (Route::AnswerPingToServer | Route::AnswerMethodNotFoundToServer, _) => {
                     if self.server_requests >= MAX_SERVER_REQUESTS {
-                        count(Direction::ToClient, class.as_str(), "dropped");
+                        count(era, Direction::ToClient, class.as_str(), "dropped");
                         tracing::warn!(target_url = %redact_url(self.ctx.url.as_str()), "MCP SSE stream over {MAX_SERVER_REQUESTS} server requests; ended");
                         return Step::End(Failure::Unavailable);
                     }
@@ -271,9 +286,16 @@ where
                         error_response(&id, &JsonRpcError::METHOD_NOT_FOUND)
                     };
                     answer_server(&self.ctx, &answer, self.deadline).await;
-                    count(Direction::ToClient, class.as_str(), "answered");
+                    count(era, Direction::ToClient, class.as_str(), "answered");
                 }
-                _ => count(Direction::ToClient, class.as_str(), "dropped"),
+                // SMA-934 § 5.14: a server request on a modern stream is not answered and not
+                // forwarded. It ends the call as a malformed upstream result.
+                (Route::EndCall, _) => {
+                    count(era, Direction::ToClient, class.as_str(), "dropped");
+                    tracing::warn!(target_url = %redact_url(self.ctx.url.as_str()), "MCP server request on a 2026-07-28 stream; call ended");
+                    return Step::End(Failure::Malformed);
+                }
+                _ => count(era, Direction::ToClient, class.as_str(), "dropped"),
             }
         }
         Step::End(Failure::Unavailable)
@@ -292,6 +314,9 @@ async fn answer_server(ctx: &RelayCtx, answer: &Value, deadline: Instant) {
         session: ctx.session.clone(),
         version: ctx.version.clone(),
         authorization: ctx.authorization.clone(),
+        mcp_method: None,
+        mcp_name: None,
+        mcp_params: McpParamHeaders::default(),
         request_id: request_id(),
     };
     let until = (Instant::now() + SERVER_ANSWER_TIMEOUT).min(deadline);
@@ -312,6 +337,7 @@ where
     let relay = Relay::new(upstream, ctx, true);
     futures::stream::unfold(Some((relay, call)), |state| async move {
         let (mut relay, call) = state?;
+        let era = relay.ctx.era;
         match relay.step(call.as_ref().map(|c| &c.id)).await {
             Step::Client(bytes) => Some((bytes, Some((relay, call)))),
             Step::Response(message, raw) => {
@@ -319,11 +345,15 @@ where
                 let call = call?;
                 let bytes = match (call.decide)(&message).await {
                     ResultDecision::Pass => {
-                        count(Direction::ToClient, Class::Response.as_str(), "forwarded");
+                        count(era, Direction::ToClient, Class::Response.as_str(), "forwarded");
                         frame(None, &raw)
                     }
                     ResultDecision::Replace(value) => {
-                        count(Direction::ToClient, Class::Response.as_str(), "rewritten");
+                        count(era, Direction::ToClient, Class::Response.as_str(), "rewritten");
+                        frame(None, value.to_string().as_bytes())
+                    }
+                    ResultDecision::Dropped(value) => {
+                        count(era, Direction::ToClient, Class::Response.as_str(), "dropped");
                         frame(None, value.to_string().as_bytes())
                     }
                 };
@@ -338,7 +368,7 @@ where
                 let decided = call.fail.is_some();
                 let answer = call.failed(failure);
                 if decided && is_upstream_unavailable(&answer) {
-                    count(Direction::ToClient, Class::ToolsCall.as_str(), UPSTREAM_UNAVAILABLE);
+                    count(era, Direction::ToClient, Class::ToolsCall.as_str(), UPSTREAM_UNAVAILABLE);
                 }
                 Some((frame(None, answer.to_string().as_bytes()), None))
             }
@@ -347,9 +377,9 @@ where
 }
 
 /// The response to `id` from an SSE answer, for an answer that the gateway re-serialises as JSON
-/// (`initialize`). Server requests are answered as in a relay; every other message is dropped, as
+/// (`initialize`, and a 2026-07-28 `server/discover`). Server requests are answered as in a relay; every other message is dropped, as
 /// there is no client stream. `None` when the stream ends first. The caller sets
-/// `ctx.max_stream` to its own bound (`json_timeout_ms`).
+/// `ctx.max_stream` to the time left until the `json_timeout_ms` deadline of the request.
 pub(crate) async fn first_response<S>(upstream: S, id: Value, ctx: RelayCtx) -> Option<Bytes>
 where
     S: Stream<Item = Result<Bytes, reqwest::Error>> + Send,
@@ -384,6 +414,7 @@ mod tests {
             idle_timeout: Duration::from_secs(5),
             max_stream: Duration::from_secs(60),
             max_event_bytes,
+            era: Era::Legacy,
             _guard: None,
         }
     }
