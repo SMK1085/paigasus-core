@@ -19,12 +19,13 @@
 import 'server-only';
 import type { ServiceState } from '@paigasus/discovery/types';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
-import { ModelProvider, ModelState } from '@paigasus/sdk/iam/types';
+import { ModelApiSupport, ModelProvider, ModelState } from '@paigasus/sdk/iam/types';
 import { callIam, type AnsweringMayI, type IamAction, type IamClients, type IamResult } from '@paigasus/console-core';
 import { gatewayView } from '../../_components/gateway-state';
 import {
   notUsableReason,
   ownNotUsableReason,
+  type ApiSupportName,
   type AvailableName,
   type AvailableRow,
   type GrantedRow,
@@ -64,6 +65,14 @@ function providerName(provider: ModelProvider): ProviderName {
   if (provider === ModelProvider.OPENAI) return 'openai';
   if (provider === ModelProvider.OPENAI_COMPATIBLE) return 'openai-compatible';
   return 'unknown';
+}
+
+/** null for UNSPECIFIED, which IAM gives for an Anthropic model, and for a value that this build does not know. */
+export function apiSupportName(value: ModelApiSupport): ApiSupportName | null {
+  if (value === ModelApiSupport.CHAT_COMPLETIONS) return 'chat_completions';
+  if (value === ModelApiSupport.RESPONSES) return 'responses';
+  if (value === ModelApiSupport.BOTH) return 'both';
+  return null;
 }
 
 function ownerLabel(ownerPrn: string, scope: ModelScope, names: Readonly<Record<string, string>>): string {
@@ -155,6 +164,7 @@ export async function loadModels(deps: ModelsDeps, scope: ModelScope): Promise<M
           cacheWrite: model.prices?.cacheWrite ?? null,
         },
         grantCount: ownGrants?.ok === true ? ownGrants.value.grants.filter((grant) => grant.modelId === model.id).length : null,
+        apiSupport: apiSupportName(model.apiSupport),
       };
     }),
   );

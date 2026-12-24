@@ -9,7 +9,6 @@ export const MODELS_COPY = {
   off: 'Models are not enabled on this IAM. IAM has no gateway public key. An operator must set it. See section 3.1 of the model credentials runbook.',
   denied: (kind: NodeKindWord): string => `You cannot see the models of this ${kind}.`,
   archived: (kind: NodeKindWord): string => `This ${kind} is archived, or a level above it is. IAM refuses changes to its models.`,
-  anthropicOnly: 'Agents can use only Anthropic models today.',
 
   keysTitle: 'Vendor keys',
   keysDenied: 'You cannot see the vendor keys here.',

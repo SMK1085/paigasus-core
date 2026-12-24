@@ -40,6 +40,7 @@ const ROW: ModelRowView = {
   contextWindowTokens: 200000,
   prices: { input: '3.5', output: null, cacheRead: '0', cacheWrite: null },
   grantCount: 2,
+  apiSupport: null,
 };
 
 function errorWith(presentation: Presentation, reason: ErrorReason | null = null, metadata: Record<string, string> = {}): PaigasusError {

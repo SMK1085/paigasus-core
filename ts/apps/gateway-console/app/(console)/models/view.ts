@@ -26,6 +26,15 @@ export const PROVIDER_LABEL: Readonly<Record<ProviderName, string>> = {
   unknown: 'Unknown provider',
 };
 
+/** The OpenAI API that a model supports. An Anthropic model has none. */
+export type ApiSupportName = 'chat_completions' | 'responses' | 'both';
+
+export const API_SUPPORT_LABEL: Readonly<Record<ApiSupportName, string>> = {
+  chat_completions: 'Chat Completions',
+  responses: 'Responses',
+  both: 'Chat Completions and Responses',
+};
+
 export type Section<T> = { readonly kind: 'ok'; readonly rows: readonly T[] } | { readonly kind: 'denied' } | { readonly kind: 'error'; readonly error: PaigasusError };
 
 /** USD for 1M tokens, as IAM's decimal text. null is "no price". */
@@ -58,6 +67,8 @@ export type ModelRowView = {
   readonly prices: PricesView;
   /** null for a project, and when the grants of the scope did not load. */
   readonly grantCount: number | null;
+  /** null for an Anthropic model, and when IAM gives no value. */
+  readonly apiSupport: ApiSupportName | null;
 };
 
 export type GrantedRow = {

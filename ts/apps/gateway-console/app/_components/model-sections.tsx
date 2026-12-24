@@ -6,7 +6,7 @@
 // only. They get plain data only. A section heading, a denial and an error are the block's work (../(console)/models/block.tsx).
 import type { ReactElement, ReactNode } from 'react';
 import { MODELS_COPY, type NodeKindWord } from '../(console)/models/copy';
-import { PROVIDER_LABEL, priceText, type AvailableRow, type GrantedRow, type KeyRow, type ModelRowView } from '../(console)/models/view';
+import { API_SUPPORT_LABEL, PROVIDER_LABEL, priceText, type AvailableRow, type GrantedRow, type KeyRow, type ModelRowView } from '../(console)/models/view';
 
 const count = (value: number): string => value.toLocaleString('en-US');
 
@@ -94,6 +94,7 @@ export function ModelsSection({
             name={row.name}
             facts={[
               `${row.provider === null ? '' : `${PROVIDER_LABEL[row.provider]} · `}${row.vendorModel}`,
+              row.apiSupport === null ? null : API_SUPPORT_LABEL[row.apiSupport],
               row.keyName === null ? null : `key: ${row.keyName}`,
               row.notUsable ?? (row.active ? MODELS_COPY.active : MODELS_COPY.disabled),
             ]}
@@ -125,20 +126,14 @@ export function GrantedSection({ rows, kind }: { readonly rows: readonly Granted
 }
 
 export function AvailableSection({ rows, kind }: { readonly rows: readonly AvailableRow[]; readonly kind: NodeKindWord }): ReactElement {
+  if (rows.length === 0) return <Empty text={MODELS_COPY.noAvailable(kind)} />;
   return (
-    <div className="flex flex-col gap-2">
-      {rows.length === 0 ? (
-        <Empty text={MODELS_COPY.noAvailable(kind)} />
-      ) : (
-        <Rows>
-          {rows.map((row) => (
-            <li key={row.name} data-testid="available-row" className="py-2">
-              <Line name={row.name} facts={[PROVIDER_LABEL[row.provider], row.ownerLabel]} />
-            </li>
-          ))}
-        </Rows>
-      )}
-      <p className="text-muted-foreground text-sm">{MODELS_COPY.anthropicOnly}</p>
-    </div>
+    <Rows>
+      {rows.map((row) => (
+        <li key={row.name} data-testid="available-row" className="py-2">
+          <Line name={row.name} facts={[PROVIDER_LABEL[row.provider], row.ownerLabel]} />
+        </li>
+      ))}
+    </Rows>
   );
 }
