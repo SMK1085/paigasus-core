@@ -33,6 +33,27 @@ pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The `anthropic-version` header value of the probe.
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 
+/// The environment variable of the OpenAI admin key. The agent host never uses it.
+pub const OPENAI_ADMIN_KEY_ENV: &str = "OPENAI_ADMIN_KEY";
+
+/// Remove [`OPENAI_ADMIN_KEY_ENV`] from the environment of the process (SMA-996 sweep item 5).
+///
+/// The OpenAI client library reads the default key of each model from the environment, before the
+/// provider sets the key of the agent host. With `OPENAI_ADMIN_KEY` set and `OPENAI_API_KEY` not
+/// set, it logs `Using OPENAI_ADMIN_KEY, OPENAI_API_KEY not set` at warn level for each OpenAI
+/// model that it builds. The key of the agent host replaces that value, so the line is wrong. The
+/// provider and the library have no setting that stops the read, so the host removes the
+/// variable. No part of the host reads it.
+///
+/// # Safety
+///
+/// No other thread may run, because a change of the environment races with each read of it.
+/// `main` calls it before it starts the runtime.
+pub unsafe fn clear_unused_openai_env() {
+    // SAFETY: the caller guarantees that no other thread runs.
+    unsafe { std::env::remove_var(OPENAI_ADMIN_KEY_ENV) };
+}
+
 /// The key. `Debug` and `Serialize` write `<redacted>`.
 #[derive(Clone)]
 pub struct GatewayKey(String);
@@ -641,6 +662,38 @@ mod tests {
             assert!(!headers.contains_key("openai-organization"), "{value:?}: {headers:?}");
             assert!(!headers.contains_key("openai-project"), "{value:?}: {headers:?}");
         }
+    }
+
+    /// Sweep item 5: the OpenAI client library logs that it uses `OPENAI_ADMIN_KEY` when the host
+    /// has that variable and no `OPENAI_API_KEY`. After `clear_unused_openai_env`, a build logs no
+    /// such line. The first build is the positive control.
+    #[test]
+    fn an_openai_admin_key_of_the_host_is_not_logged_after_the_clear() {
+        // The test sets process-wide variables. It is safe only with one test per process, which
+        // nextest gives. Under `cargo test` the other tests of this binary share the process, so
+        // the test does nothing there.
+        if std::env::var("NEXTEST_EXECUTION_MODE").as_deref() != Ok("process-per-test") {
+            eprintln!("an_openai_admin_key_of_the_host_is_not_logged_after_the_clear runs only under cargo nextest (one test per process); skipped");
+            return;
+        }
+        const LINE: &str = "Using OPENAI_ADMIN_KEY";
+        let dir = tempfile::tempdir().unwrap();
+        let key = write(&dir, "k", KEY.as_bytes());
+        let config = gateway("http://127.0.0.1:1", &key, None);
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        // SAFETY: nextest runs each test in its own process (checked above), and this test starts
+        // no thread.
+        unsafe {
+            std::env::remove_var("OPENAI_API_KEY");
+            std::env::set_var(OPENAI_ADMIN_KEY_ENV, "sk-admin-of-the-host");
+        }
+        let _ = snapshot(&config, &[listed_as("gpt", AvailableProvider::OpenAi, 800)]);
+        assert_eq!(logs.text().matches(LINE).count(), 1, "positive control: {}", logs.text());
+        // SAFETY: as above.
+        unsafe { clear_unused_openai_env() };
+        let _ = snapshot(&config, &[listed_as("gpt", AvailableProvider::OpenAi, 800)]);
+        assert_eq!(logs.text().matches(LINE).count(), 1, "a build after the clear logged the line: {}", logs.text());
+        assert!(!logs.text().contains("sk-admin-of-the-host"), "{}", logs.text());
     }
 
     #[test]

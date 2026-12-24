@@ -231,6 +231,8 @@ The route `/v1/chat/completions` is always mounted.
 
 **OpenAI-family models.** The host sends `strict: true` for every tool. So each host tool schema obeys the strict rules: an optional argument accepts `null`, and `null` is the same as an absent argument.
 The same schemas go to `anthropic` models. The schemas of the tools `memory`, `send_message` and `schedule_follow_up` changed. After the deploy of this change, a thread on an `anthropic` model whose agent has one of these tools has one prompt-cache miss. An agent with none of these tools has the same tool bytes.
+Every call uses the gateway key of the host. The host ignores `OPENAI_API_KEY`, `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID` in its environment.
+It removes `OPENAI_ADMIN_KEY` from its environment at start, so the OpenAI client library does not log that it uses that key.
 The section "Agents on OpenAI-family models" of `docs/ops/RUNBOOK-model-credentials.md` holds the operator rules and the vendor notes.
 
 **The organization rule.** The gateway key has the scope of one organization. The host serves the agents of that organization only.

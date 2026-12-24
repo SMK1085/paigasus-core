@@ -145,6 +145,8 @@ fn main() -> std::process::ExitCode {
     // This must run before any thread starts. It returns at once when the process is not a
     // sandbox init.
     paigasus_helikon::tools::run_sandbox_init_if_requested();
+    // SAFETY: no other thread runs yet. The runtime starts later, in `serve`.
+    unsafe { paigasus_agent_host::adapters::helikon::gateway_model::clear_unused_openai_env() };
     match paigasus_observability::health::dispatch(std::env::args().skip(1)) {
         Ok(paigasus_observability::health::Mode::Serve) => match serve() {
             Ok(()) => std::process::ExitCode::SUCCESS,
