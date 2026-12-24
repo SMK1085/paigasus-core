@@ -560,6 +560,15 @@ describe('the seed and the handlers', () => {
     expect(() => modelWorldHandlers({ nodes: NODES, ...seed })).toThrow(`model world seed: the model orphan names the key ${id}, which is not in the seed`);
   });
 
+  it('accepts an upper-case reference to a seed key', async () => {
+    const seed: ModelWorldSeed = {
+      credentials: [{ id: KEY_ID, scopePrn: ORG, name: 'main', provider: ModelProvider.ANTHROPIC }],
+      models: [{ id: MODEL_ID, scopePrn: ORG, name: 'sonnet', credentialId: KEY_ID.toUpperCase(), vendorModel: 'claude-sonnet-5-5' }],
+    };
+    const { clients } = world(seed);
+    expect((await clients.models.listModels({ scopePrn: ORG })).models.map((m) => m.credentialId)).toEqual([KEY_ID]);
+  });
+
   it('refuses a seed with a duplicate or a non-canonical id, and a seed that replaces a record', () => {
     const [key] = SEED.credentials!;
     const [model] = SEED.models!;
