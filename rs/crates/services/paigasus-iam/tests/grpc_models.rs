@@ -296,6 +296,7 @@ fn put_model(scope: &str, name: &str, credential_id: &str) -> pb::PutModelReques
         max_output_tokens: 1024,
         context_window_tokens: 8192,
         prices: None,
+        api_support: None,
     }
 }
 

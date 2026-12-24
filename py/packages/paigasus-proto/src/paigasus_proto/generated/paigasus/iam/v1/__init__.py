@@ -182,6 +182,7 @@ __all__ = (
     "McpServer",
     "Membership",
     "Model",
+    "ModelApiSupport",
     "ModelCredential",
     "ModelCredentialSecret",
     "ModelGrant",
@@ -573,6 +574,38 @@ class InvitationState(betterproto2.Enum):
             "INVITATION_STATE_PENDING": 1,
             "INVITATION_STATE_EXPIRED": 2,
             "INVITATION_STATE_FAILED": 3,
+        }
+
+
+class ModelApiSupport(betterproto2.Enum):
+    """
+    The OpenAI APIs that a model supports.
+    """
+
+    UNSPECIFIED = 0
+
+    CHAT_COMPLETIONS = 1
+
+    RESPONSES = 2
+
+    BOTH = 3
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "MODEL_API_SUPPORT_UNSPECIFIED",
+            1: "MODEL_API_SUPPORT_CHAT_COMPLETIONS",
+            2: "MODEL_API_SUPPORT_RESPONSES",
+            3: "MODEL_API_SUPPORT_BOTH",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "MODEL_API_SUPPORT_UNSPECIFIED": 0,
+            "MODEL_API_SUPPORT_CHAT_COMPLETIONS": 1,
+            "MODEL_API_SUPPORT_RESPONSES": 2,
+            "MODEL_API_SUPPORT_BOTH": 3,
         }
 
 
@@ -1459,6 +1492,14 @@ class AvailableModel(betterproto2.Message):
     context_window_tokens: "int" = betterproto2.field(4, betterproto2.TYPE_UINT32)
 
     owner_scope_prn: "str" = betterproto2.field(5, betterproto2.TYPE_STRING)
+
+    api_support: "ModelApiSupport" = betterproto2.field(
+        6, betterproto2.TYPE_ENUM, default_factory=lambda: ModelApiSupport(0)
+    )
+    """
+    `UNSPECIFIED` = no value stored; for an OpenAI-family model the reader treats it as `BOTH`; an
+    `anthropic` model always has `UNSPECIFIED` (D3, D12 of the agent-host OpenAI adapter spec).
+    """
 
 
 default_message_pool.register_message(
@@ -4212,6 +4253,14 @@ class Model(betterproto2.Message):
         optional=True,
     )
 
+    api_support: "ModelApiSupport" = betterproto2.field(
+        12, betterproto2.TYPE_ENUM, default_factory=lambda: ModelApiSupport(0)
+    )
+    """
+    `UNSPECIFIED` = no value stored; for an OpenAI-family model the reader treats it as `BOTH`; an
+    `anthropic` model always has `UNSPECIFIED` (D3, D12 of the agent-host OpenAI adapter spec).
+    """
+
 
 default_message_pool.register_message("paigasus.iam.v1", "Model", Model)
 
@@ -4705,6 +4754,14 @@ class PutModelRequest(betterproto2.Message):
     prices: "ModelPrices | None" = betterproto2.field(
         8, betterproto2.TYPE_MESSAGE, optional=True
     )
+
+    api_support: "ModelApiSupport | None" = betterproto2.field(
+        9, betterproto2.TYPE_ENUM, optional=True
+    )
+    """
+    Absent keeps the stored value on an update and stores nothing on a create (D13 of the agent-host
+    OpenAI adapter spec).
+    """
 
 
 default_message_pool.register_message(
@@ -5463,6 +5520,14 @@ class RouteModel(betterproto2.Message):
     )
     """
     A disabled model stays in the route set: it shadows the same name at the lower levels.
+    """
+
+    api_support: "ModelApiSupport" = betterproto2.field(
+        11, betterproto2.TYPE_ENUM, default_factory=lambda: ModelApiSupport(0)
+    )
+    """
+    `UNSPECIFIED` = no value stored; for an OpenAI-family model the reader treats it as `BOTH`; an
+    `anthropic` model always has `UNSPECIFIED` (D3, D12 of the agent-host OpenAI adapter spec).
     """
 
 

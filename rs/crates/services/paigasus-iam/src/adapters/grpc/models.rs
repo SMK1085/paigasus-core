@@ -201,6 +201,7 @@ pub(crate) fn model_to_pb(m: &ModelRow) -> pb::Model {
         prices: Some(prices_to_pb(&m.prices)),
         created_at: Some(convert::ts(m.created_at)),
         updated_at: Some(convert::ts(m.updated_at)),
+        api_support: 0,
     }
 }
 
@@ -230,6 +231,7 @@ pub(crate) fn available_to_pb(m: &AvailableModel) -> pb::AvailableModel {
         max_output_tokens: m.max_output_tokens,
         context_window_tokens: m.context_window_tokens,
         owner_scope_prn: owner_prn(m.org, m.owner),
+        api_support: 0,
     }
 }
 
@@ -259,6 +261,7 @@ fn route_model_to_pb(org: Uuid, m: &RouteModel) -> pb::RouteModel {
         max_output_tokens: m.max_output_tokens,
         context_window_tokens: m.context_window_tokens,
         state: state_to_pb(m.state),
+        api_support: 0,
     }
 }
 

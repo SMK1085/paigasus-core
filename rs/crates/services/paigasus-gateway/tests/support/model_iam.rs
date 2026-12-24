@@ -764,6 +764,7 @@ impl RoutesBuilder {
             max_output_tokens: m.max_output_tokens,
             context_window_tokens: m.context_window_tokens,
             state: pb_state(m.state),
+            api_support: 0,
         }
     }
 

@@ -339,6 +339,7 @@ mod tests {
             max_output_tokens: 1,
             context_window_tokens: 1,
             state: pb::ModelState::Active as i32,
+            api_support: 0,
         }
     }
 

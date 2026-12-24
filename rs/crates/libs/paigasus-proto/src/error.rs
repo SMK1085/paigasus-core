@@ -354,6 +354,7 @@ mod tests {
         "timer-not-active",
         "model-registry-unavailable",
         "model-provider-unsupported",
+        "model-api-unsupported",
     ];
 
     #[test]

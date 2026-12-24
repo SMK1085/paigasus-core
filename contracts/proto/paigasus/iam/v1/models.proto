@@ -48,6 +48,14 @@ enum ModelState {
   MODEL_STATE_DISABLED = 2;
 }
 
+// The OpenAI APIs that a model supports.
+enum ModelApiSupport {
+  MODEL_API_SUPPORT_UNSPECIFIED = 0;
+  MODEL_API_SUPPORT_CHAT_COMPLETIONS = 1;
+  MODEL_API_SUPPORT_RESPONSES = 2;
+  MODEL_API_SUPPORT_BOTH = 3;
+}
+
 enum SecretSourceKind {
   SECRET_SOURCE_KIND_UNSPECIFIED = 0;
   SECRET_SOURCE_KIND_SEALED = 1;
@@ -102,6 +110,9 @@ message Model {
   ModelPrices prices = 9;
   google.protobuf.Timestamp created_at = 10;
   google.protobuf.Timestamp updated_at = 11;
+  // `UNSPECIFIED` = no value stored; for an OpenAI-family model the reader treats it as `BOTH`; an
+  // `anthropic` model always has `UNSPECIFIED` (D3, D12 of the agent-host OpenAI adapter spec).
+  ModelApiSupport api_support = 12;
 }
 
 message ModelGrant {
@@ -169,6 +180,9 @@ message PutModelRequest {
   uint32 max_output_tokens = 6;
   uint32 context_window_tokens = 7;
   ModelPrices prices = 8;
+  // Absent keeps the stored value on an update and stores nothing on a create (D13 of the agent-host
+  // OpenAI adapter spec).
+  optional ModelApiSupport api_support = 9;
 }
 
 message PutModelResponse {
@@ -248,6 +262,9 @@ message AvailableModel {
   uint32 max_output_tokens = 3;
   uint32 context_window_tokens = 4;
   string owner_scope_prn = 5;
+  // `UNSPECIFIED` = no value stored; for an OpenAI-family model the reader treats it as `BOTH`; an
+  // `anthropic` model always has `UNSPECIFIED` (D3, D12 of the agent-host OpenAI adapter spec).
+  ModelApiSupport api_support = 6;
 }
 
 message ListAvailableModelsResponse {
@@ -284,6 +301,9 @@ message RouteModel {
   uint32 context_window_tokens = 9;
   // A disabled model stays in the route set: it shadows the same name at the lower levels.
   ModelState state = 10;
+  // `UNSPECIFIED` = no value stored; for an OpenAI-family model the reader treats it as `BOTH`; an
+  // `anthropic` model always has `UNSPECIFIED` (D3, D12 of the agent-host OpenAI adapter spec).
+  ModelApiSupport api_support = 11;
 }
 
 message ProjectParent {
