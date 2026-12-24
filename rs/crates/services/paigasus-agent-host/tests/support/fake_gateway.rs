@@ -14,7 +14,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::Response;
 use axum::routing::{get, post};
 use futures::StreamExt;
@@ -30,7 +30,7 @@ pub const PROMPT_TOO_LONG: &str = include_str!("../../../paigasus-gateway/tests/
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 const MODELS_BODY: &str = include_str!("../../../paigasus-gateway/tests/fixtures/anthropic/models.body.json");
 
-/// One answer of `POST /v1/messages`.
+/// One answer of `POST /v1/messages` or `POST /v1/chat/completions`.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 #[derive(Clone)]
 pub enum Reply {
@@ -61,10 +61,12 @@ pub enum ModelsReply {
     Redirect { location: String },
 }
 
-/// One request of `POST /v1/messages`.
+/// One request of `POST /v1/messages` or `POST /v1/chat/completions`.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 #[derive(Clone)]
 pub struct Recorded {
+    /// The path of the request.
+    pub path: String,
     pub headers: axum::http::HeaderMap,
     pub body: serde_json::Value,
     /// The request body as it came in, byte for byte.
@@ -137,11 +139,12 @@ fn split_first_frame(sse: &str) -> (String, String) {
 }
 
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
-async fn messages(State(state): State<Arc<Inner>>, headers: HeaderMap, body: Bytes) -> Response {
+async fn messages(State(state): State<Arc<Inner>>, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
     let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let index = {
         let mut requests = state.requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         requests.push(Recorded {
+            path: uri.path().to_owned(),
             headers,
             body: parsed,
             raw: body.to_vec(),

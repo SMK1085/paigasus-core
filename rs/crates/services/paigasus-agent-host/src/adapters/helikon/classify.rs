@@ -20,6 +20,9 @@ use crate::application::worker::ports::{FlushEnd, RunEnd};
 /// The error text of a run that stopped at the context window (O1).
 pub const CONTEXT_WINDOW_STOP: &str = "the model stopped at the context window: the input and the output of the last model call fill the window";
 
+/// The error text of a run whose last model call the content filter of the provider cut.
+pub const CONTENT_FILTER_STOP: &str = "the content filter of the model provider cut the last model call";
+
 /// Map the result of `TokioRunner::run` to its class. `context_window` is the
 /// `context_window_tokens` of the model, `None` when the model has no limits. `last` is what the
 /// `CallRecorder` of the run saw of the last model call.
@@ -33,10 +36,18 @@ pub const CONTEXT_WINDOW_STOP: &str = "the model stopped at the context window: 
 /// A tool-call turn that `Length` cuts fails the run with `ToolCallsNotRun`, and the run result
 /// is lost. When the recorded usage of that call fills the window, it is a context-window stop too
 /// (M8). Below the window it keeps its class: deterministic, and the thread stays open.
+///
+/// A run that ends `Completed` or `Stopped` but whose last model call finished with
+/// `ContentFilter` is deterministic, and the thread stays open (SMA-996). The Chat Completions
+/// provider reports `finish_reason: content_filter` as this finish and not as a refusal error, so
+/// the run would otherwise commit the cut output.
 pub fn classify(result: Result<RunResult, RunError>, context_window: Option<u32>, last: &LastCall) -> RunEnd {
     match result {
         Ok(r) if matches!(r.stop_reason, StopReason::Completed | StopReason::Stopped { .. }) && window_stop(last.finish.as_ref(), r.last_call_usage.as_ref(), context_window) => {
             deterministic(CONTEXT_WINDOW_STOP.to_owned(), true)
+        }
+        Ok(r) if matches!(r.stop_reason, StopReason::Completed | StopReason::Stopped { .. }) && matches!(last.finish, Some(FinishReason::ContentFilter)) => {
+            deterministic(CONTENT_FILTER_STOP.to_owned(), false)
         }
         Ok(r) => outcome(r),
         Err(e) if tool_call_window_stop(&e, last, context_window) => {
@@ -52,8 +63,8 @@ pub fn classify(result: Result<RunResult, RunError>, context_window: Option<u32>
 /// window can be lower than the real one. With `Length`, with an unknown (`Other`) finish, or with
 /// no recorded finish (a stream with no `Finish` event, or a caller with no recorder), the usage
 /// decides (see [`fills_window`]). The Anthropic provider maps an unknown stop value to `Other`.
-/// `MalformedOutput` and `ContentFilter` are not window signals, so they are normal ends. The
-/// last arm is also a normal end, because `FinishReason` is `non_exhaustive`.
+/// `MalformedOutput` and `ContentFilter` are not window signals. The last arm is a normal end,
+/// because `FinishReason` is `non_exhaustive`.
 pub fn window_stop(finish: Option<&FinishReason>, usage: Option<&TokenUsage>, context_window: Option<u32>) -> bool {
     match finish {
         Some(FinishReason::Length | FinishReason::Other(_)) | None => fills_window(usage, context_window),
@@ -276,7 +287,7 @@ mod tests {
     };
     use paigasus_helikon::runtime_tokio::TokioRunner;
 
-    use super::{CONTEXT_WINDOW_STOP, GatewayBackOff, fills_window, last_call_usage, run_usage, window_stop};
+    use super::{CONTENT_FILTER_STOP, CONTEXT_WINDOW_STOP, GatewayBackOff, fills_window, last_call_usage, run_usage, window_stop};
     use crate::adapters::helikon::call_recorder::{CallRecorder, LastCall};
     use crate::adapters::helikon::model_registry::SharedModel;
     use crate::application::worker::ports::{FlushEnd, RunEnd};
@@ -772,6 +783,25 @@ mod tests {
         }
         let flush = super::flush_end(ended_with(StopReason::Completed, 190_000, 10_000), Some(WINDOW), &recorded(Some(FinishReason::Stop), 190_000, 10_000));
         assert_eq!(flush, FlushEnd::Done);
+    }
+
+    /// SMA-996: a content-filter finish fails the run and keeps the thread, also at the window.
+    #[test]
+    fn a_content_filter_finish_is_deterministic_and_keeps_the_thread() {
+        for stop in [StopReason::Completed, StopReason::Stopped { reason: "r".into() }] {
+            for (input, output) in [(10, 1), (190_000, 10_000)] {
+                let last = recorded(Some(FinishReason::ContentFilter), input, output);
+                let end = super::classify(ended_with(stop.clone(), input, output), Some(WINDOW), &last);
+                assert_eq!(
+                    end,
+                    RunEnd::Deterministic {
+                        error: CONTENT_FILTER_STOP.to_owned(),
+                        close_thread: false
+                    },
+                    "{stop:?} {input}+{output}"
+                );
+            }
+        }
     }
 
     #[test]
