@@ -303,7 +303,9 @@ use async_trait::async_trait;
 use paigasus_gateway::application::model_routes::{ModelRouteCache, ModelRouteSettings, NoopObserver, ResolveError, ResolvedRoute, SecretResolver, UpstreamKey};
 use paigasus_gateway::domain::limits::SystemClock;
 use paigasus_gateway::domain::model_routes::{ModelRouteSource, ScopeKey, ScopeRoutes, SealedSecret, SourceError, caller_scope_of};
-use paigasus_iam_core::model_registry::{CallerScope, Decimal, Grantee, ModelProvider, OwnerScope, Prices, RecordState, RouteCredential, RouteGrant, RouteModel, RouteSet, resolve};
+use paigasus_iam_core::model_registry::{
+    ApiSupport, CallerScope, Decimal, Grantee, ModelProvider, OwnerScope, Prices, RecordState, RouteCredential, RouteGrant, RouteModel, RouteSet, api_support_to_wire, resolve,
+};
 
 /// The OpenAI-family model names that the proxy tests send. Each name is also its vendor id, so
 /// the body that reaches the mock upstream is the body that the test sent.
@@ -363,6 +365,7 @@ impl StaticRoutes {
                     max_output_tokens: 4096,
                     context_window_tokens: 200_000,
                     prices: Prices::default(),
+                    api_support: None,
                     created_at: chrono::DateTime::UNIX_EPOCH,
                 });
             };
@@ -500,6 +503,30 @@ impl StaticRoutes {
 /// The `model_routes` field of a test `AppState`: [`StaticRoutes::for_tests`], for any org.
 pub fn test_routes() -> Option<Arc<ModelRouteCache>> {
     Some(route_cache(StaticRoutes::for_tests()))
+}
+
+/// [`StaticRoutes::for_tests`], with `0` stored as the supported OpenAI API of each model.
+struct ApiSupportRoutes(ApiSupport);
+
+#[async_trait]
+impl ModelRouteSource for ApiSupportRoutes {
+    async fn routes(&self, key: ScopeKey) -> Result<ScopeRoutes, SourceError> {
+        let mut r = StaticRoutes::for_tests().routes(key).await?;
+        for route in r.models.values_mut() {
+            route.model.api_support = Some(self.0);
+        }
+        Ok(r)
+    }
+}
+
+/// As [`test_routes`], with `value` stored as the supported OpenAI API of each model.
+pub fn test_routes_with_api_support(value: ApiSupport) -> Option<Arc<ModelRouteCache>> {
+    Some(ModelRouteCache::new(
+        Arc::new(ApiSupportRoutes(value)),
+        ModelRouteSettings::default(),
+        Arc::new(SystemClock),
+        Arc::new(NoopObserver),
+    ))
 }
 
 /// The `secrets` field of a test `AppState`: the vendor key `key` for every route.
@@ -709,9 +736,16 @@ impl RoutesBuilder {
             max_output_tokens: 4096,
             context_window_tokens: 200_000,
             prices: Prices::default(),
+            api_support: None,
             created_at: chrono::DateTime::from_timestamp(1_700_000_000, 0).expect("a fixed time"),
         });
         id
+    }
+
+    /// Store `value` as the supported OpenAI API of the model `model`.
+    pub fn api_support(&mut self, model: Uuid, value: ApiSupport) {
+        let found = self.set.models.iter_mut().find(|m| m.id == model).expect("a known model");
+        found.api_support = Some(value);
     }
 
     /// Grant the org model `model` to `grantee` (a team or a project PRN).
@@ -764,6 +798,7 @@ impl RoutesBuilder {
             max_output_tokens: m.max_output_tokens,
             context_window_tokens: m.context_window_tokens,
             state: pb_state(m.state),
+            api_support: api_support_to_wire(m.api_support),
         }
     }
 

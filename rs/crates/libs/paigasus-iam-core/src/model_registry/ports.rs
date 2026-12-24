@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::{CallerScope, Grantee, ModelProvider, OwnerScope, Prices, RecordState, RouteCredential, RouteSet, SourceKind};
+use super::{ApiSupport, CallerScope, Grantee, ModelProvider, OwnerScope, Prices, RecordState, RouteCredential, RouteSet, SourceKind, effective_api_support};
 use crate::{RepositoryError, Transaction};
 
 /// A stored credential. `sealed` is the HPKE blob. `Debug` never shows it.
@@ -70,10 +70,27 @@ pub struct ModelRow {
     pub max_output_tokens: u32,
     pub context_window_tokens: u32,
     pub prices: Prices,
+    /// The stored value. [`ModelView::api_support`] gives the value that applies.
+    pub api_support: Option<ApiSupport>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub created_by: String,
     pub updated_by: String,
+}
+
+/// A stored model and the provider of its credential.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ModelView {
+    pub row: ModelRow,
+    pub provider: ModelProvider,
+}
+
+impl ModelView {
+    /// The value that applies to the model. `None` means that the setting does not apply to
+    /// the provider.
+    pub fn api_support(&self) -> Option<ApiSupport> {
+        effective_api_support(self.provider, self.row.api_support)
+    }
 }
 
 /// A stored grant of a model.
@@ -135,7 +152,7 @@ pub trait ModelRegistryRepository: Send + Sync {
     async fn delete_credential_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<bool, RepositoryError>;
     /// The models of one owner scope, in every state. It locks the rows.
     async fn models_in(&self, tx: &dyn Transaction, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelRow>, RepositoryError>;
-    async fn models(&self, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelRow>, RepositoryError>;
+    async fn models(&self, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelView>, RepositoryError>;
     /// The names of the models that use one credential.
     async fn models_using_credential_in(&self, tx: &dyn Transaction, credential_id: Uuid) -> Result<Vec<String>, RepositoryError>;
     async fn model_by_id(&self, id: Uuid) -> Result<Option<ModelRow>, RepositoryError>;

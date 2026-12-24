@@ -59,6 +59,7 @@ fn model(n: u128, name: &str, owner: OwnerScope, credential_id: Uuid, state: Rec
         max_output_tokens: 1000,
         context_window_tokens: 10_000,
         prices: Prices::default(),
+        api_support: None,
         created_at: Utc.with_ymd_and_hms(2026, 3, 4, 5, 6, 7).single().expect("a date"),
     }
 }

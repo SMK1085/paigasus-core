@@ -17,8 +17,8 @@ use super::map_err;
 use super::uow::recover_txn;
 use async_trait::async_trait;
 use paigasus_iam_core::model_registry::{
-    CallerScope, CredentialRow, Decimal, GrantFilter, GrantRow, GrantedModelRow, Grantee, ModelProvider, ModelRegistryRepository, ModelRow, OwnerScope, Prices, RecordState, RouteCredential,
-    RouteGrant, RouteModel, RouteSet, SealedBlobs, SourceKind, parse_price,
+    ApiSupport, CallerScope, CredentialRow, Decimal, GrantFilter, GrantRow, GrantedModelRow, Grantee, ModelProvider, ModelRegistryRepository, ModelRow, ModelView, OwnerScope, Prices, RecordState,
+    RouteCredential, RouteGrant, RouteModel, RouteSet, SealedBlobs, SourceKind, parse_price,
 };
 use paigasus_iam_core::{RepositoryError, Transaction};
 use sea_orm::sea_query::OnConflict;
@@ -168,7 +168,7 @@ fn to_granted_model(r: &QueryResult, id: Uuid) -> Result<GrantedModelRow, Reposi
 
 /// The columns of a model read. The prices come as text with no trailing zero.
 const MODEL_COLS: &str = "m.id, m.org_id, m.team_id, m.project_id, m.name, m.credential_id, m.vendor_model, m.state, \
-     m.max_output_tokens, m.context_window_tokens, \
+     m.max_output_tokens, m.context_window_tokens, m.api_support, \
      trim_scale(m.price_input)::text AS price_input, trim_scale(m.price_output)::text AS price_output, \
      trim_scale(m.price_cache_read)::text AS price_cache_read, trim_scale(m.price_cache_write)::text AS price_cache_write, \
      m.created_at, m.updated_at, m.created_by, m.updated_by";
@@ -182,6 +182,7 @@ fn to_model(r: &QueryResult) -> Result<ModelRow, RepositoryError> {
     let max_out: i32 = r.try_get("", "max_output_tokens").map_err(map_err)?;
     let ctx: i32 = r.try_get("", "context_window_tokens").map_err(map_err)?;
     let state: String = r.try_get("", "state").map_err(map_err)?;
+    let api_support: Option<String> = r.try_get("", "api_support").map_err(map_err)?;
     Ok(ModelRow {
         id: r.try_get("", "id").map_err(map_err)?,
         org: r.try_get("", "org_id").map_err(map_err)?,
@@ -198,10 +199,20 @@ fn to_model(r: &QueryResult) -> Result<ModelRow, RepositoryError> {
             cache_read: price(r, "price_cache_read")?,
             cache_write: price(r, "price_cache_write")?,
         },
+        api_support: api_support.map(|s| ApiSupport::parse(&s).ok_or_else(|| corrupt("api_support"))).transpose()?,
         created_at: r.try_get("", "created_at").map_err(map_err)?,
         updated_at: r.try_get("", "updated_at").map_err(map_err)?,
         created_by: r.try_get("", "created_by").map_err(map_err)?,
         updated_by: r.try_get("", "updated_by").map_err(map_err)?,
+    })
+}
+
+/// The model and the provider of one row of `models`.
+fn to_model_view(r: &QueryResult) -> Result<ModelView, RepositoryError> {
+    let provider: String = r.try_get("", "provider").map_err(map_err)?;
+    Ok(ModelView {
+        row: to_model(r)?,
+        provider: ModelProvider::parse(&provider).ok_or_else(|| corrupt("provider"))?,
     })
 }
 
@@ -244,6 +255,7 @@ fn route_model(r: &QueryResult) -> Result<RouteModel, RepositoryError> {
         max_output_tokens: m.max_output_tokens,
         context_window_tokens: m.context_window_tokens,
         prices: m.prices,
+        api_support: m.api_support,
         created_at: m.created_at,
     })
 }
@@ -341,12 +353,17 @@ fn stmt(sql: String, values: Vec<Value>) -> Statement {
     Statement::from_sql_and_values(DbBackend::Postgres, sql, values)
 }
 
-fn models_by_owner_sql(lock: bool) -> String {
-    format!(
-        "SELECT {MODEL_COLS} FROM model m WHERE m.org_id = $1 AND m.team_id IS NOT DISTINCT FROM $2::uuid \
-         AND m.project_id IS NOT DISTINCT FROM $3::uuid ORDER BY m.name{}",
-        if lock { " FOR UPDATE" } else { "" }
-    )
+/// The `WHERE` condition of the models that one scope owns. `m` is the model.
+const MODELS_BY_OWNER: &str = "m.org_id = $1 AND m.team_id IS NOT DISTINCT FROM $2::uuid AND m.project_id IS NOT DISTINCT FROM $3::uuid";
+
+/// The locked read of a writer.
+fn models_by_owner_in_sql() -> String {
+    format!("SELECT {MODEL_COLS} FROM model m WHERE {MODELS_BY_OWNER} ORDER BY m.name FOR UPDATE")
+}
+
+/// The list read. It joins the credential of each model for the provider.
+fn model_views_by_owner_sql() -> String {
+    format!("SELECT {MODEL_COLS}, c.provider FROM model m JOIN model_credential c ON c.id = m.credential_id WHERE {MODELS_BY_OWNER} ORDER BY m.name")
 }
 
 fn models_by_owner_values(org: Uuid, owner: OwnerScope) -> Vec<Value> {
@@ -451,13 +468,13 @@ impl ModelRegistryRepository for PgModelRegistryRepository {
 
     async fn models_in(&self, tx: &dyn Transaction, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelRow>, RepositoryError> {
         let txn = recover_txn(tx)?;
-        let rows = txn.query_all_raw(stmt(models_by_owner_sql(true), models_by_owner_values(org, owner))).await.map_err(map_err)?;
+        let rows = txn.query_all_raw(stmt(models_by_owner_in_sql(), models_by_owner_values(org, owner))).await.map_err(map_err)?;
         rows.iter().map(to_model).collect()
     }
 
-    async fn models(&self, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelRow>, RepositoryError> {
-        let rows = self.db.query_all_raw(stmt(models_by_owner_sql(false), models_by_owner_values(org, owner))).await.map_err(map_err)?;
-        rows.iter().map(to_model).collect()
+    async fn models(&self, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelView>, RepositoryError> {
+        let rows = self.db.query_all_raw(stmt(model_views_by_owner_sql(), models_by_owner_values(org, owner))).await.map_err(map_err)?;
+        rows.iter().map(to_model_view).collect()
     }
 
     async fn models_using_credential_in(&self, tx: &dyn Transaction, credential_id: Uuid) -> Result<Vec<String>, RepositoryError> {
@@ -495,12 +512,13 @@ impl ModelRegistryRepository for PgModelRegistryRepository {
         let ctx = i32::try_from(row.context_window_tokens).map_err(|_| corrupt("context_window_tokens"))?;
         // The org, the owner and the creation stamp are not in the update list.
         let sql = "INSERT INTO model (id, org_id, team_id, project_id, name, credential_id, vendor_model, state, max_output_tokens, \
-             context_window_tokens, price_input, price_output, price_cache_read, price_cache_write, created_at, updated_at, created_by, updated_by) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::numeric, $12::numeric, $13::numeric, $14::numeric, $15, $16, $17, $18) \
+             context_window_tokens, price_input, price_output, price_cache_read, price_cache_write, created_at, updated_at, created_by, updated_by, api_support) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::numeric, $12::numeric, $13::numeric, $14::numeric, $15, $16, $17, $18, $19) \
              ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, credential_id = EXCLUDED.credential_id, vendor_model = EXCLUDED.vendor_model, \
              state = EXCLUDED.state, max_output_tokens = EXCLUDED.max_output_tokens, context_window_tokens = EXCLUDED.context_window_tokens, \
              price_input = EXCLUDED.price_input, price_output = EXCLUDED.price_output, price_cache_read = EXCLUDED.price_cache_read, \
-             price_cache_write = EXCLUDED.price_cache_write, updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by";
+             price_cache_write = EXCLUDED.price_cache_write, updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by, \
+             api_support = EXCLUDED.api_support";
         let values: Vec<Value> = vec![
             row.id.into(),
             row.org.into(),
@@ -520,6 +538,7 @@ impl ModelRegistryRepository for PgModelRegistryRepository {
             row.updated_at.into(),
             row.created_by.clone().into(),
             row.updated_by.clone().into(),
+            row.api_support.map(|a| a.as_str().to_string()).into(),
         ];
         txn.execute_raw(stmt(sql.to_string(), values)).await.map_err(map_err)?;
         Ok(())

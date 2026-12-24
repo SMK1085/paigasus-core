@@ -74,7 +74,8 @@ pub fn anthropic_type(err: GatewayError) -> &'static str {
         | GatewayError::DecisionRangeInvalid { .. }
         | GatewayError::DecisionExportRootKey
         | GatewayError::McpProtocolUnsupported
-        | GatewayError::ModelProtocolMismatch => "invalid_request_error",
+        | GatewayError::ModelProtocolMismatch
+        | GatewayError::ModelApiUnsupported { .. } => "invalid_request_error",
     }
 }
 

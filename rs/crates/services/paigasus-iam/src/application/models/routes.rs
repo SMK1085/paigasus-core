@@ -28,7 +28,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use paigasus_iam_core::model_registry::{CallerScope, ModelProvider, OwnerScope, RecordState, RouteCredential, RouteModel, RouteSet, SealedBlobs, resolve};
+use paigasus_iam_core::model_registry::{ApiSupport, CallerScope, ModelProvider, OwnerScope, RecordState, RouteCredential, RouteModel, RouteSet, SealedBlobs, effective_api_support, resolve};
 use paigasus_iam_core::{Action, Clock, Credential, IdGenerator, OrganizationId, TenancyNodeRef};
 use paigasus_kernel::Prn;
 use uuid::Uuid;
@@ -47,6 +47,8 @@ pub struct AvailableModel {
     pub owner: OwnerScope,
     /// The organization of the owner scope. A team or a project PRN needs it.
     pub org: Uuid,
+    /// The value that applies to the model. `None` for a provider that has no such setting.
+    pub api_support: Option<ApiSupport>,
 }
 
 /// The routes of one caller scope, as `GetScopeModelRoutes` returns them.
@@ -145,6 +147,7 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
                 context_window_tokens: r.model.context_window_tokens,
                 owner: r.model.owner,
                 org: owner.org,
+                api_support: effective_api_support(r.credential.provider, r.model.api_support),
             })
             .collect();
         out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -207,7 +210,7 @@ mod tests {
     use crate::application::fakes::{
         FakeAuditLog, FakeAuthorizer, FakeOutbox, FakeUnitOfWork, FixedClock, InMemoryModelRegistry, SeqIds, TenancyStore, seed_org, seed_project, seed_team, tenancy_nodes,
     };
-    use crate::application::models::models::{ModelInput, PriceInput};
+    use crate::application::models::models::{ApiSupportInput, ModelInput, PriceInput};
     use crate::application::models::{FileSealer, ModelLimits, ModelRegistryDeps, SecretInput};
 
     const PK1: &str = "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a";
@@ -312,11 +315,13 @@ mod tests {
                     max_output_tokens: 8192,
                     context_window_tokens: 200_000,
                     prices: PriceInput::default(),
+                    api_support: ApiSupportInput::Absent,
                 },
             )
             .await
             .unwrap()
             .record
+            .row
             .id
     }
 
@@ -348,6 +353,46 @@ mod tests {
         assert_eq!(got[1].context_window_tokens, 200_000);
         // A matching requested scope is accepted.
         assert_eq!(h.svc.list_available(&h.actor, &h.key(h.team.prn()), Some(h.team.prn())).await.unwrap(), got);
+    }
+
+    #[tokio::test]
+    async fn list_available_gives_the_effective_api_support() {
+        let h = harness();
+        model_in(&h, &h.org_prn(), "a-claude", RecordState::Active, RecordState::Active).await;
+        let cred = h
+            .svc
+            .put_credential(
+                &h.actor,
+                &h.org_prn(),
+                None,
+                "oa",
+                ModelProvider::OpenAi,
+                None,
+                RecordState::Active,
+                Some(SecretInput::Value(Zeroizing::new(SECRET.to_owned()))),
+            )
+            .await
+            .unwrap()
+            .record
+            .id;
+        for (name, api_support) in [("b-unset", ApiSupportInput::Absent), ("c-chat", ApiSupportInput::Set(ApiSupport::ChatCompletions))] {
+            let input = ModelInput {
+                name: name.to_owned(),
+                credential_id: cred,
+                vendor_model: "gpt-4o".to_owned(),
+                state: RecordState::Active,
+                max_output_tokens: 8192,
+                context_window_tokens: 200_000,
+                prices: PriceInput::default(),
+                api_support,
+            };
+            h.svc.put_model(&h.actor, &h.org_prn(), input).await.unwrap();
+        }
+
+        let got = h.svc.list_available(&h.actor, &h.key(&h.org_prn()), None).await.unwrap();
+        assert_eq!(names(&got), ["a-claude", "b-unset", "c-chat"]);
+        let values: Vec<_> = got.iter().map(|m| m.api_support).collect();
+        assert_eq!(values, [None, Some(ApiSupport::Both), Some(ApiSupport::ChatCompletions)]);
     }
 
     #[tokio::test]
@@ -501,6 +546,7 @@ mod tests {
                     max_output_tokens: 8192,
                     context_window_tokens: 200_000,
                     prices: PriceInput::default(),
+                    api_support: ApiSupportInput::Absent,
                 },
             )
             .await

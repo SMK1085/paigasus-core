@@ -879,6 +879,7 @@ mod tests {
             max_output_tokens: 4096,
             context_window_tokens: 200_000,
             owner_scope_prn: "prn:pgs:iam:::organization/0190a100-0000-7000-8000-0000000000a1".to_owned(),
+            api_support: 0,
         }
     }
 

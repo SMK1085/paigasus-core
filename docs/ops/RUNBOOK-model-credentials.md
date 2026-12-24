@@ -327,6 +327,63 @@ The chart runs one IAM replica with `maxSurge: 0`, so no IAM pod stays in servic
 **You already ran `helm rollback`.** The old IAM pod does not start. Set the gateway back (step 1).
 Then run the SQL above. The old IAM starts at its next restart.
 
+### 4.6 Roll back IAM over m0026
+
+IAM adds the migration `m0026_model_api_support`. It adds the column `model.api_support`. An older
+IAM does not start on a database that holds this migration. The error is `Migration file of version
+'m0026_model_api_support' is missing`.
+
+**At the upgrade**, deploy IAM first, then the gateway. An older gateway does not read
+`api_support`. So a `chat_completions` or `responses` value is not enforced until every gateway
+runs the new version.
+
+**You lose the stored `api_support` values.** After the next upgrade, an administrator must set
+them again.
+
+**The rollback removes the route restriction.** The gateway then reads each OpenAI-family model as
+`both`. A request to `/v1/responses` for a model that was `chat_completions` can reach the
+upstream. A request to `/v1/chat/completions` for a model that was `responses` can also reach the
+upstream. The gateway does not answer `model-api-unsupported` for these requests.
+
+The gateway needs no rollback for this migration. A new gateway on an old IAM reads each
+OpenAI-family model as `both`. Do these steps:
+
+1. Stop all IAM pods.
+2. Record the stored values. Run this query on the IAM database, and keep the result:
+
+   ```sql
+   SELECT id, api_support FROM model WHERE api_support IS NOT NULL;
+   ```
+
+3. Run this SQL on the IAM database:
+
+   ```sql
+   BEGIN;
+   ALTER TABLE model DROP COLUMN IF EXISTS api_support;
+   DELETE FROM seaql_migrations WHERE version = 'm0026_model_api_support';
+   COMMIT;
+   ```
+
+4. Start the old IAM.
+
+Do not delete only the `seaql_migrations` row and keep the column. The next upgrade then fails,
+because the migration adds a column that exists.
+
+With the Helm chart, do not use `helm rollback`. Do steps 2 to 5 of "The Helm chart" in section
+4.5, and use the query and the SQL of this section at step 4.
+
+If you already ran `helm rollback`, a new IAM pod can still run and accept writes. Do steps 2 and 3
+of "The Helm chart" in section 4.5 first. Step 3 stops IAM and waits until the pod is gone. Run the
+query and then the SQL of this section. Then set the replica count to 1:
+
+```bash
+kubectl -n <namespace> scale deployment/<iam-deployment> --replicas=1
+```
+
+If the old IAM is also older than `m0025_model_grant_grantee_idx`, do section 4.5 too. Roll back
+the gateway first. Then run the SQL of this section and the SQL of section 4.5 while IAM is
+stopped.
+
 ---
 
 ## 5. Rotate the gateway key
@@ -421,6 +478,7 @@ client was refused` with the org, the credential id, the provider and the reason
 | `model-scope-invalid` | 403 | The key scope is root or another service. A root key cannot call a model. | Use an org, team or project key. |
 | `model-not-configured` | 404 | The caller has no model with this name, or the model is disabled. The message names the model. | Make the model, enable it, or ask for a grant. Check the name in `GET /v1/models`. |
 | `model-protocol-mismatch` | 400 | The provider of the model does not fit the endpoint. `/v1/messages` and `/v1/messages/count_tokens` need `anthropic`. `/v1/chat/completions` and `/v1/responses` need `openai` or `openai_compatible`. | Call the endpoint of the model's provider. |
+| `model-api-unsupported` | 400 | The model does not support this endpoint. Its `api_support` setting is `chat_completions` or `responses`. The message names the route that the model supports. A disabled vendor key is reported first (403). | Call the route that the message names, or change `api_support` of the model. |
 | `model-credential-disabled` | 403 | The vendor key of the model is disabled. The key test (section 11) also sends this code. | Enable the key in IAM. |
 | `model-credential-unavailable` | 503 | The gateway cannot use the vendor key: the blob does not open, IAM sent no blob, or the address rules refuse the base URL. | Read the gateway log (section 8.2). Check the key ids, the AAD and the private targets. |
 | `model-registry-unavailable` | 503 | The gateway cannot load the routes, and it has no routes of the caller scope that are younger than 300 s. IAM does not answer, or the load queue is full (section 1.1). Also from the agent host. The key test (section 11) sends it when the test cannot load the key from IAM. | Check IAM, the gateway service credential and the network to IAM. |
@@ -455,6 +513,7 @@ The values of `outcome`:
 - `disabled`: the model is disabled (404 `model-not-configured`), or its vendor key is disabled
   (403 `model-credential-disabled`).
 - `protocol_mismatch`: the provider does not fit the endpoint.
+- `api_unsupported`: the model does not support this OpenAI route (400 `model-api-unsupported`).
 - `registry_unavailable`: the gateway could not read the routes of the caller scope.
 
 The values of `reason`:
@@ -495,6 +554,7 @@ vendor key or a blob.
 | `the gateway ignores this setting of gateway.toml; vendor keys come from IAM` | `setting` | Boot: a removed key setting is in `gateway.toml`. |
 | `the model routes could not be loaded` | `org`, `scope` (`org`, `team/<id>` or `project/<id>`), `kind` (`unavailable`, `decode`, `timeout`, `unsupported`) | IAM did not answer, the answer was not valid, the call took too long, or IAM does not have the call. |
 | `a model with no usable credential was left out` | `org`, `scope`, `model_id` | IAM sent a model with no credential that the gateway can use. The other models stay. |
+| `the model has an unknown api_support value; the gateway does not route it` | `org`, `scope`, `model_id`, `model` (the name), `value` (the wire number) | IAM is newer than the gateway. Only that model gets 404. Deploy the new gateway. |
 | `the model credential could not be resolved` | `org`, `credential_id`, `reason` | The blob did not open (`unknown_key_id`, `aad_mismatch`, `format`, `internal`), IAM sent no blob (`missing`), or the gateway has no key resolver (`no_resolver`). |
 | `the model client was refused` | `org`, `credential_id`, `provider`, `reason` (`scheme`, `address`, `provider_off`) | The gateway made no client for a model call. For `scheme` and `address`, see section 6. |
 | `model credential test finished` | See section 11.5. | The end of one key test. |

@@ -1389,6 +1389,13 @@ class ErrorReason(betterproto2.Enum):
     "model-provider-unsupported" — the agent host does not support the provider of the model. HTTP 400, gRPC INVALID_ARGUMENT.
     """
 
+    MODEL_API_UNSUPPORTED = 939
+    """
+    "model-api-unsupported" — the model does not support the OpenAI API of this call. Emitted by the
+    gateway and the agent host. HTTP 400, gRPC INVALID_ARGUMENT. Metadata: model, api_support. Only
+    the agent host sends the metadata. The gateway's envelope has no metadata. Not retryable.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -1568,6 +1575,7 @@ class ErrorReason(betterproto2.Enum):
             936: "ERROR_REASON_TIMER_NOT_ACTIVE",
             937: "ERROR_REASON_MODEL_REGISTRY_UNAVAILABLE",
             938: "ERROR_REASON_MODEL_PROVIDER_UNSUPPORTED",
+            939: "ERROR_REASON_MODEL_API_UNSUPPORTED",
         }
 
     @classmethod
@@ -1749,6 +1757,7 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_TIMER_NOT_ACTIVE": 936,
             "ERROR_REASON_MODEL_REGISTRY_UNAVAILABLE": 937,
             "ERROR_REASON_MODEL_PROVIDER_UNSUPPORTED": 938,
+            "ERROR_REASON_MODEL_API_UNSUPPORTED": 939,
         }
 
 

@@ -361,6 +361,7 @@ mod tests {
                 max_output_tokens: 1000,
                 context_window_tokens: 8000,
                 prices: Prices::default(),
+                api_support: None,
                 created_at: Utc::now(),
             },
             credential: Arc::new(credential),
