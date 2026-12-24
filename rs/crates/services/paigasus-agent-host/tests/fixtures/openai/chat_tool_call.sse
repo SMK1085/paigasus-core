@@ -1,6 +1,6 @@
 data: {"id":"chatcmpl-fixture","object":"chat.completion.chunk","created":1,"model":"claude","choices":[{"index":0,"delta":{"role":"assistant","content":null,"tool_calls":[{"index":0,"id":"call_01","type":"function","function":{"name":"memory","arguments":""}}]},"finish_reason":null}]}
 
-data: {"id":"chatcmpl-fixture","object":"chat.completion.chunk","created":1,"model":"claude","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"command\":\"create\",\"path\":\"/memories/a.md\",\"file_text\":\"x\"}"}}]},"finish_reason":null}]}
+data: {"id":"chatcmpl-fixture","object":"chat.completion.chunk","created":1,"model":"claude","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"command\":\"create\",\"path\":\"/memories/a.md\",\"view_range\":null,\"file_text\":\"x\",\"old_str\":null,\"new_str\":null,\"insert_line\":null,\"insert_text\":null,\"old_path\":null,\"new_path\":null}"}}]},"finish_reason":null}]}
 
 data: {"id":"chatcmpl-fixture","object":"chat.completion.chunk","created":1,"model":"claude","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
 

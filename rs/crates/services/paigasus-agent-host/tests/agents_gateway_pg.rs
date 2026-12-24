@@ -24,11 +24,12 @@ use paigasus_agent_host::adapters::memory_commit::MemoryCommit;
 use paigasus_agent_host::adapters::persistence::agent_registry::PgAgentRegistry;
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use paigasus_agent_host::application::agents::AgentAdmin;
+use paigasus_agent_host::application::agents::model_admission::ModelAdmission;
 use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
 use paigasus_agent_host_core::ports::{AgentRegistry, RunCapabilities};
 use paigasus_agent_host_core::registry::{AgentFields, AgentRecord, AgentWrite, FieldsCheck, GatewayModels, InboxRecord, Page, PageRequest, RegistryError, ServedModels};
 use paigasus_iam_core::model_registry::ApiSupport;
-use sea_orm::DatabaseConnection;
+use sea_orm::{ConnectionTrait, DatabaseConnection};
 use serde_json::{Value, json};
 use support::inbox::migrated_postgres;
 use support::stub_iam::{StubIam, TOKEN, available, catalog_gateway, org_prn};
@@ -177,10 +178,15 @@ async fn agents_of(db: &DatabaseConnection, org: Uuid) -> i64 {
     support::scalar_i64(db, &format!("SELECT count(*) AS n FROM agent WHERE org_id = '{org}'")).await
 }
 
+/// The `model` and the `version` of the agent `id`.
 async fn model_of(db: &DatabaseConnection, id: Uuid) -> (String, i64) {
-    let model = support::scalar_bool(db, &format!("SELECT model = 'plain' AS v FROM agent WHERE id = '{id}'")).await;
-    let version = support::scalar_i64(db, &format!("SELECT version AS n FROM agent WHERE id = '{id}'")).await;
-    (if model { "plain".to_owned() } else { "other".to_owned() }, version)
+    let sql = format!("SELECT model, version FROM agent WHERE id = '{id}'");
+    let row = db
+        .query_one_raw(sea_orm::Statement::from_string(sea_orm::DatabaseBackend::Postgres, sql))
+        .await
+        .expect("query the agent")
+        .expect("the agent row");
+    (row.try_get("", "model").expect("model"), row.try_get("", "version").expect("version"))
 }
 
 #[tokio::test]
@@ -325,7 +331,7 @@ async fn create_and_update_agent_with_a_responses_only_model_give_model_api_unsu
     let id = id.expect("id");
     let (status, body) = update(&app, id, 1, "own", "reasoner").await;
     assert_unsupported(status, &body, "update");
-    assert_eq!(model_of(&db, id).await, ("other".to_owned(), 1), "a refused update changes nothing");
+    assert_eq!(model_of(&db, id).await, ("fast".to_owned(), 1), "a refused update changes nothing");
 }
 
 /// SMA-986 C13: the gateway key fixes the org of the host. An agent of another org on a catalog
@@ -462,7 +468,7 @@ async fn an_update_keeps_the_summary_bound_when_a_refresh_drops_the_limits_after
         Arc::new(MintIds),
         GatewayModels::from_served(Arc::clone(&catalog) as Arc<dyn ServedModels>),
     )
-    .with_catalog(catalog.clone());
+    .with_catalog(Arc::clone(&catalog) as Arc<dyn ModelAdmission>);
     let app = router_of(&db, admin);
     let (status, body, id) = create(&app, org_a(), "bound", "fast").await;
     assert_eq!(status, StatusCode::CREATED, "{body}");

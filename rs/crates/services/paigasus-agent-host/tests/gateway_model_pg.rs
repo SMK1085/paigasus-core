@@ -329,6 +329,7 @@ async fn run_case(server: Server, provider: pb::ModelProvider, replies: Vec<Repl
     got.served_in = served_in;
     got.paused = Paused {
         host: worker.pause_left().is_some(),
+        // The agent of the rig uses the model named `claude` for every provider (`rig_in`).
         model: worker.model_pause_left("claude").is_some(),
     };
     assert_eq!(got.run_status, want.run_status, "run status; {got:?}");
@@ -645,13 +646,17 @@ async fn a_529_is_absorbed_by_the_in_run_retry() {
     let _ = class_case(replies, completed_want(2)).await;
 }
 
+/// The gateway sends 502, 503 and 504. The class comes from the status, so each status uses the
+/// body of the 502 fixture.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_502_on_every_attempt_is_a_host_fault() {
-    let reply = body_reply(502, gateway_error!("upstream_unavailable.anthropic.json"), None);
-    let Some((_rig, got)) = class_case(vec![reply], host_fault_want(3)).await else {
-        return;
-    };
-    assert_scope(&got, HOST_WIDE);
+async fn a_5xx_on_every_attempt_is_a_host_fault() {
+    for status in [502, 503, 504] {
+        let reply = body_reply(status, gateway_error!("upstream_unavailable.anthropic.json"), None);
+        let Some((_rig, got)) = class_case(vec![reply], host_fault_want(3)).await else {
+            return;
+        };
+        assert_scope(&got, HOST_WIDE);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -686,8 +691,12 @@ async fn an_unknown_status_is_transient() {
 const OPENAI: pb::ModelProvider = pb::ModelProvider::Openai;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn openai_401_and_403_are_host_faults() {
+async fn openai_401_is_a_host_fault() {
     assert_credential_fault(OPENAI, 401, gateway_error!("invalid_credential.openai.json")).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn openai_403_is_a_host_fault() {
     assert_credential_fault(OPENAI, 403, gateway_error!("credential_disabled.openai.json")).await;
 }
 
@@ -739,13 +748,16 @@ async fn openai_long_429_is_a_host_fault_with_back_off() {
     assert_scope(&got, HOST_WIDE);
 }
 
+/// 502, 503 and 504, each with the body of the 502 fixture (see `a_5xx_on_every_attempt_is_a_host_fault`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn openai_5xx_is_a_host_fault() {
-    let reply = body_reply(502, gateway_error!("upstream_unavailable.openai.json"), None);
-    let Some((_rig, got)) = class_case_on(OPENAI, vec![reply], host_fault_want(3)).await else {
-        return;
-    };
-    assert_scope(&got, HOST_WIDE);
+    for status in [502, 503, 504] {
+        let reply = body_reply(status, gateway_error!("upstream_unavailable.openai.json"), None);
+        let Some((_rig, got)) = class_case_on(OPENAI, vec![reply], host_fault_want(3)).await else {
+            return;
+        };
+        assert_scope(&got, HOST_WIDE);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -944,9 +956,9 @@ async fn a_thread_moves_from_anthropic_to_openai_and_back() {
     assert!(has_assistant(second, anthropic_answer), "the earlier assistant turn: {second}");
     let mut keys = std::collections::BTreeSet::new();
     object_keys(second, &mut keys);
-    for key in ["cache_control", "thinking"] {
-        assert!(!keys.contains(key), "the OpenAI body holds `{key}`: {second}");
-    }
+    // Only `cache_control`: run 1 has it, so the check can fail. The host never sends `thinking`
+    // (no `ExtendedThinking`, see `gateway_model.rs`), so a check for it could not fail.
+    assert!(!keys.contains("cache_control"), "the OpenAI body holds `cache_control`: {second}");
 
     let third = &requests[3].body;
     assert!(has_assistant(third, anthropic_answer), "the turn of run 1: {third}");
@@ -978,8 +990,12 @@ async fn a_redirect_is_not_followed_and_is_a_host_fault() {
         location: format!("http://{second}/v1/messages"),
     };
     // A transport error is retried inside the run: 3 requests to the fake gateway.
-    let _ = class_case(vec![reply], host_fault_want(3)).await;
+    let got = class_case(vec![reply], host_fault_want(3)).await;
     assert_eq!(accepted.load(Ordering::SeqCst), 0, "the agent host followed the redirect");
+    if let Some((_rig, got)) = got {
+        // A transport error is host-wide (spec § 5.4.3).
+        assert_scope(&got, HOST_WIDE);
+    }
 }
 
 /// The same rule for the OpenAI provider (SMA-996): it must send with the gateway client, not with

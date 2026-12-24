@@ -982,15 +982,20 @@ mod tests {
         assert!(text.contains("the gateway rejected the agent host credential"), "{text}");
         assert!(!text.contains(KEY));
 
-        let (url, _seen) = fake(StatusCode::OK).await;
+        // `fake` keeps only a `GET /v1/models`. Any other request gets the 404 of the router and
+        // is not kept. So one kept request proves that each outcome is the answer of that route.
+        let (url, seen) = fake(StatusCode::OK).await;
         assert_eq!(probe(&format!("{url}/")).run().await, ProbeOutcome::Passed(200));
+        assert_eq!(seen.lock().unwrap().len(), 1, "one GET /v1/models, also with a trailing slash");
         assert!(logs.text().contains("the gateway probe passed"));
         assert_eq!(logs.text().matches("probe failed").count(), 1, "only the first probe failed");
 
-        let (url, _seen) = fake(StatusCode::NOT_FOUND).await;
+        let (url, seen) = fake(StatusCode::NOT_FOUND).await;
         assert_eq!(probe(&url).run().await, ProbeOutcome::RouteMissing);
-        let (url, _seen) = fake(StatusCode::BAD_GATEWAY).await;
+        assert_eq!(seen.lock().unwrap().len(), 1, "the 404 came from GET /v1/models");
+        let (url, seen) = fake(StatusCode::BAD_GATEWAY).await;
         assert_eq!(probe(&url).run().await, ProbeOutcome::Unexpected(502));
+        assert_eq!(seen.lock().unwrap().len(), 1);
 
         let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let closed_url = format!("http://{}", closed.local_addr().unwrap());
@@ -1002,8 +1007,9 @@ mod tests {
     #[tokio::test]
     async fn the_probe_404_says_which_agents_need_the_messages_route() {
         let (logs, _guard) = paigasus_logging::test_support::capture_logs();
-        let (url, _seen) = fake(StatusCode::NOT_FOUND).await;
+        let (url, seen) = fake(StatusCode::NOT_FOUND).await;
         assert_eq!(probe(&url).run().await, ProbeOutcome::RouteMissing);
+        assert_eq!(seen.lock().unwrap().len(), 1, "the 404 came from GET /v1/models, not from a wrong path");
         let text = logs.text();
         assert!(
             text.contains(
