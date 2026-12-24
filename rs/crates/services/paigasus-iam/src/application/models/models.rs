@@ -16,7 +16,7 @@
 //!
 //! **Names.** A model name is case-sensitive: only the exact name updates a model.
 
-use paigasus_iam_core::model_registry::{Decimal, ModelRow, Prices, RecordState, parse_price, validate_model_name, validate_token_limits, validate_vendor_model};
+use paigasus_iam_core::model_registry::{Decimal, ModelRow, ModelView, Prices, RecordState, parse_price, validate_model_name, validate_token_limits, validate_vendor_model};
 use paigasus_iam_core::{Action, Clock, IdGenerator};
 use paigasus_kernel::Prn;
 use serde_json::json;
@@ -157,6 +157,7 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
                     max_output_tokens: input.max_output_tokens,
                     context_window_tokens: input.context_window_tokens,
                     prices,
+                    api_support: None,
                     created_at: now,
                     updated_at: now,
                     created_by: actor.canonical(),
@@ -196,7 +197,7 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
     }
 
     /// The models of one owner scope, sorted by name. Authorized as `ReadModels` at `scope`.
-    pub async fn list_models(&self, actor: &Prn, scope: &Prn) -> Result<Vec<ModelRow>, TenancyError> {
+    pub async fn list_models(&self, actor: &Prn, scope: &Prn) -> Result<Vec<ModelView>, TenancyError> {
         let owner = self.owner_of(actor, scope, Action::ReadModels, "ListModels").await?;
         Ok(self.repo.models(owner.org, owner.scope).await?)
     }
@@ -424,7 +425,7 @@ mod tests {
         assert_eq!(row.prices.cache_read, None);
         assert_eq!(row.prices.cache_write, None);
         let listed = h.svc.list_models(&h.actor, &h.org_prn()).await.unwrap();
-        assert_eq!(listed[0].prices, row.prices);
+        assert_eq!(listed[0].row.prices, row.prices);
     }
 
     #[tokio::test]
@@ -526,7 +527,7 @@ mod tests {
         let forged = TeamId::from_parts(h.org_b.uuid(), h.team.uuid());
         assert_eq!(h.svc.delete_model(&h.actor, forged.prn(), "shared").await, Err(FORGED));
         let still = h.svc.list_models(&h.actor, &h.org_prn()).await.unwrap();
-        assert_eq!(still, vec![a]);
+        assert_eq!(still.into_iter().map(|v| v.row).collect::<Vec<_>>(), vec![a]);
         assert!(h.svc.list_models(&h.actor, h.org_b.prn()).await.unwrap().is_empty());
     }
 
@@ -585,7 +586,7 @@ mod tests {
             }
             Ok(rows)
         }
-        async fn models(&self, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelRow>, RepositoryError> {
+        async fn models(&self, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelView>, RepositoryError> {
             self.0.models(org, owner).await
         }
         async fn models_using_credential_in(&self, tx: &dyn Transaction, credential_id: Uuid) -> Result<Vec<String>, RepositoryError> {

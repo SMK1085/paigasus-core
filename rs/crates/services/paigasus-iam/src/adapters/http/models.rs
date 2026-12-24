@@ -387,7 +387,7 @@ async fn list_models<L: ScopeLevel>(State(s): State<AppState>, Extension(ctx): E
     let svc = svc(&s)?;
     let scope = L::scope_prn(&s, path.id).await?;
     let rows = svc.list_models(&actor_prn(&ctx), &scope).await?;
-    Ok(Json(json!({"models": rows.iter().map(|r| model_json(&model_to_pb(r))).collect::<Vec<_>>()})))
+    Ok(Json(json!({"models": rows.iter().map(|r| model_json(&model_to_pb(&r.row))).collect::<Vec<_>>()})))
 }
 
 async fn put_model<L: ScopeLevel>(

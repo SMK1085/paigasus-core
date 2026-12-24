@@ -12,8 +12,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use paigasus_iam_core::agent_policy::{AgentPolicyRepository, AgentPolicyVersion};
 use paigasus_iam_core::model_registry::{
-    CallerScope, CredentialRow, GrantFilter, GrantRow, GrantedModelRow, Grantee, ModelRegistryRepository, ModelRow, OwnerScope, RecordState, RouteCredential, RouteGrant, RouteModel, RouteSet,
-    SealedBlobs,
+    CallerScope, CredentialRow, GrantFilter, GrantRow, GrantedModelRow, Grantee, ModelRegistryRepository, ModelRow, ModelView, OwnerScope, RecordState, RouteCredential, RouteGrant, RouteModel,
+    RouteSet, SealedBlobs,
 };
 use paigasus_iam_core::tool_policy::{
     CompileOutcome, CompileRequest, CompiledOutput, CompilerFailure, HeldStatus, HeldVersion, McpServer, McpServerRepository, PolicyCompiler, RecompileLock, RecompileLockGuard, StoredOptIn,
@@ -3314,13 +3314,22 @@ impl ModelRegistryRepository for InMemoryModelRegistry {
     }
 
     async fn models_in(&self, _tx: &dyn Transaction, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelRow>, RepositoryError> {
-        self.models(org, owner).await
-    }
-
-    async fn models(&self, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelRow>, RepositoryError> {
         let mut rows: Vec<ModelRow> = self.state.lock().unwrap().models.iter().filter(|m| m.org == org && m.owner == owner).cloned().collect();
         rows.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(rows)
+    }
+
+    async fn models(&self, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelView>, RepositoryError> {
+        // As the join of the Postgres adapter: a model with no credential is not in the list.
+        let st = self.state.lock().unwrap();
+        let mut views: Vec<ModelView> = st
+            .models
+            .iter()
+            .filter(|m| m.org == org && m.owner == owner)
+            .filter_map(|m| st.credentials.iter().find(|c| c.id == m.credential_id).map(|c| ModelView { row: m.clone(), provider: c.provider }))
+            .collect();
+        views.sort_by(|a, b| a.row.name.cmp(&b.row.name));
+        Ok(views)
     }
 
     async fn models_using_credential_in(&self, _tx: &dyn Transaction, credential_id: Uuid) -> Result<Vec<String>, RepositoryError> {
@@ -3514,6 +3523,7 @@ fn route_model(m: &ModelRow) -> RouteModel {
         max_output_tokens: m.max_output_tokens,
         context_window_tokens: m.context_window_tokens,
         prices: m.prices.clone(),
+        api_support: m.api_support,
         created_at: m.created_at,
     }
 }

@@ -807,6 +807,7 @@ mod tests {
                 max_output_tokens: 1000,
                 context_window_tokens: 10_000,
                 prices: Prices::default(),
+                api_support: None,
                 created_at: DateTime::UNIX_EPOCH,
                 updated_at: DateTime::UNIX_EPOCH,
                 created_by: "x".to_owned(),

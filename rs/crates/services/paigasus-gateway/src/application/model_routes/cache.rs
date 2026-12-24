@@ -697,6 +697,7 @@ mod tests {
             max_output_tokens: 1,
             context_window_tokens: 1,
             prices: Prices::default(),
+            api_support: None,
             created_at: chrono::DateTime::UNIX_EPOCH,
         };
         ScopeRoutes {

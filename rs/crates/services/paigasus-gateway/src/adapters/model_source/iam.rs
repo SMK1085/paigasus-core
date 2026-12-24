@@ -271,6 +271,7 @@ pub(crate) fn routes_from_response(key: ScopeKey, r: pb::GetScopeModelRoutesResp
             max_output_tokens: m.max_output_tokens,
             context_window_tokens: m.context_window_tokens,
             prices: prices_of(m.prices.as_ref())?,
+            api_support: None,
             created_at: time_of(m.created_at.as_ref())?,
         };
         if !names.insert(model.name.clone()) {

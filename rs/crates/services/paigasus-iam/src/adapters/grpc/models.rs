@@ -445,7 +445,7 @@ impl ModelService for ModelGrpc {
             let scope = prn_from_wire(&request.get_ref().scope_prn, "scope_prn")?;
             let rows = svc.list_models(&actor, &scope).await.map_err(invalid)?;
             Ok(Response::new(pb::ListModelsResponse {
-                models: rows.iter().map(model_to_pb).collect(),
+                models: rows.iter().map(|r| model_to_pb(&r.row)).collect(),
             }))
         }
         .await;
@@ -703,6 +703,7 @@ mod tests {
                 max_output_tokens: MAX_OUTPUT_TOKENS,
                 context_window_tokens: MAX_CONTEXT_WINDOW_TOKENS,
                 prices: prices.clone(),
+                api_support: None,
                 created_at: at,
             })
             .collect::<Vec<_>>();
@@ -762,6 +763,7 @@ mod tests {
                     max_output_tokens: MAX_OUTPUT_TOKENS,
                     context_window_tokens: MAX_CONTEXT_WINDOW_TOKENS,
                     prices: prices.clone(),
+                    api_support: None,
                     created_at: at,
                 });
             }
@@ -824,6 +826,7 @@ mod tests {
             state,
             max_output_tokens: 8192,
             context_window_tokens: 200_000,
+            api_support: None,
             prices: Prices {
                 input: Some(parse_price("3").expect("a price")),
                 output: Some(parse_price("15.5").expect("a price")),

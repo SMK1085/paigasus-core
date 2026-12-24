@@ -363,6 +363,7 @@ impl StaticRoutes {
                     max_output_tokens: 4096,
                     context_window_tokens: 200_000,
                     prices: Prices::default(),
+                    api_support: None,
                     created_at: chrono::DateTime::UNIX_EPOCH,
                 });
             };
@@ -709,6 +710,7 @@ impl RoutesBuilder {
             max_output_tokens: 4096,
             context_window_tokens: 200_000,
             prices: Prices::default(),
+            api_support: None,
             created_at: chrono::DateTime::from_timestamp(1_700_000_000, 0).expect("a fixed time"),
         });
         id

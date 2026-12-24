@@ -10,8 +10,8 @@ use chrono::Utc;
 use paigasus_iam::adapters::persistence::{Migrator, PgModelRegistryRepository, SeaOrmUnitOfWork};
 use paigasus_iam_core::UnitOfWork;
 use paigasus_iam_core::model_registry::{
-    CallerScope, CredentialRow, GrantFilter, GrantRow, GrantedModelRow, Grantee, ModelProvider, ModelRegistryRepository, ModelRow, OwnerScope, Prices, RecordState, RouteSet, SealedBlobs, SourceKind,
-    parse_price, resolve,
+    ApiSupport, CallerScope, CredentialRow, GrantFilter, GrantRow, GrantedModelRow, Grantee, ModelProvider, ModelRegistryRepository, ModelRow, OwnerScope, Prices, RecordState, RouteSet, SealedBlobs,
+    SourceKind, parse_price, resolve,
 };
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, RuntimeErr, Statement};
 use sea_orm_migration::MigratorTrait;
@@ -330,6 +330,7 @@ fn model_row(n: u32, owner: OwnerScope, name: &str, credential: u32, state: Reco
         max_output_tokens: 1000,
         context_window_tokens: 8000,
         prices: Prices::default(),
+        api_support: None,
         created_at: now,
         updated_at: now,
         created_by: "creator".to_string(),
@@ -376,7 +377,7 @@ async fn upsert_then_list_round_trips_a_credential_and_a_model_with_prices() {
     assert_eq!(creds[0].generation, 1);
     let models = repo.models(org_id(), OwnerScope::Org).await.unwrap();
     assert_eq!(models.len(), 1);
-    let p = &models[0].prices;
+    let p = &models[0].row.prices;
     assert_eq!(p.input.as_ref().map(|d| d.as_str()), Some("0.075"));
     assert_eq!(p.output.as_ref().map(|d| d.as_str()), Some("15"));
     assert_eq!(p.cache_read.as_ref().map(|d| d.as_str()), Some("0"), "zero is a price");
@@ -1311,4 +1312,119 @@ async fn route_credential_finds_nothing_in_a_scope_that_is_not_live() {
             assert_eq!(owned(&repo, org_id(), *owner, *credential).await, None, "{owner:?}");
         }
     }
+}
+
+/// The text of the `api_support` column of a model, as stored.
+async fn stored_api_support(db: &DatabaseConnection, model: Uuid) -> Option<String> {
+    let stmt = Statement::from_sql_and_values(DbBackend::Postgres, "SELECT api_support FROM model WHERE id = $1", [model.into()]);
+    db.query_one_raw(stmt).await.unwrap().expect("the model row").try_get("", "api_support").unwrap()
+}
+
+#[tokio::test]
+async fn the_api_support_column_round_trips() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    seed_tenancy(&db).await;
+    let repo = PgModelRegistryRepository::new(db.clone());
+    put_credential(&db, &repo, &cred_row(0xc1, OwnerScope::Org, "Main", RecordState::Active)).await;
+    let mut m = model_row(0xa1, OwnerScope::Org, "fast", 0xc1, RecordState::Active);
+    // The first write is an insert. Each later write is an update of the same row.
+    let cases = [
+        (Some(ApiSupport::ChatCompletions), Some("chat_completions")),
+        (Some(ApiSupport::Responses), Some("responses")),
+        (Some(ApiSupport::Both), Some("both")),
+        (None, None),
+    ];
+    for (value, text) in cases {
+        m.api_support = value;
+        put_model(&db, &repo, &m).await;
+        assert_eq!(stored_api_support(&db, m.id).await.as_deref(), text, "{value:?}");
+        assert_eq!(repo.model_by_id(m.id).await.unwrap().unwrap().api_support, value, "{value:?}");
+        assert_eq!(repo.models(org_id(), OwnerScope::Org).await.unwrap()[0].row.api_support, value, "{value:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_null_api_support_reads_as_none() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    seed_org_credential(&db).await;
+    // The insert does not name the column, as a row from before m0026 does not.
+    ok(&db, &model(&uid(0xa1), "claude-sonnet", CRED, 1000, 8000, ORG_SCOPE)).await;
+    let repo = PgModelRegistryRepository::new(db.clone());
+    assert_eq!(repo.model_by_id(id(0xa1)).await.unwrap().unwrap().api_support, None);
+}
+
+#[tokio::test]
+async fn the_check_constraint_refuses_other_text() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    seed_org_credential(&db).await;
+    ok(&db, &model(&uid(0xa1), "claude-sonnet", CRED, 1000, 8000, ORG_SCOPE)).await;
+    let set = |v: &str| format!("UPDATE model SET api_support = '{v}' WHERE id = '{}'", uid(0xa1));
+    for bad in ["chat", "BOTH", ""] {
+        refused(&db, &set(bad), "23514").await;
+    }
+    ok(&db, &set("both")).await;
+}
+
+#[tokio::test]
+async fn models_returns_the_provider_of_the_credential() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    seed_tenancy(&db).await;
+    let repo = PgModelRegistryRepository::new(db.clone());
+    put_credential(&db, &repo, &cred_row(0xc1, OwnerScope::Org, "anthropic-key", RecordState::Active)).await;
+    let mut openai = cred_row(0xc2, OwnerScope::Org, "openai-key", RecordState::Disabled);
+    openai.provider = ModelProvider::OpenAi;
+    put_credential(&db, &repo, &openai).await;
+    put_model(&db, &repo, &model_row(0xa1, OwnerScope::Org, "a-claude", 0xc1, RecordState::Active)).await;
+    put_model(&db, &repo, &model_row(0xa2, OwnerScope::Org, "b-gpt", 0xc2, RecordState::Active)).await;
+
+    let views = repo.models(org_id(), OwnerScope::Org).await.unwrap();
+    let got: Vec<_> = views.iter().map(|v| (v.row.name.as_str(), v.provider, v.api_support())).collect();
+    assert_eq!(got, [("a-claude", ModelProvider::Anthropic, None), ("b-gpt", ModelProvider::OpenAi, Some(ApiSupport::Both))]);
+}
+
+#[tokio::test]
+async fn route_set_carries_the_stored_api_support() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    seed_tenancy(&db).await;
+    let repo = PgModelRegistryRepository::new(db.clone());
+    put_credential(&db, &repo, &cred_row(0xc1, OwnerScope::Org, "Main", RecordState::Active)).await;
+    let mut set_model = model_row(0xa1, OwnerScope::Org, "a-set", 0xc1, RecordState::Active);
+    set_model.api_support = Some(ApiSupport::Responses);
+    put_model(&db, &repo, &set_model).await;
+    put_model(&db, &repo, &model_row(0xa2, OwnerScope::Org, "b-unset", 0xc1, RecordState::Active)).await;
+
+    let expected = [Some(ApiSupport::Responses), None];
+    let (full, _) = repo.route_set(org_id()).await.unwrap();
+    assert_eq!(full.models.iter().map(|m| m.api_support).collect::<Vec<_>>(), expected);
+    let (scoped_set, _) = scoped(&repo, org_id(), CallerScope::Org).await;
+    assert_eq!(scoped_set.models.iter().map(|m| m.api_support).collect::<Vec<_>>(), expected);
+}
+
+#[tokio::test]
+async fn the_migration_adds_and_drops_the_api_support_column() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let column = || async {
+        let stmt = Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT 1 AS one FROM information_schema.columns WHERE table_name = 'model' AND column_name = 'api_support'",
+        );
+        db.query_one_raw(stmt).await.unwrap().is_some()
+    };
+    assert!(column().await);
+    Migrator::down(&db, Some(support::steps_down_to("m0025_model_grant_grantee_idx"))).await.expect("m0026 down");
+    assert!(!column().await);
+    Migrator::up(&db, None).await.expect("m0026 up again");
+    assert!(column().await);
 }

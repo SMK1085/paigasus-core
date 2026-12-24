@@ -138,6 +138,7 @@ mod tests {
                 max_output_tokens: 10,
                 context_window_tokens: 100,
                 prices: Prices::default(),
+                api_support: None,
                 created_at: Utc::now(),
             });
             id
@@ -372,6 +373,7 @@ mod tests {
                 max_output_tokens: 10,
                 context_window_tokens: 100,
                 prices: Prices::default(),
+                api_support: None,
                 created_at: Utc::now(),
             });
             f.grant(id, Grantee::Project(p));

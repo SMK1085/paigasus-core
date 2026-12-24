@@ -260,7 +260,9 @@ mod tests {
     use crate::application::models::models::{ModelInput, PriceInput};
     use crate::application::models::{FileSealer, ModelLimits, ModelRegistryDeps, SecretInput};
     use async_trait::async_trait;
-    use paigasus_iam_core::model_registry::{CallerScope, CredentialRow, GrantFilter, GrantedModelRow, ModelProvider, ModelRegistryRepository, RecordState, RouteCredential, RouteSet, SealedBlobs};
+    use paigasus_iam_core::model_registry::{
+        CallerScope, CredentialRow, GrantFilter, GrantedModelRow, ModelProvider, ModelRegistryRepository, ModelView, RecordState, RouteCredential, RouteSet, SealedBlobs,
+    };
     use paigasus_iam_core::{EventType, RepositoryError, Transaction};
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -817,7 +819,7 @@ mod tests {
         async fn models_in(&self, tx: &dyn Transaction, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelRow>, RepositoryError> {
             self.inner.models_in(tx, org, owner).await
         }
-        async fn models(&self, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelRow>, RepositoryError> {
+        async fn models(&self, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelView>, RepositoryError> {
             self.inner.models(org, owner).await
         }
         async fn models_using_credential_in(&self, tx: &dyn Transaction, credential_id: Uuid) -> Result<Vec<String>, RepositoryError> {
