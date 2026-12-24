@@ -107,6 +107,12 @@ async function open(user: User, over: Partial<GrantActions> = {}): Promise<HTMLE
 const options = (): (string | null)[] => [...screen.getByLabelText<HTMLSelectElement>('Team or project').options].map((option) => option.textContent);
 const grant = (user: User) => user.click(screen.getByRole('button', { name: 'Grant' }));
 
+/** The list can change before the work ends, and "Grant" is disabled until then. */
+const workEnds = () =>
+  waitFor(() => {
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Grant' }).disabled).toBe(false);
+  });
+
 describe('the panel', () => {
   it('loads nothing before it opens, and loads the grants of the model when it opens', async () => {
     const user = userEvent.setup();
@@ -239,6 +245,7 @@ describe('the panel', () => {
         expect(screen.queryByLabelText('PRN')).toBeNull();
       });
       expect(within(screen.getByTestId('grant-result')).getByText(REFUSED)).toBeTruthy();
+      await workEnds();
       await grant(user);
       expect(screen.getByText('Select a team or a project.')).toBeTruthy();
       expect(put).toHaveBeenCalledTimes(1);
@@ -347,6 +354,7 @@ describe('the panel', () => {
     await user.selectOptions(await screen.findByLabelText('Team or project'), TEAM.prn);
     await grant(user);
     await screen.findByRole('button', { name: /^Revoke / });
+    await workEnds();
     await grant(user);
     expect(screen.getByText('Select a team or a project.')).toBeTruthy();
     expect(put).toHaveBeenCalledTimes(1);
