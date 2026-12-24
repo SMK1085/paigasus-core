@@ -328,17 +328,23 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_pause_ends_after_its_length() {
-        let recorder = DebuggingRecorder::new();
-        let _guard = metrics::set_default_local_recorder(&recorder);
         let b = breaker();
         let now = Instant::now();
-        for _ in 0..3 {
-            b.record_host_fault(FaultKey::Host, now, now);
+        let paused = DebuggingRecorder::new();
+        {
+            let _guard = metrics::set_default_local_recorder(&paused);
+            for _ in 0..3 {
+                b.record_host_fault(FaultKey::Host, now, now);
+            }
+            assert_eq!(b.pause_left(now + Duration::from_secs(29)), secs(1));
         }
-        assert_eq!(gauge(&recorder, names::AGENT_HOST_WORKER_HOST_FAULT_PAUSED), Some(1.0));
-        assert_eq!(b.pause_left(now + Duration::from_secs(29)), secs(1));
+        assert_eq!(gauge(&paused, names::AGENT_HOST_WORKER_HOST_FAULT_PAUSED), Some(1.0));
+        // A read resets the gauge to 0, so the end of the pause writes to a new recorder: there the
+        // gauge is `None` unless the end of the pause sets it.
+        let ended = DebuggingRecorder::new();
+        let _guard = metrics::set_default_local_recorder(&ended);
         assert_eq!(b.pause_left(now + Duration::from_secs(30)), None);
-        assert_eq!(gauge(&recorder, names::AGENT_HOST_WORKER_HOST_FAULT_PAUSED), Some(0.0));
+        assert_eq!(gauge(&ended, names::AGENT_HOST_WORKER_HOST_FAULT_PAUSED), Some(0.0));
     }
 
     #[tokio::test(start_paused = true)]

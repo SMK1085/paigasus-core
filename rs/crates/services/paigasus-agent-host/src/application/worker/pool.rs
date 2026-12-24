@@ -413,11 +413,15 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(10)).await;
         assert_eq!(runner.calls(), 3);
         assert_eq!(gauge(&recorder, names::AGENT_HOST_WORKER_HOST_FAULT_PAUSED), Some(1.0));
+        // The read above reset the gauge to 0. A new recorder shows `None` unless the pool sets
+        // the gauge again, so the read below can fail.
+        let after = DebuggingRecorder::new();
+        let _after = metrics::set_default_local_recorder(&after);
         tokio::time::sleep(Duration::from_secs(19)).await;
         assert_eq!(runner.calls(), 3, "no claim during the pause");
         tokio::time::sleep(Duration::from_secs(11)).await;
         assert_eq!(runner.calls(), 4, "the first claim after the pause completes");
-        assert_eq!(gauge(&recorder, names::AGENT_HOST_WORKER_HOST_FAULT_PAUSED), Some(0.0));
+        assert_eq!(gauge(&after, names::AGENT_HOST_WORKER_HOST_FAULT_PAUSED), Some(0.0));
         tx.send(()).expect("send the shutdown");
         join_within(Duration::from_secs(5), task).await;
     }
