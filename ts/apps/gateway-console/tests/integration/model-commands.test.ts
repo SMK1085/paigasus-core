@@ -290,8 +290,7 @@ describe('apiSupport', () => {
 
   it('clears the stored value when an edit moves the model to an Anthropic key', async () => {
     const calls = callsSince(iam);
-    const edit = (credentialId: string, apiSupport: string | undefined) =>
-      editModel(deps(), editModelForm.parse({ ...FIELDS, name: 'gpt-main', modelId: OPENAI_MODEL, credentialId, apiSupport }));
+    const edit = (credentialId: string, apiSupport: string | undefined) => editModel(deps(), editModelForm.parse({ ...FIELDS, name: 'gpt-main', modelId: OPENAI_MODEL, credentialId, apiSupport }));
     expect(await edit(ANTHROPIC_KEY, 'unspecified')).toMatchObject({ ok: true });
     expect(calls('models.putModel')[0]?.request).toMatchObject({ apiSupport: ModelApiSupport.UNSPECIFIED });
     // IAM reads UNSPECIFIED for each Anthropic model. A move back to the OpenAI key shows the stored value.
