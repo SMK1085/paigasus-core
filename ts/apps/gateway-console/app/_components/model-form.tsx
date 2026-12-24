@@ -16,8 +16,8 @@
 // hidden in IAM and comes back if the provider of the key changes. A model with no value sends no
 // field.
 //
-// The fields are uncontrolled, and the submit handler stops the default submit, so React does not
-// reset the form after an error.
+// The text fields are uncontrolled, and the submit handler stops the default submit, so React does
+// not reset the form after an error. The two selects are controlled.
 //
 // DURING A SAVE the text fields are read only and the select is disabled, because a later edit would
 // be lost. The submit handler reads FormData before the select is disabled.
@@ -108,6 +108,8 @@ export function ModelForm({ scopePrn, target, keys, busy, failure, onSubmit, onT
   const [local, setLocal] = useState<FieldErrors>({});
   // Controlled, so the choice survives a new key list. A key that is not in the list gives no choice.
   const [credentialId, setCredentialId] = useState(target?.keyId ?? '');
+  // Controlled, because a key that is not of the OpenAI family removes the select from the form.
+  const [apiSupport, setApiSupport] = useState<ApiSupportName>(target?.apiSupport ?? 'both');
   const title = target === null ? MODELS_COPY.addModel : `${MODELS_COPY.editModel} "${target.name}"`;
   const at = fieldOf(failure, FIELDS);
   const provider = keys.find((key) => key.id === credentialId)?.provider;
@@ -160,7 +162,16 @@ export function ModelForm({ scopePrn, target, keys, busy, failure, onSubmit, onT
       </Field>
       {openaiFamily ? (
         <Field label={MODELS_COPY.apiSupportLabel} htmlFor={`${id}-api-support`} description={MODELS_COPY.apiSupportHelp} {...errorAt('apiSupport')}>
-          <select name="apiSupport" disabled={busy} defaultValue={target?.apiSupport ?? 'both'} className="border-input rounded-pgs border px-2 py-1 text-sm">
+          <select
+            name="apiSupport"
+            disabled={busy}
+            value={apiSupport}
+            onChange={(event) => {
+              // The options are API_SUPPORTS, so the value is one of them.
+              setApiSupport(event.currentTarget.value as ApiSupportName);
+            }}
+            className="border-input rounded-pgs border px-2 py-1 text-sm"
+          >
             {API_SUPPORTS.map((value) => (
               <option key={value} value={value}>
                 {API_SUPPORT_LABEL[value]}

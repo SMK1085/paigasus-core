@@ -390,6 +390,21 @@ describe('the supported API', () => {
     expect(sent[0]).not.toHaveProperty('apiSupport');
   });
 
+  it('keeps the chosen supported API when the key changes to Anthropic and back', async () => {
+    const user = userEvent.setup();
+    const { sent, action } = recorder();
+    panel({ add: action }, [ROW], KEYS);
+    await fillAdd(user);
+    await chooseKey(user, 'key-3');
+    await user.selectOptions(select()!, 'chat_completions');
+    await chooseKey(user, 'key-1');
+    await chooseKey(user, 'key-3');
+    expect(select()?.value).toBe('chat_completions');
+    await save(user);
+    await screen.findByText('Model saved.');
+    expect(sent[0]).toMatchObject({ credentialId: 'key-3', apiSupport: 'chat_completions' });
+  });
+
   it('clears the stored value when an edit changes the key to Anthropic', async () => {
     const user = userEvent.setup();
     const { sent, action } = recorder();
