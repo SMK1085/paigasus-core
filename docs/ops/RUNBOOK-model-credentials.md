@@ -325,8 +325,17 @@ The chart runs one IAM replica with `maxSurge: 0`, so no IAM pod stays in servic
    The old tag stays in the values of the release. A later `helm upgrade --reuse-values` keeps the
    old IAM. At the next upgrade, set `zones.iam.backend.image.tag` to the new version.
 
-**You already ran `helm rollback`.** The old IAM pod does not start. Set the gateway back (step 1).
-Then run the SQL above. The old IAM starts at its next restart.
+**You already ran `helm rollback`.** The old IAM pod does not start. A new IAM pod can still run
+and write data. Stop IAM first:
+
+1. Set the gateway back (step 1).
+2. Do steps 2 and 3 above. Step 3 stops IAM and waits until the pod is gone.
+3. Run the SQL above on the IAM database.
+4. Set the replica count to 1:
+
+   ```bash
+   kubectl -n <namespace> scale deployment/<iam-deployment> --replicas=1
+   ```
 
 ### 4.6 Roll back IAM over m0026
 
