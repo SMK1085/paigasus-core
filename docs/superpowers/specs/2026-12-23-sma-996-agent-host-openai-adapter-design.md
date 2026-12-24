@@ -284,10 +284,12 @@ Update the texts that say that agents use only Anthropic models: the agent host 
 A patch release of `paigasus-helikon-providers-openai` (in the Helikon repository, its own Linear
 issue, which blocks PR 3):
 
-1. Error classes as the Anthropic provider gives them: an HTTP 400, 401, 403, 404 or 413 gives
+1. HTTP error classes as the Anthropic provider gives them: an HTTP 400, 401, 403, 404 or 413 gives
    `ModelError::Rejected { status, error_type, message }`. `content_filter` stays `Refused`, and
    `context_length_exceeded` stays `ContextLengthExceeded`. An in-band stream error with the type
-   `api_error` (the gateway's mid-stream `upstream-error` frame) gives `Unavailable`.
+   `api_error` (the gateway's mid-stream `upstream-error` frame) gives `Unavailable`. Note: the
+   Anthropic provider gives `Transport` for its in-band `api_error`, not `Unavailable`.
+   `classify.rs` makes both a host fault, so the run class is the same.
 2. A builder option for the output limit field on Chat: `max_tokens` (default, as today) or
    `max_completion_tokens`.
 3. A `Debug` on `OpenAiModelBuilder` that writes `<redacted>` for the key.
