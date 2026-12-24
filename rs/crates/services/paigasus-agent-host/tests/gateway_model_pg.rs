@@ -56,7 +56,7 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use serde_json::json;
 use support::commit::committer;
 use support::fake_gateway::{FakeGateway, ModelsReply, PROMPT_TOO_LONG, Reply, TEXT_STREAM, counting_listener, error_body, text_sse, tool_use_sse, with_stop_reason, with_usage};
-use support::inbox::{insert_agent, insert_inbox, migrated_postgres};
+use support::inbox::{insert_agent, insert_inbox, migrated_postgres, own_migrated_postgres};
 use support::lease::{insert_event_on_thread, insert_pending_event, newest_run_thread};
 use support::session::{KEY, register_models_on, register_on, register_provider_on};
 use support::stub_iam::{StubIam, TOKEN};
@@ -99,7 +99,12 @@ async fn rig(replies: Vec<Reply>) -> Option<Rig> {
 }
 
 async fn rig_on(provider: AvailableProvider, replies: Vec<Reply>) -> Option<Rig> {
-    let (node, _url, db) = migrated_postgres().await?;
+    rig_in(migrated_postgres().await?, provider, replies).await
+}
+
+/// The rig on the database `postgres`.
+async fn rig_in(postgres: (support::TestPostgres, String, DatabaseConnection), provider: AvailableProvider, replies: Vec<Reply>) -> Option<Rig> {
+    let (node, _url, db) = postgres;
     let f = Fixture {
         org: Uuid::new_v4(),
         inbox: Uuid::new_v4(),
@@ -284,13 +289,36 @@ async fn class_case(replies: Vec<Reply>, want: Want) -> Option<(Rig, Outcome)> {
 /// Serve one run of a `provider` agent against `replies` and check the table row of `Want`. Each
 /// request must go to the route of the provider.
 async fn class_case_on(provider: pb::ModelProvider, replies: Vec<Reply>, want: Want) -> Option<(Rig, Outcome)> {
+    run_case(Server::Shared, provider, replies, want).await
+}
+
+/// `class_case_on` for a test that measures time. The test has its own Postgres server, because the
+/// load of other tests on the shared server changes the measured times.
+async fn timed_case_on(provider: pb::ModelProvider, replies: Vec<Reply>, want: Want) -> Option<(Rig, Outcome)> {
+    run_case(Server::Own, provider, replies, want).await
+}
+
+/// The Postgres server of a class case.
+enum Server {
+    Shared,
+    Own,
+}
+
+async fn run_case(server: Server, provider: pb::ModelProvider, replies: Vec<Reply>, want: Want) -> Option<(Rig, Outcome)> {
     let (provider, route) = match provider {
         pb::ModelProvider::Anthropic => (AvailableProvider::Anthropic, "/v1/messages"),
         pb::ModelProvider::Openai => (AvailableProvider::OpenAi, "/v1/chat/completions"),
         pb::ModelProvider::OpenaiCompatible => (AvailableProvider::OpenAiCompatible, "/v1/chat/completions"),
         pb::ModelProvider::Unspecified => panic!("a model has a provider"),
     };
-    let Some(rig) = rig_on(provider, replies).await else {
+    let rig = match server {
+        Server::Shared => rig_on(provider, replies).await,
+        Server::Own => match own_migrated_postgres().await {
+            Some(postgres) => rig_in(postgres, provider, replies).await,
+            None => None,
+        },
+    };
+    let Some(rig) = rig else {
         eprintln!("skipping gateway_model_pg: Docker unavailable");
         return None;
     };
@@ -569,7 +597,7 @@ async fn a_tool_call_turn_cut_one_token_below_the_window_keeps_the_thread_open()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_429_billing_error_is_a_host_fault_with_its_retry_after() {
-    let Some((_rig, got)) = class_case(vec![error_reply(429, "billing_error", "budget used", Some(120))], host_fault_want(1)).await else {
+    let Some((_rig, got)) = timed_case_on(pb::ModelProvider::Anthropic, vec![error_reply(429, "billing_error", "budget used", Some(120))], host_fault_want(1)).await else {
         return;
     };
     assert!(got.not_before_secs >= 115.0, "not_before is {} s from now; {got:?}", got.not_before_secs);
@@ -579,7 +607,7 @@ async fn a_429_billing_error_is_a_host_fault_with_its_retry_after() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_short_429_is_retried_in_the_run() {
     let replies = vec![body_reply(429, gateway_error!("rate_limited.anthropic.json"), Some(2)), Reply::Sse(TEXT_STREAM.to_owned())];
-    let Some((_rig, got)) = class_case(replies, completed_want(2)).await else {
+    let Some((_rig, got)) = timed_case_on(pb::ModelProvider::Anthropic, replies, completed_want(2)).await else {
         return;
     };
     assert!(got.served_in >= Duration::from_secs(2), "the retry did not wait for retry-after: {:?}", got.served_in);
@@ -591,7 +619,7 @@ async fn a_short_429_is_retried_in_the_run() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_long_429_is_a_host_fault_with_back_off() {
     let reply = body_reply(429, gateway_error!("rate_limited.anthropic.json"), Some(60));
-    let Some((_rig, got)) = class_case(vec![reply], host_fault_want(1)).await else {
+    let Some((_rig, got)) = timed_case_on(pb::ModelProvider::Anthropic, vec![reply], host_fault_want(1)).await else {
         return;
     };
     assert!(got.not_before_secs >= 55.0, "not_before is {} s from now; {got:?}", got.not_before_secs);
@@ -629,7 +657,7 @@ async fn a_502_on_every_attempt_is_a_host_fault() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stalled_stream_is_a_host_fault() {
     // The first frame arrived, so `RetryingModel` does not retry: one request.
-    let Some((_rig, got)) = class_case(vec![Reply::Stall(TEXT_STREAM.to_owned())], host_fault_want(1)).await else {
+    let Some((_rig, got)) = timed_case_on(pb::ModelProvider::Anthropic, vec![Reply::Stall(TEXT_STREAM.to_owned())], host_fault_want(1)).await else {
         return;
     };
     assert!(got.served_in < Duration::from_secs(10), "the run took {:?}", got.served_in);
@@ -692,7 +720,7 @@ async fn openai_context_length_is_deterministic_and_closes_the_thread() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn openai_short_429_is_retried_in_the_run() {
     let replies = vec![body_reply(429, gateway_error!("rate_limited.openai.json"), Some(2)), Reply::Sse(CHAT_TEXT.to_owned())];
-    let Some((_rig, got)) = class_case_on(OPENAI, replies, completed_want(2)).await else {
+    let Some((_rig, got)) = timed_case_on(OPENAI, replies, completed_want(2)).await else {
         return;
     };
     assert!(got.served_in >= Duration::from_secs(2), "the retry did not wait for retry-after: {:?}", got.served_in);
@@ -704,7 +732,7 @@ async fn openai_short_429_is_retried_in_the_run() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn openai_long_429_is_a_host_fault_with_back_off() {
     let reply = body_reply(429, gateway_error!("rate_limited.openai.json"), Some(60));
-    let Some((_rig, got)) = class_case_on(OPENAI, vec![reply], host_fault_want(1)).await else {
+    let Some((_rig, got)) = timed_case_on(OPENAI, vec![reply], host_fault_want(1)).await else {
         return;
     };
     assert!(got.not_before_secs >= 55.0, "not_before is {} s from now; {got:?}", got.not_before_secs);
@@ -745,7 +773,7 @@ async fn openai_content_filter_is_deterministic() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn openai_transport_error_is_a_host_fault() {
     // The first frame arrived, so `RetryingModel` does not retry: one request.
-    let Some((_rig, got)) = class_case_on(OPENAI, vec![Reply::Stall(CHAT_TEXT.to_owned())], host_fault_want(1)).await else {
+    let Some((_rig, got)) = timed_case_on(OPENAI, vec![Reply::Stall(CHAT_TEXT.to_owned())], host_fault_want(1)).await else {
         return;
     };
     assert!(got.served_in < Duration::from_secs(10), "the run took {:?}", got.served_in);
