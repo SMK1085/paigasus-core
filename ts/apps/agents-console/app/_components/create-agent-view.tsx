@@ -67,7 +67,7 @@ function Message({ outcome, orgHref, returnTo }: Pick<CreateAgentViewProps, 'out
   }
   const { failure } = outcome;
   const text =
-    failure === 'name-taken' || failure === 'options-changed' || failure === 'gateway-org-taken' || failure === 'forbidden' || failure === 'unknown'
+    failure === 'name-taken' || failure === 'options-changed' || failure === 'model-api-unsupported' || failure === 'gateway-org-taken' || failure === 'forbidden' || failure === 'unknown'
       ? CREATE_FAILURE_COPY[failure]
       : `${PRESENTATION_COPY[outcome.presentation].title}. ${PRESENTATION_COPY[outcome.presentation].body}`;
   return (
