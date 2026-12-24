@@ -1,20 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The route of one call (SMA-986 spec § 5.5 steps 1-5): the caller scope, the model by name in
-//! the resolved set of § 5.1a, the provider against the endpoint, and the state of the credential.
+//! the resolved set of § 5.1a, the provider against the endpoint, the state of the credential, and
+//! the OpenAI routes that the model supports (SMA-1029).
 //!
 //! Each lookup counts `gateway_model_route_lookups_total{outcome}`:
 //! - `hit`: the route is usable;
 //! - `not_configured`: the caller has no model with this name;
 //! - `disabled`: the model or its credential is disabled (404 or 403);
 //! - `protocol_mismatch`: the provider does not fit the endpoint;
+//! - `api_unsupported`: the model does not support this OpenAI route;
 //! - `registry_unavailable`: the routes of the scope could not be read.
 //!
 //! A key scope that can call no model (root, another service) does no lookup and counts nothing.
 //! No label holds an org, a model name or a key.
 
 use metrics::counter;
-use paigasus_iam_core::model_registry::{CallerScope, ModelProvider, RecordState};
+use paigasus_iam_core::model_registry::{ApiSupport, CallerScope, ModelProvider, RecordState, effective_api_support};
 use paigasus_observability::names;
 use uuid::Uuid;
 
@@ -23,20 +25,32 @@ use crate::adapters::http::error::{GatewayError, ModelLabel};
 use crate::domain::CallerContext;
 use crate::domain::model_routes::{SealedSecret, caller_scope_of};
 
-/// The API family of an endpoint.
+/// The API family of an endpoint. The two OpenAI routes are separate, because a model can
+/// support only one of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndpointFamily {
     /// `/v1/messages` and `/v1/messages/count_tokens`: needs `anthropic`.
     Anthropic,
-    /// `/v1/chat/completions` and `/v1/responses`: needs `openai` or `openai_compatible`.
-    OpenAi,
+    /// `/v1/chat/completions`: needs `openai` or `openai_compatible`.
+    ChatCompletions,
+    /// `/v1/responses`: needs `openai` or `openai_compatible`.
+    Responses,
 }
 
 impl EndpointFamily {
     fn fits(self, provider: ModelProvider) -> bool {
         match self {
             Self::Anthropic => provider == ModelProvider::Anthropic,
-            Self::OpenAi => matches!(provider, ModelProvider::OpenAi | ModelProvider::OpenAiCompatible),
+            Self::ChatCompletions | Self::Responses => matches!(provider, ModelProvider::OpenAi | ModelProvider::OpenAiCompatible),
+        }
+    }
+
+    /// Whether a model with `supported` serves this route. The setting is for OpenAI routes only.
+    fn is_supported_by(self, supported: ApiSupport) -> bool {
+        match self {
+            Self::Anthropic => true,
+            Self::ChatCompletions => supported.allows_chat_completions(),
+            Self::Responses => supported.allows_responses(),
         }
     }
 }
@@ -53,7 +67,7 @@ pub struct Selected {
 }
 
 /// Every outcome, to prime the counter.
-const OUTCOMES: [&str; 5] = ["hit", "not_configured", "disabled", "protocol_mismatch", "registry_unavailable"];
+const OUTCOMES: [&str; 6] = ["hit", "not_configured", "disabled", "protocol_mismatch", "api_unsupported", "registry_unavailable"];
 
 /// Sets `gateway_model_route_lookups_total` to 0 for each outcome.
 pub fn prime_route_lookup_metrics() {
@@ -75,6 +89,7 @@ fn count(outcome: &'static str) {
 /// - 404 [`GatewayError::ModelNotConfigured`]: no model of this name, or the model is disabled.
 /// - 400 [`GatewayError::ModelProtocolMismatch`]: the provider does not fit `family`.
 /// - 403 [`GatewayError::ModelCredentialDisabled`]: the credential is disabled.
+/// - 400 [`GatewayError::ModelApiUnsupported`]: the model does not support the route of `family`.
 pub async fn select_route(cache: &ModelRouteCache, caller: &CallerContext, model: &str, family: EndpointFamily) -> Result<Selected, GatewayError> {
     let Some(key) = caller_scope_of(&caller.scope_prn) else {
         return Err(GatewayError::ModelScopeInvalid);
@@ -104,6 +119,14 @@ pub async fn select_route(cache: &ModelRouteCache, caller: &CallerContext, model
         count("disabled");
         return Err(GatewayError::ModelCredentialDisabled);
     }
+    // The last check, so a disabled credential keeps its 403. The provider of the credential
+    // decides whether the stored value applies.
+    if let Some(supported) = effective_api_support(route.credential.provider, route.model.api_support)
+        && !family.is_supported_by(supported)
+    {
+        count("api_unsupported");
+        return Err(GatewayError::ModelApiUnsupported { supported });
+    }
     count("hit");
     Ok(Selected {
         route: route.clone(),
@@ -119,8 +142,8 @@ mod tests {
     use std::sync::Arc;
 
     use chrono::Utc;
-    use metrics_util::debugging::DebuggingRecorder;
-    use paigasus_iam_core::model_registry::{Grantee, OwnerScope, Prices, RouteCredential, RouteGrant, RouteModel, RouteSet, resolve};
+    use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+    use paigasus_iam_core::model_registry::{ApiSupport, Grantee, OwnerScope, Prices, RouteCredential, RouteGrant, RouteModel, RouteSet, resolve};
     use paigasus_proto::paigasus::iam::v1 as pb;
     use prost::Message as _;
 
@@ -167,9 +190,17 @@ mod tests {
         }
     }
 
+    fn with_api(mut m: RouteModel, value: ApiSupport) -> RouteModel {
+        m.api_support = Some(value);
+        m
+    }
+
     /// The org has `fast` (openai), `claude` (anthropic), `off` (a disabled model), `keyless`
     /// (a disabled credential) and `shadowed` (granted to the team, which has a disabled
-    /// `shadowed` of its own). The team has its own `fast`.
+    /// `shadowed` of its own). The team has its own `fast`. For `api_support` the org also has
+    /// `chat-only`, `responses-only`, `both` (openai, the stored value of each name),
+    /// `claude-responses` (anthropic with a stored `responses`) and `keyless-responses` (a disabled
+    /// credential and a stored `responses`).
     fn route_set() -> RouteSet {
         let org_fast = model("fast", OwnerScope::Org, CRED_ORG, RecordState::Active);
         let shadowed = model("shadowed", OwnerScope::Org, CRED_ORG, RecordState::Active);
@@ -191,6 +222,11 @@ mod tests {
                 model("claude", OwnerScope::Org, CRED_ANTHROPIC, RecordState::Active),
                 model("off", OwnerScope::Org, CRED_ORG, RecordState::Disabled),
                 model("keyless", OwnerScope::Org, CRED_OFF, RecordState::Active),
+                with_api(model("chat-only", OwnerScope::Org, CRED_ORG, RecordState::Active), ApiSupport::ChatCompletions),
+                with_api(model("responses-only", OwnerScope::Org, CRED_ORG, RecordState::Active), ApiSupport::Responses),
+                with_api(model("both", OwnerScope::Org, CRED_ORG, RecordState::Active), ApiSupport::Both),
+                with_api(model("claude-responses", OwnerScope::Org, CRED_ANTHROPIC, RecordState::Active), ApiSupport::Responses),
+                with_api(model("keyless-responses", OwnerScope::Org, CRED_OFF, RecordState::Active), ApiSupport::Responses),
                 model("fast", OwnerScope::Team(TEAM), CRED_TEAM, RecordState::Active),
                 model("shadowed", OwnerScope::Team(TEAM), CRED_TEAM, RecordState::Disabled),
             ],
@@ -260,7 +296,7 @@ mod tests {
     #[tokio::test]
     async fn a_hit_gives_the_route_and_the_blob_of_the_same_snapshot() {
         let c = cache(true);
-        let (got, n) = counted("hit", select_route(&c, &org_key(), "fast", EndpointFamily::OpenAi)).await;
+        let (got, n) = counted("hit", select_route(&c, &org_key(), "fast", EndpointFamily::ChatCompletions)).await;
         let got = got.expect("a hit");
         assert_eq!(n, 1);
         assert_eq!(got.org, ORG);
@@ -273,7 +309,7 @@ mod tests {
     #[tokio::test]
     async fn an_unknown_model_is_not_configured_and_names_the_model() {
         let c = cache(true);
-        let (got, n) = counted("not_configured", select_route(&c, &org_key(), "nope", EndpointFamily::OpenAi)).await;
+        let (got, n) = counted("not_configured", select_route(&c, &org_key(), "nope", EndpointFamily::ChatCompletions)).await;
         let err = got.unwrap_err();
         assert_eq!(n, 1);
         assert_eq!(err, GatewayError::ModelNotConfigured { model: ModelLabel::new("nope") });
@@ -283,7 +319,7 @@ mod tests {
     #[tokio::test]
     async fn a_disabled_model_is_not_configured() {
         let c = cache(true);
-        let (got, n) = counted("disabled", select_route(&c, &org_key(), "off", EndpointFamily::OpenAi)).await;
+        let (got, n) = counted("disabled", select_route(&c, &org_key(), "off", EndpointFamily::ChatCompletions)).await;
         assert_eq!(got.unwrap_err(), GatewayError::ModelNotConfigured { model: ModelLabel::new("off") });
         assert_eq!(n, 1);
     }
@@ -291,7 +327,7 @@ mod tests {
     #[tokio::test]
     async fn a_disabled_team_model_shadows_the_granted_org_model() {
         let c = cache(true);
-        let (got, n) = counted("disabled", select_route(&c, &team_key(), "shadowed", EndpointFamily::OpenAi)).await;
+        let (got, n) = counted("disabled", select_route(&c, &team_key(), "shadowed", EndpointFamily::ChatCompletions)).await;
         assert!(matches!(got.unwrap_err(), GatewayError::ModelNotConfigured { .. }));
         assert_eq!(n, 1);
     }
@@ -299,29 +335,83 @@ mod tests {
     #[tokio::test]
     async fn a_provider_of_the_other_family_is_a_protocol_mismatch() {
         let c = cache(true);
-        let (got, n) = counted("protocol_mismatch", select_route(&c, &org_key(), "claude", EndpointFamily::OpenAi)).await;
+        let (got, n) = counted("protocol_mismatch", select_route(&c, &org_key(), "claude", EndpointFamily::ChatCompletions)).await;
         assert_eq!(got.unwrap_err(), GatewayError::ModelProtocolMismatch);
         assert_eq!(n, 1);
         let (got, n) = counted("protocol_mismatch", select_route(&c, &org_key(), "fast", EndpointFamily::Anthropic)).await;
         assert_eq!(got.unwrap_err(), GatewayError::ModelProtocolMismatch);
         assert_eq!(n, 1);
         // `openai_compatible` fits the OpenAI family.
-        assert!(select_route(&c, &team_key(), "fast", EndpointFamily::OpenAi).await.is_ok());
+        assert!(select_route(&c, &team_key(), "fast", EndpointFamily::ChatCompletions).await.is_ok());
         assert!(select_route(&c, &org_key(), "claude", EndpointFamily::Anthropic).await.is_ok());
     }
 
     #[tokio::test]
     async fn a_disabled_credential_is_refused() {
         let c = cache(true);
-        let (got, n) = counted("disabled", select_route(&c, &org_key(), "keyless", EndpointFamily::OpenAi)).await;
+        let (got, n) = counted("disabled", select_route(&c, &org_key(), "keyless", EndpointFamily::ChatCompletions)).await;
         assert_eq!(got.unwrap_err(), GatewayError::ModelCredentialDisabled);
         assert_eq!(n, 1);
     }
 
     #[tokio::test]
+    async fn each_api_support_value_on_each_openai_route() {
+        let c = cache(true);
+        let chat = EndpointFamily::ChatCompletions;
+        let responses = EndpointFamily::Responses;
+        let refused = |supported| Some(GatewayError::ModelApiUnsupported { supported });
+        for (name, family, want) in [
+            ("chat-only", chat, None),
+            ("chat-only", responses, refused(ApiSupport::ChatCompletions)),
+            ("responses-only", chat, refused(ApiSupport::Responses)),
+            ("responses-only", responses, None),
+            ("both", chat, None),
+            ("both", responses, None),
+        ] {
+            let got = select_route(&c, &org_key(), name, family).await;
+            assert_eq!(got.err(), want, "{name} on {family:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_null_api_support_passes_both_routes() {
+        let c = cache(true);
+        for family in [EndpointFamily::ChatCompletions, EndpointFamily::Responses] {
+            let got = select_route(&c, &org_key(), "fast", family).await.expect("a route");
+            assert_eq!(got.route.model.api_support, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_disabled_credential_on_an_unsupported_route_is_403() {
+        let c = cache(true);
+        let (got, n) = counted("disabled", select_route(&c, &org_key(), "keyless-responses", EndpointFamily::ChatCompletions)).await;
+        assert_eq!(got.unwrap_err(), GatewayError::ModelCredentialDisabled);
+        assert_eq!(n, 1);
+    }
+
+    #[tokio::test]
+    async fn an_anthropic_model_ignores_api_support() {
+        let c = cache(true);
+        let (got, n) = counted("hit", select_route(&c, &org_key(), "claude-responses", EndpointFamily::Anthropic)).await;
+        assert!(got.is_ok(), "{got:?}");
+        assert_eq!(n, 1);
+    }
+
+    #[tokio::test]
+    async fn an_unsupported_route_counts_api_unsupported() {
+        let c = cache(true);
+        let (got, n) = counted("api_unsupported", select_route(&c, &org_key(), "responses-only", EndpointFamily::ChatCompletions)).await;
+        assert_eq!(got.unwrap_err(), GatewayError::ModelApiUnsupported { supported: ApiSupport::Responses });
+        assert_eq!(n, 1);
+        let (_, hits) = counted("hit", select_route(&c, &org_key(), "responses-only", EndpointFamily::ChatCompletions)).await;
+        assert_eq!(hits, 0, "a refused route is not a hit");
+    }
+
+    #[tokio::test]
     async fn an_unreadable_registry_is_unavailable() {
         let c = cache(false);
-        let (got, n) = counted("registry_unavailable", select_route(&c, &org_key(), "fast", EndpointFamily::OpenAi)).await;
+        let (got, n) = counted("registry_unavailable", select_route(&c, &org_key(), "fast", EndpointFamily::ChatCompletions)).await;
         assert_eq!(got.unwrap_err(), GatewayError::ModelRegistryUnavailable);
         assert_eq!(n, 1);
     }
@@ -330,17 +420,17 @@ mod tests {
     async fn a_root_key_gets_model_scope_invalid() {
         let c = cache(true);
         let root = key("prn:pgs:iam:::root/00000000-0000-0000-0000-000000000000");
-        let (got, n) = counted("hit", select_route(&c, &root, "fast", EndpointFamily::OpenAi)).await;
+        let (got, n) = counted("hit", select_route(&c, &root, "fast", EndpointFamily::ChatCompletions)).await;
         assert_eq!(got.unwrap_err(), GatewayError::ModelScopeInvalid);
         assert_eq!(n, 0);
         let other = key(&format!("prn:pgs:gateway:::organization/{ORG}"));
-        assert_eq!(select_route(&c, &other, "fast", EndpointFamily::OpenAi).await.unwrap_err(), GatewayError::ModelScopeInvalid);
+        assert_eq!(select_route(&c, &other, "fast", EndpointFamily::ChatCompletions).await.unwrap_err(), GatewayError::ModelScopeInvalid);
     }
 
     #[tokio::test]
     async fn a_team_key_uses_its_own_model_over_the_org_model() {
         let c = cache(true);
-        let got = select_route(&c, &team_key(), "fast", EndpointFamily::OpenAi).await.expect("the team model");
+        let got = select_route(&c, &team_key(), "fast", EndpointFamily::ChatCompletions).await.expect("the team model");
         assert_eq!(got.caller, CallerScope::Team(TEAM));
         assert_eq!(got.route.credential.id, CRED_TEAM);
         assert_eq!(got.sealed.as_ref().map(SealedSecret::as_bytes), Some(&[4u8, 5][..]));
@@ -354,7 +444,7 @@ mod tests {
             scope_prn: format!("prn:pgs:iam:::organization/{ORG}"),
             credential: Credential::Oidc,
         };
-        let got = select_route(&c, &user, "fast", EndpointFamily::OpenAi).await.expect("the org model");
+        let got = select_route(&c, &user, "fast", EndpointFamily::ChatCompletions).await.expect("the org model");
         assert_eq!(got.caller, CallerScope::Org);
         assert_eq!(got.route.credential.id, CRED_ORG);
     }
@@ -413,7 +503,7 @@ mod tests {
         let got = select_route(&cache, &caller, "cred-off", EndpointFamily::Anthropic).await;
         assert_eq!(got.unwrap_err(), GatewayError::ModelCredentialDisabled);
 
-        let got = select_route(&cache, &caller, "shadowed", EndpointFamily::OpenAi).await.expect("a route");
+        let got = select_route(&cache, &caller, "shadowed", EndpointFamily::ChatCompletions).await.expect("a route");
         assert_eq!(got.route.model.owner, OwnerScope::Project(project));
         assert_eq!(got.route.model.id, Uuid::from_u128(0xa4));
         assert_eq!(got.route.credential.id, Uuid::from_u128(0xc4));
@@ -428,11 +518,13 @@ mod tests {
         let snapshotter = recorder.snapshotter();
         metrics::with_local_recorder(&recorder, prime_route_lookup_metrics);
         let snapshot = snapshotter.snapshot().into_vec();
+        assert!(OUTCOMES.contains(&"api_unsupported"));
         for outcome in OUTCOMES {
-            let found = snapshot
+            let value = snapshot
                 .iter()
-                .any(|(k, _, _, _)| k.key().name() == names::GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL && k.key().labels().any(|l| l.key() == "outcome" && l.value() == outcome));
-            assert!(found, "{outcome} is not primed");
+                .find(|(k, _, _, _)| k.key().name() == names::GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL && k.key().labels().any(|l| l.key() == "outcome" && l.value() == outcome))
+                .map(|(_, _, _, v)| v);
+            assert!(matches!(value, Some(DebugValue::Counter(0))), "{outcome} is not primed at 0: {value:?}");
         }
     }
 }

@@ -136,7 +136,8 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
     // SMA-986 § 5.5 steps 1-5: the route of the model name in the caller's resolved set. Every
     // refusal comes before the tool policy and the limits, so it uses no quota.
     let family = match endpoint.upstream {
-        Upstream::OpenAi(_) => EndpointFamily::OpenAi,
+        Upstream::OpenAi(UpstreamRoute::ChatCompletions) => EndpointFamily::ChatCompletions,
+        Upstream::OpenAi(UpstreamRoute::Responses) => EndpointFamily::Responses,
         Upstream::Anthropic(_) => EndpointFamily::Anthropic,
     };
     let selected = match select(&state, &caller, &model, family).await {

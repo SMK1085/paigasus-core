@@ -109,8 +109,8 @@ pub const GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL: &str = "gateway_model_cr
 /// `unreachable`. No label carries an org, a key or a URL. Primed at 0 for each pair.
 pub const GATEWAY_MODEL_CREDENTIAL_TESTS_TOTAL: &str = "gateway_model_credential_tests_total";
 /// Model route lookups of the gateway calls (SMA-986). `outcome` = `hit` | `not_configured` | `disabled` |
-/// `protocol_mismatch` | `registry_unavailable`. No label carries an org, a model name or a key. Primed at 0
-/// for all five.
+/// `protocol_mismatch` | `api_unsupported` | `registry_unavailable`. No label carries an org, a model name or a
+/// key. Primed at 0 for all six.
 pub const GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL: &str = "gateway_model_route_lookups_total";
 /// Tool-history store calls that failed or ran past the request budget (SMA-753 D13). `op` = `lookup` |
 /// `write` | `reserve` | `settle` | `append`; `kind` = `io` | `server` | `decode` | `deadline`. Primed at 0

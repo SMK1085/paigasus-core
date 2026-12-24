@@ -462,7 +462,7 @@ fn describe_gateway_metrics() {
     describe_counter!(names::GATEWAY_MODEL_CREDENTIAL_TESTS_TOTAL, "Tests of a stored vendor key, labeled by provider and outcome (SMA-995).");
     describe_counter!(
         names::GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL,
-        "Model route lookups of the gateway calls, labeled by outcome (hit, not_configured, disabled, protocol_mismatch, registry_unavailable) (SMA-986)."
+        "Model route lookups of the gateway calls, labeled by outcome (hit, not_configured, disabled, protocol_mismatch, api_unsupported, registry_unavailable) (SMA-986)."
     );
     describe_counter!(
         names::GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL,

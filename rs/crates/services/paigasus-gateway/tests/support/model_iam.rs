@@ -505,6 +505,30 @@ pub fn test_routes() -> Option<Arc<ModelRouteCache>> {
     Some(route_cache(StaticRoutes::for_tests()))
 }
 
+/// [`StaticRoutes::for_tests`], with `0` stored as the supported OpenAI API of each model.
+struct ApiSupportRoutes(ApiSupport);
+
+#[async_trait]
+impl ModelRouteSource for ApiSupportRoutes {
+    async fn routes(&self, key: ScopeKey) -> Result<ScopeRoutes, SourceError> {
+        let mut r = StaticRoutes::for_tests().routes(key).await?;
+        for route in r.models.values_mut() {
+            route.model.api_support = Some(self.0);
+        }
+        Ok(r)
+    }
+}
+
+/// As [`test_routes`], with `value` stored as the supported OpenAI API of each model.
+pub fn test_routes_with_api_support(value: ApiSupport) -> Option<Arc<ModelRouteCache>> {
+    Some(ModelRouteCache::new(
+        Arc::new(ApiSupportRoutes(value)),
+        ModelRouteSettings::default(),
+        Arc::new(SystemClock),
+        Arc::new(NoopObserver),
+    ))
+}
+
 /// The `secrets` field of a test `AppState`: the vendor key `key` for every route.
 pub fn test_key(key: &str) -> Option<Arc<dyn SecretResolver>> {
     Some(Arc::new(FixedKey { key: Some(key.to_owned()) }))

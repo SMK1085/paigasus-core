@@ -421,6 +421,7 @@ client was refused` with the org, the credential id, the provider and the reason
 | `model-scope-invalid` | 403 | The key scope is root or another service. A root key cannot call a model. | Use an org, team or project key. |
 | `model-not-configured` | 404 | The caller has no model with this name, or the model is disabled. The message names the model. | Make the model, enable it, or ask for a grant. Check the name in `GET /v1/models`. |
 | `model-protocol-mismatch` | 400 | The provider of the model does not fit the endpoint. `/v1/messages` and `/v1/messages/count_tokens` need `anthropic`. `/v1/chat/completions` and `/v1/responses` need `openai` or `openai_compatible`. | Call the endpoint of the model's provider. |
+| `model-api-unsupported` | 400 | The model does not support this endpoint. Its `api_support` setting is `chat_completions` or `responses`. The message names the route that the model supports. A disabled vendor key is reported first (403). | Call the route that the message names, or change `api_support` of the model. |
 | `model-credential-disabled` | 403 | The vendor key of the model is disabled. The key test (section 11) also sends this code. | Enable the key in IAM. |
 | `model-credential-unavailable` | 503 | The gateway cannot use the vendor key: the blob does not open, IAM sent no blob, or the address rules refuse the base URL. | Read the gateway log (section 8.2). Check the key ids, the AAD and the private targets. |
 | `model-registry-unavailable` | 503 | The gateway cannot load the routes, and it has no routes of the caller scope that are younger than 300 s. IAM does not answer, or the load queue is full (section 1.1). Also from the agent host. The key test (section 11) sends it when the test cannot load the key from IAM. | Check IAM, the gateway service credential and the network to IAM. |
@@ -455,6 +456,7 @@ The values of `outcome`:
 - `disabled`: the model is disabled (404 `model-not-configured`), or its vendor key is disabled
   (403 `model-credential-disabled`).
 - `protocol_mismatch`: the provider does not fit the endpoint.
+- `api_unsupported`: the model does not support this OpenAI route (400 `model-api-unsupported`).
 - `registry_unavailable`: the gateway could not read the routes of the caller scope.
 
 The values of `reason`:

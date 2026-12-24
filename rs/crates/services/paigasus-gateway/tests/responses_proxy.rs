@@ -218,6 +218,32 @@ async fn the_route_is_404_when_disabled() {
     assert_eq!(respond(&on, NON_STREAM).await.status, StatusCode::OK, "the same request is served when the route is on");
 }
 
+/// SMA-1029: a model that supports only `/v1/chat/completions` is refused on the Responses route,
+/// before the upstream. The same model is served when it supports the Responses route.
+#[tokio::test]
+async fn a_chat_only_model_is_refused_on_responses_with_no_upstream_call() {
+    use paigasus_iam_core::model_registry::ApiSupport;
+    use support::model_iam::test_routes_with_api_support;
+
+    let mock = MockOpenAi::spawn_json(StatusCode::OK, "{}").await;
+    let chat_only = Opts {
+        routes: test_routes_with_api_support(ApiSupport::ChatCompletions),
+        ..Opts::default()
+    };
+    let sent = respond(&app(&mock.base_url, chat_only), NON_STREAM).await;
+    let body: Value = serde_json::from_slice(&sent.body).expect("a JSON error");
+    assert_eq!((sent.status, body["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("model-api-unsupported")), "{body}");
+    assert_eq!(body["error"]["message"], "The model does not support this endpoint. It supports only /v1/chat/completions.");
+    assert_eq!(mock.request_count(), 0, "the refused call does not reach the upstream");
+
+    let responses_only = Opts {
+        routes: test_routes_with_api_support(ApiSupport::Responses),
+        ..Opts::default()
+    };
+    assert_eq!(respond(&app(&mock.base_url, responses_only), NON_STREAM).await.status, StatusCode::OK);
+    assert_eq!(mock.request_count(), 1);
+}
+
 #[tokio::test]
 async fn the_route_needs_a_credential() {
     let mock = MockOpenAi::spawn_json(StatusCode::OK, "{}").await;
