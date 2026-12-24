@@ -7,7 +7,9 @@
 //! So there is no backfill: the rows of an older version need no change, and an older pod can
 //! write a model during a rolling update.
 //!
-//! **Rollback hazard.** The `down` step drops the column. All stored values are lost.
+//! **Rollback hazard.** The `down` step drops the column. All stored values are lost. An older IAM
+//! does not start on a database that holds this migration, so it is not safe to roll IAM back
+//! alone. See `docs/ops/RUNBOOK-model-credentials.md`, section 4.6.
 //!
 //! `SET LOCAL lock_timeout` mirrors m0013, m0024 and m0025.
 

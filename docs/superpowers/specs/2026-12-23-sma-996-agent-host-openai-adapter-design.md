@@ -309,8 +309,11 @@ Deploy order: IAM, then the gateway, then the consoles, then the agent host.
 | New agent host, old IAM | All OpenAI-family models are `BOTH`; agents can use them on Chat. |
 | Old agent host, new IAM | OpenAI agents cannot be written; nothing changes for Anthropic agents. |
 
-Rollback: each service rolls back alone. The nullable column is safe for an old IAM. An old agent
-host does not serve OpenAI models, so the events of OpenAI agents wait until the new host returns.
+Rollback: the gateway, the console and the agent host roll back alone. IAM does not. An old IAM
+does not start on a database that holds the new migration. The operator must first drop the column
+and delete the migration row (`docs/ops/RUNBOOK-model-credentials.md`, section 4.6). The stored
+values are lost. An old agent host does not serve OpenAI models, so the events of OpenAI agents wait
+until the new host returns.
 
 ## 8. Constraints
 

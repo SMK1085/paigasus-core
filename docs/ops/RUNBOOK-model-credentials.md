@@ -327,6 +327,41 @@ The chart runs one IAM replica with `maxSurge: 0`, so no IAM pod stays in servic
 **You already ran `helm rollback`.** The old IAM pod does not start. Set the gateway back (step 1).
 Then run the SQL above. The old IAM starts at its next restart.
 
+### 4.6 Roll back IAM over m0026
+
+IAM adds the migration `m0026_model_api_support`. It adds the column `model.api_support`. An older
+IAM does not start on a database that holds this migration. The error is `Migration file of version
+'m0026_model_api_support' is missing`.
+
+**You lose the stored `api_support` values.** After the next upgrade, an administrator must set
+them again.
+
+The gateway needs no rollback for this migration. A new gateway on an old IAM reads each
+OpenAI-family model as `both`. Do these steps:
+
+1. Stop all IAM pods.
+2. Run this SQL on the IAM database:
+
+   ```sql
+   BEGIN;
+   ALTER TABLE model DROP COLUMN IF EXISTS api_support;
+   DELETE FROM seaql_migrations WHERE version = 'm0026_model_api_support';
+   COMMIT;
+   ```
+
+3. Start the old IAM.
+
+Do not delete only the `seaql_migrations` row and keep the column. The next upgrade then fails,
+because the migration adds a column that exists.
+
+With the Helm chart, do not use `helm rollback`. Do steps 2 to 5 of "The Helm chart" in section
+4.5, and use the SQL of this section. If you already ran `helm rollback`, run the SQL of this
+section. The old IAM starts at its next restart.
+
+If the old IAM is also older than `m0025_model_grant_grantee_idx`, do section 4.5 too. Roll back
+the gateway first. Then run the SQL of this section and the SQL of section 4.5 while IAM is
+stopped.
+
 ---
 
 ## 5. Rotate the gateway key
