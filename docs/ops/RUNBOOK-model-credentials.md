@@ -333,24 +333,29 @@ IAM adds the migration `m0026_model_api_support`. It adds the column `model.api_
 IAM does not start on a database that holds this migration. The error is `Migration file of version
 'm0026_model_api_support' is missing`.
 
+**At the upgrade**, deploy IAM first, then the gateway. An older gateway does not read
+`api_support`. So a `chat_completions` or `responses` value is not enforced until every gateway
+runs the new version.
+
 **You lose the stored `api_support` values.** After the next upgrade, an administrator must set
 them again.
 
 **The rollback removes the route restriction.** The gateway then reads each OpenAI-family model as
 `both`. A request to `/v1/responses` for a model that was `chat_completions` can reach the
 upstream. A request to `/v1/chat/completions` for a model that was `responses` can also reach the
-upstream. The gateway does not answer `model-api-unsupported` for these requests. Record the stored
-values before you start:
-
-```sql
-SELECT id, api_support FROM model WHERE api_support IS NOT NULL;
-```
+upstream. The gateway does not answer `model-api-unsupported` for these requests.
 
 The gateway needs no rollback for this migration. A new gateway on an old IAM reads each
 OpenAI-family model as `both`. Do these steps:
 
 1. Stop all IAM pods.
-2. Run this SQL on the IAM database:
+2. Record the stored values. Run this query on the IAM database, and keep the result:
+
+   ```sql
+   SELECT id, api_support FROM model WHERE api_support IS NOT NULL;
+   ```
+
+3. Run this SQL on the IAM database:
 
    ```sql
    BEGIN;
@@ -359,14 +364,14 @@ OpenAI-family model as `both`. Do these steps:
    COMMIT;
    ```
 
-3. Start the old IAM.
+4. Start the old IAM.
 
 Do not delete only the `seaql_migrations` row and keep the column. The next upgrade then fails,
 because the migration adds a column that exists.
 
 With the Helm chart, do not use `helm rollback`. Do steps 2 to 5 of "The Helm chart" in section
-4.5, and use the SQL of this section. If you already ran `helm rollback`, run the SQL of this
-section. The old IAM starts at its next restart.
+4.5, and use the query and the SQL of this section at step 4. If you already ran `helm rollback`,
+run the query and then the SQL of this section. The old IAM starts at its next restart.
 
 If the old IAM is also older than `m0025_model_grant_grantee_idx`, do section 4.5 too. Roll back
 the gateway first. Then run the SQL of this section and the SQL of section 4.5 while IAM is
