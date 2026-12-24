@@ -153,8 +153,10 @@ fn worker(rig: &Rig, store: Arc<PgLeaseStore>) -> RunWorker {
         },
         max_runs_per_lease: 8,
         caps: MemoryCaps::default(),
+        // One fault starts the pause of its breaker key, so each host-fault row shows its key
+        // (spec D16, § 5.4.3).
         host_fault: HostFaultSettings {
-            pause_after: 3,
+            pause_after: 1,
             pause: Duration::from_secs(30),
         },
     };
@@ -163,13 +165,21 @@ fn worker(rig: &Rig, store: Arc<PgLeaseStore>) -> RunWorker {
 
 /// Take the lease of the inbox and serve it once.
 async fn serve_once(rig: &Rig) -> LeaseEnd {
+    serve_kept(rig).await.0
+}
+
+/// Take the lease of the inbox and serve it once. The worker comes back, so a test can read its
+/// breaker.
+async fn serve_kept(rig: &Rig) -> (LeaseEnd, RunWorker) {
     let store = Arc::new(PgLeaseStore::new(rig.db.clone(), Duration::from_millis(500)).serving_models(std::sync::Arc::new(vec!["claude".to_owned()])));
     let handle = store
         .acquire(&InboxId::new(rig.f.org, rig.f.inbox), "w1", Duration::from_secs(30))
         .await
         .expect("acquire")
         .expect("the lease is free");
-    worker(rig, store).serve(handle, &CancellationToken::new()).await
+    let worker = worker(rig, store);
+    let end = worker.serve(handle, &CancellationToken::new()).await;
+    (end, worker)
 }
 
 /// The run row and the event row after a serve.
@@ -187,6 +197,25 @@ struct Outcome {
     not_before_secs: f64,
     /// The time that `serve_once` took. It is set by `class_case`.
     served_in: Duration,
+    /// The breaker key that the run paused (spec D16). It is set by `class_case`.
+    paused: Paused,
+}
+
+/// The breaker keys that run a pause after a serve. The rig pauses a key at its first fault.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Paused {
+    host: bool,
+    model: bool,
+}
+
+/// A host fault that pauses only the model of the agent (a gateway 403 or 404).
+const MODEL_SCOPED: Paused = Paused { host: false, model: true };
+/// A host fault that pauses the whole pool.
+const HOST_WIDE: Paused = Paused { host: true, model: false };
+
+/// The breaker key of a host-fault row (spec § 5.4.3, D16).
+fn assert_scope(got: &Outcome, want: Paused) {
+    assert_eq!(got.paused, want, "the breaker key of the host fault; {got:?}");
 }
 
 async fn outcome(rig: &Rig) -> Outcome {
@@ -214,6 +243,7 @@ async fn outcome(rig: &Rig) -> Outcome {
         attempts: row.try_get("", "attempts").expect("attempts"),
         not_before_secs: row.try_get("", "secs").expect("secs"),
         served_in: Duration::ZERO,
+        paused: Paused { host: false, model: false },
     }
 }
 
@@ -253,10 +283,14 @@ async fn class_case_on(provider: pb::ModelProvider, replies: Vec<Reply>, want: W
         return None;
     };
     let start = Instant::now();
-    serve_once(&rig).await;
+    let (_, worker) = serve_kept(&rig).await;
     let served_in = start.elapsed();
     let mut got = outcome(&rig).await;
     got.served_in = served_in;
+    got.paused = Paused {
+        host: worker.pause_left().is_some(),
+        model: worker.model_pause_left("claude").is_some(),
+    };
     assert_eq!(got.run_status, want.run_status, "run status; {got:?}");
     assert_eq!(got.error_class.as_deref(), want.error_class, "error class; {got:?}");
     assert_eq!(got.event_status, want.event_status, "event status; {got:?}");
@@ -385,6 +419,8 @@ async fn assert_credential_fault(provider: pb::ModelProvider, status: u16, body:
     };
     let head = format!("the gateway rejected the agent host credential (status {status}");
     assert!(got.error.as_deref().is_some_and(|e| e.starts_with(&head)), "{got:?}");
+    // A 401 is about the key of the host. A 403 is model-scoped by its status only.
+    assert_scope(&got, if status == 401 { HOST_WIDE } else { MODEL_SCOPED });
 }
 
 /// A 404 with `body` ends the run of a `provider` agent with a route host fault.
@@ -398,6 +434,7 @@ async fn assert_route_fault(provider: pb::ModelProvider, body: &str) {
             .is_some_and(|e| e.starts_with("the gateway route is off, or the gateway does not know the model (status 404")),
         "{got:?}"
     );
+    assert_scope(&got, MODEL_SCOPED);
 }
 
 /// A 400 or a 413 with `body` is deterministic, and the thread stays open.
@@ -524,6 +561,7 @@ async fn a_429_billing_error_is_a_host_fault_with_its_retry_after() {
         return;
     };
     assert!(got.not_before_secs >= 115.0, "not_before is {} s from now; {got:?}", got.not_before_secs);
+    assert_scope(&got, HOST_WIDE);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -545,6 +583,7 @@ async fn a_long_429_is_a_host_fault_with_back_off() {
         return;
     };
     assert!(got.not_before_secs >= 55.0, "not_before is {} s from now; {got:?}", got.not_before_secs);
+    assert_scope(&got, HOST_WIDE);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -557,6 +596,7 @@ async fn a_mid_stream_upstream_error_is_a_host_fault() {
         return;
     };
     assert_eq!(got.final_output, None, "the cut output is not committed; {got:?}");
+    assert_scope(&got, HOST_WIDE);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -568,7 +608,10 @@ async fn a_529_is_absorbed_by_the_in_run_retry() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_502_on_every_attempt_is_a_host_fault() {
     let reply = body_reply(502, gateway_error!("upstream_unavailable.anthropic.json"), None);
-    let _ = class_case(vec![reply], host_fault_want(3)).await;
+    let Some((_rig, got)) = class_case(vec![reply], host_fault_want(3)).await else {
+        return;
+    };
+    assert_scope(&got, HOST_WIDE);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -578,6 +621,7 @@ async fn a_stalled_stream_is_a_host_fault() {
         return;
     };
     assert!(got.served_in < Duration::from_secs(10), "the run took {:?}", got.served_in);
+    assert_scope(&got, HOST_WIDE);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -652,12 +696,16 @@ async fn openai_long_429_is_a_host_fault_with_back_off() {
         return;
     };
     assert!(got.not_before_secs >= 55.0, "not_before is {} s from now; {got:?}", got.not_before_secs);
+    assert_scope(&got, HOST_WIDE);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn openai_5xx_is_a_host_fault() {
     let reply = body_reply(502, gateway_error!("upstream_unavailable.openai.json"), None);
-    let _ = class_case_on(OPENAI, vec![reply], host_fault_want(3)).await;
+    let Some((_rig, got)) = class_case_on(OPENAI, vec![reply], host_fault_want(3)).await else {
+        return;
+    };
+    assert_scope(&got, HOST_WIDE);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -670,6 +718,7 @@ async fn openai_mid_stream_upstream_error_is_a_host_fault() {
         return;
     };
     assert_eq!(got.final_output, None, "the cut output is not committed; {got:?}");
+    assert_scope(&got, HOST_WIDE);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -688,6 +737,7 @@ async fn openai_transport_error_is_a_host_fault() {
         return;
     };
     assert!(got.served_in < Duration::from_secs(10), "the run took {:?}", got.served_in);
+    assert_scope(&got, HOST_WIDE);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

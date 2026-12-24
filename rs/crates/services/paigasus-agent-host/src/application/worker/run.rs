@@ -154,6 +154,13 @@ impl RunWorker {
         self.breaker.pause_left(Instant::now())
     }
 
+    /// The rest of the pause of `model` after model-scoped host faults in a row, or `None` (spec
+    /// D16). The worker reads it itself in `run_claim`. The gateway contract test reads it here.
+    #[must_use]
+    pub fn model_pause_left(&self, model: &str) -> Option<Duration> {
+        self.breaker.model_pause_left(model, Instant::now())
+    }
+
     /// Steps 2 to 6 of spec §6.1 for one taken lease.
     ///
     /// A host pause (spec D16) takes no claim. A model pause does not stop a claim, because the
@@ -2089,7 +2096,14 @@ mod tests {
         let recorder = DebuggingRecorder::new();
         let _guard = metrics::set_default_local_recorder(&recorder);
         let r = rig(Parts::default());
-        pause_model(&r, "scripted");
+        // Four faults: a pause of 60 s. That is longer than any retry delay of the rig (30 s with
+        // a jitter of 0.8 to 1.2, so at most 36 s), so only the rest of the pause can make the delay.
+        let left = Duration::from_secs(60);
+        let now = tokio::time::Instant::now();
+        for _ in 0..4 {
+            r.worker.breaker.record_host_fault(FaultKey::Model("scripted"), now, now);
+        }
+        assert_eq!(r.worker.breaker.model_pause_left("scripted", now), Some(left));
         assert_eq!(r.serve().await, LeaseEnd::Released);
         assert_eq!(r.runner.calls(), 0, "no model call");
         let faults = r.committer.host_faults();
@@ -2097,15 +2111,11 @@ mod tests {
         assert!(r.committer.commits().is_empty() && r.committer.back_offs().is_empty());
         assert_eq!(faults[0].error, "the model pauses after host faults in a row; the attempt is given back");
         assert_eq!(faults[0].retry.len(), 2);
-        assert!(faults[0].retry.iter().all(|d| d.delay >= Duration::from_secs(30)), "{:?}", faults[0].retry);
+        assert!(faults[0].retry.iter().all(|d| d.delay >= left), "{:?}", faults[0].retry);
         assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "host_fault"))), 1);
         assert_eq!(r.worker.pause_left(), None, "a model pause is not a host pause");
         let now = tokio::time::Instant::now();
-        assert_eq!(
-            r.worker.breaker.model_pause_left("scripted", now),
-            Some(Duration::from_secs(30)),
-            "the give-back did not double the pause"
-        );
+        assert_eq!(r.worker.breaker.model_pause_left("scripted", now), Some(left), "the give-back did not double the pause");
     }
 
     #[tokio::test(start_paused = true)]
