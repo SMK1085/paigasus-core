@@ -1428,3 +1428,33 @@ async fn the_migration_adds_and_drops_the_api_support_column() {
     Migrator::up(&db, None).await.expect("m0026 up again");
     assert!(column().await);
 }
+
+#[tokio::test]
+async fn the_api_support_migration_keeps_the_rows_of_a_populated_model_table() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    Migrator::down(&db, Some(support::steps_down_to("m0025_model_grant_grantee_idx"))).await.expect("m0026 down");
+    seed_tenancy(&db).await;
+    let repo = PgModelRegistryRepository::new(db.clone());
+    let mut openai = cred_row(0xc2, OwnerScope::Org, "openai-key", RecordState::Active);
+    openai.provider = ModelProvider::OpenAi;
+    put_credential(&db, &repo, &openai).await;
+    let cred = id(0xc2).to_string();
+    ok(&db, &model(&uid(0xa1), "a-gpt", &cred, 1000, 8000, ORG_SCOPE)).await;
+    ok(&db, &model(&uid(0xa2), "b-gpt", &cred, 2000, 9000, ORG_SCOPE)).await;
+    let rows = || async {
+        let stmt = Statement::from_string(DbBackend::Postgres, "SELECT string_agg((to_jsonb(model) - 'api_support')::text, ',' ORDER BY name) AS rows FROM model");
+        db.query_one_raw(stmt).await.unwrap().expect("one row").try_get::<String>("", "rows").unwrap()
+    };
+    let before = rows().await;
+
+    Migrator::up(&db, None).await.expect("m0026 up on a populated table");
+
+    assert_eq!(rows().await, before);
+    let stmt = Statement::from_string(DbBackend::Postgres, "SELECT count(*) AS n FROM model WHERE api_support IS NULL");
+    let unset: i64 = db.query_one_raw(stmt).await.unwrap().expect("one row").try_get("", "n").unwrap();
+    assert_eq!(unset, 2);
+    let views = repo.models(org_id(), OwnerScope::Org).await.unwrap();
+    assert_eq!(views.iter().map(|v| v.api_support()).collect::<Vec<_>>(), [Some(ApiSupport::Both); 2]);
+}
