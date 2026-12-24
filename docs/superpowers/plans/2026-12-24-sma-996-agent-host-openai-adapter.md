@@ -9,7 +9,7 @@
 
 **Tech Stack:** protobuf + buf, Rust (edition 2024, sea-orm migrations, raw SQL, tonic, axum, Helikon), Next 16 + React 19 + vitest + Playwright, release-plz (Helikon).
 
-**Spec:** `docs/superpowers/specs/2026-12-23-sma-996-agent-host-openai-adapter-design.md` (decisions D1–D15 are final).
+**Spec:** `docs/superpowers/specs/2026-12-23-sma-996-agent-host-openai-adapter-design.md` (decisions D1–D16 are final).
 
 **Delivery (spec § 10, § 6):**
 
@@ -47,6 +47,7 @@ Part H runs in parallel with Parts 1 and 2. Part 3 starts only after the Helikon
 3. **A base URL with a trailing slash or a path prefix.** `https://gw.example/ai/` must give `https://gw.example/ai/v1`, not `…/ai//v1` or `…/v1/v1`. Task 3.4, unit test `the_chat_base_url_adds_v1_once`, and the e2e test runs with a prefix and a trailing slash.
 4. **A console user who switches the credential from OpenAI to Anthropic after a select change.** The hidden select must not send its old value, or IAM refuses the save with `model-field-invalid`. Task 2.4, test `drops the supported API when the key changes to Anthropic`.
 5. **A disabled credential on a route that the model does not support.** The person must see 403 (the credential), not 400 (the route). Task 1.8, test `a_disabled_credential_on_an_unsupported_route_is_403`.
+6. **A model-scoped host fault and the host pause (D16).** A gateway 403 or 404 for one model must pause only that model; the other models keep running. A give-back for a paused model must not make its pause longer. A 401, a long 429, a 5xx, a transport error or a sandbox fault must still pause the whole pool. Known limit: a host-wide 403 (key permission or scope) pauses the models one by one, and a 5xx of one vendor still pauses the host, because Helikon errors hold no gateway code. Task 3.6a, tests `a_model_pause_leaves_the_host_and_other_models_running`, `a_paused_model_gives_its_events_back_without_a_run`, `a_host_scoped_host_fault_still_pauses_the_pool`.
 
 ---
 
@@ -130,8 +131,8 @@ The rule order in `classify_api_error` after this task: 5xx → `Unavailable`; a
 
 - [ ] **Step 1:** Run every gate of the repo (list above). Expected: all pass.
 - [ ] **Step 2:** Push and open the PR. Title: `fix(providers-openai): SMA-1028 align error classes, add max_completion_tokens, redact builder debug`. Human step: review and merge.
-- [ ] **Step 3:** After the merge, release-plz opens or updates the `chore: release` PR. Check that it bumps `paigasus-helikon-providers-openai` as a patch (expected `0.6.11`) and lists the three fixes. Human step: Sven merges the release PR; the merge publishes to crates.io.
-- [ ] **Step 4:** Verify the release: `cargo info paigasus-helikon-providers-openai@0.6.11` shows the version and its `paigasus-helikon-core` requirement (`^0.9.8` expected). Record the released version for Task 3.4. If the requirement is newer than 0.9.8, Task 3.2 takes that core.
+- [ ] **Step 3:** After the merge, release-plz opens or updates the `chore: release` PR. Check that it bumps `paigasus-helikon-providers-openai` as a patch (expected `0.6.12`; version 0.6.11 existed before the fix) and lists the three fixes. Human step: Sven merges the release PR; the merge publishes to crates.io.
+- [ ] **Step 4:** Verify the release: `cargo info paigasus-helikon-providers-openai@0.6.12` shows the version and its `paigasus-helikon-core` requirement (`^0.9.9` expected) and its `paigasus-helikon-runtime-tokio` requirement (`^0.4.9` expected). Record the released version for Task 3.4. If a requirement is newer, Task 3.2 takes that version.
 
 ---
 
@@ -439,16 +440,16 @@ Cases (file stem → variant): `invalid_credential` → `InvalidCredential` (401
 
 - [ ] **Step 1:** `git switch feature/sma-996-openai-adapter && git merge --ff-only feature/sma-1030-console-api-support`. Expected: fast-forward (both descend from the plan commit). PR 3's review base is Part 2's branch.
 
-### Task 3.2: Helikon core 0.9.8
+### Task 3.2: Helikon core 0.9.9 and runtime-tokio 0.4.9
 
-D11 / spec § 6: the OpenAI provider needs core 0.9.8; the lockfile holds 0.9.6. The facade `=0.14.0` accepts `^0.9.6`, so only the lock moves.
+D11 / spec § 6: the OpenAI provider needs core 0.9.9 and runtime-tokio 0.4.9; the lockfile holds 0.9.6 and 0.4.6. The facade `=0.14.0` accepts `^0.9.6` and `^0.4.6`, so only the lock moves.
 
 **Files:** Modify `rs/Cargo.lock`.
 
-- [ ] **Step 1:** `cd rs && cargo update -p paigasus-helikon-core --precise 0.9.8` (or the core version Task H.5 Step 4 recorded). Expected: only core and its own new dependencies move; read `git diff -- Cargo.lock`, every changed entry has a crates.io source.
+- [ ] **Step 1:** `cd rs && cargo update -p paigasus-helikon-core --precise 0.9.9`, then `cargo update -p paigasus-helikon-runtime-tokio --precise 0.4.9` (or the versions Task H.5 Step 4 recorded). Expected: only these two crates and their own new dependencies move; read `git diff -- Cargo.lock`, every changed entry has a crates.io source.
 - [ ] **Step 2:** `cargo nextest run -p paigasus-agent-host` (the full suite, Docker on). Expected: PASS. The core changes after 0.9.6 include permission and command-match changes, so a failure here is a finding, not a flake: stop and report it.
 - [ ] **Step 3:** `moon run repo:deny repo:osv`. Expected: PASS.
-- [ ] **Step 4: Commit** `build(rs): move helikon-core to 0.9.8 for the openai provider`.
+- [ ] **Step 4: Commit** `build(rs): move helikon-core to 0.9.9 for the openai provider`.
 
 ### Task 3.3: The D12 read of `AvailableModel.api_support`
 
@@ -479,7 +480,7 @@ D11 / spec § 6: the OpenAI provider needs core 0.9.8; the lockfile holds 0.9.6.
 ### Task 3.4: Build an OpenAI model on Chat Completions
 
 **Files:**
-- Modify: `AH/Cargo.toml` (`paigasus-helikon-providers-openai = "=<version of H.5>"`), `rs/Cargo.lock`, `AH/src/adapters/helikon/gateway_model.rs` (`build_model` at 223, `build_snapshot` at 247, `GatewayModelError`)
+- Modify: `AH/Cargo.toml` (`paigasus-helikon-providers-openai = "=0.6.12"`), `rs/Cargo.lock`, `AH/src/adapters/helikon/gateway_model.rs` (`build_model` at 223, `build_snapshot` at 247, `GatewayModelError`)
 - Test: `AH/src/adapters/helikon/gateway_model.rs` tests
 
 **Interfaces:**
@@ -562,6 +563,91 @@ D11 / spec § 6: the OpenAI provider needs core 0.9.8; the lockfile holds 0.9.6.
 - [ ] **Step 4:** Run Step 2 again. Expected: PASS, every row. Mutation: remove the `Rejected` 401/403 arm in `classify.rs`; both providers' 401 tests fail.
 - [ ] **Step 5: Commit** `test(rs): prove the same failure class for openai and anthropic agents`.
 
+### Task 3.6a: The model key of the host-fault breaker (spec D16, § 5.4.3)
+
+**Files:**
+- Modify: `AH/src/application/worker/ports.rs` (`RunEnd::HostFault` at about 150; new `FaultScope`), `AH/src/application/worker/breaker.rs` (whole file), `AH/src/application/worker/run.rs` (`serve` doc at 130, `run_claim` after the agent read at about 200, `open_failed` at about 418, `commit` at about 505, `host_fault` at about 563; new `model_paused`), `AH/src/adapters/helikon/classify.rs` (`host_fault`, `model_error`), `AH/src/application/worker/pool.rs` (the `RunEnd::HostFault` value in the tests at 385), `AH/src/application/worker/test_fakes.rs` (new helper), `rs/crates/libs/paigasus-observability/src/names.rs` (new constant beside `AGENT_HOST_WORKER_HOST_FAULT_PAUSED` at 258, and in the two name lists at about 997 and 1266), `docs/ops/RUNBOOK-agent-host.md` (metric table at 150, the "Likely causes" line at 367, the "Confirm" query at 391)
+- Test: `AH/src/application/worker/breaker.rs` `mod tests`, `AH/src/application/worker/run.rs` tests, `AH/src/adapters/helikon/classify.rs` tests
+
+**Interfaces:**
+- Consumes: `LeaseKeeper::host_fault(BackOff)`, `RunWorker::host_fault_delays`, `ResolvedAgent.definition.model_id`, `OpenOutcome::HostFault`.
+- Produces:
+  ```rust
+  // application/worker/ports.rs
+  /// Which part of the host a host fault stops (spec D16).
+  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  pub enum FaultScope { Host, Model }
+  RunEnd::HostFault { error: String, retry_after: Option<Duration>, scope: FaultScope }
+
+  // application/worker/breaker.rs
+  pub const MODEL_KEY_IDLE: Duration = Duration::from_secs(1200);   // 2 × HOST_FAULT_PAUSE_CAP
+  pub const MAX_MODEL_KEYS: usize = 512;
+  #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+  pub enum FaultKey<'a> { Host, Model(&'a str) }
+  // HostFaultBreaker { settings, state: Mutex<Keys> }
+  // Keys { host: State, models: HashMap<String, ModelState> }; ModelState { state: State, last_fault: Instant }
+  pub fn record_host_fault(&self, key: FaultKey<'_>, run_started: Instant, now: Instant) -> Option<Duration>;
+  pub fn record_completed(&self, model: &str);        // resets the host key, removes the model key
+  pub fn pause_left(&self, now: Instant) -> Option<Duration>;              // the host key; also sweeps the model keys
+  pub fn model_pause_left(&self, model: &str, now: Instant) -> Option<Duration>;
+  #[cfg(test)] fn model_keys(&self) -> usize;
+
+  // application/worker/run.rs
+  async fn host_fault(&self, keeper: &LeaseKeeper, claim: &Claim, targets: &[InboxEvent], error: String, retry_after: Option<Duration>, key: FaultKey<'_>, run_started: Instant, usage: Option<RunUsage>) -> Step;
+  async fn model_paused(&self, keeper: &LeaseKeeper, claim: &Claim, targets: &[InboxEvent], model: &str, left: Duration) -> Step;
+  async fn commit(&self, keeper: &LeaseKeeper, record: RunRecord, model: &str) -> Committed;
+
+  // observability names.rs
+  /// A gauge: the number of models whose runs pause after model-scoped host faults in a row (spec
+  /// D16). No label: a model name is org data. Primed at 0.
+  pub const AGENT_HOST_WORKER_MODELS_PAUSED: &str = "agent_host_worker_models_paused";
+
+  // application/worker/test_fakes.rs
+  pub(crate) fn resolved_agent_on(agent: AgentId, principal: PrincipalId, model: &str) -> ResolvedAgent;
+  ```
+  Scope in `classify.rs`: `Rejected` 401 → `Host`; `Rejected` 403 and 404 → `Model`; `RateLimited`, `GatewayBackOff`, `Unavailable`, `Transport` → `Host`. `open_failed` passes `FaultKey::Host`. `run_claim` maps `FaultScope::Model` to `FaultKey::Model(&agent.definition.model_id)`.
+  Pause check in `run_claim`: after the agent read succeeds and before the screen loop, `if let Some(left) = self.breaker.model_pause_left(&agent.definition.model_id, Instant::now()) { return self.model_paused(keeper, claim, &claim.events, &agent.definition.model_id, left).await; }`. `model_paused` builds `BackOff { error: "the model pauses after host faults in a row; the attempt is given back", retry: self.host_fault_delays(targets, Some(left)), usage: None }`, calls `keeper.host_fault`, counts `count_run("host_fault")`, logs `debug!(run, model, left_secs, "the model pauses; the events go back with no run")`, and does NOT call `record_host_fault`. A failed back-off drops the lease, as `host_fault` does.
+  Logs at a pause start: `warn!(scope = "host", pause_secs, in_row, "the worker pool pauses after host faults in a row")` (the old text, with `scope`), and `warn!(scope = "model", model = %model, pause_secs, in_row, "the runs of one model pause after host faults in a row")`.
+  Gauge: `new()` sets `AGENT_HOST_WORKER_MODELS_PAUSED` to 0. Each change of the set of model keys with a running pause sets it to that count.
+  No escalation: model pauses never start a host pause, also when many models pause.
+  Sweep (in `record_host_fault` and in the host `pause_left`): end each model pause that is over; drop each key with no running pause whose `last_fault` is `MODEL_KEY_IDLE` or more before `now`. A new key that would make the map larger than `MAX_MODEL_KEYS` first runs the sweep, then drops the key with the oldest `last_fault`.
+
+- [ ] **Step 1: Write the failing tests.**
+  - `breaker.rs` (settings `pause_after: 3`, `pause: 30 s`, `start_paused = true`):
+    - `a_model_pause_leaves_the_host_and_other_models_running`: three `FaultKey::Model("a")` faults → the third gives `Some(30 s)`; `model_pause_left("a", now) == Some(30 s)`; `pause_left(now) == None`; `model_pause_left("b", now) == None`.
+    - `host_faults_and_model_faults_count_apart`: two `Host` faults, then two `Model("a")` faults → every result is `None`; both reads are `None`.
+    - `a_completed_run_resets_the_host_and_its_own_model_only`: three faults on `"a"` and three on `"b"`; `record_completed("a")` → `"a"` is `None`, `"b"` is `Some(30 s)`. Then two `Host` faults, `record_completed("b")`, one `Host` fault → `None`.
+    - `a_model_pause_doubles_after_it_ends`: three faults on `"a"` at `t0`; `model_pause_left("a", t0 + 30 s) == None`; one fault with `run_started = now = t0 + 31 s` → `Some(60 s)`.
+    - `a_fault_of_a_run_that_started_before_a_model_pause_does_not_double_it`: the pattern of `a_host_fault_of_a_run_that_started_before_the_pause_does_not_double_it`, on `Model("a")`; then `model_pause_left("a", later) == Some(29 s)`.
+    - `an_idle_model_key_is_dropped`: one fault on `"a"` at `t0`; `pause_left(t0 + 1199 s)` → `model_keys() == 1`; `pause_left(t0 + 1200 s)` → `model_keys() == 0`.
+    - `a_paused_model_key_is_not_dropped_as_idle`: 9 faults on `"a"` at `t0` (pause 600 s); `pause_left(t0 + 599 s)` → `model_keys() == 1`.
+    - `the_model_keys_are_capped`: one fault each on `"m0"` … `"m512"` (513 names, `now` rises by 1 ms per fault) → `model_keys() == 512`. Then two more faults on `"m0"` both give `None` (its old count was dropped with its key), and two more faults on `"m512"` give `None`, then `Some(30 s)`.
+    - `the_models_paused_gauge_counts_the_paused_models`: `DebuggingRecorder`; after `new()` the gauge is `Some(0.0)`; pause `"a"` and `"b"` → `2.0`; `record_completed("a")` → `1.0`; `pause_left(now + 30 s)` → `0.0`. `AGENT_HOST_WORKER_HOST_FAULT_PAUSED` stays `0.0` all through.
+    - Update the six existing tests to `FaultKey::Host` and `record_completed("m")`. Their assertions stay.
+  - `classify.rs`:
+    - `a_401_host_fault_is_host_wide`: `Rejected { status: 401, .. }` → `RunEnd::HostFault { scope: FaultScope::Host, .. }`.
+    - `a_403_and_a_404_host_fault_are_model_scoped`: statuses 403 and 404, `error_type` `permission_error`, `not_found_error` and `invalid_request_error` → `scope: FaultScope::Model`.
+    - `the_link_and_limit_host_faults_are_host_wide`: `RateLimited { retry_after_ms: Some(60_000) }`, `Other(GatewayBackOff { retry_after_ms: 60_000 })`, `Unavailable`, `Transport("x")` → `scope: FaultScope::Host`.
+    - Add `scope` to every existing `RunEnd::HostFault` value in the classify tests.
+  - `run.rs` (the existing `rig`; the agent model is `"scripted"` from `resolved_agent`):
+    - `a_paused_model_gives_its_events_back_without_a_run`: before `serve`, three `r.worker.breaker.record_host_fault(FaultKey::Model("scripted"), now, now)`. Then `serve`. Assert: `r.runner.calls() == 0`; `r.committer.host_faults().len() == 1`; every `retry` delay is `>= Duration::from_secs(30)`; the error text is `"the model pauses after host faults in a row; the attempt is given back"`; `AGENT_HOST_RUNS_TOTAL{class="host_fault"} == 1`; `r.worker.pause_left() == None`; `model_pause_left("scripted", now) == Some(30 s)` (the give-back did not double it).
+    - `a_paused_model_does_not_stop_an_agent_on_another_model`: pause `"other"` as above; the runner ends `Completed`. Assert: `r.runner.calls() == 1`; the commit class is `completed`; `model_pause_left("other", now)` is still `Some(_)`.
+    - `a_model_scoped_host_fault_pauses_only_its_model`: the runner ends `HostFault { scope: FaultScope::Model, .. }`; three runs on the same worker. Assert: `r.worker.pause_left() == None`; `model_pause_left("scripted", now) == Some(30 s)`; `AGENT_HOST_WORKER_HOST_FAULT_PAUSED == 0.0`; `AGENT_HOST_WORKER_MODELS_PAUSED == 1.0`.
+    - `a_host_scoped_host_fault_still_pauses_the_pool`: the same with `scope: FaultScope::Host`. Assert: `r.worker.pause_left() == Some(30 s)`; `model_pause_left("scripted", now) == None`.
+    - `a_completed_run_ends_the_pause_of_its_model`: pause `"scripted"`, advance the clock 30 s, the runner ends `Completed`, `serve`. Assert `r.worker.breaker.model_keys() == 0`.
+    - `an_open_host_fault_counts_on_the_host_key`: extend `an_open_host_fault_ends_the_run_before_the_model` with three open faults on one worker; assert `r.worker.pause_left() == Some(30 s)`.
+    - Update `a_run_claimed_before_the_pause_does_not_double_it` to `FaultKey::Host` and `scope: FaultScope::Host`, and add `scope` to every other `RunEnd::HostFault` value in `run.rs` and `pool.rs` tests.
+  - `paigasus-observability`: the existing name-list tests cover the new constant once it is in both lists.
+- [ ] **Step 2:** `cargo nextest run -p paigasus-agent-host -E 'test(/breaker|host_fault|paused|model_scoped|host_wide|model_key/)'`. Expected: FAIL (compile errors first: `FaultScope`, `FaultKey`, `model_pause_left`).
+- [ ] **Step 3: Implement** the interfaces above. Doc comments: the module doc of `breaker.rs` names the two key kinds and D16; the doc of `serve` says that a host pause takes no claim and a model pause is checked in `run_claim`. In `RUNBOOK-agent-host.md`: add the row `| agent_host_worker_models_paused | gauge | none | The number of models whose runs pause after host faults (a gateway 403 or 404 for that model). |` under the row of `agent_host_worker_host_fault_paused`, change that row's text to "1 while the worker pool pauses after host-wide host faults, else 0.", add the cause line "- The runs of one model pause after model-scoped host faults (`agent_host_worker_models_paused` is more than 0). The log line `the runs of one model pause after host faults in a row` names the model." after line 367, and add `max(agent_host_worker_models_paused)` to the Confirm query block.
+- [ ] **Step 4:** Run Step 2 again, then `cargo nextest run -p paigasus-agent-host` (the full suite, Docker on), `cargo nextest run -p paigasus-observability`, and `moon run paigasus-agent-host-rs:lint repo:observability-drift`. Expected: PASS. Mutations, one at a time, each restored:
+  - In `classify.rs`, give 403 the scope `Host`: `a_403_and_a_404_host_fault_are_model_scoped` fails.
+  - In `run_claim`, delete the `model_pause_left` check: `a_paused_model_gives_its_events_back_without_a_run` fails (`runner.calls() == 1`).
+  - In `model_paused`, add a `record_host_fault` call: `a_paused_model_gives_its_events_back_without_a_run` fails (`Some(60 s)`).
+  - In `record_host_fault`, count every key on the host state: `a_model_pause_leaves_the_host_and_other_models_running` fails.
+  - In the sweep, delete the idle drop: `an_idle_model_key_is_dropped` fails.
+- [ ] **Step 5: Commit** `feat(rs): pause only the model of a model-scoped host fault`.
+
 ### Task 3.7: End to end on Chat, the body, D7 and the usage limit
 
 > Pre-flight amendment (C5, D2): add a unit test that converts every host tool schema with the OpenAI provider's strict conversion and checks the strict rules: `additionalProperties: false` on every object, every property in `required`, no keyword that strict mode refuses. In `a_chat_stream_without_usage_completes_with_no_usage`, assert exact column values, not "what `to_run_usage` gives".
@@ -611,5 +697,5 @@ Content: agents call `anthropic` models on `/v1/messages` and `openai`/`openai_c
 
 ## Self-review notes
 
-- Spec coverage: § 5.1 → 1.2, 1.3; § 5.2 → 1.4–1.6, 1.8 (error table); § 5.3 → 1.7, 1.8; § 5.4.1 → 3.3, 3.5; § 5.4.2 → 3.4, 3.7; § 5.4.3 → 1.9, 3.6; § 5.4.4 → 3.7 (usage, strict), 3.8 (probe), 3.2/3.4 (dependency); § 5.5 → 2.2–2.5; § 5.6 → 3.9; § 6 → H.2–H.5; § 9 tests are named in the owning tasks; § 10 → the branch tasks.
+- Spec coverage: § 5.1 → 1.2, 1.3; § 5.2 → 1.4–1.6, 1.8 (error table); § 5.3 → 1.7, 1.8; § 5.4.1 → 3.3, 3.5; § 5.4.2 → 3.4, 3.7; § 5.4.3 → 1.9, 3.6, 3.6a (D16); § 5.4.4 → 3.7 (usage, strict), 3.8 (probe), 3.2/3.4 (dependency); § 5.5 → 2.2–2.5; § 5.6 → 3.9; § 6 → H.2–H.5; § 9 tests are named in the owning tasks; § 10 → the branch tasks.
 - Decisions this plan makes within spec § 12: field numbers 12/6/11/9; error number 939 (shared range, beside `model-provider-unsupported`); the port `ModelAdmission` with `CatalogVerdict`; the gateway error bodies reach the agent host as fixtures pinned to the renderer (Task 1.9), not as a dev-dependency on the gateway crate; the agent host takes `paigasus-iam-core` as a normal dependency for the one rule (it already links `cedar-policy` through gateway-core, so the binary gains little).
