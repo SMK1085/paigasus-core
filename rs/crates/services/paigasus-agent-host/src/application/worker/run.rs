@@ -867,7 +867,8 @@ impl RunWorker {
     /// Commit a run record. The commit is not raced with the shutdown token (Review Focus 1). A
     /// lost lease and an unknown outcome drop the keeper. `MemoryRejected` and `Store` errors go
     /// back to the caller, which decides between a failure commit and a back-off. A completed,
-    /// stopped or deferred commit resets the host key of the breaker and removes the key of `model`.
+    /// stopped or deferred commit resets the host key of the breaker and the key of `model` (see
+    /// `HostFaultBreaker::record_completed`).
     async fn commit(&self, keeper: &LeaseKeeper, record: RunRecord, model: &str) -> Committed {
         let class = match record.class {
             RunClass::Completed { .. } => "completed",
@@ -2172,7 +2173,13 @@ mod tests {
         tokio::time::advance(Duration::from_secs(30)).await;
         assert_eq!(r.serve().await, LeaseEnd::Released);
         assert_eq!(r.runner.calls(), 1, "the probe run after the pause");
-        assert_eq!(r.worker.breaker.model_keys(), 0);
+        // The key stays with the start of its last pause (spec § 5.4.3), and its count is 0.
+        assert_eq!(r.worker.breaker.model_keys(), 1);
+        let now = tokio::time::Instant::now();
+        assert_eq!(r.worker.breaker.model_pause_left("scripted", now), None);
+        for _ in 0..2 {
+            assert_eq!(r.worker.breaker.record_host_fault(FaultKey::Model("scripted"), now, now), None, "the count went to 0");
+        }
     }
 
     #[tokio::test(start_paused = true)]

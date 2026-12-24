@@ -265,13 +265,20 @@ Rules of the model key:
 
 - **Count.** A `Model` fault counts only on its model key. A `Host` fault counts only on the host
   key. So the faults of one model never start the host pause.
-- **Reset.** A completed, stopped or deferred commit resets the host key and removes the key of the
-  model of that run. It does not reset the key of another model.
+- **Reset.** A completed, stopped or deferred commit resets the host key and the key of the model
+  of that run: the count goes to 0 and a running pause ends. Each key keeps the start of its last
+  pause, so a run that started before that pause and ends later with a fault still does not count.
+  This holds only while the key exists: after the reset the key has no running pause, so the idle
+  drop (`MODEL_KEY_IDLE`) or the cap (see **Bound on the keys**) can remove it first, and a stale
+  run then counts on a new key. A model key that never paused has nothing to keep, so the reset
+  removes it. The reset does not
+  touch the key of another model. (Sweep item 2, Sven 2026-12-24: before, the reset removed the
+  model key, and a stale run that ended after a completed run counted again.)
 - **Pause and resume.** Each key has the same rules as the host pause today: the pause starts at
   `pause_after` faults in a row, with the length `pause`; each further fault doubles it, up to
   `HOST_FAULT_PAUSE_CAP` (600 s). A fault of a run that started before the pause of its key does not
   count. After a pause ends, the next run on that model is a probe (half-open): a fault starts the
-  next pause at once, with double the length; a completed run removes the key.
+  next pause at once, with double the length; a completed run resets the key (see **Reset**).
 - **No escalation.** Model pauses never start a host pause, also when many models pause.
 - **A host pause stops all claims**, as today (`pool.rs`, `serve`). A model pause stops no claim,
   because the pool learns the model only after the claim, when it resolves the agent.
@@ -285,7 +292,8 @@ Rules of the model key:
   catalog serves; the models come from IAM. A key with no running pause and no fault for
   `MODEL_KEY_IDLE` (1200 s, two times the pause cap) is dropped. This removes the key of a model
   that IAM no longer lists. A hard cap `MAX_MODEL_KEYS` (512) holds the map size: a new key over the
-  cap first drops the idle keys, then the key with the oldest last fault. The sweep runs on each
+  cap first drops the idle keys, then the key with no running pause that has the oldest last fault.
+  Only when every key has a running pause, it drops the key with the oldest last fault. The sweep runs on each
   `record_host_fault` and on each host `pause_left` call, which every pool task makes at least once
   per poll interval.
 
