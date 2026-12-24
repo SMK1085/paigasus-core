@@ -209,8 +209,8 @@ Measured on moon 2.6.6 with a helm that hangs on `version`, and with one that ha
 1. `timed-out` with a `null` exit code means that moon stopped the task. The two state logs are
    empty (0 bytes). Read the task output in the job log or on the console.
 2. Slow or hung? Compare the time of recent green runs with the table. If they are near the limit,
-   the task is slow and nothing hung. On a development machine, a `helm` process that is minutes
-   old is a hang.
+   the task is probably slow. That does not rule out a hang in this run, so do step 3 also. On a
+   development machine, a `helm` process that is minutes old is a hang.
 3. Find the last STDOUT marker. Do not use the last line: stderr lines can come before or after it.
    `traceback stand-in` on stderr is normal in every green run.
 

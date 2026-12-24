@@ -122,8 +122,8 @@ change.
   1. `timed-out` with no exit code means that moon stopped the task. The state logs are empty.
      Read the task output in the job log.
   2. Slow or hung? Compare the time of recent green runs with the table. If they are near the
-     limit, the task is slow and nothing hung. On a development machine, a `helm` process that is
-     minutes old is a hang.
+     limit, the task is probably slow. That does not rule out a hang in this run, so do step 3
+     also. On a development machine, a `helm` process that is minutes old is a hang.
   3. Find the LAST STDOUT MARKER, not the last line. Stderr lines can come later or earlier, and
      `traceback stand-in` is normal in every green run.
 
