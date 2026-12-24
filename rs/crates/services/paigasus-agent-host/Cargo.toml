@@ -74,6 +74,8 @@ paigasus-helikon = { version = "=0.14.0", default-features = false, features = [
 # features: its `rustls-aws-lc` feature selects the aws-lc-rs rustls provider, the one provider
 # of the workspace (SMA-912, ADR-0029). The client constructor installs no provider.
 paigasus-helikon-providers-anthropic = { version = "=0.5.0", default-features = false, features = ["rustls-aws-lc"] }
+# `adapters::helikon::gateway_model` — the OpenAI Chat Completions provider (SMA-996).
+paigasus-helikon-providers-openai = "=0.6.12"
 # `application::lease_keeper` — the cancellation token. It is the type that Helikon re-exports.
 # `adapters::egress::sidecar_sealer` — the length-delimited codec of the control socket.
 tokio-util = { workspace = true, features = ["codec"] }
