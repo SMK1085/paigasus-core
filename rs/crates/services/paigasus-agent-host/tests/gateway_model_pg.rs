@@ -12,7 +12,12 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use axum::body::Body;
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
+use axum::http::{Method, Request, StatusCode};
+
 use futures::StreamExt;
+use tower::ServiceExt;
 
 use paigasus_agent_host::adapters::agents::PgAgentResolver;
 use paigasus_agent_host::adapters::helikon::capabilities::HelikonCapabilities;
@@ -22,10 +27,15 @@ use paigasus_agent_host::adapters::helikon::model_registry::ModelRegistry;
 use paigasus_agent_host::adapters::helikon::runner::HelikonAgentRunner;
 use paigasus_agent_host::adapters::helikon::session::compacted_row;
 use paigasus_agent_host::adapters::helikon::summarizer::HelikonSummarizer;
+use paigasus_agent_host::adapters::http::{AppState, app_router};
 use paigasus_agent_host::adapters::iam::{AvailableModel, AvailableProvider};
+use paigasus_agent_host::adapters::id::MintIds;
+use paigasus_agent_host::adapters::memory_commit::MemoryCommit;
+use paigasus_agent_host::adapters::persistence::agent_registry::PgAgentRegistry;
 use paigasus_agent_host::adapters::persistence::lease_store::PgLeaseStore;
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use paigasus_agent_host::adapters::persistence::session_reader::PgSessionReader;
+use paigasus_agent_host::application::agents::AgentAdmin;
 use paigasus_agent_host::application::lease_keeper::KeeperTiming;
 use paigasus_agent_host::application::worker::breaker::HostFaultSettings;
 use paigasus_agent_host::application::worker::ports::RunLimits;
@@ -36,6 +46,7 @@ use paigasus_agent_host_core::fault::NoFaults;
 use paigasus_agent_host_core::ids::InboxId;
 use paigasus_agent_host_core::memory::MemoryCaps;
 use paigasus_agent_host_core::ports::LeaseRepository;
+use paigasus_agent_host_core::registry::GatewayModels;
 use paigasus_agent_host_core::retry::RetryPolicy;
 use paigasus_agent_host_core::screen::AllowAll;
 use paigasus_helikon::core::{Model, ModelRequest};
@@ -48,6 +59,7 @@ use support::fake_gateway::{FakeGateway, ModelsReply, PROMPT_TOO_LONG, Reply, TE
 use support::inbox::{insert_agent, insert_inbox, migrated_postgres};
 use support::lease::{insert_event_on_thread, insert_pending_event, newest_run_thread};
 use support::session::{KEY, register_models_on, register_on, register_provider_on};
+use support::stub_iam::{StubIam, TOKEN};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -806,12 +818,49 @@ fn object_keys(value: &serde_json::Value, keys: &mut std::collections::BTreeSet<
     }
 }
 
-/// Set the model of the agent, put the next event on the thread of the last run, and serve once.
+/// The router of the agent API over the database and the model registry of `rig`. The API key of
+/// the stub has the Root scope, so the caller may write the agent of the rig.
+fn agent_api(rig: &Rig) -> axum::Router {
+    let admin = AgentAdmin::new(
+        Arc::new(PgAgentRegistry::new(rig.db.clone())),
+        Arc::new(HelikonCapabilities::new(Arc::new(rig.models.clone()))),
+        Arc::new(StubIam::api_key(Uuid::new_v4())),
+        Arc::new(MintIds),
+        GatewayModels::default(),
+    );
+    app_router(
+        AppState {
+            db: rig.db.clone(),
+            inboxes: Arc::new(support::fake_inbox::FakeInbox::empty()),
+            ingress: None,
+            agents: Some(Arc::new(admin)),
+            delivery: None,
+            approvals: None,
+            memory: MemoryCommit::InTransaction(PgMemoryStore::new(rig.db.clone())),
+        },
+        None,
+    )
+}
+
+/// Change the model of the agent with `PATCH /v1/agents/{id}` (the HTTP route of `UpdateAgent`),
+/// put the next event on the thread of the last run, and serve once.
 async fn run_on_model(rig: &Rig, model: &str) {
-    rig.db
-        .execute_unprepared(&format!("UPDATE agent SET model = '{model}', version = version + 1 WHERE id = '{}'", rig.f.agent))
-        .await
-        .expect("set the model of the agent");
+    let version = support::scalar_i64(&rig.db, &format!("SELECT version AS n FROM agent WHERE id = '{}'", rig.f.agent)).await;
+    let body = json!({
+        "name": rig.f.agent.to_string(), "model": model, "instructions": "Use the memory tool.",
+        "tools": ["memory"], "version": version
+    });
+    let request = Request::builder()
+        .method(Method::PATCH)
+        .uri(format!("/v1/agents/{}", rig.f.agent))
+        .header(AUTHORIZATION, format!("Bearer {TOKEN}"))
+        .header(CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .expect("the request");
+    let response = agent_api(rig).oneshot(request).await.expect("the response");
+    let status = response.status();
+    let answer = axum::body::to_bytes(response.into_body(), 1 << 20).await.expect("the body");
+    assert_eq!(status, StatusCode::OK, "update the agent: {}", String::from_utf8_lossy(&answer));
     let thread = newest_run_thread(&rig.db, rig.f.inbox).await.expect("the thread of the last run");
     insert_event_on_thread(&rig.db, rig.f.inbox, Uuid::new_v4(), 5, thread).await;
     serve_once(rig).await;
