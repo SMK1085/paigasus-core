@@ -19,6 +19,7 @@
 //! parse gives a 400 first. That parse reads only the input of the caller.
 
 pub mod error;
+pub mod model_admission;
 pub mod page_token;
 
 use std::collections::HashSet;
@@ -28,15 +29,15 @@ use paigasus_agent_host_core::context::{ContextPolicy, ModelLimits};
 use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
 use paigasus_agent_host_core::ports::{AgentRegistry, IdSource, RunCapabilities};
 use paigasus_agent_host_core::registry::{
-    AGENT_NAME_MAX_CHARS, AgentFields, AgentRecord, AgentWrite, GatewayModels, INSTRUCTIONS_MAX_BYTES, InboxRecord, PAGE_SIZE_DEFAULT, PAGE_SIZE_MAX, PageRequest, RegistryError, ServedModels,
+    AGENT_NAME_MAX_CHARS, AgentFields, AgentRecord, AgentWrite, GatewayModels, INSTRUCTIONS_MAX_BYTES, InboxRecord, PAGE_SIZE_DEFAULT, PAGE_SIZE_MAX, PageRequest, RegistryError,
 };
 use paigasus_agent_host_core::timer::TimerToolName;
 use paigasus_egress_core::{HostPattern, covered_by, parse_domain_pattern};
 use uuid::Uuid;
 
 pub use self::error::{AdminError, MemoryLimit};
-use crate::adapters::helikon::model_catalog::ModelCatalog;
-use crate::adapters::iam::{AvailableProvider, Iam};
+use self::model_admission::{CatalogVerdict, ModelAdmission};
+use crate::adapters::iam::Iam;
 use crate::application::auth::{Caller, MANAGE_AGENTS_ACTION, READ_AGENTS_ACTION, authorize_org, check_bind, deny_unknown};
 use crate::application::sandbox::BASH_TOOL_NAME;
 
@@ -77,7 +78,7 @@ pub struct AgentAdmin {
     /// `true` when the host has a `[sandbox]` section. Only the config counts, not the probe.
     sandbox_configured: bool,
     /// The live model catalog (SMA-986). `None` for a host with no `[gateway]`: only the fixed test model exists.
-    catalog: Option<Arc<ModelCatalog>>,
+    catalog: Option<Arc<dyn ModelAdmission>>,
 }
 
 impl AgentAdmin {
@@ -100,9 +101,9 @@ impl AgentAdmin {
     /// Sets the live model catalog (SMA-986 spec §5.6, C13). A write on a model that the catalog
     /// does not serve is then refused with `ModelRegistryUnavailable` while the catalog has no
     /// list, with `UnknownModel` in an org other than the host org, and with
-    /// `ModelProviderUnsupported` for a model of another provider.
+    /// `ModelApiUnsupported` for a model that supports only the Responses API.
     #[must_use]
-    pub fn with_catalog(mut self, catalog: Arc<ModelCatalog>) -> Self {
+    pub fn with_catalog(mut self, catalog: Arc<dyn ModelAdmission>) -> Self {
         self.catalog = Some(catalog);
         self
     }
@@ -329,7 +330,7 @@ impl AgentAdmin {
     /// refuse what the run refuses: a fixed model outside the host org is `UnknownModel`, as a
     /// catalog model is. Before the first list, a fixed model passes in any org, as at run time.
     /// While the catalog has no list, an unregistered model is `ModelRegistryUnavailable`. A
-    /// model that IAM lists with another provider is `ModelProviderUnsupported`.
+    /// model that IAM lists for the Responses API only is `ModelApiUnsupported` (D9).
     ///
     /// It returns the token limits of the model, read once. The policy rule uses this value and
     /// does not read the limits again. A catalog model always has limits here.
@@ -348,21 +349,18 @@ impl AgentAdmin {
             }
             return Ok(self.capabilities.model_limits(model_id));
         }
-        let in_catalog = catalog.names().iter().any(|n| n == model_id);
         if !catalog.is_ready() {
             return Err(AdminError::ModelRegistryUnavailable);
         }
         if catalog.host_org() != Some(org) {
             return Err(unknown());
         }
-        if in_catalog {
+        match catalog.verdict(model_id) {
             // A refresh publishes the name before the limits. Without the limits, the policy check
             // cannot bound the summary tokens, so the model is not admitted yet.
-            return catalog.limits(model_id).map(Some).ok_or(AdminError::ModelRegistryUnavailable);
-        }
-        match catalog.provider_of(model_id) {
-            Some(provider) if provider != AvailableProvider::Anthropic => Err(AdminError::ModelProviderUnsupported(provider.as_str().to_owned())),
-            _ => Err(unknown()),
+            CatalogVerdict::Served(limits) => limits.map(Some).ok_or(AdminError::ModelRegistryUnavailable),
+            CatalogVerdict::ApiUnsupported => Err(AdminError::ModelApiUnsupported { model: model_id.to_owned() }),
+            CatalogVerdict::Unknown => Err(unknown()),
         }
     }
 

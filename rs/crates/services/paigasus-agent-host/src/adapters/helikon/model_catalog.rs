@@ -3,22 +3,26 @@
 //! The live model catalog (SMA-986 spec §5.6, C13, C14). The host reads the models of its org
 //! from IAM (`ListAvailableModels`) with the gateway API key: once at boot, then every
 //! [`MODEL_POLL_INTERVAL`]. The org comes from one introspect of the same key. The catalog keeps
-//! the models with the provider `anthropic` in the model registry, and the whole list for the
-//! check of an agent write. A failed refresh keeps the old list. No log line holds the key.
+//! in the model registry each model that supports Chat Completions (all `anthropic` models too),
+//! and the whole list for the check of an agent write. A failed refresh keeps the old list. No log
+//! line holds the key.
 
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use paigasus_agent_host_core::context::ModelLimits;
 use paigasus_agent_host_core::registry::{ServedModels, ServedOrg};
+use paigasus_iam_core::model_registry::ApiSupport;
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
 use uuid::Uuid;
 
 use super::gateway_model::{GatewayKey, GatewayModelError, build_snapshot, gateway_client, read_key};
 use super::model_registry::ModelRegistry;
-use crate::adapters::iam::{AvailableModel, AvailableProvider, CallerCredential, Iam, IamError, host_org};
+use crate::adapters::iam::{AvailableModel, CallerCredential, Iam, IamError, host_org};
+use crate::application::agents::model_admission::CatalogVerdict;
 use crate::config::GatewayConfig;
 
 /// The time between two reads of the model list (C14).
@@ -46,8 +50,10 @@ pub struct ModelCatalog {
     client: reqwest::Client,
     /// The last list of IAM, all providers. `None` until the first successful list.
     listed: RwLock<Option<Arc<[AvailableModel]>>>,
-    /// The names of the served models of the last list (provider `anthropic`), sorted.
+    /// The names of the served models of the last list, sorted.
     served: RwLock<Arc<[String]>>,
+    /// The names of the last list that support only the Responses API, so that each is logged once.
+    responses_only: Mutex<BTreeSet<String>>,
     /// `true` once the "key is not org-scoped" error was logged, so a poll does not repeat it.
     scope_reported: AtomicBool,
 }
@@ -72,12 +78,14 @@ impl ModelCatalog {
             client,
             listed: RwLock::new(None),
             served: RwLock::new(Arc::from(Vec::new())),
+            responses_only: Mutex::new(BTreeSet::new()),
             scope_reported: AtomicBool::new(false),
         })
     }
 
     /// One refresh: the introspect of the key on the first success only (C13), then the list.
-    /// The `anthropic` models replace the catalog models of the registry.
+    /// The models that support Chat Completions, and all `anthropic` models, replace the catalog
+    /// models of the registry.
     ///
     /// # Errors
     ///
@@ -93,9 +101,14 @@ impl ModelCatalog {
             *self.host_org.write().unwrap_or_else(PoisonError::into_inner) = Some(org);
         }
         let listed = self.iam.list_available_models(&self.key).await?;
-        let anthropic: Vec<AvailableModel> = listed.iter().filter(|m| m.provider == AvailableProvider::Anthropic && limits_ok(m)).cloned().collect();
+        self.log_responses_only(&listed);
+        let usable: Vec<AvailableModel> = listed
+            .iter()
+            .filter(|m| limits_ok(m) && m.api_support.is_none_or(ApiSupport::allows_chat_completions))
+            .cloned()
+            .collect();
         // A model that does not build is left out with a warning; the rest is served.
-        let snapshot = build_snapshot(&self.gateway, &self.gateway_key, &self.client, &anthropic);
+        let snapshot = build_snapshot(&self.gateway, &self.gateway_key, &self.client, &usable);
         let mut names: Vec<String> = snapshot.keys().cloned().collect();
         names.sort();
         let names: Arc<[String]> = names.into();
@@ -113,6 +126,20 @@ impl ModelCatalog {
             tracing::info!(models = ?names, "the model catalog changed");
         }
         Ok(())
+    }
+
+    /// Log each model that supports only the Responses API, once while it stays so.
+    fn log_responses_only(&self, listed: &[AvailableModel]) {
+        let now: BTreeSet<String> = listed
+            .iter()
+            .filter(|m| m.api_support.is_some_and(|api| !api.allows_chat_completions()))
+            .map(|m| m.name.clone())
+            .collect();
+        let mut logged = self.responses_only.lock().unwrap_or_else(PoisonError::into_inner);
+        for name in now.difference(&logged) {
+            tracing::info!(model = %name, "the model supports only the Responses API; agents cannot use it");
+        }
+        *logged = now;
     }
 
     /// Log a failed refresh. A key that is not org-scoped is a set-up error that a retry cannot
@@ -200,13 +227,6 @@ impl ModelCatalog {
     pub fn serving(self: &Arc<Self>) -> Arc<dyn ServedModels> {
         Arc::new(CatalogServing(Arc::clone(self)))
     }
-
-    /// The provider of `name` in the last list, of any provider. `None` when IAM did not list it.
-    #[must_use]
-    pub fn provider_of(&self, name: &str) -> Option<AvailableProvider> {
-        let listed = self.listed.read().unwrap_or_else(PoisonError::into_inner);
-        listed.as_ref()?.iter().find(|m| m.name == name).map(|m| m.provider)
-    }
 }
 
 /// The limits of a model are in the ranges of the agent host (C17): `max_output_tokens` is
@@ -235,7 +255,7 @@ impl ServedModels for CatalogServing {
     }
 }
 
-/// The names of the served catalog models (provider `anthropic`). The one-organization rule of
+/// The names of the served catalog models. The one-organization rule of
 /// the agent API reads them (`GatewayModels::from_served`).
 impl ServedModels for ModelCatalog {
     fn names(&self) -> Arc<[String]> {
@@ -243,8 +263,38 @@ impl ServedModels for ModelCatalog {
     }
 }
 
+/// The admission port of the agent API. The path is written in full, so that
+/// [`ServedModels::names`] stays the only `names` in scope here.
+impl crate::application::agents::model_admission::ModelAdmission for ModelCatalog {
+    fn is_ready(&self) -> bool {
+        self.is_ready()
+    }
+
+    fn host_org(&self) -> Option<Uuid> {
+        self.host_org()
+    }
+
+    fn is_fixed(&self, model: &str) -> bool {
+        self.is_fixed(model)
+    }
+
+    fn names(&self) -> Arc<[String]> {
+        ServedModels::names(self)
+    }
+
+    fn verdict(&self, model: &str) -> CatalogVerdict {
+        if ServedModels::names(self).iter().any(|n| n == model) {
+            return CatalogVerdict::Served(self.limits(model));
+        }
+        let listed = self.listed.read().unwrap_or_else(PoisonError::into_inner);
+        let responses_only = listed.iter().flat_map(|l| l.iter()).any(|m| m.name == model && m.api_support == Some(ApiSupport::Responses));
+        if responses_only { CatalogVerdict::ApiUnsupported } else { CatalogVerdict::Unknown }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use paigasus_iam_core::model_registry::{ApiSupport, effective_api_support};
     use std::sync::Mutex;
 
     use async_trait::async_trait;
@@ -257,7 +307,8 @@ mod tests {
     use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
 
     use super::*;
-    use crate::adapters::iam::CompiledAgentSet;
+    use crate::adapters::iam::{AvailableProvider, CompiledAgentSet};
+    use crate::application::agents::model_admission::CatalogVerdict;
 
     const KEY: &str = "sk-gw-catalog";
     const ORG: Uuid = Uuid::from_u128(0x0a);
@@ -335,6 +386,7 @@ mod tests {
             provider,
             max_output_tokens: 1000,
             context_window_tokens: 100_000,
+            api_support: effective_api_support(provider.registry_provider(), None),
         }
     }
 
@@ -388,26 +440,68 @@ mod tests {
         assert!(!catalog.has_limits("nope"));
     }
 
+    fn verdict(catalog: &dyn crate::application::agents::model_admission::ModelAdmission, name: &str) -> CatalogVerdict {
+        catalog.verdict(name)
+    }
+
+    fn supporting(name: &str, api_support: ApiSupport) -> AvailableModel {
+        let mut model = model(name, AvailableProvider::OpenAi);
+        model.api_support = Some(api_support);
+        model
+    }
+
     #[tokio::test]
-    async fn an_openai_model_is_not_served() {
+    async fn openai_and_openai_compatible_models_are_served() {
         let dir = tempfile::tempdir().unwrap();
         let iam = FakeIam::new(Some(vec![
             model("fast", AvailableProvider::Anthropic),
             model("gpt", AvailableProvider::OpenAi),
             model("local", AvailableProvider::OpenAiCompatible),
+            supporting("chat", ApiSupport::ChatCompletions),
         ]));
         let (catalog, registry) = catalog(iam, "http://127.0.0.1:1", &dir);
         catalog.refresh_once().await.unwrap();
         assert!(catalog.is_ready());
         assert_eq!(catalog.host_org(), Some(ORG));
+        let all = ["chat", "fast", "gpt", "local"].map(str::to_owned);
+        assert_eq!(&*registry.served_names(), all);
+        assert_eq!(&*catalog.names(), all);
+        assert_eq!(registry.limits("gpt").map(|l| l.max_output_tokens), Some(1000));
+        assert_eq!(verdict(&*catalog, "gpt"), CatalogVerdict::Served(registry.limits("gpt")));
+        assert_eq!(verdict(&*catalog, "nope"), CatalogVerdict::Unknown);
+    }
+
+    #[tokio::test]
+    async fn a_responses_only_model_is_listed_but_not_served() {
+        let dir = tempfile::tempdir().unwrap();
+        let iam = FakeIam::new(Some(vec![model("fast", AvailableProvider::Anthropic), supporting("reasoner", ApiSupport::Responses)]));
+        let (catalog, registry) = catalog(iam, "http://127.0.0.1:1", &dir);
+        catalog.refresh_once().await.unwrap();
         assert_eq!(&*registry.served_names(), ["fast".to_owned()]);
         assert_eq!(&*catalog.names(), ["fast".to_owned()]);
-        assert!(registry.model("gpt").is_none());
-        assert_eq!(registry.limits("fast").map(|l| l.max_output_tokens), Some(1000));
-        // The whole list stays for the check of a write.
-        assert_eq!(catalog.provider_of("gpt"), Some(AvailableProvider::OpenAi));
-        assert_eq!(catalog.provider_of("local"), Some(AvailableProvider::OpenAiCompatible));
-        assert_eq!(catalog.provider_of("nope"), None);
+        assert!(registry.model("reasoner").is_none());
+        assert_eq!(verdict(&*catalog, "reasoner"), CatalogVerdict::ApiUnsupported);
+    }
+
+    #[tokio::test]
+    async fn a_responses_only_model_is_logged_once() {
+        const LINE: &str = "the model supports only the Responses API; agents cannot use it";
+        let dir = tempfile::tempdir().unwrap();
+        let responses = vec![supporting("reasoner", ApiSupport::Responses)];
+        let iam = FakeIam::new(Some(responses.clone()));
+        let (catalog, _registry) = catalog(Arc::clone(&iam), "http://127.0.0.1:1", &dir);
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::INFO);
+        for _ in 0..3 {
+            catalog.refresh_once().await.unwrap();
+        }
+        assert_eq!(logs.text().matches(LINE).count(), 1, "one line for three refreshes: {}", logs.text());
+        assert!(logs.text().contains("reasoner"), "the line names the model: {}", logs.text());
+        iam.set(Some(vec![supporting("reasoner", ApiSupport::Both)]));
+        catalog.refresh_once().await.unwrap();
+        assert_eq!(logs.text().matches(LINE).count(), 1, "a name that leaves the set is silent");
+        iam.set(Some(responses));
+        catalog.refresh_once().await.unwrap();
+        assert_eq!(logs.text().matches(LINE).count(), 2, "the name entered the set again: {}", logs.text());
     }
 
     #[tokio::test]

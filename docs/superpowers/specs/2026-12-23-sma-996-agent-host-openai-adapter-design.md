@@ -59,8 +59,9 @@ Anti-goals (a failure even if it works):
 - The key of the agent host shows in a log line, a `Debug` output or an error text.
 - One model that does not build or decode stops the host or the gateway from serving the other
   models.
-- One misconfigured model pauses all agents (for example a gateway 404 that trips
-  `HostFaultBreaker`).
+- One misconfigured model pauses the agents on other models (for example a gateway 404 or 403 for
+  one model that starts the host-wide pause of `HostFaultBreaker`). D16 gives the breaker a model
+  key for this reason.
 - An agent turn stays stored at the vendor (`store: true`).
 - A rotated or revoked agent-host key makes events fail for good.
 
@@ -83,6 +84,7 @@ Anti-goals (a failure even if it works):
 | D13 | `PutModelRequest.api_support` is an `optional` field. An absent field keeps the stored value on an update and gives NULL (`BOTH`) on a create. So D3 holds, and an old client does not reset a `RESPONSES` model. | author |
 | D14 | No kill switch. To stop the agents on one model, an admin moves those agents to another model, or sets the model to `RESPONSES` (agents then wait, API clients on Responses keep working). | author |
 | D15 | A wrong value for `api_support` on write reuses `model-field-invalid` with `field: api_support`. No new code for this. `model-api-unsupported` is one new `ErrorReason`, shared by the gateway and the agent host. | author |
+| D16 | `HostFaultBreaker` counts host faults per key. The key is the host, or one model (the `model_id` of the agent). A model-scoped fault (a gateway 403 or 404) pauses only the runs of that model. A host-wide fault (401, a long 429, 5xx, a transport error, a sandbox fault) pauses the whole pool, as today. The scope comes from the HTTP status only, because Helikon `Rejected` holds no gateway code, so 403 is model-scoped by its status only. 5xx stays host-wide for now (§ 13). A give-back for a paused model counts as `host_fault`. Model pauses never start a host pause. § 5.4.3 has the table and the rules. Rejected: a match on the gateway message text (it breaks with no compile error, as D11 says); a breaker per provider (one bad model of a provider still pauses the others). | Sven, 2026-12-24 |
 
 ## 4. Approaches considered
 
@@ -218,19 +220,88 @@ The table gives the `RunEnd` class for every gateway answer that an agent call c
 row must equal the Anthropic row. A contract test renders each `GatewayError` with the real
 gateway renderer (both envelopes), sends it through the real provider, and asserts the class.
 
-| Gateway answer | Class |
-|---|---|
-| 401, 403 (key revoked or rotated, credential disabled) | host fault, the attempt goes back |
-| 404 (route off, model not configured) | host fault |
-| 400 (`model-api-unsupported`, `model-protocol-mismatch`, a bad body), 413 | deterministic, the thread stays open |
-| context length exceeded | deterministic, the thread closes |
-| 429 with a short `retry-after` | retried in the run |
-| 429 with a long `retry-after` | host fault with back-off (`GatewayBackOff`) |
-| 5xx, a transport error, the mid-stream `upstream-error` frame | host fault |
-| `content_filter` refusal | deterministic |
+| Gateway answer | Class | Breaker key (D16) |
+|---|---|---|
+| 401 (the agent-host key is missing, revoked or rotated) | host fault, the attempt goes back | host |
+| 403 (credential disabled; the key has no permission or a wrong scope) | host fault, the attempt goes back | model |
+| 404 (route off, model not configured) | host fault | model |
+| 400 (`model-api-unsupported`, `model-protocol-mismatch`, a bad body), 413 | deterministic, the thread stays open | none |
+| context length exceeded | deterministic, the thread closes | none |
+| 429 with a short `retry-after` | retried in the run | none |
+| 429 with a long `retry-after` | host fault with back-off (`GatewayBackOff`) | host |
+| 5xx, a transport error, the mid-stream `upstream-error` frame | host fault | host |
+| `content_filter` refusal | deterministic | none |
 
 `QuotaExceeded` (a budget refusal) is transient today for both providers. That is not new and is
 out of scope (§ 11).
+
+**The breaker key (D16).** `classify.rs` gives each host fault a scope: `Host` or `Model`. The
+worker maps `Model` to the `model_id` of the agent of the run. A sandbox open fault
+(`OpenOutcome::HostFault`) is always `Host`: the sandbox backend is a resource of the host.
+
+Why each row has its key:
+
+- 401: `Host`. Every 401 of the gateway is about the key of the caller (`missing-authorization`,
+  `invalid-api-key`, `invalid-dpop-proof`). One key serves all models of the host.
+- 403: `Model`. `model-credential-disabled` is the vendor key of one model. `insufficient-permissions`
+  and `model-scope-invalid` are about the agent-host key, so they are host-wide in fact. But the
+  agent host cannot tell them apart: `Rejected` holds the envelope `type`, and the three codes share
+  one `type`. The status is the only sure signal. So a host-wide 403 pauses the models one by one,
+  each after `pause_after` faults. Every attempt still goes back, so no event is lost.
+- 404: `Model`. `model-not-configured` names one model. A route that is off (for example
+  `[messages] enabled = false`) gives 404 for every model on that route. Then each model on that
+  route pauses on its own; the models on the other route keep running.
+- 429 with a long `retry-after`: `Host`. The gateway rate limit and budget apply to the caller (the
+  org of the key), not to a model.
+- 5xx, a transport error, the mid-stream `upstream-error` frame: `Host`. Helikon gives `Unavailable`
+  or `Transport` here, with no status and no code. Some of these answers are host-wide
+  (`iam-unavailable`, `model-registry-unavailable`, a gateway that does not answer). Others are for one
+  vendor (`upstream-unavailable`, `upstream-timeout`, `model-credential-unavailable`). A gateway that
+  is down must pause the host fast, so 5xx stays host-wide for now. A gateway code in the Helikon
+  errors needs a Helikon core change (§ 13). **Known limit:** an outage of one vendor
+  still pauses the agents on the models of the other vendors, as before D16.
+
+Rules of the model key:
+
+- **Count.** A `Model` fault counts only on its model key. A `Host` fault counts only on the host
+  key. So the faults of one model never start the host pause.
+- **Reset.** A completed, stopped or deferred commit resets the host key and removes the key of the
+  model of that run. It does not reset the key of another model.
+- **Pause and resume.** Each key has the same rules as the host pause today: the pause starts at
+  `pause_after` faults in a row, with the length `pause`; each further fault doubles it, up to
+  `HOST_FAULT_PAUSE_CAP` (600 s). A fault of a run that started before the pause of its key does not
+  count. After a pause ends, the next run on that model is a probe (half-open): a fault starts the
+  next pause at once, with double the length; a completed run removes the key.
+- **No escalation.** Model pauses never start a host pause, also when many models pause.
+- **A host pause stops all claims**, as today (`pool.rs`, `serve`). A model pause stops no claim,
+  because the pool learns the model only after the claim, when it resolves the agent.
+- **An event for a paused model.** After the claim and the agent read, and before the screen, the
+  deferral step and the model call, the worker checks the pause of the model. If it runs, the worker
+  calls `keeper.host_fault` as for a host fault: the run fails as `host_fault`, and the attempt of
+  each event goes back. The delay of each event is at least the rest of the pause and at most
+  `HOST_FAULT_DELAY_CAP`. This give-back does not count as a fault, so it does not make the pause
+  longer. No approval marker is set before this check, so no marker needs a release.
+- **Bound on the keys.** A model key is made only after a model call, so only for a model that the
+  catalog serves; the models come from IAM. A key with no running pause and no fault for
+  `MODEL_KEY_IDLE` (1200 s, two times the pause cap) is dropped. This removes the key of a model
+  that IAM no longer lists. A hard cap `MAX_MODEL_KEYS` (512) holds the map size: a new key over the
+  cap first drops the idle keys, then the key with the oldest last fault. The sweep runs on each
+  `record_host_fault` and on each host `pause_left` call, which every pool task makes at least once
+  per poll interval.
+
+Metrics and logs:
+
+- `agent_host_worker_host_fault_paused` stays a gauge for the host key only, with no label.
+- A new gauge `agent_host_worker_models_paused` gives the number of model keys with a running pause.
+  It has no label: a model name is org data, and the repo rule is that no label carries a model
+  name (`paigasus-observability` `names.rs`). It is primed at 0. The host `pause_left` sweep keeps it
+  current within one poll interval.
+- `agent_host_runs_total{class="host_fault"}` counts each host fault, and each give-back for a
+  paused model, because the run row of both says `host_fault`.
+- The log line at the start of a pause has the field `scope` (`host` or `model`). A model pause
+  also has the field `model` (the `model_id`). A model name may be in a log field: it is not a
+  secret, and `runner.rs` logs it already. A give-back logs one `debug` line with `run`, `model`
+  and `left_secs`, so that a long pause does not write one warning per claim.
 
 #### 5.4.4 Other
 
@@ -297,8 +368,10 @@ issue, which blocks PR 3):
    `max_completion_tokens`.
 3. A `Debug` on `OpenAiModelBuilder` that writes `<redacted>` for the key.
 
-If the release needs a newer `helikon-core` than 0.9.6, the agent host takes that core too. It is
-a semver-compatible bump, but the core changes after 0.9.6 include permission and command-match
+The release is `paigasus-helikon-providers-openai` 0.6.12. Version 0.6.11 does not have the fix.
+The release requires `paigasus-helikon-core` ^0.9.9 and `paigasus-helikon-runtime-tokio` ^0.4.9,
+so the agent host takes those versions too. The core bump from 0.9.6 is semver-compatible, but
+the core changes after 0.9.6 include permission and command-match
 changes, so the full agent host suite must pass on it.
 
 ## 7. Rollout
@@ -345,6 +418,9 @@ until the new host returns.
   - The body: the org model name, the Bearer key, canonical key order (R11a for the new
     provider), no `store: true`, and the right output limit field per provider.
   - The § 5.4.3 contract test, every row.
+  - D16: the breaker key of each host-fault row; a model pause leaves the host and the other models
+    running; an event for a paused model goes back with no run and no longer pause; a host-wide
+    fault still pauses the pool; the idle drop and the cap of the model keys; the new gauge.
   - A `RESPONSES`-only model: `CreateAgent` and `UpdateAgent` give 400 `model-api-unsupported`;
     the catalog does not serve it, and logs it once.
   - A stream with no usage chunk (the recorded limit of § 5.4.4).
@@ -384,6 +460,8 @@ After each merge, check the state of SMA-996 in Linear.
 
 Responses for agents: a Helikon OpenAI provider release that can send `store: false` and request
 `reasoning.encrypted_content`, then the agent host uses Responses for `RESPONSES` (and maybe
-`BOTH`) models. The gateway answers a Responses call with the route off with 404, which is a host
-fault (§ 5.4.3); the follow-up must decide whether that can trip the breaker for one model. Per
+`BOTH`) models. The gateway answers a Responses call with the route off with 404. That is a host
+fault with the model key (§ 5.4.3, D16), so it pauses only the runs of that model. The follow-up
+can also make the 5xx key exact with a Helikon core change: if Helikon passes the gateway `code` with `Unavailable` and
+`Rejected`, a vendor fault can take the model key and a 403 on the agent-host key the host key. Per
 the sweep rule, this goes into one follow-up, not one issue per item.

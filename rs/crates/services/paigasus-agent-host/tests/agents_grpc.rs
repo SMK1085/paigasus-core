@@ -17,6 +17,7 @@ use paigasus_agent_host::application::agents::AgentAdmin;
 use paigasus_agent_host_core::ids::{AgentId, InboxId};
 use paigasus_agent_host_core::ports::AgentRegistry;
 use paigasus_agent_host_core::registry::{GatewayModels, ServedModels};
+use paigasus_iam_core::model_registry::ApiSupport;
 use paigasus_proto::paigasus::agents::v1::agent_service_client::AgentServiceClient;
 use paigasus_proto::paigasus::agents::v1::agent_service_server::AgentServiceServer;
 use paigasus_proto::paigasus::agents::v1::{
@@ -647,9 +648,12 @@ async fn catalog_admin(registry: Arc<dyn AgentRegistry>, iam: StubIam, refresh: 
 /// [`catalog_admin`] over `models`, which can hold a fixed model. It also gives the registry that
 /// the catalog fills.
 async fn catalog_admin_over(registry: Arc<dyn AgentRegistry>, iam: StubIam, refresh: bool, models: ModelRegistry) -> (AgentAdmin, Arc<ModelRegistry>) {
+    let mut reasoner = listed("reasoner", AvailableProvider::OpenAi, true);
+    reasoner.api_support = Some(ApiSupport::Responses);
     let iam = Arc::new(iam.with_catalog(
         org(),
         vec![
+            reasoner,
             listed("fast", AvailableProvider::Anthropic, true),
             listed("large", AvailableProvider::Anthropic, true),
             listed("tiny", AvailableProvider::Anthropic, false),
@@ -677,14 +681,14 @@ fn options_of(org: Uuid) -> Request<GetAgentOptionsRequest> {
     req(GetAgentOptionsRequest { org_prn: org_prn(org) }, Some(TOKEN))
 }
 
-/// The host org gets the models of the catalog that `CreateAgent` accepts: no model of another
-/// provider and no model that is too small. Each returned model passes `CreateAgent`.
+/// The host org gets the models of the catalog that `CreateAgent` accepts: no model that supports
+/// only the Responses API and no model that is too small. Each returned model passes `CreateAgent`.
 #[tokio::test]
 async fn get_agent_options_gives_the_catalog_models_of_the_host_org() {
     let admin = catalog_admin(Arc::new(MemoryRegistry::default()), key_iam().granting(org(), BOTH), true).await;
     let mut client = serve_admin(Some(admin)).await;
     let options = client.get_agent_options(options_of(org())).await.unwrap().into_inner();
-    assert_eq!(options.models, ["fast", "large"]);
+    assert_eq!(options.models, ["fast", "gpt-4o", "large"]);
     for model in &options.models {
         let create = CreateAgentRequest {
             org_prn: org_prn(org()),
@@ -755,7 +759,7 @@ async fn get_agent_options_with_a_listed_catalog_and_no_limits_is_unavailable() 
 /// host org has models.
 #[tokio::test]
 async fn get_agent_options_with_a_fixed_model_follows_the_admission_rule() {
-    let cases: [(bool, Uuid, &[&str]); 3] = [(false, org(), &["scripted"]), (true, org(), &["fast", "large", "scripted"]), (true, other_org(), &[])];
+    let cases: [(bool, Uuid, &[&str]); 3] = [(false, org(), &["scripted"]), (true, org(), &["fast", "gpt-4o", "large", "scripted"]), (true, other_org(), &[])];
     for (refresh, target, want) in cases {
         let mut models = ModelRegistry::default();
         models.register("scripted", SharedModel::new(ScriptedModel::new(vec![])));

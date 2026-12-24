@@ -785,13 +785,18 @@ impl paigasus_helikon::tools::ExecutionBackend for FakeBackend {
     }
 }
 
-/// A resolved agent with no tools.
+/// A resolved agent with no tools, on the model `scripted`.
 pub(crate) fn resolved_agent(agent: AgentId, principal: PrincipalId) -> ResolvedAgent {
+    resolved_agent_on(agent, principal, "scripted")
+}
+
+/// A resolved agent with no tools, on `model`.
+pub(crate) fn resolved_agent_on(agent: AgentId, principal: PrincipalId, model: &str) -> ResolvedAgent {
     ResolvedAgent {
         definition: AgentDefinition {
             id: agent,
             name: "triage".into(),
-            model_id: "scripted".into(),
+            model_id: model.into(),
             instructions: "Be brief.".into(),
             tool_names: Vec::new(),
             context: ContextPolicy::default(),
@@ -863,6 +868,18 @@ pub(crate) fn gauge(recorder: &DebuggingRecorder, name: &str) -> Option<f64> {
     recorder.snapshotter().snapshot().into_vec().into_iter().find_map(|(key, _, _, v)| match v {
         DebugValue::Gauge(g) if key.key().name() == name => Some(g.into_inner()),
         _ => None,
+    })
+}
+
+/// The values of gauges with no label, from one snapshot. A snapshot of a `DebuggingRecorder`
+/// resets every gauge to 0, so a test that reads two gauges at one point must read them here.
+pub(crate) fn gauges<const N: usize>(recorder: &DebuggingRecorder, names: [&str; N]) -> [Option<f64>; N] {
+    let snapshot = recorder.snapshotter().snapshot().into_vec();
+    names.map(|name| {
+        snapshot.iter().find_map(|(key, _, _, v)| match v {
+            DebugValue::Gauge(g) if key.key().name() == name => Some(g.into_inner()),
+            _ => None,
+        })
     })
 }
 

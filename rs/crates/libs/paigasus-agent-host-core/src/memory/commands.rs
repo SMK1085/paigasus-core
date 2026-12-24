@@ -166,8 +166,12 @@ impl From<CapError> for MemoryCommandError {
 }
 
 /// Parse the arguments of a tool call into a command. An unknown command, a bad value or a missing
-/// argument gives a text that names the six commands.
-pub fn parse_command(args: serde_json::Value) -> Result<MemoryCommand, MemoryCommandError> {
+/// argument gives a text that names the six commands. A `null` argument is an absent argument: a
+/// strict OpenAI model sends `null` for an argument that the command does not use.
+pub fn parse_command(mut args: serde_json::Value) -> Result<MemoryCommand, MemoryCommandError> {
+    if let Some(map) = args.as_object_mut() {
+        map.retain(|_, value| !value.is_null());
+    }
     serde_json::from_value(args).map_err(|e| MemoryCommandError::new(format!("Error: The memory command is not valid: {e}. The commands are {COMMAND_NAMES}.")))
 }
 

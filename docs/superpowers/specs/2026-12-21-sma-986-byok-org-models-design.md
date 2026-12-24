@@ -100,7 +100,7 @@ The work has three projects, in this order (decided 2026-12-21):
 | Q7 | Providers | Anthropic, OpenAI, OpenAI-compatible with a custom base URL. Others as separate tickets. |
 | Q8 | Where the key lives | Approach 1: IAM stores the key sealed to the gateway's public key. Only the gateway can open it. |
 | Q9 | External secret managers | Design the source kinds now. Do not implement Vault or AWS Secrets Manager. |
-| Q10 | Agents and OpenAI models | Agents use only Anthropic models in project 1. API clients can call all configured models. An OpenAI adapter for the agent host is its own ticket. |
+| Q10 | Agents and OpenAI models | Agents use only Anthropic models in project 1. API clients can call all configured models. An OpenAI adapter for the agent host is its own ticket. Superseded by SMA-996 (`docs/superpowers/specs/2026-12-23-sma-996-agent-host-openai-adapter-design.md`). |
 | Q11 | Team and project keys | Models and credentials exist at three levels: org, team and project. A team or project key uses the models of its own level. An org admin can grant an org model to a team or to a project (opt-in). A root key cannot call a model. |
 | Q12 | Project keys and team models | A team admin grants a team model to a project of that team (opt-in), as an org admin does for org models. |
 
@@ -440,6 +440,8 @@ cidrs = ["10.20.0.0/16"]
   or a key. It says nothing about the blob, so it is not counted as tampering.
 
 ### 5.6 Agent host
+
+> Superseded by SMA-996 (`docs/superpowers/specs/2026-12-23-sma-996-agent-host-openai-adapter-design.md`): agents can also use `openai` and `openai_compatible` models.
 
 - Remove `[[models]]` and `validate_models`. A config that still has `[[models]]` fails at boot with
   a message that tells the operator to make the models in IAM. The agent host owns its config, and a
