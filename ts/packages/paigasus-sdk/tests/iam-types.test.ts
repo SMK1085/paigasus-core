@@ -8,6 +8,7 @@ import {
   ApiKeyStatus as ProtoApiKeyStatus,
   InvitationFailure as ProtoInvitationFailure,
   InvitationState as ProtoInvitationState,
+  ModelApiSupport as ProtoModelApiSupport,
   ModelProvider as ProtoModelProvider,
   ModelState as ProtoModelState,
   NodeStatus as ProtoNodeStatus,
@@ -15,7 +16,7 @@ import {
 } from '@paigasus/proto/iam';
 import { describe, expect, it } from 'vitest';
 
-import { ApiKeyStatus, InvitationFailure, InvitationState, ModelProvider, ModelState, NodeStatus, PrincipalKind } from '../src/iam/types.js';
+import { ApiKeyStatus, InvitationFailure, InvitationState, ModelApiSupport, ModelProvider, ModelState, NodeStatus, PrincipalKind } from '../src/iam/types.js';
 
 describe('the guard-free ./iam/types entry', () => {
   it('re-exports NodeStatus as a runtime value', () => {
@@ -60,5 +61,13 @@ describe('the guard-free ./iam/types entry', () => {
     expect(ModelState.DISABLED).toBe(2);
     expect(ModelProvider).toBe(ProtoModelProvider);
     expect(ModelState).toBe(ProtoModelState);
+  });
+
+  it('re-exports ModelApiSupport as the registry enum object (SMA-1030)', () => {
+    expect(ModelApiSupport.UNSPECIFIED).toBe(0);
+    expect(ModelApiSupport.CHAT_COMPLETIONS).toBe(1);
+    expect(ModelApiSupport.RESPONSES).toBe(2);
+    expect(ModelApiSupport.BOTH).toBe(3);
+    expect(ModelApiSupport).toBe(ProtoModelApiSupport);
   });
 });

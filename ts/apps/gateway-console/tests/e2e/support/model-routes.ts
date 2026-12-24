@@ -21,7 +21,7 @@
 import { createCipheriv, createHash, createHmac, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, type KeyObject } from 'node:crypto';
 import { Code, ConnectError } from '@connectrpc/connect';
 import type { FakeIamHandlers, FakeIamMethod } from '@paigasus/console-core/testing';
-import { ModelProvider, ModelState } from '@paigasus/sdk/iam/types';
+import { ModelProvider, ModelState, type ModelApiSupport } from '@paigasus/sdk/iam/types';
 
 /** The model name that the playground rows type. Its name is its vendor id, so the gateway does not rewrite the body. */
 export const E2E_MODEL = 'gpt-e2e';
@@ -202,6 +202,8 @@ type ListedModel = {
   readonly createdAt: Timestamp;
   readonly maxOutputTokens: number;
   readonly contextWindowTokens: number;
+  /** The value that applies: the list of the world gives it, as `GetScopeModelRoutes` of IAM does. */
+  readonly apiSupport: ModelApiSupport;
 };
 type ListedGrant = { readonly modelId: string };
 
@@ -314,6 +316,7 @@ export function modelRouteHandlers(world: FakeIamHandlers & { readonly secrets: 
           createdAt: model.createdAt,
           maxOutputTokens: model.maxOutputTokens,
           contextWindowTokens: model.contextWindowTokens,
+          apiSupport: model.apiSupport,
         })),
       };
     },

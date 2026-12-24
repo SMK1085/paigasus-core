@@ -70,12 +70,16 @@ test('R35: an admin adds a key, a model and a grant', async ({ page, harness }) 
   await form.getByLabel('Name').fill('gpt-team');
   await form.getByLabel('Vendor key').selectOption({ label: 'team-openai (OpenAI)' });
   await form.getByLabel('Vendor model').fill('gpt-4o-mini');
+  await form.getByLabel('Supported API').selectOption({ label: 'Chat Completions' });
   await form.getByLabel('Max output tokens').fill('4096');
   await form.getByLabel('Context window tokens').fill('128000');
   await form.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByTestId('model-result')).toContainText('Model saved.');
 
   const row = page.getByTestId('model-row').filter({ has: page.getByText('gpt-team', { exact: true }) });
+  await expect(row).toContainText('Chat Completions');
+  // The default label holds the chosen one, so the row must not show the default.
+  await expect(row).not.toContainText('Chat Completions and Responses');
   await row.getByRole('button', { name: 'Grants (0)' }).click();
   await row.getByLabel('Team or project').selectOption({ label: TEAM_NAME });
   await row.getByRole('button', { name: 'Grant', exact: true }).click();

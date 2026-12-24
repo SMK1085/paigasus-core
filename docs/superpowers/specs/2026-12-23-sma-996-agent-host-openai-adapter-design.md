@@ -258,8 +258,11 @@ out of scope (§ 11).
   Responses for a model that needs it for tool calls (for example GPT-6). Agents cannot use a model
   that supports only Responses."
   - For an OpenAI-family credential, the form sends the field on every save.
-  - For an `anthropic` or unknown credential, the form leaves the field out. A switch of the
-    credential from OpenAI to Anthropic hides the select and drops the value.
+  - For an `anthropic` or unknown credential, the form hides the select. It sends
+    `UNSPECIFIED` when the stored row has a value, so that IAM clears it, and it leaves the field
+    out when the row has none. A switch of the credential from OpenAI to Anthropic thus drops the
+    value. A value that IAM already hides behind an Anthropic key is not visible to the console,
+    so the console cannot clear it (§ 5.2).
 - `model-sections.tsx`: the models table shows the value for OpenAI-family models. Remove the
   `anthropicOnly` copy (`copy.ts:12`).
 - Agents console `create-command.ts`: map `MODEL_API_UNSUPPORTED` to a clear message, as

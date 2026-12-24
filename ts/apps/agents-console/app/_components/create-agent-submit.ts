@@ -43,9 +43,12 @@ export function submitCreate(lock: { current: boolean }, input: CreateAgentInput
   });
 }
 
-/** A taken name is no longer the answer when the user changes the name. */
+/** A taken name or a refused model is no longer the answer when the user changes that field. */
 export function outcomeAfterChange(outcome: CreateAgentResult | null, change: Partial<CreateAgentInput>): CreateAgentResult | null {
-  return outcome?.kind === 'failure' && outcome.failure === 'name-taken' && change.name !== undefined ? null : outcome;
+  if (outcome?.kind !== 'failure') return outcome;
+  const nameChanged = outcome.failure === 'name-taken' && change.name !== undefined;
+  const modelChanged = outcome.failure === 'model-api-unsupported' && change.model !== undefined;
+  return nameChanged || modelChanged ? null : outcome;
 }
 
 /** The element that gets the focus after a result: the wrong field, else the message. */
@@ -53,5 +56,6 @@ export function focusTarget(result: CreateAgentResult | null): string | null {
   if (result === null || result.kind === 'created') return null;
   if (result.kind === 'invalid' && result.field !== null) return FIELD_IDS[result.field];
   if (result.kind === 'failure' && result.failure === 'name-taken') return FIELD_IDS.name;
+  if (result.kind === 'failure' && result.failure === 'model-api-unsupported') return FIELD_IDS.model;
   return MESSAGE_ID;
 }

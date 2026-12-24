@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { modelWorldHandlers, type FakeIamHandlers } from '@paigasus/console-core/testing';
-import { ModelProvider } from '@paigasus/sdk/iam/types';
+import { ModelApiSupport, ModelProvider } from '@paigasus/sdk/iam/types';
 import { describe, expect, it } from 'vitest';
 import { makeKeyPair, credentialAad, modelRouteHandlers, publicKeyOf, sealBlob, sealFirst, setupBase } from '../e2e/support/model-routes';
 
@@ -146,6 +146,18 @@ describe('the fake scope model routes', () => {
     const answer = (handlers['models.getScopeModelRoutes'] as unknown as (request: unknown) => Routes)({ scopePrn });
     return { models: answer.models.map((m) => [m.name, m.id]), credentials: answer.credentials.map((c) => c.id) };
   };
+
+  // SMA-1030: the gateway reads the value that applies from each route model.
+  it('gives each route model the supported OpenAI API', () => {
+    const own = modelWorldHandlers({
+      nodes,
+      credentials: [credential(ORG_KEY, orgPrn, 'org')],
+      models: [{ ...model(51, orgPrn, 'only-responses', ORG_KEY), apiSupport: ModelApiSupport.RESPONSES }, model(52, orgPrn, 'unset', ORG_KEY)],
+    });
+    const handlers = modelRouteHandlers(own, nodes, makeKeyPair().publicKey);
+    const answer = (handlers['models.getScopeModelRoutes'] as unknown as (request: unknown) => { models: { apiSupport: ModelApiSupport }[] })({ scopePrn: orgPrn });
+    expect(answer.models.map((m) => m.apiSupport)).toEqual([ModelApiSupport.RESPONSES, ModelApiSupport.BOTH]);
+  });
 
   it('gives a team the org models that are granted to it, and its own models', () => {
     expect(routesOf(world, teamPrn)).toEqual({

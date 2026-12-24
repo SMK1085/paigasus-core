@@ -21,6 +21,7 @@ const MODEL: ModelRowView = {
   contextWindowTokens: 200000,
   prices: { input: '3', output: null, cacheRead: null, cacheWrite: null },
   grantCount: 2,
+  apiSupport: null,
 };
 
 describe('KeysSection', () => {
@@ -48,6 +49,21 @@ describe('ModelsSection', () => {
     expect(html).toContain('key: anthropic-main');
     expect(html).toContain('2 grants');
     expect(html).not.toContain('<button');
+  });
+
+  it.each([
+    ['chat_completions', 'Chat Completions'],
+    ['responses', 'Responses'],
+    ['both', 'Chat Completions and Responses'],
+  ] as const)('shows the supported API of an OpenAI model: %s', (apiSupport, label) => {
+    const html = renderToStaticMarkup(<ModelsSection rows={[{ ...MODEL, provider: 'openai', vendorModel: 'gpt-6', apiSupport }]} />);
+    expect(html).toContain(`<span>${label}</span>`);
+  });
+
+  it('shows no supported API for an Anthropic model', () => {
+    const html = renderToStaticMarkup(<ModelsSection rows={[MODEL]} />);
+    expect(html).not.toContain('Chat Completions');
+    expect(html).not.toContain('Responses');
   });
 
   it('shows the reason and no key name and no grant count when they are not known', () => {
@@ -86,9 +102,9 @@ describe('GrantedSection', () => {
 });
 
 describe('AvailableSection', () => {
-  it('says that agents can use only Anthropic models', () => {
+  it('does not say that agents use only Anthropic models', () => {
     const rows = [{ name: 'claude-main', provider: 'anthropic', ownerLabel: 'own', maxOutputTokens: 1, contextWindowTokens: 3 }] as const;
-    expect(renderToStaticMarkup(<AvailableSection rows={rows} kind="team" />)).toContain('Agents can use only Anthropic models today.');
-    expect(renderToStaticMarkup(<AvailableSection rows={[]} kind="team" />)).toContain('Agents can use only Anthropic models today.');
+    expect(renderToStaticMarkup(<AvailableSection rows={rows} kind="team" />)).not.toContain('Agents can use only');
+    expect(renderToStaticMarkup(<AvailableSection rows={[]} kind="team" />)).not.toContain('Agents can use only');
   });
 });
