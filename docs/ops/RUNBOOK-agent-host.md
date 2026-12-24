@@ -483,7 +483,8 @@ pause.
 **Limit.** That time lasts until the events of the model are due again. After a pause, this is about
 `retry.base_delay_secs`. With the default of 30 s, the alert works. Above about 150 s, the alert is
 late. Above about 720 s, the gauge stays at 0 for more than 2m after each pause, and the alert
-cannot fire.
+cannot fire. The gauge goes to 0 at most 15 s after a pause ends: the worker pool ends the pauses
+that are over every 15 s, also while every worker task is inside a long run.
 
 **Likely causes:**
 

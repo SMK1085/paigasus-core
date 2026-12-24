@@ -294,16 +294,17 @@ Rules of the model key:
   that IAM no longer lists. A hard cap `MAX_MODEL_KEYS` (512) holds the map size: a new key over the
   cap first drops the idle keys, then the key with no running pause that has the oldest last fault.
   Only when every key has a running pause, it drops the key with the oldest last fault. The sweep runs on each
-  `record_host_fault` and on each host `pause_left` call, which every pool task makes at least once
-  per poll interval.
+  `record_host_fault`, on each host `pause_left` call of a pool task (before each claim), and every
+  15 s on a timer of the pool (`PAUSE_SWEEP_INTERVAL`). The timer is needed because a task inside a
+  run makes no call, and a run can last up to `run.timeout_secs` (3600 s at most).
 
 Metrics and logs:
 
 - `agent_host_worker_host_fault_paused` stays a gauge for the host key only, with no label.
 - A new gauge `agent_host_worker_models_paused` gives the number of model keys with a running pause.
   It has no label: a model name is org data, and the repo rule is that no label carries a model
-  name (`paigasus-observability` `names.rs`). It is primed at 0. The host `pause_left` sweep keeps it
-  current within one poll interval.
+  name (`paigasus-observability` `names.rs`). It is primed at 0. The sweep keeps it, and
+  `agent_host_worker_host_fault_paused`, current within 15 s, also while every task is inside a run.
 - `agent_host_runs_total{class="host_fault"}` counts each host fault, and each give-back for a
   paused model, because the run row of both says `host_fault`.
 - The log line at the start of a pause has the field `scope` (`host` or `model`). A model pause

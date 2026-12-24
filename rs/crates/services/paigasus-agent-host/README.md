@@ -551,6 +551,7 @@ This give-back is not a new fault, so it does not make the pause longer.
 **Metrics.** The counter `agent_host_runs_total{class="host_fault"}` counts the runs that ended as host faults. It includes the give-backs for a paused model.
 The gauge `agent_host_worker_host_fault_paused` is 1 during a host pause and 0 at other times. A model pause does not set it.
 The gauge `agent_host_worker_models_paused` (no label) is the number of models whose runs pause.
+The pool ends the pauses that are over every 15 seconds, so both pause gauges go to 0 at most 15 seconds after a pause ends. This holds also while every worker task is inside a long run.
 The log line `the runs of one model pause after host faults in a row` names the model.
 
 **The boot probe.** At boot, the host sends `GET <base_url>/v1/models` with the key. Any status that is not 2xx, or a connect failure, writes one `warn` line.

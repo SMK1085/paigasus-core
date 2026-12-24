@@ -154,6 +154,18 @@ impl RunWorker {
         self.breaker.pause_left(Instant::now())
     }
 
+    /// End each pause of the breaker that is over and set the two pause gauges. The pool calls it
+    /// on a timer, because a task that is inside a long run reads no pause.
+    pub fn sweep_pauses(&self) {
+        let _ = self.breaker.pause_left(Instant::now());
+    }
+
+    /// The breaker, for the tests of the pool.
+    #[cfg(test)]
+    pub(crate) fn breaker(&self) -> &HostFaultBreaker {
+        &self.breaker
+    }
+
     /// The rest of the pause of `model` after model-scoped host faults in a row, or `None` (spec
     /// D16). The worker reads it itself in `run_claim`. The gateway contract test reads it here.
     #[must_use]
