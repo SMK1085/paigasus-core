@@ -203,12 +203,6 @@ describe('outcomeAfterChange', () => {
     expect(outcomeAfterChange(failure('model-api-unsupported'), { name: 'x' })).toEqual(failure('model-api-unsupported'));
   });
 
-  it('keeps the model while a create runs, so a late model error is about the shown model', () => {
-    const model = new RegExp(`<select[^>]*id="${FIELD_IDS.model}"[^>]*>`);
-    expect(view({ busy: true }).match(model)?.[0]).toContain('disabled=""');
-    expect(view().match(model)?.[0]).not.toContain('disabled=""');
-  });
-
   it('drops the name-taken error when the user changes the name, and only then', () => {
     expect(outcomeAfterChange(failure('name-taken'), { name: 'Other' })).toBeNull();
     expect(outcomeAfterChange(failure('name-taken'), { instructions: 'x' })).toEqual(failure('name-taken'));

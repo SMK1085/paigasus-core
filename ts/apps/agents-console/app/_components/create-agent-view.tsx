@@ -118,8 +118,6 @@ export function CreateAgentView(props: CreateAgentViewProps): ReactElement {
         <select
           className={`${CONTROL_CLASS} h-9`}
           value={values.model}
-          // The answer can say that this model is refused, so the choice stays as it was sent.
-          disabled={props.busy}
           aria-required="true"
           onChange={(event) => {
             props.onChange({ model: event.currentTarget.value });

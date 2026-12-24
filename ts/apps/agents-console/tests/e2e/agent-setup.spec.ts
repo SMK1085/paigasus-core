@@ -204,6 +204,32 @@ test('after an error the focus goes to the wrong field or to the message, and th
   await expect(page.locator('#create-agent-message')).not.toContainText('has this name');
 });
 
+// The focus moves while the transition of the create can still be pending. A disabled control takes no
+// focus, so only the mounted form shows this.
+for (const [what, refusal] of [
+  ['a model that supports only the Responses API', () => agentsError(Code.FailedPrecondition, 'model-api-unsupported')],
+  ['an invalid model', () => agentsError(Code.InvalidArgument, 'invalid-agent-field', 'refused', { field: 'model' })],
+] as const) {
+  test(`after ${what} the focus goes to the Model field`, async ({ page, harness }) => {
+    harness.useWorld({
+      agents: {
+        createAgent: () => {
+          throw refusal();
+        },
+      },
+    });
+    await signIn(page, harness, NEW_PATH);
+    await page.getByLabel('Name').fill('Refused');
+    await page.getByLabel('Instructions').fill('Answer.');
+    await createButton(page).click();
+    const model = page.getByLabel('Model');
+    await expect(model).toHaveAttribute('aria-invalid', 'true');
+    // The button is enabled again only when the action has ended.
+    await expect(createButton(page)).toBeEnabled();
+    await expect(model).toBeFocused();
+  });
+}
+
 test('the timer tools are a set: a broken set gives an error at Tools, and a complete set creates the agent', async ({ page, harness }) => {
   harness.useWorld({ agents: { getAgentOptions: () => ({ ...AGENT_OPTIONS, tools: ['memory', 'schedule_follow_up', 'create_schedule', 'list_timers', 'cancel_timer'] }) } });
   await signIn(page, harness, NEW_PATH);
