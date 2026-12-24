@@ -541,7 +541,7 @@ A fault of a run that started before the last pause of its key does not count.
 A completed, stopped or deferred run resets the host key and the key of its model: the count goes to 0 and the pause ends.
 The reset does not touch the key of another model.
 The key keeps the start of its last pause, so a run that started before that pause still does not count after the reset.
-This holds only while the key exists. A key with no running pause goes 1200 seconds after its last fault, or earlier when the host holds 512 model keys. A stale run then counts on a new key.
+This holds only while the key exists. The host key always exists. A model key with no running pause goes 1200 seconds after its last fault, or earlier when the host holds 512 model keys. A stale run then counts on a new key.
 
 The worker checks the host pause before every claim, also between claims inside one lease.
 It learns the model only after the claim. If that model pauses, the worker gives the events back with no model call.

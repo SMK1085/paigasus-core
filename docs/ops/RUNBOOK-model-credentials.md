@@ -331,11 +331,8 @@ and write data. Stop IAM first:
 1. Set the gateway back (step 1).
 2. Do steps 2 and 3 above. Step 3 stops IAM and waits until the pod is gone.
 3. Run the SQL above on the IAM database.
-4. Set the replica count to 1:
-
-   ```bash
-   kubectl -n <namespace> scale deployment/<iam-deployment> --replicas=1
-   ```
+4. Do step 5 of "The Helm chart". It sets the old IAM tag and the replica count. Do not only set
+   the replica count: after the rollback, the Deployment can still have the new IAM image.
 
 ### 4.6 Roll back IAM over m0026
 
@@ -384,11 +381,9 @@ With the Helm chart, do not use `helm rollback`. Do steps 2 to 5 of "The Helm ch
 
 If you already ran `helm rollback`, a new IAM pod can still run and accept writes. Do steps 2 and 3
 of "The Helm chart" in section 4.5 first. Step 3 stops IAM and waits until the pod is gone. Run the
-query and then the SQL of this section. Then set the replica count to 1:
-
-```bash
-kubectl -n <namespace> scale deployment/<iam-deployment> --replicas=1
-```
+query and then the SQL of this section. Then do step 5 of "The Helm chart" in section 4.5. It sets
+the old IAM tag and the replica count. Do not only set the replica count: after the rollback, the
+Deployment can still have the new IAM image.
 
 If the old IAM is also older than `m0025_model_grant_grantee_idx`, do section 4.5 too. Roll back
 the gateway first. Then run the SQL of this section and the SQL of section 4.5 while IAM is
