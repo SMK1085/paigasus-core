@@ -69,6 +69,8 @@ export type ModelRowView = {
   readonly grantCount: number | null;
   /** null for an Anthropic model, and when IAM gives no value. */
   readonly apiSupport: ApiSupportName | null;
+  /** IAM holds a value that this build does not know. An edit must then send no value. */
+  readonly apiSupportUnknown?: true;
 };
 
 export type GrantedRow = {

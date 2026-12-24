@@ -16,6 +16,9 @@
 // hidden in IAM and comes back if the provider of the key changes. A model with no value sends no
 // field.
 //
+// A value that this build does not know (a newer IAM) has the choice "Keep the stored value". With it,
+// the form sends no field for any key, so IAM keeps the stored value (SMA-996).
+//
 // The text fields are uncontrolled, and the submit handler stops the default submit, so React does
 // not reset the form after an error. The two selects are controlled.
 //
@@ -109,7 +112,9 @@ export function ModelForm({ scopePrn, target, keys, busy, failure, onSubmit, onT
   // Controlled, so the choice survives a new key list. A key that is not in the list gives no choice.
   const [credentialId, setCredentialId] = useState(target?.keyId ?? '');
   // Controlled, because a key that is not of the OpenAI family removes the select from the form.
-  const [apiSupport, setApiSupport] = useState<ApiSupportName>(target?.apiSupport ?? 'both');
+  // 'keep' is only for a stored value that this build does not know.
+  const unknownStored = target?.apiSupportUnknown === true;
+  const [apiSupport, setApiSupport] = useState<ApiSupportName | 'keep'>(unknownStored ? 'keep' : (target?.apiSupport ?? 'both'));
   const title = target === null ? MODELS_COPY.addModel : `${MODELS_COPY.editModel} "${target.name}"`;
   const at = fieldOf(failure, FIELDS);
   const provider = keys.find((key) => key.id === credentialId)?.provider;
@@ -163,15 +168,17 @@ export function ModelForm({ scopePrn, target, keys, busy, failure, onSubmit, onT
       {openaiFamily ? (
         <Field label={MODELS_COPY.apiSupportLabel} htmlFor={`${id}-api-support`} description={MODELS_COPY.apiSupportHelp} {...errorAt('apiSupport')}>
           <select
-            name="apiSupport"
+            // With no name, FormData has no field, and IAM keeps the stored value.
+            {...(apiSupport === 'keep' ? {} : { name: 'apiSupport' })}
             disabled={busy}
             value={apiSupport}
             onChange={(event) => {
-              // The options are API_SUPPORTS, so the value is one of them.
-              setApiSupport(event.currentTarget.value as ApiSupportName);
+              // The options are API_SUPPORTS and 'keep', so the value is one of them.
+              setApiSupport(event.currentTarget.value as ApiSupportName | 'keep');
             }}
             className="border-input rounded-pgs border px-2 py-1 text-sm"
           >
+            {unknownStored ? <option value="keep">{MODELS_COPY.apiSupportKeep}</option> : null}
             {API_SUPPORTS.map((value) => (
               <option key={value} value={value}>
                 {API_SUPPORT_LABEL[value]}

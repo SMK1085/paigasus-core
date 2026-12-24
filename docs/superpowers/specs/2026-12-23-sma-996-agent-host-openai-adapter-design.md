@@ -336,12 +336,16 @@ Metrics and logs:
   Completions for a vendor that has no Responses API (for example vLLM or Ollama). Select
   Responses for a model that needs it for tool calls (for example GPT-6). Agents cannot use a model
   that supports only Responses."
-  - For an OpenAI-family credential, the form sends the field on every save.
+  - For an OpenAI-family credential, the form sends the field on every save, except as below.
   - For an `anthropic` or unknown credential, the form hides the select. It sends
     `UNSPECIFIED` when the stored row has a value, so that IAM clears it, and it leaves the field
     out when the row has none. A switch of the credential from OpenAI to Anthropic thus drops the
     value. A value that IAM already hides behind an Anthropic key is not visible to the console,
     so the console cannot clear it (§ 5.2).
+  - A newer IAM can send a value that the console does not know. For every credential, an edit of
+    such a model leaves the field out, so IAM keeps the stored value. With an OpenAI-family key the
+    form shows the choice "Keep the stored value", and it sends a value only when the user selects
+    one.
 - `model-sections.tsx`: the models table shows the value for OpenAI-family models. Remove the
   `anthropicOnly` copy (`copy.ts:12`).
 - Agents console `create-command.ts`: map `MODEL_API_UNSUPPORTED` to a clear message, as

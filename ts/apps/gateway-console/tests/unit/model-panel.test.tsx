@@ -428,7 +428,7 @@ describe('the supported API', () => {
     expect(sent[0]).toMatchObject({ apiSupport: 'responses' });
   });
 
-  // A row has no value for an enum value that this build does not know. The save then writes `both`.
+  // A row on an OpenAI key can have no value. The save then writes `both`.
   it('shows and sends both on an edit of an OpenAI model with no value', async () => {
     const user = userEvent.setup();
     const { sent, action } = recorder();
@@ -438,6 +438,28 @@ describe('the supported API', () => {
     await save(user);
     await screen.findByText('Model saved.');
     expect(sent[0]).toMatchObject({ apiSupport: 'both' });
+  });
+
+  it('sends no supported API on an edit of a model with a value that this build does not know', async () => {
+    const { sent, action } = recorder();
+    const user = userEvent.setup();
+    panel({ edit: action }, [{ ...OPENAI_ROW, apiSupport: null, apiSupportUnknown: true }], KEYS);
+    await user.click(screen.getByRole('button', { name: `Edit ${ROW.name}` }));
+    expect(field('Supported API').value).toBe('keep');
+    await save(user);
+    await screen.findByText('Model saved.');
+    expect(sent[0]).not.toHaveProperty('apiSupport');
+  });
+
+  it('sends the chosen supported API when the user replaces a value that this build does not know', async () => {
+    const { sent, action } = recorder();
+    const user = userEvent.setup();
+    panel({ edit: action }, [{ ...OPENAI_ROW, apiSupport: null, apiSupportUnknown: true }], KEYS);
+    await user.click(screen.getByRole('button', { name: `Edit ${ROW.name}` }));
+    await user.selectOptions(field('Supported API'), 'responses');
+    await save(user);
+    await screen.findByText('Model saved.');
+    expect(sent[0]).toMatchObject({ apiSupport: 'responses' });
   });
 
   it('shows the error of IAM for api_support at the select', async () => {
