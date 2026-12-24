@@ -112,18 +112,15 @@ impl ModelCatalog {
         let mut names: Vec<String> = snapshot.keys().cloned().collect();
         names.sort();
         let names: Arc<[String]> = names.into();
-        // The order is the list, then the served names, then the registry. The list is first, so that
-        // a model that changes to Responses only never gives `unknown-model`: the verdict finds it
-        // in the served names or in the list. The served names are before the registry, so that the
-        // agent API never sees a new catalog model in the registry that the catalog does not name yet.
-        // The opposite change (Responses only to Chat Completions) can give `unknown-model` for that moment.
-        let first = self.listed.write().unwrap_or_else(PoisonError::into_inner).replace(listed.into()).is_none();
+        // The served names and the list change before the registry, so that the agent API never
+        // sees a new catalog model in the registry that the catalog does not name yet.
         let changed = {
             let mut served = self.served.write().unwrap_or_else(PoisonError::into_inner);
             let changed = *served != names;
             *served = Arc::clone(&names);
             changed
         };
+        let first = self.listed.write().unwrap_or_else(PoisonError::into_inner).replace(listed.into()).is_none();
         self.registry.replace(snapshot);
         if first || changed {
             tracing::info!(models = ?names, "the model catalog changed");
