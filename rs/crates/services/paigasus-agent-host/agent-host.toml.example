@@ -33,8 +33,9 @@
 # max_delay_secs = 1800     # the cap of the delay. Range 1 to 86400, and at least base_delay_secs
 
 # The gateway is optional. A host that runs agents needs [gateway] and [iam].
-# The agent host calls Claude only through the gateway route POST /v1/messages.
-# The gateway needs [messages] enabled = true, an [upstream.anthropic] section and streaming on.
+# The agent host calls a model only through the gateway: an anthropic model on POST /v1/messages,
+# an openai or openai_compatible model on POST /v1/chat/completions. The gateway needs streaming on.
+# Only for agents on anthropic models, it also needs [messages] enabled = true and [upstream.anthropic].
 # The key needs the gateway_user role and the scope of one organization. The host serves only the
 # agents of that organization. The boot logs an error for each active agent of another organization.
 # [gateway]

@@ -232,7 +232,8 @@ call. Tell the admins of each key to make models or to ask for a grant.
   remove [[models]] from agent-host.toml`.
 - The agent host needs `[gateway]` and `[iam]`. It reads the models of its gateway key from IAM at
   boot, and then every 30 s.
-- An agent can use only a model with the provider `anthropic`.
+- An agent can use a model with the provider `anthropic`, `openai` or `openai_compatible`. It cannot
+  use a model that supports only the Responses API (section 13).
 
 ### 4.4 Boot and DNS
 
@@ -489,7 +490,8 @@ client was refused` with the org, the credential id, the provider and the reason
 
 | Code | gRPC / HTTP | Cause | Action |
 |---|---|---|---|
-| `model-provider-unsupported` | InvalidArgument / 400 | `CreateAgent` or `UpdateAgent` names a model whose provider is not `anthropic`. | Use a model with the provider `anthropic`. |
+| `model-api-unsupported` | InvalidArgument / 400 | `CreateAgent` or `UpdateAgent` names a model that supports only the Responses API. Agents use Chat Completions. The metadata names the `model` and its `api_support`. | Use another model, or set `api_support` to `chat_completions` or `both`. |
+| `model-provider-unsupported` | InvalidArgument / 400 | The host does not support the provider of the model. It supports `anthropic`, `openai` and `openai_compatible`. The code stays for a later provider. | Use a model of a supported provider. |
 | `model-registry-unavailable` | Unavailable / 503 | The agent host cannot read its models from IAM. | Check IAM and the `[gateway]` key of the agent host. |
 
 ---
@@ -841,7 +843,7 @@ restore right of that level still sees the list of keys.
 
 Obey these rules:
 
-- A call uses the model name. Agents can use only Anthropic models.
+- A call uses the model name. Agents cannot use a model that supports only the Responses API.
 - **A grant to a team does not include the projects of that team.** Give each project its own
   grant.
 - A team or a project gets no organization model without a grant.
@@ -900,8 +902,61 @@ The console cannot do these tasks:
 - Rotate the gateway key (section 5).
 - Permit a private address or plain `http` for a base URL (section 6).
 - Set the operator base URLs and the extra CA bundle of `[upstream.*]`.
-- Set `[messages] enabled = true`. The gateway needs it for Anthropic keys.
+- Set `[messages] enabled = true`. The gateway needs it for Anthropic keys and for agents on
+  `anthropic` models.
 - Change the limits of section 7.1, for example `models.max_models`.
 
 An administrator gives the roles of section 12.2 in IAM, not on the Models tab. A person also needs
 `gateway_user` to call a model.
+
+---
+
+## 13. Agents on OpenAI-family models
+
+The agent host calls an `anthropic` model on `/v1/messages`. It calls an `openai` or
+`openai_compatible` model on `/v1/chat/completions`. Only agents on `anthropic` models need
+`[messages] enabled = true`. The `prompt_cache` setting of an agent has no effect on an
+OpenAI-family model. OpenAI caches a long prefix automatically.
+
+### 13.1 The `api_support` setting
+
+- Agents use only Chat Completions. A model set to `RESPONSES` cannot serve an agent.
+- Set `CHAT_COMPLETIONS` for a vendor with no Responses API. API clients then get a clear 400.
+- Set `RESPONSES` for a model that needs Responses for tool calls (for example GPT-6).
+- A compatible vendor must return usage on a stream. Without usage, compaction cannot trigger.
+- `PutModel` keeps the stored `api_support` when the field is absent.
+
+### 13.2 Stop the agents on one model
+
+There is no kill switch for agents. Do one of these:
+
+- Move the agents to another model (`UpdateAgent`).
+- For an OpenAI-family model, set `api_support` to `RESPONSES`. The events of these agents then
+  wait. API clients on `/v1/responses` continue to work.
+
+The agent host reads the models every 30 s. In this time, a run can still call the model. The
+gateway can then answer 400 `model-api-unsupported`, and the run fails as `deterministic`. The inbox
+alerts do not count the waiting events. See `AgentHostInboxOldestPendingAge` in
+`docs/ops/RUNBOOK-agent-host.md`.
+
+This setting is not the same as a pause after host faults. A gateway 403 or 404 pauses only the
+runs of that model (`agent_host_worker_models_paused`).
+
+### 13.3 Change the model of an agent to another provider
+
+The thread continues. A tool-call id of one vendor (for example `toolu_…`) goes unchanged to the
+other vendor. A vendor that needs a fixed id format (for example Mistral models on vLLM) can refuse
+it.
+
+### 13.4 `strict` tool schemas
+
+The agent host sends `strict: true` for every tool on `/v1/chat/completions`. OpenAI applies it.
+The notes below come from the documentation of each vendor, read on 2026-12-24. **They are not
+measured.** Test one tool call on your server before you give the model to an agent.
+
+| Server | What its documentation says | Measured |
+|---|---|---|
+| vLLM | It supports `strict` on Chat Completions. With `tool_choice` `auto`, a tool with `strict: true` gets its argument schema enforced when the selected tool parser supports structural tags. The server needs `--enable-auto-tool-choice` and `--tool-call-parser`. `VLLM_ENFORCE_STRICT_TOOL_CALLING=false` turns off this enforcement. The `hf` parser **rejects** a request with strict tools, so an agent cannot use a server with that parser. Source: <https://docs.vllm.ai/en/latest/features/tool_calling/> | not measured |
+| Ollama | The OpenAI compatibility page lists `tools` as supported. It says nothing about `strict`. Source: <https://docs.ollama.com/api/openai-compatibility> | not measured |
+| llama.cpp | `llama-server` supports OpenAI-style function calling with `--jinja`. Its function calling page and server README say nothing about `strict` on a tool. Sources: <https://github.com/ggml-org/llama.cpp/blob/master/docs/function-calling.md> and <https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md> | not measured |
+

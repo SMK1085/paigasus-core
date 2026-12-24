@@ -379,7 +379,9 @@ sampler started but no read has succeeded yet: read the pod log after the line
 `the inbox sampler started`.
 
 The gauge counts only inboxes of active agents with a model that the host serves. The host serves the
-`anthropic` models that IAM lists for its gateway key, to the agents of the organization of that key.
+`anthropic`, `openai` and `openai_compatible` models that IAM lists for its gateway key, to the agents
+of the organization of that key. It does not serve a model that supports only the Responses API. It
+logs `the model supports only the Responses API; agents cannot use it` for such a model.
 If an agent has a model that the host does not serve, its events wait with no worker. The sampler does
 not count these events, so this alert does not fire for them. The first SQL query below has no model
 filter, so it shows these events too. Compare the model of each agent with the served names. The last
@@ -415,9 +417,11 @@ FROM inbox_lease WHERE inbox_id = '<inbox id>';
 3. If the pool is too small, add pods, or raise the claim and worker settings.
 4. If the events belong to an agent with a model that the host does not serve, make or enable the
    model in IAM (`ModelService`) for the organization of the gateway key. Use the provider
-   `anthropic`. The host reads the models every 30 seconds, so no restart is necessary. A model with
-   limits out of range is not served, and the host logs a warning. See
-   `docs/ops/RUNBOOK-model-credentials.md`. Archive the agent only to dispose of it on purpose: archiving does not process
+   `anthropic`, `openai` or `openai_compatible`. If the model has `api_support` `responses`, set it
+   to `chat_completions` or `both`, or move the agent to another model. The host reads the models
+   every 30 seconds, so no restart is necessary. A model with limits out of range is not served, and
+   the host logs a warning. See `docs/ops/RUNBOOK-model-credentials.md`, section "Agents on
+   OpenAI-family models". Archive the agent only to dispose of it on purpose: archiving does not process
    its `pending` events (no worker claims the inbox of an archived agent), and it cancels the
    active timers of the agent.
 5. To tune the alert, change `300` or `for: 5m` in the rules file.
