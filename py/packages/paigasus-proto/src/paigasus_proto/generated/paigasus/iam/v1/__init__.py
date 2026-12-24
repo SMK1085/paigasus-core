@@ -1497,8 +1497,10 @@ class AvailableModel(betterproto2.Message):
         6, betterproto2.TYPE_ENUM, default_factory=lambda: ModelApiSupport(0)
     )
     """
-    `UNSPECIFIED` = no value stored; for an OpenAI-family model the reader treats it as `BOTH`; an
-    `anthropic` model always has `UNSPECIFIED` (D3, D12 of the agent-host OpenAI adapter spec).
+    The value that applies (D3, D12 of the agent-host OpenAI adapter spec). For an OpenAI-family
+    model it is the stored value, or `BOTH` if IAM stores none. An `anthropic` model always has
+    `UNSPECIFIED`, also if IAM keeps a value from an earlier provider. A reader treats
+    `UNSPECIFIED` on an OpenAI-family model as `BOTH`: an older IAM sends it.
     """
 
 
@@ -4257,8 +4259,10 @@ class Model(betterproto2.Message):
         12, betterproto2.TYPE_ENUM, default_factory=lambda: ModelApiSupport(0)
     )
     """
-    `UNSPECIFIED` = no value stored; for an OpenAI-family model the reader treats it as `BOTH`; an
-    `anthropic` model always has `UNSPECIFIED` (D3, D12 of the agent-host OpenAI adapter spec).
+    The value that applies (D3, D12 of the agent-host OpenAI adapter spec). For an OpenAI-family
+    model it is the stored value, or `BOTH` if IAM stores none. An `anthropic` model always has
+    `UNSPECIFIED`, also if IAM keeps a value from an earlier provider. A reader treats
+    `UNSPECIFIED` on an OpenAI-family model as `BOTH`: an older IAM sends it.
     """
 
 
@@ -4760,7 +4764,9 @@ class PutModelRequest(betterproto2.Message):
     )
     """
     Absent keeps the stored value on an update and stores nothing on a create (D13 of the agent-host
-    OpenAI adapter spec).
+    OpenAI adapter spec). `UNSPECIFIED` clears the stored value, for each provider. IAM refuses a set
+    value (not `UNSPECIFIED`) with an `anthropic` credential, and an unknown number:
+    `model-field-invalid`, field `api_support` (D15).
     """
 
 
@@ -5526,8 +5532,10 @@ class RouteModel(betterproto2.Message):
         11, betterproto2.TYPE_ENUM, default_factory=lambda: ModelApiSupport(0)
     )
     """
-    `UNSPECIFIED` = no value stored; for an OpenAI-family model the reader treats it as `BOTH`; an
-    `anthropic` model always has `UNSPECIFIED` (D3, D12 of the agent-host OpenAI adapter spec).
+    The value that applies (D3, D12 of the agent-host OpenAI adapter spec). For an OpenAI-family
+    model it is the stored value, or `BOTH` if IAM stores none. An `anthropic` model always has
+    `UNSPECIFIED`, also if IAM keeps a value from an earlier provider. A reader treats
+    `UNSPECIFIED` on an OpenAI-family model as `BOTH`: an older IAM sends it.
     """
 
 

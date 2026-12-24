@@ -220,8 +220,10 @@ export type Model = Message<"paigasus.iam.v1.Model"> & {
   updatedAt?: Timestamp | undefined;
 
   /**
-   * `UNSPECIFIED` = no value stored; for an OpenAI-family model the reader treats it as `BOTH`; an
-   * `anthropic` model always has `UNSPECIFIED` (D3, D12 of the agent-host OpenAI adapter spec).
+   * The value that applies (D3, D12 of the agent-host OpenAI adapter spec). For an OpenAI-family
+   * model it is the stored value, or `BOTH` if IAM stores none. An `anthropic` model always has
+   * `UNSPECIFIED`, also if IAM keeps a value from an earlier provider. A reader treats
+   * `UNSPECIFIED` on an OpenAI-family model as `BOTH`: an older IAM sends it.
    *
    * @generated from field: paigasus.iam.v1.ModelApiSupport api_support = 12;
    */
@@ -517,7 +519,9 @@ export type PutModelRequest = Message<"paigasus.iam.v1.PutModelRequest"> & {
 
   /**
    * Absent keeps the stored value on an update and stores nothing on a create (D13 of the agent-host
-   * OpenAI adapter spec).
+   * OpenAI adapter spec). `UNSPECIFIED` clears the stored value, for each provider. IAM refuses a set
+   * value (not `UNSPECIFIED`) with an `anthropic` credential, and an unknown number:
+   * `model-field-invalid`, field `api_support` (D15).
    *
    * @generated from field: optional paigasus.iam.v1.ModelApiSupport api_support = 9;
    */
@@ -863,8 +867,10 @@ export type AvailableModel = Message<"paigasus.iam.v1.AvailableModel"> & {
   ownerScopePrn: string;
 
   /**
-   * `UNSPECIFIED` = no value stored; for an OpenAI-family model the reader treats it as `BOTH`; an
-   * `anthropic` model always has `UNSPECIFIED` (D3, D12 of the agent-host OpenAI adapter spec).
+   * The value that applies (D3, D12 of the agent-host OpenAI adapter spec). For an OpenAI-family
+   * model it is the stored value, or `BOTH` if IAM stores none. An `anthropic` model always has
+   * `UNSPECIFIED`, also if IAM keeps a value from an earlier provider. A reader treats
+   * `UNSPECIFIED` on an OpenAI-family model as `BOTH`: an older IAM sends it.
    *
    * @generated from field: paigasus.iam.v1.ModelApiSupport api_support = 6;
    */
@@ -1025,8 +1031,10 @@ export type RouteModel = Message<"paigasus.iam.v1.RouteModel"> & {
   state: ModelState;
 
   /**
-   * `UNSPECIFIED` = no value stored; for an OpenAI-family model the reader treats it as `BOTH`; an
-   * `anthropic` model always has `UNSPECIFIED` (D3, D12 of the agent-host OpenAI adapter spec).
+   * The value that applies (D3, D12 of the agent-host OpenAI adapter spec). For an OpenAI-family
+   * model it is the stored value, or `BOTH` if IAM stores none. An `anthropic` model always has
+   * `UNSPECIFIED`, also if IAM keeps a value from an earlier provider. A reader treats
+   * `UNSPECIFIED` on an OpenAI-family model as `BOTH`: an older IAM sends it.
    *
    * @generated from field: paigasus.iam.v1.ModelApiSupport api_support = 11;
    */

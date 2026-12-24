@@ -110,8 +110,10 @@ message Model {
   ModelPrices prices = 9;
   google.protobuf.Timestamp created_at = 10;
   google.protobuf.Timestamp updated_at = 11;
-  // `UNSPECIFIED` = no value stored; for an OpenAI-family model the reader treats it as `BOTH`; an
-  // `anthropic` model always has `UNSPECIFIED` (D3, D12 of the agent-host OpenAI adapter spec).
+  // The value that applies (D3, D12 of the agent-host OpenAI adapter spec). For an OpenAI-family
+  // model it is the stored value, or `BOTH` if IAM stores none. An `anthropic` model always has
+  // `UNSPECIFIED`, also if IAM keeps a value from an earlier provider. A reader treats
+  // `UNSPECIFIED` on an OpenAI-family model as `BOTH`: an older IAM sends it.
   ModelApiSupport api_support = 12;
 }
 
@@ -181,7 +183,9 @@ message PutModelRequest {
   uint32 context_window_tokens = 7;
   ModelPrices prices = 8;
   // Absent keeps the stored value on an update and stores nothing on a create (D13 of the agent-host
-  // OpenAI adapter spec).
+  // OpenAI adapter spec). `UNSPECIFIED` clears the stored value, for each provider. IAM refuses a set
+  // value (not `UNSPECIFIED`) with an `anthropic` credential, and an unknown number:
+  // `model-field-invalid`, field `api_support` (D15).
   optional ModelApiSupport api_support = 9;
 }
 
@@ -262,8 +266,10 @@ message AvailableModel {
   uint32 max_output_tokens = 3;
   uint32 context_window_tokens = 4;
   string owner_scope_prn = 5;
-  // `UNSPECIFIED` = no value stored; for an OpenAI-family model the reader treats it as `BOTH`; an
-  // `anthropic` model always has `UNSPECIFIED` (D3, D12 of the agent-host OpenAI adapter spec).
+  // The value that applies (D3, D12 of the agent-host OpenAI adapter spec). For an OpenAI-family
+  // model it is the stored value, or `BOTH` if IAM stores none. An `anthropic` model always has
+  // `UNSPECIFIED`, also if IAM keeps a value from an earlier provider. A reader treats
+  // `UNSPECIFIED` on an OpenAI-family model as `BOTH`: an older IAM sends it.
   ModelApiSupport api_support = 6;
 }
 
@@ -301,8 +307,10 @@ message RouteModel {
   uint32 context_window_tokens = 9;
   // A disabled model stays in the route set: it shadows the same name at the lower levels.
   ModelState state = 10;
-  // `UNSPECIFIED` = no value stored; for an OpenAI-family model the reader treats it as `BOTH`; an
-  // `anthropic` model always has `UNSPECIFIED` (D3, D12 of the agent-host OpenAI adapter spec).
+  // The value that applies (D3, D12 of the agent-host OpenAI adapter spec). For an OpenAI-family
+  // model it is the stored value, or `BOTH` if IAM stores none. An `anthropic` model always has
+  // `UNSPECIFIED`, also if IAM keeps a value from an earlier provider. A reader treats
+  // `UNSPECIFIED` on an OpenAI-family model as `BOTH`: an older IAM sends it.
   ModelApiSupport api_support = 11;
 }
 
