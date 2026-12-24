@@ -550,7 +550,14 @@ describe('the seed and the handlers', () => {
   });
 
   it('refuses a seed that IAM cannot hold', () => {
-    expect(() => modelWorldHandlers({ models: SEED.models! })).toThrow(ConnectError);
+    const models = SEED.models!.map((model) => ({ ...model, vendorModel: '' }));
+    expect(() => modelWorldHandlers({ ...SEED, models })).toThrow(ConnectError);
+  });
+
+  it('names the model and the key of a model whose key is not in the seed', () => {
+    const id = '0190a1f0-0000-7000-8000-00000000dead';
+    const seed: ModelWorldSeed = { models: [{ id: '0190a1f0-0000-7000-8000-00000000beef', scopePrn: ORG, name: 'orphan', credentialId: id, vendorModel: 'v' }] };
+    expect(() => modelWorldHandlers({ nodes: NODES, ...seed })).toThrow(`model world seed: the model orphan names the key ${id}, which is not in the seed`);
   });
 
   it('refuses a seed with a duplicate or a non-canonical id, and a seed that replaces a record', () => {

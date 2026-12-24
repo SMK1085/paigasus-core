@@ -528,6 +528,8 @@ export function modelWorldHandlers(seed: ModelWorldSeed = {}): FakeIamHandlers &
   }
   for (const m of seed.models ?? []) {
     const newId = seedId(m.id, models);
+    // The rules of IAM refuse this too, but their error does not name the model or the key.
+    if (!credentials.has(m.credentialId)) throw new Error(`model world seed: the model ${m.name} names the key ${m.credentialId}, which is not in the seed`);
     const req = { ...m, state: m.state ?? ModelState.ACTIVE, maxOutputTokens: m.maxOutputTokens ?? 8192, contextWindowTokens: m.contextWindowTokens ?? 200_000 };
     seedCreated(putModel(req, () => newId).created, `the model ${m.name}`);
   }
