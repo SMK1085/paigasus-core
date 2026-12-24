@@ -374,7 +374,7 @@ mod tests {
     #[async_trait::async_trait]
     impl ModelRouteSource for FixtureSource {
         async fn routes(&self, key: ScopeKey) -> Result<ScopeRoutes, SourceError> {
-            routes_from_response(key, fixture())
+            routes_from_response(key, fixture(), &Default::default())
         }
     }
 

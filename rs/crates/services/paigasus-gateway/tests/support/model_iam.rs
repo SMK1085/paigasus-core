@@ -303,7 +303,9 @@ use async_trait::async_trait;
 use paigasus_gateway::application::model_routes::{ModelRouteCache, ModelRouteSettings, NoopObserver, ResolveError, ResolvedRoute, SecretResolver, UpstreamKey};
 use paigasus_gateway::domain::limits::SystemClock;
 use paigasus_gateway::domain::model_routes::{ModelRouteSource, ScopeKey, ScopeRoutes, SealedSecret, SourceError, caller_scope_of};
-use paigasus_iam_core::model_registry::{CallerScope, Decimal, Grantee, ModelProvider, OwnerScope, Prices, RecordState, RouteCredential, RouteGrant, RouteModel, RouteSet, resolve};
+use paigasus_iam_core::model_registry::{
+    ApiSupport, CallerScope, Decimal, Grantee, ModelProvider, OwnerScope, Prices, RecordState, RouteCredential, RouteGrant, RouteModel, RouteSet, api_support_to_wire, resolve,
+};
 
 /// The OpenAI-family model names that the proxy tests send. Each name is also its vendor id, so
 /// the body that reaches the mock upstream is the body that the test sent.
@@ -716,6 +718,12 @@ impl RoutesBuilder {
         id
     }
 
+    /// Store `value` as the supported OpenAI API of the model `model`.
+    pub fn api_support(&mut self, model: Uuid, value: ApiSupport) {
+        let found = self.set.models.iter_mut().find(|m| m.id == model).expect("a known model");
+        found.api_support = Some(value);
+    }
+
     /// Grant the org model `model` to `grantee` (a team or a project PRN).
     pub fn grant(&mut self, model: Uuid, grantee_prn: String) {
         let grantee = match caller_scope_of(&grantee_prn).map(|k| k.caller) {
@@ -766,7 +774,7 @@ impl RoutesBuilder {
             max_output_tokens: m.max_output_tokens,
             context_window_tokens: m.context_window_tokens,
             state: pb_state(m.state),
-            api_support: 0,
+            api_support: api_support_to_wire(m.api_support),
         }
     }
 

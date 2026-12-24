@@ -11,11 +11,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use paigasus_iam_core::model_registry::{CallerScope, ModelProvider, OwnerScope, Prices, RecordState, RouteCredential, RouteModel, parse_price};
+use paigasus_iam_core::model_registry::{CallerScope, ModelProvider, OwnerScope, Prices, RecordState, RouteCredential, RouteModel, WireApiSupport, api_support_from_wire, parse_price};
 use paigasus_kernel::Prn;
 use paigasus_proto::paigasus::iam::v1 as pb;
 use paigasus_proto::paigasus::iam::v1::model_service_client::ModelServiceClient;
@@ -42,6 +42,24 @@ pub const MODEL_ROUTES_DECODE_LIMIT: usize = 64 * 1024 * 1024;
 pub struct IamModelRouteSource {
     client: ModelServiceClient<Channel>,
     credential_file: PathBuf,
+    unknown_api_support: Arc<UnknownApiSupport>,
+}
+
+/// The models that got the warning for an unknown `api_support` value. All scopes share it, because
+/// the answers of many scopes hold the same model. An entry goes only when an answer decodes that
+/// model again.
+#[derive(Debug, Default)]
+pub(crate) struct UnknownApiSupport(Mutex<HashSet<Uuid>>);
+
+impl UnknownApiSupport {
+    /// Records the model `id`. `true` when it has no entry yet.
+    fn record(&self, id: Uuid) -> bool {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).insert(id)
+    }
+
+    fn forget(&self, id: Uuid) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
+    }
 }
 
 impl IamModelRouteSource {
@@ -50,6 +68,7 @@ impl IamModelRouteSource {
         Self {
             client: ModelServiceClient::new(channel).max_decoding_message_size(MODEL_ROUTES_DECODE_LIMIT),
             credential_file: credential_file.into(),
+            unknown_api_support: Arc::default(),
         }
     }
 }
@@ -82,7 +101,7 @@ impl ModelRouteSource for IamModelRouteSource {
     async fn routes(&self, key: ScopeKey) -> Result<ScopeRoutes, SourceError> {
         let req = service_request(pb::GetScopeModelRoutesRequest { scope_prn: key.prn() }, self.bearer().await?);
         let resp = self.client.clone().get_scope_model_routes(req).await.map_err(|status| status_error(&status))?;
-        routes_from_response(key, resp.into_inner())
+        routes_from_response(key, resp.into_inner(), &self.unknown_api_support)
     }
 }
 
@@ -242,8 +261,9 @@ fn time_of(t: Option<&prost_types::Timestamp>) -> Result<DateTime<Utc>, SourceEr
 /// The routes of `GetScopeModelRoutes` for `key`. A wrong shape, an owner that the caller cannot
 /// see, or a name or credential id that occurs twice is a [`SourceError::Decode`]; the text names
 /// the field, never a value. A model with no usable credential is left out alone, so one bad row
-/// does not stop the scope. IAM runs `resolve` first, so that must not occur.
-pub(crate) fn routes_from_response(key: ScopeKey, r: pb::GetScopeModelRoutesResponse) -> Result<ScopeRoutes, SourceError> {
+/// does not stop the scope. IAM runs `resolve` first, so that must not occur. A model with an
+/// unknown `api_support` value is also left out alone (D12), with one warning in `unknown`.
+pub(crate) fn routes_from_response(key: ScopeKey, r: pb::GetScopeModelRoutesResponse, unknown: &UnknownApiSupport) -> Result<ScopeRoutes, SourceError> {
     let mut visible = Visible::new(key);
     let mut credentials = HashMap::with_capacity(r.credentials.len());
     let mut sealed = HashMap::new();
@@ -261,7 +281,8 @@ pub(crate) fn routes_from_response(key: ScopeKey, r: pb::GetScopeModelRoutesResp
     let mut names = HashSet::with_capacity(r.models.len());
     let mut models = std::collections::BTreeMap::new();
     for m in r.models {
-        let model = RouteModel {
+        let wire_api_support = api_support_from_wire(m.api_support);
+        let mut model = RouteModel {
             id: uuid(&m.id, "a model id")?,
             owner: visible.owner(&m.scope_prn)?,
             name: m.name,
@@ -277,6 +298,17 @@ pub(crate) fn routes_from_response(key: ScopeKey, r: pb::GetScopeModelRoutesResp
         if !names.insert(model.name.clone()) {
             return Err(decode("a model name occurs twice"));
         }
+        model.api_support = match wire_api_support {
+            WireApiSupport::NotStored => None,
+            WireApiSupport::Value(value) => Some(value),
+            WireApiSupport::Unknown(n) => {
+                if unknown.record(model.id) {
+                    tracing::warn!(model = %model.name, value = n, "the model has an unknown api_support value; the gateway does not route it");
+                }
+                continue;
+            }
+        };
+        unknown.forget(model.id);
         match credentials.get(&model.credential_id) {
             Some(credential) if credential.owner == model.owner => {
                 let credential = Arc::clone(credential);
@@ -355,7 +387,7 @@ mod tests {
     }
 
     fn assert_decode(caller: CallerScope, r: pb::GetScopeModelRoutesResponse, what: &str) {
-        let got = routes_from_response(key(caller), r);
+        let got = routes_from_response(key(caller), r, &UnknownApiSupport::default());
         assert!(matches!(got, Err(SourceError::Decode(_))), "{what}: {got:?}");
     }
 
@@ -366,7 +398,7 @@ mod tests {
             (CallerScope::Team(TEAM), vec![org_scope(), team_scope(TEAM)]),
             (CallerScope::Project(PROJECT), vec![org_scope(), team_scope(TEAM), project_scope(PROJECT)]),
         ] {
-            let got = routes_from_response(key(caller), answer(&owners)).expect("visible owners");
+            let got = routes_from_response(key(caller), answer(&owners), &UnknownApiSupport::default()).expect("visible owners");
             assert_eq!(got.models.len(), owners.len(), "{caller:?}");
             assert_eq!(got.sealed.len(), owners.len(), "{caller:?}");
         }
@@ -432,7 +464,7 @@ mod tests {
         // No credential 999. Credential 101 belongs to the team, not to the org.
         r.models.push(model(300, org_scope(), "missing", 999));
         r.models.push(model(301, org_scope(), "foreign", 101));
-        let got = routes_from_response(key(CallerScope::Team(TEAM)), r).expect("the other models stay");
+        let got = routes_from_response(key(CallerScope::Team(TEAM)), r, &UnknownApiSupport::default()).expect("the other models stay");
         assert_eq!(got.models.keys().collect::<Vec<_>>(), ["m0", "m1"]);
         let text = logs.text();
         for id in [300u128, 301] {

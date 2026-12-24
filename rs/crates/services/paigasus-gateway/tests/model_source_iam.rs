@@ -10,7 +10,7 @@ use paigasus_gateway::adapters::model_source::iam::{IamModelRouteSource, MODEL_R
 use paigasus_gateway::application::model_routes::{ModelRouteCache, ModelRouteSettings, NoopObserver};
 use paigasus_gateway::domain::limits::SystemClock;
 use paigasus_gateway::domain::model_routes::{CredentialSource, ModelRouteSource, ScopeKey, SourceError};
-use paigasus_iam_core::model_registry::{CallerScope, ModelProvider, OwnerScope, Prices, RecordState, parse_price};
+use paigasus_iam_core::model_registry::{ApiSupport, CallerScope, ModelProvider, OwnerScope, Prices, RecordState, parse_price};
 use paigasus_proto::paigasus::iam::v1 as pb;
 use support::model_iam::{FakeModelIam, RoutesBuilder, org_prn, project_prn, team_prn};
 use tonic::Status;
@@ -345,4 +345,120 @@ async fn a_failing_credential_read_keeps_the_kind() {
     iam.fail_with(Status::unimplemented("unknown method"));
     let got = source.credential(org_key(), id(1)).await;
     assert!(matches!(got, Err(SourceError::Unsupported)), "{got:?}");
+}
+
+// ---- SMA-1029: the decode of `RouteModel.api_support` (D12) ------------------------------------
+
+/// The warning of a model with an unknown `api_support` value.
+const UNKNOWN_API_SUPPORT: &str = "the model has an unknown api_support value; the gateway does not route it";
+
+/// The org has `good` and `odd` on one `openai` credential.
+fn two_models() -> RoutesBuilder {
+    let mut r = RoutesBuilder::new(org());
+    r.credential_raw(id(1), OwnerScope::Org, ModelProvider::OpenAi, None, 1, Some(vec![1]));
+    r.model(OwnerScope::Org, "good", "vendor-good", id(1));
+    r.model(OwnerScope::Org, "odd", "vendor-odd", id(1));
+    r
+}
+
+/// The org answer of [`two_models`], with the wire value `raw` on the model `odd`.
+fn answer_with_odd(raw: i32) -> pb::GetScopeModelRoutesResponse {
+    let mut answer = two_models().answer(CallerScope::Org);
+    answer.models.iter_mut().find(|m| m.name == "odd").expect("odd").api_support = raw;
+    answer
+}
+
+async fn source_over(iam: &FakeModelIam) -> (IamModelRouteSource, tempfile::TempDir) {
+    let (dir, path) = credential_file("K");
+    (IamModelRouteSource::new(iam.channel(), &path), dir)
+}
+
+#[tokio::test]
+async fn a_known_api_support_decodes_to_the_value() {
+    let iam = FakeModelIam::start().await;
+    let (source, _dir) = source_over(&iam).await;
+    for value in [ApiSupport::ChatCompletions, ApiSupport::Responses, ApiSupport::Both] {
+        let mut r = two_models();
+        let good = r.set.models[0].id;
+        r.api_support(good, value);
+        iam.set_routes(org(), r);
+        let routes = source.routes(org_key()).await.expect("routes");
+        assert_eq!(routes.models["good"].model.api_support, Some(value));
+    }
+}
+
+#[tokio::test]
+async fn an_unspecified_api_support_decodes_as_not_stored() {
+    let iam = FakeModelIam::start().await;
+    iam.set_answer(org_prn(org()), answer_with_odd(pb::ModelApiSupport::Unspecified as i32));
+    let (source, _dir) = source_over(&iam).await;
+    let routes = source.routes(org_key()).await.expect("routes");
+    assert_eq!(routes.models["odd"].model.api_support, None);
+}
+
+#[tokio::test]
+async fn an_old_iam_answer_with_every_value_unspecified_decodes() {
+    let iam = FakeModelIam::start().await;
+    let answer = records().answer(CallerScope::Project(id(60)));
+    assert!(answer.models.iter().all(|m| m.api_support == 0));
+    iam.set_answer(project_prn(org(), id(60)), answer);
+    let (source, _dir) = source_over(&iam).await;
+    let routes = source.routes(key(CallerScope::Project(id(60)))).await.expect("routes");
+    assert_eq!(routes.models.keys().collect::<Vec<_>>(), ["fast", "slow"]);
+    assert!(routes.models.values().all(|r| r.model.api_support.is_none()));
+}
+
+#[tokio::test]
+async fn an_unknown_api_support_skips_the_model() {
+    let iam = FakeModelIam::start().await;
+    iam.set_answer(org_prn(org()), answer_with_odd(99));
+    let (source, _dir) = source_over(&iam).await;
+    let routes = source.routes(org_key()).await.expect("the other models stay");
+    assert_eq!(routes.models.keys().collect::<Vec<_>>(), ["good"]);
+}
+
+#[tokio::test]
+async fn an_anthropic_route_model_with_unspecified_is_valid() {
+    let iam = FakeModelIam::start().await;
+    let mut r = RoutesBuilder::new(org());
+    r.credential_raw(id(1), OwnerScope::Org, ModelProvider::Anthropic, None, 1, Some(vec![1]));
+    r.model(OwnerScope::Org, "claude", "vendor-claude", id(1));
+    iam.set_routes(org(), r);
+    let (source, _dir) = source_over(&iam).await;
+    let routes = source.routes(org_key()).await.expect("routes");
+    assert_eq!(routes.models["claude"].model.api_support, None);
+}
+
+/// The org model is in the answer of every scope of the org. It gets one warning, also when
+/// another scope answers without it, until an answer decodes it.
+#[tokio::test]
+async fn an_unknown_api_support_warns_once_until_it_decodes_again() {
+    let iam = FakeModelIam::start().await;
+    let (source, _dir) = source_over(&iam).await;
+    let team = key(CallerScope::Team(id(50)));
+    let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::WARN);
+    let warnings = || logs.text().matches(UNKNOWN_API_SUPPORT).count();
+
+    iam.set_answer(org_prn(org()), answer_with_odd(99));
+    iam.set_answer(team_prn(org(), id(50)), answer_with_odd(99));
+    source.routes(org_key()).await.expect("routes");
+    source.routes(org_key()).await.expect("routes");
+    source.routes(team).await.expect("routes");
+    assert_eq!(warnings(), 1, "{}", logs.text());
+    let text = logs.text();
+    let line = text.lines().find(|l| l.contains(UNKNOWN_API_SUPPORT)).expect("the warning");
+    assert!(line.contains("WARN") && line.contains("model=odd") && line.contains("value=99"), "{line}");
+
+    // An answer of another scope that does not hold the model keeps the memory of it.
+    iam.set_answer(team_prn(org(), id(50)), pb::GetScopeModelRoutesResponse::default());
+    source.routes(team).await.expect("routes");
+    source.routes(org_key()).await.expect("routes");
+    assert_eq!(warnings(), 1, "{}", logs.text());
+
+    iam.set_answer(org_prn(org()), answer_with_odd(pb::ModelApiSupport::Both as i32));
+    source.routes(org_key()).await.expect("routes");
+    iam.set_answer(org_prn(org()), answer_with_odd(99));
+    source.routes(org_key()).await.expect("routes");
+    source.routes(org_key()).await.expect("routes");
+    assert_eq!(warnings(), 2, "{}", logs.text());
 }
