@@ -15,7 +15,7 @@ use paigasus_agent_host_core::run::{RunUsage, replace_nul};
 use paigasus_helikon::core::{AgentError, FinishReason, ModelError, RunError, RunResult, StopReason, TokenUsage};
 
 use super::call_recorder::LastCall;
-use crate::application::worker::ports::{FlushEnd, RunEnd};
+use crate::application::worker::ports::{FaultScope, FlushEnd, RunEnd};
 
 /// The error text of a run that stopped at the context window (O1).
 pub const CONTEXT_WINDOW_STOP: &str = "the model stopped at the context window: the input and the output of the last model call fill the window";
@@ -224,8 +224,8 @@ pub struct GatewayBackOff {
     pub retry_after_ms: u64,
 }
 
-fn host_fault(error: String, retry_after: Option<Duration>) -> RunEnd {
-    RunEnd::HostFault { error, retry_after }
+fn host_fault(error: String, retry_after: Option<Duration>, scope: FaultScope) -> RunEnd {
+    RunEnd::HostFault { error, retry_after, scope }
 }
 
 /// The text of a host fault: the fixed head, then `: {message}` when the error has a message.
@@ -243,34 +243,46 @@ fn model_error(e: ModelError, text: String) -> RunEnd {
         ModelError::Refused { .. } => deterministic(text, false),
         ModelError::Rejected { status, error_type, message } => match status {
             // The gateway refuses the credential of the agent host. A retry cannot help until an
-            // operator acts, so the attempt goes back to the event.
+            // operator acts, so the attempt goes back to the event. Spec D16: a 401 is about the
+            // key of the host, so it is host-wide. A 403 can be about the vendor key of one model,
+            // and `Rejected` holds no gateway code, so the status alone makes it model-scoped.
             401 | 403 => {
                 let head = if error_type.is_empty() {
                     format!("the gateway rejected the agent host credential (status {status})")
                 } else {
                     format!("the gateway rejected the agent host credential (status {status}, {error_type})")
                 };
-                host_fault(host_fault_text(&head, Some(message.as_str()).filter(|m| !m.is_empty())), None)
+                let scope = if status == 401 { FaultScope::Host } else { FaultScope::Model };
+                host_fault(host_fault_text(&head, Some(message.as_str()).filter(|m| !m.is_empty())), None, scope)
             }
+            // Spec D16: a 404 names one model (or a route that is off for the model), so it is
+            // model-scoped.
             404 => {
                 let head = if error_type.is_empty() {
                     "the gateway route is off, or the gateway does not know the model (status 404)".to_owned()
                 } else {
                     format!("the gateway route is off, or the gateway does not know the model (status 404, {error_type})")
                 };
-                host_fault(host_fault_text(&head, Some(message.as_str()).filter(|m| !m.is_empty())), None)
+                host_fault(host_fault_text(&head, Some(message.as_str()).filter(|m| !m.is_empty())), None, FaultScope::Model)
             }
             // The request is wrong. The same request fails again.
             400 | 413 => deterministic(text, false),
             _ => transient(text, None),
         },
-        ModelError::RateLimited { retry_after_ms } => host_fault(host_fault_text("the gateway rate limit or budget refused the call", None), retry_after_ms.map(Duration::from_millis)),
-        ModelError::Unavailable => host_fault(host_fault_text("the gateway link failed", None), None),
-        ModelError::Transport(m) => host_fault(host_fault_text("the gateway link failed", Some(m.as_str()).filter(|m| !m.is_empty())), None),
+        // Spec D16: the rate limit and the budget apply to the caller, and a failed link or a 5xx
+        // has no status or code. These are host-wide.
+        ModelError::RateLimited { retry_after_ms } => host_fault(
+            host_fault_text("the gateway rate limit or budget refused the call", None),
+            retry_after_ms.map(Duration::from_millis),
+            FaultScope::Host,
+        ),
+        ModelError::Unavailable => host_fault(host_fault_text("the gateway link failed", None), None, FaultScope::Host),
+        ModelError::Transport(m) => host_fault(host_fault_text("the gateway link failed", Some(m.as_str()).filter(|m| !m.is_empty())), None, FaultScope::Host),
         ModelError::Other(e) => match e.downcast_ref::<GatewayBackOff>() {
             Some(back_off) => host_fault(
                 host_fault_text("the gateway rate limit or budget refused the call", None),
                 Some(Duration::from_millis(back_off.retry_after_ms)),
+                FaultScope::Host,
             ),
             None => transient(text, None),
         },
@@ -294,7 +306,7 @@ mod tests {
     use super::{CONTENT_FILTER_STOP, CONTEXT_WINDOW_STOP, GatewayBackOff, fills_window, last_call_usage, run_usage, window_stop};
     use crate::adapters::helikon::call_recorder::{CallRecorder, LastCall};
     use crate::adapters::helikon::model_registry::SharedModel;
-    use crate::application::worker::ports::{FlushEnd, RunEnd};
+    use crate::application::worker::ports::{FaultScope, FlushEnd, RunEnd};
 
     /// `classify` with no record of the last call: the usage alone decides the window rule.
     fn classify(result: Result<RunResult, RunError>, context_window: Option<u32>) -> RunEnd {
@@ -423,11 +435,59 @@ mod tests {
     #[test]
     fn a_credential_rejection_says_so() {
         match classify(Err(agent_model(rejected(401))), None) {
-            RunEnd::HostFault { error, retry_after: None } => {
+            RunEnd::HostFault {
+                error,
+                retry_after: None,
+                scope: FaultScope::Host,
+            } => {
                 assert!(error.starts_with("the gateway rejected the agent host credential (status 401, e)"), "{error}");
                 assert!(error.ends_with(": m"), "{error}");
             }
             other => panic!("expected a host fault, got {other:?}"),
+        }
+    }
+
+    /// The breaker scope of a host fault (spec D16), or `None` for any other end.
+    fn scope(end: &RunEnd) -> Option<FaultScope> {
+        match end {
+            RunEnd::HostFault { scope, .. } => Some(*scope),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_401_host_fault_is_host_wide() {
+        let end = classify(Err(agent_model(rejected(401))), None);
+        assert_eq!(scope(&end), Some(FaultScope::Host), "{end:?}");
+    }
+
+    #[test]
+    fn a_403_and_a_404_host_fault_are_model_scoped() {
+        for status in [403, 404] {
+            for error_type in ["permission_error", "not_found_error", "invalid_request_error"] {
+                let rejected = ModelError::Rejected {
+                    status,
+                    error_type: error_type.into(),
+                    message: "m".into(),
+                };
+                let end = classify(Err(agent_model(rejected)), None);
+                assert_eq!(scope(&end), Some(FaultScope::Model), "{status} {error_type}: {end:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_link_and_limit_host_faults_are_host_wide() {
+        let cases = [
+            ModelError::RateLimited { retry_after_ms: Some(60_000) },
+            ModelError::Other(anyhow::Error::new(GatewayBackOff { retry_after_ms: 60_000 })),
+            ModelError::Unavailable,
+            ModelError::Transport("x".into()),
+        ];
+        for e in cases {
+            let shown = format!("{e:?}");
+            let end = classify(Err(agent_model(e)), None);
+            assert_eq!(scope(&end), Some(FaultScope::Host), "{shown}: {end:?}");
         }
     }
 

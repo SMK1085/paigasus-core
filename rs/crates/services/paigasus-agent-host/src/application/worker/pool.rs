@@ -189,7 +189,7 @@ mod tests {
     use crate::adapters::helikon::session::compacted_row;
     use crate::application::lease_keeper::KeeperTiming;
     use crate::application::worker::breaker::HostFaultSettings;
-    use crate::application::worker::ports::{RunEnd, RunLimits, SummaryEnd};
+    use crate::application::worker::ports::{FaultScope, RunEnd, RunLimits, SummaryEnd};
     use crate::application::worker::run::{RunWorker, WorkerPorts, WorkerSettings};
     use crate::application::worker::test_fakes::{
         FakeCapabilities, FakeClaims, FakeCommitter, FakeLeases, FakeResolver, FakeRunner, FakeScreen, FakeSessionReader, FakeSummarizer, TestMemoryStore, counter, empty_tail, gauge, resolved_agent,
@@ -385,6 +385,7 @@ mod tests {
         RunEnd::HostFault {
             error: "link down".into(),
             retry_after: None,
+            scope: FaultScope::Host,
         }
     }
 

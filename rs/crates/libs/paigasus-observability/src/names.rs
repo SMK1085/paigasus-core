@@ -256,6 +256,9 @@ pub const AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL: &str = "agent_host_commit_out
 pub const AGENT_HOST_WORKER_RESTARTS_TOTAL: &str = "agent_host_worker_restarts_total";
 /// A gauge: 1 while the worker pool pauses after host faults in a row, else 0. No label.
 pub const AGENT_HOST_WORKER_HOST_FAULT_PAUSED: &str = "agent_host_worker_host_fault_paused";
+/// A gauge: the number of models whose runs pause after model-scoped host faults in a row (spec
+/// D16). No label: a model name is org data. Primed at 0.
+pub const AGENT_HOST_WORKER_MODELS_PAUSED: &str = "agent_host_worker_models_paused";
 /// The age in seconds of the oldest due pending event (`status = 'pending'`, `not_before <= now()`)
 /// of every inbox of an active agent with a model this binary has, on the database clock, or 0 when there is
 /// none. The base time is `GREATEST(received_at, not_before)`: the age is the time since the event
@@ -995,6 +998,7 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL,
     AGENT_HOST_WORKER_RESTARTS_TOTAL,
     AGENT_HOST_WORKER_HOST_FAULT_PAUSED,
+    AGENT_HOST_WORKER_MODELS_PAUSED,
     AGENT_HOST_INBOX_LAG_SECONDS,
     AGENT_HOST_INBOX_PENDING_EVENTS,
     AGENT_HOST_ARCHIVED_PENDING_EVENTS,
@@ -1264,6 +1268,7 @@ mod tests {
             AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL,
             AGENT_HOST_WORKER_RESTARTS_TOTAL,
             AGENT_HOST_WORKER_HOST_FAULT_PAUSED,
+            AGENT_HOST_WORKER_MODELS_PAUSED,
             AGENT_HOST_INBOX_LAG_SECONDS,
             AGENT_HOST_INBOX_PENDING_EVENTS,
             AGENT_HOST_ARCHIVED_PENDING_EVENTS,

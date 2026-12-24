@@ -147,7 +147,8 @@ timestamp is older than the staleness threshold. The stale alert then fires afte
 | `agent_host_commit_memory_conflicts_total` | counter | none | Run commits that the memory store refused with a version conflict. |
 | `agent_host_commit_outcome_unknown_total` | counter | none | Commits whose COMMIT statement failed, so the outcome is unknown. |
 | `agent_host_worker_restarts_total` | counter | none | Restarts of a worker of the pool. |
-| `agent_host_worker_host_fault_paused` | gauge | none | 1 while the worker pool pauses after host faults, else 0. |
+| `agent_host_worker_host_fault_paused` | gauge | none | 1 while the worker pool pauses after host-wide host faults, else 0. |
+| `agent_host_worker_models_paused` | gauge | none | The number of models whose runs pause after host faults (a gateway 403 or 404 for that model). |
 | `agent_host_memory_s3_skipped_objects_total` | counter | `reason` | Memory objects that a read skipped or refused. |
 | `agent_host_memory_s3_partial_applies_total` | counter | none | S3 memory change sets that the store applied in part. |
 | `agent_host_memory_refusals_total` | counter | `kind` | Memory tool commands that the host refused. |
@@ -365,6 +366,7 @@ fills faster than the workers drain it.
 
 - Every worker is busy with long runs, or the pool is too small.
 - The worker pool pauses after host faults (`agent_host_worker_host_fault_paused` is 1).
+- The runs of one model pause after model-scoped host faults (`agent_host_worker_models_paused` is more than 0). The log line `the runs of one model pause after host faults in a row` names the model.
 - A lease is held by a pod that is stuck. The lease expires after `lease.ttl_secs`.
 - The model provider or the gateway is slow, so runs are long.
 
@@ -389,6 +391,7 @@ log line `the model catalog changed` lists them.
 max by (job) (agent_host_inbox_lag_seconds)
 agent_host_inbox_pending_events
 max(agent_host_worker_host_fault_paused)
+max(agent_host_worker_models_paused)
 sum by (class) (rate(agent_host_runs_total[5m]))
 ```
 

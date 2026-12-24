@@ -146,12 +146,22 @@ pub enum RunEnd {
         retry_after: Option<Duration>,
     },
     /// The fault is in the host or the gateway link, not in the event. The worker backs off and
-    /// gives the attempt back.
+    /// gives the attempt back. `scope` says which breaker key counts the fault (spec D16).
     HostFault {
         error: String,
         retry_after: Option<Duration>,
+        scope: FaultScope,
     },
     Cancelled,
+}
+
+/// Which part of the host a host fault stops (spec D16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FaultScope {
+    /// The whole worker pool: the gateway key of the host, the gateway link or a host resource.
+    Host,
+    /// Only the runs of the model of the agent: a gateway 403 or 404 for that model.
+    Model,
 }
 
 /// The end of a run and the session events of the run, in their stored form. The worker writes
