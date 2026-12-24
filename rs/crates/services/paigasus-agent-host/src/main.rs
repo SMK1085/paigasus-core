@@ -970,7 +970,7 @@ async fn boot(
                 },
             );
             let admin = match &catalog {
-                Some(catalog) => admin.with_catalog(Arc::clone(catalog)),
+                Some(catalog) => admin.with_catalog(catalog.clone()),
                 None => admin,
             };
             // SMA-919: the egress domains of an agent must be inside `[egress].allow_domains`.

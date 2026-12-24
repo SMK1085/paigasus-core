@@ -9,6 +9,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use paigasus_iam_core::model_registry::ApiSupport;
 use serde_json::{Map, Value, json};
 
 use crate::adapters::http::error::ApiError;
@@ -62,6 +63,12 @@ impl AgentApiError {
                 "model-provider-unsupported",
                 "the host does not support the provider of the model",
                 vec![("provider", provider.clone())],
+            ),
+            AdminError::ModelApiUnsupported { model } => (
+                StatusCode::BAD_REQUEST,
+                "model-api-unsupported",
+                "the model supports only the Responses API, and agents use Chat Completions",
+                vec![("model", model.clone()), ("api_support", ApiSupport::Responses.as_str().to_owned())],
             ),
             AdminError::ModelRegistryUnavailable => (StatusCode::SERVICE_UNAVAILABLE, "model-registry-unavailable", "the model list is not available", Vec::new()),
             AdminError::UnknownTool(tool) => (StatusCode::BAD_REQUEST, "unknown-tool", "the host does not have the tool", vec![("tool", tool.clone())]),
@@ -172,6 +179,7 @@ mod tests {
             (AdminError::UnknownTool("t".to_owned()), ErrorReason::UnknownTool),
             (AdminError::ModelProviderUnsupported("p".to_owned()), ErrorReason::ModelProviderUnsupported),
             (AdminError::ModelRegistryUnavailable, ErrorReason::ModelRegistryUnavailable),
+            (AdminError::ModelApiUnsupported { model: "m".to_owned() }, ErrorReason::ModelApiUnsupported),
             (AdminError::InvalidField("name"), ErrorReason::InvalidAgentField),
             (AdminError::GatewayOrgTaken, ErrorReason::GatewayOrgTaken),
             (AdminError::InvalidPagination, ErrorReason::InvalidPagination),
@@ -223,6 +231,10 @@ mod tests {
         let (status, code, _, metadata) = AgentApiError(AdminError::ModelProviderUnsupported("acme".to_owned())).parts();
         assert_eq!((status, code), (StatusCode::BAD_REQUEST, "model-provider-unsupported"));
         assert_eq!(metadata, vec![("provider", "acme".to_owned())]);
+        let (status, code, message, metadata) = AgentApiError(AdminError::ModelApiUnsupported { model: "reasoner".to_owned() }).parts();
+        assert_eq!((status, code), (StatusCode::BAD_REQUEST, "model-api-unsupported"));
+        assert_eq!(message, "the model supports only the Responses API, and agents use Chat Completions");
+        assert_eq!(metadata, vec![("model", "reasoner".to_owned()), ("api_support", "responses".to_owned())]);
         let (status, code, _, metadata) = AgentApiError(AdminError::ModelRegistryUnavailable).parts();
         assert_eq!((status, code), (StatusCode::SERVICE_UNAVAILABLE, "model-registry-unavailable"));
         assert!(metadata.is_empty());
