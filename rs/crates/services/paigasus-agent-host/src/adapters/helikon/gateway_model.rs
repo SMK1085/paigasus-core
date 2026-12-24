@@ -387,7 +387,9 @@ impl GatewayProbe {
                         ProbeOutcome::CredentialRejected(status)
                     }
                     404 => {
-                        tracing::warn!("the gateway probe failed: the route is off or missing; set [messages] enabled = true on the gateway");
+                        tracing::warn!(
+                            "the gateway probe failed: the route is off or missing; agents on anthropic models need [messages] enabled = true on the gateway; agents on openai and openai_compatible models use /v1/chat/completions, which is always mounted"
+                        );
                         ProbeOutcome::RouteMissing
                     }
                     _ => {
@@ -942,5 +944,19 @@ mod tests {
         drop(closed);
         assert_eq!(probe(&closed_url).run().await, ProbeOutcome::Unreachable);
         assert!(!logs.text().contains(KEY));
+    }
+
+    #[tokio::test]
+    async fn the_probe_404_says_which_agents_need_the_messages_route() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        let (url, _seen) = fake(StatusCode::NOT_FOUND).await;
+        assert_eq!(probe(&url).run().await, ProbeOutcome::RouteMissing);
+        let text = logs.text();
+        assert!(
+            text.contains(
+                "the gateway probe failed: the route is off or missing; agents on anthropic models need [messages] enabled = true on the gateway; agents on openai and openai_compatible models use /v1/chat/completions, which is always mounted"
+            ),
+            "{text}"
+        );
     }
 }
