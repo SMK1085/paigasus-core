@@ -11,14 +11,17 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use futures::StreamExt;
+
 use paigasus_agent_host::adapters::agents::PgAgentResolver;
 use paigasus_agent_host::adapters::helikon::capabilities::HelikonCapabilities;
-use paigasus_agent_host::adapters::helikon::gateway_model::ProbeOutcome;
+use paigasus_agent_host::adapters::helikon::gateway_model::{ProbeOutcome, build_snapshot, gateway_client, read_key};
 use paigasus_agent_host::adapters::helikon::memory_tool::run_nonce;
 use paigasus_agent_host::adapters::helikon::model_registry::ModelRegistry;
 use paigasus_agent_host::adapters::helikon::runner::HelikonAgentRunner;
 use paigasus_agent_host::adapters::helikon::session::compacted_row;
 use paigasus_agent_host::adapters::helikon::summarizer::HelikonSummarizer;
+use paigasus_agent_host::adapters::iam::{AvailableModel, AvailableProvider};
 use paigasus_agent_host::adapters::persistence::lease_store::PgLeaseStore;
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use paigasus_agent_host::adapters::persistence::session_reader::PgSessionReader;
@@ -26,6 +29,7 @@ use paigasus_agent_host::application::lease_keeper::KeeperTiming;
 use paigasus_agent_host::application::worker::breaker::HostFaultSettings;
 use paigasus_agent_host::application::worker::ports::RunLimits;
 use paigasus_agent_host::application::worker::run::{LeaseEnd, RunWorker, WorkerPorts, WorkerSettings};
+use paigasus_agent_host::config::GatewayConfig;
 use paigasus_agent_host_core::claim::ClaimConfig;
 use paigasus_agent_host_core::fault::NoFaults;
 use paigasus_agent_host_core::ids::InboxId;
@@ -33,6 +37,8 @@ use paigasus_agent_host_core::memory::MemoryCaps;
 use paigasus_agent_host_core::ports::LeaseRepository;
 use paigasus_agent_host_core::retry::RetryPolicy;
 use paigasus_agent_host_core::screen::AllowAll;
+use paigasus_helikon::core::{Model, ModelRequest};
+use paigasus_iam_core::model_registry::ApiSupport;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use serde_json::json;
 use support::commit::committer;
@@ -508,6 +514,49 @@ async fn a_redirect_is_not_followed_and_is_a_host_fault() {
     // A transport error is retried inside the run: 3 requests to the fake gateway.
     let _ = class_case(vec![reply], host_fault_want(3)).await;
     assert_eq!(accepted.load(Ordering::SeqCst), 0, "the agent host followed the redirect");
+}
+
+/// The same rule for the OpenAI provider (SMA-996): it must send with the gateway client, not with
+/// a default client of its own. The catalog does not serve `openai` yet, so the test builds the
+/// snapshot itself.
+#[tokio::test]
+async fn an_openai_model_does_not_follow_a_redirect() {
+    let (second, accepted) = counting_listener().await;
+    let fake = FakeGateway::start(vec![Reply::Redirect {
+        location: format!("http://{second}/v1/chat/completions"),
+    }])
+    .await;
+    let dir = tempfile::tempdir().expect("temp dir");
+    let key_file = dir.path().join("gateway.key");
+    std::fs::write(&key_file, KEY).expect("write the key file");
+    let gateway = GatewayConfig {
+        base_url: format!("http://{}", fake.addr),
+        api_key_file: key_file.to_str().expect("utf-8 path").to_owned(),
+        ca_file: None,
+        connect_timeout_ms: 1000,
+        read_timeout_ms: 1000,
+    };
+    let key = read_key(&gateway.api_key_file).expect("read the key");
+    let client = gateway_client(&gateway).expect("build the client");
+    let listed = AvailableModel {
+        name: "gpt".to_owned(),
+        provider: AvailableProvider::OpenAi,
+        max_output_tokens: 800,
+        context_window_tokens: 200_000,
+        api_support: Some(ApiSupport::Both),
+    };
+    let models = build_snapshot(&gateway, &key, &client, &[listed]);
+    // A client that follows the redirect waits on the second listener, which answers nothing. The
+    // time limit keeps that case a failure and not a hang.
+    let run = async {
+        if let Ok(mut answer) = models["gpt"].0.invoke(ModelRequest::default(), CancellationToken::new()).await {
+            while answer.next().await.is_some() {}
+        }
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(10), run).await;
+    assert_eq!(accepted.load(Ordering::SeqCst), 0, "the agent host followed the redirect");
+    assert!(ended.is_ok(), "the call did not end");
+    assert!(!fake.requests().is_empty(), "the call did not reach the fake gateway");
 }
 
 #[tokio::test]

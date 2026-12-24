@@ -87,7 +87,8 @@ pub struct FakeGateway {
 
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 impl FakeGateway {
-    /// `POST /v1/messages` answers the replies in order and repeats the last one.
+    /// `POST /v1/messages` and `POST /v1/chat/completions` answer the replies in order and repeat the
+    /// last one.
     /// `GET /v1/models` records its headers and answers 200 with `models.body.json`.
     pub async fn start(replies: Vec<Reply>) -> FakeGateway {
         Self::start_with_models(replies, ModelsReply::Ok).await
@@ -104,6 +105,7 @@ impl FakeGateway {
         });
         let app = Router::new()
             .route("/v1/messages", post(messages))
+            .route("/v1/chat/completions", post(messages))
             .route("/v1/models", get(models_route))
             .route("/v1/agent-tool-calls/screen", get(screen_health))
             .with_state(inner.clone());
