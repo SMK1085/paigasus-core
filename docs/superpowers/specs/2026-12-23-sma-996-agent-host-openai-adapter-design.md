@@ -143,7 +143,7 @@ It is absent for an `anthropic` model.
 
 ### 5.2 IAM
 
-- Migration `m0025`: add a nullable `api_support` column (text, with a `CHECK` on the three
+- Migration `m0026`: add a nullable `api_support` column (text, with a `CHECK` on the three
   values) to the model table. No backfill: NULL means `BOTH` (D3).
 - `PutModel`, gRPC and HTTP (`adapters/http/dto.rs`, `PutModelBody` gets `Option<…>`):
   - Absent (D13): on an update keep the stored value; on a create store NULL.

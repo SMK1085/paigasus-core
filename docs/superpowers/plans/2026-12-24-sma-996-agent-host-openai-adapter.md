@@ -206,7 +206,7 @@ Paths relative to the worktree root. `IAM` = `rs/crates/services/paigasus-iam`, 
 ### Task 1.4: IAM storage
 
 **Files:**
-- Create: `IAM/src/adapters/persistence/migration/m0025_model_api_support.rs`
+- Create: `IAM/src/adapters/persistence/migration/m0026_model_api_support.rs`
 - Modify: `IAM/src/adapters/persistence/migration/mod.rs` (the `mod` line and the `Box::new` entry), `IAM/src/adapters/persistence/entities/model.rs`, `IAM/src/adapters/persistence/pg_model_registry.rs` (`MODEL_COLS`, `to_model`, `models_by_owner_sql`, `models`, `upsert_model_in`, `route_set`), `CORE/ports.rs` (`ModelRow`, new `ModelView`, `ModelRegistryRepository::models`), `CORE/mod.rs` (`RouteModel`), `IAM/src/application/fakes.rs` (`InMemoryModelRegistry`)
 - Modify (compile fixes): every core `ModelRow` / `RouteModel` literal the compiler names, including `GW/src/adapters/model_source/iam.rs:171`, `GW/src/application/model_routes/select.rs:153`, `GW/src/application/model_routes/secrets.rs:303`, `GW/tests/support/model_iam.rs:286`, `GW/tests/models_list.rs:52`, `CORE/resolve.rs:124` (set `api_support: None`; Task 1.7 sets the gateway value).
 - Test: `IAM/tests/model_registry_pg.rs`
