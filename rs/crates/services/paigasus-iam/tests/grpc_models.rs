@@ -991,3 +991,32 @@ async fn an_openai_model_reads_its_value_in_all_four_reads() {
     assert_eq!(put_with_support(&env, "chat", &cred, Some(chat)).await.unwrap(), chat, "PutModel");
     assert_eq!(support_in_the_reads(&env, "chat").await, [chat; 4]);
 }
+
+/// Replaces the secret of credential `name` with a secret of `provider`.
+async fn change_provider(env: &Env, name: &str, provider: pb::ModelProvider) {
+    let request = pb::ReplaceModelCredentialSecretRequest {
+        scope_prn: env.org_prn.clone(),
+        name: name.into(),
+        secret: secret(SECRET),
+        provider: Some(provider as i32),
+        base_url: None,
+        clear_base_url: false,
+    };
+    env.client().replace_model_credential_secret(authed(request, &env.admin)).await.expect("the replace");
+}
+
+#[tokio::test]
+async fn a_provider_change_hides_and_shows_api_support_in_all_four_reads() {
+    use pb::ModelApiSupport as S;
+    let Some(env) = setup(true).await else { return };
+    let cred = credential_of(&env, "main", pb::ModelProvider::Openai).await;
+    let responses = S::Responses as i32;
+    assert_eq!(put_with_support(&env, "gpt", &cred, Some(responses)).await.unwrap(), responses);
+    assert_eq!(support_in_the_reads(&env, "gpt").await, [responses; 4]);
+
+    change_provider(&env, "main", pb::ModelProvider::Anthropic).await;
+    assert_eq!(support_in_the_reads(&env, "gpt").await, [S::Unspecified as i32; 4], "an Anthropic model has no value");
+
+    change_provider(&env, "main", pb::ModelProvider::Openai).await;
+    assert_eq!(support_in_the_reads(&env, "gpt").await, [responses; 4], "the stored value stays");
+}
