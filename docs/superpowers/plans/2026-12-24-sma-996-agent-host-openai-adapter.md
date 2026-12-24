@@ -279,6 +279,8 @@ Paths relative to the worktree root. `IAM` = `rs/crates/services/paigasus-iam`, 
 
 ### Task 1.7: The gateway reads `RouteModel.api_support` (D12)
 
+> Post-#716 amendment: #716 (SMA-1014) changed the gateway source. The wire mapping is `routes_from_response(key: ScopeKey, GetScopeModelRoutesResponse) -> ScopeRoutes` in `adapters/model_source/iam.rs` (near line 246; the `RouteModel` literal near 264); `RoutesBuilder` holds `set: RouteSet`, and the wire mapping is `model_pb()`. The answer carries no grants: an unknown value skips only the model, so name the test `an_unknown_api_support_skips_the_model` and set the unknown value with `FakeModelIam::set_answer`. The warn-once memory is shared across scopes behind a lock, and an answer for one scope must not clear the entries of another scope.
+
 > Pre-flight amendment (C6): the gateway source warns once per model for an unknown `api_support` value, until that model decodes again, like Task 3.3. Add the test `an_unknown_api_support_warns_once_until_it_decodes_again` for the gateway source.
 
 **Files:**
@@ -296,6 +298,8 @@ Paths relative to the worktree root. `IAM` = `rs/crates/services/paigasus-iam`, 
 - [ ] **Step 5: Commit** `feat(rs): decode the api_support of a gateway route`.
 
 ### Task 1.8: The gateway route check
+
+> Post-#716 amendment: `OrgRoutes` / `cache.org` are now `ScopeRoutes` / `cache.scope(key)`; the test fixtures are `route_set()` and `routes(caller)`. The new test `the_shared_iam_fixture_selects_as_before` uses `EndpointFamily::OpenAi`: change it with the endpoint split. The runbook error table is § 7.2 and the lookup outcomes are § 8.1 (not § 11.3). The `main.rs` metric description is near lines 463-466.
 
 **Files:**
 - Modify: `GW/src/application/model_routes/select.rs` (`EndpointFamily`, `OUTCOMES`, `select_route`, module doc lines 6-11), `GW/src/adapters/http/pipeline.rs:137-144` (family from `endpoint.upstream`), `GW/src/adapters/http/anthropic_passthrough.rs:90` (unchanged `Anthropic`), `GW/src/adapters/http/error.rs` (`GatewayError`, `parts`, `message`, `retryable`), `GW/src/adapters/http/anthropic_error.rs` (`anthropic_type`), `GW/src/main.rs:460-463` (counter description), `rs/crates/libs/paigasus-observability/src/names.rs:111-113` ("all six"), `docs/ops/RUNBOOK-model-credentials.md` (error table at about 281-300: one row for `model-api-unsupported`; § 11.3 the new outcome)
@@ -446,6 +450,8 @@ D11 / spec § 6: the OpenAI provider needs core 0.9.8; the lockfile holds 0.9.6.
 - [ ] **Step 4: Commit** `build(rs): move helikon-core to 0.9.8 for the openai provider`.
 
 ### Task 3.3: The D12 read of `AvailableModel.api_support`
+
+> Post-#716 amendment: the `client.rs` tests are near lines 875-950.
 
 **Files:**
 - Modify: `AH/Cargo.toml` (`paigasus-iam-core = { workspace = true }`), `AH/moon.yml` (`dependsOn: 'paigasus-iam-core-rs'` with the comment "`{ workspace = true }` in Cargo.toml, so this edge is hand-written"; the `upstreams` group already holds iam-core), `AH/src/adapters/iam/client.rs` (`AvailableModel` at 125, `IamClient` at 181, `list_available_models` at 273), `AH/tests/support/fake_iam.rs` (`set_available_model_rows`), `AH/tests/support/stub_iam.rs` (`available` at 94)
