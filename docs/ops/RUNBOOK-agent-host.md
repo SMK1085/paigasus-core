@@ -343,6 +343,7 @@ the rule test. The thresholds live only in that file.
 |---|---|---|---|
 | `AgentHostInboxOldestPendingAge` | lag above 300 s | 5m | warning |
 | `AgentHostInboxSamplerStale` | sampler timestamp older than 120 s | 2m | warning |
+| `AgentHostModelRunsPaused` | the runs of a model are paused (`agent_host_worker_models_paused` above 0) | 15m | warning |
 | `AgentHostDeadLetterGrowth` | a dead inbox event or a dead delivery in 15m | 0m | warning |
 | `AgentHostSchedulerLag` | scheduler lag above 120 s | 5m | warning |
 | `AgentHostSchedulerStale` | scheduler timestamp older than 300 s | 2m | warning |
@@ -470,6 +471,40 @@ SELECT count(*) FROM inbox_event WHERE status = 'pending';
 3. If the pool has no free connection, find the long statements with the SQL above, and end them.
 4. To tune the alert, change `120` or `for: 2m`. Keep the threshold above the interval plus the
    timeout.
+
+### AgentHostModelRunsPaused
+
+**Meaning.** The runs of one model or more have paused after model-scoped host faults for 15m. The
+expression is `max by (job) (max_over_time(agent_host_worker_models_paused[2m])) > 0`. The events
+of a paused model are not due. So `AgentHostInboxOldestPendingAge` does not count them. The
+`max_over_time` part bridges the short time between a pause and the probe run that starts the next
+pause.
+
+**Limit.** That time lasts until the events of the model are due again. After a pause, this is about
+`retry.base_delay_secs`. With the default of 30 s, the alert works. Above about 150 s, the alert is
+late. Above about 720 s, the gauge stays at 0 for more than 2m after each pause, and the alert
+cannot fire.
+
+**Likely causes:**
+
+- The gateway answers 403 for the model. For example, the key of the host has no grant for it.
+- The gateway answers 404 for the model. For example, an administrator removed or renamed it.
+
+**Confirm:**
+
+```promql
+max by (job, instance) (agent_host_worker_models_paused)
+sum by (class) (rate(agent_host_runs_total[5m]))
+```
+
+The log line `the runs of one model pause after host faults in a row` names the model.
+
+**Actions:**
+
+1. Read the model name in the log line.
+2. In IAM, check that the model exists and that the organization of the gateway key can use it.
+3. Correct the model or the grant. The next probe run then succeeds, and the pause ends.
+4. If you cannot correct the model, change the model of each agent that uses it.
 
 ### AgentHostDeadLetterGrowth
 
