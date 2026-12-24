@@ -220,7 +220,18 @@ describe('loadModels: the views', () => {
 
     env.iam.setHandlers(world());
     expect(rows(ok(await loadModels(deps(), ORG_SCOPE)).models).map((row) => row.apiSupport)).toEqual([null, null]);
-    expect(apiSupportName(ModelApiSupport.UNSPECIFIED)).toBeNull();
+    for (const provider of ['anthropic', 'unknown', null] as const) expect(apiSupportName(ModelApiSupport.UNSPECIFIED, provider)).toBeNull();
+  });
+
+  it.each(['openai', 'openai-compatible'] as const)('reads UNSPECIFIED on an %s model as both', (provider) => {
+    expect(apiSupportName(ModelApiSupport.UNSPECIFIED, provider)).toBe('both');
+  });
+
+  it('shows both for an OpenAI model when IAM sends UNSPECIFIED, as an older IAM does', async () => {
+    // No `apiSupport` field: the wire gives UNSPECIFIED.
+    const listModels = () => ({ models: [{ id: TEAM_MODEL, scopePrn: TEAM, name: 'gpt-main', credentialId: TEAM_KEY, vendorModel: 'vendor-b', state: ModelState.ACTIVE }] });
+    env.iam.setHandlers(world({ 'models.listModels': listModels }));
+    expect(rows(ok(await loadModels(deps(), TEAM_SCOPE)).models)[0]).toMatchObject({ id: TEAM_MODEL, apiSupport: 'both' });
   });
 
   it('gives the granted models of a team with their owner and the reason', async () => {

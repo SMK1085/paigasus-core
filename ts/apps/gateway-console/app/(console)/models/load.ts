@@ -67,11 +67,16 @@ function providerName(provider: ModelProvider): ProviderName {
   return 'unknown';
 }
 
-/** null for UNSPECIFIED, which IAM gives for an Anthropic model, and for a value that this build does not know. */
-export function apiSupportName(value: ModelApiSupport): ApiSupportName | null {
+/**
+ * UNSPECIFIED is "no value stored", and each reader applies the rule of its own provider: an
+ * OpenAI-family model supports both (an older IAM sends it), and another model has none. null also
+ * for a value that this build does not know.
+ */
+export function apiSupportName(value: ModelApiSupport, provider: ProviderName | null): ApiSupportName | null {
   if (value === ModelApiSupport.CHAT_COMPLETIONS) return 'chat_completions';
   if (value === ModelApiSupport.RESPONSES) return 'responses';
   if (value === ModelApiSupport.BOTH) return 'both';
+  if (value === ModelApiSupport.UNSPECIFIED && (provider === 'openai' || provider === 'openai-compatible')) return 'both';
   return null;
 }
 
@@ -141,11 +146,12 @@ export async function loadModels(deps: ModelsDeps, scope: ModelScope): Promise<M
       const key = credentials.find((entry) => entry.id === model.credentialId);
       // A Model message has no provider. The key has one, and so has the available entry of the model.
       const usable = available.ok ? available.value.models.find((entry) => entry.name === model.name && entry.ownerScopePrn === scopePrn) : undefined;
-      const provider = key?.provider ?? usable?.provider;
+      const wireProvider = key?.provider ?? usable?.provider;
+      const provider = wireProvider === undefined ? null : providerName(wireProvider);
       return {
         id: model.id,
         name: model.name,
-        provider: provider === undefined ? null : providerName(provider),
+        provider,
         vendorModel: model.vendorModel,
         keyId: model.credentialId,
         keyName: key?.name ?? null,
@@ -164,7 +170,7 @@ export async function loadModels(deps: ModelsDeps, scope: ModelScope): Promise<M
           cacheWrite: model.prices?.cacheWrite ?? null,
         },
         grantCount: ownGrants?.ok === true ? ownGrants.value.grants.filter((grant) => grant.modelId === model.id).length : null,
-        apiSupport: apiSupportName(model.apiSupport),
+        apiSupport: apiSupportName(model.apiSupport, provider),
       };
     }),
   );
