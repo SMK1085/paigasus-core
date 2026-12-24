@@ -35,7 +35,8 @@
 # The gateway is optional. A host that runs agents needs [gateway] and [iam].
 # The agent host calls a model only through the gateway: an anthropic model on POST /v1/messages,
 # an openai or openai_compatible model on POST /v1/chat/completions. The gateway needs streaming on.
-# Only for agents on anthropic models, it also needs [messages] enabled = true and [upstream.anthropic].
+# Only for agents on anthropic models, it also needs [messages] enabled = true.
+# [upstream.anthropic] is optional: without it, the gateway uses the defaults.
 # The key needs the gateway_user role and the scope of one organization. The host serves only the
 # agents of that organization. The boot logs an error for each active agent of another organization.
 # [gateway]

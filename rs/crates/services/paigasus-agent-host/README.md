@@ -225,12 +225,12 @@ When `retry_after_ms` is more than 5 seconds, the run ends at once as a host fau
 
 - Streaming on.
 - A service-account API key with the `gateway_user` role on the target scope.
-- Only for agents on `anthropic` models: `[messages] enabled = true` and an `[upstream.anthropic]` section.
+- Only for agents on `anthropic` models: `[messages] enabled = true`. The `[upstream.anthropic]` section is optional. Without it, the gateway uses the defaults.
 
 The route `/v1/chat/completions` is always mounted.
 
 **OpenAI-family models.** The host sends `strict: true` for every tool. So each host tool schema obeys the strict rules: an optional argument accepts `null`, and `null` is the same as an absent argument.
-The same schemas go to `anthropic` models. After the deploy of this change, each thread on an `anthropic` model has one prompt-cache miss, because the tool bytes changed.
+The same schemas go to `anthropic` models. The schemas of the tools `memory`, `send_message` and `schedule_follow_up` changed. After the deploy of this change, a thread on an `anthropic` model whose agent has one of these tools has one prompt-cache miss. An agent with none of these tools has the same tool bytes.
 The section "Agents on OpenAI-family models" of `docs/ops/RUNBOOK-model-credentials.md` holds the operator rules and the vendor notes.
 
 **The organization rule.** The gateway key has the scope of one organization. The host serves the agents of that organization only.

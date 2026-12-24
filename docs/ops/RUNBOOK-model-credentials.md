@@ -932,7 +932,11 @@ There is no kill switch for agents. Do one of these:
 
 - Move the agents to another model (`UpdateAgent`).
 - For an OpenAI-family model, set `api_support` to `RESPONSES`. The events of these agents then
-  wait. API clients on `/v1/responses` continue to work.
+  wait. API clients on `/v1/chat/completions` then get 400 `model-api-unsupported`. API clients on
+  `/v1/responses` continue to work. That route needs `[responses] enabled = true`.
+
+  **With the default gateway config, this step also stops all API clients of the model.** The
+  default is `[responses] enabled = false`, so the gateway has no `/v1/responses` route.
 
 The agent host reads the models every 30 s. In this time, a run can still call the model. The
 gateway can then answer 400 `model-api-unsupported`, and the run fails as `deterministic`. The inbox
