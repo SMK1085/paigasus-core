@@ -527,6 +527,39 @@ async fn a_429_billing_error_is_a_host_fault_with_its_retry_after() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_short_429_is_retried_in_the_run() {
+    let replies = vec![body_reply(429, gateway_error!("rate_limited.anthropic.json"), Some(2)), Reply::Sse(TEXT_STREAM.to_owned())];
+    let Some((_rig, got)) = class_case(replies, completed_want(2)).await else {
+        return;
+    };
+    assert!(got.served_in >= Duration::from_secs(2), "the retry did not wait for retry-after: {:?}", got.served_in);
+    assert_eq!(got.final_output.as_deref(), Some("Hello, it's nice to meet you!"));
+    assert_eq!(got.input_tokens, Some(19));
+    assert_eq!(got.output_tokens, Some(15));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_429_is_a_host_fault_with_back_off() {
+    let reply = body_reply(429, gateway_error!("rate_limited.anthropic.json"), Some(60));
+    let Some((_rig, got)) = class_case(vec![reply], host_fault_want(1)).await else {
+        return;
+    };
+    assert!(got.not_before_secs >= 55.0, "not_before is {} s from now; {got:?}", got.not_before_secs);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mid_stream_upstream_error_is_a_host_fault() {
+    // The first frame, then the terminal error frame of the gateway. The first item arrived, so
+    // `RetryingModel` does not retry: one request.
+    let end = TEXT_STREAM.find("\n\n").expect("a first frame") + 2;
+    let sse = format!("{}{}", &TEXT_STREAM[..end], gateway_error!("messages_terminal.sse"));
+    let Some((_rig, got)) = class_case(vec![Reply::Sse(sse)], host_fault_want(1)).await else {
+        return;
+    };
+    assert_eq!(got.final_output, None, "the cut output is not committed; {got:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_529_is_absorbed_by_the_in_run_retry() {
     let replies = vec![error_reply(529, "overloaded_error", "overloaded", None), Reply::Sse(TEXT_STREAM.to_owned())];
     let _ = class_case(replies, completed_want(2)).await;

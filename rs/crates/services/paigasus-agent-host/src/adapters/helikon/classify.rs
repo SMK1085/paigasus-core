@@ -116,11 +116,15 @@ pub fn run_usage(result: &Result<RunResult, RunError>, recorder_total: Option<To
 /// The end of a flush turn. A run that finishes is `Done`, unless its last model call stopped at
 /// the context window (O1, [`window_stop`]): that is `ContextExceeded`, as
 /// `ModelError::ContextLengthExceeded` is. A tool-call turn that `Length` cut at the window is
-/// `ContextExceeded` too (M8). The turn limit, a timeout, a refusal and every other error are
-/// `Failed`: a failed flush never blocks the compaction, the worker decides.
+/// `ContextExceeded` too (M8). A run whose last model call finished with `ContentFilter` is
+/// `Failed` (SMA-996), as a refusal is. The turn limit, a timeout, a refusal and every other error
+/// are `Failed`: a failed flush never blocks the compaction, the worker decides.
 pub fn flush_end(result: Result<RunResult, RunError>, context_window: Option<u32>, last: &LastCall) -> FlushEnd {
     match result {
         Ok(r) if window_stop(last.finish.as_ref(), r.last_call_usage.as_ref(), context_window) => FlushEnd::ContextExceeded,
+        Ok(_) if matches!(last.finish, Some(FinishReason::ContentFilter)) => FlushEnd::Failed {
+            error: CONTENT_FILTER_STOP.to_owned(),
+        },
         Ok(_) => FlushEnd::Done,
         Err(RunError::Cancelled) => FlushEnd::Cancelled,
         Err(RunError::Agent(AgentError::Model(ModelError::ContextLengthExceeded))) => FlushEnd::ContextExceeded,
@@ -797,6 +801,23 @@ mod tests {
                     RunEnd::Deterministic {
                         error: CONTENT_FILTER_STOP.to_owned(),
                         close_thread: false
+                    },
+                    "{stop:?} {input}+{output}"
+                );
+            }
+        }
+    }
+
+    /// SMA-996: a flush that the content filter cut fails, as a refused Anthropic flush does.
+    #[test]
+    fn a_content_filter_flush_is_failed() {
+        for stop in [StopReason::Completed, StopReason::Stopped { reason: "r".into() }] {
+            for (input, output) in [(10, 1), (190_000, 10_000)] {
+                let last = recorded(Some(FinishReason::ContentFilter), input, output);
+                assert_eq!(
+                    super::flush_end(ended_with(stop.clone(), input, output), Some(WINDOW), &last),
+                    FlushEnd::Failed {
+                        error: CONTENT_FILTER_STOP.to_owned()
                     },
                     "{stop:?} {input}+{output}"
                 );
