@@ -54,7 +54,7 @@ use crate::adapters::auth::AuthContext;
 use crate::adapters::grpc::models::{available_to_pb, credential_to_pb, grant_to_pb, granted_model_to_pb, model_to_pb, routes_to_pb, scope_routes_to_pb, stored_credential_to_pb};
 use crate::application::error::TenancyError;
 use crate::application::models::grants::{GrantList, GrantSubject};
-use crate::application::models::models::{ModelInput, PriceInput};
+use crate::application::models::models::{ApiSupportInput, ModelInput, PriceInput};
 use crate::application::models::{BaseUrlChange, SecretInput};
 
 /// The capability key in the `capability-disabled` error object.
@@ -406,9 +406,10 @@ async fn put_model<L: ScopeLevel>(
         max_output_tokens: b.max_output_tokens,
         context_window_tokens: b.context_window_tokens,
         prices: prices_from_body(b.prices),
+        api_support: ApiSupportInput::Absent,
     };
     let out = svc.put_model(&actor_prn(&ctx), &scope, input).await?;
-    Ok(Json(json!({"model": model_json(&model_to_pb(&out.record)), "created": out.created})))
+    Ok(Json(json!({"model": model_json(&model_to_pb(&out.record.row)), "created": out.created})))
 }
 
 async fn delete_model<L: ScopeLevel>(State(s): State<AppState>, Extension(ctx): Extension<AuthContext>, path: UuidAndSegmentPath<L, ModelNameSegment>) -> Reply {

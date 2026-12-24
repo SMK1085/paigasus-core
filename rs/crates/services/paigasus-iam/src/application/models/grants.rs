@@ -257,7 +257,7 @@ mod tests {
     use crate::application::fakes::{
         FakeAuditLog, FakeAuthorizer, FakeOutbox, FakeUnitOfWork, FixedClock, InMemoryModelRegistry, SeqIds, TenancyStore, seed_org, seed_project, seed_team, tenancy_nodes,
     };
-    use crate::application::models::models::{ModelInput, PriceInput};
+    use crate::application::models::models::{ApiSupportInput, ModelInput, PriceInput};
     use crate::application::models::{FileSealer, ModelLimits, ModelRegistryDeps, SecretInput};
     use async_trait::async_trait;
     use paigasus_iam_core::model_registry::{
@@ -391,11 +391,13 @@ mod tests {
                     max_output_tokens: 8192,
                     context_window_tokens: 200_000,
                     prices: PriceInput::default(),
+                    api_support: ApiSupportInput::Absent,
                 },
             )
             .await
             .unwrap()
             .record
+            .row
             .id
     }
 

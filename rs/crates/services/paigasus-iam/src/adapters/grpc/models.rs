@@ -36,7 +36,7 @@ use crate::adapters::auth::AuthContext;
 use crate::adapters::http::{AppState, ModelRegistrySvc};
 use crate::application::error::TenancyError;
 use crate::application::models::grants::GrantSubject;
-use crate::application::models::models::{ModelInput, PriceInput};
+use crate::application::models::models::{ApiSupportInput, ModelInput, PriceInput};
 use crate::application::models::routes::{AvailableModel, ScopeModelRoutes, StoredRouteCredential};
 use crate::application::models::{BaseUrlChange, SecretInput};
 
@@ -410,10 +410,11 @@ impl ModelService for ModelGrpc {
                 max_output_tokens: req.max_output_tokens,
                 context_window_tokens: req.context_window_tokens,
                 prices: prices_from_wire(req.prices),
+                api_support: ApiSupportInput::Absent,
             };
             let out = svc.put_model(&actor, &scope, input).await.map_err(invalid)?;
             Ok(Response::new(pb::PutModelResponse {
-                model: Some(model_to_pb(&out.record)),
+                model: Some(model_to_pb(&out.record.row)),
                 created: out.created,
             }))
         }
@@ -912,6 +913,7 @@ mod tests {
                     context_window_tokens: MAX_CONTEXT_WINDOW_TOKENS,
                     owner,
                     org,
+                    api_support: None,
                 })
             })
             .collect();

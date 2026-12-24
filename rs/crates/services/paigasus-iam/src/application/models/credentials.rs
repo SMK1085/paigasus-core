@@ -360,10 +360,11 @@ mod tests {
         CountingTransaction, FakeAuditLog, FakeAuthorizer, FakeOutbox, FakeUnitOfWork, FixedClock, InMemoryModelRegistry, SeqIds, TenancyStore, seed_org, seed_project, seed_team, tenancy_nodes,
     };
     use crate::application::models::FileSealer;
+    use crate::application::models::models::{ApiSupportInput, ModelInput, PriceInput};
     use crate::application::models::{ModelLimits, ModelRegistryDeps};
     use chrono::DateTime;
     use paigasus_iam_core::model_registry::ModelRegistryRepository;
-    use paigasus_iam_core::model_registry::{ModelRow, Prices};
+    use paigasus_iam_core::model_registry::{ApiSupport, ModelRow, Prices};
     use paigasus_iam_core::{EventType, OrganizationId, ProjectId, TeamId};
     use paigasus_model_seal::{CredentialAad, KeyRing, OpenError, RecipientPublicKey, ScopeRef, blob_key_id, open};
     use std::path::PathBuf;
@@ -634,6 +635,34 @@ mod tests {
             )
             .await;
         assert!(matches!(cleared, Err(TenancyError::ModelBaseUrlInvalid { .. })), "{cleared:?}");
+    }
+
+    #[tokio::test]
+    async fn a_provider_change_hides_and_shows_api_support_again() {
+        let h = harness();
+        let cred = put(&h, "vendor", ModelProvider::OpenAi, None, value(SECRET)).await.unwrap().record;
+        let input = ModelInput {
+            name: "m".to_owned(),
+            credential_id: cred.id,
+            vendor_model: "gpt-4o".to_owned(),
+            state: RecordState::Active,
+            max_output_tokens: 8192,
+            context_window_tokens: 200_000,
+            prices: PriceInput::default(),
+            api_support: ApiSupportInput::Set(ApiSupport::Responses),
+        };
+        h.svc.put_model(&h.actor, &h.org_prn(), input).await.unwrap();
+
+        for (provider, expected) in [(ModelProvider::Anthropic, None), (ModelProvider::OpenAi, Some(ApiSupport::Responses))] {
+            let secret = SecretInput::Value(Zeroizing::new(SECRET.to_owned()));
+            h.svc
+                .replace_credential_secret(&h.actor, &h.org_prn(), "vendor", secret, Some(provider), BaseUrlChange::Keep)
+                .await
+                .unwrap();
+            let listed = h.svc.list_models(&h.actor, &h.org_prn()).await.unwrap();
+            assert_eq!(listed[0].api_support(), expected, "{provider:?}");
+            assert_eq!(listed[0].row.api_support, Some(ApiSupport::Responses), "the stored value stays");
+        }
     }
 
     #[tokio::test]
