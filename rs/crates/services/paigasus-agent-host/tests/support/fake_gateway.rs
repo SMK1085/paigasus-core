@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::extract::{OriginalUri, State};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post};
 use futures::StreamExt;
@@ -98,6 +98,16 @@ impl FakeGateway {
 
     /// Like [`FakeGateway::start`], with a chosen answer for `GET /v1/models`.
     pub async fn start_with_models(replies: Vec<Reply>, models: ModelsReply) -> FakeGateway {
+        Self::start_at("", replies, models).await
+    }
+
+    /// Like [`FakeGateway::start`], with every route under `prefix` (for example `/ai`). A request
+    /// outside the prefix gets a 404. [`Recorded::path`] holds the full path, prefix included.
+    pub async fn start_with_prefix(prefix: &str, replies: Vec<Reply>) -> FakeGateway {
+        Self::start_at(prefix, replies, ModelsReply::Ok).await
+    }
+
+    async fn start_at(prefix: &str, replies: Vec<Reply>, models: ModelsReply) -> FakeGateway {
         assert!(!replies.is_empty(), "the fake gateway needs one reply at least");
         let inner = Arc::new(Inner {
             replies,
@@ -111,6 +121,7 @@ impl FakeGateway {
             .route("/v1/models", get(models_route))
             .route("/v1/agent-tool-calls/screen", get(screen_health))
             .with_state(inner.clone());
+        let app = if prefix.is_empty() { app } else { Router::new().nest(prefix, app) };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind the fake gateway");
         let addr = listener.local_addr().expect("local addr");
         tokio::spawn(async move { axum::serve(listener, app).await.expect("serve the fake gateway") });
@@ -139,7 +150,7 @@ fn split_first_frame(sse: &str) -> (String, String) {
 }
 
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
-async fn messages(State(state): State<Arc<Inner>>, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
+async fn messages(State(state): State<Arc<Inner>>, OriginalUri(uri): OriginalUri, headers: HeaderMap, body: Bytes) -> Response {
     let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let index = {
         let mut requests = state.requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

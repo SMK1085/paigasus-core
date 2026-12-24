@@ -46,8 +46,8 @@ use serde_json::json;
 use support::commit::committer;
 use support::fake_gateway::{FakeGateway, ModelsReply, PROMPT_TOO_LONG, Reply, TEXT_STREAM, counting_listener, error_body, text_sse, tool_use_sse, with_stop_reason, with_usage};
 use support::inbox::{insert_agent, insert_inbox, migrated_postgres};
-use support::lease::insert_pending_event;
-use support::session::{KEY, register_on, register_provider_on};
+use support::lease::{insert_event_on_thread, insert_pending_event, newest_run_thread};
+use support::session::{KEY, register_models_on, register_on, register_provider_on};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -171,7 +171,7 @@ async fn serve_once(rig: &Rig) -> LeaseEnd {
 /// Take the lease of the inbox and serve it once. The worker comes back, so a test can read its
 /// breaker.
 async fn serve_kept(rig: &Rig) -> (LeaseEnd, RunWorker) {
-    let store = Arc::new(PgLeaseStore::new(rig.db.clone(), Duration::from_millis(500)).serving_models(std::sync::Arc::new(vec!["claude".to_owned()])));
+    let store = Arc::new(PgLeaseStore::new(rig.db.clone(), Duration::from_millis(500)).serving_models(std::sync::Arc::new(vec!["claude".to_owned(), "gpt-test".to_owned()])));
     let handle = store
         .acquire(&InboxId::new(rig.f.org, rig.f.inbox), "w1", Duration::from_secs(30))
         .await
@@ -761,6 +761,135 @@ async fn openai_stream_with_no_usage_completes_the_run() {
         return;
     };
     assert_eq!(got.final_output.as_deref(), Some("Hello, nice to meet you!"));
+}
+
+/// The Chat request of an `openai_compatible` model uses `max_tokens`, because many compatible
+/// servers know only that field.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_openai_compatible_body_uses_max_tokens() {
+    let Some((rig, _)) = class_case_on(pb::ModelProvider::OpenaiCompatible, vec![Reply::Sse(CHAT_TEXT.to_owned())], completed_want(1)).await else {
+        return;
+    };
+    let body = &rig.fake.requests()[0].body;
+    assert_eq!(body["max_tokens"], 16000, "{body}");
+    assert!(body.get("max_completion_tokens").is_none(), "{body}");
+}
+
+/// A vendor that ignores `stream_options.include_usage` sends no usage. The run completes, and
+/// each token column of the run holds 0. The usage of the last call is then absent, so compaction
+/// cannot trigger. This is the recorded limit of spec § 5.4.4.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_stream_without_usage_completes_with_no_usage() {
+    let Some((rig, got)) = class_case_on(pb::ModelProvider::OpenaiCompatible, vec![Reply::Sse(CHAT_NO_USAGE.to_owned())], completed_want(1)).await else {
+        return;
+    };
+    let body = &rig.fake.requests()[0].body;
+    assert_eq!(body["stream_options"]["include_usage"], true, "the host asks for the usage: {body}");
+    assert_eq!(got.final_output.as_deref(), Some("Hello, nice to meet you!"));
+    for column in ["input_tokens", "output_tokens", "cached_input_tokens", "reasoning_tokens", "cache_creation_input_tokens"] {
+        let zero = support::scalar_bool(&rig.db, &format!("SELECT {column} IS NOT DISTINCT FROM 0 AS v FROM run WHERE inbox_id = '{}'", rig.f.inbox)).await;
+        assert!(zero, "the column {column} is not 0; {got:?}");
+    }
+}
+
+/// Every object key of `value`, at every depth.
+fn object_keys(value: &serde_json::Value, keys: &mut std::collections::BTreeSet<String>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, child) in map {
+                keys.insert(key.clone());
+                object_keys(child, keys);
+            }
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|item| object_keys(item, keys)),
+        _ => {}
+    }
+}
+
+/// Set the model of the agent, put the next event on the thread of the last run, and serve once.
+async fn run_on_model(rig: &Rig, model: &str) {
+    rig.db
+        .execute_unprepared(&format!("UPDATE agent SET model = '{model}', version = version + 1 WHERE id = '{}'", rig.f.agent))
+        .await
+        .expect("set the model of the agent");
+    let thread = newest_run_thread(&rig.db, rig.f.inbox).await.expect("the thread of the last run");
+    insert_event_on_thread(&rig.db, rig.f.inbox, Uuid::new_v4(), 5, thread).await;
+    serve_once(rig).await;
+}
+
+/// D7: a thread moves from an `anthropic` model to an `openai` model and back. Each request
+/// holds the earlier turns, in the format of its own route only. The second run has a tool round,
+/// so the third request holds a tool call that an OpenAI model made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_moves_from_anthropic_to_openai_and_back() {
+    let replies = vec![
+        Reply::Sse(TEXT_STREAM.to_owned()),
+        Reply::Sse(CHAT_TOOL_CALL.to_owned()),
+        Reply::Sse(CHAT_TEXT.to_owned()),
+        Reply::Sse(TEXT_STREAM.to_owned()),
+    ];
+    let Some(mut rig) = rig(replies).await else {
+        eprintln!("skipping gateway_model_pg: Docker unavailable");
+        return;
+    };
+    let both = [("claude", AvailableProvider::Anthropic), ("gpt-test", AvailableProvider::OpenAi)];
+    let (models, _probe, dir) = register_models_on(&both, rig.fake.addr, 1000).await;
+    (rig.models, rig._dir) = (models, dir);
+
+    serve_once(&rig).await;
+    run_on_model(&rig, "gpt-test").await;
+    run_on_model(&rig, "claude").await;
+
+    let completed = format!("SELECT count(*) AS n FROM run WHERE inbox_id = '{}' AND status = 'completed'", rig.f.inbox);
+    assert_eq!(support::scalar_i64(&rig.db, &completed).await, 3, "three completed runs");
+    let threads = format!("SELECT count(DISTINCT thread_id) AS n FROM run WHERE inbox_id = '{}'", rig.f.inbox);
+    assert_eq!(support::scalar_i64(&rig.db, &threads).await, 1, "one thread");
+    let requests = rig.fake.requests();
+    let paths: Vec<&str> = requests.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, ["/v1/messages", "/v1/chat/completions", "/v1/chat/completions", "/v1/messages"]);
+    let anthropic_answer = "Hello, it's nice to meet you!";
+    let users = |body: &serde_json::Value| body["messages"].as_array().expect("messages").iter().filter(|m| m["role"] == "user").count();
+    let has_assistant = |body: &serde_json::Value, text: &str| {
+        body["messages"]
+            .as_array()
+            .expect("messages")
+            .iter()
+            .any(|m| m["role"] == "assistant" && m["content"].to_string().contains(text))
+    };
+
+    // Run 1 has the Anthropic keys that must not reach the OpenAI route (positive control).
+    let mut first = std::collections::BTreeSet::new();
+    object_keys(&requests[0].body, &mut first);
+    assert!(first.contains("cache_control"), "{}", requests[0].body);
+
+    let second = &requests[1].body;
+    assert_eq!(users(second), 2, "the earlier and the new user turn: {second}");
+    assert!(has_assistant(second, anthropic_answer), "the earlier assistant turn: {second}");
+    let mut keys = std::collections::BTreeSet::new();
+    object_keys(second, &mut keys);
+    for key in ["cache_control", "thinking"] {
+        assert!(!keys.contains(key), "the OpenAI body holds `{key}`: {second}");
+    }
+
+    let third = &requests[3].body;
+    assert!(has_assistant(third, anthropic_answer), "the turn of run 1: {third}");
+    assert!(has_assistant(third, "Hello, nice to meet you!"), "the turn of run 2: {third}");
+    let text = third.to_string();
+    assert!(text.contains(r#""tool_use_id":"call_01""#), "the tool result of run 2: {third}");
+    let mut keys = std::collections::BTreeSet::new();
+    object_keys(third, &mut keys);
+    for key in [
+        "tool_calls",
+        "tool_call_id",
+        "function",
+        "strict",
+        "store",
+        "stream_options",
+        "max_completion_tokens",
+        "parallel_tool_calls",
+    ] {
+        assert!(!keys.contains(key), "the Anthropic body holds `{key}`: {third}");
+    }
 }
 
 // ---- the redirect rule and the key ----

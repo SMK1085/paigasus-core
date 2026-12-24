@@ -748,18 +748,15 @@ mod tests {
 
     type Bodies = Arc<Mutex<Vec<axum::body::Bytes>>>;
 
-    /// A fake gateway that keeps each `/v1/messages` body and answers 400.
+    /// A fake gateway that keeps each `/v1/messages` and `/v1/chat/completions` body and answers
+    /// 400.
     async fn fake_messages() -> (String, Bodies) {
         let bodies: Bodies = Arc::default();
-        let app = Router::new()
-            .route(
-                "/v1/messages",
-                axum::routing::post(|State(bodies): State<Bodies>, body: axum::body::Bytes| async move {
-                    bodies.lock().unwrap().push(body);
-                    StatusCode::BAD_REQUEST
-                }),
-            )
-            .with_state(bodies.clone());
+        let keep = axum::routing::post(|State(bodies): State<Bodies>, body: axum::body::Bytes| async move {
+            bodies.lock().unwrap().push(body);
+            StatusCode::BAD_REQUEST
+        });
+        let app = Router::new().route("/v1/messages", keep.clone()).route("/v1/chat/completions", keep).with_state(bodies.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -862,24 +859,26 @@ mod tests {
         let (base_url, bodies) = fake_messages().await;
         let dir = tempfile::tempdir().unwrap();
         let key = write(&dir, "k", KEY.as_bytes());
-        let models = snapshot(&gateway(&base_url, &key, None), &[listed("m", 1000)]);
-        let model = models["m"].0.clone();
+        let models = snapshot(&gateway(&base_url, &key, None), &[listed("m", 1000), listed_as("g", AvailableProvider::OpenAi, 1000)]);
 
         let orders = [["path", "command", "file_text"], ["file_text", "command", "path"]];
         // Precondition: the two requests serialize differently before the wrapper.
         let raw: Vec<String> = orders.iter().map(|o| serde_json::to_string(&request_with_args(*o)).unwrap()).collect();
         assert_ne!(raw[0], raw[1], "positive control: the maps keep their insertion order in this build");
 
-        let mut sent = Vec::new();
-        for order in orders {
-            let before = bodies.lock().unwrap().len();
-            if let Ok(mut stream) = model.invoke(request_with_args(order), CancellationToken::new()).await {
-                while stream.next().await.is_some() {}
+        for name in ["m", "g"] {
+            let model = models[name].0.clone();
+            let mut sent = Vec::new();
+            for order in orders {
+                let before = bodies.lock().unwrap().len();
+                if let Ok(mut stream) = model.invoke(request_with_args(order), CancellationToken::new()).await {
+                    while stream.next().await.is_some() {}
+                }
+                sent.push(bodies.lock().unwrap()[before].clone());
             }
-            sent.push(bodies.lock().unwrap()[before].clone());
+            assert!(String::from_utf8_lossy(&sent[0]).contains("v-file_text"), "{name}: positive control: the body holds the arguments");
+            assert_eq!(sent[0], sent[1], "{name}: the body bytes depend on the key order of a map");
         }
-        assert!(String::from_utf8_lossy(&sent[0]).contains("v-file_text"), "positive control: the body holds the arguments");
-        assert_eq!(sent[0], sent[1], "the body bytes depend on the key order of a map");
     }
 
     fn probe(base_url: &str) -> GatewayProbe {

@@ -55,6 +55,12 @@ pub async fn register_on(addr: std::net::SocketAddr, read_timeout_ms: u64) -> (M
 /// Like [`register_on`], with `provider` as the vendor of the model `claude`.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 pub async fn register_provider_on(provider: AvailableProvider, addr: std::net::SocketAddr, read_timeout_ms: u64) -> (ModelRegistry, GatewayProbe, tempfile::TempDir) {
+    register_models_on(&[("claude", provider)], addr, read_timeout_ms).await
+}
+
+/// Like [`register_on`], with the models of `models` as `(name, vendor)`.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub async fn register_models_on(models: &[(&str, AvailableProvider)], addr: std::net::SocketAddr, read_timeout_ms: u64) -> (ModelRegistry, GatewayProbe, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("temp dir");
     let key_file = dir.path().join("gateway.key");
     std::fs::write(&key_file, KEY).expect("write the key file");
@@ -65,7 +71,8 @@ pub async fn register_provider_on(provider: AvailableProvider, addr: std::net::S
         connect_timeout_ms: 1000,
         read_timeout_ms,
     };
-    let iam = std::sync::Arc::new(StubIam::api_key(Uuid::new_v4()).with_catalog(Uuid::new_v4(), vec![available("claude", provider)]));
+    let listed = models.iter().map(|(name, provider)| available(name, *provider)).collect();
+    let iam = std::sync::Arc::new(StubIam::api_key(Uuid::new_v4()).with_catalog(Uuid::new_v4(), listed));
     let registry = std::sync::Arc::new(ModelRegistry::default());
     let catalog = ModelCatalog::new(iam, std::sync::Arc::clone(&registry), &gateway).expect("build the catalog");
     catalog.refresh_once().await.expect("read the model list");

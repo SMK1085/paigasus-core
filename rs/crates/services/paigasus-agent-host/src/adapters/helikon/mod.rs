@@ -230,6 +230,62 @@ mod tests {
 
     const TIMER_TOOLS: [&str; 4] = ["schedule_follow_up", "create_schedule", "list_timers", "cancel_timer"];
 
+    /// Check one node of a strict schema and every node under it.
+    fn assert_strict(node: &serde_json::Value, path: &str) {
+        // The keywords that the host tools use and that OpenAI strict mode accepts. A new keyword
+        // fails here: check it against the OpenAI rules for strict schemas before you add it.
+        const ACCEPTED: [&str; 11] = [
+            "$schema",
+            "title",
+            "description",
+            "type",
+            "properties",
+            "required",
+            "additionalProperties",
+            "items",
+            "enum",
+            "minItems",
+            "maxItems",
+        ];
+        let map = node.as_object().unwrap_or_else(|| panic!("{path}: a schema is an object: {node}"));
+        for key in map.keys() {
+            assert!(ACCEPTED.contains(&key.as_str()), "{path}: strict mode does not accept or has not checked `{key}`");
+        }
+        if map.get("type").and_then(|t| t.as_str()) == Some("object") || map.contains_key("properties") {
+            assert_eq!(map.get("type").and_then(|t| t.as_str()), Some("object"), "{path}: an object schema has the type object");
+            assert_eq!(map.get("additionalProperties"), Some(&json!(false)), "{path}");
+            let mut properties: Vec<&str> = map.get("properties").and_then(|p| p.as_object()).map(|p| p.keys().map(String::as_str).collect()).unwrap_or_default();
+            let mut required: Vec<&str> = map
+                .get("required")
+                .and_then(|r| r.as_array())
+                .map(|r| r.iter().filter_map(|v| v.as_str()).collect())
+                .unwrap_or_default();
+            properties.sort_unstable();
+            required.sort_unstable();
+            assert_eq!(required, properties, "{path}: every property is required");
+        }
+        for (name, child) in map.get("properties").and_then(|p| p.as_object()).into_iter().flatten() {
+            assert_strict(child, &format!("{path}.{name}"));
+        }
+        if let Some(items) = map.get("items") {
+            assert_strict(items, &format!("{path}[]"));
+        }
+    }
+
+    /// The OpenAI provider sends every tool with `strict: true` and the schema of
+    /// `schema::strict` (spec § 5.4.4). Each host tool schema must pass the strict rules after that
+    /// conversion. `strict: true` in a request body proves nothing about the schema.
+    #[test]
+    fn every_host_tool_schema_passes_the_strict_rules() {
+        let (_, tiers) = build_agent(&def(KNOWN_TOOLS), model(), None, 0, workspace(), outbox(), timers(), None).expect("the tools have distinct names");
+        assert_eq!(tiers.len(), KNOWN_TOOLS.len(), "every known tool is checked");
+        for name in KNOWN_TOOLS {
+            let strict = paigasus_helikon::schema::strict(&tiers[*name].schema);
+            assert_eq!(strict["type"], "object", "{name}: the root of a strict schema is an object");
+            assert_strict(&strict, name);
+        }
+    }
+
     #[test]
     fn build_agent_registers_the_listed_timer_tools_in_order() {
         let (agent, tiers) = build_agent(&def(&["cancel_timer", "list_timers"]), model(), None, 0, workspace(), outbox(), timers(), None).expect("the tools have distinct names");
