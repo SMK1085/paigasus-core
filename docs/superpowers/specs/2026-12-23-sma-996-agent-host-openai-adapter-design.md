@@ -398,6 +398,10 @@ maps by its status, so a 405, 408, 409 or 422 gives `Other`, not `Unavailable`. 
 stream error with this type gives `Unavailable`. A 4xx error object with an integer `code` or with
 no `message` maps by its fields.
 
+A later re-pin moved the agent host to `paigasus-helikon` 0.14.6,
+`paigasus-helikon-providers-anthropic` 0.5.13 and `paigasus-helikon-sessions-testkit` 0.4.10, with
+`paigasus-helikon-tools` 0.6.5 through the facade.
+
 ## 7. Rollout
 
 Deploy order: IAM, then the gateway, then the consoles, then the agent host.
