@@ -27,8 +27,6 @@ use sea_orm::{ConnectionTrait, DbBackend, Statement};
 use serde_json::json;
 use support::{MockIdp, accepted_result, fake_compiler_script, rejected_result, set_compiler_result};
 use tempfile::TempDir;
-use testcontainers_modules::postgres::Postgres;
-use testcontainers_modules::testcontainers::ContainerAsync;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tonic::transport::Channel;
@@ -37,7 +35,7 @@ use tonic::{Code, Request, Status};
 const FLOOR_DENY: &str = "@id(\"floor-deny\")\nforbid(principal, action in Pgs::Gateway::Action::\"Unregistered\", resource);\n";
 
 struct Env {
-    _node: ContainerAsync<Postgres>,
+    _node: support::TestPostgres,
     dir: TempDir,
     state: AppState,
     idp: MockIdp,

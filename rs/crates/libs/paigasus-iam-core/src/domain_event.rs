@@ -39,6 +39,7 @@ pub enum EventType {
     ToolPolicySettingsChanged,
     AgentPolicySetPublished,
     McpServersChanged,
+    ModelsChanged,
 }
 
 impl EventType {
@@ -48,7 +49,7 @@ impl EventType {
     /// test cannot see a `#[cfg(test)]` constant. Kept exhaustive by
     /// `all_lists_every_event_type`, whose wildcard-free match stops compiling when a variant is
     /// added.
-    pub const ALL: [EventType; 27] = [
+    pub const ALL: [EventType; 28] = [
         Self::PrincipalCreated,
         Self::PrincipalArchived,
         Self::RoleGranted,
@@ -76,6 +77,7 @@ impl EventType {
         Self::ToolPolicySettingsChanged,
         Self::AgentPolicySetPublished,
         Self::McpServersChanged,
+        Self::ModelsChanged,
     ];
 
     pub fn as_wire(&self) -> &'static str {
@@ -107,6 +109,7 @@ impl EventType {
             Self::ToolPolicySettingsChanged => "iam.policy.tool_settings.changed",
             Self::AgentPolicySetPublished => "iam.agent_policy.set_published",
             Self::McpServersChanged => "iam.policy.mcp_servers.changed",
+            Self::ModelsChanged => "iam.policy.models.changed",
         }
     }
 
@@ -139,6 +142,7 @@ impl EventType {
             "iam.policy.tool_settings.changed" => Some(Self::ToolPolicySettingsChanged),
             "iam.agent_policy.set_published" => Some(Self::AgentPolicySetPublished),
             "iam.policy.mcp_servers.changed" => Some(Self::McpServersChanged),
+            "iam.policy.models.changed" => Some(Self::ModelsChanged),
             _ => None,
         }
     }
@@ -217,10 +221,11 @@ mod tests {
                 | EventType::ToolFloorPublished
                 | EventType::ToolPolicySettingsChanged
                 | EventType::AgentPolicySetPublished
-                | EventType::McpServersChanged => {}
+                | EventType::McpServersChanged
+                | EventType::ModelsChanged => {}
             }
         }
-        assert_eq!(EventType::ALL.len(), 27);
+        assert_eq!(EventType::ALL.len(), 28);
     }
 
     #[test]
@@ -230,6 +235,7 @@ mod tests {
             EventType::ToolFloorPublished,
             EventType::ToolPolicySettingsChanged,
             EventType::McpServersChanged,
+            EventType::ModelsChanged,
         ] {
             let w = et.as_wire();
             assert!(w.starts_with("iam.policy."));

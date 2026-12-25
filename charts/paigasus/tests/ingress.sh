@@ -257,6 +257,11 @@ print(" ".join(sorted(rows)) if rows else "none")')"
 # H1, H2 (AC1-AC3).
 route_coupling "route, iam only" "iam" "gateway" --set zones.gateway.enabled=false
 route_coupling "route, iam and gateway" "iam,gateway" "" --set zones.gateway.enabled=true
+# SMA-799 follow-up. The agents zone is a third zone: one more HTTPRoute, to the agents console Service,
+# on /agents. AGZ is defined above. The agents zone has no timeouts by default.
+route_coupling "route, iam, gateway and agents" "agents,gateway,iam" "" --set zones.gateway.enabled=true "${AGZ[@]}"
+route_shape "route, agents zone has no timeouts and no annotations" 'agents:-:- gateway:{"request":"10m"}:- iam:-:-' \
+  "${ROUTE[@]}" --set zones.gateway.enabled=true "${AGZ[@]}"
 # H3 (D3, AC7). Route mode with the Ingress off needs no TLS Secret.
 route_coupling "route, ingress disabled, no TLS Secret" "iam,gateway" "" --set zones.gateway.enabled=true \
   --set ingress.enabled=false --set ingress.tlsSecretName=""

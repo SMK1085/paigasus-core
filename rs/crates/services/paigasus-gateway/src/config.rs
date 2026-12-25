@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::net::SocketAddr;
 use std::num::NonZeroU64;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
@@ -27,9 +28,7 @@ use crate::domain::parse_org_uuid;
 /// M0 walking-skeleton config (see the module doc): one HTTP port, an IAM gRPC client
 /// endpoint (G4 dials it), and the single OpenAI upstream (G6 calls out to it). No database,
 /// no gRPC server of its own — mirrors `paigasus-iam::config::IamConfig`'s figment pattern
-/// but is deliberately much smaller. Does NOT derive `PartialEq`: `upstream` transitively
-/// carries `OpenAiConfig::api_key: SecretString`, which `secrecy` does not implement
-/// `PartialEq` for (see `OpenAiConfig`'s doc).
+/// but is deliberately much smaller. Does NOT derive `PartialEq`: most sub-configs do not.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct GatewayConfig {
     pub http_addr: SocketAddr,
@@ -88,6 +87,42 @@ pub struct GatewayConfig {
     /// SMA-756: the MCP proxy. Off by default (§ 5.12). The `Defaults` layer has no entry on purpose.
     #[serde(default)]
     pub mcp: McpConfig,
+    /// SMA-986: the X25519 private keys that open the sealed model credentials of IAM. Required: the
+    /// list must hold at least one absolute path. The gateway reads the files at boot.
+    #[serde(default)]
+    pub model_credentials: ModelCredentialsConfig,
+    /// SMA-986: the model routes. The `Defaults` layer has no entry on purpose.
+    #[serde(default)]
+    pub models: ModelsConfig,
+    /// SMA-986: the IAM event subscription. The `[iam_events.nats]` table replaces the deprecated
+    /// `[tool_policy.nats]` table. Read it through [`GatewayConfig::iam_events_nats`].
+    #[serde(default)]
+    pub iam_events: IamEventsConfig,
+}
+
+/// `[model_credentials]` (SMA-986): where the gateway finds its HPKE private keys.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModelCredentialsConfig {
+    /// Each file holds one raw 32-byte X25519 private key. A rotation adds the new key and keeps
+    /// the old keys until IAM re-seals the credentials.
+    pub private_key_files: Vec<PathBuf>,
+}
+
+/// `[models]` (SMA-986): the settings of the model routes.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModelsConfig {
+    /// TOML only (figment's environment provider cannot express an array of tables). The private
+    /// address ranges that one org may reach with a model `base_url`.
+    pub private_target: Vec<PrivateTarget>,
+}
+
+/// `[iam_events]` (SMA-986): the NATS subscription for the events of IAM.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct IamEventsConfig {
+    pub nats: Option<IamEventsNatsConfig>,
 }
 
 /// `[agent_screen]` (SMA-793 § 5.4): the settings of the screen route for agent tool calls.
@@ -211,17 +246,13 @@ const fn default_anthropic_non_stream_timeout_secs() -> u64 {
 /// The longest `messages.max_hold_secs` (24 hours).
 const MAX_MESSAGES_HOLD_SECS: u64 = 86_400;
 
-/// `[upstream.anthropic]` (SMA-750 D3): the Anthropic egress target. Every key has a default
-/// except `api_key`, which has none. A misspelt key fails extraction.
+/// `[upstream.anthropic]` (SMA-750 D3): the Anthropic egress target. Every key has a default. A
+/// misspelt key fails extraction. SMA-986: the table holds no key; vendor keys come from IAM.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AnthropicConfig {
     #[serde(default = "default_anthropic_base_url")]
     pub base_url: String,
-    /// Read only from `GATEWAY_UPSTREAM__ANTHROPIC__API_KEY`, never from `gateway.toml`. It is
-    /// never serialized, and `SecretString` redacts it on `Debug`.
-    #[serde(skip_serializing)]
-    pub api_key: SecretString,
     /// Extra trust anchors, as a path to a PEM bundle. This ADDS to the trust store. The rule is
     /// the same as `upstream.openai.extra_ca_bundle_path`.
     #[serde(default)]
@@ -293,15 +324,6 @@ impl MessagesConfig {
 
 impl AnthropicConfig {
     fn validate(&self) -> Result<(), String> {
-        if self.api_key.expose_secret().is_empty() {
-            return Err("upstream.anthropic.api_key must not be empty (set GATEWAY_UPSTREAM__ANTHROPIC__API_KEY)".to_string());
-        }
-        // The key becomes the `x-api-key` header value. A value that is not a valid header value
-        // (for example a trailing newline) would fail on every request. The key is not trimmed
-        // and never appears in the message.
-        if axum::http::HeaderValue::from_str(self.api_key.expose_secret()).is_err() {
-            return Err("upstream.anthropic.api_key has an invalid character (a header value cannot hold a newline or a control character; remove it from the secret)".to_string());
-        }
         // The client builds every URL as `base_url + route path`: it needs an absolute URL with a
         // scheme and a host. Without one, every request fails at run time.
         match reqwest::Url::parse(&self.base_url) {
@@ -333,18 +355,11 @@ impl AnthropicConfig {
     }
 }
 
-/// The OpenAI egress target (G6 consumes this to build the outbound client).
+/// The OpenAI egress target (G6 consumes this to build the outbound client). SMA-986: it holds
+/// no key; vendor keys come from IAM, for each organization.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct OpenAiConfig {
     pub base_url: String,
-    /// Sourced from `GATEWAY_UPSTREAM__OPENAI__API_KEY`, never from `gateway.toml` (see
-    /// `gateway.toml.example`). `#[serde(skip_serializing)]` so a config log/`readyz` dump
-    /// (`GatewayConfig` derives `Serialize`) never emits it; `SecretString`'s own `Debug`
-    /// already redacts it for the derived `Debug` path — mirrors iam's `RawPepper` redaction
-    /// posture, but `secrecy`'s `serde` feature already supplies `Deserialize` for
-    /// `SecretString`, so no hand-rolled newtype is needed here.
-    #[serde(skip_serializing)]
-    pub api_key: SecretString,
     /// Extra trust anchors for the outbound upstream calls, as a path to a PEM bundle.
     ///
     /// **This ADDS to the trust store, it does not replace it** — the client trusts the
@@ -393,7 +408,7 @@ pub struct LimitsConfig {
     pub backend: LimitsBackend,
     /// D17: required for `backend = "redis"`, rejected for `memory`. It can carry a password, so
     /// it is skipped on `Serialize`, and `SecretString` redacts it on `Debug` — the same pattern
-    /// as `upstream.openai.api_key` (Q15). Set it through `GATEWAY_LIMITS__REDIS_URL`.
+    /// as the former `upstream.openai.api_key` (Q15). Set it through `GATEWAY_LIMITS__REDIS_URL`.
     #[serde(skip_serializing)]
     pub redis_url: Option<SecretString>,
     pub principal_requests_per_minute: Option<u64>,
@@ -785,17 +800,10 @@ struct UpstreamDefaults {
 // Mirrors `OpenAiConfig` minus `extra_ca_bundle_path` — the second such omission in this
 // codebase (see iam's `AuthnDefaults`, the first): it is an `Option` carrying
 // `#[serde(default)]`, which already resolves to `None` without a defaults-layer entry; adding
-// one would serialize a null into the layer for no gain. Also EXCEPT `api_key`'s TYPE: this
-// struct only ever feeds figment's default LAYER (`Serialized::defaults`), never gets
-// logged/dumped itself, so a plain (unredacted) `String` is fine here — figment still
-// deserializes the eventual merged value into `OpenAiConfig.api_key: SecretString` regardless of
-// which layer (default/toml/env) supplied it. The default is the empty string, deliberately
-// INVALID (an empty key can never authenticate to OpenAI) — caught by `GatewayConfig::validate`
-// rather than at figment extraction, mirroring iam's `ApiKeyDefaults`/`RawPepper` pattern exactly.
+// one would serialize a null into the layer for no gain.
 #[derive(Serialize)]
 struct OpenAiDefaults {
     base_url: String,
-    api_key: String,
 }
 
 impl Default for Defaults {
@@ -820,7 +828,6 @@ impl Default for OpenAiDefaults {
     fn default() -> Self {
         OpenAiDefaults {
             base_url: "https://api.openai.com".to_string(),
-            api_key: String::new(),
         }
     }
 }
@@ -857,15 +864,18 @@ fn is_loopback_host(grpc_addr: &str) -> bool {
 }
 
 impl GatewayConfig {
-    // `.split("__")` maps a DOUBLE-underscore in a `GATEWAY_*` env var to struct nesting, so
-    // the OpenAI key can be injected without a config file: `GATEWAY_UPSTREAM__OPENAI__API_KEY`
-    // -> `upstream.openai.api_key` (mirrors `paigasus-iam::config::IamConfig::figment`'s exact
-    // rationale/split choice).
+    // `.split("__")` maps a DOUBLE-underscore in a `GATEWAY_*` env var to struct nesting:
+    // `GATEWAY_LIMITS__REDIS_URL` -> `limits.redis_url` (mirrors
+    // `paigasus-iam::config::IamConfig::figment`'s exact rationale/split choice).
+    //
+    // SMA-986: the two removed key settings are left out of the `Env` layer and the file layer, so
+    // a deployment that still sets them loads (`[upstream.anthropic]` denies unknown fields).
+    // `main` warns about them with [`removed_key_vars`] and [`removed_key_settings`].
     #[must_use]
     pub fn figment() -> Figment {
         Figment::from(Serialized::defaults(Defaults::default()))
-            .merge(Toml::file("gateway.toml"))
-            .merge(Env::prefixed("GATEWAY_").split("__"))
+            .merge(WithoutRemovedKeys(Toml::file(CONFIG_FILE)))
+            .merge(Env::prefixed("GATEWAY_").split("__").ignore(&REMOVED_KEY_PATHS))
     }
 
     // `figment::Error` is a large enum (~208B); allow the size lint narrowly rather than
@@ -897,7 +907,7 @@ impl GatewayConfig {
     /// request at runtime), and — D8 — an `iam.tls = loopback_insecure` opt-out is only valid
     /// when `iam.grpc_addr` is a loopback host (the introspect link otherwise carries raw
     /// caller-presented API keys in the clear).
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<Vec<String>, String> {
         for (name, secs) in [
             ("connect_timeout_secs", self.connect_timeout_secs),
             ("first_byte_timeout_secs", self.first_byte_timeout_secs),
@@ -914,10 +924,6 @@ impl GatewayConfig {
 
         if self.max_response_bytes == 0 {
             return Err("max_response_bytes must be at least 1".to_string());
-        }
-
-        if self.upstream.openai.api_key.expose_secret().is_empty() {
-            return Err("upstream.openai.api_key must not be empty (an empty key is a misconfiguration)".to_string());
         }
 
         // Empty and padded are the same operator mistake, and both would otherwise reach
@@ -956,9 +962,6 @@ impl GatewayConfig {
         if let Some(anthropic) = &self.upstream.anthropic {
             anthropic.validate()?;
         }
-        if self.messages.enabled && self.upstream.anthropic.is_none() {
-            return Err("messages.enabled = true requires the [upstream.anthropic] table (set GATEWAY_UPSTREAM__ANTHROPIC__API_KEY)".to_string());
-        }
         self.tool_policy.validate(&self.tool_interception)?;
         // SMA-856: the provider table is validated even when the detectors are off.
         self.tool_policy
@@ -974,20 +977,42 @@ impl GatewayConfig {
         if !IAM_CALL_TIMEOUT_MS_RANGE.contains(&self.iam.call_timeout_ms) {
             return Err(format!("iam.call_timeout_ms must be between 100 and 30000 (got {})", self.iam.call_timeout_ms));
         }
-        // SMA-775: the cross-table rule that `ToolPolicyConfig::validate` cannot see (it has no `iam`).
-        // A blank or padded path is refused at all times (as a blank `tool_policy.nats.creds_file` is).
-        // Only "the file is required" waits for `enabled`.
+        // SMA-986 (C16): the gateway always calls IAM with its service credential (the model routes and the
+        // policy fetches), so the file is required at all times. A blank or padded path is refused.
         match self.iam.service_credential_file.as_deref() {
-            Some(p) if p.trim().is_empty() => return Err("iam.service_credential_file must not be empty (omit the key to use none)".to_string()),
+            None => return Err("iam.service_credential_file is required (the path of the file that holds the gateway service credential)".to_string()),
+            Some(p) if p.trim().is_empty() => return Err("iam.service_credential_file must not be empty".to_string()),
             Some(p) if p != p.trim() => return Err("iam.service_credential_file has leading or trailing whitespace, which is never valid config".to_string()),
-            _ => {}
+            Some(_) => {}
         }
-        if self.tool_policy.enabled && matches!(self.tool_policy.source, Some(PolicySourceConfig::Iam {})) && self.iam.service_credential_file.is_none() {
-            return Err("iam.service_credential_file is required when tool_policy.source kind = \"iam\"".to_string());
+        // SMA-986: the HPKE private keys. The files are read at boot, not here.
+        if self.model_credentials.private_key_files.is_empty() {
+            return Err("model_credentials.private_key_files must list at least one key file".to_string());
+        }
+        for path in &self.model_credentials.private_key_files {
+            if !path.is_absolute() {
+                return Err(format!("model_credentials.private_key_files: {} is not an absolute path", path.display()));
+            }
+        }
+        validate_private_targets(&self.models.private_target, "models.private_target")?;
+        let mut warnings = Vec::new();
+        if let Some(nats) = &self.iam_events.nats {
+            if self.tool_policy.nats.is_some() {
+                return Err("[iam_events.nats] and [tool_policy.nats] are both set: remove the deprecated [tool_policy.nats] table".to_string());
+            }
+            validate_events_nats(nats, "iam_events.nats")?;
+        } else if self.tool_policy.nats.is_some() {
+            warnings.push("[tool_policy.nats] is deprecated; use [iam_events.nats]".to_string());
         }
         // SMA-756: the MCP table is validated even when it is off (a typo in a CIDR must not wait for the switch).
         self.mcp.validate(&self.tool_policy)?;
-        Ok(())
+        Ok(warnings)
+    }
+
+    /// SMA-986: the IAM events subscription. `[iam_events.nats]`, else the deprecated `[tool_policy.nats]`.
+    #[must_use]
+    pub fn iam_events_nats(&self) -> Option<&IamEventsNatsConfig> {
+        self.iam_events.nats.as_ref().or(self.tool_policy.nats.as_ref())
     }
 
     /// SMA-756 § 5.8, P-6: the `(host, port)` of every dependency of the gateway that the config names: IAM, every NATS
@@ -1006,6 +1031,24 @@ impl GatewayConfig {
     /// MCP clients could not refuse its addresses. The error names the config key and the position of the entry
     /// only, never the entry text.
     pub fn dependency_hosts(&self) -> Result<Vec<DependencyHost>, String> {
+        self.dependency_hosts_except(&[], "[mcp] enabled = true", "the MCP clients")
+    }
+
+    /// SMA-986: the dependency hosts that the model clients refuse. The same list as
+    /// [`GatewayConfig::dependency_hosts`], less the LLM APIs that the gateway calls itself
+    /// (`upstream.openai.base_url`, `upstream.anthropic.base_url` and
+    /// `tool_policy.detectors.judge.base_url`): a model route of an org may use the same vendor.
+    ///
+    /// # Errors
+    ///
+    /// As [`GatewayConfig::dependency_hosts`].
+    pub fn model_dependency_hosts(&self) -> Result<Vec<DependencyHost>, String> {
+        self.dependency_hosts_except(&MODEL_EGRESS_KEYS, "the model routes", "the model clients")
+    }
+
+    /// The dependency hosts less the entries of `skip`. `when` and `who` name the feature and the
+    /// clients in the error text.
+    fn dependency_hosts_except(&self, skip: &[&str], when: &str, who: &str) -> Result<Vec<DependencyHost>, String> {
         let mut urls: Vec<(&str, String, Option<u16>)> = vec![
             ("iam.grpc_addr", self.iam.grpc_addr.clone(), None),
             ("upstream.openai.base_url", self.upstream.openai.base_url.clone(), None),
@@ -1024,17 +1067,18 @@ impl GatewayConfig {
         if let Some(history) = &self.tool_history {
             urls.extend(history.redis_url.iter().map(|u| ("tool_history.redis_url", u.expose_secret().to_string(), redis)));
         }
-        urls.extend(self.tool_policy.nats.iter().map(|n| ("tool_policy.nats.url", n.url.expose_secret().to_string(), nats)));
+        let events_key = if self.iam_events.nats.is_some() { "iam_events.nats.url" } else { "tool_policy.nats.url" };
+        urls.extend(self.iam_events_nats().iter().map(|n| (events_key, n.url.expose_secret().to_string(), nats)));
         urls.extend(self.decision_log.redis_url.iter().map(|u| ("decision_log.redis_url", u.expose_secret().to_string(), redis)));
         urls.extend(self.decision_log.nats.iter().map(|n| ("decision_log.nats.url", n.url.expose_secret().to_string(), nats)));
         urls.extend(self.decision_log.export.iter().map(|e| ("decision_log.export.url", e.url.expose_secret().to_string(), nats)));
+        urls.retain(|(key, _, _)| !skip.contains(key));
         let mut out: Vec<DependencyHost> = Vec::new();
         for (key, value, default_port) in &urls {
             // The value text never goes into an error or a log: a URL can hold a credential, and no redaction can
             // find a part of it.
             let origin = format!("{key} (entry 1 of 1)");
-            let (host, port) =
-                url_host_port(value, *default_port).ok_or_else(|| format!("[mcp] enabled = true: the dependency address {origin} has no host; the MCP clients must refuse its addresses"))?;
+            let (host, port) = url_host_port(value, *default_port).ok_or_else(|| format!("{when}: the dependency address {origin} has no host; {who} must refuse its addresses"))?;
             out.push(DependencyHost { host, port, origin });
         }
         out.sort_by(|a, b| (&a.host, a.port).cmp(&(&b.host, b.port)));
@@ -1042,6 +1086,9 @@ impl GatewayConfig {
         Ok(out)
     }
 }
+
+/// The LLM APIs that [`GatewayConfig::model_dependency_hosts`] leaves out.
+const MODEL_EGRESS_KEYS: [&str; 3] = ["upstream.openai.base_url", "upstream.anthropic.base_url", "tool_policy.detectors.judge.base_url"];
 
 /// One dependency host of [`GatewayConfig::dependency_hosts`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1113,6 +1160,11 @@ const fn default_mcp_export_max_pages() -> u32 {
 const fn default_mcp_export_max_bytes() -> usize {
     4_194_304
 }
+const fn default_mcp_list_ttl_max_ms() -> u64 {
+    60_000
+}
+/// The highest value of `mcp.list_ttl_max_ms`: one day.
+const MCP_LIST_TTL_CEILING_MS: u64 = 86_400_000;
 
 /// `[mcp]` (SMA-756 § 5.12): the MCP proxy. Off by default: with `enabled = false` the gateway behaves as before. A
 /// misspelt key fails extraction. `enabled = true` needs `[tool_policy] enabled = true` with `source = { kind = "iam" }`,
@@ -1146,6 +1198,10 @@ pub struct McpConfig {
     pub extra_ca_bundle_path: Option<String>,
     /// TOML only (figment's environment provider cannot express an array of tables).
     pub private_target: Vec<PrivateTarget>,
+    /// MCP protocol version 2026-07-28 (SMA-934 D13). `false` gives every request of that version the phase 1 answer.
+    pub modern_enabled: bool,
+    /// The highest `ttlMs` of a `tools/list` and a `server/discover` answer. 0 to 86400000.
+    pub list_ttl_max_ms: u64,
 }
 
 impl Default for McpConfig {
@@ -1165,6 +1221,8 @@ impl Default for McpConfig {
             export_max_bytes: default_mcp_export_max_bytes(),
             extra_ca_bundle_path: None,
             private_target: Vec::new(),
+            modern_enabled: true,
+            list_ttl_max_ms: default_mcp_list_ttl_max_ms(),
         }
     }
 }
@@ -1187,6 +1245,26 @@ fn deserialize_org_uuid<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Uuid, 
 
 fn serialize_org_uuid<S: serde::Serializer>(org: &Uuid, s: S) -> Result<S::Ok, S::Error> {
     s.serialize_str(&org.hyphenated().to_string())
+}
+
+/// The rules of a `private_target` list: an org appears once, and each CIDR parses. `key` is the table
+/// name, for the message.
+fn validate_private_targets(targets: &[PrivateTarget], key: &str) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    for t in targets {
+        if !seen.insert(t.org) {
+            return Err(format!("{key}: org {} appears twice (list all its cidrs in one entry)", t.org));
+        }
+        if t.cidrs.is_empty() {
+            return Err(format!("{key}[{}].cidrs must not be empty", t.org));
+        }
+        for c in &t.cidrs {
+            if let Err(e) = c.parse::<paigasus_net_guard::Cidr>() {
+                return Err(format!("{key}[{}].cidrs: {c:?} is not valid: {e}", t.org));
+            }
+        }
+    }
+    Ok(())
 }
 
 impl McpConfig {
@@ -1212,6 +1290,9 @@ impl McpConfig {
                 return Err(format!("{key} must be at least 1"));
             }
         }
+        if self.list_ttl_max_ms > MCP_LIST_TTL_CEILING_MS {
+            return Err(format!("mcp.list_ttl_max_ms must be at most {MCP_LIST_TTL_CEILING_MS}"));
+        }
         if let Some(path) = self.extra_ca_bundle_path.as_deref() {
             if path.trim().is_empty() {
                 return Err("mcp.extra_ca_bundle_path must not be empty (omit the key to use the platform trust store only)".to_string());
@@ -1220,20 +1301,7 @@ impl McpConfig {
                 return Err(format!("mcp.extra_ca_bundle_path has leading/trailing whitespace, which is never valid config: {path:?}"));
             }
         }
-        let mut seen = HashSet::new();
-        for t in &self.private_target {
-            if !seen.insert(t.org) {
-                return Err(format!("mcp.private_target: org {} appears twice (list all its cidrs in one entry)", t.org));
-            }
-            if t.cidrs.is_empty() {
-                return Err(format!("mcp.private_target[{}].cidrs must not be empty", t.org));
-            }
-            for c in &t.cidrs {
-                if let Err(e) = c.parse::<paigasus_net_guard::Cidr>() {
-                    return Err(format!("mcp.private_target[{}].cidrs: {c:?} is not valid: {e}", t.org));
-                }
-            }
-        }
+        validate_private_targets(&self.private_target, "mcp.private_target")?;
         if self.enabled && !(tp.enabled && matches!(tp.source, Some(PolicySourceConfig::Iam {}))) {
             return Err("mcp.enabled = true requires tool_policy.enabled = true with tool_policy.source kind = \"iam\" (the MCP server registry comes from IAM)".to_string());
         }
@@ -1865,6 +1933,70 @@ impl DetectorsConfig {
     }
 }
 
+/// The config paths of the removed vendor key variables (SMA-986), as the `Env` layer names them.
+const REMOVED_KEY_PATHS: [&str; 2] = ["upstream.openai.api_key", "upstream.anthropic.api_key"];
+
+/// The config file of the gateway.
+const CONFIG_FILE: &str = "gateway.toml";
+
+/// A provider with the removed key settings ([`REMOVED_KEY_PATHS`]) taken out of its data
+/// (SMA-986). The value is dropped and never read.
+struct WithoutRemovedKeys<P>(P);
+
+impl<P: figment::Provider> figment::Provider for WithoutRemovedKeys<P> {
+    fn metadata(&self) -> figment::Metadata {
+        self.0.metadata()
+    }
+
+    fn data(&self) -> Result<figment::value::Map<figment::Profile, figment::value::Dict>, FigmentError> {
+        let mut data = self.0.data()?;
+        for dict in data.values_mut() {
+            strip_removed_keys(dict);
+        }
+        Ok(data)
+    }
+
+    fn profile(&self) -> Option<figment::Profile> {
+        self.0.profile()
+    }
+}
+
+/// Remove the removed key settings from `dict`. Returns the path of each setting it removed.
+fn strip_removed_keys(dict: &mut figment::value::Dict) -> Vec<&'static str> {
+    let mut removed = Vec::new();
+    if let Some(figment::value::Value::Dict(_, upstream)) = dict.get_mut("upstream") {
+        for (table, path) in [("openai", REMOVED_KEY_PATHS[0]), ("anthropic", REMOVED_KEY_PATHS[1])] {
+            if let Some(figment::value::Value::Dict(_, t)) = upstream.get_mut(table)
+                && t.remove("api_key").is_some()
+            {
+                removed.push(path);
+            }
+        }
+    }
+    removed
+}
+
+/// The removed key settings that `gateway.toml` holds (SMA-986). The gateway ignores them and
+/// `main` logs a warning for each. A file that cannot be read gives none (the load reports it).
+#[must_use]
+pub fn removed_key_settings() -> Vec<&'static str> {
+    use figment::Provider;
+    let Ok(data) = Toml::file(CONFIG_FILE).data() else {
+        return Vec::new();
+    };
+    // A file that is not nested has one profile.
+    data.into_values().flat_map(|mut dict| strip_removed_keys(&mut dict)).collect()
+}
+
+/// The removed vendor key variables (SMA-986). The gateway ignores them: vendor keys come from IAM.
+pub const REMOVED_KEY_VARS: [&str; 2] = ["GATEWAY_UPSTREAM__OPENAI__API_KEY", "GATEWAY_UPSTREAM__ANTHROPIC__API_KEY"];
+
+/// The removed vendor key variables that `env` sets. `main` logs a warning for each. The value is
+/// never read into a log or an error.
+pub fn removed_key_vars(env: &dyn EnvReader) -> Vec<&'static str> {
+    REMOVED_KEY_VARS.into_iter().filter(|name| env.var(name).is_some()).collect()
+}
+
 /// Reads environment variables. Tests inject a map, so they need no `set_var`.
 pub trait EnvReader {
     fn var(&self, name: &str) -> Option<String>;
@@ -1963,15 +2095,43 @@ pub enum PolicySourceConfig {
     Iam {},
 }
 
-/// `[tool_policy.nats]`: the invalidation subscription.
+/// `[iam_events.nats]`: the subscription for the invalidation events of IAM. The deprecated
+/// `[tool_policy.nats]` table has the same keys.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct ToolPolicyNatsConfig {
+pub struct IamEventsNatsConfig {
     /// The URL can hold credentials, so it is skipped on `Serialize`, and `SecretString` redacts it on `Debug` (the `limits.redis_url` pattern).
     #[serde(skip_serializing)]
     pub url: SecretString,
     pub creds_file: Option<String>,
     pub ca_file: Option<String>,
+}
+
+/// The old name of [`IamEventsNatsConfig`], from the time that only the tool policy used the subscription.
+pub type ToolPolicyNatsConfig = IamEventsNatsConfig;
+
+/// The rules of one NATS subscription table. `key` is the table name, for the message.
+fn validate_events_nats(nats: &IamEventsNatsConfig, key: &str) -> Result<(), String> {
+    if nats.url.expose_secret().trim().is_empty() {
+        return Err(format!("{key}.url must not be empty (omit the [{key}] table to run without invalidation events)"));
+    }
+    for (field, v) in [("creds_file", &nats.creds_file), ("ca_file", &nats.ca_file)] {
+        if v.as_deref().is_some_and(|p| p.trim().is_empty()) {
+            return Err(format!("{key}.{field} must not be empty (omit the key to use none)"));
+        }
+    }
+    // async-nats 0.53: `add_root_certificates` implies `require_tls(true)`, so a CA file
+    // with a plain `nats://` url fails at every connect. Refuse it at boot.
+    if nats.ca_file.is_some() {
+        let url = nats.url.expose_secret().trim();
+        let scheme_is_tls = url.split_once("://").is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("tls"));
+        if !scheme_is_tls {
+            return Err(format!(
+                "{key}.ca_file requires a tls:// url — async-nats 0.53 makes a named CA file imply require_tls(true), so a plain nats:// broker would fail to connect; remove ca_file or use a tls:// url"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// `[decision_log]` (SMA-755 § 5.12). Off by default: with `enabled = false` the gateway only writes the tracing line.
@@ -2282,23 +2442,7 @@ impl ToolPolicyConfig {
             return Err("[[tool_policy.org]] entries are not allowed with tool_policy.source kind = \"iam\": IAM holds the mode and the fail mode of each org (remove the entries)".to_string());
         }
         if let Some(nats) = &self.nats {
-            if nats.url.expose_secret().trim().is_empty() {
-                return Err("tool_policy.nats.url must not be empty (omit the [tool_policy.nats] table to run without invalidation events)".to_string());
-            }
-            for (key, v) in [("tool_policy.nats.creds_file", &nats.creds_file), ("tool_policy.nats.ca_file", &nats.ca_file)] {
-                if v.as_deref().is_some_and(|p| p.trim().is_empty()) {
-                    return Err(format!("{key} must not be empty (omit the key to use none)"));
-                }
-            }
-            // async-nats 0.53: `add_root_certificates` implies `require_tls(true)`, so a CA file
-            // with a plain `nats://` url fails at every connect. Refuse it at boot.
-            if nats.ca_file.is_some() {
-                let url = nats.url.expose_secret().trim();
-                let scheme_is_tls = url.split_once("://").is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("tls"));
-                if !scheme_is_tls {
-                    return Err("tool_policy.nats.ca_file requires a tls:// url — async-nats 0.53 makes a named CA file imply require_tls(true), so a plain nats:// broker would fail to connect; remove ca_file or use a tls:// url".to_string());
-                }
-            }
+            validate_events_nats(nats, "tool_policy.nats")?;
         }
         if self.enabled {
             if self.on_policy_unavailable.is_none() {
@@ -2459,10 +2603,26 @@ impl ToolPolicySettings {
 mod tests {
     use super::*;
 
+    /// A config that validates: the OpenAI key, the model key file and (SMA-986) the IAM service credential file.
     fn valid_toml() -> &'static str {
         r#"
             [upstream.openai]
-            api_key = "sk-test-key"
+
+            [model_credentials]
+            private_key_files = ["/run/secrets/model-key-1"]
+
+            [iam]
+            service_credential_file = "/run/secrets/gateway-iam-key"
+        "#
+    }
+
+    /// The same, with no `[iam]` table: the test adds its own.
+    fn no_iam_toml() -> &'static str {
+        r#"
+            [upstream.openai]
+
+            [model_credentials]
+            private_key_files = ["/run/secrets/model-key-1"]
         "#
     }
 
@@ -2524,7 +2684,7 @@ mod tests {
     }
 
     #[test]
-    fn defaults_land_with_a_valid_api_key() {
+    fn defaults_land() {
         figment::Jail::expect_with(|jail| {
             jail.create_file("gateway.toml", valid_toml())?;
             let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
@@ -2544,33 +2704,43 @@ mod tests {
                 }
             );
             assert_eq!(cfg.upstream.openai.base_url, "https://api.openai.com");
-            assert_eq!(cfg.upstream.openai.api_key.expose_secret(), "sk-test-key");
             assert!(cfg.stream_enabled, "stream_enabled must default to true");
             assert!(cfg.validate().is_ok(), "a valid config should pass validation");
             Ok(())
         });
     }
 
+    /// SMA-986: a deployment that still sets the removed key variables loads and validates, and
+    /// the warning list names each variable. `[upstream.anthropic]` denies unknown fields, so the
+    /// Anthropic variable must not reach it.
     #[test]
-    fn missing_api_key_loads_fine_but_fails_validate() {
+    fn an_api_key_env_var_is_ignored_and_does_not_fail_the_load() {
         figment::Jail::expect_with(|jail| {
             jail.clear_env();
-            let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
-            assert!(cfg.upstream.openai.api_key.expose_secret().is_empty());
-            assert!(cfg.validate().is_err(), "an unset api key must fail validate(), not figment extraction");
+            jail.set_env("GATEWAY_UPSTREAM__OPENAI__API_KEY", "sk-x");
+            jail.set_env("GATEWAY_IAM__SERVICE_CREDENTIAL_FILE", "/run/secrets/gateway-iam-key");
+            jail.set_env("GATEWAY_MODEL_CREDENTIALS__PRIVATE_KEY_FILES", "[\"/run/secrets/model-key-1\"]");
+            let cfg = GatewayConfig::load()?;
+            assert!(cfg.validate().is_ok());
+            assert_eq!(removed_key_vars(&ProcessEnv), vec!["GATEWAY_UPSTREAM__OPENAI__API_KEY"]);
+            assert!(!serde_json::to_string(&cfg).expect("serializes").contains("sk-x"));
+
+            jail.set_env("GATEWAY_UPSTREAM__ANTHROPIC__API_KEY", "sk-ant-x");
+            jail.set_env("GATEWAY_MESSAGES__ENABLED", "true");
+            let cfg = GatewayConfig::load()?;
+            assert!(cfg.upstream.anthropic.is_none(), "the variable alone makes no [upstream.anthropic] table");
+            assert!(cfg.validate().is_ok(), "messages on needs no [upstream.anthropic] table and no key");
+            assert_eq!(removed_key_vars(&ProcessEnv), REMOVED_KEY_VARS.to_vec());
             Ok(())
         });
     }
 
     #[test]
-    fn api_key_from_env() {
-        figment::Jail::expect_with(|jail| {
-            jail.set_env("GATEWAY_UPSTREAM__OPENAI__API_KEY", "sk-env-key");
-            let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
-            assert_eq!(cfg.upstream.openai.api_key.expose_secret(), "sk-env-key");
-            assert!(cfg.validate().is_ok());
-            Ok(())
-        });
+    fn removed_key_vars_reads_the_injected_env_only() {
+        let none: HashMap<String, String> = HashMap::new();
+        assert!(removed_key_vars(&none).is_empty());
+        let one: HashMap<String, String> = [("GATEWAY_UPSTREAM__ANTHROPIC__API_KEY".to_owned(), "k".to_owned())].into_iter().collect();
+        assert_eq!(removed_key_vars(&one), vec!["GATEWAY_UPSTREAM__ANTHROPIC__API_KEY"]);
     }
 
     #[test]
@@ -2650,7 +2820,6 @@ mod tests {
                 "gateway.toml",
                 r#"
                     [upstream.openai]
-                    api_key = "sk-test-key"
                     extra_ca_bundle_path = ""
                 "#,
             )?;
@@ -2670,7 +2839,6 @@ mod tests {
                 "gateway.toml",
                 r#"
                     [upstream.openai]
-                    api_key = "sk-test-key"
                     extra_ca_bundle_path = "/etc/paigasus/corp-ca.pem\n"
                 "#,
             )?;
@@ -2688,7 +2856,6 @@ mod tests {
                 "gateway.toml",
                 r#"
                     [upstream.openai]
-                    api_key = "sk-test-key"
 
                     [iam]
                     grpc_addr = "https://iam.internal.example.com:9090"
@@ -2710,10 +2877,13 @@ mod tests {
                 "gateway.toml",
                 r#"
                     [upstream.openai]
-                    api_key = "sk-test-key"
+
+                    [model_credentials]
+                    private_key_files = ["/k1"]
 
                     [iam]
                     grpc_addr = "http://127.0.0.1:9090"
+                    service_credential_file = "/k"
 
                     [iam.tls]
                     mode = "loopback_insecure"
@@ -2732,10 +2902,13 @@ mod tests {
                 "gateway.toml",
                 r#"
                     [upstream.openai]
-                    api_key = "sk-test-key"
+
+                    [model_credentials]
+                    private_key_files = ["/k1"]
 
                     [iam]
                     grpc_addr = "http://localhost:9090"
+                    service_credential_file = "/k"
 
                     [iam.tls]
                     mode = "loopback_insecure"
@@ -2787,15 +2960,12 @@ mod tests {
     }
 
     #[test]
-    fn api_key_is_never_in_serialized_output() {
+    fn no_api_key_field_is_in_the_serialized_output() {
         figment::Jail::expect_with(|jail| {
             jail.create_file("gateway.toml", valid_toml())?;
             let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
             let dumped = serde_json::to_string(&cfg).expect("serialize");
-            assert!(!dumped.contains("sk-test-key"), "the configured API key must never appear in Serialize output: {dumped}");
-            assert!(!dumped.contains("api_key"), "the api_key field itself must be entirely absent from Serialize output: {dumped}");
-            let debugged = format!("{cfg:?}");
-            assert!(!debugged.contains("sk-test-key"), "the configured API key must never appear in Debug output: {debugged}");
+            assert!(!dumped.contains("\"api_key\""), "SMA-986: the config holds no vendor key: {dumped}");
             Ok(())
         });
     }
@@ -3411,7 +3581,7 @@ mod tests {
     fn tp_iam_toml(iam: &str, extra: &str) -> String {
         format!(
             "{}\n[iam]\n{iam}\n[tool_interception]\nenabled = true\n\n[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\nsource = {{ kind = \"iam\" }}\n{extra}\n",
-            valid_toml()
+            no_iam_toml()
         )
     }
 
@@ -3429,7 +3599,7 @@ mod tests {
             let cfg = tp_load(&tp_iam_toml(&format!("service_credential_file = \"/k\"\ncall_timeout_ms = {value}"), "")).expect("loads");
             assert_eq!(cfg.iam.call_timeout_ms, value);
             match (ok, cfg.validate()) {
-                (true, Ok(())) => {}
+                (true, Ok(_)) => {}
                 (false, Err(err)) => assert!(err.contains("iam.call_timeout_ms") && err.contains(&value.to_string()), "{err}"),
                 (ok, other) => panic!("value {value}: expected ok = {ok}, got {other:?}"),
             }
@@ -3481,12 +3651,10 @@ mod tests {
     #[test]
     fn a_blank_or_padded_credential_file_fails_also_when_disabled() {
         for bad in ["service_credential_file = \"  \"", "service_credential_file = \" /k\""] {
-            let toml = format!("{}\n[iam]\n{bad}\n", valid_toml());
+            let toml = format!("{}\n[iam]\n{bad}\n", no_iam_toml());
             let err = tp_load(&toml).expect("loads").validate().expect_err("bad path");
             assert!(err.contains("iam.service_credential_file"), "{err}");
         }
-        // "Required" still waits for `enabled`.
-        assert!(tp_load(valid_toml()).expect("loads").validate().is_ok());
     }
 
     #[test]
@@ -4195,7 +4363,7 @@ mod tests {
     // --- SMA-750 `[upstream.anthropic]` and `[messages]` ----------------------------------------
 
     fn anthropic_toml(extra: &str) -> String {
-        format!("{}\n[upstream.anthropic]\napi_key = \"sk-ant-test\"\n{extra}\n", valid_toml())
+        format!("{}\n[upstream.anthropic]\n{extra}\n", valid_toml())
     }
 
     #[test]
@@ -4222,42 +4390,29 @@ mod tests {
         assert!(bare.validate().is_ok());
     }
 
+    /// SMA-986: the table holds no key. A key in `gateway.toml` is an unknown field, so the
+    /// operator sees at boot that it has no effect.
     #[test]
-    fn the_anthropic_key_loads_from_the_environment_only() {
+    fn an_api_key_in_an_upstream_table_is_ignored_with_a_warning() {
+        let toml = format!(
+            "{}\n[upstream.anthropic]\napi_key = \"sk-ant-secret-body\"\n",
+            valid_toml().replace("[upstream.openai]\n", "[upstream.openai]\napi_key = \"sk-secret-body\"\n")
+        );
+        assert!(toml.contains("sk-secret-body"), "the openai key is in the file");
         figment::Jail::expect_with(|jail| {
-            jail.set_env("GATEWAY_UPSTREAM__ANTHROPIC__API_KEY", "sk-ant-env");
-            jail.create_file("gateway.toml", valid_toml())?;
-            let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
-            let a = cfg.upstream.anthropic.as_ref().expect("the env key makes the table");
-            assert_eq!(a.api_key.expose_secret(), "sk-ant-env");
-            assert_eq!(a.base_url, "https://api.anthropic.com");
+            jail.create_file("gateway.toml", &toml)?;
+            let cfg = GatewayConfig::load()?;
             assert!(cfg.validate().is_ok());
-            let json = serde_json::to_string(&cfg).expect("serializes");
-            assert!(!json.contains("sk-ant-env"), "the key must not be serialized");
-            let v: serde_json::Value = serde_json::from_str(&json).expect("json");
-            assert!(v["upstream"]["anthropic"].get("api_key").is_none());
+            assert!(cfg.upstream.anthropic.is_some(), "the rest of the table stays");
+            assert!(!serde_json::to_string(&cfg).expect("serializes").contains("secret-body"));
+            assert_eq!(removed_key_settings(), REMOVED_KEY_PATHS.to_vec());
+            jail.create_file("gateway.toml", valid_toml())?;
+            assert!(removed_key_settings().is_empty());
             Ok(())
         });
-    }
-
-    #[test]
-    fn an_empty_anthropic_key_fails() {
-        let cfg = tp_load(&anthropic_toml("").replace("sk-ant-test", "")).expect("loads");
-        let err = cfg.validate().expect_err("empty key");
-        assert!(err.contains("upstream.anthropic.api_key"), "{err}");
-    }
-
-    #[test]
-    fn an_anthropic_key_that_is_not_a_header_value_fails_without_printing_it() {
-        // A trailing newline (a Kubernetes secret made from a file) is the usual cause. The key
-        // is not trimmed: trimming would hide a fault in the secret store.
-        for bad in ["sk-ant-secret-body\\n", "sk-ant-secret-body\\r", "sk-ant-\\u0001-secret-body"] {
-            let cfg = tp_load(&anthropic_toml("").replace("sk-ant-test", bad)).expect("loads");
-            let err = cfg.validate().expect_err("invalid header value");
-            assert!(err.contains("upstream.anthropic.api_key"), "{err}");
-            assert!(err.contains("invalid character"), "{err}");
-            assert!(!err.contains("secret-body"), "the key must not appear in the error: {err}");
-        }
+        // Another unknown key of the table still fails the load.
+        let err = tp_load(&anthropic_toml("api_kee = \"x\"")).expect_err("an unknown field");
+        assert!(err.contains("api_kee"), "{err}");
     }
 
     #[test]
@@ -4292,10 +4447,11 @@ mod tests {
     }
 
     #[test]
-    fn messages_without_the_anthropic_upstream_fails() {
+    fn messages_without_the_anthropic_upstream_uses_the_defaults() {
+        // SMA-986: the table holds no key, so `[messages]` does not need it; the client uses the
+        // defaults of `[upstream.anthropic]`.
         let cfg = tp_load(&format!("{}\n[messages]\nenabled = true\n", valid_toml())).expect("loads");
-        let err = cfg.validate().expect_err("no upstream");
-        assert!(err.contains("upstream.anthropic"), "{err}");
+        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
         let ok = tp_load(&format!("{}\n[messages]\nenabled = true\n", anthropic_toml(""))).expect("loads");
         assert!(ok.validate().is_ok(), "{:?}", ok.validate());
     }
@@ -4345,7 +4501,7 @@ mod tests {
         let cfg = tp_load(&tp_enabled_toml("")).expect("loads");
         assert_eq!(cfg.default_detector_scan_bytes(), 16_777_216);
         assert_eq!(cfg.tool_policy.detector_settings(cfg.default_detector_scan_bytes()).max_scan_bytes, 16_777_216);
-        let on = tp_load(&format!("{}\n[upstream.anthropic]\napi_key = \"k\"\n[messages]\nenabled = true\n", tp_enabled_toml(""))).expect("loads");
+        let on = tp_load(&format!("{}\n[upstream.anthropic]\n[messages]\nenabled = true\n", tp_enabled_toml(""))).expect("loads");
         assert_eq!(on.default_detector_scan_bytes(), 33_554_432);
         assert_eq!(on.tool_policy.detector_settings(on.default_detector_scan_bytes()).max_scan_bytes, 33_554_432);
         // `[messages]` off does not count its cap, even with a larger value.
@@ -4353,7 +4509,7 @@ mod tests {
         assert_eq!(off.default_detector_scan_bytes(), 16_777_216);
         // An explicit value wins.
         let explicit = tp_load(&format!(
-            "{}\n[upstream.anthropic]\napi_key = \"k\"\n[messages]\nenabled = true\n[tool_policy.detectors]\nmax_scan_bytes = 100000\n",
+            "{}\n[upstream.anthropic]\n[messages]\nenabled = true\n[tool_policy.detectors]\nmax_scan_bytes = 100000\n",
             tp_enabled_toml("")
         ))
         .expect("loads");
@@ -4375,7 +4531,7 @@ mod tests {
     }
 
     fn dl_validate(body: &str) -> Result<(), String> {
-        tp_load(&dl_toml(body))?.validate()
+        tp_load(&dl_toml(body))?.validate().map(drop)
     }
 
     #[test]
@@ -4536,7 +4692,7 @@ mod tests {
     // --- SMA-756 `[mcp]` ----------------------------------------------------------------------------
 
     const MCP_ORG_A: &str = "6f1c0000-0000-4000-8000-00000000000a";
-    const MCP_IAM_TP: &str = "[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\nsource = { kind = \"iam\" }\n[iam]\nservice_credential_file = \"/c\"\n";
+    const MCP_IAM_TP: &str = "[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\nsource = { kind = \"iam\" }\n";
 
     fn mcp_load(extra: &str) -> GatewayConfig {
         tp_load(&format!("{}\n{extra}\n", valid_toml())).expect("loads")
@@ -4582,9 +4738,134 @@ mod tests {
     }
 
     #[test]
+    fn modern_is_on_by_default_with_a_60_s_ttl_limit() {
+        let cfg = tp_load(valid_toml()).expect("loads");
+        assert!(cfg.mcp.modern_enabled);
+        assert_eq!(cfg.mcp.list_ttl_max_ms, 60_000);
+    }
+
+    #[test]
+    fn list_ttl_max_ms_bounds() {
+        for ok in [0_u64, 86_400_000] {
+            let cfg = mcp_load(&format!("[mcp]\nlist_ttl_max_ms = {ok}"));
+            assert_eq!(cfg.mcp.list_ttl_max_ms, ok);
+            assert!(cfg.validate().is_ok(), "{ok}: {:?}", cfg.validate());
+        }
+        let err = mcp_load("[mcp]\nlist_ttl_max_ms = 86400001").validate().expect_err("86400001");
+        assert!(err.contains("mcp.list_ttl_max_ms"), "{err}");
+    }
+
+    #[test]
+    fn the_modern_keys_read_from_the_environment() {
+        figment::Jail::expect_with(|jail| {
+            jail.create_file("gateway.toml", valid_toml())?;
+            jail.set_env("GATEWAY_MCP__MODERN_ENABLED", "false");
+            jail.set_env("GATEWAY_MCP__LIST_TTL_MAX_MS", "250");
+            let cfg = GatewayConfig::figment().extract::<GatewayConfig>().expect("loads");
+            assert!(!cfg.mcp.modern_enabled);
+            assert_eq!(cfg.mcp.list_ttl_max_ms, 250);
+            Ok(())
+        });
+    }
+
+    #[test]
     fn mcp_rejects_an_unknown_key() {
         let err = tp_load(&format!("{}\n[mcp]\ntypo = 1\n", valid_toml())).expect_err("deny_unknown_fields");
         assert!(err.contains("typo"), "{err}");
+    }
+
+    // --- SMA-986 Task 14: the BYOK keys ---------------------------------------------------------------
+
+    #[test]
+    fn the_service_credential_file_is_required_without_tool_policies() {
+        // No `[iam]` table, the tool policy off (the default): the file is still required (C16).
+        let err = tp_load(no_iam_toml()).expect("loads").validate().expect_err("needs a file");
+        assert!(err.contains("iam.service_credential_file") && err.contains("required"), "{err}");
+        assert!(tp_load(valid_toml()).expect("loads").validate().is_ok());
+    }
+
+    #[test]
+    fn an_empty_private_key_list_is_refused() {
+        let toml = r#"
+            [upstream.openai]
+            [iam]
+            service_credential_file = "/k"
+        "#;
+        let err = tp_load(toml).expect("loads").validate().expect_err("no keys");
+        assert!(err.contains("model_credentials.private_key_files"), "{err}");
+        let listed_none = format!("{toml}\n[model_credentials]\nprivate_key_files = []\n");
+        let err = tp_load(&listed_none).expect("loads").validate().expect_err("empty list");
+        assert!(err.contains("model_credentials.private_key_files"), "{err}");
+    }
+
+    #[test]
+    fn a_relative_key_path_is_refused() {
+        let toml = valid_toml().replace("\"/run/secrets/model-key-1\"", "\"keys/model-key-1\"");
+        let err = tp_load(&toml).expect("loads").validate().expect_err("relative path");
+        assert!(err.contains("model_credentials.private_key_files") && err.contains("keys/model-key-1"), "{err}");
+    }
+
+    #[test]
+    fn the_private_key_files_come_from_the_environment_as_a_list() {
+        figment::Jail::expect_with(|jail| {
+            jail.create_file("gateway.toml", &format!("{}\n", no_iam_toml().split("[model_credentials]").next().unwrap_or_default()))?;
+            jail.set_env("GATEWAY_IAM__SERVICE_CREDENTIAL_FILE", "/k");
+            jail.set_env("GATEWAY_MODEL_CREDENTIALS__PRIVATE_KEY_FILES", "[\"/keys/a\", \"/keys/b\"]");
+            let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
+            assert_eq!(cfg.model_credentials.private_key_files, vec![PathBuf::from("/keys/a"), PathBuf::from("/keys/b")]);
+            assert!(cfg.validate().is_ok());
+            Ok(())
+        });
+    }
+
+    const EVENTS_NATS: &str = "[iam_events.nats]\nurl = \"nats://new:4222\"\n";
+    const DEPRECATED_NATS: &str = "[tool_policy.nats]\nurl = \"nats://old:4222\"\n";
+
+    #[test]
+    fn tool_policy_nats_alone_still_works_and_warns() {
+        let cfg = tp_load(&format!("{}\n{DEPRECATED_NATS}", valid_toml())).expect("loads");
+        let warnings = cfg.validate().expect("the deprecated table alone is valid");
+        assert_eq!(warnings, vec!["[tool_policy.nats] is deprecated; use [iam_events.nats]".to_string()]);
+        assert_eq!(cfg.iam_events_nats().expect("the old table is read").url.expose_secret(), "nats://old:4222");
+    }
+
+    #[test]
+    fn iam_events_nats_alone_works_with_no_warning() {
+        let cfg = tp_load(&format!("{}\n{EVENTS_NATS}", valid_toml())).expect("loads");
+        assert!(cfg.validate().expect("valid").is_empty());
+        assert_eq!(cfg.iam_events_nats().expect("the new table is read").url.expose_secret(), "nats://new:4222");
+        // The new table gets the same rules as the old one, under its own name.
+        let bad = tp_load(&format!("{}\n[iam_events.nats]\nurl = \"nats://x:4222\"\nca_file = \"/ca\"\n", valid_toml())).expect("loads");
+        assert!(bad.validate().expect_err("ca_file needs tls").contains("iam_events.nats.ca_file requires a tls:// url"));
+    }
+
+    #[test]
+    fn both_nats_blocks_are_refused() {
+        let cfg = tp_load(&format!("{}\n{EVENTS_NATS}{DEPRECATED_NATS}", valid_toml())).expect("loads");
+        let err = cfg.validate().expect_err("both tables");
+        assert!(err.contains("[iam_events.nats]") && err.contains("[tool_policy.nats]"), "{err}");
+    }
+
+    #[test]
+    fn a_duplicate_model_private_target_org_is_refused() {
+        let toml = format!(
+            "{}\n[[models.private_target]]\norg = \"{MCP_ORG_A}\"\ncidrs = [\"10.0.0.0/8\"]\n[[models.private_target]]\norg = \"{}\"\ncidrs = [\"10.1.0.0/16\"]\n",
+            valid_toml(),
+            MCP_ORG_A.to_uppercase()
+        );
+        let err = tp_load(&toml).expect("loads").validate().expect_err("same org twice");
+        assert!(err.contains("models.private_target") && err.contains("appears twice"), "{err}");
+    }
+
+    #[test]
+    fn a_bad_model_private_target_cidr_is_refused() {
+        for bad in ["10.0.0.1/8", "10.0.0.0/33", "nonsense"] {
+            let toml = format!("{}\n[[models.private_target]]\norg = \"{MCP_ORG_A}\"\ncidrs = [\"{bad}\"]\n", valid_toml());
+            let err = tp_load(&toml).expect("loads").validate().expect_err(bad);
+            assert!(err.contains("models.private_target") && err.contains(bad), "{bad}: {err}");
+        }
+        let good = format!("{}\n[[models.private_target]]\norg = \"{MCP_ORG_A}\"\ncidrs = [\"10.0.0.0/8\"]\n", valid_toml());
+        assert!(tp_load(&good).expect("loads").validate().is_ok());
     }
 
     #[test]
@@ -4661,8 +4942,10 @@ mod tests {
         let toml = r#"
             [iam]
             grpc_addr = "https://IAM.internal:9090"
+            service_credential_file = "/k"
+            [model_credentials]
+            private_key_files = ["/k1"]
             [upstream.anthropic]
-            api_key = "k"
             base_url = "https://api.anthropic.com"
             [limits]
             backend = "redis"
@@ -4684,7 +4967,7 @@ mod tests {
             model = "m"
             api_key_env = "JUDGE_API_KEY"
         "#;
-        let cfg = tp_load(&format!("{}\n{toml}", valid_toml())).expect("loads");
+        let cfg = tp_load(&format!("[upstream.openai]\n{toml}")).expect("loads");
         let want: Vec<(String, u16)> = [
             ("::1", 6379),
             ("api.anthropic.com", 443),
@@ -4700,6 +4983,13 @@ mod tests {
         .map(|(h, p)| ((*h).to_string(), *p))
         .collect();
         assert_eq!(pairs(&cfg.dependency_hosts().expect("hosts")), want);
+        // SMA-986: the model clients refuse the same hosts, less the three LLM APIs.
+        let models: Vec<(String, u16)> = want
+            .iter()
+            .filter(|(h, _)| !matches!(h.as_str(), "api.anthropic.com" | "api.openai.com" | "judge.example"))
+            .cloned()
+            .collect();
+        assert_eq!(pairs(&cfg.model_dependency_hosts().expect("hosts")), models);
         // The default config lists IAM and OpenAI only.
         let plain = tp_load(valid_toml()).expect("loads").dependency_hosts().expect("hosts");
         assert_eq!(pairs(&plain), vec![("127.0.0.1".to_string(), 9090), ("api.openai.com".to_string(), 443)]);
@@ -4740,7 +5030,7 @@ mod tests {
     /// I4: a comma in a path or a query does not split a URL.
     #[test]
     fn a_comma_in_a_url_path_does_not_split_it() {
-        let toml = "[upstream.anthropic]\napi_key = \"sk-ant-test\"\nbase_url = \"https://proxy.example/anthropic,tenant?a=1,2\"\n";
+        let toml = "[upstream.anthropic]\nbase_url = \"https://proxy.example/anthropic,tenant?a=1,2\"\n";
         let cfg = tp_load(&format!("{}\n{toml}", valid_toml())).expect("loads");
         let hosts = pairs(&cfg.dependency_hosts().expect("a comma in a path does not stop the boot"));
         assert!(hosts.iter().any(|(h, p)| h == "proxy.example" && *p == 443), "{hosts:?}");
@@ -4773,6 +5063,12 @@ mod tests {
         let cfg = tp_load(&format!("{}\n{}\n", valid_toml(), block.join("\n"))).expect("the uncommented block parses");
         assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
         assert!(!cfg.mcp.enabled, "the example keeps MCP off");
+        // The two values equal the defaults, so also require that the lines exist.
+        for key in ["modern_enabled", "list_ttl_max_ms"] {
+            assert!(block.iter().any(|l| l.starts_with(key)), "the example holds {key}");
+        }
+        assert!(cfg.mcp.modern_enabled);
+        assert_eq!(cfg.mcp.list_ttl_max_ms, 60_000);
         assert_eq!(cfg.mcp.extra_ca_bundle_path.as_deref(), Some("/etc/paigasus/mcp-ca.pem"));
         assert_eq!(cfg.mcp.private_target.len(), 1);
         assert_eq!(cfg.mcp.private_target[0].cidrs.len(), 2);

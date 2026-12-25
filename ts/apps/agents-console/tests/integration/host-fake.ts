@@ -9,7 +9,18 @@
 // A test passes plain rows (the init shape of the proto messages) and gets handlers for `setHandlers`.
 import { createHash } from 'node:crypto';
 import { Code } from '@connectrpc/connect';
-import { agentsError, createFakeMemory, InboxAccess, type FakeAgentsHandlers, type FakeMemory } from '@paigasus/console-core/testing';
+import {
+  agentsError,
+  createFakeMemory,
+  createFakeTimers,
+  InboxAccess,
+  timerFor,
+  TimerListFilter,
+  type FakeAgentsHandlers,
+  type FakeMemory,
+  type FakeTimers,
+  type FakeTimerSeed,
+} from '@paigasus/console-core/testing';
 
 type Row = Record<string, unknown>;
 
@@ -60,6 +71,12 @@ export type HostData = {
   readonly pending?: readonly Row[];
   /** The memory files, by inbox. The fake keeps them in its own copy, so a write of a test does not change this list. */
   readonly memory?: readonly { readonly inboxPrn: string; readonly path: string; readonly content: string }[];
+  /** The timers, by inbox. The fake keeps them in its own copy (fake-timers.ts). */
+  readonly timers?: readonly { readonly inboxPrn: string; readonly seed: FakeTimerSeed }[];
+  /** The clock of the fake timers, in seconds. Default 1767225600n (2026-01-01). */
+  readonly now?: bigint;
+  /** The host sends the note and the failure text to every access, as a leaky host would. */
+  readonly leakyTimers?: boolean;
   /** A run of the inbox is active now. Default false. */
   readonly runActive?: boolean;
   /** The limits that the host reports and enforces (fake-memory.ts). The defaults are those of the host. */
@@ -91,6 +108,28 @@ export function operatorHost(data: HostData): FakeAgentsHandlers {
     }
     return memory;
   };
+  // The timers of each inbox, with the rules of the host (fake-timers.ts).
+  const timerStores = new Map<string, FakeTimers>();
+  const timersOf = (inboxPrn: string): FakeTimers => {
+    let store = timerStores.get(inboxPrn);
+    if (store === undefined) {
+      store = createFakeTimers(
+        (data.timers ?? []).filter((entry) => entry.inboxPrn === inboxPrn).map((entry) => entry.seed),
+        data.now ?? 1767225600n,
+      );
+      timerStores.set(inboxPrn, store);
+    }
+    return store;
+  };
+  const leaky = data.leakyTimers ?? false;
+  /** The order of the host for a timer change: access (any known access), then the archive. */
+  const changeAccess = (inboxPrn: string): { timers: FakeTimers; access: InboxAccess } => {
+    const inbox = inboxOf(inboxPrn);
+    const access = Number(inbox['access']) as InboxAccess;
+    if (access === InboxAccess.UNSPECIFIED) forbidden();
+    if (inbox['agentArchived'] === true) throw agentsError(Code.FailedPrecondition, 'agent-archived');
+    return { timers: timersOf(inboxPrn), access };
+  };
   const runActive = data.runActive ?? false;
   /** The order of the host for a write: access, then the archive. The checks of the file are in fake-memory.ts. */
   const writeAccess = (inboxPrn: string): FakeMemory => {
@@ -119,6 +158,25 @@ export function operatorHost(data: HostData): FakeAgentsHandlers {
     deleteMemoryFile: (req) => {
       writeAccess(req.inboxPrn).delete(req.path, req.version);
       return {};
+    },
+    listTimers: (req) => {
+      const inbox = inboxOf(req.inboxPrn);
+      const access = Number(inbox['access']) as InboxAccess;
+      const filter = req.filter === TimerListFilter.FAILED ? 'failed' : 'live';
+      const page = pageOf(timersOf(req.inboxPrn).list(filter), 'timers', [req.inboxPrn, filter], req);
+      return { timers: page.items.map((timer) => timerFor(timer, access, leaky)), nextPageToken: page.nextPageToken, access };
+    },
+    pauseTimer: (req) => {
+      const { timers, access } = changeAccess(req.inboxPrn);
+      return { timer: timerFor(timers.pause(req.timerId), access, leaky), access };
+    },
+    resumeTimer: (req) => {
+      const { timers, access } = changeAccess(req.inboxPrn);
+      return { timer: timerFor(timers.resume(req.timerId), access, leaky), access };
+    },
+    cancelTimer: (req) => {
+      const { timers, access } = changeAccess(req.inboxPrn);
+      return { timer: timerFor(timers.cancel(req.timerId), access, leaky), access };
     },
     listOperatedInboxes: (req) => {
       const agentPrn = req.agentPrn ?? '';

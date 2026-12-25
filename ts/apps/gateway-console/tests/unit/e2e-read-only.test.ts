@@ -35,8 +35,13 @@ const E2E_DIR = path.join(APP_DIR, 'tests', 'e2e');
 const FS_MODULE = /^(?:node:)?fs(?:\/promises)?$/;
 const READ_SET: ReadonlySet<string> = new Set(['existsSync', 'readFileSync', 'readdirSync', 'statSync', 'lstatSync']);
 const SCRIPT_FILE = /\.(?:[cm]?[jt]s|tsx)$/;
-/** File path (relative to the app, `/` separators) → reason. Ships EMPTY; an entry needs a reason. */
-const ALLOWED_EXCEPTIONS: ReadonlyMap<string, string> = new Map();
+/** File path (relative to the app, `/` separators) → reason. Shipped EMPTY; an entry needs a reason. */
+const ALLOWED_EXCEPTIONS: ReadonlyMap<string, string> = new Map([
+  [
+    'tests/e2e/support/gateway-secrets.ts',
+    'SMA-986: the real gateway reads its model key and its IAM service credential from files. The file writes them into a new mkdtemp directory under the OS temporary directory, never into a build tree, and removes the directory at the end.',
+  ],
+]);
 /** SMA-655: the only line text the test-e2e script may hold, after trimming each line. */
 const ALLOWED_SCRIPT_LINES: ReadonlySet<string> = new Set(['set -euo pipefail', 'pnpm exec playwright test']);
 

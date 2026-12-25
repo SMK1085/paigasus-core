@@ -59,6 +59,14 @@ pub enum AdminError {
     UnknownModel(String),
     /// The host does not have the tool. The value is the tool name.
     UnknownTool(String),
+    /// A model uses a provider that the host does not know; no current provider gives it
+    /// (SMA-986, SMA-996). The value is the provider name only.
+    ModelProviderUnsupported(String),
+    /// The model supports only the Responses API, and agents use Chat Completions (SMA-996 D9).
+    ModelApiUnsupported { model: String },
+    /// The model list of IAM cannot be read, so the host cannot say which models it serves
+    /// (SMA-986). The client can retry.
+    ModelRegistryUnavailable,
     /// Another organization has an active agent on a gateway model, and the gateway serves one
     /// organization (SMA-851 D3).
     GatewayOrgTaken,
@@ -110,6 +118,8 @@ pub enum AdminError {
     InvalidMemoryFile(FileRule),
     /// A memory limit refuses the change (SMA-799). The value is the limit only.
     MemoryLimit(MemoryLimit),
+    /// The timer is not in a status that allows the change. The answer holds no timer text.
+    TimerNotActive,
 }
 
 impl From<AuthError> for AdminError {

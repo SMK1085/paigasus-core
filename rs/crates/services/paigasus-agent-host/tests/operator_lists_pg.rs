@@ -338,6 +338,16 @@ async fn inboxes_have_exact_counts_and_the_access_decides_the_list() {
     let down = lists(&db, StubIam::unprovisioned().self_query_outage());
     assert_eq!(down.list_inboxes(&oidc(4, &[u(1)]), u(1), None, false, 50, "").await.unwrap_err(), AdminError::IamUnavailable);
     assert_eq!(down.list_inboxes(&oidc(4, &[]), u(1), None, false, 50, "").await.unwrap_err(), AdminError::IamUnavailable);
+
+    // An archived agent never needs attention, with a dead event or an open approval. Its counts stay.
+    seed(&db, 1, 8, 23, 4).await;
+    event(&db, 8, 0x206, "dead", T, "{}", Some("boom"), Some("max_attempts")).await;
+    approval(&db, 8, 0x305, "open").await;
+    exec(&db, "UPDATE agent SET archived_at = now() WHERE id = $1", [u(23).into()]).await;
+    let (needs, _) = admin.list_inboxes(&caller, u(1), None, true, 50, "").await.expect("needs attention");
+    assert_eq!(needs.iter().map(|v| v.inbox.uuid()).collect::<Vec<_>>(), [u(2), u(7)], "an archived agent is not in the list");
+    let (archived, _) = admin.list_inboxes(&caller, u(1), Some(AgentId::new(u(1), u(23))), false, 50, "").await.expect("archived agent");
+    assert_eq!((archived[0].dead_events, archived[0].open_approvals, archived[0].agent_archived), (1, 1, true));
 }
 
 // ---- one event, privacy -----------------------------------------------------------------------

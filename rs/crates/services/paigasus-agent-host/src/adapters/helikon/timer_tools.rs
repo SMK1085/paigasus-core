@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The four Helikon timer tools over the timer workspace of the run. Nothing registers them for
-//! a run before SMA-790. The tests call them directly.
+//! The four Helikon timer tools over the timer workspace of the run. An agent definition enables
+//! a tool by its name in the tool list, and `build_agent` builds the tools in the order of the
+//! definition. The tools come as a set: a definition that lists `schedule_follow_up` or
+//! `create_schedule` must also list `list_timers` and `cancel_timer`, else the registry refuses it.
 
 use std::sync::Arc;
 
@@ -33,8 +35,9 @@ the context that you need.";
 
 /// The description of `list_timers`.
 pub const LIST_TIMERS_DESCRIPTION: &str = "\
-List your active timers: the id, the kind, the next fire time and the note of each timer. Use the \
-id with cancel_timer. This tool takes no arguments.";
+List your timers: the id, the kind, the next fire time and the note of each timer. An operator \
+can pause a timer: a paused timer does not fire until the operator resumes it. Use the id with \
+cancel_timer. This tool takes no arguments.";
 
 /// The description of `cancel_timer`.
 pub const CANCEL_TIMER_DESCRIPTION: &str = "\
@@ -54,10 +57,10 @@ fn schema(name: TimerToolName) -> Value {
         TimerToolName::ScheduleFollowUp => json!({
             "type": "object",
             "properties": {
-                "at": {"type": "string", "description": "The fire time as RFC 3339 with an offset. Do not use it with in_seconds."},
-                "in_seconds": {"type": "integer", "description": "The delay in seconds. Do not use it with at."},
+                "at": {"type": ["string", "null"], "description": "The fire time as RFC 3339 with an offset. Do not use it with in_seconds."},
+                "in_seconds": {"type": ["integer", "null"], "description": "The delay in seconds. Do not use it with at."},
                 "note": {"type": "string", "description": "The context that you need when the timer fires."},
-                "new_thread": {"type": "boolean", "description": "True: start the follow-up in a new conversation. The default is false."}
+                "new_thread": {"type": ["boolean", "null"], "description": "True: start the follow-up in a new conversation. The default is false."}
             },
             "required": ["note"]
         }),
@@ -242,6 +245,29 @@ mod tests {
             assert!(schema.get("oneOf").is_none() && schema.get("anyOf").is_none());
             assert!(!Tool::<()>::description(t).is_empty());
         }
+    }
+
+    /// A strict OpenAI model sends every argument, with `null` for an argument that it does not
+    /// use.
+    #[tokio::test]
+    async fn schedule_follow_up_treats_null_as_absent() {
+        let (tools, ws) = tools();
+        for args in [
+            json!({"at": null, "in_seconds": 60, "note": "n", "new_thread": null}),
+            json!({"at": "2026-06-02T00:00:00Z", "in_seconds": null, "note": "n", "new_thread": null}),
+        ] {
+            call(&tools[0], args).await;
+        }
+        assert_eq!(ws.lock().await.list().await.expect("list").len(), 2, "both follow-ups are set");
+        let both = call(&tools[0], json!({"at": "2026-06-02T00:00:00Z", "in_seconds": 60, "note": "n", "new_thread": null})).await;
+        assert!(both.as_str().is_some_and(|t| t.contains("not both")), "{both}");
+    }
+
+    #[test]
+    fn the_list_description_does_not_say_active() {
+        assert!(!super::LIST_TIMERS_DESCRIPTION.to_lowercase().contains("active"), "{}", super::LIST_TIMERS_DESCRIPTION);
+        assert!(super::LIST_TIMERS_DESCRIPTION.starts_with("List your timers"));
+        assert!(super::LIST_TIMERS_DESCRIPTION.contains("paused"));
     }
 
     #[test]

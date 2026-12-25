@@ -51,7 +51,6 @@ use prost::Message;
 use secrecy::SecretString;
 use serde_json::{Value, json};
 use support::limits::Sent;
-use support::limits::openai;
 use support::mcp_mock::{McpMock, McpRecorded, Reply};
 use tonic::Status;
 use tower::ServiceExt;
@@ -73,6 +72,8 @@ const CRED: &str = "Bearer cred-7f3a";
 /// Org B's own upstream credential.
 const CRED_B: &str = "Bearer cred-b-5e21";
 const VERSION: &str = "2025-11-25";
+/// The version of the export probe. The fakes are legacy servers, so they refuse it.
+const MODERN: &str = "2026-07-28";
 const HISTORY_KEY: &str = "0123456789abcdef0123456789abcdef-mcp";
 
 /// Every catalog tool is allowed, `github.search` is denied, and a result with an injection marker
@@ -108,6 +109,10 @@ impl Iam for TwoOrgs {
             role_grants: Vec::new(),
             scope_prn: scope.to_owned(),
         })
+    }
+
+    async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<paigasus_gateway::adapters::iam::client::CredentialSummary>, IamError> {
+        Err(IamError::Rpc(tonic::Status::unimplemented("not scripted")))
     }
 
     async fn authorize_audited(&self, _: &CallerCredential, _: &str, _: &str, _: &str, _: &std::collections::BTreeMap<String, String>) -> Result<bool, IamError> {
@@ -178,11 +183,15 @@ impl DecisionLog for Records {
 }
 
 /// A server with the tools `search` and `read`. `initialize` issues `session`; `ping` gets 401;
-/// `tools/call` of `read` answers with an injected text.
+/// `tools/call` of `read` answers with an injected text. It is a legacy server: a 2026-07-28 request
+/// (the export probe) gets 400 with no body.
 fn server(session: &'static str) -> impl Fn(&McpRecorded) -> Reply + Send + Sync + 'static {
     move |r: &McpRecorded| {
         let id = r.json()["id"].clone();
         let rpc = |result: Value| Reply::json(json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string());
+        if r.header("mcp-protocol-version") == Some(MODERN) {
+            return Reply::status(400);
+        }
         match (r.method.as_str(), r.rpc_method().as_deref()) {
             ("POST", Some("initialize")) => rpc(json!({"protocolVersion": VERSION, "capabilities": {"tools": {}}, "serverInfo": {"name": "s", "version": "1"}})).header("mcp-session-id", session),
             ("POST", Some("tools/list")) => rpc(json!({"tools": [
@@ -270,12 +279,15 @@ async fn harness() -> Harness {
     };
     let proxy = McpProxy::new(clients, cache, StreamCounter::new(cfg.max_streams_per_org, cfg.max_streams_per_principal), settings, policy);
     let app = router(AppState {
+        model_routes: support::model_iam::test_routes(),
+        secrets: support::model_iam::test_key("sk-real-openai-key"),
         decision_trace: None,
         agent_export: None,
+        credential_test: None,
         agent_screen: None,
         mcp: Some(Arc::new(proxy)),
         iam: Arc::new(TwoOrgs),
-        openai: Arc::new(openai("http://127.0.0.1:1", Duration::from_secs(5))),
+        clients: support::limits::clients("http://127.0.0.1:1", Duration::from_secs(5)),
         max_request_bytes: 1_048_576,
         max_response_bytes: 33_554_432,
         capabilities: Capabilities {
@@ -287,7 +299,6 @@ async fn harness() -> Harness {
         tool_interception: None,
         tool_policy: None,
         responses: None,
-        anthropic: None,
         messages: None,
     });
     Harness {
@@ -405,7 +416,7 @@ async fn the_upstream_credential_appears_only_in_the_route_servers_authorization
     let unauthorized = h.post_a(Some("s-a"), &rpc(9, "ping", json!({}))).await;
     assert_eq!(unauthorized.status, StatusCode::BAD_GATEWAY, "{}", unauthorized.text());
     assert_eq!(unauthorized.json()["error"]["code"], "mcp-upstream-unauthorized", "{}", unauthorized.text());
-    // The export opens and closes its own session.
+    // The export probes with 2026-07-28, then opens and closes its own session.
     let export = h.send(ALICE_KEY, CRED, "GET", "/mcp/github/tools", None, "").await;
     assert_eq!(export.status, StatusCode::OK, "{}", export.text());
     // The client ends its session.
@@ -438,14 +449,24 @@ async fn the_upstream_credential_appears_only_in_the_route_servers_authorization
             "tools/list",
             "tools/call",
             "ping",
+            "tools/list",
             "initialize",
             "notifications/initialized",
             "tools/list",
             "DELETE",
             "DELETE"
         ],
-        "the export's session and the client's DELETE both reach the route server"
+        "the export's probe and session and the client's DELETE reach the route server"
     );
+    // The probe carries the credential as the phase 1 requests do: as `Authorization`, and nowhere
+    // else. It is the only 2026-07-28 request, and only the route server got it.
+    let probes: Vec<&McpRecorded> = route.iter().filter(|r| r.header("mcp-protocol-version") == Some(MODERN)).collect();
+    let [probe] = probes[..] else { panic!("one export probe: {probes:?}") };
+    assert_eq!(probe.rpc_method().as_deref(), Some("tools/list"), "{probe:?}");
+    assert_eq!(probe.header("authorization"), Some(CRED), "{probe:?}");
+    assert_eq!(places(probe, SECRET), ["header authorization"], "{probe:?}");
+    assert_eq!(probe.header("mcp-session-id"), None, "{probe:?}");
+    assert!(other.iter().all(|r| r.header("mcp-protocol-version") != Some(MODERN)), "org B's server got a probe: {other:?}");
     // No server got a Paigasus key.
     for r in route.iter().chain(&other) {
         for key in [ALICE_KEY, BOB_KEY] {

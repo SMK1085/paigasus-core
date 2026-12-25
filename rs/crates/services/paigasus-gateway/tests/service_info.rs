@@ -23,7 +23,6 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
-use secrecy::SecretString;
 use serde_json::Value;
 use tonic::Status;
 use tonic_types::{ErrorDetails, StatusExt};
@@ -31,7 +30,7 @@ use tower::ServiceExt; // for `oneshot`
 
 use paigasus_gateway::adapters::http::{AppState, router};
 use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError, IamHealth};
-use paigasus_gateway::adapters::openai::OpenAiClient;
+use paigasus_gateway::adapters::upstream_pool::{ModelClients, UpstreamTimeouts};
 use paigasus_gateway::config::OpenAiConfig;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
 
@@ -106,6 +105,10 @@ impl Iam for FakeIam {
         }
     }
 
+    async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<paigasus_gateway::adapters::iam::client::CredentialSummary>, IamError> {
+        Err(IamError::Rpc(tonic::Status::unimplemented("not scripted")))
+    }
+
     async fn authorize_audited(
         &self,
         _caller: &CallerCredential,
@@ -158,13 +161,21 @@ impl Iam for FakeIam {
 
 /// An `OpenAiClient` pointed nowhere in particular — the discovery route never calls the
 /// upstream, so it is only there to satisfy [`AppState`].
-fn unused_openai() -> OpenAiClient {
+fn unused_openai() -> ModelClients {
     let cfg = OpenAiConfig {
         base_url: "http://127.0.0.1:1".to_string(),
-        api_key: SecretString::from("sk-unused".to_string()),
         extra_ca_bundle_path: None,
     };
-    OpenAiClient::new(&cfg, Duration::from_secs(1), Duration::from_secs(1), Duration::from_secs(1)).expect("client builds")
+    ModelClients::operator(
+        &cfg,
+        None,
+        UpstreamTimeouts {
+            connect: Duration::from_secs(1),
+            first_byte: Duration::from_secs(1),
+            stream_idle: Duration::from_secs(1),
+        },
+    )
+    .expect("clients build")
 }
 
 fn app_for(fake: FakeIam, stream_enabled: bool) -> Router {
@@ -172,9 +183,12 @@ fn app_for(fake: FakeIam, stream_enabled: bool) -> Router {
         decision_trace: None,
         agent_export: None,
         mcp: None,
+        model_routes: None,
+        secrets: None,
+        credential_test: None,
         agent_screen: None,
         iam: Arc::new(fake),
-        openai: Arc::new(unused_openai()),
+        clients: Arc::new(unused_openai()),
         max_request_bytes: 1_048_576,
         max_response_bytes: 33_554_432,
         capabilities: paigasus_gateway::service_info::Capabilities {
@@ -186,7 +200,6 @@ fn app_for(fake: FakeIam, stream_enabled: bool) -> Router {
         tool_interception: None,
         tool_policy: None,
         responses: None,
-        anthropic: None,
         messages: None,
     };
     router(state)
@@ -262,7 +275,7 @@ async fn valid_api_key_returns_200_with_the_full_descriptor() {
     assert!(body["version"].as_str().is_some_and(|v| !v.is_empty()), "version must be a non-empty string: {body}");
     assert_eq!(
         capability_set(&body),
-        HashSet::from(["gateway.chat.stream".to_string()]),
+        HashSet::from(["gateway.chat.stream".to_string(), "gateway.credential.test".to_string()]),
         "capability list must be compared as a set: {body}"
     );
 }
@@ -308,10 +321,10 @@ async fn validated_but_unprovisioned_identity_is_200_on_discovery_and_401_on_cha
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "the same credential must not gain chat access");
 }
 
-// ---- 5: stream_enabled = false -> 200 with capabilities emitted as [] -------------------------
+// ---- 5: stream_enabled = false -> 200 with only the credential test key -----------------------
 
 #[tokio::test]
-async fn streaming_disabled_serves_an_empty_capability_array() {
+async fn streaming_disabled_serves_only_the_credential_test() {
     let fake = FakeIam {
         api_key: ApiKeyOutcome::Active,
         token: TokenOutcome::Unreachable,
@@ -322,7 +335,7 @@ async fn streaming_disabled_serves_an_empty_capability_array() {
     assert_eq!(resp.status(), StatusCode::OK);
 
     let body = body_json(resp).await;
-    assert_eq!(body["capabilities"], serde_json::json!([]), "capabilities must be emitted as [], never omitted: {body}");
+    assert_eq!(body["capabilities"], serde_json::json!(["gateway.credential.test"]), "{body}");
 }
 
 // ---- 6: IAM unreachable on both legs -> 503, metric increases by exactly 1 --------------------

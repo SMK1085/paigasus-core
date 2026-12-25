@@ -23,7 +23,7 @@
 // counts, unless the user has loaded the file since. Each write has a number, so the late answer of an
 // old write never changes the state of a newer one.
 import { useCallback, useEffect, useReducer, useRef, useState, type ReactElement } from 'react';
-import { SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
+import { SECONDARY_BUTTON_CLASS, useHydrated } from '@paigasus/ui';
 import type { MemoryListView } from '../../lib/operator-view';
 import { memoryCalls, type MemoryActions } from './memory-calls';
 import { MEMORY_COPY } from './memory-copy';
@@ -32,7 +32,6 @@ import { MemoryEditor } from './memory-editor';
 import { MemoryFiles } from './memory-files';
 import { canLoad, chooseFocus, CLOSED_EDITOR, isEditable, deleteRequest, isDirty, loadTarget, memoryReducer, saveRequest } from './memory-model';
 import { startPendingGuard, type GuardEnv } from './pending-guard';
-import { useHydrated } from './use-hydrated';
 
 // The timer functions of the browser, in a module constant: the effect below then has no object to rebuild.
 const browserEnv: GuardEnv = {

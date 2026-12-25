@@ -117,7 +117,7 @@ async fn a_killed_worker_is_taken_over_and_the_event_is_done_once() {
     let Some(stack) = support::permissions::PermissionsStack::start("a_killed_worker_is_taken_over_and_the_event_is_done_once", &db).await else {
         return;
     };
-    let (org, inbox, agent, owner) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (org, inbox, agent, owner) = (support::fake_iam::HOST_ORG, Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     let (iam, server) = serve_grpc(FakeIam::new(TOKEN, owner)).await;
 
     // Step 1: the config of a short lease and one worker.

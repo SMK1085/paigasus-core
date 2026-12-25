@@ -24,13 +24,20 @@ import {
   AuthorizationService,
   BulkReplayDeadLettersRequestSchema,
   BulkReplayDeadLettersResponseSchema,
+  AcceptInvitationRequestSchema,
+  AcceptInvitationResponseSchema,
   CreateUserRequestSchema,
   CreateUserResponseSchema,
   DiscardDeadLetterRequestSchema,
   DiscardDeadLetterResponseSchema,
+  InvitationService,
   ListDeadLettersRequestSchema,
   ListDeadLettersResponseSchema,
   OutboxService,
+  PreviewInvitationRequestSchema,
+  PreviewInvitationResponseSchema,
+  RenewInvitationLinkRequestSchema,
+  RenewInvitationLinkResponseSchema,
   ReplayDeadLetterRequestSchema,
   ReplayDeadLetterResponseSchema,
   RetireSystemPolicyRequestSchema,
@@ -263,6 +270,24 @@ describe('SMA-575 AC 1 — the factory types are the generated contract types', 
   });
 });
 
+// SMA-974. The three invite link RPCs are reachable through the factory with the generated types.
+describe('SMA-974 — the invite link RPCs of InvitationService', () => {
+  it('InvitationService carries the three existing RPCs and the three invite link RPCs', () => {
+    expect(InvitationService.methods.map((m) => m.name).sort()).toEqual(['AcceptInvitation', 'CancelInvitation', 'CreateInvitation', 'ListInvitations', 'PreviewInvitation', 'RenewInvitationLink']);
+  });
+
+  it('uses generated request and response types for the three invite link RPCs', () => {
+    expectTypeOf<Parameters<Ops<typeof InvitationService>['renewInvitationLink']>[0]>().toEqualTypeOf<MessageInitShape<typeof RenewInvitationLinkRequestSchema>>();
+    expectTypeOf<Awaited<ReturnType<Ops<typeof InvitationService>['renewInvitationLink']>>>().toEqualTypeOf<MessageShape<typeof RenewInvitationLinkResponseSchema>>();
+
+    expectTypeOf<Parameters<Ops<typeof InvitationService>['previewInvitation']>[0]>().toEqualTypeOf<MessageInitShape<typeof PreviewInvitationRequestSchema>>();
+    expectTypeOf<Awaited<ReturnType<Ops<typeof InvitationService>['previewInvitation']>>>().toEqualTypeOf<MessageShape<typeof PreviewInvitationResponseSchema>>();
+
+    expectTypeOf<Parameters<Ops<typeof InvitationService>['acceptInvitation']>[0]>().toEqualTypeOf<MessageInitShape<typeof AcceptInvitationRequestSchema>>();
+    expectTypeOf<Awaited<ReturnType<Ops<typeof InvitationService>['acceptInvitation']>>>().toEqualTypeOf<MessageShape<typeof AcceptInvitationResponseSchema>>();
+  });
+});
+
 // SMA-575 AC 1, "no hand-written DTOs" at the ENTRY level. A new exported wrapper with its own
 // request shape (for example `createUser(dto: { email: string })`) would pass every row above,
 // because the rows only exercise `createIamClient`. So the entry's export set is pinned by strict
@@ -273,6 +298,7 @@ const IAM_RUNTIME_EXPORTS = [
   'AuthnService',
   'AuthorizationService',
   'InvitationService',
+  'ModelService',
   'OutboxService',
   'ServiceAccountService',
   'ServiceInfoService',

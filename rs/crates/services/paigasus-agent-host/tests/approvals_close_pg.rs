@@ -68,7 +68,7 @@ fn claim_config() -> ClaimConfig {
 /// One test: a migrated database, one inbox of `OWNER` with two channels, and a thread with an
 /// open deferral of two calls (`d1`, `d2`) and one parked event. The lease handle stays held.
 struct Setup {
-    _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    _node: support::TestPostgres,
     url: String,
     db: DatabaseConnection,
     store: PgLeaseStore,

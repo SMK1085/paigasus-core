@@ -40,7 +40,7 @@ use paigasus_gateway_core::OnUnavailable;
 use paigasus_observability::names;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
 use serde_json::{Value, json};
-use support::limits::{Sent, limits, openai, rules};
+use support::limits::{Sent, limits, rules};
 use support::mcp_mock::{McpMock, McpRecorded, Reply};
 use tonic::Status;
 use tower::ServiceExt;
@@ -85,6 +85,10 @@ impl Iam for McpIam {
             role_grants: Vec::new(),
             scope_prn: self.scope.clone(),
         })
+    }
+
+    async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<paigasus_gateway::adapters::iam::client::CredentialSummary>, IamError> {
+        Err(IamError::Rpc(tonic::Status::unimplemented("not scripted")))
     }
 
     async fn authorize_audited(&self, _: &CallerCredential, _: &str, _: &str, _: &str, _: &std::collections::BTreeMap<String, String>) -> Result<bool, IamError> {
@@ -254,12 +258,15 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
         ))
     });
     let app = router(AppState {
+        model_routes: support::model_iam::test_routes(),
+        secrets: support::model_iam::test_key("sk-real-openai-key"),
         decision_trace: None,
         agent_export: None,
+        credential_test: None,
         agent_screen: None,
         mcp,
         iam: iam.clone(),
-        openai: Arc::new(openai("http://127.0.0.1:1", Duration::from_secs(5))),
+        clients: support::limits::clients("http://127.0.0.1:1", Duration::from_secs(5)),
         max_request_bytes: 1_048_576,
         max_response_bytes: 33_554_432,
         capabilities: Capabilities {
@@ -271,7 +278,6 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
         tool_interception: None,
         tool_policy: None,
         responses: None,
-        anthropic: None,
         messages: None,
     });
     Harness { app, mock, iam }
@@ -812,25 +818,6 @@ async fn a_request_without_the_version_header_gets_400() {
         let sent = send(&h.app, request(method, "github", &[("mcp-protocol-version", "")], "")).await;
         assert_eq!(sent.status, StatusCode::BAD_REQUEST, "{method}");
         assert_eq!(code(&sent), "mcp-protocol-unsupported", "{method}");
-    }
-    assert_eq!(h.mock.count(), 0);
-}
-
-/// Review Focus 5: a 2026-07-28 client sends a modern POST first. The answer is the gateway
-/// envelope, not a JSON-RPC body, so the client falls back to `initialize`.
-#[tokio::test]
-async fn a_modern_era_post_gets_an_envelope_400() {
-    let h = harness(Opts::default(), list_ok).await;
-    for body in [
-        LIST,
-        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x"},"_meta":{"io.modelcontextprotocol/state":"abc"}}"#,
-        "[]",
-    ] {
-        let sent = send(&h.app, request("POST", "github", &[("mcp-protocol-version", "2026-07-28")], body)).await;
-        assert_eq!(sent.status, StatusCode::BAD_REQUEST, "{body}");
-        let got = sent.json();
-        assert_eq!(got["error"]["code"], "mcp-protocol-unsupported", "{got}");
-        assert!(got.get("jsonrpc").is_none(), "the gateway envelope, not JSON-RPC: {got}");
     }
     assert_eq!(h.mock.count(), 0);
 }

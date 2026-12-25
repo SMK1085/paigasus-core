@@ -51,7 +51,7 @@ fn other() -> PrincipalId {
 }
 
 struct Setup {
-    _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    _node: support::TestPostgres,
     url: String,
     db: DatabaseConnection,
     store: PgDeliveryStore,

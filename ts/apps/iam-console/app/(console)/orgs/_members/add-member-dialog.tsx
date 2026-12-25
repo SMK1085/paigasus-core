@@ -18,7 +18,6 @@ export function AddMemberDialog({
   withRole,
   canSearchAll,
   action,
-  invite = null,
   search,
   lookup,
 }: {
@@ -27,8 +26,6 @@ export function AddMemberDialog({
   readonly withRole: boolean;
   readonly canSearchAll: boolean;
   readonly action: FormAction;
-  /** Set: the form offers an invite after a lookup miss (SMA-930). The page sets it with `view.add.invite`. */
-  readonly invite?: FormAction | null;
   readonly search: UserPickerProps['search'];
   readonly lookup: UserPickerProps['lookup'];
 }): ReactElement {
@@ -46,16 +43,7 @@ export function AddMemberDialog({
         <DialogHeader>
           <DialogTitle>Add a member</DialogTitle>
         </DialogHeader>
-        <AttachMembershipForm
-          nodePrn={nodePrn}
-          action={action}
-          invite={invite}
-          canSearchAll={canSearchAll}
-          search={search}
-          lookup={lookup}
-          roleChoice={withRole ? { level } : null}
-          onAdded={() => setOpen(false)}
-        />
+        <AttachMembershipForm nodePrn={nodePrn} action={action} canSearchAll={canSearchAll} search={search} lookup={lookup} roleChoice={withRole ? { level } : null} onAdded={() => setOpen(false)} />
       </DialogContent>
     </Dialog>
   );

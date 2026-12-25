@@ -119,12 +119,12 @@ pub trait ClaimRepository: Send + Sync {
 /// Provisional: the owner may change the methods, not the responsibility.
 #[async_trait]
 pub trait TimerRepository: Send + Sync {
-    /// List the active timers of an inbox with one origin, ordered by `next_fire_at`.
-    async fn list_active(&self, inbox: &InboxId, origin: TimerOrigin) -> Result<Vec<TimerView>, RepositoryError>;
+    /// List the live timers (active or paused) of an inbox with one origin, ordered by `next_fire_at`.
+    async fn list_live(&self, inbox: &InboxId, origin: TimerOrigin) -> Result<Vec<TimerView>, RepositoryError>;
     /// Read one timer of an inbox. A timer of another inbox gives `None`.
     async fn get(&self, inbox: &InboxId, id: TimerId) -> Result<Option<TimerView>, RepositoryError>;
-    /// The IDs of the active timers that the agent made in an inbox.
-    async fn active_agent_ids(&self, inbox: &InboxId) -> Result<Vec<TimerId>, RepositoryError>;
+    /// The IDs of the live timers (active or paused) that the agent made in an inbox.
+    async fn live_agent_ids(&self, inbox: &InboxId) -> Result<Vec<TimerId>, RepositoryError>;
     /// The number of timers that the agent made in an inbox after `since`.
     async fn count_agent_created_since(&self, inbox: &InboxId, since: Timestamp) -> Result<u32, RepositoryError>;
 }
@@ -264,6 +264,11 @@ pub trait AgentRegistry: Send + Sync {
     /// stored at the time of the write, and two updates cannot lose each other's fields. It then
     /// runs `check` on the merged fields. An `Err` of `check` is returned and nothing is written.
     async fn update(&self, id: &AgentId, version: u64, write: &AgentWrite, gateway: Option<&GatewayModels>, check: FieldsCheck<'_>) -> Result<AgentRecord, RegistryError>;
+    /// True when an active agent of an organization other than `org` is on a gateway model.
+    ///
+    /// This read takes no lock, so the answer can be out of date at once. The write rule of
+    /// [`AgentRegistry::create`] stays the check.
+    async fn gateway_org_taken(&self, org: Uuid, gateway: &GatewayModels) -> Result<bool, RegistryError>;
     /// Archive an agent.
     async fn archive(&self, id: &AgentId) -> Result<AgentRecord, RegistryError>;
     /// Store a new inbox for an agent.
@@ -283,6 +288,8 @@ pub trait RunCapabilities: Send + Sync {
     fn has_tool(&self, tool: &str) -> bool;
     /// The ids of every model that the host serves.
     fn model_ids(&self) -> Vec<String>;
+    /// The names of every tool that `has_tool` accepts.
+    fn tool_names(&self) -> Vec<String>;
     /// The token limits of a model. A model with no known limits (a test model) returns `None`.
     fn model_limits(&self, _model: &str) -> Option<crate::context::ModelLimits> {
         None

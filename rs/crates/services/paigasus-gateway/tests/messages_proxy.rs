@@ -13,7 +13,6 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use futures::StreamExt;
-use paigasus_gateway::adapters::anthropic::AnthropicClient;
 use paigasus_gateway::adapters::http::interception::ToolInterception;
 use paigasus_gateway::adapters::http::messages::MESSAGES_TERMINAL_SSE_ERROR;
 use paigasus_gateway::adapters::http::{AppState, MessagesSettings, router};
@@ -26,10 +25,9 @@ use paigasus_gateway::service_info::Capabilities;
 use paigasus_gateway_core::{AllowAll, Limits as CoreLimits, OnUnavailable, TenantMode, ToolCallDecider};
 use paigasus_logging::test_support::capture_logs;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
-use secrecy::SecretString;
 use serde_json::{Value, json};
 use support::MockOpenAi;
-use support::limits::{CALLER_KEY, ORG_A, ORG_A_PRN, PRINCIPAL_1, RecordingStore, Sent, limits, openai, rules};
+use support::limits::{CALLER_KEY, ORG_A, ORG_A_PRN, PRINCIPAL_1, RecordingStore, Sent, limits, rules};
 use tempfile::TempDir;
 use tonic::Status;
 use tower::ServiceExt;
@@ -80,6 +78,10 @@ impl Iam for RecordingIam {
         })
     }
 
+    async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<paigasus_gateway::adapters::iam::client::CredentialSummary>, IamError> {
+        Err(IamError::Rpc(tonic::Status::unimplemented("not scripted")))
+    }
+
     async fn authorize_audited(
         &self,
         _caller: &CallerCredential,
@@ -110,15 +112,13 @@ fn settings() -> MessagesSettings {
     }
 }
 
-fn anthropic(base_url: &str, idle: Duration) -> AnthropicClient {
-    let cfg = AnthropicConfig {
+fn anthropic(base_url: &str) -> AnthropicConfig {
+    AnthropicConfig {
         base_url: base_url.to_owned(),
-        api_key: SecretString::from(OPERATOR_KEY.to_owned()),
         extra_ca_bundle_path: None,
         default_version: "2023-06-01".to_owned(),
         non_stream_timeout_secs: 600,
-    };
-    AnthropicClient::new(&cfg, Duration::from_secs(10), idle).expect("client builds")
+    }
 }
 
 /// The options of one test router.
@@ -154,9 +154,12 @@ fn app(base_url: &str, o: Opts) -> Router {
         decision_trace: None,
         agent_export: None,
         mcp: None,
+        model_routes: support::model_iam::test_routes(),
+        secrets: support::model_iam::test_key(OPERATOR_KEY),
+        credential_test: None,
         agent_screen: None,
         iam: o.iam,
-        openai: Arc::new(openai(base_url, Duration::from_secs(30))),
+        clients: support::limits::clients_with(base_url, Duration::from_secs(30), o.idle, o.messages.map(|_| anthropic(base_url))),
         max_request_bytes: MIB,
         max_response_bytes: 33_554_432,
         capabilities: Capabilities {
@@ -168,7 +171,6 @@ fn app(base_url: &str, o: Opts) -> Router {
         tool_interception: o.ti,
         tool_policy: o.tp,
         responses: None,
-        anthropic: o.messages.map(|_| Arc::new(anthropic(base_url, o.idle))),
         messages: o.messages.map(Arc::new),
     })
 }
@@ -377,7 +379,7 @@ async fn streaming_obeys_stream_enabled() {
 }
 
 /// D3, D4: with `[messages] enabled = false` both Messages paths answer the Anthropic 404 with no
-/// `code`, with or without a credential, and `/v1/models` is not mounted.
+/// `code`, with or without a credential. `/v1/models` is always mounted (SMA-986) and lists the models.
 #[tokio::test]
 async fn the_route_is_404_when_disabled() {
     let mock = MockOpenAi::spawn_json(StatusCode::OK, OK_BODY).await;
@@ -389,7 +391,7 @@ async fn the_route_is_404_when_disabled() {
         }
     }
     let models = read(&off, request("GET", "/v1/models", Body::empty(), &[Cred::XApiKey(CALLER_KEY)], &[("anthropic-version", "2023-06-01")])).await;
-    assert_eq!(models.status, StatusCode::NOT_FOUND);
+    assert_eq!(models.status, StatusCode::OK);
     assert_eq!(mock.request_count(), 0);
     assert_eq!(
         message(&app(&mock.base_url, Opts::default()), NON_STREAM).await.status,
@@ -927,4 +929,18 @@ async fn the_record_and_hold_caps_are_the_messages_limits() {
     // With no call held, the over-cap record is dropped and the other records pass unchanged.
     let without_big: String = records.iter().enumerate().filter(|(i, _)| *i != 2).map(|(_, r)| r.as_str()).collect();
     assert_eq!(narrow.text(), without_big, "only the over-cap record is dropped");
+}
+
+/// A1: a vendor error body that repeats the key reaches the caller with `[redacted]` in place of
+/// the key, buffered and streamed, with the key split across two chunks.
+#[tokio::test]
+async fn a_vendor_error_body_never_shows_the_key_to_the_caller() {
+    use support::model_iam::{KEY_ECHO_SCRUBBED, key_echo_chunks};
+
+    for body in [NON_STREAM, STREAM] {
+        let mock = MockOpenAi::spawn_split_json(StatusCode::UNAUTHORIZED, key_echo_chunks(OPERATOR_KEY)).await;
+        let sent = message(&app(&mock.base_url, Opts::default()), body).await;
+        assert_eq!(sent.status, StatusCode::UNAUTHORIZED, "{body}");
+        assert_eq!(std::str::from_utf8(&sent.body).unwrap(), KEY_ECHO_SCRUBBED, "{body}");
+    }
 }

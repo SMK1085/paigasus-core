@@ -78,6 +78,10 @@ mod tests {
         async fn caller_email(&self, _caller: &CallerCredential) -> Result<String, IamError> {
             unimplemented!("this fake serves no caller email")
         }
+
+        async fn list_available_models(&self, _caller: &CallerCredential) -> Result<Vec<crate::adapters::iam::AvailableModel>, IamError> {
+            Ok(Vec::new())
+        }
     }
 
     fn check(answer: Result<PrincipalStanding, IamError>) -> (IamPrincipalCheck, Arc<FakeIam>) {

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// /agents/orgs/[org]/inboxes/[inbox]: one inbox, with the tabs Events, Runs and Approvals.
+// /agents/orgs/[org]/inboxes/[inbox]: one inbox, with the tabs Events, Runs, Approvals, Timers and Memory.
 //
-// `?tab=` is one of the four names (Memory only on a host with `agents.memory`), else Events. `?status=` is dead, pending or done, else dead. A
+// `?tab=` is one of the five names (Timers and Memory only on a host with `agents.timers` and `agents.memory`), else Events. `?status=` is dead, pending or done, else dead. `?timers=` is live or failed, else live. A
 // value that is an array or junk falls back to the default. A tab loads only its own data. A path
 // segment that is not a UUID is not found, with no call to the agent host. An inbox of another
 // organization is not found too (lib/operated-inbox.ts).
@@ -17,10 +17,12 @@ import { EmptyState, Link, Pager } from '@paigasus/ui';
 import { AgentsUnavailable } from '../../../../../_components/agents-unavailable';
 import { EventTable } from '../../../../../_components/event-table';
 import { MemoryPanel } from '../../../../../_components/memory-panel';
-import { EventStatusFilter, InboxTabs } from '../../../../../_components/inbox-tabs';
+import { EventStatusFilter, InboxTabs, TimerFilterNav } from '../../../../../_components/inbox-tabs';
 import { PageError } from '../../../../../_components/page-error';
 import { APPROVALS_NOT_CONFIGURED, PendingApprovals } from '../../../../../_components/pending-approvals';
 import { RunTable } from '../../../../../_components/run-table';
+import { TIMER_COPY } from '../../../../../_components/timer-copy';
+import { TimerPanel } from '../../../../../_components/timer-panel';
 import { Untrusted } from '../../../../../_components/untrusted';
 import { Badge } from '@paigasus/ui';
 import { SectionError } from '../../../../../_components/section-error';
@@ -29,11 +31,14 @@ import { AGENTS_BASE_PATH, inboxPath, orgPath } from '../../../../../../lib/nav'
 import { myScopes } from '../../../../../../lib/console';
 import { inboxPrn } from '../../../../../../lib/inbox-prn';
 import { nextHref, parsePageToken, pathWith, singleParam } from '../../../../../../lib/page-token';
-import { deleteMemoryFileAction, getMemoryFileAction, listMemoryFilesAction, putMemoryFileAction } from './actions';
-import { filterOf, loadInbox, tabOf, type Section } from './load';
+import { changeTimerAction, deleteMemoryFileAction, getMemoryFileAction, listMemoryFilesAction, listTimersAction, putMemoryFileAction } from './actions';
+import { filterOf, loadInbox, tabOf, timerFilterOf, type Section } from './load';
 
 // The Server Actions of the memory panel. The page passes them, so no client module imports an action (SMA-976).
 const MEMORY_ACTIONS = { list: listMemoryFilesAction, get: getMemoryFileAction, put: putMemoryFileAction, delete: deleteMemoryFileAction } as const;
+
+// The Server Actions of the timer panel, passed as props for the same reason.
+const TIMER_ACTIONS = { list: listTimersAction, change: changeTimerAction } as const;
 
 type Props = {
   params: Promise<{ org: string; inbox: string }>;
@@ -66,10 +71,11 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
   const inboxId = inbox.toLowerCase();
   const tab = tabOf(singleParam(query['tab']));
   const filter = filterOf(singleParam(query['status']));
+  const timerFilter = timerFilterOf(singleParam(query['timers']));
   const pageToken = parsePageToken(query['pageToken']);
   const path = inboxPath(orgId, inboxId);
 
-  const [data, scopes] = await Promise.all([loadInbox({ orgId, inboxId, tab, filter, pageToken }), myScopes()]);
+  const [data, scopes] = await Promise.all([loadInbox({ orgId, inboxId, tab, filter, timerFilter, pageToken }), myScopes()]);
   if (data.kind === 'error') return await PageError({ error: data.error });
   if (data.kind === 'not-found') notFound();
   const orgName = switcherOrgs(scopes).find((entry) => entry.orgId.toLowerCase() === orgId)?.label ?? orgId;
@@ -83,7 +89,8 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
   }
 
   const { header, labels, content } = data;
-  const keep: Record<string, string> = content.tab === 'events' ? { tab: 'events', status: content.filter } : { tab: content.tab };
+  const keep: Record<string, string> =
+    content.tab === 'events' ? { tab: 'events', status: content.filter } : content.tab === 'timers' ? { tab: 'timers', timers: content.filter } : { tab: content.tab };
   const first = pathWith(path, keep);
   const principal = labels.get(header.principalPrn) ?? header.principalPrn;
   const problem = await sectionProblem(content.section, first);
@@ -122,11 +129,12 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
         <dt className="font-medium">Open approvals</dt>
         <dd>{header.openApprovals}</dd>
       </dl>
-      <InboxTabs path={path} tab={content.tab} memory={data.memory} />
+      <InboxTabs path={path} tab={content.tab} memory={data.memory} timers={data.timers} />
       {content.tab === 'events' ? <EventStatusFilter path={path} filter={content.filter} /> : null}
+      {content.tab === 'timers' ? <TimerFilterNav path={path} filter={content.filter} /> : null}
       <section aria-labelledby="tab-title" className="flex flex-col gap-4" data-testid="inbox-tab-content" data-tab={content.tab}>
         <h2 id="tab-title" className="text-lg font-semibold">
-          {content.tab === 'events' ? 'Events' : content.tab === 'runs' ? 'Runs' : content.tab === 'memory' ? 'Memory' : 'Approvals'}
+          {content.tab === 'events' ? 'Events' : content.tab === 'runs' ? 'Runs' : content.tab === 'memory' ? 'Memory' : content.tab === 'timers' ? TIMER_COPY.title : 'Approvals'}
         </h2>
         {content.tab === 'memory' ? null : problem}
         {content.tab === 'events' && content.section.kind === 'ok' ? (
@@ -140,7 +148,7 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
                 events={content.section.value}
                 labels={labels}
                 reloadHref={pageToken === '' ? first : (nextHref(path, pageToken, keep) ?? first)}
-                replay={{ inboxPrn: inboxPrn(orgId, inboxId), owner: header.access.owner, archived: header.agentArchived }}
+                replay={{ inboxPrn: inboxPrn(orgId, inboxId), owner: header.access.owner, archived: header.agentArchived, canApprove: header.canApprove }}
               />
             )}
             <Pager label="Events pages" previousHref={pageToken === '' ? null : first} previousLabel="First page" nextHref={nextHref(path, content.section.nextPageToken, keep)} prefetch={false} />
@@ -160,6 +168,29 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
               <PendingApprovals orgId={orgId} items={content.section.value} headingLevel={3} linkInbox={false} reloadHref={pageToken === '' ? first : (nextHref(path, pageToken, keep) ?? first)} />
             )}
             <Pager label="Approvals pages" previousHref={pageToken === '' ? null : first} previousLabel="First page" nextHref={nextHref(path, content.section.nextPageToken, keep)} prefetch={false} />
+          </>
+        ) : null}
+        {content.tab === 'timers' && content.section.kind === 'ok' ? (
+          <>
+            {header.agentArchived ? <p data-testid="timers-archived">{TIMER_COPY.archived}</p> : null}
+            {content.section.value.timers.length === 0 || header.agentArchived || header.access.privateState === 'unknown' ? null : (
+              <p data-testid="timers-what-pause-does">{TIMER_COPY.whatPauseDoes}</p>
+            )}
+            {/* The key resets the panel state (rows, notice) when the filter or the page changes: Next keeps client state when only the search params change. */}
+            <TimerPanel
+              key={`${content.filter}:${pageToken}`}
+              actions={TIMER_ACTIONS}
+              inboxPrn={inboxPrn(orgId, inboxId)}
+              filter={content.filter}
+              pageToken={pageToken}
+              path={path}
+              keep={keep}
+              nextPageToken={content.section.nextPageToken}
+              initial={content.section.value}
+              archived={header.agentArchived}
+              returnTo={pageToken === '' ? first : (nextHref(path, pageToken, keep) ?? first)}
+              firstPage={first}
+            />
           </>
         ) : null}
         {content.tab === 'memory' ? (

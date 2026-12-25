@@ -5,6 +5,9 @@
 //! trip; the results of every filter shape against the domain oracle
 //! `RoleGrantFilter::matches`; and the plans of the three real query shapes (spec "The real
 //! query shapes"), with a custom and a generic plan.
+//!
+//! Each test has its own Postgres server. The binary has `retries = 0` (`.config/nextest.toml`), so it
+//! must not depend on the shared server of the run or on the load that other tests put on it.
 
 mod support;
 
@@ -157,7 +160,7 @@ async fn seed_role(db: &DatabaseConnection, role_key: &str) {
 /// no row.
 #[tokio::test]
 async fn find_matches_the_domain_oracle_for_every_filter_shape() {
-    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
+    let Some((_pg, db)) = support::start_own_migrated_postgres().await else { return };
     let now = Utc::now().trunc_subsecs(6);
 
     let (u1, u2, s1) = (Uuid::from_u128(0x11), Uuid::from_u128(0x12), Uuid::from_u128(0x13));
@@ -418,7 +421,7 @@ fn shapes(org: &OrganizationId) -> Vec<Shape> {
 /// shape). Plans print with `--no-capture` for the PR.
 #[tokio::test]
 async fn the_real_query_shapes_use_an_index_in_custom_and_generic_plans() {
-    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
+    let Some((_pg, db)) = support::start_own_migrated_postgres().await else { return };
     let org = seed_bulk(&db).await;
 
     let store = PgRoleGrantStore::new(db.clone(), Generations::memory());
@@ -474,7 +477,7 @@ async fn the_real_query_shapes_use_an_index_in_custom_and_generic_plans() {
 /// skip scan; a skip scan (PostgreSQL 18+) can change this.
 #[tokio::test]
 async fn control_without_the_index_the_org_page_query_scans_role_grant() {
-    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
+    let Some((_pg, db)) = support::start_own_migrated_postgres().await else { return };
     let org = seed_bulk(&db).await;
     let a = shapes(&org).into_iter().next().unwrap();
     let stmt = find_statement(&a.filter, a.limit, a.offset);
@@ -516,7 +519,7 @@ SELECT g.id, g.principal_id, g.role_key, g.scope_kind, g.scope_node_prn, g.scope
 /// generic plan. This proves that the builder (spec E2) is needed, not only the index.
 #[tokio::test]
 async fn control_the_old_is_null_or_statement_cannot_use_the_index_in_a_generic_plan() {
-    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
+    let Some((_pg, db)) = support::start_own_migrated_postgres().await else { return };
     let org = seed_bulk(&db).await;
     let types = ["uuid", "text", "boolean", "text", "text", "bigint", "bigint"];
     let literals = [

@@ -28,6 +28,7 @@ export const inboxPrnOf = (inbox: string = INBOX, org: string = ORG): string => 
 
 export const ALL_CAPABILITIES = ['agents.registry', 'agents.operations', 'agents.approvals'];
 export const MEMORY_CAPABILITIES = [...ALL_CAPABILITIES, 'agents.memory'];
+export const TIMER_CAPABILITIES = [...MEMORY_CAPABILITIES, 'agents.timers'];
 
 /** The text that the admin must never see. Each fixture of a private field holds one of these. */
 export const SECRET = {

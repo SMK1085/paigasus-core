@@ -20,9 +20,10 @@
 //! ## Header & secret hygiene (§5) — load-bearing
 //! Every upstream request is built FRESH from a curated header set (`Authorization`,
 //! `Content-Type`, `Accept`) — the caller's inbound headers are never forwarded (the client is
-//! only ever handed the request `body`, never the caller's headers). The real key is exposed via
-//! [`ExposeSecret::expose_secret`] ONLY at the instant the `Authorization` value is built, is held
-//! as a [`SecretString`] otherwise, and never appears in `Debug`/log renders.
+//! only ever handed the request `body`, never the caller's headers). The client holds NO key
+//! (SMA-986): each request brings its [`UpstreamKey`]. The key is copied only into the
+//! `Authorization` value, through a buffer that is zeroed on drop, and that value is marked
+//! sensitive. It never appears in `Debug` output, a log or an error.
 //!
 //! ## Cancel-on-drop
 //! reqwest cancels the in-flight upstream request when the [`reqwest::Response`] (and the byte
@@ -34,11 +35,12 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures::StreamExt;
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
-use secrecy::{ExposeSecret, SecretString};
+use reqwest::StatusCode;
+use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderValue};
+use zeroize::Zeroizing;
 
-use crate::adapters::upstream::{Provider, Read, ResponseHead, StreamReadError, UpstreamError, UpstreamResponse, build_client, classify, read_capped};
-use crate::config::OpenAiConfig;
+use crate::adapters::upstream::{Provider, Read, ResponseHead, StreamReadError, UpstreamError, UpstreamResponse, classify, read_capped};
+use crate::application::model_routes::UpstreamKey;
 
 /// The upstream routes the client can call (SMA-769 D7). A closed set: a caller never passes a
 /// free path string, so no request value can steer the upstream URL.
@@ -58,55 +60,89 @@ impl UpstreamRoute {
     }
 }
 
+/// The path of the model list. It is not an [`UpstreamRoute`]: only the probe asks for it, with
+/// `GET`.
+const MODELS_PATH: &str = "/v1/models";
+
 /// The outbound OpenAI client: a shared `reqwest::Client` (connection-pooled; cheap to clone),
-/// the upstream base URL, the real API key, and the first-byte budget applied per non-stream
-/// request.
-///
-/// `Debug` is derived: `SecretString`'s own `Debug` redacts the key, so the derived output never
-/// contains it (locked in by [`tests::debug_never_leaks_the_api_key`]).
-#[derive(Clone, Debug)]
+/// the upstream base URL and the first-byte budget applied per non-stream request. It holds no
+/// key. `Debug` shows the base URL through `redact_url` (scheme, host and port only), so a base
+/// URL with user info or a query does not reach a log.
+#[derive(Clone)]
 pub struct OpenAiClient {
     http: reqwest::Client,
     base_url: String,
-    api_key: SecretString,
     /// Overall deadline for a NON-stream completion (not applied to the stream path).
     first_byte_timeout: Duration,
 }
 
+impl std::fmt::Debug for OpenAiClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenAiClient")
+            .field("base_url", &paigasus_net_guard::redact_url(&self.base_url))
+            .field("first_byte_timeout", &self.first_byte_timeout)
+            .finish_non_exhaustive()
+    }
+}
+
 impl OpenAiClient {
-    /// Build the client from the OpenAI config and the three timeout budgets (threaded in
-    /// explicitly by G7 from `GatewayConfig`, since [`OpenAiConfig`] alone does not carry them).
-    ///
-    /// `connect_timeout` and `stream_idle_timeout` (the read/between-bytes gap) are baked into the
-    /// underlying `reqwest::Client`; `first_byte_timeout` is stored and applied per non-stream
-    /// request. NO global client `.timeout()` is set (it would cap a legitimate long stream).
-    pub fn new(cfg: &OpenAiConfig, connect_timeout: Duration, first_byte_timeout: Duration, stream_idle_timeout: Duration) -> Result<Self, UpstreamError> {
-        let http = build_client(Provider::OpenAi, cfg.extra_ca_bundle_path.as_deref(), connect_timeout, stream_idle_timeout)?;
-        Ok(Self {
+    /// Wrap `http` for `base_url`. The caller builds `http` with the connect timeout and the idle
+    /// read timeout (the client pool, [`crate::adapters::upstream_pool`]). `first_byte_timeout` is
+    /// applied per non-stream request. NO global client `.timeout()` is set (it would cap a
+    /// legitimate long stream).
+    pub fn new(base_url: &str, http: reqwest::Client, first_byte_timeout: Duration) -> Self {
+        Self {
             http,
             // Trim a trailing slash so `{base_url}/v1/chat/completions` never doubles up.
-            base_url: cfg.base_url.trim_end_matches('/').to_owned(),
-            api_key: cfg.api_key.clone(),
+            base_url: base_url.trim_end_matches('/').to_owned(),
             first_byte_timeout,
-        })
+        }
     }
 
-    /// Forward a chat-completion request upstream. `body` is the caller's ORIGINAL raw request
-    /// bytes (byte-lossless passthrough); `read` selects the path (G7 reads `stream` off the parsed
-    /// [`ChatCompletionRequest`](crate::adapters::http::dto::ChatCompletionRequest)). A
-    /// [`Read::Full`] read stops when the body passes its cap (SMA-759).
+    /// The `reqwest` client, for the tests of the client pool.
+    #[cfg(test)]
+    pub(crate) fn http_for_tests(&self) -> &reqwest::Client {
+        &self.http
+    }
+
+    /// The configured base URL, with no trailing slash. It can hold user info: do not log it.
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    /// Ask for the model list with `key` and give the status only (SMA-995). The answer body is
+    /// not read, and a `3xx` is a status like each other one: the client follows no redirect.
+    ///
+    /// # Errors
+    /// [`UpstreamError::InvalidHeaderValue`] when the key is not a valid header value, or a
+    /// transport or timeout error.
+    pub async fn probe_models(&self, key: &UpstreamKey, timeout: Duration) -> Result<StatusCode, UpstreamError> {
+        let response = self
+            .http
+            .get(format!("{}{MODELS_PATH}", self.base_url))
+            .header(AUTHORIZATION, bearer(key)?)
+            .header(ACCEPT, "application/json")
+            .timeout(timeout)
+            .send()
+            .await
+            .map_err(|e| classify(Provider::OpenAi, e))?;
+        // The drop of `response` here cancels the body.
+        Ok(response.status())
+    }
+
+    /// Forward a request to `route` (SMA-769 D7) with `key`. `body` is the caller's ORIGINAL raw
+    /// request bytes (byte-lossless passthrough). A [`Read::Full`] read stops when the body passes
+    /// its cap (SMA-759). Same headers, timeouts and cancel-on-drop for every route.
     ///
     /// The request is built FRESH with only the curated headers below — the caller's inbound
-    /// headers are never present here to forward. The real key is exposed solely to build the
-    /// `Authorization` value.
-    pub async fn chat_completion(&self, body: Bytes, read: Read) -> Result<UpstreamResponse, UpstreamError> {
-        self.send(UpstreamRoute::ChatCompletions, body, read).await
-    }
-
-    /// Forward a request to `route` (SMA-769 D7). Same headers, timeouts and cancel-on-drop for
-    /// every route; see [`Self::chat_completion`] for the hygiene rules.
-    pub async fn send(&self, route: UpstreamRoute, body: Bytes, read: Read) -> Result<UpstreamResponse, UpstreamError> {
+    /// headers are never present here to forward.
+    ///
+    /// # Errors
+    /// [`UpstreamError::InvalidHeaderValue`] when the key is not a valid header value (the error
+    /// never holds the key), or a transport, timeout, redirect or cap error.
+    pub async fn send(&self, route: UpstreamRoute, key: &UpstreamKey, body: Bytes, read: Read) -> Result<UpstreamResponse, UpstreamError> {
         let stream = matches!(read, Read::Stream);
+        let authorization = bearer(key)?;
         let url = format!("{}{}", self.base_url, route.path());
         // `Accept` advertises the path: SSE for stream, JSON otherwise.
         let accept = if stream { "text/event-stream" } else { "application/json" };
@@ -114,8 +150,7 @@ impl OpenAiClient {
         let mut request = self
             .http
             .post(url)
-            // Real key exposed ONLY here, to build the header value; dropped immediately after.
-            .header(AUTHORIZATION, format!("Bearer {}", self.api_key.expose_secret()))
+            .header(AUTHORIZATION, authorization)
             .header(CONTENT_TYPE, "application/json")
             .header(ACCEPT, accept)
             .body(body);
@@ -158,40 +193,98 @@ impl OpenAiClient {
     }
 }
 
+/// The `Authorization` value for `key`, marked sensitive. The text `Bearer <key>` is put together
+/// in a buffer that is zeroed on drop; the header value holds the only other copy (ruling F10).
+fn bearer(key: &UpstreamKey) -> Result<HeaderValue, UpstreamError> {
+    const PREFIX: &[u8] = b"Bearer ";
+    let secret = key.expose().as_bytes();
+    let mut buf = Zeroizing::new(Vec::with_capacity(PREFIX.len() + secret.len()));
+    buf.extend_from_slice(PREFIX);
+    buf.extend_from_slice(secret);
+    let mut value = HeaderValue::from_bytes(&buf).map_err(|_| UpstreamError::InvalidHeaderValue {
+        provider: Provider::OpenAi,
+        setting: "api_key",
+    })?;
+    value.set_sensitive(true);
+    Ok(value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reqwest::StatusCode;
 
-    fn test_client(api_key: &str) -> OpenAiClient {
-        client_with_bundle(api_key, None).expect("client builds")
+    use crate::adapters::upstream::build_client;
+
+    fn http() -> reqwest::Client {
+        build_client(Provider::OpenAi, None, Duration::from_secs(10), Duration::from_secs(300)).expect("client builds")
     }
 
-    fn client_with_bundle(api_key: &str, extra_ca_bundle_path: Option<String>) -> Result<OpenAiClient, UpstreamError> {
-        let cfg = OpenAiConfig {
-            base_url: "https://api.openai.com/".to_string(),
-            api_key: SecretString::from(api_key.to_string()),
-            extra_ca_bundle_path,
-        };
-        OpenAiClient::new(&cfg, Duration::from_secs(10), Duration::from_secs(30), Duration::from_secs(300))
-    }
-
-    #[test]
-    fn debug_never_leaks_the_api_key() {
-        // Secret hygiene (§5): the real key must never surface in a `Debug`/log render. The field
-        // is a `SecretString`, whose own `Debug` redacts — this locks that in against a future
-        // refactor that might swap the field type.
-        let secret = "sk-super-secret-real-key-abc123";
-        let client = test_client(secret);
-        let rendered = format!("{client:?}");
-        assert!(!rendered.contains(secret), "the API key must never appear in Debug output: {rendered}");
+    fn key(secret: &str) -> UpstreamKey {
+        UpstreamKey::new(Zeroizing::new(secret.to_owned()))
     }
 
     #[test]
     fn base_url_trailing_slash_is_normalized() {
         // A configured trailing slash must not produce `//v1/...`.
-        let client = test_client("sk-x");
+        let client = OpenAiClient::new("https://api.openai.com/", http(), Duration::from_secs(30));
         assert_eq!(client.base_url, "https://api.openai.com");
+    }
+
+    #[test]
+    fn debug_shows_no_user_info_of_the_base_url() {
+        let client = OpenAiClient::new("https://user:pw-SECRET@llm.example:8443/v1?token=q-SECRET", http(), Duration::from_secs(30));
+        let rendered = format!("{client:?}");
+        assert!(rendered.contains("https://llm.example:8443"), "{rendered}");
+        assert!(!rendered.contains("SECRET"), "{rendered}");
+    }
+
+    #[test]
+    fn the_bearer_value_is_sensitive_and_a_bad_key_is_refused_without_the_key() {
+        let value = bearer(&key("sk-x")).expect("a header value");
+        assert!(value.is_sensitive());
+        assert_eq!(value.as_bytes(), b"Bearer sk-x");
+        let err = bearer(&key("sk-\r\nx-SECRET")).expect_err("a CR LF is not a header value");
+        assert!(!format!("{err} {err:?}").contains("SECRET"));
+    }
+
+    /// An upstream that answers every path with `200 {}` and records the paths it saw.
+    async fn recording_upstream() -> (std::net::SocketAddr, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use axum::Router;
+        use axum::extract::Request;
+        use axum::routing::any;
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log = std::sync::Arc::clone(&seen);
+        let app = Router::new().fallback(any(move |req: Request| {
+            let log = std::sync::Arc::clone(&log);
+            async move {
+                log.lock().unwrap().push(req.uri().path().to_owned());
+                ([("content-type", "application/json")], "{}")
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (addr, seen)
+    }
+
+    /// The base URL of a credential is an origin and an optional path prefix, with no `/v1`: the
+    /// request path is the prefix plus `/v1/chat/completions` (review I1).
+    #[tokio::test]
+    async fn the_upstream_path_is_the_prefix_plus_v1_chat_completions() {
+        let (addr, seen) = recording_upstream().await;
+        for (suffix, want) in [
+            ("", "/v1/chat/completions"),
+            ("/", "/v1/chat/completions"),
+            ("/gw", "/gw/v1/chat/completions"),
+            ("/gw/", "/gw/v1/chat/completions"),
+        ] {
+            let client = OpenAiClient::new(&format!("http://{addr}{suffix}"), http(), Duration::from_secs(30));
+            client
+                .send(UpstreamRoute::ChatCompletions, &key("sk-x"), Bytes::from_static(b"{}"), Read::Full { max_bytes: usize::MAX })
+                .await
+                .expect("the upstream answers");
+            assert_eq!(seen.lock().unwrap().last().map(String::as_str), Some(want), "base URL suffix {suffix:?}");
+        }
     }
 
     #[tokio::test]
@@ -209,14 +302,12 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-        let cfg = OpenAiConfig {
-            base_url: format!("http://{addr}"),
-            api_key: SecretString::from("sk-x".to_string()),
-            extra_ca_bundle_path: None,
-        };
-        let client = OpenAiClient::new(&cfg, Duration::from_secs(10), Duration::from_secs(30), Duration::from_secs(300)).unwrap();
+        let client = OpenAiClient::new(&format!("http://{addr}"), http(), Duration::from_secs(30));
         for read in [Read::Full { max_bytes: usize::MAX }, Read::Stream] {
-            let err = client.send(UpstreamRoute::ChatCompletions, Bytes::from_static(b"{}"), read).await.expect_err("a 3xx is an error");
+            let err = client
+                .send(UpstreamRoute::ChatCompletions, &key("sk-x"), Bytes::from_static(b"{}"), read)
+                .await
+                .expect_err("a 3xx is an error");
             assert!(
                 matches!(err, UpstreamError::Redirect { provider: Provider::OpenAi, status } if status == StatusCode::TEMPORARY_REDIRECT),
                 "{err:?}"
@@ -262,12 +353,7 @@ mod tests {
     }
 
     fn local_client(addr: std::net::SocketAddr) -> OpenAiClient {
-        let cfg = OpenAiConfig {
-            base_url: format!("http://{addr}"),
-            api_key: SecretString::from("sk-x".to_string()),
-            extra_ca_bundle_path: None,
-        };
-        OpenAiClient::new(&cfg, Duration::from_secs(10), Duration::from_secs(30), Duration::from_secs(300)).unwrap()
+        OpenAiClient::new(&format!("http://{addr}"), http(), Duration::from_secs(30))
     }
 
     #[tokio::test]
@@ -275,7 +361,7 @@ mod tests {
         let client = local_client(declared_over_cap_upstream().await);
         let out = tokio::time::timeout(
             Duration::from_secs(2),
-            client.send(UpstreamRoute::ChatCompletions, Bytes::from_static(b"{}"), Read::Full { max_bytes: 2000 }),
+            client.send(UpstreamRoute::ChatCompletions, &key("sk-x"), Bytes::from_static(b"{}"), Read::Full { max_bytes: 2000 }),
         )
         .await;
         assert!(
@@ -296,7 +382,9 @@ mod tests {
     #[tokio::test]
     async fn a_chunked_body_over_the_cap_is_refused() {
         let client = local_client(chunked_upstream().await);
-        let out = client.send(UpstreamRoute::ChatCompletions, Bytes::from_static(b"{}"), Read::Full { max_bytes: 2000 }).await;
+        let out = client
+            .send(UpstreamRoute::ChatCompletions, &key("sk-x"), Bytes::from_static(b"{}"), Read::Full { max_bytes: 2000 })
+            .await;
         assert!(matches!(out, Err(UpstreamError::BodyTooLarge { read: 2000, limit: 2000, .. })), "{out:?}");
     }
 }

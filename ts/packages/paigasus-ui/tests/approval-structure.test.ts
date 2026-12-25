@@ -40,10 +40,17 @@ function violationsOf(file: string, text: string): string[] {
   return out;
 }
 
-/** True when the file opens with a 'use client' directive. */
+/**
+ * True when the file has a 'use client' directive. A directive is a string statement in the directive
+ * prologue: the run of string statements at the top of the file. A string later in the file is no directive.
+ */
 function isClientModule(text: string): boolean {
   const source = ts.createSourceFile('x.tsx', text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX);
-  return source.statements.some((s) => ts.isExpressionStatement(s) && ts.isStringLiteral(s.expression) && s.expression.text === 'use client');
+  for (const statement of source.statements) {
+    if (!ts.isExpressionStatement(statement) || !ts.isStringLiteral(statement.expression)) return false;
+    if (statement.expression.text === 'use client') return true;
+  }
+  return false;
 }
 
 describe('src/approval structure', () => {
@@ -83,6 +90,11 @@ describe('src/approval structure', () => {
     it('sees a use-client directive and the lack of one', () => {
       expect(isClientModule("'use client';\nexport const a = 1;")).toBe(true);
       expect(isClientModule('export const a = 1;')).toBe(false);
+    });
+    it('counts a directive after another directive, and never one after code', () => {
+      expect(isClientModule("'use strict';\n'use client';\nexport const a = 1;")).toBe(true);
+      expect(isClientModule("export const a = 1;\n'use client';")).toBe(false);
+      expect(isClientModule("import { b } from 'b';\n'use client';\nexport const a = b;")).toBe(false);
     });
   });
 });

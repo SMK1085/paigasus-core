@@ -32,7 +32,7 @@ pub const STRANGER: u128 = 0x99;
 
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 pub struct Fixture {
-    _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    _node: super::TestPostgres,
     _dir: tempfile::TempDir,
     pub db: DatabaseConnection,
     pub admin: Arc<DeliveryAdmin>,

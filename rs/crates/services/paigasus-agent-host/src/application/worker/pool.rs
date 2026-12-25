@@ -32,6 +32,15 @@ pub struct PoolSettings {
     pub lease_ttl: Duration,
 }
 
+/// The period of the pause sweep of the pool. The two pause gauges change only when a call ends a
+/// pause that is over. A task reads the pauses before each claim, but a task inside a run reads
+/// none, and a run can last up to `run.timeout_secs` (at most 3600 s). So with every task in a long
+/// run, the gauge `agent_host_worker_models_paused` stayed at 1 after the pause ended, and
+/// `AgentHostModelRunsPaused` could fire with no pause. With this sweep a gauge is at most 15 s
+/// late. That is far below the `max_over_time(...[2m])` window and the `for: 15m` of the alert,
+/// and the sweep costs one lock per 15 s.
+pub const PAUSE_SWEEP_INTERVAL: Duration = Duration::from_secs(15);
+
 /// `<HOSTNAME or unknown-host>/<pid>`. The pool appends `/<task index>` (spec §6.1).
 #[must_use]
 pub fn holder_prefix() -> String {
@@ -51,6 +60,9 @@ pub fn poll_sleep(interval: Duration, jitter: f64) -> Duration {
 /// `DRAIN_TIMEOUT` and then aborts them, and the drop of the pool's `JoinSet` aborts the worker
 /// tasks.
 ///
+/// Every `PAUSE_SWEEP_INTERVAL` the pool ends the breaker pauses that are over, so that the pause
+/// gauges stay current while every task is inside a run.
+///
 /// A task that panics restarts with the same index and counts one
 /// `AGENT_HOST_WORKER_RESTARTS_TOTAL`. A task that ends while the token is live also restarts and
 /// counts (it does not do that today: a task ends only on the token).
@@ -61,6 +73,11 @@ pub fn poll_sleep(interval: Duration, jitter: f64) -> Duration {
 /// returns `Ok(())` only on shutdown.
 pub async fn run_worker_pool(worker: Arc<RunWorker>, leases: Arc<dyn LeaseRepository>, settings: PoolSettings, holder_prefix: String, mut shutdown: watch::Receiver<()>) -> anyhow::Result<()> {
     let token = CancellationToken::new();
+    // The pause sweep (see `PAUSE_SWEEP_INTERVAL`). Its interval is absolute, so the other arms of
+    // the `select!` below do not restart it.
+    let mut sweep = tokio::time::interval_at(tokio::time::Instant::now() + PAUSE_SWEEP_INTERVAL, PAUSE_SWEEP_INTERVAL);
+    sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let sweeper = Arc::clone(&worker);
     let task = WorkerTask {
         worker,
         leases,
@@ -81,6 +98,7 @@ pub async fn run_worker_pool(worker: Arc<RunWorker>, leases: Arc<dyn LeaseReposi
         tokio::select! {
             // A new value and a dropped sender both mean shutdown.
             _ = shutdown.changed() => break,
+            _ = sweep.tick() => sweeper.sweep_pauses(),
             Some(joined) = tasks.join_next_with_id() => {
                 let (id, panicked) = match joined {
                     Ok((id, ())) => (id, false),
@@ -185,11 +203,11 @@ mod tests {
     use tokio::time::Instant;
     use uuid::Uuid;
 
-    use super::{PoolSettings, holder_prefix, poll_sleep, run_worker_pool};
+    use super::{PAUSE_SWEEP_INTERVAL, PoolSettings, holder_prefix, poll_sleep, run_worker_pool};
     use crate::adapters::helikon::session::compacted_row;
     use crate::application::lease_keeper::KeeperTiming;
-    use crate::application::worker::breaker::HostFaultSettings;
-    use crate::application::worker::ports::{RunEnd, RunLimits, SummaryEnd};
+    use crate::application::worker::breaker::{FaultKey, HostFaultSettings};
+    use crate::application::worker::ports::{FaultScope, RunEnd, RunLimits, SummaryEnd};
     use crate::application::worker::run::{RunWorker, WorkerPorts, WorkerSettings};
     use crate::application::worker::test_fakes::{
         FakeCapabilities, FakeClaims, FakeCommitter, FakeLeases, FakeResolver, FakeRunner, FakeScreen, FakeSessionReader, FakeSummarizer, TestMemoryStore, counter, empty_tail, gauge, resolved_agent,
@@ -236,6 +254,7 @@ mod tests {
 
     fn worker_settings() -> WorkerSettings {
         WorkerSettings {
+            timer_caps: paigasus_agent_host_core::timer::TimerCaps::default(),
             outbox_max_messages_per_run: 5,
             claim: ClaimConfig {
                 batch_limit: 20,
@@ -279,6 +298,7 @@ mod tests {
         let leases = Arc::new(leases);
         let runner = Arc::new(runner);
         let ports = WorkerPorts {
+            timers: None,
             approvals: None,
             ids: std::sync::Arc::new(paigasus_agent_host_core::timer::fake::SeqIds::default()),
             leases: leases.clone(),
@@ -333,6 +353,31 @@ mod tests {
         assert!(!prefix.starts_with('/'), "the host part is never empty: {prefix}");
     }
 
+    /// The pause sweep: a model pause ends while no task reads a pause. A task inside a long run
+    /// reads none; here the only task sleeps a poll of 3600 s, which has the same effect. The sweep
+    /// sets the gauge to 0 at most `PAUSE_SWEEP_INTERVAL` after the end of the pause.
+    #[tokio::test(start_paused = true)]
+    async fn the_sweep_ends_a_model_pause_while_no_task_reads_it() {
+        let recorder = DebuggingRecorder::new();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let (tx, rx) = watch::channel(());
+        let (worker, leases) = worker(FakeLeases::new(Ok(())), Vec::new(), completed());
+        let start = Instant::now();
+        for _ in 0..3 {
+            worker.breaker().record_host_fault(FaultKey::Model("m"), start, start);
+        }
+        assert_eq!(gauge(&recorder, names::AGENT_HOST_WORKER_MODELS_PAUSED), Some(1.0), "the model pauses");
+        let task = tokio::spawn(run_worker_pool(Arc::clone(&worker), leases.clone(), pool_settings(1, Duration::from_secs(3600)), PREFIX.to_owned(), rx));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(leases.holders().len(), 1, "the task polled once and now sleeps for about 3600 s");
+        // The pause of 30 s ends at 30 s. The sweep runs every 15 s, so the gauge is 0 by 45 s.
+        tokio::time::sleep_until(start + Duration::from_secs(30) + PAUSE_SWEEP_INTERVAL + Duration::from_millis(1)).await;
+        assert_eq!(leases.holders().len(), 1, "no task read a pause in the meantime");
+        assert_eq!(gauge(&recorder, names::AGENT_HOST_WORKER_MODELS_PAUSED), Some(0.0), "the sweep ended the model pause");
+        tx.send(()).expect("send the shutdown");
+        join_within(Duration::from_secs(5), task).await;
+    }
+
     /// Review Focus 2: a shutdown ends a poll sleep at once, not at the end of the sleep.
     #[tokio::test(start_paused = true)]
     async fn shutdown_ends_a_poll_sleep_at_once() {
@@ -383,6 +428,7 @@ mod tests {
         RunEnd::HostFault {
             error: "link down".into(),
             retry_after: None,
+            scope: FaultScope::Host,
         }
     }
 
@@ -410,11 +456,15 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(10)).await;
         assert_eq!(runner.calls(), 3);
         assert_eq!(gauge(&recorder, names::AGENT_HOST_WORKER_HOST_FAULT_PAUSED), Some(1.0));
+        // The read above reset the gauge to 0. A new recorder shows `None` unless the pool sets
+        // the gauge again, so the read below can fail.
+        let after = DebuggingRecorder::new();
+        let _after = metrics::set_default_local_recorder(&after);
         tokio::time::sleep(Duration::from_secs(19)).await;
         assert_eq!(runner.calls(), 3, "no claim during the pause");
         tokio::time::sleep(Duration::from_secs(11)).await;
         assert_eq!(runner.calls(), 4, "the first claim after the pause completes");
-        assert_eq!(gauge(&recorder, names::AGENT_HOST_WORKER_HOST_FAULT_PAUSED), Some(0.0));
+        assert_eq!(gauge(&after, names::AGENT_HOST_WORKER_HOST_FAULT_PAUSED), Some(0.0));
         tx.send(()).expect("send the shutdown");
         join_within(Duration::from_secs(5), task).await;
     }

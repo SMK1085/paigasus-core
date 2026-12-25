@@ -11,7 +11,7 @@ vi.mock('next/link', () => ({ default: ({ href, children }: { href: string; chil
 
 const { ReplayProgress } = await import('../../app/_components/replay-progress');
 
-const html = (props: { owner: boolean; initialWaiting: boolean }): string =>
+const html = (props: { owner: boolean; initialWaiting: boolean; approvalsHref?: string | null }): string =>
   renderToStaticMarkup(
     <ZoneProvider zone="agents" zones={{ agents: '/agents' }}>
       <ReplayProgress
@@ -43,6 +43,13 @@ describe('ReplayProgress, first render', () => {
     const out = html({ owner: true, initialWaiting: true });
     expect(out).toContain('The event waits for an approval in its thread.');
     expect(out).toContain('href="/agents/orgs/o/inboxes/i?tab=approvals"');
+  });
+
+  it('shows no link to an owner who cannot approve: the page passes no link', () => {
+    const out = html({ owner: true, initialWaiting: true, approvalsHref: null });
+    expect(out).toContain('The event waits for an approval in its thread.');
+    expect(out).not.toContain('tab=approvals');
+    expect(out).not.toContain('data-testid="replay-approvals-link"');
   });
 
   it('shows no link to an administrator', () => {

@@ -136,7 +136,7 @@ own bounded `route` template) so scrape/health traffic doesn't dominate the RED 
 
 | metric | type | labels | meaning / expected range |
 |---|---|---|---|
-| `gateway_iam_calls_total` | counter | `operation`, `result` | Every call the gateway's auth middleware makes to IAM — from **either** `require_iam_auth` (the chat path: `introspect` + `authorize`) **or** `require_authenticated` (SMA-505's capability-discovery path: `introspect`, then `introspect_token` on failure; never `authorize` — that path performs no authorization). `operation` ∈ `introspect` (`IntrospectApiKey`, either middleware) / `introspect_token` (`Introspect`, `require_authenticated` only) / `authorize` (`IsAuthorized` self-query, `require_iam_auth` only — §4 gateway-M0 design §4.3). `result` ∈ `ok` / `denied` (authz `allowed == false`; `Unauthenticated` from either introspect call; OR, on `introspect_token` only, a VALIDATED OIDC identity IAM reports as unprovisioned — `require_authenticated` deliberately accepts that case, SMA-505 D5) / `unavailable` (IAM transport/connection failure: a connect error, or the gRPC code `Unavailable`, `DeadlineExceeded`, `Cancelled` or `Unknown` — maps to a `503` to the caller) / `error` (any other IAM-side error: maps to a `503`, except `PermissionDenied`, which maps to `401`, or to `500` when the authorize call is refused for another reason than an inactive or unprovisioned principal). **`{operation="introspect", result="denied"}` is expected-non-zero, not a symptom:** `require_authenticated` always tries the API-key introspect first, so every legitimate OIDC discovery call increments it once before its `introspect_token` call succeeds — normal traffic. No alert reads `result="denied"` for either operation (see `GatewayIamDependencyUnavailable` below, `result="unavailable"` only). |
+| `gateway_iam_calls_total` | counter | `operation`, `result` | The calls of the vendor key test to IAM, and every call the gateway's auth middleware makes to IAM. The middleware calls come from **either** `require_iam_auth` (the chat path: `introspect` + `authorize`) **or** `require_authenticated` (SMA-505's capability-discovery path: `introspect`, then `introspect_token` on failure; never `authorize` — that path performs no authorization). `operation` ∈ `introspect` (`IntrospectApiKey`, either middleware and the vendor key test) / `introspect_token` (`Introspect`, `require_authenticated` and the vendor key test) / `authorize` (`IsAuthorized` self-query, `require_iam_auth` and the vendor key test — §4 gateway-M0 design §4.3) / `list_model_credentials` (`ListModelCredentials`, only the vendor key test `POST /v1/model-credentials/test`, SMA-995. For this operation, `error` includes a refusal of the list: `PermissionDenied`, `InvalidArgument` and `NotFound` map to a `403` `insufficient-permissions`, not to the `401` below). `result` ∈ `ok` / `denied` (authz `allowed == false`; `Unauthenticated` from either introspect call; OR, on `introspect_token` only, a VALIDATED OIDC identity IAM reports as unprovisioned — `require_authenticated` deliberately accepts that case, SMA-505 D5) / `unavailable` (IAM transport/connection failure: a connect error, or the gRPC code `Unavailable`, `DeadlineExceeded`, `Cancelled` or `Unknown` — maps to a `503` to the caller) / `error` (any other IAM-side error: maps to a `503`, except `PermissionDenied`, which maps to `401`, or to `500` when the authorize call is refused for another reason than an inactive or unprovisioned principal). **`{operation="introspect", result="denied"}` is expected-non-zero, not a symptom:** `require_authenticated` always tries the API-key introspect first, so every legitimate OIDC discovery call increments it once before its `introspect_token` call succeeds — normal traffic. No alert reads `result="denied"` for either operation (see `GatewayIamDependencyUnavailable` below, `result="unavailable"` only). |
 | `gateway_iam_call_duration_seconds` | histogram | `operation` | Latency of each IAM call, from the same middleware call sites. |
 | `gateway_upstream_requests_total` | counter | `status_class`, `endpoint` | One increment per upstream call (OpenAI or Anthropic). `endpoint` is `chat_completions` or `responses` (SMA-769), or, for the Anthropic upstream (SMA-750), `messages`, `messages_count_tokens` or `models`. `status_class` derived from the upstream HTTP status (`2xx`/`4xx`/`5xx`). **Streaming caveat (TTFB):** for `stream: true` this only covers the initial POST/headers exchange — `OpenAiClient::chat_completion` returns as soon as the response head arrives, and the SSE body streams lazily afterward. A mid-stream terminal SSE error (emitted as a `data: {"error":…}` event, §5 gateway-m0 spec) happens **past** this measured boundary and is **not** counted here. |
 | `gateway_upstream_request_duration_seconds` | histogram | — | Upstream call latency — same TTFB caveat as above; do not read this as end-to-end stream duration. |
@@ -158,6 +158,7 @@ own bounded `route` template) so scrape/health traffic doesn't dominate the RED 
 | `gateway_tool_policy_judge_calls_total` | counter | `outcome` | SMA-857. The judge outcomes of the selected tool calls, labelled by `outcome`. A failure is counted although no request went to a judge model. `outcome` is one of 15 fixed words: `block`, `allow`, `cache_block`, `cache_allow`, `timeout`, `deadline`, `transport`, `overloaded`, `status`, `shape`, `refused`, `no_text`, `not_configured`, `too_large`, `panicked`. The first four are verdicts: `cache_*` is a verdict from the judge cache. The other eleven are failures, and each gives a `detector_error` finding for the call. One count for each selected call. A call that the pipeline does not send to the judge is not counted. Primed at 0 for all 15 values when the detectors are on and a judge is configured. With the detectors on and no judge table, only `not_configured` is primed, because only an IAM opt-in with no judge can move it. `GatewayJudgeFailing` reads it. See `RUNBOOK-tool-policies.md` section 12. |
 | `gateway_tool_policy_judge_tokens_total` | counter | `billing` | SMA-857. Judge model tokens. `billing` ∈ `tenant` / `operator`. A `tenant` token is also in `gateway_tokens_charged_total{source="judge"}` when the request has a budget. A cache hit and a failed call count no tokens, so this counter can be lower than the bill of the provider. Primed at 0 for both values when the detectors are on and a judge is configured. |
 | `gateway_agent_screen_judge_budget_skips_total` | counter | — | SMA-793. Judges that the agent screen route (`POST /v1/agent-tool-calls/screen`) skipped because the org token budget refused them. The screen still answers 200 with a judge `detector_error` finding (version `budget`), so the skip is not in `gateway_limit_refusals_total`. The skipped judge is not in `gateway_tool_policy_judge_calls_total`. Primed at 0 when `[limits]` is set. |
+| `gateway_model_credential_tests_total` | counter | `provider`, `outcome` | Tests of a stored vendor key (`POST /v1/model-credentials/test`) that gave an outcome. `provider` ∈ `anthropic` / `openai` / `openai_compatible`. `outcome` ∈ `accepted` / `answered` / `rejected` / `restricted` / `rate_limited` / `unverified` / `vendor_error` / `unreachable` / `address_refused` / `provider_off` / `key_unreadable`. A refused request adds nothing. Primed at 0 for all 33 pairs. See `RUNBOOK-model-credentials.md` section 11. |
 | `gateway_tool_history_store_errors_total` | counter | `op`, `kind` | SMA-753. Tool-history store calls that failed. `op` ∈ `lookup` / `write` / `reserve` / `settle` / `append`; `kind` ∈ `io` / `server` / `decode` / `deadline` (the call ran past the one store budget of the request, `[tool_history] deadline`, or the budget was spent before the call started; then the gateway makes no store call). After the first error in a request the gateway skips the other `lookup`, `write` and `reserve` calls of that request; `settle` and `append` still run. A rise means the history misses events. A store error does not fail the request: the request continues. PR 1 evaluates no temporal history conditions; the history findings (`mixed_sessions`, `forged_history`) and `context.session` do reach Cedar, so a missed lookup can change what a policy on those inputs sees. Primed at 0 for all twenty pairs. |
 | `gateway_tool_history_ids_capped_total` | counter | `list` | SMA-753. Ids that a request sent past the cap of 128 in one list. `list` ∈ `calls` / `results` / `refs`. A rise means a client sends more than 128 ids in one turn. The gateway links the session from the first 128 only. Primed at 0 for all three values. |
 | `gateway_tool_history_events_trimmed_total` | counter | `reason` | SMA-753. History events that a write removed. `reason` ∈ `retention` (older than 25 hours) / `cap` (past 10,000 events for one tool in one history). A rise of `cap` means a flood of one tool. Primed at 0 for both values. |
@@ -172,7 +173,7 @@ own bounded `route` template) so scrape/health traffic doesn't dominate the RED 
 | `gateway_decision_log_lost_estimate_total` | counter | — | SMA-755, SMA-821. An estimate of the events in those losses. It is the last stored sample. For a reset it is the newer of the KV sample and the sample of the relay. It is not a bound: it can be too low or too high. Use `sum()` over the instances. Primed at 0. |
 | `gateway_decision_log_publish_seconds` | histogram | — | SMA-755. Seconds from the publish of one event to its JetStream PubAck. |
 | `gateway_decision_log_backlog` | gauge | — | SMA-755. `XLEN` of the Redis decision stream, sampled every 15 s by each relay. It is not set until the first sample. |
-| `gateway_mcp_messages_total` | counter | `direction`, `class`, `outcome` | SMA-756. MCP messages that the gateway classified. `direction` ∈ `to_server` / `to_client`. `class` is a row of the spec table 5.4.2 (`initialize`, `initialize_result`, `initialized`, `ping`, `cancelled`, `progress`, `tools_list`, `tools_call`, `tools_list_changed`, `client_refused`, `server_request_refused`, `other_notification`, `response`) or `malformed`. `outcome` ∈ `forwarded` / `dropped` / `answered` / `refused` / `rewritten` / `accepted` / `upstream_unavailable`. `upstream_unavailable` (with `to_client` and `tools_call`) counts a `tools/call` that the gateway answered with `mcp-upstream-unavailable`, as an HTTP 502 or as a JSON-RPC error. No label holds a server label, a tool, an org or a principal. Primed at 0 for every combination with `[mcp] enabled = true`. `GatewayMcpUpstreamUnavailableHigh` reads it. |
+| `gateway_mcp_messages_total` | counter | `era`, `direction`, `class`, `outcome` | SMA-756, SMA-934. MCP messages that the gateway classified. `era` ∈ `legacy` / `modern`. `direction` ∈ `to_server` / `to_client`. `class` is a row of the spec table 5.4.2 (`initialize`, `initialize_result`, `initialized`, `ping`, `cancelled`, `progress`, `tools_list`, `tools_call`, `tools_list_changed`, `client_refused`, `server_request_refused`, `other_notification`, `response`), a modern class (`discover`, `modern_refused`, `server_request_on_modern_stream`) or `malformed`. `outcome` ∈ `forwarded` / `dropped` / `answered` / `refused` / `rewritten` / `accepted` / `upstream_unavailable` / `legacy_upstream`. `legacy_upstream` counts the legacy answer to a modern request. It is not `upstream_unavailable`, so the alert does not count it. `upstream_unavailable` (with `to_client` and `tools_call`) counts a `tools/call` that the gateway answered with `mcp-upstream-unavailable`, as an HTTP 502 or as a JSON-RPC error. No label holds a server label, a tool, an org or a principal. Primed at 0 for every combination with `[mcp] enabled = true`. `GatewayMcpUpstreamUnavailableHigh` reads it. |
 | `gateway_mcp_upstream_duration_seconds` | histogram | `outcome` | SMA-756. Seconds from the start of one MCP upstream request to its response headers, or to its failure. The body read is not in it. `outcome` ∈ `ok` (the server answered a status that the gateway handles, 404 and 429 included) / `address` / `redirect` / `status` (401, 403, 5xx and other statuses that map to an error) / `connect` / `timeout`. A cap applies only to the body read, which is after the sample, so no sample has a `cap` outcome. A request that the gateway cancels before the response headers (the client went away) records no sample. Not primed: a histogram has no zero sample. |
 | `gateway_mcp_upstream_refusals_total` | counter | `reason` | SMA-756. MCP upstream requests that the gateway refused or did not forward. `reason` ∈ `address` / `redirect` / `cap` / `status`. A connect failure and a time limit count only in the duration histogram. Primed at 0 for all four values. `GatewayMcpAddressRefusals` reads `address`. |
 | `gateway_mcp_tools_hidden_total` | counter | `mode`, `reason` | SMA-756. MCP tools that the gateway removed from a `tools/list` page. `mode` ∈ `off` / `log_only` / `enforce` (the tenant mode). `reason` ∈ `policy` / `invalid_name`. Primed at 0 for the six pairs. |
@@ -1713,83 +1714,49 @@ emails. Also know these facts:
   `request refused: the identity is not provisioned` and names the issuer.
 - **An IAM binary older than SMA-698.** The series does not exist.
 
-### Invitations and the first login (SMA-930)
+### Invitations and the invite link (SMA-974)
 
-**Meaning.** An admin can invite a person by email before that person logs in. IAM applies the
-pending invitations for the email at the first login of a new identity. A login of a known
-identity never reads invitations. The first login is the JIT provisioning of
-`IamJitProvisioningFailures` above. IAM sends no email, and IAM makes no account at the IdP.
+**Meaning.** An admin invites a person by email. IAM makes a one-time link token and stores only
+its hash. The person opens the link, logs in, and accepts. The first login never applies an
+invite since IAM `0.8.0`. IAM sends no email, and IAM makes no account at the IdP.
 
-**Log lines.** No line holds an email.
-- IAM writes one `info` line for each invitation of a committed first login. The text is
-  `a first login applied an invitation` with `outcome=applied`, or
-  `a first login did not apply an invitation` with `outcome` set to a failure key. Each line has
-  the field `invitation_id`.
-- IAM writes a `warn` line that starts with `an invitation was not applied: the access token has no
-  email_verified claim`. It has the fields `issuer` and `suppressed`. It shows when the claim is
-  absent, `assume_email_verified` is off, and the login had at least one pending invitation. The
-  text names `assume_email_verified`. Each replica writes at most one line for each issuer in
-  10 s. The field `suppressed` gives the number of lines that the limit held back.
-- To fix the `warn` line, make the provider send the claim. If a person cannot choose their own
-  email at the provider, set `assume_email_verified` for the issuer (`oidc.assumeEmailVerified` in
-  the chart, `docs/ops/RUNBOOK-chart.md` § 6).
-
-**Failure keys.** A failed invitation stays in the list with one of these keys in `failure`. A
-failed invitation never works later. The person has a user now, so the admin adds that user
-directly.
-
-| `failure` | Cause |
-| -- | -- |
-| `email_not_verified` | The provider says that the email is not verified. |
-| `email_verification_unknown` | The provider sends no `email_verified` claim, and `assume_email_verified` is off. |
-| `node_archived` | The node of the invitation, or a parent, is archived or gone. IAM checks this before the inviter. |
-| `inviter_not_permitted` | The inviter no longer has the rights that the invitation needs: the right to attach a member at the node, to give the role, and, for a team or a project, to attach a member at the organization. IAM also stores this key when the inviter is missing or not active, such as an archived service account. |
-| `internal` | A permanent defect of the invitation, such as a role that is not the admin or member role of the level. |
-| `user_exists` | The list computes this key. IAM never stores it. The person has a user, and the invitation was not applied. |
-
-A failed invitation does not stop the login or the other invitations.
+**Log lines.** No line holds an email, a token or a hash.
+- IAM writes one `warn` line at boot for each of the settings `accept_invitations` and
+  `assume_email_verified` that is set. Both settings are deprecated and have no effect. Remove them
+  from the IAM configuration. The chart value `oidc.assumeEmailVerified` sets the second one.
 
 **Audit actions.**
 - `CreateInvitation`. The actor is the inviter. The detail has `invitation_id`, `email` and
-  `role_key`. A refused create for an email that a user already has writes a `Denied` record with
-  `email` and `role_key`, and no `invitation_id`.
-- `CancelInvitation`. The actor is the admin. The detail has `invitation_id`, `email` and
-  `role_key`. A cancel that removes no row writes no record.
-- `ApplyInvitation`. IAM writes it only for a failed invitation, with the outcome `Denied`. The
-  actor is the new principal, because the inviter did nothing at that time. The resource is the
-  node. The detail has `principal_prn`, `invitation_id`, `role_key`, `failure` and
-  `source: "invitation"`.
-- An applied invitation writes the records of `AttachMembership` and `GrantRole`, as a direct
-  call writes them. The actor is the inviter. The detail also has `principal_prn`,
-  `invitation_id` and `source: "invitation"`.
+  `role_key`. A create no longer refuses an email that a user already has.
+- `RenewInvitationLink`. The actor is the admin who renews. The old link stops working.
+- `CancelInvitation`. The actor is the admin. A cancel that removes no row writes no record.
+- `AcceptInvitation`. The actor is the person who accepts. A success writes the outcome `allowed`.
+  A refusal writes the outcome `denied`, and the detail has `reason`. The reason is one of the
+  `invitation-*` error reasons, such as `invitation-email-mismatch`,
+  `invitation-email-not-verified`, `invitation-node-archived`,
+  `invitation-inviter-not-permitted` or `invitation-org-membership-required`. A refused accept
+  does not change the invite, so the person can try again with the right account. An unknown or
+  an expired token writes no record, because no invite exists to point to.
+- A successful accept also writes the records of `AttachMembership` and `GrantRole`, as a direct
+  call writes them. The actor is the person who accepts. The detail also has `invitation_id`,
+  `invited_by` and `source: "invitation"`.
+- IAM no longer writes `ApplyInvitation`. A record of this action in the audit log is from IAM
+  `0.7.0` or earlier.
 
-**Policy generation.** After the commit, IAM bumps the policy generation and waits for it, when
-the login applied at least one invitation. So the same request sees the new role. When two first
-requests of one person run at the same time, one of them loses the race and goes on as the user of
-the other one. The loser also bumps the policy generation and waits for it (`lost_race`), because
-the winner may not have done it yet. The loser bumps also when no invitation was applied.
+**Policy generation.** After the commit, IAM bumps the policy generation and waits for it. So the
+next request of the person sees the new role.
 
 **Known limits.**
-1. **A short 403 at the first login.** A browser can send several requests at the first login.
-   A request between the commit and the policy reload can get a short `403`. It never gives extra
-   access. Usually the next request works. It does not when IAM stops between the commit and the
-   bump, or when the bump fails. IAM writes a `warn` line with `policy_gen bump failed` for a failed
-   bump. Then the access starts at the next time-based policy reload of the replica: at most
-   `authz.policy_cache_ttl_secs` plus `authz.refresh_interval_secs` (30 s plus 1 s by default), plus
-   the time of the reload.
-2. **A deadlock error, only during an upgrade.** `RetireSystemPolicy` refuses every role that its
-   own IAM version defines. So this limit needs a release that removes a level role, and an older
-   replica that still defines the role and serves the login. Then a retirement at the same time as
-   the login can make Postgres stop one of the two with a deadlock error. If Postgres stops the
-   login, the login rolls back and the next request succeeds. This comes from reading the lock
-   order. Nobody has tested it.
-3. **A node that changes state.** A node that is archived at the decision and active again some
-   moments later can leave the failure `inviter_not_permitted`. IAM gives no access. The admin
-   adds the person directly.
-4. **A retired role, only after a future release removes a level role.** An invitation has only the
-   admin or member role of its level. This version defines all of them, so `RetireSystemPolicy`
-   refuses them with `system-immutable`. After a release that removes such a role, a retirement of
-   the role deletes the invitations for it. IAM writes no audit record for each deleted invitation.
+1. **Rule of the email.** IAM compares the invite email with the `email` claim of the access
+   token, or with the stored user email when the claim is absent. IAM accepts an absent
+   `email_verified` claim. With an IdP that allows unverified self-registration and sends no
+   claim, a person who has the link can register the invited email and accept. See
+   `docs/ops/RUNBOOK-chart.md` § 6 for the Zitadel steps that close this.
+2. **An inviter who loses a right.** IAM checks the rights of the inviter outside the
+   transaction. A right that the admin revokes in that window does not stop the commit. A later
+   accept then fails with `invitation-inviter-not-permitted`, and the admin makes a new invite.
+3. **A person with no user row.** An issuer with JIT off refuses the login of such a person, so
+   the person cannot open the accept page.
 
 ### Replace or contain the last admin of a node (SMA-932)
 
@@ -2005,7 +1972,8 @@ middleware (`require_iam_auth` on the chat path, or `require_authenticated` on t
 capability-discovery path) is getting transport-level failures calling IAM's
 `IntrospectApiKey`/`IsAuthorized`/`Introspect` gRPC endpoints, which the gateway maps to a `503`
 (retryable) to its own callers, deliberately distinct from `401`/`403` so client SDKs don't treat
-it as a fatal auth failure.
+it as a fatal auth failure. The vendor key test makes the same calls and `ListModelCredentials`. Its
+failures count here too, with the same `503`.
 
 **Confirm:** is IAM up (`up{job="iam"} == 1`)? Is the gateway's `iam.grpc_addr` correct and
 network-reachable from wherever the gateway is running? Check IAM's own health

@@ -195,6 +195,10 @@ impl Iam for FakeIam {
     async fn caller_email(&self, _caller: &CallerCredential) -> Result<String, IamError> {
         panic!("CredentialAdmin must not read an email");
     }
+
+    async fn list_available_models(&self, _caller: &CallerCredential) -> Result<Vec<crate::adapters::iam::AvailableModel>, IamError> {
+        Ok(Vec::new())
+    }
 }
 
 /// An in-memory fake of the `CredentialVault` port. It keeps each row with its sealed blob and

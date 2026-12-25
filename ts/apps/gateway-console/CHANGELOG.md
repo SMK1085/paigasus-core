@@ -8,10 +8,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
-## [0.5.0] - 2026-12-19
+## [0.6.0] - 2026-12-23
+
+Deploy IAM 0.9.0 before this version. The key test needs gateway 0.7.0.
 
 ### Added
 
+- The Models tab for each organization, team and project (SMA-1019, #713). An administrator adds,
+  replaces, disables, enables and deletes vendor keys. The console never shows a clear key. An
+  administrator also adds, edits, disables, enables and deletes models, and gives a model to a team or a
+  project. A normal member sees the models, but no vendor keys and no controls. See
+  `docs/ops/RUNBOOK-model-credentials.md` section 12.
+- The key test. The console tests a key after "Add a key" and "Replace key", and with the button "Test".
+  It needs the capability `gateway.credential.test` of the gateway. Without it, the button is absent.
+- Without the capability `iam.models`, the tab says that IAM has no gateway public key.
+- A page for each team, and tabs on the organization, team and project pages.
+
+### Changed
+
+- A confirmation step moves the keyboard focus to its buttons, and a cancel moves it back. A screen
+  reader reads the question. This applies also to the pages for service accounts, tool grants and
+  people.
+
+### Security
+
+- The login redirect of the approval page does not put the approval token in the login URL (SMA-974,
+  #703). The proxy keeps the return target in the cookie `__Host-pgs_rt` for 30 seconds. The "Sign in
+  again" link still holds the target in its query.
+
+## [0.5.1] - 2026-12-22
+
+### Fixed
+
+- On the approval page, after a decision, the focus moves to the result text (the outcome or the
+  failure), so a screen reader reads it (#675). A user who moved the focus to another control keeps
+  it there.
+
+## [0.5.0] - 2026-12-19
+
+The published image was built from commit ee080348. It also contains #669 and #670.
+
+### Added
+
+- The console remembers the last organization (SMA-975, #670). When the user opens the AI Gateway
+  overview or another page with no organization in the path, the switcher shows the remembered
+  organization. A switch to another console, such as IAM, the AI Gateway or Agents, keeps the
+  organization and opens its page.
 - The console switcher shows the Agents console, and links to its overview. A deployment with no `agents` zone in the zone map shows the same entries as before (SMA-799).
 - The approval page `/gateway/approvals/<token>` (SMA-795, #651). A person approves or denies a
   deferred agent tool call there. The agent host sends the link. The page needs a session. The
@@ -30,6 +72,13 @@ A maintainer writes this file by hand. The version source is the `version` field
 
 ### Changed
 
+- The AI Gateway overview says "This status applies to all organizations." The page has no
+  organization scope (SMA-975, #670).
+- The breadcrumb is more compact. A long name in the breadcrumb wraps, so the main area does not
+  scroll sideways on a narrow screen (SMA-975, #670, #669).
+- The panel of a new API key has its own card surface colour (SMA-975, #670).
+- The approval page uses the approval view and the decision form that the agents console shares
+  (SMA-799, #669). The page, its texts and its behaviour do not change.
 - The console refuses a request that has the header `paigasus-agent-egress`, with 403, on every
   path. A marked request never has a session and cannot sign in (SMA-954, #654).
 - The proxy sets `Referrer-Policy: no-referrer` and `Cache-Control: no-store` on every path

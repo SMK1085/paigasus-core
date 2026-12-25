@@ -1,0 +1,1 @@
+{"type":"error","error":{"type":"invalid_request_error","message":"The model does not support this endpoint. It supports only /v1/chat/completions.","code":"model-api-unsupported"},"request_id":null}
