@@ -3,7 +3,7 @@
 - **Linear:** SMA-1006 (parent). Parts: see § 10.
 - **Related:** SMA-756 (MCP gateway), SMA-917 (tool grants), SMA-918 and SMA-934 (MCP resources, MCP
   2026-07-28), SMA-852 (agent registry), SMA-925 (Bash sandbox), SMA-986 (BYOK, merged).
-- **Status:** Draft, revision 4, waiting for Gate 1. Sven approved the outline and the answers to
+- **Status:** Draft, revision 5, waiting for Gate 1. Sven approved the outline and the answers to
   Q1-Q6 on 2026-12-22 and 2026-12-23 (§ 3). No adversarial challenge has been done.
 - **Workspaces:** `contracts/`, `rs/` (IAM, gateway, agent host), `ts/` (consoles), and the
   `paigasus-helikon` repository.
@@ -134,6 +134,9 @@ All limits are settings. The defaults are:
   Everything else is refused. This covers hooks, commands, agents and the manifests of one client.
 - `plugin.json` must agree with the Agent Plugins 1.0.0 schema. The schema is stored in the
   repository, not fetched.
+- The `extensions` object of `plugin.json` is refused if it is not empty. A client can read more
+  settings from it. For example, Codex can read hooks from its own namespace. An allow-list can
+  follow when there is a need.
 - Each `skills/<name>/SKILL.md` has a front matter with `name` and `description`. The keys `hooks`
   and `allowed-tools` are refused, because they give rights on the client.
 - The form ``!`command` `` in a `SKILL.md` is refused. Claude Code can run it when the skill loads,
@@ -150,8 +153,11 @@ All limits are settings. The defaults are:
 - The gateway writes the real URL, `<public_base_url>/mcp/github`, when it renders the catalog. For
   Claude Code it adds the header `Authorization: Bearer ${PAIGASUS_API_KEY}`. The file holds the name
   of the variable, never a value.
-- `/mcp/{label}` can need an upstream credential in `paigasus-upstream-authorization`. An entry can
-  name an environment variable for it with `upstreamCredentialEnv`. The builder tests what each
+- `/mcp/{label}` can need an upstream credential in `paigasus-upstream-authorization`. The name of
+  its environment variable is a new optional field of the server's entry in the MCP registry. Only a
+  principal that manages the registry can set it. A plugin cannot name a variable. Otherwise a
+  publisher could name any secret of the user, and the client would send it to that server. The
+  registry accepts only names that start with `PAIGASUS_UPSTREAM_`. The builder tests what each
   client does when the variable is not set.
 - The Codex form is open until M10 is settled. If Codex cannot send the key, the plugin's skills
   still work there, and the user adds the MCP server by hand.
@@ -169,7 +175,7 @@ All limits are settings. The defaults are:
   `tool_grant_entry` (SMA-917 § 5.2).
 
 **Service.** A new `PluginService` in `iam/v1`: `PublishPluginVersion`, `PromotePluginVersion`,
-`YankPluginVersion`, `ListPlugins`, `ListPluginVersions`, `GetPluginGrant`, `PutPluginGrant`,
+`YankPluginVersion`, `SetPluginAutoPromote`, `ListPlugins`, `ListPluginVersions`, `GetPluginGrant`, `PutPluginGrant`,
 `DeletePluginGrant`, `GetEffectivePlugins`, `GetPluginBundle`. Publish is also a REST route, so a CI
 job needs only `curl`.
 
@@ -179,12 +185,20 @@ job needs only `curl`.
 |---|---|---|
 | `PullPlugins` | write, as `InvokeMcpTool`, so an archived org is refused | `plugin_user`, `platform_admin` |
 | `PublishPlugins` | write | `plugin_publisher`, `org_admin` |
-| `ManagePlugins` (promote, yank) | write | `org_admin` |
-| `ReadPlugins` | read | `org_admin`, `org_member` |
+| `ManagePlugins` (promote, yank, set `auto_promote`) | write | `org_admin` |
+| `ReadPlugins` | read | `org_admin`, `team_admin`, `project_admin` |
 | `ManagePluginGrants`, `ReadPluginGrants` | write, read | `org_admin`, `team_admin`, `project_admin` |
+
+`auto_promote` is `false` by default. Only `SetPluginAutoPromote` changes it, with `ManagePlugins`. A
+publish request has no such field.
 
 `plugin_publisher` is a new role for CI. The actions are in the IAM namespace, not in `Pgs::Gateway`,
 so a tenant `permit` for tools does not become wider. `STARTER_POLICY_REVISION` (15 on 2026-12-23) and its hash change.
+
+`ListPlugins` and `ListPluginVersions` need `ReadPlugins` and show the whole registry, because an
+admin must see a plugin to grant it. `org_member` does not get `ReadPlugins`. Every other caller uses
+`GetEffectivePlugins` or `GetPluginBundle`. Both need `PullPlugins` and see only the effective set. A
+plugin outside that set gets the same answer as a plugin that does not exist.
 
 **Grants** follow SMA-917: no row means inherit, the effective set is the intersection of the chain,
 the action is checked at the parent of the subject, and a grant blocks a new plugin until an admin
@@ -279,7 +293,12 @@ Helikon has no skill support today.
 - A run loads the pinned version. A promote does not change an agent. The console shows that a newer
   version exists.
 - The host gets a bundle from the gateway with its own key: `GET /v1/plugins/{name}/versions/{version}`.
-  It checks the digest and caches by digest.
+  The route needs `PullPlugins`, and the plugin must be in the effective set of the key. A pinned
+  version does not have to be the current one. A plugin outside the set gives the same 404 as an
+  unknown one.
+- The host checks the digest and caches the bytes by digest. Before each new run it asks for the
+  status of each pinned version, also when the bytes are in the cache. If it cannot get the status,
+  the run does not start.
 - A yanked version stops new runs of the agent with a clear error. The operator must pin another one.
 - Scripts run only in the Bash sandbox of SMA-925, and only when the agent has that tool.
 - The MCP servers of a plugin are not started in this part. The agent host does not use the MCP
@@ -290,6 +309,9 @@ Helikon has no skill support today.
 The tenant guide gives these steps. A `just` recipe or an MDM profile can apply them.
 
 - **Git credential:** a credential helper for the gateway host that reads the key.
+- **Key for MCP calls:** the client process needs `PAIGASUS_API_KEY` in its environment. The Git
+  credential helper does not set it. Without it, the skills work and the MCP servers of a plugin
+  answer 401. The guide shows how to load it from the same secret store as the helper.
 - **Claude Code:** `claude plugin marketplace add https://<gateway>/git/plugins.git`. For a fleet, the
   managed settings `extraKnownMarketplaces` (with `autoUpdate`) and `enabledPlugins`.
   `strictKnownMarketplaces` limits the sources.
@@ -316,7 +338,8 @@ first parts is lost.
 
 | Threat | Control |
 |---|---|
-| A CI key publishes a bad skill to everyone | Publish and promote are separate (Q3). |
+| A CI key publishes a bad skill to everyone | Publish and promote are separate (Q3). This does not help a plugin with `auto_promote`: there a CI key can reach every client. The console shows a warning when an admin turns it on. |
+| A plugin makes a client send another secret to an MCP server | The registry names the variable, not the plugin (§ 5.3). |
 | A client asks for the objects of another view | Only the caller's own commit is a valid `want` (§ 5.5.3). |
 | A skill tells the model to do harm | Not prevented here. The publish review, the client's permissions and Cedar apply. |
 | A removed plugin stays on a laptop | Accepted (M5, M6). Revoke the tools or the key. |
