@@ -25,7 +25,19 @@ import { addModel, addModelForm, deleteModel, deleteModelForm, editModel, editMo
 import type { GrantChangeState, GrantPanelData, KeyChangeState, KeySaveState, ModelChangeState, ModelSaveState } from './view';
 
 const KEY_FIELDS = ['scopePrn', 'name', 'provider', 'baseUrl', 'secret'] as const;
-const MODEL_FIELDS = ['scopePrn', 'name', 'credentialId', 'vendorModel', 'maxOutputTokens', 'contextWindowTokens', 'priceInput', 'priceOutput', 'priceCacheRead', 'priceCacheWrite'] as const;
+const MODEL_FIELDS = [
+  'scopePrn',
+  'name',
+  'credentialId',
+  'vendorModel',
+  'maxOutputTokens',
+  'contextWindowTokens',
+  'priceInput',
+  'priceOutput',
+  'priceCacheRead',
+  'priceCacheWrite',
+  'apiSupport',
+] as const;
 
 export async function addKeyAction(_previous: KeySaveState, form: FormData): Promise<KeySaveState> {
   const clients = await iamClientsForAction();

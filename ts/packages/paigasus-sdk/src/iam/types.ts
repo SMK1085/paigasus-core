@@ -13,4 +13,17 @@
 // InvitationState and InvitationFailure serve the Invited section of the Members page (SMA-930).
 // ToolGrantLevel, ToolGrantNameState and ToolGrantEnforcement serve the tool grants screens (SMA-917).
 // ModelProvider and ModelState serve the Models page and its e2e world (SMA-1019).
-export { ApiKeyStatus, InvitationFailure, InvitationState, ModelProvider, ModelState, NodeStatus, PrincipalKind, ToolGrantEnforcement, ToolGrantLevel, ToolGrantNameState } from '@paigasus/proto/iam';
+// ModelApiSupport serves the supported OpenAI API of a model on that page and in that world (SMA-1030).
+export {
+  ApiKeyStatus,
+  InvitationFailure,
+  InvitationState,
+  ModelApiSupport,
+  ModelProvider,
+  ModelState,
+  NodeStatus,
+  PrincipalKind,
+  ToolGrantEnforcement,
+  ToolGrantLevel,
+  ToolGrantNameState,
+} from '@paigasus/proto/iam';

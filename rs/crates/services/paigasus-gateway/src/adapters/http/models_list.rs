@@ -102,14 +102,14 @@ async fn listed_models(state: &AppState, caller: &CallerContext) -> Result<Vec<L
         tracing::warn!("the gateway has no model route cache");
         return Err(GatewayError::ModelRegistryUnavailable);
     };
-    let Some((org, scope)) = caller_scope_of(&caller.scope_prn) else {
+    let Some(key) = caller_scope_of(&caller.scope_prn) else {
         return Err(GatewayError::ModelScopeInvalid);
     };
-    let view = cache.org(org).await.map_err(|_| GatewayError::ModelRegistryUnavailable)?;
+    let routes = cache.scope(key).await.map_err(|_| GatewayError::ModelRegistryUnavailable)?;
     // The resolved set is sorted by name (a `BTreeMap`). Shadowing is already applied: the
     // active filter comes after it.
-    let listed = view
-        .for_caller(scope)
+    let listed = routes
+        .models
         .iter()
         .filter(|(_, r)| r.model.state == RecordState::Active && r.credential.state == RecordState::Active)
         .map(|(name, r)| Listed {

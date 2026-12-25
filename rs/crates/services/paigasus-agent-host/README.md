@@ -22,7 +22,7 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 | `metrics.addr` | `AGENT_HOST_METRICS__ADDR` | none | Separate metrics listener. Its port must differ from the port of `http_addr`. |
 | `migration.lock_wait_secs` | `AGENT_HOST_MIGRATION__LOCK_WAIT_SECS` | `120` | Seconds to wait for the migration lock. Range 1 to 3600. |
 | `worker.enabled` | `AGENT_HOST_WORKER__ENABLED` | `true` | Start the worker pool. `memory.backend = "s3"` needs `false`. |
-| `worker.host_fault_pause_after` | `AGENT_HOST_WORKER__HOST_FAULT_PAUSE_AFTER` | `3` | Number of host faults in a row after which the worker pool pauses its claims. Range 1 to 100. |
+| `worker.host_fault_pause_after` | `AGENT_HOST_WORKER__HOST_FAULT_PAUSE_AFTER` | `3` | Number of host faults in a row on one key after which that key pauses. The key is the host, or one model. See "The pause after host faults". Range 1 to 100. |
 | `worker.host_fault_pause_secs` | `AGENT_HOST_WORKER__HOST_FAULT_PAUSE_SECS` | `30` | Length of the first pause. Each next pause is double, up to 600 seconds. Range 1 to 600. |
 | `gateway.base_url` | `AGENT_HOST_GATEWAY__BASE_URL` | none (required in `[gateway]`) | URL of the AI Gateway. The scheme is `https`, or `http` for a loopback host. No user name, password, query or fragment. A path prefix is allowed. |
 | `gateway.api_key_file` | `AGENT_HOST_GATEWAY__API_KEY_FILE` | none (required in `[gateway]`) | Path of the file that holds the gateway API key. No config key holds the key. The path has no space at the start or end. |
@@ -196,14 +196,16 @@ The `[iam]`, `[nats]` and `[timers]` sections are optional. A nested value that 
 
 ## Model gateway
 
-The agent host calls Claude only through the gateway route `POST /v1/messages`. It never calls
-`api.anthropic.com`. An agent uses a gateway model when its `model` names a model that IAM lists for the gateway key.
+The agent host calls a model only through the gateway. It never calls a model vendor.
+It calls an `anthropic` model on `POST /v1/messages`. It calls an `openai` or `openai_compatible` model on `POST /v1/chat/completions`.
+An agent uses a gateway model when its `model` names a model that IAM lists for the gateway key.
 
 The models come from the IAM `ModelService`. They do not come from the configuration file. The host needs the `[gateway]` and `[iam]` sections for this.
 The key `[[models]]` is no longer read. The host refuses to start when the file has it. Make the models in IAM, and remove `[[models]]` from `agent-host.toml`.
 
 The host reads the models of its gateway key once at boot. Then it reads them every 30 seconds.
-It serves the models with the provider `anthropic`. A model with limits out of range is not served, and the host logs a warning.
+It serves the models with the provider `anthropic`, `openai` or `openai_compatible`. A model with limits out of range is not served, and the host logs a warning.
+A model that supports only the Responses API (`api_support` `responses`) is not served. The host logs one `info` line for it.
 The name `scripted` is reserved. A read that fails keeps the old list, and the host logs a warning.
 An IAM model has a name, a provider, `max_output_tokens` (range 1 to 128000) and `context_window_tokens`.
 `context_window_tokens` is at least `max_output_tokens` plus 2 and at most 2000000.
@@ -211,8 +213,9 @@ An IAM model has a name, a provider, `max_output_tokens` (range 1 to 128000) and
   A last call with no recorded finish, or with an unknown (`Other`) finish, whose usage reaches this value also closes the thread. This applies to a run and a flush only.
 
 The `[gateway]` keys, their defaults and their ranges are in the configuration table above.
-The agent host sends no native tool types. The `prompt_cache` setting of the agent context policy (`off`, `5m` or `1h`) sets the prompt cache.
-With `5m` or `1h`, a request has up to three `cache_control` breakpoints: the end of the system prompt, the end of the stored history and the end of the last message.
+The agent host sends no native tool types. For an `anthropic` model, the `prompt_cache` setting of the agent context policy (`off`, `5m` or `1h`) sets the prompt cache.
+For an `openai` or `openai_compatible` model, the setting has no effect. OpenAI caches a long prefix automatically.
+For an `anthropic` model, with `5m` or `1h`, a request has up to three `cache_control` breakpoints: the end of the system prompt, the end of the stored history and the end of the last message.
 A fresh thread has no stored history, so it has two breakpoints. With `off`, a request has no `cache_control`.
 A model call has 3 attempts: the first call and 2 retries.
 A retry obeys `retry_after_ms` when the gateway sends it.
@@ -220,10 +223,18 @@ When `retry_after_ms` is more than 5 seconds, the run ends at once as a host fau
 
 **Gateway prerequisites.** The gateway needs these settings.
 
-- `[messages] enabled = true`.
-- An `[upstream.anthropic]` section.
 - Streaming on.
 - A service-account API key with the `gateway_user` role on the target scope.
+- Only for agents on `anthropic` models: `[messages] enabled = true`. The `[upstream.anthropic]` section is optional. Without it, the gateway uses the defaults.
+
+The route `/v1/chat/completions` is always mounted.
+
+**OpenAI-family models.** The host sends `strict: true` for every tool. So each host tool schema obeys the strict rules: an optional argument accepts `null`, and `null` is the same as an absent argument.
+The same schemas go to `anthropic` models. The schemas of the tools `memory`, `send_message` and `schedule_follow_up` changed. After the deploy of this change, a thread on an `anthropic` model whose agent has one of these tools has one prompt-cache miss. An agent with none of these tools has the same tool bytes.
+`Model::provider` and the `gen_ai.provider.name` of a trace give the IAM provider of the model: `openai` or `openai_compatible`.
+Every call uses the gateway key of the host. The host ignores `OPENAI_API_KEY`, `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID` in its environment.
+It removes `OPENAI_ADMIN_KEY` from its environment at start, so the OpenAI client library does not log that it uses that key.
+The section "Agents on OpenAI-family models" of `docs/ops/RUNBOOK-model-credentials.md` holds the operator rules and the vendor notes.
 
 **The organization rule.** The gateway key has the scope of one organization. The host serves the agents of that organization only.
 The host finds the organization with one `IntrospectApiKey` call. While the organization is not known, the host takes no work.
@@ -383,6 +394,8 @@ The counter `agent_host_commit_outcome_unknown_total` also counts a compaction w
 
 **Known limits.**
 
+- An agent can change its model to another provider. A tool-call id of one vendor (for example `toolu_…`) goes unchanged to the other vendor. A vendor that needs a fixed id format (for example Mistral models on vLLM) can refuse it.
+- A compatible vendor must return usage on a stream. Without usage, a run completes with 0 tokens, and compaction cannot trigger. A vendor that reports a context overflow in another shape can leave a thread stuck.
 - The prompt cache looks back at most 20 positions from a breakpoint. In the soak test, each normal run adds 2 positions. A run with many tool calls can pass the limit and miss the cache.
 - The Anthropic stop reason `model_context_window_exceeded` maps to `Length`. The Bedrock provider 0.3.8 also maps this stop to `Length`.
   Bedrock signals an input that is over the window with a `ValidationException`, and the provider maps it to `ContextLengthExceeded`.
@@ -490,6 +503,7 @@ A host fault is a fault of the host or of the gateway link. It is not a fault of
 A host fault gives the attempt back and never moves an event to `dead`, with one exception. See Known limit. The run row gets `status = 'failed'` and `error_class = 'host_fault'`.
 The event gets a delay of at least `retry_after`, up to 86400 seconds. No memory commit happens.
 The worker writes one `error` log line for each host fault. The line never holds the key.
+Each host fault counts on one breaker key: the host, or one model. See "The pause after host faults".
 
 **Known limit.** A gateway stall on a later model turn can last until the outer run timeout. The read timeout does not shrink to the time left in the run.
 The run then ends as `RunError::Timeout`. This error stays deterministic and costs an attempt. A long gateway outage can so move an event to `dead`.
@@ -500,26 +514,54 @@ So the boot budget check is a lower bound, not a guarantee. A total deadline for
 
 | Error of the model call | Class |
 |---|---|
-| Status 401 or 403 (the gateway rejected the agent host credential) | host fault |
-| Status 404 (the route is off, or the model id is unknown) | host fault |
-| Rate limit or budget refusal, after the in-run retries | host fault, delay at least `retry_after` |
-| `Unavailable` or `Transport`, after the in-run retries (connect failure, read timeout, redirect) | host fault |
+| Status 401 (the gateway rejected the agent host credential) | host fault, key: host |
+| Status 403 (a disabled vendor key, or a permission or scope that the agent host key does not have) | host fault, key: model |
+| Status 404 (the route is off, or the model id is unknown) | host fault, key: model |
+| Rate limit, after the in-run retries | host fault, key: host, delay at least `retry_after` |
+| Quota or budget refusal (429 `insufficient_quota` or `billing_error`), with no in-run retry | host fault, key: model. The provider drops `retry_after`, so the retry delay of the host applies. |
+| `Unavailable` or `Transport`, after the in-run retries (5xx, connect failure, read timeout, redirect) | host fault, key: host |
 | Status 400 or 413 | deterministic |
 | `Refused` (a model refusal) | deterministic |
 | `ContextLengthExceeded` | deterministic, and the thread closes |
+| `Completed` or `Stopped` whose last call ends with `content_filter` | deterministic, and the thread stays open. The cut output is not committed. A memory flush with this finish gives `Failed`. |
 | `Completed` or `Stopped` whose last call ends with `Length` (or has no recorded finish, or an unknown `Other` finish) and fills the window | deterministic, and the thread closes |
 | `ToolCallsNotRun` with `Length` whose last call fills the window | deterministic, and the thread closes |
 | Other error | transient |
 
-**The pool pause.** The worker pool counts host faults in a row. After `worker.host_fault_pause_after` faults (default 3), every worker waits before its next claim.
-The first pause is `worker.host_fault_pause_secs` (default 30). Each further host fault doubles the pause, up to 600 seconds.
-A completed or stopped run resets the count and ends the pause. The pause check runs before every claim, also between claims inside one lease.
-A host fault of a run that started before the current pause began does not double the pause.
+**The pause after host faults.** The breaker counts host faults in a row for each key.
+There are two kinds of key:
 
-**Metrics.** The counter `agent_host_runs_total{class="host_fault"}` counts the host faults. The gauge `agent_host_worker_host_fault_paused` is 1 during a pause and 0 at other times.
+- The host key. A 401, a rate limit refusal, a 5xx, a transport error and a sandbox fault count on it. Its pause stops every claim of the worker pool.
+- A model key, one for each model name. A 403, a 404 or a quota refusal counts only on the key of the model of the run. Its pause stops only the runs of that model.
+
+A model pause never starts a host pause, also when many models pause.
+A 403 that is about the agent host key is host-wide in fact. The agent host cannot see this, so it pauses the models one at a time.
+A quota refusal comes from the budget of the gateway or from the account limit of one vendor. The gateway passes a vendor answer through unchanged, so the agent host cannot tell them apart.
+A gateway budget refusal thus pauses the models one at a time. The gateway refuses these calls itself, so the vendor does not charge them.
+
+A key pauses after `worker.host_fault_pause_after` faults in a row (default 3).
+The first pause is `worker.host_fault_pause_secs` (default 30). Each further fault on the key doubles the pause, up to 600 seconds.
+A fault of a run that started before the last pause of its key does not count.
+A completed, stopped or deferred run resets the host key and the key of its model: the count goes to 0 and the pause ends.
+The reset does not touch the key of another model.
+The key keeps the start of its last pause, so a run that started before that pause still does not count after the reset.
+This holds only while the key exists. The host key always exists. A model key with no running pause goes 1200 seconds after its last fault, or earlier when the host holds 512 model keys. A stale run then counts on a new key.
+
+The worker checks the host pause before every claim, also between claims inside one lease.
+It learns the model only after the claim. If that model pauses, the worker gives the events back with no model call.
+Each event gets a delay of at least the rest of the pause, and it keeps its attempt. The run counts as `host_fault`.
+This give-back is not a new fault, so it does not make the pause longer.
+
+**Metrics.** The counter `agent_host_runs_total{class="host_fault"}` counts the runs that ended as host faults. It includes the give-backs for a paused model.
+The gauge `agent_host_worker_host_fault_paused` is 1 during a host pause and 0 at other times. A model pause does not set it.
+The gauge `agent_host_worker_models_paused` (no label) is the number of models whose runs pause.
+The pool ends the pauses that are over every 15 seconds, so both pause gauges go to 0 at most 15 seconds after a pause ends. This holds also while every worker task is inside a long run.
+The log line `the runs of one model pause after host faults in a row` names the model.
 
 **The boot probe.** At boot, the host sends `GET <base_url>/v1/models` with the key. Any status that is not 2xx, or a connect failure, writes one `warn` line.
-The boot does not stop, because the gateway can be down for a short time during a deploy. A 404 means that `[messages] enabled = true` is missing on the gateway.
+The boot does not stop, because the gateway can be down for a short time during a deploy.
+For a 404, the warning says that the route is off or missing. Agents on `anthropic` models need `[messages] enabled = true` on the gateway.
+The route `/v1/chat/completions` is always mounted. The probe does not call a model route.
 
 ## Event ingress
 
@@ -621,8 +663,9 @@ The service does not terminate TLS. The ingress or the mesh in front of it does.
 `ManageAgents` on that organization. The answer says what a new agent can use:
 
 - `models`: the models that `CreateAgent` accepts for this organization, sorted. They come from
-  the IAM model list of the host organization. See the Model gateway section. Only a model of the
-  provider `anthropic` is an option. Another organization gets no model. A model that is too small
+  the IAM model list of the host organization. See the Model gateway section. A model of the
+  provider `anthropic`, `openai` or `openai_compatible` is an option. A model that supports only
+  the Responses API is not an option. Another organization gets no model. A model that is too small
   for the default context policy is not an option. The default policy needs two things:
   `context_window_tokens` of at least `max_output_tokens` plus 33495, and `max_output_tokens` of at
   least 4096. The Compaction section holds the room rule. Before the host has its first model list,

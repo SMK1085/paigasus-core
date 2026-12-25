@@ -8,7 +8,7 @@
 // all in rs/crates/:
 //   - services/paigasus-iam/src/adapters/grpc/models.rs: the checks of the wire values;
 //   - services/paigasus-iam/src/application/models/{credentials,models,grants,routes}.rs;
-//   - libs/paigasus-iam-core/src/model_registry/{validate,resolve}.rs;
+//   - libs/paigasus-iam-core/src/model_registry/{api_support,validate,resolve}.rs;
 //   - services/paigasus-iam/src/application/error.rs: the codes, reasons, messages and metadata.
 //
 // ARCHIVED SCOPES. IAM's policy `forbid-archived-writes` (libs/paigasus-iam-core/src/authz/roles.rs)
@@ -21,7 +21,7 @@
 //     replace it: `{ ...world, 'models.putModel': () => { throw denial(); } }`.
 //   - It knows no API key, so `ListAvailableModels` is that of an OIDC caller.
 //   - It does not report `capability-disabled`.
-//   - It does not seal a key, so it does not serve `GetModelRoutes`.
+//   - It does not seal a key, so it does not serve `GetScopeModelRoutes`, `GetRouteCredential` or `GetModelRoutes`.
 //   - It has no list of permitted secret source kinds: a clear value is always permitted.
 //   - It writes no audit entry and no event.
 //   - It accepts a PRN only in the canonical lower-case form.
@@ -36,7 +36,7 @@
 // It imports NO `server-only` module, for the reason fake-agents.ts gives.
 import { randomUUID } from 'node:crypto';
 import { Code, type ConnectError } from '@connectrpc/connect';
-import { ModelProvider, ModelState } from '@paigasus/sdk/iam/types';
+import { ModelApiSupport, ModelProvider, ModelState } from '@paigasus/sdk/iam/types';
 import { iamError, type FakeIamHandlers } from './fake-iam';
 
 export type SeedCredential = {
@@ -62,6 +62,8 @@ export type SeedModel = {
   readonly maxOutputTokens?: number;
   readonly contextWindowTokens?: number;
   readonly prices?: Prices;
+  /** The stored value. When it is absent, the model stores no value. */
+  readonly apiSupport?: ModelApiSupport;
 };
 
 export type SeedGrant = { readonly modelId: string; readonly granteePrn: string };
@@ -113,6 +115,8 @@ type Model = {
   maxOutputTokens: number;
   contextWindowTokens: number;
   prices: Prices;
+  /** The STORED value. A read gives the value that applies (`effectiveApiSupport`). */
+  apiSupport: ModelApiSupport | undefined;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 };
@@ -204,6 +208,7 @@ function canonicalPrice(raw: string | undefined, field: string): string | undefi
 // The wire value is a number. It can be a number that the enum does not have.
 const PROVIDERS: readonly number[] = [ModelProvider.ANTHROPIC, ModelProvider.OPENAI, ModelProvider.OPENAI_COMPATIBLE];
 const STATES: readonly number[] = [ModelState.ACTIVE, ModelState.DISABLED];
+const API_SUPPORTS: readonly number[] = [ModelApiSupport.UNSPECIFIED, ModelApiSupport.CHAT_COMPLETIONS, ModelApiSupport.RESPONSES, ModelApiSupport.BOTH];
 
 function providerOf(raw: number): ModelProvider {
   if (!PROVIDERS.includes(raw)) throw missing('provider');
@@ -213,6 +218,12 @@ function providerOf(raw: number): ModelProvider {
 function stateOf(raw: number): ModelState {
   if (!STATES.includes(raw)) throw missing('state');
   return raw;
+}
+
+/** `effective_api_support`: the value that a read gives. An Anthropic model has none. */
+function effectiveApiSupport(provider: ModelProvider, stored: ModelApiSupport | undefined): ModelApiSupport {
+  if (provider === ModelProvider.ANTHROPIC) return ModelApiSupport.UNSPECIFIED;
+  return stored ?? ModelApiSupport.BOTH;
 }
 
 function uuidOf(text: string, field: string): string {
@@ -311,6 +322,9 @@ export function modelWorldHandlers(seed: ModelWorldSeed = {}): FakeIamHandlers &
     updatedAt: c.updatedAt,
   });
 
+  // A model cannot exist without its key: the delete of a used key is refused.
+  const apiSupportOf = (m: Model): ModelApiSupport => effectiveApiSupport(credentials.get(m.credentialId)!.provider, m.apiSupport);
+
   const modelView = (m: Model) => ({
     id: m.id,
     scopePrn: m.scope.prn,
@@ -321,6 +335,7 @@ export function modelWorldHandlers(seed: ModelWorldSeed = {}): FakeIamHandlers &
     maxOutputTokens: m.maxOutputTokens,
     contextWindowTokens: m.contextWindowTokens,
     prices: { ...m.prices },
+    apiSupport: apiSupportOf(m),
     createdAt: m.createdAt,
     updatedAt: m.updatedAt,
   });
@@ -365,7 +380,17 @@ export function modelWorldHandlers(seed: ModelWorldSeed = {}): FakeIamHandlers &
     return { credential, created: true };
   };
 
-  type ModelWrite = { scopePrn: string; name: string; credentialId: string; vendorModel: string; state: number; maxOutputTokens: number; contextWindowTokens: number; prices?: Prices | undefined };
+  type ModelWrite = {
+    scopePrn: string;
+    name: string;
+    credentialId: string;
+    vendorModel: string;
+    state: number;
+    maxOutputTokens: number;
+    contextWindowTokens: number;
+    prices?: Prices | undefined;
+    apiSupport?: number | undefined;
+  };
 
   /** `put_model`. `newId` is the id of a model that the call makes. */
   const putModel = (req: ModelWrite, newId: () => string): { model: Model; created: boolean } => {
@@ -373,6 +398,8 @@ export function modelWorldHandlers(seed: ModelWorldSeed = {}): FakeIamHandlers &
     parseScope(req.scopePrn, 'scope_prn');
     const credentialId = uuidOf(req.credentialId, 'credential_id');
     const state = stateOf(req.state);
+    const written = req.apiSupport;
+    if (written !== undefined && !API_SUPPORTS.includes(written)) throw badField('api_support');
     const scope = ownerScope(req.scopePrn, 'scope_prn', 'write');
     checkModelName(req.name);
     if (req.vendorModel === '' || Buffer.byteLength(req.vendorModel) > 256 || /[\p{White_Space}\p{Cc}]/u.test(req.vendorModel)) throw badField('vendor_model');
@@ -396,7 +423,14 @@ export function modelWorldHandlers(seed: ModelWorldSeed = {}): FakeIamHandlers &
     const current = modelsOf(scope);
     // The exact name only: a model name compares with case.
     const existing = current.find((m) => m.name === req.name);
-    const fields = { credentialId, vendorModel: req.vendorModel, state, maxOutputTokens, contextWindowTokens, prices };
+    // No field keeps the stored value. UNSPECIFIED stores no value.
+    let apiSupport = existing?.apiSupport;
+    if (written === ModelApiSupport.UNSPECIFIED) apiSupport = undefined;
+    else if (written !== undefined) {
+      if (credential.provider === ModelProvider.ANTHROPIC) throw badField('api_support');
+      apiSupport = written;
+    }
+    const fields = { credentialId, vendorModel: req.vendorModel, state, maxOutputTokens, contextWindowTokens, prices, apiSupport };
     if (existing !== undefined) {
       const model = { ...existing, ...fields, updatedAt: now() };
       models.set(model.id, model);
@@ -494,6 +528,8 @@ export function modelWorldHandlers(seed: ModelWorldSeed = {}): FakeIamHandlers &
   }
   for (const m of seed.models ?? []) {
     const newId = seedId(m.id, models);
+    // The rules of IAM refuse this too, but their error does not name the model or the key.
+    if (!credentials.has(uuidOf(m.credentialId, 'credential_id'))) throw new Error(`model world seed: the model ${m.name} names the key ${m.credentialId}, which is not in the seed`);
     const req = { ...m, state: m.state ?? ModelState.ACTIVE, maxOutputTokens: m.maxOutputTokens ?? 8192, contextWindowTokens: m.contextWindowTokens ?? 200_000 };
     seedCreated(putModel(req, () => newId).created, `the model ${m.name}`);
   }
@@ -612,6 +648,7 @@ export function modelWorldHandlers(seed: ModelWorldSeed = {}): FakeIamHandlers &
             maxOutputTokens: m.maxOutputTokens,
             contextWindowTokens: m.contextWindowTokens,
             ownerScopePrn: m.scope.prn,
+            apiSupport: apiSupportOf(m),
           })),
       };
     },

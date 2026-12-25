@@ -822,25 +822,6 @@ async fn a_request_without_the_version_header_gets_400() {
     assert_eq!(h.mock.count(), 0);
 }
 
-/// Review Focus 5: a 2026-07-28 client sends a modern POST first. The answer is the gateway
-/// envelope, not a JSON-RPC body, so the client falls back to `initialize`.
-#[tokio::test]
-async fn a_modern_era_post_gets_an_envelope_400() {
-    let h = harness(Opts::default(), list_ok).await;
-    for body in [
-        LIST,
-        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x"},"_meta":{"io.modelcontextprotocol/state":"abc"}}"#,
-        "[]",
-    ] {
-        let sent = send(&h.app, request("POST", "github", &[("mcp-protocol-version", "2026-07-28")], body)).await;
-        assert_eq!(sent.status, StatusCode::BAD_REQUEST, "{body}");
-        let got = sent.json();
-        assert_eq!(got["error"]["code"], "mcp-protocol-unsupported", "{got}");
-        assert!(got.get("jsonrpc").is_none(), "the gateway envelope, not JSON-RPC: {got}");
-    }
-    assert_eq!(h.mock.count(), 0);
-}
-
 // --- the message allowlist ---------------------------------------------------------------------
 
 #[tokio::test]

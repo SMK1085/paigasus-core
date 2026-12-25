@@ -349,7 +349,9 @@ describe('the key test', () => {
     await within(rowOf(1)).findByText(RUNNING);
     expect(calls.map((call) => call.input)).toEqual([{ scopePrn: SCOPE, keyId: SECOND.id }]);
     // The save is complete while the test runs.
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Add a key' }).disabled).toBe(false);
+    await waitFor(() => {
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Add a key' }).disabled).toBe(false);
+    });
     await release(0, ran('accepted'));
     expect(within(rowOf(1)).getByRole('status').textContent).toBe('Test: The vendor accepted the key.');
     expect(screen.getByText('Key saved.')).toBeTruthy();
@@ -602,6 +604,10 @@ describe('an old server error', () => {
     await user.selectOptions(screen.getByLabelText('Provider'), 'openai-compatible');
     await user.click(button('Save'));
     await screen.findByText(FORM_REASON_COPY[ErrorReason.MODEL_BASE_URL_INVALID]!);
+    // The text can show before the save ends, and the fields are read only until then.
+    await waitFor(() => {
+      expect(field('Base URL').readOnly).toBe(false);
+    });
     await user.clear(field('Base URL'));
     await user.type(secretField(), SECRET);
     await user.click(button('Save'));

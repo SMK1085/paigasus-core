@@ -519,6 +519,20 @@ spec:
             summary: "Agent host inbox sampler on {{ $labels.instance }} has not read the inbox for more than 2m"
             description: "The inbox sampler of one instance has had no good read for more than 120s. The inbox lag gauge of that instance is stale. See RUNBOOK-agent-host.md, section AgentHostInboxSamplerStale."
             runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostinboxsamplerstale"
+        - alert: AgentHostModelRunsPaused
+          # The runs of one model or more pause after host faults in a row. The events of a paused
+          # model are not due, so the inbox lag alert does not count them. The gauge goes to 0 for a
+          # short time between a pause and the probe run that starts the next pause.
+          # max_over_time bridges that gap. One pause of 10 minutes or less cannot fire this alert.
+          # Limit: the gap lasts until the events are due again, after about retry.base_delay_secs.
+          # Above about 150 s the alert is late. Above about 720 s it cannot fire. The default is 30 s.
+          expr: max by (job) (max_over_time(agent_host_worker_models_paused[2m])) > 0
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: "Agent host pauses the runs of a model for more than 15m"
+            description: "The runs of one model or more have paused after host faults for 15m. The events of that model wait and no other alert counts them. See RUNBOOK-agent-host.md, section AgentHostModelRunsPaused."
+            runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostmodelrunspaused"
         - alert: AgentHostDeadLetterGrowth
           # Only the reason `max_attempts` counts: a `screened` event is an expected rejection. The
           # counters are primed at 0, so increase() sees the first event. A restarted pod can still

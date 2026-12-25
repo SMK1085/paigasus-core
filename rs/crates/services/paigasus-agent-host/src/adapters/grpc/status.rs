@@ -39,6 +39,7 @@ fn code_of(reason: ErrorReason) -> Code {
         ErrorReason::NotFound => Code::NotFound,
         ErrorReason::UnknownModel
         | ErrorReason::ModelProviderUnsupported
+        | ErrorReason::ModelApiUnsupported
         | ErrorReason::UnknownTool
         | ErrorReason::InvalidAgentField
         | ErrorReason::InvalidCredentialField
@@ -137,6 +138,7 @@ mod tests {
             AdminError::InvalidMemoryFile(FileRule::ContentNul),
             AdminError::MemoryLimit(MemoryLimit::StoreFiles),
             AdminError::TimerNotActive,
+            AdminError::ModelApiUnsupported { model: "m".to_owned() },
         ]
     }
 
@@ -193,6 +195,7 @@ mod tests {
             Code::InvalidArgument,
             Code::FailedPrecondition,
             Code::FailedPrecondition,
+            Code::InvalidArgument,
         ];
         let errors = all_errors();
         assert_eq!(errors.len(), expected.len());

@@ -40,6 +40,7 @@ const ROW: ModelRowView = {
   contextWindowTokens: 200000,
   prices: { input: '3.5', output: null, cacheRead: '0', cacheWrite: null },
   grantCount: 2,
+  apiSupport: null,
 };
 
 function errorWith(presentation: Presentation, reason: ErrorReason | null = null, metadata: Record<string, string> = {}): PaigasusError {
@@ -87,6 +88,12 @@ async function fillAdd(user: User, over: Record<string, string> = {}): Promise<H
 }
 
 const save = (user: User) => user.click(screen.getByRole('button', { name: 'Save' }));
+
+/** The text of an error can show before the save ends, and the fields are read only until then. */
+const saveEnds = () =>
+  waitFor(() => {
+    expect(field('Name').readOnly).toBe(false);
+  });
 
 function recorder(answer: ModelSaveState = { ok: true, replacedExisting: false }) {
   const sent: Record<string, FormDataEntryValue>[] = [];
@@ -246,6 +253,7 @@ describe('add', () => {
     await save(user);
     await screen.findByText(FORM_REASON_COPY[ErrorReason.MODEL_DUPLICATE_NAME]!);
     expect(field('Name').getAttribute('aria-invalid')).toBe('true');
+    await saveEnds();
     answer = { ok: false, error: errorWith('invalid-input', ErrorReason.MODEL_CREDENTIAL_SCOPE_MISMATCH) };
     await save(user);
     expect((await within(form).findByRole('alert')).textContent).toContain(FORM_REASON_COPY[ErrorReason.MODEL_CREDENTIAL_SCOPE_MISMATCH]!);
@@ -288,6 +296,180 @@ describe('add', () => {
     });
     await screen.findByText('Model saved.');
     expect(add).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the supported API', () => {
+  const OPENAI_KEY: KeyRow = { ...KEY, id: 'key-3', name: 'oai', provider: 'openai' };
+  const COMPATIBLE_KEY: KeyRow = { ...KEY, id: 'key-4', name: 'vllm', provider: 'openai-compatible' };
+  const UNKNOWN_KEY: KeyRow = { ...KEY, id: 'key-5', name: 'new', provider: 'unknown' };
+  const KEYS = [KEY, OPENAI_KEY, COMPATIBLE_KEY, UNKNOWN_KEY];
+  const OPENAI_ROW: ModelRowView = { ...ROW, provider: 'openai', keyId: 'key-3', keyName: 'oai', apiSupport: 'responses' };
+  const select = () => screen.queryByLabelText<HTMLSelectElement>('Supported API');
+  const chooseKey = (user: User, id: string) => user.selectOptions(screen.getByLabelText('Vendor key'), id);
+
+  it('shows the supported API only for an OpenAI-family key', async () => {
+    const user = userEvent.setup();
+    panel({}, [ROW], KEYS);
+    await user.click(screen.getByRole('button', { name: 'Add a model' }));
+    expect(select()).toBeNull();
+    for (const id of ['key-3', 'key-4']) {
+      await chooseKey(user, id);
+      expect(select()?.value).toBe('both');
+      expect([...select()!.options].map((option) => [option.value, option.textContent])).toEqual([
+        ['chat_completions', 'Chat Completions'],
+        ['responses', 'Responses'],
+        ['both', 'Chat Completions and Responses'],
+      ]);
+    }
+    for (const id of ['key-1', 'key-5']) {
+      await chooseKey(user, id);
+      expect(select()).toBeNull();
+    }
+  });
+
+  it('shows the help text', async () => {
+    const user = userEvent.setup();
+    panel({}, [ROW], KEYS);
+    await user.click(screen.getByRole('button', { name: 'Add a model' }));
+    await chooseKey(user, 'key-3');
+    expect(
+      screen.getByText(
+        'Select Chat Completions for a vendor that has no Responses API (for example vLLM or Ollama). Select Responses for a model that needs it for tool calls (for example GPT-6). Agents cannot use a model that supports only Responses.',
+      ),
+    ).toBeTruthy();
+  });
+
+  it('sends the supported API for an OpenAI key', async () => {
+    const user = userEvent.setup();
+    const { sent, action } = recorder();
+    panel({ add: action }, [ROW], KEYS);
+    await fillAdd(user);
+    await chooseKey(user, 'key-3');
+    await user.selectOptions(select()!, 'chat_completions');
+    await save(user);
+    await screen.findByText('Model saved.');
+    expect(sent).toEqual([
+      {
+        scopePrn: SCOPE,
+        name: 'new-model',
+        credentialId: 'key-3',
+        vendorModel: 'vendor-c',
+        maxOutputTokens: '64000',
+        contextWindowTokens: '200000',
+        apiSupport: 'chat_completions',
+        ...NO_PRICES,
+      },
+    ]);
+  });
+
+  it('leaves the supported API out for an Anthropic key', async () => {
+    const user = userEvent.setup();
+    const { sent, action } = recorder();
+    panel({ add: action }, [ROW], KEYS);
+    await fillAdd(user);
+    await save(user);
+    await screen.findByText('Model saved.');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).not.toHaveProperty('apiSupport');
+  });
+
+  it('drops the supported API when the key changes to Anthropic', async () => {
+    const user = userEvent.setup();
+    const { sent, action } = recorder();
+    panel({ add: action }, [ROW], KEYS);
+    await fillAdd(user);
+    await chooseKey(user, 'key-3');
+    await user.selectOptions(select()!, 'responses');
+    await chooseKey(user, 'key-1');
+    expect(select()).toBeNull();
+    await save(user);
+    await screen.findByText('Model saved.');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ credentialId: 'key-1' });
+    expect(sent[0]).not.toHaveProperty('apiSupport');
+  });
+
+  it('keeps the chosen supported API when the key changes to Anthropic and back', async () => {
+    const user = userEvent.setup();
+    const { sent, action } = recorder();
+    panel({ add: action }, [ROW], KEYS);
+    await fillAdd(user);
+    await chooseKey(user, 'key-3');
+    await user.selectOptions(select()!, 'chat_completions');
+    await chooseKey(user, 'key-1');
+    await chooseKey(user, 'key-3');
+    expect(select()?.value).toBe('chat_completions');
+    await save(user);
+    await screen.findByText('Model saved.');
+    expect(sent[0]).toMatchObject({ credentialId: 'key-3', apiSupport: 'chat_completions' });
+  });
+
+  it('clears the stored value when an edit changes the key to Anthropic', async () => {
+    const user = userEvent.setup();
+    const { sent, action } = recorder();
+    panel({ edit: action }, [OPENAI_ROW], KEYS);
+    await user.click(screen.getByRole('button', { name: `Edit ${ROW.name}` }));
+    await chooseKey(user, 'key-1');
+    expect(select()).toBeNull();
+    await save(user);
+    await screen.findByText('Model saved.');
+    expect(sent[0]).toMatchObject({ credentialId: 'key-1', apiSupport: 'unspecified' });
+  });
+
+  it('sends the stored value on an edit that does not touch the select', async () => {
+    const user = userEvent.setup();
+    const { sent, action } = recorder();
+    panel({ edit: action }, [OPENAI_ROW], KEYS);
+    await user.click(screen.getByRole('button', { name: `Edit ${ROW.name}` }));
+    expect(select()?.value).toBe('responses');
+    await save(user);
+    await screen.findByText('Model saved.');
+    expect(sent[0]).toMatchObject({ apiSupport: 'responses' });
+  });
+
+  // A row on an OpenAI key can have no value. The save then writes `both`.
+  it('shows and sends both on an edit of an OpenAI model with no value', async () => {
+    const user = userEvent.setup();
+    const { sent, action } = recorder();
+    panel({ edit: action }, [{ ...OPENAI_ROW, apiSupport: null }], KEYS);
+    await user.click(screen.getByRole('button', { name: `Edit ${ROW.name}` }));
+    expect(select()?.value).toBe('both');
+    await save(user);
+    await screen.findByText('Model saved.');
+    expect(sent[0]).toMatchObject({ apiSupport: 'both' });
+  });
+
+  it('sends no supported API on an edit of a model with a value that this build does not know', async () => {
+    const { sent, action } = recorder();
+    const user = userEvent.setup();
+    panel({ edit: action }, [{ ...OPENAI_ROW, apiSupport: null, apiSupportUnknown: true }], KEYS);
+    await user.click(screen.getByRole('button', { name: `Edit ${ROW.name}` }));
+    expect(field('Supported API').value).toBe('keep');
+    await save(user);
+    await screen.findByText('Model saved.');
+    expect(sent[0]).not.toHaveProperty('apiSupport');
+  });
+
+  it('sends the chosen supported API when the user replaces a value that this build does not know', async () => {
+    const { sent, action } = recorder();
+    const user = userEvent.setup();
+    panel({ edit: action }, [{ ...OPENAI_ROW, apiSupport: null, apiSupportUnknown: true }], KEYS);
+    await user.click(screen.getByRole('button', { name: `Edit ${ROW.name}` }));
+    await user.selectOptions(field('Supported API'), 'responses');
+    await save(user);
+    await screen.findByText('Model saved.');
+    expect(sent[0]).toMatchObject({ apiSupport: 'responses' });
+  });
+
+  it('shows the error of IAM for api_support at the select', async () => {
+    const user = userEvent.setup();
+    panel({ edit: () => Promise.resolve({ ok: false, error: errorWith('invalid-input', ErrorReason.MODEL_FIELD_INVALID, { field: 'api_support' }) }) }, [OPENAI_ROW], KEYS);
+    await user.click(screen.getByRole('button', { name: `Edit ${ROW.name}` }));
+    await save(user);
+    await screen.findByText(FORM_REASON_COPY[ErrorReason.MODEL_FIELD_INVALID]!);
+    expect(select()?.getAttribute('aria-invalid')).toBe('true');
+    expect(select()?.value).toBe('responses');
   });
 });
 
@@ -443,6 +625,7 @@ describe('an old server error', () => {
     await fillAdd(user);
     await save(user);
     await screen.findByText(FORM_REASON_COPY[ErrorReason.MODEL_DUPLICATE_NAME]!);
+    await saveEnds();
     await user.clear(field('Name'));
     await user.type(field('Name'), 'another');
     await user.clear(field('Max output tokens'));
@@ -461,6 +644,7 @@ describe('an old server error', () => {
     await fillAdd(user);
     await save(user);
     await screen.findByText(FORM_REASON_COPY[ErrorReason.MODEL_CREDENTIAL_SCOPE_MISMATCH]!);
+    await saveEnds();
     await user.clear(field('Name'));
     await save(user);
     expect(add).toHaveBeenCalledTimes(1);

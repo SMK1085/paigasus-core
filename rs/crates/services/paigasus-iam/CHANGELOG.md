@@ -8,6 +8,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
+## [Unreleased]
+
+### Added
+
+- The gRPC call `ModelService.GetScopeModelRoutes` (SMA-1014). It returns the models that one
+  organization, team or project can use, after the grant and shadowing rules, with only their
+  credentials. It needs `ReadModelRoutes` on the organization. The HTTP form is
+  `GET /v1/{level}/{id}/scope-model-routes`.
+- The gRPC call `ModelService.GetRouteCredential`. It returns one stored credential that the scope
+  itself owns, for the key test of the gateway. The HTTP form is
+  `GET /v1/{level}/{id}/route-credentials/{credential_id}`.
+- The migration `m0025_model_grant_grantee_idx` adds two partial indexes on `model_grant`, by team
+  and by project. An older IAM does not start on a database with this migration. See
+  `docs/ops/RUNBOOK-model-credentials.md` section 4.5.
+
+### Changed
+
+- The answer of `GetScopeModelRoutes` has a bound. A project caller reads at most three owner
+  scopes. At the `[models]` ceilings, the largest answer is 41142000 bytes. At the defaults, it is
+  about 2 MB.
+- `ListAvailableModels` reads only the rows of the caller scope, and no sealed key. Its result does
+  not change.
+
+### Deprecated
+
+- `ModelService.GetModelRoutes`, because the size of its answer has no bound. Use
+  `GetScopeModelRoutes`. The call still works.
+
+### Upgrade
+
+- Deploy the release that contains this entry before the gateway of the same change. Roll back the
+  gateway first.
+
 ## [0.9.0] - 2026-12-23
 
 ### Added

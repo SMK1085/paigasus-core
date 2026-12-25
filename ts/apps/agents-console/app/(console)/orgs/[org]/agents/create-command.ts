@@ -65,6 +65,8 @@ function resultOf(error: PaigasusError): CreateAgentResult {
     case ErrorReason.UNKNOWN_TOOL:
     case ErrorReason.SANDBOX_NOT_CONFIGURED:
       return failure('options-changed');
+    case ErrorReason.MODEL_API_UNSUPPORTED:
+      return failure('model-api-unsupported');
     case ErrorReason.GATEWAY_ORG_TAKEN:
       return failure('gateway-org-taken');
     case ErrorReason.INVALID_AGENT_FIELD: {

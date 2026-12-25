@@ -24,10 +24,12 @@ use paigasus_agent_host::adapters::memory_commit::MemoryCommit;
 use paigasus_agent_host::adapters::persistence::agent_registry::PgAgentRegistry;
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use paigasus_agent_host::application::agents::AgentAdmin;
+use paigasus_agent_host::application::agents::model_admission::ModelAdmission;
 use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
 use paigasus_agent_host_core::ports::{AgentRegistry, RunCapabilities};
 use paigasus_agent_host_core::registry::{AgentFields, AgentRecord, AgentWrite, FieldsCheck, GatewayModels, InboxRecord, Page, PageRequest, RegistryError, ServedModels};
-use sea_orm::DatabaseConnection;
+use paigasus_iam_core::model_registry::ApiSupport;
+use sea_orm::{ConnectionTrait, DatabaseConnection};
 use serde_json::{Value, json};
 use support::inbox::migrated_postgres;
 use support::stub_iam::{StubIam, TOKEN, available, catalog_gateway, org_prn};
@@ -81,7 +83,8 @@ fn router(db: &DatabaseConnection, gateway: GatewayModels) -> Router {
 }
 
 /// The router of the agent API with the live model catalog of org A (SMA-986). IAM lists `fast`
-/// (Anthropic) and `gpt-4o` (OpenAI). With `refresh`, the catalog has read the list once.
+/// (Anthropic), `gpt-4o` (OpenAI) and `reasoner` (OpenAI, Responses API only). With `refresh`, the
+/// catalog has read the list once.
 async fn catalog_router(db: &DatabaseConnection, dir: &std::path::Path, refresh: bool) -> Router {
     catalog_router_and_registry(db, dir, refresh).await.0
 }
@@ -93,7 +96,10 @@ async fn catalog_router_and_registry(db: &DatabaseConnection, dir: &std::path::P
 
 /// [`catalog_router_and_registry`] over `registry`, which can hold a fixed model.
 async fn catalog_router_over(db: &DatabaseConnection, dir: &std::path::Path, refresh: bool, registry: ModelRegistry) -> (Router, Arc<ModelRegistry>) {
-    let iam = Arc::new(StubIam::api_key(Uuid::from_u128(0x10)).with_catalog(org_a(), vec![available("fast", AvailableProvider::Anthropic), available("gpt-4o", AvailableProvider::OpenAi)]));
+    let mut reasoner = available("reasoner", AvailableProvider::OpenAi);
+    reasoner.api_support = Some(ApiSupport::Responses);
+    let models = vec![available("fast", AvailableProvider::Anthropic), available("gpt-4o", AvailableProvider::OpenAi), reasoner];
+    let iam = Arc::new(StubIam::api_key(Uuid::from_u128(0x10)).with_catalog(org_a(), models));
     let registry = Arc::new(registry);
     let catalog = Arc::new(ModelCatalog::new(iam.clone(), Arc::clone(&registry), &catalog_gateway(dir)).expect("build the catalog"));
     if refresh {
@@ -172,10 +178,15 @@ async fn agents_of(db: &DatabaseConnection, org: Uuid) -> i64 {
     support::scalar_i64(db, &format!("SELECT count(*) AS n FROM agent WHERE org_id = '{org}'")).await
 }
 
+/// The `model` and the `version` of the agent `id`.
 async fn model_of(db: &DatabaseConnection, id: Uuid) -> (String, i64) {
-    let model = support::scalar_bool(db, &format!("SELECT model = 'plain' AS v FROM agent WHERE id = '{id}'")).await;
-    let version = support::scalar_i64(db, &format!("SELECT version AS n FROM agent WHERE id = '{id}'")).await;
-    (if model { "plain".to_owned() } else { "other".to_owned() }, version)
+    let sql = format!("SELECT model, version FROM agent WHERE id = '{id}'");
+    let row = db
+        .query_one_raw(sea_orm::Statement::from_string(sea_orm::DatabaseBackend::Postgres, sql))
+        .await
+        .expect("query the agent")
+        .expect("the agent row");
+    (row.try_get("", "model").expect("model"), row.try_get("", "version").expect("version"))
 }
 
 #[tokio::test]
@@ -289,20 +300,38 @@ async fn gateway_org_taken_reads_only_active_agents_of_other_orgs() {
     assert!(!taken(org_b()).await.expect("read"), "an archived agent");
 }
 
-/// SMA-986 §5.6: IAM lists `gpt-4o` with the provider OpenAI. The agent host serves Anthropic
-/// models only, so the create is refused with `model-provider-unsupported` and names the provider.
+/// SMA-996: an agent can use a model of the OpenAI family that supports Chat Completions.
 #[tokio::test]
-async fn create_agent_with_an_openai_model_is_refused_with_model_provider_unsupported() {
+async fn create_agent_with_an_openai_model_is_accepted() {
     let Some((_node, _url, db)) = migrated_postgres().await else { return };
     let dir = tempfile::tempdir().unwrap();
     let app = catalog_router(&db, dir.path(), true).await;
     let (status, body, _) = create(&app, org_a(), "openai", "gpt-4o").await;
-    assert_eq!((status, code(&body)), (StatusCode::BAD_REQUEST, "model-provider-unsupported"), "{body}");
-    assert_eq!(body["error"]["metadata"]["provider"], "openai", "{body}");
-    // Positive control: the Anthropic model of the same list is accepted.
-    let (status, body, _) = create(&app, org_a(), "fast", "fast").await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
-    assert_eq!(agents_of(&db, org_a()).await, 1, "the refused create writes nothing");
+    assert_eq!(agents_of(&db, org_a()).await, 1);
+}
+
+/// SMA-996 D9: agents use Chat Completions, so a write on a model that supports only the
+/// Responses API is refused with `model-api-unsupported`.
+#[tokio::test]
+async fn create_and_update_agent_with_a_responses_only_model_give_model_api_unsupported() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let app = catalog_router(&db, dir.path(), true).await;
+    let assert_unsupported = |status: StatusCode, body: &Value, what: &str| {
+        assert_eq!((status, code(body)), (StatusCode::BAD_REQUEST, "model-api-unsupported"), "{what}: {body}");
+        assert_eq!(body["error"]["metadata"], json!({ "model": "reasoner", "api_support": "responses" }), "{what}: {body}");
+    };
+    let (status, body, _) = create(&app, org_a(), "responses", "reasoner").await;
+    assert_unsupported(status, &body, "create");
+    assert_eq!(agents_of(&db, org_a()).await, 0, "the refused create writes nothing");
+
+    let (status, body, id) = create(&app, org_a(), "own", "fast").await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = id.expect("id");
+    let (status, body) = update(&app, id, 1, "own", "reasoner").await;
+    assert_unsupported(status, &body, "update");
+    assert_eq!(model_of(&db, id).await, ("fast".to_owned(), 1), "a refused update changes nothing");
 }
 
 /// SMA-986 C13: the gateway key fixes the org of the host. An agent of another org on a catalog
@@ -439,7 +468,7 @@ async fn an_update_keeps_the_summary_bound_when_a_refresh_drops_the_limits_after
         Arc::new(MintIds),
         GatewayModels::from_served(Arc::clone(&catalog) as Arc<dyn ServedModels>),
     )
-    .with_catalog(Arc::clone(&catalog));
+    .with_catalog(Arc::clone(&catalog) as Arc<dyn ModelAdmission>);
     let app = router_of(&db, admin);
     let (status, body, id) = create(&app, org_a(), "bound", "fast").await;
     assert_eq!(status, StatusCode::CREATED, "{body}");

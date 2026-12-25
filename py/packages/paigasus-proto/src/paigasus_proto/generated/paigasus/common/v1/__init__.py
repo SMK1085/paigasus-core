@@ -1101,6 +1101,11 @@ class ErrorReason(betterproto2.Enum):
     "model-credential-test-caller-unsupported" — only a signed-in person with a Bearer token can test a vendor key. HTTP 401 for DPoP, 403 for an API key.
     """
 
+    MCP_CAPABILITY_REMOVED = 337
+    """
+    "mcp-capability-removed" — in `error.data.reason` of a JSON-RPC `-32021` that the MCP gateway passes on; the gateway removes every client capability (SMA-934). No HTTP status of its own.
+    """
+
     INTERNAL = 900
     """
     ---- Shared (900-999) ----------------------------------------------------
@@ -1384,6 +1389,13 @@ class ErrorReason(betterproto2.Enum):
     "model-provider-unsupported" — the agent host does not support the provider of the model. HTTP 400, gRPC INVALID_ARGUMENT.
     """
 
+    MODEL_API_UNSUPPORTED = 939
+    """
+    "model-api-unsupported" — the model does not support the OpenAI API of this call. Emitted by the
+    gateway and the agent host. HTTP 400, gRPC INVALID_ARGUMENT. Metadata: model, api_support. Only
+    the agent host sends the metadata. The gateway's envelope has no metadata. Not retryable.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -1523,6 +1535,7 @@ class ErrorReason(betterproto2.Enum):
             334: "ERROR_REASON_MODEL_CREDENTIAL_UNAVAILABLE",
             335: "ERROR_REASON_MODEL_CREDENTIAL_TEST_NOT_FOUND",
             336: "ERROR_REASON_MODEL_CREDENTIAL_TEST_CALLER_UNSUPPORTED",
+            337: "ERROR_REASON_MCP_CAPABILITY_REMOVED",
             900: "ERROR_REASON_INTERNAL",
             901: "ERROR_REASON_INVALID_REQUEST_BODY",
             902: "ERROR_REASON_REQUEST_TOO_LARGE",
@@ -1562,6 +1575,7 @@ class ErrorReason(betterproto2.Enum):
             936: "ERROR_REASON_TIMER_NOT_ACTIVE",
             937: "ERROR_REASON_MODEL_REGISTRY_UNAVAILABLE",
             938: "ERROR_REASON_MODEL_PROVIDER_UNSUPPORTED",
+            939: "ERROR_REASON_MODEL_API_UNSUPPORTED",
         }
 
     @classmethod
@@ -1703,6 +1717,7 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_MODEL_CREDENTIAL_UNAVAILABLE": 334,
             "ERROR_REASON_MODEL_CREDENTIAL_TEST_NOT_FOUND": 335,
             "ERROR_REASON_MODEL_CREDENTIAL_TEST_CALLER_UNSUPPORTED": 336,
+            "ERROR_REASON_MCP_CAPABILITY_REMOVED": 337,
             "ERROR_REASON_INTERNAL": 900,
             "ERROR_REASON_INVALID_REQUEST_BODY": 901,
             "ERROR_REASON_REQUEST_TOO_LARGE": 902,
@@ -1742,6 +1757,7 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_TIMER_NOT_ACTIVE": 936,
             "ERROR_REASON_MODEL_REGISTRY_UNAVAILABLE": 937,
             "ERROR_REASON_MODEL_PROVIDER_UNSUPPORTED": 938,
+            "ERROR_REASON_MODEL_API_UNSUPPORTED": 939,
         }
 
 

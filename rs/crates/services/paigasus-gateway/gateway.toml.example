@@ -33,9 +33,10 @@
 # [iam]
 # grpc_addr = "https://127.0.0.1:9090"   # default shown
 # SMA-775: the file that holds the gateway service credential, an IAM API key with the
-# tool_policy_reader role. SMA-986: REQUIRED at all times. The gateway sends it on three IAM calls
-# only: GetModelRoutes (always), and GetCompiledFloorPolicies and GetCompiledToolPolicies (with
-# tool_policy.source kind = "iam"). It reads the file again on every fetch, so a rotation needs no
+# tool_policy_reader role. SMA-986: REQUIRED at all times. The gateway sends it on four IAM calls
+# only: GetScopeModelRoutes (always), GetRouteCredential (the vendor key test), and
+# GetCompiledFloorPolicies and GetCompiledToolPolicies (with tool_policy.source kind = "iam").
+# It reads the file again on every fetch, so a rotation needs no
 # restart. A trailing newline in the file is ignored. The value is never logged.
 # service_credential_file = "/run/secrets/paigasus-gateway-iam-key"
 # The time limit of one IAM call of the authentication and authorization path, in milliseconds.
@@ -400,7 +401,7 @@
 # source = { kind = "iam" }, because the MCP server registry comes from IAM.
 # [mcp]
 # enabled                    = false     # env GATEWAY_MCP__ENABLED
-# max_request_bytes          = 1048576   # env GATEWAY_MCP__MAX_REQUEST_BYTES; one request body. All values: at least 1
+# max_request_bytes          = 1048576   # env GATEWAY_MCP__MAX_REQUEST_BYTES; one request body. Numbers: at least 1, except list_ttl_max_ms
 # connect_timeout_ms         = 5000      # time to open the connection to an MCP server
 # json_timeout_ms            = 60000     # total time of a JSON answer
 # sse_idle_timeout_ms        = 60000     # longest time between two events of an SSE answer
@@ -412,6 +413,8 @@
 # export_max_pages           = 20        # page cap of the export route
 # export_max_bytes           = 4194304   # byte cap of the export route
 # extra_ca_bundle_path       = "/etc/paigasus/mcp-ca.pem"   # optional; ADDS to the platform trust store (does not replace it)
+# modern_enabled = true   # env GATEWAY_MCP__MODERN_ENABLED; false gives every 2026-07-28 request the phase 1 answer (SMA-934 D13)
+# list_ttl_max_ms = 60000   # 0 to 86400000; the highest ttlMs of a tools/list and a server/discover answer
 
 # Private address ranges for one org (TOML only). Plain http is allowed only to such a range.
 # The addresses of the gateway dependencies (IAM, NATS, Redis, the model providers) stay refused.

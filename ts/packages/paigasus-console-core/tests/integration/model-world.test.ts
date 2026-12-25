@@ -6,7 +6,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { Code, ConnectError } from '@connectrpc/connect';
 import { disposeTransports } from '@paigasus/sdk/iam';
-import { ModelProvider, ModelState } from '@paigasus/sdk/iam/types';
+import { ModelApiSupport, ModelProvider, ModelState } from '@paigasus/sdk/iam/types';
 import { createIamClients, type IamClients } from '../../src/iam-clients';
 import { denial, errorInfoOf, modelWorldHandlers, startFakeIam, type FakeIam, type ModelWorldSeed } from '../../testing/index';
 
@@ -294,6 +294,81 @@ describe('models', () => {
   });
 });
 
+describe('the supported OpenAI API of a model (SMA-1030)', () => {
+  let clients: IamClients;
+  beforeEach(() => {
+    clients = world().clients;
+  });
+
+  const listed = async (): Promise<ModelApiSupport[]> => (await clients.models.listModels({ scopePrn: ORG })).models.map((m) => m.apiSupport);
+
+  it('reads BOTH for an OpenAI model with no stored value', async () => {
+    const openai = await addKey(clients, { provider: ModelProvider.OPENAI });
+    const compatible = await addKey(clients, { name: 'second', provider: ModelProvider.OPENAI_COMPATIBLE, baseUrl: 'https://llm.example.test' });
+    const put = await clients.models.putModel(modelRequest(openai, { name: 'a' }));
+    expect(put.model?.apiSupport).toBe(ModelApiSupport.BOTH);
+    await addModel(clients, compatible, { name: 'b' });
+
+    expect(await listed()).toEqual([ModelApiSupport.BOTH, ModelApiSupport.BOTH]);
+    expect((await clients.models.listAvailableModels({ scopePrn: ORG })).models.map((m) => m.apiSupport)).toEqual([ModelApiSupport.BOTH, ModelApiSupport.BOTH]);
+  });
+
+  it('keeps the stored value when a put leaves the field out', async () => {
+    const key = await addKey(clients, { provider: ModelProvider.OPENAI });
+    await addModel(clients, key, { apiSupport: ModelApiSupport.RESPONSES });
+    const updated = await clients.models.putModel(modelRequest(key, { vendorModel: 'other' }));
+    expect(updated).toMatchObject({ created: false, model: { apiSupport: ModelApiSupport.RESPONSES } });
+    expect((await clients.models.listAvailableModels({ scopePrn: ORG })).models.map((m) => m.apiSupport)).toEqual([ModelApiSupport.RESPONSES]);
+
+    // UNSPECIFIED is a value that is set: it removes the stored value.
+    await addModel(clients, key, { apiSupport: ModelApiSupport.UNSPECIFIED });
+    expect(await listed()).toEqual([ModelApiSupport.BOTH]);
+  });
+
+  it('refuses a set value on an Anthropic key with model-field-invalid (api_support)', async () => {
+    const key = await addKey(clients);
+    for (const apiSupport of [ModelApiSupport.CHAT_COMPLETIONS, ModelApiSupport.RESPONSES, ModelApiSupport.BOTH]) {
+      await expect(failureOf(clients.models.putModel(modelRequest(key, { apiSupport })))).resolves.toMatchObject({
+        code: Code.InvalidArgument,
+        reason: 'model-field-invalid',
+        metadata: { field: 'api_support' },
+      });
+    }
+    expect(await listed()).toEqual([]);
+    expect((await clients.models.putModel(modelRequest(key, { apiSupport: ModelApiSupport.UNSPECIFIED }))).created).toBe(true);
+  });
+
+  it('refuses a number that the enum does not have', async () => {
+    const key = await addKey(clients, { provider: ModelProvider.OPENAI });
+    await expect(failureOf(clients.models.putModel(modelRequest(key, { apiSupport: 99 })))).resolves.toMatchObject({ reason: 'model-field-invalid', metadata: { field: 'api_support' } });
+  });
+
+  it('reads UNSPECIFIED for an Anthropic model in every list', async () => {
+    const key = await addKey(clients, { provider: ModelProvider.OPENAI });
+    await addModel(clients, key, { apiSupport: ModelApiSupport.CHAT_COMPLETIONS });
+    const change = (provider: ModelProvider) => clients.models.replaceModelCredentialSecret({ scopePrn: ORG, name: 'Primary', secret: { source: { case: 'value', value: SECRET } }, provider });
+    const availableSupport = async () => (await clients.models.listAvailableModels({ scopePrn: ORG })).models.map((m) => m.apiSupport);
+
+    // The stored value stays. An Anthropic key hides it.
+    await change(ModelProvider.ANTHROPIC);
+    expect(await listed()).toEqual([ModelApiSupport.UNSPECIFIED]);
+    expect(await availableSupport()).toEqual([ModelApiSupport.UNSPECIFIED]);
+
+    await change(ModelProvider.OPENAI);
+    expect(await listed()).toEqual([ModelApiSupport.CHAT_COMPLETIONS]);
+    expect(await availableSupport()).toEqual([ModelApiSupport.CHAT_COMPLETIONS]);
+  });
+
+  it('takes the value of a seed model', async () => {
+    const keyId = '0190a1e7-0000-7000-8000-000000000001';
+    clients = world({
+      credentials: [{ id: keyId, scopePrn: ORG, name: 'Seeded', provider: ModelProvider.OPENAI }],
+      models: [{ id: '0190a1e8-0000-7000-8000-000000000001', scopePrn: ORG, name: 'gpt', credentialId: keyId, vendorModel: 'gpt', apiSupport: ModelApiSupport.RESPONSES }],
+    }).clients;
+    expect(await listed()).toEqual([ModelApiSupport.RESPONSES]);
+  });
+});
+
 describe('grants', () => {
   it('lists the three subjects with the granted models', async () => {
     const { clients } = world();
@@ -475,7 +550,23 @@ describe('the seed and the handlers', () => {
   });
 
   it('refuses a seed that IAM cannot hold', () => {
-    expect(() => modelWorldHandlers({ models: SEED.models! })).toThrow(ConnectError);
+    const models = SEED.models!.map((model) => ({ ...model, vendorModel: '' }));
+    expect(() => modelWorldHandlers({ ...SEED, models })).toThrow(ConnectError);
+  });
+
+  it('names the model and the key of a model whose key is not in the seed', () => {
+    const id = '0190a1f0-0000-7000-8000-00000000dead';
+    const seed: ModelWorldSeed = { models: [{ id: '0190a1f0-0000-7000-8000-00000000beef', scopePrn: ORG, name: 'orphan', credentialId: id, vendorModel: 'v' }] };
+    expect(() => modelWorldHandlers({ nodes: NODES, ...seed })).toThrow(`model world seed: the model orphan names the key ${id}, which is not in the seed`);
+  });
+
+  it('accepts an upper-case reference to a seed key', async () => {
+    const seed: ModelWorldSeed = {
+      credentials: [{ id: KEY_ID, scopePrn: ORG, name: 'main', provider: ModelProvider.ANTHROPIC }],
+      models: [{ id: MODEL_ID, scopePrn: ORG, name: 'sonnet', credentialId: KEY_ID.toUpperCase(), vendorModel: 'claude-sonnet-5-5' }],
+    };
+    const { clients } = world(seed);
+    expect((await clients.models.listModels({ scopePrn: ORG })).models.map((m) => m.credentialId)).toEqual([KEY_ID]);
   });
 
   it('refuses a seed with a duplicate or a non-canonical id, and a seed that replaces a record', () => {

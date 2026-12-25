@@ -17,13 +17,13 @@ use paigasus_gateway::adapters::http::{AppState, MessagesSettings, router};
 use paigasus_gateway::application::model_routes::{ModelRouteCache, ModelRouteSettings, NoopObserver};
 use paigasus_gateway::config::AnthropicConfig;
 use paigasus_gateway::domain::limits::SystemClock;
-use paigasus_gateway::domain::model_routes::{ModelRouteSource, OrgRoutes, SealedSecret, SourceError};
+use paigasus_gateway::domain::model_routes::{ModelRouteSource, ScopeKey, ScopeRoutes, SealedSecret, SourceError};
 use paigasus_gateway::service_info::Capabilities;
 use paigasus_iam_core::model_registry::{Grantee, ModelProvider, OwnerScope, Prices, RecordState, RouteCredential, RouteGrant, RouteModel, RouteSet};
 use serde_json::{Value, json};
 use support::MockOpenAi;
 use support::limits::{CALLER_KEY, ORG_A, ORG_A_PRN, PRINCIPAL_1, ScopedIam, Sent};
-use support::model_iam::{team_prn, test_routes};
+use support::model_iam::{scope_routes, team_prn, test_routes};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -59,6 +59,7 @@ fn model(n: u128, name: &str, owner: OwnerScope, credential_id: Uuid, state: Rec
         max_output_tokens: 1000,
         context_window_tokens: 10_000,
         prices: Prices::default(),
+        api_support: None,
         created_at: Utc.with_ymd_and_hms(2026, 3, 4, 5, 6, 7).single().expect("a date"),
     }
 }
@@ -70,7 +71,8 @@ struct Routes;
 
 #[async_trait::async_trait]
 impl ModelRouteSource for Routes {
-    async fn routes(&self, org: Uuid) -> Result<OrgRoutes, SourceError> {
+    async fn routes(&self, key: ScopeKey) -> Result<ScopeRoutes, SourceError> {
+        let org = key.org;
         let granted = model(5, "granted", OwnerScope::Org, CRED_OPENAI, RecordState::Active);
         let shadowed = model(6, "shadowed", OwnerScope::Org, CRED_OPENAI, RecordState::Active);
         let grants = vec![
@@ -105,10 +107,8 @@ impl ModelRouteSource for Routes {
             grants,
             project_teams: HashMap::new(),
         };
-        Ok(OrgRoutes {
-            set,
-            sealed: HashMap::from([(CRED_OPENAI, SealedSecret::new(vec![1]))]),
-        })
+        let sealed = HashMap::from([(CRED_OPENAI, SealedSecret::new(vec![1]))]);
+        Ok(scope_routes(&set, &sealed, key.caller))
     }
 }
 
@@ -116,7 +116,7 @@ struct Down;
 
 #[async_trait::async_trait]
 impl ModelRouteSource for Down {
-    async fn routes(&self, _org: Uuid) -> Result<OrgRoutes, SourceError> {
+    async fn routes(&self, _key: ScopeKey) -> Result<ScopeRoutes, SourceError> {
         Err(SourceError::Unavailable("down".to_owned()))
     }
 }

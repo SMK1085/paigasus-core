@@ -209,6 +209,8 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   // SMA-986. The shared model reasons of the gateway and the agent host (503, 400).
   [ErrorReason.MODEL_REGISTRY_UNAVAILABLE]: 'from-transport',
   [ErrorReason.MODEL_PROVIDER_UNSUPPORTED]: 'from-transport',
+  // The shared reason for a model that does not support the OpenAI API of the call (400).
+  [ErrorReason.MODEL_API_UNSUPPORTED]: 'from-transport',
   // SMA-752. The tool-policy reasons appear in decision reports and notices, never as an HTTP
   // error (D11), so the transport table's answer applies if one ever reaches a console.
   [ErrorReason.TOOL_CALL_DENIED]: 'from-transport',
@@ -230,6 +232,9 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.MCP_UPSTREAM_UNAVAILABLE]: 'from-transport',
   [ErrorReason.MCP_UPSTREAM_UNAUTHORIZED]: 'from-transport',
   [ErrorReason.MCP_PROTOCOL_UNSUPPORTED]: 'from-transport',
+  // SMA-934. The reason arrives inside a JSON-RPC error of an MCP client, not in an HTTP
+  // envelope. No console copy of its own.
+  [ErrorReason.MCP_CAPABILITY_REMOVED]: 'from-transport',
   // SMA-986. The gateway model route reasons (403, 404, 400, 503). Each status has a row in the
   // transport status table, so the transport answer applies.
   [ErrorReason.MODEL_SCOPE_INVALID]: 'from-transport',

@@ -19,12 +19,13 @@
 import 'server-only';
 import type { ServiceState } from '@paigasus/discovery/types';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
-import { ModelProvider, ModelState } from '@paigasus/sdk/iam/types';
+import { ModelApiSupport, ModelProvider, ModelState } from '@paigasus/sdk/iam/types';
 import { callIam, type AnsweringMayI, type IamAction, type IamClients, type IamResult } from '@paigasus/console-core';
 import { gatewayView } from '../../_components/gateway-state';
 import {
   notUsableReason,
   ownNotUsableReason,
+  type ApiSupportName,
   type AvailableName,
   type AvailableRow,
   type GrantedRow,
@@ -64,6 +65,24 @@ function providerName(provider: ModelProvider): ProviderName {
   if (provider === ModelProvider.OPENAI) return 'openai';
   if (provider === ModelProvider.OPENAI_COMPATIBLE) return 'openai-compatible';
   return 'unknown';
+}
+
+/**
+ * UNSPECIFIED is "no value stored", and each reader applies the rule of its own provider: an
+ * OpenAI-family model supports both (an older IAM sends it), and another model has none. null also
+ * for a value that this build does not know.
+ */
+export function apiSupportName(value: ModelApiSupport, provider: ProviderName | null): ApiSupportName | null {
+  if (value === ModelApiSupport.CHAT_COMPLETIONS) return 'chat_completions';
+  if (value === ModelApiSupport.RESPONSES) return 'responses';
+  if (value === ModelApiSupport.BOTH) return 'both';
+  if (value === ModelApiSupport.UNSPECIFIED && (provider === 'openai' || provider === 'openai-compatible')) return 'both';
+  return null;
+}
+
+/** True for a value that a newer IAM holds and that this build does not know (SMA-996). */
+function unknownApiSupport(value: ModelApiSupport): boolean {
+  return value !== ModelApiSupport.UNSPECIFIED && value !== ModelApiSupport.CHAT_COMPLETIONS && value !== ModelApiSupport.RESPONSES && value !== ModelApiSupport.BOTH;
 }
 
 function ownerLabel(ownerPrn: string, scope: ModelScope, names: Readonly<Record<string, string>>): string {
@@ -132,11 +151,12 @@ export async function loadModels(deps: ModelsDeps, scope: ModelScope): Promise<M
       const key = credentials.find((entry) => entry.id === model.credentialId);
       // A Model message has no provider. The key has one, and so has the available entry of the model.
       const usable = available.ok ? available.value.models.find((entry) => entry.name === model.name && entry.ownerScopePrn === scopePrn) : undefined;
-      const provider = key?.provider ?? usable?.provider;
+      const wireProvider = key?.provider ?? usable?.provider;
+      const provider = wireProvider === undefined ? null : providerName(wireProvider);
       return {
         id: model.id,
         name: model.name,
-        provider: provider === undefined ? null : providerName(provider),
+        provider,
         vendorModel: model.vendorModel,
         keyId: model.credentialId,
         keyName: key?.name ?? null,
@@ -155,6 +175,8 @@ export async function loadModels(deps: ModelsDeps, scope: ModelScope): Promise<M
           cacheWrite: model.prices?.cacheWrite ?? null,
         },
         grantCount: ownGrants?.ok === true ? ownGrants.value.grants.filter((grant) => grant.modelId === model.id).length : null,
+        apiSupport: apiSupportName(model.apiSupport, provider),
+        ...(unknownApiSupport(model.apiSupport) && { apiSupportUnknown: true as const }),
       };
     }),
   );
