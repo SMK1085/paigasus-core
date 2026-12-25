@@ -319,18 +319,18 @@ describe('devWorld', () => {
     const first = (handlers['authz.grantRole']?.({ principalPrn: person, roleKey: 'gateway_user', scopePrn: org } as never, ctx) as { grant: Grant }).grant;
     const second = (handlers['authz.grantRole']?.({ principalPrn: person, roleKey: 'gateway_user', scopePrn: org } as never, ctx) as { grant: Grant }).grant;
     expect(second.id).toBe(first.id);
-    expect((handlers['authz.listRoleGrants']?.({ principalPrn: '', scopePrn: org, roleKey: 'gateway_user', principalKind: 1 } as never, ctx as never) as { grants: Grant[] }).grants).toEqual([first]);
-    expect((handlers['authz.listRoleGrants']?.({ principalPrn: '', scopePrn: org, roleKey: 'gateway_user', principalKind: 2 } as never, ctx as never) as { grants: Grant[] }).grants).toEqual([]);
+    expect((handlers['authz.listRoleGrants']?.({ principalPrn: '', scopePrn: org, roleKey: 'gateway_user', principalKind: 1 } as never, ctx) as { grants: Grant[] }).grants).toEqual([first]);
+    expect((handlers['authz.listRoleGrants']?.({ principalPrn: '', scopePrn: org, roleKey: 'gateway_user', principalKind: 2 } as never, ctx) as { grants: Grant[] }).grants).toEqual([]);
 
     void handlers['authz.revokeRole']?.({ id: first.id } as never, ctx);
-    expect((handlers['authz.listRoleGrants']?.({ principalPrn: '', scopePrn: org, roleKey: 'gateway_user', principalKind: 0 } as never, ctx as never) as { grants: Grant[] }).grants).toEqual([]);
-    expect(() => handlers['authz.revokeRole']?.({ id: first.id } as never, ctx as never)).toThrow(ConnectError);
+    expect((handlers['authz.listRoleGrants']?.({ principalPrn: '', scopePrn: org, roleKey: 'gateway_user', principalKind: 0 } as never, ctx) as { grants: Grant[] }).grants).toEqual([]);
+    expect(() => handlers['authz.revokeRole']?.({ id: first.id } as never, ctx)).toThrow(ConnectError);
   });
 
   it('answers no member for a service-account kind filter (SMA-676 D8)', () => {
     const handlers = devWorld();
     const org = 'prn:pgs:iam:::organization/0190a100-0000-7000-8000-00000000d002';
-    expect((handlers['tenancy.listMemberships']?.({ filter: { case: 'nodePrn', value: org }, principalKind: 1 } as never, ctx as never) as { memberships: unknown[] }).memberships).toHaveLength(1);
-    expect((handlers['tenancy.listMemberships']?.({ filter: { case: 'nodePrn', value: org }, principalKind: 2 } as never, ctx as never) as { memberships: unknown[] }).memberships).toHaveLength(0);
+    expect((handlers['tenancy.listMemberships']?.({ filter: { case: 'nodePrn', value: org }, principalKind: 1 } as never, ctx) as { memberships: unknown[] }).memberships).toHaveLength(1);
+    expect((handlers['tenancy.listMemberships']?.({ filter: { case: 'nodePrn', value: org }, principalKind: 2 } as never, ctx) as { memberships: unknown[] }).memberships).toHaveLength(0);
   });
 });

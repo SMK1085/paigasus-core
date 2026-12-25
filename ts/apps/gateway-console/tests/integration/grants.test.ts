@@ -457,7 +457,7 @@ describe('the grant actions', () => {
     await installSession();
     const since = callsSince(env.iam);
     for (const values of [{ modelId: MODEL }, { granteePrn: TEAM_ONE.prn }]) {
-      expect(await action(null, form(values as Record<string, string>))).toMatchObject({ ok: false, error: { presentation: 'invalid-input' } });
+      expect(await action(null, form(values))).toMatchObject({ ok: false, error: { presentation: 'invalid-input' } });
     }
     expect(since('models.putModelGrant')).toEqual([]);
     expect(since('models.deleteModelGrant')).toEqual([]);
