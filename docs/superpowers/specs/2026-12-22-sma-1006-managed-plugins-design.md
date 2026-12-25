@@ -204,6 +204,11 @@ grant plugins to the level below, and it does not show a plugin that a level abo
 `GetEffectivePlugins` or `GetPluginBundle`. Both need `PullPlugins` and see only the effective set. A
 plugin outside that set gets the same answer as a plugin that does not exist.
 
+`GetPluginGrant` returns every stored entry of the subject with a state, as the tool grants do: active,
+blocked by a level above, or deleted. A blocked name is visible here on purpose. An admin of this
+subject selected it, and the screen must explain why it has no effect. The entry holds only the name.
+The anti-goal of § 2 is about keys, and a key cannot call this method.
+
 **Grants** follow SMA-917: no row means inherit, the effective set is the intersection of the chain,
 the action is checked at the parent of the subject, and a grant blocks a new plugin until an admin
 selects it. One domain function in `paigasus-iam-core` computes the set. Unlike tool grants, no Cedar
@@ -397,7 +402,7 @@ first parts is lost.
 | C. Gateway: read-only Git marketplace | SMA-1011 | A, B |
 | D. Consoles: plugins, versions and grants | SMA-1012 | A, B |
 | E. Helikon: `paigasus-helikon-skills` | SMA-1008 | Gate 1 |
-| F. Agent host: pinned plugins, and the gateway bundle route | SMA-1010 | A, E |
+| F. Agent host: pinned plugins, and the gateway bundle route | SMA-1010 | A, B, E |
 | G. Gateway: Skills over MCP | SMA-1013 | C, SMA-918, SMA-934 |
 
 A, B and C together are the first useful release: Claude Code and Codex get managed plugins.
