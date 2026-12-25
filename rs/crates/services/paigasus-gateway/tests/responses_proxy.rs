@@ -20,7 +20,7 @@ use paigasus_gateway::service_info::Capabilities;
 use paigasus_gateway_core::{AllowAll, BlockCode, DecideFuture, DecidedCall, Decision, DecisionContext, Limits as CoreLimits, OnFailure, ToolCall, ToolCallDecider, ToolTurn};
 use serde_json::{Value, json};
 use support::MockOpenAi;
-use support::limits::{CALLER_KEY, ORG_A_PRN, PRINCIPAL_1, RecordingStore, ScopedIam, Sent, limits, openai, rules};
+use support::limits::{CALLER_KEY, ORG_A_PRN, PRINCIPAL_1, RecordingStore, ScopedIam, Sent, limits, rules};
 use tower::ServiceExt;
 
 const MIB: usize = 1 << 20;
@@ -72,6 +72,7 @@ fn ti_with(on_failure: OnFailure, decider: Arc<dyn ToolCallDecider>) -> Option<A
 
 /// The options of one test router.
 struct Opts {
+    routes: Option<Arc<paigasus_gateway::application::model_routes::ModelRouteCache>>,
     responses: Option<ResponsesSettings>,
     limits: Option<Arc<Limits>>,
     ti: Option<Arc<ToolInterception>>,
@@ -81,6 +82,7 @@ struct Opts {
 impl Default for Opts {
     fn default() -> Self {
         Opts {
+            routes: support::model_iam::test_routes(),
             responses: Some(settings()),
             limits: None,
             ti: None,
@@ -94,9 +96,12 @@ fn app(base_url: &str, o: Opts) -> Router {
         decision_trace: None,
         agent_export: None,
         mcp: None,
+        model_routes: o.routes,
+        secrets: support::model_iam::test_key("sk-real-openai-key"),
+        credential_test: None,
         agent_screen: None,
         iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
-        openai: Arc::new(openai(base_url, Duration::from_secs(30))),
+        clients: support::limits::clients(base_url, Duration::from_secs(30)),
         max_request_bytes: MIB,
         max_response_bytes: 33_554_432,
         capabilities: Capabilities {
@@ -108,7 +113,6 @@ fn app(base_url: &str, o: Opts) -> Router {
         tool_interception: o.ti,
         tool_policy: None,
         responses: o.responses.map(Arc::new),
-        anthropic: None,
         messages: None,
     })
 }
@@ -212,6 +216,32 @@ async fn the_route_is_404_when_disabled() {
     assert_eq!(chat.status, StatusCode::OK);
     let on = app(&mock.base_url, Opts::default());
     assert_eq!(respond(&on, NON_STREAM).await.status, StatusCode::OK, "the same request is served when the route is on");
+}
+
+/// SMA-1029: a model that supports only `/v1/chat/completions` is refused on the Responses route,
+/// before the upstream. The same model is served when it supports the Responses route.
+#[tokio::test]
+async fn a_chat_only_model_is_refused_on_responses_with_no_upstream_call() {
+    use paigasus_iam_core::model_registry::ApiSupport;
+    use support::model_iam::test_routes_with_api_support;
+
+    let mock = MockOpenAi::spawn_json(StatusCode::OK, "{}").await;
+    let chat_only = Opts {
+        routes: test_routes_with_api_support(ApiSupport::ChatCompletions),
+        ..Opts::default()
+    };
+    let sent = respond(&app(&mock.base_url, chat_only), NON_STREAM).await;
+    let body: Value = serde_json::from_slice(&sent.body).expect("a JSON error");
+    assert_eq!((sent.status, body["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("model-api-unsupported")), "{body}");
+    assert_eq!(body["error"]["message"], "The model does not support this endpoint. It supports only /v1/chat/completions.");
+    assert_eq!(mock.request_count(), 0, "the refused call does not reach the upstream");
+
+    let responses_only = Opts {
+        routes: test_routes_with_api_support(ApiSupport::Responses),
+        ..Opts::default()
+    };
+    assert_eq!(respond(&app(&mock.base_url, responses_only), NON_STREAM).await.status, StatusCode::OK);
+    assert_eq!(mock.request_count(), 1);
 }
 
 #[tokio::test]
@@ -391,6 +421,10 @@ async fn duplicate_keys_are_refused_before_admission() {
         assert_eq!(sent.json()["error"]["code"], "responses-stateful-not-supported", "{raw}");
         assert_eq!(sent.json()["error"]["param"], "background", "{raw}");
     }
+    // SMA-986: two top-level `model` keys are refused with interception off too. The gateway
+    // routes the model that its parse read, and the vendor may read the other one.
+    let dup_model = respond(&off, r#"{"model":"gpt-6","input":"hi","model":"gpt-4o"}"#).await;
+    assert_eq!((dup_model.status, dup_model.json()["error"]["code"].clone()), (StatusCode::BAD_REQUEST, json!("invalid-request-body")));
     assert_eq!(store.checks(), 0);
     let dup_d3 = r#"{"model":"gpt-6","input":"hi","previous_response_id":"resp_1","previous_response_id":null,"background":false}"#;
     assert_eq!(respond(&off, dup_d3).await.status, StatusCode::OK, "interception off passes other duplicates through");
@@ -752,4 +786,58 @@ async fn client_abort_cancels_upstream() {
     .await;
     assert!(propagated.is_ok(), "client-abort must cancel the upstream request");
     server.abort();
+}
+
+/// A1: a vendor error body that repeats the key reaches the caller with `[redacted]` in place of
+/// the key, buffered and streamed, with the key split across two chunks.
+#[tokio::test]
+async fn a_vendor_error_body_never_shows_the_key_to_the_caller() {
+    use support::model_iam::{KEY_ECHO_SCRUBBED, key_echo_chunks};
+
+    for body in [NON_STREAM, STREAM] {
+        let mock = MockOpenAi::spawn_split_json(StatusCode::UNAUTHORIZED, key_echo_chunks("sk-real-openai-key")).await;
+        let sent = respond(&app(&mock.base_url, Opts::default()), body).await;
+        assert_eq!(sent.status, StatusCode::UNAUTHORIZED, "{body}");
+        assert_eq!(std::str::from_utf8(&sent.body).unwrap(), KEY_ECHO_SCRUBBED, "{body}");
+    }
+}
+
+/// Records the decision context of each decide call and allows every call.
+#[derive(Default)]
+struct RecordCtx(std::sync::Mutex<Vec<Arc<DecisionContext>>>);
+
+impl ToolCallDecider for RecordCtx {
+    fn decide(&self, ctx: Arc<DecisionContext>, _turn: Arc<ToolTurn>, calls: Vec<ToolCall>) -> DecideFuture {
+        self.0.lock().unwrap().push(ctx);
+        Box::pin(std::future::ready(Ok(calls.iter().map(|_| DecidedCall::from(Decision::Allow)).collect())))
+    }
+}
+
+/// SMA-986: the decision context keeps the model name that the client sent, and names the vendor
+/// model id, the credential and its generation of the route.
+#[tokio::test]
+async fn the_decision_context_names_the_model_route() {
+    use paigasus_iam_core::model_registry::ModelProvider;
+    use support::model_iam::{StaticRoutes, route_cache};
+
+    let mut routes = StaticRoutes::for_tests();
+    routes.extra.push(("fast".to_owned(), "gpt-6-2026-01".to_owned(), ModelProvider::OpenAi));
+    let recorder = Arc::new(RecordCtx::default());
+    let mock = MockOpenAi::spawn_json(StatusCode::OK, body_with_calls("completed")).await;
+    let app = app(
+        &mock.base_url,
+        Opts {
+            routes: Some(route_cache(routes)),
+            ti: ti(recorder.clone()),
+            ..Opts::default()
+        },
+    );
+    let sent = respond(&app, r#"{"model":"fast","input":"hi"}"#).await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.text());
+    let seen = recorder.0.lock().unwrap().clone();
+    let ctx = seen.first().expect("the decider ran");
+    assert_eq!(ctx.model, "fast", "the client name stays");
+    assert_eq!(ctx.vendor_model.as_deref(), Some("gpt-6-2026-01"));
+    assert!(ctx.model_credential_id.is_some_and(|id| !id.is_nil()), "{:?}", ctx.model_credential_id);
+    assert_eq!(ctx.credential_generation, Some(1));
 }

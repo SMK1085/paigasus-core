@@ -14,6 +14,7 @@ export {
   AuthnService,
   AuthorizationService,
   InvitationService,
+  ModelService,
   OutboxService,
   ServiceAccountService,
   ServiceInfoService,
@@ -28,7 +29,19 @@ export type { Auth, TransportOptions } from './iam';
 
 // The guard-free ./iam/types entry (SMA-630, SMA-636). tests/index-barrel.test.ts requires every
 // subpath export in this barrel.
-export { ApiKeyStatus, InvitationFailure, InvitationState, NodeStatus, PrincipalKind, ToolGrantEnforcement, ToolGrantLevel, ToolGrantNameState } from './iam/types';
+export {
+  ApiKeyStatus,
+  InvitationFailure,
+  InvitationState,
+  ModelApiSupport,
+  ModelProvider,
+  ModelState,
+  NodeStatus,
+  PrincipalKind,
+  ToolGrantEnforcement,
+  ToolGrantLevel,
+  ToolGrantNameState,
+} from './iam/types';
 
 export { DEFAULT_HEADER_TIMEOUT_MS, ORG_HEADER, createChatClient, createTerminalFrameParser } from './chat';
 export type { ChatCallOptions, ChatClient, ChatClientOptions, ChatResult } from './chat';

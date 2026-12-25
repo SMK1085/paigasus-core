@@ -20,14 +20,14 @@ import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
 import { isUuid, switcherOrgs } from '@paigasus/console-core';
-import { Link, EmptyState, Pager } from '@paigasus/ui';
+import { Link, EmptyState, Pager, PRIMARY_BUTTON_CLASS } from '@paigasus/ui';
 import { AgentTable } from '../../../_components/agent-table';
 import { AgentsUnavailable } from '../../../_components/agents-unavailable';
 import { AttentionTable } from '../../../_components/attention-table';
 import { InboxFilter } from '../../../_components/inbox-filter';
 import { PageError } from '../../../_components/page-error';
 import { SectionError } from '../../../_components/section-error';
-import { AGENTS_BASE_PATH, approvalsPath, orgPath } from '../../../../lib/nav';
+import { AGENTS_BASE_PATH, approvalsPath, newAgentPath, orgPath } from '../../../../lib/nav';
 import { myScopes } from '../../../../lib/console';
 import { nextHref, pathWith, parsePageToken } from '../../../../lib/page-token';
 import { inboxFilterOf, loadOrg } from './load';
@@ -54,7 +54,7 @@ export default async function AgentListPage({ params, searchParams }: Props): Pr
   const path = orgPath(orgId);
 
   const [data, scopes] = await Promise.all([loadOrg({ orgId, includeArchived, pageToken, inboxPageToken, filter: named }), myScopes()]);
-  const { caps, agents, attention, filter } = data;
+  const { caps, agents, attention, filter, canCreate } = data;
 
   // Each pager keeps the token of the other section, so a click in one section does not reset the other.
   // The filter is in every link of the inbox section, also when the host chose it, because the page token
@@ -136,6 +136,13 @@ export default async function AgentListPage({ params, searchParams }: Props): Pr
               {includeArchived ? 'Hide archived agents' : 'Show archived agents'}
             </Link>
           </p>
+          {canCreate ? (
+            <p className="text-sm">
+              <Link prefetch={false} href={newAgentPath(orgId)} className={`${PRIMARY_BUTTON_CLASS} inline-block`}>
+                Create agent
+              </Link>
+            </p>
+          ) : null}
           {agents.kind === 'unavailable' ? <AgentsUnavailable /> : null}
           {agents.kind === 'bad-token' ? (
             <div data-testid="bad-token">

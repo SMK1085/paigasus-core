@@ -42,6 +42,9 @@ impl Capabilities {
         if self.decision_trace_export {
             out.push(Capability::GatewayDecisionTrace);
         }
+        // SMA-995: the gateway's private key is a required setting, so the test of a stored
+        // vendor key is always there.
+        out.push(Capability::GatewayCredentialTest);
         out
     }
 
@@ -64,28 +67,28 @@ mod tests {
                 decision_trace_export: false
             }
             .enabled(),
-            vec![Capability::GatewayChatStream]
+            vec![Capability::GatewayChatStream, Capability::GatewayCredentialTest]
         );
     }
 
-    /// AC 3 for the gateway: the flag off removes the key, and the descriptor still serializes
-    /// the field as an empty array rather than dropping it.
+    /// AC 3 for the gateway: the flag off removes the key. SMA-995: the key of the vendor key
+    /// test has no flag.
     #[test]
-    fn streaming_disabled_advertises_nothing() {
-        assert!(
+    fn streaming_disabled_advertises_only_the_credential_test() {
+        assert_eq!(
             Capabilities {
                 chat_stream: false,
                 decision_trace_export: false
             }
-            .enabled()
-            .is_empty()
+            .enabled(),
+            vec![Capability::GatewayCredentialTest]
         );
         let info = Capabilities {
             chat_stream: false,
             decision_trace_export: false,
         }
         .descriptor();
-        assert!(info.capabilities.is_empty());
+        assert_eq!(info.capabilities, ["gateway.credential.test"]);
         assert_eq!(info.service, "gateway");
     }
 
@@ -144,7 +147,6 @@ mod tests {
                 upstream: UpstreamConfig {
                     openai: OpenAiConfig {
                         base_url: "https://api.openai.com".to_string(),
-                        api_key: secrecy::SecretString::from("sk-test".to_string()),
                         extra_ca_bundle_path: None,
                     },
                     anthropic: None,
@@ -162,6 +164,9 @@ mod tests {
                 tool_history: None,
                 agent_screen: crate::config::AgentScreenConfig::default(),
                 mcp: crate::config::McpConfig::default(),
+                model_credentials: crate::config::ModelCredentialsConfig::default(),
+                models: crate::config::ModelsConfig::default(),
+                iam_events: crate::config::IamEventsConfig::default(),
             }
         }
 
@@ -188,11 +193,11 @@ mod tests {
             chat_stream: false,
             decision_trace_export: true,
         };
-        assert_eq!(caps.enabled(), vec![Capability::GatewayDecisionTrace]);
+        assert_eq!(caps.enabled(), vec![Capability::GatewayDecisionTrace, Capability::GatewayCredentialTest]);
         let both = Capabilities {
             chat_stream: true,
             decision_trace_export: true,
         };
-        assert_eq!(both.enabled(), vec![Capability::GatewayChatStream, Capability::GatewayDecisionTrace]);
+        assert_eq!(both.enabled(), vec![Capability::GatewayChatStream, Capability::GatewayDecisionTrace, Capability::GatewayCredentialTest]);
     }
 }

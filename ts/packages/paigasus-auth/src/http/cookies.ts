@@ -20,6 +20,21 @@
 /** The session cookie. A browser-session cookie — see the file header for why it carries no TTL. */
 export const SESSION_COOKIE = '__Host-pgs_sid';
 
+/**
+ * The return-target cookie (SMA-974 sweep). The proxy writes it when it sends a visitor to the login
+ * route, and `/auth/login` reads it, stores the target in the login transaction and clears it. It lets
+ * a path that holds a bearer token (an invite link, an approval link) stay out of the login URL, so the
+ * token does not reach the access log of the login route, the IdP's referrer logs or the browser history.
+ * It lives a short time: the browser sends it with the very next request.
+ */
+export const RETURN_TO_COOKIE = '__Host-pgs_rt';
+
+/** The lifetime of the return-target cookie. */
+export const RETURN_TO_TTL_SECONDS = 30;
+
+/** The longest encoded target that the cookie carries. A longer one stays in the login query. */
+export const RETURN_TO_COOKIE_MAX_LENGTH = 1024;
+
 /** Every per-transaction cookie shares this prefix, so routes.ts can enumerate them by name. */
 export const TXN_COOKIE_PREFIX = '__Host-pgs_txn_';
 

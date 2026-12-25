@@ -23,7 +23,7 @@ fn code_of(reason: ErrorReason) -> Code {
     match reason {
         ErrorReason::InvalidToken => Code::Unauthenticated,
         ErrorReason::Forbidden => Code::PermissionDenied,
-        ErrorReason::IamUnavailable | ErrorReason::StoreUnavailable | ErrorReason::ServiceMigrating | ErrorReason::VaultUnavailable => Code::Unavailable,
+        ErrorReason::IamUnavailable | ErrorReason::StoreUnavailable | ErrorReason::ModelRegistryUnavailable | ErrorReason::ServiceMigrating | ErrorReason::VaultUnavailable => Code::Unavailable,
         ErrorReason::AgentNameTaken | ErrorReason::InboxExists | ErrorReason::CredentialConflict => Code::AlreadyExists,
         ErrorReason::AgentVersionMismatch | ErrorReason::CredentialChanged | ErrorReason::MemoryConflict => Code::Aborted,
         ErrorReason::AgentArchived
@@ -34,9 +34,12 @@ fn code_of(reason: ErrorReason) -> Code {
         | ErrorReason::SandboxNotConfigured
         | ErrorReason::EventNotDead
         | ErrorReason::ReplayEndsApproval
-        | ErrorReason::MemoryLimitReached => Code::FailedPrecondition,
+        | ErrorReason::MemoryLimitReached
+        | ErrorReason::TimerNotActive => Code::FailedPrecondition,
         ErrorReason::NotFound => Code::NotFound,
         ErrorReason::UnknownModel
+        | ErrorReason::ModelProviderUnsupported
+        | ErrorReason::ModelApiUnsupported
         | ErrorReason::UnknownTool
         | ErrorReason::InvalidAgentField
         | ErrorReason::InvalidCredentialField
@@ -110,6 +113,8 @@ mod tests {
             AdminError::Archived,
             AdminError::UnknownModel("m".to_owned()),
             AdminError::UnknownTool("t".to_owned()),
+            AdminError::ModelProviderUnsupported("p".to_owned()),
+            AdminError::ModelRegistryUnavailable,
             AdminError::InvalidField("name"),
             AdminError::GatewayOrgTaken,
             AdminError::InvalidPagination,
@@ -132,6 +137,8 @@ mod tests {
             AdminError::MemoryConflict,
             AdminError::InvalidMemoryFile(FileRule::ContentNul),
             AdminError::MemoryLimit(MemoryLimit::StoreFiles),
+            AdminError::TimerNotActive,
+            AdminError::ModelApiUnsupported { model: "m".to_owned() },
         ]
     }
 
@@ -164,6 +171,8 @@ mod tests {
             Code::InvalidArgument,
             Code::InvalidArgument,
             Code::InvalidArgument,
+            Code::Unavailable,
+            Code::InvalidArgument,
             Code::FailedPrecondition,
             Code::InvalidArgument,
             Code::InvalidArgument,
@@ -185,6 +194,8 @@ mod tests {
             Code::Aborted,
             Code::InvalidArgument,
             Code::FailedPrecondition,
+            Code::FailedPrecondition,
+            Code::InvalidArgument,
         ];
         let errors = all_errors();
         assert_eq!(errors.len(), expected.len());

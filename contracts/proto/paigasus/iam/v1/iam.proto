@@ -709,8 +709,10 @@ message ChangeUserEmailResponse {
 // User search (SMA-928). SearchUsers needs SearchUsers at Root when
 // scope_prn is empty, else ListMemberships on the scope node.
 // LookupUserForMembership needs AttachMembership on node_prn and writes one
-// audit record. An empty scope_prn means unset (the sentinel rule of this
-// file). A limit of 0 means 50, and the server clamps it to 200. next_cursor
+// audit record. It answers only for a user in the organization that holds
+// node_prn (SMA-974). A user of another organization gets NOT_FOUND, as an
+// email with no account does. No caller is an exception. An empty scope_prn
+// means unset (the sentinel rule of this file). A limit of 0 means 50, and the server clamps it to 200. next_cursor
 // is set only when the page came back full.
 message UserSummary {
   string prn = 1;
@@ -1743,11 +1745,11 @@ enum InvitationState {
   INVITATION_STATE_PENDING = 1;
   // `expires_at` is not after now (14 days after `created_at`).
   INVITATION_STATE_EXPIRED = 2;
-  // The first login could not apply it. See `failure`.
+  // The first login could not apply it. See `failure`. IAM 0.8.0 and later never send this.
   INVITATION_STATE_FAILED = 3;
 }
 
-// Why the first login could not apply an invite.
+// Why the first login could not apply an invite. IAM 0.8.0 and later never send this.
 enum InvitationFailure {
   INVITATION_FAILURE_UNSPECIFIED = 0;
   // The provider says that the email is not verified.
@@ -1776,6 +1778,10 @@ message Invitation {
   InvitationState state = 8;
   // Set only when `state` is FAILED.
   InvitationFailure failure = 9;
+  // The invite has a link that can be accepted. SMA-974.
+  bool has_link = 10;
+  // When the current link was made. Empty when `has_link` is false.
+  google.protobuf.Timestamp link_created_at = 11;
 }
 
 message CreateInvitationRequest {
@@ -1786,6 +1792,8 @@ message CreateInvitationRequest {
 
 message CreateInvitationResponse {
   Invitation invitation = 1;
+  // The link token. Shown once: IAM stores only a hash of it.
+  string link_token = 2;
 }
 
 message ListInvitationsRequest {
@@ -1804,6 +1812,42 @@ message CancelInvitationRequest {
 
 message CancelInvitationResponse {}
 
+message RenewInvitationLinkRequest {
+  string id = 1;
+}
+
+message RenewInvitationLinkResponse {
+  Invitation invitation = 1;
+  // The new link token. Shown once. The old token stops to work.
+  string link_token = 2;
+}
+
+message PreviewInvitationRequest {
+  string link_token = 1;
+}
+
+message PreviewInvitationResponse {
+  string node_prn = 1;
+  string node_name = 2;
+  // Empty for an organization invite.
+  string org_name = 3;
+  string role_key = 4;
+  // Empty when the inviter is not known.
+  string inviter_name = 5;
+  string email = 6;
+  google.protobuf.Timestamp expires_at = 7;
+  // The email of the signed-in user is the email of the invite.
+  bool email_matches = 8;
+}
+
+message AcceptInvitationRequest {
+  string link_token = 1;
+}
+
+message AcceptInvitationResponse {
+  string node_prn = 1;
+}
+
 service InvitationService {
   // POST /v1/invitations. Needs AttachMembership at the node, the right to give the role, and for a
   // team or project AttachMembership at the organization.
@@ -1812,4 +1856,12 @@ service InvitationService {
   rpc ListInvitations(ListInvitationsRequest) returns (ListInvitationsResponse);
   // DELETE /v1/invitations/{id}. Needs DetachMembership at the node.
   rpc CancelInvitation(CancelInvitationRequest) returns (CancelInvitationResponse);
+  // POST /v1/invitations/{id}/link. Needs AttachMembership at the node. Makes a new link token and
+  // ends the old one (SMA-974). The caller becomes the inviter of the invite.
+  rpc RenewInvitationLink(RenewInvitationLinkRequest) returns (RenewInvitationLinkResponse);
+  // POST /v1/invitations/preview. Any signed-in user. The token is the proof (SMA-974).
+  rpc PreviewInvitation(PreviewInvitationRequest) returns (PreviewInvitationResponse);
+  // POST /v1/invitations/accept. Any signed-in user whose email is the invite email. IAM refuses
+  // only an explicit email_verified=false. An absent claim is accepted (SMA-974).
+  rpc AcceptInvitation(AcceptInvitationRequest) returns (AcceptInvitationResponse);
 }

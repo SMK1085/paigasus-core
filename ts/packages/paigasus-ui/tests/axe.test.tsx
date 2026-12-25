@@ -2,6 +2,7 @@
 import { render } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { expectNoAxeViolations } from './axe';
+import { ChecklistPicker } from '../src/components/checklist-picker';
 
 describe('expectNoAxeViolations', () => {
   /*
@@ -31,6 +32,25 @@ describe('expectNoAxeViolations', () => {
         <label htmlFor="probe">Probe</label>
         <input id="probe" type="text" />
       </>,
+    );
+    await expect(expectNoAxeViolations()).resolves.toBeUndefined();
+  });
+});
+
+describe('ChecklistPicker in flat mode', () => {
+  it('has no violations with a disabled item', async () => {
+    render(
+      <ChecklistPicker
+        flat
+        items={[
+          { value: 'agent_host', label: 'Agent host', note: 'Only a platform admin can change this role.', disabled: true },
+          { value: 'org_admin', label: 'Org admin' },
+        ]}
+        selected={new Set(['agent_host'])}
+        onSelectedChange={() => {}}
+        label="Roles"
+        name="roles"
+      />,
     );
     await expect(expectNoAxeViolations()).resolves.toBeUndefined();
   });

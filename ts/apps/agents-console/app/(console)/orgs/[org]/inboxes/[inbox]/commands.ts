@@ -8,7 +8,7 @@
 // line here.
 import 'server-only';
 import { z } from 'zod';
-import { approvalFailureOf, formFields, inboxPrn as buildInboxPrn, isUuid, parseInboxPrn, toApprovalView, type ApprovalFailure } from '@paigasus/console-core';
+import { approvalFailureOf, formFields, inboxPrn as buildInboxPrn, isUuid, parseInboxPrn, toApprovalView, type ApprovalFailure, resultUnknown } from '@paigasus/console-core';
 import { ApprovalDecisionKind, InboxAccess, InboxEventStatus, type ApprovalClient, type OperatorServiceClient } from '@paigasus/sdk/agents';
 import { ErrorReason, type PaigasusError } from '@paigasus/sdk/errors';
 import type { DecideState } from '@paigasus/ui';
@@ -37,22 +37,7 @@ export const inboxField = z.unknown().transform((value, ctx) => {
   }
   return inbox;
 });
-const uuidField = z.string().refine((value) => isUuid(value));
-
-/**
- * Nobody knows if the write happened. That is so when the answer was lost: the error has no reason of the
- * host, and it is no refusal that the console can read (a timeout, a transport error). It is also so for
- * `store-unavailable` and `internal` from a write: both can follow a COMMIT whose answer was lost
- * (approval_store.rs, operator_store.rs). `iam-unavailable` and `service-migrating` come before any write,
- * so they stay `unavailable`. `Unimplemented` is no unknown result: the host said that it does not serve
- * the call, so nothing happened.
- */
-export function resultUnknown(error: PaigasusError): boolean {
-  if (error.reason === ErrorReason.STORE_UNAVAILABLE || error.reason === ErrorReason.INTERNAL) return true;
-  if (error.reason !== null) return false;
-  if (error.presentation === 'relogin' || error.presentation === 'forbidden') return false;
-  return !(error.transport.kind === 'grpc' && error.transport.codeName === 'Unimplemented');
-}
+export const uuidField = z.string().refine((value) => isUuid(value));
 
 const replayForm = z.object({
   inboxPrn: inboxField,
@@ -86,6 +71,16 @@ export async function replayEvent(deps: { readonly operator: OperatorServiceClie
   return { kind: 'failure', failure, correlationId: failure === 'unavailable' || failure === 'unknown-result' ? error.correlationId : null };
 }
 
+/** The gRPC codes of a read that may pass on the next try. Every other code, also one with no reason, is final. */
+const TRANSIENT_CODES: readonly string[] = ['Unavailable', 'DeadlineExceeded', 'ResourceExhausted'];
+
+/** A read that the host could not finish may pass on the next try. A refusal or a missing event will not. */
+function transientRead(error: PaigasusError): boolean {
+  if (error.presentation === 'relogin' || error.presentation === 'forbidden') return false;
+  if (error.reason === ErrorReason.STORE_UNAVAILABLE) return true;
+  return error.transport.kind === 'grpc' && TRANSIENT_CODES.includes(error.transport.codeName);
+}
+
 const STATUS_WORD = /^[a-z][a-z_-]{0,31}$/;
 
 export async function eventProgress(deps: { readonly operator: OperatorServiceClient; readonly timeoutMs?: number }, inboxPrnValue: string, eventIdValue: string): Promise<EventProgress> {
@@ -94,7 +89,11 @@ export async function eventProgress(deps: { readonly operator: OperatorServiceCl
   const eventId = eventIdValue.toLowerCase();
   const timeoutMs = deps.timeoutMs ?? PROGRESS_TIMEOUT_MS;
   const read = await callAgents('GetInboxEvent', () => deps.operator.getInboxEvent({ inboxPrn: inbox.prn, eventId }, { timeoutMs }));
-  if (!read.ok) return { kind: 'failure', relogin: read.error.presentation === 'relogin' };
+  if (!read.ok) {
+    const relogin = read.error.presentation === 'relogin';
+    const retry = !relogin && transientRead(read.error);
+    return retry ? { kind: 'failure', relogin, retry } : { kind: 'failure', relogin };
+  }
   const event = read.value.event;
   if (event === undefined || event.eventId.toLowerCase() !== eventId) return { kind: 'failure', relogin: false };
   const newest = read.value.runs

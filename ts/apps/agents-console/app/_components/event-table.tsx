@@ -29,8 +29,11 @@ export function EventTable({
   readonly inboxId: string;
   readonly events: readonly EventSummaryView[];
   readonly labels: ReadonlyMap<string, string>;
-  /** What the Replay button of a dead event needs. The host decides on access: `owner` only chooses what the page offers. */
-  readonly replay: { readonly inboxPrn: string; readonly owner: boolean; readonly archived: boolean };
+  /**
+   * What the Replay button of a dead event needs. The host decides on access: `owner` only chooses what the page offers.
+   * `canApprove`: the host says that the caller can decide an approval. Without it, the progress shows no link to the approvals.
+   */
+  readonly replay: { readonly inboxPrn: string; readonly owner: boolean; readonly archived: boolean; readonly canApprove: boolean };
   /** The link to this very page, with its page token, for the Reload links of the replay. */
   readonly reloadHref: string;
 }): ReactElement {
@@ -94,7 +97,7 @@ export function EventTable({
                   screened={event.screened}
                   owner={replay.owner}
                   archived={replay.archived}
-                  approvalsHref={`${inboxPath(orgId, inboxId)}?tab=approvals`}
+                  approvalsHref={replay.canApprove ? `${inboxPath(orgId, inboxId)}?tab=approvals` : null}
                   reloadHref={reloadHref}
                   openEventHref={eventPath(orgId, inboxId, event.eventId)}
                   describedBy={`event-type-${event.eventId} event-received-${event.eventId}`}

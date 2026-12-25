@@ -12,13 +12,28 @@ import { ORG_ID } from './support/world';
 
 const PLAYGROUND = `/gateway/orgs/${ORG_ID}/playground`;
 
+const CHAT_PATH = '/gateway/api/chat';
+
+// The route handler reads the whole body, then gives it to the page. Do not read the body from the
+// page's own response: the playground cancels its reader at `[DONE]`. When the last network chunk is
+// not there yet, Chromium aborts the response (net::ERR_ABORTED), and `response.finished()` never
+// settles.
 async function turn(page: Page, text: string): Promise<{ body: string; headers: string }> {
-  const answered = page.waitForResponse((response) => new URL(response.url()).pathname === '/gateway/api/chat');
+  let answer: { body: string; headers: string } | null = null;
+  const isChat = (url: URL): boolean => url.pathname === CHAT_PATH;
+  await page.route(isChat, async (route) => {
+    const response = await route.fetch();
+    const body = await response.text();
+    answer = { body, headers: JSON.stringify(response.headersArray()) };
+    await route.fulfill({ response, body });
+  });
+  const answered = page.waitForResponse((response) => isChat(new URL(response.url())));
   await page.getByLabel('Message').fill(text);
   await page.getByRole('button', { name: 'Send' }).click();
-  const response = await answered;
-  await response.finished();
-  return { body: await response.text(), headers: JSON.stringify(await response.allHeaders()) };
+  await answered;
+  await page.unroute(isChat);
+  if (answer === null) throw new Error(`no response of ${CHAT_PATH} was read`);
+  return answer;
 }
 
 test('R28: no /gateway/api/chat SSE or JSON body or header carries a token (ADR-0017, SMA-635)', async ({ page, harness }) => {

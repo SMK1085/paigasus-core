@@ -26,8 +26,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use metrics::counter;
 use paigasus_gateway_core::mcp::{
-    Class, Direction, JsonRpcError, Kind, Message, NEWEST_VERSION, Route, SUPPORTED_VERSIONS, call_request, check_version_header, classify, error_response, filter_list, parse_message,
-    parse_null_id_error, rewrite_initialize_request, rewrite_initialize_result,
+    Class, Direction, Era, HeaderSlot, JsonRpcError, Kind, LEGACY_VERSIONS, Message, NEWEST_LEGACY_VERSION, RequestEra, Route, call_request, check_legacy_meta, check_version_header, classify,
+    error_response, filter_list, parse_message, parse_null_id_error, request_era, rewrite_initialize_request, rewrite_initialize_result,
 };
 use paigasus_net_guard::redact_url;
 use paigasus_observability::names;
@@ -39,9 +39,11 @@ use uuid::Uuid;
 
 use super::decisions::{CallOutcome, HeldCall, McpCtx, McpDecisions, McpPolicy};
 use super::export::close_session_detached;
+use super::modern;
 use super::sse::{Failure, PendingCall, RelayCtx, ResultDecision, first_response, relay_stream};
 use super::streams::{StreamCounter, StreamGuard};
 use crate::adapters::http::error::GatewayError;
+use crate::adapters::mcp::client::McpParamHeaders;
 use crate::adapters::mcp::{McpClients, UpstreamRequest, UpstreamResponse};
 use crate::application::tool_policy::PolicyCache;
 use crate::domain::mcp::{Refusal, StatusOutcome, map_status};
@@ -51,6 +53,9 @@ use crate::domain::tool_policy::McpRoute;
 pub(super) const MALFORMED: &str = "malformed";
 /// The `outcome` of `gateway_mcp_messages_total` for a `tools/call` that the gateway answered with `mcp-upstream-unavailable`.
 pub(super) const UPSTREAM_UNAVAILABLE: &str = "upstream_unavailable";
+/// The `outcome` of `gateway_mcp_messages_total` for the legacy answer to a modern request (SMA-934 § 5.10).
+/// It is not `upstream_unavailable`, so the upstream alert does not count it.
+pub(super) const LEGACY_UPSTREAM: &str = "legacy_upstream";
 pub(super) const APPLICATION_JSON: &str = "application/json";
 const EVENT_STREAM: &str = "text/event-stream";
 /// The longest wait for the `DELETE` of a session that the client never gets. The client's answer
@@ -78,6 +83,45 @@ pub struct McpSettings {
     pub export_max_bytes: usize,
 }
 
+/// The settings of the MCP 2026-07-28 path, from `[mcp]` (SMA-934 § 5.17).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModernSettings {
+    /// `modern_enabled` (D13). With `false`, every request is a legacy request.
+    pub enabled: bool,
+    /// The highest `ttlMs` of a `tools/list` and a `server/discover` answer (`list_ttl_max_ms`).
+    pub list_ttl_max_ms: u64,
+}
+
+impl Default for ModernSettings {
+    fn default() -> Self {
+        ModernSettings {
+            enabled: true,
+            list_ttl_max_ms: 60_000,
+        }
+    }
+}
+
+/// The values of one client header that must be there one time only.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ClientSlot {
+    #[default]
+    Absent,
+    One(HeaderValue),
+    Duplicate,
+}
+
+impl ClientSlot {
+    /// The same slot, as the core checks read it.
+    #[must_use]
+    pub fn as_core(&self) -> HeaderSlot<'_> {
+        match self {
+            Self::Absent => HeaderSlot::Absent,
+            Self::One(value) => HeaderSlot::One(value.as_bytes()),
+            Self::Duplicate => HeaderSlot::Duplicate,
+        }
+    }
+}
+
 /// The client headers that the gateway may forward (§ 5.2.4). Every other client header stays
 /// at the gateway. `Debug` prints no credential.
 #[derive(Default)]
@@ -91,6 +135,12 @@ pub struct ClientHeaders {
     pub authorization: Option<SecretString>,
     /// The request carried `Last-Event-ID`.
     pub last_event_id: bool,
+    /// Every `MCP-Protocol-Version` value. `version` is the first one. Only the 2026-07-28 path
+    /// reads this field and the three after it (SMA-934 § 5.2).
+    pub version_slot: ClientSlot,
+    pub mcp_method: ClientSlot,
+    pub mcp_name: ClientSlot,
+    pub mcp_params: McpParamHeaders,
 }
 
 impl std::fmt::Debug for ClientHeaders {
@@ -103,6 +153,10 @@ impl std::fmt::Debug for ClientHeaders {
             .field("version", &self.version)
             .field("authorization", &self.authorization.as_ref().map(|_| format_args!("<redacted>")))
             .field("last_event_id", &self.last_event_id)
+            .field("version_slot", &self.version_slot)
+            .field("mcp_method", &self.mcp_method)
+            .field("mcp_name", &self.mcp_name)
+            .field("mcp_params", &self.mcp_params)
             .finish()
     }
 }
@@ -139,6 +193,8 @@ pub enum McpAnswer {
     TooMany { retry_after: Option<HeaderValue> },
     /// 200 `text/event-stream` with the relayed events.
     Stream { session: Option<HeaderValue>, body: McpStream },
+    /// 405 with `Allow: POST`: a `GET` or `DELETE` of MCP 2026-07-28 (SMA-934 § 5.1).
+    MethodNotAllowed,
 }
 
 impl std::fmt::Debug for McpAnswer {
@@ -155,13 +211,14 @@ impl std::fmt::Debug for McpAnswer {
             McpAnswer::Empty { status, session } => f.debug_struct("Empty").field("status", status).field("session", session).finish(),
             McpAnswer::TooMany { retry_after } => f.debug_struct("TooMany").field("retry_after", retry_after).finish(),
             McpAnswer::Stream { session, .. } => f.debug_struct("Stream").field("session", session).finish_non_exhaustive(),
+            McpAnswer::MethodNotAllowed => f.write_str("MethodNotAllowed"),
         }
     }
 }
 
 impl McpAnswer {
     /// A JSON-RPC message that the gateway wrote itself.
-    fn json_rpc(status: u16, value: &Value) -> Self {
+    pub(super) fn json_rpc(status: u16, value: &Value) -> Self {
         McpAnswer::Body {
             status,
             content_type: HeaderValue::from_static(APPLICATION_JSON),
@@ -175,9 +232,10 @@ impl McpAnswer {
 pub struct McpProxy {
     pub(super) clients: Arc<McpClients>,
     cache: Arc<PolicyCache>,
-    streams: StreamCounter,
+    pub(super) streams: StreamCounter,
     pub(super) settings: McpSettings,
-    decisions: Arc<McpDecisions>,
+    pub(super) modern: ModernSettings,
+    pub(super) decisions: Arc<McpDecisions>,
 }
 
 impl McpProxy {
@@ -190,7 +248,15 @@ impl McpProxy {
             cache,
             streams,
             settings,
+            modern: ModernSettings::default(),
         }
+    }
+
+    /// Set the settings of the MCP 2026-07-28 path. Without this call they are the defaults.
+    #[must_use]
+    pub fn with_modern(mut self, modern: ModernSettings) -> Self {
+        self.modern = modern;
+        self
     }
 
     /// The body cap of the route group.
@@ -214,7 +280,8 @@ impl McpProxy {
         }
     }
 
-    /// One `POST`: one JSON-RPC message from the client.
+    /// One `POST`: one JSON-RPC message from the client. The request selects its era (SMA-934
+    /// § 5.1); a 2026-07-28 request goes to [`McpProxy::post_modern`].
     ///
     /// # Errors
     ///
@@ -223,17 +290,28 @@ impl McpProxy {
     pub async fn post(&self, call: &McpCall, headers: ClientHeaders, body: Bytes) -> Result<McpAnswer, GatewayError> {
         let parsed = parse_message(&body);
         let is_initialize = matches!(&parsed, Ok(m) if m.kind == Kind::Request && m.method.as_deref() == Some("initialize"));
+        let version = headers.version.as_ref().and_then(|v| v.to_str().ok());
+        match request_era(is_initialize, version, self.modern.enabled) {
+            RequestEra::Modern => return self.post_modern(call, headers, body).await,
+            RequestEra::LaterUnknown => return Ok(modern::later_unknown(parsed.ok().as_ref(), version.unwrap_or_default())),
+            RequestEra::Legacy => {}
+        }
         // The version check comes before the message rules, so a client of a newer era that sends
         // its own message shape gets the envelope 400 and falls back to `initialize` (Review Focus 5).
         if !is_initialize {
             check_version(&headers)?;
         }
         let Ok(message) = parsed else {
-            count(Direction::ToServer, MALFORMED, "refused");
+            count(Era::Legacy, Direction::ToServer, MALFORMED, "refused");
             return Ok(McpAnswer::json_rpc(400, &error_response(&Value::Null, &JsonRpcError::INVALID_REQUEST)));
         };
         let id = message.id.clone().unwrap_or(Value::Null);
         let (class, route) = classify(Direction::ToServer, &message, false);
+        // D11: the original bytes go upstream, so `_meta` must not name another version.
+        if !is_initialize && let Err(e) = check_legacy_meta(&message, version) {
+            count(Era::Legacy, Direction::ToServer, class.as_str(), "refused");
+            return Ok(McpAnswer::json_rpc(400, &error_response(&id, &e)));
+        }
         // The decision facts of a `tools/list` page or of a forwarded `tools/call`, for its result.
         let mut held = None;
         // The stream slot of a `tools/call`, taken before the decision (§ 5.10).
@@ -243,7 +321,7 @@ impl McpProxy {
                 if class == Class::ToolsList {
                     held = Some(Held::List(Arc::new(self.decisions.context(call, headers.session.as_ref()).await)));
                 }
-                count(Direction::ToServer, class.as_str(), "forwarded");
+                count(Era::Legacy, Direction::ToServer, class.as_str(), "forwarded");
                 body
             }
             // `tools/call`: the decision comes before any byte goes upstream (§ 5.5.3).
@@ -251,13 +329,13 @@ impl McpProxy {
                 let request = match call_request(&message) {
                     Ok(request) => request,
                     Err(e) => {
-                        count(Direction::ToServer, class.as_str(), "answered");
+                        count(Era::Legacy, Direction::ToServer, class.as_str(), "answered");
                         return Ok(McpAnswer::json_rpc(200, &error_response(&id, &e)));
                     }
                 };
                 let ctx = self.decisions.context(call, headers.session.as_ref()).await;
                 if let Some(notice) = self.decisions.refuse_invalid_name(&ctx, &request) {
-                    count(Direction::ToServer, class.as_str(), "refused");
+                    count(Era::Legacy, Direction::ToServer, class.as_str(), "refused");
                     return Ok(McpAnswer::json_rpc(200, &notice));
                 }
                 // The slot comes before the decision, so a 429 never follows a recorded call. An
@@ -265,13 +343,13 @@ impl McpProxy {
                 call_slot = Some(self.streams.try_open(call.org, &call.principal).ok_or(GatewayError::RateLimited { retry_after_secs: 1 })?);
                 match self.decisions.decide_call(&ctx, &request).await {
                     CallOutcome::Notice(notice) => {
-                        count(Direction::ToServer, class.as_str(), "refused");
+                        count(Era::Legacy, Direction::ToServer, class.as_str(), "refused");
                         return Ok(McpAnswer::json_rpc(200, &notice));
                     }
                     // The result is held for its decision (§ 5.5.4), which links the observed
                     // result to the call event of this decision.
                     CallOutcome::Forward { pending } => {
-                        count(Direction::ToServer, class.as_str(), "forwarded");
+                        count(Era::Legacy, Direction::ToServer, class.as_str(), "forwarded");
                         held = Some(Held::Call(Arc::new(HeldCall { ctx, request, pending })));
                         body
                     }
@@ -279,25 +357,26 @@ impl McpProxy {
             }
             Route::Rewrite => match rewrite_initialize_request(&message) {
                 Ok(value) => {
-                    count(Direction::ToServer, class.as_str(), "rewritten");
+                    count(Era::Legacy, Direction::ToServer, class.as_str(), "rewritten");
                     Bytes::from(value.to_string())
                 }
                 Err(e) => {
-                    count(Direction::ToServer, class.as_str(), "answered");
+                    count(Era::Legacy, Direction::ToServer, class.as_str(), "answered");
                     return Ok(McpAnswer::json_rpc(200, &error_response(&id, &e)));
                 }
             },
             Route::AnswerMethodNotFound => {
-                count(Direction::ToServer, class.as_str(), "answered");
+                count(Era::Legacy, Direction::ToServer, class.as_str(), "answered");
                 return Ok(McpAnswer::json_rpc(200, &error_response(&id, &JsonRpcError::METHOD_NOT_FOUND)));
             }
             Route::Accept202 => {
-                count(Direction::ToServer, class.as_str(), "accepted");
+                count(Era::Legacy, Direction::ToServer, class.as_str(), "accepted");
                 return Ok(McpAnswer::Empty { status: 202, session: None });
             }
-            // The routes of a server message never come back for a client message; fail closed.
-            Route::AnswerPingToServer | Route::AnswerMethodNotFoundToServer | Route::Drop => {
-                count(Direction::ToServer, class.as_str(), "dropped");
+            // The routes of a server message, and of the modern table, never come back for a legacy client
+            // message; fail closed.
+            Route::AnswerPingToServer | Route::AnswerMethodNotFoundToServer | Route::Drop | Route::AnswerInvalidRequest | Route::EndCall => {
+                count(Era::Legacy, Direction::ToServer, class.as_str(), "dropped");
                 return Ok(McpAnswer::Empty { status: 202, session: None });
             }
         };
@@ -321,6 +400,9 @@ impl McpProxy {
             // the header of the client is not forwarded, so it cannot contradict the body.
             version: if is_initialize { None } else { headers.version.clone() },
             authorization: headers.authorization.clone(),
+            mcp_method: None,
+            mcp_name: None,
+            mcp_params: McpParamHeaders::default(),
             request_id: request_id(),
         };
         let result = async {
@@ -341,18 +423,27 @@ impl McpProxy {
         // A `tools/call` that the gateway answers with `mcp-upstream-unavailable` as an HTTP 502
         // (the other answers of it are counted where they are made: `json_answer` and the relay).
         if class == Class::ToolsCall && matches!(result, Err(GatewayError::McpUpstreamUnavailable)) {
-            count(Direction::ToClient, class.as_str(), UPSTREAM_UNAVAILABLE);
+            count(Era::Legacy, Direction::ToClient, class.as_str(), UPSTREAM_UNAVAILABLE);
         }
         result
     }
 
-    /// One `GET`: the stream that the server starts.
+    /// `true` when a `GET` or `DELETE` names MCP 2026-07-28 and the modern path is on.
+    fn is_modern(&self, headers: &ClientHeaders) -> bool {
+        let version = headers.version.as_ref().and_then(|v| v.to_str().ok());
+        request_era(false, version, self.modern.enabled) == RequestEra::Modern
+    }
+
+    /// One `GET`: the stream that the server starts. A 2026-07-28 `GET` gets 405.
     ///
     /// # Errors
     ///
     /// 400 `McpProtocolUnsupported` for `Last-Event-ID` or a missing or unsupported version, 429
     /// `RateLimited` (`Retry-After: 1`) when a stream cap is full, and the 502 errors of § 5.2.5.
     pub async fn get(&self, call: &McpCall, headers: ClientHeaders) -> Result<McpAnswer, GatewayError> {
+        if self.is_modern(&headers) {
+            return Ok(McpAnswer::MethodNotAllowed);
+        }
         if headers.last_event_id {
             return Err(GatewayError::McpProtocolUnsupported);
         }
@@ -366,6 +457,9 @@ impl McpProxy {
             session: headers.session.clone(),
             version: headers.version.clone(),
             authorization: headers.authorization.clone(),
+            mcp_method: None,
+            mcp_name: None,
+            mcp_params: McpParamHeaders::default(),
             request_id: request_id(),
         };
         let response = self.send(call, request).await?;
@@ -387,13 +481,16 @@ impl McpProxy {
         }
     }
 
-    /// One `DELETE`: the client ends its session (§ 5.4.4).
+    /// One `DELETE`: the client ends its session (§ 5.4.4). A 2026-07-28 `DELETE` gets 405.
     ///
     /// # Errors
     ///
     /// 400 `McpProtocolUnsupported` for a missing or unsupported version, and the 502 errors of
     /// § 5.2.5.
     pub async fn delete(&self, call: &McpCall, headers: ClientHeaders) -> Result<McpAnswer, GatewayError> {
+        if self.is_modern(&headers) {
+            return Ok(McpAnswer::MethodNotAllowed);
+        }
         check_version(&headers)?;
         let request = UpstreamRequest {
             method: Method::DELETE,
@@ -403,6 +500,9 @@ impl McpProxy {
             session: headers.session.clone(),
             version: headers.version.clone(),
             authorization: headers.authorization.clone(),
+            mcp_method: None,
+            mcp_name: None,
+            mcp_params: McpParamHeaders::default(),
             request_id: request_id(),
         };
         let response = self.send(call, request).await?;
@@ -412,7 +512,7 @@ impl McpProxy {
         }
     }
 
-    async fn send(&self, call: &McpCall, request: UpstreamRequest) -> Result<UpstreamResponse, GatewayError> {
+    pub(super) async fn send(&self, call: &McpCall, request: UpstreamRequest) -> Result<UpstreamResponse, GatewayError> {
         tracing::debug!(request_id = %request.request_id, method = %request.method, target_url = %redact_url(call.route.url.as_str()), "MCP upstream request");
         self.clients.send(call.org, &call.route.url, request).await.map_err(refusal_error)
     }
@@ -451,13 +551,13 @@ impl McpProxy {
                         id => id.is_some() && id.as_ref() == expected,
                     };
                 if !is_error_of_request {
-                    count(Direction::ToClient, class.as_str(), "dropped");
+                    count(Era::Legacy, Direction::ToClient, class.as_str(), "dropped");
                     return Ok(McpAnswer::Empty { status, session });
                 }
                 if let Some(held) = held
                     && let ResultDecision::Replace(notice) = self.decisions.decide_result(held, &reply).await
                 {
-                    count(Direction::ToClient, class.as_str(), "rewritten");
+                    count(Era::Legacy, Direction::ToClient, class.as_str(), "rewritten");
                     return Ok(McpAnswer::json_rpc(200, &notice));
                 }
                 Ok(McpAnswer::Body { status, content_type, body, session })
@@ -491,12 +591,12 @@ impl McpProxy {
             // A session id that the client sent and the server repeats is the client's: never close it.
             .filter(|session| sent_class == Class::Initialize && headers.session.as_ref() != Some(session))
             .map(|session| {
-                // The version of the client when it is supported, else `NEWEST_VERSION`.
+                // The version of the client when it is supported, else `NEWEST_LEGACY_VERSION`.
                 let version = headers
                     .version
                     .clone()
-                    .filter(|v| v.to_str().is_ok_and(|v| SUPPORTED_VERSIONS.contains(&v)))
-                    .unwrap_or_else(|| HeaderValue::from_static(NEWEST_VERSION));
+                    .filter(|v| v.to_str().is_ok_and(|v| LEGACY_VERSIONS.contains(&v)))
+                    .unwrap_or_else(|| HeaderValue::from_static(NEWEST_LEGACY_VERSION));
                 SessionGuard {
                     clients: Arc::clone(&self.clients),
                     org: call.org,
@@ -538,7 +638,7 @@ impl McpProxy {
         let expected = sent.id.as_ref().filter(|_| sent.kind == Kind::Request);
         if is_event_stream(content_type.as_ref()) {
             let Some(expected) = expected else {
-                count(Direction::ToClient, sent_class.as_str(), "dropped");
+                count(Era::Legacy, Direction::ToClient, sent_class.as_str(), "dropped");
                 return Ok(McpAnswer::Empty { status: 202, session });
             };
             let is_initialize = sent_class == Class::Initialize;
@@ -547,8 +647,9 @@ impl McpProxy {
             let version = if is_initialize { None } else { headers.version.clone() };
             let mut ctx = self.relay_ctx(call, headers, session.clone().or_else(|| headers.session.clone()), version, slot);
             if is_initialize {
-                // The answer is JSON to the client, so the JSON time limit bounds the read.
-                ctx.max_stream = self.clients.json_timeout();
+                // The answer is JSON to the client, so the read ends at the `json_timeout_ms`
+                // deadline of the request.
+                ctx.max_stream = response.time_left();
                 return match first_response(response.into_stream(), expected.clone(), ctx).await {
                     Some(bytes) => self.json_answer(sent_class, expected, session, None, bytes, None).await,
                     None => {
@@ -595,21 +696,21 @@ impl McpProxy {
             Err(refusal) => {
                 // § 5.5.4: a call result over the cap cannot be scanned; it gets the notice.
                 if let (Refusal::Cap, Some(Held::Call(held))) = (&refusal, &held) {
-                    count(Direction::ToClient, Class::Response.as_str(), "rewritten");
+                    count(Era::Legacy, Direction::ToClient, Class::Response.as_str(), "rewritten");
                     return Ok(McpAnswer::json_rpc(200, &self.decisions.result_failure(held, Failure::TooLarge)));
                 }
                 return Err(refusal_error(refusal));
             }
         };
         let Some(expected) = expected else {
-            count(Direction::ToClient, sent_class.as_str(), "dropped");
+            count(Era::Legacy, Direction::ToClient, sent_class.as_str(), "dropped");
             return Ok(McpAnswer::Empty { status: 202, session });
         };
         self.json_answer(sent_class, expected, session, content_type, bytes, held).await
     }
 
-    /// The context of an SSE relay on the route of `call`.
-    fn relay_ctx(&self, call: &McpCall, headers: &ClientHeaders, session: Option<HeaderValue>, version: Option<HeaderValue>, guard: Option<StreamGuard>) -> RelayCtx {
+    /// The context of an SSE relay of a legacy request on the route of `call`.
+    pub(super) fn relay_ctx(&self, call: &McpCall, headers: &ClientHeaders, session: Option<HeaderValue>, version: Option<HeaderValue>, guard: Option<StreamGuard>) -> RelayCtx {
         RelayCtx {
             clients: Arc::clone(&self.clients),
             org: call.org,
@@ -620,6 +721,7 @@ impl McpProxy {
             idle_timeout: self.settings.sse_idle_timeout,
             max_stream: self.settings.sse_max_stream,
             max_event_bytes: self.settings.max_event_bytes,
+            era: Era::Legacy,
             _guard: guard,
         }
     }
@@ -638,17 +740,17 @@ impl McpProxy {
     ) -> Result<McpAnswer, GatewayError> {
         let unavailable = || {
             if sent_class == Class::ToolsCall {
-                count(Direction::ToClient, sent_class.as_str(), UPSTREAM_UNAVAILABLE);
+                count(Era::Legacy, Direction::ToClient, sent_class.as_str(), UPSTREAM_UNAVAILABLE);
             }
             McpAnswer::json_rpc(200, &error_response(expected, &JsonRpcError::UPSTREAM_UNAVAILABLE))
         };
         let Ok(reply) = parse_message(&bytes) else {
-            count(Direction::ToClient, MALFORMED, "dropped");
+            count(Era::Legacy, Direction::ToClient, MALFORMED, "dropped");
             // § 5.4.1: a malformed answer to a call is never forwarded.
             if let Some(Held::Call(held)) = &held {
                 let answer = self.decisions.result_failure(held, Failure::Malformed);
                 if is_upstream_unavailable(&answer) {
-                    count(Direction::ToClient, sent_class.as_str(), UPSTREAM_UNAVAILABLE);
+                    count(Era::Legacy, Direction::ToClient, sent_class.as_str(), UPSTREAM_UNAVAILABLE);
                 }
                 return Ok(McpAnswer::json_rpc(200, &answer));
             }
@@ -658,14 +760,14 @@ impl McpProxy {
         // The id match is the service's job: a response with another id, or a server message that
         // is not a response, is not the answer to this request (P-4: compared as JSON values).
         if reply.kind != Kind::Response || reply.id.as_ref() != Some(expected) {
-            count(Direction::ToClient, class.as_str(), "dropped");
+            count(Era::Legacy, Direction::ToClient, class.as_str(), "dropped");
             return Ok(unavailable());
         }
         match route {
             Route::Rewrite if reply.value.get("error").is_some() => {
                 // A server error to `initialize` is not a result: it passes unchanged. A session id
                 // that came with it has no use, so the guard of `answer` ends that session.
-                count(Direction::ToClient, class.as_str(), "forwarded");
+                count(Era::Legacy, Direction::ToClient, class.as_str(), "forwarded");
                 Ok(McpAnswer::Body {
                     status: 200,
                     content_type: content_type.unwrap_or_else(|| HeaderValue::from_static(APPLICATION_JSON)),
@@ -675,7 +777,7 @@ impl McpProxy {
             }
             Route::Rewrite => match rewrite_initialize_result(&reply) {
                 Ok(value) => {
-                    count(Direction::ToClient, class.as_str(), "rewritten");
+                    count(Era::Legacy, Direction::ToClient, class.as_str(), "rewritten");
                     Ok(McpAnswer::Body {
                         status: 200,
                         content_type: HeaderValue::from_static(APPLICATION_JSON),
@@ -685,7 +787,7 @@ impl McpProxy {
                 }
                 Err(_) => {
                     // § 5.3: the server chose a version that the gateway does not support.
-                    count(Direction::ToClient, class.as_str(), "refused");
+                    count(Era::Legacy, Direction::ToClient, class.as_str(), "refused");
                     Ok(McpAnswer::json_rpc(200, &error_response(expected, &JsonRpcError::PROTOCOL_UNSUPPORTED)))
                 }
             },
@@ -694,12 +796,13 @@ impl McpProxy {
                     Some(Held::List(list)) => filtered_list(&self.decisions, &list, &reply),
                     Some(Held::Call(held)) => match self.decisions.decide_result(&held, &reply).await {
                         ResultDecision::Pass => None,
-                        ResultDecision::Replace(value) => Some(value),
+                        // The call decision never drops; both send the gateway's message.
+                        ResultDecision::Replace(value) | ResultDecision::Dropped(value) => Some(value),
                     },
                     None => None,
                 };
                 if let Some(filtered) = replaced {
-                    count(Direction::ToClient, class.as_str(), "rewritten");
+                    count(Era::Legacy, Direction::ToClient, class.as_str(), "rewritten");
                     return Ok(McpAnswer::Body {
                         status: 200,
                         content_type: HeaderValue::from_static(APPLICATION_JSON),
@@ -707,7 +810,7 @@ impl McpProxy {
                         session,
                     });
                 }
-                count(Direction::ToClient, class.as_str(), "forwarded");
+                count(Era::Legacy, Direction::ToClient, class.as_str(), "forwarded");
                 Ok(McpAnswer::Body {
                     status: 200,
                     content_type: content_type.unwrap_or_else(|| HeaderValue::from_static(APPLICATION_JSON)),
@@ -715,8 +818,13 @@ impl McpProxy {
                     session,
                 })
             }
+            // Only the modern table ends a call; a legacy answer never gets here. Fail closed.
+            Route::EndCall => {
+                count(Era::Legacy, Direction::ToClient, class.as_str(), "dropped");
+                Ok(unavailable())
+            }
             _ => {
-                count(Direction::ToClient, class.as_str(), "dropped");
+                count(Era::Legacy, Direction::ToClient, class.as_str(), "dropped");
                 Ok(unavailable())
             }
         }
@@ -830,12 +938,12 @@ pub(super) fn is_upstream_unavailable(answer: &Value) -> bool {
 }
 
 /// Add 1 to `gateway_mcp_messages_total`. No label carries a server label, a tool, an org or a principal.
-pub(super) fn count(direction: Direction, class: &'static str, outcome: &'static str) {
+pub(super) fn count(era: Era, direction: Direction, class: &'static str, outcome: &'static str) {
     let direction = match direction {
         Direction::ToServer => "to_server",
         Direction::ToClient => "to_client",
     };
-    counter!(names::GATEWAY_MCP_MESSAGES_TOTAL, "direction" => direction, "class" => class, "outcome" => outcome).increment(1);
+    counter!(names::GATEWAY_MCP_MESSAGES_TOTAL, "era" => era.as_str(), "direction" => direction, "class" => class, "outcome" => outcome).increment(1);
 }
 
 #[cfg(test)]

@@ -624,7 +624,8 @@ async fn a_lookup_writes_one_audit_row_for_a_hit_and_one_for_a_miss() {
     let actor_prn = support::provision_platform_admin(&state, &token).await;
     let actor = Prn::parse(&actor_prn).unwrap();
     let org = support::seed_org_ref(&db).await;
-    seed_user(&db, 7, "audit-target@x.io", "Target", "active").await;
+    let target = seed_user(&db, 7, "audit-target@x.io", "Target", "active").await;
+    support::seed_member(&db, &target.canonical(), &org).await;
 
     let hit = state.user_directory.lookup_for_membership(&actor, &org.canonical(), "audit-target@x.io").await.unwrap();
     assert_eq!(hit.email, "audit-target@x.io");
@@ -666,13 +667,18 @@ async fn a_lookup_matches_other_letter_case_only_when_one_user_matches() {
     let state = AppState::new(db.clone(), &support::test_config(&idp)).await.unwrap();
     let token = idp.bearer("lookup-case-admin", Some("lookup-case-admin@example.com"), "paigasus", 3600);
     let actor = Prn::parse(&support::provision_platform_admin(&state, &token).await).unwrap();
-    let org = support::seed_org_ref(&db).await.canonical();
+    let org_ref = support::seed_org_ref(&db).await;
+    let org = org_ref.canonical();
     let one = seed_user(&db, 21, "Exact@x.io", "Exact Upper", "active").await;
     let two = seed_user(&db, 22, "exact@x.io", "Exact Lower", "active").await;
     let only = seed_user(&db, 23, "Only@x.io", "Only", "active").await;
-    seed_user(&db, 24, "Pair@x.io", "Pair A", "active").await;
-    seed_user(&db, 25, "PAIR@x.io", "Pair B", "active").await;
-    seed_user(&db, 26, "Äna@x.io", "Umlaut", "active").await;
+    let pair_a = seed_user(&db, 24, "Pair@x.io", "Pair A", "active").await;
+    let pair_b = seed_user(&db, 25, "PAIR@x.io", "Pair B", "active").await;
+    let umlaut = seed_user(&db, 26, "Äna@x.io", "Umlaut", "active").await;
+    // Every user is a member of the organization, so only the email rules decide the answers.
+    for user in [&one, &two, &only, &pair_a, &pair_b, &umlaut] {
+        support::seed_member(&db, &user.canonical(), &org_ref).await;
+    }
 
     let lookup = |email: &'static str| {
         let (state, actor, org) = (state.clone(), actor.clone(), org.clone());
@@ -683,4 +689,147 @@ async fn a_lookup_matches_other_letter_case_only_when_one_user_matches() {
     assert_eq!(lookup("ONLY@x.io").await.unwrap().principal_id, only);
     assert_eq!(lookup("pair@x.io").await.unwrap_err(), TenancyError::NotFound);
     assert_eq!(lookup("äna@x.io").await.unwrap_err(), TenancyError::NotFound);
+}
+
+/// SMA-974 option B over real Postgres. The lookup answers only for a user in the organization
+/// that holds the target node. A user who is in another organization only gets the same answer as
+/// an email with no account: `NotFound`, and an audit row that holds no user PRN.
+#[tokio::test]
+async fn a_lookup_answers_only_for_a_user_of_the_organization_of_the_node() {
+    use paigasus_iam::adapters::http::AppState;
+    use paigasus_iam::application::error::TenancyError;
+    use paigasus_iam_core::{AuditFilter, AuditLog};
+
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let idp = support::start_mock_idp().await;
+    let state = AppState::new(db.clone(), &support::test_config(&idp)).await.unwrap();
+    let token = idp.bearer("lookup-org-admin", Some("lookup-org-admin@example.com"), "paigasus", 3600);
+    let actor_prn = support::provision_platform_admin(&state, &token).await;
+    let actor = Prn::parse(&actor_prn).unwrap();
+    let tree = seed_tree(&db).await;
+    let member = seed_user(&db, 31, "member@x.io", "Member", "active").await;
+    join(&db, &member, &tree.t1).await;
+    let outsider = seed_user(&db, 32, "outsider@x.io", "Outsider", "active").await;
+    join(&db, &outsider, &tree.o2).await;
+    let lookup = |node: &TenancyNodeRef, email: &'static str| {
+        let (state, actor, node) = (state.clone(), actor.clone(), node.canonical());
+        async move { state.user_directory.lookup_for_membership(&actor, &node, email).await }
+    };
+
+    // (a) A member of the organization is found from the organization, a team and a project.
+    for node in [&tree.o1, &tree.t1, &tree.t1b, &tree.p1, &tree.p1b] {
+        assert_eq!(lookup(node, "member@x.io").await.unwrap().principal_id, member, "node {}", node.canonical());
+    }
+    // (b) A user of another organization gets the answer of an unknown email, at every level.
+    for node in [&tree.o1, &tree.t1, &tree.p1] {
+        assert_eq!(lookup(node, "outsider@x.io").await.unwrap_err(), TenancyError::NotFound, "node {}", node.canonical());
+        assert_eq!(lookup(node, "nobody@x.io").await.unwrap_err(), TenancyError::NotFound, "node {}", node.canonical());
+    }
+    // The other organization still finds its own user.
+    assert_eq!(lookup(&tree.o2, "outsider@x.io").await.unwrap().principal_id, outsider);
+    assert_eq!(lookup(&tree.t2, "member@x.io").await.unwrap_err(), TenancyError::NotFound);
+
+    // (c) The audit row of the refused lookup is the row of a miss: no PRN, no name, no status.
+    let rows = paigasus_iam::adapters::persistence::PgAuditLog::new(db.clone())
+        .query(&AuditFilter {
+            actor_prn: None,
+            resource_prn: Some(tree.o1.canonical()),
+            action: Some("LookupUserForMembership".to_string()),
+            outcome: None,
+            from: None,
+            to: None,
+            cursor: None,
+            limit: 50,
+        })
+        .await
+        .unwrap();
+    let shape = |email: &str| {
+        let row = rows.iter().find(|r| r.detail["email"] == email).unwrap_or_else(|| panic!("no audit row for {email}: {rows:?}"));
+        row.detail.clone()
+    };
+    let (refused, unknown) = (shape("outsider@x.io"), shape("nobody@x.io"));
+    assert_eq!(refused["found"], false);
+    assert!(refused.get("user_prn").is_none(), "{refused}");
+    let keys = |v: &serde_json::Value| v.as_object().unwrap().keys().cloned().collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(keys(&refused), keys(&unknown));
+    let text = refused.to_string();
+    for secret in [outsider.canonical(), "Outsider".to_string()] {
+        assert!(!text.contains(&secret), "{text}");
+    }
+}
+
+/// Starts the service, a platform admin and the seeded tree for the lookup tests below.
+async fn lookup_world(name: &str) -> Option<(paigasus_iam::adapters::http::AppState, Prn, Tree, DatabaseConnection, impl Sized)> {
+    let (node, db) = support::start_migrated_postgres().await?;
+    let idp = support::start_mock_idp().await;
+    let state = paigasus_iam::adapters::http::AppState::new(db.clone(), &support::test_config(&idp)).await.unwrap();
+    let token = idp.bearer(name, Some(&format!("{name}@example.com")), "paigasus", 3600);
+    let actor = Prn::parse(&support::provision_platform_admin(&state, &token).await).unwrap();
+    let tree = seed_tree(&db).await;
+    Some((state, actor, tree, db, (node, idp)))
+}
+
+/// SMA-974 review I1. An account in another organization must not change the answer for a user of
+/// this organization. Org 1 has `anna@x.io`. Org 2 has the case variant `Anna@x.io`. A lookup from
+/// org 1 must answer as if the org 2 account did not exist.
+#[tokio::test]
+async fn an_account_of_another_organization_does_not_change_the_answer_for_a_case_variant() {
+    let Some((state, actor, tree, db, _keep)) = lookup_world("lookup-variant-admin").await else {
+        return;
+    };
+    let anna = seed_user(&db, 41, "anna@x.io", "Anna", "active").await;
+    join(&db, &anna, &tree.o1).await;
+    let other = seed_user(&db, 42, "Anna@x.io", "Anna Other", "active").await;
+    join(&db, &other, &tree.o2).await;
+    let lookup = |node: &TenancyNodeRef, email: &'static str| {
+        let (state, actor, node) = (state.clone(), actor.clone(), node.canonical());
+        async move { state.user_directory.lookup_for_membership(&actor, &node, email).await.map(|u| u.principal_id) }
+    };
+    assert_eq!(lookup(&tree.o1, "ANNA@x.io").await, Ok(anna.clone()));
+    assert_eq!(lookup(&tree.o1, "Anna@x.io").await, Ok(anna.clone()), "the exact email of an outsider is no exact match here");
+    assert_eq!(lookup(&tree.o1, "anna@x.io").await, Ok(anna));
+    // Org 2 sees its own account for the exact email, and the one key match for the other case.
+    assert_eq!(lookup(&tree.o2, "Anna@x.io").await, Ok(other.clone()));
+    assert_eq!(lookup(&tree.o2, "ANNA@x.io").await, Ok(other));
+}
+
+/// SMA-974 review M1. The rule is: a membership OR a role grant on the organization or on a node
+/// below it, whatever the status of that node. These cases pin the rule. A grant that stays after the
+/// user left the organization counts as "in the organization".
+#[tokio::test]
+async fn the_organization_rule_counts_an_archived_node_and_a_grant_left_after_a_detach() {
+    let Some((state, actor, tree, db, _keep)) = lookup_world("lookup-rule-admin").await else {
+        return;
+    };
+    support::seed_org_admin_role_row(&db).await;
+    let on_archived = seed_user(&db, 51, "archived@x.io", "On Archived", "active").await;
+    join(&db, &on_archived, &tree.t1b).await;
+    exec(&db, format!(r#"UPDATE "team" SET status = 'archived' WHERE id = '{}'"#, tree.t1b.resource_uuid())).await;
+    let grant_only = seed_user(&db, 52, "grant@x.io", "Grant Only", "active").await;
+    grant(&db, &grant_only, &tree.t1).await;
+    let nobody = seed_user(&db, 53, "none@x.io", "No Link", "active").await;
+    let _ = nobody;
+    let lookup = |email: &'static str| {
+        let (state, actor, node) = (state.clone(), actor.clone(), tree.o1.canonical());
+        async move { state.user_directory.lookup_for_membership(&actor, &node, email).await.map(|u| u.principal_id) }
+    };
+    assert_eq!(lookup("archived@x.io").await, Ok(on_archived));
+    assert_eq!(lookup("grant@x.io").await, Ok(grant_only));
+    assert_eq!(lookup("none@x.io").await, Err(paigasus_iam::application::error::TenancyError::NotFound));
+}
+
+/// SMA-974 review M3. The filter runs before any row is read. A stored row of a user in another
+/// organization that does not parse gives the answer for an unknown email, not an internal error.
+#[tokio::test]
+async fn a_corrupt_row_of_a_user_in_another_organization_is_not_found() {
+    let Some((state, actor, tree, db, _keep)) = lookup_world("lookup-corrupt-admin").await else {
+        return;
+    };
+    let bad = seed_user(&db, 61, "corrupt@x.io", "Corrupt", "active").await;
+    join(&db, &bad, &tree.o2).await;
+    exec(&db, format!(r#"UPDATE "principal" SET prn = 'not-a-prn' WHERE id = '{}'"#, bad.uuid())).await;
+    let got = state.user_directory.lookup_for_membership(&actor, &tree.o1.canonical(), "corrupt@x.io").await;
+    assert_eq!(got, Err(paigasus_iam::application::error::TenancyError::NotFound));
 }

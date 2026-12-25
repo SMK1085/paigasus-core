@@ -11,23 +11,33 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures::StreamExt;
-use secrecy::SecretString;
 use support::MockOpenAi;
+use zeroize::Zeroizing;
 
-use paigasus_gateway::adapters::openai::OpenAiClient;
-use paigasus_gateway::adapters::upstream::{Read, UpstreamResponse};
-use paigasus_gateway::config::OpenAiConfig;
+use paigasus_gateway::adapters::openai::{OpenAiClient, UpstreamRoute};
+use paigasus_gateway::adapters::upstream::{Provider, Read, UpstreamError, UpstreamResponse, build_client};
+use paigasus_gateway::application::model_routes::UpstreamKey;
 
 const REAL_KEY: &str = "sk-real-secret-server-key-9f8e7d";
 
-/// An `OpenAiClient` pointed at the mock, holding the real key.
+fn key(secret: &str) -> UpstreamKey {
+    UpstreamKey::new(Zeroizing::new(secret.to_owned()))
+}
+
+/// An `OpenAiClient` pointed at `base_url`. It holds no key: each request brings one.
+fn client_at(base_url: &str) -> OpenAiClient {
+    let http = build_client(Provider::OpenAi, None, Duration::from_secs(10), Duration::from_secs(300)).expect("client builds");
+    OpenAiClient::new(base_url, http, Duration::from_secs(30))
+}
+
+/// An `OpenAiClient` pointed at the mock.
 fn client_for(mock: &MockOpenAi) -> OpenAiClient {
-    let cfg = OpenAiConfig {
-        base_url: mock.base_url.clone(),
-        api_key: SecretString::from(REAL_KEY.to_string()),
-        extra_ca_bundle_path: None,
-    };
-    OpenAiClient::new(&cfg, Duration::from_secs(10), Duration::from_secs(30), Duration::from_secs(300)).expect("client builds")
+    client_at(&mock.base_url)
+}
+
+/// A chat completion with the real key.
+async fn chat(client: &OpenAiClient, body: Bytes, read: Read) -> Result<UpstreamResponse, UpstreamError> {
+    client.send(UpstreamRoute::ChatCompletions, &key(REAL_KEY), body, read).await
 }
 
 /// A minimal, valid-looking request body the tests forward upstream.
@@ -41,7 +51,7 @@ async fn non_stream_returns_upstream_status_and_body_verbatim() {
     let mock = MockOpenAi::spawn_json(axum::http::StatusCode::OK, canned).await;
     let client = client_for(&mock);
 
-    let resp = client.chat_completion(sample_body(), Read::Full { max_bytes: usize::MAX }).await.expect("egress succeeds");
+    let resp = chat(&client, sample_body(), Read::Full { max_bytes: usize::MAX }).await.expect("egress succeeds");
 
     match resp {
         UpstreamResponse::Full { status, body, .. } => {
@@ -60,8 +70,7 @@ async fn non_2xx_upstream_is_returned_verbatim_not_an_error() {
     let mock = MockOpenAi::spawn_json(axum::http::StatusCode::TOO_MANY_REQUESTS, envelope).await;
     let client = client_for(&mock);
 
-    let resp = client
-        .chat_completion(sample_body(), Read::Full { max_bytes: usize::MAX })
+    let resp = chat(&client, sample_body(), Read::Full { max_bytes: usize::MAX })
         .await
         .expect("a non-2xx upstream is not a send error");
 
@@ -80,7 +89,7 @@ async fn stream_yields_chunks_in_order_unbuffered() {
     let mock = MockOpenAi::spawn_sse(events.clone()).await;
     let client = client_for(&mock);
 
-    let resp = client.chat_completion(sample_body(), Read::Stream).await.expect("egress succeeds");
+    let resp = chat(&client, sample_body(), Read::Stream).await.expect("egress succeeds");
 
     let mut stream = match resp {
         UpstreamResponse::Stream { status, stream, .. } => {
@@ -115,7 +124,7 @@ async fn injects_the_real_key_and_never_forwards_caller_headers() {
     let client = client_for(&mock);
     let body = sample_body();
 
-    let _ = client.chat_completion(body.clone(), Read::Full { max_bytes: usize::MAX }).await.expect("egress succeeds");
+    let _ = chat(&client, body.clone(), Read::Full { max_bytes: usize::MAX }).await.expect("egress succeeds");
 
     let recorded = mock.recorded().expect("the mock recorded the upstream request");
 
@@ -140,7 +149,7 @@ async fn stream_path_advertises_event_stream_accept() {
     let mock = MockOpenAi::spawn_sse(vec!["x".to_string()]).await;
     let client = client_for(&mock);
 
-    let resp = client.chat_completion(sample_body(), Read::Stream).await.expect("egress succeeds");
+    let resp = chat(&client, sample_body(), Read::Stream).await.expect("egress succeeds");
     // Drain the stream so the request completes and the header is recorded.
     if let UpstreamResponse::Stream { mut stream, .. } = resp {
         while stream.next().await.is_some() {}
@@ -155,6 +164,67 @@ async fn stream_path_advertises_event_stream_accept() {
 async fn debug_render_never_contains_the_real_key() {
     let mock = MockOpenAi::spawn_json(axum::http::StatusCode::OK, "{}").await;
     let client = client_for(&mock);
+    // The client holds no key; a request that used one leaves none behind either.
+    let _ = chat(&client, sample_body(), Read::Full { max_bytes: usize::MAX }).await.expect("egress succeeds");
     let rendered = format!("{client:?}");
     assert!(!rendered.contains(REAL_KEY), "the real key must never appear in a Debug render: {rendered}");
+}
+
+#[tokio::test]
+async fn the_key_of_each_request_is_sent() {
+    // One client, two calls with two keys: each call sends its own key, never the other one.
+    let mock = MockOpenAi::spawn_json(axum::http::StatusCode::OK, "{}").await;
+    let client = client_for(&mock);
+    let mut seen = Vec::new();
+    for secret in ["sk-org-a-key-1111", "sk-org-b-key-2222"] {
+        client
+            .send(UpstreamRoute::ChatCompletions, &key(secret), sample_body(), Read::Full { max_bytes: usize::MAX })
+            .await
+            .expect("egress succeeds");
+        let recorded = mock.recorded().expect("recorded");
+        assert_eq!(recorded.headers.get_all("authorization").iter().count(), 1, "one authorization header");
+        seen.push(recorded.header("authorization").map(str::to_owned));
+    }
+    assert_eq!(seen, vec![Some("Bearer sk-org-a-key-1111".to_owned()), Some("Bearer sk-org-b-key-2222".to_owned())]);
+    assert_eq!(mock.request_count(), 2);
+}
+
+/// Every text of an error and of its source chain.
+fn error_texts(err: &UpstreamError) -> String {
+    let mut out = format!("{err} {err:?}");
+    let mut next = std::error::Error::source(err);
+    while let Some(e) = next {
+        out.push_str(&format!(" {e} {e:?}"));
+        next = e.source();
+    }
+    out
+}
+
+#[tokio::test]
+async fn a_request_error_does_not_contain_the_key() {
+    // A connection that fails: nothing listens on port 1.
+    let client = client_at("http://127.0.0.1:1");
+    for read in [Read::Full { max_bytes: usize::MAX }, Read::Stream] {
+        let err = chat(&client, sample_body(), read).await.expect_err("the connection fails");
+        let texts = error_texts(&err);
+        assert!(!texts.contains(REAL_KEY), "the key must not appear in an error: {texts}");
+    }
+    // A key that is not a valid header value: the error names the setting, never the value.
+    let bad = "sk-bad-key-\nwith-a-newline-7c6b";
+    let err = client
+        .send(UpstreamRoute::ChatCompletions, &key(bad), sample_body(), Read::Full { max_bytes: usize::MAX })
+        .await
+        .expect_err("not a header value");
+    assert!(
+        matches!(
+            err,
+            UpstreamError::InvalidHeaderValue {
+                provider: Provider::OpenAi,
+                setting: "api_key"
+            }
+        ),
+        "{err:?}"
+    );
+    let texts = error_texts(&err);
+    assert!(!texts.contains("sk-bad-key"), "{texts}");
 }

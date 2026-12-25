@@ -464,6 +464,30 @@ pub(crate) fn build_client_with_control(
     control_build_ok: impl FnOnce() -> bool,
 ) -> Result<reqwest::Client, UpstreamError> {
     let built = build_extra_ca_client_with_control(provider.ca_key(), extra_ca_bundle_path, connect_timeout, |b| b.read_timeout(read_timeout), control_build_ok);
+    attribute_provider_build(provider, extra_ca_bundle_path, built)
+}
+
+/// [`build_client`] with more builder options (SMA-986): the guarded clients of the model client
+/// pool add `no_proxy`, `https_only` and a filtering resolver. The read timeout and the other
+/// options all come from `configure`. Errors and logs are those of [`build_client`].
+///
+/// # Errors
+/// As [`build_client`].
+pub fn build_configured_client(
+    provider: Provider,
+    extra_ca_bundle_path: Option<&str>,
+    connect_timeout: Duration,
+    configure: impl Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
+) -> Result<reqwest::Client, UpstreamError> {
+    let built = build_extra_ca_client_with_control(provider.ca_key(), extra_ca_bundle_path, connect_timeout, &configure, || {
+        configure(plain_builder(connect_timeout)).build().is_ok()
+    });
+    attribute_provider_build(provider, extra_ca_bundle_path, built)
+}
+
+/// Turn the result of [`build_extra_ca_client_with_control`] into the [`UpstreamError`] of
+/// `provider`, with the load and failure logs.
+fn attribute_provider_build(provider: Provider, extra_ca_bundle_path: Option<&str>, built: Result<(reqwest::Client, usize), ExtraCaError>) -> Result<reqwest::Client, UpstreamError> {
     match built {
         Ok((client, loaded)) => {
             if let Some(path) = extra_ca_bundle_path {

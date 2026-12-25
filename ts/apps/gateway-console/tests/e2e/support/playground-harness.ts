@@ -6,6 +6,11 @@
 //                                                    |                              \--h2c--> fake IAM (gRPC)
 //                                                    \--h2c--> fake IAM (gRPC), fake IAM (HTTP service-info)
 //
+// SMA-986, SMA-1019: the fake IAM also answers the gateway's model routes from its model world. The
+// world starts with one org model `gpt-e2e` whose vendor key is GATEWAY_OPENAI_KEY. Each active key
+// is sealed to a throwaway gateway key (model-routes.ts, gateway-secrets.ts). A key and a model that
+// a test adds in the console are in the same world.
+//
 // PAIGASUS_SERVICES.gateway is the REAL gateway, so discovery reads the gateway's own descriptor.
 // No Keycloak and no container. The fake IAM is not Cedar: these rows prove the WIRING (the right
 // PRN, principal, action and bearer reach IAM, and a deny is shown), never the Cedar decision.
@@ -15,6 +20,7 @@ import { test as base } from '@playwright/test';
 import { startFakeIam, startFakeIdp, startTlsTerminator, testTls, type FakeIam, type FakeIdp } from '@paigasus/console-core/testing';
 import { parseGatewayLog, type GatewayLogLine } from './gateway-env';
 import { startGateway } from './gateway-process';
+import { writeGatewaySecrets } from './gateway-secrets';
 import { closeInOrder, freePort, serverEnv, stop, waitForHealth } from './harness';
 import { DONE, delta, startMockOpenAi, type MockOpenAi } from './mock-openai';
 import { STANDALONE_APP_DIR } from './paths';
@@ -30,6 +36,8 @@ export type PlaygroundHarness = {
   readonly mock: MockOpenAi;
   url(path: string): string;
   serverOutput(): string;
+  /** Everything the gateway wrote to stdout and stderr since it started. */
+  gatewayOutput(): string;
   gatewayLog(): readonly GatewayLogLine[];
   useWorld(options?: Pick<WorldOptions, 'overrides' | 'allow' | 'orgCreator'>): void;
 };
@@ -38,14 +46,17 @@ async function startStack(): Promise<{ harness: PlaygroundHarness; close: () => 
   const tls = testTls();
   const started: (() => Promise<void>)[] = [];
   try {
+    const secrets = writeGatewaySecrets();
+    started.unshift(() => Promise.resolve(secrets.remove()));
+    const world = (options: Pick<WorldOptions, 'overrides' | 'allow' | 'orgCreator'> = {}) => worldHandlers({ ...options, seedModels: true, gatewayPublicKey: secrets.publicKey });
     const idp = await startFakeIdp({ cert: tls });
     started.unshift(() => idp.close());
-    const iam = await startFakeIam({ handlers: worldHandlers() });
+    const iam = await startFakeIam({ handlers: world() });
     started.unshift(() => iam.close());
     iam.setServiceInfo(DEFAULT_IAM_DESCRIPTOR);
     const mock = await startMockOpenAi();
     started.unshift(() => mock.close());
-    const gateway = await startGateway({ iamGrpcUrl: iam.grpcUrl, openAiUrl: mock.url });
+    const gateway = await startGateway({ iamGrpcUrl: iam.grpcUrl, openAiUrl: mock.url, modelKeyFile: secrets.modelKeyFile, serviceCredentialFile: secrets.serviceCredentialFile });
     started.unshift(() => gateway.close());
 
     let output = '';
@@ -95,9 +106,10 @@ async function startStack(): Promise<{ harness: PlaygroundHarness; close: () => 
           mock,
           url: (fullPath) => `${terminator.origin}${fullPath}`,
           serverOutput: () => output,
+          gatewayOutput: () => gateway.output(),
           gatewayLog: () => parseGatewayLog(gateway.output()),
           useWorld: (options = {}) => {
-            iam.setHandlers(worldHandlers(options));
+            iam.setHandlers(world(options));
             iam.setServiceInfo(DEFAULT_IAM_DESCRIPTOR);
             mock.setMode({ kind: 'complete', body: `${delta('ok')}${DONE}` });
           },

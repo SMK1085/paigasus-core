@@ -126,9 +126,10 @@ impl PermissionsStack {
     }
 
     /// Writes the key files into `dir` and returns the TOML of `[iam]`, `[nats]` and
-    /// `[permissions]`, and of `[gateway]` with one model when `with_gateway` is true. A test that
-    /// has its own `[gateway]` passes false. The `[iam]` address is a placeholder: a test that
-    /// uses a fake IAM sets `AGENT_HOST_IAM__GRPC_ADDR`, which replaces it.
+    /// `[permissions]`, and of `[gateway]` when `with_gateway` is true. The models come from the
+    /// live catalog: the fake IAM of the test lists them (SMA-986). A test that has its own
+    /// `[gateway]` passes false. The `[iam]` address is a placeholder: a test that uses a fake IAM
+    /// sets `AGENT_HOST_IAM__GRPC_ADDR`, which replaces it.
     pub fn toml(&self, dir: &Path, with_gateway: bool) -> String {
         let file = |name: &str, text: &str| {
             let path = dir.join(name);
@@ -147,11 +148,7 @@ impl PermissionsStack {
         );
         if with_gateway {
             let gateway_key = file("gateway.key", "sk-gw-test-0123456789abcdef");
-            out.push_str(&format!(
-                "[gateway]\nbase_url = \"http://{screen}\"\napi_key_file = \"{gateway_key}\"\n\n\
-                 [[models]]\nname = \"claude\"\nprovider = \"anthropic\"\nmodel = \"claude-sonnet-5-5\"\nmax_output_tokens = 16000\ncontext_window_tokens = 200000\n\n",
-                screen = self.screen_addr,
-            ));
+            out.push_str(&format!("[gateway]\nbase_url = \"http://{screen}\"\napi_key_file = \"{gateway_key}\"\n\n", screen = self.screen_addr));
         }
         out
     }

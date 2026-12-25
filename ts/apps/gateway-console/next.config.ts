@@ -17,5 +17,7 @@ export default createNextConfig({
   // forbidden() and (console)/forbidden.tsx give the 403 view a real HTTP 403 (spec § 7.3).
   // EXPERIMENTAL in Next 16.3.4: the e2e tier asserts the 403 status, so an upgrade that changes
   // the flag fails CI instead of silently rendering the view with status 200.
-  extend: { experimental: { authInterrupts: true } },
+  // logging.serverFunctions is true by default in Next 16.5. Then `next dev` prints the arguments of each
+  // Server Action, and the clear vendor key is one of them (SMA-1019 spec § 5.3).
+  extend: { experimental: { authInterrupts: true }, logging: { serverFunctions: false } },
 });

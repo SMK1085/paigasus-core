@@ -468,6 +468,14 @@ async fn boot_deferred(
     }
     let mut state = state.with_tool_policies(compiler.map(|c| Arc::new(c) as Arc<dyn paigasus_iam_core::tool_policy::PolicyCompiler>), &config.tool_policies);
 
+    // SMA-986: the model registry. `iam.models` is on only with a recipient public key file.
+    state = state.with_models(&config.model_credentials, &config.models);
+    if config.model_credentials.recipient_public_key_file.is_some() {
+        tracing::info!("models: enabled");
+    } else {
+        tracing::warn!("models: disabled; model_credentials.recipient_public_key_file is not set");
+    }
+
     // SMA-781: the re-compile job. The RPC run gets the shutdown watch as its stop, so that a
     // runtime shutdown ends it between two sets, not in the middle of a set (F16). The boot run
     // starts below, after `slot.install`.

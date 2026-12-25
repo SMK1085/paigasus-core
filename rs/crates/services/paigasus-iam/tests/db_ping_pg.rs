@@ -171,7 +171,7 @@ async fn a_closed_kept_connection_is_replaced_in_the_same_ping() {
         .query_one_raw(Statement::from_string(
             db.get_database_backend(),
             "SELECT count(pg_terminate_backend(pid)) AS n FROM pg_stat_activity \
-             WHERE pid <> pg_backend_pid() AND backend_type = 'client backend'",
+             WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_type = 'client backend'",
         ))
         .await
         .unwrap()

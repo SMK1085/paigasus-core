@@ -41,8 +41,18 @@
 //! `lookup_for_membership` finds one user by email for a member picker (spec 5.3, 6). An exact match
 //! wins. Else one match in other ASCII letter case is returned, and two or more are `NotFound`. Its order:
 //! parse the node PRN (syntax only), load the node and check `AttachMembership` on the STORED PRN,
-//! parse the email, read the user, write one audit record in its own unit of work, return. A hit
-//! and a miss both write one record. A call that stops before the user read writes none. If the
+//! parse the email, read the user with ONE query that sees only users of the organization of the
+//! node (a membership or a role grant on the organization or below it, on any node, archived or not;
+//! SMA-974, option B), write one audit record in its own unit of work, return. The choice between the
+//! exact email and the one match in other letter case sees only those users, so an account of another
+//! organization cannot change the answer. A user of another organization is a miss: the same
+//! `NotFound` and the same audit shape without `user_prn`. A platform admin gets no global lookup: the
+//! org limit applies to every caller.
+//!
+//! Timing: a miss and a user of another organization run the same statement. The statement joins no
+//! other row for a user outside the organization, but it still looks up the email and tests the
+//! organization scope for that row. So a small difference in database time remains. It is not removed.
+//! A hit and a miss both write one record. A call that stops before the user read writes none. If the
 //! audit write fails, the call fails with `AuditStoreUnavailable` and returns no user. The audit
 //! `detail` holds the email, which is personal data. No log line of this service contains it.
 //!
@@ -58,7 +68,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use paigasus_iam_core::authz::model::root_prn;
 use paigasus_iam_core::{
-    Action, AuditEntry, AuditLog, AuditOutcome, Clock, IdGenerator, IdentityLinkStore, RepositoryError, TenancyNodeRef, UnitOfWork, UserBatchQuery, UserDirectory, UserSearchQuery, UserSortKey,
+    Action, AuditEntry, AuditLog, AuditOutcome, Clock, IdGenerator, OrganizationId, RepositoryError, TenancyNodeRef, UnitOfWork, UserBatchQuery, UserDirectory, UserSearchQuery, UserSortKey,
     UserSummary,
 };
 use paigasus_kernel::Prn;
@@ -77,7 +87,6 @@ pub struct UserDirectoryDeps {
     pub authorize: Authorize,
     pub nodes: TenancyNodes,
     pub directory: Arc<dyn UserDirectory>,
-    pub links: Arc<dyn IdentityLinkStore>,
     pub uow: Arc<dyn UnitOfWork>,
     pub audit: Arc<dyn AuditLog>,
     pub ids: Arc<dyn IdGenerator>,
@@ -89,7 +98,6 @@ pub struct UserDirectoryService {
     authorize: Authorize,
     nodes: TenancyNodes,
     directory: Arc<dyn UserDirectory>,
-    links: Arc<dyn IdentityLinkStore>,
     uow: Arc<dyn UnitOfWork>,
     audit: Arc<dyn AuditLog>,
     ids: Arc<dyn IdGenerator>,
@@ -139,7 +147,6 @@ impl UserDirectoryService {
             authorize: deps.authorize,
             nodes: deps.nodes,
             directory: deps.directory,
-            links: deps.links,
             uow: deps.uow,
             audit: deps.audit,
             ids: deps.ids,
@@ -238,10 +245,10 @@ impl UserDirectoryService {
             .resolve_and_authorize(&self.authorize, actor, Action::AttachMembership, &claimed, LOOKUP_AUDIT_ACTION)
             .await?;
         let email = parse_email(email)?;
-        let found = self.find_by_exact_or_key(&email).await?;
+        let found = self.find_in_org(&email, &stored).await?;
         let mut detail = serde_json::json!({ "email": email.as_str(), "found": found.is_some() });
         if let Some(view) = &found {
-            detail["user_prn"] = serde_json::Value::String(view.user.principal_id.canonical());
+            detail["user_prn"] = serde_json::Value::String(view.principal_id.canonical());
         }
         let entry = AuditEntry {
             id: self.ids.new_audit_id(),
@@ -260,24 +267,26 @@ impl UserDirectoryService {
             tracing::error!(error = %e, action = LOOKUP_AUDIT_ACTION, "the lookup audit write failed; no user is returned");
             TenancyError::AuditStoreUnavailable
         })?;
-        let view = found.ok_or(TenancyError::NotFound)?;
-        Ok(UserSummary {
-            principal_id: view.user.principal_id,
-            email: view.user.email.as_str().to_string(),
-            display_name: view.user.display_name,
-            status: view.status,
-        })
+        found.ok_or(TenancyError::NotFound)
     }
 
-    /// The user with exactly this email. Without one, the user whose lower-case key matches, when
-    /// exactly one does (SMA-930). Two or more matches in other letter case give `None`, so the
-    /// lookup never picks one of them.
-    async fn find_by_exact_or_key(&self, email: &paigasus_iam_core::Email) -> Result<Option<paigasus_iam_core::UserWithIdentities>, RepositoryError> {
-        if let Some(exact) = self.links.find_user_by_email(email).await? {
-            return Ok(Some(exact));
-        }
-        let mut matches = self.links.find_users_by_email_key(&email.match_key(), 2).await?;
-        Ok(if matches.len() == 1 { matches.pop() } else { None })
+    /// The user for this email among the users of the organization that holds `node`, or `None`.
+    /// One query reads only users of that organization, so a user of another organization is never
+    /// read, and cannot change the choice (SMA-974). The exact email comes first. Without one, the
+    /// user whose lower-case key matches, when exactly one does (SMA-930). Two or more matches in
+    /// other letter case give `None`, so the lookup never picks one of them.
+    async fn find_in_org(&self, email: &paigasus_iam_core::Email, node: &TenancyNodeRef) -> Result<Option<UserSummary>, RepositoryError> {
+        let org = match node {
+            TenancyNodeRef::Organization(org) => org.clone(),
+            TenancyNodeRef::Team(team) => OrganizationId::from_uuid(team.org_uuid()),
+            TenancyNodeRef::Project(project) => OrganizationId::from_uuid(project.org_uuid()),
+        };
+        let mut rows = self.directory.find_for_lookup(&org, email.as_str(), &email.match_key()).await?;
+        Ok(match rows.as_slice() {
+            [first, ..] if first.email == email.as_str() => Some(rows.swap_remove(0)),
+            [_] => rows.pop(),
+            _ => None,
+        })
     }
 
     /// Writes one audit entry in its own unit of work.
@@ -292,7 +301,7 @@ impl UserDirectoryService {
 mod tests {
     use super::*;
     use crate::application::fakes::{
-        FailingRecord, FakeAuditLog, FakeAuthorizer, FakeUnitOfWork, FixedClock, InMemoryIdentityLinks, InMemoryUserDirectory, SeqIds, seed_org, seed_project, seed_team, tenancy_nodes, test_stamp,
+        FailingRecord, FakeAuditLog, FakeAuthorizer, FakeUnitOfWork, FixedClock, InMemoryUserDirectory, SeqIds, seed_org, seed_project, seed_team, tenancy_nodes, test_stamp,
     };
     use chrono::{TimeZone, Utc};
     use paigasus_iam_core::{AuditLog, Email, GrantScope, Membership, OrganizationId, PrincipalId, PrincipalStatus, ProjectId, RoleGrant, TeamId, User};
@@ -318,7 +327,6 @@ mod tests {
         svc: UserDirectoryService,
         authz: FakeAuthorizer,
         dir: InMemoryUserDirectory,
-        links: InMemoryIdentityLinks,
         audit: FakeAuditLog,
         uow: FakeUnitOfWork,
         tree: Tree,
@@ -338,7 +346,6 @@ mod tests {
         let o2 = seed_org(&store, 200);
         let t2 = seed_team(&store, &o2, 201);
         let authz = FakeAuthorizer::default();
-        let links = InMemoryIdentityLinks::default();
         let audit = FakeAuditLog::default();
         let uow = FakeUnitOfWork::default();
         let clock = FixedClock::default();
@@ -347,7 +354,6 @@ mod tests {
             authorize: Authorize::new(Arc::new(authz.clone())),
             nodes: tenancy_nodes(&store),
             directory: Arc::new(dir.clone()),
-            links: Arc::new(links.clone()),
             uow: Arc::new(uow.clone()),
             audit: audit_port.unwrap_or_else(|| Arc::new(audit.clone()) as Arc<dyn AuditLog>),
             ids: Arc::new(SeqIds::default()),
@@ -357,7 +363,6 @@ mod tests {
             svc,
             authz,
             dir,
-            links,
             audit,
             uow,
             tree: Tree { o1, o2, t1, p1, t2 },
@@ -744,7 +749,10 @@ mod tests {
 
     fn lookup_user(f: &Fixture, n: u128, email: &str) {
         let now = Utc.timestamp_opt(0, 0).unwrap();
-        f.links.seed_user(User::new(pid(n), Email::parse(email).unwrap(), "Anna".to_string(), None, None, now, now));
+        let user = User::new(pid(n), Email::parse(email).unwrap(), "Anna".to_string(), None, None, now, now);
+        f.dir.seed_user(user.clone(), PrincipalStatus::Active);
+        // The user is a member of O1, the organization of the lookup node, unless a test says otherwise.
+        f.member(n, TenancyNodeRef::Organization(f.tree.o1.clone()));
     }
 
     fn allow_attach(f: &Fixture) {
@@ -762,7 +770,7 @@ mod tests {
         let err = f.svc.lookup_for_membership(&actor(), &o1(&f), "anna@x.io").await.unwrap_err();
         assert_eq!(err, TenancyError::Forbidden);
         assert_eq!(f.authz.checks(), vec![(Action::AttachMembership, o1(&f))]);
-        assert_eq!(f.links.calls(), 0);
+        assert_eq!(f.dir.lookup_calls(), 0);
         assert!(f.audit.0.lock().unwrap().is_empty());
     }
 
@@ -794,6 +802,58 @@ mod tests {
         assert!(e.determining_policies.is_empty());
         assert_eq!(e.detail, serde_json::json!({"email": "anna@x.io", "found": true, "user_prn": pid(10).canonical()}));
         assert_eq!(f.uow.commits(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_user_of_another_organization_is_not_found_and_leaves_no_user_prn() {
+        let f = fixture();
+        allow_attach(&f);
+        let now = Utc.timestamp_opt(0, 0).unwrap();
+        let user = User::new(pid(10), Email::parse("anna@x.io").unwrap(), "Anna".to_string(), None, None, now, now);
+        f.dir.seed_user(user.clone(), PrincipalStatus::Active);
+        f.member(10, TenancyNodeRef::Organization(f.tree.o2.clone()));
+        assert_eq!(f.svc.lookup_for_membership(&actor(), &o1(&f), "anna@x.io").await.unwrap_err(), TenancyError::NotFound);
+        assert_eq!(f.svc.lookup_for_membership(&actor(), &o1(&f), "nobody@x.io").await.unwrap_err(), TenancyError::NotFound);
+        let entries = f.audit.0.lock().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].detail, serde_json::json!({"email": "anna@x.io", "found": false}));
+        assert_eq!(entries[1].detail, serde_json::json!({"email": "nobody@x.io", "found": false}));
+    }
+
+    fn seed_plain_user(f: &Fixture, n: u128, email: &str) {
+        let now = Utc.timestamp_opt(0, 0).unwrap();
+        f.dir
+            .seed_user(User::new(pid(n), Email::parse(email).unwrap(), "Anna".to_string(), None, None, now, now), PrincipalStatus::Active);
+    }
+
+    #[tokio::test]
+    async fn a_user_with_no_membership_anywhere_is_not_found() {
+        let f = fixture();
+        allow_attach(&f);
+        seed_plain_user(&f, 10, "anna@x.io");
+        assert_eq!(f.svc.lookup_for_membership(&actor(), &o1(&f), "anna@x.io").await.unwrap_err(), TenancyError::NotFound);
+    }
+
+    #[tokio::test]
+    async fn an_account_of_another_organization_does_not_change_the_answer_for_a_case_variant() {
+        let f = fixture();
+        allow_attach(&f);
+        lookup_user(&f, 10, "anna@x.io");
+        seed_plain_user(&f, 11, "Anna@x.io");
+        f.member(11, TenancyNodeRef::Organization(f.tree.o2.clone()));
+        for email in ["ANNA@x.io", "Anna@x.io", "anna@x.io"] {
+            assert_eq!(f.svc.lookup_for_membership(&actor(), &o1(&f), email).await.unwrap().principal_id, pid(10), "{email}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_member_of_the_organization_is_found_from_a_team_and_a_project() {
+        let f = fixture();
+        lookup_user(&f, 10, "anna@x.io");
+        for node in [f.tree.t1.prn().canonical(), f.tree.p1.prn().canonical()] {
+            f.authz.allow(Action::AttachMembership, &Prn::parse(&node).unwrap());
+            assert_eq!(f.svc.lookup_for_membership(&actor(), &node, "anna@x.io").await.unwrap().principal_id, pid(10));
+        }
     }
 
     #[tokio::test]
@@ -859,7 +919,7 @@ mod tests {
         let err = f.svc.lookup_for_membership(&actor(), &unknown.prn().canonical(), "anna@x.io").await.unwrap_err();
         assert_eq!(err, TenancyError::NotFound);
         assert!(f.audit.0.lock().unwrap().is_empty());
-        assert_eq!(f.links.calls(), 0);
+        assert_eq!(f.dir.lookup_calls(), 0);
     }
 
     #[tokio::test]

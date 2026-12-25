@@ -116,8 +116,7 @@ class Capability(betterproto2.Enum):
     IAM_INVITATIONS = 10
     """
     "iam.invitations" — an admin can invite a person by email before the first login
-    (InvitationService, SMA-930). Present when at least one configured issuer can accept
-    invites. Absent otherwise.
+    (InvitationService, SMA-930). Always present.
     """
 
     AGENTS_OPERATIONS = 11
@@ -139,6 +138,36 @@ class Capability(betterproto2.Enum):
     is Postgres.
     """
 
+    AGENTS_TIMERS = 14
+    """
+    "agents.timers" — the agent host lists, pauses, resumes and cancels the timers of an inbox
+    through OperatorService.
+    """
+
+    IAM_INVITATION_LINKS = 15
+    """
+    "iam.invitation.links" — an invite has a link, and the accept page can preview and accept it
+    (SMA-974). Always present.
+    """
+
+    IAM_MODELS = 16
+    """
+    "iam.models" — IAM serves ModelService: an owner scope can store vendor keys and models, and
+    grant models to teams and projects (SMA-986).
+    """
+
+    AGENTS_AUTHORING = 17
+    """
+    "agents.authoring" — the agent host serves AgentService.GetAgentOptions, which gives the
+    models, tools and egress domains of a new agent (SMA-1001). Present when the gRPC listener is
+    served.
+    """
+
+    GATEWAY_CREDENTIAL_TEST = 18
+    """
+    "gateway.credential.test" — the gateway can test a stored vendor key.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -156,6 +185,11 @@ class Capability(betterproto2.Enum):
             11: "CAPABILITY_AGENTS_OPERATIONS",
             12: "CAPABILITY_AGENTS_APPROVALS",
             13: "CAPABILITY_AGENTS_MEMORY",
+            14: "CAPABILITY_AGENTS_TIMERS",
+            15: "CAPABILITY_IAM_INVITATION_LINKS",
+            16: "CAPABILITY_IAM_MODELS",
+            17: "CAPABILITY_AGENTS_AUTHORING",
+            18: "CAPABILITY_GATEWAY_CREDENTIAL_TEST",
         }
 
     @classmethod
@@ -175,6 +209,11 @@ class Capability(betterproto2.Enum):
             "CAPABILITY_AGENTS_OPERATIONS": 11,
             "CAPABILITY_AGENTS_APPROVALS": 12,
             "CAPABILITY_AGENTS_MEMORY": 13,
+            "CAPABILITY_AGENTS_TIMERS": 14,
+            "CAPABILITY_IAM_INVITATION_LINKS": 15,
+            "CAPABILITY_IAM_MODELS": 16,
+            "CAPABILITY_AGENTS_AUTHORING": 17,
+            "CAPABILITY_GATEWAY_CREDENTIAL_TEST": 18,
         }
 
 
@@ -751,6 +790,113 @@ class ErrorReason(betterproto2.Enum):
     not about the caller. gRPC FAILED_PRECONDITION, HTTP 409.
     """
 
+    INVITATION_INVALID = 79
+    """
+    "invitation-invalid" — the link token does not name a live invite. One answer for an unknown,
+    a wrong and a cancelled token. gRPC NOT_FOUND, HTTP 404 (SMA-974).
+    """
+
+    INVITATION_EXPIRED = 80
+    """
+    "invitation-expired" — the invite exists and its time to live has passed. gRPC
+    FAILED_PRECONDITION, HTTP 410 (SMA-974).
+    """
+
+    INVITATION_EMAIL_MISMATCH = 81
+    """
+    "invitation-email-mismatch" — the email of the signed-in user is not the email of the invite.
+    gRPC PERMISSION_DENIED, HTTP 403 (SMA-974).
+    """
+
+    INVITATION_EMAIL_NOT_VERIFIED = 82
+    """
+    "invitation-email-not-verified" — the provider says that the email of the signed-in user is
+    not verified (email_verified is false). A token with no email_verified claim is accepted. gRPC PERMISSION_DENIED, HTTP 403 (SMA-974).
+    """
+
+    INVITATION_NODE_ARCHIVED = 83
+    """
+    "invitation-node-archived" — the node of the invite, or a parent of it, is archived. gRPC
+    FAILED_PRECONDITION, HTTP 409 (SMA-974).
+    """
+
+    INVITATION_INVITER_NOT_PERMITTED = 84
+    """
+    "invitation-inviter-not-permitted" — the inviter no longer has the permissions to invite. gRPC
+    PERMISSION_DENIED, HTTP 403 (SMA-974).
+    """
+
+    INVITATION_ORG_MEMBERSHIP_REQUIRED = 85
+    """
+    "invitation-org-membership-required" — a team or project invite needs an organization
+    membership first. gRPC PERMISSION_DENIED, HTTP 403 (SMA-974).
+    """
+
+    MODEL_NAME_INVALID = 86
+    """
+    "model-name-invalid" — the name of a model or a vendor key breaks the name rules, or is the reserved name `scripted`. gRPC INVALID_ARGUMENT, HTTP 400.
+    """
+
+    MODEL_LIMIT_EXCEEDED = 87
+    """
+    "model-limit-exceeded" — the owner scope already holds the maximum number of models. gRPC FAILED_PRECONDITION, HTTP 409.
+    """
+
+    MODEL_CREDENTIAL_LIMIT_EXCEEDED = 88
+    """
+    "model-credential-limit-exceeded" — the owner scope already holds the maximum number of vendor keys. gRPC FAILED_PRECONDITION, HTTP 409.
+    """
+
+    MODEL_DUPLICATE_NAME = 89
+    """
+    "model-duplicate-name" — a name that differs only in letter case from an existing name is a duplicate. gRPC ALREADY_EXISTS, HTTP 409.
+    """
+
+    MODEL_CREDENTIAL_IN_USE = 90
+    """
+    "model-credential-in-use" — a model still uses the vendor key, so the delete is refused. gRPC FAILED_PRECONDITION, HTTP 409.
+    """
+
+    MODEL_CREDENTIAL_NOT_FOUND = 91
+    """
+    "model-credential-not-found" — the vendor key does not exist in the scope. gRPC NOT_FOUND, HTTP 404.
+    """
+
+    MODEL_BASE_URL_INVALID = 92
+    """
+    "model-base-url-invalid" — the base URL of a vendor key breaks the URL rules. gRPC INVALID_ARGUMENT, HTTP 400.
+    """
+
+    MODEL_CREDENTIAL_SOURCE_UNSUPPORTED = 93
+    """
+    "model-credential-source-unsupported" — the secret source is not supported. Only a sealed value is supported. gRPC INVALID_ARGUMENT, HTTP 400.
+    """
+
+    MODEL_SECRET_TOO_LARGE = 94
+    """
+    "model-secret-too-large" — the secret is longer than 8192 bytes. gRPC INVALID_ARGUMENT, HTTP 400.
+    """
+
+    MODEL_GRANT_INVALID = 95
+    """
+    "model-grant-invalid" — the grantee of a model grant is not valid for the model. gRPC INVALID_ARGUMENT, HTTP 400.
+    """
+
+    MODEL_GRANT_LIMIT_EXCEEDED = 96
+    """
+    "model-grant-limit-exceeded" — the organization already holds the maximum number of model grants. gRPC FAILED_PRECONDITION, HTTP 409.
+    """
+
+    MODEL_CREDENTIAL_SCOPE_MISMATCH = 97
+    """
+    "model-credential-scope-mismatch" — the vendor key is not in the scope of the model. gRPC INVALID_ARGUMENT, HTTP 400.
+    """
+
+    MODEL_FIELD_INVALID = 98
+    """
+    "model-field-invalid" — a field of a model or a vendor key is not valid. Metadata `field` names the field. gRPC INVALID_ARGUMENT, HTTP 400.
+    """
+
     MISSING_AUTHORIZATION = 300
     """
     ---- Gateway (300-599) ---------------------------------------------------
@@ -918,6 +1064,46 @@ class ErrorReason(betterproto2.Enum):
     MCP_PROTOCOL_UNSUPPORTED = 329
     """
     "mcp-protocol-unsupported" — the MCP request uses a protocol version or an era that the gateway does not support (SMA-756). HTTP 400.
+    """
+
+    MODEL_SCOPE_INVALID = 330
+    """
+    "model-scope-invalid" — the model route names a scope that the caller cannot use. HTTP 403.
+    """
+
+    MODEL_NOT_CONFIGURED = 331
+    """
+    "model-not-configured" — no model with this name exists for the caller. HTTP 404.
+    """
+
+    MODEL_PROTOCOL_MISMATCH = 332
+    """
+    "model-protocol-mismatch" — the protocol of the request does not match the provider of the model. HTTP 400.
+    """
+
+    MODEL_CREDENTIAL_DISABLED = 333
+    """
+    "model-credential-disabled" — the vendor key of the model is disabled. HTTP 403.
+    """
+
+    MODEL_CREDENTIAL_UNAVAILABLE = 334
+    """
+    "model-credential-unavailable" — the gateway cannot use the vendor key of the model. HTTP 503.
+    """
+
+    MODEL_CREDENTIAL_TEST_NOT_FOUND = 335
+    """
+    "model-credential-test-not-found" — the vendor key does not exist in the scope of the test. HTTP 404.
+    """
+
+    MODEL_CREDENTIAL_TEST_CALLER_UNSUPPORTED = 336
+    """
+    "model-credential-test-caller-unsupported" — only a signed-in person with a Bearer token can test a vendor key. HTTP 401 for DPoP, 403 for an API key.
+    """
+
+    MCP_CAPABILITY_REMOVED = 337
+    """
+    "mcp-capability-removed" — in `error.data.reason` of a JSON-RPC `-32021` that the MCP gateway passes on; the gateway removes every client capability (SMA-934). No HTTP status of its own.
     """
 
     INTERNAL = 900
@@ -1186,6 +1372,30 @@ class ErrorReason(betterproto2.Enum):
     Metadata `limit`: `file-bytes`, `store-bytes` or `store-files`. The path is never in it.
     """
 
+    TIMER_NOT_ACTIVE = 936
+    """
+    In the shared range (900-999). Emitted by the agent host.
+    "timer-not-active" — the timer is not in a status that allows this change. HTTP 409, gRPC
+    FAILED_PRECONDITION. No metadata. Not retryable.
+    """
+
+    MODEL_REGISTRY_UNAVAILABLE = 937
+    """
+    "model-registry-unavailable" — the model registry cannot answer. Emitted by the gateway and the agent host. HTTP 503, gRPC UNAVAILABLE.
+    """
+
+    MODEL_PROVIDER_UNSUPPORTED = 938
+    """
+    "model-provider-unsupported" — the agent host does not support the provider of the model. HTTP 400, gRPC INVALID_ARGUMENT.
+    """
+
+    MODEL_API_UNSUPPORTED = 939
+    """
+    "model-api-unsupported" — the model does not support the OpenAI API of this call. Emitted by the
+    gateway and the agent host. HTTP 400, gRPC INVALID_ARGUMENT. Metadata: model, api_support. Only
+    the agent host sends the metadata. The gateway's envelope has no metadata. Not retryable.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -1268,6 +1478,26 @@ class ErrorReason(betterproto2.Enum):
             76: "ERROR_REASON_USER_ALREADY_EXISTS",
             77: "ERROR_REASON_INVITATION_ALREADY_EXISTS",
             78: "ERROR_REASON_INVITATIONS_UNAVAILABLE",
+            79: "ERROR_REASON_INVITATION_INVALID",
+            80: "ERROR_REASON_INVITATION_EXPIRED",
+            81: "ERROR_REASON_INVITATION_EMAIL_MISMATCH",
+            82: "ERROR_REASON_INVITATION_EMAIL_NOT_VERIFIED",
+            83: "ERROR_REASON_INVITATION_NODE_ARCHIVED",
+            84: "ERROR_REASON_INVITATION_INVITER_NOT_PERMITTED",
+            85: "ERROR_REASON_INVITATION_ORG_MEMBERSHIP_REQUIRED",
+            86: "ERROR_REASON_MODEL_NAME_INVALID",
+            87: "ERROR_REASON_MODEL_LIMIT_EXCEEDED",
+            88: "ERROR_REASON_MODEL_CREDENTIAL_LIMIT_EXCEEDED",
+            89: "ERROR_REASON_MODEL_DUPLICATE_NAME",
+            90: "ERROR_REASON_MODEL_CREDENTIAL_IN_USE",
+            91: "ERROR_REASON_MODEL_CREDENTIAL_NOT_FOUND",
+            92: "ERROR_REASON_MODEL_BASE_URL_INVALID",
+            93: "ERROR_REASON_MODEL_CREDENTIAL_SOURCE_UNSUPPORTED",
+            94: "ERROR_REASON_MODEL_SECRET_TOO_LARGE",
+            95: "ERROR_REASON_MODEL_GRANT_INVALID",
+            96: "ERROR_REASON_MODEL_GRANT_LIMIT_EXCEEDED",
+            97: "ERROR_REASON_MODEL_CREDENTIAL_SCOPE_MISMATCH",
+            98: "ERROR_REASON_MODEL_FIELD_INVALID",
             300: "ERROR_REASON_MISSING_AUTHORIZATION",
             301: "ERROR_REASON_INVALID_API_KEY",
             302: "ERROR_REASON_INSUFFICIENT_PERMISSIONS",
@@ -1298,6 +1528,14 @@ class ErrorReason(betterproto2.Enum):
             327: "ERROR_REASON_MCP_UPSTREAM_UNAVAILABLE",
             328: "ERROR_REASON_MCP_UPSTREAM_UNAUTHORIZED",
             329: "ERROR_REASON_MCP_PROTOCOL_UNSUPPORTED",
+            330: "ERROR_REASON_MODEL_SCOPE_INVALID",
+            331: "ERROR_REASON_MODEL_NOT_CONFIGURED",
+            332: "ERROR_REASON_MODEL_PROTOCOL_MISMATCH",
+            333: "ERROR_REASON_MODEL_CREDENTIAL_DISABLED",
+            334: "ERROR_REASON_MODEL_CREDENTIAL_UNAVAILABLE",
+            335: "ERROR_REASON_MODEL_CREDENTIAL_TEST_NOT_FOUND",
+            336: "ERROR_REASON_MODEL_CREDENTIAL_TEST_CALLER_UNSUPPORTED",
+            337: "ERROR_REASON_MCP_CAPABILITY_REMOVED",
             900: "ERROR_REASON_INTERNAL",
             901: "ERROR_REASON_INVALID_REQUEST_BODY",
             902: "ERROR_REASON_REQUEST_TOO_LARGE",
@@ -1334,6 +1572,10 @@ class ErrorReason(betterproto2.Enum):
             933: "ERROR_REASON_MEMORY_CONFLICT",
             934: "ERROR_REASON_INVALID_MEMORY_FILE",
             935: "ERROR_REASON_MEMORY_LIMIT_REACHED",
+            936: "ERROR_REASON_TIMER_NOT_ACTIVE",
+            937: "ERROR_REASON_MODEL_REGISTRY_UNAVAILABLE",
+            938: "ERROR_REASON_MODEL_PROVIDER_UNSUPPORTED",
+            939: "ERROR_REASON_MODEL_API_UNSUPPORTED",
         }
 
     @classmethod
@@ -1418,6 +1660,26 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_USER_ALREADY_EXISTS": 76,
             "ERROR_REASON_INVITATION_ALREADY_EXISTS": 77,
             "ERROR_REASON_INVITATIONS_UNAVAILABLE": 78,
+            "ERROR_REASON_INVITATION_INVALID": 79,
+            "ERROR_REASON_INVITATION_EXPIRED": 80,
+            "ERROR_REASON_INVITATION_EMAIL_MISMATCH": 81,
+            "ERROR_REASON_INVITATION_EMAIL_NOT_VERIFIED": 82,
+            "ERROR_REASON_INVITATION_NODE_ARCHIVED": 83,
+            "ERROR_REASON_INVITATION_INVITER_NOT_PERMITTED": 84,
+            "ERROR_REASON_INVITATION_ORG_MEMBERSHIP_REQUIRED": 85,
+            "ERROR_REASON_MODEL_NAME_INVALID": 86,
+            "ERROR_REASON_MODEL_LIMIT_EXCEEDED": 87,
+            "ERROR_REASON_MODEL_CREDENTIAL_LIMIT_EXCEEDED": 88,
+            "ERROR_REASON_MODEL_DUPLICATE_NAME": 89,
+            "ERROR_REASON_MODEL_CREDENTIAL_IN_USE": 90,
+            "ERROR_REASON_MODEL_CREDENTIAL_NOT_FOUND": 91,
+            "ERROR_REASON_MODEL_BASE_URL_INVALID": 92,
+            "ERROR_REASON_MODEL_CREDENTIAL_SOURCE_UNSUPPORTED": 93,
+            "ERROR_REASON_MODEL_SECRET_TOO_LARGE": 94,
+            "ERROR_REASON_MODEL_GRANT_INVALID": 95,
+            "ERROR_REASON_MODEL_GRANT_LIMIT_EXCEEDED": 96,
+            "ERROR_REASON_MODEL_CREDENTIAL_SCOPE_MISMATCH": 97,
+            "ERROR_REASON_MODEL_FIELD_INVALID": 98,
             "ERROR_REASON_MISSING_AUTHORIZATION": 300,
             "ERROR_REASON_INVALID_API_KEY": 301,
             "ERROR_REASON_INSUFFICIENT_PERMISSIONS": 302,
@@ -1448,6 +1710,14 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_MCP_UPSTREAM_UNAVAILABLE": 327,
             "ERROR_REASON_MCP_UPSTREAM_UNAUTHORIZED": 328,
             "ERROR_REASON_MCP_PROTOCOL_UNSUPPORTED": 329,
+            "ERROR_REASON_MODEL_SCOPE_INVALID": 330,
+            "ERROR_REASON_MODEL_NOT_CONFIGURED": 331,
+            "ERROR_REASON_MODEL_PROTOCOL_MISMATCH": 332,
+            "ERROR_REASON_MODEL_CREDENTIAL_DISABLED": 333,
+            "ERROR_REASON_MODEL_CREDENTIAL_UNAVAILABLE": 334,
+            "ERROR_REASON_MODEL_CREDENTIAL_TEST_NOT_FOUND": 335,
+            "ERROR_REASON_MODEL_CREDENTIAL_TEST_CALLER_UNSUPPORTED": 336,
+            "ERROR_REASON_MCP_CAPABILITY_REMOVED": 337,
             "ERROR_REASON_INTERNAL": 900,
             "ERROR_REASON_INVALID_REQUEST_BODY": 901,
             "ERROR_REASON_REQUEST_TOO_LARGE": 902,
@@ -1484,6 +1754,10 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_MEMORY_CONFLICT": 933,
             "ERROR_REASON_INVALID_MEMORY_FILE": 934,
             "ERROR_REASON_MEMORY_LIMIT_REACHED": 935,
+            "ERROR_REASON_TIMER_NOT_ACTIVE": 936,
+            "ERROR_REASON_MODEL_REGISTRY_UNAVAILABLE": 937,
+            "ERROR_REASON_MODEL_PROVIDER_UNSUPPORTED": 938,
+            "ERROR_REASON_MODEL_API_UNSUPPORTED": 939,
         }
 
 

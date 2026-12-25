@@ -10,3 +10,15 @@ language: 'rust'
 # this crate has no in-tree dependencies. Asserted to strict equality by repo:affected-smoke's A6.
 fileGroups:
   upstreams: []
+
+tasks:
+  test:
+    # The `postgres` feature is off by default, and its tests need it. Deliberately `args:` so Moon
+    # appends it to the inherited `cargo nextest run` command.
+    args: ['--features', 'postgres']
+  lint:
+    # Clippy must see the `postgres` feature. The args are replaced whole, as in
+    # `paigasus-net-guard`. Keep `--locked --all-targets` and `-D warnings` (repo:affected-smoke A8).
+    args: ['clippy', '--locked', '--all-targets', '--features', 'postgres', '--', '-D', 'warnings']
+    options:
+      mergeArgs: 'replace'

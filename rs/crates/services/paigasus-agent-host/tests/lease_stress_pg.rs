@@ -31,7 +31,7 @@ use paigasus_agent_host_core::ports::{ClaimRepository, InboxRepository, InsertOu
 use paigasus_agent_host_core::run::CommitError;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use support::commit::{committer, completed_record, inbox_scope};
-use support::inbox::{insert_inbox, migrated_postgres};
+use support::inbox::{insert_inbox, own_migrated_postgres};
 use support::lease::{expire, expire_token, insert_pending_event, insert_thread, lease_state, snapshot, terminal_event_ids};
 use uuid::Uuid;
 
@@ -306,7 +306,7 @@ async fn rows(db: &DatabaseConnection, sql: &str) -> Vec<sea_orm::QueryResult> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_workers_never_commit_one_event_twice() {
-    let Some((_node, url, db)) = migrated_postgres().await else { return };
+    let Some((_node, url, db)) = own_migrated_postgres().await else { return };
     let seed = seed();
     eprintln!("lease_stress_pg: seed {seed} (replay with LEASE_STRESS_SEED={seed})");
     insert_inbox(&db, ORG, INBOX, Uuid::from_u128(4), Uuid::from_u128(5)).await;

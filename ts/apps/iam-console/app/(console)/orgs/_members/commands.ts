@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The member commands (SMA-931 spec § 7.4-7.6a): add, change role, remove. SMA-930 adds the cancel of an invite. A command takes its IAM
+// The member commands (SMA-931 spec § 7.4-7.6a): add and remove. edit-roles.ts changes the roles.
+// SMA-930 adds the cancel of an invite, SMA-974 the new link of an invite. A command takes its IAM
 // clients as ports and takes NO mayI: IAM decides. Each command first rebuilds the canonical node PRN and
 // principal PRN (plan D4), so a form that spells a UUID in upper case still finds its grants, and a PRN
 // that does not parse reaches IAM not at all.
 //
-// The write order never leaves a member without access by accident (spec 7.5): change role grants the new
-// key first, then revokes the old one. Remove revokes every grant at the node, then detaches. One case
-// reverses that: an admin that removes its OWN row detaches first, because its admin grant may be its only
+// The write order never leaves a member without access by accident (spec 7.5). Remove revokes every grant
+// at the node, then detaches. One case reverses that: an admin that removes its OWN row detaches first, because its admin grant may be its only
 // source of the detach permission (SMA-931 CodeRabbit thread, self-removal). An unknown caller
 // refuses before any write, because the order depends on who the caller is. The last-admin guard (spec 7.6a) re-reads the admin grants before any write. Two admins can still pass it
 // at the same moment: IAM does not prevent it yet (SMA-932).
@@ -31,6 +31,7 @@ import {
   type IamResult,
 } from '@paigasus/console-core';
 import { readBounded } from '../../../../lib/bounded-read';
+import { timestampIso } from '../../../../lib/time';
 import { INVITES_COPY } from './invites';
 import { CONSOLE_RULE_KEY, LEVEL_ROLE_KEYS, MEMBERS_COPY, type ConsoleRule, type NodeLevel } from './roles';
 
@@ -40,9 +41,6 @@ const levelRole = z.enum(['admin', 'member']);
 
 export const addMemberForm = z.object({ principalPrn: prnField, nodePrn: prnField, role: levelRole.nullable() });
 export type AddMemberInput = z.infer<typeof addMemberForm>;
-
-export const changeRoleForm = z.object({ principalPrn: prnField, nodePrn: prnField, role: levelRole });
-export type ChangeRoleInput = z.infer<typeof changeRoleForm>;
 
 /** A grant-only row has no membership: its form field is empty, and the empty text means "no detach" (R4). */
 export const removeMemberForm = z.object({
@@ -57,7 +55,7 @@ export const removeMemberForm = z.object({
 });
 export type RemoveMemberInput = z.infer<typeof removeMemberForm>;
 
-type Target = { readonly level: NodeLevel; readonly nodePrn: string; readonly principalPrn: string };
+export type Target = { readonly level: NodeLevel; readonly nodePrn: string; readonly principalPrn: string };
 
 /** The canonical PRN and the level of the node, or null when the PRN does not name an organization, team or project. */
 function resolveNode(rawNode: string): { readonly level: NodeLevel; readonly nodePrn: string } | null {
@@ -70,7 +68,7 @@ function resolveNode(rawNode: string): { readonly level: NodeLevel; readonly nod
 }
 
 /** The canonical PRNs and the level of the node, or null when either PRN does not name what it must. */
-function resolveTarget(rawNode: string, rawPrincipal: string): Target | null {
+export function resolveTarget(rawNode: string, rawPrincipal: string): Target | null {
   const node = resolveNode(rawNode);
   const principal = parsePrincipalPrn(rawPrincipal);
   if (node === null || principal === null) return null;
@@ -85,6 +83,12 @@ function withRule(error: PaigasusError, rule: ConsoleRule): PaigasusError {
 export function lastAdminError(level: NodeLevel): PaigasusError {
   const error = neverReachedIam({ presentation: 'conflict', message: MEMBERS_COPY.lastAdmin(level), transport: { kind: 'http', status: 409 } });
   return withRule(error, 'last-admin');
+}
+
+/** The save had no change, but the person now holds other roles than the form showed. Nothing was written. */
+export function rolesChangedError(): PaigasusError {
+  const error = neverReachedIam({ presentation: 'conflict', message: MEMBERS_COPY.rolesChanged, transport: { kind: 'http', status: 409 } });
+  return withRule(error, 'roles-changed');
 }
 
 /** The session did not name the caller, so a self-removal cannot be told apart. Nothing was written. */
@@ -102,7 +106,7 @@ function grantsTooMany(): PaigasusError {
 type GrantRow = { readonly id: string; readonly roleKey: string; readonly scopePrn: string; readonly principalPrn: string };
 
 /** Every grant of the principal at the node. The rows are checked too, because an old IAM ignores filters. */
-async function readGrants(authz: Pick<Authz, 'listRoleGrants'>, target: Target): Promise<IamResult<readonly GrantRow[]>> {
+export async function readGrants(authz: Pick<Authz, 'listRoleGrants'>, target: Target): Promise<IamResult<readonly GrantRow[]>> {
   const read = await readBounded((limit, offset) => callIam(async () => (await authz.listRoleGrants({ principalPrn: target.principalPrn, scopePrn: target.nodePrn, limit, offset })).grants));
   if (!read.ok) return read;
   // A cut-off read cannot prove it holds every grant, so no write may rest on it.
@@ -111,7 +115,7 @@ async function readGrants(authz: Pick<Authz, 'listRoleGrants'>, target: Target):
 }
 
 /** Spec 7.6a: refuse when the target is the only holder of the admin key at the node (any principal kind). */
-async function checkLastAdmin(authz: Pick<Authz, 'listRoleGrants'>, target: Target, adminKey: string): Promise<PaigasusError | null> {
+export async function checkLastAdmin(authz: Pick<Authz, 'listRoleGrants'>, target: Target, adminKey: string): Promise<PaigasusError | null> {
   const read = await readBounded((limit, offset) => callIam(async () => (await authz.listRoleGrants({ scopePrn: target.nodePrn, roleKey: adminKey, limit, offset })).grants));
   if (!read.ok) return read.error;
   const holders = new Set(read.value.rows.filter((grant) => grant.roleKey === adminKey && grant.scopePrn === target.nodePrn).map((grant) => grant.principalPrn));
@@ -139,27 +143,6 @@ export async function addMember(deps: { readonly tenancy: Pick<IamClients['tenan
   const granted = await callIam(() => deps.authz.grantRole({ principalPrn: target.principalPrn, roleKey, scopePrn: target.nodePrn }));
   if (!granted.ok) return { ok: false, error: withRule(granted.error, attached.ok ? 'role-not-given' : 'member-exists-role-not-given') };
   return { ok: true };
-}
-
-/** Spec 7.5: grant the new key first, then revoke the grant of the other level key. Other roles stay. */
-export async function changeRole(deps: { readonly authz: Pick<Authz, 'grantRole' | 'listRoleGrants' | 'revokeRole'> }, input: ChangeRoleInput): Promise<ActionResult> {
-  const target = resolveTarget(input.nodePrn, input.principalPrn);
-  if (target === null) return { ok: false, error: invalidFormInput() };
-  const keys = LEVEL_ROLE_KEYS[target.level];
-  const otherRole = input.role === 'admin' ? 'member' : 'admin';
-  const held = await readGrants(deps.authz, target);
-  if (!held.ok) return { ok: false, error: held.error };
-  if (input.role === 'member' && held.value.some((grant) => grant.roleKey === keys.admin)) {
-    const refused = await checkLastAdmin(deps.authz, target, keys.admin);
-    if (refused !== null) return { ok: false, error: refused };
-  }
-  const granted = await callIam(() => deps.authz.grantRole({ principalPrn: target.principalPrn, roleKey: keys[input.role], scopePrn: target.nodePrn }));
-  if (!granted.ok) return { ok: false, error: granted.error };
-  const failure = await revokeAll(
-    deps.authz,
-    held.value.filter((grant) => grant.roleKey === keys[otherRole]),
-  );
-  return failure === null ? { ok: true } : { ok: false, error: failure };
 }
 
 /**
@@ -228,17 +211,51 @@ export const inviteMemberForm = z.object({ inviteEmail: z.string().trim().min(3)
 export type InviteMemberInput = z.infer<typeof inviteMemberForm>;
 
 /**
- * SMA-930 spec § 9.1: invite an email that no user has yet. The role is the admin or member key of the node's
- * level. A `forbidden` answer at a team or a project often means that the admin cannot add people to the org,
- * so it gets the text that says who can: the rule marks it for `consoleRuleMessage`. An org invite keeps the
- * general text. A PRN that does not parse reaches IAM not at all.
+ * SMA-974 spec § 9.1: invite an email. IAM makes the invite and a link token, and the token leaves this command
+ * once, to the action that builds the link. The role is the admin or member key of the node's level. A PRN that
+ * does not parse reaches IAM not at all. Every refusal keeps the error of IAM: `invitation-already-exists` has its text.
  */
-export async function inviteMember(deps: { readonly invitations: Pick<IamClients['invitations'], 'createInvitation'> }, input: InviteMemberInput): Promise<ActionResult> {
+export async function inviteMember(
+  deps: { readonly invitations: Pick<IamClients['invitations'], 'createInvitation'> },
+  input: InviteMemberInput,
+): Promise<IamResult<{ token: string; email: string; expiresAt: string }>> {
   const node = resolveNode(input.nodePrn);
   if (node === null) return { ok: false, error: invalidFormInput() };
   const roleKey = LEVEL_ROLE_KEYS[node.level][input.role];
   const created = await callIam(() => deps.invitations.createInvitation({ nodePrn: node.nodePrn, email: input.inviteEmail, roleKey }));
-  if (created.ok) return { ok: true };
-  if (created.error.presentation === 'forbidden' && node.level !== 'organization') return { ok: false, error: withRule(created.error, 'invite-forbidden') };
-  return { ok: false, error: created.error };
+  if (!created.ok) return created;
+  const { invitation, linkToken } = created.value;
+  // IAM always sends both. An answer without them cannot show a link, so it is an error and not an empty view.
+  if (invitation === undefined || linkToken === '') {
+    return { ok: false, error: neverReachedIam({ presentation: 'generic', message: 'IAM sent no link.', transport: { kind: 'http', status: 502 } }) };
+  }
+  return { ok: true, value: { token: linkToken, email: invitation.email, expiresAt: timestampIso(invitation.expiresAt) ?? '' } };
+}
+
+/** The state of the link action: the link to show once, an error, or nothing yet. */
+export type InviteLinkState = { readonly ok: true; readonly link: string; readonly email: string; readonly expiresAt: string } | { readonly ok: false; readonly error: PaigasusError } | null;
+
+export const renewLinkForm = z.object({ invitationId: z.string().trim().min(1).max(64) });
+export type RenewLinkInput = z.infer<typeof renewLinkForm>;
+
+/**
+ * SMA-974 spec § 9.2: make the link of an invite, or a new one. A new link ends the old one. `not-found`
+ * means that a login or another admin was faster: the admin reads the reason. The token is a secret. It
+ * leaves this command once, to the action that builds the link.
+ */
+export async function renewLink(
+  deps: { readonly invitations: Pick<IamClients['invitations'], 'renewInvitationLink'> },
+  input: RenewLinkInput,
+): Promise<IamResult<{ token: string; email: string; expiresAt: string }>> {
+  const renewed = await callIam(() => deps.invitations.renewInvitationLink({ id: input.invitationId }));
+  if (!renewed.ok) {
+    if (renewed.error.presentation === 'not-found') return { ok: false, error: withRule({ ...renewed.error, message: INVITES_COPY.gone }, 'invite-gone') };
+    return renewed;
+  }
+  const { invitation, linkToken } = renewed.value;
+  // IAM always sends both. An answer without them cannot show a link, so it is an error and not an empty view.
+  if (invitation === undefined || linkToken === '') {
+    return { ok: false, error: neverReachedIam({ presentation: 'generic', message: 'IAM sent no link.', transport: { kind: 'http', status: 502 } }) };
+  }
+  return { ok: true, value: { token: linkToken, email: invitation.email, expiresAt: timestampIso(invitation.expiresAt) ?? '' } };
 }

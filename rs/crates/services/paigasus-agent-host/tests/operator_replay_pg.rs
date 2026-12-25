@@ -76,7 +76,7 @@ fn inbox_id() -> InboxId {
     InboxId::new(u(ORG), u(INBOX))
 }
 
-type Node = testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>;
+type Node = support::TestPostgres;
 
 /// A migrated database with one inbox of a person.
 async fn setup() -> Option<(Node, DatabaseConnection)> {
@@ -279,7 +279,7 @@ async fn a_dead_event_goes_back_to_pending_and_the_next_claim_takes_it_with_one_
 /// Waits until `count` sessions wait on a lock. The second waiter of a row queues behind the
 /// first one, so `pg_blocking_pids` of the second does not name the holder.
 async fn wait_until_waiting_count(db: &DatabaseConnection, count: i64) {
-    let sql = "SELECT count(*)::bigint AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock'";
+    let sql = "SELECT count(*)::bigint AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()";
     let deadline = tokio::time::Instant::now() + WAIT;
     while support::scalar_i64(db, sql).await < count {
         assert!(tokio::time::Instant::now() < deadline, "fewer than {count} sessions wait on the lock");
@@ -678,6 +678,7 @@ fn worker(db: &DatabaseConnection, store: Arc<PgLeaseStore>, script: Vec<Vec<Scr
     let models = Arc::new(models);
     let committer = || Arc::new(approvals_committer(db, Some(APPROVAL_TTL_SECS)));
     let ports = WorkerPorts {
+        timers: None,
         approvals: Some(RunApprovals {
             max_open_per_inbox: 20,
             facts: Arc::new(PgApprovalFacts::new(db.clone())),
@@ -705,6 +706,7 @@ fn worker(db: &DatabaseConnection, store: Arc<PgLeaseStore>, script: Vec<Vec<Scr
         principals: support::permissions::active_principals(),
     };
     let settings = WorkerSettings {
+        timer_caps: paigasus_agent_host_core::timer::TimerCaps::default(),
         outbox_max_messages_per_run: 5,
         claim: cfg(),
         timing: KeeperTiming::new(Duration::from_secs(30), Duration::from_secs(10)).expect("timing"),

@@ -14,19 +14,23 @@ import {
   InboxAccess,
   InboxEventStatus,
   PendingApprovalHidden,
+  TimerKind,
+  TimerStatus,
   type InboxEventContent,
   type GetMemoryFileResponse,
   type InboxEventSummary,
   type ListMemoryFilesResponse,
+  type ListTimersResponse,
   type OperatedInbox,
   type OperatorRun,
+  type OperatorTimer,
   type PendingApproval,
 } from '@paigasus/sdk/agents';
 import { toApprovalView, type ApprovalViewData } from '@paigasus/console-core';
 import { phaseOf } from '@paigasus/ui';
 import { parseInboxPrn } from './inbox-prn';
 import { cutText } from './text';
-import { timeOf } from './time';
+import { timeOf, zonedTimeOf, type ZonedTime } from './time';
 
 /** What the caller may read of the private fields of an inbox. */
 export type PrivateState = 'visible' | 'owner-only' | 'unknown';
@@ -290,4 +294,88 @@ export type MemoryFileView = {
 export function toMemoryFileView(message: GetMemoryFileResponse): MemoryFileView | null {
   if (accessOf(message.access).privateState !== 'visible') return null;
   return { path: message.path, content: message.content, version: message.version, runActive: message.runActive, maxFileBytes: safeNumber(message.maxFileBytes) };
+}
+
+export type TimerStatusName = 'active' | 'paused' | 'done' | 'cancelled' | 'failed' | 'unknown';
+export type TimerKindName = 'follow-up' | 'schedule' | 'unknown';
+
+export type TimerView = {
+  readonly timerId: string;
+  readonly kind: TimerKindName;
+  readonly status: TimerStatusName;
+  readonly cron: string | null;
+  readonly tz: string | null;
+  readonly createdAt: ZonedTime | null;
+  readonly scheduledAt: ZonedTime | null;
+  readonly nextFireAt: ZonedTime | null;
+  readonly lastFiredAt: ZonedTime | null;
+  readonly fireCount: number;
+  readonly fireAttempts: number;
+  /** A schedule whose zone Intl refused: every time text is UTC. */
+  readonly zoneFallback: boolean;
+  /** active and next_fire_at after scheduled_at. */
+  readonly backOff: boolean;
+  /** scheduled_at is at or before `nowMs`. */
+  readonly duePast: boolean;
+  readonly privateState: PrivateState;
+  /** null unless privateState is 'visible'. */
+  readonly note: string | null;
+  readonly failure: string | null;
+};
+
+export type TimerListView = { readonly timers: readonly TimerView[]; readonly access: AccessView };
+
+const TIMER_STATUS: Readonly<Record<number, TimerStatusName>> = {
+  [TimerStatus.ACTIVE]: 'active',
+  [TimerStatus.PAUSED]: 'paused',
+  [TimerStatus.DONE]: 'done',
+  [TimerStatus.CANCELLED]: 'cancelled',
+  [TimerStatus.FAILED]: 'failed',
+};
+
+const TIMER_KIND: Readonly<Record<number, TimerKindName>> = {
+  [TimerKind.FOLLOW_UP]: 'follow-up',
+  [TimerKind.SCHEDULE]: 'schedule',
+};
+
+/**
+ * The view of one timer. Every time text is made here, so a client renders strings only. A schedule uses
+ * its own zone; a follow-up uses UTC. The note and the failure text are read only for an access that sees
+ * private fields, whatever the host sent.
+ */
+export function toTimerView(timer: OperatorTimer, access: InboxAccess, nowMs: number = Date.now()): TimerView {
+  const { privateState } = accessOf(access);
+  const visible = privateState === 'visible';
+  const kind = TIMER_KIND[timer.kind] ?? 'unknown';
+  const status = TIMER_STATUS[timer.status] ?? 'unknown';
+  const tz = kind === 'schedule' ? (timer.tz ?? null) : null;
+  const createdAt = zonedTimeOf(timer.createdAt, tz);
+  const scheduledAt = zonedTimeOf(timer.scheduledAt, tz);
+  const nextFireAt = zonedTimeOf(timer.nextFireAt, tz);
+  const lastFiredAt = zonedTimeOf(timer.lastFiredAt, tz);
+  const scheduledSeconds = timer.scheduledAt?.seconds;
+  const nextSeconds = timer.nextFireAt?.seconds;
+  return {
+    timerId: timer.timerId,
+    kind,
+    status,
+    cron: kind === 'schedule' ? (timer.cron ?? null) : null,
+    tz,
+    createdAt,
+    scheduledAt,
+    nextFireAt,
+    lastFiredAt,
+    fireCount: safeNumber(timer.fireCount),
+    fireAttempts: timer.fireAttempts,
+    zoneFallback: [createdAt, scheduledAt, nextFireAt, lastFiredAt].some((time) => time?.zone === 'utc-fallback'),
+    backOff: status === 'active' && scheduledSeconds !== undefined && nextSeconds !== undefined && nextSeconds > scheduledSeconds,
+    duePast: scheduledAt !== null && scheduledSeconds !== undefined && Number(scheduledSeconds) * 1000 <= nowMs,
+    privateState,
+    note: visible ? (timer.note ?? null) : null,
+    failure: visible ? (timer.failure ?? null) : null,
+  };
+}
+
+export function toTimerListView(message: ListTimersResponse, nowMs: number = Date.now()): TimerListView {
+  return { timers: message.timers.map((timer) => toTimerView(timer, message.access, nowMs)), access: accessOf(message.access) };
 }

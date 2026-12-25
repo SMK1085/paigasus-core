@@ -3,6 +3,7 @@
 // /agents/orgs/[org]: the agents of one organization, with the REAL discovery(), myScopes() and
 // agentClient(), a fake agent host and a fake IAM. next/navigation's forbidden() and notFound() are
 // MOCKED, so a case asserts the SPECIFIC call.
+import { PRIMARY_BUTTON_CLASS } from '@paigasus/ui';
 import type { ReactNode } from 'react';
 import { Code, ConnectError } from '@connectrpc/connect';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -339,7 +340,7 @@ describe('the organization page with a host that has operations', () => {
 
   it('calls forbidden() when ListAgents is forbidden and the host has no agents.operations', async () => {
     resetDiscoveryForTest();
-    env.agentsHttp.setServiceInfo({ service: 'agents', version: '0.5.0', capabilities: ['agents.registry'] });
+    env.agentsHttp.setServiceInfo({ service: 'agents', version: '0.6.0', capabilities: ['agents.registry'] });
     env.agents.setHandlers({});
     await expect(renderPage()).rejects.toThrow('called forbidden()');
     expect(env.agents.operatorCalls).toEqual([]);
@@ -390,7 +391,7 @@ describe('the organization page with a host that has operations', () => {
   });
 });
 
-describe('the organization page with a host that has only agents.registry (the released host 0.5.0)', () => {
+describe('the organization page with a host that has only agents.registry (the released host 0.6.0)', () => {
   it('shows the agents, with no attention section and no call to OperatorService', async () => {
     resetHost(env, ['agents.registry']);
     env.agents.setHandlers({ listAgents: () => ({ agents: [agent(AGENT_1)] }), listOperatedInboxes: () => ({ inboxes: [operatedInbox()] }) });
@@ -581,5 +582,47 @@ describe('the link to archived agents', () => {
     expect(await renderPage(ORG, { inboxes: 'all' })).toContain(`href="/agents/orgs/${ORG}?archived=1&amp;inboxes=all"`);
     expect(await renderPage(ORG, { inboxes: 'all', archived: '1' })).toContain(`href="/agents/orgs/${ORG}?inboxes=all"`);
     expect(await renderPage()).toContain(`href="/agents/orgs/${ORG}?archived=1"`);
+  });
+});
+
+describe('the Create agent link (SMA-1001)', () => {
+  const LINK = `<a href="/agents/orgs/${ORG}/agents/new" class="${PRIMARY_BUTTON_CLASS} inline-block">Create agent</a>`;
+
+  function arrange(capabilities: string[], allowed: boolean): { readonly asked: unknown[] } {
+    const asked: unknown[] = [];
+    env.agentsHttp.setServiceInfo({ service: 'agents', version: '1', capabilities });
+    env.agents.setHandlers({ listAgents: () => ({ agents: [] }) });
+    env.iam.setHandlers({
+      'authz.isAuthorized': (req) => {
+        asked.push([req.action, req.resourcePrn]);
+        return { allowed };
+      },
+    });
+    return { asked };
+  }
+
+  it('shows with agents.authoring and ManageAgents, and asks IAM about the organization', async () => {
+    const { asked } = arrange(['agents.registry', 'agents.authoring'], true);
+    expect(await renderPage()).toContain(LINK);
+    expect(asked).toEqual([['ManageAgents', organizationPrn(ORG)]]);
+    // The organization page never reads the options of the host.
+    expect(env.agents.registryCalls.map((call) => call.method)).toEqual(['ListAgents']);
+  });
+
+  it('is hidden without ManageAgents', async () => {
+    arrange(['agents.registry', 'agents.authoring'], false);
+    expect(await renderPage()).not.toContain('Create agent');
+  });
+
+  it('is hidden without agents.authoring, with no question to IAM', async () => {
+    const { asked } = arrange(['agents.registry'], true);
+    expect(await renderPage()).not.toContain('Create agent');
+    expect(asked).toEqual([]);
+  });
+
+  it('is hidden without agents.registry, with no question to IAM', async () => {
+    const { asked } = arrange(['agents.authoring'], true);
+    expect(await renderPage()).not.toContain('Create agent');
+    expect(asked).toEqual([]);
   });
 });

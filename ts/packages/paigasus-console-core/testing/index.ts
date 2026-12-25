@@ -8,8 +8,9 @@
 // The src/ rule — every file imports 'server-only' — has
 // ONE exception: src/global.d.ts declares a type only and imports nothing, so it carries no
 // 'server-only' import either, harmlessly, since a .d.ts emits no runtime code. What actually keeps
-// a client bundle safe is the package's `exports` map (only '.' and './testing' are reachable, so no
-// deep import can reach an unguarded module) together with src/index.ts's own 'server-only' import.
+// a client bundle safe is the package's `exports` map (only '.', './testing' and
+// './testing/playwright' are reachable, so no deep import can reach an unguarded module) together
+// with src/index.ts's own 'server-only' import.
 // The per-file rule is defence in depth on top of that, not the guard itself.
 export { buildDevEnv, DEV_ZONES, type DevEnvInput } from './dev-env';
 export { DEV_AGENTS_DESCRIPTOR, DEV_GATEWAY_DESCRIPTOR, DEV_IAM_DESCRIPTOR, devAgentsWorld, devWorld } from './dev-world';
@@ -19,6 +20,7 @@ export {
   errorInfoOf,
   FAKE_IAM_ISSUER,
   IAM_ERROR_DOMAIN,
+  iamError,
   startFakeIam,
   type FakeIam,
   type FakeIamCall,
@@ -28,10 +30,12 @@ export {
   type ServiceDescriptorBody,
 } from './fake-iam';
 // The enums of the agent host, for a fake that must answer in the proto's own values (the e2e world of an app cannot import the guarded sdk entry).
-export { ApprovalDecisionKind, ApprovalState, EventDeadReason, InboxAccess, InboxEventStatus, PendingApprovalHidden } from '@paigasus/proto/agents';
+export { ApprovalDecisionKind, ApprovalState, EventDeadReason, InboxAccess, InboxEventStatus, PendingApprovalHidden, TimerKind, TimerListFilter, TimerStatus } from '@paigasus/proto/agents';
 export { agentsError, startFakeAgents, type Answer, type FakeAgents, type FakeAgentsCall, type FakeAgentsHandlers, type FakeAgentsOperatorCall, type FakeAgentsRegistryCall } from './fake-agents';
 export { createFakeMemory, DEFAULT_MEMORY_LIMITS, isValidMemoryPath, type FakeMemory, type FakeMemoryExpected, type FakeMemoryFile, type FakeMemoryLimits } from './fake-memory';
+export { createFakeTimers, timerFor, type FakeTimers, type FakeTimerSeed } from './fake-timers';
 export { startFakeIdp, type FakeIdp } from './fake-idp';
+export { modelWorldHandlers, type ModelWorldNodes, type ModelWorldSeed, type SeedCredential, type SeedGrant, type SeedModel } from './model-world';
 export { forwardableHeaders } from './hop-by-hop';
 export { assertInstalledWasmMatchesCommitted } from './installed-wasm';
 export { describeUnread, errorNameOf, type UnreadFacts } from './unread';

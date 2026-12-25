@@ -22,7 +22,7 @@
 
 use super::map_err;
 use async_trait::async_trait;
-use paigasus_iam_core::{PrincipalId, PrincipalStatus, RepositoryError, TenancyNodeRef, UserBatchQuery, UserDirectory, UserSearchHit, UserSearchQuery, UserSortKey, UserSummary};
+use paigasus_iam_core::{OrganizationId, PrincipalId, PrincipalStatus, RepositoryError, TenancyNodeRef, UserBatchQuery, UserDirectory, UserSearchHit, UserSearchQuery, UserSortKey, UserSummary};
 use paigasus_kernel::Prn;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement, Value};
 
@@ -96,6 +96,19 @@ fn batch_sql(scope_predicate: &str) -> String {
     )
 }
 
+/// The lookup statement (SMA-974): the exact email or the match key, in the organization scope,
+/// exact first, at most two rows. `$1` is the email, `$2` the match key, `$3` the organization.
+fn lookup_sql(scope_predicate: &str) -> String {
+    format!(
+        r#"SELECT p.prn AS prn, u.email AS email, u.display_name AS display_name, p.status AS status
+  FROM "user" u JOIN "principal" p ON p.id = u.principal_id
+ WHERE (u.email = $1 OR lower(u.email COLLATE "C") = $2)
+   {scope_predicate}
+ ORDER BY (u.email = $1) DESC, p.prn COLLATE "C"
+ LIMIT 2"#
+    )
+}
+
 fn summary_from_row(row: &sea_orm::QueryResult) -> Result<UserSummary, RepositoryError> {
     let prn: String = row.try_get("", "prn").map_err(map_err)?;
     let email: String = row.try_get("", "email").map_err(map_err)?;
@@ -156,6 +169,14 @@ impl UserDirectory for PgUserDirectory {
             }
         };
         let stmt = Statement::from_sql_and_values(DbBackend::Postgres, batch_sql(&predicate), values);
+        let rows = self.db.query_all_raw(stmt).await.map_err(map_err)?;
+        rows.iter().map(summary_from_row).collect()
+    }
+
+    async fn find_for_lookup(&self, org: &OrganizationId, email: &str, email_key: &str) -> Result<Vec<UserSummary>, RepositoryError> {
+        let node = TenancyNodeRef::Organization(org.clone());
+        let values: Vec<Value> = vec![email.into(), email_key.into(), node.resource_uuid().into()];
+        let stmt = Statement::from_sql_and_values(DbBackend::Postgres, lookup_sql(&scope_predicate(&node, 3)), values);
         let rows = self.db.query_all_raw(stmt).await.map_err(map_err)?;
         rows.iter().map(summary_from_row).collect()
     }

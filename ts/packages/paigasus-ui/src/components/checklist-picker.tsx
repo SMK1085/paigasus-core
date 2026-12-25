@@ -7,8 +7,9 @@ import { cn } from '../lib/cn';
 
 /*
  * Hand-written, not shadcn-generated — see the package README. A searchable checklist that knows
- * nothing about tools or grants. It uses native checkboxes and a native fieldset/legend per
- * group, so the keyboard and the screen reader work without any ARIA role of our own.
+ * nothing about tools or grants. It uses native checkboxes and a native fieldset/legend, one
+ * around the list and one per group, so the keyboard and the screen reader work without any ARIA
+ * role of our own.
  *
  * The picker sits INSIDE a save form. Two rules keep that form correct: the search input has no
  * `name` and swallows Enter (HTML would submit the form on Enter in a text input), and only the
@@ -25,6 +26,8 @@ export interface ChecklistItem {
   note?: string;
   /** Default: namespaceOf(value). */
   group?: string;
+  /** The user cannot change it. A selected disabled item still submits, so a save keeps it. */
+  disabled?: boolean;
 }
 
 export interface ChecklistPickerProps {
@@ -36,6 +39,8 @@ export interface ChecklistPickerProps {
   /** One hidden input per selected value that is in `items`, in items order. */
   name?: string | undefined;
   readOnly?: boolean | undefined;
+  /** One list in items order, with no groups and no "Select all". */
+  flat?: boolean | undefined;
   searchLabel?: string | undefined;
   emptyMessage?: string | undefined;
   className?: string | undefined;
@@ -120,6 +125,7 @@ export function ChecklistPicker({
   label,
   name,
   readOnly = false,
+  flat = false,
   searchLabel = 'Search',
   emptyMessage = 'Nothing matches.',
   className,
@@ -156,6 +162,30 @@ export function ChecklistPicker({
     onSelectedChange(next);
   }
 
+  function renderList(listItems: readonly ChecklistItem[]): ReactElement {
+    return (
+      <ul className="flex flex-col">
+        {listItems.map((item) => (
+          <ItemRow
+            key={item.value}
+            item={item}
+            checked={selected.has(item.value)}
+            disabled={readOnly || item.disabled === true}
+            onToggle={() => {
+              change((next) => {
+                if (next.has(item.value)) {
+                  next.delete(item.value);
+                } else {
+                  next.add(item.value);
+                }
+              });
+            }}
+          />
+        ))}
+      </ul>
+    );
+  }
+
   return (
     <fieldset className={cn('flex flex-col gap-3', className)}>
       <legend className="text-foreground text-sm font-medium">{label}</legend>
@@ -182,52 +212,40 @@ export function ChecklistPicker({
       <p aria-live="polite" className="text-muted-foreground text-sm">{`${String(selectedItems.length)} of ${String(items.length)} selected`}</p>
       {name === undefined ? null : selectedItems.map((item) => <input key={item.value} type="hidden" name={name} value={item.value} />)}
       {visible.length === 0 ? <p className="text-muted-foreground text-sm">{emptyMessage}</p> : null}
-      {groups.map((group) => {
-        const picked = group.items.filter((item) => selected.has(item.value)).length;
-        const all = picked === group.items.length;
-        const heading = group.name === '' ? 'Other' : group.name;
-        return (
-          <fieldset key={group.name} className="border-border rounded-pgs flex flex-col gap-1 border px-3 py-2">
-            <legend className="text-foreground px-1 text-sm font-medium">{heading}</legend>
-            <GroupBox
-              label={`Select all in ${heading}`}
-              checked={all}
-              indeterminate={picked > 0 && !all}
-              disabled={readOnly}
-              onChange={() => {
-                change((next) => {
-                  for (const item of group.items) {
-                    if (all) {
-                      next.delete(item.value);
-                    } else {
-                      next.add(item.value);
-                    }
-                  }
-                });
-              }}
-            />
-            <ul className="flex flex-col">
-              {group.items.map((item) => (
-                <ItemRow
-                  key={item.value}
-                  item={item}
-                  checked={selected.has(item.value)}
-                  disabled={readOnly}
-                  onToggle={() => {
+      {flat
+        ? visible.length === 0
+          ? null
+          : renderList(visible)
+        : groups.map((group) => {
+            // "Select all" must not change a disabled item, so only the others count.
+            const enabled = group.items.filter((item) => item.disabled !== true);
+            const picked = enabled.filter((item) => selected.has(item.value)).length;
+            const all = enabled.length > 0 && picked === enabled.length;
+            const heading = group.name === '' ? 'Other' : group.name;
+            return (
+              <fieldset key={group.name} className="border-border rounded-pgs flex flex-col gap-1 border px-3 py-2">
+                <legend className="text-foreground px-1 text-sm font-medium">{heading}</legend>
+                <GroupBox
+                  label={`Select all in ${heading}`}
+                  checked={all}
+                  indeterminate={picked > 0 && !all}
+                  disabled={readOnly || enabled.length === 0}
+                  onChange={() => {
                     change((next) => {
-                      if (next.has(item.value)) {
-                        next.delete(item.value);
-                      } else {
-                        next.add(item.value);
+                      for (const item of enabled) {
+                        if (all) {
+                          next.delete(item.value);
+                        } else {
+                          next.add(item.value);
+                        }
                       }
                     });
                   }}
                 />
-              ))}
-            </ul>
-          </fieldset>
-        );
-      })}
+                {renderList(group.items)}
+              </fieldset>
+            );
+          })}
     </fieldset>
   );
 }

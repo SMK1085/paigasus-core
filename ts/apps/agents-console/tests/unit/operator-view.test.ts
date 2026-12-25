@@ -11,10 +11,13 @@ import {
   type GetMemoryFileResponse,
   type InboxEventContent,
   type ListMemoryFilesResponse,
+  type OperatorTimer,
+  TimerKind,
+  TimerStatus,
   type OperatorRun,
   type PendingApproval,
 } from '@paigasus/sdk/agents';
-import { accessOf, toAttentionRow, toContentView, toEventSummary, toMemoryFileView, toMemoryListView, toPendingView, toRunView } from '../../lib/operator-view';
+import { accessOf, toAttentionRow, toContentView, toEventSummary, toMemoryFileView, toMemoryListView, toPendingView, toRunView, toTimerListView, toTimerView } from '../../lib/operator-view';
 
 const ORG = '0190a100-0000-7000-8000-00000000000a';
 const INBOX = '0190a1e0-0000-7000-8000-0000000000b1';
@@ -191,5 +194,95 @@ describe('toMemoryFileView', () => {
   });
   it('keeps an empty content for the owner', () => {
     expect(toMemoryFileView(fileOf(InboxAccess.OWNER, { content: '' }))?.content).toBe('');
+  });
+});
+
+describe('toTimerView', () => {
+  const NOW_MS = 1_797_926_400_000;
+  const stamp = (seconds: bigint) => ({ seconds, nanos: 0 });
+  const timer = (over: Record<string, unknown> = {}): OperatorTimer =>
+    ({
+      timerId: 't1',
+      kind: TimerKind.SCHEDULE,
+      status: TimerStatus.ACTIVE,
+      createdAt: stamp(1_797_000_000n),
+      scheduledAt: stamp(1_797_926_400n),
+      nextFireAt: stamp(1_797_926_400n),
+      fireCount: 3n,
+      fireAttempts: 0,
+      cron: '0 9 * * *',
+      tz: 'Europe/Berlin',
+      note: 'NOTE',
+      failure: 'FAILURE',
+      ...over,
+    }) as unknown as OperatorTimer;
+
+  it('drops the note and the failure for an admin, also when the host sends them', () => {
+    const view = toTimerView(timer({ note: 'LEAKED-NOTE', failure: 'LEAKED-FAILURE' }), InboxAccess.ADMIN, NOW_MS);
+    expect(view.note).toBeNull();
+    expect(view.failure).toBeNull();
+    expect(view.privateState).toBe('owner-only');
+    expect(JSON.stringify(view)).not.toContain('LEAKED');
+  });
+
+  it('keeps them for the owner and an admin of a service account', () => {
+    for (const access of [InboxAccess.OWNER, InboxAccess.ADMIN_SERVICE_ACCOUNT]) {
+      const view = toTimerView(timer(), access, NOW_MS);
+      expect(view.note).toBe('NOTE');
+      expect(view.failure).toBe('FAILURE');
+      expect(view.privateState).toBe('visible');
+    }
+  });
+
+  it('drops them for an unknown access', () => {
+    const view = toTimerView(timer(), InboxAccess.UNSPECIFIED, NOW_MS);
+    expect(view.note).toBeNull();
+    expect(view.failure).toBeNull();
+  });
+
+  it('formats a schedule in its zone and a follow-up in UTC', () => {
+    const schedule = toTimerView(timer(), InboxAccess.OWNER, NOW_MS);
+    expect(schedule.scheduledAt?.text).toBe('2026-12-22 09:00 Europe/Berlin');
+    expect(schedule.cron).toBe('0 9 * * *');
+    expect(schedule.fireCount).toBe(3);
+    const followUp = toTimerView(timer({ kind: TimerKind.FOLLOW_UP, tz: 'Europe/Berlin', cron: 'x' }), InboxAccess.OWNER, NOW_MS);
+    expect(followUp.scheduledAt?.text).toBe('2026-12-22 08:00 UTC');
+    expect(followUp.tz).toBeNull();
+    expect(followUp.cron).toBeNull();
+  });
+
+  it('uses UTC and sets zoneFallback for a zone that Intl does not know', () => {
+    const view = toTimerView(timer({ tz: 'Mars/Base' }), InboxAccess.OWNER, NOW_MS);
+    expect(view.zoneFallback).toBe(true);
+    expect(view.scheduledAt?.text).toBe('2026-12-22 08:00 UTC');
+  });
+
+  it('marks a back-off only for an active timer whose next fire is after its slot', () => {
+    const later = { nextFireAt: stamp(1_797_926_400n + 7200n) };
+    expect(toTimerView(timer(later), InboxAccess.OWNER, NOW_MS).backOff).toBe(true);
+    expect(toTimerView(timer(), InboxAccess.OWNER, NOW_MS).backOff).toBe(false);
+    expect(toTimerView(timer({ ...later, status: TimerStatus.PAUSED }), InboxAccess.OWNER, NOW_MS).backOff).toBe(false);
+  });
+
+  it('marks a past due time against nowMs', () => {
+    const at = { scheduledAt: stamp(1_797_926_400n) };
+    expect(toTimerView(timer(at), InboxAccess.OWNER, NOW_MS).duePast).toBe(true);
+    expect(toTimerView(timer(at), InboxAccess.OWNER, NOW_MS - 1).duePast).toBe(false);
+  });
+
+  it('an unknown status and kind give unknown', () => {
+    const view = toTimerView(timer({ status: 99, kind: 99 }), InboxAccess.OWNER, NOW_MS);
+    expect(view.status).toBe('unknown');
+    expect(view.kind).toBe('unknown');
+  });
+
+  it('caps a fire count above 2^53 - 1', () => {
+    expect(toTimerView(timer({ fireCount: 2n ** 60n }), InboxAccess.OWNER, NOW_MS).fireCount).toBe(Number.MAX_SAFE_INTEGER);
+  });
+
+  it('toTimerListView takes the access of the list for each timer', () => {
+    const list = toTimerListView({ timers: [timer()], nextPageToken: '', access: InboxAccess.ADMIN } as never, NOW_MS);
+    expect(list.access.privateState).toBe('owner-only');
+    expect(list.timers[0]?.note).toBeNull();
   });
 });

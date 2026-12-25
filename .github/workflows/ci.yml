@@ -18,17 +18,17 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  ci:
-    name: moon ci
+  shard:
+    name: moon ci (${{ matrix.shard }})
     runs-on: ubuntu-latest
-    # 45, not 30 (SMA-718). The heavy-integration mutex runs paigasus-iam-rs:test and the three
-    # console test-e2e tasks one after another. Before SMA-799 there were two console tasks, and a
-    # run that selected all of the mutex holders passed 30 minutes.
-    # 60, not 45: a run with a cold Rust cache that selects the IAM suites and the policy
-    # compiler took 41 to 45 minutes, and the Rust cache saves only after a green push to main.
-    # 90, not 60 (SMA-929): with no saved Rust cache, a PR run builds all Rust code and passed 60.
-    # 120, not 90: full runs on 2026-12-19 took 70 to 88 minutes (run 50464399104: 88). A slow run
-    # must not be cancelled with no defect. This only avoids false failures; it is not a speed fix.
+    strategy:
+      # SMA-1018: a red shard does not stop the others, so one run shows every failure.
+      fail-fast: false
+      matrix:
+        # The table in ci/ci-shards/shards.py holds the tasks of each name.
+        shard: [iam, agent-host, gateway, sandbox, rest]
+    # 120 for each shard: a run without a Rust cache passed 60 minutes before the split
+    # (SMA-929), and a timeout of `rest` on main would keep the cache cold.
     timeout-minutes: 120
     # cedar-policy + its crypto/parser tree (SMA-444) balloons the debug `target/` past even
     # the reclaimed headroom below → `rustc-LLVM ERROR: ... No space left on device` mid-link
@@ -124,6 +124,7 @@ jobs:
       # uncached and so doesn't benefit from them anyway, but restoring them here keeps
       # them available for the build below).
       # SMA-777: restore here, save only on a push to main (see "Save the Rust cache" at the end).
+      # SMA-1018: every shard restores, only `rest` saves.
       # MEASURED on 2026-11-16: PR runs saved PR-scoped Rust entries of 1.3 to 8.3 GB. A PR-scoped
       # entry is usable only by later runs of the same PR. The repo cache budget is 10 GB, and
       # GitHub evicts the least recently used entries above it. Main run 43859519807 saved a 4.2 GB
@@ -174,18 +175,24 @@ jobs:
           # exists to save. The older prefixes are dropped for that reason, as `line-tables-only`
           # dropped the full-debuginfo entries. The first runs after the merge start with no Rust
           # cache, until a green push to main saves the first `strip-debuginfo` entry.
-          key: rust-${{ runner.os }}-${{ hashFiles('rs/rust-toolchain.toml') }}-line-tables-only-strip-debuginfo-lint-deps-upstream-inputs-no-incremental-${{ hashFiles('rs/Cargo.lock', 'rs/Cargo.toml', 'rs/tools/paigasus-policy-compiler/Cargo.lock') }}
+          # SMA-1016 adds `deps-only`, and EVERY restore key carries it. The save step now prunes the
+          # artifacts of the workspace crates, and rs/Cargo.toml changes the profile of `serde`, so
+          # an older entry is mostly files that no new build can use. The first runs after the merge
+          # start with no Rust cache, until a green push to main saves the first `deps-only` entry.
+          # SMA-1018 adds `sharded` to the primary key only: an exact hit on an entry of the old
+          # single job would skip the save.
+          key: rust-${{ runner.os }}-${{ hashFiles('rs/rust-toolchain.toml') }}-line-tables-only-strip-debuginfo-deps-only-sharded-lint-deps-upstream-inputs-no-incremental-${{ hashFiles('rs/Cargo.lock', 'rs/Cargo.toml', 'rs/tools/paigasus-policy-compiler/Cargo.lock') }}
           restore-keys: |
-            rust-${{ runner.os }}-${{ hashFiles('rs/rust-toolchain.toml') }}-line-tables-only-strip-debuginfo-lint-deps-upstream-inputs-no-incremental-
-            rust-${{ runner.os }}-${{ hashFiles('rs/rust-toolchain.toml') }}-line-tables-only-strip-debuginfo-
+            rust-${{ runner.os }}-${{ hashFiles('rs/rust-toolchain.toml') }}-line-tables-only-strip-debuginfo-deps-only-
 
       - name: Cache Moon task cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: .moon/cache
-          key: moon-${{ runner.os }}-${{ github.sha }}
+          # No fallback to a key without the shard: each shard would copy the same large entry.
+          key: moon-${{ runner.os }}-${{ matrix.shard }}-${{ github.sha }}
           restore-keys: |
-            moon-${{ runner.os }}-
+            moon-${{ runner.os }}-${{ matrix.shard }}-
 
       - name: Install Moon-managed toolchains (node, pnpm, rust, python and the Python package manager)
         run: moon setup
@@ -220,7 +227,10 @@ jobs:
           echo "pnpm-store=$(pnpm store path)" >> "$GITHUB_OUTPUT"
           echo "uv-cache=$(bash ci/python-env/run.sh cache-dir)" >> "$GITHUB_OUTPUT"
 
+      # SMA-1018: only `rest` saves these two caches. A shard with little work ends first and
+      # would save an almost empty entry under the shared key.
       - name: Cache pnpm store
+        if: matrix.shard == 'rest'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ${{ steps.cache-paths.outputs.pnpm-store }}
@@ -228,8 +238,27 @@ jobs:
           restore-keys: |
             pnpm-${{ runner.os }}-
 
+      - name: Restore the pnpm store cache (all other shards)
+        if: matrix.shard != 'rest'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ steps.cache-paths.outputs.pnpm-store }}
+          key: pnpm-${{ runner.os }}-${{ hashFiles('ts/pnpm-lock.yaml') }}
+          restore-keys: |
+            pnpm-${{ runner.os }}-
+
       - name: Cache the Python package manager
+        if: matrix.shard == 'rest'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ${{ steps.cache-paths.outputs.uv-cache }}
+          key: uv-${{ runner.os }}-${{ hashFiles('py/uv.lock') }}
+          restore-keys: |
+            uv-${{ runner.os }}-
+
+      - name: Restore the Python package manager cache (all other shards)
+        if: matrix.shard != 'rest'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ${{ steps.cache-paths.outputs.uv-cache }}
           key: uv-${{ runner.os }}-${{ hashFiles('py/uv.lock') }}
@@ -244,12 +273,9 @@ jobs:
           command -v pnpm >/dev/null || { echo "::error::pnpm not on PATH after 'moon setup'"; ls -la ~/.proto/shims || true; exit 1; }
           pnpm --dir ts install --frozen-lockfile
 
-      # UNCONDITIONAL, no `if:`. `@paigasus/auth`'s `test-e2e` task (SMA-506) needs a real
-      # Chromium. A path-filtered condition here can be skipped on a run where `moon ci` still
-      # selects `test-e2e` as affected (e.g. a change reached through `--include-relations`,
-      # not through a path filter this step would check) — the task then fails for a missing
-      # browser instead of a red on a green PR being merely wasted CI time. Runs before the
-      # `moon ci` step so the browser exists before the task can run.
+      # `rest` only: every `test-e2e` task is in that shard, and the shard check enforces it
+      # (SMA-1018). `@paigasus/auth`'s `test-e2e` task (SMA-506) needs a real Chromium. Runs before
+      # the `moon ci` step so the browser exists before the task can run.
       #
       # `@paigasus/discovery` ALSO needs Chromium now (SMA-509): its `test-e2e` task runs vitest
       # against real containers FIRST, then a real-browser Playwright spec proving a hit-testing
@@ -263,10 +289,9 @@ jobs:
       # same single-zone e2e tier, driving its own standalone server through a TLS terminator.
       # `@paigasus/agents-console` needs it too (SMA-799): the third console zone has the same tier.
       #
-      # This step is deliberately UNCONDITIONAL — no `if:`. A path filter can be skipped on a run
-      # where `moon ci` still selects a `test-e2e` task (affectedness comes from that task's own
-      # inputs, not from this step's filter), and the task then fails for a missing browser.
+      # No path filter here: affectedness comes from the inputs of each `test-e2e` task.
       - name: Install Playwright Chromium (for the test-e2e tasks of @paigasus/auth, @paigasus/discovery, @paigasus/app-shell, @paigasus/iam-console, @paigasus/gateway-console and @paigasus/agents-console)
+        if: matrix.shard == 'rest'
         # Run from the PACKAGE, not the ts workspace root: @playwright/test is a devDependency of
         # each package, so `playwright` is only on that package's node_modules/.bin. From ts/ it
         # fails with ERR_PNPM_RECURSIVE_EXEC_FIRST_FAIL, "Command playwright not found" (MEASURED).
@@ -302,7 +327,7 @@ jobs:
         # On push to main the range would include GitHub's merge commit, whose subject is taken
         # from the PR title and may not be lowercase/Conventional — a redundant, fragile re-lint
         # (SMA-400). moon ci + the CODEOWNERS gate still run on push.
-        if: github.event_name == 'pull_request'
+        if: matrix.shard == 'rest' && github.event_name == 'pull_request'
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
@@ -311,6 +336,7 @@ jobs:
           moon run ts:commitlint -- --from "$BASE" --to "$HEAD"
 
       - name: Config-only TS guard (no tsconfig.json ⇒ must exclude build/typecheck)
+        if: matrix.shard == 'rest'
         run: |
           set -euo pipefail
           moon run ts:check-config-only
@@ -345,9 +371,9 @@ jobs:
       # SMA-601 — MUST stay BEFORE the `moon ci` step. Placement is the whole guarantee: an
       # unlocked cargo invocation inside the graph (measured: repo:deny and
       # repo:wasm-getrandom-free) re-resolves and rewrites an inconsistent lock in place, so a
-      # check that ran inside `moon ci` would race the repair and pass. Carries no `if:`, for
-      # the reason CLAUDE.md gives for the codegen-drift step below: it must run on EVERY CI run
-      # and must not be deselectable. Pinned by check 8f in ci/actionlint/run.sh.
+      # check that ran inside `moon ci` would race the repair and pass. Carries no `if:`: it
+      # must run in every shard of EVERY CI run and must not be deselectable. Pinned by check 8f
+      # in ci/actionlint/run.sh.
       #
       # All THREE modes run here, in the order every self-scheduled gate in this repo uses, and
       # under an explicit `set -euo pipefail` so a failing mode cannot be swallowed. The bare
@@ -362,28 +388,56 @@ jobs:
           bash ci/cargo-lock-integrity/run.sh --negative-control
           bash ci/cargo-lock-integrity/run.sh
 
+      # SMA-1018: a plain step, not a Moon task, because the plan would then select its own check.
+      # No `if:`: each shard must prove that every CI task is in exactly one job.
+      - name: Shard check (every ci task is in exactly one job)
+        run: |
+          set -euo pipefail
+          bash ci/ci-shards/run.sh --self-test
+          bash ci/ci-shards/run.sh --negative-control
+          bash ci/ci-shards/run.sh
+
+      # moon-diagnosis:ok
+      # SMA-1018: the script cuts the list of this job to the affected tasks, and `moon exec` runs
+      # exactly that list and its dependencies. `moon ci` is not used: it also adds the direct
+      # dependents of the affected tasks, so `rest` ran the heavy suites again. A job with no
+      # affected task does not start Moon. `--check-run` always runs, also after a failure, and
+      # compares the tasks in the Moon report with the plan. So a lost task, an extra task or a
+      # wrong skip is red. The step keeps the exit code of Moon.
+      # `moon exec` writes runReport.json. ciReport.json can only come from the restored cache.
       - name: moon ci (affected graph)
         id: moon_ci
         env:
           EVENT: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
+          SHARD: ${{ matrix.shard }}
           # The three console e2e tiers write one JSON file each here (the outcome reporter of
           # their playwright.config.ts). The upload step below publishes the directory.
           PLAYWRIGHT_OUTCOME_DIR: ${{ runner.temp }}/playwright-outcomes
         run: |
           set -euo pipefail
           T=(:build :test :lint :fmt :deny :osv :machete :actionlint :typecheck :breaking :affected-smoke :parity-corpus-drift :next-env-drift :wasm-getrandom-free :redis-connect-single-site :iam-docker-policy-single-site :error-code-single-site :http-extractor-envelope :input-liveness :promtool :observability-drift :nats-permissions :release-parity :release-parity-py :release-parity-ts :publish-metadata :version-lockstep :workflow-credentials :pyo3-stub-drift :ruff-ci :next-public-free :helm-render :moon-diagnosis-exec :wasm-lockstep :sandbox-e2e :test-e2e)
+          P=.moon/cache/ci-plan.json R=.moon/cache/runReport.json
+          rm -f .moon/cache/ciReport.json "$R" "$P"
           if [ "$EVENT" = "pull_request" ]; then
-            moon ci "${T[@]}" --base origin/main --include-relations
+            python3 ci/ci-shards/shards.py --write-plan "$P" --shard "$SHARD" --base origin/main "${T[@]}"
           elif [ -n "${BEFORE:-}" ] && ! grep -qE '^0+$' < <(printf '%s' "$BEFORE"); then
-            moon ci "${T[@]}" --base "$BEFORE" --include-relations
+            python3 ci/ci-shards/shards.py --write-plan "$P" --shard "$SHARD" --base "$BEFORE" "${T[@]}"
           else
-            # Initial push with no usable base — run the whole graph to warm caches.
-            moon run "${T[@]}"
+            # Initial push with no usable base: the full list of the job, to warm the caches.
+            python3 ci/ci-shards/shards.py --write-plan "$P" --shard "$SHARD" "${T[@]}"
           fi
+          rc=0
+          if python3 ci/ci-shards/shards.py --is-empty "$P"; then
+            echo "The changes affect no task of this job. Moon does not start."
+          else
+            moon exec --plan "$P" --on-failure continue --ci || rc=$?
+          fi
+          python3 ci/ci-shards/shards.py --check-run "$P" "$R" --moon-exit "$rc" || rc=$((rc ? rc : 1))
+          exit "$rc"
 
       # moon-diagnosis:ok
-      # SMA-597: ciReport.json carries the failing task's command and real exit code, and the
+      # SMA-597: runReport.json carries the failing task's command and real exit code, and the
       # per-task logs under states/ carry the only copy of its output. Neither survives the
       # runner. Without this, the documented diagnosis procedure is unusable for a red CI check —
       # the case it most needs to serve.
@@ -391,11 +445,11 @@ jobs:
       # Bare `if: failure()` is wrong here: it is true after ANY earlier failed step in the job,
       # not just this one — and "Cache Moon task cache" above RESTORES .moon/cache from a
       # previous run several steps before "moon ci (affected graph)" runs. If `moon setup`, the
-      # component/dependency install, commitlint, the config-only TS guard, or the cargo lockfile
-      # integrity gate failed first, `failure()` would still be true and this step would upload
-      # the RESTORED cache from a previous run on a DIFFERENT commit, presented as this run's
-      # diagnostics — exactly the report/log skew hazard this file exists to prevent. Scope to
-      # the named step's own outcome instead.
+      # component/dependency install, commitlint, the config-only TS guard, the cargo lockfile
+      # integrity gate, or the shard check failed first, `failure()` would still be true and this
+      # step would upload the RESTORED cache from a previous run on a DIFFERENT commit, presented as
+      # this run's diagnostics — exactly the report/log skew hazard this file exists to prevent.
+      # Scope to the named step's own outcome instead.
       #
       # `failure() &&` is required alongside the outcome check, not redundant with it: a step
       # `if:` with no status-check function gets an implicit `&& success()`, and `success()` is
@@ -403,13 +457,17 @@ jobs:
       # `if: steps.moon_ci.outcome == 'failure'` would never actually run, the exact case this
       # step exists for. `failure()` overrides that implicit default; the outcome check then
       # narrows it to moon_ci specifically.
+      #
+      # SMA-1018: the plan writer runs in the same step and can fail before Moon starts. The step
+      # deletes the restored reports first. So if the artifact has no Moon report, its logs are not
+      # from this run. A job without an affected task has no report either.
       - name: Upload moon diagnostics
         if: failure() && steps.moon_ci.outcome == 'failure'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: moon-diagnostics
+          name: moon-diagnostics-${{ matrix.shard }}
           path: |
-            .moon/cache/ciReport.json
+            .moon/cache/runReport.json
             .moon/cache/states/**/stdout.log
             .moon/cache/states/**/stderr.log
             .moon/cache/states/**/lastRun.json
@@ -443,12 +501,12 @@ jobs:
         if: always() && steps.drop_junit.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: nextest-junit
-          # Four tasks write reports: paigasus-iam-rs:test under `iam`, repo:nats-permissions
-          # under `iam-nats`, paigasus-agent-host-rs:test under `agent-host`, and
-          # paigasus-agent-host-rs:sandbox-e2e under `sandbox-e2e` (in its own target dir,
-          # rs/target/sandbox-e2e). Separate store dirs so concurrent runs can't clobber each
-          # other.
+          name: nextest-junit-${{ matrix.shard }}
+          # Four tasks write reports, in different shards, so each shard uploads only its own:
+          # paigasus-iam-rs:test under `iam`, repo:nats-permissions under `iam-nats`,
+          # paigasus-agent-host-rs:test under `agent-host`, and paigasus-agent-host-rs:sandbox-e2e
+          # under `sandbox-e2e` (in its own target dir, rs/target/sandbox-e2e). Separate store dirs
+          # so concurrent runs can't clobber each other.
           path: |
             rs/target/nextest/iam*/junit.xml
             rs/target/nextest/agent-host/junit.xml
@@ -470,12 +528,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: playwright-outcomes
+          name: playwright-outcomes-${{ matrix.shard }}
           path: ${{ runner.temp }}/playwright-outcomes/*.json
           if-no-files-found: ignore
           retention-days: 14
 
       - name: Codegen drift gate (committed generated code matches protos)
+        if: matrix.shard == 'rest'
         run: |
           moon run contracts:generate
           git add --intent-to-add -- \
@@ -491,6 +550,7 @@ jobs:
           fi
 
       - name: CODEOWNERS up-to-date (drift gate)
+        if: matrix.shard == 'rest'
         run: |
           moon sync code-owners
           git diff --exit-code .github/CODEOWNERS
@@ -508,8 +568,8 @@ jobs:
           du -sh rs/target/* 2>/dev/null || true
           du -sh rs/target/debug/* 2>/dev/null || true
 
-      # SMA-777: the only writer of the Rust cache. A push to main saves; a PR never does (see the
-      # restore step for the measured eviction). A green run only: this step has no `if:`
+      # SMA-777: the only writer of the Rust cache. The `rest` shard saves on a push to main; a PR
+      # never does (see the restore step). A green run only: the `if:` of this step has no
       # status function, so it is skipped after any failed step, as the actions/cache post
       # step was. It is also skipped on an exact primary-key hit, as the post step was: a save
       # under an existing key fails, and the key segments in the restore step exist so that a
@@ -520,17 +580,26 @@ jobs:
       # extracts ~/.cargo/registry/src again from the .crate files in ~/.cargo/registry/cache
       # when a build needs it. rs/target/sandbox-e2e is the own target dir of
       # paigasus-agent-host-rs:sandbox-e2e (SMA-925): a second full debug tree that would double
-      # the cache. Its JUnit report is already uploaded above, so the prune drops the whole dir.
+      # the cache. That task never runs in `rest` (SMA-1018), so the directory can only come from an
+      # older restored entry. Its removal is a safeguard.
+      #
+      # SMA-1016: the prune also drops the artifacts of the workspace crates. `actions/checkout`
+      # gives each source file a new mtime, so cargo compiles these crates again in every run, also
+      # after an exact cache hit (READ in the logs of runs 51012283549 and 51044952957). Their
+      # linked test binaries made the entry 8.8 GB of the 10 GB budget, and an entry of that size
+      # is evicted often: 4 of 8 runs on 2026-12-22 found no Rust cache.
       - name: Prune the Rust cache before the save
-        if: github.event_name == 'push' && steps.rust-cache.outputs.cache-hit != 'true'
+        if: matrix.shard == 'rest' && github.event_name == 'push' && steps.rust-cache.outputs.cache-hit != 'true'
         run: |
           rm -rf rs/target/*/incremental rs/target/*/*/incremental rs/target/sandbox-e2e \
             rs/tools/paigasus-policy-compiler/target/*/incremental ~/.cargo/registry/src
+          bash ci/rust-cache/prune-workspace.sh rs
+          bash ci/rust-cache/prune-workspace.sh rs/tools/paigasus-policy-compiler
           du -sh ~/.cargo/registry ~/.cargo/git rs/target rs/tools/paigasus-policy-compiler/target \
             2>/dev/null || true
 
       - name: Save the Rust cache (push to main only)
-        if: github.event_name == 'push' && steps.rust-cache.outputs.cache-hit != 'true'
+        if: matrix.shard == 'rest' && github.event_name == 'push' && steps.rust-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: |
@@ -539,3 +608,19 @@ jobs:
             rs/target
             rs/tools/paigasus-policy-compiler/target
           key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+
+  ci:
+    # The required check of `main`. It passes only when every shard passed (SMA-1018).
+    name: moon ci
+    needs: [shard]
+    # always(): a skipped or cancelled matrix must fail this check, not skip it.
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Result of the shard jobs
+        env:
+          RESULT: ${{ needs.shard.result }}
+        run: |
+          [ "$RESULT" = success ]

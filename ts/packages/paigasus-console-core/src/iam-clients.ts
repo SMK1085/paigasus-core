@@ -19,6 +19,7 @@ import {
   AuthorizationService,
   createIamClient,
   InvitationService,
+  ModelService,
   OutboxService,
   ServiceAccountService,
   TenancyService,
@@ -42,6 +43,8 @@ export type IamClients = {
   invitations: Client<typeof InvitationService>;
   /** Tool grants for teams, projects and API keys (SMA-917): the Tools tab and the key Tools panel. */
   toolPolicies: Client<typeof ToolPolicyService>;
+  /** Vendor keys, models and model grants (SMA-1019): the gateway zone's Models page. */
+  models: Client<typeof ModelService>;
 };
 
 /**
@@ -64,7 +67,7 @@ function withCorrelation<S extends DescService>(client: Client<S>, correlationId
   });
 }
 
-/** The nine clients for one bearer token, over one base URL. Pure: tests call it with a fake IAM. */
+/** The ten clients for one bearer token, over one base URL. Pure: tests call it with a fake IAM. */
 export function createIamClients(opts: { baseUrl: string; token: string; correlationId?: string | null }): IamClients {
   const transport = { baseUrl: opts.baseUrl };
   const auth = { bearer: opts.token };
@@ -79,5 +82,6 @@ export function createIamClients(opts: { baseUrl: string; token: string; correla
     users: withCorrelation(createIamClient(UserService, transport, auth), id),
     invitations: withCorrelation(createIamClient(InvitationService, transport, auth), id),
     toolPolicies: withCorrelation(createIamClient(ToolPolicyService, transport, auth), id),
+    models: withCorrelation(createIamClient(ModelService, transport, auth), id),
   };
 }

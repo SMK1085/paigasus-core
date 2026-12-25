@@ -6,14 +6,16 @@
 mod claim;
 mod take;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use paigasus_agent_host_core::ids::InboxId;
 use paigasus_agent_host_core::lease::{HeartbeatError, LeaseHandle};
 use paigasus_agent_host_core::ports::{LeaseRepository, StoreError};
+use paigasus_agent_host_core::registry::{ServedModels, ServedOrg};
 use paigasus_agent_host_core::run::LeaseToken;
-use paigasus_observability::names::{self, EventReplayResult, InboxDeadReason, LeaseLostOperation, MemoryEditResult};
+use paigasus_observability::names::{self, EventReplayResult, InboxDeadReason, LeaseLostOperation, MemoryEditResult, TimerOperatorResult};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr, Statement, TransactionTrait};
 use uuid::Uuid;
 
@@ -23,11 +25,13 @@ pub use take::TAKE_SQL;
 use take::{Taken, take, ttl_micros};
 
 /// Sets the series of the inbox metrics to 0 at boot, so that `increase()` sees the first dead
-/// event, the first replay of a dead event, the first memory write and the first lease takeover.
+/// event, the first replay of a dead event, the first memory write, the first operator timer
+/// change and the first lease takeover.
 pub fn prime_inbox_metrics() {
     InboxDeadReason::prime_all();
     EventReplayResult::prime_all();
     MemoryEditResult::prime_all();
+    TimerOperatorResult::prime_all();
     metrics::counter!(names::AGENT_HOST_LEASE_TAKEOVERS_TOTAL).increment(0);
 }
 
@@ -43,11 +47,13 @@ pub const CANDIDATE_LIMIT: u64 = 8;
 
 /// The join that keeps an inbox of an active agent whose model this host serves (SMA-852 §6.8).
 /// `$alias` is the alias of the `inbox` table, and `$models` is the placeholder of the model ids.
+/// `$org` is the placeholder of the served org: NULL serves every org (only a host with no `[gateway]` binds it, for the test model `scripted`), and a uuid serves only the
+/// agents of that org (the host org of the live model catalog, SMA-986 C13).
 /// The join reads `agent` and takes no lock on it: the `FOR NO KEY UPDATE OF i` clause of
 /// `CANDIDATES_SQL` names the inbox alias only. An archived agent, or an agent whose model is not
 /// in the list, leaves its inboxes out, and their events wait.
 macro_rules! active_agent_join {
-    ($alias:literal, $models:literal) => {
+    ($alias:literal, $models:literal, $org:literal) => {
         concat!(
             "JOIN agent a ON a.org_id = ",
             $alias,
@@ -55,7 +61,12 @@ macro_rules! active_agent_join {
             $alias,
             ".agent_id AND a.archived_at IS NULL AND a.model = ANY(",
             $models,
-            "::text[])"
+            "::text[])",
+            " AND (",
+            $org,
+            "::uuid IS NULL OR a.org_id = ",
+            $org,
+            "::uuid)"
         )
     };
 }
@@ -76,7 +87,8 @@ mod sampler;
 
 pub use sampler::PgInboxSampler;
 
-/// `$1` = `CANDIDATE_LIMIT` and `$2` = the model ids that this host serves. An inbox of an active
+/// `$1` = `CANDIDATE_LIMIT`, `$2` = the model ids that this host serves and `$3` = the served org
+/// (NULL for every org). An inbox of an active
 /// agent with a served model, with a pending event that is due and with no live lease, the oldest
 /// event first (SMA-790 §6.1). The inbox gauges are not read here: the inbox sampler reads them
 /// (SMA-910). `FOR NO KEY UPDATE OF i` locks the inbox row only, never the `agent` row. It does not
@@ -86,7 +98,7 @@ pub use sampler::PgInboxSampler;
 pub const CANDIDATES_SQL: &str = concat!(
     "SELECT i.id, i.org_id \
      FROM inbox i ",
-    active_agent_join!("i", "$2"),
+    active_agent_join!("i", "$2", "$3"),
     " CROSS JOIN LATERAL (SELECT min(e.received_at) AS oldest FROM inbox_event e \
                          WHERE e.inbox_id = i.id AND e.status = 'pending' AND e.not_before <= now()) d \
      WHERE d.oldest IS NOT NULL \
@@ -172,7 +184,7 @@ pub struct PgLeaseStore {
     db: DatabaseConnection,
     heartbeat_statement_timeout: Duration,
     /// The model ids whose agents' inboxes `acquire_next` takes (SMA-852 §6.8).
-    models: Vec<String>,
+    models: Arc<dyn ServedModels>,
 }
 
 impl PgLeaseStore {
@@ -183,15 +195,17 @@ impl PgLeaseStore {
         Self {
             db,
             heartbeat_statement_timeout,
-            models: Vec::new(),
+            models: Arc::new(Vec::new()),
         }
     }
 
     /// The same store, serving `models`: `acquire_next` takes only an inbox of an active agent
     /// whose model is one of them. An inbox of an archived agent, or of an agent with another model,
-    /// is never taken, and its events wait (SMA-852 §6.8). An empty list takes nothing.
+    /// is never taken, and its events wait (SMA-852 §6.8). An empty list takes nothing. The store
+    /// reads `models` at each `acquire_next`, so a model that the live catalog adds is taken at
+    /// the next take (SMA-986).
     #[must_use]
-    pub fn serving_models(self, models: Vec<String>) -> Self {
+    pub fn serving_models(self, models: Arc<dyn ServedModels>) -> Self {
         Self { models, ..self }
     }
 }
@@ -209,12 +223,19 @@ pub(crate) fn lost(operation: LeaseLostOperation) {
 impl LeaseRepository for PgLeaseStore {
     async fn acquire_next(&self, holder: &str, ttl: Duration) -> Result<Option<LeaseHandle>, StoreError> {
         // A store that serves no model takes nothing. The inbox sampler reads the gauges.
-        if self.models.is_empty() {
+        let models = self.models.names();
+        let org = match self.models.org() {
+            ServedOrg::Any => None,
+            ServedOrg::Only(org) => Some(org),
+            // SMA-986 C13: the catalog does not know its org yet, so no agent is served.
+            ServedOrg::Unknown => return Ok(None),
+        };
+        if models.is_empty() {
             return Ok(None);
         }
         let txn = self.db.begin().await.map_err(store)?;
         let limit = i64::try_from(CANDIDATE_LIMIT).unwrap_or(i64::MAX);
-        let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, CANDIDATES_SQL, [limit.into(), self.models.clone().into()]);
+        let stmt = Statement::from_sql_and_values(DatabaseBackend::Postgres, CANDIDATES_SQL, [limit.into(), models.to_vec().into(), org.into()]);
         let rows = txn.query_all_raw(stmt).await.map_err(store)?;
         for row in rows {
             let id: Uuid = row.try_get("", "id").map_err(store)?;
@@ -310,7 +331,7 @@ mod tests {
                 (k.key().name().to_owned(), k.key().labels().map(|l| format!("{}={}", l.key(), l.value())).collect(), n)
             })
             .collect();
-        assert_eq!(series.len(), 21, "{series:?}");
+        assert_eq!(series.len(), 39, "{series:?}");
         for reason in ["max_attempts", "screened"] {
             let label = vec![format!("reason={reason}")];
             assert!(series.contains(&(names::AGENT_HOST_INBOX_EVENTS_DEAD_TOTAL.to_owned(), label, 0)), "{reason}: {series:?}");
@@ -323,6 +344,12 @@ mod tests {
             for result in ["done", "conflict", "invalid", "limit", "archived", "error"] {
                 let label = vec![format!("action={action}"), format!("result={result}")];
                 assert!(series.contains(&(names::AGENT_HOST_MEMORY_EDITS_TOTAL.to_owned(), label, 0)), "{action} {result}: {series:?}");
+            }
+        }
+        for action in ["pause", "resume", "cancel"] {
+            for result in ["changed", "not_active", "not_found", "archived", "forbidden", "error"] {
+                let label = vec![format!("action={action}"), format!("result={result}")];
+                assert!(series.contains(&(names::AGENT_HOST_TIMER_OPERATOR_CHANGES_TOTAL.to_owned(), label, 0)), "{action} {result}: {series:?}");
             }
         }
         assert!(series.contains(&(names::AGENT_HOST_LEASE_TAKEOVERS_TOTAL.to_owned(), vec![], 0)), "{series:?}");

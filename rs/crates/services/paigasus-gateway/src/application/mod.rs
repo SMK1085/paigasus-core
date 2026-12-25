@@ -7,6 +7,7 @@
 pub mod agent_decision_export;
 pub mod agent_screen;
 pub mod charge_guard;
+pub mod credential_test;
 pub mod decision_export;
 pub mod decision_log;
 pub mod decision_source;
@@ -14,6 +15,7 @@ pub mod decision_trace;
 pub mod detectors;
 pub mod limits;
 pub mod mcp;
+pub mod model_routes;
 pub mod tool_history;
 pub mod tool_policy;
 pub(crate) mod warn_limit;

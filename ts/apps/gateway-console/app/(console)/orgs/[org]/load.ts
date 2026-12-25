@@ -58,6 +58,12 @@ function idOf(prn: string, kind: 'team' | 'project'): string | null {
   return ref?.kind === kind ? ref.id.toLowerCase() : null;
 }
 
+/** The links one ListProjects answer to a REQUEST_LIMIT request gives: the rows shown, and whether more exist. */
+export function projectLinks(received: ProjectsAnswer['projects']): { readonly projects: readonly ProjectLink[]; readonly moreProjects: boolean } {
+  const page = pageOf(received, 0);
+  return { projects: page.rows.map((project) => ({ projectId: idOf(project.prn, 'project'), name: project.name, slug: project.slug })), moreProjects: page.nextOffset !== null };
+}
+
 function failure<T>(results: readonly IamResult<T>[]): PaigasusError | null {
   for (const result of results) {
     if (!result.ok) return result.error;
@@ -75,13 +81,7 @@ async function loadProjects(tenancy: Pick<Tenancy, 'listTeams' | 'listProjects'>
   const groups = shown.rows.map((team, index): TeamGroup => {
     const list = lists[index];
     const received: ProjectsAnswer['projects'] = list?.ok === true ? list.value.projects : [];
-    const projects = pageOf(received, 0);
-    return {
-      teamId: idOf(team.prn, 'team'),
-      name: team.name,
-      projects: projects.rows.map((project) => ({ projectId: idOf(project.prn, 'project'), name: project.name, slug: project.slug })),
-      moreProjects: projects.nextOffset !== null,
-    };
+    return { teamId: idOf(team.prn, 'team'), name: team.name, ...projectLinks(received) };
   });
   return { kind: 'ok', teams: groups, moreTeams: shown.nextOffset !== null };
 }

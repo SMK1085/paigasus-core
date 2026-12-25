@@ -43,10 +43,10 @@ tasks:
     #   /py/uv.lock    pins protoc-gen-python_betterproto2 — the `local:` plugin in buf.gen.yaml
     #                  is run through the python-env wrapper (`protoc-plugin`), so the py workspace lock is what
     #                  selects the compiler version.
-    # This matters because ci.yml:309-322's codegen-drift gate DELEGATES its freshness to this
+    # This matters because the step "Codegen drift gate" of ci.yml DELEGATES its freshness to this
     # task: it runs `moon run contracts:generate` and diffs. On a cache hit buf never runs, and
     # the diff compares the committed output against itself. `.moon/cache` is restored across CI
-    # runs (ci.yml:115-121), so that vacuous pass happens in CI, not just locally.
+    # runs (step "Cache Moon task cache"), so that vacuous pass happens in CI, not just locally.
     inputs:
       - 'proto/**/*'
       - 'buf.yaml'

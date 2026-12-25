@@ -13,10 +13,12 @@ dependsOn:
   # `workspace = true`). It also feeds `fileGroups.upstreams` below.
   - 'paigasus-kernel-rs'
   - 'paigasus-gateway-core-rs'
-  # SMA-756 Task 15: a `{ workspace = true }` dev-dependency (`tests/mcp_export.rs`), so this edge is hand-written.
+  # A `{ workspace = true }` dependency (SMA-986: `domain::model_routes`; SMA-756 `tests/mcp_export.rs`), so this edge is hand-written.
   # The closure does not change: iam-core is already in `upstreams` through gateway-core.
   - 'paigasus-iam-core-rs'
   - 'paigasus-logging-rs'
+  # SMA-986: `{ workspace = true }` in Cargo.toml (`main.rs` loads the key ring), so this edge is hand-written.
+  - 'paigasus-model-seal-rs'
   # SMA-756: `{ workspace = true }` in Cargo.toml, so this edge is hand-written.
   - 'paigasus-net-guard-rs'
   # SMA-752 Task 18: the tool-policy NATS subscriber signs with the IAM creds callback (§ 6.3.5).
@@ -47,6 +49,8 @@ fileGroups:
     - '/rs/crates/libs/paigasus-logging/Cargo.toml'
     - '/rs/crates/libs/paigasus-nats-creds/src/**/*'
     - '/rs/crates/libs/paigasus-nats-creds/Cargo.toml'
+    - '/rs/crates/libs/paigasus-model-seal/src/**/*'
+    - '/rs/crates/libs/paigasus-model-seal/Cargo.toml'
     - '/rs/crates/libs/paigasus-net-guard/src/**/*'
     - '/rs/crates/libs/paigasus-net-guard/Cargo.toml'
     - '/rs/crates/libs/paigasus-observability/src/**/*'

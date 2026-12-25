@@ -50,7 +50,8 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   in `ci/affected-graph/run.sh` — that case lists **every** crate, so **every** new crate changes it
   (SMA-534) — and, if it `dependsOn` `paigasus-kernel-rs`, to the `kernel->bindings` set as well
   (strict-equality guard, SMA-409). The parity gate's A4 needs no update: a new crate inherits
-  `lint`'s workspace inputs from `.moon/tasks/rust.yml`. That case now also carries three non-lint
+  the workspace inputs of `lint` and `test` from `.moon/tasks/rust.yml`, so add both rows of the
+  crate to that case. The case also carries three py/ts
   rows — `paigasus-kernel-ts:{build,test}` and `paigasus-kernel-py:test`, the tasks that link the
   cdylibs and compile `wasm32` (SMA-546) — so keep them when re-baselining; a new Rust crate does
   not change them. New workspace deps may need
@@ -99,7 +100,9 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   `paigasus-kernel-py:build` — 44 RunTasks against 43, stable across repeated runs. On 2.3.2 the
   two sets were byte-identical (SMA-528). One added `build` is NOT a dependent closure, so the rule
   above still holds; do not read the flag as a working cascade. **Re-run that A/B on the next moon
-  bump** — the delta moved once and can move again. Every Rust crate therefore
+  bump** — the delta moved once and can move again. Since SMA-1018 CI does not use this flag. The
+  plan of each job comes from `moon query tasks --affected --downstream direct`, which selects the
+  direct dependents too. The local command still uses the flag. Every Rust crate therefore
   declares its transitive upstream sources in `fileGroups.upstreams`, consumed by build/test/lint via
   `@group(upstreams)` in `.moon/tasks/rust.yml`. Omitting the group is a hard graph-load error
   (`project::unknown_file_group`) for every moon command; mis-declaring it reds
@@ -158,6 +161,15 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   scheduled file — see `ci/actionlint/README.md`'s Limitations section (L6) for what residual
   still remains (a single combined edit deleting both gates' own call sites at once, the same
   bounded shape as the `T`-array cycle above).
+- **CI runs the tasks of `T` in five parallel jobs (SMA-1018).** `ci/ci-shards/README.md` has the
+  steps. To move a heavy suite to another job, edit `SHARDS` in `ci/ci-shards/shards.py`. A new
+  project or task needs no edit: it goes to the `rest` job. Each job runs `moon exec` on exactly its
+  affected tasks, and `shards.py --check-run` compares the Moon report with the plan. A change of
+  the Moon block in `ci.yml` must change four places together: `ci.yml`, `MOON_CI_BRANCH_BLOCK` in
+  `ci/affected-graph/ci_targets.py`, and in `ci/actionlint/run.sh` the three allowlists of check 8b
+  and `block_execution_verdict` (check 8d). `shards.py` imports the block and compares the whole
+  step, its keys and its `env:` with it. Check 8g pins the shard check step, and the lines of
+  `run.sh` and `shards.py` that return a failure.
 - **Standing rule: A new gate of this shape carries five registry obligations. Not all five are
   self-enforcing — the `repo:ruff-ci` entry below holds the measured list.**
   `repo:workflow-credentials` (SMA-593) asserts that no `pull_request`/`pull_request_target`

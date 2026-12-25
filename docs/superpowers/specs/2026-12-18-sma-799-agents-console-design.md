@@ -148,6 +148,11 @@ first one.
 | `GetMemoryFile`, `PutMemoryFile`, `DeleteMemoryFile` | 3 | §5.5. The owner, and the admin of a service-account inbox |
 | `ListTimers(inbox)`, `PauseTimer`, `ResumeTimer`, `CancelTimer` | timer issue | §5.4. The list holds `active`, `paused` and `failed` |
 
+> **Note (2026-12-21).** Sweep PR 675 changed the attention rule. An inbox of an archived agent
+> never needs attention, because no worker reads its events. The counts of open approvals now
+> use `statement_timestamp()` and not `now()`. All queries of the list and of the inbox view share
+> one rule for an open approval.
+
 Two RPCs join `ApprovalService` in PR 2, because `ApprovalDesk` owns the approval rules:
 
 - `ListPendingApprovals(org_prn, inbox_prn?)`: the open rows that are not expired, the earliest expiry

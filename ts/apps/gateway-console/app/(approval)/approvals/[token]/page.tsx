@@ -45,7 +45,7 @@ export default async function ApprovalPage({ params }: { params: Promise<{ token
   const { token } = await params;
   if (agentsGrpcUrl() === null) return <Notice testId="approval-failure">{APPROVAL_COPY.notConfigured}</Notice>;
   if (!isApprovalTokenShape(token)) return <Notice testId="approval-failure">{APPROVAL_COPY.invalidLink}</Notice>;
-  const session = (await optionalSession()) ?? (await requireSession(await authRuntime(), { returnTo: approvalPath(token) }));
+  const session = (await optionalSession()) ?? (await requireSession(await authRuntime(), { returnTo: approvalPath(token), returnToInCookie: true }));
   const state = await loadApproval({ client: approvalClientForToken(session.accessToken), now: Date.now }, token);
   if (state.kind === 'failure') return <Failure failure={state.failure} correlationId={state.correlationId} token={token} />;
   const { approval, phase } = state;

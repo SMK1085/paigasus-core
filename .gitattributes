@@ -52,3 +52,6 @@ rs/crates/libs/paigasus-gateway-core/tests/golden/** -text
 # SMA-875. The build-retry fixtures are real build logs. Some hold CR and CRLF bytes, and the
 # self-test reads them byte-exact, so git must never convert them.
 ci/images/fixtures/build-retry/** -text
+#
+# SMA-1029. The golden gateway error bodies are compared byte-exact: no end-of-line conversion.
+rs/crates/services/paigasus-gateway/tests/fixtures/errors/** -text

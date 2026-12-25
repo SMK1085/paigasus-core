@@ -10,6 +10,7 @@ use crate::ids::{DeferralId, EventId, InboxId, PendingCallId, RunId, ThreadId};
 use crate::memory::MemoryCommitSet;
 use crate::outbox::QueuedMessage;
 use crate::ports::MemoryApplyError;
+use crate::timer::TimerChanges;
 
 /// The fencing token of a lease.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,6 +151,10 @@ pub struct RunRecord {
     /// `Stopped` or `Deferred` commit moves each one to `resolved` with its outcome. A
     /// `Deterministic` commit does not read it. Empty for a run that does not resume.
     pub resolved: Vec<ResolvedCall>,
+    /// The timer changes of the run. A `Completed`, `Stopped` or `Deferred` commit writes them in
+    /// step 5c, when the agent is not archived. A `Deterministic` commit writes none: a retry
+    /// makes new timer ids. Empty for a run that changes no timer.
+    pub timers: TimerChanges,
 }
 
 /// One row of the deferred turn, as the full commit of a resuming run resolves it (spec §6.11).

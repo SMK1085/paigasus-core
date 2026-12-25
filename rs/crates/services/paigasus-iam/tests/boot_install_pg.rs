@@ -22,8 +22,6 @@ use paigasus_proto::paigasus::common::v1::GetServiceInfoRequest;
 use paigasus_proto::paigasus::common::v1::service_info_service_client::ServiceInfoServiceClient;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use std::time::Duration;
-use testcontainers_modules::postgres::Postgres;
-use testcontainers_modules::testcontainers::ContainerAsync;
 use tower::ServiceExt;
 
 /// Brief defect fixed here: the original helper bound the container to `_node` and never
@@ -34,7 +32,7 @@ use tower::ServiceExt;
 /// after `app_with_state` succeeds, the very next one (a few synchronous lines later, no
 /// `.await` on anything DB-related in between) returns `ConnectionAcquire(Timeout)`. The
 /// container is now threaded all the way out and held by the caller for the test's whole body.
-async fn slot_and_router() -> Option<(ContainerAsync<Postgres>, BootSlot, axum::Router, paigasus_iam::adapters::http::AppState)> {
+async fn slot_and_router() -> Option<(support::TestPostgres, BootSlot, axum::Router, paigasus_iam::adapters::http::AppState)> {
     let (node, db) = support::start_migrated_postgres().await?;
     let (_app, state, _idp) = support::app_with_state(db).await;
     let (reporter, _health) = paigasus_iam::adapters::grpc::health_service().await;

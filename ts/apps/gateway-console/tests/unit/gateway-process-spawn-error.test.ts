@@ -61,7 +61,7 @@ describe('startGateway spawn failure', () => {
     const child = fakeChild();
     spawnMock.mockReturnValue(child);
 
-    const result = startGateway({ iamGrpcUrl: 'http://iam.test', openAiUrl: 'http://openai.test' });
+    const result = startGateway({ iamGrpcUrl: 'http://iam.test', openAiUrl: 'http://openai.test', modelKeyFile: '/k/model-key-1', serviceCredentialFile: '/k/iam' });
     await vi.waitFor(() => expect(spawnMock).toHaveBeenCalled());
 
     // exitCode is set before Node fires 'error' on a real spawn failure (measured against
