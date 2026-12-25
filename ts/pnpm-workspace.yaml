@@ -177,7 +177,7 @@ catalog:
   '@commitlint/config-conventional': ^21.3.0
   # Release tooling (SMA-406 — dormant semantic-release + parity adapter)
   semantic-release: ^26.0.3
-  '@semantic-release/commit-analyzer': ^13.0.1
+  '@semantic-release/commit-analyzer': ^14.0.0
   # Protobuf-ES v2 runtime (SMA-389)
   '@bufbuild/protobuf': ^2.17.0
   # Connect-ES v2 — the gRPC transport and typed clients @paigasus/sdk builds on (SMA-508,
