@@ -140,6 +140,9 @@ gateway code.
   The bytes also leave the server caches: the pack cache of the gateway (§ 5.5.2) and the bundle cache
   of the agent host (§ 5.6). Copies on clients (M5, M6) and in database backups stay. So the owner must
   also replace the secret, and the console says this at a purge.
+  A purge removes one version. Another version can contain the same file. So the console lists the
+  other versions that have a file with the same hash, and the admin selects which of them to purge too.
+  IAM never purges a version that the admin did not select.
   **Delete** is possible only when each version of the plugin is purged. The plugin then leaves the
   allowed set of every scope, and its name stays reserved.
 - The same version with the same digest is an idempotent publish. It returns the stored version with
@@ -159,6 +162,8 @@ All limits are settings. The defaults are:
   Everything else is refused. This covers hooks, commands, agents and the manifests of one client.
 - `plugin.json` must agree with the Agent Plugins 1.0.0 schema. The schema is stored in the
   repository, not fetched.
+- `plugin.json` must have a `name` and a `version`, and they must be the same as in the publish request.
+  The digest covers this file, so two versions of an org never have the same digest or share a blob.
 - The `extensions` object of `plugin.json` is refused if it is not empty. A client can read more
   settings from it. For example, Codex can read hooks from its own namespace. An allow-list can
   follow when there is a need.
@@ -220,7 +225,8 @@ adds fuzz targets for the zip reader and the front matter reader.
   `has_scripts`, `mcp_labels`, `description`, `status`, `published_by`, `published_at`,
   `first_promoted_at`. The description comes from the `plugin.json` of this version, so the digest
   covers it and it goes live only with a promote.
-- `plugin_blob`: PK (`org_id`, `digest`), `content` (only with Q1 = Postgres).
+- `plugin_blob`: PK (`org_id`, `digest`), `content` (only with Q1 = Postgres), and the path and hash of
+  each file, for the purge list.
 - `plugin_grant_state`: PK `org_id`, `next_revision`. It gives the revision numbers and it is the lock
   for a grant write, as `tool_grant_state`.
 - `plugin_grant` and `plugin_grant_entry`: the same shape and revision rule as `tool_grant` and
@@ -455,7 +461,7 @@ first parts is lost.
 - New `ErrorReason` values: invalid bundle, duplicate version, unknown plugin, yanked version, limit
   exceeded, grant exceeds parent. The error-code gates apply.
 - Limits for each org (settings): 200 plugins, 100 versions for each plugin, and 2 GiB of bundles. A
-  purged version does not count. A blob is removed when no version uses it.
+  purged version does not count. A purge removes the blob of the version.
 - Metrics: pulls by client and outcome, view renders, cache hits, pack bytes. The client comes from a
   fixed list, never from the raw user agent.
 - One log line for each pull: org, key id, view digest, outcome.
@@ -490,7 +496,8 @@ first parts is lost.
 - **Agent scope:** a project grant that removes a plugin stops a run for a service account of that
   project, also when the bytes are in the cache. The same agent still runs for the org.
 - **Publish:** a table of bad bundles, one for each rule of § 5.2. It includes `skill.md`, a nested
-  `SKILL.md`, a duplicate YAML key and a duplicate zip entry.
+  `SKILL.md`, a duplicate YAML key, a duplicate zip entry, and a name or version that is not the one of
+  the request.
 - **Direct IAM call:** a project key with a key grant asks IAM for the org scope and is refused. An
   OIDC token on the Git route gives 401.
 - **Promote during a fetch:** a promote and a grant change between `ls-refs` and `fetch`. Also two
