@@ -8,12 +8,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
-## [Unreleased]
+## [0.8.0] - 2026-12-25
+
+### Added
+
+- The MCP protocol version `2026-07-28` on `/mcp/{label}`, beside `2025-06-18` and `2025-11-25`
+  (SMA-934, #717). The gateway proxies `server/discover`, `tools/list` and `tools/call`. The tool policy
+  decides each request before it goes upstream. The gateway refuses `inputResponses`, and it sends no
+  client capabilities upstream. A tool that needs a capability gets the reason `mcp-capability-removed`.
+- The settings `[mcp] modern_enabled` (default `true`) and `[mcp] list_ttl_max_ms`.
+  `modern_enabled = false` turns off the new protocol version for the proxy and the export.
+- The gateway obeys `api_support` of a model (SMA-996, #719). A call on an API that the model does not
+  support gets 400 `model-api-unsupported`. A model with no stored value supports both APIs.
 
 ### Changed
 
-- **Deploy IAM first (SMA-1014).** Deploy the IAM release that contains this change before the
-  gateway release that contains this entry. Roll back the gateway first. With an older IAM, each
+- The MCP message metrics have the new label `era`, new classes and the new outcome `legacy_upstream`.
+- **Known limit.** Each `2026-07-28` request has its own history session. A session-scoped history rule
+  (`[tool_history]`) does not count across these requests. See `docs/tool-policies/tenant-guide.md`.
+- **Deploy IAM first (SMA-1014).** Deploy IAM 0.10.0 before this version. Roll back the gateway first. With an older IAM, each
   route load fails with the log kind `unsupported`, and model calls get 503. The key test gives 503
   with the cause `load_unsupported`.
 - The gateway reads the model routes of one caller scope (`GetScopeModelRoutes`), not of the whole

@@ -8,6 +8,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [0.7.0] - 2026-12-25
+
+Deploy IAM 0.10.0 before this version. An older IAM does not store the supported API.
+
+### Added
+
+- The models table shows the supported API of each OpenAI-family model, and the model form has the field
+  "Supported API" (SMA-996, #720). The field shows only for an OpenAI-family key.
+- When IAM holds a value that this console does not know, the form offers "Keep the stored value" (#723).
+
+### Changed
+
+- The text "Agents can use only Anthropic models today." is removed. Agents need agent host 0.9.0 to use
+  an OpenAI-family model.
+- Dependency updates, with Next 16.5.3 and a new distroless Node.js base image (#682, #702).
+
 ## [0.6.0] - 2026-12-23
 
 Deploy IAM 0.9.0 before this version. The key test needs gateway 0.7.0.

@@ -789,6 +789,10 @@ these tasks.
 | `paigasus-iam` | `0.9.0` or later | A normal member cannot read the models. The console cannot read the grants that a level gave. |
 | `paigasus-gateway` | `0.7.0` or later | There is no "Test" button. |
 
+The supported API of a model (`api_support`) needs these versions, in this deploy order: IAM `0.10.0`,
+the gateway `0.8.0`, the gateway console `0.7.0`. Agents need the agent host `0.9.0` to use an
+OpenAI-family model.
+
 ### 12.1 The pages
 
 Each organization, team and project has a tab with the name "Models".
