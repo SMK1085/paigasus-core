@@ -13,7 +13,6 @@ use std::time::{Duration, SystemTime};
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Request, StatusCode, header};
-use secrecy::SecretString;
 use tonic::Status;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -22,10 +21,10 @@ use paigasus_gateway::adapters::http::interception::ToolInterception;
 use paigasus_gateway::adapters::http::{AppState, router};
 use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError, IamHealth};
 use paigasus_gateway::adapters::limits::MemoryLimitStore;
-use paigasus_gateway::adapters::openai::OpenAiClient;
+use paigasus_gateway::adapters::upstream_pool::{ModelClients, UpstreamTimeouts};
 use paigasus_gateway::application::limits::Limits;
 use paigasus_gateway::application::tool_policy::RequestToolPolicy;
-use paigasus_gateway::config::OpenAiConfig;
+use paigasus_gateway::config::{AnthropicConfig, OpenAiConfig};
 use paigasus_gateway::domain::limits::{BudgetPeriod, Clock, LimitDecision, LimitPolicy, LimitRules, LimitStore, LimitStoreError, LimitTicket, OrgOverride, UnavailableKind};
 use paigasus_gateway::service_info::Capabilities;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
@@ -74,6 +73,10 @@ impl Iam for ScopedIam {
             role_grants: Vec::new(),
             scope_prn: self.scope.clone(),
         })
+    }
+
+    async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<paigasus_gateway::adapters::iam::client::CredentialSummary>, IamError> {
+        Err(IamError::Rpc(tonic::Status::unimplemented("not scripted")))
     }
 
     async fn authorize_audited(
@@ -207,13 +210,24 @@ pub fn limits(rules: LimitRules, store: Arc<dyn LimitStore>) -> Arc<Limits> {
     Arc::new(Limits::new(rules, store, Arc::new(FixedClock(at(NOON)))))
 }
 
-pub fn openai(base_url: &str, first_byte: Duration) -> OpenAiClient {
+/// The upstream clients: OpenAI at `base_url` with the key `sk-real-openai-key`, and no Anthropic.
+pub fn clients(base_url: &str, first_byte: Duration) -> Arc<ModelClients> {
+    clients_with(base_url, first_byte, Duration::from_secs(300), None)
+}
+
+/// The upstream clients: OpenAI at `base_url`, and Anthropic
+/// from `anthropic` when it is `Some`. Connect timeout 10 s; `idle` between bytes.
+pub fn clients_with(base_url: &str, first_byte: Duration, idle: Duration, anthropic: Option<AnthropicConfig>) -> Arc<ModelClients> {
     let cfg = OpenAiConfig {
         base_url: base_url.to_owned(),
-        api_key: SecretString::from("sk-real-openai-key".to_owned()),
         extra_ca_bundle_path: None,
     };
-    OpenAiClient::new(&cfg, Duration::from_secs(10), first_byte, Duration::from_secs(300)).expect("client builds")
+    let timeouts = UpstreamTimeouts {
+        connect: Duration::from_secs(10),
+        first_byte,
+        stream_idle: idle,
+    };
+    Arc::new(ModelClients::operator(&cfg, anthropic.as_ref(), timeouts).expect("clients build"))
 }
 
 pub fn app(iam: Arc<dyn Iam>, base_url: &str, limits: Option<Arc<Limits>>) -> Router {
@@ -244,12 +258,15 @@ fn build(
     tool_policy: Option<Arc<RequestToolPolicy>>,
 ) -> Router {
     router(AppState {
+        model_routes: crate::support::model_iam::test_routes(),
+        secrets: crate::support::model_iam::test_key("sk-real-openai-key"),
         decision_trace: None,
         agent_export: None,
         mcp: None,
+        credential_test: None,
         agent_screen: None,
         iam,
-        openai: Arc::new(openai(base_url, first_byte)),
+        clients: clients(base_url, first_byte),
         max_request_bytes: 1_048_576,
         max_response_bytes: 33_554_432,
         capabilities: Capabilities {
@@ -261,7 +278,6 @@ fn build(
         tool_interception,
         tool_policy,
         responses: None,
-        anthropic: None,
         messages: None,
     })
 }

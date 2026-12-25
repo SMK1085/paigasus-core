@@ -20,7 +20,6 @@ use support::inbox::{insert_inbox, migrated_postgres};
 use testcontainers::ContainerAsync;
 use testcontainers::ImageExt;
 use testcontainers_modules::nats::{Nats, NatsServerCmd};
-use testcontainers_modules::postgres::Postgres;
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -56,7 +55,7 @@ fn nats_config(url: &str, inbox: Uuid) -> NatsConfig {
 
 struct Stack {
     _nats: ContainerAsync<Nats>,
-    _pg: ContainerAsync<Postgres>,
+    _pg: support::TestPostgres,
     url: String,
     js: jetstream::Context,
     db: DatabaseConnection,

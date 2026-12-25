@@ -238,6 +238,11 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   layers share one instance. No unit test can catch this: each layer's code is correct in
   isolation, and only a real Next build with both layers wired together — the iam-console e2e tier
   — reproduces the split.
+- **A page with a bearer token in its path keeps the return target in the `__Host-pgs_rt` cookie.**
+  List its prefix in `returnToCookiePaths` of the zone's proxy and pass `returnToInCookie: true` to
+  `requireSession`. The cookie is ONE slot per browser, shared by every tab and zone, so only the listed pages use it: every other page keeps the `?returnTo=` query, and `/auth/login` ignores a cookie target outside its own basePath. The proxy writes the cookie on a `GET` only. MEASURED (SMA-974 sweep, iam-console
+  e2e R23): a cookie on a Server Action response makes Next re-render the page, and the invite
+  accept action then lost its result, because the re-render showed the used link.
 - **`@paigasus/auth`'s `returnTo` loop guard is BYTE-EXACT.** It collapses dot segments and
   repeated slashes before comparing a path to the auth route prefix, but it does not decode
   percent-escapes or fold case: `/iam/%61uth/login` and `/iam/AUTH/login` are not refused. No loop
@@ -262,8 +267,9 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   import it outside a Next server. "Every file under `src/` imports `server-only`" has ONE exception:
   `src/global.d.ts` declares a type only and imports nothing, so it does not import `server-only`
   either — harmless, since a `.d.ts` emits no runtime code. What actually keeps a client bundle safe
-  is the package's `exports` map, which exposes only `.` (`src/index.ts`) and `./testing`
-  (`testing/index.ts`), so no deep import can reach an unguarded module, together with
+  is the package's `exports` map, which exposes only `.` (`src/index.ts`), `./testing`
+  (`testing/index.ts`) and `./testing/playwright` (`testing/response-scan.ts`, the response scan of
+  the console e2e suites, which needs the Playwright types), so no deep import can reach an unguarded module, together with
   `src/index.ts`'s own `import 'server-only'`. The per-file rule is defence in depth on top of that,
   not the guard itself.
 - **node-redis `socket.socketTimeout` is an IDLE timer, not a reply deadline** (read from
@@ -339,7 +345,9 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   task: `tests/unit/e2e-read-only.test.ts` is an allowlist scan that reds any `fs` write form
   (`require`, a dynamic `import(...)` and `process.getBuiltinModule(...)` included — the latter
   two also catch a plain backtick specifier, not only `'`/`"`) in `tests/e2e/**` or
-  `playwright.config.ts` (its `ALLOWED_EXCEPTIONS` ships empty), AND separately extracts the
+  `playwright.config.ts` (its `ALLOWED_EXCEPTIONS` is empty, except one gateway-console entry:
+  `tests/e2e/support/gateway-secrets.ts` writes the model key and the IAM service credential of the
+  real gateway into a new `mkdtemp` directory, SMA-986), AND separately extracts the
   `test-e2e` task's own `script:` block from `moon.yml` by indentation and checks it against an
   ALLOWLIST, not a denylist of mutating command words — a denylist missed `sed -i`, `truncate`,
   `dd` and a `node -e` fs call — so every non-empty trimmed line must be exactly one of
@@ -374,7 +382,7 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   left no name. `playwright.config.ts` of the three console apps adds the reporter
   `ts/scripts/playwright-outcome-reporter.mjs` when `CI` is set. It writes `<app>.json` to
   `PLAYWRIGHT_OUTCOME_DIR` (`ci.yml` sets it), outside the app directory. `ci.yml` uploads the files
-  as `playwright-outcomes`. The reporter writes no error text, no stdout and no attachment path,
+  as `playwright-outcomes-<shard>`. The reporter writes no error text, no stdout and no attachment path,
   because a failed assertion can print a token. Do not replace it with the JUnit or JSON reporter of
   Playwright. A test with the outcome `flaky` is the one to look at. The `test-e2e` tasks have
   `cache: false`, so an affected tier always writes its file. A tier that the affected graph did

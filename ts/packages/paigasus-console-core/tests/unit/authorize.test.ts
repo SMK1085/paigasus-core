@@ -79,3 +79,31 @@ describe('createMayI', () => {
     expect(calls.map((call) => call.principalPrn)).not.toContain('');
   });
 });
+
+// SMA-1019: the fail-closed form of the same question, over the same memo.
+describe('createMayI().answer', () => {
+  const down = new ConnectError('down', Code.Unavailable);
+
+  const rows: ReadonlyArray<readonly [string, () => boolean | Error, string | null, boolean | null]> = [
+    ['yes', () => true, ME, true],
+    ['no', () => false, ME, false],
+    ['a failed query', () => down, ME, null],
+    ['no principal', () => true, null, null],
+  ];
+
+  it.each(rows)('gives the answer of IAM for %s', async (_label, respond, principalPrn, expected) => {
+    const mayI = createMayI({ authz: fakeAuthz(respond).authz, principalPrn, logger: { appEvent: vi.fn() } });
+    expect(await mayI.answer('ManageModels', ORG)).toBe(expected);
+  });
+
+  it('shares one IAM call and one log line with mayI, which stays fail-open', async () => {
+    const { authz, calls } = fakeAuthz(() => down);
+    const appEvent = vi.fn();
+    const mayI = createMayI({ authz, principalPrn: ME, logger: { appEvent } });
+
+    expect(await Promise.all([mayI('ManageModels', ORG), mayI.answer('ManageModels', ORG)])).toEqual([true, null]);
+
+    expect(calls).toHaveLength(1);
+    expect(appEvent).toHaveBeenCalledTimes(1);
+  });
+});

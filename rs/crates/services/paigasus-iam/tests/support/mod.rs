@@ -3,10 +3,11 @@
 //! Shared integration-test support: an ephemeral, migrated Postgres via Docker, an
 //! in-process mock OIDC IdP, plus the axum-`oneshot` HTTP test harness (`app`/`send`).
 //!
-//! `start_migrated_postgres` runs against an ephemeral Postgres in Docker; the Docker-unavailable
+//! `start_migrated_postgres` runs against an ephemeral Postgres in Docker, which one nextest run
+//! shares (`paigasus_test_docker::postgres`); the Docker-unavailable
 //! skip-versus-panic decision lives once, in `tests/support/docker.rs`'s `start_or_skip`
 //! (SMA-538), rather than being restated here. Used by every integration test file that needs a
-//! real database. `start_raw_postgres` is the same container/policy posture but skips the
+//! real database. `start_raw_postgres` starts a container for one test, and skips the
 //! `Migrator::up(&db, None)` step, for tests that must drive migrations one step at a time
 //! (pinning the schema to an exact migration count) instead of always migrating to the tip.
 //!
@@ -50,7 +51,7 @@ use paigasus_iam_core::{
 use paigasus_kernel::Prn;
 use paigasus_proto::paigasus::common::v1::ErrorReason;
 use paigasus_proto::paigasus::iam::v1::{DpopContext, IntrospectRequest};
-use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection, DbBackend, DbErr, RuntimeErr, Statement};
+use sea_orm::{ConnectOptions, ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use sea_orm_migration::MigratorTrait;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -58,7 +59,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use testcontainers_modules::postgres::Postgres;
 use testcontainers_modules::testcontainers::ContainerAsync;
-use testcontainers_modules::testcontainers::ImageExt;
 use tokio::task::JoinHandle;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -72,7 +72,23 @@ pub mod docker;
 /// `docker` above: the test binaries reach it as `support::race::*` (SMA-660).
 pub mod race;
 
-/// Starts an ephemeral Postgres container, connects, and runs migrations.
+use paigasus_test_docker::postgres::{Suite, postgres_image, start_container, url_of_port};
+#[allow(unused_imports)]
+pub use paigasus_test_docker::postgres::{TestPostgres, connect_when_ready};
+
+/// The Postgres server that the tests of this crate share in a nextest run, with one database for
+/// each test.
+#[allow(dead_code)]
+pub const SHARED_POSTGRES: Suite = Suite {
+    name: "iam",
+    migrate: |db| Box::pin(async move { Migrator::up(db, None).await.expect("migrate the template database") }),
+};
+
+/// A migrated Postgres database for this test only, and a pool on it.
+///
+/// In a nextest run the database is a copy of a migrated template on one shared server. Outside
+/// nextest the test gets its own container. A test that changes the server, stops it or pauses it
+/// must call [`start_own_migrated_postgres`].
 ///
 /// The skip-versus-panic decision lives once, in `docker::start_or_skip` (SMA-538).
 ///
@@ -80,51 +96,52 @@ pub mod race;
 /// (SMA-558) is the first binary carrying `mod support;` that needs NO database at all — it binds
 /// at the `OidcAuthenticator` seam so it stays Docker-free — so this is unused there.
 #[allow(dead_code)]
-pub async fn start_migrated_postgres() -> Option<(ContainerAsync<Postgres>, DatabaseConnection)> {
-    let (node, db) = start_postgres("start_migrated_postgres", ConnectOptions::new).await?;
+pub async fn start_migrated_postgres() -> Option<(TestPostgres, DatabaseConnection)> {
+    match SHARED_POSTGRES.connected().await {
+        Some(shared) => shared,
+        None => start_own_migrated_postgres().await,
+    }
+}
+
+/// Starts a Postgres container for this test only, connects, and runs migrations. This is the
+/// explicit opt-out of the shared server.
+#[allow(dead_code)]
+pub async fn start_own_migrated_postgres() -> Option<(TestPostgres, DatabaseConnection)> {
+    let (node, url, db) = start_container("start_migrated_postgres", postgres_image, ConnectOptions::new).await?;
     // Outside the retry: a migration error is a real failure.
     Migrator::up(&db, None).await.unwrap();
 
-    Some((node, db))
+    Some((TestPostgres::own(node, url), db))
 }
-
-/// The most containers that one [`start_postgres`] starts.
-const PG_START_ATTEMPTS: usize = 3;
-
-/// How long one start waits for the host port. Three of these are 90 s, the budget of
-/// `docker::mapped_port`, so the port waits take no longer than one wait without a retry. The
-/// container starts and the connect waits come on top.
-const PG_PORT_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Starts a Postgres container and connects with the options that `options` makes from its URL.
 /// `docker::StartFailure` tells which failures get a new container. Each failed container is
 /// removed before the next start. Panics with every cause when no start succeeds.
 #[allow(dead_code)]
 pub async fn start_postgres(what: &str, options: impl Fn(String) -> ConnectOptions) -> Option<(ContainerAsync<Postgres>, DatabaseConnection)> {
-    let start = || async {
-        let Some(node) = docker::start_or_skip(Postgres::default().with_tag("16-alpine"), what).await else {
-            return Ok(None);
-        };
-        let failure = match docker::try_mapped_port(&node, 5432, "postgres", PG_PORT_BUDGET).await {
-            Ok(port) => match connect_when_ready(options(url_of_port(port)), PG_READY_BUDGET).await {
-                Ok(db) => return Ok(Some((node, db))),
-                Err(failure) => failure,
-            },
-            Err(cause) => docker::StartFailure::PortNotPublished(cause),
-        };
-        if let Err(e) = node.rm().await {
-            eprintln!("{what}: the failed container was not removed: {e}");
-        }
-        Err(failure)
-    };
-    docker::start_with_retry(what, PG_START_ATTEMPTS, start).await.unwrap_or_else(|causes| panic!("{causes}"))
+    let (node, _, db) = start_container(what, postgres_image, options).await?;
+    Some((node, db))
 }
 
-fn url_of_port(port: u16) -> String {
-    format!("postgres://postgres:postgres@127.0.0.1:{port}/postgres")
+/// Something that knows its `postgres://` URL: a [`TestPostgres`] or a container.
+#[allow(dead_code)]
+pub trait PostgresUrl {
+    fn postgres_url(&self) -> impl std::future::Future<Output = String>;
 }
 
-/// The `postgres://` URL of an already-started container from [`start_migrated_postgres`] /
+impl PostgresUrl for TestPostgres {
+    async fn postgres_url(&self) -> String {
+        self.url().to_string()
+    }
+}
+
+impl PostgresUrl for ContainerAsync<Postgres> {
+    async fn postgres_url(&self) -> String {
+        url_of_port(docker::mapped_port(self, 5432, "postgres").await)
+    }
+}
+
+/// The `postgres://` URL of the database from [`start_migrated_postgres`] or of the container from
 /// [`start_raw_postgres`]. `start_postgres` builds its own connection from the same `url_of_port`, so a caller that needs the string and a caller that needs the
 /// pool can never drift apart.
 ///
@@ -133,47 +150,8 @@ fn url_of_port(port: u16) -> String {
 /// handle — `PgOutboxListener::new(url, ..)` and a bare `sqlx::PgListener::connect(&url)` used as
 /// an independent observer of `pg_notify`. Both must reach the SAME database as `db`.
 #[allow(dead_code)]
-pub async fn connection_url(pg: &ContainerAsync<Postgres>) -> String {
-    url_of_port(docker::mapped_port(pg, 5432, "postgres").await)
-}
-
-/// How long [`connect_when_ready`] waits for a freshly-started Postgres to accept connections.
-/// A LOAD BUDGET, not an expectation — it returns on the first successful connect, which on an
-/// idle machine is immediate.
-const PG_READY_BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// Connects to a just-started Postgres container, retrying until it actually accepts.
-///
-/// **Why this is not a bare `Database::connect(..).unwrap()`** (which is what it replaced): the
-/// `testcontainers` Postgres ready-condition is log-based, and the official image logs
-/// "ready to accept connections" *twice* — once at the end of its `initdb`/init-scripts phase,
-/// then again after the real startup that follows. A container matched on the first line is
-/// therefore reported ready while the server is still about to restart, so an immediate connect
-/// races that restart and fails with a connection-refused/reset.
-///
-/// The race is old and pre-existing, but it is load-sensitive: it fires when many containers
-/// start concurrently, and SMA-471 added twelve more Docker-backed tests to this crate, which
-/// makes it fire measurably more often (observed here: `api_key_auth` failing 1 run in 3 at
-/// `Database::connect`). Retrying is the standard fix and costs nothing on the happy path.
-///
-/// A protocol error means that another server answers on the host port, for example an HTTP server
-/// of another process. A wait does not help then, so the function returns at once.
-#[allow(dead_code)]
-pub async fn connect_when_ready(opts: ConnectOptions, budget: std::time::Duration) -> Result<DatabaseConnection, docker::StartFailure> {
-    let deadline = std::time::Instant::now() + budget;
-    loop {
-        let e = match Database::connect(opts.clone()).await {
-            Ok(db) => return Ok(db),
-            Err(e) => e,
-        };
-        if matches!(&e, DbErr::Conn(RuntimeErr::SqlxError(cause)) if matches!(**cause, sea_orm::SqlxError::Protocol(_))) {
-            return Err(docker::StartFailure::WrongServer(e.to_string()));
-        }
-        if std::time::Instant::now() >= deadline {
-            return Err(docker::StartFailure::NotReady(format!("postgres did not accept connections within {budget:?}: {e}")));
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
+pub async fn connection_url(pg: &impl PostgresUrl) -> String {
+    pg.postgres_url().await
 }
 
 /// The number of registered migrations after `keep`: `Migrator::down(&db, Some(n))` with this `n`
@@ -645,6 +623,8 @@ pub fn test_config_with(idps: &[(&MockIdp, bool)], jwks_refresh_cooldown_secs: u
         metrics: MetricsConfig::default(),
         migration: MigrationConfig::default(),
         health: paigasus_iam::config::HealthConfig::default(),
+        model_credentials: paigasus_iam::config::ModelCredentialsConfig::default(),
+        models: paigasus_iam::config::ModelsConfig::default(),
     }
 }
 

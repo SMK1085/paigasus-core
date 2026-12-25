@@ -33,6 +33,12 @@ pub struct IamConfig {
     pub migration: MigrationConfig,
     #[serde(default)]
     pub health: HealthConfig,
+    /// `[model_credentials]` (SMA-986): the key that IAM seals vendor keys to.
+    #[serde(default)]
+    pub model_credentials: ModelCredentialsConfig,
+    /// `[models]` (SMA-986): the limits of the model registry.
+    #[serde(default)]
+    pub models: ModelsConfig,
 }
 
 /// A connection URL that may embed credentials (`postgres://user:pass@host/db`,
@@ -198,25 +204,34 @@ pub struct IssuerConfig {
     /// is refused as `NotAnAccessToken`. For Zitadel, use `["jti"]` (SMA-731 spec § 3, F1).
     #[serde(default)]
     pub access_token_required_claims: Vec<String>,
-    /// Whether a first login of this issuer can accept an invitation (SMA-930 § 8.1). Not set
-    /// means `true` when IAM has exactly one issuer, else `false`. See
-    /// [`AuthnConfig::invitation_issuers`].
+    /// Deprecated since IAM 0.8.0 (SMA-974). It has no effect: a first login accepts no invite,
+    /// and a person accepts an invite on the accept page. The setting still parses, so an old
+    /// config file starts. `AppState::new` warns when it is set. A later release removes it.
     #[serde(default)]
     pub accept_invitations: Option<bool>,
-    /// Treat an absent `email_verified` claim as verified (SMA-930 § 8.1). Set it only for a
-    /// provider that never sends the claim and where a person cannot choose their own email.
+    /// Deprecated since IAM 0.8.0 (SMA-974). It has no effect: an absent `email_verified` claim is
+    /// unknown. The setting still parses. `AppState::new` warns when it is `true`. A later release
+    /// removes it.
     #[serde(default)]
     pub assume_email_verified: bool,
 }
 
 impl AuthnConfig {
-    /// The issuers whose first logins can accept an invite (SMA-930 § 8.1). An issuer needs JIT
-    /// on. An unset `accept_invitations` is `true` only when IAM has exactly one issuer in total.
-    /// The total counts every configured issuer, with JIT on or off.
+    /// `(issuer, setting)` for each deprecated setting that is set: `accept_invitations` when it
+    /// is `Some(_)`, and `assume_email_verified` when it is `true`. Issuer order, then
+    /// `accept_invitations` before `assume_email_verified`.
     #[must_use]
-    pub fn invitation_issuers(&self) -> Vec<&IssuerConfig> {
-        let default = self.issuers.len() == 1;
-        self.issuers.iter().filter(|issuer| issuer.jit_provisioning && issuer.accept_invitations.unwrap_or(default)).collect()
+    pub fn deprecated_invitation_settings(&self) -> Vec<(&str, &'static str)> {
+        let mut out = Vec::new();
+        for issuer in &self.issuers {
+            if issuer.accept_invitations.is_some() {
+                out.push((issuer.issuer.as_str(), "accept_invitations"));
+            }
+            if issuer.assume_email_verified {
+                out.push((issuer.issuer.as_str(), "assume_email_verified"));
+            }
+        }
+        out
     }
 }
 
@@ -952,6 +967,65 @@ impl HealthConfig {
     }
 }
 
+/// The secret source kinds that IAM knows. Only `sealed` today (spec section 5.2, A5).
+pub const KNOWN_SOURCE_KINDS: [&str; 1] = ["sealed"];
+
+/// `[model_credentials]` (SMA-986, spec sections 5.2 and 5.3). Every field has a default, so a
+/// partial table, or a single `IAM_MODEL_CREDENTIALS__*` env var, is valid. The `HealthConfig`
+/// pattern.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ModelCredentialsConfig {
+    /// The X25519 public key of the gateways (exactly 32 raw bytes). IAM seals each vendor key to
+    /// it. IAM reads the file again on each seal, so a new key needs no restart. `None` (the
+    /// default): each write of a secret fails with `internal`. An absolute path (env
+    /// `IAM_MODEL_CREDENTIALS__RECIPIENT_PUBLIC_KEY_FILE`).
+    pub recipient_public_key_file: Option<PathBuf>,
+    /// The secret source kinds that a write can use. Add a kind only when every gateway has its
+    /// resolver (A5). Not empty, and each entry is `sealed` today.
+    pub allowed_source_kinds: Vec<String>,
+}
+
+impl Default for ModelCredentialsConfig {
+    fn default() -> Self {
+        ModelCredentialsConfig {
+            recipient_public_key_file: None,
+            allowed_source_kinds: vec!["sealed".to_owned()],
+        }
+    }
+}
+
+/// The highest `models.max_model_credentials`.
+pub const MAX_MODEL_CREDENTIALS_CEILING: usize = 1000;
+/// The highest `models.max_models`.
+pub const MAX_MODELS_CEILING: usize = 5000;
+/// The highest `models.max_model_grants`.
+pub const MAX_MODEL_GRANTS_CEILING: usize = 100_000;
+
+/// `[models]` (SMA-986, spec section 5.1): the limits of the model registry. Every field has a
+/// default (env `IAM_MODELS__MAX_MODEL_CREDENTIALS`, `IAM_MODELS__MAX_MODELS`,
+/// `IAM_MODELS__MAX_MODEL_GRANTS`).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ModelsConfig {
+    /// The most vendor keys of one owner scope (an org, a team or a project). 1 to 1000.
+    pub max_model_credentials: usize,
+    /// The most models of one owner scope. 1 to 5000.
+    pub max_models: usize,
+    /// The most model grants of one organization. 1 to 100000.
+    pub max_model_grants: usize,
+}
+
+impl Default for ModelsConfig {
+    fn default() -> Self {
+        ModelsConfig {
+            max_model_credentials: 50,
+            max_models: 200,
+            max_model_grants: 1000,
+        }
+    }
+}
+
 impl MigrationConfig {
     /// The configured wait as a `Duration`.
     pub fn lock_wait(&self) -> std::time::Duration {
@@ -975,6 +1049,8 @@ struct Defaults {
     metrics: MetricsConfig,
     migration: MigrationConfig,
     health: HealthConfig,
+    model_credentials: ModelCredentialsConfig,
+    models: ModelsConfig,
 }
 
 // Mirrors `AuthnConfig` minus TWO fields, for different reasons. `issuers` is absent so a missing
@@ -1081,6 +1157,8 @@ impl Default for Defaults {
             metrics: MetricsConfig::default(),
             migration: MigrationConfig::default(),
             health: HealthConfig::default(),
+            model_credentials: ModelCredentialsConfig::default(),
+            models: ModelsConfig::default(),
         }
     }
 }
@@ -1848,6 +1926,34 @@ impl IamConfig {
             return Err(format!("health.db_failure_threshold must be between 1 and 100 (got {})", health.db_failure_threshold));
         }
 
+        // --- SMA-986: `[model_credentials]` and `[models]` ------------------------------------
+        let mc = &self.model_credentials;
+        if let Some(path) = &mc.recipient_public_key_file
+            && !path.is_absolute()
+        {
+            return Err(format!(
+                "model_credentials.recipient_public_key_file must be an absolute path (got {path:?}): a relative path depends on the working directory of IAM"
+            ));
+        }
+        if mc.allowed_source_kinds.is_empty() {
+            return Err("model_credentials.allowed_source_kinds must hold at least one kind (\"sealed\")".to_string());
+        }
+        if let Some(kind) = mc.allowed_source_kinds.iter().find(|k| !KNOWN_SOURCE_KINDS.contains(&k.as_str())) {
+            return Err(format!(
+                "model_credentials.allowed_source_kinds holds {kind:?}: the only supported kind is \"sealed\", because no gateway has a resolver for another kind"
+            ));
+        }
+        let models = &self.models;
+        for (name, value, ceiling) in [
+            ("max_model_credentials", models.max_model_credentials, MAX_MODEL_CREDENTIALS_CEILING),
+            ("max_models", models.max_models, MAX_MODELS_CEILING),
+            ("max_model_grants", models.max_model_grants, MAX_MODEL_GRANTS_CEILING),
+        ] {
+            if !(1..=ceiling).contains(&value) {
+                return Err(format!("models.{name} ({value}) must be from 1 to {ceiling}"));
+            }
+        }
+
         // --- SMA-774: `[tool_policies]` ------------------------------------------------------
         let tp = &self.tool_policies;
         // The compiler runs with an empty environment. For a bare name, std then searches a
@@ -1960,7 +2066,7 @@ mod tests {
         });
     }
 
-    fn invitation_authn(issuers: Vec<(Option<bool>, bool)>) -> AuthnConfig {
+    fn deprecated_authn(issuers: Vec<(Option<bool>, bool)>) -> AuthnConfig {
         AuthnConfig {
             leeway_secs: 60,
             http_timeout_secs: 5,
@@ -1977,54 +2083,69 @@ mod tests {
             issuers: issuers
                 .into_iter()
                 .enumerate()
-                .map(|(index, (accept_invitations, jit_provisioning))| IssuerConfig {
+                .map(|(index, (accept_invitations, assume_email_verified))| IssuerConfig {
                     issuer: format!("https://idp{index}.example.com"),
                     audiences: vec!["paigasus".to_string()],
-                    jit_provisioning,
+                    jit_provisioning: true,
                     id_token_marker_claims: Vec::new(),
                     access_token_required_claims: Vec::new(),
                     accept_invitations,
-                    assume_email_verified: false,
+                    assume_email_verified,
                 })
                 .collect(),
         }
     }
 
-    fn invitation_issuer_names(authn: &AuthnConfig) -> Vec<&str> {
-        authn.invitation_issuers().into_iter().map(|issuer| issuer.issuer.as_str()).collect()
+    #[test]
+    fn deprecated_invitation_settings_lists_only_set_values() {
+        let authn = deprecated_authn(vec![(Some(false), false)]);
+        assert_eq!(authn.deprecated_invitation_settings(), vec![("https://idp0.example.com", "accept_invitations")]);
+        let authn = deprecated_authn(vec![(None, true)]);
+        assert_eq!(authn.deprecated_invitation_settings(), vec![("https://idp0.example.com", "assume_email_verified")]);
+        assert!(deprecated_authn(vec![(None, false)]).deprecated_invitation_settings().is_empty());
+        let both = deprecated_authn(vec![(Some(true), true), (None, false), (None, true)]);
+        assert_eq!(
+            both.deprecated_invitation_settings(),
+            vec![
+                ("https://idp0.example.com", "accept_invitations"),
+                ("https://idp0.example.com", "assume_email_verified"),
+                ("https://idp2.example.com", "assume_email_verified"),
+            ]
+        );
     }
 
     #[test]
-    fn one_issuer_accepts_invitations_by_default() {
-        assert_eq!(invitation_authn(vec![(None, true)]).invitation_issuers().len(), 1);
-    }
-
-    #[test]
-    fn two_issuers_accept_none_by_default() {
-        assert_eq!(invitation_authn(vec![(None, true), (None, true)]).invitation_issuers().len(), 0);
-    }
-
-    #[test]
-    fn the_default_counts_issuers_with_jit_off_too() {
-        // One issuer with JIT on and one with JIT off are two issuers: the default is false.
-        assert_eq!(invitation_authn(vec![(None, true), (None, false)]).invitation_issuers().len(), 0);
-    }
-
-    #[test]
-    fn an_explicit_true_accepts_with_two_issuers() {
-        let authn = invitation_authn(vec![(Some(true), true), (None, true)]);
-        assert_eq!(invitation_issuer_names(&authn), vec!["https://idp0.example.com"]);
-    }
-
-    #[test]
-    fn an_explicit_false_refuses_with_one_issuer() {
-        assert_eq!(invitation_authn(vec![(Some(false), true)]).invitation_issuers().len(), 0);
-    }
-
-    #[test]
-    fn jit_off_never_accepts() {
-        assert_eq!(invitation_authn(vec![(Some(true), false)]).invitation_issuers().len(), 0);
-        assert_eq!(invitation_authn(vec![(None, false)]).invitation_issuers().len(), 0);
+    fn the_deprecated_settings_still_parse() {
+        // The TOML form.
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("IAM_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.create_file(
+                "iam.toml",
+                &format!(
+                    "[[authn.issuers]]\nissuer = \"https://idp.example.test\"\naudiences = [\"paigasus\"]\naccept_invitations = false\nassume_email_verified = true\n\n[api_keys]\npepper = \"{}\"",
+                    valid_pepper_b64()
+                ),
+            )?;
+            let cfg: IamConfig = IamConfig::figment().extract()?;
+            assert_eq!(cfg.authn.issuers[0].accept_invitations, Some(false));
+            assert!(cfg.authn.issuers[0].assume_email_verified);
+            assert!(cfg.validate().is_ok());
+            Ok(())
+        });
+        // The inline form that charts/paigasus renders into IAM_AUTHN__ISSUERS.
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("IAM_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.set_env("IAM_API_KEYS__PEPPER", valid_pepper_b64());
+            jail.set_env(
+                "IAM_AUTHN__ISSUERS",
+                r#"[{issuer="https://idp.example.test/realms/paigasus",audiences=["paigasus-console"],assume_email_verified=true,accept_invitations=true}]"#,
+            );
+            let cfg: IamConfig = IamConfig::figment().extract()?;
+            assert!(cfg.authn.issuers[0].assume_email_verified);
+            assert_eq!(cfg.authn.issuers[0].accept_invitations, Some(true));
+            assert!(cfg.validate().is_ok());
+            Ok(())
+        });
     }
 
     #[test]
@@ -2035,25 +2156,6 @@ mod tests {
             let cfg: IamConfig = IamConfig::figment().extract()?;
             assert_eq!(cfg.authn.issuers[0].accept_invitations, None);
             assert!(!cfg.authn.issuers[0].assume_email_verified);
-            Ok(())
-        });
-    }
-
-    #[test]
-    fn issuers_env_in_the_chart_form_parses_assume_email_verified() {
-        // The inline form that charts/paigasus renders into IAM_AUTHN__ISSUERS with
-        // oidc.assumeEmailVerified set (SMA-930 § 8.1).
-        figment::Jail::expect_with(|jail| {
-            jail.set_env("IAM_DATABASE_URL", "postgres://u:p@localhost/db");
-            jail.set_env("IAM_API_KEYS__PEPPER", valid_pepper_b64());
-            jail.set_env(
-                "IAM_AUTHN__ISSUERS",
-                r#"[{issuer="https://idp.example.test/realms/paigasus",audiences=["paigasus-console"],assume_email_verified=true}]"#,
-            );
-            let cfg: IamConfig = IamConfig::figment().extract()?;
-            assert!(cfg.authn.issuers[0].assume_email_verified);
-            assert_eq!(cfg.authn.issuers[0].accept_invitations, None);
-            assert!(cfg.validate().is_ok());
             Ok(())
         });
     }
@@ -3761,6 +3863,74 @@ mod tests {
                 cfg.validate().unwrap_or_else(|e| panic!("{value} must be accepted: {e}"));
                 Ok(())
             });
+        }
+    }
+
+    // ---- SMA-986: `[model_credentials]` and `[models]` -----------------------------------------
+
+    #[test]
+    fn model_limits_default_to_50_200_1000() {
+        let cfg = load_minimal_config();
+        assert_eq!(
+            cfg.models,
+            ModelsConfig {
+                max_model_credentials: 50,
+                max_models: 200,
+                max_model_grants: 1000,
+            }
+        );
+        assert_eq!(cfg.model_credentials.recipient_public_key_file, None);
+        assert_eq!(cfg.model_credentials.allowed_source_kinds, ["sealed"]);
+        assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+    }
+
+    #[test]
+    fn the_model_env_vars_reach_their_tables() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("IAM_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.set_env("IAM_MODELS__MAX_MODELS", "300");
+            jail.set_env("IAM_MODEL_CREDENTIALS__RECIPIENT_PUBLIC_KEY_FILE", "/run/secrets/model-key.pub");
+            jail.create_file("iam.toml", &format!("{}\n[api_keys]\npepper = \"{}\"\n", minimal_issuer_toml(), valid_pepper_b64()))?;
+            let cfg: IamConfig = IamConfig::figment().extract()?;
+            assert_eq!(cfg.models.max_models, 300);
+            assert_eq!(cfg.models.max_model_credentials, 50, "the other limits keep their defaults");
+            assert_eq!(cfg.model_credentials.recipient_public_key_file, Some(PathBuf::from("/run/secrets/model-key.pub")));
+            assert_eq!(cfg.model_credentials.allowed_source_kinds, ["sealed"]);
+            assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn a_relative_key_path_is_refused() {
+        let err = validate_err("[model_credentials]\nrecipient_public_key_file = \"keys/model.pub\"\n");
+        assert!(err.contains("model_credentials.recipient_public_key_file must be an absolute path"), "{err}");
+        assert!(validate_result("[model_credentials]\nrecipient_public_key_file = \"/run/secrets/model.pub\"\n").is_ok());
+    }
+
+    #[test]
+    fn an_empty_source_kind_list_is_refused() {
+        let err = validate_err("[model_credentials]\nallowed_source_kinds = []\n");
+        assert!(err.contains("model_credentials.allowed_source_kinds must hold at least one kind"), "{err}");
+    }
+
+    #[test]
+    fn vault_in_allowed_source_kinds_is_refused() {
+        let err = validate_err("[model_credentials]\nallowed_source_kinds = [\"sealed\", \"vault\"]\n");
+        assert!(err.contains("model_credentials.allowed_source_kinds holds \"vault\""), "{err}");
+    }
+
+    #[test]
+    fn validate_refuses_each_model_limit_out_of_range_and_accepts_the_bounds() {
+        for (key, ceiling) in [("max_model_credentials", 1000), ("max_models", 5000), ("max_model_grants", 100_000)] {
+            for bad in [0, ceiling + 1] {
+                let err = validate_err(&format!("[models]\n{key} = {bad}\n"));
+                assert!(err.contains(&format!("models.{key} ({bad}) must be from 1 to {ceiling}")), "{key} = {bad}: {err}");
+            }
+            for good in [1, ceiling] {
+                let r = validate_result(&format!("[models]\n{key} = {good}\n"));
+                assert!(r.is_ok(), "{key} = {good}: {r:?}");
+            }
         }
     }
 

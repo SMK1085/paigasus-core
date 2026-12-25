@@ -207,7 +207,8 @@ a gate. Do not copy it here.
 
   **Step 2 — why.** `cat .moon/cache/states/<project>/<task>/stdout.log` and `stderr.log`. This is
   the only place task output exists. It works for a task that never started: a missing binary
-  leaves `stdout.log` empty and `stderr.log` holding `command not found` (exit 127).
+  leaves `stdout.log` empty and `stderr.log` holding `command not found` (exit 127). Exception: for a
+  `timed-out` task both logs are empty (measured on moon 2.6.6, SMA-722), so read the console output.
 
   **Step 2a — prove the logs belong to this run. Mandatory.** Compare the report action's
   `finishedAt` against `lastRun.json`'s `lastRunTime`. `finishedAt` is a UTC time with no zone
@@ -229,9 +230,12 @@ a gate. Do not copy it here.
   any depth. `--log-file` captures moon's own tracing, not a task's stdio. Do not re-litigate this.
 
   **In CI this procedure does not apply as written.** There is no shell and the runner is
-  destroyed, so step 0 is unexecutable; and `ci.yml` restores `.moon/cache` across runs, so a
-  cache-hit task's logs may be from an older commit entirely. Use the `moon-diagnostics` artifact
-  that `ci.yml` uploads on failure.
+  destroyed, so step 0 is unexecutable. Use the `moon-diagnostics-<shard>` artifact that `ci.yml`
+  uploads on failure. CI runs `moon exec`, so the artifact holds `runReport.json`, not
+  `ciReport.json`. The step 1 query works on it: change only the file name. Step 2a applies too:
+  `ci.yml` restores `.moon/cache` across runs, so a cache-hit task's logs may be from an older
+  commit entirely. If the artifact has no report, read the log of the step: the plan or the run
+  control (`ci/ci-shards/README.md`) failed.
   <!-- moon-diagnosis:end -->
 
 ### Repo conventions and cross-cutting traps
@@ -297,6 +301,8 @@ a gate. Do not copy it here.
   its only failures. Under Homebrew bash 5.3.15 it deadlocks too (0.20 s of CPU in 420 s). On the
   same day `/opt/homebrew/bin/bash ci/publish-metadata/run.sh --negative-control` also hung (0.01 s
   of CPU in 300 s, after its categories self-test), although SMA-645 recorded a pass for it.
+  Since SMA-1018 the two false `cargo-lock-step` rows are gone: `--self-test` passes (rc 0) under
+  `/bin/bash` 3.2.57, so there every FAIL row is a finding.
   The affected-graph suite (`ci/affected-graph/run.sh`) is the
   opposite case: it needs system `/bin/bash` 3.2, because bash 5.3.15 deadlocks on a `while read`
   fed by a here-string over roughly 512 bytes on this class of machine. Keep both facts together:

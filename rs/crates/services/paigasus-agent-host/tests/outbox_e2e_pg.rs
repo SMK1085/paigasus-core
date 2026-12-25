@@ -29,8 +29,6 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use serde_json::{Value, json};
 use support::fake_iam::{FakeIam, HOST_ORG};
 use support::tls_receiver::{Request, TlsReceiver};
-use testcontainers::ContainerAsync;
-use testcontainers_modules::postgres::Postgres;
 use uuid::Uuid;
 
 const READY_BUDGET: Duration = Duration::from_secs(90);
@@ -43,7 +41,7 @@ const TOKEN: &str = "outbox-e2e-token";
 /// Everything that one test holds. The fields keep the containers, the fakes and the child alive.
 #[allow(dead_code, reason = "the fields keep the rig alive")]
 struct Rig {
-    node: ContainerAsync<Postgres>,
+    node: support::TestPostgres,
     db: DatabaseConnection,
     stack: support::permissions::PermissionsStack,
     iam_task: tokio::task::JoinHandle<()>,

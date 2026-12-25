@@ -278,6 +278,17 @@ describe('requireSession', () => {
     expect(target).toBe('/auth/login?returnTo=%2Fiam%2F');
   });
 
+  // SMA-974 sweep: a path with a bearer token must stay out of the login URL. The proxy keeps the path in a
+  // cookie, and the redirect then names the bare login path.
+  it('redirects to the bare login path when the returnTo travels in a cookie', async () => {
+    cookiesMock.mockResolvedValue(cookieJar());
+    const runtime = baseRuntime(new MemorySessionStore());
+
+    await expect(requireSession(runtime, { returnTo: '/iam/invite/SECRET-TOKEN', returnToInCookie: true })).rejects.toThrow('NEXT_REDIRECT:/auth/login');
+    expect(redirectMock).toHaveBeenCalledWith('/auth/login');
+    expect(JSON.stringify(redirectMock.mock.calls)).not.toContain('SECRET-TOKEN');
+  });
+
   it('falls back to the zone root when returnTo is not a valid same-origin path', async () => {
     cookiesMock.mockResolvedValue(cookieJar());
     const runtime = baseRuntime(new MemorySessionStore());

@@ -33,7 +33,8 @@ namespace Pgs::Iam {
          ReadCompiledToolPolicies, ManageToolPolicyRecompile, ExportToolDecisions,
          ScreenToolCalls, CheckAgentPrincipals,
          ManageCredentials, ReadCredentials,
-         ManageToolGrants, ReadToolGrants
+         ManageToolGrants, ReadToolGrants,
+         ManageModels, ReadModels, ManageModelGrants, ReadModelRoutes
     appliesTo { principal: [Principal], resource: [Root, Organization, Team, Project] };
 }
 "#;
@@ -135,6 +136,14 @@ mod tests {
     #[test]
     fn the_mcp_actions_validate_against_the_embedded_schema() {
         for name in ["InvokeMcpTool", "ManageMcpServers", "ReadMcpServers"] {
+            let src = format!(r#"permit(principal, action == Pgs::Iam::Action::"{name}", resource);"#);
+            assert!(validate_policy(&src).is_ok(), "{name} must be declared in SCHEMA_SRC");
+        }
+    }
+    /// BYOK: the four model actions must be declared in `SCHEMA_SRC`.
+    #[test]
+    fn the_model_actions_validate_against_the_embedded_schema() {
+        for name in ["ManageModels", "ReadModels", "ManageModelGrants", "ReadModelRoutes"] {
             let src = format!(r#"permit(principal, action == Pgs::Iam::Action::"{name}", resource);"#);
             assert!(validate_policy(&src).is_ok(), "{name} must be declared in SCHEMA_SRC");
         }

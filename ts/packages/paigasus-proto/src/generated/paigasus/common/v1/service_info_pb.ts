@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file paigasus/common/v1/service_info.proto.
  */
 export const file_paigasus_common_v1_service_info: GenFile = /*@__PURE__*/
-  fileDesc("CiVwYWlnYXN1cy9jb21tb24vdjEvc2VydmljZV9pbmZvLnByb3RvEhJwYWlnYXN1cy5jb21tb24udjEiRQoLU2VydmljZUluZm8SDwoHc2VydmljZRgBIAEoCRIPCgd2ZXJzaW9uGAIgASgJEhQKDGNhcGFiaWxpdGllcxgDIAMoCSIXChVHZXRTZXJ2aWNlSW5mb1JlcXVlc3QiTwoWR2V0U2VydmljZUluZm9SZXNwb25zZRI1CgxzZXJ2aWNlX2luZm8YASABKAsyHy5wYWlnYXN1cy5jb21tb24udjEuU2VydmljZUluZm8qzQMKCkNhcGFiaWxpdHkSGgoWQ0FQQUJJTElUWV9VTlNQRUNJRklFRBAAEh4KGkNBUEFCSUxJVFlfSUFNX0FVVEhaX0NFREFSEAESGgoWQ0FQQUJJTElUWV9JQU1fQVBJS0VZUxACEhgKFENBUEFCSUxJVFlfSUFNX0FVRElUEAMSIgoeQ0FQQUJJTElUWV9HQVRFV0FZX0NIQVRfU1RSRUFNEAQSHgoaQ0FQQUJJTElUWV9JQU1fREVBRExFVFRFUlMQBRIfChtDQVBBQklMSVRZX0lBTV9BVVRITl9HUkFOVFMQBhIgChxDQVBBQklMSVRZX0lBTV9UT09MX1BPTElDSUVTEAcSJQohQ0FQQUJJTElUWV9HQVRFV0FZX0RFQ0lTSU9OX1RSQUNFEAgSHgoaQ0FQQUJJTElUWV9BR0VOVFNfUkVHSVNUUlkQCRIeChpDQVBBQklMSVRZX0lBTV9JTlZJVEFUSU9OUxAKEiAKHENBUEFCSUxJVFlfQUdFTlRTX09QRVJBVElPTlMQCxIfChtDQVBBQklMSVRZX0FHRU5UU19BUFBST1ZBTFMQDBIcChhDQVBBQklMSVRZX0FHRU5UU19NRU1PUlkQDTJ9ChJTZXJ2aWNlSW5mb1NlcnZpY2USZwoOR2V0U2VydmljZUluZm8SKS5wYWlnYXN1cy5jb21tb24udjEuR2V0U2VydmljZUluZm9SZXF1ZXN0GioucGFpZ2FzdXMuY29tbW9uLnYxLkdldFNlcnZpY2VJbmZvUmVzcG9uc2ViBnByb3RvMw");
+  fileDesc("CiVwYWlnYXN1cy9jb21tb24vdjEvc2VydmljZV9pbmZvLnByb3RvEhJwYWlnYXN1cy5jb21tb24udjEiRQoLU2VydmljZUluZm8SDwoHc2VydmljZRgBIAEoCRIPCgd2ZXJzaW9uGAIgASgJEhQKDGNhcGFiaWxpdGllcxgDIAMoCSIXChVHZXRTZXJ2aWNlSW5mb1JlcXVlc3QiTwoWR2V0U2VydmljZUluZm9SZXNwb25zZRI1CgxzZXJ2aWNlX2luZm8YASABKAsyHy5wYWlnYXN1cy5jb21tb24udjEuU2VydmljZUluZm8q9AQKCkNhcGFiaWxpdHkSGgoWQ0FQQUJJTElUWV9VTlNQRUNJRklFRBAAEh4KGkNBUEFCSUxJVFlfSUFNX0FVVEhaX0NFREFSEAESGgoWQ0FQQUJJTElUWV9JQU1fQVBJS0VZUxACEhgKFENBUEFCSUxJVFlfSUFNX0FVRElUEAMSIgoeQ0FQQUJJTElUWV9HQVRFV0FZX0NIQVRfU1RSRUFNEAQSHgoaQ0FQQUJJTElUWV9JQU1fREVBRExFVFRFUlMQBRIfChtDQVBBQklMSVRZX0lBTV9BVVRITl9HUkFOVFMQBhIgChxDQVBBQklMSVRZX0lBTV9UT09MX1BPTElDSUVTEAcSJQohQ0FQQUJJTElUWV9HQVRFV0FZX0RFQ0lTSU9OX1RSQUNFEAgSHgoaQ0FQQUJJTElUWV9BR0VOVFNfUkVHSVNUUlkQCRIeChpDQVBBQklMSVRZX0lBTV9JTlZJVEFUSU9OUxAKEiAKHENBUEFCSUxJVFlfQUdFTlRTX09QRVJBVElPTlMQCxIfChtDQVBBQklMSVRZX0FHRU5UU19BUFBST1ZBTFMQDBIcChhDQVBBQklMSVRZX0FHRU5UU19NRU1PUlkQDRIcChhDQVBBQklMSVRZX0FHRU5UU19USU1FUlMQDhIjCh9DQVBBQklMSVRZX0lBTV9JTlZJVEFUSU9OX0xJTktTEA8SGQoVQ0FQQUJJTElUWV9JQU1fTU9ERUxTEBASHwobQ0FQQUJJTElUWV9BR0VOVFNfQVVUSE9SSU5HEBESJgoiQ0FQQUJJTElUWV9HQVRFV0FZX0NSRURFTlRJQUxfVEVTVBASMn0KElNlcnZpY2VJbmZvU2VydmljZRJnCg5HZXRTZXJ2aWNlSW5mbxIpLnBhaWdhc3VzLmNvbW1vbi52MS5HZXRTZXJ2aWNlSW5mb1JlcXVlc3QaKi5wYWlnYXN1cy5jb21tb24udjEuR2V0U2VydmljZUluZm9SZXNwb25zZWIGcHJvdG8z");
 
 /**
  * @generated from message paigasus.common.v1.ServiceInfo
@@ -201,8 +201,7 @@ export enum Capability {
 
   /**
    * "iam.invitations" — an admin can invite a person by email before the first login
-   * (InvitationService, SMA-930). Present when at least one configured issuer can accept
-   * invites. Absent otherwise.
+   * (InvitationService, SMA-930). Always present.
    *
    * @generated from enum value: CAPABILITY_IAM_INVITATIONS = 10;
    */
@@ -232,6 +231,46 @@ export enum Capability {
    * @generated from enum value: CAPABILITY_AGENTS_MEMORY = 13;
    */
   AGENTS_MEMORY = 13,
+
+  /**
+   * "agents.timers" — the agent host lists, pauses, resumes and cancels the timers of an inbox
+   * through OperatorService.
+   *
+   * @generated from enum value: CAPABILITY_AGENTS_TIMERS = 14;
+   */
+  AGENTS_TIMERS = 14,
+
+  /**
+   * "iam.invitation.links" — an invite has a link, and the accept page can preview and accept it
+   * (SMA-974). Always present.
+   *
+   * @generated from enum value: CAPABILITY_IAM_INVITATION_LINKS = 15;
+   */
+  IAM_INVITATION_LINKS = 15,
+
+  /**
+   * "iam.models" — IAM serves ModelService: an owner scope can store vendor keys and models, and
+   * grant models to teams and projects (SMA-986).
+   *
+   * @generated from enum value: CAPABILITY_IAM_MODELS = 16;
+   */
+  IAM_MODELS = 16,
+
+  /**
+   * "agents.authoring" — the agent host serves AgentService.GetAgentOptions, which gives the
+   * models, tools and egress domains of a new agent (SMA-1001). Present when the gRPC listener is
+   * served.
+   *
+   * @generated from enum value: CAPABILITY_AGENTS_AUTHORING = 17;
+   */
+  AGENTS_AUTHORING = 17,
+
+  /**
+   * "gateway.credential.test" — the gateway can test a stored vendor key.
+   *
+   * @generated from enum value: CAPABILITY_GATEWAY_CREDENTIAL_TEST = 18;
+   */
+  GATEWAY_CREDENTIAL_TEST = 18,
 }
 
 /**

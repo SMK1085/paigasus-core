@@ -11,12 +11,14 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use jiff::Timestamp;
 use paigasus_agent_host_core::ids::{InboxId, TimerId};
-use paigasus_agent_host_core::ports::{RepositoryError, TimerRepository, TzResolver};
+use paigasus_agent_host_core::ports::{RepositoryError, RunClock, TimerRepository, TzResolver};
 use paigasus_agent_host_core::timer::{ApplyError, ApplyReport, CancelOutcome, Timer, TimerCaps, TimerChanges, TimerKind, TimerOrigin, TimerStatus, TimerView};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr, Statement, TransactionTrait, Value};
 
 use super::time::{from_micros, to_micros};
 use super::timer_rows::{RowError, TIMER_COLUMNS, civil_param, row_to_view};
+use crate::adapters::clock::RunStartClock;
+use crate::application::worker::ports::RunClockSource;
 
 /// The Postgres timer store.
 #[derive(Clone)]
@@ -70,7 +72,7 @@ impl PgTimerStore {
                 // counts the same cancel again.
                 for (id, outcome) in &report.cancels {
                     if *outcome == CancelOutcome::NotActive {
-                        tracing::info!(timer_id = %id.uuid(), "a timer cancel found the timer not active");
+                        tracing::info!(timer_id = %id.uuid(), "a timer cancel found the timer not live");
                         metrics::counter!(paigasus_observability::names::AGENT_HOST_TIMER_CANCEL_NOT_ACTIVE_TOTAL).increment(1);
                     }
                 }
@@ -104,13 +106,24 @@ impl PgTimerStore {
     }
 }
 
+/// The run clock of the timer tools: [`RunStartClock`] over one read of the database clock.
+#[async_trait]
+impl RunClockSource for PgTimerStore {
+    async fn start(&self) -> Result<Arc<dyn RunClock>, RepositoryError> {
+        // Take the instant before the read. The clock may run ahead of the database time by the
+        // latency of the read. It never runs behind, so the minimum follow-up delay holds.
+        let started = tokio::time::Instant::now();
+        Ok(Arc::new(RunStartClock::started_at(self.db_now().await?, started)))
+    }
+}
+
 #[async_trait]
 impl TimerRepository for PgTimerStore {
-    async fn list_active(&self, inbox: &InboxId, origin: TimerOrigin) -> Result<Vec<TimerView>, RepositoryError> {
+    async fn list_live(&self, inbox: &InboxId, origin: TimerOrigin) -> Result<Vec<TimerView>, RepositoryError> {
         let rows = self
             .db
             .query_all_raw(stmt(
-                &format!("SELECT {TIMER_COLUMNS} FROM timer t WHERE t.inbox_id = $1 AND t.origin = $2 AND t.status = 'active' ORDER BY t.next_fire_at, t.id"),
+                &format!("SELECT {TIMER_COLUMNS} FROM timer t WHERE t.inbox_id = $1 AND t.origin = $2 AND t.status IN ('active', 'paused') ORDER BY t.next_fire_at, t.id"),
                 vec![inbox.uuid().into(), origin.as_str().into()],
             ))
             .await
@@ -130,11 +143,11 @@ impl TimerRepository for PgTimerStore {
         rows.first().map(|r| row_to_view(r, inbox.org(), self.tz.as_ref()).map_err(row_err)).transpose()
     }
 
-    async fn active_agent_ids(&self, inbox: &InboxId) -> Result<Vec<TimerId>, RepositoryError> {
+    async fn live_agent_ids(&self, inbox: &InboxId) -> Result<Vec<TimerId>, RepositoryError> {
         let rows = self
             .db
             .query_all_raw(stmt(
-                "SELECT t.id FROM timer t WHERE t.inbox_id = $1 AND t.origin = 'agent' AND t.status = 'active' ORDER BY t.next_fire_at, t.id",
+                "SELECT t.id FROM timer t WHERE t.inbox_id = $1 AND t.origin = 'agent' AND t.status IN ('active', 'paused') ORDER BY t.next_fire_at, t.id",
                 vec![inbox.uuid().into()],
             ))
             .await
@@ -158,8 +171,15 @@ impl TimerRepository for PgTimerStore {
     }
 }
 
+/// The cancels in ascending timer id order. The archive locks timer rows in id order too, so two
+/// transactions that cancel the same timers never wait on each other in a cycle.
+fn sorted_cancels(mut cancels: Vec<(TimerId, TimerOrigin)>) -> Vec<(TimerId, TimerOrigin)> {
+    cancels.sort_by_key(|(id, _)| id.uuid());
+    cancels
+}
+
 /// The work of `apply_in` on the savepoint. The caller releases or rolls it back.
-async fn apply_body(txn: &DatabaseTransaction, inbox: &InboxId, caps: &TimerCaps, changes: TimerChanges) -> Result<ApplyReport, ApplyError> {
+async fn apply_body(txn: &DatabaseTransaction, inbox: &InboxId, caps: &TimerCaps, mut changes: TimerChanges) -> Result<ApplyReport, ApplyError> {
     // The lease row lock is the fence of the run commit (spec §8). It does not lock `inbox`.
     let lease = txn
         .query_one_raw(stmt("SELECT 1 FROM inbox_lease WHERE inbox_id = $1 FOR UPDATE", vec![inbox.uuid().into()]))
@@ -182,17 +202,17 @@ async fn apply_body(txn: &DatabaseTransaction, inbox: &InboxId, caps: &TimerCaps
     let before = active_agent_count(txn, inbox).await?;
 
     let mut report = ApplyReport::default();
-    for (id, origin) in &changes.cancels {
+    for (id, origin) in sorted_cancels(std::mem::take(&mut changes.cancels)) {
         let done = txn
             .query_one_raw(stmt(
                 "UPDATE timer SET status = 'cancelled', updated_at = now() \
-                 WHERE id = $1 AND inbox_id = $2 AND origin = $3 AND status = 'active' RETURNING id",
+                 WHERE id = $1 AND inbox_id = $2 AND origin = $3 AND status IN ('active', 'paused') RETURNING id",
                 vec![id.uuid().into(), inbox.uuid().into(), origin.as_str().into()],
             ))
             .await
             .map_err(store_err)?;
         let outcome = if done.is_some() { CancelOutcome::Cancelled } else { CancelOutcome::NotActive };
-        report.cancels.push((*id, outcome));
+        report.cancels.push((id, outcome));
     }
 
     for t in &changes.inserts {
@@ -235,7 +255,7 @@ async fn apply_body(txn: &DatabaseTransaction, inbox: &InboxId, caps: &TimerCaps
 async fn active_agent_count(txn: &DatabaseTransaction, inbox: &InboxId) -> Result<u32, ApplyError> {
     let row = txn
         .query_one_raw(stmt(
-            "SELECT count(*)::bigint AS n FROM timer WHERE inbox_id = $1 AND origin = 'agent' AND status = 'active'",
+            "SELECT count(*)::bigint AS n FROM timer WHERE inbox_id = $1 AND origin = 'agent' AND status IN ('active', 'paused')",
             vec![inbox.uuid().into()],
         ))
         .await
@@ -304,10 +324,29 @@ fn repo_err(e: impl ToString) -> RepositoryError {
     RepositoryError::Store(e.to_string())
 }
 
+/// A row that does not decode gives its fixed category only, as `list_views` logs it. The reason
+/// can hold the zone name or the cron text, and callers log the store error.
 fn row_err(e: RowError) -> RepositoryError {
-    RepositoryError::Store(e.reason)
+    RepositoryError::Store(format!("a timer row does not decode: {}", e.category))
 }
 
 fn store_err(e: impl ToString) -> ApplyError {
     ApplyError::Store(e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use paigasus_agent_host_core::ids::TimerId;
+    use paigasus_agent_host_core::timer::TimerOrigin;
+    use uuid::Uuid;
+
+    use super::sorted_cancels;
+
+    #[test]
+    fn sorted_cancels_orders_by_the_timer_uuid() {
+        let a = TimerId::from_uuid(Uuid::from_u128(1));
+        let b = TimerId::from_uuid(Uuid::from_u128(2));
+        let sorted = sorted_cancels(vec![(b, TimerOrigin::Agent), (a, TimerOrigin::System)]);
+        assert_eq!(sorted, vec![(a, TimerOrigin::System), (b, TimerOrigin::Agent)]);
+    }
 }

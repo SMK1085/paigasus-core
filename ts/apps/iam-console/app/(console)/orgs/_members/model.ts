@@ -172,8 +172,11 @@ export type RowContext = {
 };
 
 export type RowAffordances = {
-  readonly changeRole: boolean;
-  readonly toMemberBlocked: boolean;
+  readonly editRoles: boolean;
+  /** The row holds the only admin role of the node. */
+  readonly adminLocked: boolean;
+  /** Only a platform admin can change the agent_host role. */
+  readonly hostRoleLocked: boolean;
   readonly remove: boolean;
   readonly removeBlocked: boolean;
   readonly ownRow: boolean;
@@ -183,8 +186,9 @@ export function rowAffordances(row: MemberRow, ctx: RowContext): RowAffordances 
   const hostRole = row.grants.some((grant) => grant.roleKey === AGENT_HOST_ROLE);
   const lastAdmin = holdsAdmin(row, ctx.level) && ctx.adminCount === 1;
   return {
-    changeRole: ctx.rolesKnown && ctx.canGrant && ctx.canRevoke,
-    toMemberBlocked: lastAdmin,
+    editRoles: ctx.rolesKnown && ctx.canGrant && ctx.canRevoke,
+    adminLocked: lastAdmin,
+    hostRoleLocked: !ctx.isPlatformAdmin,
     remove: (ctx.rolesKnown || !ctx.grantApi) && (row.grants.length === 0 || ctx.canRevoke) && (row.membershipId === null || ctx.canDetach) && !(hostRole && !ctx.isPlatformAdmin),
     removeBlocked: lastAdmin,
     ownRow: ctx.callerPrn !== null && ctx.callerPrn === row.principalPrn,

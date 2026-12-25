@@ -15,10 +15,13 @@ use paigasus_agent_host_core::run::{RunUsage, replace_nul};
 use paigasus_helikon::core::{AgentError, FinishReason, ModelError, RunError, RunResult, StopReason, TokenUsage};
 
 use super::call_recorder::LastCall;
-use crate::application::worker::ports::{FlushEnd, RunEnd};
+use crate::application::worker::ports::{FaultScope, FlushEnd, RunEnd};
 
 /// The error text of a run that stopped at the context window (O1).
 pub const CONTEXT_WINDOW_STOP: &str = "the model stopped at the context window: the input and the output of the last model call fill the window";
+
+/// The error text of a run whose last model call the content filter of the provider cut.
+pub const CONTENT_FILTER_STOP: &str = "the content filter of the model provider cut the last model call";
 
 /// Map the result of `TokioRunner::run` to its class. `context_window` is the
 /// `context_window_tokens` of the model, `None` when the model has no limits. `last` is what the
@@ -33,10 +36,18 @@ pub const CONTEXT_WINDOW_STOP: &str = "the model stopped at the context window: 
 /// A tool-call turn that `Length` cuts fails the run with `ToolCallsNotRun`, and the run result
 /// is lost. When the recorded usage of that call fills the window, it is a context-window stop too
 /// (M8). Below the window it keeps its class: deterministic, and the thread stays open.
+///
+/// A run that ends `Completed` or `Stopped` but whose last model call finished with
+/// `ContentFilter` is deterministic, and the thread stays open (SMA-996). The Chat Completions
+/// provider reports `finish_reason: content_filter` as this finish and not as a refusal error, so
+/// the run would otherwise commit the cut output.
 pub fn classify(result: Result<RunResult, RunError>, context_window: Option<u32>, last: &LastCall) -> RunEnd {
     match result {
         Ok(r) if matches!(r.stop_reason, StopReason::Completed | StopReason::Stopped { .. }) && window_stop(last.finish.as_ref(), r.last_call_usage.as_ref(), context_window) => {
             deterministic(CONTEXT_WINDOW_STOP.to_owned(), true)
+        }
+        Ok(r) if matches!(r.stop_reason, StopReason::Completed | StopReason::Stopped { .. }) && matches!(last.finish, Some(FinishReason::ContentFilter)) => {
+            deterministic(CONTENT_FILTER_STOP.to_owned(), false)
         }
         Ok(r) => outcome(r),
         Err(e) if tool_call_window_stop(&e, last, context_window) => {
@@ -52,8 +63,8 @@ pub fn classify(result: Result<RunResult, RunError>, context_window: Option<u32>
 /// window can be lower than the real one. With `Length`, with an unknown (`Other`) finish, or with
 /// no recorded finish (a stream with no `Finish` event, or a caller with no recorder), the usage
 /// decides (see [`fills_window`]). The Anthropic provider maps an unknown stop value to `Other`.
-/// `MalformedOutput` and `ContentFilter` are not window signals, so they are normal ends. The
-/// last arm is also a normal end, because `FinishReason` is `non_exhaustive`.
+/// `MalformedOutput` and `ContentFilter` are not window signals. The last arm is a normal end,
+/// because `FinishReason` is `non_exhaustive`.
 pub fn window_stop(finish: Option<&FinishReason>, usage: Option<&TokenUsage>, context_window: Option<u32>) -> bool {
     match finish {
         Some(FinishReason::Length | FinishReason::Other(_)) | None => fills_window(usage, context_window),
@@ -105,11 +116,15 @@ pub fn run_usage(result: &Result<RunResult, RunError>, recorder_total: Option<To
 /// The end of a flush turn. A run that finishes is `Done`, unless its last model call stopped at
 /// the context window (O1, [`window_stop`]): that is `ContextExceeded`, as
 /// `ModelError::ContextLengthExceeded` is. A tool-call turn that `Length` cut at the window is
-/// `ContextExceeded` too (M8). The turn limit, a timeout, a refusal and every other error are
-/// `Failed`: a failed flush never blocks the compaction, the worker decides.
+/// `ContextExceeded` too (M8). A run whose last model call finished with `ContentFilter` is
+/// `Failed` (SMA-996), as a refusal is. The turn limit, a timeout, a refusal and every other error
+/// are `Failed`: a failed flush never blocks the compaction, the worker decides.
 pub fn flush_end(result: Result<RunResult, RunError>, context_window: Option<u32>, last: &LastCall) -> FlushEnd {
     match result {
         Ok(r) if window_stop(last.finish.as_ref(), r.last_call_usage.as_ref(), context_window) => FlushEnd::ContextExceeded,
+        Ok(_) if matches!(last.finish, Some(FinishReason::ContentFilter)) => FlushEnd::Failed {
+            error: CONTENT_FILTER_STOP.to_owned(),
+        },
         Ok(_) => FlushEnd::Done,
         Err(RunError::Cancelled) => FlushEnd::Cancelled,
         Err(RunError::Agent(AgentError::Model(ModelError::ContextLengthExceeded))) => FlushEnd::ContextExceeded,
@@ -209,8 +224,8 @@ pub struct GatewayBackOff {
     pub retry_after_ms: u64,
 }
 
-fn host_fault(error: String, retry_after: Option<Duration>) -> RunEnd {
-    RunEnd::HostFault { error, retry_after }
+fn host_fault(error: String, retry_after: Option<Duration>, scope: FaultScope) -> RunEnd {
+    RunEnd::HostFault { error, retry_after, scope }
 }
 
 /// The text of a host fault: the fixed head, then `: {message}` when the error has a message.
@@ -228,34 +243,58 @@ fn model_error(e: ModelError, text: String) -> RunEnd {
         ModelError::Refused { .. } => deterministic(text, false),
         ModelError::Rejected { status, error_type, message } => match status {
             // The gateway refuses the credential of the agent host. A retry cannot help until an
-            // operator acts, so the attempt goes back to the event.
+            // operator acts, so the attempt goes back to the event. Spec D16: a 401 is about the
+            // key of the host, so it is host-wide. A 403 can be about the vendor key of one model,
+            // and `Rejected` holds no gateway code, so the status alone makes it model-scoped.
             401 | 403 => {
                 let head = if error_type.is_empty() {
                     format!("the gateway rejected the agent host credential (status {status})")
                 } else {
                     format!("the gateway rejected the agent host credential (status {status}, {error_type})")
                 };
-                host_fault(host_fault_text(&head, Some(message.as_str()).filter(|m| !m.is_empty())), None)
+                let scope = if status == 401 { FaultScope::Host } else { FaultScope::Model };
+                host_fault(host_fault_text(&head, Some(message.as_str()).filter(|m| !m.is_empty())), None, scope)
             }
+            // Spec D16: a 404 names one model (or a route that is off for the model), so it is
+            // model-scoped.
             404 => {
                 let head = if error_type.is_empty() {
                     "the gateway route is off, or the gateway does not know the model (status 404)".to_owned()
                 } else {
                     format!("the gateway route is off, or the gateway does not know the model (status 404, {error_type})")
                 };
-                host_fault(host_fault_text(&head, Some(message.as_str()).filter(|m| !m.is_empty())), None)
+                host_fault(host_fault_text(&head, Some(message.as_str()).filter(|m| !m.is_empty())), None, FaultScope::Model)
             }
             // The request is wrong. The same request fails again.
             400 | 413 => deterministic(text, false),
             _ => transient(text, None),
         },
-        ModelError::RateLimited { retry_after_ms } => host_fault(host_fault_text("the gateway rate limit or budget refused the call", None), retry_after_ms.map(Duration::from_millis)),
-        ModelError::Unavailable => host_fault(host_fault_text("the gateway link failed", None), None),
-        ModelError::Transport(m) => host_fault(host_fault_text("the gateway link failed", Some(m.as_str()).filter(|m| !m.is_empty())), None),
+        // Spec D16: the rate limit applies to the caller, and a failed link or a 5xx has no status
+        // or code. These are host-wide.
+        ModelError::RateLimited { retry_after_ms } => host_fault(
+            host_fault_text("the gateway rate limit or budget refused the call", None),
+            retry_after_ms.map(Duration::from_millis),
+            FaultScope::Host,
+        ),
+        // A 429 `insufficient_quota` or `billing_error` gives `QuotaExceeded`. It has two sources:
+        // the budget of the gateway, and the account limit of one vendor, because the gateway
+        // passes a vendor's non-2xx answer through unchanged. The host cannot tell them apart.
+        // Spec D16: it is model-scoped, so one vendor account with no credit does not stop the
+        // models of other vendors. After a gateway budget refusal, each model pauses after its own
+        // refusals. The variant has no `retry_after`, so the retry delay and the breaker back-off
+        // apply.
+        ModelError::QuotaExceeded { message } => host_fault(
+            host_fault_text("the gateway budget or the vendor account limit refused the call", Some(message.as_str()).filter(|m| !m.is_empty())),
+            None,
+            FaultScope::Model,
+        ),
+        ModelError::Unavailable => host_fault(host_fault_text("the gateway link failed", None), None, FaultScope::Host),
+        ModelError::Transport(m) => host_fault(host_fault_text("the gateway link failed", Some(m.as_str()).filter(|m| !m.is_empty())), None, FaultScope::Host),
         ModelError::Other(e) => match e.downcast_ref::<GatewayBackOff>() {
             Some(back_off) => host_fault(
                 host_fault_text("the gateway rate limit or budget refused the call", None),
                 Some(Duration::from_millis(back_off.retry_after_ms)),
+                FaultScope::Host,
             ),
             None => transient(text, None),
         },
@@ -276,10 +315,10 @@ mod tests {
     };
     use paigasus_helikon::runtime_tokio::TokioRunner;
 
-    use super::{CONTEXT_WINDOW_STOP, GatewayBackOff, fills_window, last_call_usage, run_usage, window_stop};
+    use super::{CONTENT_FILTER_STOP, CONTEXT_WINDOW_STOP, GatewayBackOff, fills_window, last_call_usage, run_usage, window_stop};
     use crate::adapters::helikon::call_recorder::{CallRecorder, LastCall};
     use crate::adapters::helikon::model_registry::SharedModel;
-    use crate::application::worker::ports::{FlushEnd, RunEnd};
+    use crate::application::worker::ports::{FaultScope, FlushEnd, RunEnd};
 
     /// `classify` with no record of the last call: the usage alone decides the window rule.
     fn classify(result: Result<RunResult, RunError>, context_window: Option<u32>) -> RunEnd {
@@ -383,6 +422,8 @@ mod tests {
             (Err(agent_model(ModelError::ContextLengthExceeded)), "deterministic+close"),
             (Err(agent_model(ModelError::RateLimited { retry_after_ms: Some(5000) })), "host_fault+5000"),
             (Err(agent_model(ModelError::RateLimited { retry_after_ms: None })), "host_fault"),
+            (Err(agent_model(ModelError::QuotaExceeded { message: "m".into() })), "host_fault"),
+            (Err(agent_model(ModelError::QuotaExceeded { message: String::new() })), "host_fault"),
             (Err(agent_model(ModelError::Unavailable)), "host_fault"),
             (Err(agent_model(ModelError::Transport("x".into()))), "host_fault"),
             (Err(agent_model(rejected(401))), "host_fault"),
@@ -408,11 +449,68 @@ mod tests {
     #[test]
     fn a_credential_rejection_says_so() {
         match classify(Err(agent_model(rejected(401))), None) {
-            RunEnd::HostFault { error, retry_after: None } => {
+            RunEnd::HostFault {
+                error,
+                retry_after: None,
+                scope: FaultScope::Host,
+            } => {
                 assert!(error.starts_with("the gateway rejected the agent host credential (status 401, e)"), "{error}");
                 assert!(error.ends_with(": m"), "{error}");
             }
             other => panic!("expected a host fault, got {other:?}"),
+        }
+    }
+
+    /// The breaker scope of a host fault (spec D16), or `None` for any other end.
+    fn scope(end: &RunEnd) -> Option<FaultScope> {
+        match end {
+            RunEnd::HostFault { scope, .. } => Some(*scope),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_401_host_fault_is_host_wide() {
+        let end = classify(Err(agent_model(rejected(401))), None);
+        assert_eq!(scope(&end), Some(FaultScope::Host), "{end:?}");
+    }
+
+    #[test]
+    fn a_403_and_a_404_host_fault_are_model_scoped() {
+        for status in [403, 404] {
+            for error_type in ["permission_error", "not_found_error", "invalid_request_error"] {
+                let rejected = ModelError::Rejected {
+                    status,
+                    error_type: error_type.into(),
+                    message: "m".into(),
+                };
+                let end = classify(Err(agent_model(rejected)), None);
+                assert_eq!(scope(&end), Some(FaultScope::Model), "{status} {error_type}: {end:?}");
+            }
+        }
+    }
+
+    /// A quota refusal can be the account limit of one vendor, so it pauses only the model.
+    #[test]
+    fn a_quota_host_fault_is_model_scoped() {
+        for message in ["m", ""] {
+            let end = classify(Err(agent_model(ModelError::QuotaExceeded { message: message.into() })), None);
+            assert_eq!(scope(&end), Some(FaultScope::Model), "{message:?}: {end:?}");
+        }
+    }
+
+    #[test]
+    fn the_link_and_limit_host_faults_are_host_wide() {
+        let cases = [
+            ModelError::RateLimited { retry_after_ms: Some(60_000) },
+            ModelError::Other(anyhow::Error::new(GatewayBackOff { retry_after_ms: 60_000 })),
+            ModelError::Unavailable,
+            ModelError::Transport("x".into()),
+        ];
+        for e in cases {
+            let shown = format!("{e:?}");
+            let end = classify(Err(agent_model(e)), None);
+            assert_eq!(scope(&end), Some(FaultScope::Host), "{shown}: {end:?}");
         }
     }
 
@@ -426,6 +524,19 @@ mod tests {
         match classify(Err(agent_model(empty)), None) {
             RunEnd::HostFault { error, .. } => assert_eq!(error, "the gateway rejected the agent host credential (status 401)"),
             other => panic!("expected a host fault, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_budget_refusal_says_so() {
+        for (message, want) in [
+            ("m", "the gateway budget or the vendor account limit refused the call: m"),
+            ("", "the gateway budget or the vendor account limit refused the call"),
+        ] {
+            match classify(Err(agent_model(ModelError::QuotaExceeded { message: message.into() })), None) {
+                RunEnd::HostFault { error, retry_after: None, .. } => assert_eq!(error, want),
+                other => panic!("expected a host fault with no retry_after, got {other:?}"),
+            }
         }
     }
 
@@ -772,6 +883,42 @@ mod tests {
         }
         let flush = super::flush_end(ended_with(StopReason::Completed, 190_000, 10_000), Some(WINDOW), &recorded(Some(FinishReason::Stop), 190_000, 10_000));
         assert_eq!(flush, FlushEnd::Done);
+    }
+
+    /// SMA-996: a content-filter finish fails the run and keeps the thread, also at the window.
+    #[test]
+    fn a_content_filter_finish_is_deterministic_and_keeps_the_thread() {
+        for stop in [StopReason::Completed, StopReason::Stopped { reason: "r".into() }] {
+            for (input, output) in [(10, 1), (190_000, 10_000)] {
+                let last = recorded(Some(FinishReason::ContentFilter), input, output);
+                let end = super::classify(ended_with(stop.clone(), input, output), Some(WINDOW), &last);
+                assert_eq!(
+                    end,
+                    RunEnd::Deterministic {
+                        error: CONTENT_FILTER_STOP.to_owned(),
+                        close_thread: false
+                    },
+                    "{stop:?} {input}+{output}"
+                );
+            }
+        }
+    }
+
+    /// SMA-996: a flush that the content filter cut fails, as a refused Anthropic flush does.
+    #[test]
+    fn a_content_filter_flush_is_failed() {
+        for stop in [StopReason::Completed, StopReason::Stopped { reason: "r".into() }] {
+            for (input, output) in [(10, 1), (190_000, 10_000)] {
+                let last = recorded(Some(FinishReason::ContentFilter), input, output);
+                assert_eq!(
+                    super::flush_end(ended_with(stop.clone(), input, output), Some(WINDOW), &last),
+                    FlushEnd::Failed {
+                        error: CONTENT_FILTER_STOP.to_owned()
+                    },
+                    "{stop:?} {input}+{output}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -68,6 +68,10 @@ impl IdGenerator for KernelIdGenerator {
         self.mint()
     }
 
+    fn new_model_record_id(&self) -> Uuid {
+        self.mint()
+    }
+
     /// Adopts the in-flight request's correlation id when there is one (SMA-504 D9), so the id a
     /// customer reads off `paigasus-correlation-id` is the SAME id on the `audit_log` and
     /// `event_outbox` rows the request produced. Mints outside a request scope (boot-time

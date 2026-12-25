@@ -228,7 +228,11 @@ describe('ApprovalPage', () => {
 
     const error = await ApprovalPage({ params: Promise.resolve({ token: T }) }).catch((e: unknown) => e);
 
-    expect((error as { digest?: string }).digest).toContain(`/auth/login?returnTo=${encodeURIComponent(approvalPath(T))}`);
+    // The target travels in the return-target cookie that the proxy wrote. The redirect names the bare login path.
+    const digest = (error as { digest?: string }).digest ?? '';
+    expect(digest).toContain('/auth/login');
+    expect(digest).not.toContain('returnTo');
+    expect(digest).not.toContain(T);
     expect(agents.calls).toEqual([]);
   });
 

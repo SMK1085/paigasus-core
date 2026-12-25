@@ -303,6 +303,7 @@ mod tests {
             subject: subject.to_string(),
             expires_at: at(1_800_000_000),
             authorized_party: None,
+            email: paigasus_iam_core::TokenEmail::absent(),
         }
     }
 

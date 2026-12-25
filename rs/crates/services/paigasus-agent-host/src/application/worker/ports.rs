@@ -19,7 +19,9 @@ use paigasus_agent_host_core::ids::{DeferralId, InboxId, PrincipalId, RunId, Thr
 use paigasus_agent_host_core::lease::LeaseHandle;
 use paigasus_agent_host_core::memory::MemoryWorkspace;
 use paigasus_agent_host_core::outbox::workspace::OutboxWorkspace;
+use paigasus_agent_host_core::ports::{RepositoryError, RunClock, TimerRepository, TzResolver};
 use paigasus_agent_host_core::run::{CommitError, LeaseToken, RunUsage, SessionRow};
+use paigasus_agent_host_core::timer::TimerWorkspace;
 use paigasus_helikon::core::PendingToolCall;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -85,6 +87,9 @@ pub struct RunSpec {
     pub workspace: Arc<Mutex<MemoryWorkspace>>,
     /// The outbox of the run. The `send_message` tool queues in it. The worker keeps a clone.
     pub outbox: Arc<Mutex<OutboxWorkspace>>,
+    /// The timers of the run. The timer tools buffer in it. The worker keeps a clone and seals it
+    /// after the run. A closed workspace when the run has no timer tool or no timer ports.
+    pub timers: Arc<Mutex<TimerWorkspace>>,
     /// The run token (spec §6.1). Cancelling it stops the run. The end of a cancelled run is not
     /// always `RunEnd::Cancelled`: runtime-tokio 0.1.26 can also end it as `Transient`,
     /// `Completed` or `Deterministic`.
@@ -141,12 +146,22 @@ pub enum RunEnd {
         retry_after: Option<Duration>,
     },
     /// The fault is in the host or the gateway link, not in the event. The worker backs off and
-    /// gives the attempt back.
+    /// gives the attempt back. `scope` says which breaker key counts the fault (spec D16).
     HostFault {
         error: String,
         retry_after: Option<Duration>,
+        scope: FaultScope,
     },
     Cancelled,
+}
+
+/// Which part of the host a host fault stops (spec D16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FaultScope {
+    /// The whole worker pool: the gateway key of the host, the gateway link or a host resource.
+    Host,
+    /// Only the runs of the model of the agent: a gateway 403 or 404 for that model.
+    Model,
 }
 
 /// The end of a run and the session events of the run, in their stored form. The worker writes
@@ -289,6 +304,27 @@ pub struct RunApprovals {
     /// `approvals.max_open_per_inbox`.
     pub max_open_per_inbox: u32,
     pub facts: Arc<dyn ApprovalFactsSource>,
+}
+
+/// The source of the run clock of the timer tools.
+#[async_trait]
+pub trait RunClockSource: Send + Sync {
+    /// A clock that starts at the database time of the run start. An error makes the run
+    /// transient.
+    async fn start(&self) -> Result<Arc<dyn RunClock>, RepositoryError>;
+}
+
+/// The worker side of the timer tools (spec §4.2). `None` in `WorkerPorts` means that every
+/// timer tool of a run is built over a closed workspace. The ids of a new timer come from
+/// `WorkerPorts.ids`.
+#[derive(Clone)]
+pub struct TimerPorts {
+    /// The read side of the timer store.
+    pub store: Arc<dyn TimerRepository>,
+    /// The time zone resolver of `create_schedule`.
+    pub tz: Arc<dyn TzResolver>,
+    /// The source of the run clock.
+    pub clocks: Arc<dyn RunClockSource>,
 }
 
 /// The resolution step of a deferred thread (spec §6.11 steps 0 to 10).

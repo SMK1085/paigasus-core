@@ -35,8 +35,6 @@ use paigasus_egress_proxy::store::PgEgressStore;
 use paigasus_egress_proxy::upstream::client_tls;
 use paigasus_logging::test_support::{LogBuffer, capture_logs_at};
 use sea_orm::{ConnectionTrait as _, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait as _};
-use testcontainers::ContainerAsync;
-use testcontainers_modules::postgres::Postgres;
 use uuid::Uuid;
 
 use support::credentials::{Plain, sealed_for};
@@ -83,7 +81,7 @@ impl AddressPolicy for LoopbackPolicy {
 }
 
 struct Harness {
-    _node: ContainerAsync<Postgres>,
+    _node: support::TestPostgres,
     db: DatabaseConnection,
     seed: Seed,
     server: HttpsServer,
@@ -746,7 +744,7 @@ async fn marks(db: &DatabaseConnection) -> i64 {
 
 /// The marks that sleep in the trigger now. A mark in flight has not committed its log row yet.
 async fn marks_in_flight(db: &DatabaseConnection) -> i64 {
-    count(db, "SELECT count(*) AS n FROM pg_stat_activity WHERE wait_event = 'PgSleep'").await
+    count(db, "SELECT count(*) AS n FROM pg_stat_activity WHERE wait_event = 'PgSleep' AND datname = current_database()").await
 }
 
 async fn count(db: &DatabaseConnection, sql_text: &str) -> i64 {
@@ -891,7 +889,7 @@ async fn a_refusal_whose_mark_applies_is_resolved() {
 /// Wait up to 10 s until a backend of the database waits for a row lock.
 async fn wait_for_a_lock_waiter(db: &DatabaseConnection) {
     let deadline = Instant::now() + Duration::from_secs(10);
-    let waiters = || count(db, "SELECT count(*) AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock'");
+    let waiters = || count(db, "SELECT count(*) AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()");
     while waiters().await == 0 && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }

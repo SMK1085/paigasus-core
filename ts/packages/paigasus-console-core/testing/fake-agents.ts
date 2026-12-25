@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// A fake agent host: ApprovalService (SMA-795), AgentService and OperatorService reads (SMA-799). HTTP/2 cleartext with connectNodeAdapter, like the
+// A fake agent host: ApprovalService (SMA-795), AgentService reads and setup calls (SMA-799, SMA-1001)
+// and OperatorService reads (SMA-799). HTTP/2 cleartext with connectNodeAdapter, like the
 // gRPC half of fake-iam.ts. A test scripts an answer per method; a handler throws a ConnectError
 // (see `agentsError`) for an error answer. A method with no handler answers `approval-not-found`
-// (`forbidden` for the AgentService reads).
+// (`forbidden` for the AgentService calls).
 //
 // It imports NO `server-only` module, for the reason fake-iam.ts gives. The service descriptor
 // comes from @paigasus/proto.
@@ -16,10 +17,24 @@ import {
   AgentService,
   type ApprovalDecisionKind,
   ApprovalService,
+  type CreateAgentRequest,
+  type CreateAgentResponseSchema,
+  type CreateInboxRequest,
+  type CreateInboxResponseSchema,
+  type GetAgentOptionsRequest,
+  type GetAgentOptionsResponseSchema,
   type GetAgentRequest,
   type GetAgentResponseSchema,
   type ListAgentsRequest,
   type ListAgentsResponseSchema,
+  type CancelTimerRequest,
+  type CancelTimerResponseSchema,
+  type ListTimersRequest,
+  type ListTimersResponseSchema,
+  type PauseTimerRequest,
+  type PauseTimerResponseSchema,
+  type ResumeTimerRequest,
+  type ResumeTimerResponseSchema,
   type DeleteMemoryFileRequest,
   type DeleteMemoryFileResponseSchema,
   type GetMemoryFileRequest,
@@ -63,7 +78,7 @@ export type FakeAgentsCall = {
 };
 
 export type FakeAgentsRegistryCall = {
-  readonly method: 'ListAgents' | 'GetAgent' | 'ListInboxes';
+  readonly method: 'ListAgents' | 'GetAgent' | 'ListInboxes' | 'GetAgentOptions' | 'CreateAgent' | 'CreateInbox';
   readonly authorization: string | null;
   /** The decoded request message. A test asserts on its fields. */
   readonly request: unknown;
@@ -83,7 +98,11 @@ export type FakeAgentsOperatorCall = {
     | 'ListMemoryFiles'
     | 'GetMemoryFile'
     | 'PutMemoryFile'
-    | 'DeleteMemoryFile';
+    | 'DeleteMemoryFile'
+    | 'ListTimers'
+    | 'PauseTimer'
+    | 'ResumeTimer'
+    | 'CancelTimer';
   readonly authorization: string | null;
   /** The decoded request message. A test asserts on its fields. */
   readonly request: unknown;
@@ -99,6 +118,10 @@ export type FakeAgentsHandlers = {
   listAgents?: (req: ListAgentsRequest) => Answer<MessageInitShape<typeof ListAgentsResponseSchema>>;
   getAgent?: (req: GetAgentRequest) => Answer<MessageInitShape<typeof GetAgentResponseSchema>>;
   listInboxes?: (req: ListInboxesRequest) => Answer<MessageInitShape<typeof ListInboxesResponseSchema>>;
+  // The setup of an agent (SMA-1001). No handler: the host answers `forbidden`.
+  getAgentOptions?: (req: GetAgentOptionsRequest) => Answer<MessageInitShape<typeof GetAgentOptionsResponseSchema>>;
+  createAgent?: (req: CreateAgentRequest) => Answer<MessageInitShape<typeof CreateAgentResponseSchema>>;
+  createInbox?: (req: CreateInboxRequest) => Answer<MessageInitShape<typeof CreateInboxResponseSchema>>;
   // OperatorService and the pending-approval list (SMA-799). No handler: the host answers `forbidden`.
   listOperatedInboxes?: (req: ListOperatedInboxesRequest) => Answer<MessageInitShape<typeof ListOperatedInboxesResponseSchema>>;
   getOperatedInbox?: (req: GetOperatedInboxRequest) => Answer<MessageInitShape<typeof GetOperatedInboxResponseSchema>>;
@@ -114,12 +137,17 @@ export type FakeAgentsHandlers = {
   getMemoryFile?: (req: GetMemoryFileRequest) => Answer<MessageInitShape<typeof GetMemoryFileResponseSchema>>;
   putMemoryFile?: (req: PutMemoryFileRequest) => Answer<MessageInitShape<typeof PutMemoryFileResponseSchema>>;
   deleteMemoryFile?: (req: DeleteMemoryFileRequest) => Answer<MessageInitShape<typeof DeleteMemoryFileResponseSchema>>;
+  // The timers of an inbox (SMA-963). No handler: the host answers `forbidden`.
+  listTimers?: (req: ListTimersRequest) => Answer<MessageInitShape<typeof ListTimersResponseSchema>>;
+  pauseTimer?: (req: PauseTimerRequest) => Answer<MessageInitShape<typeof PauseTimerResponseSchema>>;
+  resumeTimer?: (req: ResumeTimerRequest) => Answer<MessageInitShape<typeof ResumeTimerResponseSchema>>;
+  cancelTimer?: (req: CancelTimerRequest) => Answer<MessageInitShape<typeof CancelTimerResponseSchema>>;
 };
 
 export type FakeAgents = {
   readonly grpcUrl: string;
   readonly calls: FakeAgentsCall[];
-  /** The AgentService reads. Kept apart from `calls`, so the approval tests keep their type. */
+  /** The AgentService calls. Kept apart from `calls`, so the approval tests keep their type. */
   readonly registryCalls: FakeAgentsRegistryCall[];
   /** The OperatorService reads and ListPendingApprovals (SMA-799), kept apart for the same reason. */
   readonly operatorCalls: FakeAgentsOperatorCall[];
@@ -150,7 +178,7 @@ export async function startFakeAgents(opts: { handlers?: FakeAgentsHandlers } = 
   const server = createServer(
     connectNodeAdapter({
       routes(router) {
-        // Only the three reads have a handler. Any other AgentService RPC answers Unimplemented.
+        // Only the RPCs below have a handler. Any other AgentService RPC answers Unimplemented.
         router.service(AgentService, {
           listAgents(req: ListAgentsRequest, ctx: HandlerContext) {
             registryCalls.push({ method: 'ListAgents', authorization: ctx.requestHeader.get('authorization'), request: req });
@@ -166,6 +194,21 @@ export async function startFakeAgents(opts: { handlers?: FakeAgentsHandlers } = 
             registryCalls.push({ method: 'ListInboxes', authorization: ctx.requestHeader.get('authorization'), request: req });
             if (handlers.listInboxes === undefined) throw registryForbidden();
             return handlers.listInboxes(req);
+          },
+          getAgentOptions(req: GetAgentOptionsRequest, ctx: HandlerContext) {
+            registryCalls.push({ method: 'GetAgentOptions', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.getAgentOptions === undefined) throw registryForbidden();
+            return handlers.getAgentOptions(req);
+          },
+          createAgent(req: CreateAgentRequest, ctx: HandlerContext) {
+            registryCalls.push({ method: 'CreateAgent', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.createAgent === undefined) throw registryForbidden();
+            return handlers.createAgent(req);
+          },
+          createInbox(req: CreateInboxRequest, ctx: HandlerContext) {
+            registryCalls.push({ method: 'CreateInbox', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.createInbox === undefined) throw registryForbidden();
+            return handlers.createInbox(req);
           },
         });
         router.service(OperatorService, {
@@ -218,6 +261,26 @@ export async function startFakeAgents(opts: { handlers?: FakeAgentsHandlers } = 
             operatorCalls.push({ method: 'DeleteMemoryFile', authorization: ctx.requestHeader.get('authorization'), request: req });
             if (handlers.deleteMemoryFile === undefined) throw registryForbidden();
             return handlers.deleteMemoryFile(req);
+          },
+          listTimers(req: ListTimersRequest, ctx: HandlerContext) {
+            operatorCalls.push({ method: 'ListTimers', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.listTimers === undefined) throw registryForbidden();
+            return handlers.listTimers(req);
+          },
+          pauseTimer(req: PauseTimerRequest, ctx: HandlerContext) {
+            operatorCalls.push({ method: 'PauseTimer', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.pauseTimer === undefined) throw registryForbidden();
+            return handlers.pauseTimer(req);
+          },
+          resumeTimer(req: ResumeTimerRequest, ctx: HandlerContext) {
+            operatorCalls.push({ method: 'ResumeTimer', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.resumeTimer === undefined) throw registryForbidden();
+            return handlers.resumeTimer(req);
+          },
+          cancelTimer(req: CancelTimerRequest, ctx: HandlerContext) {
+            operatorCalls.push({ method: 'CancelTimer', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.cancelTimer === undefined) throw registryForbidden();
+            return handlers.cancelTimer(req);
           },
         });
         router.service(ApprovalService, {

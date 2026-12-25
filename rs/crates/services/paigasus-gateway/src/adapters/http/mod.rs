@@ -7,7 +7,8 @@
 //! through the OpenAI-compatible error envelope ([`error`]). The inbound chat-completion request
 //! DTO ([`dto`]) is parsed only to read `model`/`stream`. `GET /v1/service-info` ([`service_info`],
 //! SMA-505) is a THIRD, separately-protected group: it authenticates via [`auth::require_authenticated`]
-//! but never authorizes, and carries no body limit.
+//! but never authorizes, and carries no body limit. `POST /v1/model-credentials/test`
+//! ([`credential_test`], SMA-995) authenticates a person in its handler.
 
 pub mod agent_decisions;
 pub mod agent_screen;
@@ -17,6 +18,7 @@ pub mod anthropic_usage;
 pub mod auth;
 pub(crate) mod bytes;
 pub mod chat;
+pub mod credential_test;
 pub mod decision_trace;
 pub mod dto;
 pub(crate) mod duplicates;
@@ -24,6 +26,8 @@ pub mod error;
 pub mod interception;
 pub mod mcp;
 pub mod messages;
+pub mod model_rewrite;
+pub mod models_list;
 pub mod path;
 pub mod pipeline;
 pub(crate) mod relay;
@@ -46,9 +50,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router, http::StatusCode, routing::any, routing::get, routing::post};
 use serde_json::json;
 
-use crate::adapters::anthropic::AnthropicClient;
 use crate::adapters::iam::{Iam, IamError, IamHealth};
-use crate::adapters::openai::OpenAiClient;
 use crate::application::limits::Limits;
 
 /// Shared handler state: the IAM port (an `Arc<dyn Iam>` so tests inject a fake and the binary
@@ -58,8 +60,9 @@ use crate::application::limits::Limits;
 pub struct AppState {
     /// The IAM port the auth middleware queries (introspect + self-query authorize).
     pub iam: Arc<dyn Iam>,
-    /// The outbound OpenAI egress client (holds the real key; forwards raw request bytes).
-    pub openai: Arc<OpenAiClient>,
+    /// SMA-986: the upstream model clients and their pool. A client holds no key: each request
+    /// brings one.
+    pub clients: Arc<crate::adapters::upstream_pool::ModelClients>,
     /// Max inbound request-body size in bytes; an over-limit body is rejected by [`bytes::EnvelopeBytes`]
     /// with a `413` rendered inside the OpenAI envelope (SMA-588).
     pub max_request_bytes: usize,
@@ -88,10 +91,6 @@ pub struct AppState {
     /// SMA-769: the `POST /v1/responses` route, or `None` when `[responses] enabled = false`
     /// (D8). [`router`] mounts the route only when this is `Some`.
     pub responses: Option<Arc<ResponsesSettings>>,
-    /// SMA-750: the Anthropic egress client, or `None` when `[messages] enabled = false`.
-    /// `GatewayConfig::validate` refuses `[messages] enabled = true` without
-    /// `[upstream.anthropic]`, so `messages: Some` comes with `anthropic: Some`.
-    pub anthropic: Option<Arc<AnthropicClient>>,
     /// SMA-750 D4: the `/v1/messages` route group, or `None` when `[messages] enabled = false`.
     /// [`router`] mounts the group only when this is `Some`.
     pub messages: Option<Arc<MessagesSettings>>,
@@ -105,9 +104,18 @@ pub struct AppState {
     /// SMA-793 5.9: the tenant export of the agent decision records, or `None` when
     /// `[decision_log.export]` is absent. [`router`] mounts `GET /v1/decisions/agent` only when this is `Some`.
     pub agent_export: Option<Arc<crate::application::agent_decision_export::AgentDecisionExport>>,
+    /// SMA-995: the test of a stored vendor key. [`router`] mounts `POST /v1/model-credentials/test`
+    /// only when this is `Some`. `main` always sets it.
+    pub credential_test: Option<Arc<crate::application::credential_test::CredentialTest>>,
     /// SMA-756: the MCP proxy, or `None` when `[mcp] enabled = false`. [`router`] mounts
     /// `/mcp/{label}` only when this is `Some`.
     pub mcp: Option<Arc<crate::application::mcp::McpProxy>>,
+    /// SMA-986: the model routes of each caller scope, cached from IAM. `main` always sets it. It does
+    /// not depend on `[tool_policy] enabled`.
+    pub model_routes: Option<Arc<crate::application::model_routes::ModelRouteCache>>,
+    /// SMA-986: opens the sealed vendor key of a route. It holds the gateway's key ring (ruling
+    /// F13). `main` always sets it.
+    pub secrets: Option<Arc<dyn crate::application::model_routes::SecretResolver>>,
 }
 
 /// SMA-769 D15: the limits of the Responses route, built from `[responses]` when it is on.
@@ -213,26 +221,23 @@ pub fn router(state: AppState) -> Router {
             .route("/v1/messages/count_tokens", any(anthropic_error::not_found)),
     };
 
-    // SMA-750 D11, D20: `GET /v1/models` is a group of its own, mounted with `[messages]`. The
-    // `anthropic-version` check is the OUTERMOST layer, outside auth and the re-render, so an OpenAI
-    // caller always gets the OpenAI-envelope 404 and no credential challenge. With the header, the
-    // request goes through the Anthropic auth, the body limit and the re-render. With `[messages]`
-    // off the path is not mounted and answers the plain 404 of an unknown path.
-    let models = match &state.messages {
-        Some(settings) => {
-            let anthropic_auth = AuthState {
-                accept_x_api_key: true,
-                ..auth_state.clone()
-            };
-            Router::new()
-                .route("/v1/models", get(anthropic_passthrough::list_models).fallback(anthropic_error::method_not_allowed))
-                .route_layer(axum::middleware::from_fn_with_state(anthropic_auth, require_iam_auth))
-                .route_layer(DefaultBodyLimit::max(settings.max_request_bytes))
-                .route_layer(axum::middleware::map_response(anthropic_error::rerender))
-                .route_layer(axum::middleware::from_fn(anthropic_passthrough::require_anthropic_version))
-        }
-        None => Router::new(),
-    };
+    // SMA-986 Task 20: `GET /v1/models` is always mounted, and answers from the org model list. The
+    // `models_list::gate` layer picks the authentication and the error format from the
+    // `anthropic-version` header. With the header: the Anthropic auth and the re-render. Without it:
+    // `require_iam_auth` and the OpenAI format. A method other than GET without the header gets the
+    // OpenAI 404 before auth. GET has no body, so there is no body limit.
+    let models = Router::new()
+        .route("/v1/models", get(models_list::list_models).fallback(models_list::method_not_allowed))
+        .route_layer(axum::middleware::from_fn_with_state(
+            models_list::ModelsAuth {
+                anthropic: AuthState {
+                    accept_x_api_key: true,
+                    ..auth_state.clone()
+                },
+                openai: auth_state.clone(),
+            },
+            models_list::gate,
+        ));
 
     // SMA-756 § 5.2: the MCP group exists only with `[mcp] enabled = true`; otherwise the path is
     // the plain 404 of an unknown path. Its auth layer asks `InvokeMcpTool`, not `InvokeModel`.
@@ -306,6 +311,16 @@ pub fn router(state: AppState) -> Router {
         None => Router::new(),
     };
 
+    // SMA-995: the vendor key test authenticates in its handler (a person only, and no
+    // `InvokeModel` ask), so it has no auth layer. The body limit applies when the handler reads
+    // the body, after the authentication.
+    let credential_test = match &state.credential_test {
+        Some(_) => Router::new()
+            .route(credential_test::ROUTE, post(credential_test::post_credential_test))
+            .route_layer(DefaultBodyLimit::max(credential_test::MAX_REQUEST_BYTES)),
+        None => Router::new(),
+    };
+
     // One router serves the process, so the last readiness result lives here, not in `AppState`.
     let readiness = ReadinessLog::default();
 
@@ -326,6 +341,7 @@ pub fn router(state: AppState) -> Router {
         .merge(decision_trace)
         .merge(agent_decisions)
         .merge(agent_screen)
+        .merge(credential_test)
         .merge(mcp_routes)
         .layer(paigasus_observability::http_metrics_layer("gateway"))
         // SMA-504 D10: mirrors IAM's placement exactly — outermost, so an auth rejection is
@@ -417,12 +433,12 @@ fn iam_not_ready() -> Response {
 mod tests {
     use super::*;
     use crate::adapters::iam::{CallerCredential, DpopContext, IamError};
+    use crate::adapters::upstream_pool::{ModelClients, UpstreamTimeouts};
     use crate::config::OpenAiConfig;
     use crate::debug_guard::assert_no_debug;
     use axum::body::Body;
     use axum::http::Request;
     use paigasus_proto::paigasus::iam::v1::IntrospectApiKeyResponse;
-    use secrecy::SecretString;
     use std::time::Duration;
     use tonic::Status;
     use tower::ServiceExt; // for `oneshot`
@@ -445,6 +461,10 @@ mod tests {
         async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
             unreachable!("this route must never call IAM")
         }
+        async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<crate::adapters::iam::client::CredentialSummary>, IamError> {
+            Err(IamError::Rpc(tonic::Status::unimplemented("not scripted")))
+        }
+
         async fn authorize_audited(
             &self,
             _caller: &CallerCredential,
@@ -525,6 +545,10 @@ mod tests {
         async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
             unreachable!("readiness must not introspect")
         }
+        async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<crate::adapters::iam::client::CredentialSummary>, IamError> {
+            Err(IamError::Rpc(tonic::Status::unimplemented("not scripted")))
+        }
+
         async fn authorize_audited(
             &self,
             _caller: &CallerCredential,
@@ -555,6 +579,10 @@ mod tests {
         async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
             unreachable!("readiness must not introspect")
         }
+        async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<crate::adapters::iam::client::CredentialSummary>, IamError> {
+            Err(IamError::Rpc(tonic::Status::unimplemented("not scripted")))
+        }
+
         async fn authorize_audited(
             &self,
             _caller: &CallerCredential,
@@ -575,13 +603,21 @@ mod tests {
 
     /// An OpenAI client that points nowhere in particular — the health/readiness routes never call
     /// the upstream, so it is only there to satisfy [`AppState`].
-    fn unused_openai() -> OpenAiClient {
+    fn unused_openai() -> ModelClients {
         let cfg = OpenAiConfig {
             base_url: "http://127.0.0.1:1".to_string(),
-            api_key: SecretString::from("sk-unused".to_string()),
             extra_ca_bundle_path: None,
         };
-        OpenAiClient::new(&cfg, Duration::from_secs(1), Duration::from_secs(1), Duration::from_secs(1)).expect("client builds")
+        ModelClients::operator(
+            &cfg,
+            None,
+            UpstreamTimeouts {
+                connect: Duration::from_secs(1),
+                first_byte: Duration::from_secs(1),
+                stream_idle: Duration::from_secs(1),
+            },
+        )
+        .expect("clients build")
     }
 
     /// A test `AppState` over the given IAM port (the OpenAI client is never called by these routes).
@@ -590,9 +626,12 @@ mod tests {
             decision_trace: None,
             agent_export: None,
             mcp: None,
+            model_routes: None,
+            secrets: None,
+            credential_test: None,
             agent_screen: None,
             iam,
-            openai: Arc::new(unused_openai()),
+            clients: Arc::new(unused_openai()),
             max_request_bytes: 1_048_576,
             max_response_bytes: 33_554_432,
             capabilities: crate::service_info::Capabilities {
@@ -604,7 +643,6 @@ mod tests {
             tool_interception: None,
             tool_policy: None,
             responses: None,
-            anthropic: None,
             messages: None,
         }
     }
@@ -706,6 +744,10 @@ mod tests {
         async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
             unreachable!("readiness must not introspect")
         }
+        async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<crate::adapters::iam::client::CredentialSummary>, IamError> {
+            Err(IamError::Rpc(tonic::Status::unimplemented("not scripted")))
+        }
+
         async fn authorize_audited(
             &self,
             _caller: &CallerCredential,

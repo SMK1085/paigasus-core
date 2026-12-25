@@ -8,7 +8,7 @@
 // The REAL escape function of Next, not a copy: it writes the inline Flight of an HTML document. It escapes only
 // `& < >` and U+2028/9, so a letter with an accent stays as it is, and `unicodeEscape` never matches that.
 import { htmlEscapeJsonString } from 'next/dist/shared/lib/htmlescape.js';
-import { scanned, type Seen } from './response-scan';
+import { scanned, type Seen } from '@paigasus/console-core/testing/playwright';
 
 const htmlEscape = (text: string): string => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#x27;');
 /** The text as the inside of a JSON string. */

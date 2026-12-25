@@ -242,6 +242,28 @@ mod tests {
         "user-already-exists",
         "invitation-already-exists",
         "invitations-unavailable",
+        // IAM: invite link (SMA-974)
+        "invitation-invalid",
+        "invitation-expired",
+        "invitation-email-mismatch",
+        "invitation-email-not-verified",
+        "invitation-node-archived",
+        "invitation-inviter-not-permitted",
+        "invitation-org-membership-required",
+        // IAM models and vendor keys (BYOK)
+        "model-name-invalid",
+        "model-limit-exceeded",
+        "model-credential-limit-exceeded",
+        "model-duplicate-name",
+        "model-credential-in-use",
+        "model-credential-not-found",
+        "model-base-url-invalid",
+        "model-credential-source-unsupported",
+        "model-secret-too-large",
+        "model-grant-invalid",
+        "model-grant-limit-exceeded",
+        "model-credential-scope-mismatch",
+        "model-field-invalid",
         // Gateway
         "missing-authorization",
         "invalid-api-key",
@@ -281,6 +303,17 @@ mod tests {
         "mcp-upstream-unavailable",
         "mcp-upstream-unauthorized",
         "mcp-protocol-unsupported",
+        // Gateway MCP 2026-07-28 (SMA-934)
+        "mcp-capability-removed",
+        // Gateway models (BYOK)
+        "model-scope-invalid",
+        "model-not-configured",
+        "model-protocol-mismatch",
+        "model-credential-disabled",
+        "model-credential-unavailable",
+        // Gateway vendor key test
+        "model-credential-test-not-found",
+        "model-credential-test-caller-unsupported",
         // Shared
         "internal",
         "invalid-request-body",
@@ -318,6 +351,10 @@ mod tests {
         "memory-conflict",
         "invalid-memory-file",
         "memory-limit-reached",
+        "timer-not-active",
+        "model-registry-unavailable",
+        "model-provider-unsupported",
+        "model-api-unsupported",
     ];
 
     #[test]
@@ -329,7 +366,7 @@ mod tests {
         let unexpected: Vec<_> = actual.difference(&expected).collect();
         assert!(missing.is_empty(), "declared in the test but not in the registry: {missing:?}");
         assert!(unexpected.is_empty(), "in the registry but not declared in the test: {unexpected:?}");
-        assert_eq!(actual.len(), 144, "the registry should hold 144 reasons");
+        assert_eq!(actual.len(), 176, "the registry should hold 176 reasons");
     }
 
     #[test]
@@ -533,6 +570,36 @@ mod tests {
             ("tool-grant-set-too-large", ErrorReason::ToolGrantSetTooLarge, 75),
         ] {
             assert_eq!(ErrorReason::from_wire_reason(code), Some(reason));
+            assert_eq!(reason as i32, n);
+        }
+    }
+
+    /// SMA-974: the invite link reasons resolve both ways, and pin their numbers.
+    #[test]
+    fn the_invitation_link_reasons_resolve_both_ways() {
+        for (code, reason, n) in [
+            ("invitation-invalid", ErrorReason::InvitationInvalid, 79),
+            ("invitation-expired", ErrorReason::InvitationExpired, 80),
+            ("invitation-email-mismatch", ErrorReason::InvitationEmailMismatch, 81),
+            ("invitation-email-not-verified", ErrorReason::InvitationEmailNotVerified, 82),
+            ("invitation-node-archived", ErrorReason::InvitationNodeArchived, 83),
+            ("invitation-inviter-not-permitted", ErrorReason::InvitationInviterNotPermitted, 84),
+            ("invitation-org-membership-required", ErrorReason::InvitationOrgMembershipRequired, 85),
+        ] {
+            assert_eq!(ErrorReason::from_wire_reason(code), Some(reason));
+            assert_eq!(reason as i32, n);
+        }
+    }
+
+    /// The vendor key test reasons resolve both ways, and pin their numbers.
+    #[test]
+    fn the_credential_test_reasons_resolve_both_ways() {
+        for (code, reason, n) in [
+            ("model-credential-test-not-found", ErrorReason::ModelCredentialTestNotFound, 335),
+            ("model-credential-test-caller-unsupported", ErrorReason::ModelCredentialTestCallerUnsupported, 336),
+        ] {
+            assert_eq!(ErrorReason::from_wire_reason(code), Some(reason));
+            assert_eq!(reason.as_wire_reason().as_deref(), Some(code));
             assert_eq!(reason as i32, n);
         }
     }

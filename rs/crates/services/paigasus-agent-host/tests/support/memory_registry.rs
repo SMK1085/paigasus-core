@@ -58,6 +58,13 @@ impl MemoryRegistry {
         agent
     }
 
+    /// Change the model of a stored agent, with no rule.
+    pub fn set_model(&self, agent: &AgentId, model: &str) {
+        for row in self.agents.lock().unwrap().iter_mut().filter(|a| &a.definition.id == agent) {
+            row.definition.model_id = model.to_owned();
+        }
+    }
+
     /// Store an inbox directly, with no rule.
     pub fn seed_inbox(&self, agent: &AgentId, id: Uuid, principal: Uuid) -> InboxId {
         let inbox = InboxId::new(agent.org(), id);
@@ -176,6 +183,16 @@ impl AgentRegistry for MemoryRegistry {
         Ok(row.clone())
     }
 
+    async fn gateway_org_taken(&self, org: Uuid, gateway: &GatewayModels) -> Result<bool, RegistryError> {
+        self.call("gateway_org_taken");
+        Ok(self
+            .agents
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|a| a.definition.id.org() != org && a.archived_at.is_none() && gateway.names().contains(&a.definition.model_id)))
+    }
+
     async fn archive(&self, id: &AgentId) -> Result<AgentRecord, RegistryError> {
         self.call("archive");
         let mut agents = self.agents.lock().unwrap();
@@ -239,6 +256,9 @@ impl AgentRegistry for UnreachableRegistry {
     async fn update(&self, _: &AgentId, _: u64, _: &AgentWrite, _: Option<&GatewayModels>, _: FieldsCheck<'_>) -> Result<AgentRecord, RegistryError> {
         panic!("the registry must not be called: update");
     }
+    async fn gateway_org_taken(&self, _: Uuid, _: &GatewayModels) -> Result<bool, RegistryError> {
+        panic!("the registry must not be called: gateway_org_taken");
+    }
     async fn archive(&self, _: &AgentId) -> Result<AgentRecord, RegistryError> {
         panic!("the registry must not be called: archive");
     }
@@ -268,6 +288,10 @@ impl RunCapabilities for FixedCapabilities {
 
     fn model_ids(&self) -> Vec<String> {
         vec!["m1".to_owned()]
+    }
+
+    fn tool_names(&self) -> Vec<String> {
+        vec!["memory".to_owned(), "Bash".to_owned()]
     }
 }
 

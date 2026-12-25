@@ -9,7 +9,7 @@
 // refactor to `Partial<Record<…>>`, which the test notices; the test alone runs later.
 //
 // The `Exclude` is load-bearing: UNSPECIFIED is the zero sentinel, the test skips it, and
-// demanding an entry for it would make the table 104 keys rather than 103.
+// demanding an entry for it would make the table 165 keys rather than 164.
 import { ErrorReason } from '@paigasus/proto';
 
 import type { Presentation } from './types';
@@ -171,6 +171,30 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.USER_ALREADY_EXISTS]: 'from-transport',
   [ErrorReason.INVITATION_ALREADY_EXISTS]: 'from-transport',
   [ErrorReason.INVITATIONS_UNAVAILABLE]: 'from-transport',
+  // SMA-974. The invite link rejections: a 404, a 410, four 403 and a 409. The transport table's
+  // answer applies to each, except the 410. A 410 has no row there, so an expired invite would show
+  // `generic` over REST and `conflict` over gRPC. The pin gives `conflict` on both transports.
+  [ErrorReason.INVITATION_INVALID]: 'from-transport',
+  [ErrorReason.INVITATION_EXPIRED]: 'conflict',
+  [ErrorReason.INVITATION_EMAIL_MISMATCH]: 'from-transport',
+  [ErrorReason.INVITATION_EMAIL_NOT_VERIFIED]: 'from-transport',
+  [ErrorReason.INVITATION_NODE_ARCHIVED]: 'from-transport',
+  [ErrorReason.INVITATION_INVITER_NOT_PERMITTED]: 'from-transport',
+  [ErrorReason.INVITATION_ORG_MEMBERSHIP_REQUIRED]: 'from-transport',
+  // SMA-986. The IAM model registry reasons (400, 404, 409). The transport answer applies.
+  [ErrorReason.MODEL_NAME_INVALID]: 'from-transport',
+  [ErrorReason.MODEL_LIMIT_EXCEEDED]: 'from-transport',
+  [ErrorReason.MODEL_CREDENTIAL_LIMIT_EXCEEDED]: 'from-transport',
+  [ErrorReason.MODEL_DUPLICATE_NAME]: 'from-transport',
+  [ErrorReason.MODEL_CREDENTIAL_IN_USE]: 'from-transport',
+  [ErrorReason.MODEL_CREDENTIAL_NOT_FOUND]: 'from-transport',
+  [ErrorReason.MODEL_BASE_URL_INVALID]: 'from-transport',
+  [ErrorReason.MODEL_CREDENTIAL_SOURCE_UNSUPPORTED]: 'from-transport',
+  [ErrorReason.MODEL_SECRET_TOO_LARGE]: 'from-transport',
+  [ErrorReason.MODEL_GRANT_INVALID]: 'from-transport',
+  [ErrorReason.MODEL_GRANT_LIMIT_EXCEEDED]: 'from-transport',
+  [ErrorReason.MODEL_CREDENTIAL_SCOPE_MISMATCH]: 'from-transport',
+  [ErrorReason.MODEL_FIELD_INVALID]: 'from-transport',
   // SMA-925. A Bash agent needs a sandbox that the host does not offer. A 409, so the transport
   // table's answer applies.
   [ErrorReason.SANDBOX_NOT_CONFIGURED]: 'from-transport',
@@ -180,6 +204,13 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.MEMORY_CONFLICT]: 'from-transport',
   [ErrorReason.INVALID_MEMORY_FILE]: 'from-transport',
   [ErrorReason.MEMORY_LIMIT_REACHED]: 'from-transport',
+  // A 409 as a failed precondition: the transport table's answer applies.
+  [ErrorReason.TIMER_NOT_ACTIVE]: 'from-transport',
+  // SMA-986. The shared model reasons of the gateway and the agent host (503, 400).
+  [ErrorReason.MODEL_REGISTRY_UNAVAILABLE]: 'from-transport',
+  [ErrorReason.MODEL_PROVIDER_UNSUPPORTED]: 'from-transport',
+  // The shared reason for a model that does not support the OpenAI API of the call (400).
+  [ErrorReason.MODEL_API_UNSUPPORTED]: 'from-transport',
   // SMA-752. The tool-policy reasons appear in decision reports and notices, never as an HTTP
   // error (D11), so the transport table's answer applies if one ever reaches a console.
   [ErrorReason.TOOL_CALL_DENIED]: 'from-transport',
@@ -201,6 +232,18 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.MCP_UPSTREAM_UNAVAILABLE]: 'from-transport',
   [ErrorReason.MCP_UPSTREAM_UNAUTHORIZED]: 'from-transport',
   [ErrorReason.MCP_PROTOCOL_UNSUPPORTED]: 'from-transport',
+  // SMA-934. The reason arrives inside a JSON-RPC error of an MCP client, not in an HTTP
+  // envelope. No console copy of its own.
+  [ErrorReason.MCP_CAPABILITY_REMOVED]: 'from-transport',
+  // SMA-986. The gateway model route reasons (403, 404, 400, 503). Each status has a row in the
+  // transport status table, so the transport answer applies.
+  [ErrorReason.MODEL_SCOPE_INVALID]: 'from-transport',
+  [ErrorReason.MODEL_NOT_CONFIGURED]: 'from-transport',
+  [ErrorReason.MODEL_PROTOCOL_MISMATCH]: 'from-transport',
+  [ErrorReason.MODEL_CREDENTIAL_DISABLED]: 'from-transport',
+  [ErrorReason.MODEL_CREDENTIAL_UNAVAILABLE]: 'from-transport',
+  [ErrorReason.MODEL_CREDENTIAL_TEST_NOT_FOUND]: 'from-transport',
+  [ErrorReason.MODEL_CREDENTIAL_TEST_CALLER_UNSUPPORTED]: 'from-transport',
 };
 
 /**

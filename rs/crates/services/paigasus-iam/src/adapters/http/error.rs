@@ -26,6 +26,8 @@ impl IntoResponse for ApiError {
             ErrorClass::Aborted => StatusCode::CONFLICT,
             ErrorClass::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
             ErrorClass::Exhausted => StatusCode::TOO_MANY_REQUESTS,
+            // SMA-974: an expired invite is gone for good.
+            ErrorClass::Gone => StatusCode::GONE,
             ErrorClass::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         };
 
@@ -36,7 +38,13 @@ impl IntoResponse for ApiError {
             self.0.to_string()
         };
 
-        let mut response = (status, Json(json!({ "error": { "code": self.0.code(), "message": message } }))).into_response();
+        let mut error = json!({ "code": self.0.code(), "message": message });
+        // SMA-986: the model names of a vendor key that models still use ride in the error
+        // object as a list, as the gRPC metadata carries them. The message never holds them.
+        if let (TenancyError::ModelCredentialInUse { models }, Some(object)) = (&self.0, error.as_object_mut()) {
+            object.insert("models".to_owned(), json!(models));
+        }
+        let mut response = (status, Json(json!({ "error": error }))).into_response();
         response.headers_mut().insert(
             paigasus_observability::correlation::RETRYABLE_HEADER,
             axum::http::HeaderValue::from_static(crate::adapters::retryable::tenancy_retryable(self.0.class()).as_wire()),
@@ -79,6 +87,14 @@ mod tests {
 
         let resp = ApiError(TenancyError::ParentArchived).into_response();
         assert_eq!(resp.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn gone_is_410() {
+        let resp = ApiError(TenancyError::InvitationExpired).into_response();
+        assert_eq!(resp.status(), StatusCode::GONE);
+        let body = body_json(resp).await;
+        assert_eq!(body["error"]["code"], "invitation-expired");
     }
 
     #[tokio::test]

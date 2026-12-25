@@ -30,12 +30,14 @@ use paigasus_agent_host_core::ports::RunCommitter;
 use paigasus_agent_host_core::run::{
     BackOff, CloseThread, CommitError, Committed, CompactionRecord, EventDelay, FlushRecord, GuardUpdate, LeaseToken, RunRecord, RunUsage, ScreenOut, ScreenResult, UNENCODABLE_PREFIX,
 };
+use paigasus_agent_host_core::timer::TimerCaps;
 use paigasus_observability::names::LeaseLostOperation;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, DbErr, RuntimeErr, Statement, Value};
 use uuid::Uuid;
 
 use crate::adapters::memory_commit::MemoryCommit;
 use crate::adapters::persistence::lease_store::{lock_live_lease, lost};
+use crate::adapters::persistence::timer_store::PgTimerStore;
 use crate::application::worker::ports::ResolutionStore;
 use crate::application::worker::resolution::{ResolutionRequest, ResolutionStep};
 
@@ -59,6 +61,9 @@ pub struct PgRunCommitter {
     /// The issuer of the approval requests of a deferred run. `None` when `[approvals]` is not
     /// set: a deferred run then cannot commit.
     approvals: Option<Arc<dyn ApprovalIssuer>>,
+    /// The timer store and the timer caps of step 5c. `None` when the host wires no timer store:
+    /// a run with timer changes then cannot commit.
+    timers: Option<(PgTimerStore, TimerCaps)>,
 }
 
 impl PgRunCommitter {
@@ -71,6 +76,7 @@ impl PgRunCommitter {
             caps,
             faults,
             approvals: None,
+            timers: None,
         }
     }
 
@@ -78,6 +84,15 @@ impl PgRunCommitter {
     #[must_use]
     pub fn with_approvals(mut self, issuer: Arc<dyn ApprovalIssuer>) -> Self {
         self.approvals = Some(issuer);
+        self
+    }
+
+    /// The same committer with the timer store and the timer caps of step 5c. `caps` must be the
+    /// value that the timer tools of the run read, else a change that the tool accepted can fail
+    /// the commit with `CapExceeded` at every attempt.
+    #[must_use]
+    pub fn with_timers(mut self, store: PgTimerStore, caps: TimerCaps) -> Self {
+        self.timers = Some((store, caps));
         self
     }
 }

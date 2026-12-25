@@ -118,7 +118,7 @@ expect_fail "gateway backend.deploy true" "this chart cannot run the gateway bac
   --set zones.gateway.backend.url=http://gw.example.test:8088
 # A basePath that is empty, unrooted, trailing-slashed or DUPLICATED renders an Ingress the API
 # server rejects — or worse, two rules claiming one prefix, which makes a console unreachable and
-# makes zoneMapFromJson throw in BOTH consoles at first request.
+# makes zoneMapFromJson throw in EVERY console at first request.
 expect_fail "basePath without leading slash" "it must be a path beginning with" \
   --set zones.iam.basePath=iam
 expect_fail "basePath with trailing slash" "it must not end in" \
@@ -448,15 +448,25 @@ expect_fail "R4 gateway.base_url user info after no slash" "agentHost.configToml
 expect_fail "R4 gateway.base_url user info after a slash and backslashes" "agentHost.configToml: gateway.base_url holds a user name or a password" "${AH[@]}" --set-json 'agentHost.configToml="[gateway]\nbase_url = '"'"'https:/\\\\u:p@gw.example.test'"'"'\n"'
 expect_fail "R4 nats.url user info with a backslash in the password" "agentHost.configToml: nats.url holds a user name or a password" "${AH[@]}" --set-json 'agentHost.configToml="[nats]\nurl = '"'"'nats://u:p\\w@nats.example.test:4222'"'"'\n"'
 expect_render "R4 nats.url with no scheme and no user info" "${AH[@]}" --set-json 'agentHost.configToml="[nats]\nurl = \"nats.example.test:4222\"\n"'
-expect_render "R4 an at sign in the path is not user info" "${AH[@]}" --set-json 'agentHost.configToml="[gateway]\nbase_url = \"https://gw.example.test/a@b\"\n[[models]]\nname = \"c\"\n"'
+expect_render "R4 an at sign in the path is not user info" "${AH[@]}" --set-json 'agentHost.configToml="[gateway]\nbase_url = \"https://gw.example.test/a@b\"\n"'
 expect_render "R4 an at sign in the query is not user info" "${AH[@]}" --set-json 'agentHost.configToml="[gateway]\nbase_url = \"https://gw.example.test?a=b@c\"\n"'
 expect_render "R4 an at sign in the fragment is not user info" "${AH[@]}" --set-json 'agentHost.configToml="[gateway]\nbase_url = \"https://gw.example.test#a@b\"\n"'
 expect_fail "R5 metrics.addr with ServiceMonitor" "agentHost.metrics.serviceMonitor.enabled is true, and agentHost.configToml sets metrics.addr" "${AH[@]}" --set agentHost.metrics.serviceMonitor.enabled=true --set-json 'agentHost.configToml="[metrics]\naddr = \"0.0.0.0:9100\"\n"'
 expect_fail "R5 metrics off with ServiceMonitor" "agentHost.metrics.serviceMonitor.enabled is true, and agentHost.configToml sets metrics.enabled = false" "${AH[@]}" --set agentHost.metrics.serviceMonitor.enabled=true --set-json 'agentHost.configToml="[metrics]\nenabled = false\n"'
 expect_render "R5 metrics.addr without ServiceMonitor" "${AH[@]}" --set-json 'agentHost.configToml="[metrics]\naddr = \"0.0.0.0:9100\"\n"'
-expect_fail "R6 api_key_file with apiKeySecret" "also sets gateway.api_key_file" "${AH[@]}" --set agentHost.gateway.apiKeySecret=k --set-json 'agentHost.configToml="[gateway]\nbase_url = \"https://gw.example.test\"\napi_key_file = \"/k\"\n[[models]]\nname = \"c\"\n"'
+expect_fail "R6 api_key_file with apiKeySecret" "also sets gateway.api_key_file" "${AH[@]}" --set agentHost.gateway.apiKeySecret=k --set-json 'agentHost.configToml="[gateway]\nbase_url = \"https://gw.example.test\"\napi_key_file = \"/k\"\n"'
 expect_fail "R6 apiKeySecret without base_url" "has no gateway.base_url" "${AH[@]}" --set agentHost.gateway.apiKeySecret=k --set-json 'agentHost.configToml="log_level = \"info\"\n"'
-expect_fail "R6 apiKeySecret without models" "has no [[models]] entry" "${AH[@]}" --set agentHost.gateway.apiKeySecret=k --set-json 'agentHost.configToml="[gateway]\nbase_url = \"https://gw.example.test\"\n"'
+expect_fail "R6b configToml with [[models]]" "agentHost.configToml has [[models]]" "${AH[@]}" --set-json 'agentHost.configToml="[gateway]\nbase_url = \"https://gw.example.test\"\n[[models]]\nname = \"c\"\n"'
+expect_render "R6b a comment that names [[models]] is not refused" "${AH[@]}" --set-json 'agentHost.configToml="# [[models]] moved to IAM\n[gateway]\nbase_url = \"https://gw.example.test\"\n"'
+expect_fail "R6b [[models]] without apiKeySecret" "agentHost.configToml has [[models]]" "${AH[@]}" --set-json 'agentHost.configToml="[[models]]\nname = \"c\"\n"'
+# SMA-986: iam.modelCredentials.recipientPublicKeySecret mounts the key and sets the env var. Process
+# substitution, not a pipe into grep -q (check 13).
+MC_OUT="$(render --set iam.modelCredentials.recipientPublicKeySecret=k --set iam.modelCredentials.secretVersion=v1)" || { echo "FAIL [model recipient key]: expected a successful render"; printf '%s\n' "$MC_OUT"; ec=1; MC_OUT=""; }
+for want in "IAM_MODEL_CREDENTIALS__RECIPIENT_PUBLIC_KEY_FILE" "/run/secrets/paigasus/model-recipient/public-key" "mountPath: /run/secrets/paigasus/model-recipient" "secretName: \"k\"" "checksum/model-recipient-secret"; do
+  if grep -qF -- "$want" < <(printf '%s' "$MC_OUT"); then echo "  ok [model recipient key]: renders $want"; else echo "FAIL [model recipient key]: no $want"; ec=1; fi
+done
+MC_OFF="$(render)" || { echo "FAIL [model recipient key off]: expected a successful default render"; printf '%s\n' "$MC_OFF"; ec=1; MC_OFF=""; }
+if grep -qF -- "model-recipient" < <(printf '%s' "$MC_OFF"); then echo "FAIL [model recipient key off]: the default render holds model-recipient"; ec=1; else echo "  ok [model recipient key off]: the default render has no mount"; fi
 expect_render "R6 apiKeySecret with the golden config" "${AH[@]}" --set agentHost.gateway.apiKeySecret=k
 expect_fail "R7 grace equal to the floor" "agentHost.terminationGracePeriodSeconds is 42: it must be more than outbox.send_timeout_secs + 12 (42 s)" "${AH[@]}" --set agentHost.terminationGracePeriodSeconds=42
 expect_render "R7 grace one over the floor" "${AH[@]}" --set agentHost.terminationGracePeriodSeconds=43

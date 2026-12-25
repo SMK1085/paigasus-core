@@ -38,7 +38,7 @@ fn approval(n: u128) -> PendingCallId {
 }
 
 struct Setup {
-    _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    _node: support::TestPostgres,
     _iam: tokio::task::JoinHandle<()>,
     url: String,
     db: DatabaseConnection,

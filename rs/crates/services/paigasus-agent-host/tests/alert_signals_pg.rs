@@ -2,7 +2,8 @@
 
 //! The proof of the agent host alerts at the host level (SMA-910 spec §6). Four faults run against
 //! a real Postgres, and the test reads the rendered Prometheus text after each one: a stuck inbox,
-//! a dead inbox event, a late scheduler and a dead outbox delivery. Last, it reads
+//! a dead inbox event, a late scheduler and a dead outbox delivery. Then a failed sandbox probe and
+//! a paused model set their gauges through the real code, with no database. Last, it reads
 //! `agent-host.rules.yml` and checks that every metric name and every equality label matcher of
 //! each alert expression is in the rendered text.
 //!
@@ -27,6 +28,7 @@ use paigasus_agent_host::adapters::sandbox::probe::{ProbeVerdict, record as reco
 use paigasus_agent_host::application::inbox_sampler::{InboxSampler, record_sample};
 use paigasus_agent_host::application::outbox_loop::{ChannelSet, Dispatcher, OutboxLoopSettings, prime_outbox_metrics};
 use paigasus_agent_host::application::scheduler_loop::{LoopSettings, run_scheduler_loop};
+use paigasus_agent_host::application::worker::breaker::{FaultKey, HostFaultBreaker, HostFaultSettings};
 use paigasus_agent_host_core::claim::ClaimConfig;
 use paigasus_agent_host_core::ids::InboxId;
 use paigasus_agent_host_core::outbox::{Channel, ChannelKind, ClaimedSend, SealedSecret, SecretError, SendResult, WebhookSecret, WebhookSecrets};
@@ -227,7 +229,7 @@ const SIDECAR_ALERTS: [&str; 4] = [
 fn rule_misses(rules_text: &str, render: &str) -> Vec<String> {
     let doc: serde_norway::Value = serde_norway::from_str(rules_text).expect("parse agent-host.rules.yml");
     let alerts = alert_exprs(&doc);
-    assert_eq!(alerts.len(), 10, "agent-host.rules.yml gave {} alerts, expected 6 agent host and 4 sidecar: {alerts:?}", alerts.len());
+    assert_eq!(alerts.len(), 11, "agent-host.rules.yml gave {} alerts, expected 7 agent host and 4 sidecar: {alerts:?}", alerts.len());
     let mut egress_only: Vec<&str> = alerts
         .iter()
         .filter(|(_, expr)| {
@@ -276,7 +278,7 @@ async fn the_four_faults_render_every_series_that_the_alerts_read() {
     // 1. Stuck inbox: one event, due 600 s ago, and no worker. One sampler pass.
     let stuck = new_inbox(&db, org, principal).await;
     insert_pending_event(&db, stuck, Uuid::new_v4(), FAULT_AGE_SECS).await;
-    let sampler = PgInboxSampler::new(db.clone(), vec!["scripted".to_owned()], Duration::from_secs(5));
+    let sampler = PgInboxSampler::new(db.clone(), std::sync::Arc::new(vec!["scripted".to_owned()]), Duration::from_secs(5));
     record_sample(&sampler.sample().await, now_unix_secs());
     let text = handle.render();
     let lag = must(&text, "agent_host_inbox_lag_seconds", &[]);
@@ -371,6 +373,21 @@ async fn the_four_faults_render_every_series_that_the_alerts_read() {
         detail: "not used".to_owned(),
     });
     assert_eq!(must(&handle.render(), "agent_host_sandbox_available", &[]), 0.0, "a failed probe renders 0");
+
+    // 6. A paused model: the breaker of the worker counts model-scoped host faults (a gateway 403
+    // or 404) and pauses the runs of that model. That sets the gauge of `AgentHostModelRunsPaused`.
+    let settings = HostFaultSettings {
+        pause_after: 3,
+        pause: Duration::from_secs(30),
+    };
+    let breaker = HostFaultBreaker::new(settings);
+    assert_eq!(must(&handle.render(), "agent_host_worker_models_paused", &[]), 0.0, "the breaker primes the gauge at 0");
+    let now = tokio::time::Instant::now();
+    for _ in 0..settings.pause_after {
+        breaker.record_host_fault(FaultKey::Model("scripted"), now, now);
+    }
+    assert!(breaker.model_pause_left("scripted", now).is_some(), "the model pauses");
+    assert_eq!(must(&handle.render(), "agent_host_worker_models_paused", &[]), 1.0, "one paused model renders 1");
 
     // Last: the alert expressions read series that the render holds. Render, run the upkeep and
     // render again, so a series that the exporter drops between two scrapes cannot pass.

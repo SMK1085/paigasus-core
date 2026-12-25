@@ -55,7 +55,8 @@ export function ReplayProgress({
   readonly eventId: string;
   readonly initialWaiting: boolean;
   readonly owner: boolean;
-  readonly approvalsHref: string;
+  /** The link to the approvals of the inbox. `null`: the caller cannot decide an approval, so the page shows no link. */
+  readonly approvalsHref: string | null;
   readonly reloadHref: string;
   /** The link after the limit and after a failed read: the event page in a list with the filter `dead`, else the page itself. */
   readonly moveHref: string;
@@ -77,10 +78,11 @@ export function ReplayProgress({
     const poller = startPoller<EventProgress>({
       ask: () => ask(inboxPrn, eventId),
       isFinal: (result) => result.kind !== 'pending',
+      isRetry: (result) => result.kind === 'failure' && result.retry === true,
       onResult: (progress) => {
         setView({ progress, limit: false });
       },
-      // A thrown action (a network error) is a failure, not an endless loop.
+      // A thrown action (a network error) is tried again. After the last retry it is a failure, not an endless loop.
       onFailure: () => {
         setView({ progress: { kind: 'failure', relogin: false }, limit: false });
       },
@@ -117,7 +119,7 @@ export function ReplayProgress({
       ) : null}
       {done !== null && count !== null && count > 0 ? <p data-testid="replay-approvals">{owner ? waitsForYouText(count) : waitsForOwnerText(count)}</p> : null}
       {done !== null && count === null && owner ? <p data-testid="replay-approvals-unknown">{REPLAY_COPY.progress.approvalsUnknown}</p> : null}
-      {ownerLink ? (
+      {ownerLink && approvalsHref !== null ? (
         <p data-testid="replay-approvals-link">
           <Link prefetch={false} href={approvalsHref} className="underline">
             {REPLAY_COPY.progress.approvalsLink}

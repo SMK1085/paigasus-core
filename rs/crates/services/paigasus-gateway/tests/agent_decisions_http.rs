@@ -17,7 +17,7 @@ use bytes::Bytes;
 use paigasus_gateway::adapters::decision_log::reader::{ReadResult, ReaderError};
 use paigasus_gateway::adapters::http::{AppState, router};
 use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError, IamHealth};
-use paigasus_gateway::adapters::openai::OpenAiClient;
+use paigasus_gateway::adapters::upstream_pool::{ModelClients, UpstreamTimeouts};
 use paigasus_gateway::application::agent_decision_export::AgentDecisionExport;
 use paigasus_gateway::application::decision_export::{Exported, RecordStream, TraceQuery};
 use paigasus_gateway::application::decision_source::DecisionSource;
@@ -26,7 +26,6 @@ use paigasus_gateway::config::OpenAiConfig;
 use paigasus_proto::paigasus::gateway::v1 as pb;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
 use prost::Message;
-use secrecy::SecretString;
 use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -94,6 +93,10 @@ impl Iam for FakeIam {
         self.introspects.fetch_add(1, Ordering::SeqCst);
         Err(IamError::Rpc(Status::unauthenticated("no")))
     }
+    async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<paigasus_gateway::adapters::iam::client::CredentialSummary>, IamError> {
+        Err(IamError::Rpc(tonic::Status::unimplemented("not scripted")))
+    }
+
     async fn authorize_audited(&self, _c: &CallerCredential, principal: &str, action: &str, resource: &str, _d: &BTreeMap<String, String>) -> Result<bool, IamError> {
         self.audited.lock().unwrap().push((principal.to_owned(), action.to_owned(), resource.to_owned()));
         (self.audit)()
@@ -140,13 +143,21 @@ impl DecisionSource for OrgSource {
     }
 }
 
-fn openai() -> OpenAiClient {
+fn openai() -> ModelClients {
     let cfg = OpenAiConfig {
         base_url: "http://127.0.0.1:1".to_string(),
-        api_key: SecretString::from("sk-unused".to_string()),
         extra_ca_bundle_path: None,
     };
-    OpenAiClient::new(&cfg, Duration::from_secs(1), Duration::from_secs(1), Duration::from_secs(1)).expect("client builds")
+    ModelClients::operator(
+        &cfg,
+        None,
+        UpstreamTimeouts {
+            connect: Duration::from_secs(1),
+            first_byte: Duration::from_secs(1),
+            stream_idle: Duration::from_secs(1),
+        },
+    )
+    .expect("clients build")
 }
 
 fn app(iam: &Arc<FakeIam>) -> Router {
@@ -162,9 +173,12 @@ fn app(iam: &Arc<FakeIam>) -> Router {
         decision_trace: Some(Arc::clone(&trace)),
         agent_export: Some(Arc::new(AgentDecisionExport::new(trace))),
         mcp: None,
+        model_routes: None,
+        secrets: None,
+        credential_test: None,
         agent_screen: None,
         iam: iam.clone(),
-        openai: Arc::new(openai()),
+        clients: Arc::new(openai()),
         max_request_bytes: 1_048_576,
         max_response_bytes: 33_554_432,
         capabilities: paigasus_gateway::service_info::Capabilities {
@@ -176,7 +190,6 @@ fn app(iam: &Arc<FakeIam>) -> Router {
         tool_interception: None,
         tool_policy: None,
         responses: None,
-        anthropic: None,
         messages: None,
     })
 }

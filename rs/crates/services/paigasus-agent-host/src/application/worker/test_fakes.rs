@@ -785,13 +785,18 @@ impl paigasus_helikon::tools::ExecutionBackend for FakeBackend {
     }
 }
 
-/// A resolved agent with no tools.
+/// A resolved agent with no tools, on the model `scripted`.
 pub(crate) fn resolved_agent(agent: AgentId, principal: PrincipalId) -> ResolvedAgent {
+    resolved_agent_on(agent, principal, "scripted")
+}
+
+/// A resolved agent with no tools, on `model`.
+pub(crate) fn resolved_agent_on(agent: AgentId, principal: PrincipalId, model: &str) -> ResolvedAgent {
     ResolvedAgent {
         definition: AgentDefinition {
             id: agent,
             name: "triage".into(),
-            model_id: "scripted".into(),
+            model_id: model.into(),
             instructions: "Be brief.".into(),
             tool_names: Vec::new(),
             context: ContextPolicy::default(),
@@ -859,10 +864,27 @@ pub(crate) fn counter(recorder: &DebuggingRecorder, name: &str, label: Option<(&
 }
 
 /// The value of a gauge with no label, or `None` when it was never set.
+///
+/// Each call takes a new snapshot, and a snapshot of a `DebuggingRecorder` resets every gauge to
+/// 0. So a second read in one test gives 0 also when nothing set the gauge: an assertion of 0
+/// there cannot fail. Read several gauges at one point with [`gauges`]. To check a later value,
+/// install a new recorder after the first read: there an unset gauge is `None`.
 pub(crate) fn gauge(recorder: &DebuggingRecorder, name: &str) -> Option<f64> {
     recorder.snapshotter().snapshot().into_vec().into_iter().find_map(|(key, _, _, v)| match v {
         DebugValue::Gauge(g) if key.key().name() == name => Some(g.into_inner()),
         _ => None,
+    })
+}
+
+/// The values of gauges with no label, from one snapshot. A snapshot of a `DebuggingRecorder`
+/// resets every gauge to 0, so a test that reads two gauges at one point must read them here.
+pub(crate) fn gauges<const N: usize>(recorder: &DebuggingRecorder, names: [&str; N]) -> [Option<f64>; N] {
+    let snapshot = recorder.snapshotter().snapshot().into_vec();
+    names.map(|name| {
+        snapshot.iter().find_map(|(key, _, _, v)| match v {
+            DebugValue::Gauge(g) if key.key().name() == name => Some(g.into_inner()),
+            _ => None,
+        })
     })
 }
 
@@ -994,6 +1016,10 @@ impl RunCapabilities for FakeCapabilities {
     }
 
     fn model_ids(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn tool_names(&self) -> Vec<String> {
         Vec::new()
     }
 

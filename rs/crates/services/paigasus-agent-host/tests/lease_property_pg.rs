@@ -32,7 +32,7 @@ use proptest::prelude::*;
 use proptest::test_runner::{Config, FileFailurePersistence, TestCaseError, TestRunner};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use support::commit::{committer, completed_record, inbox_scope};
-use support::inbox::{insert_inbox, migrated_postgres};
+use support::inbox::{insert_inbox, own_migrated_postgres};
 use support::lease::{expire, insert_thread, lease_state, newest_run_thread, snapshot, terminal_event_ids};
 use uuid::Uuid;
 
@@ -443,7 +443,7 @@ fn lease_and_claim_keep_their_invariants() {
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime");
     // The container drops at the end of this function, and its drop needs a runtime context.
     let _enter = rt.enter();
-    let Some((_node, url, db)) = rt.block_on(migrated_postgres()) else { return };
+    let Some((_node, url, db)) = rt.block_on(own_migrated_postgres()) else { return };
     let ctx = rt.block_on(async {
         let mut stores = Vec::with_capacity(MAX_WORKERS);
         for _ in 0..MAX_WORKERS {
