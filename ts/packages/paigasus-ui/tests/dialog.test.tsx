@@ -37,6 +37,19 @@ describe('Dialog', () => {
     expect(classes).not.toContain('w-full');
   });
 
+  // Radix removes the overlay and the content each at the end of its OWN exit animation. If the overlay goes
+  // first, a press in the gap reaches the trigger under a content that is still mounted. The dialog then
+  // closes again at once, or its new overlay lies on top of the content and takes every click.
+  it('gives the overlay and the content the same animation duration', async () => {
+    const user = userEvent.setup();
+    render(<Fixture />);
+    await user.click(screen.getByRole('button', { name: 'Open' }));
+    const durations = (element: Element | null): string[] => (element?.className ?? '').split(' ').filter((name) => /(?:^|:)duration-/.test(name));
+    const content = durations(screen.getByRole('dialog'));
+    expect(content).toHaveLength(1);
+    expect(durations(document.querySelector('.bg-overlay'))).toEqual(content);
+  });
+
   it('has no axe violations while open', async () => {
     const user = userEvent.setup();
     render(<Fixture />);
