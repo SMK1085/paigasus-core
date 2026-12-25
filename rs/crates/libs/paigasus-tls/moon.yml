@@ -10,11 +10,3 @@ language: 'rust'
 # this crate has no in-tree dependencies. Asserted to strict equality by repo:affected-smoke's A6.
 fileGroups:
   upstreams: []
-
-tasks:
-  test:
-    # SMA-912 G5: the post-quantum guard runs again on a rustls or aws-lc-rs bump. Only lint keys
-    # on these two files elsewhere; this crate's test is cheap (no Docker), so it keys on them too.
-    inputs:
-      - '/rs/Cargo.lock'
-      - '/rs/Cargo.toml'

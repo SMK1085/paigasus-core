@@ -24,6 +24,7 @@ use paigasus_agent_host_core::render;
 use paigasus_agent_host_core::retry::{Jitter, RetryPolicy};
 use paigasus_agent_host_core::run::{BackOff, CommitError, EventDelay, FlaggedEvent, ResolvedCall, RunClass, RunRecord, RunUsage, ScreenOut, ScreenResult, SessionRow};
 use paigasus_agent_host_core::screen::{DETECTOR_PANIC, ScreenVerdict};
+use paigasus_agent_host_core::timer::{TimerCaps, TimerChanges, TimerDeps, TimerToolName, TimerWorkspace};
 use paigasus_observability::names;
 use paigasus_telemetry::{add_event, link_traceparent, prepare_trace_ids, set_error_status, set_trace_ids};
 use tokio::sync::Mutex;
@@ -31,11 +32,11 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument as _;
 
-use super::breaker::{HostFaultBreaker, HostFaultSettings};
+use super::breaker::{FaultKey, HostFaultBreaker, HostFaultSettings};
 use super::compaction::{CompactionJob, CompactionStep};
 use super::deferred::deferred_calls;
 use super::guard::{Interrupted, guarded};
-use super::ports::{AgentRunner, CallCounter, ResolutionStore, RunApprovals, RunEnd, RunLimits, RunResume, RunSpec, Summarizer, UserTurn};
+use super::ports::{AgentRunner, CallCounter, FaultScope, ResolutionStore, RunApprovals, RunEnd, RunLimits, RunResume, RunSpec, Summarizer, TimerPorts, UserTurn};
 use super::resolution::{ResolutionRequest, ResolutionStep, ResumeCall, classify};
 use crate::adapters::approvals::gate::{DeferInputs, RunDeferGate};
 use crate::adapters::helikon::resume::InvokeLog;
@@ -44,6 +45,9 @@ use crate::application::sandbox::{BASH_TOOL_NAME, OpenOutcome, SandboxOpen, Sand
 
 /// The longest delay of a host fault, `retry_after` included.
 pub const HOST_FAULT_DELAY_CAP: Duration = Duration::from_secs(86_400);
+
+/// The error text of a run that the pause of its model gave back with no model call (spec D16).
+const MODEL_PAUSED: &str = "the model pauses after host faults in a row; the attempt is given back";
 
 /// The settings of a worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +61,9 @@ pub struct WorkerSettings {
     /// The most messages that one run can queue with `send_message`.
     pub outbox_max_messages_per_run: u32,
     pub caps: MemoryCaps,
+    /// The limits of the timer tools of a run. The composition root gives the committer the same
+    /// value, else a change that a tool accepted fails the commit at every attempt (spec §4.2).
+    pub timer_caps: TimerCaps,
     /// The pause of the pool after host faults in a row.
     pub host_fault: HostFaultSettings,
 }
@@ -99,6 +106,8 @@ pub struct WorkerPorts {
     /// The sandbox port of the Bash tool (SMA-925, spec §5.5). `Some` only when `[sandbox]` is set
     /// and the probe passed. The worker opens a sandbox run only for an agent with `Bash`.
     pub sandbox: Option<Arc<dyn SandboxProvider>>,
+    /// The timer tools of a run (spec §4.2). `None`: every timer tool of a run is refused.
+    pub timers: Option<TimerPorts>,
 }
 
 /// The reason of the deterministic end when the inbox principal is not an active member of the
@@ -138,14 +147,37 @@ impl RunWorker {
         Self { ports, settings, breaker }
     }
 
-    /// The rest of the pause after host faults in a row, or `None`. The pool claims nothing while
-    /// it is `Some`.
+    /// The rest of the host pause after host-wide host faults in a row, or `None`. The pool claims
+    /// nothing while it is `Some`. A model pause does not show here (spec D16).
     #[must_use]
     pub fn pause_left(&self) -> Option<Duration> {
         self.breaker.pause_left(Instant::now())
     }
 
+    /// End each pause of the breaker that is over and set the two pause gauges. The pool calls it
+    /// on a timer, because a task that is inside a long run reads no pause.
+    pub fn sweep_pauses(&self) {
+        let _ = self.breaker.pause_left(Instant::now());
+    }
+
+    /// The breaker, for the tests of the pool.
+    #[cfg(test)]
+    pub(crate) fn breaker(&self) -> &HostFaultBreaker {
+        &self.breaker
+    }
+
+    /// The rest of the pause of `model` after model-scoped host faults in a row, or `None` (spec
+    /// D16). The worker reads it itself in `run_claim`. The gateway contract test reads it here.
+    #[must_use]
+    pub fn model_pause_left(&self, model: &str) -> Option<Duration> {
+        self.breaker.model_pause_left(model, Instant::now())
+    }
+
     /// Steps 2 to 6 of spec §6.1 for one taken lease.
+    ///
+    /// A host pause (spec D16) takes no claim. A model pause does not stop a claim, because the
+    /// worker learns the model only when it resolves the agent: `run_claim` checks the pause of
+    /// the model after the agent read and gives the events back.
     pub async fn serve(&self, handle: LeaseHandle, shutdown: &CancellationToken) -> LeaseEnd {
         let inbox = handle.inbox().clone();
         let p = &self.ports;
@@ -242,6 +274,11 @@ impl RunWorker {
         // The thread is the Langfuse session and the inbox principal is the user (SMA-798 spec
         // §7.3). A principal id is metadata, not content, so it goes to every exporter.
         set_trace_ids(&span, &claim.thread.uuid().to_string(), &agent.principal.as_prn().canonical());
+        // Spec D16: a pause of the model of the agent gives every claimed event back, before the
+        // screen, the deferral step and the model call. No marker is set yet, so none needs a release.
+        if let Some(left) = self.breaker.model_pause_left(&agent.definition.model_id, Instant::now()) {
+            return self.model_paused(keeper, claim, &claim.events, &agent.definition.model_id, left).await;
+        }
 
         let mut passed: Vec<InboxEvent> = Vec::with_capacity(claim.events.len());
         let mut flagged = Vec::new();
@@ -313,8 +350,8 @@ impl RunWorker {
                     retry: self.delays(&passed, None),
                     usage: None,
                 };
-                let denied = record(claim, ids, class, Vec::new(), (p.nonce)(), false, memory, Vec::new());
-                return match self.commit(keeper, denied).await {
+                let denied = record(claim, ids, class, Vec::new(), (p.nonce)(), false, memory, Vec::new(), TimerChanges::default());
+                return match self.commit(keeper, denied, &agent.definition.model_id).await {
                     Committed::Yes(step) => step,
                     Committed::No(e) => self.transient(keeper, claim, &passed, e.to_string(), None, None).await,
                 };
@@ -384,8 +421,8 @@ impl RunWorker {
                     retry: self.delays(&passed, None),
                     usage: None,
                 };
-                let closed = record(claim, ids, class, Vec::new(), (p.nonce)(), true, memory, Vec::new());
-                return match self.commit(keeper, closed).await {
+                let closed = record(claim, ids, class, Vec::new(), (p.nonce)(), true, memory, Vec::new(), TimerChanges::default());
+                return match self.commit(keeper, closed, &agent.definition.model_id).await {
                     Committed::Yes(step) => step,
                     Committed::No(e) => self.transient(keeper, claim, &passed, e.to_string(), None, None).await,
                 };
@@ -478,6 +515,35 @@ impl RunWorker {
             return Step::Shutdown;
         }
 
+        // The timer workspace of the run (spec §4.2). Only a run whose definition lists a timer
+        // tool reads the run clock: one more run-start read, raced against a lost lease and a
+        // shutdown. An error is transient, and every end here releases the markers of a resuming
+        // run, as the sandbox open below does.
+        let timers = match &p.timers {
+            Some(ports) if has_timer_tool(&agent.definition.tool_names) => {
+                let clock = match guarded(keeper, shutdown, ports.clocks.start()).await {
+                    Ok(Ok(clock)) => clock,
+                    Ok(Err(e)) => {
+                        self.release_markers_if_approved(keeper, claim, inbox, &resume).await;
+                        return self.transient(keeper, claim, &passed, e.to_string(), None, None).await;
+                    }
+                    Err(why) => {
+                        self.release_markers_if_approved(keeper, claim, inbox, &resume).await;
+                        return interrupted_run(why);
+                    }
+                };
+                let deps = TimerDeps {
+                    store: ports.store.clone(),
+                    tz: ports.tz.clone(),
+                    ids: p.ids.clone(),
+                    clock,
+                };
+                TimerWorkspace::new(inbox.clone(), claim.thread, self.settings.timer_caps, self.settings.claim.thread_ttl, deps)
+            }
+            _ => TimerWorkspace::closed(),
+        };
+        let timers = Arc::new(Mutex::new(timers));
+
         // The sandbox run of the Bash tool (SMA-925, spec §5.5): one more run-start read, raced
         // against a lost lease and a shutdown. Every end before the model call releases the
         // markers of a resuming run, so an approved call that never ran is not "outcome unknown".
@@ -525,6 +591,8 @@ impl RunWorker {
         let cancel = keeper.cancellation();
         // What the compaction after a full commit needs. The run takes the definition.
         let definition = agent.definition.clone();
+        // The breaker key of a model-scoped host fault, and the key that a full commit removes.
+        let model = definition.model_id.clone();
         let calls = CallCounter::default();
         let invokes = Arc::new(InvokeLog::new());
         let outbox = Arc::new(Mutex::new(OutboxWorkspace::new(self.settings.outbox_max_messages_per_run, agent.has_delivery_channel, p.ids.clone())));
@@ -538,6 +606,7 @@ impl RunWorker {
             turn,
             workspace: ws.clone(),
             outbox: outbox.clone(),
+            timers: timers.clone(),
             cancel: cancel.clone(),
             limits: self.settings.limits,
             defer: Arc::new(RunDeferGate::new(inputs)),
@@ -564,6 +633,9 @@ impl RunWorker {
         if let Some(opened) = sandbox {
             opened.close().await;
         }
+        // No timer call runs after the run: seal the workspace before every end below. Step 5c of
+        // the commit writes the changes only for a run that finishes its events.
+        let timer_changes = timers.lock().await.seal();
         p.faults.reach(FaultStage::AfterRun).await;
 
         // A cancel can give any end (runtime-tokio 0.1.26), so the lease and the shutdown token
@@ -602,7 +674,13 @@ impl RunWorker {
         let (class, session, close_thread) = match out.end {
             RunEnd::Cancelled => return self.transient(keeper, claim, &passed, "the run was cancelled".to_owned(), None, usage).await,
             RunEnd::Transient { error, retry_after } => return self.transient(keeper, claim, &passed, error, retry_after, usage).await,
-            RunEnd::HostFault { error, retry_after } => return self.host_fault(keeper, claim, &passed, error, retry_after, run_started, usage).await,
+            RunEnd::HostFault { error, retry_after, scope } => {
+                let key = match scope {
+                    FaultScope::Host => FaultKey::Host,
+                    FaultScope::Model => FaultKey::Model(&model),
+                };
+                return self.host_fault(keeper, claim, &passed, error, retry_after, key, run_started, usage).await;
+            }
             RunEnd::Completed { output, usage } => (RunClass::Completed { output: Some(output), usage }, out.session, false),
             RunEnd::Stopped { output, reason, usage } => (RunClass::Stopped { output: Some(output), reason, usage }, out.session, false),
             // A call with no `tool_deferred` row is a defect: the run fails, and no call defers.
@@ -658,13 +736,13 @@ impl RunWorker {
         } else {
             (ws.lock().await.take_changes(), Vec::new(), None)
         };
-        let mut full_record = record(claim, ids.clone(), class, session, nonce.clone(), close_thread, memory, queued);
+        let mut full_record = record(claim, ids.clone(), class, session, nonce.clone(), close_thread, memory, queued, timer_changes);
         // A full commit of a resuming run resolves every row of the deferred turn (spec §6.11).
         // A failure commit does not: the rows stay, unless the thread closes (§6.12).
         if full {
             full_record.resolved = resume.iter().flatten().map(|c| resolved_call(c, &invokes)).collect();
         }
-        match self.commit(keeper, full_record).await {
+        match self.commit(keeper, full_record, &model).await {
             // Only an `Ok` commit of `Completed` or `Stopped` leads to a compaction (spec §13.2).
             Committed::Yes(Step::Next { .. }) if compacts => Step::Next { compaction: Some(Box::new(job)) },
             Committed::Yes(step) => step,
@@ -676,8 +754,8 @@ impl RunWorker {
                         retry: self.delays(&passed, None),
                         usage,
                     };
-                    let failure_record = record(claim, ids, class, Vec::new(), nonce, false, memory, Vec::new());
-                    match self.commit(keeper, failure_record).await {
+                    let failure_record = record(claim, ids, class, Vec::new(), nonce, false, memory, Vec::new(), TimerChanges::default());
+                    match self.commit(keeper, failure_record, &model).await {
                         Committed::Yes(step) => step,
                         Committed::No(e) => self.transient(keeper, claim, &passed, e.to_string(), None, usage).await,
                     }
@@ -720,7 +798,8 @@ impl RunWorker {
                 }
                 tracing::error!(run = %claim.run.uuid(), inbox = %inbox.uuid(), cause = fault.as_str(), runbook = fault.runbook(), error = %cause, "the sandbox of the run did not open");
                 self.release_markers_if_approved(keeper, claim, inbox, resume).await;
-                self.host_fault(keeper, claim, passed, cause, None, run_started, None).await
+                // The sandbox backend is a resource of the host (spec D16).
+                self.host_fault(keeper, claim, passed, cause, None, FaultKey::Host, run_started, None).await
             }
         }
     }
@@ -799,8 +878,10 @@ impl RunWorker {
 
     /// Commit a run record. The commit is not raced with the shutdown token (Review Focus 1). A
     /// lost lease and an unknown outcome drop the keeper. `MemoryRejected` and `Store` errors go
-    /// back to the caller, which decides between a failure commit and a back-off.
-    async fn commit(&self, keeper: &LeaseKeeper, record: RunRecord) -> Committed {
+    /// back to the caller, which decides between a failure commit and a back-off. A completed,
+    /// stopped or deferred commit resets the host key of the breaker and the key of `model` (see
+    /// `HostFaultBreaker::record_completed`).
+    async fn commit(&self, keeper: &LeaseKeeper, record: RunRecord, model: &str) -> Committed {
         let class = match record.class {
             RunClass::Completed { .. } => "completed",
             RunClass::Stopped { .. } => "stopped",
@@ -813,7 +894,7 @@ impl RunWorker {
                 // An archived agent stops a deferred run: the run row says `stopped`, so the metric does.
                 count_run(if committed.agent_archived { "stopped" } else { class });
                 if ends_a_row {
-                    self.breaker.record_completed();
+                    self.breaker.record_completed(model);
                 }
                 self.ports.faults.reach(FaultStage::AfterCommit).await;
                 Committed::Yes(Step::NEXT)
@@ -856,9 +937,20 @@ impl RunWorker {
     }
 
     /// A host fault end: fail the run as `host_fault`, delay `targets` and give back their
-    /// attempts. A failed back-off drops the keeper, and the events become free by lease expiry.
+    /// attempts. The fault counts on `key` of the breaker (spec D16). A failed back-off drops the
+    /// keeper, and the events become free by lease expiry.
     #[allow(clippy::too_many_arguments)] // The run end and the usage are two plain values of one failed run.
-    async fn host_fault(&self, keeper: &LeaseKeeper, claim: &Claim, targets: &[InboxEvent], error: String, retry_after: Option<Duration>, run_started: Instant, usage: Option<RunUsage>) -> Step {
+    async fn host_fault(
+        &self,
+        keeper: &LeaseKeeper,
+        claim: &Claim,
+        targets: &[InboxEvent],
+        error: String,
+        retry_after: Option<Duration>,
+        key: FaultKey<'_>,
+        run_started: Instant,
+        usage: Option<RunUsage>,
+    ) -> Step {
         let back_off = BackOff {
             run: claim.run.clone(),
             token: claim.lease_token,
@@ -866,19 +958,30 @@ impl RunWorker {
             retry: self.host_fault_delays(targets, retry_after),
             usage,
         };
-        match keeper.host_fault(back_off).await {
-            Ok(()) => {
-                count_run("host_fault");
-                tracing::error!(run = %claim.run.uuid(), %error, "a host fault ended the run; the attempt is given back");
-                self.breaker.record_host_fault(run_started, Instant::now());
-                Step::NEXT
-            }
-            Err(e) => {
-                tracing::warn!(run = %claim.run.uuid(), error = %e, "a host fault back-off failed; the worker drops the lease");
-                mark_run_failed("host_fault");
-                Step::Drop
-            }
+        if !give_back(keeper, claim, back_off).await {
+            return Step::Drop;
         }
+        tracing::error!(run = %claim.run.uuid(), %error, "a host fault ended the run; the attempt is given back");
+        self.breaker.record_host_fault(key, run_started, Instant::now());
+        Step::NEXT
+    }
+
+    /// The model of the run pauses (spec D16): fail the run as `host_fault` with no model call,
+    /// delay `targets` by at least `left` and give back their attempts. The give-back is not a
+    /// fault, so it does not make the pause longer. A failed back-off drops the keeper.
+    async fn model_paused(&self, keeper: &LeaseKeeper, claim: &Claim, targets: &[InboxEvent], model: &str, left: Duration) -> Step {
+        let back_off = BackOff {
+            run: claim.run.clone(),
+            token: claim.lease_token,
+            error: MODEL_PAUSED.to_owned(),
+            retry: self.host_fault_delays(targets, Some(left)),
+            usage: None,
+        };
+        if !give_back(keeper, claim, back_off).await {
+            return Step::Drop;
+        }
+        tracing::debug!(run = %claim.run.uuid(), model, left_secs = left.as_secs(), "the model pauses; the events go back with no run");
+        Step::NEXT
     }
 
     /// The delay of a host fault: at least `retry_after`, which the retry cap does not cut, and at
@@ -993,6 +1096,24 @@ fn count_run(class: &'static str) {
 /// The status description of a run whose commit outcome is not known. It is not a metric class.
 const OUTCOME_UNKNOWN: &str = "outcome_unknown";
 
+/// Write the `host_fault` back-off of a run: the run fails as `host_fault`, and the events get
+/// their delays and their attempts back. On success the run counts as `host_fault` and the result
+/// is `true`. On a failed write it logs a warning, sets the error status of the run span and gives
+/// `false`: the caller must drop the keeper, and the events become free by lease expiry.
+async fn give_back(keeper: &LeaseKeeper, claim: &Claim, back_off: BackOff) -> bool {
+    match keeper.host_fault(back_off).await {
+        Ok(()) => {
+            count_run("host_fault");
+            true
+        }
+        Err(e) => {
+            tracing::warn!(run = %claim.run.uuid(), error = %e, "a host fault back-off failed; the worker drops the lease");
+            mark_run_failed("host_fault");
+            false
+        }
+    }
+}
+
 /// Set the error status on the current span, the run span, for a run end that the worker does not
 /// count: the keeper is dropped and no run record is known to be written. It adds no metric. The
 /// description is the class that the run would have had, `discarded` for a lost lease, or
@@ -1081,6 +1202,7 @@ fn record(
     close_thread: bool,
     memory: MemoryCommitSet,
     outbox: Vec<QueuedMessage>,
+    timers: TimerChanges,
 ) -> RunRecord {
     RunRecord {
         run: claim.run.clone(),
@@ -1093,7 +1215,13 @@ fn record(
         memory,
         outbox,
         resolved: Vec::new(),
+        timers,
     }
+}
+
+/// True when the definition lists a timer tool.
+fn has_timer_tool(tool_names: &[String]) -> bool {
+    tool_names.iter().any(|t| TimerToolName::ALL.iter().any(|n| n.as_str() == t))
 }
 
 /// The outcome of one row of the deferred turn at the full commit of the resuming run. An
@@ -1140,11 +1268,11 @@ mod tests {
     use super::{LeaseEnd, PRINCIPAL_NOT_ALLOWED, RunWorker, THREAD_MISMATCH, WorkerPorts, WorkerSettings};
     use crate::adapters::helikon::session::compacted_row;
     use crate::application::lease_keeper::KeeperTiming;
-    use crate::application::worker::breaker::HostFaultSettings;
-    use crate::application::worker::ports::{ApprovalFacts, ApprovalFactsSource, RunApprovals, RunEnd, RunLimits, RunOutput, SummaryEnd};
+    use crate::application::worker::breaker::{FaultKey, HostFaultSettings};
+    use crate::application::worker::ports::{ApprovalFacts, ApprovalFactsSource, FaultScope, RunApprovals, RunEnd, RunLimits, RunOutput, SummaryEnd};
     use crate::application::worker::test_fakes::{
         CommitterCall, Counters, FakeCapabilities, FakeClaims, FakeCommitter, FakeLeases, FakePrincipalCheck, FakeResolutions, FakeResolver, FakeRunner, FakeSandbox, FakeScreen, FakeSessionReader,
-        FakeSummarizer, TestMemoryStore, counter, empty_tail, resolved_agent,
+        FakeSummarizer, TestMemoryStore, counter, empty_tail, gauges, resolved_agent,
     };
 
     const NONCE: &str = "N1";
@@ -1207,6 +1335,7 @@ mod tests {
 
     fn settings(max_runs_per_lease: u32) -> WorkerSettings {
         WorkerSettings {
+            timer_caps: paigasus_agent_host_core::timer::TimerCaps::default(),
             outbox_max_messages_per_run: 5,
             claim: ClaimConfig {
                 batch_limit: 20,
@@ -1317,6 +1446,7 @@ mod tests {
         let mut resolver = FakeResolver::new(parts.resolver);
         resolver.blocks = parts.resolver_blocks;
         let ports = WorkerPorts {
+            timers: None,
             approvals: parts.approvals,
             ids: std::sync::Arc::new(paigasus_agent_host_core::timer::fake::SeqIds::default()),
             leases: leases.clone(),
@@ -1882,6 +2012,7 @@ mod tests {
             runner: FakeRunner::ending(RunEnd::HostFault {
                 error: "the gateway link failed".into(),
                 retry_after: Some(Duration::from_secs(60)),
+                scope: FaultScope::Host,
             }),
             ..Parts::default()
         });
@@ -1902,6 +2033,7 @@ mod tests {
             runner: FakeRunner::ending(RunEnd::HostFault {
                 error: "x".into(),
                 retry_after: Some(Duration::from_secs(3600)),
+                scope: FaultScope::Host,
             }),
             ..Parts::default()
         });
@@ -1917,6 +2049,7 @@ mod tests {
             runner: FakeRunner::ending(RunEnd::HostFault {
                 error: "x".into(),
                 retry_after: Some(Duration::from_secs(30 * 86_400)),
+                scope: FaultScope::Host,
             }),
             ..Parts::default()
         });
@@ -1932,7 +2065,11 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_run_claimed_before_the_pause_does_not_double_it() {
         let r = rig(Parts {
-            runner: FakeRunner::ending(RunEnd::HostFault { error: "x".into(), retry_after: None }),
+            runner: FakeRunner::ending(RunEnd::HostFault {
+                error: "x".into(),
+                retry_after: None,
+                scope: FaultScope::Host,
+            }),
             memory: TestMemoryStore {
                 get_delay: Duration::from_secs(2),
                 ..TestMemoryStore::default()
@@ -1943,7 +2080,7 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(1)).await;
             let now = tokio::time::Instant::now();
             for _ in 0..3 {
-                r.worker.breaker.record_host_fault(now, now);
+                r.worker.breaker.record_host_fault(FaultKey::Host, now, now);
             }
         };
         let (end, ()) = bounded(async { tokio::join!(r.serve(), begin_pause) }).await;
@@ -1953,17 +2090,150 @@ mod tests {
         assert!(left <= Duration::from_secs(30), "the late fault doubled the pause: {left:?}");
     }
 
+    /// Three model faults on `model`, so that its pause of 30 s runs from now.
+    fn pause_model(r: &Rig, model: &str) {
+        let now = tokio::time::Instant::now();
+        for _ in 0..3 {
+            r.worker.breaker.record_host_fault(FaultKey::Model(model), now, now);
+        }
+    }
+
+    fn model_fault() -> RunEnd {
+        RunEnd::HostFault {
+            error: "the gateway does not know the model".into(),
+            retry_after: None,
+            scope: FaultScope::Model,
+        }
+    }
+
+    /// Spec D16: an event for a paused model goes back with no run and no model call. The
+    /// give-back is not a fault, so the pause does not grow.
+    #[tokio::test(start_paused = true)]
+    async fn a_paused_model_gives_its_events_back_without_a_run() {
+        let recorder = DebuggingRecorder::new();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let r = rig(Parts::default());
+        // Four faults: a pause of 60 s. That is longer than any retry delay of the rig (30 s with
+        // a jitter of 0.8 to 1.2, so at most 36 s), so only the rest of the pause can make the delay.
+        let left = Duration::from_secs(60);
+        let now = tokio::time::Instant::now();
+        for _ in 0..4 {
+            r.worker.breaker.record_host_fault(FaultKey::Model("scripted"), now, now);
+        }
+        assert_eq!(r.worker.breaker.model_pause_left("scripted", now), Some(left));
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        assert_eq!(r.runner.calls(), 0, "no model call");
+        let faults = r.committer.host_faults();
+        assert_eq!(faults.len(), 1, "{:?}", r.committer.calls());
+        assert!(r.committer.commits().is_empty() && r.committer.back_offs().is_empty());
+        assert_eq!(faults[0].error, "the model pauses after host faults in a row; the attempt is given back");
+        assert_eq!(faults[0].retry.len(), 2);
+        assert!(faults[0].retry.iter().all(|d| d.delay >= left), "{:?}", faults[0].retry);
+        assert_eq!(counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "host_fault"))), 1);
+        assert_eq!(r.worker.pause_left(), None, "a model pause is not a host pause");
+        let now = tokio::time::Instant::now();
+        assert_eq!(r.worker.breaker.model_pause_left("scripted", now), Some(left), "the give-back did not double the pause");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_paused_model_does_not_stop_an_agent_on_another_model() {
+        let r = rig(Parts::default());
+        pause_model(&r, "other");
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        assert_eq!(r.runner.calls(), 1);
+        let commits = r.committer.commits();
+        assert_eq!(commits.len(), 1, "{:?}", r.committer.calls());
+        assert!(matches!(commits[0].class, RunClass::Completed { .. }), "{:?}", commits[0].class);
+        assert!(r.worker.breaker.model_pause_left("other", tokio::time::Instant::now()).is_some(), "the pause of the other model stays");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_model_scoped_host_fault_pauses_only_its_model() {
+        let recorder = DebuggingRecorder::new();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let r = rig(Parts {
+            claims: vec![claim(1, vec![event(1)]), claim(2, vec![event(2)]), claim(3, vec![event(3)])],
+            runner: FakeRunner::ending(model_fault()),
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        assert_eq!(r.runner.calls(), 3);
+        assert_eq!(r.worker.pause_left(), None);
+        let now = tokio::time::Instant::now();
+        assert_eq!(r.worker.breaker.model_pause_left("scripted", now), Some(Duration::from_secs(30)));
+        let [host, models] = gauges(&recorder, [names::AGENT_HOST_WORKER_HOST_FAULT_PAUSED, names::AGENT_HOST_WORKER_MODELS_PAUSED]);
+        assert_eq!((host, models), (Some(0.0), Some(1.0)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_scoped_host_fault_still_pauses_the_pool() {
+        let r = rig(Parts {
+            claims: vec![claim(1, vec![event(1)]), claim(2, vec![event(2)]), claim(3, vec![event(3)])],
+            runner: FakeRunner::ending(RunEnd::HostFault {
+                error: "the gateway link failed".into(),
+                retry_after: None,
+                scope: FaultScope::Host,
+            }),
+            ..Parts::default()
+        });
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        assert_eq!(r.runner.calls(), 3);
+        assert_eq!(r.worker.pause_left(), Some(Duration::from_secs(30)));
+        assert_eq!(r.worker.breaker.model_pause_left("scripted", tokio::time::Instant::now()), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_completed_run_ends_the_pause_of_its_model() {
+        let r = rig(Parts::default());
+        pause_model(&r, "scripted");
+        tokio::time::advance(Duration::from_secs(30)).await;
+        assert_eq!(r.serve().await, LeaseEnd::Released);
+        assert_eq!(r.runner.calls(), 1, "the probe run after the pause");
+        // The key stays with the start of its last pause (spec § 5.4.3), and its count is 0.
+        assert_eq!(r.worker.breaker.model_keys(), 1);
+        let now = tokio::time::Instant::now();
+        assert_eq!(r.worker.breaker.model_pause_left("scripted", now), None);
+        for _ in 0..2 {
+            assert_eq!(r.worker.breaker.record_host_fault(FaultKey::Model("scripted"), now, now), None, "the count went to 0");
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_failed_host_fault_drops_the_lease() {
         let mut committer = FakeCommitter::default();
         committer.host_fault_result = Some(Err(CommitError::Store("x".into())));
         let r = rig(Parts {
-            runner: FakeRunner::ending(RunEnd::HostFault { error: "x".into(), retry_after: None }),
+            runner: FakeRunner::ending(RunEnd::HostFault {
+                error: "x".into(),
+                retry_after: None,
+                scope: FaultScope::Host,
+            }),
             committer,
             ..Parts::default()
         });
         assert_eq!(r.serve().await, LeaseEnd::Dropped);
         assert_eq!(r.committer.host_faults().len(), 1);
+    }
+
+    /// The give-back of a paused model drops the lease when its back-off fails, as a host fault
+    /// does.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_give_back_of_a_paused_model_drops_the_lease() {
+        let recorder = DebuggingRecorder::new();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let mut committer = FakeCommitter::default();
+        committer.host_fault_result = Some(Err(CommitError::Store("x".into())));
+        let r = rig(Parts { committer, ..Parts::default() });
+        pause_model(&r, "scripted");
+        assert_eq!(r.serve().await, LeaseEnd::Dropped);
+        assert_eq!(r.runner.calls(), 0, "no model call");
+        assert_eq!(r.committer.host_faults().len(), 1);
+        assert_eq!(r.leases.releases(), 0);
+        assert_eq!(
+            counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "host_fault"))),
+            0,
+            "a failed give-back is no host_fault run"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -2241,7 +2511,14 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_host_fault_end_carries_the_run_usage() {
         let r = rig(Parts {
-            runner: run_out(RunEnd::HostFault { error: "x".into(), retry_after: None }, Some(run_usage())),
+            runner: run_out(
+                RunEnd::HostFault {
+                    error: "x".into(),
+                    retry_after: None,
+                    scope: FaultScope::Host,
+                },
+                Some(run_usage()),
+            ),
             ..Parts::default()
         });
         assert_eq!(r.serve().await, LeaseEnd::Released);
@@ -3034,7 +3311,11 @@ mod tests {
         let mut committer = FakeCommitter::default();
         committer.host_fault_result = Some(Err(CommitError::Store("x".into())));
         let parts = Parts {
-            runner: FakeRunner::ending(RunEnd::HostFault { error: "x".into(), retry_after: None }),
+            runner: FakeRunner::ending(RunEnd::HostFault {
+                error: "x".into(),
+                retry_after: None,
+                scope: FaultScope::Host,
+            }),
             committer,
             ..Parts::default()
         };
@@ -3500,6 +3781,7 @@ mod tests {
                     RunEnd::HostFault {
                         error: "gateway down".into(),
                         retry_after: None,
+                        scope: FaultScope::Host,
                     },
                     "host_fault",
                 ),
@@ -3608,6 +3890,23 @@ mod tests {
                     assert!(!text.lines().any(|l| l.contains(" ERROR ") && l.contains(detail)), "{text}");
                 }
             }
+        }
+
+        /// Spec D16: a sandbox open fault is host-wide, so three in a row pause the pool.
+        #[tokio::test(start_paused = true)]
+        async fn an_open_host_fault_counts_on_the_host_key() {
+            let sandbox = Arc::new(FakeSandbox::failing(SandboxOpenError::Unreachable));
+            let r = sandboxed(
+                &sandbox,
+                Parts {
+                    claims: vec![claim(1, vec![event(1)]), claim(2, vec![event(2)]), claim(3, vec![event(3)])],
+                    ..Parts::default()
+                },
+            );
+            assert_eq!(r.serve().await, LeaseEnd::Released);
+            assert_eq!(sandbox.opens(), 3);
+            assert_eq!(r.committer.host_faults().len(), 3);
+            assert_eq!(r.worker.pause_left(), Some(Duration::from_secs(30)));
         }
 
         #[tokio::test(start_paused = true)]

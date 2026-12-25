@@ -112,6 +112,7 @@ fn tail() -> SessionTail {
 
 fn settings() -> WorkerSettings {
     WorkerSettings {
+        timer_caps: paigasus_agent_host_core::timer::TimerCaps::default(),
         outbox_max_messages_per_run: 5,
         claim: ClaimConfig {
             batch_limit: 20,
@@ -231,6 +232,7 @@ fn rig(parts: Parts) -> Rig {
         resolved.definition.tool_names = vec![MEMORY_TOOL_NAME.to_owned()];
     }
     let ports = WorkerPorts {
+        timers: None,
         approvals: None,
         ids: std::sync::Arc::new(paigasus_agent_host_core::timer::fake::SeqIds::default()),
         leases: leases.clone(),

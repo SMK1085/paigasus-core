@@ -141,6 +141,11 @@ describe('iamManageHref (SMA-636 spec § 4.4)', () => {
     expect(iamManageHref(ZONES, { kind: 'project', orgId: ORG, teamId: TEAM, projectId: PROJECT })).toBe(`/iam/orgs/${ORG}/teams/${TEAM}/projects/${PROJECT}`);
   });
 
+  it('points a team at its route in the IAM zone', () => {
+    expect(iamManageHref(ZONES, { kind: 'team', orgId: ORG, teamId: TEAM })).toBe(`/iam/orgs/${ORG}/teams/${TEAM}`);
+    expect(iamManageHref({ gateway: '/gateway' }, { kind: 'team', orgId: ORG, teamId: TEAM })).toBeNull();
+  });
+
   it('is null with no IAM zone in the map, and for a project whose team is not known', () => {
     expect(iamManageHref({ gateway: '/gateway' }, { kind: 'organization', orgId: ORG })).toBeNull();
     expect(iamManageHref(ZONES, { kind: 'project', orgId: ORG, teamId: null, projectId: PROJECT })).toBeNull();

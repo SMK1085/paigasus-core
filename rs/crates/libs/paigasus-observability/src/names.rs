@@ -101,6 +101,17 @@ pub const GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL: &str = "gateway_tool_policy_ju
 /// (SMA-793). The screen still answers 200 with a judge `detector_error` finding, so the skip is
 /// not a request refusal and is not in `gateway_limit_refusals_total`. No label.
 pub const GATEWAY_AGENT_SCREEN_JUDGE_BUDGET_SKIPS_TOTAL: &str = "gateway_agent_screen_judge_budget_skips_total";
+/// Sealed model credentials that the gateway could not open (SMA-986). `reason` = `unknown_key_id` |
+/// `aad_mismatch` | `format` | `internal`. No label carries an org, a key or a blob. Primed at 0 for all four.
+pub const GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL: &str = "gateway_model_credential_open_failures_total";
+/// Tests of a stored vendor key that ran (SMA-995). `provider` = `anthropic` | `openai` |
+/// `openai_compatible`; `outcome` = the outcome of the test, for example `accepted` or
+/// `unreachable`. No label carries an org, a key or a URL. Primed at 0 for each pair.
+pub const GATEWAY_MODEL_CREDENTIAL_TESTS_TOTAL: &str = "gateway_model_credential_tests_total";
+/// Model route lookups of the gateway calls (SMA-986). `outcome` = `hit` | `not_configured` | `disabled` |
+/// `protocol_mismatch` | `api_unsupported` | `registry_unavailable`. No label carries an org, a model name or a
+/// key. Primed at 0 for all six.
+pub const GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL: &str = "gateway_model_route_lookups_total";
 /// Tool-history store calls that failed or ran past the request budget (SMA-753 D13). `op` = `lookup` |
 /// `write` | `reserve` | `settle` | `append`; `kind` = `io` | `server` | `decode` | `deadline`. Primed at 0
 /// for all twenty pairs.
@@ -152,9 +163,9 @@ pub const GATEWAY_DECISION_TRACE_EXPORTS_TOTAL: &str = "gateway_decision_trace_e
 /// MCP upstream requests that the gateway refused or did not forward (SMA-756 § 5.8, § 5.2.5); `reason` = `address` |
 /// `redirect` | `cap` | `status`. A connect failure and a timeout count only under the upstream duration family.
 pub const GATEWAY_MCP_UPSTREAM_REFUSALS_TOTAL: &str = "gateway_mcp_upstream_refusals_total";
-/// MCP messages that the gateway classified (SMA-756 § 5.4.2); `direction` = `to_server` | `to_client`, `class` =
-/// `Class::as_str()` or `malformed`, `outcome` = what the gateway did. No label carries a server label, a tool name, an
-/// org or a principal.
+/// MCP messages that the gateway classified (SMA-756 § 5.4.2, SMA-934 § 5.16); `era` = `legacy` | `modern`, `direction` =
+/// `to_server` | `to_client`, `class` = `Class::as_str()` or `malformed`, `outcome` = what the gateway did. No label
+/// carries a server label, a tool name, an org or a principal.
 pub const GATEWAY_MCP_MESSAGES_TOTAL: &str = "gateway_mcp_messages_total";
 /// Seconds from the start of one MCP upstream request to its response headers, or to its failure (SMA-756 § 5.11);
 /// `outcome` = `ok` (the server answered a status that the gateway handles, 404 and 429 included) | `address` |
@@ -205,7 +216,7 @@ pub const AGENT_HOST_TIMER_FIRED_TOTAL: &str = "agent_host_timer_fired_total";
 pub const AGENT_HOST_TIMER_FIRE_ERRORS_TOTAL: &str = "agent_host_timer_fire_errors_total";
 /// Timer rows that a pass set to `failed`. Labels: `kind`, `origin`.
 pub const AGENT_HOST_TIMER_FAILED_TOTAL: &str = "agent_host_timer_failed_total";
-/// Buffered timer cancels that found the timer not active.
+/// Buffered timer cancels that found the timer not live.
 pub const AGENT_HOST_TIMER_CANCEL_NOT_ACTIVE_TOTAL: &str = "agent_host_timer_cancel_not_active_total";
 /// The duration of one scheduler pass, in seconds.
 pub const AGENT_HOST_SCHEDULER_PASS_DURATION_SECONDS: &str = "agent_host_scheduler_pass_duration_seconds";
@@ -243,8 +254,12 @@ pub const AGENT_HOST_COMMIT_MEMORY_CONFLICTS_TOTAL: &str = "agent_host_commit_me
 pub const AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL: &str = "agent_host_commit_outcome_unknown_total";
 /// Restarts of a worker of the pool. No label.
 pub const AGENT_HOST_WORKER_RESTARTS_TOTAL: &str = "agent_host_worker_restarts_total";
-/// A gauge: 1 while the worker pool pauses after host faults in a row, else 0. No label.
+/// A gauge: 1 while the worker pool pauses after host-wide host faults in a row, else 0. A
+/// model-scoped fault does not set it (see `AGENT_HOST_WORKER_MODELS_PAUSED`). No label.
 pub const AGENT_HOST_WORKER_HOST_FAULT_PAUSED: &str = "agent_host_worker_host_fault_paused";
+/// A gauge: the number of models whose runs pause after model-scoped host faults in a row (spec
+/// D16). No label: a model name is org data. Primed at 0.
+pub const AGENT_HOST_WORKER_MODELS_PAUSED: &str = "agent_host_worker_models_paused";
 /// The age in seconds of the oldest due pending event (`status = 'pending'`, `not_before <= now()`)
 /// of every inbox of an active agent with a model this binary has, on the database clock, or 0 when there is
 /// none. The base time is `GREATEST(received_at, not_before)`: the age is the time since the event
@@ -274,6 +289,11 @@ pub const AGENT_HOST_EVENT_REPLAYS_TOTAL: &str = "agent_host_event_replays_total
 /// each write. Labels: `action` (see [`MemoryEditAction`]) and `result` (see [`MemoryEditResult`]).
 /// No label holds a path. Primed at 0 for each pair.
 pub const AGENT_HOST_MEMORY_EDITS_TOTAL: &str = "agent_host_memory_edits_total";
+/// Operator changes of agent timers (pause, resume, cancel). One count for each call, a refused
+/// caller included (`forbidden`). Labels: `action` (see [`TimerOperatorAction`]) and `result` (see
+/// [`TimerOperatorResult`]). No label holds a note, a cron text or a zone text. Primed at 0 for
+/// each pair.
+pub const AGENT_HOST_TIMER_OPERATOR_CHANGES_TOTAL: &str = "agent_host_timer_operator_changes_total";
 // Agent host S3 memory store (SMA-829 spec §6.11). No label holds a path or a key.
 /// Objects under a memory scope that a read skipped or refused. Label: `reason` (`key`, `size`,
 /// `header` or `unparsable`). It counts events at each read, not distinct objects.
@@ -864,6 +884,82 @@ impl MemoryEditResult {
     }
 }
 
+/// The `action` label of `AGENT_HOST_TIMER_OPERATOR_CHANGES_TOTAL`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimerOperatorAction {
+    /// A pause of an active timer.
+    Pause,
+    /// A resume of a paused timer.
+    Resume,
+    /// A cancel of a live timer.
+    Cancel,
+}
+
+impl TimerOperatorAction {
+    /// Every value of the label.
+    pub const ALL: [Self; 3] = [Self::Pause, Self::Resume, Self::Cancel];
+
+    /// The label value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pause => "pause",
+            Self::Resume => "resume",
+            Self::Cancel => "cancel",
+        }
+    }
+}
+
+/// The `result` label of `AGENT_HOST_TIMER_OPERATOR_CHANGES_TOTAL`. Each call counts exactly one
+/// result, so `ALL` lists every value and `prime_all` sets each series to 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimerOperatorResult {
+    /// The store changed the timer.
+    Changed,
+    /// The timer is not in a status that allows the change.
+    NotActive,
+    /// The timer does not exist.
+    NotFound,
+    /// The agent is archived.
+    Archived,
+    /// The access rule refused the caller (an API key, a caller with no right, or an unknown
+    /// inbox).
+    Forbidden,
+    /// The store failed.
+    Error,
+}
+
+impl TimerOperatorResult {
+    /// Every value of the label.
+    pub const ALL: [Self; 6] = [Self::Changed, Self::NotActive, Self::NotFound, Self::Archived, Self::Forbidden, Self::Error];
+
+    /// The label value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Changed => "changed",
+            Self::NotActive => "not_active",
+            Self::NotFound => "not_found",
+            Self::Archived => "archived",
+            Self::Forbidden => "forbidden",
+            Self::Error => "error",
+        }
+    }
+
+    /// Counts one change with this result.
+    pub fn count(self, action: TimerOperatorAction) {
+        metrics::counter!(AGENT_HOST_TIMER_OPERATOR_CHANGES_TOTAL, "action" => action.as_str(), "result" => self.as_str()).increment(1);
+    }
+
+    /// Sets the series of every action and result to 0 (18 series), so that the first change of
+    /// each kind is visible to `increase()`.
+    pub fn prime_all() {
+        for action in TimerOperatorAction::ALL {
+            for result in Self::ALL {
+                metrics::counter!(AGENT_HOST_TIMER_OPERATOR_CHANGES_TOTAL, "action" => action.as_str(), "result" => result.as_str()).increment(0);
+            }
+        }
+    }
+}
+
 /// Every metric family this workspace emits — the drift test (`tests/drift.rs`) extracts every
 /// `iam_`/`gateway_`/`agent_host_`-prefixed identifier from the committed dashboard/rule `expr`s, strips a
 /// trailing `_bucket`/`_sum`/`_count` histogram/summary suffix, and asserts each one is in `ALL`.
@@ -903,6 +999,7 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL,
     AGENT_HOST_WORKER_RESTARTS_TOTAL,
     AGENT_HOST_WORKER_HOST_FAULT_PAUSED,
+    AGENT_HOST_WORKER_MODELS_PAUSED,
     AGENT_HOST_INBOX_LAG_SECONDS,
     AGENT_HOST_INBOX_PENDING_EVENTS,
     AGENT_HOST_ARCHIVED_PENDING_EVENTS,
@@ -910,6 +1007,7 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_EVENT_ATTEMPTS,
     AGENT_HOST_EVENT_REPLAYS_TOTAL,
     AGENT_HOST_MEMORY_EDITS_TOTAL,
+    AGENT_HOST_TIMER_OPERATOR_CHANGES_TOTAL,
     AGENT_HOST_MEMORY_S3_SKIPPED_OBJECTS_TOTAL,
     AGENT_HOST_MEMORY_S3_PARTIAL_APPLIES_TOTAL,
     AGENT_HOST_MEMORY_REFUSALS_TOTAL,
@@ -988,6 +1086,9 @@ pub const ALL: &[&str] = &[
     GATEWAY_TOOL_POLICY_JUDGE_CALLS_TOTAL,
     GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL,
     GATEWAY_AGENT_SCREEN_JUDGE_BUDGET_SKIPS_TOTAL,
+    GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL,
+    GATEWAY_MODEL_CREDENTIAL_TESTS_TOTAL,
+    GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL,
     GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL,
     GATEWAY_TOOL_HISTORY_IDS_CAPPED_TOTAL,
     GATEWAY_TOOL_HISTORY_EVENTS_TRIMMED_TOTAL,
@@ -1168,6 +1269,7 @@ mod tests {
             AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL,
             AGENT_HOST_WORKER_RESTARTS_TOTAL,
             AGENT_HOST_WORKER_HOST_FAULT_PAUSED,
+            AGENT_HOST_WORKER_MODELS_PAUSED,
             AGENT_HOST_INBOX_LAG_SECONDS,
             AGENT_HOST_INBOX_PENDING_EVENTS,
             AGENT_HOST_ARCHIVED_PENDING_EVENTS,
@@ -1251,6 +1353,13 @@ mod tests {
         ] {
             assert!(ALL.contains(&name), "{name} is missing from ALL");
         }
+    }
+
+    #[test]
+    fn the_gateway_model_credential_family_is_registered() {
+        assert!(ALL.contains(&GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL), "the open failure counter is missing from ALL");
+        assert!(ALL.contains(&GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL), "the route lookup counter is missing from ALL");
+        assert!(ALL.contains(&GATEWAY_MODEL_CREDENTIAL_TESTS_TOTAL), "the credential test counter is missing from ALL");
     }
 
     #[test]
@@ -1414,6 +1523,44 @@ mod tests {
         assert_eq!(get("delete", "conflict"), Some(1));
         assert_eq!(get("put", "conflict"), Some(0));
         assert_eq!(get("delete", "done"), Some(0));
+    }
+
+    #[test]
+    fn timer_operator_prime_sets_eighteen_series_to_zero() {
+        use metrics_util::debugging::DebugValue;
+        let snap = dead_snapshot(TimerOperatorResult::prime_all);
+        let series: Vec<_> = snap.iter().filter(|(n, _, _)| n == AGENT_HOST_TIMER_OPERATOR_CHANGES_TOTAL).collect();
+        assert_eq!(series.len(), 18);
+        for action in ["pause", "resume", "cancel"] {
+            for result in ["changed", "not_active", "not_found", "archived", "forbidden", "error"] {
+                let want = [("action".to_owned(), action.to_owned()), ("result".to_owned(), result.to_owned())];
+                let hit = series.iter().find(|(_, l, _)| l.iter().all(|x| want.contains(x)) && l.len() == 2);
+                assert!(matches!(hit, Some((_, _, DebugValue::Counter(0)))), "{action} {result}: {series:?}");
+            }
+        }
+        assert!(ALL.contains(&AGENT_HOST_TIMER_OPERATOR_CHANGES_TOTAL));
+    }
+
+    #[test]
+    fn a_timer_operator_count_adds_one_to_its_series() {
+        use metrics_util::debugging::DebugValue;
+        let snap = dead_snapshot(|| {
+            TimerOperatorResult::prime_all();
+            TimerOperatorResult::NotActive.count(TimerOperatorAction::Pause);
+        });
+        let get = |action: &str, result: &str| {
+            snap.iter().find_map(|(n, l, v)| match v {
+                DebugValue::Counter(c)
+                    if n == AGENT_HOST_TIMER_OPERATOR_CHANGES_TOTAL && l.contains(&("action".to_owned(), action.to_owned())) && l.contains(&("result".to_owned(), result.to_owned())) =>
+                {
+                    Some(*c)
+                }
+                _ => None,
+            })
+        };
+        assert_eq!(get("pause", "not_active"), Some(1));
+        assert_eq!(get("resume", "not_active"), Some(0));
+        assert_eq!(get("pause", "changed"), Some(0));
     }
 
     #[test]

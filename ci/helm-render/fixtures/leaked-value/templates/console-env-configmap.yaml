@@ -18,16 +18,16 @@ data:
   # check 1.1 must stay green.
   PAIGASUS_UPSTREAM_URL: {{ .Values.zones.gateway.backend.url | quote }}
 {{- with include "paigasus.consoleScopes" . }}
-  # oidc.scopes is set (SMA-692). Both consoles request these scopes, and send them again on
+  # oidc.scopes is set (SMA-692). Every console requests these scopes, and sends them again on
   # each refresh.
   PAIGASUS_OIDC_SCOPES: {{ . | quote }}
 {{- end }}
 {{- with include "paigasus.consoleAuthorizationAudience" . }}
-  # oidc.authorizationAudience is set (SMA-692). Both consoles send it as the audience
+  # oidc.authorizationAudience is set (SMA-692). Every console sends it as the audience
   # parameter of the authorization request. It equals oidc.audience.
   PAIGASUS_OIDC_AUTHORIZATION_AUDIENCE: {{ . | quote }}
 {{- end }}
-{{- /* The agents console (SMA-799) reads PAIGASUS_AGENTS_GRPC_URL too, so this one entry serves both consoles. A Go comment: a YAML comment here would change a golden file. */ -}}
+{{- /* The agents console (SMA-799) reads PAIGASUS_AGENTS_GRPC_URL too, so this one entry serves the gateway console and the agents console. A Go comment: a YAML comment here would change a golden file. */ -}}
 {{- with include "paigasus.agentHostGrpcPort" . }}
 {{- if include "paigasus.agentHostEnabled" $ }}
   # agentHost.grpcPort is set (SMA-795). Gateway-console calls ApprovalService here. The value

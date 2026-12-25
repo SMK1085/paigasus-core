@@ -205,13 +205,13 @@ describe('admins and affordances', () => {
     expect(adminCount(rows, 'organization')).toBe(0);
   });
 
-  it('the_only_admin_cannot_be_removed_or_made_member', () => {
+  it('the_only_admin_cannot_be_removed_and_keeps_the_admin_role', () => {
     const a = rowAffordances(admin(U1), { ...ctx, adminCount: 1 });
     expect(a.removeBlocked).toBe(true);
-    expect(a.toMemberBlocked).toBe(true);
+    expect(a.adminLocked).toBe(true);
     const b = rowAffordances(admin(U1), { ...ctx, adminCount: 2 });
     expect(b.removeBlocked).toBe(false);
-    expect(b.toMemberBlocked).toBe(false);
+    expect(b.adminLocked).toBe(false);
     expect(rowAffordances(row({ principalPrn: U2 }), { ...ctx, adminCount: 1 }).removeBlocked).toBe(false);
   });
 
@@ -221,25 +221,31 @@ describe('admins and affordances', () => {
     expect(rowAffordances(host, { ...ctx, isPlatformAdmin: true }).remove).toBe(true);
   });
 
+  it('the_agent_host_role_is_locked_unless_the_caller_is_a_platform_admin', () => {
+    const r = row({ principalPrn: U1 });
+    expect(rowAffordances(r, ctx).hostRoleLocked).toBe(true);
+    expect(rowAffordances(r, { ...ctx, isPlatformAdmin: true }).hostRoleLocked).toBe(false);
+  });
+
   it('remove needs the permissions the row requires', () => {
     const r = row({ principalPrn: U1, grants: [{ id: 'g', roleKey: 'team_member' }] });
     expect(rowAffordances(r, { ...ctx, canRevoke: false }).remove).toBe(false);
     expect(rowAffordances(r, { ...ctx, canDetach: false }).remove).toBe(false);
     expect(rowAffordances(row({ principalPrn: U1, membershipId: null, grants: [{ id: 'g', roleKey: 'team_member' }] }), { ...ctx, canDetach: false }).remove).toBe(true);
     expect(rowAffordances(row({ principalPrn: U1 }), { ...ctx, canRevoke: false }).remove).toBe(true);
-    expect(rowAffordances(r, { ...ctx, canGrant: false }).changeRole).toBe(false);
-    expect(rowAffordances(r, { ...ctx, canRevoke: false }).changeRole).toBe(false);
-    expect(rowAffordances(r, ctx).changeRole).toBe(true);
+    expect(rowAffordances(r, { ...ctx, canGrant: false }).editRoles).toBe(false);
+    expect(rowAffordances(r, { ...ctx, canRevoke: false }).editRoles).toBe(false);
+    expect(rowAffordances(r, ctx).editRoles).toBe(true);
   });
 
-  it('with_the_grant_api_disabled_remove_stays_and_change_role_goes', () => {
+  it('with_the_grant_api_disabled_remove_stays_and_edit_roles_goes', () => {
     const r = row({ principalPrn: U1 });
     const off = rowAffordances(r, { ...ctx, grantApi: false, rolesKnown: false });
     expect(off.remove).toBe(true);
-    expect(off.changeRole).toBe(false);
+    expect(off.editRoles).toBe(false);
     const unknown = rowAffordances(r, { ...ctx, grantApi: true, rolesKnown: false });
     expect(unknown.remove).toBe(false);
-    expect(unknown.changeRole).toBe(false);
+    expect(unknown.editRoles).toBe(false);
   });
 
   it('own_row_is_marked', () => {

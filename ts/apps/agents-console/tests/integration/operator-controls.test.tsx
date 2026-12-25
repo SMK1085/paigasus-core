@@ -152,6 +152,23 @@ describe('the Replay button in the events tab', () => {
     expect(String(button?.props['reloadHref'])).toContain('tab=events');
   });
 
+  // `canApprove`: the field `callerCanApprove` of GetOperatedInbox. `undefined`: an older host that does not set it.
+  it.each([
+    ['is false', false, null],
+    ['is true', true, `/agents/orgs/${ORG}/inboxes/${INBOX}?tab=approvals`],
+    ['is absent (an older host)', undefined, `/agents/orgs/${ORG}/inboxes/${INBOX}?tab=approvals`],
+  ])('gives the replay button the link to the approvals only when callerCanApprove %s', async (_label, canApprove, expected) => {
+    env.agents.setHandlers({
+      getOperatedInbox: () => ({ inbox: operatedInbox(), ...(canApprove === undefined ? {} : { callerCanApprove: canApprove }) }),
+      listInboxEvents: () => ({ events: [eventSummary()], access: InboxAccess.OWNER }),
+    });
+    const page = await InboxPage({ params: Promise.resolve({ org: ORG, inbox: INBOX }), searchParams: Promise.resolve({}) });
+    const [table] = elementsNamed(page, 'EventTable');
+    const { EventTable } = await import('../../app/_components/event-table');
+    const [button] = elementsNamed(EventTable(table?.props as never), 'ReplayButton');
+    expect(button?.props['approvalsHref']).toBe(expected);
+  });
+
   it('passes the archived flag from the inbox header', async () => {
     env.agents.setHandlers({
       getOperatedInbox: () => ({ inbox: operatedInbox({ agentArchived: true }) }),

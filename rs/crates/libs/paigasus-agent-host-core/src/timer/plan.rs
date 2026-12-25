@@ -57,6 +57,52 @@ pub fn plan_fire(timer: &Timer, now: Timestamp, bound: u32) -> Result<FirePlan, 
     Ok(FirePlan { fire_at, next })
 }
 
+/// The times of a timer that an operator resumes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResumePlan {
+    /// The new stored `scheduled_at` of the timer.
+    pub scheduled_at: Timestamp,
+    /// The new stored `next_fire_at` of the timer.
+    pub next_fire_at: Timestamp,
+    /// `Some` for a schedule: the new stored slot.
+    pub next_slot: Option<Slot>,
+}
+
+/// The reason that a resume cannot be planned.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ResumeError {
+    /// The walk to the next slot failed.
+    #[error("the walk to the next slot failed: {0}")]
+    Walk(#[from] WalkError),
+}
+
+/// Plan the resume of a paused timer.
+///
+/// A follow-up keeps its `scheduled_at`. A schedule keeps its stored slot when the instant of that
+/// slot is after `now`, because the slot has not fired. Else the walk starts at the stored slot and
+/// finds the first slot after `now`. The plan has no horizon check.
+///
+/// # Errors
+/// `Walk` when the instant of the slot or the walk to the next slot fails.
+pub fn plan_resume(timer: &Timer, now: Timestamp, bound: u32) -> Result<ResumePlan, ResumeError> {
+    match timer.kind() {
+        TimerKind::FollowUp => Ok(ResumePlan {
+            scheduled_at: timer.scheduled_at(),
+            next_fire_at: timer.scheduled_at(),
+            next_slot: None,
+        }),
+        TimerKind::Schedule { schedule, next_slot } => {
+            let kept = schedule.instant(*next_slot)?;
+            let (slot, at) = if kept > now { (*next_slot, kept) } else { schedule.next_after(*next_slot, now, bound)? };
+            Ok(ResumePlan {
+                scheduled_at: at,
+                next_fire_at: at,
+                next_slot: Some(slot),
+            })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,6 +146,78 @@ mod tests {
         assert_eq!(plan.fire_at, at, "the event carries the slot and not the retry time");
         let Next::Advance { at: next_at, .. } = plan.next else { panic!("a schedule advances") };
         assert!(next_at > now);
+    }
+
+    fn slot(raw: &str) -> Slot {
+        Slot {
+            civil: raw.parse().unwrap(),
+            second: false,
+        }
+    }
+
+    #[test]
+    fn a_follow_up_keeps_its_time() {
+        let at = ts("2026-12-20T10:00:00Z");
+        let t = timer(TimerKind::FollowUp, at, at);
+        let plan = plan_resume(&t, ts("2026-12-21T09:00:00Z"), WALK_BOUND).unwrap();
+        assert_eq!(plan.scheduled_at, at);
+        assert_eq!(plan.next_fire_at, at);
+        assert_eq!(plan.next_slot, None);
+    }
+
+    fn utc_schedule(stored: &str) -> Timer {
+        let schedule = CronSchedule::parse("0 9 * * *", "UTC", &BundledTzResolver::new()).unwrap();
+        let next_slot = slot(stored);
+        let at = schedule.instant(next_slot).unwrap();
+        timer(TimerKind::Schedule { schedule, next_slot }, at, at)
+    }
+
+    #[test]
+    fn a_schedule_skips_the_missed_slots() {
+        let t = utc_schedule("2026-12-18T09:00:00");
+        let plan = plan_resume(&t, ts("2026-12-21T12:00:00Z"), WALK_BOUND).unwrap();
+        assert_eq!(plan.next_slot.unwrap().civil, "2026-12-22T09:00:00".parse().unwrap());
+        assert_eq!(plan.next_fire_at, ts("2026-12-22T09:00:00Z"));
+        assert_eq!(plan.scheduled_at, ts("2026-12-22T09:00:00Z"));
+    }
+
+    #[test]
+    fn a_schedule_paused_before_its_slot_keeps_that_slot() {
+        let t = utc_schedule("2026-12-22T09:00:00");
+        let plan = plan_resume(&t, ts("2026-12-21T12:00:00Z"), WALK_BOUND).unwrap();
+        assert_eq!(plan.next_slot, Some(slot("2026-12-22T09:00:00")));
+        assert_eq!(plan.next_fire_at, ts("2026-12-22T09:00:00Z"));
+        assert_eq!(plan.scheduled_at, ts("2026-12-22T09:00:00Z"));
+    }
+
+    #[test]
+    fn a_schedule_over_a_dst_change() {
+        let schedule = CronSchedule::parse("30 2 * * *", "Europe/Berlin", &BundledTzResolver::new()).unwrap();
+        let stored = slot("2026-03-27T02:30:00");
+        let at = schedule.instant(stored).unwrap();
+        let t = timer(
+            TimerKind::Schedule {
+                schedule: schedule.clone(),
+                next_slot: stored,
+            },
+            at,
+            at,
+        );
+        let now = ts("2026-03-29T00:00:00Z");
+        let plan = plan_resume(&t, now, WALK_BOUND).unwrap();
+        // The 29 March slot 02:30 is in the spring gap (02:00 to 03:00). It resolves to the end of
+        // the gap: 03:00 CEST, which is 01:00Z. The 28 March slot is at 01:30Z, before `now`.
+        assert_eq!(plan.next_fire_at, ts("2026-03-29T01:00:00Z"));
+        assert_eq!(plan.scheduled_at, ts("2026-03-29T01:00:00Z"));
+        assert_eq!(plan.next_slot, Some(slot("2026-03-29T02:30:00")));
+        assert!(plan.next_fire_at > now);
+    }
+
+    #[test]
+    fn a_walk_error_is_resume_error_walk() {
+        let t = utc_schedule("2026-12-18T09:00:00");
+        let err = plan_resume(&t, ts("2026-12-21T12:00:00Z"), 0).unwrap_err();
+        assert_eq!(err, ResumeError::Walk(WalkError::BoundExceeded { bound: 0 }));
     }
 
     #[test]

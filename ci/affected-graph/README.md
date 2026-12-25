@@ -78,13 +78,16 @@ It also runs several checks that the per-case project sets structurally **cannot
   it reuses A5's `command`/`args`/`script` derivation and reads both the `inputFiles` and
   `inputGlobs` buckets the way A4 does.
 - **`lockfile->all-lint`** asserts that a `rs/Cargo.lock` touch schedules **every** crate's `lint`
-  **and** the three tasks that compile the FFI cdylibs (`paigasus-kernel-ts:{build,test}`,
+  and `test` **and** the three tasks that compile the FFI cdylibs (`paigasus-kernel-ts:{build,test}`,
   `paigasus-kernel-py:test`). `rs/` has no Moon project, so the workspace files belong to `repo`
   and affectedness reaches both sets through task **inputs**, not through `dependsOn` — which is
   why no *project* case changes and this one is needed at all. Before SMA-534 that touch scheduled
   no crate task whatsoever, so every Dependabot Cargo PR was unlinted; before SMA-546 it still
-  scheduled nothing that LINKS a cdylib or compiles `wasm32`, which clippy never does. The name is
-  a deliberate misnomer — renaming it would break the `CLAUDE.md` procedure that greps for it.
+  scheduled nothing that LINKS a cdylib or compiles `wasm32`, which clippy never does. The `test`
+  rows are from 2026-12-23. Before, of the inherited tasks only `lint` had these inputs. Such a PR
+  ran only `paigasus-tls-rs:test` and `paigasus-agent-host-rs:sandbox-e2e` of the Rust suites, so it
+  could be green and a later unrelated change was red. The cost is a run of every suite
+  on each Dependabot Cargo PR. The name is a deliberate misnomer — renaming it would break the `CLAUDE.md` procedure that greps for it.
   Its `_ci` twin, **`lockfile->all-lint-ci`**, asserts the same expected set under the no-flags
   traversal `moon ci` actually uses — expected to equal the `deep` set, since a `rs/Cargo.lock`
   touch reaches every row through task **inputs**, not `dependsOn`, so neither traversal-specific
@@ -95,11 +98,14 @@ It also runs several checks that the per-case project sets structurally **cannot
   case — which is how SMA-524's bug survived a full review cycle. Edges intentionally declared without
   Cargo backing live in its `ALLOW_NO_CARGO_BACKING` table with a required reason string.
 - **A4** (in `cargo_moon_parity.py`) is the generic twin of `lockfile->all-lint`: for every crate,
-  moon's **resolved** `lint` `inputFiles` must contain `rs/Cargo.lock`, `rs/Cargo.toml`,
+  moon's **resolved** `inputFiles` of `lint` and of `test` must contain `rs/Cargo.lock`, `rs/Cargo.toml`,
   `rs/rust-toolchain.toml` and `rs/.cargo/config.toml` (the fourth added by SMA-594 — cargo reads
   it by walking up from a cwd inside `rs/`, so it influences every compile and link). The behavioural case proves the inputs take effect; A4 proves they are
   declared for crates no case names. It iterates every crate unconditionally — unlike A1-A3, which
   are guarded by `if want:` and so never reach the four crates with no in-tree dependencies.
+  The `test` half also compares `test-build` with `test` in each project that has both (today
+  `paigasus-iam-rs`): the two input lists must be equal, without the `.moon/` files that Moon adds.
+  `PREBUILD_FLOOR` makes it red if `paigasus-iam-rs:test-build` is not in the graph.
 - **A5** (in `cargo_moon_parity.py`) is A4's cross-stack twin (SMA-546): the tasks that COMPILE the
   FFI cdylibs live in the ts/py stacks, where A4's per-crate loop cannot reach them. A5 **derives**
   its targets — any task whose resolved `command` + `args` + `script` mentions `napi build`,
@@ -469,8 +475,7 @@ It also runs several checks that the per-case project sets structurally **cannot
   to pin, since a single command's status IS the script's status); `repo:actionlint`'s own
   self-test and mutation-battery calls inside `ci/actionlint/run.sh`, and — as of SMA-572/
   SMA-573 — check 8e's own production call site AND its two tables' `-ge` arity floors
-  (`ACTIONLINT_SH_CALL_SITES`, whole-line-matched, column 0 — SMA-542/SMA-572, now nine
-  entries); and
+  (`ACTIONLINT_SH_CALL_SITES`, whole-line-matched, column 0 — SMA-542/SMA-572); and
   `ci/release-parity/run.sh`'s own `--negative-control` logic — the flag parse, the guard,
   the assertion and the two report arms, plus the SMA-716 hook guards, calls and verdict arms
   (`RELEASE_PARITY_SH_CALL_SITES`, whole-line-matched — SMA-530, SMA-716); **C6** (SMA-592)
@@ -487,22 +492,23 @@ It also runs several checks that the per-case project sets structurally **cannot
   startup, not CPU) — cheap enough to run inline inside `repo:affected-smoke` rather than justify a
   dedicated Moon task.
 
-  > **C5** the `moon ci` branch block in `ci.yml` matches `MOON_CI_BRANCH_BLOCK` verbatim — eight
-  > lines, indentation included — beginning immediately after the sole `T=(…)` line, and the file
-  > carries exactly two command-position `moon ci` lines. Exact literals replaced a regex-based
-  > shape rule in SMA-554, after that rule was bypassed four times during SMA-541's own review;
-  > an exact comparison has no tail to enumerate. The anchor closes the decoy case: a verbatim copy
-  > pasted elsewhere cannot bring its own `T=` line, because `parse_t` rejects a second one.
+  > **C5** the `moon ci` branch block in `ci.yml` matches `MOON_CI_BRANCH_BLOCK` verbatim,
+  > indentation included, beginning immediately after the sole `T=(…)` line, and the file
+  > carries exactly one command-position `moon ci` or `moon exec` line. Exact literals replaced a
+  > regex-based shape rule in SMA-554, after that rule was bypassed four times during SMA-541's own
+  > review; an exact comparison has no tail to enumerate. The anchor closes the decoy case: a
+  > verbatim copy pasted elsewhere cannot bring its own `T=` line, because `parse_t` rejects a
+  > second one.
   >
   > C5 is a **second opinion, not the primary guard**. `ci/actionlint/run.sh`'s check 8b already
-  > pins the same three invocation lines as exact literals, and check 8d **executes** the block
-  > against a stubbed `moon` on four GitHub event paths — which closes an in-bash
+  > pins the same invocation lines as exact literals, and check 8d **executes** the block
+  > against a stubbed `python3` and `moon` on four GitHub event paths — which closes an in-bash
   > `if false; then … fi` wrap of the block, since that leaves every line byte-identical. It does
   > **not** see a step-level `if: ${{ false }}` on the step itself: 8d's block extractor skips every step
   > key that is not `run:` while seeking the block, so a step-level `if:` leaves the extracted text
-  > unchanged and 8d reports clean regardless — nothing in this repo closes that case today. C5's
-  > value is that it is scheduled independently of `repo:actionlint`. Editing those eight lines
-  > therefore has **four** co-update sites; C5's failure message lists them all.
+  > unchanged and 8d reports clean regardless. `ci/ci-shards/shards.py` closes that case. C5's
+  > value is that it is scheduled independently of `repo:actionlint`. Editing those lines
+  > therefore has several co-update sites; C5's failure message lists them all.
 
   Maintenance: adding a `repo:*` task means adding `:<name>` to `T` **and** to the command between
   `<!-- ci-targets:begin -->` / `<!-- ci-targets:end -->` in CLAUDE.md. A task that must stay out of
@@ -588,12 +594,11 @@ It also runs several checks that the per-case project sets structurally **cannot
   every PR, which is why this lives in its own task rather than folded into `run.sh` (design
   doc D2).
 
-It also asserts every `moon ci` invocation in `.github/workflows/ci.yml` carries
-`--include-relations`. NOTE (SMA-528): the flag was measured to change NOTHING in every probe run,
-including the full 24-target `ci.yml` shape — do not read this assertion as evidence the cascade
-works. It is kept because removing it on that evidence is an unforced risk and it remains the
-documented mechanism should moonrepo fix the dependent traversal upstream. What actually carries the
-cascade is `@group(upstreams)`, asserted by the `_ci` task cases above and by A6.
+It also asserts that CI selects the direct dependents of an affected task (`ci-affected-query`,
+SMA-1018). `ci.yml` had `--include-relations` for this. Now `ci/ci-shards/shards.py` asks Moon with
+`--affected --downstream direct`, so the gate pins that line and runs the same query for a kernel
+edit: `paigasus-kernel-py:build` must be in the answer. What carries the wider cascade is
+`@group(upstreams)`, asserted by the `_ci` task cases above and by A6.
 
 Run locally: `moon run repo:affected-smoke` (or `ci/affected-graph/run.sh`).
 `repo:affected-smoke` runs `--negative-control` first and then the real suite, so the proof that
@@ -618,9 +623,9 @@ implicitly: any project that appears but isn't in the expected set fails the cas
   the new rows are intended, then add them to the case's expected set.
 - `lockfile->all-lint` lists **every** Rust crate, so **adding a Rust crate always changes it** —
   unlike the project cases, which only change when the new crate joins a specific dependency chain.
-  A4 needs no update in that situation: the new crate inherits `lint`'s inputs from
+  A4 needs no update in that situation: the new crate inherits the `lint` and `test` inputs from
   `.moon/tasks/rust.yml`, which is the point of declaring them there. The case's three
-  `build`/`test` rows are the FFI tasks (SMA-546) and are unaffected by adding a Rust crate; A5
+  py/ts `build`/`test` rows are the FFI tasks (SMA-546) and are unaffected by adding a Rust crate; A5
   covers them, and likewise needs no update unless a *new* FFI-compiling task appears.
 - A new Rust crate (SMA-528) must declare `fileGroups.upstreams` in its own `moon.yml` — a missing
   group is a hard graph-load error for every moon command, not a silent gap, so this cannot ship

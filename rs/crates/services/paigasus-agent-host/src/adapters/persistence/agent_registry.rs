@@ -52,8 +52,11 @@ const UPDATE_AGENT_SQL: &str = concat!(
 
 const ARCHIVE_AGENT_SQL: &str = concat!("UPDATE agent SET archived_at = COALESCE(archived_at, now()) WHERE org_id = $1 AND id = $2 RETURNING ", agent_columns!());
 
+/// Cancels the live (`active` or `paused`) timers of every origin of the agent's inboxes. The
+/// subquery locks the rows in id order, the same order as `apply_in`, so the two cannot deadlock.
 const CANCEL_TIMERS_SQL: &str = "UPDATE timer SET status = 'cancelled', updated_at = now() \
-     WHERE status = 'active' AND inbox_id IN (SELECT id FROM inbox WHERE org_id = $1 AND agent_id = $2)";
+     WHERE id IN (SELECT t.id FROM timer t JOIN inbox i ON i.id = t.inbox_id \
+     WHERE i.org_id = $1 AND i.agent_id = $2 AND t.status IN ('active', 'paused') ORDER BY t.id FOR UPDATE OF t)";
 
 /// `$1` = org, `$2` = agent. The threads of the agent's inboxes with an open deferral, locked in
 /// id order. `FOR NO KEY UPDATE` does not block the key-share lock of an event insert on the
@@ -94,6 +97,9 @@ const GATEWAY_ORG_LOCK_SQL: &str = "SELECT pg_advisory_xact_lock($1)";
 
 /// The organizations of the active agents on a gateway model, the agent of the write excluded.
 const GATEWAY_ORGS_SQL: &str = "SELECT DISTINCT org_id FROM agent WHERE archived_at IS NULL AND model = ANY($1) AND id <> $2";
+
+/// Is an active agent of another organization on a gateway model?
+const GATEWAY_ORG_TAKEN_SQL: &str = "SELECT EXISTS (SELECT 1 FROM agent WHERE archived_at IS NULL AND model = ANY($1) AND org_id <> $2) AS taken";
 
 const ACTIVE_MODELS_SQL: &str = "SELECT id, org_id, model FROM agent WHERE archived_at IS NULL ORDER BY id";
 
@@ -352,6 +358,17 @@ impl AgentRegistry for PgAgentRegistry {
         }
         tx.commit().await.map_err(store)?;
         Ok(record)
+    }
+
+    async fn gateway_org_taken(&self, org: Uuid, gateway: &GatewayModels) -> Result<bool, RegistryError> {
+        let statement = stmt(GATEWAY_ORG_TAKEN_SQL, vec![gateway.names().to_vec().into(), org.into()]);
+        let row = self
+            .db
+            .query_one_raw(statement)
+            .await
+            .map_err(store)?
+            .ok_or_else(|| RegistryError::Store("the gateway read gave no row".to_owned()))?;
+        row.try_get("", "taken").map_err(store)
     }
 
     async fn archive(&self, id: &AgentId) -> Result<AgentRecord, RegistryError> {

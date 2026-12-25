@@ -19,21 +19,24 @@
 //! parse gives a 400 first. That parse reads only the input of the caller.
 
 pub mod error;
+pub mod model_admission;
 pub mod page_token;
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use paigasus_agent_host_core::context::ContextPolicy;
+use paigasus_agent_host_core::context::{ContextPolicy, ModelLimits};
 use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
 use paigasus_agent_host_core::ports::{AgentRegistry, IdSource, RunCapabilities};
 use paigasus_agent_host_core::registry::{
     AGENT_NAME_MAX_CHARS, AgentFields, AgentRecord, AgentWrite, GatewayModels, INSTRUCTIONS_MAX_BYTES, InboxRecord, PAGE_SIZE_DEFAULT, PAGE_SIZE_MAX, PageRequest, RegistryError,
 };
+use paigasus_agent_host_core::timer::TimerToolName;
 use paigasus_egress_core::{HostPattern, covered_by, parse_domain_pattern};
 use uuid::Uuid;
 
 pub use self::error::{AdminError, MemoryLimit};
+use self::model_admission::{CatalogVerdict, ModelAdmission};
 use crate::adapters::iam::Iam;
 use crate::application::auth::{Caller, MANAGE_AGENTS_ACTION, READ_AGENTS_ACTION, authorize_org, check_bind, deny_unknown};
 use crate::application::sandbox::BASH_TOOL_NAME;
@@ -49,6 +52,19 @@ pub struct ResourceKey {
     pub org: Option<Uuid>,
 }
 
+/// What a new agent of one organization can use. `create` accepts each value. `models` holds only
+/// the models that [`AgentAdmin::check_model`] admits for the organization, so it is empty for an
+/// organization other than the host organization of the catalog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentOptions {
+    pub models: Vec<String>,
+    pub tools: Vec<String>,
+    /// The `[egress].allow_domains` limit as domain patterns. Empty with no `[egress]`.
+    pub egress_allow_domains: Vec<String>,
+    /// `true` when another organization uses the gateway, so a gateway model gives a refusal.
+    pub gateway_org_taken: bool,
+}
+
 /// The agent API rules over the registry port. The gRPC service and the REST routes call this
 /// service. They do not call the port.
 pub struct AgentAdmin {
@@ -61,10 +77,12 @@ pub struct AgentAdmin {
     egress: Option<Vec<HostPattern>>,
     /// `true` when the host has a `[sandbox]` section. Only the config counts, not the probe.
     sandbox_configured: bool,
+    /// The live model catalog (SMA-986). `None` for a host with no `[gateway]`: only the fixed test model exists.
+    catalog: Option<Arc<dyn ModelAdmission>>,
 }
 
 impl AgentAdmin {
-    /// `gateway` holds the names of `[[models]]` (SMA-851 D3). It is empty when the host has no
+    /// `gateway` holds the catalog model names (SMA-851 D3, SMA-986). It is empty when the host has no
     /// gateway, and then no write checks the one-organization rule.
     #[must_use]
     pub fn new(registry: Arc<dyn AgentRegistry>, capabilities: Arc<dyn RunCapabilities>, iam: Arc<dyn Iam>, ids: Arc<dyn IdSource>, gateway: GatewayModels) -> Self {
@@ -76,7 +94,18 @@ impl AgentAdmin {
             gateway,
             egress: None,
             sandbox_configured: false,
+            catalog: None,
         }
+    }
+
+    /// Sets the live model catalog (SMA-986 spec §5.6, C13). A write on a model that the catalog
+    /// does not serve is then refused with `ModelRegistryUnavailable` while the catalog has no
+    /// list, with `UnknownModel` in an org other than the host org, and with
+    /// `ModelApiUnsupported` for a model that supports only the Responses API.
+    #[must_use]
+    pub fn with_catalog(mut self, catalog: Arc<dyn ModelAdmission>) -> Self {
+        self.catalog = Some(catalog);
+        self
     }
 
     /// Tells the service whether the host has a `[sandbox]` section. Without it, a write that
@@ -105,12 +134,62 @@ impl AgentAdmin {
     pub async fn create(&self, caller: &Caller, org: Uuid, write: AgentWrite) -> Result<AgentRecord, AdminError> {
         authorize_org(self.iam.as_ref(), caller, org, MANAGE_AGENTS_ACTION).await?;
         let fields = write.resolve(&ContextPolicy::default(), &[]);
-        self.check_fields(&fields)?;
+        self.check_fields(org, &fields)?;
         self.check_egress(&fields.egress_domains)?;
         let id = AgentId::new(org, self.ids.new_uuid());
         let record = self.registry.create(&id, &fields, self.gateway.rule_for(&fields.model_id)).await?;
         log_agent_write("CreateAgent", caller, &record);
         Ok(record)
+    }
+
+    /// The options of a new agent in `org`. It needs the right of `create`. While the catalog has
+    /// no list, or no limits yet for a served model, and no model is usable, the answer is
+    /// `ModelRegistryUnavailable`, not an empty list.
+    pub async fn options(&self, caller: &Caller, org: Uuid) -> Result<AgentOptions, AdminError> {
+        authorize_org(self.iam.as_ref(), caller, org, MANAGE_AGENTS_ACTION).await?;
+        // The rules of `create`: admission first, then the room for the default policy, with the
+        // limits that admission read.
+        let policy = ContextPolicy::default();
+        // Read `ready` before the names. A first refresh sets it before the registry holds the
+        // models, so the names of the catalog are checked too.
+        let ready = self.catalog.as_ref().is_none_or(|catalog| catalog.is_ready());
+        let mut names = self.capabilities.model_ids();
+        if let Some(catalog) = &self.catalog {
+            names.extend(catalog.names().iter().cloned());
+            names.sort();
+            names.dedup();
+        }
+        let mut unavailable = false;
+        let models: Vec<String> = names
+            .into_iter()
+            .filter(|model| match self.check_model(org, model) {
+                Ok(limits) => policy.validate(limits).is_ok(),
+                Err(error) => {
+                    unavailable |= error == AdminError::ModelRegistryUnavailable;
+                    false
+                }
+            })
+            .collect();
+        // The host cannot say yet which models it has. An empty list would say that it has none
+        // for this organization.
+        if models.is_empty() && (!ready || unavailable) {
+            return Err(AdminError::ModelRegistryUnavailable);
+        }
+        let mut tools = self.capabilities.tool_names();
+        if !self.sandbox_configured {
+            tools.retain(|tool| tool != BASH_TOOL_NAME);
+        }
+        // `host()` keeps the `*.` of a wildcard and has no port, which `parse_domain_pattern` needs.
+        // The config accepts a repeat and `create` refuses one. The first occurrence stays.
+        let mut seen = HashSet::new();
+        let egress_allow_domains = self.egress.iter().flatten().map(HostPattern::host).filter(|host| seen.insert(*host)).map(str::to_owned).collect();
+        let gateway_org_taken = !self.gateway.names().is_empty() && self.registry.gateway_org_taken(org, &self.gateway).await?;
+        Ok(AgentOptions {
+            models,
+            tools,
+            egress_allow_domains,
+            gateway_org_taken,
+        })
     }
 
     /// Read an agent.
@@ -135,11 +214,14 @@ impl AgentAdmin {
     /// result before the commit (ruling A15). This method never reads the policy to merge it.
     pub async fn update(&self, caller: &Caller, agent: ResourceKey, version: u64, write: AgentWrite) -> Result<AgentRecord, AdminError> {
         let row = self.authorized_agent(caller, agent, MANAGE_AGENTS_ACTION).await?;
-        self.check_text_fields(&write.name, &write.model_id, &write.instructions, &write.tool_names)?;
+        let limits = self.check_text_fields(row.definition.id.org(), &write.name, &write.model_id, &write.instructions, &write.tool_names)?;
         if let Some(domains) = &write.egress_domains {
             self.check_egress(domains)?;
         }
-        let policy_rule = |fields: &AgentFields| self.check_policy(fields).map_err(RegistryError::Invalid);
+        // The rule uses the limits that admission read. A catalog refresh can run while the
+        // registry waits for the row lock; a second read could then find no limits and skip the
+        // bound of the summary tokens.
+        let policy_rule = move |fields: &AgentFields| check_policy(fields, limits).map_err(RegistryError::Invalid);
         let record = self.registry.update(&row.definition.id, version, &write, self.gateway.rule_for(&write.model_id), &policy_rule).await?;
         log_agent_write("UpdateAgent", caller, &record);
         Ok(record)
@@ -207,13 +289,14 @@ impl AgentAdmin {
 
     /// The field rules, then the model, then the tools (spec §6.7). The error names the field,
     /// the model or the tool, never the rest of the caller's value.
-    fn check_fields(&self, fields: &AgentFields) -> Result<(), AdminError> {
-        self.check_text_fields(&fields.name, &fields.model_id, &fields.instructions, &fields.tool_names)?;
-        self.check_policy(fields).map_err(AdminError::InvalidField)
+    fn check_fields(&self, org: Uuid, fields: &AgentFields) -> Result<(), AdminError> {
+        let limits = self.check_text_fields(org, &fields.name, &fields.model_id, &fields.instructions, &fields.tool_names)?;
+        check_policy(fields, limits).map_err(AdminError::InvalidField)
     }
 
-    /// The rules of the name, the instructions, the model and the tools.
-    fn check_text_fields(&self, name: &str, model_id: &str, instructions: &str, tool_names: &[String]) -> Result<(), AdminError> {
+    /// The rules of the name, the instructions, the model and the tools. `org` is the org of the
+    /// agent. It returns the token limits of the model that [`Self::check_model`] read.
+    fn check_text_fields(&self, org: Uuid, name: &str, model_id: &str, instructions: &str, tool_names: &[String]) -> Result<Option<ModelLimits>, AdminError> {
         let name_chars = name.chars().count();
         if !(1..=AGENT_NAME_MAX_CHARS).contains(&name_chars) || name.chars().any(char::is_control) || name.trim() != name {
             return Err(AdminError::InvalidField("name"));
@@ -225,9 +308,12 @@ impl AgentAdmin {
         if !tool_names.iter().all(|t| seen.insert(t.as_str())) {
             return Err(AdminError::InvalidField("tools"));
         }
-        if !self.capabilities.has_model(model_id) {
-            return Err(AdminError::UnknownModel(model_id.to_owned()));
+        // The timer tools come as a set: an agent that makes a timer must also list and cancel timers.
+        let has = |tool: TimerToolName| tool_names.iter().any(|t| t == tool.as_str());
+        if (has(TimerToolName::ScheduleFollowUp) || has(TimerToolName::CreateSchedule)) && !(has(TimerToolName::ListTimers) && has(TimerToolName::CancelTimer)) {
+            return Err(AdminError::InvalidField("tools"));
         }
+        let limits = self.check_model(org, model_id)?;
         if let Some(tool) = tool_names.iter().find(|t| !self.capabilities.has_tool(t)) {
             return Err(AdminError::UnknownTool(tool.clone()));
         }
@@ -235,7 +321,47 @@ impl AgentAdmin {
         if !self.sandbox_configured && tool_names.iter().any(|t| t == BASH_TOOL_NAME) {
             return Err(AdminError::SandboxNotConfigured);
         }
-        Ok(())
+        Ok(limits)
+    }
+
+    /// The model of an agent in `org`. Without a catalog: a registered model. With the catalog
+    /// (SMA-986 C13): a fixed model (the test model) or a catalog model, in the host org only.
+    /// The run checks the host org for every model once the catalog is ready, so admission must
+    /// refuse what the run refuses: a fixed model outside the host org is `UnknownModel`, as a
+    /// catalog model is. Before the first list, a fixed model passes in any org, as at run time.
+    /// While the catalog has no list, an unregistered model is `ModelRegistryUnavailable`. A
+    /// model that IAM lists for the Responses API only is `ModelApiUnsupported` (D9).
+    ///
+    /// It returns the token limits of the model, read once. The policy rule uses this value and
+    /// does not read the limits again. A catalog model always has limits here.
+    fn check_model(&self, org: Uuid, model_id: &str) -> Result<Option<ModelLimits>, AdminError> {
+        let unknown = || AdminError::UnknownModel(model_id.to_owned());
+        let Some(catalog) = &self.catalog else {
+            return if self.capabilities.has_model(model_id) {
+                Ok(self.capabilities.model_limits(model_id))
+            } else {
+                Err(unknown())
+            };
+        };
+        if catalog.is_fixed(model_id) {
+            if catalog.is_ready() && catalog.host_org() != Some(org) {
+                return Err(unknown()); // SMA-986 fixed-model host-org check
+            }
+            return Ok(self.capabilities.model_limits(model_id));
+        }
+        if !catalog.is_ready() {
+            return Err(AdminError::ModelRegistryUnavailable);
+        }
+        if catalog.host_org() != Some(org) {
+            return Err(unknown());
+        }
+        match catalog.verdict(model_id) {
+            // A refresh publishes the name before the limits. Without the limits, the policy check
+            // cannot bound the summary tokens, so the model is not admitted yet.
+            CatalogVerdict::Served(limits) => limits.map(Some).ok_or(AdminError::ModelRegistryUnavailable),
+            CatalogVerdict::ApiUnsupported => Err(AdminError::ModelApiUnsupported { model: model_id.to_owned() }),
+            CatalogVerdict::Unknown => Err(unknown()),
+        }
     }
 
     /// The egress domains: at most 64, no repeat, each a valid domain pattern that the
@@ -257,12 +383,13 @@ impl AgentAdmin {
         }
         Ok(())
     }
+}
 
-    /// The policy rule: the range of the budget, and the room of the model of `fields`. It runs
-    /// last. On an update it runs in the registry, on the merged fields.
-    fn check_policy(&self, fields: &AgentFields) -> Result<(), &'static str> {
-        fields.context.validate(self.capabilities.model_limits(&fields.model_id))
-    }
+/// The policy rule: the range of the budget, and the room of the model of `fields`. `limits` are
+/// the limits that admission read for `fields.model_id`. It runs last. On an update it runs in the
+/// registry, on the merged fields; the merge keeps the model of the write.
+fn check_policy(fields: &AgentFields, limits: Option<ModelLimits>) -> Result<(), &'static str> {
+    fields.context.validate(limits)
 }
 
 /// Is a row of `row_org` the row that `key` names? A key with no org (REST) names every org.

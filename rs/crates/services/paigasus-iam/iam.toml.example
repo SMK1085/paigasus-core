@@ -74,21 +74,14 @@
 # jit_provisioning = true             # default shown
 # id_token_marker_claims = ["at_hash", "azp"]   # default: none. Zitadel recipe shown.
 # access_token_required_claims = ["jti"]        # default: none. Zitadel recipe shown.
-# accept_invitations = true           # default: true with exactly one issuer, else false
-# assume_email_verified = false       # default shown
+# accept_invitations = false          # DEPRECATED, no effect
+# assume_email_verified = false       # DEPRECATED, no effect
 #
-# accept_invitations (SMA-930): whether a first login of this issuer can accept an invitation. A
-# first login that has a verified email gets the roles of the pending invitations for that email.
-# When it is not set, the default is true if IAM has exactly one issuer in total, else false. The
-# total counts every issuer, with jit_provisioning on or off. An issuer with jit_provisioning =
-# false never accepts invitations, and an invitation for it stays pending until it expires.
-# With several issuers, set it to true only for the issuers that you trust to verify an email.
-#
-# assume_email_verified (SMA-930): IAM reads the claim `email_verified` of the access token. Only
-# true, or the string "true", means verified. A claim with any other value, null included, means
-# not verified, and this setting does not change that. When the claim is absent, this setting
-# decides: true means verified, false means unknown, and an unknown email accepts no invitation.
-# Set assume_email_verified only for a provider where a person cannot choose their own email.
+# accept_invitations and assume_email_verified (SMA-974): both settings are deprecated since IAM
+# 0.8.0 and have no effect. A first login accepts no invitation any more. A person accepts an
+# invitation on the accept page with the link that an admin sends. An absent `email_verified`
+# claim is unknown. The settings still parse, so an old config file starts, and IAM writes a
+# warning at start for each one that is set. A later release removes them.
 #
 # id_token_marker_claims lists claim names that the IdP puts into its ID token and never into its
 # access token. IAM refuses a verified token that carries one of them with a value other than null.
@@ -329,6 +322,30 @@
 # kernel writes no core dump of IAM, and the /proc/<IAM pid> files belong to root, so a debugger
 # or a profiler that attaches to IAM needs CAP_SYS_PTRACE. If the call fails, IAM logs an error
 # and keeps the feature off.
+
+# --- Models and vendor keys (SMA-986: bring your own key) ---
+
+# [model_credentials]
+# recipient_public_key_file = "/run/secrets/model-key.pub"
+#                                # the X25519 public key of the gateways, exactly 32 raw bytes. IAM
+#                                # seals each vendor key to it on receipt, and reads the file again
+#                                # on each seal, so a new key needs no restart. Unset (default): each
+#                                # write of a secret fails with internal. An absolute path.
+#                                # Env: IAM_MODEL_CREDENTIALS__RECIPIENT_PUBLIC_KEY_FILE.
+# allowed_source_kinds = ["sealed"]
+#                                # default shown; the secret sources that a write can use. Not empty,
+#                                # and "sealed" is the only valid value today.
+
+# [models]
+# The limits bound the answer of GetScopeModelRoutes. A project caller reads at most three owner
+# scopes. At the ceilings, the largest answer is 41142000 bytes. At the defaults, it is about 2 MB.
+# The gateway decodes at most 64 MiB.
+# max_model_credentials = 50     # default shown; the most vendor keys of one org, team or project.
+#                                # 1 to 1000 (env IAM_MODELS__MAX_MODEL_CREDENTIALS).
+# max_models = 200               # default shown; the most models of one org, team or project.
+#                                # 1 to 5000 (env IAM_MODELS__MAX_MODELS).
+# max_model_grants = 1000        # default shown; the most model grants of one org.
+#                                # 1 to 100000 (env IAM_MODELS__MAX_MODEL_GRANTS).
 
 # --- Metrics (SMA-446 Unit 3: Prometheus `GET /metrics`) ---
 

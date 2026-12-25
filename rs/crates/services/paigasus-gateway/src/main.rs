@@ -9,11 +9,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use paigasus_gateway::adapters::anthropic::AnthropicClient;
 use paigasus_gateway::adapters::http::{AppState, MessagesSettings, ResponsesSettings, router};
 use paigasus_gateway::adapters::iam::IamClient;
 use paigasus_gateway::adapters::limits::build_limits;
-use paigasus_gateway::adapters::openai::OpenAiClient;
+use paigasus_gateway::application::model_routes::{FanOut, ModelRouteObserver, SealedResolver, SecretResolver};
+use paigasus_gateway::application::tool_policy::Invalidate;
 use paigasus_gateway::config::GatewayConfig;
 use paigasus_gateway::domain::decision_log::OsEntropy;
 use paigasus_gateway::domain::limits::SystemClock;
@@ -96,8 +96,24 @@ fn healthcheck(path: &str) -> std::process::ExitCode {
 #[tokio::main]
 async fn serve() -> anyhow::Result<()> {
     let config = GatewayConfig::load()?;
-    config.validate().map_err(anyhow::Error::msg)?;
+    let warnings = config.validate().map_err(anyhow::Error::msg)?;
     paigasus_logging::init("paigasus-gateway", &config.log_level);
+    for warning in &warnings {
+        tracing::warn!("{warning}");
+    }
+    // SMA-986: the operator vendor key is gone. A deployment that still sets the variables boots,
+    // with one warning for each. The value is never read into the log.
+    for var in paigasus_gateway::config::removed_key_vars(&paigasus_gateway::config::ProcessEnv) {
+        tracing::warn!(var, "the gateway ignores this variable; vendor keys come from IAM");
+    }
+    for setting in paigasus_gateway::config::removed_key_settings() {
+        tracing::warn!(setting, "the gateway ignores this setting of gateway.toml; vendor keys come from IAM");
+    }
+    // SMA-986: the HPKE private keys of the model credentials. A key that does not load fails the boot. The
+    // ring lives in the secret resolver only (ruling F13).
+    let model_keys = paigasus_model_seal::KeyRing::load(&config.model_credentials.private_key_files).map_err(|e| anyhow::anyhow!("model_credentials.private_key_files: {e}"))?;
+    tracing::info!(key_ids = ?model_keys.ids(), "model credential keys loaded");
+    let secrets = Arc::new(SealedResolver::new(Arc::new(model_keys)));
     tracing::info!(tls = %paigasus_tls::describe(), "the TLS provider");
 
     // Metrics (SMA-446 Unit 2): install the global Prometheus recorder only when `[metrics]` is
@@ -111,6 +127,9 @@ async fn serve() -> anyhow::Result<()> {
     // no-op anyway.
     if metrics_handle.is_some() {
         describe_gateway_metrics();
+        paigasus_gateway::application::model_routes::prime_open_failure_metrics();
+        paigasus_gateway::application::model_routes::prime_route_lookup_metrics();
+        paigasus_gateway::application::credential_test::prime_credential_test_metrics();
     }
 
     // SMA-677 D17 "Order": after `paigasus_observability::init`, so `prime_metrics` and the Redis
@@ -123,15 +142,11 @@ async fn serve() -> anyhow::Result<()> {
     let history_config = paigasus_gateway::adapters::history::history_config_in_use(config.tool_policy.enabled, config.tool_history.as_ref());
     let history = paigasus_gateway::adapters::history::build_tool_history(history_config, Arc::new(SystemClock), Arc::new(OsEntropy), runtime::history_digester(history_config)?).await?;
 
-    // Outbound clients. IAM connects lazily (a dead IAM does not block startup); the OpenAI client
-    // is built with the three split timeout budgets. Neither construction logs the key.
+    // Outbound clients. IAM connects lazily (a dead IAM does not block startup). SMA-986: the upstream
+    // model clients hold no key; each request brings one. Their guarded clients refuse the addresses
+    // of the gateway's own dependencies, which resolve here.
     let iam = IamClient::connect(&config.iam).await?;
-    let openai = OpenAiClient::new(
-        &config.upstream.openai,
-        Duration::from_secs(config.connect_timeout_secs),
-        Duration::from_secs(config.first_byte_timeout_secs),
-        Duration::from_secs(config.stream_idle_timeout_secs),
-    )?;
+    let clients = Arc::new(runtime::build_model_clients(&config).await?);
 
     // SMA-752 D19: the tool policy. Only after `validate` above (see `build_tool_policy`).
     // SMA-755: one recorder for the decider, the request side and the report site (P-8). The decision log
@@ -143,22 +158,20 @@ async fn serve() -> anyhow::Result<()> {
     let agent_screen = runtime::build_agent_screen(&config, &tool_policy_runtime, limits.limits.clone());
     let tool_policy = tool_policy_runtime.policy.clone();
 
-    // SMA-750 D3, D4: the Anthropic client and the `/v1/messages` group, only with
-    // `[messages] enabled = true`. `validate` refuses that without `[upstream.anthropic]`.
-    let (anthropic, messages) = match (config.messages.enabled, config.upstream.anthropic.as_ref()) {
-        (true, Some(cfg)) => {
-            let client = AnthropicClient::new(cfg, Duration::from_secs(config.connect_timeout_secs), Duration::from_secs(config.stream_idle_timeout_secs))?;
-            tracing::info!("the anthropic messages route is on (SMA-750)");
-            let settings = MessagesSettings {
-                max_request_bytes: config.messages.max_request_bytes,
-                max_record_bytes: config.messages.max_record_bytes,
-                max_held_bytes: config.messages.max_held_bytes,
-                max_hold: Duration::from_secs(config.messages.max_hold_secs),
-            };
-            (Some(Arc::new(client)), Some(Arc::new(settings)))
-        }
-        (true, None) => anyhow::bail!("[messages] enabled = true needs [upstream.anthropic]"),
-        (false, _) => (None, None),
+    // SMA-750 D3, D4: the `/v1/messages` group (its client is in `clients`), only with
+    // `[messages] enabled = true`. SMA-986: `[upstream.anthropic]` holds no key, so the route
+    // needs no table; without one, the client uses the defaults of the table.
+    let messages = if config.messages.enabled {
+        tracing::info!("the anthropic messages route is on (SMA-750)");
+        let settings = MessagesSettings {
+            max_request_bytes: config.messages.max_request_bytes,
+            max_record_bytes: config.messages.max_record_bytes,
+            max_held_bytes: config.messages.max_held_bytes,
+            max_hold: Duration::from_secs(config.messages.max_hold_secs),
+        };
+        Some(Arc::new(settings))
+    } else {
+        None
     };
 
     // SMA-802: the tenant export route, only with `[decision_log.export]`. The client retries its first
@@ -199,13 +212,24 @@ async fn serve() -> anyhow::Result<()> {
 
     // SMA-756: the MCP proxy over the tool-policy cache, only with `[mcp] enabled = true`.
     let mcp = runtime::build_mcp(&config, &tool_policy_runtime).await?;
+    // SMA-986: one IAM source of the model routes. The cache reads it, and so does the vendor key
+    // test (SMA-995), which does not use the cache.
+    let model_source = runtime::build_model_source(&config)?;
+    let model_routes = runtime::build_model_routes(
+        Arc::clone(&model_source) as Arc<dyn paigasus_gateway::domain::model_routes::ModelRouteSource>,
+        Arc::clone(&secrets) as Arc<dyn ModelRouteObserver>,
+    );
+    let credential_test = runtime::build_credential_test(Arc::clone(&iam), model_source, Arc::clone(&secrets), Arc::clone(&clients));
     let state = AppState {
         decision_trace,
         agent_export,
         mcp,
+        model_routes: Some(Arc::clone(&model_routes)),
+        secrets: Some(secrets as Arc<dyn SecretResolver>),
+        credential_test: Some(credential_test),
         agent_screen: Some(agent_screen),
         iam,
-        openai: Arc::new(openai),
+        clients,
         max_request_bytes: config.max_request_bytes,
         max_response_bytes: config.max_response_bytes,
         capabilities: Capabilities::from_config(&config),
@@ -221,7 +245,6 @@ async fn serve() -> anyhow::Result<()> {
                 max_held_bytes: config.responses.max_held_bytes,
             })
         }),
-        anthropic,
         messages,
     };
     if config.dpop.enabled {
@@ -301,16 +324,28 @@ async fn serve() -> anyhow::Result<()> {
         });
     }
 
-    // SMA-752 § 6.3.3: the tool-policy cache refresh, on the same shutdown watch. § 6.3.5: with a
-    // `[tool_policy.nats]` table, also the NATS invalidation subscription. A broker that is down
-    // does not stop the boot; the client connects in the background.
+    // SMA-752 § 6.3.3: the tool-policy cache refresh, on the same shutdown watch. § 6.3.5: with an
+    // `[iam_events.nats]` table (or the deprecated `[tool_policy.nats]`), also the NATS invalidation
+    // subscription. SMA-986: it flushes the model route cache too, and it starts with the tool policy
+    // off. A broker that is down does not stop the boot; the client connects in the background.
+    let mut targets: Vec<Arc<dyn Invalidate>> = vec![Arc::clone(&model_routes) as Arc<dyn Invalidate>];
+    if let Some((cache, _)) = &tool_policy {
+        targets.push(Arc::clone(cache) as Arc<dyn Invalidate>);
+    }
+    if let Some(events) = runtime::build_policy_events(&config, Arc::new(FanOut(targets))).await? {
+        servers.spawn(events.run(rx.clone()));
+    }
     if let Some((cache, _)) = tool_policy {
-        if let Some(events) = runtime::build_policy_events(&config, &cache).await? {
-            servers.spawn(events.run(rx.clone()));
-        }
         let rx = rx.clone();
         servers.spawn(async move {
             cache.run_refresh(rx).await;
+            Ok(())
+        });
+    }
+    {
+        let rx = rx.clone();
+        servers.spawn(async move {
+            model_routes.run_refresh(rx).await;
             Ok(())
         });
     }
@@ -339,7 +374,7 @@ fn describe_gateway_metrics() {
     describe_gauge!(names::GATEWAY_HTTP_INFLIGHT_REQUESTS, "Requests currently being handled on the gateway HTTP router.");
     describe_counter!(
         names::GATEWAY_IAM_CALLS_TOTAL,
-        "Calls the gateway's auth middleware makes to IAM (introspect/introspect_token/authorize), labeled by operation and result."
+        "Calls the gateway makes to IAM for its caller (introspect/introspect_token/authorize/list_model_credentials), labeled by operation and result."
     );
     describe_histogram!(names::GATEWAY_IAM_CALL_DURATION_SECONDS, "Latency of gateway-to-IAM calls in seconds.");
     describe_counter!(
@@ -421,6 +456,15 @@ fn describe_gateway_metrics() {
     );
     describe_counter!(names::GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL, "Judge model tokens, labelled by who pays (SMA-857).");
     describe_counter!(
+        names::GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL,
+        "Sealed model credentials that did not open, labeled by reason (unknown_key_id, aad_mismatch, format, internal) (SMA-986)."
+    );
+    describe_counter!(names::GATEWAY_MODEL_CREDENTIAL_TESTS_TOTAL, "Tests of a stored vendor key, labeled by provider and outcome (SMA-995).");
+    describe_counter!(
+        names::GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL,
+        "Model route lookups of the gateway calls, labeled by outcome (hit, not_configured, disabled, protocol_mismatch, api_unsupported, registry_unavailable) (SMA-986)."
+    );
+    describe_counter!(
         names::GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL,
         "Tool-history store calls that failed or ran past the request budget, labeled by op (lookup, write, reserve, settle, append) and kind (io, server, decode, deadline)."
     );
@@ -461,7 +505,7 @@ fn describe_gateway_metrics() {
     );
     describe_counter!(
         names::GATEWAY_MCP_MESSAGES_TOTAL,
-        "MCP messages that the gateway classified, labeled by direction (to_server, to_client), class and outcome (forwarded, dropped, answered, refused, rewritten, accepted, upstream_unavailable)."
+        "MCP messages that the gateway classified, labeled by era (legacy, modern), direction (to_server, to_client), class and outcome (forwarded, dropped, answered, refused, rewritten, accepted, upstream_unavailable, legacy_upstream)."
     );
     describe_histogram!(
         names::GATEWAY_MCP_UPSTREAM_DURATION_SECONDS,

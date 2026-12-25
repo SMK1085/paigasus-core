@@ -1,6 +1,6 @@
 {
   "name": "@paigasus/console-core",
-  "_comment_exports": "A root export plus a testing subpath. Root is server-only, the way @paigasus/sdk's is — @paigasus/auth and @paigasus/discovery omit a root export only because they also have a CLIENT surface, which this package does not. ./testing is deliberately outside src/ and carries no server-only guard: vitest and Playwright harnesses import it outside a Next server, and so does ts/tooling/dev-stack.ts (SMA-641), a developer-facing command rather than a test. ./testing also holds forwardableHeaders, the one hop-by-hop rule that the TLS terminator, gateway-console's counting forwarder and dev-stack.ts share (SMA-640).",
+  "_comment_exports": "A root export plus a testing subpath. Root is server-only, the way @paigasus/sdk's is — @paigasus/auth and @paigasus/discovery omit a root export only because they also have a CLIENT surface, which this package does not. ./testing is deliberately outside src/ and carries no server-only guard: vitest and Playwright harnesses import it outside a Next server, and so does ts/tooling/dev-stack.ts (SMA-641), a developer-facing command rather than a test. ./testing also holds forwardableHeaders, the one hop-by-hop rule that the TLS terminator, gateway-console's counting forwarder and dev-stack.ts share (SMA-640). ./testing/playwright holds the response scan of the console e2e suites. It is a separate subpath because it needs the types of @playwright/test, and no other user of ./testing has them. Its Playwright import is a type import, so @playwright/test is a devDependency only: no code of it loads at run time.",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -11,7 +11,8 @@
   "description": "Server-only console composition shared by the Paigasus zones: IAM clients, provisioning and the principal resolver, authorization self-queries, scopes, discovery, the error wrapper and the JSON-lines logger.",
   "exports": {
     ".": "./src/index.ts",
-    "./testing": "./testing/index.ts"
+    "./testing": "./testing/index.ts",
+    "./testing/playwright": "./testing/response-scan.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit"
@@ -34,6 +35,7 @@
   "devDependencies": {
     "@connectrpc/connect-node": "catalog:",
     "@paigasus/proto": "workspace:*",
+    "@playwright/test": "catalog:",
     "@types/node": "catalog:",
     "@types/react": "catalog:",
     "jose": "catalog:",

@@ -21,19 +21,25 @@ export {
   OperatorService,
   PendingApprovalHidden,
   PromptCache,
+  TimerKind,
+  TimerListFilter,
+  TimerStatus,
 } from '@paigasus/proto/agents';
 export type {
   Agent,
   Approval,
   ContextPolicy,
+  GetAgentOptionsResponse,
   GetMemoryFileResponse,
   Inbox,
   InboxEventContent,
   InboxEventSummary,
   ListMemoryFilesResponse,
+  ListTimersResponse,
   MemoryFileSummary,
   OperatedInbox,
   OperatorRun,
+  OperatorTimer,
   PendingApproval,
 } from '@paigasus/proto/agents';
 export { disposeTransports } from './transport';

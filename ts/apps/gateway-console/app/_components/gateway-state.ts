@@ -15,6 +15,9 @@ export const STREAM_CAPABILITY = 'gateway.chat.stream';
 /** The tenant decision trace export (SMA-802). Counts only when the service is AVAILABLE, like streaming. */
 export const DECISION_TRACE_CAPABILITY = 'gateway.decision.trace';
 
+/** The test of a vendor key (SMA-1019). Counts only when the service is AVAILABLE, like streaming. */
+export const CREDENTIAL_TEST_CAPABILITY = 'gateway.credential.test';
+
 export type GatewayView = {
   readonly state: ServiceState['state'];
   /** Why it is degraded, or null in every other state. */
@@ -23,10 +26,11 @@ export type GatewayView = {
   readonly capabilities: readonly string[];
   readonly streaming: boolean;
   readonly decisionTrace: boolean;
+  readonly credentialTest: boolean;
 };
 
 export function gatewayView(state: ServiceState): GatewayView {
-  if (state.state === 'absent') return { state: 'absent', reason: null, version: null, capabilities: [], streaming: false, decisionTrace: false };
+  if (state.state === 'absent') return { state: 'absent', reason: null, version: null, capabilities: [], streaming: false, decisionTrace: false, credentialTest: false };
   return {
     state: state.state,
     reason: state.state === 'degraded' ? state.reason : null,
@@ -34,5 +38,6 @@ export function gatewayView(state: ServiceState): GatewayView {
     capabilities: state.capabilities,
     streaming: state.state === 'available' && state.capabilities.includes(STREAM_CAPABILITY),
     decisionTrace: state.state === 'available' && state.capabilities.includes(DECISION_TRACE_CAPABILITY),
+    credentialTest: state.state === 'available' && state.capabilities.includes(CREDENTIAL_TEST_CAPABILITY),
   };
 }

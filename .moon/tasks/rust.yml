@@ -58,10 +58,26 @@ tasks:
     # `implicitInputs` covers only `.moon/*`. Without this, editing the retry policy would not
     # bust this task's cache (stale PASS) and a profile-only PR would not select it under
     # `moon ci --affected`.
+    # The three workspace files select `test` since 2026-12-23. Each one changes what the tests run:
+    #   /rs/Cargo.lock          the versions of the dependencies that the test binaries link.
+    #   /rs/Cargo.toml          features and versions of [workspace.dependencies], and the
+    #                           [profile.dev.package.*] tables that the test binaries build with.
+    #                           A feature or profile change does not always change the lock.
+    #   /rs/rust-toolchain.toml the rustc that compiles the tests. A correct bump also changes
+    #                           .moon/toolchains.yml, which selects every task. This entry covers a
+    #                           bump that changes only one of the two files.
+    # Before, of the inherited tasks only `lint` had them, to keep the Docker-gated IAM suites off
+    # every Dependabot PR.
+    # But then a dependency bump was green without its tests, and a later unrelated change was red.
+    # The owner decided to pay the cost: such a PR now runs every Rust suite. That is about 28 to 34
+    # minutes in the five parallel jobs of CI (SMA-1018). `repo:affected-smoke` A4 pins the entries.
     inputs:
       - '@group(sources)'
       - '@group(tests)'
       - 'Cargo.toml'
+      - '/rs/Cargo.toml'
+      - '/rs/Cargo.lock'
+      - '/rs/rust-toolchain.toml'
       - '/rs/.config/nextest.toml'
       - '@group(upstreams)'
       - '/rs/.cargo/config.toml'
@@ -100,13 +116,13 @@ tasks:
     #   /rs/.cargo/config.toml  the *-apple-darwin `-undefined dynamic_lookup` rustflags (SMA-594).
     #                           The criterion is INFLUENCE, not necessity: those rustflags reach
     #                           every cargo run whose cwd is inside `rs/` on darwin, clippy
-    #                           included. It is the one entry here that is ALSO on
-    #                           build/build-release/test — see the `build` comment above.
-    # The first three are deliberately not on build/test; `rust-toolchain.toml` is also on
-    # `fmt`, for the reason `fmt`'s own comment gives. `clippy --all-targets` is a
-    # superset of `check --all-targets`, so it already type-checks libs, bins and tests; adding
-    # `test` would put the Docker-gated IAM container suites on every Dependabot PR. Clippy
-    # still neither links the cdylibs nor compiles wasm32 — but that gap is CLOSED for the FFI
+    #                           included. It is the one entry here that is also on
+    #                           `build` and `build-release` — see the `build` comment above.
+    # The first three are also on `test` since 2026-12-23; see the comment of `test` for the old
+    # reason, the decision and the cost. They are deliberately not on `build`: `clippy
+    # --all-targets` type-checks libs, bins and tests, and `test` compiles and links them.
+    # `rust-toolchain.toml` is also on `fmt`, for the reason `fmt`'s own comment gives. Clippy
+    # neither links the cdylibs nor compiles wasm32 — but that gap is CLOSED for the FFI
     # cdylibs by SMA-546, which puts these same workspace inputs on
     # `paigasus-kernel-ts:{build,test}` and `paigasus-kernel-py:test` instead, since those are
     # the tasks that actually link and compile them. Those three tasks carry FIVE such inputs,

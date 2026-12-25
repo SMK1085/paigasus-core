@@ -24,7 +24,13 @@ const { forbiddenMock, notFoundMock } = vi.hoisted(() => ({
     throw new Error('called notFound()');
   }),
 }));
-vi.mock('next/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/navigation')>()), forbidden: forbiddenMock, notFound: notFoundMock, usePathname: () => '/orgs' }));
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  forbidden: forbiddenMock,
+  notFound: notFoundMock,
+  usePathname: () => '/orgs',
+  useRouter: () => ({ refresh: vi.fn() }),
+}));
 vi.mock('next/link', () => ({
   default: ({ href, children }: { href: string; children?: ReactNode }) => <a href={href}>{children}</a>,
 }));
@@ -174,6 +180,50 @@ describe('the agent detail page', () => {
     expect(notFoundMock).toHaveBeenCalledTimes(1);
     // The check comes before ListInboxes.
     expect(methods()).toEqual(['GetAgent']);
+  });
+
+  it('shows the definition and a section error, never forbidden(), when ListInboxes answers PermissionDenied', async () => {
+    env.agentsHttp.setServiceInfo({ service: 'agents', version: '1.2.3', capabilities: ['agents.registry', 'agents.operations'] });
+    env.agents.setHandlers({
+      getAgent: () => ({ agent: agent() }),
+      listInboxes: () => {
+        throw agentsError(Code.PermissionDenied, 'forbidden');
+      },
+      ...operatorHost({ inboxes: [] }),
+    });
+    const html = await renderPage();
+    expect(html).toContain('claude-sonnet-5-5');
+    expect(html).toContain('data-testid="section-error"');
+    expect(forbiddenMock).not.toHaveBeenCalled();
+    // A refused list gives no inbox to open, so the page asks no operator call.
+    expect(env.agents.operatorCalls).toEqual([]);
+  });
+
+  it('calls notFound() when the answer names another agent of the same organization', async () => {
+    env.agents.setHandlers({
+      getAgent: () => ({ agent: agent({ agentPrn: agentPrn(ORG, '0190a100-0000-7000-8000-0000000000a2'), name: 'other-agent-name' }) }),
+      listInboxes: () => ({ inboxes: [inbox('0190a1e0-0000-7000-8000-000000000001', PRINCIPAL_1)] }),
+    });
+    await expect(renderPage()).rejects.toThrow('called notFound()');
+    expect(methods()).toEqual(['GetAgent']);
+  });
+
+  it('writes no log line, and shows no agent text, for an agent of another organization', async () => {
+    const written: string[] = [];
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+      written.push(String(chunk));
+      return true;
+    });
+    env.agents.setHandlers({ getAgent: () => ({ agent: agent({ orgPrn: organizationPrn(OTHER_ORG), name: 'secret-agent-name', instructions: 'secret instructions' }) }) });
+    try {
+      await expect(renderPage()).rejects.toThrow('called notFound()');
+    } finally {
+      vi.restoreAllMocks();
+    }
+    const log = written.join('');
+    expect(log).not.toContain('secret-agent-name');
+    expect(log).not.toContain('secret instructions');
+    expect(log).not.toContain('agents.call_failed');
   });
 
   it('calls forbidden() for an unknown agent id', async () => {
@@ -328,6 +378,55 @@ describe('the agent detail page', () => {
       env.agents.setHandlers({ getAgent: () => ({ agent: agent() }), listInboxes: () => ({ inboxes: [] }) });
       await renderPage();
       expect(env.agents.operatorCalls).toEqual([]);
+    });
+  });
+
+  describe('the Bind inbox button', () => {
+    const BUTTON = /<button[^>]*data-testid="bind-inbox"[^>]*>Bind inbox<\/button>/;
+    const serve = (over: Record<string, unknown> = {}): void => {
+      env.agents.setHandlers({ getAgent: () => ({ agent: agent(over) }), listInboxes: () => ({ inboxes: [] }) });
+    };
+
+    // The host of these cases has agents.registry only, so no agents.authoring.
+    it('shows with agents.registry and ManageAgents, and asks IAM about the organization', async () => {
+      const asked: [string, string][] = [];
+      env.iam.setHandlers({
+        'authz.isAuthorized': (req) => {
+          asked.push([req.action, req.resourcePrn]);
+          return { allowed: true, determiningPolicies: [], reason: '' };
+        },
+      });
+      serve();
+      expect(await renderPage()).toMatch(BUTTON);
+      expect(asked).toEqual([['ManageAgents', organizationPrn(ORG)]]);
+    });
+
+    it('is hidden without ManageAgents', async () => {
+      env.iam.setHandlers({ 'authz.isAuthorized': () => ({ allowed: false, determiningPolicies: [], reason: '' }) });
+      serve();
+      expect(await renderPage()).not.toMatch(BUTTON);
+    });
+
+    it('is hidden for an archived agent', async () => {
+      serve({ archiveTime: T });
+      expect(await renderPage()).not.toMatch(BUTTON);
+    });
+
+    it('shows when ListInboxes fails', async () => {
+      env.agents.setHandlers({
+        getAgent: () => ({ agent: agent() }),
+        listInboxes: () => {
+          throw new ConnectError('down', Code.Unavailable);
+        },
+      });
+      expect(await renderPage()).toMatch(BUTTON);
+    });
+
+    it('costs no ListServiceAccounts call for the render of the page', async () => {
+      env.iam.calls.length = 0;
+      serve();
+      await renderPage();
+      expect(env.iam.callsTo('serviceAccounts.listServiceAccounts')).toEqual([]);
     });
   });
 

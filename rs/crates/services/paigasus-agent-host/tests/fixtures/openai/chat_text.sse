@@ -1,0 +1,10 @@
+data: {"id":"chatcmpl-fixture","object":"chat.completion.chunk","created":1,"model":"claude","choices":[{"index":0,"delta":{"role":"assistant","content":"Hello, "},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-fixture","object":"chat.completion.chunk","created":1,"model":"claude","choices":[{"index":0,"delta":{"content":"nice to meet you!"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-fixture","object":"chat.completion.chunk","created":1,"model":"claude","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: {"id":"chatcmpl-fixture","object":"chat.completion.chunk","created":1,"model":"claude","choices":[],"usage":{"prompt_tokens":19,"completion_tokens":15,"total_tokens":34}}
+
+data: [DONE]
+

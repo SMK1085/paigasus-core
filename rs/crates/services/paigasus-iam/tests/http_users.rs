@@ -672,6 +672,7 @@ async fn lookup_for_membership_finds_by_exact_email_for_the_org_admin_over_http(
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
+    support::seed_member(&state.db, created["principal_prn"].as_str().unwrap(), &org_a).await;
 
     let uri = "/v1/users/lookup-for-membership";
     let (status, body) = send(
@@ -699,6 +700,19 @@ async fn lookup_for_membership_finds_by_exact_email_for_the_org_admin_over_http(
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    // SMA-974: the platform admin may look up from org B. The user is a member of org A only, so
+    // the answer is the 404 of an email with no account.
+    let (status, body) = send(
+        &app,
+        "POST",
+        uri,
+        Some(json!({"node_prn": org_b.canonical(), "email": "http-lookup-target@example.com"})),
+        Some(admin.as_str()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let (_, unknown) = send(&app, "POST", uri, Some(json!({"node_prn": org_b.canonical(), "email": "nobody@example.com"})), Some(admin.as_str())).await;
+    assert_eq!(body, unknown, "a user of another organization has the body of an unknown email");
 }
 
 // --- SMA-933: POST /v1/users/batch-get -------------------------------------------------------

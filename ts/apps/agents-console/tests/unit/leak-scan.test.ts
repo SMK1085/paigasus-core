@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { htmlEscapeJsonString } from 'next/dist/shared/lib/htmlescape.js';
 import { expectNothingSkipped, holding, holdingBy, holdingInlineFlight, inlineFlightOf, variants } from '../e2e/support/leak';
-import type { Seen } from '../e2e/support/response-scan';
+import type { Seen } from '@paigasus/console-core/testing/playwright';
 
 const NEEDLE = `SECRET-<b>&"x'-é`;
 

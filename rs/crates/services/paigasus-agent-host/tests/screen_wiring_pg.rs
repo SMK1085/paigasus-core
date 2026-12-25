@@ -121,7 +121,7 @@ async fn run_injected_event(extra: &[(&'static str, String)]) -> Option<(String,
         return None;
     };
     let stack = support::permissions::PermissionsStack::start("screen_wiring", &db).await?;
-    let (org, inbox, agent, owner) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (org, inbox, agent, owner) = (support::fake_iam::HOST_ORG, Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     let (iam, server) = serve_grpc(FakeIam::new(TOKEN, owner)).await;
     let dir = TempDir::new();
     stack.write_config(&dir.0, true, "");

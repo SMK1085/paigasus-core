@@ -14,6 +14,11 @@ export type ApprovalDetailsProps = {
   readonly approval: ApprovalView;
   /** The level of the heading. The default is 1. A page that has its own h1 passes 2. */
   readonly headingLevel?: 1 | 2 | 3;
+  /**
+   * Show the State row. The default is true. A caller whose form can decide the request passes false:
+   * the state is "open" at render time, and the page keeps it after the decision, when it is wrong.
+   */
+  readonly showState?: boolean;
 };
 
 /** An agent text is its own bidirectional run: a control character inside it does not reach the text around it. */
@@ -21,7 +26,7 @@ const ISOLATE = { unicodeBidi: 'isolate' } as const;
 
 const HEADING = { 1: 'h1', 2: 'h2', 3: 'h3' } as const;
 
-export function ApprovalDetails({ approval, headingLevel = 1 }: ApprovalDetailsProps): ReactElement {
+export function ApprovalDetails({ approval, headingLevel = 1, showState = true }: ApprovalDetailsProps): ReactElement {
   const Heading = HEADING[headingLevel];
   return (
     <section data-testid="approval-details">
@@ -64,10 +69,12 @@ export function ApprovalDetails({ approval, headingLevel = 1 }: ApprovalDetailsP
           <dt className="text-muted-foreground">Expires at</dt>
           <dd data-testid="approval-expires">{approval.expiresAt === '' ? APPROVAL_COPY.expiresUnknown : approval.expiresAt}</dd>
         </div>
-        <div>
-          <dt className="text-muted-foreground">State</dt>
-          <dd data-testid="approval-state">{approval.state}</dd>
-        </div>
+        {showState ? (
+          <div>
+            <dt className="text-muted-foreground">State</dt>
+            <dd data-testid="approval-state">{approval.state}</dd>
+          </div>
+        ) : null}
       </dl>
     </section>
   );

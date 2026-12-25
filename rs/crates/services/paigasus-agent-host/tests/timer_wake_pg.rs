@@ -33,7 +33,7 @@ const WAIT_BUDGET: Duration = Duration::from_secs(20);
 
 #[tokio::test]
 async fn a_follow_up_wakes_the_agent_at_the_set_time() {
-    let Some((_node, _url, db)) = support::inbox::migrated_postgres().await else {
+    let Some((_node, _url, db)) = support::inbox::own_migrated_postgres().await else {
         eprintln!("skipping timer_wake_pg: Docker unavailable");
         return;
     };

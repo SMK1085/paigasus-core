@@ -11,13 +11,11 @@
 //! failed.
 
 use paigasus_kernel::agent_policy::AgentPolicies;
-use paigasus_kernel::resource_name::Prn;
 use uuid::Uuid;
 
-use crate::adapters::iam::{CallerCredential, Iam};
+use crate::adapters::iam::{CallerCredential, Iam, host_org as key_org};
 use crate::adapters::permissions::recorder::NatsDecisionRecorder;
 use crate::adapters::permissions::screen_client::GatewayToolCallScreen;
-use crate::application::auth::{IAM_SERVICE, ORGANIZATION};
 
 /// The IAM actions that the `agent_host` role must hold at the org of the key. Each is the wire
 /// form of an `Action` of `paigasus-iam-core`.
@@ -69,15 +67,6 @@ pub struct HostIdentity {
     pub org: Uuid,
 }
 
-/// The organization in the scope PRN of a key, or `None` when the scope is not one organization.
-fn org_of_scope(scope_prn: &str) -> Option<Uuid> {
-    let prn = Prn::parse(scope_prn).ok()?;
-    if prn.service() != IAM_SERVICE || !prn.region().is_empty() || prn.org().is_some() || prn.resource_type() != ORGANIZATION {
-        return None;
-    }
-    Some(prn.resource_id())
-}
-
 /// The IAM steps: the key, the scope, the three rights and the policy read and load.
 ///
 /// # Errors
@@ -95,7 +84,7 @@ pub async fn probe_iam(iam: &dyn Iam, credential: &CallerCredential) -> Result<H
     if key.status != "active" {
         return Err(ProbeError::KeyRejected);
     }
-    let org = org_of_scope(&key.scope_prn).ok_or(ProbeError::NotOrgScoped)?;
+    let org = key_org(&key).ok_or(ProbeError::NotOrgScoped)?;
     let org_prn = format!("prn:pgs:iam:::organization/{org}");
     for action in REQUIRED_ACTIONS {
         match iam.is_authorized_self(credential, &key.principal_prn, action, &org_prn).await {
@@ -137,7 +126,7 @@ pub async fn probe_gateway_key(iam: &dyn Iam, gateway_key: &str, host_org: Uuid)
     if key.status != "active" {
         return Err(ProbeError::GatewayKeyRejected);
     }
-    let gateway = org_of_scope(&key.scope_prn).ok_or(ProbeError::GatewayKeyNotOrgScoped)?;
+    let gateway = key_org(&key).ok_or(ProbeError::GatewayKeyNotOrgScoped)?;
     if gateway != host_org {
         return Err(ProbeError::GatewayKeyOrg { gateway, host: host_org });
     }
@@ -258,6 +247,10 @@ mod tests {
 
         async fn caller_email(&self, _caller: &CallerCredential) -> Result<String, IamError> {
             unimplemented!("this fake serves no caller email")
+        }
+
+        async fn list_available_models(&self, _caller: &CallerCredential) -> Result<Vec<crate::adapters::iam::AvailableModel>, IamError> {
+            Ok(Vec::new())
         }
     }
 

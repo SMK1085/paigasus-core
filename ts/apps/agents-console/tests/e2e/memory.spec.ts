@@ -28,8 +28,14 @@ async function openFile(page: Page, path: string): Promise<void> {
   await expect(page.getByTestId('memory-editor')).toHaveAttribute('data-phase', 'idle');
 }
 
-/** The key that moves the caret to the end of the text in the browser of this host. */
-const END_OF_TEXT = process.platform === 'darwin' ? 'Meta+ArrowDown' : 'Control+End';
+/**
+ * The key that moves the caret to the end of the text in the browser under test. The browser tells its
+ * own platform: the test runner and the browser can run on different systems.
+ */
+async function endOfTextKey(page: Page): Promise<string> {
+  const mac = await page.evaluate(() => /^Mac|iPhone|iPad/.test(navigator.platform));
+  return mac ? 'Meta+ArrowDown' : 'Control+End';
+}
 
 /** Puts the caret at the end of the text field and types there, as a user does. */
 async function typeAtEnd(page: Page, field: Locator, text: string): Promise<void> {
@@ -115,7 +121,7 @@ test('text typed while a save runs stays after the answer, and the next save sen
   // and types with the keyboard only. The answer must not take the focus from the text.
   await expect(page.getByTestId('memory-save')).toBeFocused();
   await textarea(page).click();
-  await page.keyboard.press(END_OF_TEXT);
+  await page.keyboard.press(await endOfTextKey(page));
   await expect(textarea(page)).toBeFocused();
   await page.keyboard.type('BC');
   gate.release();
@@ -144,7 +150,7 @@ test('text typed during a delete stays in the text field: the focus and the next
   await expect(page.getByTestId('memory-editor')).toHaveAttribute('data-phase', 'deleting');
   // The user clicks into the text and types with the keyboard only. The answer must not move the focus.
   await textarea(page).click();
-  await page.keyboard.press(END_OF_TEXT);
+  await page.keyboard.press(await endOfTextKey(page));
   await expect(textarea(page)).toBeFocused();
   await page.keyboard.type('kept');
   gate.release();

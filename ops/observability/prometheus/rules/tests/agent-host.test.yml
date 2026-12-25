@@ -75,6 +75,43 @@ tests:
               description: "The inbox sampler of one instance has had no good read for more than 120s. The inbox lag gauge of that instance is stale. See RUNBOOK-agent-host.md, section AgentHostInboxSamplerStale."
               runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostinboxsamplerstale"
 
+  # AgentHostModelRunsPaused: a gauge above 0 for 15m fires. One sample at 0, between a pause and
+  # the next pause, does not reset the alert.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_worker_models_paused{job="agent-host",instance="a"}'
+        values: '1x9 0 1x20'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: AgentHostModelRunsPaused
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: AgentHostModelRunsPaused
+        exp_alerts:
+          - exp_labels: { severity: warning, job: agent-host }
+            exp_annotations:
+              summary: "Agent host pauses the runs of a model for more than 15m"
+              description: "The runs of one model or more have paused after host faults for 15m. The events of that model wait and no other alert counts them. See RUNBOOK-agent-host.md, section AgentHostModelRunsPaused."
+              runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostmodelrunspaused"
+
+  # AgentHostModelRunsPaused: one pause of 10m stays quiet, and no pause stays quiet.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_worker_models_paused{job="agent-host",instance="a"}'
+        values: '1x10 0x20'
+      - series: 'agent_host_worker_models_paused{job="other",instance="a"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: AgentHostModelRunsPaused
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: AgentHostModelRunsPaused
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: AgentHostModelRunsPaused
+        exp_alerts: []
+
   # AgentHostDeadLetterGrowth (inbox): a max_attempts increase fires at once.
   - interval: 1m
     input_series:

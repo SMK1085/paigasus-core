@@ -51,8 +51,6 @@ use serde_json::json;
 use support::commit::{committer, inbox_scope};
 use support::inbox::{insert_agent, insert_inbox, migrated_postgres};
 use support::lease::{counter, expire, expires_us, insert_pending_event, snapshot};
-use testcontainers::ContainerAsync;
-use testcontainers_modules::postgres::Postgres;
 use tokio::sync::{Notify, Semaphore};
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
@@ -122,7 +120,7 @@ impl FaultPoint for StageDouble {
 
 /// One migrated Postgres with one inbox of one agent and two pending events.
 struct World {
-    _node: ContainerAsync<Postgres>,
+    _node: support::TestPostgres,
     url: String,
     db: DatabaseConnection,
     org: Uuid,
@@ -256,6 +254,7 @@ fn worker(w: &World, store: Arc<PgLeaseStore>, committer: Arc<dyn RunCommitter>,
     models.register("scripted", SharedModel::new(model));
     let models = Arc::new(models);
     let ports = WorkerPorts {
+        timers: None,
         approvals: None,
         ids: std::sync::Arc::new(paigasus_agent_host_core::timer::fake::SeqIds::default()),
         leases: store.clone(),
@@ -276,6 +275,7 @@ fn worker(w: &World, store: Arc<PgLeaseStore>, committer: Arc<dyn RunCommitter>,
         principals: support::permissions::active_principals(),
     };
     let settings = WorkerSettings {
+        timer_caps: paigasus_agent_host_core::timer::TimerCaps::default(),
         outbox_max_messages_per_run: 5,
         claim: claim_config(),
         timing: timing(),
@@ -471,6 +471,7 @@ async fn a_record(w: &World, a_token: LeaseToken) -> RunRecord {
         memory: MemoryCommitSet::new(inbox_scope(&w.db, &w.inbox_id()).await, changes),
         outbox: Vec::new(),
         resolved: Vec::new(),
+        timers: paigasus_agent_host_core::timer::TimerChanges::default(),
     }
 }
 

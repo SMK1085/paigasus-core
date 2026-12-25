@@ -20,6 +20,8 @@ import { agentClientsForAction } from '../../../../../../lib/agents';
 import { decideApproval, eventProgress, replayEvent } from './commands';
 import { deleteMemoryFile, getMemoryFile, listMemoryFiles, putMemoryFile } from './memory-commands';
 import type { DecideState } from '@paigasus/ui';
+import { changeTimer, listTimers } from './timer-commands';
+import type { TimerChangeInput, TimerChangeResult, TimerListInput, TimerListResult } from './timer-state';
 import type { MemoryDeleteResult, MemoryFileResult, MemoryListResult, MemoryPutResult, MemoryWrite } from './memory-state';
 import type { EventProgress, ReplayState } from './state';
 
@@ -66,4 +68,19 @@ export async function deleteMemoryFileAction(input: { readonly inboxPrn: string;
   const access = await agentClientsForAction();
   if (access.kind === 'relogin') return { kind: 'relogin' };
   return deleteMemoryFile({ operator: access.operator }, input);
+}
+
+// The timer actions (SMA-963 PR 2, Task 4). One list action and one change action: the change word picks
+// the host call. The shape of the input is checked in timer-commands.ts, because the browser can send any
+// value. No timer id, note or failure text is logged.
+export async function listTimersAction(input: TimerListInput): Promise<TimerListResult> {
+  const access = await agentClientsForAction();
+  if (access.kind === 'relogin') return { kind: 'relogin' };
+  return listTimers({ operator: access.operator }, input);
+}
+
+export async function changeTimerAction(input: TimerChangeInput): Promise<TimerChangeResult> {
+  const access = await agentClientsForAction();
+  if (access.kind === 'relogin') return { kind: 'relogin' };
+  return changeTimer({ operator: access.operator }, input);
 }

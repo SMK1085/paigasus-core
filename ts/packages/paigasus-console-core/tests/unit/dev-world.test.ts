@@ -39,12 +39,47 @@ const REQUIRED = [
   'outbox.listDeadLetters',
   'outbox.replayDeadLetter',
   'outbox.discardDeadLetter',
+  'models.putModelCredential',
+  'models.replaceModelCredentialSecret',
+  'models.deleteModelCredential',
+  'models.listModelCredentials',
+  'models.putModel',
+  'models.deleteModel',
+  'models.listModels',
+  'models.putModelGrant',
+  'models.deleteModelGrant',
+  'models.listModelGrants',
+  'models.listAvailableModels',
 ] as const;
 
 describe('devWorld', () => {
   it('scripts every method the consoles reach', () => {
     const handlers = devWorld();
     for (const method of REQUIRED) expect(Object.keys(handlers)).toContain(method);
+  });
+
+  // SMA-1019. One key, one model and one grant, so the Models page shows a row in each section.
+  it('seeds one vendor key, one model and one grant, and reports iam.models', async () => {
+    const handlers = devWorld();
+    const org = (handlers['tenancy.listOrganizations']?.({} as never, {} as never) as { organizations: { prn: string }[] }).organizations[0]!.prn;
+    const keys = (await handlers['models.listModelCredentials']?.({ scopePrn: org } as never, {} as never)) as { credentials: unknown[] };
+    const models = (await handlers['models.listModels']?.({ scopePrn: org } as never, {} as never)) as { models: unknown[] };
+    const grants = (await handlers['models.listModelGrants']?.({ subject: { case: 'ownerScopePrn', value: org } } as never, {} as never)) as { grants: unknown[] };
+    expect(keys.credentials).toHaveLength(1);
+    expect(models.models).toHaveLength(1);
+    expect(grants.grants).toHaveLength(1);
+    expect(DEV_IAM_DESCRIPTOR.capabilities).toContain('iam.models');
+  });
+
+  it('has no key that is not an RPC in the handler map', () => {
+    expect(Object.keys(devWorld())).not.toContain('secrets');
+  });
+
+  it('knows the nodes that a person creates in the dev stack', async () => {
+    const handlers = devWorld();
+    const org = (handlers['tenancy.listOrganizations']?.({} as never, {} as never) as { organizations: { prn: string }[] }).organizations[0]!.prn;
+    const made = handlers['tenancy.createTeam']?.({ orgPrn: org, slug: 'new', name: 'New' } as never, {} as never) as { team: { prn: string } };
+    expect(await handlers['models.listModels']?.({ scopePrn: made.team.prn } as never, {} as never)).toEqual({ models: [] });
   });
 
   it('leaves serviceInfo.getServiceInfo unscripted, so the gRPC answer stays tied to setServiceInfo()', () => {
@@ -72,17 +107,17 @@ describe('devWorld', () => {
 
   it('marks every node ACTIVE — without a status every row reads "Status unknown"', () => {
     const handlers = devWorld();
-    const listed = handlers['tenancy.listOrganizations']?.({} as never, {} as never) as { organizations: { status: number; effectiveStatus: number }[] };
+    const listed = handlers['tenancy.listOrganizations']?.({} as never, {} as never) as { organizations: { prn: string; status: number; effectiveStatus: number }[] };
     expect(listed.organizations.length).toBeGreaterThan(0);
     for (const organization of listed.organizations) {
       expect(organization.status).toEqual(NodeStatus.ACTIVE);
       expect(organization.effectiveStatus).toEqual(NodeStatus.ACTIVE);
     }
-    const listedTeams = handlers['tenancy.listTeams']?.({} as never, {} as never) as { teams: { prn: string }[] };
+    const listedTeams = handlers['tenancy.listTeams']?.({ orgPrn: listed.organizations[0]?.prn } as never, {} as never) as { teams: { prn: string }[] };
     const team = handlers['tenancy.getTeam']?.({ prn: listedTeams.teams[0]?.prn } as never, {} as never) as { team: { status: number; effectiveStatus: number } };
     expect(team.team.status).toEqual(NodeStatus.ACTIVE);
     expect(team.team.effectiveStatus).toEqual(NodeStatus.ACTIVE);
-    const listedProjects = handlers['tenancy.listProjects']?.({} as never, {} as never) as { projects: { prn: string }[] };
+    const listedProjects = handlers['tenancy.listProjects']?.({ teamPrn: listedTeams.teams[0]?.prn } as never, {} as never) as { projects: { prn: string }[] };
     const project = handlers['tenancy.getProject']?.({ prn: listedProjects.projects[0]?.prn } as never, {} as never) as { project: { status: number; effectiveStatus: number } };
     expect(project.project.status).toEqual(NodeStatus.ACTIVE);
     expect(project.project.effectiveStatus).toEqual(NodeStatus.ACTIVE);
@@ -139,13 +174,31 @@ describe('devWorld', () => {
     }
   });
 
+  it('makes a link with each invite, and the first accept wins (SMA-974)', () => {
+    const handlers = devWorld();
+    const nodePrn = 'prn:pgs:iam:::organization/0190a1d4-0000-7000-8000-00000000d001';
+    const created = handlers['invitations.createInvitation']?.({ nodePrn, email: 'link@example.com', roleKey: 'org_member' } as never, {} as never) as {
+      invitation: { id: string; hasLink: boolean };
+      linkToken: string;
+    };
+    expect(created.linkToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(created.invitation.hasLink).toBe(true);
+    const preview = handlers['invitations.previewInvitation']?.({ linkToken: created.linkToken } as never, {} as never) as { email: string; emailMatches: boolean };
+    expect(preview).toMatchObject({ email: 'link@example.com', emailMatches: true });
+    const renewed = handlers['invitations.renewInvitationLink']?.({ id: created.invitation.id } as never, {} as never) as { linkToken: string };
+    expect(renewed.linkToken).not.toBe(created.linkToken);
+    expect(() => handlers['invitations.previewInvitation']?.({ linkToken: created.linkToken } as never, {} as never)).toThrow();
+    expect(handlers['invitations.acceptInvitation']?.({ linkToken: renewed.linkToken } as never, {} as never)).toEqual({ nodePrn });
+    expect(() => handlers['invitations.acceptInvitation']?.({ linkToken: renewed.linkToken } as never, {} as never)).toThrow();
+  });
+
   it('pins the two descriptors the consoles switch on', () => {
     // myScopes() lists role grants only when discovery reports iam.authz.cedar
     // (src/scopes.ts:116-118), the audit page needs iam.audit, and the dead-letters page needs
     // iam.deadletters. The dev world is a CURRENT IAM, which always reports both iam.deadletters
     // (SMA-629) and iam.authn.grants (SMA-633).
-    expect(DEV_IAM_DESCRIPTOR.capabilities).toEqual(['iam.authz.cedar', 'iam.audit', 'iam.deadletters', 'iam.authn.grants', 'iam.invitations']);
-    expect(DEV_GATEWAY_DESCRIPTOR.capabilities).toEqual(['gateway.chat.stream']);
+    expect(DEV_IAM_DESCRIPTOR.capabilities).toEqual(['iam.authz.cedar', 'iam.audit', 'iam.deadletters', 'iam.authn.grants', 'iam.invitations', 'iam.invitation.links', 'iam.models']);
+    expect(DEV_GATEWAY_DESCRIPTOR.capabilities).toEqual(['gateway.chat.stream', 'gateway.credential.test']);
   });
 
   it('returns the submitted name from get, not the fixture, for an organization the developer creates', () => {
@@ -169,12 +222,38 @@ describe('devWorld', () => {
 
   it('archives a node and changes its status to archived', () => {
     const handlers = devWorld();
-    const listed = handlers['tenancy.listTeams']?.({} as never, {} as never) as { teams: { prn: string }[] };
+    const organizations = handlers['tenancy.listOrganizations']?.({} as never, {} as never) as { organizations: { prn: string }[] };
+    const listed = handlers['tenancy.listTeams']?.({ orgPrn: organizations.organizations[0]?.prn } as never, {} as never) as { teams: { prn: string }[] };
     const prn = listed.teams[0]?.prn;
     expect(prn).toBeDefined();
     const result = handlers['tenancy.archiveTeam']?.({ prn } as never, {} as never) as { team: { status: number; effectiveStatus: number } };
     expect(result.team.status).toEqual(NodeStatus.ARCHIVED);
     expect(result.team.effectiveStatus).toEqual(NodeStatus.ARCHIVED);
+  });
+
+  it('lists only the teams of the organization and the projects of the team', () => {
+    const handlers = devWorld();
+    const call = (method: 'tenancy.createOrganization' | 'tenancy.createTeam' | 'tenancy.createProject' | 'tenancy.listTeams' | 'tenancy.listProjects', request: object): unknown =>
+      handlers[method]?.(request as never, {} as never);
+    const names = (answer: unknown, key: 'teams' | 'projects'): string[] => (answer as Record<string, { name: string }[]>)[key]!.map((node) => node.name);
+    const org = (call('tenancy.createOrganization', { slug: 'acme', name: 'Acme' }) as { organization: { prn: string } }).organization.prn;
+    const team = (name: string) => (call('tenancy.createTeam', { orgPrn: org, slug: name, name }) as { team: { prn: string } }).team.prn;
+    const search = team('search');
+    const ads = team('ads');
+    call('tenancy.createProject', { teamPrn: search, slug: 'atlas', name: 'atlas' });
+    call('tenancy.createProject', { teamPrn: ads, slug: 'beta', name: 'beta' });
+    expect(names(call('tenancy.listTeams', { orgPrn: org }), 'teams')).toEqual(['search', 'ads']);
+    expect(names(call('tenancy.listProjects', { teamPrn: search }), 'projects')).toEqual(['atlas']);
+    expect(names(call('tenancy.listProjects', { teamPrn: ads }), 'projects')).toEqual(['beta']);
+  });
+
+  // IAM parses the PRN first (adapters/grpc/tenancy.rs, node_uuid), so an empty one lists nothing.
+  it.each([
+    ['tenancy.listTeams', { orgPrn: '' }],
+    ['tenancy.listProjects', { teamPrn: '' }],
+  ] as const)('refuses %s with an empty PRN', (method, request) => {
+    const handlers = devWorld();
+    expect(() => handlers[method]?.(request as never, {} as never)).toThrow(expect.objectContaining({ code: Code.InvalidArgument }));
   });
 
   it('refuses to get an unknown PRN', () => {

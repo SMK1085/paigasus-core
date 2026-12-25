@@ -16,6 +16,7 @@ mod m0011_add_lease_release_flags;
 mod m0012_create_credential;
 mod m0013_create_pending_tool_call;
 mod m0014_add_replay;
+mod m0015_add_timer_paused;
 
 /// The migration bookkeeping table. It differs from the default so that the agent host does not
 /// share state with another service on the same server.
@@ -41,6 +42,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0012_create_credential::Migration),
             Box::new(m0013_create_pending_tool_call::Migration),
             Box::new(m0014_add_replay::Migration),
+            Box::new(m0015_add_timer_paused::Migration),
         ]
     }
 

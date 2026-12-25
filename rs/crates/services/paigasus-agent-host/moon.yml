@@ -12,6 +12,9 @@ dependsOn:
   # SMA-793: the decision recorder uses the agent record, its subject and the argument digest.
   # `{ workspace = true }` in Cargo.toml, so this edge is hand-written.
   - 'paigasus-gateway-core-rs'
+  # SMA-996: the effective `api_support` of a listed model.
+  # `{ workspace = true }` in Cargo.toml, so this edge is hand-written.
+  - 'paigasus-iam-core-rs'
   - 'paigasus-kernel-rs'
   - 'paigasus-logging-rs'
   - 'paigasus-nats-creds-rs'
@@ -37,7 +40,6 @@ fileGroups:
     - '/rs/crates/libs/paigasus-egress-core/Cargo.toml'
     - '/rs/crates/libs/paigasus-gateway-core/src/**/*'
     - '/rs/crates/libs/paigasus-gateway-core/Cargo.toml'
-    # Transitive through gateway-core's `dependsOn` on iam-core (a gateway-core dev-dependency).
     - '/rs/crates/libs/paigasus-iam-core/src/**/*'
     - '/rs/crates/libs/paigasus-iam-core/Cargo.toml'
     - '/rs/crates/libs/paigasus-kernel/src/**/*'
@@ -86,6 +88,8 @@ tasks:
       - '/rs/crates/libs/paigasus-cloudevents/tests/fixtures/iam/organization_created_trailing_zeros.json'
       # SMA-851: the gateway model tests read the SMA-750 Anthropic fixtures with `include_str!`.
       - '/rs/crates/services/paigasus-gateway/tests/fixtures/anthropic/**/*'
+      # SMA-996: the gateway model tests read the golden error bodies with `include_str!`.
+      - '/rs/crates/services/paigasus-gateway/tests/fixtures/errors/**/*'
       # SMA-910: `tests/alert_signals_pg.rs` reads the agent host alert rules.
       - '/ops/observability/prometheus/rules/agent-host.rules.yml'
       # SMA-911: the_chart_golden_config_boots reads the chart's golden agent-host config with

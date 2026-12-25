@@ -179,6 +179,56 @@ exception is `ci/helm-render/.venv`, which `.gitignore` ignores. The gate never 
 `charts/`, never calls `render.sh --update`, and never runs `uv` inside a fixture directory.
 Nothing in the repository enforces this rule; review does.
 
+## Task timeout
+
+`moon.yml` sets `options.timeout: 900` (seconds) on `repo:helm-render` (SMA-722). It bounds the
+whole task, also the helm calls that have no limit of their own: `resolve_helm` in `run.sh`, and the
+chart scripts. No gate pins the option.
+
+Sizing, measured on five CI runs on 2026-12-23:
+
+| Run | Task time |
+|---|---|
+| 51361830453 | 2 min 15 s |
+| 51362657732 | 2 min 32 s |
+| 51402228848 | 3 min 24 s |
+| 51385873416 | 3 min 30 s |
+| 51403058646 | 4 min 10 s |
+
+- The slowest green run (250 s) plus the most that the limits inside `helm_render.py` can add
+  (240 s, residual risk 7) is 490 s. The task timeout must stay above this sum. If it does not, it
+  can hide the error that names the render.
+- 900 s is 1.8 times that sum, and one eighth of the 120-minute limit of the CI job.
+- When a green CI run takes more than 450 s, measure again and raise the value. Look at the time
+  when you add a chart script or change the helm version.
+
+### Diagnose a `timed-out` task
+
+Measured on moon 2.6.6 with a helm that hangs on `version`, and with one that hangs in `env.sh`.
+
+1. `timed-out` with a `null` exit code means that moon stopped the task. The two state logs are
+   empty (0 bytes). Read the task output in the job log or on the console.
+2. Slow or hung? Compare the time of recent green runs with the table. If they are near the limit,
+   the task is probably slow. That does not rule out a hang in this run, so do step 3 also. On a
+   development machine, a `helm` process that is minutes old is a hang.
+3. Find the last STDOUT marker. Do not use the last line: stderr lines can come before or after it.
+   `traceback stand-in` on stderr is normal in every green run.
+
+   | Last stdout marker | Where the task was |
+   |---|---|
+   | none | the setup of `--self-test` (`resolve_helm`, `resolve_python`), or the module self-test, which prints only at its end |
+   | `== helm-render self-test passed ==` | the setup of `--negative-control`, or its first fixture |
+   | `negative-control OK [<fixture>]` | the next fixture in `FIXTURE_TABLE` (`run.sh`) |
+   | `== helm-render negative control passed …` | the setup of the real run, or the module, which prints its rows only at its end |
+   | `--- [6 <script>]`, with or without `  ok [<row>]` lines below it | that chart script, after its last `ok` row |
+
+   A helm call inside the module has its own 30 s limit. So where the table gives the setup or the
+   module, a hang is most probably in the setup.
+4. On a development machine, stop the processes that the timeout left. Moon does not stop the
+   process tree of the task. Start at the top: the process with parent pid 1 that runs
+   `ci/helm-render/run.sh`, then its children. If you stop only `helm`, the script continues with
+   its next helm call.
+
 ## Residual risks (spec § 10)
 
 1. Checks 1 and 2 exist twice. `charts/paigasus/tests/ingress.sh` keeps its weaker copy.
@@ -192,19 +242,21 @@ Nothing in the repository enforces this rule; review does.
    host whose new pipe holds 512 bytes, its `printf` can get SIGPIPE (141), which this gate
    reports as rc 2. A Linux runner's 64 KiB pipe holds the whole render. Not measured. This PR
    does not change the chart scripts.
-6. Only the helm and git calls inside `helm_render.py` have a timeout (SMA-679). `run.sh`'s
-   `resolve_helm` (`helm version --short`) and the helm calls in the seven chart scripts have
-   none, and a systemic helm hang hangs there first. SMA-722 owns them and proposes a moon
-   `options.timeout` on `repo:helm-render`.
+6. Only the helm and git calls inside `helm_render.py` have their own timeout (SMA-679). `run.sh`'s
+   `resolve_helm` (`helm version --short`) and the helm calls in the seven chart scripts have only
+   the task timeout (above). A direct `bash ci/helm-render/run.sh` call has no task timeout, because
+   only moon enforces it.
 7. The task starts the module 8 times (7 negative-control fixtures and the real run). Each module
-   run can lose at most one timeout, so a hang in every render costs 8 × 30 s = 240 s of the
-   30-minute CI job. The self-test pins `8 × max(HELM_TIMEOUT_S, GIT_TIMEOUT_S) <= 300 s`.
+   run can lose at most one timeout, so 8 × 30 s = 240 s is an upper bound for one task. It must fit
+   in the task timeout (above). The real maximum is lower: a timeout in the negative control ends
+   the task before the real run. The self-test pins
+   `8 × max(HELM_TIMEOUT_S, GIT_TIMEOUT_S) <= 300 s`.
 8. `subprocess.run` kills only the direct child, not a process group. `helm template` starts no
    child process with no plugin loaded (`run.sh` sets `HELM_DATA_HOME` to an empty directory).
 9. The self-test's `ast` walk does not see a subprocess call through an alias
    (`from subprocess import run as r`) or through `os.system`, and it skips `self_test` itself.
-10. 30 s is a judgment, not a measurement on a CI runner. A render took 0.02-0.03 s on the
-    development Mac (helm 3.22.0, 2026-09-28; not re-measured on helm 4.3.2).
+10. 30 s is a judgment, not a measurement on a CI runner. One `helm template`
+    took 0.05-0.10 s on the development Mac (helm 4.3.2, 2026-12-23).
 
 ## Running it locally
 
@@ -216,8 +268,10 @@ bash ci/helm-render/run.sh
 ```
 
 It runs under `/bin/bash` 3.2.57 and under bash 5: it uses no `mapfile`, no `declare -A`, no
-here-string and no pipe into an early-exit reader. Measured 2026-09-22 under both, with a host
-pipe capacity of 65536 bytes: about 2 s per mode.
+here-string and no pipe into an early-exit reader. It passed under both on 2026-09-22, with a host
+pipe capacity of 65536 bytes. Measured in sequence on the development Mac on 2026-12-23 (bash
+3.2.57): `--self-test` 2 s, `--negative-control` 13 s, the real run 39 s. CI is slower: see
+"Task timeout".
 
 Row 8c reads the LOCAL tags. A local-only tag gives a green that CI does not give, and a tag
 that is not fetched gives a red. Run `git fetch --tags` first. CI is the authority. Run the gate

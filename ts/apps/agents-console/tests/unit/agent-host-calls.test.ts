@@ -20,6 +20,9 @@ const APP_DIR = fileURLToPath(new URL('../..', import.meta.url));
 const HOST_METHODS: ReadonlySet<string> = new Set([
   'listAgents',
   'getAgent',
+  'getAgentOptions',
+  'createAgent',
+  'createInbox',
   'listInboxes',
   'listOperatedInboxes',
   'getOperatedInbox',
@@ -35,6 +38,10 @@ const HOST_METHODS: ReadonlySet<string> = new Set([
   'getMemoryFile',
   'putMemoryFile',
   'deleteMemoryFile',
+  'listTimers',
+  'pauseTimer',
+  'resumeTimer',
+  'cancelTimer',
 ]);
 
 function sourceFiles(dir: string): string[] {

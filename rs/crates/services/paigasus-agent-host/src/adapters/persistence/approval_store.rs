@@ -20,6 +20,7 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, Query
 use uuid::Uuid;
 
 use super::inbox_repository::insert_event_in;
+use super::open_approval::OPEN_APPROVAL;
 use super::operator_store::beyond_cursor;
 use super::time::from_micros;
 use crate::adapters::approvals::decision_data::{DecisionFacts, build_decision_event};
@@ -110,7 +111,7 @@ pub fn list_pending_sql(cursor: bool) -> String {
         "SELECT {PENDING_COLUMNS} FROM pending_tool_call p JOIN inbox i ON i.id = p.inbox_id \
          JOIN agent a ON a.org_id = i.org_id AND a.id = i.agent_id \
          WHERE i.org_id = $1 AND ($2::uuid IS NULL OR p.inbox_id = $2) AND ($3::uuid IS NULL OR i.principal_id = $3) \
-         AND p.state = 'open' AND p.expires_at > statement_timestamp() AND a.archived_at IS NULL"
+         AND {OPEN_APPROVAL} AND a.archived_at IS NULL"
     );
     let limit = if cursor {
         sql.push_str(" AND ");

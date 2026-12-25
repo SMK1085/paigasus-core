@@ -10,6 +10,11 @@
 // COSMETIC ONLY. mayI() may hide an affordance. No page and no Server Action refuses anything
 // because mayI() said no: every user action calls IAM, and IAM decides.
 //
+// ONE EXCEPTION READS `answer`. Where IAM does not refuse a read that the page must not make (the
+// vendor keys of the gateway console, SMA-1019 C10), the loader asks `mayI.answer`. It gives null,
+// not true, when there is no answer, so the loader can fail closed. It shares the memo, so the two
+// forms of one question make one IAM call.
+//
 // IT FAILS OPEN. A failed query answers true and logs `authorize.query_failed`: a button that
 // should be hidden then shows, and IAM still denies the action. A null principal (IAM could not
 // say who this is) also answers true, for the same reason — and logs `authorize.no_principal`, so
@@ -85,29 +90,39 @@ export const IAM_ACTIONS = [
   // SMA-917: the Tools tab and the key Tools panel ask ReadToolGrants at the subject and ManageToolGrants at the parent.
   'ManageToolGrants',
   'ReadToolGrants',
+  // SMA-1001: the agents console asks it at the organization, for Create agent and Bind inbox.
+  'ManageAgents',
+  // SMA-1019: the Models page of the gateway console asks ManageModels and ManageModelGrants at the
+  // owner scope. ReadModels is present so that mayI can ask it. No page asks it.
+  'ReadModels',
+  'ManageModels',
+  'ManageModelGrants',
 ] as const;
 
 export type IamAction = (typeof IAM_ACTIONS)[number];
 
 export type MayI = (action: IamAction, resourcePrn: string) => Promise<boolean>;
 
-export function createMayI(deps: { authz: Pick<Client<typeof AuthorizationService>, 'isAuthorized'>; principalPrn: string | null; logger: Pick<ConsoleLogger, 'appEvent'> }): MayI {
-  const memo = new Map<string, Promise<boolean>>();
+/** A MayI that can also give the answer of IAM itself: null when there is none. */
+export type AnsweringMayI = MayI & { readonly answer: (action: IamAction, resourcePrn: string) => Promise<boolean | null> };
 
-  const ask = async (principalPrn: string, action: IamAction, resourcePrn: string): Promise<boolean> => {
+export function createMayI(deps: { authz: Pick<Client<typeof AuthorizationService>, 'isAuthorized'>; principalPrn: string | null; logger: Pick<ConsoleLogger, 'appEvent'> }): AnsweringMayI {
+  const memo = new Map<string, Promise<boolean | null>>();
+
+  const ask = async (principalPrn: string, action: IamAction, resourcePrn: string): Promise<boolean | null> => {
     const answer = await callIam(() => deps.authz.isAuthorized({ principalPrn, action, resourcePrn }));
     if (answer.ok) return answer.value.allowed;
     deps.logger.appEvent('authorize.query_failed', { action, presentation: answer.error.presentation });
-    return true;
+    return null;
   };
 
-  /** No principal to ask about: fail open like a failed query, and say so in the log. */
-  const unnamed = (action: IamAction): Promise<boolean> => {
+  /** No principal to ask about: no answer, like a failed query, and say so in the log. */
+  const unnamed = (action: IamAction): Promise<null> => {
     deps.logger.appEvent('authorize.no_principal', { action });
-    return Promise.resolve(true);
+    return Promise.resolve(null);
   };
 
-  return (action, resourcePrn) => {
+  const answer = (action: IamAction, resourcePrn: string): Promise<boolean | null> => {
     const principalPrn = deps.principalPrn;
     // The memo covers the unnamed branch too, so a page asking the same question twice logs once.
     // The NUL separator cannot occur in an action name or a PRN, so two pairs never share a key.
@@ -119,4 +134,8 @@ export function createMayI(deps: { authz: Pick<Client<typeof AuthorizationServic
     }
     return pending;
   };
+
+  // mayI itself fails OPEN: no answer is true.
+  const mayI: MayI = async (action, resourcePrn) => (await answer(action, resourcePrn)) ?? true;
+  return Object.assign(mayI, { answer });
 }

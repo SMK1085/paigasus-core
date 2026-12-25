@@ -198,10 +198,10 @@ is true.
 {{- if not $w.v -}}
 {{- fail "agentHost.gateway.apiKeySecret is set, and agentHost.configToml has no gateway.base_url; the agent host refuses a key with no gateway" -}}
 {{- end -}}
-{{- $models := index $cfg "models" -}}
-{{- if not (and (kindIs "slice" $models) $models) -}}
-{{- fail "agentHost.gateway.apiKeySecret is set, and agentHost.configToml has no [[models]] entry; the agent host refuses [gateway] with no model" -}}
 {{- end -}}
+{{- /* R6b. SMA-986: the agent host reads its models from IAM. Its Config::validate refuses [[models]]. A TOML comment is not parsed, so only a real table is refused. */ -}}
+{{- if hasKey $cfg "models" -}}
+{{- fail "agentHost.configToml has [[models]]; the agent host no longer reads it and refuses to boot. Make the models in IAM (ModelService) and remove [[models]] from agentHost.configToml" -}}
 {{- end -}}
 {{- /* R7. A values file gives float64, --set and fromToml give int64; int normalizes all three. */ -}}
 {{- $w := dict -}}{{- include "paigasus.agentHostWalk" (list $w $cfg (list "outbox" "send_timeout_secs") 30) -}}
