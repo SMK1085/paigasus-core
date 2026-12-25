@@ -352,9 +352,17 @@ the same content. A `want` that is not a commit of the caller's own view is refu
 control against reading another view by hash.
 
 `ls-refs` and `fetch` are two requests, and a promote can come between them. So a replica keeps, for
-5 minutes, the last commits that it advertised to each key. It accepts such a commit only if every
-plugin in it is still in the allowed set of the key, and no version in it is yanked. The list has a
-size limit. Another replica does not know the commit and refuses it. The client must then start again.
+5 minutes, the last commits that it advertised to each key. It accepts such a commit only if all of these
+are true now:
+
+- Every plugin in it is still in the allowed set of the key.
+- Every version in it has the status `published`. This refuses yanked and purged versions.
+- Every MCP entry in it would be rendered in the same way: the label is enabled, and the variable name
+  and `public_base_url` are the same.
+
+The older versions are not in the catalog, so the gateway sends their names and versions with
+`GetEffectivePlugins`, and IAM returns the status of each one. The replica asks IAM for this at each
+fetch of an older commit and does not use the grant cache. The list of commits has a size limit. Another replica does not know the commit and refuses it. The client must then start again.
 Git can compress a `fetch` body, so the byte limit applies after decompression.
 
 **We do not write Git formats ourselves.** `gix-object` gives the objects and their ids, `gix-pack`
@@ -500,8 +508,9 @@ first parts is lost.
   the request.
 - **Direct IAM call:** a project key with a key grant asks IAM for the org scope and is refused. An
   OIDC token on the Git route gives 401.
-- **Promote during a fetch:** a promote and a grant change between `ls-refs` and `fetch`. Also two
-  replicas with different renderer revisions.
+- **Promote during a fetch:** a promote, a grant change, a yank, a purge and a disabled MCP label
+  between `ls-refs` and `fetch`. Only the promote lets the fetch continue. A grant change stops it when
+  it removes a plugin of the commit. Also two replicas with different renderer revisions.
 - **Release rules:** a version that is not released gives 404 on the bundle route. A backport with
   `auto_promote` does not become current. A yank of the current version does not stop an agent that
   pins an older one.
