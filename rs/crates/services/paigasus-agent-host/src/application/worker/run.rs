@@ -154,6 +154,18 @@ impl RunWorker {
         self.breaker.pause_left(Instant::now())
     }
 
+    /// End each pause of the breaker that is over and set the two pause gauges. The pool calls it
+    /// on a timer, because a task that is inside a long run reads no pause.
+    pub fn sweep_pauses(&self) {
+        let _ = self.breaker.pause_left(Instant::now());
+    }
+
+    /// The breaker, for the tests of the pool.
+    #[cfg(test)]
+    pub(crate) fn breaker(&self) -> &HostFaultBreaker {
+        &self.breaker
+    }
+
     /// The rest of the pause of `model` after model-scoped host faults in a row, or `None` (spec
     /// D16). The worker reads it itself in `run_claim`. The gateway contract test reads it here.
     #[must_use]
@@ -867,7 +879,8 @@ impl RunWorker {
     /// Commit a run record. The commit is not raced with the shutdown token (Review Focus 1). A
     /// lost lease and an unknown outcome drop the keeper. `MemoryRejected` and `Store` errors go
     /// back to the caller, which decides between a failure commit and a back-off. A completed,
-    /// stopped or deferred commit resets the host key of the breaker and removes the key of `model`.
+    /// stopped or deferred commit resets the host key of the breaker and the key of `model` (see
+    /// `HostFaultBreaker::record_completed`).
     async fn commit(&self, keeper: &LeaseKeeper, record: RunRecord, model: &str) -> Committed {
         let class = match record.class {
             RunClass::Completed { .. } => "completed",
@@ -945,19 +958,12 @@ impl RunWorker {
             retry: self.host_fault_delays(targets, retry_after),
             usage,
         };
-        match keeper.host_fault(back_off).await {
-            Ok(()) => {
-                count_run("host_fault");
-                tracing::error!(run = %claim.run.uuid(), %error, "a host fault ended the run; the attempt is given back");
-                self.breaker.record_host_fault(key, run_started, Instant::now());
-                Step::NEXT
-            }
-            Err(e) => {
-                tracing::warn!(run = %claim.run.uuid(), error = %e, "a host fault back-off failed; the worker drops the lease");
-                mark_run_failed("host_fault");
-                Step::Drop
-            }
+        if !give_back(keeper, claim, back_off).await {
+            return Step::Drop;
         }
+        tracing::error!(run = %claim.run.uuid(), %error, "a host fault ended the run; the attempt is given back");
+        self.breaker.record_host_fault(key, run_started, Instant::now());
+        Step::NEXT
     }
 
     /// The model of the run pauses (spec D16): fail the run as `host_fault` with no model call,
@@ -971,18 +977,11 @@ impl RunWorker {
             retry: self.host_fault_delays(targets, Some(left)),
             usage: None,
         };
-        match keeper.host_fault(back_off).await {
-            Ok(()) => {
-                count_run("host_fault");
-                tracing::debug!(run = %claim.run.uuid(), model, left_secs = left.as_secs(), "the model pauses; the events go back with no run");
-                Step::NEXT
-            }
-            Err(e) => {
-                tracing::warn!(run = %claim.run.uuid(), error = %e, "a host fault back-off failed; the worker drops the lease");
-                mark_run_failed("host_fault");
-                Step::Drop
-            }
+        if !give_back(keeper, claim, back_off).await {
+            return Step::Drop;
         }
+        tracing::debug!(run = %claim.run.uuid(), model, left_secs = left.as_secs(), "the model pauses; the events go back with no run");
+        Step::NEXT
     }
 
     /// The delay of a host fault: at least `retry_after`, which the retry cap does not cut, and at
@@ -1096,6 +1095,24 @@ fn count_run(class: &'static str) {
 
 /// The status description of a run whose commit outcome is not known. It is not a metric class.
 const OUTCOME_UNKNOWN: &str = "outcome_unknown";
+
+/// Write the `host_fault` back-off of a run: the run fails as `host_fault`, and the events get
+/// their delays and their attempts back. On success the run counts as `host_fault` and the result
+/// is `true`. On a failed write it logs a warning, sets the error status of the run span and gives
+/// `false`: the caller must drop the keeper, and the events become free by lease expiry.
+async fn give_back(keeper: &LeaseKeeper, claim: &Claim, back_off: BackOff) -> bool {
+    match keeper.host_fault(back_off).await {
+        Ok(()) => {
+            count_run("host_fault");
+            true
+        }
+        Err(e) => {
+            tracing::warn!(run = %claim.run.uuid(), error = %e, "a host fault back-off failed; the worker drops the lease");
+            mark_run_failed("host_fault");
+            false
+        }
+    }
+}
 
 /// Set the error status on the current span, the run span, for a run end that the worker does not
 /// count: the keeper is dropped and no run record is known to be written. It adds no metric. The
@@ -2172,7 +2189,13 @@ mod tests {
         tokio::time::advance(Duration::from_secs(30)).await;
         assert_eq!(r.serve().await, LeaseEnd::Released);
         assert_eq!(r.runner.calls(), 1, "the probe run after the pause");
-        assert_eq!(r.worker.breaker.model_keys(), 0);
+        // The key stays with the start of its last pause (spec § 5.4.3), and its count is 0.
+        assert_eq!(r.worker.breaker.model_keys(), 1);
+        let now = tokio::time::Instant::now();
+        assert_eq!(r.worker.breaker.model_pause_left("scripted", now), None);
+        for _ in 0..2 {
+            assert_eq!(r.worker.breaker.record_host_fault(FaultKey::Model("scripted"), now, now), None, "the count went to 0");
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -2190,6 +2213,27 @@ mod tests {
         });
         assert_eq!(r.serve().await, LeaseEnd::Dropped);
         assert_eq!(r.committer.host_faults().len(), 1);
+    }
+
+    /// The give-back of a paused model drops the lease when its back-off fails, as a host fault
+    /// does.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_give_back_of_a_paused_model_drops_the_lease() {
+        let recorder = DebuggingRecorder::new();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let mut committer = FakeCommitter::default();
+        committer.host_fault_result = Some(Err(CommitError::Store("x".into())));
+        let r = rig(Parts { committer, ..Parts::default() });
+        pause_model(&r, "scripted");
+        assert_eq!(r.serve().await, LeaseEnd::Dropped);
+        assert_eq!(r.runner.calls(), 0, "no model call");
+        assert_eq!(r.committer.host_faults().len(), 1);
+        assert_eq!(r.leases.releases(), 0);
+        assert_eq!(
+            counter(&recorder, names::AGENT_HOST_RUNS_TOTAL, Some(("class", "host_fault"))),
+            0,
+            "a failed give-back is no host_fault run"
+        );
     }
 
     #[tokio::test(start_paused = true)]

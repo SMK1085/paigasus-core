@@ -14,8 +14,10 @@
 //!   fault) counts on it, and its pause stops every claim of the pool.
 //! - A model key, one per model name. A model-scoped fault (a gateway 403 or 404) counts only on
 //!   the key of the model of the run, and its pause stops only the runs of that model. Model pauses
-//!   never start a host pause. A model key with no running pause and no fault for `MODEL_KEY_IDLE`
-//!   is dropped, and the map holds at most `MAX_MODEL_KEYS` keys.
+//!   never start a host pause. A completed run on a model resets its key but keeps the start of its
+//!   last pause, so a stale run of that model does not count later. A model key with no running
+//!   pause and no fault for `MODEL_KEY_IDLE` is dropped, and the map holds at most `MAX_MODEL_KEYS`
+//!   keys.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -81,6 +83,14 @@ impl State {
         Some(pause)
     }
 
+    /// A completed or stopped run: the count goes to 0 and the pause ends. The start of the pause
+    /// stays, so a fault of a run that started before it still does not count. Return `true` when
+    /// a pause ended.
+    fn reset(&mut self) -> bool {
+        self.in_row = 0;
+        self.until.take().is_some()
+    }
+
     /// The rest of the pause. A pause that is over ends here.
     fn left(&mut self, now: Instant) -> Option<Duration> {
         let until = self.until?;
@@ -123,10 +133,13 @@ impl Keys {
         }
     }
 
-    /// The state of the key of `model`. A new key over the cap drops the key with the oldest fault.
+    /// The state of the key of `model`. A new key over the cap drops the key with no running pause
+    /// that has the oldest fault. Only when every key has a running pause, it drops the key with
+    /// the oldest fault. The caller swept the keys before, so `until` is set only for a pause that
+    /// runs.
     fn model(&mut self, model: &str, now: Instant) -> &mut ModelState {
         if !self.models.contains_key(model) && self.models.len() >= MAX_MODEL_KEYS {
-            let oldest = self.models.iter().min_by_key(|(_, m)| m.last_fault).map(|(name, _)| name.clone());
+            let oldest = self.models.iter().min_by_key(|(_, m)| (m.state.until.is_some(), m.last_fault)).map(|(name, _)| name.clone());
             if let Some(oldest) = oldest {
                 self.models.remove(&oldest);
             }
@@ -198,14 +211,24 @@ impl HostFaultBreaker {
     }
 
     /// A completed or stopped run on `model`: the host count goes to 0 and a host pause ends. The
-    /// key of `model` goes. The keys of the other models stay.
+    /// count of `model` goes to 0 and its pause ends too. Each key keeps the start of its last
+    /// pause, so a run that started before that pause and ends later does not count (spec § 5.4.3).
+    /// A model key with no pause start has nothing to keep, so it goes. The keys of the other
+    /// models stay.
     pub fn record_completed(&self, model: &str) {
         let mut keys = self.state();
-        keys.host.in_row = 0;
-        if keys.host.until.take().is_some() {
+        if keys.host.reset() {
             metrics::gauge!(names::AGENT_HOST_WORKER_HOST_FAULT_PAUSED).set(0.0);
         }
-        keys.models.remove(model);
+        match keys.models.get_mut(model) {
+            Some(entry) if entry.state.pause_started.is_some() => {
+                entry.state.reset();
+            }
+            Some(_) => {
+                keys.models.remove(model);
+            }
+            None => {}
+        }
         keys.update_models_gauge();
     }
 
@@ -305,17 +328,23 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_pause_ends_after_its_length() {
-        let recorder = DebuggingRecorder::new();
-        let _guard = metrics::set_default_local_recorder(&recorder);
         let b = breaker();
         let now = Instant::now();
-        for _ in 0..3 {
-            b.record_host_fault(FaultKey::Host, now, now);
+        let paused = DebuggingRecorder::new();
+        {
+            let _guard = metrics::set_default_local_recorder(&paused);
+            for _ in 0..3 {
+                b.record_host_fault(FaultKey::Host, now, now);
+            }
+            assert_eq!(b.pause_left(now + Duration::from_secs(29)), secs(1));
         }
-        assert_eq!(gauge(&recorder, names::AGENT_HOST_WORKER_HOST_FAULT_PAUSED), Some(1.0));
-        assert_eq!(b.pause_left(now + Duration::from_secs(29)), secs(1));
+        assert_eq!(gauge(&paused, names::AGENT_HOST_WORKER_HOST_FAULT_PAUSED), Some(1.0));
+        // A read resets the gauge to 0, so the end of the pause writes to a new recorder: there the
+        // gauge is `None` unless the end of the pause sets it.
+        let ended = DebuggingRecorder::new();
+        let _guard = metrics::set_default_local_recorder(&ended);
         assert_eq!(b.pause_left(now + Duration::from_secs(30)), None);
-        assert_eq!(gauge(&recorder, names::AGENT_HOST_WORKER_HOST_FAULT_PAUSED), Some(0.0));
+        assert_eq!(gauge(&ended, names::AGENT_HOST_WORKER_HOST_FAULT_PAUSED), Some(0.0));
     }
 
     #[tokio::test(start_paused = true)]
@@ -409,6 +438,41 @@ mod tests {
         assert_eq!(b.model_pause_left("a", later), secs(29), "the pause is not longer");
     }
 
+    /// Sweep item 2: a completed run on the model ends its pause, but the start of the pause
+    /// stays. A run that started before the pause and ends after the completed run does not
+    /// count, as on the host key.
+    #[tokio::test(start_paused = true)]
+    async fn a_completed_run_keeps_the_pause_start_of_its_model() {
+        let b = breaker();
+        let t0 = Instant::now();
+        let pause_start = t0 + Duration::from_secs(5);
+        for _ in 0..3 {
+            b.record_host_fault(FaultKey::Model("a"), pause_start, pause_start);
+        }
+        let later = pause_start + Duration::from_secs(1);
+        b.record_completed("a");
+        assert_eq!(b.model_pause_left("a", later), None, "the completed run ended the pause");
+        // Three runs that started at t0, before the pause, end with a fault now.
+        for _ in 0..3 {
+            assert_eq!(b.record_host_fault(FaultKey::Model("a"), t0, later), None, "a stale run counts again");
+        }
+        assert_eq!(b.model_pause_left("a", later), None);
+        // Runs that started after the pause began count from 0.
+        assert_eq!(b.record_host_fault(FaultKey::Model("a"), later, later), None);
+        assert_eq!(b.record_host_fault(FaultKey::Model("a"), later, later), None);
+        assert_eq!(b.record_host_fault(FaultKey::Model("a"), later, later), secs(30));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_completed_run_drops_a_model_key_that_never_paused() {
+        let b = breaker();
+        let now = Instant::now();
+        b.record_host_fault(FaultKey::Model("a"), now, now);
+        assert_eq!(b.model_keys(), 1);
+        b.record_completed("a");
+        assert_eq!(b.model_keys(), 0);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn an_idle_model_key_is_dropped() {
         let b = breaker();
@@ -439,6 +503,48 @@ mod tests {
         assert_eq!(fault("m512"), None);
         assert_eq!(fault("m512"), secs(30));
         assert_eq!(b.model_keys(), 512);
+    }
+
+    /// Sweep item 3: over the cap, a key with no running pause goes first, even when a paused key
+    /// has an older fault.
+    #[tokio::test(start_paused = true)]
+    async fn the_cap_keeps_a_model_key_with_a_running_pause() {
+        let b = breaker();
+        let mut now = Instant::now();
+        for _ in 0..3 {
+            b.record_host_fault(FaultKey::Model("paused"), now, now);
+        }
+        for n in 1..=512 {
+            now += Duration::from_millis(1);
+            b.record_host_fault(FaultKey::Model(&format!("m{n}")), now, now);
+        }
+        assert_eq!(b.model_keys(), 512);
+        assert_eq!(b.model_pause_left("paused", now), Some(Duration::from_secs(30) - Duration::from_millis(512)), "the paused key stayed");
+        // When m512 came, the key of m1 had the oldest fault of the keys with no pause, so it went
+        // with its count: two more faults start no pause.
+        now += Duration::from_millis(1);
+        assert_eq!(b.record_host_fault(FaultKey::Model("m1"), now, now), None);
+        assert_eq!(b.record_host_fault(FaultKey::Model("m1"), now, now), None);
+        assert_eq!(b.model_keys(), 512);
+        assert!(b.model_pause_left("paused", now).is_some(), "the paused key stayed");
+    }
+
+    /// When every key has a running pause, the key with the oldest fault goes.
+    #[tokio::test(start_paused = true)]
+    async fn the_cap_drops_the_oldest_paused_key_when_every_key_pauses() {
+        let b = breaker();
+        let mut now = Instant::now();
+        for n in 0..512 {
+            now += Duration::from_millis(1);
+            for _ in 0..3 {
+                b.record_host_fault(FaultKey::Model(&format!("m{n}")), now, now);
+            }
+        }
+        now += Duration::from_millis(1);
+        b.record_host_fault(FaultKey::Model("new"), now, now);
+        assert_eq!(b.model_keys(), 512);
+        assert_eq!(b.model_pause_left("m0", now), None, "the oldest paused key went");
+        assert!(b.model_pause_left("m1", now).is_some());
     }
 
     #[tokio::test(start_paused = true)]

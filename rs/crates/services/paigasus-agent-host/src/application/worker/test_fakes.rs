@@ -864,6 +864,11 @@ pub(crate) fn counter(recorder: &DebuggingRecorder, name: &str, label: Option<(&
 }
 
 /// The value of a gauge with no label, or `None` when it was never set.
+///
+/// Each call takes a new snapshot, and a snapshot of a `DebuggingRecorder` resets every gauge to
+/// 0. So a second read in one test gives 0 also when nothing set the gauge: an assertion of 0
+/// there cannot fail. Read several gauges at one point with [`gauges`]. To check a later value,
+/// install a new recorder after the first read: there an unset gauge is `None`.
 pub(crate) fn gauge(recorder: &DebuggingRecorder, name: &str) -> Option<f64> {
     recorder.snapshotter().snapshot().into_vec().into_iter().find_map(|(key, _, _, v)| match v {
         DebugValue::Gauge(g) if key.key().name() == name => Some(g.into_inner()),

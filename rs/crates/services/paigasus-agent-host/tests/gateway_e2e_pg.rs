@@ -12,6 +12,8 @@ mod support;
 
 use std::time::{Duration, Instant};
 
+use paigasus_agent_host::adapters::helikon::BASH_TOOL_NAME;
+use paigasus_agent_host::adapters::helikon::capabilities::KNOWN_TOOLS;
 use paigasus_proto::paigasus::iam::v1::ModelProvider;
 use support::fake_gateway::{FakeGateway, Reply, TEXT_STREAM};
 use support::fake_iam::{FakeIam, HOST_ORG, serve_grpc};
@@ -120,8 +122,10 @@ async fn the_real_binary_runs_an_agent_through_the_gateway() {
 const CHAT_TEXT: &str = include_str!("fixtures/openai/chat_text.sse");
 const CHAT_TOOL_CALL: &str = include_str!("fixtures/openai/chat_tool_call.sse");
 /// The host tools that `GetAgentOptions` offers to a host with no sandbox: every known tool but
-/// `Bash`.
-const OFFERED_TOOLS: [&str; 6] = ["memory", "send_message", "schedule_follow_up", "create_schedule", "list_timers", "cancel_timer"];
+/// `Bash`, in the order of `KNOWN_TOOLS`. A new tool joins the list with no edit here.
+fn offered_tools() -> Vec<&'static str> {
+    KNOWN_TOOLS.iter().copied().filter(|tool| *tool != BASH_TOOL_NAME).collect()
+}
 
 /// An `openai` agent with one tool round, end to end (SMA-996). The gateway is behind a path
 /// prefix, and the configured base URL ends in a slash.
@@ -156,7 +160,7 @@ async fn the_real_binary_runs_an_openai_agent_with_a_tool_call() {
     let (mut child, port) = support::spawn_service_in(&url, Some(dir.path()), &env);
     support::wait_for_status(&mut child, port, "/readyz", 200, READY_BUDGET).await;
 
-    insert_agent(&db, org, agent, "gpt-test", "Answer.", &OFFERED_TOOLS).await;
+    insert_agent(&db, org, agent, "gpt-test", "Answer.", &offered_tools()).await;
     insert_inbox(&db, org, inbox, agent, principal).await;
     insert_pending_event(&db, inbox, event, 0).await;
 
@@ -197,7 +201,7 @@ async fn the_real_binary_runs_an_openai_agent_with_a_tool_call() {
         assert!(body.get("max_tokens").is_none(), "{body}");
         let tools = body["tools"].as_array().expect("tools");
         let names: Vec<&str> = tools.iter().map(|t| t["function"]["name"].as_str().expect("a tool name")).collect();
-        assert_eq!(names, OFFERED_TOOLS, "every offered tool is in the request");
+        assert_eq!(names, offered_tools(), "every offered tool is in the request");
         for tool in tools {
             assert_eq!(tool["function"]["strict"], true, "{tool}");
             assert_eq!(tool["function"]["parameters"]["additionalProperties"], false, "{tool}");

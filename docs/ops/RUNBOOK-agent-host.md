@@ -148,7 +148,7 @@ timestamp is older than the staleness threshold. The stale alert then fires afte
 | `agent_host_commit_outcome_unknown_total` | counter | none | Commits whose COMMIT statement failed, so the outcome is unknown. |
 | `agent_host_worker_restarts_total` | counter | none | Restarts of a worker of the pool. |
 | `agent_host_worker_host_fault_paused` | gauge | none | 1 while the worker pool pauses after host-wide host faults, else 0. |
-| `agent_host_worker_models_paused` | gauge | none | The number of models whose runs pause after host faults (a gateway 403 or 404 for that model). |
+| `agent_host_worker_models_paused` | gauge | none | The number of models whose runs pause after host faults (a gateway 403 or 404, or a quota refusal, for that model). |
 | `agent_host_memory_s3_skipped_objects_total` | counter | `reason` | Memory objects that a read skipped or refused. |
 | `agent_host_memory_s3_partial_applies_total` | counter | none | S3 memory change sets that the store applied in part. |
 | `agent_host_memory_refusals_total` | counter | `kind` | Memory tool commands that the host refused. |
@@ -343,6 +343,7 @@ the rule test. The thresholds live only in that file.
 |---|---|---|---|
 | `AgentHostInboxOldestPendingAge` | lag above 300 s | 5m | warning |
 | `AgentHostInboxSamplerStale` | sampler timestamp older than 120 s | 2m | warning |
+| `AgentHostModelRunsPaused` | the runs of a model are paused (`agent_host_worker_models_paused` above 0) | 15m | warning |
 | `AgentHostDeadLetterGrowth` | a dead inbox event or a dead delivery in 15m | 0m | warning |
 | `AgentHostSchedulerLag` | scheduler lag above 120 s | 5m | warning |
 | `AgentHostSchedulerStale` | scheduler timestamp older than 300 s | 2m | warning |
@@ -470,6 +471,44 @@ SELECT count(*) FROM inbox_event WHERE status = 'pending';
 3. If the pool has no free connection, find the long statements with the SQL above, and end them.
 4. To tune the alert, change `120` or `for: 2m`. Keep the threshold above the interval plus the
    timeout.
+
+### AgentHostModelRunsPaused
+
+**Meaning.** The runs of one model or more have paused after model-scoped host faults for 15m. The
+expression is `max by (job) (max_over_time(agent_host_worker_models_paused[2m])) > 0`. The events
+of a paused model are not due. So `AgentHostInboxOldestPendingAge` does not count them. The
+`max_over_time` part bridges the short time between a pause and the probe run that starts the next
+pause.
+
+**Limit.** That time lasts until the events of the model are due again. After a pause, this is about
+`retry.base_delay_secs`. With the default of 30 s, the alert works. Above about 150 s, the alert is
+late. Above about 720 s, the gauge stays at 0 for more than 2m after each pause, and the alert
+cannot fire. The gauge goes to 0 at most 15 s after a pause ends: the worker pool ends the pauses
+that are over every 15 s, also while every worker task is inside a long run.
+
+**Likely causes:**
+
+- The gateway answers 403 for the model. For example, the key of the host has no grant for it.
+- The gateway answers 404 for the model. For example, an administrator removed or renamed it.
+- A call for the model gets 429 `insufficient_quota` or `billing_error`. The token budget of the
+  organization is used up, or the account of the vendor has no credit. With a used-up gateway budget,
+  the models pause one at a time.
+
+**Confirm:**
+
+```promql
+max by (job, instance) (agent_host_worker_models_paused)
+sum by (class) (rate(agent_host_runs_total[5m]))
+```
+
+The log line `the runs of one model pause after host faults in a row` names the model.
+
+**Actions:**
+
+1. Read the model name in the log line.
+2. In IAM, check that the model exists and that the organization of the gateway key can use it.
+3. Correct the model, the grant, the budget or the vendor account. The next probe run then succeeds, and the pause ends.
+4. If you cannot correct the model, change the model of each agent that uses it.
 
 ### AgentHostDeadLetterGrowth
 

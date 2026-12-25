@@ -10,10 +10,11 @@ use paigasus_gateway::adapters::http::anthropic_error;
 use paigasus_gateway::adapters::http::chat::TERMINAL_SSE_ERROR;
 use paigasus_gateway::adapters::http::error::{GatewayError, ModelLabel};
 use paigasus_gateway::adapters::http::messages::MESSAGES_TERMINAL_SSE_ERROR;
+use paigasus_gateway::domain::limits::BudgetPeriod;
 use paigasus_iam_core::model_registry::ApiSupport;
 
 /// `(file stem, error, HTTP status)`.
-fn cases() -> [(&'static str, GatewayError, u16); 9] {
+fn cases() -> [(&'static str, GatewayError, u16); 10] {
     [
         ("invalid_credential", GatewayError::InvalidCredential, 401),
         ("credential_disabled", GatewayError::ModelCredentialDisabled, 403),
@@ -36,6 +37,16 @@ fn cases() -> [(&'static str, GatewayError, u16); 9] {
         ("request_too_large", GatewayError::RequestTooLarge, 413),
         ("rate_limited", GatewayError::RateLimited { retry_after_secs: 2 }, 429),
         ("upstream_unavailable", GatewayError::UpstreamUnavailable, 502),
+        (
+            "budget_exhausted",
+            GatewayError::BudgetExhausted {
+                // 2026-11-01T00:00:00Z. The body names this time.
+                resets_at_unix: 1_793_491_200,
+                period: BudgetPeriod::Monthly,
+                retry_after_secs: 120,
+            },
+            429,
+        ),
     ]
 }
 

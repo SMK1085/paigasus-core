@@ -402,6 +402,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_update_without_api_support_that_moves_a_model_to_anthropic_keeps_the_stored_value() {
+        let h = harness();
+        let openai = openai_credential(&h).await;
+        let anthropic = credential_in(&h, &h.org_prn(), "k").await;
+        let set = input_with("m", openai, ApiSupportInput::Set(ApiSupport::Responses));
+        h.svc.put_model(&h.actor, &h.org_prn(), set).await.unwrap();
+
+        let moved = h.svc.put_model(&h.actor, &h.org_prn(), input("m", anthropic)).await.unwrap();
+        assert!(!moved.created);
+        assert_eq!(moved.record.row.api_support, Some(ApiSupport::Responses), "the stored value stays");
+        assert_eq!(moved.record.api_support(), None, "an Anthropic model has no value");
+        let listed = h.svc.list_models(&h.actor, &h.org_prn()).await.unwrap();
+        assert_eq!(listed[0], moved.record);
+    }
+
+    #[tokio::test]
     async fn unset_stores_none() {
         let h = harness();
         let cred = openai_credential(&h).await;

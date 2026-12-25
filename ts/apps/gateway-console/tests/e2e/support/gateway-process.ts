@@ -52,13 +52,8 @@ export async function startGateway(opts: {
       // binary and never reads it. The double cast documents that gap; the runtime object is
       // unaffected.
       //
-      // The cast IS necessary under `tsc -p tsconfig.json` (this app's own config, which includes
-      // next-env.d.ts and so the augmented, NODE_ENV-required ProcessEnv). ESLint's projectService
-      // resolves this file against tests/tsconfig.json instead (the nearest one, extending the
-      // plain workspace base with no Next augmentation), under which NodeJS.ProcessEnv has no
-      // required NODE_ENV and the cast looks redundant. Both tsconfigs are real repo config, not a
-      // mistake on either side — see tests/tsconfig.json's own comment.
-      // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion
+      // The cast is necessary under `tsc -p tsconfig.json` (this app's own config, which includes
+      // next-env.d.ts and so the augmented, NODE_ENV-required ProcessEnv).
       env: gatewayEnv({
         GATEWAY_HTTP_ADDR: `127.0.0.1:${String(port)}`,
         GATEWAY_LOG_LEVEL: 'info',

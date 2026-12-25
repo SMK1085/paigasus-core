@@ -71,6 +71,7 @@ export const MODELS_COPY = {
   selectKey: 'Select a key',
   keyOption: (name: string, provider: string, active: boolean): string => `${name} (${provider}${active ? '' : ', disabled'})`,
   apiSupportLabel: 'Supported API',
+  apiSupportKeep: 'Keep the stored value',
   apiSupportHelp:
     'Select Chat Completions for a vendor that has no Responses API (for example vLLM or Ollama). Select Responses for a model that needs it for tool calls (for example GPT-6). Agents cannot use a model that supports only Responses.',
   vendorModelLabel: 'Vendor model',
