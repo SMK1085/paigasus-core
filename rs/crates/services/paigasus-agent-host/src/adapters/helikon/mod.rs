@@ -234,6 +234,9 @@ mod tests {
     fn assert_strict(node: &serde_json::Value, path: &str) {
         // The keywords that the host tools use and that OpenAI strict mode accepts. A new keyword
         // fails here: check it against the OpenAI rules for strict schemas before you add it.
+        // Live check (2026-12-25): a non-streamed Chat Completions call to `gpt-4.1-mini` took the
+        // schemas of all host tools with `strict: true`, with the root `$schema` and `title` keys.
+        // Other models, streams and `openai_compatible` servers are not checked.
         const ACCEPTED: [&str; 11] = [
             "$schema",
             "title",
