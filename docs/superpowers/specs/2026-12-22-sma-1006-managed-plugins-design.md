@@ -168,7 +168,7 @@ All limits are settings. The defaults are:
 
 ### 5.4 IAM
 
-**Tables** (one new migration, `m0025` if no other migration lands first):
+**Tables** (one new migration, `m0027` if no other migration lands first):
 
 - `plugin`: PK (`org_id`, `name_key`), `description`, `current_version`, `auto_promote`, timestamps.
 - `plugin_version`: PK (`org_id`, `name_key`, `version`), `digest`, `total_bytes`, `file_count`,
@@ -196,7 +196,7 @@ job needs only `curl`.
 publish request has no such field.
 
 `plugin_publisher` is a new role for CI. The actions are in the IAM namespace, not in `Pgs::Gateway`,
-so a tenant `permit` for tools does not become wider. `STARTER_POLICY_REVISION` (15 on 2026-12-23) and its hash change.
+so a tenant `permit` for tools does not become wider. `STARTER_POLICY_REVISION` (16 on 2026-12-25) and its hash change.
 
 `ListPlugins` and `ListPluginVersions` need `ReadPlugins`. An `org_admin` sees the whole registry. A
 `team_admin` or a `project_admin` sees the effective set of that team or project. This is enough to
