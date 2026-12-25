@@ -18,10 +18,13 @@ export const Dialog = DialogPrimitive.Root;
 export const DialogTrigger = DialogPrimitive.Trigger;
 export const DialogClose = DialogPrimitive.Close;
 
+// `duration-200` must be the duration of DialogContent. The overlay covers the page while the dialog
+// closes; if it goes before the content, a click can open the dialog again under a content that is still
+// mounted, and the new overlay then lies on top of that content.
 function DialogOverlay({ className, ...props }: ComponentPropsWithoutRef<typeof DialogPrimitive.Overlay>): ReactElement {
   return (
     <DialogPrimitive.Overlay
-      className={cn('data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 bg-overlay fixed inset-0 z-50', className)}
+      className={cn('data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 bg-overlay fixed inset-0 z-50 duration-200', className)}
       {...props}
     />
   );

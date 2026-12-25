@@ -3,7 +3,7 @@
 // The request recorder for the browser tier (spec § 10.3). It records EVERY request of a page and
 // answers the other zone and the logout route with a stub document, so the specs never need a
 // second app. An RSC request is one with the header `rsc: 1` or a `_rsc` query parameter.
-import { expect, type Page, type Route } from '@playwright/test';
+import { expect, type Page, type Request, type Route } from '@playwright/test';
 
 export type RecordedRequest = {
   readonly pathname: string;
@@ -48,11 +48,43 @@ export function rscPathnames(log: readonly RecordedRequest[]): string[] {
   return [...new Set(log.filter((entry) => entry.rsc).map((entry) => entry.pathname))].sort();
 }
 
-/** Load `path` on the fixture and wait for hydration (Providers sets the marker in an effect). */
+const NETWORK_CHANGED = 'net::ERR_NETWORK_CHANGED';
+const LOAD_ATTEMPTS = 5;
+
+/**
+ * Load `path` on the fixture and wait for hydration (Providers sets the marker in an effect).
+ *
+ * Chromium drops open requests with ERR_NETWORK_CHANGED when a network interface of the host changes,
+ * and Docker changes one for each container that another CI task starts. A page that lost a script this
+ * way still fires `load`, but React never runs, so a longer wait cannot help. Only this error loads the
+ * page again: any other failed script (a 404, a wrong chunk) still fails the test.
+ */
 export async function loadHydrated(page: Page, path: string): Promise<void> {
-  // 'load', NOT 'networkidle': viewport prefetch keeps the network busy and 'networkidle' hangs (spike).
-  await page.goto(`${origin()}${path}`, { waitUntil: 'load' });
+  let attempts = 1;
+  while (!(await loadOnce(page, `${origin()}${path}`)) && attempts < LOAD_ATTEMPTS) attempts += 1;
   await expect(page.locator('html[data-hydrated="true"]')).toHaveCount(1);
+}
+
+/** One load. `false`: a network change dropped the document or a script, so the page must load again. */
+async function loadOnce(page: Page, url: string): Promise<boolean> {
+  const dropped: string[] = [];
+  const onFailed = (request: Request): void => {
+    if (request.resourceType() === 'script' && request.failure()?.errorText === NETWORK_CHANGED) dropped.push(request.url());
+  };
+  page.on('requestfailed', onFailed);
+  try {
+    // 'load', NOT 'networkidle': viewport prefetch keeps the network busy and 'networkidle' hangs (spike).
+    await page.goto(url, { waitUntil: 'load' });
+    return dropped.length === 0;
+  } catch (error: unknown) {
+    // After a dropped document, Chromium's error page can arrive late, and Chromium also reloads `url` from
+    // it. Each of the two interrupts the next goto.
+    const interruptions = ['chrome-error://chromewebdata/', url].map((target) => `interrupted by another navigation to "${target}"`);
+    if (error instanceof Error && [NETWORK_CHANGED, ...interruptions].some((text) => error.message.includes(text))) return false;
+    throw error;
+  } finally {
+    page.off('requestfailed', onFailed);
+  }
 }
 
 /** Put a marker on `window`. A document navigation clears it; a soft navigation keeps it. */
