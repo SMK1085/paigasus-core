@@ -57,6 +57,14 @@ export type Seen = {
 
 export type ResponseScan = {
   /**
+   * Wait, with the same limit as `finish()`, until the stream is quiet and every body so far was
+   * read. The listeners stay attached. Call it before a `page.goto` that follows a client navigation
+   * or an action: Chromium drops the bodies of the old document when the new one starts, and a
+   * response that is not read yet then fails with "No resource with given identifier found".
+   * It returns false when the limit expired first.
+   */
+  settle(): Promise<boolean>;
+  /**
    * Wait, with a limit, until every tracked request has a response or has failed and the stream
    * was quiet. Detach the listeners and return every response seen. `quiesced` is false when the
    * limit expired first (a request is still open, or the stream never went quiet). The scan may then
@@ -197,19 +205,29 @@ export async function startResponseScan(
   page.on('response', onResponse);
   page.on('requestfailed', onRequestFailed);
 
+  // The scan is quiet when no tracked request is open AND no event came for QUIESCE_MS. The limit stops a
+  // page that never goes quiet, and a request that never answers.
+  const waitForQuiet = async (): Promise<boolean> => {
+    // The quiet time starts here at the earliest: an action just before the call can still start a request.
+    lastActivity = Date.now();
+    const deadline = Date.now() + quiesceTimeoutMs;
+    const isQuiet = (): boolean => open.size === 0 && Date.now() - lastActivity >= QUIESCE_MS;
+    while (!isQuiet() && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    }
+    return isQuiet();
+  };
+
   return {
+    async settle() {
+      const quiesced = await waitForQuiet();
+      // After a timeout a body read can hang, so do not wait for the reads then.
+      if (quiesced) await Promise.all(pending);
+      return quiesced;
+    },
     async finish() {
-      // Wait BEFORE detaching the listeners, so a late payload is scanned and not dropped. The scan
-      // is quiet when no tracked request is open AND no event came for QUIESCE_MS. The limit stops a
-      // page that never goes quiet, and a request that never answers.
-      // The quiet time starts here at the earliest: an action just before finish() can still start a request.
-      lastActivity = Date.now();
-      const deadline = Date.now() + quiesceTimeoutMs;
-      const isQuiet = (): boolean => open.size === 0 && Date.now() - lastActivity >= QUIESCE_MS;
-      while (!isQuiet() && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-      }
-      const quiesced = isQuiet();
+      // Wait BEFORE detaching the listeners, so a late payload is scanned and not dropped.
+      const quiesced = await waitForQuiet();
       // Detach FIRST, then drain: after these lines the array cannot grow, so one Promise.all is total.
       page.off('request', onRequest);
       page.off('response', onResponse);
