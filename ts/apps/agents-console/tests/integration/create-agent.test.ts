@@ -154,6 +154,8 @@ describe('createAgentAction', () => {
     ['sandbox-not-configured', Code.FailedPrecondition, undefined, { kind: 'failure', failure: 'options-changed' }],
     // SMA-986: the models come from IAM. A model can change its provider there after the page opened.
     ['model-provider-unsupported', Code.InvalidArgument, { provider: 'openai' }, { kind: 'failure', failure: 'options-changed' }],
+    // SMA-1030: a model can change its supported OpenAI API in IAM after the page opened.
+    ['model-api-unsupported', Code.InvalidArgument, { model: 'gpt-pro', api_support: 'responses' }, { kind: 'failure', failure: 'model-api-unsupported' }],
     // The host has no model list yet, so it wrote nothing. The same input can pass later.
     ['model-registry-unavailable', Code.Unavailable, undefined, { kind: 'failure', failure: 'other', presentation: 'degraded' }],
     ['gateway-org-taken', Code.FailedPrecondition, undefined, { kind: 'failure', failure: 'gateway-org-taken' }],

@@ -18,8 +18,10 @@
 //! zeroizes. The JSON extractor runs before the handler: the bytes of the request body, and a
 //! partly read `String` of a body that does not parse, are not zeroized. The body types print `<redacted>`
 //! in `Debug`. No handler logs a request body. Credentials are served through
-//! `credential_to_pb`, which has no blob field. Only `GET .../model-routes` carries a sealed blob
-//! (base64), for the gateway and the agent host. A name and a model list in
+//! `credential_to_pb`, which has no blob field. Only `GET .../scope-model-routes`,
+//! `GET .../route-credentials/{credential_id}` and the deprecated `GET .../model-routes` carry a
+//! sealed blob (base64). The gateway reads them, and `ReadModelRoutes` guards them: the role
+//! `tool_policy_reader` and `platform_admin` have it. A name and a model list in
 //! `model-credential-in-use` ride in the error object (`models`), not in the message.
 //!
 //! **Names.** A model name can hold `/` and `:`. A client sends it percent-encoded
@@ -35,7 +37,7 @@ use axum::routing::{get, put};
 use axum::{Extension, Json, Router};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use paigasus_iam_core::model_registry::{ModelProvider, RecordState};
+use paigasus_iam_core::model_registry::{ApiSupport, ModelProvider, RecordState, WireApiSupport, api_support_from_wire};
 use paigasus_kernel::Prn;
 use paigasus_proto::paigasus::common::v1::ErrorReason;
 use paigasus_proto::paigasus::iam::v1 as pb;
@@ -46,13 +48,13 @@ use zeroize::Zeroizing;
 use super::dto::{ModelPricesBody, PutModelBody, PutModelCredentialBody, ReplaceModelCredentialSecretBody};
 use super::error::ApiError;
 use super::json::EnvelopeJson;
-use super::path::{ModelCredentialNameSegment, ModelId, ModelNameSegment, OrganizationId, PathField, ProjectId, TeamId, UuidAndSegmentPath, UuidPath, UuidPathPair};
+use super::path::{CredentialId, ModelCredentialNameSegment, ModelId, ModelNameSegment, OrganizationId, PathField, ProjectId, TeamId, UuidAndSegmentPath, UuidPath, UuidPathPair};
 use super::{AppState, ModelRegistrySvc};
 use crate::adapters::auth::AuthContext;
-use crate::adapters::grpc::models::{available_to_pb, credential_to_pb, grant_to_pb, granted_model_to_pb, model_to_pb, routes_to_pb};
+use crate::adapters::grpc::models::{available_to_pb, credential_to_pb, grant_to_pb, granted_model_to_pb, model_to_pb, routes_to_pb, scope_routes_to_pb, stored_credential_to_pb};
 use crate::application::error::TenancyError;
 use crate::application::models::grants::{GrantList, GrantSubject};
-use crate::application::models::models::{ModelInput, PriceInput};
+use crate::application::models::models::{ApiSupportInput, ModelInput, PriceInput};
 use crate::application::models::{BaseUrlChange, SecretInput};
 
 /// The capability key in the `capability-disabled` error object.
@@ -144,6 +146,8 @@ fn level_routes<L: ScopeLevel>(level: &str) -> Router<AppState> {
         .route(&format!("/v1/{level}/{{id}}/models"), get(list_models::<L>))
         .route(&format!("/v1/{level}/{{id}}/models/{{name}}"), put(put_model::<L>).delete(delete_model::<L>))
         .route(&format!("/v1/{level}/{{id}}/available-models"), get(list_available::<L>))
+        .route(&format!("/v1/{level}/{{id}}/scope-model-routes"), get(get_scope_routes::<L>))
+        .route(&format!("/v1/{level}/{{id}}/route-credentials/{{credential_id}}"), get(get_route_credential::<L>))
 }
 
 fn actor_prn(ctx: &AuthContext) -> Prn {
@@ -166,6 +170,14 @@ fn provider_from_text(text: &str) -> Result<ModelProvider, TenancyError> {
 
 fn state_from_text(text: &str) -> Result<RecordState, TenancyError> {
     RecordState::parse(text).ok_or(TenancyError::ModelFieldInvalid { field: "state" })
+}
+
+/// The `api_support` of a body (D13). An absent field and `null` keep the stored value.
+fn api_support_from_text(text: Option<&str>) -> Result<ApiSupportInput, TenancyError> {
+    match text {
+        None => Ok(ApiSupportInput::Absent),
+        Some(text) => ApiSupport::parse(text).map(ApiSupportInput::Set).ok_or(TenancyError::ModelFieldInvalid { field: "api_support" }),
+    }
 }
 
 fn uuid_from_text(text: &str, field: &'static str) -> Result<Uuid, TenancyError> {
@@ -206,6 +218,14 @@ fn time(t: &Option<prost_types::Timestamp>) -> Option<String> {
         .map(|t| t.to_rfc3339())
 }
 
+/// Adds `api_support` to the JSON of a model. A model that has no such setting has no key.
+fn with_api_support(mut object: Value, raw: i32) -> Value {
+    if let WireApiSupport::Value(value) = api_support_from_wire(raw) {
+        object["api_support"] = json!(value.as_str());
+    }
+    object
+}
+
 fn credential_json(c: &pb::ModelCredential) -> Value {
     json!({
         "id": c.id,
@@ -231,7 +251,7 @@ fn prices_json(p: Option<&pb::ModelPrices>) -> Value {
 }
 
 fn model_json(m: &pb::Model) -> Value {
-    json!({
+    let object = json!({
         "id": m.id,
         "scope_prn": m.scope_prn,
         "name": m.name,
@@ -243,7 +263,8 @@ fn model_json(m: &pb::Model) -> Value {
         "prices": prices_json(m.prices.as_ref()),
         "created_at": time(&m.created_at),
         "updated_at": time(&m.updated_at),
-    })
+    });
+    with_api_support(object, m.api_support)
 }
 
 fn grant_json(g: &pb::ModelGrant) -> Value {
@@ -262,39 +283,63 @@ fn granted_model_json(m: &pb::GrantedModel) -> Value {
 }
 
 fn available_json(m: &pb::AvailableModel) -> Value {
-    json!({
+    let object = json!({
         "name": m.name,
         "provider": provider_name(m.provider),
         "max_output_tokens": m.max_output_tokens,
         "context_window_tokens": m.context_window_tokens,
         "owner_scope_prn": m.owner_scope_prn,
+    });
+    with_api_support(object, m.api_support)
+}
+
+/// A route credential. The sealed blob of an active credential is base64 text.
+fn route_credential_json(c: &pb::RouteCredential) -> Value {
+    json!({
+        "id": c.id,
+        "scope_prn": c.scope_prn,
+        "provider": provider_name(c.provider),
+        "base_url": c.base_url,
+        "state": state_name(c.state),
+        "generation": c.generation,
+        "sealed": c.source.as_ref().map(|pb::route_credential::Source::Sealed(s)| json!({"blob": STANDARD.encode(&s.blob)})),
     })
 }
 
-/// The route set. The sealed blob of an active credential is base64 text.
+fn route_model_json(m: &pb::RouteModel) -> Value {
+    let object = json!({
+        "id": m.id,
+        "scope_prn": m.scope_prn,
+        "name": m.name,
+        "vendor_model": m.vendor_model,
+        "credential_id": m.credential_id,
+        "prices": prices_json(m.prices.as_ref()),
+        "created_at": time(&m.created_at),
+        "max_output_tokens": m.max_output_tokens,
+        "context_window_tokens": m.context_window_tokens,
+        "state": state_name(m.state),
+    });
+    with_api_support(object, m.api_support)
+}
+
+/// The routes of one caller scope.
+fn scope_routes_json(r: &pb::GetScopeModelRoutesResponse) -> Value {
+    json!({
+        "credentials": r.credentials.iter().map(route_credential_json).collect::<Vec<_>>(),
+        "models": r.models.iter().map(route_model_json).collect::<Vec<_>>(),
+    })
+}
+
+/// One stored credential, in the same shape as an entry of `credentials` of the scope routes.
+fn stored_credential_json(r: &pb::GetRouteCredentialResponse) -> Value {
+    json!({"credential": r.credential.as_ref().map(route_credential_json)})
+}
+
+/// The route set of one organization.
 fn routes_json(r: &pb::GetModelRoutesResponse) -> Value {
     json!({
-        "credentials": r.credentials.iter().map(|c| json!({
-            "id": c.id,
-            "scope_prn": c.scope_prn,
-            "provider": provider_name(c.provider),
-            "base_url": c.base_url,
-            "state": state_name(c.state),
-            "generation": c.generation,
-            "sealed": c.source.as_ref().map(|pb::route_credential::Source::Sealed(s)| json!({"blob": STANDARD.encode(&s.blob)})),
-        })).collect::<Vec<_>>(),
-        "models": r.models.iter().map(|m| json!({
-            "id": m.id,
-            "scope_prn": m.scope_prn,
-            "name": m.name,
-            "vendor_model": m.vendor_model,
-            "credential_id": m.credential_id,
-            "prices": prices_json(m.prices.as_ref()),
-            "created_at": time(&m.created_at),
-            "max_output_tokens": m.max_output_tokens,
-            "context_window_tokens": m.context_window_tokens,
-            "state": state_name(m.state),
-        })).collect::<Vec<_>>(),
+        "credentials": r.credentials.iter().map(route_credential_json).collect::<Vec<_>>(),
+        "models": r.models.iter().map(route_model_json).collect::<Vec<_>>(),
         "grants": r.grants.iter().map(|g| json!({"model_id": g.model_id, "grantee_prn": g.grantee_prn})).collect::<Vec<_>>(),
         "project_parents": r.project_parents.iter().map(|p| json!({"project_id": p.project_id, "team_id": p.team_id})).collect::<Vec<_>>(),
     })
@@ -380,6 +425,7 @@ async fn put_model<L: ScopeLevel>(
         max_output_tokens: b.max_output_tokens,
         context_window_tokens: b.context_window_tokens,
         prices: prices_from_body(b.prices),
+        api_support: api_support_from_text(b.api_support.as_deref())?,
     };
     let out = svc.put_model(&actor_prn(&ctx), &scope, input).await?;
     Ok(Json(json!({"model": model_json(&model_to_pb(&out.record)), "created": out.created})))
@@ -446,6 +492,20 @@ async fn delete_grant<L: ScopeLevel>(State(s): State<AppState>, Extension(ctx): 
 }
 
 // --- routes --------------------------------------------------------------------------------------
+
+async fn get_scope_routes<L: ScopeLevel>(State(s): State<AppState>, Extension(ctx): Extension<AuthContext>, path: UuidPath<L>) -> Reply {
+    let svc = svc(&s)?;
+    let scope = L::scope_prn(&s, path.id).await?;
+    let routes = svc.scope_model_routes(&actor_prn(&ctx), &scope).await?;
+    Ok(Json(scope_routes_json(&scope_routes_to_pb(routes))))
+}
+
+async fn get_route_credential<L: ScopeLevel>(State(s): State<AppState>, Extension(ctx): Extension<AuthContext>, path: UuidPathPair<L, CredentialId>) -> Reply {
+    let svc = svc(&s)?;
+    let scope = L::scope_prn(&s, path.first).await?;
+    let stored = svc.route_credential(&actor_prn(&ctx), &scope, path.second).await?;
+    Ok(Json(stored_credential_json(&stored_credential_to_pb(stored))))
+}
 
 async fn get_routes(State(s): State<AppState>, Extension(ctx): Extension<AuthContext>, path: UuidPath<OrganizationId>) -> Reply {
     let svc = svc(&s)?;

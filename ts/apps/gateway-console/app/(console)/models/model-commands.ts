@@ -4,7 +4,8 @@
 // in the clients. They take NO mayI: IAM decides.
 //
 // PutModel REPLACES THE FULL RECORD that has the name, and IAM has no version field. So each write
-// sends each field and each price, and IAM clears a price that a request leaves out. A change that
+// sends each field and each price, and IAM clears a price that a request leaves out. The supported API
+// is different: IAM keeps the stored value when a request leaves it out. A change that
 // another person makes between the read and the write of a command is lost.
 //
 // EDIT, SET STATE AND DELETE act on the model that the page showed: the form sends its id, and a
@@ -18,8 +19,8 @@ import 'server-only';
 import { z } from 'zod';
 import { callIam, invalidFormInput, nameField, prnField, type IamClients, type IamResult } from '@paigasus/console-core';
 import { ErrorReason } from '@paigasus/sdk/errors/types';
-import { ModelState } from '@paigasus/sdk/iam/types';
-import type { ModelChangeState, ModelSaveState, WriteFailure } from './view';
+import { ModelApiSupport, ModelState } from '@paigasus/sdk/iam/types';
+import type { ApiSupportName, ModelChangeState, ModelSaveState, WriteFailure } from './view';
 import { failed, refused, writeFailed } from './write-failure';
 
 type Models = IamClients['models'];
@@ -49,6 +50,14 @@ export const addModelForm = z.object({
   priceOutput: priceField,
   priceCacheRead: priceField,
   priceCacheWrite: priceField,
+  /**
+   * A key that is not of the OpenAI family has no select. The form then sends `unspecified` to clear
+   * the value of a model that has one, and no field for any other model. FormData gives null.
+   */
+  apiSupport: z
+    .enum(['chat_completions', 'responses', 'both', 'unspecified'])
+    .nullish()
+    .transform((value) => value ?? undefined),
 });
 /** The fields of add, and the id of the model. No field changes the name or the state. */
 export const editModelForm = addModelForm.extend({ modelId: modelIdField });
@@ -71,6 +80,7 @@ const IAM_FIELDS: Readonly<Record<string, string>> = {
   priceOutput: 'prices.output',
   priceCacheRead: 'prices.cache_read',
   priceCacheWrite: 'prices.cache_write',
+  apiSupport: 'api_support',
 };
 
 /**
@@ -107,6 +117,13 @@ function presentPrices(prices: Prices): { input?: string; output?: string; cache
 
 const given = (price: string): string | undefined => (price === '' ? undefined : price);
 
+const API_SUPPORT: Readonly<Record<ApiSupportName | 'unspecified', ModelApiSupport>> = {
+  unspecified: ModelApiSupport.UNSPECIFIED,
+  chat_completions: ModelApiSupport.CHAT_COMPLETIONS,
+  responses: ModelApiSupport.RESPONSES,
+  both: ModelApiSupport.BOTH,
+};
+
 /** The whole record of a form, with the state that the command gives. */
 function formRecord(input: ModelInput, state: ModelState) {
   return {
@@ -118,6 +135,8 @@ function formRecord(input: ModelInput, state: ModelState) {
     maxOutputTokens: input.maxOutputTokens,
     contextWindowTokens: input.contextWindowTokens,
     prices: presentPrices({ input: given(input.priceInput), output: given(input.priceOutput), cacheRead: given(input.priceCacheRead), cacheWrite: given(input.priceCacheWrite) }),
+    // Absent keeps the stored value in IAM. UNSPECIFIED clears it.
+    ...(input.apiSupport !== undefined && { apiSupport: API_SUPPORT[input.apiSupport] }),
   };
 }
 

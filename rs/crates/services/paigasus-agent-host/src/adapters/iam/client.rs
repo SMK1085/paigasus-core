@@ -12,10 +12,13 @@
 //!   principal that asks about itself. This module builds the request from its arguments only.
 //!   The call site in `http::auth` takes the credential and the principal from the same request.
 
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use paigasus_agent_host_core::permission::{PrincipalKind, PrincipalStanding};
+use paigasus_iam_core::model_registry::{ApiSupport, ModelProvider, WireApiSupport, api_support_from_wire, effective_api_support};
 use paigasus_kernel::resource_name::Prn;
 use paigasus_proto::paigasus::iam::v1::ModelProvider as pb_provider;
 use paigasus_proto::paigasus::iam::v1::PrincipalKind as pb_kind;
@@ -98,13 +101,13 @@ pub enum AvailableProvider {
 }
 
 impl AvailableProvider {
-    /// The name of the provider, as the proto value names it in lower case.
+    /// The provider as the model registry names it, for the rules that IAM and the gateway share.
     #[must_use]
-    pub fn as_str(self) -> &'static str {
+    pub fn registry_provider(self) -> ModelProvider {
         match self {
-            Self::Anthropic => "anthropic",
-            Self::OpenAi => "openai",
-            Self::OpenAiCompatible => "openai_compatible",
+            Self::Anthropic => ModelProvider::Anthropic,
+            Self::OpenAi => ModelProvider::OpenAi,
+            Self::OpenAiCompatible => ModelProvider::OpenAiCompatible,
         }
     }
 
@@ -127,6 +130,9 @@ pub struct AvailableModel {
     pub provider: AvailableProvider,
     pub max_output_tokens: u32,
     pub context_window_tokens: u32,
+    /// The effective value: the OpenAI APIs that the model supports. `None` for an `anthropic`
+    /// model, where the setting does not apply.
+    pub api_support: Option<ApiSupport>,
 }
 
 /// The organization of the scope of a host API key, or `None` when the scope is not exactly one
@@ -172,7 +178,8 @@ pub trait Iam: Send + Sync {
 
     /// The models that IAM lists for the caller (`ListAvailableModels`). The caller's own
     /// credential is the `authorization` metadata. An API key uses its own scope, so the request
-    /// carries no scope PRN. An unknown provider in the answer is [`IamError::BadAnswer`].
+    /// carries no scope PRN. An unknown provider in the answer is [`IamError::BadAnswer`]. A model
+    /// with an unknown `api_support` value is not in the list.
     async fn list_available_models(&self, caller: &CallerCredential) -> Result<Vec<AvailableModel>, IamError>;
 }
 
@@ -185,6 +192,9 @@ pub struct IamClient {
     models: ModelServiceClient<Channel>,
     /// `iam.call_timeout_ms`. It bounds each whole call (see [`bounded`]).
     call_timeout: Duration,
+    /// The names of the listed models with an unknown `api_support` value that are in the log
+    /// already. A name leaves the set when its value decodes again. The clones share the set.
+    reported_unknown_api_support: Arc<Mutex<HashSet<String>>>,
 }
 
 impl IamClient {
@@ -203,6 +213,7 @@ impl IamClient {
             policies: ToolPolicyServiceClient::new(channel.clone()),
             models: ModelServiceClient::new(channel),
             call_timeout: Duration::from_millis(cfg.call_timeout_ms),
+            reported_unknown_api_support: Arc::default(),
         })
     }
 }
@@ -274,17 +285,43 @@ impl Iam for IamClient {
         let req = caller_request(caller, ListAvailableModelsRequest { scope_prn: String::new() })?;
         let mut models = self.models.clone();
         let resp = bounded(self.call_timeout, models.list_available_models(req)).await?.into_inner();
-        resp.models
-            .into_iter()
-            .map(|m| {
-                Ok(AvailableModel {
-                    name: m.name,
-                    provider: AvailableProvider::from_wire(m.provider)?,
-                    max_output_tokens: m.max_output_tokens,
-                    context_window_tokens: m.context_window_tokens,
-                })
-            })
-            .collect()
+        let mut listed = Vec::with_capacity(resp.models.len());
+        for m in resp.models {
+            let provider = AvailableProvider::from_wire(m.provider)?;
+            let Some(api_support) = self.decode_api_support(&m.name, provider, m.api_support) else {
+                continue;
+            };
+            listed.push(AvailableModel {
+                name: m.name,
+                provider,
+                max_output_tokens: m.max_output_tokens,
+                context_window_tokens: m.context_window_tokens,
+                api_support,
+            });
+        }
+        Ok(listed)
+    }
+}
+
+impl IamClient {
+    /// The effective `api_support` of the listed model `name` (SMA-996 D12). The outer `None`
+    /// means that this build does not know the wire value, so the host does not serve the model.
+    /// The first such answer for a name writes a warning.
+    fn decode_api_support(&self, name: &str, provider: AvailableProvider, raw: i32) -> Option<Option<ApiSupport>> {
+        // A panic cannot leave the set in a wrong state, so a poisoned lock is still usable.
+        let mut reported = self.reported_unknown_api_support.lock().unwrap_or_else(PoisonError::into_inner);
+        let stored = match api_support_from_wire(raw) {
+            WireApiSupport::NotStored => None,
+            WireApiSupport::Value(value) => Some(value),
+            WireApiSupport::Unknown(value) => {
+                if reported.insert(name.to_owned()) {
+                    tracing::warn!(model = %name, value, "IAM listed a model with an unknown api_support value; the agent host does not serve it");
+                }
+                return None;
+            }
+        };
+        reported.remove(name);
+        Some(effective_api_support(provider.registry_provider(), stored))
     }
 }
 
@@ -782,6 +819,7 @@ mod tests {
 
     use std::sync::{Arc, Mutex};
 
+    use paigasus_iam_core::model_registry::ApiSupport;
     use paigasus_proto::paigasus::iam::v1 as pb;
     use paigasus_proto::paigasus::iam::v1::model_service_server::{ModelService, ModelServiceServer};
 
@@ -843,6 +881,12 @@ mod tests {
         async fn get_model_routes(&self, _: Request<pb::GetModelRoutesRequest>) -> Result<tonic::Response<pb::GetModelRoutesResponse>, tonic::Status> {
             unimplemented_call()
         }
+        async fn get_scope_model_routes(&self, _: Request<pb::GetScopeModelRoutesRequest>) -> Result<tonic::Response<pb::GetScopeModelRoutesResponse>, tonic::Status> {
+            unimplemented_call()
+        }
+        async fn get_route_credential(&self, _: Request<pb::GetRouteCredentialRequest>) -> Result<tonic::Response<pb::GetRouteCredentialResponse>, tonic::Status> {
+            unimplemented_call()
+        }
     }
 
     /// Serve the fake on a loopback port and connect a real `IamClient` to it.
@@ -873,6 +917,7 @@ mod tests {
             max_output_tokens: 4096,
             context_window_tokens: 200_000,
             owner_scope_prn: "prn:pgs:iam:::organization/0190a100-0000-7000-8000-0000000000a1".to_owned(),
+            api_support: 0,
         }
     }
 
@@ -894,19 +939,22 @@ mod tests {
                     name: "claude-a".into(),
                     provider: AvailableProvider::Anthropic,
                     max_output_tokens: 4096,
-                    context_window_tokens: 200_000
+                    context_window_tokens: 200_000,
+                    api_support: None,
                 },
                 AvailableModel {
                     name: "gpt-b".into(),
                     provider: AvailableProvider::OpenAi,
                     max_output_tokens: 4096,
-                    context_window_tokens: 200_000
+                    context_window_tokens: 200_000,
+                    api_support: Some(ApiSupport::Both),
                 },
                 AvailableModel {
                     name: "local-c".into(),
                     provider: AvailableProvider::OpenAiCompatible,
                     max_output_tokens: 4096,
-                    context_window_tokens: 200_000
+                    context_window_tokens: 200_000,
+                    api_support: Some(ApiSupport::Both),
                 },
             ]
         );
@@ -943,6 +991,103 @@ mod tests {
             Err(IamError::Rpc(status)) => assert_eq!(status.code(), tonic::Code::DeadlineExceeded),
             other => panic!("expected DeadlineExceeded, got {other:?}"),
         }
+    }
+
+    // ---- api_support of a listed model (SMA-996 D12) ----------------------------------------
+
+    fn wire_model_with_api_support(name: &str, provider: pb::ModelProvider, api_support: i32) -> pb::AvailableModel {
+        pb::AvailableModel {
+            api_support,
+            ..wire_model(name, provider as i32)
+        }
+    }
+
+    /// The `(name, api_support)` of each model that the client returns.
+    async fn listed_api_support(client: &IamClient) -> Vec<(String, Option<ApiSupport>)> {
+        let models = client.list_available_models(&CallerCredential::ApiKey("k".into())).await.expect("the list");
+        models.into_iter().map(|m| (m.name, m.api_support)).collect()
+    }
+
+    fn answer(models: Vec<pb::AvailableModel>) -> Option<pb::ListAvailableModelsResponse> {
+        Some(pb::ListAvailableModelsResponse { models })
+    }
+
+    #[tokio::test]
+    async fn an_unspecified_api_support_is_both_for_openai_and_none_for_anthropic() {
+        let unspecified = pb::ModelApiSupport::Unspecified as i32;
+        let models = vec![
+            wire_model_with_api_support("claude", pb::ModelProvider::Anthropic, unspecified),
+            wire_model_with_api_support("gpt", pb::ModelProvider::Openai, unspecified),
+            wire_model_with_api_support("local", pb::ModelProvider::OpenaiCompatible, unspecified),
+        ];
+        let (client, _fake) = models_client(answer(models), false).await;
+        assert_eq!(
+            listed_api_support(&client).await,
+            vec![("claude".into(), None), ("gpt".into(), Some(ApiSupport::Both)), ("local".into(), Some(ApiSupport::Both))]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stored_api_support_is_kept_for_openai_and_dropped_for_anthropic() {
+        let chat = pb::ModelApiSupport::ChatCompletions as i32;
+        let responses = pb::ModelApiSupport::Responses as i32;
+        let models = vec![
+            wire_model_with_api_support("claude", pb::ModelProvider::Anthropic, responses),
+            wire_model_with_api_support("gpt", pb::ModelProvider::Openai, responses),
+            wire_model_with_api_support("local", pb::ModelProvider::OpenaiCompatible, chat),
+        ];
+        let (client, _fake) = models_client(answer(models), false).await;
+        assert_eq!(
+            listed_api_support(&client).await,
+            vec![
+                ("claude".into(), None),
+                ("gpt".into(), Some(ApiSupport::Responses)),
+                ("local".into(), Some(ApiSupport::ChatCompletions))
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_old_iam_without_the_field_gives_both_api_support() {
+        // An IAM from before the field sends no `api_support`, so it decodes as the default 0.
+        let model = pb::AvailableModel {
+            name: "gpt".into(),
+            provider: pb::ModelProvider::Openai as i32,
+            ..Default::default()
+        };
+        let (client, _fake) = models_client(answer(vec![model]), false).await;
+        assert_eq!(listed_api_support(&client).await, vec![("gpt".into(), Some(ApiSupport::Both))]);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_api_support_skips_only_that_model() {
+        let models = vec![
+            wire_model_with_api_support("first", pb::ModelProvider::Openai, 0),
+            wire_model_with_api_support("newer", pb::ModelProvider::Openai, 99),
+            wire_model_with_api_support("last", pb::ModelProvider::Anthropic, 0),
+        ];
+        let (client, _fake) = models_client(answer(models), false).await;
+        assert_eq!(listed_api_support(&client).await, vec![("first".into(), Some(ApiSupport::Both)), ("last".into(), None)]);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_api_support_warns_once_until_it_decodes_again() {
+        const WARNING: &str = "IAM listed a model with an unknown api_support value; the agent host does not serve it";
+        let listed = |value: i32| answer(vec![wire_model_with_api_support("newer", pb::ModelProvider::Openai, value)]);
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        let warnings = || logs.text().matches(WARNING).count();
+        let (client, fake) = models_client(listed(99), false).await;
+
+        assert_eq!(listed_api_support(&client).await, Vec::new());
+        assert_eq!(listed_api_support(&client).await, Vec::new());
+        assert_eq!(warnings(), 1, "{}", logs.text());
+        assert!(logs.text().contains("newer") && logs.text().contains("99"), "{}", logs.text());
+
+        *fake.answer.lock().unwrap() = listed(pb::ModelApiSupport::ChatCompletions as i32);
+        assert_eq!(listed_api_support(&client).await, vec![("newer".into(), Some(ApiSupport::ChatCompletions))]);
+        *fake.answer.lock().unwrap() = listed(99);
+        assert_eq!(listed_api_support(&client).await, Vec::new());
+        assert_eq!(warnings(), 2, "{}", logs.text());
     }
 
     #[test]

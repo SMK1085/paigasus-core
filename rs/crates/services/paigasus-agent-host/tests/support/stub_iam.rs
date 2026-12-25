@@ -10,6 +10,7 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use paigasus_agent_host::adapters::iam::{AvailableModel, AvailableProvider, CallerCredential, Iam, IamError};
 use paigasus_agent_host::config::GatewayConfig;
+use paigasus_iam_core::model_registry::effective_api_support;
 use paigasus_proto::paigasus::common::v1::ErrorReason;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
 use tonic::{Code, Status};
@@ -97,6 +98,7 @@ pub fn available(name: &str, provider: AvailableProvider) -> AvailableModel {
         provider,
         max_output_tokens: 16_000,
         context_window_tokens: 200_000,
+        api_support: effective_api_support(provider.registry_provider(), None),
     }
 }
 

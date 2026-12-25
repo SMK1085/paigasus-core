@@ -970,7 +970,7 @@ async fn boot(
                 },
             );
             let admin = match &catalog {
-                Some(catalog) => admin.with_catalog(Arc::clone(catalog)),
+                Some(catalog) => admin.with_catalog(catalog.clone()),
                 None => admin,
             };
             // SMA-919: the egress domains of an agent must be inside `[egress].allow_domains`.
@@ -1318,7 +1318,10 @@ fn describe_agent_host_metrics() {
         "Run commits and compaction writes whose COMMIT statement failed, so the outcome is unknown."
     );
     describe_counter!(names::AGENT_HOST_WORKER_RESTARTS_TOTAL, "Restarts of a worker task of the pool.");
-    describe_gauge!(names::AGENT_HOST_WORKER_HOST_FAULT_PAUSED, "1 while the worker pool pauses after host faults in a row, else 0.");
+    describe_gauge!(
+        names::AGENT_HOST_WORKER_HOST_FAULT_PAUSED,
+        "1 while the worker pool pauses after host-wide host faults in a row, else 0."
+    );
     describe_gauge!(
         names::AGENT_HOST_INBOX_LAG_SECONDS,
         "Age in seconds since the oldest due pending event became due (GREATEST(received_at, not_before)), for the agents that this host can take: active, with a served model. The inbox sampler reads it. It is 0 when nothing is due."

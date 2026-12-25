@@ -21,7 +21,7 @@
 #                           # max_connections (default 100).
 # poll_interval_ms = 1000   # the time between two claim polls. Range 100 to 60000
 # max_runs_per_lease = 8    # the most runs that one lease serves. Range 1 to 1000
-# host_fault_pause_after = 3   # host faults in a row before the pool pauses its claims. Range 1 to 100
+# host_fault_pause_after = 3   # host faults in a row before a pause: of all claims, or of one model. Range 1 to 100
 # host_fault_pause_secs = 30   # the first pause. Each next pause is double, up to 600. Range 1 to 600
 
 # [run]
@@ -33,8 +33,10 @@
 # max_delay_secs = 1800     # the cap of the delay. Range 1 to 86400, and at least base_delay_secs
 
 # The gateway is optional. A host that runs agents needs [gateway] and [iam].
-# The agent host calls Claude only through the gateway route POST /v1/messages.
-# The gateway needs [messages] enabled = true, an [upstream.anthropic] section and streaming on.
+# The agent host calls a model only through the gateway: an anthropic model on POST /v1/messages,
+# an openai or openai_compatible model on POST /v1/chat/completions. The gateway needs streaming on.
+# Only for agents on anthropic models, it also needs [messages] enabled = true.
+# [upstream.anthropic] is optional: without it, the gateway uses the defaults.
 # The key needs the gateway_user role and the scope of one organization. The host serves only the
 # agents of that organization. The boot logs an error for each active agent of another organization.
 # [gateway]

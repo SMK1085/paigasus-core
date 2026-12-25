@@ -204,6 +204,64 @@ test('after an error the focus goes to the wrong field or to the message, and th
   await expect(page.locator('#create-agent-message')).not.toContainText('has this name');
 });
 
+// The focus moves while the transition of the create can still be pending. A disabled control takes no
+// focus, so only the mounted form shows this.
+for (const [what, refusal] of [
+  ['a model that supports only the Responses API', () => agentsError(Code.FailedPrecondition, 'model-api-unsupported')],
+  ['an invalid model', () => agentsError(Code.InvalidArgument, 'invalid-agent-field', 'refused', { field: 'model' })],
+] as const) {
+  test(`after ${what} the focus goes to the Model field`, async ({ page, harness }) => {
+    harness.useWorld({
+      agents: {
+        createAgent: () => {
+          throw refusal();
+        },
+      },
+    });
+    await signIn(page, harness, NEW_PATH);
+    await page.getByLabel('Name').fill('Refused');
+    await page.getByLabel('Instructions').fill('Answer.');
+    await createButton(page).click();
+    const model = page.getByLabel('Model');
+    await expect(model).toHaveAttribute('aria-invalid', 'true');
+    // The button is enabled again only when the action has ended.
+    await expect(createButton(page)).toBeEnabled();
+    await expect(model).toBeFocused();
+  });
+}
+
+test('the model cannot change while a create runs, so a late refusal is about the shown model', async ({ page, harness }) => {
+  const held = gate();
+  harness.useWorld({
+    agents: {
+      createAgent: async () => {
+        await held.wait();
+        throw agentsError(Code.FailedPrecondition, 'model-api-unsupported');
+      },
+    },
+  });
+  await signIn(page, harness, NEW_PATH);
+  await page.getByLabel('Name').fill('Refused');
+  await page.getByLabel('Instructions').fill('Answer.');
+  const model = page.getByLabel('Model');
+  const sent = await model.inputValue();
+  const other = await model.locator('option').nth(1).getAttribute('value');
+  if (other === null || other === sent) throw new Error('the test needs a second model');
+  await createButton(page).click();
+  await held.arrived;
+  await expect(model).toHaveAttribute('aria-disabled', 'true');
+  // Playwright waits while a control has aria-disabled, also with `force`. A person can still change
+  // the select, so the test changes it in the page.
+  await model.evaluate((select: HTMLSelectElement, value) => {
+    select.value = value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  }, other);
+  await expect(model).toHaveValue(sent);
+  held.release();
+  await expect(model).toHaveAttribute('aria-invalid', 'true');
+  await expect(model).toHaveValue(sent);
+});
+
 test('the timer tools are a set: a broken set gives an error at Tools, and a complete set creates the agent', async ({ page, harness }) => {
   harness.useWorld({ agents: { getAgentOptions: () => ({ ...AGENT_OPTIONS, tools: ['memory', 'schedule_follow_up', 'create_schedule', 'list_timers', 'cancel_timer'] }) } });
   await signIn(page, harness, NEW_PATH);

@@ -353,7 +353,7 @@ async fn with_org_a() -> (Gateway, MockOpenAi, OrgA) {
     let mock = MockOpenAi::spawn_json(axum::http::StatusCode::OK, "{}").await;
     let gw = Gateway::start().await;
     let a = org_a(&mock.base_url);
-    gw.iam.set_routes(ORG_A, a.routes.response.clone());
+    gw.iam.set_routes(ORG_A, a.routes.clone());
     (gw, mock, a)
 }
 
@@ -371,7 +371,7 @@ async fn two_orgs_each_send_their_own_key_run() -> Blobs {
         let cred = r.credential(OwnerScope::Org, Some(&mock.base_url), key);
         // The same model name in both orgs.
         r.model(OwnerScope::Org, "gpt-4o-mini", "gpt-4o-mini", cred);
-        gw.iam.set_routes(org, r.response);
+        gw.iam.set_routes(org, r);
     }
     for token in [TOK_ORG_A, TOK_ORG_B, TOK_ORG_A] {
         let (status, v) = gw.chat(token, &body("gpt-4o-mini")).await;
@@ -457,9 +457,9 @@ async fn a_team_key_cannot_call_an_org_model_until_it_is_granted_run() -> Blobs 
     let (status, v) = gw.chat(TOK_TEAM, &body("org-model")).await;
     assert_eq!((status, code(&v)), (StatusCode::NOT_FOUND, Some("model-not-configured")), "{v}");
     assert_eq!(mock.request_count(), 0, "an ungranted model makes no upstream call");
-    let model = a.routes.response.models.iter().find(|m| m.name == "org-model").expect("org-model").id.clone();
-    a.routes.grant(Uuid::parse_str(&model).unwrap(), team_prn(ORG_A, TEAM));
-    gw.iam.set_routes(ORG_A, a.routes.response.clone());
+    let model = a.routes.set.models.iter().find(|m| m.name == "org-model").expect("org-model").id;
+    a.routes.grant(model, team_prn(ORG_A, TEAM));
+    gw.iam.set_routes(ORG_A, a.routes.clone());
     gw.flush();
     let (status, v) = gw.chat(TOK_TEAM, &body("org-model")).await;
     assert_eq!(status, StatusCode::OK, "{v}");
@@ -559,7 +559,7 @@ fn the_env_var_key_is_set_and_never_sent_run() -> Blobs {
             // No base URL: the operator client of `upstream.openai`.
             let cred = r.credential(OwnerScope::Org, None, SK_A);
             r.model(OwnerScope::Org, "org-model", "org-model", cred);
-            gw.iam.set_routes(ORG_A, r.response);
+            gw.iam.set_routes(ORG_A, r);
             let (status, v) = gw.chat(TOK_ORG_A, &body("org-model")).await;
             assert_eq!(status, StatusCode::OK, "{v}");
             // An unconfigured model does not fall back to the env key either.
@@ -595,7 +595,7 @@ async fn a_key_change_and_a_flush_send_the_new_key_run() -> Blobs {
     // IAM replaces the secret (a new generation). Before the flush the cached route still holds the
     // old generation, so the old key is sent: the flush is what makes the change visible.
     a.routes.replace_secret(a.cred_org, SK_ROTATED);
-    gw.iam.set_routes(ORG_A, a.routes.response.clone());
+    gw.iam.set_routes(ORG_A, a.routes.clone());
     let (status, _) = gw.chat(TOK_ORG_A, &body("org-model")).await;
     assert_eq!(status, StatusCode::OK);
     gw.flush();
@@ -649,21 +649,21 @@ async fn a_private_base_url_is_refused_without_a_private_target_run() -> Blobs {
     let (port, seen) = counting_listener().await;
     let gw = Gateway::start().await;
     // The control: org A has the private target, so the same name reaches the listener.
-    gw.iam.set_routes(ORG_A, one_route(ORG_A, &format!("http://llm.test:{port}"), SK_A).response);
+    gw.iam.set_routes(ORG_A, one_route(ORG_A, &format!("http://llm.test:{port}"), SK_A));
     let (status, v) = gw.chat(TOK_ORG_A, &body("org-model")).await;
     assert_eq!(status, StatusCode::OK, "the control reaches the listener: {v}");
     assert_eq!(seen.load(Ordering::SeqCst), 1);
     // Org C has no private target. `https` to a name that resolves to loopback: the resolver of the
     // guard refuses the address, so no connection opens (without the guard, one would open and the
     // TLS handshake would fail).
-    gw.iam.set_routes(ORG_C, one_route(ORG_C, &format!("https://llm.test:{port}"), SK_C).response);
+    gw.iam.set_routes(ORG_C, one_route(ORG_C, &format!("https://llm.test:{port}"), SK_C));
     let (status, v) = gw.chat(TOK_ORG_C, &body("org-model")).await;
     // The gateway answers a refused address as it answers any connect failure (502
     // `upstream-unavailable`). The connection count is what shows that the guard refused.
     assert_eq!((status, code(&v)), (StatusCode::BAD_GATEWAY, Some("upstream-unavailable")), "{v}");
     assert_eq!(seen.load(Ordering::SeqCst), 1, "the guard opened no connection to the private address");
     // A loopback IP literal: refused before any client is chosen.
-    gw.iam.set_routes(ORG_C, one_route(ORG_C, &format!("https://127.0.0.1:{port}"), SK_C).response);
+    gw.iam.set_routes(ORG_C, one_route(ORG_C, &format!("https://127.0.0.1:{port}"), SK_C));
     gw.flush();
     let (status, v) = gw.chat(TOK_ORG_C, &body("org-model")).await;
     assert_eq!((status, code(&v)), (StatusCode::SERVICE_UNAVAILABLE, Some("model-credential-unavailable")), "{v}");
@@ -680,11 +680,11 @@ async fn a_private_base_url_is_refused_without_a_private_target() {
 async fn an_http_base_url_to_a_public_host_is_refused_run() -> Blobs {
     let (port, seen) = counting_listener().await;
     let gw = Gateway::start().await;
-    gw.iam.set_routes(ORG_C, one_route(ORG_C, &format!("http://public.test:{port}"), SK_C).response);
+    gw.iam.set_routes(ORG_C, one_route(ORG_C, &format!("http://public.test:{port}"), SK_C));
     let (status, v) = gw.chat(TOK_ORG_C, &body("org-model")).await;
     assert_eq!((status, code(&v)), (StatusCode::SERVICE_UNAVAILABLE, Some("model-credential-unavailable")), "{v}");
     // The same scheme refusal for a name that resolves to the listener: no connection.
-    gw.iam.set_routes(ORG_C, one_route(ORG_C, &format!("http://llm.test:{port}"), SK_C).response);
+    gw.iam.set_routes(ORG_C, one_route(ORG_C, &format!("http://llm.test:{port}"), SK_C));
     gw.flush();
     let (status, v) = gw.chat(TOK_ORG_C, &body("org-model")).await;
     assert_eq!((status, code(&v)), (StatusCode::SERVICE_UNAVAILABLE, Some("model-credential-unavailable")), "{v}");
@@ -705,7 +705,7 @@ async fn the_vendor_model_is_rewritten_run() -> Blobs {
     let mut r = RoutesBuilder::new(ORG_A);
     let cred = r.credential(OwnerScope::Org, Some(&mock.base_url), SK_A);
     r.model(OwnerScope::Org, "fast", "gpt-4o-2024-08-06", cred);
-    gw.iam.set_routes(ORG_A, r.response);
+    gw.iam.set_routes(ORG_A, r);
     let sent = r#"{"messages":[{"role":"user","content":"say \"model\": fast"}],  "model" : "fast","stream":false}"#;
     let (status, v) = gw.chat(TOK_ORG_A, sent).await;
     assert_eq!(status, StatusCode::OK, "{v}");
@@ -756,7 +756,7 @@ async fn a_secret_sealed_by_iam_opens_in_the_gateway_run() -> Blobs {
     let blob = paigasus_model_seal::seal(&pk, &fields.aad(), SK_IAM_SEALED).expect("seal");
     r.credential_raw(cred, OwnerScope::Team(TEAM), ModelProvider::OpenAiCompatible, Some(&mock.base_url), 4, Some(blob));
     r.model(OwnerScope::Team(TEAM), "compat", "compat", cred);
-    gw.iam.set_routes(ORG_A, r.response);
+    gw.iam.set_routes(ORG_A, r);
     let (status, v) = gw.chat(TOK_TEAM, &body("compat")).await;
     assert_eq!(status, StatusCode::OK, "{v}");
     assert_eq!(auths(&mock), vec![bearer(SK_IAM_SEALED)]);
@@ -782,7 +782,7 @@ async fn a_blob_that_does_not_open_is_503_run() -> Blobs {
     r.credential_raw(wrong_aad, OwnerScope::Org, ModelProvider::OpenAi, Some(&mock.base_url), 1, Some(blob));
     r.model(OwnerScope::Org, "wrong-key", "wrong-key", wrong_key);
     r.model(OwnerScope::Org, "wrong-aad", "wrong-aad", wrong_aad);
-    gw.iam.set_routes(ORG_A, r.response);
+    gw.iam.set_routes(ORG_A, r);
     for name in ["wrong-key", "wrong-aad"] {
         let (status, v) = gw.chat(TOK_ORG_A, &body(name)).await;
         assert_eq!((status, code(&v)), (StatusCode::SERVICE_UNAVAILABLE, Some("model-credential-unavailable")), "{name}: {v}");

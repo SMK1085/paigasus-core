@@ -164,6 +164,12 @@ A denied call counts in the history. The gateway keeps the event of a blocked ca
 `denied`. So a rule such as `count_within(...) >= N` or a `sum_within` counts the blocked calls too.
 A client that retries a blocked call raises its own count each time.
 
+Where history rules are on, a session-scoped history rule does not count across MCP `2026-07-28`
+requests. Each modern request has its own random history session, so a call and its retry fall into
+two history sessions. SMA-1025 tracks a fix. With `modern_enabled = false`, the gateway refuses the
+modern era (section 10), and an `auto` client uses the legacy era. There, `Mcp-Session-Id` keys the history session, where the
+server issues one.
+
 A call whose arguments are free text, or whose value has the wrong type, makes a dependent slot
 missing. The same is true for arguments that the gateway cannot parse. This lasts for up to 24
 hours, in the histories of that call. A missing slot fails closed. Only the session, the principal
@@ -1695,7 +1701,7 @@ cidrs = ["10.20.0.0/16", "fd00:20::/32"]
 | `enabled` | `false` | `GATEWAY_MCP__ENABLED` | Mounts the MCP routes. |
 | `max_request_bytes` | `1048576` | `GATEWAY_MCP__MAX_REQUEST_BYTES` | The cap of one client request body. |
 | `connect_timeout_ms` | `5000` | `GATEWAY_MCP__CONNECT_TIMEOUT_MS` | The time limit to open a connection to a server. |
-| `json_timeout_ms` | `60000` | `GATEWAY_MCP__JSON_TIMEOUT_MS` | The total time of a JSON answer, and of an SSE answer to `initialize` or to an export request. |
+| `json_timeout_ms` | `60000` | `GATEWAY_MCP__JSON_TIMEOUT_MS` | The total time of a JSON answer, and of an SSE answer to `initialize`, to `server/discover` or to an export request. |
 | `sse_idle_timeout_ms` | `60000` | `GATEWAY_MCP__SSE_IDLE_TIMEOUT_MS` | The longest time between two events of an SSE answer. |
 | `sse_max_stream_secs` | `3600` | `GATEWAY_MCP__SSE_MAX_STREAM_SECS` | The longest time of one SSE stream. This is a hard bound: the gateway ends a stream at this time, also when events still arrive. A tool result that arrives just before this time still goes through the screen. The answer can then reach the client after this time, by up to the detector timeout. |
 | `max_response_bytes` | `4194304` | `GATEWAY_MCP__MAX_RESPONSE_BYTES` | The cap of a JSON answer. It applies while the gateway reads the body. |
@@ -1705,14 +1711,16 @@ cidrs = ["10.20.0.0/16", "fd00:20::/32"]
 | `export_max_pages` | `20` | `GATEWAY_MCP__EXPORT_MAX_PAGES` | The page cap of the export route. |
 | `export_max_bytes` | `4194304` | `GATEWAY_MCP__EXPORT_MAX_BYTES` | The byte cap of the export route. |
 | `extra_ca_bundle_path` | absent | `GATEWAY_MCP__EXTRA_CA_BUNDLE_PATH` | A PEM bundle that is ADDED to the platform trust store. It does not replace it. Use it for in-cluster `https` servers with a private CA. |
+| `modern_enabled` | `true` | `GATEWAY_MCP__MODERN_ENABLED` | Turns on MCP `2026-07-28`. See "MCP `2026-07-28`" below. |
+| `list_ttl_max_ms` | `60000` | `GATEWAY_MCP__LIST_TTL_MAX_MS` | The highest `ttlMs` of a modern `tools/list` and `server/discover` answer. The range is `0` to `86400000`. |
 | `[[mcp.private_target]]` | none | none (TOML only) | The private address ranges of one organization. |
 
-Every number must be at least 1. `extra_ca_bundle_path` must not be empty and must not have
-leading or trailing white space. An organization can have only one `[[mcp.private_target]]`
-entry. Put all of its CIDRs in that entry. Each CIDR must have no host bit set, for example
-`10.20.0.0/16`. The gateway checks the `[mcp]` table also when `enabled = false`, so a wrong CIDR
-stops the boot at once. The environment provider cannot express an array of tables, so
-`private_target` is TOML only.
+Every number must be at least 1, except `list_ttl_max_ms`. `extra_ca_bundle_path` must not be empty
+and must not have leading or trailing white space. An organization can have only one
+`[[mcp.private_target]]` entry. Put all of its CIDRs in that entry. Each CIDR must have no host bit
+set, for example `10.20.0.0/16`. The gateway checks the `[mcp]` table also when `enabled = false`,
+so a wrong CIDR stops the boot at once. The environment provider cannot express an array of tables,
+so `private_target` is TOML only.
 
 The `extra_ca_bundle_path` knob has the ADD semantics of the other `extra_` knobs. Anything in the
 bundle becomes an unconstrained trust anchor, so put roots only in it. See the CA knob list in
@@ -1793,7 +1801,8 @@ shows the target through `redact_url`, with the path removed.
 - `gateway_mcp_streams_open` counts the open JSON requests and the SSE streams.
 - **SSE.** The gateway reads SSE event by event and applies the allowlist to each message. It
   answers a server `ping` itself. It accepts at most 32 server requests on one stream, and then it
-  ends the stream.
+  ends the stream. These two rules apply to the legacy era. On a modern stream, any server request
+  ends the call as a malformed result.
 - **Authentication cost.** Each HTTP request costs 2 to 3 IAM RPCs, and one tool call takes about
   three MCP requests. Watch `gateway_iam_calls_total` after you turn on MCP.
 
@@ -1801,8 +1810,20 @@ shows the target through `redact_url`, with the path removed.
 
 `GET /mcp/{label}/tools` needs `ManageToolCatalog`. The gateway refuses an API key with a team or
 project scope itself, with 403 `insufficient-permissions`. Reason: IAM does not apply the scope of
-an API key. The gateway opens its own session with the server and reads every `tools/list`
-page. It sends `DELETE` for the session at the end, also after a failure.
+an API key.
+
+With `modern_enabled = true`, the gateway first sends the first `tools/list` page as a
+`2026-07-28` request, with no session. If the answer is a valid list, it reads the other pages the
+same way. A failure after the first page fails the export. On any other first answer, the gateway
+runs the legacy sequence below. A slow or silent first request adds up to `json_timeout_ms` before
+that sequence starts. This limit is the same for a JSON answer and for an SSE answer.
+
+In the legacy sequence, the gateway opens its own session with the server and reads every
+`tools/list` page. It sends `DELETE` for the session at the end, also after a failure.
+
+In the table below, the `initialize` row applies only to the legacy sequence. The page and byte
+limits apply to both reads. The status rows also apply to both reads. In the `2026-07-28` read,
+they apply only after the first page.
 
 | Server answer | To the client |
 |---|---|
@@ -1822,7 +1843,7 @@ server label, a tool name, an organization or a principal.
 
 | Metric | Labels | Use |
 |---|---|---|
-| `gateway_mcp_messages_total` | `direction`, `class`, `outcome` | Every classified message. |
+| `gateway_mcp_messages_total` | `era`, `direction`, `class`, `outcome` | Every classified message. |
 | `gateway_mcp_upstream_duration_seconds` | `outcome` | The time to the response headers of one upstream request. `outcome` is `ok`, `address`, `redirect`, `status`, `connect` or `timeout`. A cap applies to the body read after the sample, so no sample has the outcome `cap`. A request that the gateway cancels before the headers records no sample. |
 | `gateway_mcp_upstream_refusals_total` | `reason` | `address`, `redirect`, `cap` or `status`. A connect failure and a time limit count only in the duration histogram. |
 | `gateway_mcp_tools_hidden_total` | `mode`, `reason` | Hidden tools, by `policy` or `invalid_name`. |
@@ -1848,15 +1869,45 @@ measures the value. The test
 `rs/crates/services/paigasus-gateway/tests/mcp_credential.rs` checks this for every upstream path.
 It also checks the logs at `TRACE`, the metrics, the decision events and the history.
 
-### MCP `2026-07-28` (a follow-up)
+### MCP `2026-07-28`
 
-The gateway supports `2025-06-18` and `2025-11-25` only. MCP `2026-07-28` changes the protocol
-model. It has no sessions and no `initialize`. It adds `server/discover` and the `Mcp-Method` and
-`Mcp-Name` headers. It uses results with several round trips, it has no SSE resume, and it
-renumbers the errors. It is not compatible with the phase 1 design, so its support is a follow-up
-issue. Until then, a client of that version that sends its own request first gets 400 with the
-gateway envelope. The MCP clients then fall back to `initialize` with `2025-11-25`. When a client
-sends `initialize` with `2026-07-28`, the gateway lowers the version to `2025-11-25`.
+The gateway supports `2025-06-18`, `2025-11-25` and `2026-07-28` (SMA-934). The design is in
+`docs/superpowers/specs/2026-12-23-sma-934-mcp-2026-07-28-design.md`. The tenant side is in section
+7 of the tenant guide. The gateway does not translate between the legacy era and the modern era.
+The client and the server must use the same era.
+
+**The switch.** `modern_enabled` is `true` by default. With `false`, each `2026-07-28` request gets
+the answer that it got before SMA-934: 400 `mcp-protocol-unsupported`. The export then uses only
+the legacy sequence. To change the value, set `GATEWAY_MCP__MODERN_ENABLED` or the TOML key, and
+restart the gateway. You do not need a new build.
+
+**When to turn it off.** An `auto` client used to fall back to `initialize` for every server. Now
+its first request goes to the server. A legacy server can answer that request with 401, 403, a 3xx,
+a 202 or a 5xx. These answers do not show an era. The gateway passes a 202 with no body, and it
+gives its usual error for the others. The client then does not fall back, and a setup that worked
+before stops. Turn off `modern_enabled` in that case.
+
+**A legacy server.** A legacy server can also answer with 400, 404 or 405 and no modern error. A
+`server/discover` answer without `2026-07-28` also shows a legacy server. The client then gets 400
+with the gateway envelope and the reason `mcp-protocol-unsupported`, not `-32022`. An `auto` client
+of the TypeScript SDK or of rmcp falls back on this answer.
+
+**`list_ttl_max_ms`.** The gateway sets `cacheScope` to `"private"` and limits `ttlMs` to this
+value. The value limits how long a client can show a tool that a new policy hides. `0` tells the
+client not to cache.
+
+**Metrics.** `gateway_mcp_messages_total` has the label `era` with the values `legacy` and
+`modern`. SMA-934 adds these values:
+
+- the class `discover` for `server/discover`;
+- the class `modern_refused` for a method outside the modern list, a body that is not one request,
+  or a later unknown version. A refused `server/discover`, `tools/list` or `tools/call` keeps its
+  class and has the outcome `refused`;
+- the class `server_request_on_modern_stream` for a server request on a modern stream;
+- the outcome `legacy_upstream` for the 400 answer to a modern request on a legacy server.
+
+A `legacy_upstream` answer is not `upstream_unavailable`. So it does not make
+`GatewayMcpUpstreamUnavailableHigh` fire.
 
 ## 15. Tool grants (SMA-917)
 

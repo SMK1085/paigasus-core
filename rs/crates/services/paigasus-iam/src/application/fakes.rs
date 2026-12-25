@@ -12,7 +12,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use paigasus_iam_core::agent_policy::{AgentPolicyRepository, AgentPolicyVersion};
 use paigasus_iam_core::model_registry::{
-    CredentialRow, GrantFilter, GrantRow, GrantedModelRow, Grantee, ModelRegistryRepository, ModelRow, OwnerScope, RecordState, RouteCredential, RouteGrant, RouteModel, RouteSet,
+    CallerScope, CredentialRow, GrantFilter, GrantRow, GrantedModelRow, Grantee, ModelRegistryRepository, ModelRow, ModelView, OwnerScope, RecordState, RouteCredential, RouteGrant, RouteModel,
+    RouteSet, SealedBlobs,
 };
 use paigasus_iam_core::tool_policy::{
     CompileOutcome, CompileRequest, CompiledOutput, CompilerFailure, HeldStatus, HeldVersion, McpServer, McpServerRepository, PolicyCompiler, RecompileLock, RecompileLockGuard, StoredOptIn,
@@ -3313,13 +3314,22 @@ impl ModelRegistryRepository for InMemoryModelRegistry {
     }
 
     async fn models_in(&self, _tx: &dyn Transaction, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelRow>, RepositoryError> {
-        self.models(org, owner).await
-    }
-
-    async fn models(&self, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelRow>, RepositoryError> {
         let mut rows: Vec<ModelRow> = self.state.lock().unwrap().models.iter().filter(|m| m.org == org && m.owner == owner).cloned().collect();
         rows.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(rows)
+    }
+
+    async fn models(&self, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelView>, RepositoryError> {
+        // As the join of the Postgres adapter: a model with no credential is not in the list.
+        let st = self.state.lock().unwrap();
+        let mut views: Vec<ModelView> = st
+            .models
+            .iter()
+            .filter(|m| m.org == org && m.owner == owner)
+            .filter_map(|m| st.credentials.iter().find(|c| c.id == m.credential_id).map(|c| ModelView { row: m.clone(), provider: c.provider }))
+            .collect();
+        views.sort_by(|a, b| a.row.name.cmp(&b.row.name));
+        Ok(views)
     }
 
     async fn models_using_credential_in(&self, _tx: &dyn Transaction, credential_id: Uuid) -> Result<Vec<String>, RepositoryError> {
@@ -3430,61 +3440,98 @@ impl ModelRegistryRepository for InMemoryModelRegistry {
 
     async fn route_set(&self, org: Uuid) -> Result<(RouteSet, HashMap<Uuid, Vec<u8>>), RepositoryError> {
         let st = self.state.lock().unwrap();
-        let credentials: Vec<RouteCredential> = st
-            .credentials
-            .iter()
-            .filter(|c| c.org == org)
-            .map(|c| RouteCredential {
-                id: c.id,
-                owner: c.owner,
-                provider: c.provider,
-                base_url: c.base_url.clone(),
-                state: c.state,
-                generation: c.generation,
-            })
-            .collect();
-        let blobs: HashMap<Uuid, Vec<u8>> = st
-            .credentials
-            .iter()
-            .filter(|c| c.org == org && c.state == RecordState::Active)
-            .filter_map(|c| c.sealed.clone().map(|b| (c.id, b)))
-            .collect();
-        let models: Vec<RouteModel> = st
+        let rows = || st.credentials.iter().filter(|c| c.org == org);
+        Ok((
+            RouteSet {
+                org,
+                credentials: rows().map(route_credential).collect(),
+                models: st.models.iter().filter(|m| m.org == org).map(route_model).collect(),
+                grants: st.grants.iter().filter(|g| g.org == org).map(route_grant).collect(),
+                project_teams: st.project_teams.clone(),
+            },
+            route_blobs(rows()),
+        ))
+    }
+
+    async fn scope_route_set(&self, org: Uuid, caller: CallerScope, blobs: SealedBlobs) -> Result<(RouteSet, HashMap<Uuid, Vec<u8>>), RepositoryError> {
+        let st = self.state.lock().unwrap();
+        let (grantee, own, parent) = match caller {
+            CallerScope::Org => (None, OwnerScope::Org, None),
+            CallerScope::Team(t) => (Some(Grantee::Team(t)), OwnerScope::Team(t), None),
+            CallerScope::Project(p) => (Some(Grantee::Project(p)), OwnerScope::Project(p), st.project_teams.get(&p).map(|t| (p, *t))),
+        };
+        let to_caller: Vec<&GrantRow> = st.grants.iter().filter(|g| g.org == org && Some(g.grantee) == grantee).collect();
+        let inherited = |owner: OwnerScope| owner == OwnerScope::Org || parent.is_some_and(|(_, t)| owner == OwnerScope::Team(t));
+        let mut models: Vec<RouteModel> = st
             .models
             .iter()
-            .filter(|m| m.org == org)
-            .map(|m| RouteModel {
-                id: m.id,
-                owner: m.owner,
-                name: m.name.clone(),
-                vendor_model: m.vendor_model.clone(),
-                credential_id: m.credential_id,
-                state: m.state,
-                max_output_tokens: m.max_output_tokens,
-                context_window_tokens: m.context_window_tokens,
-                prices: m.prices.clone(),
-                created_at: m.created_at,
-            })
+            .filter(|m| m.org == org && (m.owner == own || (inherited(m.owner) && to_caller.iter().any(|g| g.model_id == m.id))))
+            .map(route_model)
             .collect();
-        let grants: Vec<RouteGrant> = st
-            .grants
-            .iter()
-            .filter(|g| g.org == org)
-            .map(|g| RouteGrant {
-                model_id: g.model_id,
-                grantee: g.grantee,
-            })
-            .collect();
+        models.sort_by(|a, b| (&a.name, a.id).cmp(&(&b.name, b.id)));
+        let grants = to_caller.into_iter().filter(|g| models.iter().any(|m| m.id == g.model_id)).map(route_grant).collect();
+        let used = || st.credentials.iter().filter(|c| c.org == org && models.iter().any(|m| m.credential_id == c.id));
+        let sealed = match blobs {
+            SealedBlobs::Include => route_blobs(used()),
+            SealedBlobs::Omit => HashMap::new(),
+        };
+        let mut credentials: Vec<RouteCredential> = used().map(route_credential).collect();
+        credentials.sort_by_key(|c| c.id);
         Ok((
             RouteSet {
                 org,
                 credentials,
                 models,
                 grants,
-                project_teams: st.project_teams.clone(),
+                project_teams: parent.into_iter().collect(),
             },
-            blobs,
+            sealed,
         ))
+    }
+
+    async fn route_credential(&self, org: Uuid, owner: OwnerScope, id: Uuid) -> Result<Option<(RouteCredential, Option<Vec<u8>>)>, RepositoryError> {
+        let st = self.state.lock().unwrap();
+        let row = st.credentials.iter().find(|c| c.org == org && c.owner == owner && c.id == id);
+        Ok(row.map(|c| (route_credential(c), route_blobs(std::iter::once(c)).remove(&c.id))))
+    }
+}
+
+fn route_credential(c: &CredentialRow) -> RouteCredential {
+    RouteCredential {
+        id: c.id,
+        owner: c.owner,
+        provider: c.provider,
+        base_url: c.base_url.clone(),
+        state: c.state,
+        generation: c.generation,
+    }
+}
+
+/// The blob of each active credential that has one.
+fn route_blobs<'a>(rows: impl Iterator<Item = &'a CredentialRow>) -> HashMap<Uuid, Vec<u8>> {
+    rows.filter(|c| c.state == RecordState::Active).filter_map(|c| c.sealed.clone().map(|b| (c.id, b))).collect()
+}
+
+fn route_model(m: &ModelRow) -> RouteModel {
+    RouteModel {
+        id: m.id,
+        owner: m.owner,
+        name: m.name.clone(),
+        vendor_model: m.vendor_model.clone(),
+        credential_id: m.credential_id,
+        state: m.state,
+        max_output_tokens: m.max_output_tokens,
+        context_window_tokens: m.context_window_tokens,
+        prices: m.prices.clone(),
+        api_support: m.api_support,
+        created_at: m.created_at,
+    }
+}
+
+fn route_grant(g: &GrantRow) -> RouteGrant {
+    RouteGrant {
+        model_id: g.model_id,
+        grantee: g.grantee,
     }
 }
 

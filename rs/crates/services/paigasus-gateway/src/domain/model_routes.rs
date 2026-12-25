@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The model route source port (SMA-986): the records of one organization that the gateway needs
-//! to route a model name to a vendor key, and the sealed vendor secrets that go with them.
+//! The model route source port (SMA-986): the routes that one caller scope needs to route a model
+//! name to a vendor key, and the sealed vendor secrets that go with them.
 //!
 //! A sealed blob is opaque here. It is never logged and never shown in a `Debug` output (A1).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::sync::Arc;
 
 use async_trait::async_trait;
-use paigasus_iam_core::model_registry::{CallerScope, RouteSet};
+use paigasus_iam_core::model_registry::{CallerScope, OwnerScope, RouteCredential, RouteModel};
 use paigasus_kernel::Prn;
 use uuid::Uuid;
 
@@ -37,15 +38,64 @@ impl fmt::Debug for SealedSecret {
     }
 }
 
-/// The routes of one organization. `sealed` holds a blob for each active credential only, keyed by
-/// the credential id.
+/// One caller scope: the org, and the level in it that the caller is at. It is the key of the
+/// route cache, of the opened vendor keys and of the request to IAM.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ScopeKey {
+    pub org: Uuid,
+    pub caller: CallerScope,
+}
+
+impl ScopeKey {
+    /// The scope PRN of the request to IAM.
+    #[must_use]
+    pub fn prn(&self) -> String {
+        let org = self.org.hyphenated();
+        match self.caller {
+            CallerScope::Org => format!("prn:pgs:iam:::organization/{org}"),
+            CallerScope::Team(t) => format!("prn:pgs:iam::{org}:team/{}", t.hyphenated()),
+            CallerScope::Project(p) => format!("prn:pgs:iam::{org}:project/{}", p.hyphenated()),
+        }
+    }
+
+    /// The level of the scope as the owner of a record.
+    #[must_use]
+    pub fn owner(&self) -> OwnerScope {
+        match self.caller {
+            CallerScope::Org => OwnerScope::Org,
+            CallerScope::Team(t) => OwnerScope::Team(t),
+            CallerScope::Project(p) => OwnerScope::Project(p),
+        }
+    }
+
+    /// The scope inside its org, for a log line: `org`, `team/<id>` or `project/<id>`.
+    #[must_use]
+    pub fn label(&self) -> String {
+        match self.caller {
+            CallerScope::Org => "org".to_owned(),
+            CallerScope::Team(t) => format!("team/{}", t.hyphenated()),
+            CallerScope::Project(p) => format!("project/{}", p.hyphenated()),
+        }
+    }
+}
+
+/// A model with its credential, as IAM resolved them for the scope. A disabled model stays in the
+/// set: it shadows a lower level (C23). Many models can share one credential.
 #[derive(Clone, Debug)]
-pub struct OrgRoutes {
-    pub set: RouteSet,
+pub struct ResolvedRoute {
+    pub model: RouteModel,
+    pub credential: Arc<RouteCredential>,
+}
+
+/// The routes of one caller scope: the models by name, and the sealed blob of each credential that
+/// IAM sent one for, keyed by the credential id.
+#[derive(Clone, Debug, Default)]
+pub struct ScopeRoutes {
+    pub models: BTreeMap<String, ResolvedRoute>,
     pub sealed: HashMap<Uuid, SealedSecret>,
 }
 
-/// Why the routes of an organization could not be read.
+/// Why the routes of a scope could not be read.
 #[derive(Debug, thiserror::Error)]
 pub enum SourceError {
     /// IAM could not be reached, or it refused or failed the call. The text holds no secret.
@@ -54,29 +104,51 @@ pub enum SourceError {
     /// IAM answered, but the answer has a wrong shape.
     #[error("model route source answer is malformed: {0}")]
     Decode(String),
+    /// IAM does not know the call (gRPC `UNIMPLEMENTED`): IAM is older than the gateway.
+    #[error("model route source does not support the call")]
+    Unsupported,
 }
 
-/// Supplies the model routes of one organization.
+/// Supplies the model routes of one caller scope.
 #[async_trait]
 pub trait ModelRouteSource: Send + Sync {
-    /// All models of the org (disabled ones too), its credentials, its grants and the team of each
-    /// project.
-    async fn routes(&self, org: Uuid) -> Result<OrgRoutes, SourceError>;
+    /// The models that the scope can use, after the grant and shadowing rules of IAM (disabled
+    /// ones too), and the credentials that they use.
+    async fn routes(&self, key: ScopeKey) -> Result<ScopeRoutes, SourceError>;
 }
 
-/// The org and the caller scope that a key scope names. `None` for a Root scope, a PRN of another
-/// service, a PRN that does not parse, and a team or project PRN with no org.
-pub fn caller_scope_of(scope_prn: &str) -> Option<(Uuid, CallerScope)> {
+/// One stored credential, as a read of its owner scope gives it. The `Debug` output shows only the
+/// length of the sealed blob.
+#[derive(Clone, Debug)]
+pub struct StoredCredential {
+    pub credential: RouteCredential,
+    /// `None` when IAM sends no blob, for example for a disabled credential.
+    pub sealed: Option<SealedSecret>,
+}
+
+/// Supplies one stored credential, also one that no model uses, or whose model is shadowed or not
+/// granted. [`ModelRouteSource`] cannot give that: its answer holds only the credentials of the
+/// resolved models.
+#[async_trait]
+pub trait CredentialSource: Send + Sync {
+    /// The credential with this id that the scope itself owns, or `None`.
+    async fn credential(&self, scope: ScopeKey, id: Uuid) -> Result<Option<StoredCredential>, SourceError>;
+}
+
+/// The caller scope that a key scope names. `None` for a Root scope, a PRN of another service, a
+/// PRN that does not parse, and a team or project PRN with no org.
+pub fn caller_scope_of(scope_prn: &str) -> Option<ScopeKey> {
     let prn = Prn::parse(scope_prn).ok()?;
     if prn.service() != IAM_SERVICE {
         return None;
     }
-    match prn.resource_type() {
-        "organization" => Some((prn.resource_id(), CallerScope::Org)),
-        "team" => Some((prn.org()?, CallerScope::Team(prn.resource_id()))),
-        "project" => Some((prn.org()?, CallerScope::Project(prn.resource_id()))),
-        _ => None,
-    }
+    let (org, caller) = match prn.resource_type() {
+        "organization" => (prn.resource_id(), CallerScope::Org),
+        "team" => (prn.org()?, CallerScope::Team(prn.resource_id())),
+        "project" => (prn.org()?, CallerScope::Project(prn.resource_id())),
+        _ => return None,
+    };
+    Some(ScopeKey { org, caller })
 }
 
 #[cfg(test)]
@@ -93,9 +165,17 @@ mod tests {
 
     #[test]
     fn caller_scope_of_an_org_team_and_project() {
-        assert_eq!(caller_scope_of(&format!("prn:pgs:iam:::organization/{ORG}")), Some((u(ORG), CallerScope::Org)));
-        assert_eq!(caller_scope_of(&format!("prn:pgs:iam::{ORG}:team/{TEAM}")), Some((u(ORG), CallerScope::Team(u(TEAM)))));
-        assert_eq!(caller_scope_of(&format!("prn:pgs:iam::{ORG}:project/{PROJECT}")), Some((u(ORG), CallerScope::Project(u(PROJECT)))));
+        let cases = [
+            (format!("prn:pgs:iam:::organization/{ORG}"), CallerScope::Org, "org".to_owned()),
+            (format!("prn:pgs:iam::{ORG}:team/{TEAM}"), CallerScope::Team(u(TEAM)), format!("team/{TEAM}")),
+            (format!("prn:pgs:iam::{ORG}:project/{PROJECT}"), CallerScope::Project(u(PROJECT)), format!("project/{PROJECT}")),
+        ];
+        for (prn, caller, label) in cases {
+            let key = ScopeKey { org: u(ORG), caller };
+            assert_eq!(caller_scope_of(&prn), Some(key), "{prn}");
+            assert_eq!(key.prn(), prn);
+            assert_eq!(key.label(), label);
+        }
     }
 
     #[test]

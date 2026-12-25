@@ -17,7 +17,9 @@ use paigasus_gateway::application::model_routes::{FanOut, ModelRouteCache, Model
 use paigasus_gateway::application::tool_policy::Invalidate;
 use paigasus_gateway::config::GatewayConfig;
 use paigasus_gateway::domain::limits::SystemClock;
+use paigasus_gateway::domain::model_routes::ScopeKey;
 use paigasus_gateway::runtime::build_policy_events;
+use paigasus_iam_core::model_registry::CallerScope;
 use support::model_iam::FakeModelIam;
 use testcontainers_modules::nats::{Nats, NatsServerCmd};
 use testcontainers_modules::testcontainers::{ContainerAsync, ImageExt};
@@ -25,7 +27,10 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 const BUDGET: Duration = Duration::from_secs(10);
-const ORG: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000a1);
+const KEY: ScopeKey = ScopeKey {
+    org: Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000a1),
+    caller: CallerScope::Org,
+};
 
 async fn start_nats() -> Option<(ContainerAsync<Nats>, String)> {
     let cmd = NatsServerCmd::default().with_jetstream();
@@ -65,12 +70,12 @@ fn cache(iam: &FakeModelIam, dir: &tempfile::TempDir) -> Arc<ModelRouteCache> {
     ModelRouteCache::new(source, ModelRouteSettings::default(), Arc::new(SystemClock), Arc::new(NoopObserver))
 }
 
-/// Read the org until the source was called `want` times in all. A flush reaches the cache after the
+/// Read the scope until the source was called `want` times in all. A flush reaches the cache after the
 /// publish, so the lookup is repeated; each lookup that finds a fresh entry makes no call.
 async fn lookups_reach(cache: &ModelRouteCache, iam: &FakeModelIam, want: usize, what: &str) {
     let deadline = tokio::time::Instant::now() + BUDGET;
     loop {
-        cache.org(ORG).await.expect("the fake serves");
+        cache.scope(KEY).await.expect("the fake serves");
         if iam.call_count() >= want {
             return;
         }
@@ -108,9 +113,9 @@ async fn settle(cache: &ModelRouteCache, iam: &FakeModelIam, count: &Invalidatio
         assert!(tokio::time::Instant::now() < deadline, "the connect did not flush the cache");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    cache.org(ORG).await.expect("the load after the connect flush");
+    cache.scope(KEY).await.expect("the load after the connect flush");
     let base = iam.call_count();
-    cache.org(ORG).await.expect("a fresh entry");
+    cache.scope(KEY).await.expect("a fresh entry");
     assert_eq!(iam.call_count(), base, "a lookup of a fresh entry makes no call");
     assert_eq!(count.0.load(Ordering::SeqCst), 1, "only the connect flushed the cache");
     base

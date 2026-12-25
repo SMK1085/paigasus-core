@@ -10,8 +10,14 @@
 // the decimal text of the person. Before a submit, the form refuses a price with a comma and a token
 // limit that is not a whole number. IAM checks all other rules.
 //
-// The fields are uncontrolled, and the submit handler stops the default submit, so React does not
-// reset the form after an error.
+// The "Supported API" select is in the form only for an OpenAI-family key (SMA-1030). IAM refuses a
+// set value for any other key. For such a key, an edit of a model that has a value sends
+// `unspecified` in a hidden input, and IAM clears the stored value. Without this, the value stays
+// hidden in IAM and comes back if the provider of the key changes. A model with no value sends no
+// field.
+//
+// The text fields are uncontrolled, and the submit handler stops the default submit, so React does
+// not reset the form after an error. The two selects are controlled.
 //
 // DURING A SAVE the text fields are read only and the select is disabled, because a later edit would
 // be lost. The submit handler reads FormData before the select is disabled.
@@ -21,12 +27,12 @@ import { useId, useState, type ReactElement } from 'react';
 import { Field, Input, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
 import { ErrorReason } from '@paigasus/sdk/errors/types';
 import { MODELS_COPY } from '../(console)/models/copy';
-import { PROVIDER_LABEL, type KeyRow, type ModelRowView, type WriteFailure } from '../(console)/models/view';
+import { API_SUPPORT_LABEL, PROVIDER_LABEL, type ApiSupportName, type KeyRow, type ModelRowView, type WriteFailure } from '../(console)/models/view';
 import { formMessage } from './error-copy';
 import { FormError } from './form-error';
 import { fieldOf, messageOf } from './panel-action';
 
-type InputName = 'name' | 'credentialId' | 'vendorModel' | 'maxOutputTokens' | 'contextWindowTokens' | 'priceInput' | 'priceOutput' | 'priceCacheRead' | 'priceCacheWrite';
+type InputName = 'name' | 'credentialId' | 'vendorModel' | 'maxOutputTokens' | 'contextWindowTokens' | 'priceInput' | 'priceOutput' | 'priceCacheRead' | 'priceCacheWrite' | 'apiSupport';
 
 /** `metadata.field` of IAM, and the input of the form that it names. */
 const FIELDS: Readonly<Record<string, InputName>> = {
@@ -39,7 +45,11 @@ const FIELDS: Readonly<Record<string, InputName>> = {
   'prices.output': 'priceOutput',
   'prices.cache_read': 'priceCacheRead',
   'prices.cache_write': 'priceCacheWrite',
+  api_support: 'apiSupport',
 };
+
+/** The options of the "Supported API" select, in this order. */
+const API_SUPPORTS: readonly ApiSupportName[] = ['chat_completions', 'responses', 'both'];
 
 const TOKENS = ['maxOutputTokens', 'contextWindowTokens'] as const;
 
@@ -98,8 +108,12 @@ export function ModelForm({ scopePrn, target, keys, busy, failure, onSubmit, onT
   const [local, setLocal] = useState<FieldErrors>({});
   // Controlled, so the choice survives a new key list. A key that is not in the list gives no choice.
   const [credentialId, setCredentialId] = useState(target?.keyId ?? '');
+  // Controlled, because a key that is not of the OpenAI family removes the select from the form.
+  const [apiSupport, setApiSupport] = useState<ApiSupportName>(target?.apiSupport ?? 'both');
   const title = target === null ? MODELS_COPY.addModel : `${MODELS_COPY.editModel} "${target.name}"`;
   const at = fieldOf(failure, FIELDS);
+  const provider = keys.find((key) => key.id === credentialId)?.provider;
+  const openaiFamily = provider === 'openai' || provider === 'openai-compatible';
 
   const errorAt = (name: InputName): { readonly error?: string } => {
     const own = local[name];
@@ -146,6 +160,28 @@ export function ModelForm({ scopePrn, target, keys, busy, failure, onSubmit, onT
           ))}
         </select>
       </Field>
+      {openaiFamily ? (
+        <Field label={MODELS_COPY.apiSupportLabel} htmlFor={`${id}-api-support`} description={MODELS_COPY.apiSupportHelp} {...errorAt('apiSupport')}>
+          <select
+            name="apiSupport"
+            disabled={busy}
+            value={apiSupport}
+            onChange={(event) => {
+              // The options are API_SUPPORTS, so the value is one of them.
+              setApiSupport(event.currentTarget.value as ApiSupportName);
+            }}
+            className="border-input rounded-pgs border px-2 py-1 text-sm"
+          >
+            {API_SUPPORTS.map((value) => (
+              <option key={value} value={value}>
+                {API_SUPPORT_LABEL[value]}
+              </option>
+            ))}
+          </select>
+        </Field>
+      ) : provider !== undefined && target !== null && target.apiSupport !== null ? (
+        <input type="hidden" name="apiSupport" value="unspecified" />
+      ) : null}
       <Field label={MODELS_COPY.vendorModelLabel} htmlFor={`${id}-vendor-model`} description={MODELS_COPY.vendorModelHelp} {...errorAt('vendorModel')}>
         <Input name="vendorModel" required autoComplete="off" readOnly={busy} defaultValue={target?.vendorModel ?? ''} />
       </Field>

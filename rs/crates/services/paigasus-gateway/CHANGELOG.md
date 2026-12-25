@@ -8,6 +8,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
+## [Unreleased]
+
+### Changed
+
+- **Deploy IAM first (SMA-1014).** Deploy the IAM release that contains this change before the
+  gateway release that contains this entry. Roll back the gateway first. With an older IAM, each
+  route load fails with the log kind `unsupported`, and model calls get 503. The key test gives 503
+  with the cause `load_unsupported`.
+- The gateway reads the model routes of one caller scope (`GetScopeModelRoutes`), not of the whole
+  organization. The size of one answer has a bound: 41142000 bytes at the `[models]` ceilings of
+  IAM, and about 2 MB at the defaults. The decode limit stays 64 MiB.
+- The gateway makes one load for each active scope every 30 s, and again after a flush. An active
+  scope is a scope that a request read in the last 3600 s.
+- The vendor key test reads one credential (`GetRouteCredential`). The gateway no longer calls
+  `GetModelRoutes`.
+- At most 8 route loads run at the same time, at most 4 of them for the refresh. The target is 300
+  active scopes for each gateway at the default limits.
+- **Behaviour change.** In an IAM outage, a scope that is not in the cache gets 503
+  `model-registry-unavailable`, also when another scope of its organization is in the cache.
+- The log line `the model routes could not be loaded` has the new field `scope` and the new kind
+  `unsupported`. The new warning `a model with no usable credential was left out` names the model
+  id.
+- See `docs/ops/RUNBOOK-model-credentials.md` sections 1.1 and 4.5.
+
 ## [0.7.0] - 2026-12-23
 
 ### Added

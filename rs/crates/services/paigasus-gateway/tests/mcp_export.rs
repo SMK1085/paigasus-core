@@ -18,7 +18,7 @@ use paigasus_gateway::adapters::http::{AppState, router};
 use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError, IamHealth};
 use paigasus_gateway::adapters::mcp::McpClients;
 use paigasus_gateway::application::decision_log::DecisionRecorder;
-use paigasus_gateway::application::mcp::{McpPolicy, McpProxy, McpSettings, StreamCounter};
+use paigasus_gateway::application::mcp::{McpPolicy, McpProxy, McpSettings, ModernSettings, StreamCounter};
 use paigasus_gateway::application::tool_policy::{CacheSettings, CedarDecider, PolicyCache};
 use paigasus_gateway::config::{McpConfig, PrivateTarget};
 use paigasus_gateway::domain::decision_log::{DecisionLog, OsEntropy};
@@ -46,6 +46,7 @@ const PRINCIPAL: &str = "prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000
 const CALLER_KEY: &str = "pgs_sk_caller-key-9c1d";
 const CRED: &str = "Bearer cred-7f3a";
 const NEWEST: &str = "2025-11-25";
+const MODERN: &str = "2026-07-28";
 
 // --- the fakes ---------------------------------------------------------------------------------
 
@@ -148,6 +149,9 @@ struct Opts {
     scope: &'static str,
     max_pages: u32,
     max_bytes: usize,
+    /// `modern_enabled`. Off by default, so the phase 1 tests see only the phase 1 sequence.
+    modern: bool,
+    json_timeout_ms: u64,
 }
 
 impl Default for Opts {
@@ -157,6 +161,8 @@ impl Default for Opts {
             scope: ORG_A_PRN,
             max_pages: 20,
             max_bytes: 4_194_304,
+            modern: false,
+            json_timeout_ms: 5_000,
         }
     }
 }
@@ -179,7 +185,7 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
     let cfg = McpConfig {
         enabled: true,
         connect_timeout_ms: 1_000,
-        json_timeout_ms: 5_000,
+        json_timeout_ms: opts.json_timeout_ms,
         export_max_pages: opts.max_pages,
         export_max_bytes: opts.max_bytes,
         private_target: vec![PrivateTarget {
@@ -217,7 +223,10 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
         load_timeout: Duration::from_secs(2),
         detection: true,
     };
-    let proxy = McpProxy::new(clients, cache, StreamCounter::new(cfg.max_streams_per_org, cfg.max_streams_per_principal), settings, policy);
+    let proxy = McpProxy::new(clients, cache, StreamCounter::new(cfg.max_streams_per_org, cfg.max_streams_per_principal), settings, policy).with_modern(ModernSettings {
+        enabled: opts.modern,
+        ..ModernSettings::default()
+    });
     let app = router(AppState {
         model_routes: support::model_iam::test_routes(),
         secrets: support::model_iam::test_key("sk-real-openai-key"),
@@ -420,6 +429,28 @@ async fn an_upstream_401_gives_the_unauthorized_reason() {
     let sent = export(&h).await;
     assert_eq!(sent.status, StatusCode::BAD_GATEWAY);
     assert_eq!(code(&sent), "mcp-upstream-unauthorized");
+}
+
+/// The headers and the end of the body each come inside `json_timeout_ms`, but the whole answer
+/// does not. A single-answer SSE read ends at the deadline of the request.
+#[tokio::test]
+async fn an_sse_answer_ends_at_the_request_deadline() {
+    let opts = Opts {
+        json_timeout_ms: 2_000,
+        ..Opts::default()
+    };
+    let h = harness(opts, |r: &McpRecorded| {
+        if r.rpc_method().as_deref() == Some("tools/list") {
+            let id = r.json()["id"].clone();
+            let msg = json!({"jsonrpc": "2.0", "id": id, "result": {"tools": [tool("late")]}});
+            return Reply::sse("").delayed(Duration::from_millis(1_400)).then(Duration::from_millis(1_400), format!("data: {msg}\n\n"));
+        }
+        three_pages(r)
+    })
+    .await;
+    let sent = export(&h).await;
+    assert_eq!(sent.status, StatusCode::BAD_GATEWAY, "{}", sent.text());
+    assert_eq!(code(&sent), "mcp-upstream-unavailable");
 }
 
 #[tokio::test]
@@ -668,4 +699,234 @@ async fn the_byte_limit_counts_the_wire_bytes() {
     assert_eq!(export(&h).await.status, StatusCode::BAD_GATEWAY);
     let h = harness(Opts { max_bytes: 4000, ..Opts::default() }, body).await;
     assert_eq!(export(&h).await.status, StatusCode::OK);
+}
+
+// --- the 2026-07-28 probe (SMA-934 § 5.12) -----------------------------------------------------
+
+fn modern_opts() -> Opts {
+    Opts { modern: true, ..Opts::default() }
+}
+
+fn is_modern(r: &McpRecorded) -> bool {
+    r.header("mcp-protocol-version") == Some(MODERN)
+}
+
+fn rpc_result(r: &McpRecorded, result: Value) -> Reply {
+    Reply::json(json!({"jsonrpc": "2.0", "id": r.json()["id"].clone(), "result": result}).to_string())
+}
+
+/// A server with three modern pages. It knows no other method.
+fn modern_only(r: &McpRecorded) -> Reply {
+    if !is_modern(r) || r.rpc_method().as_deref() != Some("tools/list") {
+        return Reply::status(400);
+    }
+    match r.json()["params"]["cursor"].as_str() {
+        None => rpc_result(r, json!({"resultType": "complete", "tools": [tool("search")], "nextCursor": "c2", "ttlMs": 5, "cacheScope": "public"})),
+        // No `resultType` means `complete` (D10).
+        Some("c2") => rpc_result(r, json!({"tools": [tool("read")], "nextCursor": "c3"})),
+        Some(_) => rpc_result(r, json!({"resultType": "complete", "tools": [tool("write")]})),
+    }
+}
+
+fn export_outcomes(snapshotter: &Snapshotter) -> Vec<String> {
+    snapshotter
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .filter(|(k, ..)| k.key().name() == names::GATEWAY_MCP_TOOL_EXPORTS_TOTAL)
+        .flat_map(|(k, ..)| k.key().labels().map(|l| l.value().to_owned()).collect::<Vec<_>>())
+        .collect()
+}
+
+/// The requests of a fallback: the probe, then the phase 1 sequence of `three_pages`.
+const PROBE_THEN_PHASE_1: [&str; 7] = ["tools/list", "initialize", "notifications/initialized", "tools/list", "tools/list", "tools/list", "DELETE"];
+
+#[tokio::test]
+async fn a_modern_only_server_is_exported() {
+    let h = harness(modern_opts(), modern_only).await;
+    let sent = export(&h).await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.text());
+    assert_eq!(sent.json(), json!({"tools": [tool("search"), tool("read"), tool("write")]}));
+    assert_eq!(sequence(&h), ["tools/list", "tools/list", "tools/list"], "no initialize and no DELETE");
+    let recorded = h.mock.recorded();
+    for r in &recorded {
+        assert_eq!(r.header("mcp-protocol-version"), Some(MODERN), "{r:?}");
+        assert_eq!(r.header("mcp-method"), Some("tools/list"), "{r:?}");
+        assert_eq!(r.header("mcp-session-id"), None, "{r:?}");
+        assert_eq!(r.header("mcp-name"), None, "{r:?}");
+        assert_eq!(r.header("authorization"), Some(CRED), "{r:?}");
+        assert_eq!(r.path, "/mcp");
+        let meta = r.json()["params"]["_meta"].clone();
+        assert_eq!(meta["io.modelcontextprotocol/protocolVersion"], MODERN);
+        assert_eq!(meta["io.modelcontextprotocol/clientCapabilities"], json!({}), "no client capabilities");
+        assert_eq!(meta.get("io.modelcontextprotocol/logLevel"), None);
+    }
+    assert_eq!(recorded[0].json()["params"].get("cursor"), None);
+    assert_eq!(recorded[1].json()["params"]["cursor"], "c2");
+    assert_eq!(recorded[2].json()["params"]["cursor"], "c3");
+}
+
+#[tokio::test]
+async fn a_legacy_only_server_gets_the_phase_1_sequence() {
+    let h = harness(modern_opts(), |r: &McpRecorded| if is_modern(r) { Reply::status(400) } else { three_pages(r) }).await;
+    let sent = export(&h).await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.text());
+    assert_eq!(sent.json(), json!({"tools": [tool("search"), tool("bad name"), tool("outside_catalog"), tool("read")]}));
+    assert_eq!(sequence(&h), PROBE_THEN_PHASE_1);
+    for r in &h.mock.recorded()[1..] {
+        assert!(!is_modern(r), "{r:?}");
+        assert_eq!(r.header("mcp-method"), None, "{r:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_401_or_500_probe_falls_back() {
+    for status in [401, 500] {
+        let h = harness(modern_opts(), move |r: &McpRecorded| if is_modern(r) { Reply::status(status) } else { three_pages(r) }).await;
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let sent = export(&h).await;
+        assert_eq!(sent.status, StatusCode::OK, "{status}: {}", sent.text());
+        assert_eq!(sequence(&h), PROBE_THEN_PHASE_1, "{status}");
+        assert_eq!(export_outcomes(&snapshotter), ["ok"], "{status}");
+    }
+}
+
+/// A 200 answer that is not a list with a finished `resultType` is not the modern era.
+#[tokio::test]
+async fn a_200_probe_without_a_valid_list_falls_back() {
+    for body in [
+        json!({"error": {"code": -32601, "message": "no"}}),
+        json!({"result": {"resultType": "input_required", "tools": []}}),
+        json!({"result": {"resultType": "complete"}}),
+        json!({"result": {"tools": "none"}}),
+    ] {
+        let probe = body.clone();
+        let h = harness(modern_opts(), move |r: &McpRecorded| {
+            if is_modern(r) {
+                let mut reply = probe.clone();
+                reply["jsonrpc"] = json!("2.0");
+                reply["id"] = r.json()["id"].clone();
+                return Reply::json(reply.to_string());
+            }
+            three_pages(r)
+        })
+        .await;
+        let sent = export(&h).await;
+        assert_eq!(sent.status, StatusCode::OK, "{body}: {}", sent.text());
+        assert_eq!(sequence(&h), PROBE_THEN_PHASE_1, "{body}");
+    }
+}
+
+/// After a valid first page, a later failure is a failure (P-7).
+#[tokio::test]
+async fn a_failure_after_the_first_modern_page_does_not_fall_back() {
+    let h = harness(modern_opts(), |r: &McpRecorded| {
+        if r.json()["params"]["cursor"].is_string() {
+            return rpc_result(r, json!({"resultType": "input_required", "tools": []}));
+        }
+        modern_only(r)
+    })
+    .await;
+    let sent = export(&h).await;
+    assert_eq!(sent.status, StatusCode::BAD_GATEWAY, "{}", sent.text());
+    assert_eq!(code(&sent), "mcp-upstream-unavailable");
+    assert_eq!(sequence(&h), ["tools/list", "tools/list"]);
+}
+
+/// A first page whose `nextCursor` is not a non-empty string is not a valid modern list (P-7).
+#[tokio::test]
+async fn a_first_modern_page_with_a_bad_cursor_falls_back() {
+    for cursor in [json!(7), json!("")] {
+        let bad = cursor.clone();
+        let h = harness(modern_opts(), move |r: &McpRecorded| {
+            if is_modern(r) {
+                return rpc_result(r, json!({"resultType": "complete", "tools": [tool("modern_only")], "nextCursor": bad.clone()}));
+            }
+            three_pages(r)
+        })
+        .await;
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let sent = export(&h).await;
+        assert_eq!(sent.status, StatusCode::OK, "{cursor}: {}", sent.text());
+        assert_eq!(sent.json(), json!({"tools": [tool("search"), tool("bad name"), tool("outside_catalog"), tool("read")]}), "{cursor}");
+        assert_eq!(sequence(&h), PROBE_THEN_PHASE_1, "{cursor}");
+        assert_eq!(export_outcomes(&snapshotter), ["ok"], "{cursor}");
+    }
+}
+
+/// A bad `nextCursor` on a later modern page is a failure (P-7).
+#[tokio::test]
+async fn a_later_modern_page_with_a_bad_cursor_does_not_fall_back() {
+    for cursor in [json!(7), json!("")] {
+        let bad = cursor.clone();
+        let h = harness(modern_opts(), move |r: &McpRecorded| {
+            if r.json()["params"]["cursor"].is_string() {
+                return rpc_result(r, json!({"tools": [tool("read")], "nextCursor": bad.clone()}));
+            }
+            modern_only(r)
+        })
+        .await;
+        let sent = export(&h).await;
+        assert_eq!(sent.status, StatusCode::BAD_GATEWAY, "{cursor}: {}", sent.text());
+        assert_eq!(code(&sent), "mcp-upstream-unavailable", "{cursor}");
+        assert_eq!(sequence(&h), ["tools/list", "tools/list"], "{cursor}");
+    }
+}
+
+#[tokio::test]
+async fn an_sse_answer_to_the_probe_is_read() {
+    let h = harness(modern_opts(), |r: &McpRecorded| {
+        let msg = json!({"jsonrpc": "2.0", "id": r.json()["id"].clone(), "result": {"tools": [tool("sse_tool")]}});
+        Reply::sse(format!("data: {msg}\n\n"))
+    })
+    .await;
+    let sent = export(&h).await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.text());
+    assert_eq!(sent.json(), json!({"tools": [tool("sse_tool")]}));
+    assert_eq!(sequence(&h), ["tools/list"]);
+}
+
+#[tokio::test]
+async fn modern_disabled_sends_no_probe() {
+    let h = harness(Opts::default(), three_pages).await;
+    assert_eq!(export(&h).await.status, StatusCode::OK);
+    assert_eq!(sequence(&h).first().map(String::as_str), Some("initialize"));
+    assert!(h.mock.recorded().iter().all(|r| !is_modern(r)));
+}
+
+#[tokio::test]
+async fn the_modern_page_limit_still_applies() {
+    // 21 pages: one more than the limit of 20.
+    let h = harness(modern_opts(), |r: &McpRecorded| {
+        let n = r.json()["params"]["cursor"].as_str().map_or(1, |c| c.parse::<u32>().unwrap());
+        let mut result = json!({"tools": [tool(&format!("t{n}"))]});
+        if n < 21 {
+            result["nextCursor"] = json!((n + 1).to_string());
+        }
+        rpc_result(r, result)
+    })
+    .await;
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    let sent = export(&h).await;
+    assert_eq!(sent.status, StatusCode::BAD_GATEWAY, "{}", sent.text());
+    assert_eq!(code(&sent), "mcp-upstream-unavailable");
+    assert_eq!(sequence(&h), vec!["tools/list"; 20]);
+    assert_eq!(export_outcomes(&snapshotter), ["limit"]);
+}
+
+#[tokio::test]
+async fn the_byte_limit_applies_to_modern_pages() {
+    let h = harness(Opts { max_bytes: 400, ..modern_opts() }, modern_only).await;
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    assert_eq!(export(&h).await.status, StatusCode::BAD_GATEWAY);
+    assert!(sequence(&h).iter().all(|m| m == "tools/list"), "no fallback: {:?}", sequence(&h));
+    assert_eq!(export_outcomes(&snapshotter), ["limit"]);
 }

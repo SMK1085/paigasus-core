@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::{Grantee, ModelProvider, OwnerScope, Prices, RecordState, RouteSet, SourceKind};
+use super::{ApiSupport, CallerScope, Grantee, ModelProvider, OwnerScope, Prices, RecordState, RouteCredential, RouteSet, SourceKind, effective_api_support};
 use crate::{RepositoryError, Transaction};
 
 /// A stored credential. `sealed` is the HPKE blob. `Debug` never shows it.
@@ -70,10 +70,27 @@ pub struct ModelRow {
     pub max_output_tokens: u32,
     pub context_window_tokens: u32,
     pub prices: Prices,
+    /// The stored value. [`ModelView::api_support`] gives the value that applies.
+    pub api_support: Option<ApiSupport>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub created_by: String,
     pub updated_by: String,
+}
+
+/// A stored model and the provider of its credential.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ModelView {
+    pub row: ModelRow,
+    pub provider: ModelProvider,
+}
+
+impl ModelView {
+    /// The value that applies to the model. `None` means that the setting does not apply to
+    /// the provider.
+    pub fn api_support(&self) -> Option<ApiSupport> {
+        effective_api_support(self.provider, self.row.api_support)
+    }
 }
 
 /// A stored grant of a model.
@@ -85,6 +102,14 @@ pub struct GrantRow {
     pub grantee: Grantee,
     pub created_at: DateTime<Utc>,
     pub created_by: String,
+}
+
+/// Whether a read returns the sealed blobs of the credentials.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SealedBlobs {
+    Include,
+    /// The read does not load the blobs, and it returns an empty blob map.
+    Omit,
 }
 
 /// What a reader of a grant can know about the model. It holds no key name, base URL or vendor
@@ -127,7 +152,7 @@ pub trait ModelRegistryRepository: Send + Sync {
     async fn delete_credential_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<bool, RepositoryError>;
     /// The models of one owner scope, in every state. It locks the rows.
     async fn models_in(&self, tx: &dyn Transaction, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelRow>, RepositoryError>;
-    async fn models(&self, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelRow>, RepositoryError>;
+    async fn models(&self, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelView>, RepositoryError>;
     /// The names of the models that use one credential.
     async fn models_using_credential_in(&self, tx: &dyn Transaction, credential_id: Uuid) -> Result<Vec<String>, RepositoryError>;
     async fn model_by_id(&self, id: Uuid) -> Result<Option<ModelRow>, RepositoryError>;
@@ -149,4 +174,15 @@ pub trait ModelRegistryRepository: Send + Sync {
     /// credential. A model of any state is in the set, so that a disabled model shadows the
     /// lower levels. A scope that is archived, or has an archived parent, is left out.
     async fn route_set(&self, org: Uuid) -> Result<(RouteSet, HashMap<Uuid, Vec<u8>>), RepositoryError>;
+    /// The part of [`ModelRegistryRepository::route_set`] that `caller` needs, so that
+    /// [`super::resolve`] gives the same result for `caller`. The credentials are only those
+    /// that the models in the set name. A caller scope that does not exist, is archived, has an
+    /// archived parent or is in another organization gives an empty set, not an error.
+    async fn scope_route_set(&self, org: Uuid, caller: CallerScope, blobs: SealedBlobs) -> Result<(RouteSet, HashMap<Uuid, Vec<u8>>), RepositoryError>;
+
+    /// The credential `id` that the scope `owner` of `org` itself owns, with its sealed blob when
+    /// it is active. Models and grants have no effect. `None` for an unknown id, a credential of
+    /// another scope or organization, and a scope that is not live (the archive rules of
+    /// [`Self::scope_route_set`]).
+    async fn route_credential(&self, org: Uuid, owner: OwnerScope, id: Uuid) -> Result<Option<(RouteCredential, Option<Vec<u8>>)>, RepositoryError>;
 }

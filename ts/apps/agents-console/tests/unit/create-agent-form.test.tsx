@@ -74,6 +74,10 @@ describe('CreateAgentView', () => {
   it.each([
     ['name-taken', 'An active agent of this organization has this name.'],
     ['options-changed', 'The options of the host changed. Reload the page.'],
+    [
+      'model-api-unsupported',
+      'The model supports only the Responses API. Agents need a model that supports Chat Completions. Choose another model, or ask an admin to change the supported API of this model.',
+    ],
     ['gateway-org-taken', 'Another organization already uses the models of this host.'],
     ['forbidden', 'You need the role Agent admin on this organization.'],
     ['unknown', 'The agent may exist. Check the list before you try again.'],
@@ -117,6 +121,14 @@ describe('CreateAgentView', () => {
     expect(html).toMatch(new RegExp(`id="${FIELD_IDS.name}"[^>]*aria-invalid="true"`));
     expect(html).toContain(`aria-describedby="${FIELD_IDS.name}-error"`);
     expect(html).toMatch(/role="alert"[^>]*><p class="sr-only">An active agent of this organization has this name\./);
+    expectTypedValues(html);
+  });
+
+  it('links the model-api-unsupported error to the Model field, and announces it', () => {
+    const html = view({ outcome: failure('model-api-unsupported') });
+    expect(html).toMatch(new RegExp(`<select[^>]*id="${FIELD_IDS.model}"[^>]*aria-invalid="true"`));
+    expect(html).toContain(`aria-describedby="${FIELD_IDS.model}-error"`);
+    expect(html).toMatch(/role="alert"[^>]*><p class="sr-only">The model supports only the Responses API\./);
     expectTypedValues(html);
   });
 
@@ -170,6 +182,10 @@ describe('focusTarget', () => {
     expect(focusTarget(null)).toBeNull();
   });
 
+  it('is the Model field for a refused model', () => {
+    expect(focusTarget(failure('model-api-unsupported'))).toBe(FIELD_IDS.model);
+  });
+
   it('is the Name field for a taken name', () => {
     expect(focusTarget(failure('name-taken'))).toBe(FIELD_IDS.name);
   });
@@ -180,6 +196,18 @@ describe('outcomeAfterChange', () => {
     const name = new RegExp(`<input[^>]*id="${FIELD_IDS.name}"[^>]*>`);
     expect(view({ busy: true }).match(name)?.[0]).toContain('readOnly=""');
     expect(view().match(name)?.[0]).not.toContain('readOnly');
+  });
+
+  it('drops the model-api-unsupported error when the user changes the model, and only then', () => {
+    expect(outcomeAfterChange(failure('model-api-unsupported'), { model: 'm2' })).toBeNull();
+    expect(outcomeAfterChange(failure('model-api-unsupported'), { name: 'x' })).toEqual(failure('model-api-unsupported'));
+  });
+
+  it('marks the model as fixed while a create runs, and keeps the select focusable', () => {
+    const model = new RegExp(`<select[^>]*id="${FIELD_IDS.model}"[^>]*>`);
+    expect(view({ busy: true }).match(model)?.[0]).toContain('aria-disabled="true"');
+    expect(view({ busy: true }).match(model)?.[0]).not.toContain('disabled=""');
+    expect(view().match(model)?.[0]).not.toContain('aria-disabled="');
   });
 
   it('drops the name-taken error when the user changes the name, and only then', () => {

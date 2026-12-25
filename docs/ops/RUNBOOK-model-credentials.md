@@ -18,15 +18,60 @@ settings are in `rs/crates/services/paigasus-iam/iam.toml.example`. The Helm val
   They can use the gateway console (section 12) or the `ModelService` API.
 - IAM seals the vendor key to the public key of the gateways (HPKE, X25519). IAM keeps only the
   sealed blob. No IAM response contains the clear key.
-- The gateway reads the model routes of an organization from IAM (`GetModelRoutes`). It opens
-  each blob with its private key, and keeps the open key in memory.
+- The gateway reads the model routes of one caller scope from IAM (`GetScopeModelRoutes`). The
+  caller scope is an organization, a team or a project. The gateway opens each blob with its
+  private key, and keeps the open key in memory.
 - For each call, the gateway finds the model by the `model` name of the request body. It sends the
   call with the base URL and the key of the model credential.
 
-The gateway refreshes the routes of an organization every 30 s. When IAM fails, the gateway uses
-the routes that it has for at most 300 s. It removes the routes of an organization that has no
-call for 3600 s. An IAM event on `iam.policy.>` (for example `iam.policy.models.changed`) removes
-the cached routes at once, when the gateway has `[iam_events.nats]`.
+### 1.1 How the gateway loads the routes
+
+Each gateway loads the routes of each **active scope** one time every 30 s. An active scope is a
+scope that a request read in the last 3600 s. After 3600 s with no request, the gateway removes the
+routes of the scope.
+
+An IAM event on `iam.policy.>` (for example `iam.policy.models.changed`) marks the routes of all
+scopes as old, when the gateway has `[iam_events.nats]`. This event is a flush. The next request or
+the next refresh then loads each scope again.
+
+**IAM outage.** A scope that is in the cache uses its old entry for at most 300 s. A scope that is
+not in the cache gets 503 `model-registry-unavailable`.
+
+**The load limit.** Each gateway runs at most 8 loads at the same time. The refresh uses at most 4
+of them. The other loads wait in a queue. A load has 1000 ms after it starts. A request waits at
+most 1000 ms in total.
+
+**The IAM database pool.** Each load holds one connection of the IAM database pool for its full
+transaction. The pool has the sqlx default of 10 connections, and IAM has no setting for it. After
+a flush, one gateway can use 8 of them. Two gateways can use all of them. Other IAM calls then wait
+for a connection.
+
+**The capacity.** The target is 300 active scopes for each gateway at the default `[models]` limits.
+Above that number, a load after a flush can take more than 1000 ms in total. Then a request uses the
+old entry, if that entry is less than 300 s old. With no usable entry, for example after a restart,
+the request gets 503. A later request tries again.
+
+All organizations share the 8 loads of a gateway. One organization with many active scopes, or with
+scopes at the ceilings, can make the scopes of other organizations wait. Those scopes can then get
+503. You control this with the `[models]` limits of IAM.
+
+**Scopes at the ceilings.** Parallel loads of scopes at the `[models]` ceilings can take more than
+the 1000 ms. The log line then has the kind `timeout`. Delete unused vendor keys and models.
+
+**Repeated flushes.** Each `iam.policy.>` event flushes all scopes. One round of loads of 300 active
+scopes takes about 1 s. When flushes continue for minutes, faster than one round, some scopes can
+get 503 after 300 s. A script that changes many items in IAM can cause this. Spread such a change
+over time.
+
+**503 with no warning.** You see 503 `model-registry-unavailable`, but no warning
+`the model routes could not be loaded` in the same time. This means a full load queue, not an IAM
+outage. Look for a high number of active scopes or for repeated flushes.
+
+**The size of one answer.** One answer holds the routes of at most three owner scopes: the
+organization, one team and one project. The largest answer, for a project caller at the `[models]`
+ceilings, is 41142000 bytes. At the defaults it is about 2 MB. The gateway decodes at most 64 MiB,
+so each answer within the limits fits. The number of teams and projects of an organization does not
+change the size.
 
 ---
 
@@ -95,6 +140,9 @@ When IAM has no public key setting, IAM does not offer the capability `iam.model
 The key test (section 11) then gives 503 `model-registry-unavailable`. The gateway log line has the
 cause `iam_no_model_registry`. To correct this, set the public key of IAM.
 
+An IAM with no public key also refuses the route loads of the gateway. Each model call then gets
+503 when the gateway has no usable entry. The gateway log has the kind `unsupported` (section 8.2).
+
 When the setting is present but IAM cannot use the file, IAM still offers the capability. Then each
 call that seals a vendor key fails with `internal`. These calls are the creation of a vendor key and
 `ReplaceModelCredentialSecret`. A `PutModelCredential` call with no secret does not seal, so this
@@ -118,8 +166,8 @@ public key file of the model credentials`.
 
 The gateway also needs `iam.service_credential_file` at all times. This file holds the gateway
 service credential: an IAM API key with the role `tool_policy_reader`. The gateway sends it on the
-`GetModelRoutes` call and on the policy fetches. It reads the file again on each fetch, so a new
-credential needs no restart.
+`GetScopeModelRoutes` and `GetRouteCredential` calls and on the policy fetches. It reads the file
+again on each fetch, so a new credential needs no restart.
 
 ---
 
@@ -142,9 +190,9 @@ Do the steps in this order (spec § 6).
 > The answer is 404 `model-not-configured`. The gateway has no operator key and no fallback key.
 > Do step 3 for each organization before step 4.
 
-**Deploy IAM before the new gateway.** An old IAM sends the model state 0
-(`MODEL_STATE_UNSPECIFIED`). The new gateway reads this state as a bad answer, and it fails closed
-for every organization.
+**Deploy IAM before the new gateway.** An old IAM does not have the calls that the new gateway
+needs. Each load then fails with the kind `unsupported`, and the gateway fails closed for every
+organization (section 4.5).
 
 ### 4.1 The keys to check before step 4
 
@@ -184,7 +232,8 @@ call. Tell the admins of each key to make models or to ask for a grant.
   remove [[models]] from agent-host.toml`.
 - The agent host needs `[gateway]` and `[iam]`. It reads the models of its gateway key from IAM at
   boot, and then every 30 s.
-- An agent can use only a model with the provider `anthropic`.
+- An agent can use a model with the provider `anthropic`, `openai` or `openai_compatible`. It cannot
+  use a model that supports only the Responses API (section 13).
 
 ### 4.4 Boot and DNS
 
@@ -192,6 +241,149 @@ At boot, the gateway always resolves its dependency hosts (IAM, Redis and NATS).
 refuse these addresses (spec § 5.5 step 9). The gateway tries each name 3 times. When a name does
 not resolve, the boot fails. A deployment whose DNS is late at start restarts until the names
 resolve.
+
+### 4.5 Upgrade to the scope model routes
+
+This upgrade is for a system that already uses the models of the organizations. The new gateway
+calls `GetScopeModelRoutes` and `GetRouteCredential`. IAM adds the migration
+`m0025_model_grant_grantee_idx`, which makes two indexes.
+
+- **Deploy IAM first, then the gateway.**
+- **Roll back the gateway first, then IAM.**
+- An old gateway with a new IAM works, because IAM keeps the deprecated `GetModelRoutes`. That
+  gateway keeps the old size problem: an answer larger than 64 MiB fails.
+
+In the wrong order, a new gateway calls an old IAM:
+
+| Wrong order | Model calls | Key test (section 11) |
+|---|---|---|
+| You deploy the new gateway first. It starts with an empty cache. | Each call gets 503 `model-registry-unavailable` at once. | 503, cause `load_unsupported`. |
+| You roll back IAM first. | A cached scope works for at most 300 s. A scope that is not in the cache gets 503 at once. After 300 s, each call gets 503. | 503, cause `load_unsupported`. |
+
+The gateway log then has the kind `unsupported`. The gateway does not use `GetModelRoutes` in place
+of the new calls.
+
+**The IAM rollback needs one more step.** An older IAM does not start on a database that holds a
+migration that it does not know. The error is `Migration file of version
+'m0025_model_grant_grantee_idx' is missing`. Do these steps:
+
+1. Roll back the gateway.
+2. Stop all IAM pods.
+3. Run this SQL on the IAM database:
+
+   ```sql
+   BEGIN;
+   DROP INDEX IF EXISTS model_grant_team_idx;
+   DROP INDEX IF EXISTS model_grant_project_idx;
+   DELETE FROM seaql_migrations WHERE version = 'm0025_model_grant_grantee_idx';
+   COMMIT;
+   ```
+
+4. Start the old IAM.
+
+**The Helm chart.** The chart `charts/paigasus` deploys IAM. It does not deploy the gateway backend
+(it refuses `zones.gateway.backend.deploy=true`). So a `helm upgrade` or a `helm rollback` of the
+chart does not change the gateway. Change the gateway in the deployment that runs it.
+
+For the upgrade, run `helm upgrade` for IAM first. Wait until the new IAM pod is ready. Then deploy
+the new gateway. The gateway readiness check does not protect this order. It checks only the IAM
+health service, and an old IAM also answers `SERVING`.
+
+Do not use `helm rollback` to go back to an IAM without this migration. The old IAM does not start.
+The chart runs one IAM replica with `maxSurge: 0`, so no IAM pod stays in service. Do these steps:
+
+1. Set the image tag of the gateway back, in the deployment that runs the gateway.
+2. Find the IAM Deployment. Its name ends in `-iam-backend`, for example
+   `<release>-paigasus-iam-backend`. A long release name makes the first part shorter.
+
+   ```bash
+   kubectl -n <namespace> get deployments
+   ```
+
+3. Stop IAM, and wait until the pod is gone:
+
+   ```bash
+   kubectl -n <namespace> scale deployment/<iam-deployment> --replicas=0
+   kubectl -n <namespace> wait --for=delete pod --timeout=120s \
+     -l app.kubernetes.io/name=iam-backend,app.kubernetes.io/instance=<release>
+   ```
+
+4. Run the SQL above on the IAM database.
+5. Deploy the old IAM tag, and set the replica count to 1. `<chart>` is the chart that the release
+   uses now. If it comes from a chart repository, add `--version <chart-version>`. Without it, Helm
+   takes the latest chart. `helm list -n <namespace>` shows the version. If `<chart>` is a local
+   directory, use the revision of the repository that you deployed.
+
+   ```bash
+   helm upgrade <release> <chart> -n <namespace> --reuse-values \
+     --set zones.iam.backend.image.tag=<old-iam-tag>
+   kubectl -n <namespace> scale deployment/<iam-deployment> --replicas=1
+   ```
+
+   If `helm upgrade` reports a conflict on `.spec.replicas`, run it again with `--force-conflicts`.
+
+   The old tag stays in the values of the release. A later `helm upgrade --reuse-values` keeps the
+   old IAM. At the next upgrade, set `zones.iam.backend.image.tag` to the new version.
+
+**You already ran `helm rollback`.** The old IAM pod does not start. Set the gateway back (step 1).
+Then run the SQL above. The old IAM starts at its next restart.
+
+### 4.6 Roll back IAM over m0026
+
+IAM adds the migration `m0026_model_api_support`. It adds the column `model.api_support`. An older
+IAM does not start on a database that holds this migration. The error is `Migration file of version
+'m0026_model_api_support' is missing`.
+
+**At the upgrade**, deploy IAM first, then the gateway. An older gateway does not read
+`api_support`. So a `chat_completions` or `responses` value is not enforced until every gateway
+runs the new version.
+
+**You lose the stored `api_support` values.** After the next upgrade, an administrator must set
+them again.
+
+**The rollback removes the route restriction.** The gateway then reads each OpenAI-family model as
+`both`. A request to `/v1/responses` for a model that was `chat_completions` can reach the
+upstream. A request to `/v1/chat/completions` for a model that was `responses` can also reach the
+upstream. The gateway does not answer `model-api-unsupported` for these requests.
+
+The gateway needs no rollback for this migration. A new gateway on an old IAM reads each
+OpenAI-family model as `both`. Do these steps:
+
+1. Stop all IAM pods.
+2. Record the stored values. Run this query on the IAM database, and keep the result:
+
+   ```sql
+   SELECT id, api_support FROM model WHERE api_support IS NOT NULL;
+   ```
+
+3. Run this SQL on the IAM database:
+
+   ```sql
+   BEGIN;
+   ALTER TABLE model DROP COLUMN IF EXISTS api_support;
+   DELETE FROM seaql_migrations WHERE version = 'm0026_model_api_support';
+   COMMIT;
+   ```
+
+4. Start the old IAM.
+
+Do not delete only the `seaql_migrations` row and keep the column. The next upgrade then fails,
+because the migration adds a column that exists.
+
+With the Helm chart, do not use `helm rollback`. Do steps 2 to 5 of "The Helm chart" in section
+4.5, and use the query and the SQL of this section at step 4.
+
+If you already ran `helm rollback`, a new IAM pod can still run and accept writes. Do steps 2 and 3
+of "The Helm chart" in section 4.5 first. Step 3 stops IAM and waits until the pod is gone. Run the
+query and then the SQL of this section. Then set the replica count to 1:
+
+```bash
+kubectl -n <namespace> scale deployment/<iam-deployment> --replicas=1
+```
+
+If the old IAM is also older than `m0025_model_grant_grantee_idx`, do section 4.5 too. Roll back
+the gateway first. Then run the SQL of this section and the SQL of section 4.5 while IAM is
+stopped.
 
 ---
 
@@ -287,9 +479,10 @@ client was refused` with the org, the credential id, the provider and the reason
 | `model-scope-invalid` | 403 | The key scope is root or another service. A root key cannot call a model. | Use an org, team or project key. |
 | `model-not-configured` | 404 | The caller has no model with this name, or the model is disabled. The message names the model. | Make the model, enable it, or ask for a grant. Check the name in `GET /v1/models`. |
 | `model-protocol-mismatch` | 400 | The provider of the model does not fit the endpoint. `/v1/messages` and `/v1/messages/count_tokens` need `anthropic`. `/v1/chat/completions` and `/v1/responses` need `openai` or `openai_compatible`. | Call the endpoint of the model's provider. |
+| `model-api-unsupported` | 400 | The model does not support this endpoint. Its `api_support` setting is `chat_completions` or `responses`. The message names the route that the model supports. A disabled vendor key is reported first (403). | Call the route that the message names, or change `api_support` of the model. |
 | `model-credential-disabled` | 403 | The vendor key of the model is disabled. The key test (section 11) also sends this code. | Enable the key in IAM. |
 | `model-credential-unavailable` | 503 | The gateway cannot use the vendor key: the blob does not open, IAM sent no blob, or the address rules refuse the base URL. | Read the gateway log (section 8.2). Check the key ids, the AAD and the private targets. |
-| `model-registry-unavailable` | 503 | IAM does not answer, and the gateway has no routes of the organization that are younger than 300 s. Also from the agent host. The key test (section 11) sends it when the test cannot load the key from IAM. | Check IAM, the gateway service credential and the network to IAM. |
+| `model-registry-unavailable` | 503 | The gateway cannot load the routes, and it has no routes of the caller scope that are younger than 300 s. IAM does not answer, or the load queue is full (section 1.1). Also from the agent host. The key test (section 11) sends it when the test cannot load the key from IAM. | Check IAM, the gateway service credential and the network to IAM. |
 | `model-credential-test-not-found` | 404 | The key test did not find the `credential_id` in the scope. | Take the `id` from the key list of that scope. |
 | `model-credential-test-caller-unsupported` | 403 or 401 | 403: the caller of the key test used an API key. 401: the caller used the `DPoP` scheme. | Use the `Bearer` sign-in token of a person. |
 
@@ -297,7 +490,8 @@ client was refused` with the org, the credential id, the provider and the reason
 
 | Code | gRPC / HTTP | Cause | Action |
 |---|---|---|---|
-| `model-provider-unsupported` | InvalidArgument / 400 | `CreateAgent` or `UpdateAgent` names a model whose provider is not `anthropic`. | Use a model with the provider `anthropic`. |
+| `model-api-unsupported` | InvalidArgument / 400 | `CreateAgent` or `UpdateAgent` names a model that supports only the Responses API. Agents use Chat Completions. The metadata names the `model` and its `api_support`. | Use another model, or set `api_support` to `chat_completions` or `both`. |
+| `model-provider-unsupported` | InvalidArgument / 400 | The host does not support the provider of the model. It supports `anthropic`, `openai` and `openai_compatible`. The code stays for a later provider. | Use a model of a supported provider. |
 | `model-registry-unavailable` | Unavailable / 503 | The agent host cannot read its models from IAM. | Check IAM and the `[gateway]` key of the agent host. |
 
 ---
@@ -321,7 +515,8 @@ The values of `outcome`:
 - `disabled`: the model is disabled (404 `model-not-configured`), or its vendor key is disabled
   (403 `model-credential-disabled`).
 - `protocol_mismatch`: the provider does not fit the endpoint.
-- `registry_unavailable`: the gateway could not read the routes of the organization.
+- `api_unsupported`: the model does not support this OpenAI route (400 `model-api-unsupported`).
+- `registry_unavailable`: the gateway could not read the routes of the caller scope.
 
 The values of `reason`:
 
@@ -359,18 +554,15 @@ vendor key or a blob.
 | `model credential keys loaded` | `key_ids` | Boot: the key ids of `private_key_files`. |
 | `the gateway ignores this variable; vendor keys come from IAM` | `var` | Boot: a removed key variable is set. |
 | `the gateway ignores this setting of gateway.toml; vendor keys come from IAM` | `setting` | Boot: a removed key setting is in `gateway.toml`. |
-| `the model routes could not be loaded` | `org`, `kind` (`unavailable`, `decode`, `timeout`) | IAM did not answer, the answer was not valid, or the call took too long. |
+| `the model routes could not be loaded` | `org`, `scope` (`org`, `team/<id>` or `project/<id>`), `kind` (`unavailable`, `decode`, `timeout`, `unsupported`) | IAM did not answer, the answer was not valid, the call took too long, or IAM does not have the call. |
+| `a model with no usable credential was left out` | `org`, `scope`, `model_id` | IAM sent a model with no credential that the gateway can use. The other models stay. |
+| `the model has an unknown api_support value; the gateway does not route it` | `org`, `scope`, `model_id`, `model` (the name), `value` (the wire number) | IAM is newer than the gateway. Only that model gets 404. Deploy the new gateway. |
 | `the model credential could not be resolved` | `org`, `credential_id`, `reason` | The blob did not open (`unknown_key_id`, `aad_mismatch`, `format`, `internal`), IAM sent no blob (`missing`), or the gateway has no key resolver (`no_resolver`). |
 | `the model client was refused` | `org`, `credential_id`, `provider`, `reason` (`scheme`, `address`, `provider_off`) | The gateway made no client for a model call. For `scheme` and `address`, see section 6. |
 | `model credential test finished` | See section 11.5. | The end of one key test. |
 
-A `decode` kind after an upgrade can mean that IAM is older than the gateway (section 4).
-
-An `unavailable` kind for one organization only can mean that its `GetModelRoutes` answer is
-larger than 64 MiB, the decode limit of the gateway. IAM sends all vendor keys, models and grants
-of the organization in one message. At the `[models]` ceilings, one owner scope encodes to about
-35 MB. The ceilings count for each scope, so an organization with many scopes can go over the
-limit. Then delete unused vendor keys, models or grants. SMA-1014 tracks an org-wide bound.
+An `unsupported` kind means that IAM does not have the call, or does not offer it. IAM is older
+than the gateway (section 4.5), or IAM has no public key (section 3.1).
 
 ---
 
@@ -394,8 +586,15 @@ A person with `ReadModels` at a scope can read these items of the scope:
 - the metadata of the vendor keys (name, provider, base URL and last 4 characters),
 - the grants.
 
-No IAM response contains a clear key. The model routes (`GetModelRoutes`) hold the sealed key of
-each active vendor key.
+No IAM response contains a clear key. The calls `GetScopeModelRoutes`, `GetRouteCredential` and
+the deprecated `GetModelRoutes` need the action `ReadModelRoutes` on the organization. These callers
+have it:
+
+- each principal with the role `tool_policy_reader`, for example the service account of a gateway,
+- a platform administrator (`platform_admin`), because that role permits every action.
+
+A custom Cedar policy can also give the action to a caller. The answers hold a vendor key only as a
+sealed blob. Only a holder of the private key of a gateway can open it.
 
 The role `org_member` has `ReadModels`. So an organization member can read the models and the key
 metadata of the organization. The member can also read them for each team and each project of the
@@ -434,8 +633,9 @@ key hint. So a member of a grantee can see that a granted model is disabled.
 The gateway can test a stored vendor key. It opens the key one time and sends one model list request
 (`GET /v1/models`) to the server of the key. It reads only the status of the answer.
 
-The gateway reads the key from IAM at the time of the test. It does not use its route cache. A gateway
-that has this route reports the capability `gateway.credential.test`.
+The gateway reads the key from IAM at the time of the test (`GetRouteCredential`). It does not use
+its route cache. The load limit of section 1.1 does not apply to this read. The largest answer is
+10457 bytes. A gateway that has this route reports the capability `gateway.credential.test`.
 
 ### 11.1 Who can test
 
@@ -563,6 +763,7 @@ The values of `cause`:
 | `load_unavailable` | `model-registry-unavailable` | IAM did not answer. |
 | `load_decode` | `model-registry-unavailable` | The gateway could not read the answer of IAM. |
 | `load_timeout` | `model-registry-unavailable` | The load took more than 5 s. |
+| `load_unsupported` | `model-registry-unavailable` | IAM does not have `GetRouteCredential`. Upgrade IAM (section 4.5). |
 | `key_absent` | `model-registry-unavailable` | The key was not in the loaded data. A person changed it at the same time. |
 | `lower_generation` | `model-registry-unavailable` | The loaded key is older than the listed key. Test again. |
 | `no_sealed_key` | `model-registry-unavailable` | IAM sent no sealed key for an active key. |
@@ -642,7 +843,7 @@ restore right of that level still sees the list of keys.
 
 Obey these rules:
 
-- A call uses the model name. Agents can use only Anthropic models.
+- A call uses the model name. Agents cannot use a model that supports only the Responses API.
 - **A grant to a team does not include the projects of that team.** Give each project its own
   grant.
 - A team or a project gets no organization model without a grant.
@@ -656,8 +857,8 @@ Obey these rules:
   After a refused delete, the console also shows the names of those models.
 - A delete of a model also removes its grants.
 
-A gateway refreshes its routes every 30 s, or at once with `[iam_events.nats]`. When IAM fails,
-it can use old routes for 300 s (section 1).
+A gateway refreshes its routes every 30 s. With `[iam_events.nats]`, a change applies at the next
+request. When IAM fails, the gateway can use old routes for 300 s (section 1.1).
 
 **Two administrators who change the same model at the same time overwrite each other.** The last
 write wins, and IAM does not warn. "Edit", "Disable" and "Enable" send all fields of the model.
@@ -701,8 +902,65 @@ The console cannot do these tasks:
 - Rotate the gateway key (section 5).
 - Permit a private address or plain `http` for a base URL (section 6).
 - Set the operator base URLs and the extra CA bundle of `[upstream.*]`.
-- Set `[messages] enabled = true`. The gateway needs it for Anthropic keys.
+- Set `[messages] enabled = true`. The gateway needs it for Anthropic keys and for agents on
+  `anthropic` models.
 - Change the limits of section 7.1, for example `models.max_models`.
 
 An administrator gives the roles of section 12.2 in IAM, not on the Models tab. A person also needs
 `gateway_user` to call a model.
+
+---
+
+## 13. Agents on OpenAI-family models
+
+The agent host calls an `anthropic` model on `/v1/messages`. It calls an `openai` or
+`openai_compatible` model on `/v1/chat/completions`. Only agents on `anthropic` models need
+`[messages] enabled = true`. The `prompt_cache` setting of an agent has no effect on an
+OpenAI-family model. OpenAI caches a long prefix automatically.
+
+### 13.1 The `api_support` setting
+
+- Agents use only Chat Completions. A model set to `RESPONSES` cannot serve an agent.
+- Set `CHAT_COMPLETIONS` for a vendor with no Responses API. API clients then get a clear 400.
+- Set `RESPONSES` for a model that needs Responses for tool calls (for example GPT-6).
+- A compatible vendor must return usage on a stream. Without usage, compaction cannot trigger.
+- `PutModel` keeps the stored `api_support` when the field is absent.
+
+### 13.2 Stop the agents on one model
+
+There is no kill switch for agents. Do one of these:
+
+- Move the agents to another model (`UpdateAgent`).
+- For an OpenAI-family model, set `api_support` to `RESPONSES`. The events of these agents then
+  wait. API clients on `/v1/chat/completions` then get 400 `model-api-unsupported`. API clients on
+  `/v1/responses` continue to work. That route needs `[responses] enabled = true`.
+
+  **With the default gateway config, this step also stops all API clients of the model.** The
+  default is `[responses] enabled = false`, so the gateway has no `/v1/responses` route.
+
+The agent host reads the models every 30 s. In this time, a run can still call the model. The
+gateway can then answer 400 `model-api-unsupported`, and the run fails as `deterministic`. The inbox
+alerts do not count the waiting events. See `AgentHostInboxOldestPendingAge` in
+`docs/ops/RUNBOOK-agent-host.md`.
+
+This setting is not the same as a pause after host faults. A gateway 403 or 404 pauses only the
+runs of that model (`agent_host_worker_models_paused`).
+
+### 13.3 Change the model of an agent to another provider
+
+The thread continues. A tool-call id of one vendor (for example `toolu_…`) goes unchanged to the
+other vendor. A vendor that needs a fixed id format (for example Mistral models on vLLM) can refuse
+it.
+
+### 13.4 `strict` tool schemas
+
+The agent host sends `strict: true` for every tool on `/v1/chat/completions`. OpenAI applies it.
+The notes below come from the documentation of each vendor, read on 2026-12-24. **They are not
+measured.** Test one tool call on your server before you give the model to an agent.
+
+| Server | What its documentation says | Measured |
+|---|---|---|
+| vLLM | It supports `strict` on Chat Completions. With `tool_choice` `auto`, a tool with `strict: true` gets its argument schema enforced when the selected tool parser supports structural tags. The server needs `--enable-auto-tool-choice` and `--tool-call-parser`. `VLLM_ENFORCE_STRICT_TOOL_CALLING=false` turns off this enforcement. The `hf` parser **rejects** a request with strict tools, so an agent cannot use a server with that parser. Source: <https://docs.vllm.ai/en/latest/features/tool_calling/> | not measured |
+| Ollama | The OpenAI compatibility page lists `tools` as supported. It says nothing about `strict`. Source: <https://docs.ollama.com/api/openai-compatibility> | not measured |
+| llama.cpp | `llama-server` supports OpenAI-style function calling with `--jinja`. Its function calling page and server README say nothing about `strict` on a tool. Sources: <https://github.com/ggml-org/llama.cpp/blob/master/docs/function-calling.md> and <https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md> | not measured |
+

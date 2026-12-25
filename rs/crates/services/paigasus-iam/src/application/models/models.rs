@@ -16,7 +16,7 @@
 //!
 //! **Names.** A model name is case-sensitive: only the exact name updates a model.
 
-use paigasus_iam_core::model_registry::{Decimal, ModelRow, Prices, RecordState, parse_price, validate_model_name, validate_token_limits, validate_vendor_model};
+use paigasus_iam_core::model_registry::{ApiSupport, Decimal, ModelProvider, ModelRow, ModelView, Prices, RecordState, parse_price, validate_model_name, validate_token_limits, validate_vendor_model};
 use paigasus_iam_core::{Action, Clock, IdGenerator};
 use paigasus_kernel::Prn;
 use serde_json::json;
@@ -35,6 +35,18 @@ pub struct PriceInput {
     pub cache_write: Option<String>,
 }
 
+/// The `api_support` of a model write (D13).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ApiSupportInput {
+    /// The request has no value. An update keeps the stored value, a create stores none.
+    #[default]
+    Absent,
+    /// Store no value.
+    Unset,
+    /// Store this value. An `anthropic` credential refuses it.
+    Set(ApiSupport),
+}
+
 /// The fields of a model write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelInput {
@@ -45,6 +57,7 @@ pub struct ModelInput {
     pub max_output_tokens: u32,
     pub context_window_tokens: u32,
     pub prices: PriceInput,
+    pub api_support: ApiSupportInput,
 }
 
 fn parse_one(raw: Option<&str>, field: &'static str) -> Result<Option<Decimal>, TenancyError> {
@@ -70,6 +83,7 @@ fn audit_detail(row: &ModelRow) -> serde_json::Value {
         "credential_id": row.credential_id,
         "max_output_tokens": row.max_output_tokens,
         "context_window_tokens": row.context_window_tokens,
+        "api_support": row.api_support.map(ApiSupport::as_str),
         "prices": {
             "input": price(&row.prices.input),
             "output": price(&row.prices.output),
@@ -92,8 +106,9 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
     /// Makes a model, or updates the model with the same exact name. Authorized as `ManageModels`
     /// at `scope`. The credential must exist in the organization (`model-credential-not-found`)
     /// and have the same owner scope (`model-credential-scope-mismatch`). A new name when the
-    /// scope holds `max_models` models is `model-limit-exceeded`.
-    pub async fn put_model(&self, actor: &Prn, scope: &Prn, input: ModelInput) -> Result<PutOutcome<ModelRow>, TenancyError> {
+    /// scope holds `max_models` models is `model-limit-exceeded`. A set `api_support` with an
+    /// `anthropic` credential is `model-field-invalid`.
+    pub async fn put_model(&self, actor: &Prn, scope: &Prn, input: ModelInput) -> Result<PutOutcome<ModelView>, TenancyError> {
         let owner = self.owner_of(actor, scope, Action::ManageModels, "PutModel").await?;
         validate_model_name(&input.name).map_err(|_| TenancyError::ModelNameInvalid)?;
         validate_vendor_model(&input.vendor_model).map_err(|_| TenancyError::ModelFieldInvalid { field: "vendor_model" })?;
@@ -126,6 +141,14 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
         }
 
         let existing = current.iter().find(|m| m.name == input.name);
+        let api_support = match input.api_support {
+            ApiSupportInput::Absent => existing.and_then(|m| m.api_support),
+            ApiSupportInput::Unset => None,
+            ApiSupportInput::Set(_) if credential.provider == ModelProvider::Anthropic => {
+                return Err(TenancyError::ModelFieldInvalid { field: "api_support" });
+            }
+            ApiSupportInput::Set(value) => Some(value),
+        };
         let (row, created) = match existing {
             Some(m) => {
                 check_owner(m, &owner)?;
@@ -136,6 +159,7 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
                     max_output_tokens: input.max_output_tokens,
                     context_window_tokens: input.context_window_tokens,
                     prices,
+                    api_support,
                     updated_at: now,
                     updated_by: actor.canonical(),
                     ..m.clone()
@@ -157,6 +181,7 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
                     max_output_tokens: input.max_output_tokens,
                     context_window_tokens: input.context_window_tokens,
                     prices,
+                    api_support,
                     created_at: now,
                     updated_at: now,
                     created_by: actor.canonical(),
@@ -168,7 +193,8 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
         self.repo.upsert_model_in(&*tx, &row).await?;
         self.record_model_write(&*tx, actor, &owner.resource, owner.org, "PutModel", audit_detail(&row), corr, now).await?;
         tx.commit().await?;
-        Ok(PutOutcome { record: row, created })
+        let record = ModelView { row, provider: credential.provider };
+        Ok(PutOutcome { record, created })
     }
 
     /// Deletes the model with the exact name `name`, and its grants. `Ok(false)` when no such
@@ -196,7 +222,7 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
     }
 
     /// The models of one owner scope, sorted by name. Authorized as `ReadModels` at `scope`.
-    pub async fn list_models(&self, actor: &Prn, scope: &Prn) -> Result<Vec<ModelRow>, TenancyError> {
+    pub async fn list_models(&self, actor: &Prn, scope: &Prn) -> Result<Vec<ModelView>, TenancyError> {
         let owner = self.owner_of(actor, scope, Action::ReadModels, "ListModels").await?;
         Ok(self.repo.models(owner.org, owner.scope).await?)
     }
@@ -211,7 +237,7 @@ mod tests {
     };
     use crate::application::models::{FileSealer, ModelLimits, ModelRegistryDeps, SecretInput};
     use async_trait::async_trait;
-    use paigasus_iam_core::model_registry::{CredentialRow, GrantFilter, GrantRow, GrantedModelRow, Grantee, ModelProvider, ModelRegistryRepository, OwnerScope, RouteSet};
+    use paigasus_iam_core::model_registry::{CallerScope, CredentialRow, GrantFilter, GrantRow, GrantedModelRow, Grantee, ModelRegistryRepository, OwnerScope, RouteCredential, RouteSet, SealedBlobs};
     use paigasus_iam_core::{EventType, OrganizationId, ProjectId, TeamId};
     use paigasus_iam_core::{RepositoryError, Transaction};
     use std::collections::HashMap;
@@ -322,7 +348,105 @@ mod tests {
             max_output_tokens: 8192,
             context_window_tokens: 200_000,
             prices: PriceInput::default(),
+            api_support: ApiSupportInput::Absent,
         }
+    }
+
+    fn input_with(name: &str, credential_id: Uuid, api_support: ApiSupportInput) -> ModelInput {
+        ModelInput {
+            api_support,
+            ..input(name, credential_id)
+        }
+    }
+
+    async fn openai_credential(h: &H) -> Uuid {
+        h.svc
+            .put_credential(
+                &h.actor,
+                &h.org_prn(),
+                None,
+                "oa",
+                ModelProvider::OpenAi,
+                None,
+                RecordState::Active,
+                Some(SecretInput::Value(Zeroizing::new(SECRET.to_owned()))),
+            )
+            .await
+            .unwrap()
+            .record
+            .id
+    }
+
+    #[tokio::test]
+    async fn a_create_without_api_support_stores_none_and_reads_both() {
+        let h = harness();
+        let cred = openai_credential(&h).await;
+        let put = h.svc.put_model(&h.actor, &h.org_prn(), input("m", cred)).await.unwrap().record;
+        assert_eq!(put.row.api_support, None);
+        assert_eq!(put.api_support(), Some(ApiSupport::Both));
+        let listed = h.svc.list_models(&h.actor, &h.org_prn()).await.unwrap();
+        assert_eq!(listed[0], put);
+    }
+
+    #[tokio::test]
+    async fn an_update_without_api_support_keeps_the_stored_value() {
+        let h = harness();
+        let cred = openai_credential(&h).await;
+        let set = input_with("m", cred, ApiSupportInput::Set(ApiSupport::Responses));
+        h.svc.put_model(&h.actor, &h.org_prn(), set).await.unwrap();
+        let updated = h.svc.put_model(&h.actor, &h.org_prn(), input("m", cred)).await.unwrap();
+        assert!(!updated.created);
+        assert_eq!(updated.record.row.api_support, Some(ApiSupport::Responses));
+        let listed = h.svc.list_models(&h.actor, &h.org_prn()).await.unwrap();
+        assert_eq!(listed[0].row.api_support, Some(ApiSupport::Responses));
+    }
+
+    #[tokio::test]
+    async fn unset_stores_none() {
+        let h = harness();
+        let cred = openai_credential(&h).await;
+        let set = input_with("m", cred, ApiSupportInput::Set(ApiSupport::Responses));
+        h.svc.put_model(&h.actor, &h.org_prn(), set).await.unwrap();
+        let unset = input_with("m", cred, ApiSupportInput::Unset);
+        let updated = h.svc.put_model(&h.actor, &h.org_prn(), unset).await.unwrap().record;
+        assert_eq!(updated.row.api_support, None);
+        assert_eq!(h.svc.list_models(&h.actor, &h.org_prn()).await.unwrap()[0].row.api_support, None);
+    }
+
+    #[tokio::test]
+    async fn a_set_value_on_an_anthropic_credential_is_model_field_invalid() {
+        let h = harness();
+        let cred = credential_in(&h, &h.org_prn(), "k").await;
+        let commits = h.uow.commits();
+        for value in [ApiSupport::ChatCompletions, ApiSupport::Responses, ApiSupport::Both] {
+            let set = input_with("m", cred, ApiSupportInput::Set(value));
+            assert_eq!(h.svc.put_model(&h.actor, &h.org_prn(), set).await, Err(TenancyError::ModelFieldInvalid { field: "api_support" }));
+        }
+        assert_eq!(h.uow.commits(), commits);
+        assert!(h.svc.list_models(&h.actor, &h.org_prn()).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn unset_on_an_anthropic_credential_is_accepted() {
+        let h = harness();
+        let cred = credential_in(&h, &h.org_prn(), "k").await;
+        let unset = input_with("m", cred, ApiSupportInput::Unset);
+        let put = h.svc.put_model(&h.actor, &h.org_prn(), unset).await.unwrap().record;
+        assert_eq!(put.row.api_support, None);
+        assert_eq!(put.api_support(), None);
+    }
+
+    #[tokio::test]
+    async fn the_audit_detail_carries_api_support() {
+        let h = harness();
+        let cred = openai_credential(&h).await;
+        let last_detail = || h.audit.0.lock().unwrap().last().unwrap().detail.clone();
+        let set = input_with("m", cred, ApiSupportInput::Set(ApiSupport::Responses));
+        h.svc.put_model(&h.actor, &h.org_prn(), set).await.unwrap();
+        assert_eq!(last_detail()["api_support"], "responses");
+        let unset = input_with("m", cred, ApiSupportInput::Unset);
+        h.svc.put_model(&h.actor, &h.org_prn(), unset).await.unwrap();
+        assert_eq!(last_detail().get("api_support"), Some(&serde_json::Value::Null));
     }
 
     #[tokio::test]
@@ -416,13 +540,13 @@ mod tests {
         let mut i = input("m", cred);
         i.prices.input = Some("0".into());
         i.prices.output = Some("15.500".into());
-        let row = h.svc.put_model(&h.actor, &h.org_prn(), i).await.unwrap().record;
+        let row = h.svc.put_model(&h.actor, &h.org_prn(), i).await.unwrap().record.row;
         assert_eq!(row.prices.input.as_ref().map(Decimal::as_str), Some("0"));
         assert_eq!(row.prices.output.as_ref().map(Decimal::as_str), Some("15.5"));
         assert_eq!(row.prices.cache_read, None);
         assert_eq!(row.prices.cache_write, None);
         let listed = h.svc.list_models(&h.actor, &h.org_prn()).await.unwrap();
-        assert_eq!(listed[0].prices, row.prices);
+        assert_eq!(listed[0].row.prices, row.prices);
     }
 
     #[tokio::test]
@@ -447,7 +571,7 @@ mod tests {
             .id;
         let got = h.svc.put_model(&h.actor, h.project.prn(), input("pm", cred)).await.unwrap();
         assert!(got.created);
-        assert_eq!(got.record.owner, OwnerScope::Project(h.project.uuid()));
+        assert_eq!(got.record.row.owner, OwnerScope::Project(h.project.uuid()));
         assert_eq!(h.audit.0.lock().unwrap().last().unwrap().resource_prn.as_deref(), Some(h.project.canonical().as_str()));
     }
 
@@ -490,8 +614,8 @@ mod tests {
         i.vendor_model = "other".to_owned();
         let second = h.svc.put_model(&h.actor, &h.org_prn(), i).await.unwrap();
         assert!(!second.created);
-        assert_eq!(second.record.id, first.record.id);
-        assert_eq!(second.record.created_at, first.record.created_at);
+        assert_eq!(second.record.row.id, first.record.row.id);
+        assert_eq!(second.record.row.created_at, first.record.row.created_at);
         assert!(h.svc.put_model(&h.actor, &h.org_prn(), input("mod", cred)).await.unwrap().created);
         assert_eq!(h.svc.list_models(&h.actor, &h.org_prn()).await.unwrap().len(), 2);
     }
@@ -513,7 +637,7 @@ mod tests {
     async fn org_b_cannot_change_or_delete_a_model_of_org_a() {
         let h = harness();
         let cred_a = credential_in(&h, &h.org_prn(), "k").await;
-        let a = h.svc.put_model(&h.actor, &h.org_prn(), input("shared", cred_a)).await.unwrap().record;
+        let a = h.svc.put_model(&h.actor, &h.org_prn(), input("shared", cred_a)).await.unwrap().record.row;
         h.authz.allow(Action::ManageModels, h.org_b.prn());
         h.authz.allow(Action::ReadModels, h.org_b.prn());
         // Org B names the credential of org A: not found.
@@ -524,7 +648,7 @@ mod tests {
         let forged = TeamId::from_parts(h.org_b.uuid(), h.team.uuid());
         assert_eq!(h.svc.delete_model(&h.actor, forged.prn(), "shared").await, Err(FORGED));
         let still = h.svc.list_models(&h.actor, &h.org_prn()).await.unwrap();
-        assert_eq!(still, vec![a]);
+        assert_eq!(still.into_iter().map(|v| v.row).collect::<Vec<_>>(), vec![a]);
         assert!(h.svc.list_models(&h.actor, h.org_b.prn()).await.unwrap().is_empty());
     }
 
@@ -583,7 +707,7 @@ mod tests {
             }
             Ok(rows)
         }
-        async fn models(&self, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelRow>, RepositoryError> {
+        async fn models(&self, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelView>, RepositoryError> {
             self.0.models(org, owner).await
         }
         async fn models_using_credential_in(&self, tx: &dyn Transaction, credential_id: Uuid) -> Result<Vec<String>, RepositoryError> {
@@ -618,6 +742,12 @@ mod tests {
         }
         async fn route_set(&self, org: Uuid) -> Result<(RouteSet, HashMap<Uuid, Vec<u8>>), RepositoryError> {
             self.0.route_set(org).await
+        }
+        async fn scope_route_set(&self, org: Uuid, caller: CallerScope, blobs: SealedBlobs) -> Result<(RouteSet, HashMap<Uuid, Vec<u8>>), RepositoryError> {
+            self.0.scope_route_set(org, caller, blobs).await
+        }
+        async fn route_credential(&self, org: Uuid, owner: OwnerScope, id: Uuid) -> Result<Option<(RouteCredential, Option<Vec<u8>>)>, RepositoryError> {
+            self.0.route_credential(org, owner, id).await
         }
     }
 

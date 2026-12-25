@@ -45,7 +45,7 @@ use crate::application::detectors::judge_cache::JudgeCache;
 use crate::application::detectors::pipeline::{JudgeSelect, JudgeStage};
 use crate::application::detectors::{prime_judge_metrics, prime_judge_not_configured};
 use crate::application::limits::Limits;
-use crate::application::mcp::{McpPolicy, McpProxy, McpSettings, StreamCounter, prime_mcp_metrics};
+use crate::application::mcp::{McpPolicy, McpProxy, McpSettings, ModernSettings, StreamCounter, prime_mcp_metrics};
 use crate::application::tool_history::ToolHistory;
 use crate::application::tool_policy::{CacheSettings, CedarDecider, FindingLabels, Invalidate, PolicyCache, RequestToolPolicy, prime_tool_policy_metrics};
 use crate::config::{
@@ -59,7 +59,7 @@ use crate::domain::tool_policy::PolicySource;
 
 /// SMA-986: the model route source over the IAM channel. The channel is lazy, so an IAM that is down at boot
 /// does not stop the gateway. `GatewayConfig::validate` requires `iam.service_credential_file` at all times.
-pub fn build_model_source(config: &GatewayConfig) -> anyhow::Result<Arc<dyn crate::domain::model_routes::ModelRouteSource>> {
+pub fn build_model_source(config: &GatewayConfig) -> anyhow::Result<Arc<IamModelRouteSource>> {
     let credential_file = config.iam.service_credential_file.clone().expect("GatewayConfig::validate requires iam.service_credential_file");
     Ok(Arc::new(IamModelRouteSource::new(build_channel(&config.iam)?, credential_file)))
 }
@@ -79,12 +79,12 @@ pub fn build_model_routes(
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// SMA-995: the test of a stored vendor key, with the default limits. `source` is the IAM source
-/// itself and never the route cache: a test reads the key as it is now. `secrets` and `clients`
-/// are those of the model routes.
+/// itself and never the route cache: a test reads the key as it is now, also a key that no model
+/// uses. `secrets` and `clients` are those of the model routes.
 #[must_use]
 pub fn build_credential_test(
     iam: Arc<dyn crate::adapters::iam::Iam>,
-    source: Arc<dyn crate::domain::model_routes::ModelRouteSource>,
+    source: Arc<dyn crate::domain::model_routes::CredentialSource>,
     secrets: Arc<crate::application::model_routes::SealedResolver>,
     clients: Arc<crate::adapters::upstream_pool::ModelClients>,
 ) -> Arc<crate::application::credential_test::CredentialTest> {
@@ -699,7 +699,11 @@ pub async fn build_mcp(config: &GatewayConfig, rt: &ToolPolicyRuntime) -> anyhow
     let streams = StreamCounter::new(config.mcp.max_streams_per_org, config.mcp.max_streams_per_principal);
     prime_mcp_metrics();
     tracing::info!("the MCP routes are on (SMA-756)");
-    Ok(Some(Arc::new(McpProxy::new(clients, Arc::clone(cache), streams, settings, policy))))
+    let modern = ModernSettings {
+        enabled: config.mcp.modern_enabled,
+        list_ttl_max_ms: config.mcp.list_ttl_max_ms,
+    };
+    Ok(Some(Arc::new(McpProxy::new(clients, Arc::clone(cache), streams, settings, policy).with_modern(modern))))
 }
 
 /// How [`resolve_dependencies`] waits for DNS at boot.

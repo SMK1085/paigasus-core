@@ -21,7 +21,7 @@ export type AgentField = 'name' | 'model' | 'instructions' | 'tools' | 'egressDo
 /** A refusal or a failure of a setup write. `unknown`: the answer was lost, so the write may have happened. */
 export type SetupFailure = {
   readonly kind: 'failure';
-  readonly failure: 'name-taken' | 'options-changed' | 'gateway-org-taken' | 'inbox-exists' | 'agent-archived' | 'forbidden' | 'unknown' | 'other';
+  readonly failure: 'name-taken' | 'options-changed' | 'model-api-unsupported' | 'gateway-org-taken' | 'inbox-exists' | 'agent-archived' | 'forbidden' | 'unknown' | 'other';
   readonly presentation: Presentation;
   readonly correlationId: string | null;
 };

@@ -8,7 +8,7 @@ import { organizationPrn } from '@paigasus/console-core';
 import { denial, iamError, modelWorldHandlers, startFakeIam, type FakeIam, type FakeIamHandlers, type ModelWorldSeed } from '@paigasus/console-core/testing';
 import { ErrorReason } from '@paigasus/sdk/errors/types';
 import { disposeTransports } from '@paigasus/sdk/iam';
-import { ModelProvider, ModelState } from '@paigasus/sdk/iam/types';
+import { ModelApiSupport, ModelProvider, ModelState } from '@paigasus/sdk/iam/types';
 import { addModel, addModelForm, deleteModel, deleteModelForm, editModel, editModelForm, modelFormFailure, modelStateForm, setModelState } from '../../app/(console)/models/model-commands';
 import { IDS, callsSince, clientsFor } from './support';
 
@@ -62,7 +62,9 @@ async function stored(name: string) {
   return answer.models.find((model) => model.name === name);
 }
 
-const FIELDS = {
+const FIELDS: Record<'scopePrn' | 'name' | 'credentialId' | 'vendorModel' | 'maxOutputTokens' | 'contextWindowTokens' | 'priceInput' | 'priceOutput' | 'priceCacheRead' | 'priceCacheWrite', string> & {
+  apiSupport?: string;
+} = {
   scopePrn: ORG,
   name: 'new-model',
   credentialId: KEY,
@@ -233,6 +235,80 @@ describe('editModel', () => {
     expect(calls('models.putModel')).toHaveLength(0);
     expect(result).toMatchObject({ ok: false, error: { reason: ErrorReason.NOT_FOUND } });
     expect(await stored('claude-main')).toMatchObject({ vendorModel: 'vendor-a' });
+  });
+});
+
+describe('apiSupport', () => {
+  const OPENAI_KEY = id(3);
+  const OPENAI_MODEL = id(13);
+  const ANTHROPIC_KEY = id(4);
+
+  beforeEach(() => {
+    iam.setHandlers(
+      modelWorldHandlers({
+        credentials: [
+          { id: OPENAI_KEY, scopePrn: ORG, name: 'openai-main', provider: ModelProvider.OPENAI },
+          { id: ANTHROPIC_KEY, scopePrn: ORG, name: 'anthropic-main', provider: ModelProvider.ANTHROPIC },
+        ],
+        models: [
+          {
+            id: OPENAI_MODEL,
+            scopePrn: ORG,
+            name: 'gpt-main',
+            credentialId: OPENAI_KEY,
+            vendorModel: 'vendor-o',
+            apiSupport: ModelApiSupport.RESPONSES,
+            maxOutputTokens: 100,
+            contextWindowTokens: 200,
+          },
+        ],
+      }),
+    );
+  });
+
+  it.each([
+    ['chat_completions', ModelApiSupport.CHAT_COMPLETIONS],
+    ['responses', ModelApiSupport.RESPONSES],
+    ['both', ModelApiSupport.BOTH],
+  ])('maps apiSupport %s to the proto enum', async (value, wire) => {
+    const calls = callsSince(iam);
+    expect(await addModel(deps(), addInput({ credentialId: OPENAI_KEY, apiSupport: value }))).toEqual({ ok: true, replacedExisting: false });
+    expect(calls('models.putModel')[0]?.request).toMatchObject({ apiSupport: wire });
+    expect(await stored('new-model')).toMatchObject({ apiSupport: wire });
+  });
+
+  it.each([
+    ['no field', undefined],
+    ['the null of an absent form field', null],
+  ])('omits apiSupport when the form has none (%s)', async (_label, value) => {
+    const calls = callsSince(iam);
+    const input = editModelForm.parse({ ...FIELDS, name: 'gpt-main', modelId: OPENAI_MODEL, credentialId: OPENAI_KEY, apiSupport: value });
+    expect(await editModel(deps(), input)).toMatchObject({ ok: true });
+    expect((calls('models.putModel')[0]?.request as { apiSupport?: unknown }).apiSupport).toBeUndefined();
+    expect(await stored('gpt-main')).toMatchObject({ apiSupport: ModelApiSupport.RESPONSES });
+  });
+
+  it('clears the stored value when an edit moves the model to an Anthropic key', async () => {
+    const calls = callsSince(iam);
+    const edit = (credentialId: string, apiSupport: string | undefined) => editModel(deps(), editModelForm.parse({ ...FIELDS, name: 'gpt-main', modelId: OPENAI_MODEL, credentialId, apiSupport }));
+    expect(await edit(ANTHROPIC_KEY, 'unspecified')).toMatchObject({ ok: true });
+    expect(calls('models.putModel')[0]?.request).toMatchObject({ apiSupport: ModelApiSupport.UNSPECIFIED });
+    // IAM reads UNSPECIFIED for each Anthropic model. A move back to the OpenAI key shows the stored value.
+    expect(await edit(OPENAI_KEY, undefined)).toMatchObject({ ok: true });
+    expect(await stored('gpt-main')).toMatchObject({ apiSupport: ModelApiSupport.BOTH });
+  });
+
+  it('refuses a value that is not in the list, at its field', () => {
+    const parsed = addModelForm.safeParse({ ...FIELDS, apiSupport: 'all' });
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) expect(modelFormFailure(parsed.error)).toMatchObject({ ok: false, error: { reason: ErrorReason.MODEL_FIELD_INVALID, metadata: { field: 'api_support' } } });
+  });
+
+  it('setModelState sends no apiSupport', async () => {
+    const calls = callsSince(iam);
+    expect(await setModelState(deps(), stateInput('gpt-main', OPENAI_MODEL))).toEqual({ ok: true });
+    expect((calls('models.putModel')[0]?.request as { apiSupport?: unknown }).apiSupport).toBeUndefined();
+    expect(await stored('gpt-main')).toMatchObject({ apiSupport: ModelApiSupport.RESPONSES });
   });
 });
 

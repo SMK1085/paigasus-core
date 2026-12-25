@@ -2,7 +2,7 @@
 
 //! The resolved set (spec section 5.1a): which models a caller can use, by name.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use uuid::Uuid;
 
@@ -35,35 +35,44 @@ impl Resolved<'_> {
 /// or with a credential of another owner scope, is left out, and its name is not served from a
 /// lower level (fail closed, C21).
 pub fn resolve(set: &RouteSet, caller: CallerScope) -> BTreeMap<&str, Resolved<'_>> {
+    // Both indexes are built one time, so the cost does not grow as models times grants.
+    let grantee = match caller {
+        CallerScope::Org => None,
+        CallerScope::Team(t) => Some(Grantee::Team(t)),
+        CallerScope::Project(p) => Some(Grantee::Project(p)),
+    };
+    let granted: HashSet<Uuid> = set.grants.iter().filter(|g| Some(g.grantee) == grantee).map(|g| g.model_id).collect();
+    let mut credentials = HashMap::with_capacity(set.credentials.len());
+    for credential in &set.credentials {
+        // On a duplicate id, the first credential stays.
+        credentials.entry(credential.id).or_insert(credential);
+    }
+
     let mut out = BTreeMap::new();
+    let mut add_level = |keep: &dyn Fn(&RouteModel) -> bool| add(&mut out, set, &credentials, keep);
     match caller {
-        CallerScope::Org => add(&mut out, set, |m| m.owner == OwnerScope::Org),
+        CallerScope::Org => add_level(&|m| m.owner == OwnerScope::Org),
         CallerScope::Team(t) => {
-            add(&mut out, set, |m| m.owner == OwnerScope::Org && granted(set, m.id, Grantee::Team(t)));
-            add(&mut out, set, |m| m.owner == OwnerScope::Team(t));
+            add_level(&|m| m.owner == OwnerScope::Org && granted.contains(&m.id));
+            add_level(&|m| m.owner == OwnerScope::Team(t));
         }
         CallerScope::Project(p) => {
-            let grantee = Grantee::Project(p);
-            add(&mut out, set, |m| m.owner == OwnerScope::Org && granted(set, m.id, grantee));
+            add_level(&|m| m.owner == OwnerScope::Org && granted.contains(&m.id));
             if let Some(team) = set.project_teams.get(&p) {
-                add(&mut out, set, |m| m.owner == OwnerScope::Team(*team) && granted(set, m.id, grantee));
+                add_level(&|m| m.owner == OwnerScope::Team(*team) && granted.contains(&m.id));
             }
-            add(&mut out, set, |m| m.owner == OwnerScope::Project(p));
+            add_level(&|m| m.owner == OwnerScope::Project(p));
         }
     }
     out
 }
 
-fn granted(set: &RouteSet, model_id: Uuid, grantee: Grantee) -> bool {
-    set.grants.iter().any(|g| g.model_id == model_id && g.grantee == grantee)
-}
-
-fn add<'a>(out: &mut BTreeMap<&'a str, Resolved<'a>>, set: &'a RouteSet, keep: impl Fn(&RouteModel) -> bool) {
+fn add<'a>(out: &mut BTreeMap<&'a str, Resolved<'a>>, set: &'a RouteSet, credentials: &HashMap<Uuid, &'a RouteCredential>, keep: &dyn Fn(&RouteModel) -> bool) {
     for model in set.models.iter().filter(|m| keep(m)) {
         // Fail closed: a missing credential, or one with another owner scope, leaves the model
         // out. The name is not served from a lower level either.
-        match set.credentials.iter().find(|c| c.id == model.credential_id) {
-            Some(credential) if credential.owner == model.owner => {
+        match credentials.get(&model.credential_id) {
+            Some(&credential) if credential.owner == model.owner => {
                 out.insert(model.name.as_str(), Resolved { model, credential });
             }
             _ => {
@@ -75,8 +84,6 @@ fn add<'a>(out: &mut BTreeMap<&'a str, Resolved<'a>>, set: &'a RouteSet, keep: i
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use chrono::Utc;
 
     use super::*;
@@ -131,6 +138,7 @@ mod tests {
                 max_output_tokens: 10,
                 context_window_tokens: 100,
                 prices: Prices::default(),
+                api_support: None,
                 created_at: Utc::now(),
             });
             id
@@ -264,6 +272,16 @@ mod tests {
         assert!(f.keys(CallerScope::Project(f.p)).is_empty());
     }
 
+    #[test]
+    fn the_first_credential_wins_when_two_have_the_same_id() {
+        let mut f = fx();
+        f.model(OwnerScope::Org, "a");
+        let mut second = f.set.credentials[0].clone();
+        second.generation = 2;
+        f.set.credentials.push(second);
+        assert_eq!(resolve(&f.set, CallerScope::Org)["a"].credential.generation, 1);
+    }
+
     fn set_state(f: &mut Fx, id: Uuid, state: RecordState) {
         f.set.models.iter_mut().find(|m| m.id == id).unwrap().state = state;
     }
@@ -323,5 +341,45 @@ mod tests {
         let cred = f.set.models.iter().find(|m| m.id == team_m).unwrap().credential_id;
         f.set.credentials.retain(|c| c.id != cred);
         assert!(f.keys(CallerScope::Team(f.t)).is_empty());
+    }
+
+    /// IAM runs `resolve()` on every route read, so the set can be large. The test does not
+    /// assert a time.
+    #[test]
+    fn a_large_set_resolves_without_a_scan_for_each_model() {
+        const MODELS: u128 = 15_000;
+        const CREDENTIALS: u128 = 3_000;
+        let mut f = fx();
+        let p = f.p;
+        for n in 0..CREDENTIALS {
+            f.set.credentials.push(RouteCredential {
+                id: Uuid::from_u128(1_000_000 + n),
+                owner: OwnerScope::Org,
+                provider: ModelProvider::OpenAi,
+                base_url: None,
+                state: RecordState::Active,
+                generation: 1,
+            });
+        }
+        for n in 0..MODELS {
+            let id = Uuid::from_u128(100 + n);
+            f.set.models.push(RouteModel {
+                id,
+                owner: OwnerScope::Org,
+                name: format!("m{n}"),
+                vendor_model: format!("m{n}"),
+                credential_id: Uuid::from_u128(1_000_000 + n % CREDENTIALS),
+                state: RecordState::Active,
+                max_output_tokens: 10,
+                context_window_tokens: 100,
+                prices: Prices::default(),
+                api_support: None,
+                created_at: Utc::now(),
+            });
+            f.grant(id, Grantee::Project(p));
+        }
+        let r = resolve(&f.set, CallerScope::Project(p));
+        assert_eq!(r.len() as u128, MODELS);
+        assert!(r.values().all(|v| v.credential.id == v.model.credential_id));
     }
 }

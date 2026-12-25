@@ -109,8 +109,8 @@ pub const GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL: &str = "gateway_model_cr
 /// `unreachable`. No label carries an org, a key or a URL. Primed at 0 for each pair.
 pub const GATEWAY_MODEL_CREDENTIAL_TESTS_TOTAL: &str = "gateway_model_credential_tests_total";
 /// Model route lookups of the gateway calls (SMA-986). `outcome` = `hit` | `not_configured` | `disabled` |
-/// `protocol_mismatch` | `registry_unavailable`. No label carries an org, a model name or a key. Primed at 0
-/// for all five.
+/// `protocol_mismatch` | `api_unsupported` | `registry_unavailable`. No label carries an org, a model name or a
+/// key. Primed at 0 for all six.
 pub const GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL: &str = "gateway_model_route_lookups_total";
 /// Tool-history store calls that failed or ran past the request budget (SMA-753 D13). `op` = `lookup` |
 /// `write` | `reserve` | `settle` | `append`; `kind` = `io` | `server` | `decode` | `deadline`. Primed at 0
@@ -163,9 +163,9 @@ pub const GATEWAY_DECISION_TRACE_EXPORTS_TOTAL: &str = "gateway_decision_trace_e
 /// MCP upstream requests that the gateway refused or did not forward (SMA-756 § 5.8, § 5.2.5); `reason` = `address` |
 /// `redirect` | `cap` | `status`. A connect failure and a timeout count only under the upstream duration family.
 pub const GATEWAY_MCP_UPSTREAM_REFUSALS_TOTAL: &str = "gateway_mcp_upstream_refusals_total";
-/// MCP messages that the gateway classified (SMA-756 § 5.4.2); `direction` = `to_server` | `to_client`, `class` =
-/// `Class::as_str()` or `malformed`, `outcome` = what the gateway did. No label carries a server label, a tool name, an
-/// org or a principal.
+/// MCP messages that the gateway classified (SMA-756 § 5.4.2, SMA-934 § 5.16); `era` = `legacy` | `modern`, `direction` =
+/// `to_server` | `to_client`, `class` = `Class::as_str()` or `malformed`, `outcome` = what the gateway did. No label
+/// carries a server label, a tool name, an org or a principal.
 pub const GATEWAY_MCP_MESSAGES_TOTAL: &str = "gateway_mcp_messages_total";
 /// Seconds from the start of one MCP upstream request to its response headers, or to its failure (SMA-756 § 5.11);
 /// `outcome` = `ok` (the server answered a status that the gateway handles, 404 and 429 included) | `address` |
@@ -254,8 +254,12 @@ pub const AGENT_HOST_COMMIT_MEMORY_CONFLICTS_TOTAL: &str = "agent_host_commit_me
 pub const AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL: &str = "agent_host_commit_outcome_unknown_total";
 /// Restarts of a worker of the pool. No label.
 pub const AGENT_HOST_WORKER_RESTARTS_TOTAL: &str = "agent_host_worker_restarts_total";
-/// A gauge: 1 while the worker pool pauses after host faults in a row, else 0. No label.
+/// A gauge: 1 while the worker pool pauses after host-wide host faults in a row, else 0. A
+/// model-scoped fault does not set it (see `AGENT_HOST_WORKER_MODELS_PAUSED`). No label.
 pub const AGENT_HOST_WORKER_HOST_FAULT_PAUSED: &str = "agent_host_worker_host_fault_paused";
+/// A gauge: the number of models whose runs pause after model-scoped host faults in a row (spec
+/// D16). No label: a model name is org data. Primed at 0.
+pub const AGENT_HOST_WORKER_MODELS_PAUSED: &str = "agent_host_worker_models_paused";
 /// The age in seconds of the oldest due pending event (`status = 'pending'`, `not_before <= now()`)
 /// of every inbox of an active agent with a model this binary has, on the database clock, or 0 when there is
 /// none. The base time is `GREATEST(received_at, not_before)`: the age is the time since the event
@@ -995,6 +999,7 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL,
     AGENT_HOST_WORKER_RESTARTS_TOTAL,
     AGENT_HOST_WORKER_HOST_FAULT_PAUSED,
+    AGENT_HOST_WORKER_MODELS_PAUSED,
     AGENT_HOST_INBOX_LAG_SECONDS,
     AGENT_HOST_INBOX_PENDING_EVENTS,
     AGENT_HOST_ARCHIVED_PENDING_EVENTS,
@@ -1264,6 +1269,7 @@ mod tests {
             AGENT_HOST_COMMIT_OUTCOME_UNKNOWN_TOTAL,
             AGENT_HOST_WORKER_RESTARTS_TOTAL,
             AGENT_HOST_WORKER_HOST_FAULT_PAUSED,
+            AGENT_HOST_WORKER_MODELS_PAUSED,
             AGENT_HOST_INBOX_LAG_SECONDS,
             AGENT_HOST_INBOX_PENDING_EVENTS,
             AGENT_HOST_ARCHIVED_PENDING_EVENTS,

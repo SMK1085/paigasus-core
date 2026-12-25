@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! `ModelGrpc`: the `ModelService` gRPC server (12 RPCs, SMA-986 Task 12, spec sections 5.1 to
+//! `ModelGrpc`: the `ModelService` gRPC server (14 RPCs, SMA-986 Task 12, spec sections 5.1 to
 //! 5.3). A thin adapter over `AppState.models`: check the capability, parse the wire values, call
 //! the service with the bearer-resolved actor, convert the result.
 //!
@@ -11,13 +11,19 @@
 //!
 //! **A1: no secret on the wire.** The clear key arrives in `ModelCredentialSecret.value` and goes
 //! into a `Zeroizing<String>` at once. This file logs no request and takes no `Debug` of one. No
-//! response holds a secret or a sealed blob, except `GetModelRoutes` (the gateway and the agent
-//! host only). The service returns a `CredentialRow` WITH its sealed blob, so
-//! [`credential_to_pb`] maps it to the proto `ModelCredential`, which has no blob field.
+//! response holds a secret or a sealed blob, except `GetScopeModelRoutes`, `GetRouteCredential`
+//! and the deprecated `GetModelRoutes`. The gateway reads them. They need `ReadModelRoutes`: the
+//! role `tool_policy_reader` and `platform_admin` have it. The service returns a `CredentialRow`
+//! WITH its sealed blob, so [`credential_to_pb`] maps it to the proto `ModelCredential`, which has
+//! no blob field.
 
+use std::collections::HashMap;
 use std::time::Instant;
 
-use paigasus_iam_core::model_registry::{CredentialRow, GrantRow, GrantedModelRow, Grantee, ModelProvider, ModelRow, OwnerScope, Prices, RecordState, RouteSet, SourceKind};
+use paigasus_iam_core::model_registry::{
+    ApiSupport, CredentialRow, GrantRow, GrantedModelRow, Grantee, ModelProvider, ModelView, OwnerScope, Prices, RecordState, RouteCredential, RouteModel, RouteSet, SourceKind, WireApiSupport,
+    api_support_from_wire, api_support_to_wire, effective_api_support,
+};
 use paigasus_iam_core::{OrganizationId, ProjectId, TeamId};
 use paigasus_kernel::Prn;
 use paigasus_observability::record_grpc;
@@ -32,8 +38,8 @@ use crate::adapters::auth::AuthContext;
 use crate::adapters::http::{AppState, ModelRegistrySvc};
 use crate::application::error::TenancyError;
 use crate::application::models::grants::GrantSubject;
-use crate::application::models::models::{ModelInput, PriceInput};
-use crate::application::models::routes::AvailableModel;
+use crate::application::models::models::{ApiSupportInput, ModelInput, PriceInput};
+use crate::application::models::routes::{AvailableModel, ScopeModelRoutes, StoredRouteCredential};
 use crate::application::models::{BaseUrlChange, SecretInput};
 
 /// The capability key in `capability-disabled` metadata.
@@ -120,6 +126,17 @@ fn state_to_pb(s: RecordState) -> i32 {
     }) as i32
 }
 
+/// The `api_support` of a write (D12, D13). No field keeps the stored value, `UNSPECIFIED` stores
+/// no value, and an unknown number is refused.
+fn api_support_input(raw: Option<i32>) -> Result<ApiSupportInput, Status> {
+    match raw.map(api_support_from_wire) {
+        None => Ok(ApiSupportInput::Absent),
+        Some(WireApiSupport::NotStored) => Ok(ApiSupportInput::Unset),
+        Some(WireApiSupport::Value(value)) => Ok(ApiSupportInput::Set(value)),
+        Some(WireApiSupport::Unknown(_)) => Err(invalid(TenancyError::ModelFieldInvalid { field: "api_support" })),
+    }
+}
+
 /// The PRN of an owner scope in `org`.
 pub(crate) fn owner_prn(org: Uuid, owner: OwnerScope) -> String {
     match owner {
@@ -184,7 +201,9 @@ fn prices_from_wire(p: Option<pb::ModelPrices>) -> PriceInput {
     })
 }
 
-pub(crate) fn model_to_pb(m: &ModelRow) -> pb::Model {
+/// The wire form of a model. `api_support` is the value that applies, not the stored value.
+pub(crate) fn model_to_pb(view: &ModelView) -> pb::Model {
+    let m = &view.row;
     pb::Model {
         id: m.id.to_string(),
         scope_prn: owner_prn(m.org, m.owner),
@@ -197,6 +216,7 @@ pub(crate) fn model_to_pb(m: &ModelRow) -> pb::Model {
         prices: Some(prices_to_pb(&m.prices)),
         created_at: Some(convert::ts(m.created_at)),
         updated_at: Some(convert::ts(m.updated_at)),
+        api_support: api_support_to_wire(view.api_support()),
     }
 }
 
@@ -226,12 +246,74 @@ pub(crate) fn available_to_pb(m: &AvailableModel) -> pb::AvailableModel {
         max_output_tokens: m.max_output_tokens,
         context_window_tokens: m.context_window_tokens,
         owner_scope_prn: owner_prn(m.org, m.owner),
+        api_support: api_support_to_wire(m.api_support),
+    }
+}
+
+/// The wire form of a route credential of organization `org`. `blob` is its sealed blob.
+fn route_credential_to_pb(org: Uuid, c: &RouteCredential, blob: Option<Vec<u8>>) -> pb::RouteCredential {
+    pb::RouteCredential {
+        id: c.id.to_string(),
+        scope_prn: owner_prn(org, c.owner),
+        provider: provider_to_pb(c.provider),
+        base_url: c.base_url.clone(),
+        state: state_to_pb(c.state),
+        generation: c.generation,
+        source: blob.map(|blob| pb::route_credential::Source::Sealed(pb::SealedSource { blob: blob.into() })),
+    }
+}
+
+/// The wire form of the route models of organization `org`. The provider of the credential of a
+/// model gives the `api_support` that applies to it.
+fn route_models_to_pb(org: Uuid, models: &[RouteModel], credentials: &[RouteCredential]) -> Vec<pb::RouteModel> {
+    let providers: HashMap<Uuid, ModelProvider> = credentials.iter().map(|c| (c.id, c.provider)).collect();
+    models
+        .iter()
+        .map(|m| {
+            let api_support = providers.get(&m.credential_id).and_then(|&provider| effective_api_support(provider, m.api_support));
+            route_model_to_pb(org, m, api_support)
+        })
+        .collect()
+}
+
+/// The wire form of a route model of organization `org`.
+fn route_model_to_pb(org: Uuid, m: &RouteModel, api_support: Option<ApiSupport>) -> pb::RouteModel {
+    pb::RouteModel {
+        id: m.id.to_string(),
+        scope_prn: owner_prn(org, m.owner),
+        name: m.name.clone(),
+        vendor_model: m.vendor_model.clone(),
+        credential_id: m.credential_id.to_string(),
+        prices: Some(prices_to_pb(&m.prices)),
+        created_at: Some(convert::ts(m.created_at)),
+        max_output_tokens: m.max_output_tokens,
+        context_window_tokens: m.context_window_tokens,
+        state: state_to_pb(m.state),
+        api_support: api_support_to_wire(api_support),
+    }
+}
+
+/// The answer of `GetScopeModelRoutes`. A credential carries its sealed blob when it has one: only
+/// an active credential has one in `blobs`.
+pub(crate) fn scope_routes_to_pb(routes: ScopeModelRoutes) -> pb::GetScopeModelRoutesResponse {
+    let ScopeModelRoutes { org, models, credentials, mut blobs } = routes;
+    pb::GetScopeModelRoutesResponse {
+        models: route_models_to_pb(org, &models, &credentials),
+        credentials: credentials.iter().map(|c| route_credential_to_pb(org, c, blobs.remove(&c.id))).collect(),
+    }
+}
+
+/// The answer of `GetRouteCredential`. An active credential carries its sealed blob.
+pub(crate) fn stored_credential_to_pb(stored: StoredRouteCredential) -> pb::GetRouteCredentialResponse {
+    let StoredRouteCredential { org, credential, blob } = stored;
+    pb::GetRouteCredentialResponse {
+        credential: Some(route_credential_to_pb(org, &credential, blob)),
     }
 }
 
 /// The route set of `GetModelRoutes`. A credential carries its sealed blob when it has one: only
 /// an active credential has one in `blobs`.
-pub(crate) fn routes_to_pb(set: &RouteSet, mut blobs: std::collections::HashMap<Uuid, Vec<u8>>) -> pb::GetModelRoutesResponse {
+pub(crate) fn routes_to_pb(set: &RouteSet, mut blobs: HashMap<Uuid, Vec<u8>>) -> pb::GetModelRoutesResponse {
     let org = set.org;
     let mut project_parents: Vec<pb::ProjectParent> = set
         .project_teams
@@ -243,35 +325,8 @@ pub(crate) fn routes_to_pb(set: &RouteSet, mut blobs: std::collections::HashMap<
         .collect();
     project_parents.sort_by(|a, b| a.project_id.cmp(&b.project_id));
     pb::GetModelRoutesResponse {
-        credentials: set
-            .credentials
-            .iter()
-            .map(|c| pb::RouteCredential {
-                id: c.id.to_string(),
-                scope_prn: owner_prn(org, c.owner),
-                provider: provider_to_pb(c.provider),
-                base_url: c.base_url.clone(),
-                state: state_to_pb(c.state),
-                generation: c.generation,
-                source: blobs.remove(&c.id).map(|blob| pb::route_credential::Source::Sealed(pb::SealedSource { blob: blob.into() })),
-            })
-            .collect(),
-        models: set
-            .models
-            .iter()
-            .map(|m| pb::RouteModel {
-                id: m.id.to_string(),
-                scope_prn: owner_prn(org, m.owner),
-                name: m.name.clone(),
-                vendor_model: m.vendor_model.clone(),
-                credential_id: m.credential_id.to_string(),
-                prices: Some(prices_to_pb(&m.prices)),
-                created_at: Some(convert::ts(m.created_at)),
-                max_output_tokens: m.max_output_tokens,
-                context_window_tokens: m.context_window_tokens,
-                state: state_to_pb(m.state),
-            })
-            .collect(),
+        credentials: set.credentials.iter().map(|c| route_credential_to_pb(org, c, blobs.remove(&c.id))).collect(),
+        models: route_models_to_pb(org, &set.models, &set.credentials),
         grants: set
             .grants
             .iter()
@@ -383,6 +438,7 @@ impl ModelService for ModelGrpc {
                 max_output_tokens: req.max_output_tokens,
                 context_window_tokens: req.context_window_tokens,
                 prices: prices_from_wire(req.prices),
+                api_support: api_support_input(req.api_support)?,
             };
             let out = svc.put_model(&actor, &scope, input).await.map_err(invalid)?;
             Ok(Response::new(pb::PutModelResponse {
@@ -518,12 +574,40 @@ impl ModelService for ModelGrpc {
         record_grpc("Model", "GetModelRoutes", started, &result);
         result
     }
+
+    async fn get_scope_model_routes(&self, request: Request<pb::GetScopeModelRoutesRequest>) -> Result<Response<pb::GetScopeModelRoutesResponse>, Status> {
+        let started = Instant::now();
+        let result: Result<Response<pb::GetScopeModelRoutesResponse>, Status> = async {
+            let svc = self.svc()?;
+            let actor = actor(&request)?;
+            let scope = prn_from_wire(&request.get_ref().scope_prn, "scope_prn")?;
+            let routes = svc.scope_model_routes(&actor, &scope).await.map_err(invalid)?;
+            Ok(Response::new(scope_routes_to_pb(routes)))
+        }
+        .await;
+        record_grpc("Model", "GetScopeModelRoutes", started, &result);
+        result
+    }
+
+    async fn get_route_credential(&self, request: Request<pb::GetRouteCredentialRequest>) -> Result<Response<pb::GetRouteCredentialResponse>, Status> {
+        let started = Instant::now();
+        let result: Result<Response<pb::GetRouteCredentialResponse>, Status> = async {
+            let svc = self.svc()?;
+            let actor = actor(&request)?;
+            let req = request.get_ref();
+            let scope = prn_from_wire(&req.scope_prn, "scope_prn")?;
+            let id = uuid_from_wire(&req.credential_id, "credential_id")?;
+            let stored = svc.route_credential(&actor, &scope, id).await.map_err(invalid)?;
+            Ok(Response::new(stored_credential_to_pb(stored)))
+        }
+        .await;
+        record_grpc("Model", "GetRouteCredential", started, &result);
+        result
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use chrono::{DateTime, Utc};
     use paigasus_iam_core::model_registry::validate::{MAX_CONTEXT_WINDOW_TOKENS, MAX_OUTPUT_TOKENS};
     use paigasus_iam_core::model_registry::{RouteCredential, RouteGrant, RouteModel, parse_price, validate_model_name, validate_vendor_model};
@@ -562,55 +646,77 @@ mod tests {
         name
     }
 
-    /// The route set of ONE owner scope at the `[models]` ceilings, with every field at its
-    /// largest accepted size. The credentials and the models are in one project scope (the
-    /// longest PRN), and each grant goes to its own project, so each grant adds a project parent
-    /// too. The credential and the model limits count per owner scope, so an org with many scopes
-    /// can have a larger set. SMA-1014 tracks a bound for the whole org.
-    fn worst_case_routes() -> pb::GetModelRoutesResponse {
-        let org = Uuid::from_u128(u128::MAX);
-        let project = Uuid::from_u128(u128::MAX - 1);
-        let owner = OwnerScope::Project(project);
-        let at = DateTime::<Utc>::MAX_UTC;
-        let base_url = longest_base_url();
-        assert_eq!(base_url.len(), MAX_URL_BYTES);
-        let name = longest_name('n');
+    /// The vendor model and the prices at their longest accepted form.
+    fn longest_vendor_model() -> String {
         let vendor_model = "v".repeat(256);
         assert!(
             validate_vendor_model(&vendor_model).is_ok() && validate_vendor_model(&format!("{vendor_model}v")).is_err(),
             "the longest vendor model"
         );
+        vendor_model
+    }
+
+    fn longest_prices() -> Prices {
         let price = parse_price("999999999.999999").expect("the longest price");
-        let prices = Prices {
+        Prices {
             input: Some(price.clone()),
             output: Some(price.clone()),
             cache_read: Some(price.clone()),
             cache_write: Some(price),
+        }
+    }
+
+    /// A credential of `owner` with every field at its largest accepted size, and the sealed
+    /// longest secret.
+    fn worst_case_credential(org: Uuid, owner: OwnerScope, id: Uuid) -> (RouteCredential, Vec<u8>) {
+        let base_url = longest_base_url();
+        assert_eq!(base_url.len(), MAX_URL_BYTES);
+        let scope = match owner {
+            OwnerScope::Org => ScopeRef::Org,
+            OwnerScope::Team(t) => ScopeRef::Team(t),
+            OwnerScope::Project(p) => ScopeRef::Project(p),
         };
-        let pk = RecipientPublicKey::from_bytes([7; 32]);
-        let secret = "s".repeat(MAX_SECRET_BYTES);
+        let aad = CredentialAad {
+            org,
+            scope,
+            credential_id: id,
+            generation: i64::MAX,
+            provider: "openai_compatible",
+            base_url: Some(&base_url),
+        };
+        let blob = seal(&RecipientPublicKey::from_bytes([7; 32]), &aad, &"s".repeat(MAX_SECRET_BYTES)).expect("seal the longest secret");
+        let credential = RouteCredential {
+            id,
+            owner,
+            provider: ModelProvider::OpenAiCompatible,
+            base_url: Some(base_url),
+            state: RecordState::Active,
+            generation: i64::MAX,
+        };
+        (credential, blob)
+    }
+
+    /// The route set of ONE owner scope at the `[models]` ceilings, with every field at its
+    /// largest accepted size. The credentials and the models are in one project scope (the
+    /// longest PRN), and each grant goes to its own project, so each grant adds a project parent
+    /// too. The credential and the model limits count per owner scope, so an org with many scopes
+    /// can have a larger set. `GetScopeModelRoutes` has a bound for each caller (SMA-1014).
+    fn worst_case_routes() -> pb::GetModelRoutesResponse {
+        let org = Uuid::from_u128(u128::MAX);
+        let project = Uuid::from_u128(u128::MAX - 1);
+        let owner = OwnerScope::Project(project);
+        let at = DateTime::<Utc>::MAX_UTC;
+        let name = longest_name('n');
+        let vendor_model = longest_vendor_model();
+        let prices = longest_prices();
 
         let mut blobs = HashMap::new();
         let credentials: Vec<RouteCredential> = (0..MAX_MODEL_CREDENTIALS_CEILING)
             .map(|i| {
                 let id = Uuid::from_u128(u128::MAX - 1_000_000 - i as u128);
-                let aad = CredentialAad {
-                    org,
-                    scope: ScopeRef::Project(project),
-                    credential_id: id,
-                    generation: i64::MAX,
-                    provider: "openai_compatible",
-                    base_url: Some(&base_url),
-                };
-                blobs.insert(id, seal(&pk, &aad, &secret).expect("seal the longest secret"));
-                RouteCredential {
-                    id,
-                    owner,
-                    provider: ModelProvider::OpenAiCompatible,
-                    base_url: Some(base_url.clone()),
-                    state: RecordState::Active,
-                    generation: i64::MAX,
-                }
+                let (credential, blob) = worst_case_credential(org, owner, id);
+                blobs.insert(id, blob);
+                credential
             })
             .collect();
         let models = (0..MAX_MODELS_CEILING)
@@ -624,6 +730,7 @@ mod tests {
                 max_output_tokens: MAX_OUTPUT_TOKENS,
                 context_window_tokens: MAX_CONTEXT_WINDOW_TOKENS,
                 prices: prices.clone(),
+                api_support: Some(ApiSupport::Both),
                 created_at: at,
             })
             .collect::<Vec<_>>();
@@ -646,6 +753,145 @@ mod tests {
             project_teams,
         };
         routes_to_pb(&set, blobs)
+    }
+
+    /// The largest answer of `GetScopeModelRoutes`. A project caller reads three owner scopes: the
+    /// org, its team and its project. Each scope is at `MAX_MODEL_CREDENTIALS_CEILING` and
+    /// `MAX_MODELS_CEILING`. Each name is distinct, and each credential has a model.
+    fn worst_case_scope_routes() -> pb::GetScopeModelRoutesResponse {
+        let org = Uuid::from_u128(u128::MAX);
+        let team = Uuid::from_u128(u128::MAX - 2);
+        let project = Uuid::from_u128(u128::MAX - 1);
+        let at = DateTime::<Utc>::MAX_UTC;
+        let base = longest_name('a');
+        let vendor_model = longest_vendor_model();
+        let prices = longest_prices();
+        let mut credentials = Vec::new();
+        let mut blobs = HashMap::new();
+        let mut models = Vec::new();
+        for (level, owner) in [OwnerScope::Org, OwnerScope::Team(team), OwnerScope::Project(project)].into_iter().enumerate() {
+            let first = credentials.len();
+            for i in 0..MAX_MODEL_CREDENTIALS_CEILING {
+                let id = Uuid::from_u128(u128::MAX - 1_000_000 - (level * MAX_MODEL_CREDENTIALS_CEILING + i) as u128);
+                let (credential, blob) = worst_case_credential(org, owner, id);
+                blobs.insert(id, blob);
+                credentials.push(credential);
+            }
+            for i in 0..MAX_MODELS_CEILING {
+                let n = level * MAX_MODELS_CEILING + i;
+                let suffix = n.to_string();
+                models.push(RouteModel {
+                    id: Uuid::from_u128(u128::MAX - 2_000_000 - n as u128),
+                    owner,
+                    name: format!("{}{suffix}", &base[..base.len() - suffix.len()]),
+                    vendor_model: vendor_model.clone(),
+                    credential_id: credentials[first + i % MAX_MODEL_CREDENTIALS_CEILING].id,
+                    state: RecordState::Disabled,
+                    max_output_tokens: MAX_OUTPUT_TOKENS,
+                    context_window_tokens: MAX_CONTEXT_WINDOW_TOKENS,
+                    prices: prices.clone(),
+                    api_support: Some(ApiSupport::Both),
+                    created_at: at,
+                });
+            }
+        }
+        scope_routes_to_pb(ScopeModelRoutes { org, models, credentials, blobs })
+    }
+
+    /// The largest answer that one caller can get must decode in the gateway, with a margin.
+    #[test]
+    fn the_routes_of_one_project_caller_fit_the_gateway_decode_limit() {
+        let routes = worst_case_scope_routes();
+        assert_eq!(routes.models.len(), 3 * MAX_MODELS_CEILING);
+        assert_eq!(routes.credentials.len(), 3 * MAX_MODEL_CREDENTIALS_CEILING);
+        let names: std::collections::HashSet<&str> = routes.models.iter().map(|m| m.name.as_str()).collect();
+        assert!(names.len() == routes.models.len() && names.iter().all(|n| n.len() == 128), "distinct names at the longest size");
+        let used: std::collections::HashSet<&str> = routes.models.iter().map(|m| m.credential_id.as_str()).collect();
+        assert_eq!(used.len(), routes.credentials.len(), "each credential is used by a model");
+        assert!(routes.credentials.iter().all(|c| c.source.is_some()), "each credential carries a blob");
+        let size = routes.encoded_len();
+        println!("worst-case GetScopeModelRoutesResponse of one project caller: {size} bytes");
+        assert!(size <= ROUTES_BUDGET, "the largest answer is {size} bytes; the budget is {ROUTES_BUDGET} bytes");
+        // A fixture that is too small proves nothing.
+        assert!(size > 35_000_000, "the worst case is only {size} bytes");
+    }
+
+    /// One credential at its longest size is far below the tonic default decode limit of 4 MiB
+    /// (spec section 5.7).
+    #[test]
+    fn the_longest_route_credential_is_below_16_kib() {
+        let org = Uuid::from_u128(u128::MAX);
+        let (credential, blob) = worst_case_credential(org, OwnerScope::Project(Uuid::from_u128(u128::MAX - 1)), Uuid::from_u128(u128::MAX - 2));
+        let answer = stored_credential_to_pb(StoredRouteCredential { org, credential, blob: Some(blob) });
+        let size = answer.encoded_len();
+        println!("longest GetRouteCredentialResponse: {size} bytes");
+        assert!(size <= 16 * 1024, "{size} bytes");
+        // A fixture that is too small proves nothing.
+        assert!(size > 10_000, "the longest credential is only {size} bytes");
+    }
+
+    /// A fixed answer of a project scope. The gateway tests decode the checked-in bytes of it.
+    fn shared_fixture() -> ScopeModelRoutes {
+        let org = Uuid::from_u128(0x0a);
+        let team = OwnerScope::Team(Uuid::from_u128(0x31));
+        let project = OwnerScope::Project(Uuid::from_u128(0x41));
+        let at = DateTime::<Utc>::from_timestamp(1_800_000_000, 0).expect("a fixed time");
+        let credential = |n: u128, owner, state| RouteCredential {
+            id: Uuid::from_u128(n),
+            owner,
+            provider: ModelProvider::Anthropic,
+            base_url: None,
+            state,
+            generation: 1,
+        };
+        let model = |n: u128, owner, name: &str, credential: u128, state| RouteModel {
+            id: Uuid::from_u128(n),
+            owner,
+            name: name.to_owned(),
+            vendor_model: "claude-sonnet-4-5".to_owned(),
+            credential_id: Uuid::from_u128(credential),
+            state,
+            max_output_tokens: 8192,
+            context_window_tokens: 200_000,
+            api_support: None,
+            prices: Prices {
+                input: Some(parse_price("3").expect("a price")),
+                output: Some(parse_price("15.5").expect("a price")),
+                cache_read: None,
+                cache_write: None,
+            },
+            created_at: at,
+        };
+        let compatible = RouteCredential {
+            provider: ModelProvider::OpenAiCompatible,
+            base_url: Some("https://llm.example.test".to_owned()),
+            generation: 2,
+            ..credential(0xc4, project, RecordState::Active)
+        };
+        ScopeModelRoutes {
+            org,
+            models: vec![
+                model(0xa3, project, "cred-off", 0xc3, RecordState::Active),
+                model(0xa1, OwnerScope::Org, "hit", 0xc1, RecordState::Active),
+                model(0xa2, team, "off", 0xc2, RecordState::Disabled),
+                model(0xa4, project, "shadowed", 0xc4, RecordState::Active),
+            ],
+            credentials: vec![
+                credential(0xc1, OwnerScope::Org, RecordState::Active),
+                credential(0xc2, team, RecordState::Active),
+                credential(0xc3, project, RecordState::Disabled),
+                compatible,
+            ],
+            blobs: [0xc1_u8, 0xc2, 0xc4].into_iter().map(|n| (Uuid::from_u128(n.into()), vec![1, 2, 3, n])).collect(),
+        }
+    }
+
+    #[test]
+    fn the_encoded_scope_routes_match_the_shared_fixture() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../libs/paigasus-iam-core/src/model_registry/testdata/scope_model_routes.hex");
+        let want: String = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("cannot read {path}: {e}")).split_whitespace().collect();
+        let got: String = scope_routes_to_pb(shared_fixture()).encode_to_vec().iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(got, want, "the wire form changed. Write the left value into {path}");
     }
 
     /// The largest route set of one owner scope at the `[models]` ceilings must decode in the
@@ -693,6 +939,7 @@ mod tests {
                     context_window_tokens: MAX_CONTEXT_WINDOW_TOKENS,
                     owner,
                     org,
+                    api_support: Some(ApiSupport::Both),
                 })
             })
             .collect();
