@@ -148,7 +148,7 @@ timestamp is older than the staleness threshold. The stale alert then fires afte
 | `agent_host_commit_outcome_unknown_total` | counter | none | Commits whose COMMIT statement failed, so the outcome is unknown. |
 | `agent_host_worker_restarts_total` | counter | none | Restarts of a worker of the pool. |
 | `agent_host_worker_host_fault_paused` | gauge | none | 1 while the worker pool pauses after host-wide host faults, else 0. |
-| `agent_host_worker_models_paused` | gauge | none | The number of models whose runs pause after host faults (a gateway 403 or 404 for that model). |
+| `agent_host_worker_models_paused` | gauge | none | The number of models whose runs pause after host faults (a gateway 403 or 404, or a quota refusal, for that model). |
 | `agent_host_memory_s3_skipped_objects_total` | counter | `reason` | Memory objects that a read skipped or refused. |
 | `agent_host_memory_s3_partial_applies_total` | counter | none | S3 memory change sets that the store applied in part. |
 | `agent_host_memory_refusals_total` | counter | `kind` | Memory tool commands that the host refused. |
@@ -490,6 +490,9 @@ that are over every 15 s, also while every worker task is inside a long run.
 
 - The gateway answers 403 for the model. For example, the key of the host has no grant for it.
 - The gateway answers 404 for the model. For example, an administrator removed or renamed it.
+- A call for the model gets 429 `insufficient_quota` or `billing_error`. The token budget of the
+  organization is used up, or the account of the vendor has no credit. With a used-up gateway budget,
+  the models pause one at a time.
 
 **Confirm:**
 
@@ -504,7 +507,7 @@ The log line `the runs of one model pause after host faults in a row` names the 
 
 1. Read the model name in the log line.
 2. In IAM, check that the model exists and that the organization of the gateway key can use it.
-3. Correct the model or the grant. The next probe run then succeeds, and the pause ends.
+3. Correct the model, the grant, the budget or the vendor account. The next probe run then succeeds, and the pause ends.
 4. If you cannot correct the model, change the model of each agent that uses it.
 
 ### AgentHostDeadLetterGrowth

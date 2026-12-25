@@ -269,21 +269,24 @@ fn model_error(e: ModelError, text: String) -> RunEnd {
             400 | 413 => deterministic(text, false),
             _ => transient(text, None),
         },
-        // Spec D16: the rate limit and the budget apply to the caller, and a failed link or a 5xx
-        // has no status or code. These are host-wide.
+        // Spec D16: the rate limit applies to the caller, and a failed link or a 5xx has no status
+        // or code. These are host-wide.
         ModelError::RateLimited { retry_after_ms } => host_fault(
             host_fault_text("the gateway rate limit or budget refused the call", None),
             retry_after_ms.map(Duration::from_millis),
             FaultScope::Host,
         ),
-        // The gateway refuses an exhausted budget with 429 `insufficient_quota` (OpenAI form) or
-        // `billing_error` (Anthropic form), and the providers give `QuotaExceeded`. The variant
-        // has no `retry_after`, so the retry delay and the breaker back-off apply. Spec D16: the
-        // budget applies to the caller, so it is host-wide, as `RateLimited`.
+        // A 429 `insufficient_quota` or `billing_error` gives `QuotaExceeded`. It has two sources:
+        // the budget of the gateway, and the account limit of one vendor, because the gateway
+        // passes a vendor's non-2xx answer through unchanged. The host cannot tell them apart.
+        // Spec D16: it is model-scoped, so one vendor account with no credit does not stop the
+        // models of other vendors. After a gateway budget refusal, each model pauses after its own
+        // refusals. The variant has no `retry_after`, so the retry delay and the breaker back-off
+        // apply.
         ModelError::QuotaExceeded { message } => host_fault(
             host_fault_text("the gateway budget refused the call", Some(message.as_str()).filter(|m| !m.is_empty())),
             None,
-            FaultScope::Host,
+            FaultScope::Model,
         ),
         ModelError::Unavailable => host_fault(host_fault_text("the gateway link failed", None), None, FaultScope::Host),
         ModelError::Transport(m) => host_fault(host_fault_text("the gateway link failed", Some(m.as_str()).filter(|m| !m.is_empty())), None, FaultScope::Host),
@@ -487,6 +490,15 @@ mod tests {
         }
     }
 
+    /// A quota refusal can be the account limit of one vendor, so it pauses only the model.
+    #[test]
+    fn a_quota_host_fault_is_model_scoped() {
+        for message in ["m", ""] {
+            let end = classify(Err(agent_model(ModelError::QuotaExceeded { message: message.into() })), None);
+            assert_eq!(scope(&end), Some(FaultScope::Model), "{message:?}: {end:?}");
+        }
+    }
+
     #[test]
     fn the_link_and_limit_host_faults_are_host_wide() {
         let cases = [
@@ -494,8 +506,6 @@ mod tests {
             ModelError::Other(anyhow::Error::new(GatewayBackOff { retry_after_ms: 60_000 })),
             ModelError::Unavailable,
             ModelError::Transport("x".into()),
-            ModelError::QuotaExceeded { message: "m".into() },
-            ModelError::QuotaExceeded { message: String::new() },
         ];
         for e in cases {
             let shown = format!("{e:?}");

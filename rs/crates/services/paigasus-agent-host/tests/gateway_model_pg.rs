@@ -228,7 +228,7 @@ struct Paused {
     model: bool,
 }
 
-/// A host fault that pauses only the model of the agent (a gateway 403 or 404).
+/// A host fault that pauses only the model of the agent (a 403, a 404 or a quota refusal).
 const MODEL_SCOPED: Paused = Paused { host: false, model: true };
 /// A host fault that pauses the whole pool.
 const HOST_WIDE: Paused = Paused { host: true, model: false };
@@ -600,7 +600,7 @@ async fn a_tool_call_turn_cut_one_token_below_the_window_keeps_the_thread_open()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_429_billing_error_is_a_host_fault_with_host_scope() {
+async fn a_429_billing_error_is_a_model_scoped_host_fault() {
     let Some((_rig, got)) = timed_case_on(
         pb::ModelProvider::Anthropic,
         vec![body_reply(429, gateway_error!("budget_exhausted.anthropic.json"), Some(120))],
@@ -615,11 +615,11 @@ async fn a_429_billing_error_is_a_host_fault_with_host_scope() {
     assert!(got.not_before_secs < 115.0, "not_before is {} s from now; {got:?}", got.not_before_secs);
 }
 
-/// A budget refusal is a host fault on the host key, with the budget text.
+/// A quota refusal is a host fault on the model key, with the budget text.
 fn assert_budget_fault(got: &Outcome, message: &str) {
     let want = format!("the gateway budget refused the call: {message}");
     assert!(got.error.as_deref().is_some_and(|e| e.contains(&want)), "{got:?}");
-    assert_scope(got, HOST_WIDE);
+    assert_scope(got, MODEL_SCOPED);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -767,13 +767,24 @@ async fn openai_long_429_is_a_host_fault_with_back_off() {
 
 /// The gateway budget refusal in the OpenAI form. The reply has no `retry-after` header.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_openai_429_insufficient_quota_is_a_host_fault_with_host_scope() {
+async fn an_openai_429_insufficient_quota_is_a_model_scoped_host_fault() {
     for provider in [OPENAI, pb::ModelProvider::OpenaiCompatible] {
         let Some((_rig, got)) = class_case_on(provider, vec![body_reply(429, gateway_error!("budget_exhausted.openai.json"), None)], host_fault_want(1)).await else {
             return;
         };
         assert_budget_fault(&got, BUDGET_MESSAGE);
     }
+}
+
+/// The account limit of a vendor. The gateway passes this body through unchanged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_vendor_429_insufficient_quota_is_a_model_scoped_host_fault() {
+    const MESSAGE: &str = "You exceeded your current quota, please check your plan and billing details.";
+    let body = serde_json::json!({"error": {"message": MESSAGE, "type": "insufficient_quota", "param": null, "code": "insufficient_quota"}}).to_string();
+    let Some((_rig, got)) = class_case_on(OPENAI, vec![body_reply(429, &body, None)], host_fault_want(1)).await else {
+        return;
+    };
+    assert_budget_fault(&got, MESSAGE);
 }
 
 /// 502, 503 and 504, each with the body of the 502 fixture (see `a_5xx_on_every_attempt_is_a_host_fault`).

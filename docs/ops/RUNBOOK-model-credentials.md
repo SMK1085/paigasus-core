@@ -947,8 +947,9 @@ gateway can then answer 400 `model-api-unsupported`, and the run fails as `deter
 alerts do not count the waiting events. See `AgentHostInboxOldestPendingAge` in
 `docs/ops/RUNBOOK-agent-host.md`.
 
-This setting is not the same as a pause after host faults. A gateway 403 or 404 pauses only the
-runs of that model (`agent_host_worker_models_paused`).
+This setting is not the same as a pause after host faults. A gateway 403 or 404, or a quota
+refusal (429 `insufficient_quota` or `billing_error`), pauses only the runs of that model
+(`agent_host_worker_models_paused`).
 
 ### 13.3 Change the model of an agent to another provider
 

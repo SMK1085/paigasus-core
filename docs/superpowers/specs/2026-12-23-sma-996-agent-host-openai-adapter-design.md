@@ -84,7 +84,7 @@ Anti-goals (a failure even if it works):
 | D13 | `PutModelRequest.api_support` is an `optional` field. An absent field keeps the stored value on an update and gives NULL (`BOTH`) on a create. So D3 holds, and an old client does not reset a `RESPONSES` model. | author |
 | D14 | No kill switch. To stop the agents on one model, an admin moves those agents to another model, or sets the model to `RESPONSES` (agents then wait, API clients on Responses keep working). | author |
 | D15 | A wrong value for `api_support` on write reuses `model-field-invalid` with `field: api_support`. No new code for this. `model-api-unsupported` is one new `ErrorReason`, shared by the gateway and the agent host. | author |
-| D16 | `HostFaultBreaker` counts host faults per key. The key is the host, or one model (the `model_id` of the agent). A model-scoped fault (a gateway 403 or 404) pauses only the runs of that model. A host-wide fault (401, a long 429, 5xx, a transport error, a sandbox fault) pauses the whole pool, as today. The scope comes from the HTTP status only, because Helikon `Rejected` holds no gateway code, so 403 is model-scoped by its status only. 5xx stays host-wide for now (§ 13). A give-back for a paused model counts as `host_fault`. Model pauses never start a host pause. § 5.4.3 has the table and the rules. Rejected: a match on the gateway message text (it breaks with no compile error, as D11 says); a breaker per provider (one bad model of a provider still pauses the others). | Sven, 2026-12-24 |
+| D16 | `HostFaultBreaker` counts host faults per key. The key is the host, or one model (the `model_id` of the agent). A model-scoped fault (a gateway 403 or 404, or a quota refusal) pauses only the runs of that model. A host-wide fault (401, a long 429, 5xx, a transport error, a sandbox fault) pauses the whole pool, as today. The scope of a 401, 403 or 404 comes from the HTTP status only, because Helikon `Rejected` holds no gateway code, so 403 is model-scoped by its status only. 5xx stays host-wide for now (§ 13). A give-back for a paused model counts as `host_fault`. Model pauses never start a host pause. § 5.4.3 has the table and the rules. Rejected: a match on the gateway message text (it breaks with no compile error, as D11 says); a breaker per provider (one bad model of a provider still pauses the others). | Sven, 2026-12-24 |
 
 ## 4. Approaches considered
 
@@ -231,13 +231,12 @@ class.
 | context length exceeded | deterministic, the thread closes | none |
 | 429 with a short `retry-after` | retried in the run | none |
 | 429 with a long `retry-after` | host fault with back-off (`GatewayBackOff`) | host |
-| 429 budget refusal (`insufficient_quota` or `billing_error`) | host fault with no `retry_after` | host |
+| 429 quota or budget refusal (`insufficient_quota` or `billing_error`) | host fault with no `retry_after` | model |
 | 5xx, a transport error, the mid-stream `upstream-error` frame | host fault | host |
 | `content_filter` refusal | deterministic | none |
 
-`QuotaExceeded` (a budget refusal) is a host fault on the host key for every provider, because the
-budget applies to the caller; the variant has no `retry_after`, so the retry delay and the breaker
-back-off of the host apply.
+`QuotaExceeded` (a quota or budget refusal) is a host fault on the model key for every provider.
+The variant has no `retry_after`, so the retry delay and the breaker back-off of the host apply.
 
 **The breaker key (D16).** `classify.rs` gives each host fault a scope: `Host` or `Model`. The
 worker maps `Model` to the `model_id` of the agent of the run. A sandbox open fault
@@ -255,8 +254,13 @@ Why each row has its key:
 - 404: `Model`. `model-not-configured` names one model. A route that is off (for example
   `[messages] enabled = false`) gives 404 for every model on that route. Then each model on that
   route pauses on its own; the models on the other route keep running.
-- 429 with a long `retry-after`: `Host`. The gateway rate limit and budget apply to the caller (the
-  org of the key), not to a model.
+- 429 with a long `retry-after`: `Host`. The gateway rate limit applies to the caller (the org of
+  the key), not to a model.
+- 429 `QuotaExceeded`: `Model` (Sven, 2026-12-25). It has two sources: the gateway budget, and the
+  account limit of one vendor (`insufficient_quota`), because the gateway passes a vendor's non-2xx
+  answer through unchanged. The host cannot tell them apart, and a host key would stop the working
+  models of other vendors. A gateway budget refusal pauses each model after its own refusals. The
+  gateway refuses these calls itself, so no vendor charges them. Same rule as the 403 row.
 - 5xx, a transport error, the mid-stream `upstream-error` frame: `Host`. Helikon gives `Unavailable`
   or `Transport` here, with no status and no code. Some of these answers are host-wide
   (`iam-unavailable`, `model-registry-unavailable`, a gateway that does not answer). Others are for one
