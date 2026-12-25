@@ -231,6 +231,9 @@ The route `/v1/chat/completions` is always mounted.
 
 **OpenAI-family models.** The host sends `strict: true` for every tool. So each host tool schema obeys the strict rules: an optional argument accepts `null`, and `null` is the same as an absent argument.
 The same schemas go to `anthropic` models. The schemas of the tools `memory`, `send_message` and `schedule_follow_up` changed. After the deploy of this change, a thread on an `anthropic` model whose agent has one of these tools has one prompt-cache miss. An agent with none of these tools has the same tool bytes.
+`Model::provider` and the `gen_ai.provider.name` of a trace give the IAM provider of the model: `openai` or `openai_compatible`.
+Every call uses the gateway key of the host. The host ignores `OPENAI_API_KEY`, `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID` in its environment.
+It removes `OPENAI_ADMIN_KEY` from its environment at start, so the OpenAI client library does not log that it uses that key.
 The section "Agents on OpenAI-family models" of `docs/ops/RUNBOOK-model-credentials.md` holds the operator rules and the vendor notes.
 
 **The organization rule.** The gateway key has the scope of one organization. The host serves the agents of that organization only.
@@ -514,7 +517,8 @@ So the boot budget check is a lower bound, not a guarantee. A total deadline for
 | Status 401 (the gateway rejected the agent host credential) | host fault, key: host |
 | Status 403 (a disabled vendor key, or a permission or scope that the agent host key does not have) | host fault, key: model |
 | Status 404 (the route is off, or the model id is unknown) | host fault, key: model |
-| Rate limit or budget refusal, after the in-run retries | host fault, key: host, delay at least `retry_after` |
+| Rate limit, after the in-run retries | host fault, key: host, delay at least `retry_after` |
+| Quota or budget refusal (429 `insufficient_quota` or `billing_error`), with no in-run retry | host fault, key: model. The provider drops `retry_after`, so the retry delay of the host applies. |
 | `Unavailable` or `Transport`, after the in-run retries (5xx, connect failure, read timeout, redirect) | host fault, key: host |
 | Status 400 or 413 | deterministic |
 | `Refused` (a model refusal) | deterministic |
@@ -527,16 +531,21 @@ So the boot budget check is a lower bound, not a guarantee. A total deadline for
 **The pause after host faults.** The breaker counts host faults in a row for each key.
 There are two kinds of key:
 
-- The host key. A 401, a rate limit or budget refusal, a 5xx, a transport error and a sandbox fault count on it. Its pause stops every claim of the worker pool.
-- A model key, one for each model name. A 403 or a 404 counts only on the key of the model of the run. Its pause stops only the runs of that model.
+- The host key. A 401, a rate limit refusal, a 5xx, a transport error and a sandbox fault count on it. Its pause stops every claim of the worker pool.
+- A model key, one for each model name. A 403, a 404 or a quota refusal counts only on the key of the model of the run. Its pause stops only the runs of that model.
 
 A model pause never starts a host pause, also when many models pause.
 A 403 that is about the agent host key is host-wide in fact. The agent host cannot see this, so it pauses the models one at a time.
+A quota refusal comes from the budget of the gateway or from the account limit of one vendor. The gateway passes a vendor answer through unchanged, so the agent host cannot tell them apart.
+A gateway budget refusal thus pauses the models one at a time. The gateway refuses these calls itself, so the vendor does not charge them.
 
 A key pauses after `worker.host_fault_pause_after` faults in a row (default 3).
 The first pause is `worker.host_fault_pause_secs` (default 30). Each further fault on the key doubles the pause, up to 600 seconds.
-A fault of a run that started before the current pause of its key does not count.
-A completed, stopped or deferred run resets the host key and the key of its model. It does not reset the key of another model.
+A fault of a run that started before the last pause of its key does not count.
+A completed, stopped or deferred run resets the host key and the key of its model: the count goes to 0 and the pause ends.
+The reset does not touch the key of another model.
+The key keeps the start of its last pause, so a run that started before that pause still does not count after the reset.
+This holds only while the key exists. The host key always exists. A model key with no running pause goes 1200 seconds after its last fault, or earlier when the host holds 512 model keys. A stale run then counts on a new key.
 
 The worker checks the host pause before every claim, also between claims inside one lease.
 It learns the model only after the claim. If that model pauses, the worker gives the events back with no model call.
@@ -546,6 +555,7 @@ This give-back is not a new fault, so it does not make the pause longer.
 **Metrics.** The counter `agent_host_runs_total{class="host_fault"}` counts the runs that ended as host faults. It includes the give-backs for a paused model.
 The gauge `agent_host_worker_host_fault_paused` is 1 during a host pause and 0 at other times. A model pause does not set it.
 The gauge `agent_host_worker_models_paused` (no label) is the number of models whose runs pause.
+The pool ends the pauses that are over every 15 seconds, so both pause gauges go to 0 at most 15 seconds after a pause ends. This holds also while every worker task is inside a long run.
 The log line `the runs of one model pause after host faults in a row` names the model.
 
 **The boot probe.** At boot, the host sends `GET <base_url>/v1/models` with the key. Any status that is not 2xx, or a connect failure, writes one `warn` line.

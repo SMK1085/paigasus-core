@@ -227,6 +227,15 @@ describe('loadModels: the views', () => {
     expect(apiSupportName(99 as ModelApiSupport, provider)).toBeNull();
   });
 
+  it('marks a row whose stored value this build does not know', async () => {
+    // The model world refuses such a value, so this test gives the list itself.
+    const listModels = () => ({
+      models: [{ id: TEAM_MODEL, scopePrn: TEAM, name: 'gpt-main', credentialId: TEAM_KEY, vendorModel: 'vendor-b', state: ModelState.ACTIVE, apiSupport: 99 as ModelApiSupport }],
+    });
+    env.iam.setHandlers(world({ 'models.listModels': listModels }));
+    expect(rows(ok(await loadModels(deps(), TEAM_SCOPE)).models)[0]).toMatchObject({ id: TEAM_MODEL, apiSupport: null, apiSupportUnknown: true });
+  });
+
   it.each(['openai', 'openai-compatible'] as const)('reads UNSPECIFIED on an %s model as both', (provider) => {
     expect(apiSupportName(ModelApiSupport.UNSPECIFIED, provider)).toBe('both');
   });

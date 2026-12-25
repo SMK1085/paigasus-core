@@ -48,10 +48,10 @@ pub struct ModelCatalog {
     gateway: GatewayConfig,
     gateway_key: GatewayKey,
     client: reqwest::Client,
-    /// The last list of IAM, all providers. `None` until the first successful list.
-    listed: RwLock<Option<Arc<[AvailableModel]>>>,
-    /// The names of the served models of the last list, sorted.
-    served: RwLock<Arc<[String]>>,
+    /// The last list of IAM and its served names. `None` until the first successful list. A
+    /// refresh replaces both in one write, so a reader never sees the names of one list with the
+    /// models of another.
+    snapshot: RwLock<Option<Arc<CatalogSnapshot>>>,
     /// The names of the last list that support only the Responses API, so that each is logged once.
     responses_only: Mutex<BTreeSet<String>>,
     /// `true` once the "key is not org-scoped" error was logged, so a poll does not repeat it.
@@ -76,8 +76,7 @@ impl ModelCatalog {
             gateway: gateway.clone(),
             gateway_key,
             client,
-            listed: RwLock::new(None),
-            served: RwLock::new(Arc::from(Vec::new())),
+            snapshot: RwLock::new(None),
             responses_only: Mutex::new(BTreeSet::new()),
             scope_reported: AtomicBool::new(false),
         })
@@ -114,18 +113,25 @@ impl ModelCatalog {
         let names: Arc<[String]> = names.into();
         // The served names and the list change before the registry, so that the agent API never
         // sees a new catalog model in the registry that the catalog does not name yet.
-        let changed = {
-            let mut served = self.served.write().unwrap_or_else(PoisonError::into_inner);
-            let changed = *served != names;
-            *served = Arc::clone(&names);
-            changed
-        };
-        let first = self.listed.write().unwrap_or_else(PoisonError::into_inner).replace(listed.into()).is_none();
+        let changed = self.publish(listed.into(), Arc::clone(&names));
         self.registry.replace(snapshot);
-        if first || changed {
+        if changed {
             tracing::info!(models = ?names, "the model catalog changed");
         }
         Ok(())
+    }
+
+    /// Replace the list and the served names in one write. Return `true` on the first list and
+    /// when the served names changed.
+    fn publish(&self, listed: Arc<[AvailableModel]>, served: Arc<[String]>) -> bool {
+        let next = Arc::new(CatalogSnapshot { listed, served });
+        let previous = self.snapshot.write().unwrap_or_else(PoisonError::into_inner).replace(Arc::clone(&next));
+        previous.is_none_or(|previous| previous.served != next.served)
+    }
+
+    /// The last list and its served names, from one read.
+    fn snapshot(&self) -> Option<Arc<CatalogSnapshot>> {
+        self.snapshot.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// Log each model that supports only the Responses API, once while it stays so.
@@ -197,7 +203,7 @@ impl ModelCatalog {
     /// `false` until the first successful list.
     #[must_use]
     pub fn is_ready(&self) -> bool {
-        self.listed.read().unwrap_or_else(PoisonError::into_inner).is_some()
+        self.snapshot.read().unwrap_or_else(PoisonError::into_inner).is_some()
     }
 
     /// `true` for a model that the host registers itself (the test model), not the catalog.
@@ -242,6 +248,14 @@ fn limits_ok(model: &AvailableModel) -> bool {
     ok
 }
 
+/// One IAM list and the names of its served models. See [`ModelCatalog::publish`].
+struct CatalogSnapshot {
+    /// The list of IAM, all providers.
+    listed: Arc<[AvailableModel]>,
+    /// The names of the served models of the list, sorted.
+    served: Arc<[String]>,
+}
+
 /// The served set of the take and the sampler. See [`ModelCatalog::serving`].
 struct CatalogServing(Arc<ModelCatalog>);
 
@@ -259,7 +273,7 @@ impl ServedModels for CatalogServing {
 /// the agent API reads them (`GatewayModels::from_served`).
 impl ServedModels for ModelCatalog {
     fn names(&self) -> Arc<[String]> {
-        Arc::clone(&self.served.read().unwrap_or_else(PoisonError::into_inner))
+        self.snapshot().map_or_else(|| Arc::from(Vec::new()), |snapshot| Arc::clone(&snapshot.served))
     }
 }
 
@@ -283,11 +297,14 @@ impl crate::application::agents::model_admission::ModelAdmission for ModelCatalo
     }
 
     fn verdict(&self, model: &str) -> CatalogVerdict {
-        if ServedModels::names(self).iter().any(|n| n == model) {
+        // One read: the served names and the list come from the same refresh.
+        let Some(snapshot) = self.snapshot() else {
+            return CatalogVerdict::Unknown;
+        };
+        if snapshot.served.iter().any(|n| n == model) {
             return CatalogVerdict::Served(self.limits(model));
         }
-        let listed = self.listed.read().unwrap_or_else(PoisonError::into_inner);
-        let responses_only = listed.iter().flat_map(|l| l.iter()).any(|m| m.name == model && m.api_support == Some(ApiSupport::Responses));
+        let responses_only = snapshot.listed.iter().any(|m| m.name == model && m.api_support == Some(ApiSupport::Responses));
         if responses_only { CatalogVerdict::ApiUnsupported } else { CatalogVerdict::Unknown }
     }
 }
@@ -466,8 +483,13 @@ mod tests {
         let all = ["chat", "fast", "gpt", "local"].map(str::to_owned);
         assert_eq!(&*registry.served_names(), all);
         assert_eq!(&*catalog.names(), all);
-        assert_eq!(registry.limits("gpt").map(|l| l.max_output_tokens), Some(1000));
-        assert_eq!(verdict(&*catalog, "gpt"), CatalogVerdict::Served(registry.limits("gpt")));
+        // The limits of `model()`, as literals: the registry is the source of the verdict too.
+        let limits = ModelLimits {
+            max_output_tokens: 1000,
+            context_window_tokens: 100_000,
+        };
+        assert_eq!(registry.limits("gpt"), Some(limits));
+        assert_eq!(verdict(&*catalog, "gpt"), CatalogVerdict::Served(Some(limits)));
         assert_eq!(verdict(&*catalog, "nope"), CatalogVerdict::Unknown);
     }
 
@@ -481,6 +503,52 @@ mod tests {
         assert_eq!(&*catalog.names(), ["fast".to_owned()]);
         assert!(registry.model("reasoner").is_none());
         assert_eq!(verdict(&*catalog, "reasoner"), CatalogVerdict::ApiUnsupported);
+    }
+
+    /// A refresh replaces the list and the served names in one write (sweep item 1). A model that
+    /// moves between `both` and `responses` is `Served` or `ApiUnsupported` at every read, and
+    /// never `Unknown`. With two writes, a read between them saw the names of one list and the
+    /// models of the other, and gave `unknown-model`.
+    /// Limit: the test needs two threads that run at the same time. On a runner with one CPU it can
+    /// pass without the fix (it cannot fail with the fix).
+    #[tokio::test]
+    async fn a_model_that_changes_its_api_support_is_never_unknown() {
+        use std::sync::atomic::AtomicBool;
+        let dir = tempfile::tempdir().unwrap();
+        let (catalog, _registry) = catalog(FakeIam::new(Some(Vec::new())), "http://127.0.0.1:1", &dir);
+        let served: Arc<[AvailableModel]> = Arc::from(vec![supporting("reasoner", ApiSupport::Both)]);
+        let served_names: Arc<[String]> = Arc::from(vec!["reasoner".to_owned()]);
+        let responses: Arc<[AvailableModel]> = Arc::from(vec![supporting("reasoner", ApiSupport::Responses)]);
+        let none: Arc<[String]> = Arc::from(Vec::new());
+        catalog.publish(Arc::clone(&served), Arc::clone(&served_names));
+        let stop = AtomicBool::new(false);
+        let unknown = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    catalog.publish(Arc::clone(&responses), Arc::clone(&none));
+                    catalog.publish(Arc::clone(&served), Arc::clone(&served_names));
+                }
+            });
+            let reader = scope.spawn(|| (0..200_000).filter(|_| verdict(&*catalog, "reasoner") == CatalogVerdict::Unknown).count());
+            let unknown = reader.join().unwrap();
+            stop.store(true, Ordering::Relaxed);
+            unknown
+        });
+        assert_eq!(unknown, 0, "reads that saw the model as unknown");
+    }
+
+    /// `refresh_once` publishes the catalog snapshot before it replaces the registry (sweep item 1).
+    /// In the other order, the take and the sampler serve a new model that the verdict of the agent
+    /// API calls `Unknown`. A run cannot show the short window, so this test pins the source order.
+    #[test]
+    fn a_refresh_publishes_the_snapshot_before_the_registry() {
+        let src = include_str!("model_catalog.rs");
+        let start = src.find("pub async fn refresh_once(").expect("refresh_once");
+        let body = &src[start..];
+        let body = &body[..body.find("\n    }\n").expect("the end of refresh_once")];
+        let publish = body.find("self.publish(").expect("refresh_once publishes the snapshot");
+        let registry = body.find("self.registry.replace(").expect("refresh_once replaces the registry");
+        assert!(publish < registry, "refresh_once must publish the snapshot before it replaces the registry");
     }
 
     #[tokio::test]

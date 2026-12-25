@@ -80,6 +80,11 @@ export function apiSupportName(value: ModelApiSupport, provider: ProviderName | 
   return null;
 }
 
+/** True for a value that a newer IAM holds and that this build does not know (SMA-996). */
+function unknownApiSupport(value: ModelApiSupport): boolean {
+  return value !== ModelApiSupport.UNSPECIFIED && value !== ModelApiSupport.CHAT_COMPLETIONS && value !== ModelApiSupport.RESPONSES && value !== ModelApiSupport.BOTH;
+}
+
 function ownerLabel(ownerPrn: string, scope: ModelScope, names: Readonly<Record<string, string>>): string {
   if (ownerPrn === scope.prn) return 'own';
   const name = names[ownerPrn];
@@ -171,6 +176,7 @@ export async function loadModels(deps: ModelsDeps, scope: ModelScope): Promise<M
         },
         grantCount: ownGrants?.ok === true ? ownGrants.value.grants.filter((grant) => grant.modelId === model.id).length : null,
         apiSupport: apiSupportName(model.apiSupport, provider),
+        ...(unknownApiSupport(model.apiSupport) && { apiSupportUnknown: true as const }),
       };
     }),
   );

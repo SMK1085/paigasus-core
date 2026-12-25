@@ -84,7 +84,7 @@ Anti-goals (a failure even if it works):
 | D13 | `PutModelRequest.api_support` is an `optional` field. An absent field keeps the stored value on an update and gives NULL (`BOTH`) on a create. So D3 holds, and an old client does not reset a `RESPONSES` model. | author |
 | D14 | No kill switch. To stop the agents on one model, an admin moves those agents to another model, or sets the model to `RESPONSES` (agents then wait, API clients on Responses keep working). | author |
 | D15 | A wrong value for `api_support` on write reuses `model-field-invalid` with `field: api_support`. No new code for this. `model-api-unsupported` is one new `ErrorReason`, shared by the gateway and the agent host. | author |
-| D16 | `HostFaultBreaker` counts host faults per key. The key is the host, or one model (the `model_id` of the agent). A model-scoped fault (a gateway 403 or 404) pauses only the runs of that model. A host-wide fault (401, a long 429, 5xx, a transport error, a sandbox fault) pauses the whole pool, as today. The scope comes from the HTTP status only, because Helikon `Rejected` holds no gateway code, so 403 is model-scoped by its status only. 5xx stays host-wide for now (§ 13). A give-back for a paused model counts as `host_fault`. Model pauses never start a host pause. § 5.4.3 has the table and the rules. Rejected: a match on the gateway message text (it breaks with no compile error, as D11 says); a breaker per provider (one bad model of a provider still pauses the others). | Sven, 2026-12-24 |
+| D16 | `HostFaultBreaker` counts host faults per key. The key is the host, or one model (the `model_id` of the agent). A model-scoped fault (a gateway 403 or 404, or a quota refusal) pauses only the runs of that model. A host-wide fault (401, a long 429, 5xx, a transport error, a sandbox fault) pauses the whole pool, as today. The scope of a 401, 403 or 404 comes from the HTTP status only, because Helikon `Rejected` holds no gateway code, so 403 is model-scoped by its status only. 5xx stays host-wide for now (§ 13). A give-back for a paused model counts as `host_fault`. Model pauses never start a host pause. § 5.4.3 has the table and the rules. Rejected: a match on the gateway message text (it breaks with no compile error, as D11 says); a breaker per provider (one bad model of a provider still pauses the others). | Sven, 2026-12-24 |
 
 ## 4. Approaches considered
 
@@ -217,8 +217,10 @@ It is absent for an `anthropic` model.
 #### 5.4.3 Failure classes (G6)
 
 The table gives the `RunEnd` class for every gateway answer that an agent call can get. The OpenAI
-row must equal the Anthropic row. A contract test renders each `GatewayError` with the real
-gateway renderer (both envelopes), sends it through the real provider, and asserts the class.
+row must equal the Anthropic row. The contract test has two halves. The gateway test
+`error_fixtures.rs` keeps golden bodies (both envelopes) equal to the real gateway renderer. The
+agent-host test `gateway_model_pg.rs` sends these bodies through the real provider and asserts the
+class.
 
 | Gateway answer | Class | Breaker key (D16) |
 |---|---|---|
@@ -229,11 +231,12 @@ gateway renderer (both envelopes), sends it through the real provider, and asser
 | context length exceeded | deterministic, the thread closes | none |
 | 429 with a short `retry-after` | retried in the run | none |
 | 429 with a long `retry-after` | host fault with back-off (`GatewayBackOff`) | host |
+| 429 quota or budget refusal (`insufficient_quota` or `billing_error`) | host fault with no `retry_after` | model |
 | 5xx, a transport error, the mid-stream `upstream-error` frame | host fault | host |
 | `content_filter` refusal | deterministic | none |
 
-`QuotaExceeded` (a budget refusal) is transient today for both providers. That is not new and is
-out of scope (§ 11).
+`QuotaExceeded` (a quota or budget refusal) is a host fault on the model key for every provider.
+The variant has no `retry_after`, so the retry delay and the breaker back-off of the host apply.
 
 **The breaker key (D16).** `classify.rs` gives each host fault a scope: `Host` or `Model`. The
 worker maps `Model` to the `model_id` of the agent of the run. A sandbox open fault
@@ -251,8 +254,13 @@ Why each row has its key:
 - 404: `Model`. `model-not-configured` names one model. A route that is off (for example
   `[messages] enabled = false`) gives 404 for every model on that route. Then each model on that
   route pauses on its own; the models on the other route keep running.
-- 429 with a long `retry-after`: `Host`. The gateway rate limit and budget apply to the caller (the
-  org of the key), not to a model.
+- 429 with a long `retry-after`: `Host`. The gateway rate limit applies to the caller (the org of
+  the key), not to a model.
+- 429 `QuotaExceeded`: `Model` (Sven, 2026-12-25). It has two sources: the gateway budget, and the
+  account limit of one vendor (`insufficient_quota`), because the gateway passes a vendor's non-2xx
+  answer through unchanged. The host cannot tell them apart, and a host key would stop the working
+  models of other vendors. A gateway budget refusal pauses each model after its own refusals. The
+  gateway refuses these calls itself, so no vendor charges them. Same rule as the 403 row.
 - 5xx, a transport error, the mid-stream `upstream-error` frame: `Host`. Helikon gives `Unavailable`
   or `Transport` here, with no status and no code. Some of these answers are host-wide
   (`iam-unavailable`, `model-registry-unavailable`, a gateway that does not answer). Others are for one
@@ -265,13 +273,20 @@ Rules of the model key:
 
 - **Count.** A `Model` fault counts only on its model key. A `Host` fault counts only on the host
   key. So the faults of one model never start the host pause.
-- **Reset.** A completed, stopped or deferred commit resets the host key and removes the key of the
-  model of that run. It does not reset the key of another model.
+- **Reset.** A completed, stopped or deferred commit resets the host key and the key of the model
+  of that run: the count goes to 0 and a running pause ends. Each key keeps the start of its last
+  pause, so a run that started before that pause and ends later with a fault still does not count.
+  This holds only while the key exists: after the reset the key has no running pause, so the idle
+  drop (`MODEL_KEY_IDLE`) or the cap (see **Bound on the keys**) can remove it first, and a stale
+  run then counts on a new key. A model key that never paused has nothing to keep, so the reset
+  removes it. The reset does not
+  touch the key of another model. (Sweep item 2, Sven 2026-12-24: before, the reset removed the
+  model key, and a stale run that ended after a completed run counted again.)
 - **Pause and resume.** Each key has the same rules as the host pause today: the pause starts at
   `pause_after` faults in a row, with the length `pause`; each further fault doubles it, up to
   `HOST_FAULT_PAUSE_CAP` (600 s). A fault of a run that started before the pause of its key does not
   count. After a pause ends, the next run on that model is a probe (half-open): a fault starts the
-  next pause at once, with double the length; a completed run removes the key.
+  next pause at once, with double the length; a completed run resets the key (see **Reset**).
 - **No escalation.** Model pauses never start a host pause, also when many models pause.
 - **A host pause stops all claims**, as today (`pool.rs`, `serve`). A model pause stops no claim,
   because the pool learns the model only after the claim, when it resolves the agent.
@@ -285,17 +300,19 @@ Rules of the model key:
   catalog serves; the models come from IAM. A key with no running pause and no fault for
   `MODEL_KEY_IDLE` (1200 s, two times the pause cap) is dropped. This removes the key of a model
   that IAM no longer lists. A hard cap `MAX_MODEL_KEYS` (512) holds the map size: a new key over the
-  cap first drops the idle keys, then the key with the oldest last fault. The sweep runs on each
-  `record_host_fault` and on each host `pause_left` call, which every pool task makes at least once
-  per poll interval.
+  cap first drops the idle keys, then the key with no running pause that has the oldest last fault.
+  Only when every key has a running pause, it drops the key with the oldest last fault. The sweep runs on each
+  `record_host_fault`, on each host `pause_left` call of a pool task (before each claim), and every
+  15 s on a timer of the pool (`PAUSE_SWEEP_INTERVAL`). The timer is needed because a task inside a
+  run makes no call, and a run can last up to `run.timeout_secs` (3600 s at most).
 
 Metrics and logs:
 
 - `agent_host_worker_host_fault_paused` stays a gauge for the host key only, with no label.
 - A new gauge `agent_host_worker_models_paused` gives the number of model keys with a running pause.
   It has no label: a model name is org data, and the repo rule is that no label carries a model
-  name (`paigasus-observability` `names.rs`). It is primed at 0. The host `pause_left` sweep keeps it
-  current within one poll interval.
+  name (`paigasus-observability` `names.rs`). It is primed at 0. The sweep keeps it, and
+  `agent_host_worker_host_fault_paused`, current within 15 s, also while every task is inside a run.
 - `agent_host_runs_total{class="host_fault"}` counts each host fault, and each give-back for a
   paused model, because the run row of both says `host_fault`.
 - The log line at the start of a pause has the field `scope` (`host` or `model`). A model pause
@@ -328,12 +345,16 @@ Metrics and logs:
   Completions for a vendor that has no Responses API (for example vLLM or Ollama). Select
   Responses for a model that needs it for tool calls (for example GPT-6). Agents cannot use a model
   that supports only Responses."
-  - For an OpenAI-family credential, the form sends the field on every save.
+  - For an OpenAI-family credential, the form sends the field on every save, except as below.
   - For an `anthropic` or unknown credential, the form hides the select. It sends
     `UNSPECIFIED` when the stored row has a value, so that IAM clears it, and it leaves the field
     out when the row has none. A switch of the credential from OpenAI to Anthropic thus drops the
     value. A value that IAM already hides behind an Anthropic key is not visible to the console,
     so the console cannot clear it (§ 5.2).
+  - A newer IAM can send a value that the console does not know. For every credential, an edit of
+    such a model leaves the field out, so IAM keeps the stored value. With an OpenAI-family key the
+    form shows the choice "Keep the stored value", and it sends a value only when the user selects
+    one.
 - `model-sections.tsx`: the models table shows the value for OpenAI-family models. Remove the
   `anthropicOnly` copy (`copy.ts:12`).
 - Agents console `create-command.ts`: map `MODEL_API_UNSUPPORTED` to a clear message, as
@@ -373,6 +394,19 @@ The release requires `paigasus-helikon-core` ^0.9.9 and `paigasus-helikon-runtim
 so the agent host takes those versions too. The core bump from 0.9.6 is semver-compatible, but
 the core changes after 0.9.6 include permission and command-match
 changes, so the full agent host suite must pass on it.
+
+The agent host now pins 0.6.13, with `paigasus-helikon-core` 0.9.10 and
+`paigasus-helikon-runtime-tokio` 0.4.10. 0.6.13 adds `OpenAiModelBuilder::provider_name`. The
+agent host sets it to `openai_compatible` for an `openai_compatible` model, so `Model::provider`
+and the `gen_ai.provider.name` of a trace give the IAM provider. An `openai` model keeps the
+default, `openai`. 0.6.13 also changes the error mapping. An HTTP answer with the type `api_error`
+maps by its status, so a 405, 408, 409 or 422 gives `Other`, not `Unavailable`. Only an in-band
+stream error with this type gives `Unavailable`. A 4xx error object with an integer `code` or with
+no `message` maps by its fields.
+
+A later re-pin moved the agent host to `paigasus-helikon` 0.14.6,
+`paigasus-helikon-providers-anthropic` 0.5.13 and `paigasus-helikon-sessions-testkit` 0.4.10, with
+`paigasus-helikon-tools` 0.6.5 through the facade.
 
 ## 7. Rollout
 
@@ -445,8 +479,6 @@ After each merge, check the state of SMA-996 in Linear.
 
 ## 11. Considered and not taken
 
-- `QuotaExceeded` is transient for both providers, so a budget refusal burns the attempts of an
-  event. This is not new, and it is not specific to OpenAI. It stays out of this ticket.
 - A size estimate as a compaction trigger for vendors without usage (§ 5.4.4): more work than
   this ticket needs. The limit is recorded.
 

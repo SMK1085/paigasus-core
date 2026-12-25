@@ -677,6 +677,43 @@ async fn catalog_admin_over(registry: Arc<dyn AgentRegistry>, iam: StubIam, refr
     (admin, models)
 }
 
+/// SMA-996 D9 over gRPC: `CreateAgent` on a model that supports only the Responses API is
+/// `InvalidArgument` with `model-api-unsupported`, and it writes nothing.
+#[tokio::test]
+async fn create_agent_with_a_responses_only_model_is_model_api_unsupported() {
+    let registry = Arc::new(MemoryRegistry::default());
+    let admin = catalog_admin(Arc::clone(&registry) as Arc<dyn AgentRegistry>, key_iam().granting(org(), BOTH), true).await;
+    let mut client = serve_admin(Some(admin)).await;
+    let create = CreateAgentRequest {
+        org_prn: org_prn(org()),
+        name: "responses".to_owned(),
+        model: "reasoner".to_owned(),
+        instructions: "Be brief.".to_owned(),
+        tools: vec![],
+        context: None,
+        egress_domains: None,
+    };
+    let status = client.create_agent(req(create, Some(TOKEN))).await.unwrap_err();
+    assert_eq!(status.code(), Code::InvalidArgument, "{status:?}");
+    let (reason_text, domain, metadata) = info(&status);
+    assert_eq!(reason_text, reason(ErrorReason::ModelApiUnsupported));
+    assert_eq!(domain, *paigasus_proto::error::AGENTS_DOMAIN);
+    assert_eq!(metadata.get("model").map(String::as_str), Some("reasoner"));
+    assert_eq!(metadata.get("api_support").map(String::as_str), Some("responses"));
+    let listed = client
+        .list_agents(req(
+            ListAgentsRequest {
+                org_prn: org_prn(org()),
+                ..Default::default()
+            },
+            Some(TOKEN),
+        ))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(listed.agents.is_empty(), "the refused create wrote an agent: {:?}", listed.agents);
+}
+
 fn options_of(org: Uuid) -> Request<GetAgentOptionsRequest> {
     req(GetAgentOptionsRequest { org_prn: org_prn(org) }, Some(TOKEN))
 }

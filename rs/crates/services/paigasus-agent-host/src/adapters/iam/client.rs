@@ -193,7 +193,8 @@ pub struct IamClient {
     /// `iam.call_timeout_ms`. It bounds each whole call (see [`bounded`]).
     call_timeout: Duration,
     /// The names of the listed models with an unknown `api_support` value that are in the log
-    /// already. A name leaves the set when its value decodes again. The clones share the set.
+    /// already. A name leaves the set when its value decodes again or when IAM no longer lists it.
+    /// The clones share the set.
     reported_unknown_api_support: Arc<Mutex<HashSet<String>>>,
 }
 
@@ -285,6 +286,7 @@ impl Iam for IamClient {
         let req = caller_request(caller, ListAvailableModelsRequest { scope_prn: String::new() })?;
         let mut models = self.models.clone();
         let resp = bounded(self.call_timeout, models.list_available_models(req)).await?.into_inner();
+        self.forget_unlisted(resp.models.iter().map(|m| m.name.as_str()).collect());
         let mut listed = Vec::with_capacity(resp.models.len());
         for m in resp.models {
             let provider = AvailableProvider::from_wire(m.provider)?;
@@ -304,6 +306,14 @@ impl Iam for IamClient {
 }
 
 impl IamClient {
+    /// Keep in the set of reported names only the names of this answer. A model that IAM no
+    /// longer lists leaves the set, so the same name with an unknown value warns again when it is
+    /// listed again (for example after a delete and a new create).
+    fn forget_unlisted(&self, listed: HashSet<&str>) {
+        let mut reported = self.reported_unknown_api_support.lock().unwrap_or_else(PoisonError::into_inner);
+        reported.retain(|name| listed.contains(name.as_str()));
+    }
+
     /// The effective `api_support` of the listed model `name` (SMA-996 D12). The outer `None`
     /// means that this build does not know the wire value, so the host does not serve the model.
     /// The first such answer for a name writes a warning.
@@ -1088,6 +1098,26 @@ mod tests {
         *fake.answer.lock().unwrap() = listed(99);
         assert_eq!(listed_api_support(&client).await, Vec::new());
         assert_eq!(warnings(), 2, "{}", logs.text());
+    }
+
+    /// Sweep item 4: a model that IAM no longer lists leaves the set of reported names. When it
+    /// comes back with an unknown value (a delete and a new create), it warns again.
+    #[tokio::test]
+    async fn an_unknown_api_support_warns_again_after_the_model_left_the_list() {
+        const WARNING: &str = "IAM listed a model with an unknown api_support value; the agent host does not serve it";
+        let newer = || wire_model_with_api_support("newer", pb::ModelProvider::Openai, 99);
+        let other = || wire_model_with_api_support("other", pb::ModelProvider::Openai, 0);
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        let warnings = || logs.text().matches(WARNING).count();
+        let (client, fake) = models_client(answer(vec![newer(), other()]), false).await;
+
+        assert_eq!(listed_api_support(&client).await, vec![("other".into(), Some(ApiSupport::Both))]);
+        assert_eq!(warnings(), 1, "{}", logs.text());
+        *fake.answer.lock().unwrap() = answer(vec![other()]);
+        listed_api_support(&client).await;
+        *fake.answer.lock().unwrap() = answer(vec![newer(), other()]);
+        assert_eq!(listed_api_support(&client).await, vec![("other".into(), Some(ApiSupport::Both))]);
+        assert_eq!(warnings(), 2, "the model came back: {}", logs.text());
     }
 
     #[test]
