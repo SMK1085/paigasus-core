@@ -3,7 +3,7 @@
 - **Linear:** SMA-1006 (parent). Parts: see § 10.
 - **Related:** SMA-756 (MCP gateway), SMA-917 (tool grants), SMA-918 and SMA-934 (MCP resources, MCP
   2026-07-28), SMA-852 (agent registry), SMA-925 (Bash sandbox), SMA-986 (BYOK, merged).
-- **Status:** Draft, revision 5, waiting for Gate 1. Sven approved the outline and the answers to
+- **Status:** Draft, revision 6, waiting for Gate 1. Sven approved the outline and the answers to
   Q1-Q6 on 2026-12-22 and 2026-12-23 (§ 3). No adversarial challenge has been done.
 - **Workspaces:** `contracts/`, `rs/` (IAM, gateway, agent host), `ts/` (consoles), and the
   `paigasus-helikon` repository.
@@ -157,8 +157,9 @@ All limits are settings. The defaults are:
   its environment variable is a new optional field of the server's entry in the MCP registry. Only a
   principal that manages the registry can set it. A plugin cannot name a variable. Otherwise a
   publisher could name any secret of the user, and the client would send it to that server. The
-  registry accepts only names that start with `PAIGASUS_UPSTREAM_`. When the field is set, the
-  gateway renders the header `paigasus-upstream-authorization: ${<name>}` for Claude Code. The value
+  registry accepts only `^PAIGASUS_UPSTREAM_[A-Z0-9_]{1,64}$`. The gateway checks the name again
+  before it renders, because a name with `}` could add a second variable to the header. When the
+  field is set, the gateway renders the header `paigasus-upstream-authorization: ${<name>}` for Claude Code. The value
   of the variable is the whole header value, with its scheme. The builder tests what each
   client does when the variable is not set.
 - The Codex form is open until M10 is settled. If Codex cannot send the key, the plugin's skills
@@ -238,10 +239,12 @@ plugins/<name>/mcp.json and .mcp.json    # rendered, § 5.3
 ```
 
 - The view becomes one commit with no parent on `refs/heads/main` (M4). The author, the dates and the
-  order are fixed, so the same view always gives the same commit id. Two keys with the same view
-  share one cached pack.
-- The cache key is the view digest plus a renderer revision plus `public_base_url`. The cache has a
-  byte limit.
+  order are fixed, so the same render input always gives the same commit id.
+- The **render input** is everything that can change the tree: the view, the MCP label and the
+  upstream variable name of each MCP entry, `public_base_url`, and a renderer revision. The cache key
+  is a hash over the whole render input. Two keys share a cached pack only when it is equal. The
+  renderer is a pure function of this one value, so a new input cannot be left out of the key. The
+  cache has a byte limit.
 - When IAM is not available, the gateway serves a view only while its cached grants are fresh. After
   that it gives 503. It never serves an old view past that time.
 
@@ -302,6 +305,13 @@ Helikon has no skill support today.
 - The host checks the digest and caches the bytes by digest. Before each new run it asks for the
   status of each pinned version, also when the bytes are in the cache. If it cannot get the status,
   the run does not start.
+- An agent belongs to an org and has no team or project. The scope of a run comes from the principal
+  of its inbox. So the status request names that principal. IAM finds the scope that owns it: the
+  team or project of a service account, or the org for all other principals. Each pinned plugin must
+  be in the effective set of that scope **and** in the set of the host's key. The principal can only
+  make the set smaller, so the request needs no extra right. A principal of another org is refused.
+- A pinned plugin that is outside this set stops the run with a clear error. The host does not start
+  the run without the plugin, because the agent would then behave in a different way with no notice.
 - A yanked version stops new runs of the agent with a clear error. The operator must pin another one.
 - Scripts run only in the Bash sandbox of SMA-925, and only when the agent has that tool.
 - The MCP servers of a plugin are not started in this part. The agent host does not use the MCP
@@ -359,7 +369,10 @@ first parts is lost.
   the tree with the one that `git` itself writes. `git fsck` must pass.
 - **Isolation:** a property test over random grants. No view has a plugin outside the effective set,
   and a foreign commit id is refused.
-- **Determinism:** the same view gives the same commit id on two replicas.
+- **Determinism:** the same render input gives the same commit id on two replicas. A change to each
+  single part of the input changes the cache key.
+- **Agent scope:** a project grant that removes a plugin stops a run for a service account of that
+  project, also when the bytes are in the cache. The same agent still runs for the org.
 - **Publish:** a table of bad bundles, one for each rule of § 5.2.
 - **Helikon:** `load_skill` with a scripted model, and a path escape.
 
