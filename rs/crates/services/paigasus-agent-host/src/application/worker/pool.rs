@@ -366,6 +366,7 @@ mod tests {
         for _ in 0..3 {
             worker.breaker().record_host_fault(FaultKey::Model("m"), start, start);
         }
+        assert_eq!(gauge(&recorder, names::AGENT_HOST_WORKER_MODELS_PAUSED), Some(1.0), "the model pauses");
         let task = tokio::spawn(run_worker_pool(Arc::clone(&worker), leases.clone(), pool_settings(1, Duration::from_secs(3600)), PREFIX.to_owned(), rx));
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert_eq!(leases.holders().len(), 1, "the task polled once and now sleeps for about 3600 s");
