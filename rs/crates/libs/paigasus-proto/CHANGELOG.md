@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0](https://github.com/SMK1085/paigasus-core/compare/paigasus-proto-v0.10.0...paigasus-proto-v0.11.0) - 2026-12-25
+
+### Added
+
+- *(rs)* record the supported OpenAI API of each model ([#719](https://github.com/SMK1085/paigasus-core/pull/719))
+- *(rs)* load the model routes of one caller scope only (SMA-1014) ([#716](https://github.com/SMK1085/paigasus-core/pull/716))
+- *(rs)* support MCP 2026-07-28 on the MCP gateway (SMA-934) ([#717](https://github.com/SMK1085/paigasus-core/pull/717))
+- *(rs)* test a stored vendor key and name the granted models (SMA-995) ([#705](https://github.com/SMK1085/paigasus-core/pull/705))
+- *(ts)* set up an agent from the consoles (SMA-1001) ([#693](https://github.com/SMK1085/paigasus-core/pull/693))
+- *(rs)* [**breaking**] org models and BYOK provider keys in IAM and the gateway ([#691](https://github.com/SMK1085/paigasus-core/pull/691))
+- *(ts)* invite a person with a copyable link (SMA-974) ([#692](https://github.com/SMK1085/paigasus-core/pull/692))
+- *(rs)* register the agent timer tools for a run and add the operator timer API ([#690](https://github.com/SMK1085/paigasus-core/pull/690))
+- *(repo)* edit the memory of an agent in the agents console (SMA-799) ([#671](https://github.com/SMK1085/paigasus-core/pull/671))
+- *(ts)* operate inboxes, replay dead events and approve calls in the agents console ([#669](https://github.com/SMK1085/paigasus-core/pull/669))
+- *(repo)* invite a person before the first login (SMA-930) ([#663](https://github.com/SMK1085/paigasus-core/pull/663))
+- *(ts)* add the agents console zone with the agent list and detail ([#659](https://github.com/SMK1085/paigasus-core/pull/659))
+- *(rs)* team, project and key tool grants in IAM (SMA-917) ([#656](https://github.com/SMK1085/paigasus-core/pull/656))
+- *(rs)* run the Bash tool in the OS sandbox through the egress proxy (SMA-925) ([#655](https://github.com/SMK1085/paigasus-core/pull/655))
+- *(rs)* bind deferred approvals to approver clients and refuse agent-marked requests (SMA-954) ([#654](https://github.com/SMK1085/paigasus-core/pull/654))
+- *(rs)* pause a run for a human approval of a tool call ([#647](https://github.com/SMK1085/paigasus-core/pull/647))
+
+### Fixed
+
+- *(ts)* keep the invite token out of the login URL and limit the member lookup (SMA-974 sweep) ([#703](https://github.com/SMK1085/paigasus-core/pull/703))
+- *(repo)* agents console follow-up sweep 2 ([#687](https://github.com/SMK1085/paigasus-core/pull/687))
+- *(repo)* agents console follow-up sweep ([#675](https://github.com/SMK1085/paigasus-core/pull/675))
+
 ## [0.10.0](https://github.com/SMK1085/paigasus-core/compare/paigasus-proto-v0.9.0...paigasus-proto-v0.10.0) - 2026-12-13
 
 ### Added

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0](https://github.com/SMK1085/paigasus-core/compare/paigasus-kernel-v0.5.0...paigasus-kernel-v0.6.0) - 2026-12-25
+
+### Added
+
+- *(rs)* team, project and key tool grants in IAM (SMA-917) ([#656](https://github.com/SMK1085/paigasus-core/pull/656))
+
 ## [0.5.0](https://github.com/SMK1085/paigasus-core/compare/paigasus-kernel-v0.4.0...paigasus-kernel-v0.5.0) - 2026-12-13
 
 ### Added
