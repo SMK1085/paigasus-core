@@ -387,6 +387,15 @@ so the agent host takes those versions too. The core bump from 0.9.6 is semver-c
 the core changes after 0.9.6 include permission and command-match
 changes, so the full agent host suite must pass on it.
 
+The agent host now pins 0.6.13, with `paigasus-helikon-core` 0.9.10 and
+`paigasus-helikon-runtime-tokio` 0.4.10. 0.6.13 adds `OpenAiModelBuilder::provider_name`. The
+agent host sets it to `openai_compatible` for an `openai_compatible` model, so `Model::provider`
+and the `gen_ai.provider.name` of a trace give the IAM provider. An `openai` model keeps the
+default, `openai`. 0.6.13 also changes the error mapping. An HTTP answer with the type `api_error`
+maps by its status, so a 405, 408, 409 or 422 gives `Other`, not `Unavailable`. Only an in-band
+stream error with this type gives `Unavailable`. A 4xx error object with an integer `code` or with
+no `message` maps by its fields.
+
 ## 7. Rollout
 
 Deploy order: IAM, then the gateway, then the consoles, then the agent host.
