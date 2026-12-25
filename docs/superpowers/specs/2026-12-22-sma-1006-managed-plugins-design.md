@@ -137,6 +137,9 @@ gateway code.
   build metadata (`+…`) is refused, because semantic versioning gives it no order.
 - **Purge** removes the bytes of a yanked version. The row, the version and the digest stay, so the
   version cannot be published again. This is the way to remove a secret that was published by mistake.
+  The bytes also leave the server caches: the pack cache of the gateway (§ 5.5.2) and the bundle cache
+  of the agent host (§ 5.6). Copies on clients (M5, M6) and in database backups stay. So the owner must
+  also replace the secret, and the console says this at a purge.
   **Delete** is possible only when each version of the plugin is purged. The plugin then leaves the
   allowed set of every scope, and its name stays reserved.
 - The same version with the same digest is an idempotent publish. It returns the stored version with
@@ -319,7 +322,9 @@ plugins/<name>/mcp.json and .mcp.json    # rendered, § 5.3
   upstream variable name of each MCP entry, `public_base_url`, and a renderer revision. The cache key
   is a hash over the whole render input. Two keys share a cached pack only when it is equal. The
   renderer is a pure function of this one value, so a new input cannot be left out of the key. The
-  cache has a byte limit.
+  cache has a byte limit. An `iam.policy.plugins.changed` event empties the pack cache. Each pack also
+  has a maximum age of 1 hour, counted from its render, so a purged file leaves the cache without NATS
+  too.
 - When IAM is not available, the answer is 503. The key check has no cache, so no request can reach a
   cached view without IAM. The cache of grants only decreases the load. Its lifetime is 30 seconds, and
   an `iam.policy.>` event flushes it. So a grant change has an effect after 30 seconds at most, also
@@ -399,6 +404,8 @@ Helikon has no skill support today.
 - The host checks the digest and caches the bytes by digest. At the start of each run it asks IAM for
   the status of each pinned version, also when the bytes are in the cache. This is one call,
   `CheckAgentPlugins` (org, principal, list of name, version and digest).
+- When the answer is `purged`, the host deletes the cached bytes of that digest. A cached bundle also has
+  a maximum age of 24 hours, counted from its download. This covers a version that no agent pins now.
 - The check and the bundle read run next to the principal check, before the resolution step can write
   the `executing` marker. After the marker, a failed read would lose an approved tool call. IAM not
   available is a transient end. A yanked, purged or refused plugin is a deterministic end. A run that
@@ -491,6 +498,8 @@ first parts is lost.
 - **Release rules:** a version that is not released gives 404 on the bundle route. A backport with
   `auto_promote` does not become current. A yank of the current version does not stop an agent that
   pins an older one.
+- **Purge:** after a purge, the bytes are not in the pack cache or in the bundle cache of the host, also
+  when no event arrives and the maximum age has passed.
 - **Approval:** a yank while an approval waits gives a deterministic end, not "outcome unknown".
 - **Load:** a view at the size limit, with many clients at the same time. Model requests must continue.
 - **Helikon:** `load_skill` with a scripted model, and a path escape.
