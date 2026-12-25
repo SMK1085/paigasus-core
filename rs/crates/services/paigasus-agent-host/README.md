@@ -517,7 +517,8 @@ So the boot budget check is a lower bound, not a guarantee. A total deadline for
 | Status 401 (the gateway rejected the agent host credential) | host fault, key: host |
 | Status 403 (a disabled vendor key, or a permission or scope that the agent host key does not have) | host fault, key: model |
 | Status 404 (the route is off, or the model id is unknown) | host fault, key: model |
-| Rate limit or budget refusal, after the in-run retries | host fault, key: host, delay at least `retry_after` |
+| Rate limit, after the in-run retries | host fault, key: host, delay at least `retry_after` |
+| Budget refusal (429 `insufficient_quota` or `billing_error`), with no in-run retry | host fault, key: host. The provider drops `retry_after`, so the retry delay of the host applies. |
 | `Unavailable` or `Transport`, after the in-run retries (5xx, connect failure, read timeout, redirect) | host fault, key: host |
 | Status 400 or 413 | deterministic |
 | `Refused` (a model refusal) | deterministic |

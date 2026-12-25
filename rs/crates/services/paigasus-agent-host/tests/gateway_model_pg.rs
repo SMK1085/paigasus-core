@@ -597,12 +597,20 @@ async fn a_tool_call_turn_cut_one_token_below_the_window_keeps_the_thread_open()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_429_billing_error_is_a_host_fault_with_its_retry_after() {
+async fn a_429_billing_error_is_a_host_fault_with_host_scope() {
     let Some((_rig, got)) = timed_case_on(pb::ModelProvider::Anthropic, vec![error_reply(429, "billing_error", "budget used", Some(120))], host_fault_want(1)).await else {
         return;
     };
-    assert!(got.not_before_secs >= 115.0, "not_before is {} s from now; {got:?}", got.not_before_secs);
-    assert_scope(&got, HOST_WIDE);
+    assert_budget_fault(&got, "budget used");
+    // The provider drops the `retry-after` of 120 s, so the retry delay of the host applies.
+    assert!(got.not_before_secs < 115.0, "not_before is {} s from now; {got:?}", got.not_before_secs);
+}
+
+/// A budget refusal is a host fault on the host key, with the budget text.
+fn assert_budget_fault(got: &Outcome, message: &str) {
+    let want = format!("the gateway budget refused the call: {message}");
+    assert!(got.error.as_deref().is_some_and(|e| e.contains(&want)), "{got:?}");
+    assert_scope(got, HOST_WIDE);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -746,6 +754,20 @@ async fn openai_long_429_is_a_host_fault_with_back_off() {
     };
     assert!(got.not_before_secs >= 55.0, "not_before is {} s from now; {got:?}", got.not_before_secs);
     assert_scope(&got, HOST_WIDE);
+}
+
+/// The gateway budget refusal in the OpenAI form. The gateway has no golden file for it, so the
+/// body here is a copy of the `BudgetExhausted` rendering. That form has no `retry-after`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_openai_429_insufficient_quota_is_a_host_fault_with_host_scope() {
+    const MESSAGE: &str = "The organization token budget for this period is used up.";
+    let body = format!(r#"{{"error":{{"message":"{MESSAGE}","type":"insufficient_quota","param":null,"code":"budget-exhausted"}}}}"#);
+    for provider in [OPENAI, pb::ModelProvider::OpenaiCompatible] {
+        let Some((_rig, got)) = class_case_on(provider, vec![body_reply(429, &body, None)], host_fault_want(1)).await else {
+            return;
+        };
+        assert_budget_fault(&got, MESSAGE);
+    }
 }
 
 /// 502, 503 and 504, each with the body of the 502 fixture (see `a_5xx_on_every_attempt_is_a_host_fault`).

@@ -229,11 +229,13 @@ gateway renderer (both envelopes), sends it through the real provider, and asser
 | context length exceeded | deterministic, the thread closes | none |
 | 429 with a short `retry-after` | retried in the run | none |
 | 429 with a long `retry-after` | host fault with back-off (`GatewayBackOff`) | host |
+| 429 budget refusal (`insufficient_quota` or `billing_error`) | host fault with no `retry_after` | host |
 | 5xx, a transport error, the mid-stream `upstream-error` frame | host fault | host |
 | `content_filter` refusal | deterministic | none |
 
-`QuotaExceeded` (a budget refusal) is transient today for both providers. That is not new and is
-out of scope (§ 11).
+`QuotaExceeded` (a budget refusal) is a host fault on the host key for every provider, because the
+budget applies to the caller; the variant has no `retry_after`, so the retry delay and the breaker
+back-off of the host apply.
 
 **The breaker key (D16).** `classify.rs` gives each host fault a scope: `Host` or `Model`. The
 worker maps `Model` to the `model_id` of the agent of the run. A sandbox open fault
@@ -467,8 +469,6 @@ After each merge, check the state of SMA-996 in Linear.
 
 ## 11. Considered and not taken
 
-- `QuotaExceeded` is transient for both providers, so a budget refusal burns the attempts of an
-  event. This is not new, and it is not specific to OpenAI. It stays out of this ticket.
 - A size estimate as a compaction trigger for vendors without usage (§ 5.4.4): more work than
   this ticket needs. The limit is recorded.
 

@@ -276,6 +276,15 @@ fn model_error(e: ModelError, text: String) -> RunEnd {
             retry_after_ms.map(Duration::from_millis),
             FaultScope::Host,
         ),
+        // The gateway refuses an exhausted budget with 429 `insufficient_quota` (OpenAI form) or
+        // `billing_error` (Anthropic form), and the providers give `QuotaExceeded`. The variant
+        // has no `retry_after`, so the retry delay and the breaker back-off apply. Spec D16: the
+        // budget applies to the caller, so it is host-wide, as `RateLimited`.
+        ModelError::QuotaExceeded { message } => host_fault(
+            host_fault_text("the gateway budget refused the call", Some(message.as_str()).filter(|m| !m.is_empty())),
+            None,
+            FaultScope::Host,
+        ),
         ModelError::Unavailable => host_fault(host_fault_text("the gateway link failed", None), None, FaultScope::Host),
         ModelError::Transport(m) => host_fault(host_fault_text("the gateway link failed", Some(m.as_str()).filter(|m| !m.is_empty())), None, FaultScope::Host),
         ModelError::Other(e) => match e.downcast_ref::<GatewayBackOff>() {
@@ -410,6 +419,8 @@ mod tests {
             (Err(agent_model(ModelError::ContextLengthExceeded)), "deterministic+close"),
             (Err(agent_model(ModelError::RateLimited { retry_after_ms: Some(5000) })), "host_fault+5000"),
             (Err(agent_model(ModelError::RateLimited { retry_after_ms: None })), "host_fault"),
+            (Err(agent_model(ModelError::QuotaExceeded { message: "m".into() })), "host_fault"),
+            (Err(agent_model(ModelError::QuotaExceeded { message: String::new() })), "host_fault"),
             (Err(agent_model(ModelError::Unavailable)), "host_fault"),
             (Err(agent_model(ModelError::Transport("x".into()))), "host_fault"),
             (Err(agent_model(rejected(401))), "host_fault"),
@@ -483,6 +494,8 @@ mod tests {
             ModelError::Other(anyhow::Error::new(GatewayBackOff { retry_after_ms: 60_000 })),
             ModelError::Unavailable,
             ModelError::Transport("x".into()),
+            ModelError::QuotaExceeded { message: "m".into() },
+            ModelError::QuotaExceeded { message: String::new() },
         ];
         for e in cases {
             let shown = format!("{e:?}");
@@ -501,6 +514,16 @@ mod tests {
         match classify(Err(agent_model(empty)), None) {
             RunEnd::HostFault { error, .. } => assert_eq!(error, "the gateway rejected the agent host credential (status 401)"),
             other => panic!("expected a host fault, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_budget_refusal_says_so() {
+        for (message, want) in [("m", "the gateway budget refused the call: m"), ("", "the gateway budget refused the call")] {
+            match classify(Err(agent_model(ModelError::QuotaExceeded { message: message.into() })), None) {
+                RunEnd::HostFault { error, retry_after: None, .. } => assert_eq!(error, want),
+                other => panic!("expected a host fault with no retry_after, got {other:?}"),
+            }
         }
     }
 
