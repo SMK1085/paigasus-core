@@ -157,7 +157,9 @@ All limits are settings. The defaults are:
   its environment variable is a new optional field of the server's entry in the MCP registry. Only a
   principal that manages the registry can set it. A plugin cannot name a variable. Otherwise a
   publisher could name any secret of the user, and the client would send it to that server. The
-  registry accepts only names that start with `PAIGASUS_UPSTREAM_`. The builder tests what each
+  registry accepts only names that start with `PAIGASUS_UPSTREAM_`. When the field is set, the
+  gateway renders the header `paigasus-upstream-authorization: ${<name>}` for Claude Code. The value
+  of the variable is the whole header value, with its scheme. The builder tests what each
   client does when the variable is not set.
 - The Codex form is open until M10 is settled. If Codex cannot send the key, the plugin's skills
   still work there, and the user adds the MCP server by hand.
@@ -195,8 +197,9 @@ publish request has no such field.
 `plugin_publisher` is a new role for CI. The actions are in the IAM namespace, not in `Pgs::Gateway`,
 so a tenant `permit` for tools does not become wider. `STARTER_POLICY_REVISION` (15 on 2026-12-23) and its hash change.
 
-`ListPlugins` and `ListPluginVersions` need `ReadPlugins` and show the whole registry, because an
-admin must see a plugin to grant it. `org_member` does not get `ReadPlugins`. Every other caller uses
+`ListPlugins` and `ListPluginVersions` need `ReadPlugins`. An `org_admin` sees the whole registry. A
+`team_admin` or a `project_admin` sees the effective set of that team or project. This is enough to
+grant plugins to the level below, and it does not show a plugin that a level above removed. `org_member` does not get `ReadPlugins`. Every other caller uses
 `GetEffectivePlugins` or `GetPluginBundle`. Both need `PullPlugins` and see only the effective set. A
 plugin outside that set gets the same answer as a plugin that does not exist.
 
@@ -311,7 +314,8 @@ The tenant guide gives these steps. A `just` recipe or an MDM profile can apply 
 - **Git credential:** a credential helper for the gateway host that reads the key.
 - **Key for MCP calls:** the client process needs `PAIGASUS_API_KEY` in its environment. The Git
   credential helper does not set it. Without it, the skills work and the MCP servers of a plugin
-  answer 401. The guide shows how to load it from the same secret store as the helper.
+  answer 401. A server with an upstream credential also needs its `PAIGASUS_UPSTREAM_…` variable
+  (§ 5.3). The guide shows how to load both from the same secret store as the helper.
 - **Claude Code:** `claude plugin marketplace add https://<gateway>/git/plugins.git`. For a fleet, the
   managed settings `extraKnownMarketplaces` (with `autoUpdate`) and `enabledPlugins`.
   `strictKnownMarketplaces` limits the sources.
