@@ -334,6 +334,15 @@ Metrics and logs:
 - Tool schemas: the Chat backend sends `strict: true` with a strict schema for every tool. The
   builder checks that every host tool schema passes the strict rules, and records which target
   vendors accept `strict`.
+  - Live check, done on 2026-12-25 (the maintainer). A real Chat Completions call to
+    `gpt-4.1-mini`, not streamed, sent the exact `tools` array of the provider 0.6.13 for the 7
+    host tools (`memory`, `send_message`, `Bash`, `schedule_follow_up`, `create_schedule`,
+    `list_timers`, `cancel_timer`), each with `strict: true`. Both requests got HTTP 200 and a tool
+    call: `Bash` with `{"command":"echo ok"}`, and `memory` with each optional argument as `null`
+    and `view_range` as `[1,10]`. So OpenAI accepts the root `$schema` and `title` keys of the
+    `Bash` schema and the nullable optional arguments.
+  - Not covered: other models, the streamed form, and `openai_compatible` servers. The risk of the
+    vLLM `hf` parser stays open. It is a documentation item only.
 - Dependency: per D11, the OpenAI provider at the release of § 6. Its `helikon-core` and
   `reqwest` must stay compatible with the lockfile. It adds `async-openai` 0.43. `:deny`, `:osv`
   and `:machete` must pass; any exception is a decision for the PR review.
