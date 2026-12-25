@@ -8,6 +8,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false`.
 
+## [0.9.0] - 2026-12-25
+
+Deploy IAM 0.10.0 and gateway 0.8.0 before this version.
+
+### Added
+
+- An agent can use a model with the provider `openai` or `openai_compatible` (SMA-996, #722). The host
+  calls the gateway on `/v1/chat/completions`. Anthropic models stay on `/v1/messages`.
+- `CreateAgent` and `UpdateAgent` refuse a model that supports only the Responses API with
+  `model-api-unsupported`.
+- The gauge `agent_host_worker_models_paused`, and the alert `AgentHostModelRunsPaused` in the chart
+  (#723).
+
+### Changed
+
+- **Behaviour change.** A gateway answer 403 or 404 pauses only the runs of that model (#722). A quota or
+  budget refusal does the same, and it no longer uses the attempts of the event (#723). All other host
+  faults still pause the host.
+- The optional arguments of the tools `memory`, `send_message` and `schedule_follow_up` accept `null`.
+  The tool schemas change for all providers. An agent with one of these tools gets one prompt cache miss
+  for each thread after the upgrade.
+- The run error of a quota refusal names the gateway budget and the vendor account limit (#726).
+- The pause gauges are at most 15 seconds late after a pause ends (#723).
+- The host ignores `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID`, so their values do not reach the gateway. It
+  removes `OPENAI_ADMIN_KEY` from its environment at the start (#723).
+
+### Upgrade notes
+
+- A rollback to 0.8.0 is safe for agents with an Anthropic model. An agent with an OpenAI-family model
+  then fails its runs until you change the model.
+- The converted tool schemas are checked live with `gpt-4.1-mini` only. Other models, streamed calls and
+  `openai_compatible` servers are not checked.
+
 ## [0.8.0] - 2026-12-22
 
 ### Added

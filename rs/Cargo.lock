@@ -3696,7 +3696,7 @@ dependencies = [
 
 [[package]]
 name = "paigasus-agent-host"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "async-nats",
@@ -3876,7 +3876,7 @@ dependencies = [
 
 [[package]]
 name = "paigasus-gateway"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-nats",
@@ -4089,7 +4089,7 @@ dependencies = [
 
 [[package]]
 name = "paigasus-iam"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "async-nats",

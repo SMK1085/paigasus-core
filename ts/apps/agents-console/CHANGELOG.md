@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [0.8.0] - 2026-12-25
+
+### Added
+
+- Create agent explains a refusal of a model that supports only the Responses API (SMA-996, #720). The
+  error shows at the Model field, and the focus moves there. Agent host 0.9.0 sends this refusal and
+  offers the OpenAI-family models.
+
+### Changed
+
+- The Model field keeps its choice while a create runs (#720).
+- Dependency updates, with Next 16.5.3 and a new distroless Node.js base image (#682, #702).
+
 ## [0.7.0] - 2026-12-22
 
 ### Added

@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [0.11.1] - 2026-12-25
+
+### Changed
+
+- Dependency updates only, with Next 16.5.3 and a new distroless Node.js base image (#682, #702).
+
 ## [0.11.0] - 2026-12-23
 
 Deploy IAM 0.9.0 before this version. The member picker describes the lookup of IAM 0.9.0.

@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
-## [Unreleased]
+## [0.10.0] - 2026-12-25
 
 ### Added
 
@@ -22,6 +22,12 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 - The migration `m0025_model_grant_grantee_idx` adds two partial indexes on `model_grant`, by team
   and by project. An older IAM does not start on a database with this migration. See
   `docs/ops/RUNBOOK-model-credentials.md` section 4.5.
+- The field `api_support` of a model (SMA-996, #719): `chat_completions`, `responses` or `both`. It says
+  which OpenAI API the vendor of the model supports. An `openai` or `openai_compatible` model with no
+  stored value reads `both`. An `anthropic` model has no value, and a write of one gets
+  `model-field-invalid`. An update without the field keeps the stored value.
+- The migration `m0026_model_api_support` adds one nullable column. An older IAM does not start on a
+  database with this migration. See `docs/ops/RUNBOOK-model-credentials.md` section 4.6.
 
 ### Changed
 
@@ -38,8 +44,7 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 
 ### Upgrade
 
-- Deploy the release that contains this entry before the gateway of the same change. Roll back the
-  gateway first.
+- Deploy this version before gateway 0.8.0. Roll back the gateway first.
 
 ## [0.9.0] - 2026-12-23
 
