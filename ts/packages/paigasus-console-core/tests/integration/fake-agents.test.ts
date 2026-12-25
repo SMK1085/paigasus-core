@@ -99,10 +99,54 @@ describe('the fake AgentService', () => {
     expect(info?.domain).toBe('agents.paigasus.io');
   });
 
-  it('answers Unimplemented for a write RPC', async () => {
+  // SMA-1001: the setup of an agent in the console.
+  it('answers each setup call and records the decoded request with the bearer', async () => {
+    agents.setHandlers({
+      getAgentOptions: () => ({ models: ['m1'], tools: ['memory'], egressAllowDomains: ['*.example.com'], gatewayOrgTaken: true }),
+      createAgent: () => ({ agent: { name: 'support' } }),
+      createInbox: () => ({ inbox: { inboxPrn: 'prn:inbox:m' } }),
+    });
+    const client = createAgentServiceClient({ baseUrl: agents.grpcUrl }, { bearer: 'tok-s' });
+    const before = agents.registryCalls.length;
+
+    const options = await client.getAgentOptions({ orgPrn: 'prn:org:a' });
+    const agent = await client.createAgent({ orgPrn: 'prn:org:a', name: 'support', model: 'm1' });
+    const inbox = await client.createInbox({ agentPrn: 'prn:agent:a', principalPrn: 'prn:principal:a' });
+
+    expect(options).toMatchObject({ models: ['m1'], tools: ['memory'], egressAllowDomains: ['*.example.com'], gatewayOrgTaken: true });
+    expect(agent.agent?.name).toBe('support');
+    expect(inbox.inbox?.inboxPrn).toBe('prn:inbox:m');
+    const recorded = agents.registryCalls.slice(before);
+    expect(recorded.map((c) => [c.method, c.authorization])).toEqual([
+      ['GetAgentOptions', 'Bearer tok-s'],
+      ['CreateAgent', 'Bearer tok-s'],
+      ['CreateInbox', 'Bearer tok-s'],
+    ]);
+    expect(recorded[0]?.request).toMatchObject({ orgPrn: 'prn:org:a' });
+    expect(recorded[1]?.request).toMatchObject({ orgPrn: 'prn:org:a', name: 'support', model: 'm1' });
+    expect(recorded[2]?.request).toMatchObject({ agentPrn: 'prn:agent:a', principalPrn: 'prn:principal:a' });
+  });
+
+  it.each(['getAgentOptions', 'createAgent', 'createInbox'] as const)('answers forbidden when %s has no handler, and records the call', async (method) => {
+    agents.setHandlers({});
+    const client = createAgentServiceClient({ baseUrl: agents.grpcUrl }, { bearer: 'tok-f' });
+    const before = agents.registryCalls.length;
+    const call = {
+      getAgentOptions: () => client.getAgentOptions({ orgPrn: 'prn:org:x' }),
+      createAgent: () => client.createAgent({ orgPrn: 'prn:org:x' }),
+      createInbox: () => client.createInbox({ agentPrn: 'prn:agent:x' }),
+    }[method];
+    const err: unknown = await call().catch((e: unknown) => e);
+
+    expect((err as ConnectError).code).toBe(Code.PermissionDenied);
+    expect((err as ConnectError).findDetails(ErrorInfoSchema)[0]?.reason).toBe('forbidden');
+    expect(agents.registryCalls.slice(before).map((c) => c.authorization)).toEqual(['Bearer tok-f']);
+  });
+
+  it('answers Unimplemented for a write RPC with no script', async () => {
     agents.setHandlers({});
     const client = createAgentServiceClient({ baseUrl: agents.grpcUrl }, { bearer: 'tok-w' });
-    const err: unknown = await client.createAgent({}).catch((e: unknown) => e);
+    const err: unknown = await client.archiveAgent({}).catch((e: unknown) => e);
 
     expect((err as ConnectError).code).toBe(Code.Unimplemented);
   });

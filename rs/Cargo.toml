@@ -29,6 +29,7 @@ members = [
   "crates/libs/paigasus-kernel",
   "crates/libs/paigasus-kernel-parity",
   "crates/libs/paigasus-logging",
+  "crates/libs/paigasus-model-seal",
   "crates/libs/paigasus-nats-creds",
   "crates/libs/paigasus-net-guard",
   "crates/libs/paigasus-observability",
@@ -168,6 +169,11 @@ base64 = "0.23"
 # webhook signatures (SMA-792, SMA-912, ADR-0029). aws-lc-rs is the one crypto provider of the
 # workspace.
 aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys"] }
+# aws-lc-sys — the HPKE functions (`EVP_HPKE_*`) of the model credential seal (SMA-986, ADR-0029).
+# Only `paigasus-model-seal` calls them. aws-lc-rs has no HPKE API. `default-features = false`
+# also turns off `all-bindings` (an aws-lc-sys default feature), so the crate gets the `universal`
+# bindings, which have no HPKE function. `paigasus-model-seal` adds `all-bindings` on its own line.
+aws-lc-sys = { version = "0.48.0", default-features = false }
 # PyO3 — Rust↔Python FFI for the bindings crates (ADR-0005). `abi3-py312` builds one
 # stable-ABI wheel for CPython >=3.12 (matches the py workspace's requires-python); the
 # `extension-module` feature omits the libpython link so plain `cargo build` works without
@@ -235,6 +241,9 @@ paigasus-redis = { path = "crates/libs/paigasus-redis", version = "0.0.0" }
 # In-tree path dep: the NATS `.creds` auth callback shared by `paigasus-iam` and `paigasus-gateway`
 # (SMA-752 P-12). `version` is required: `rs/deny.toml` sets `wildcards = "deny"`.
 paigasus-nats-creds = { path = "crates/libs/paigasus-nats-creds", version = "0.0.0" }
+# In-tree path dep: the HPKE seal and open of model credentials (SMA-986). IAM seals, the gateway
+# opens. `version` is required: `rs/deny.toml` sets `wildcards = "deny"`.
+paigasus-model-seal = { path = "crates/libs/paigasus-model-seal", version = "0.0.0" }
 paigasus-net-guard = { path = "crates/libs/paigasus-net-guard", version = "0.0.0" }
 # In-tree path dep: the gateway's sans-IO tool-call interception core (SMA-749). `version` is
 # required: `rs/deny.toml` sets `wildcards = "deny"`.
@@ -247,7 +256,7 @@ paigasus-iam-core = { path = "crates/libs/paigasus-iam-core", version = "0.0.0" 
 # `rs/deny.toml` sets `wildcards = "deny"`.
 paigasus-agent-host-core = { path = "crates/libs/paigasus-agent-host-core", version = "0.0.0" }
 # A dev-dependency of the egress-proxy sidecar only (SMA-921): its Postgres tests run the agent-host migrations.
-paigasus-agent-host = { path = "crates/services/paigasus-agent-host", version = "0.6.0" }
+paigasus-agent-host = { path = "crates/services/paigasus-agent-host", version = "0.8.0" }
 paigasus-cloudevents = { path = "crates/libs/paigasus-cloudevents", version = "0.0.0" }
 # paigasus-service-info — the shared `ServiceInfo` builder + HTTP DTO (SMA-505). Owns the wire
 # invariants both services must not re-derive: the UNSPECIFIED sentinel is never advertised,
@@ -350,6 +359,30 @@ async-nats = { version = "0.53", default-features = false, features = [
 # connection attempt via `ConnectOptions::with_auth_callback`, which hands us a raw nonce and
 # expects a signature back (SMA-493 D8). Version tracks what async-nats 0.53 resolves.
 nkeys = "0.6.0"
+
+# SMA-1016: the property and split-point tests of paigasus-gateway-core are CPU-bound. With no
+# optimization the suite took 7.5 to 15 minutes in CI. MEASURED on the development Mac: the test
+# `openai_p1_and_p2_hold` went from 18.8 s to 4.5 s of CPU, and
+# `every_split_point_gives_the_same_output` from 5.1 s to 2.0 s. The crate alone is not enough
+# (14.2 s and 4.8 s), because most of the work is in these dependencies. `test` inherits from
+# `dev`. Debug assertions and overflow checks stay on.
+[profile.dev.package.paigasus-gateway-core]
+opt-level = 1
+
+[profile.dev.package.bytes]
+opt-level = 1
+
+[profile.dev.package.memchr]
+opt-level = 1
+
+[profile.dev.package.proptest]
+opt-level = 1
+
+[profile.dev.package.serde]
+opt-level = 1
+
+[profile.dev.package.serde_json]
+opt-level = 1
 
 # Lint posture: rustc warnings deny in-source; clippy warns in-source and is denied in CI
 # via the Moon `lint` task's `-D warnings`.

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! `InvitationService` (SMA-930): an admin invites a person by email before the first login.
-//! IAM sends no email and makes no account in the identity provider. The role is applied at the
-//! first login of a person whose email matches.
+//! `InvitationService` (SMA-930, SMA-974): an admin invites a person by email. IAM sends no email
+//! and makes no account in the identity provider. Each invite has a link. The admin gives the
+//! link to the person, and the person accepts the invite with it.
 //!
 //! **This service authorizes, not the adapter.** The checks do not depend on `enforce_tenancy`.
 //! No permission check runs inside a transaction: a check reads through the connection pool, and
@@ -10,29 +10,29 @@
 //! is checked on the STORED node (`TenancyNodes::resolve_and_authorize`), not on the PRN that the
 //! caller typed.
 //!
-//! `create` does its steps in this order (spec 7.1):
+//! `create` does its steps in this order (930 section 7.1):
 //!
 //! 1. `AttachMembership` on the stored node.
 //! 2. The role must be the admin or member role of the level (`UnknownRole`, `InvalidScope`).
 //!    Then `GrantRole` for it at the node (`grant_rights`).
-//! 3. For a team or a project, `AttachMembership` on the stored organization too.
-//! 4. Refuse when no issuer can accept invites (`InvitationsUnavailable`). A denied caller never
-//!    reaches this step, so a denied caller does not learn that invites are off.
 //! 5. Parse the email.
-//! 6. One transaction: `lock_email_in`, `user_has_email_in`, `lock_node_in`, `delete_dead_in`,
-//!    `purge_in`, `insert_in`, the audit record, commit. `delete_dead_in` runs BEFORE `purge_in`: in
-//!    the other order two creates can deadlock (see `InvitationStore`).
 //!
-//! **A user has the email.** The call drops that transaction and writes one audit record with the
-//! outcome `Denied` in a new one, as `LookupUserForMembership` does. If that write fails, the
-//! answer is `AuditStoreUnavailable`. The refusal tells the caller that the email exists, so it
-//! must be audited.
+//! Then one transaction: `lock_node_in`, `delete_dead_in`, `purge_in`, `insert_in` with a new
+//! link, the audit record, commit. `delete_dead_in` runs BEFORE `purge_in`: in the other order two
+//! creates can deadlock (see `InvitationStore`). A create answers the same for an email that has
+//! an account: the person accepts the invite when they sign in.
 //!
-//! The audit `detail` holds the email, which is personal data. No log line and no error text of
-//! this service holds it.
+//! `renew` finds the invite, checks steps 1 and 2 for its stored node and role, then writes a new
+//! link and a new expiry in one transaction. The old token finds nothing after that. Renew records
+//! the admin who renews as the inviter (`invited_by`), so the accept check of the inviter (step 5
+//! there) runs for that admin.
+//!
+//! The audit `detail` holds the email, which is personal data. It never holds a token or a hash.
+//! No log line and no error text of this service holds the email.
 
 use crate::application::authorize::Authorize;
 use crate::application::error::TenancyError;
+use crate::application::invitation_links::LinkIssuer;
 use crate::application::pagination::Page;
 use crate::application::roles::grant_rights;
 use crate::application::tenancy_nodes::{TenancyNodes, node_prn};
@@ -40,8 +40,8 @@ use crate::application::user_identities::parse_email;
 use chrono::{DateTime, TimeDelta, Utc};
 use paigasus_iam_core::authz::roles as authz_roles;
 use paigasus_iam_core::{
-    Action, AuditEntry, AuditLog, AuditOutcome, Clock, Email, GrantScope, INVITATION_TTL_DAYS, IdGenerator, Invitation, InvitationStore, InvitationView, NodeStatus, OrganizationId, PrincipalId,
-    RepositoryError, TenancyNodeRef, UnitOfWork,
+    Action, AuditEntry, AuditLog, AuditOutcome, Clock, Email, GrantScope, INVITATION_TTL_DAYS, IdGenerator, Invitation, InvitationLink, InvitationStore, LinkToken, NodeStatus, PrincipalId,
+    TenancyNodeRef, UnitOfWork,
 };
 use paigasus_kernel::Prn;
 use std::sync::Arc;
@@ -53,8 +53,18 @@ pub const CREATE_AUDIT_ACTION: &str = "CreateInvitation";
 /// The audit action name of a cancel. A wire string only: the permission check is `DetachMembership`.
 pub const CANCEL_AUDIT_ACTION: &str = "CancelInvitation";
 
+/// The audit action name of a renew. A wire string only: the permission checks are those of a create.
+pub const RENEW_AUDIT_ACTION: &str = "RenewInvitationLink";
+
 /// The longest email that IAM accepts, in bytes.
 const MAX_EMAIL_BYTES: usize = 320;
+
+/// An invitation and the token of its new link. The token is shown once: the store holds its hash only.
+#[derive(Debug)]
+pub struct IssuedLink {
+    pub invitation: Invitation,
+    pub token: LinkToken,
+}
 
 /// The ports `InvitationService` uses.
 pub struct InvitationDeps {
@@ -65,8 +75,7 @@ pub struct InvitationDeps {
     pub audit: Arc<dyn AuditLog>,
     pub ids: Arc<dyn IdGenerator>,
     pub clock: Arc<dyn Clock>,
-    /// At least one issuer can accept invites (spec 8.1).
-    pub available: bool,
+    pub links: LinkIssuer,
 }
 
 #[derive(Clone)]
@@ -78,7 +87,7 @@ pub struct InvitationService {
     audit: Arc<dyn AuditLog>,
     ids: Arc<dyn IdGenerator>,
     clock: Arc<dyn Clock>,
-    available: bool,
+    links: LinkIssuer,
 }
 
 /// Parses the email of an invite: at most 320 bytes, no inner whitespace and no control
@@ -97,26 +106,12 @@ fn parse_node(raw: &str) -> Result<TenancyNodeRef, TenancyError> {
     Ok(TenancyNodeRef::from_prn(prn)?)
 }
 
-/// The organization of a team or a project node. `None` for an organization.
-pub(crate) fn parent_org(node: &TenancyNodeRef) -> Option<TenancyNodeRef> {
-    match node {
-        TenancyNodeRef::Organization(_) => None,
-        TenancyNodeRef::Team(id) => Some(TenancyNodeRef::Organization(OrganizationId::from_uuid(id.org_uuid()))),
-        TenancyNodeRef::Project(id) => Some(TenancyNodeRef::Organization(OrganizationId::from_uuid(id.org_uuid()))),
-    }
-}
-
-/// The rights that a person needs to invite into `node` with `role_key` (spec 7.1, steps 1 to 3):
-/// attach at the node, give the role at the node ([`grant_rights`]), and for a team or a project
-/// attach at the organization. This is the one rule. `create` checks it for the caller, and the
-/// first login decides it again for the inviter, so an old invite never gives what the inviter
-/// cannot give directly. `node` must be the STORED node.
+/// The rights that a person needs to invite into `node` with `role_key` (930 section 7.1, steps 1
+/// and 2): attach at the node, and the rights to give the role there ([`grant_rights`]). `create`
+/// and `renew` check this for the caller. `node` must be the STORED node.
 pub(crate) fn required_rights(node: &TenancyNodeRef, role_key: &str) -> Vec<(Action, Prn)> {
     let mut rights = vec![(Action::AttachMembership, node_prn(node).clone())];
     rights.extend(grant_rights(role_key, &GrantScope::Node(node.clone())));
-    if let Some(org) = parent_org(node) {
-        rights.push((Action::AttachMembership, node_prn(&org).clone()));
-    }
     rights
 }
 
@@ -131,7 +126,7 @@ impl InvitationService {
             audit: deps.audit,
             ids: deps.ids,
             clock: deps.clock,
-            available: deps.available,
+            links: deps.links,
         }
     }
 
@@ -141,9 +136,10 @@ impl InvitationService {
         self.clock.now()
     }
 
-    /// Steps 1 to 3 of `create` (module docs). Returns the STORED node.
-    async fn authorize_create(&self, actor: &Prn, claimed: &TenancyNodeRef, role_key: &str) -> Result<TenancyNodeRef, TenancyError> {
-        let stored = self.nodes.resolve_and_authorize(&self.authorize, actor, Action::AttachMembership, claimed, CREATE_AUDIT_ACTION).await?;
+    /// Steps 1 and 2 of `create` (module docs). `audit_action` names the call in the denial audit.
+    /// Returns the STORED node.
+    async fn authorize_invite(&self, actor: &Prn, claimed: &TenancyNodeRef, role_key: &str, audit_action: &'static str) -> Result<TenancyNodeRef, TenancyError> {
+        let stored = self.nodes.resolve_and_authorize(&self.authorize, actor, Action::AttachMembership, claimed, audit_action).await?;
         let scope = GrantScope::Node(stored.clone());
         let role = authz_roles::role(role_key).ok_or_else(|| TenancyError::UnknownRole(role_key.to_string()))?;
         if !authz_roles::is_level_role(&role.key, scope.kind()) {
@@ -157,65 +153,38 @@ impl InvitationService {
         Ok(stored)
     }
 
-    fn audit_entry(&self, actor: &Prn, action: &str, node: &TenancyNodeRef, outcome: AuditOutcome, detail: serde_json::Value) -> AuditEntry {
+    fn audit_entry(&self, actor: &Prn, action: &str, node: &TenancyNodeRef, invitation: &Invitation) -> AuditEntry {
         AuditEntry {
             id: self.ids.new_audit_id(),
             occurred_at: self.clock.now(),
             actor_prn: Some(actor.canonical()),
             action: action.to_string(),
             resource_prn: Some(node.canonical()),
-            outcome,
+            outcome: AuditOutcome::Committed,
             determining_policies: Vec::new(),
-            detail,
+            detail: serde_json::json!({ "invitation_id": invitation.id, "email": invitation.email.as_str(), "role_key": invitation.role_key }),
             correlation_id: Some(self.ids.new_correlation_id()),
         }
     }
 
-    /// Writes one audit entry in its own unit of work.
-    async fn write_audit(&self, entry: &AuditEntry) -> Result<(), RepositoryError> {
-        let tx = self.uow.begin().await?;
-        self.audit.record(&*tx, entry).await?;
-        tx.commit().await
-    }
-
-    /// Creates an invite. Module docs give the order of the steps.
-    pub async fn create(&self, actor: &Prn, node_prn: &str, email: &str, role_key: &str) -> Result<InvitationView, TenancyError> {
+    /// Creates an invite with a link. Module docs give the order of the steps.
+    pub async fn create(&self, actor: &Prn, node_prn: &str, email: &str, role_key: &str) -> Result<IssuedLink, TenancyError> {
         let claimed = parse_node(node_prn)?;
-        let stored = self.authorize_create(actor, &claimed, role_key).await?;
-        if !self.available {
-            return Err(TenancyError::InvitationsUnavailable);
-        }
+        let stored = self.authorize_invite(actor, &claimed, role_key, CREATE_AUDIT_ACTION).await?;
         let email = parse_invite_email(email)?;
         let key = email.match_key();
 
         let tx = self.uow.begin().await?;
-        self.invitations.lock_email_in(&*tx, &key).await?;
-        if self.invitations.user_has_email_in(&*tx, &key).await? {
-            // Nothing was written. The refusal is audited in a new transaction.
-            drop(tx);
-            let entry = self.audit_entry(
-                actor,
-                CREATE_AUDIT_ACTION,
-                &stored,
-                AuditOutcome::Denied,
-                serde_json::json!({ "email": email.as_str(), "role_key": role_key }),
-            );
-            self.write_audit(&entry).await.map_err(|e| {
-                // The entry holds the email and is never logged.
-                tracing::error!(error = %e, action = CREATE_AUDIT_ACTION, "the audit write of a refused invite failed");
-                TenancyError::AuditStoreUnavailable
-            })?;
-            return Err(TenancyError::UserAlreadyExists);
-        }
         match self.invitations.lock_node_in(&*tx, &stored).await? {
             None => return Err(TenancyError::NotFound),
             Some(NodeStatus::Archived) => return Err(TenancyError::Forbidden),
             Some(NodeStatus::Active) => {}
         }
-        // The clock is read after the locks are held. A wait for a lock can cross the expiry of an old invite.
+        // The clock is read after the lock is held. A wait for a lock can cross the expiry of an old invite.
         let now = self.clock.now();
         self.invitations.delete_dead_in(&*tx, &key, &stored, now).await?;
         self.invitations.purge_in(&*tx, now).await?;
+        let (token, hash) = self.links.issue();
         let invitation = Invitation {
             // There is no invitation id generator. A membership id is a bare UUIDv7 too.
             id: self.ids.new_membership_id(),
@@ -225,24 +194,45 @@ impl InvitationService {
             invited_by: PrincipalId::from_prn(actor.clone()),
             created_at: now,
             expires_at: now + TimeDelta::days(INVITATION_TTL_DAYS),
-            failure: None,
+            link: Some(InvitationLink { hash, created_at: now }),
         };
         // On `Conflict(InvitationExists)` the transaction is aborted. `?` drops it: a rollback.
         self.invitations.insert_in(&*tx, &invitation).await?;
-        let entry = self.audit_entry(
-            actor,
-            CREATE_AUDIT_ACTION,
-            &stored,
-            AuditOutcome::Committed,
-            serde_json::json!({ "invitation_id": invitation.id, "email": invitation.email.as_str(), "role_key": invitation.role_key }),
-        );
+        let entry = self.audit_entry(actor, CREATE_AUDIT_ACTION, &stored, &invitation);
         self.audit.record(&*tx, &entry).await?;
         tx.commit().await?;
-        Ok(InvitationView { invitation, user_exists: false })
+        Ok(IssuedLink { invitation, token })
+    }
+
+    /// Gives an invite a new link and a new expiry. The caller needs the rights of a create for
+    /// the stored node and role of the invite. The caller becomes the inviter of the invite. When the update finds no row, another admin was
+    /// faster: `NotFound`, and no audit record.
+    pub async fn renew(&self, actor: &Prn, id: Uuid) -> Result<IssuedLink, TenancyError> {
+        let found = self.invitations.find(id).await?.ok_or(TenancyError::NotFound)?;
+        let stored = self.authorize_invite(actor, &found.node, &found.role_key, RENEW_AUDIT_ACTION).await?;
+        let tx = self.uow.begin().await?;
+        let now = self.clock.now();
+        let (token, hash) = self.links.issue();
+        let link = InvitationLink { hash, created_at: now };
+        let expires_at = now + TimeDelta::days(INVITATION_TTL_DAYS);
+        let invited_by = PrincipalId::from_prn(actor.clone());
+        if !self.invitations.set_link_in(&*tx, id, &link, expires_at, &invited_by).await? {
+            return Err(TenancyError::NotFound);
+        }
+        let invitation = Invitation {
+            link: Some(link),
+            expires_at,
+            invited_by,
+            ..found
+        };
+        let entry = self.audit_entry(actor, RENEW_AUDIT_ACTION, &stored, &invitation);
+        self.audit.record(&*tx, &entry).await?;
+        tx.commit().await?;
+        Ok(IssuedLink { invitation, token })
     }
 
     /// Lists the invites of exactly this node, in every state. Needs `ListMemberships` on the stored node.
-    pub async fn list(&self, actor: &Prn, node_prn: &str, page: Page) -> Result<Vec<InvitationView>, TenancyError> {
+    pub async fn list(&self, actor: &Prn, node_prn: &str, page: Page) -> Result<Vec<Invitation>, TenancyError> {
         let claimed = parse_node(node_prn)?;
         let stored = self.nodes.resolve_and_authorize(&self.authorize, actor, Action::ListMemberships, &claimed, "ListInvitations").await?;
         Ok(self.invitations.list(&stored, self.clock.now(), page.limit, page.offset).await?)
@@ -260,13 +250,7 @@ impl InvitationService {
         if !self.invitations.delete_in(&*tx, id).await? {
             return Err(TenancyError::NotFound);
         }
-        let entry = self.audit_entry(
-            actor,
-            CANCEL_AUDIT_ACTION,
-            &stored,
-            AuditOutcome::Committed,
-            serde_json::json!({ "invitation_id": invitation.id, "email": invitation.email.as_str(), "role_key": invitation.role_key }),
-        );
+        let entry = self.audit_entry(actor, CANCEL_AUDIT_ACTION, &stored, &invitation);
         self.audit.record(&*tx, &entry).await?;
         tx.commit().await?;
         Ok(())
@@ -277,10 +261,10 @@ impl InvitationService {
 mod tests {
     use super::*;
     use crate::application::fakes::{
-        FailingRecord, FakeAuditLog, FakeAuthorizer, FakeUnitOfWork, FixedClock, InMemoryInvitations, SeqIds, TenancyStore, seed_org, seed_project, seed_team, tenancy_nodes,
+        FakeAuditLog, FakeAuthorizer, FakeSecretHasher, FakeUnitOfWork, FixedClock, InMemoryInvitations, SeqIds, SeqKeyEntropy, TenancyStore, seed_org, seed_project, seed_team, tenancy_nodes,
     };
     use chrono::TimeZone;
-    use paigasus_iam_core::{InvitationFailure, NodeStatus, OrganizationId, ProjectId, TeamId};
+    use paigasus_iam_core::{InvitationLink, InvitationState, NodeStatus, OrganizationId, ProjectId, TeamId};
 
     fn actor() -> Prn {
         Prn::build("iam", "", None, "principal", Uuid::from_u128(1)).unwrap()
@@ -288,6 +272,10 @@ mod tests {
 
     fn now() -> DateTime<Utc> {
         Utc.timestamp_opt(1_800_000_000, 0).unwrap()
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
 
     struct Fixture {
@@ -298,16 +286,13 @@ mod tests {
         audit: FakeAuditLog,
         uow: FakeUnitOfWork,
         clock: FixedClock,
+        issuer: LinkIssuer,
         org: OrganizationId,
         team: TeamId,
         project: ProjectId,
     }
 
     fn fixture() -> Fixture {
-        fixture_with(true, None)
-    }
-
-    fn fixture_with(available: bool, audit_port: Option<Arc<dyn AuditLog>>) -> Fixture {
         let store = TenancyStore::default();
         let org = seed_org(&store, 100);
         let team = seed_team(&store, &org, 101);
@@ -318,15 +303,16 @@ mod tests {
         let uow = FakeUnitOfWork::default();
         let clock = FixedClock::default();
         clock.set(now());
+        let issuer = LinkIssuer::new(Arc::new(SeqKeyEntropy::default()), Arc::new(FakeSecretHasher));
         let svc = InvitationService::new(InvitationDeps {
             authorize: Authorize::new(Arc::new(authz.clone())),
             nodes: tenancy_nodes(&store),
             invitations: Arc::new(invites.clone()),
             uow: Arc::new(uow.clone()),
-            audit: audit_port.unwrap_or_else(|| Arc::new(audit.clone())),
+            audit: Arc::new(audit.clone()),
             ids: Arc::new(SeqIds::default()),
             clock: Arc::new(clock.clone()),
-            available,
+            links: issuer.clone(),
         });
         Fixture {
             svc,
@@ -336,6 +322,7 @@ mod tests {
             audit,
             uow,
             clock,
+            issuer,
             org,
             team,
             project,
@@ -351,7 +338,6 @@ mod tests {
         fn allow_team(&self) {
             self.authz.allow(Action::AttachMembership, self.team.prn());
             self.authz.allow(Action::GrantRole, self.team.prn());
-            self.authz.allow(Action::AttachMembership, self.org.prn());
         }
 
         fn org_prn(&self) -> String {
@@ -362,7 +348,7 @@ mod tests {
             self.team.canonical()
         }
 
-        fn row(&self, email: &str, node: TenancyNodeRef, created_at: DateTime<Utc>, failure: Option<InvitationFailure>) -> Invitation {
+        fn row(&self, email: &str, node: TenancyNodeRef, created_at: DateTime<Utc>) -> Invitation {
             Invitation {
                 id: Uuid::from_u128(900),
                 email: Email::parse(email).unwrap(),
@@ -371,28 +357,24 @@ mod tests {
                 invited_by: PrincipalId::from_prn(Prn::build("iam", "", None, "principal", Uuid::from_u128(7)).unwrap()),
                 created_at,
                 expires_at: created_at + TimeDelta::days(INVITATION_TTL_DAYS),
-                failure,
+                link: None,
             }
+        }
+
+        /// A row of the organization with a link that `LinkToken::from_secret([n; 32])` makes.
+        fn linked_row(&self, created_at: DateTime<Utc>) -> (Invitation, LinkToken) {
+            let token = LinkToken::from_secret([9; 32]);
+            let mut row = self.row("anna@x.io", TenancyNodeRef::Organization(self.org.clone()), created_at);
+            row.link = Some(InvitationLink {
+                hash: self.issuer.hash(&token),
+                created_at,
+            });
+            (row, token)
         }
     }
 
     #[tokio::test]
-    async fn create_checks_attach_then_grant_then_org_attach() {
-        let f = fixture();
-        f.allow_team();
-        f.svc.create(&actor(), &f.team_prn(), "anna@x.io", "team_member").await.unwrap();
-        assert_eq!(
-            f.authz.checks(),
-            vec![
-                (Action::AttachMembership, f.team.canonical()),
-                (Action::GrantRole, f.team.canonical()),
-                (Action::AttachMembership, f.org.canonical()),
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn an_org_invite_checks_the_org_one_time() {
+    async fn create_checks_attach_then_grant() {
         let f = fixture();
         f.allow_org();
         f.svc.create(&actor(), &f.org_prn(), "anna@x.io", "org_member").await.unwrap();
@@ -400,24 +382,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_project_invite_checks_the_org_too() {
+    async fn a_team_admin_can_invite_into_a_team() {
         let f = fixture();
-        f.authz.allow(Action::AttachMembership, f.project.prn());
-        f.authz.allow(Action::GrantRole, f.project.prn());
-        f.authz.allow(Action::AttachMembership, f.org.prn());
-        f.svc.create(&actor(), &f.project.canonical(), "anna@x.io", "project_admin").await.unwrap();
-        assert_eq!(f.authz.checks().last(), Some(&(Action::AttachMembership, f.org.canonical())));
+        f.allow_team();
+        f.svc.create(&actor(), &f.team_prn(), "anna@x.io", "team_member").await.unwrap();
+        // No right at the organization is needed or checked.
+        assert_eq!(f.authz.checks(), vec![(Action::AttachMembership, f.team.canonical()), (Action::GrantRole, f.team.canonical())]);
+        assert_eq!(f.invites.all().len(), 1);
     }
 
     #[tokio::test]
-    async fn a_team_admin_cannot_invite_into_the_org() {
+    async fn a_project_invite_checks_the_project_only() {
         let f = fixture();
-        f.authz.allow(Action::AttachMembership, f.team.prn());
-        f.authz.allow(Action::GrantRole, f.team.prn());
-        let err = f.svc.create(&actor(), &f.team_prn(), "anna@x.io", "team_member").await.unwrap_err();
-        assert_eq!(err, TenancyError::Forbidden);
-        assert!(f.invites.all().is_empty());
-        assert!(f.invites.calls().is_empty());
+        f.authz.allow(Action::AttachMembership, f.project.prn());
+        f.authz.allow(Action::GrantRole, f.project.prn());
+        f.svc.create(&actor(), &f.project.canonical(), "anna@x.io", "project_admin").await.unwrap();
+        assert_eq!(f.authz.checks(), vec![(Action::AttachMembership, f.project.canonical()), (Action::GrantRole, f.project.canonical())]);
     }
 
     #[tokio::test]
@@ -443,37 +423,12 @@ mod tests {
         assert!(f.invites.all().is_empty());
     }
 
-    #[tokio::test]
-    async fn a_denied_caller_does_not_learn_that_invites_are_off() {
-        let f = fixture_with(false, None);
-        let err = f.svc.create(&actor(), &f.org_prn(), "anna@x.io", "org_member").await.unwrap_err();
-        assert_eq!(err, TenancyError::Forbidden);
-    }
-
     /// A denied caller learns nothing about the role or the email that it sent.
     #[tokio::test]
     async fn a_denied_caller_with_a_bad_role_and_a_bad_email_is_forbidden() {
         let f = fixture();
         let err = f.svc.create(&actor(), &f.org_prn(), "bad", "nope").await.unwrap_err();
         assert_eq!(err, TenancyError::Forbidden);
-    }
-
-    /// The organization check of step 3 comes before the availability check of step 4.
-    #[tokio::test]
-    async fn a_team_admin_without_the_org_right_does_not_learn_that_invites_are_off() {
-        let f = fixture_with(false, None);
-        f.authz.allow(Action::AttachMembership, f.team.prn());
-        f.authz.allow(Action::GrantRole, f.team.prn());
-        let err = f.svc.create(&actor(), &f.team_prn(), "anna@x.io", "team_member").await.unwrap_err();
-        assert_eq!(err, TenancyError::Forbidden);
-    }
-
-    #[tokio::test]
-    async fn unavailable_comes_before_the_email_check() {
-        let f = fixture_with(false, None);
-        f.allow_org();
-        let err = f.svc.create(&actor(), &f.org_prn(), "bad", "org_member").await.unwrap_err();
-        assert_eq!(err, TenancyError::InvitationsUnavailable);
     }
 
     #[tokio::test]
@@ -495,17 +450,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_stores_fourteen_days_and_one_audit_record() {
+    async fn create_stores_fourteen_days_a_link_and_one_audit_record() {
         let f = fixture();
         f.allow_org();
-        let view = f.svc.create(&actor(), &f.org_prn(), "Anna@x.io", "org_admin").await.unwrap();
-        let inv = &view.invitation;
-        assert!(!view.user_exists);
+        let issued = f.svc.create(&actor(), &f.org_prn(), "Anna@x.io", "org_admin").await.unwrap();
+        let inv = &issued.invitation;
         assert_eq!(inv.created_at, now());
         assert_eq!(inv.expires_at - inv.created_at, TimeDelta::days(14));
         assert_eq!(inv.email.as_str(), "Anna@x.io");
         assert_eq!(inv.invited_by.canonical(), actor().canonical());
         assert_eq!(inv.node, TenancyNodeRef::Organization(f.org.clone()));
+        assert_eq!(inv.link.as_ref().map(|l| l.created_at), Some(now()));
         assert_eq!(f.invites.all(), vec![inv.clone()]);
         let entries = f.audit.0.lock().unwrap();
         assert_eq!(entries.len(), 1);
@@ -518,50 +473,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn create_answers_the_same_for_a_known_email() {
+        // There is no user lookup in a create: a person who has an account gets an invite too.
+        let f = fixture();
+        f.allow_org();
+        let issued = f.svc.create(&actor(), &f.org_prn(), "anna@x.io", "org_member").await.unwrap();
+        assert_eq!(issued.invitation.email.as_str(), "anna@x.io");
+        let entries = f.audit.0.lock().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].outcome, AuditOutcome::Committed);
+    }
+
+    #[tokio::test]
+    async fn create_returns_a_token_that_finds_the_row() {
+        let f = fixture();
+        f.allow_org();
+        let issued = f.svc.create(&actor(), &f.org_prn(), "anna@x.io", "org_member").await.unwrap();
+        let found = f.invites.find_by_link_hash(&f.issuer.hash(&issued.token)).await.unwrap();
+        assert_eq!(found, Some(issued.invitation));
+    }
+
+    #[tokio::test]
     async fn create_takes_the_locks_in_the_documented_order() {
         let f = fixture();
         f.allow_org();
         f.svc.create(&actor(), &f.org_prn(), "anna@x.io", "org_member").await.unwrap();
-        assert_eq!(f.invites.calls(), vec!["lock_email_in", "user_has_email_in", "lock_node_in", "delete_dead_in", "purge_in", "insert_in"]);
+        assert_eq!(f.invites.calls(), vec!["lock_node_in", "delete_dead_in", "purge_in", "insert_in"]);
     }
 
-    /// The wait for the lock lasts past the expiry of the old row. The clock is read after the locks.
+    /// The wait for the lock lasts past the expiry of the old row. The clock is read after the lock.
     #[tokio::test]
     async fn an_invite_that_expires_during_the_lock_wait_is_replaced() {
         let f = fixture();
         f.allow_org();
-        let old = f.row("anna@x.io", TenancyNodeRef::Organization(f.org.clone()), now() - TimeDelta::days(14) + TimeDelta::minutes(1), None);
+        let old = f.row("anna@x.io", TenancyNodeRef::Organization(f.org.clone()), now() - TimeDelta::days(14) + TimeDelta::minutes(1));
         f.invites.seed(old.clone());
         let later = now() + TimeDelta::minutes(5);
         f.invites.advance_clock_at_lock(f.clock.clone(), later);
-        let view = f.svc.create(&actor(), &f.org_prn(), "anna@x.io", "org_member").await.unwrap();
-        assert_eq!(view.invitation.created_at, later);
-        assert_eq!(f.invites.all(), vec![view.invitation]);
-    }
-
-    #[tokio::test]
-    async fn an_existing_user_is_refused_and_audited() {
-        let f = fixture();
-        f.allow_org();
-        f.invites.seed_user_email("anna@x.io");
-        let err = f.svc.create(&actor(), &f.org_prn(), "ANNA@x.io", "org_member").await.unwrap_err();
-        assert_eq!(err, TenancyError::UserAlreadyExists);
-        assert!(f.invites.all().is_empty());
-        let entries = f.audit.0.lock().unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].outcome, AuditOutcome::Denied);
-        assert_eq!(entries[0].action, "CreateInvitation");
-        assert_eq!(entries[0].detail, serde_json::json!({"email": "ANNA@x.io", "role_key": "org_member"}));
-        assert_eq!(f.invites.calls(), vec!["lock_email_in", "user_has_email_in"]);
-    }
-
-    #[tokio::test]
-    async fn a_failed_refusal_audit_is_store_unavailable() {
-        let f = fixture_with(true, Some(Arc::new(FailingRecord)));
-        f.allow_org();
-        f.invites.seed_user_email("anna@x.io");
-        let err = f.svc.create(&actor(), &f.org_prn(), "anna@x.io", "org_member").await.unwrap_err();
-        assert_eq!(err, TenancyError::AuditStoreUnavailable);
+        let issued = f.svc.create(&actor(), &f.org_prn(), "anna@x.io", "org_member").await.unwrap();
+        assert_eq!(issued.invitation.created_at, later);
+        assert_eq!(f.invites.all(), vec![issued.invitation]);
     }
 
     #[tokio::test]
@@ -579,7 +530,7 @@ mod tests {
     async fn a_live_invite_is_a_conflict() {
         let f = fixture();
         f.allow_org();
-        let live = f.row("anna@x.io", TenancyNodeRef::Organization(f.org.clone()), now() - TimeDelta::days(1), None);
+        let live = f.row("anna@x.io", TenancyNodeRef::Organization(f.org.clone()), now() - TimeDelta::days(1));
         f.invites.seed(live.clone());
         let err = f.svc.create(&actor(), &f.org_prn(), "ANNA@x.io", "org_admin").await.unwrap_err();
         assert_eq!(err, TenancyError::InvitationAlreadyExists);
@@ -589,16 +540,132 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_expired_or_failed_invite_is_replaced() {
-        for (created_at, failure) in [(now() - TimeDelta::days(20), None), (now() - TimeDelta::days(1), Some(InvitationFailure::EmailNotVerified))] {
-            let f = fixture();
-            f.allow_org();
-            let old = f.row("anna@x.io", TenancyNodeRef::Organization(f.org.clone()), created_at, failure);
-            f.invites.seed(old.clone());
-            let view = f.svc.create(&actor(), &f.org_prn(), "anna@x.io", "org_admin").await.unwrap();
-            assert_ne!(view.invitation.id, old.id);
-            assert_eq!(view.invitation.failure, None);
-            assert_eq!(f.invites.all(), vec![view.invitation]);
+    async fn an_expired_invite_is_replaced() {
+        let f = fixture();
+        f.allow_org();
+        let old = f.row("anna@x.io", TenancyNodeRef::Organization(f.org.clone()), now() - TimeDelta::days(20));
+        f.invites.seed(old.clone());
+        let issued = f.svc.create(&actor(), &f.org_prn(), "anna@x.io", "org_admin").await.unwrap();
+        assert_ne!(issued.invitation.id, old.id);
+        assert_eq!(f.invites.all(), vec![issued.invitation]);
+    }
+
+    #[tokio::test]
+    async fn renew_writes_a_new_hash_and_fourteen_days() {
+        let f = fixture();
+        f.allow_org();
+        let (row, old_token) = f.linked_row(now() - TimeDelta::days(3));
+        f.invites.seed(row.clone());
+        let issued = f.svc.renew(&actor(), row.id).await.unwrap();
+        // The old token finds nothing. The new one finds the row.
+        assert_eq!(f.invites.find_by_link_hash(&f.issuer.hash(&old_token)).await.unwrap(), None);
+        assert_eq!(f.invites.find_by_link_hash(&f.issuer.hash(&issued.token)).await.unwrap(), Some(issued.invitation.clone()));
+        assert_eq!(issued.invitation.expires_at, now() + TimeDelta::days(14));
+        assert_eq!(issued.invitation.link.as_ref().map(|l| l.created_at), Some(now()));
+        assert_eq!(issued.invitation.created_at, row.created_at);
+        assert_eq!(f.invites.all(), vec![issued.invitation]);
+        let entries = f.audit.0.lock().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].action, "RenewInvitationLink");
+        assert_eq!(entries[0].action, RENEW_AUDIT_ACTION);
+        assert_eq!(entries[0].outcome, AuditOutcome::Committed);
+        assert_eq!(entries[0].resource_prn, Some(f.org.canonical()));
+        assert_eq!(entries[0].detail, serde_json::json!({"invitation_id": row.id, "email": "anna@x.io", "role_key": "org_member"}));
+        assert_eq!(f.uow.commits(), 1);
+    }
+
+    #[tokio::test]
+    async fn renew_records_the_renewing_admin_as_the_inviter() {
+        let f = fixture();
+        f.allow_org();
+        let (row, _) = f.linked_row(now() - TimeDelta::days(3));
+        assert_ne!(row.invited_by.canonical(), actor().canonical());
+        f.invites.seed(row.clone());
+        let issued = f.svc.renew(&actor(), row.id).await.unwrap();
+        assert_eq!(issued.invitation.invited_by.canonical(), actor().canonical());
+        assert_eq!(f.invites.all()[0].invited_by.canonical(), actor().canonical());
+        let entries = f.audit.0.lock().unwrap();
+        assert_eq!(entries[0].actor_prn, Some(actor().canonical()));
+    }
+
+    #[tokio::test]
+    async fn renew_gives_a_0_7_0_row_its_first_link() {
+        let f = fixture();
+        f.allow_org();
+        let row = f.row("anna@x.io", TenancyNodeRef::Organization(f.org.clone()), now() - TimeDelta::days(1));
+        assert!(row.link.is_none());
+        f.invites.seed(row.clone());
+        let issued = f.svc.renew(&actor(), row.id).await.unwrap();
+        assert!(issued.invitation.link.is_some());
+        assert!(f.invites.all()[0].link.is_some());
+    }
+
+    #[tokio::test]
+    async fn renew_makes_an_expired_invite_pending() {
+        let f = fixture();
+        f.allow_org();
+        let (row, _) = f.linked_row(now() - TimeDelta::days(20));
+        assert_eq!(row.state(now()), InvitationState::Expired);
+        f.invites.seed(row.clone());
+        let issued = f.svc.renew(&actor(), row.id).await.unwrap();
+        assert_eq!(issued.invitation.state(now()), InvitationState::Pending);
+        assert_eq!(f.invites.all()[0].state(now()), InvitationState::Pending);
+    }
+
+    #[tokio::test]
+    async fn renew_needs_the_create_rights() {
+        let f = fixture();
+        f.authz.allow(Action::AttachMembership, f.org.prn());
+        let (row, _) = f.linked_row(now() - TimeDelta::days(1));
+        f.invites.seed(row.clone());
+        assert_eq!(f.svc.renew(&actor(), row.id).await.unwrap_err(), TenancyError::Forbidden);
+        assert_eq!(f.invites.all(), vec![row]);
+        assert!(f.audit.0.lock().unwrap().is_empty());
+        assert_eq!(f.uow.commits(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_invite_cannot_be_renewed() {
+        let f = fixture();
+        assert_eq!(f.svc.renew(&actor(), Uuid::from_u128(5)).await.unwrap_err(), TenancyError::NotFound);
+    }
+
+    #[tokio::test]
+    async fn a_renew_that_finds_no_row_is_not_found() {
+        let f = fixture();
+        f.allow_org();
+        let (row, _) = f.linked_row(now() - TimeDelta::days(1));
+        f.invites.seed(row.clone());
+        f.invites.lose_next_set_link();
+        assert_eq!(f.svc.renew(&actor(), row.id).await.unwrap_err(), TenancyError::NotFound);
+        assert!(f.audit.0.lock().unwrap().is_empty());
+        assert_eq!(f.uow.commits(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_audit_records_hold_no_token_and_no_hash() {
+        let f = fixture();
+        f.allow_org();
+        f.authz.allow(Action::DetachMembership, f.org.prn());
+        let created = f.svc.create(&actor(), &f.org_prn(), "anna@x.io", "org_member").await.unwrap();
+        let renewed = f.svc.renew(&actor(), created.invitation.id).await.unwrap();
+        f.svc.cancel(&actor(), created.invitation.id).await.unwrap();
+        let entries = f.audit.0.lock().unwrap();
+        assert_eq!(entries.len(), 3);
+        let actions: Vec<_> = entries.iter().map(|e| e.action.as_str()).collect();
+        assert_eq!(actions, ["CreateInvitation", "RenewInvitationLink", "CancelInvitation"]);
+        for issued in [&created, &renewed] {
+            let secrets = [
+                issued.token.as_str().to_string(),
+                hex(f.issuer.hash(&issued.token).as_bytes()),
+                String::from_utf8_lossy(f.issuer.hash(&issued.token).as_bytes()).into_owned(),
+            ];
+            for e in entries.iter() {
+                let text = format!("{e:?}");
+                for secret in &secrets {
+                    assert!(!text.contains(secret.as_str()), "{} holds a secret", e.action);
+                }
+            }
         }
     }
 
@@ -606,7 +673,7 @@ mod tests {
     async fn cancel_deletes_and_audits() {
         let f = fixture();
         f.authz.allow(Action::DetachMembership, f.org.prn());
-        let row = f.row("anna@x.io", TenancyNodeRef::Organization(f.org.clone()), now(), None);
+        let row = f.row("anna@x.io", TenancyNodeRef::Organization(f.org.clone()), now());
         f.invites.seed(row.clone());
         f.svc.cancel(&actor(), row.id).await.unwrap();
         assert!(f.invites.all().is_empty());
@@ -629,7 +696,7 @@ mod tests {
     async fn a_cancel_that_removes_no_row_is_not_found() {
         let f = fixture();
         f.authz.allow(Action::DetachMembership, f.org.prn());
-        let row = f.row("anna@x.io", TenancyNodeRef::Organization(f.org.clone()), now(), None);
+        let row = f.row("anna@x.io", TenancyNodeRef::Organization(f.org.clone()), now());
         f.invites.seed(row.clone());
         f.invites.lose_next_delete();
         assert_eq!(f.svc.cancel(&actor(), row.id).await.unwrap_err(), TenancyError::NotFound);
@@ -640,7 +707,7 @@ mod tests {
     #[tokio::test]
     async fn cancel_needs_detach_and_list_needs_list_memberships() {
         let f = fixture();
-        let row = f.row("anna@x.io", TenancyNodeRef::Organization(f.org.clone()), now(), None);
+        let row = f.row("anna@x.io", TenancyNodeRef::Organization(f.org.clone()), now());
         f.invites.seed(row.clone());
         // Attach and grant rights do not open cancel or list.
         f.allow_org();

@@ -25,12 +25,10 @@ use paigasus_agent_host_core::timer::{BundledTzResolver, CronSchedule, Note, Slo
 use paigasus_observability::names;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, Statement, TransactionTrait};
 use serde_json::json;
-use testcontainers::ContainerAsync;
-use testcontainers_modules::postgres::Postgres;
 use uuid::Uuid;
 
 struct Env {
-    _node: ContainerAsync<Postgres>,
+    _node: support::TestPostgres,
     url: String,
     db: DatabaseConnection,
     org: Uuid,
@@ -495,7 +493,11 @@ async fn the_back_off_deadline_counts_from_after_the_row_lock() {
         // poll is bounded. Only the back-off statement can wait on the lock of the holder.
         let mut waiting = 0;
         for _ in 0..200 {
-            waiting = support::scalar_i64(&env.db, "SELECT count(*)::bigint AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock'").await;
+            waiting = support::scalar_i64(
+                &env.db,
+                "SELECT count(*)::bigint AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()",
+            )
+            .await;
             if waiting > 0 {
                 break;
             }

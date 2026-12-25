@@ -14,12 +14,16 @@
 //! the same inbound request.
 
 use async_trait::async_trait;
+use paigasus_iam_core::model_registry::RecordState;
 use paigasus_proto::paigasus::iam::v1::authn_service_client::AuthnServiceClient;
 use paigasus_proto::paigasus::iam::v1::authorization_service_client::AuthorizationServiceClient;
+use paigasus_proto::paigasus::iam::v1::model_service_client::ModelServiceClient;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use paigasus_proto::paigasus::iam::v1::{AuthorizeAuditedRequest, IntrospectApiKeyRequest, IntrospectApiKeyResponse, IntrospectRequest, IntrospectResponse, IsAuthorizedRequest};
+use paigasus_proto::paigasus::iam::v1::{
+    AuthorizeAuditedRequest, IntrospectApiKeyRequest, IntrospectApiKeyResponse, IntrospectRequest, IntrospectResponse, IsAuthorizedRequest, ListModelCredentialsRequest, ModelCredential,
+};
 
 pub use paigasus_proto::paigasus::iam::v1::DpopContext;
 use tonic::Request;
@@ -28,7 +32,9 @@ use tonic::transport::{Certificate, Channel, ClientTlsConfig, Identity};
 use tonic_health::pb::HealthCheckRequest;
 use tonic_health::pb::health_check_response::ServingStatus;
 use tonic_health::pb::health_client::HealthClient;
+use uuid::Uuid;
 
+use crate::adapters::model_source::iam::state_of;
 use crate::config::{IamClientConfig, IamTlsConfig};
 
 /// Errors from the outbound IAM adapter. Two variants by design — G5 maps each to an HTTP
@@ -84,6 +90,14 @@ pub(crate) fn iam_health_from_status(status: i32) -> IamHealth {
     if status == ServingStatus::Serving as i32 { IamHealth::Serving } else { IamHealth::NotServing }
 }
 
+/// One credential of a scope, as `ListModelCredentials` names it (SMA-995). It holds no secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CredentialSummary {
+    pub id: Uuid,
+    pub state: RecordState,
+    pub generation: i64,
+}
+
 /// Port trait for the IAM calls the gateway's auth middleware makes. Deliberately minimal —
 /// exactly the operations G5/G7 need — so it can be faked in the decision-table unit tests (an
 /// `Arc<dyn Iam>`), while G7 injects the real [`IamClient`]. `#[async_trait]` (rather than a
@@ -122,12 +136,19 @@ pub trait Iam: Send + Sync {
     /// `Unimplemented` (an old IAM) apart. There is NO default body: each fake states its answer.
     async fn authorize_audited(&self, caller: &CallerCredential, principal_prn: &str, action: &str, resource_prn: &str, detail: &BTreeMap<String, String>) -> Result<bool, IamError>;
 
+    /// The credentials of the scope `scope_prn` (SMA-995). The CALLER's own credential rides as the
+    /// `authorization` metadata, never the gateway's service credential: IAM then proves that the
+    /// caller can read the scope, and that each key belongs to it. A gRPC failure is preserved
+    /// whole in [`IamError::Rpc`]. A malformed row fails the whole answer with `Internal`.
+    /// There is NO default body: each fake states its answer.
+    async fn list_model_credentials(&self, caller: &CallerCredential, scope_prn: &str) -> Result<Vec<CredentialSummary>, IamError>;
+
     /// IAM's gRPC health for the service "" (SMA-937). Bearer-exempt; carries no correlation id.
     /// There is NO default body: each fake states its answer.
     async fn health(&self) -> Result<IamHealth, IamError>;
 }
 
-/// The real IAM adapter: one lazily-connected `tonic` [`Channel`] shared by both generated
+/// The real IAM adapter: one lazily-connected `tonic` [`Channel`] shared by the generated
 /// service clients (cloning a `Channel` — and hence a generated client — is cheap; it shares the
 /// underlying connection pool).
 #[derive(Clone, Debug)]
@@ -135,6 +156,7 @@ pub struct IamClient {
     authn: AuthnServiceClient<Channel>,
     authz: AuthorizationServiceClient<Channel>,
     health: HealthClient<Channel>,
+    models: ModelServiceClient<Channel>,
     /// `iam.call_timeout_ms`. It bounds each whole call (see [`bounded`]).
     call_timeout: Duration,
 }
@@ -154,7 +176,8 @@ impl IamClient {
         Ok(Self {
             authn: AuthnServiceClient::new(channel.clone()),
             authz: AuthorizationServiceClient::new(channel.clone()),
-            health: HealthClient::new(channel),
+            health: HealthClient::new(channel.clone()),
+            models: ModelServiceClient::new(channel),
             call_timeout: Duration::from_millis(cfg.call_timeout_ms),
         })
     }
@@ -186,6 +209,13 @@ impl Iam for IamClient {
         let mut authz = self.authz.clone();
         let resp = bounded(self.call_timeout, AUDIT_WRITE_ALLOWANCE, authz.authorize_audited(req)).await?;
         Ok(resp.into_inner().allowed)
+    }
+
+    async fn list_model_credentials(&self, caller: &CallerCredential, scope_prn: &str) -> Result<Vec<CredentialSummary>, IamError> {
+        let req = list_credentials_request(caller, scope_prn)?;
+        let mut models = self.models.clone();
+        let resp = bounded(self.call_timeout, Duration::ZERO, models.list_model_credentials(req)).await?;
+        resp.into_inner().credentials.iter().map(credential_summary).collect()
     }
 
     async fn health(&self) -> Result<IamHealth, IamError> {
@@ -290,6 +320,25 @@ fn audited_request(caller: &CallerCredential, principal_prn: &str, action: &str,
     }));
     attach_credential(&mut req, caller)?;
     Ok(req)
+}
+
+/// Build the `ListModelCredentials` request (SMA-995). The caller's credential rides in the
+/// metadata exactly as in [`self_authorize_request`].
+fn list_credentials_request(caller: &CallerCredential, scope_prn: &str) -> Result<Request<ListModelCredentialsRequest>, IamError> {
+    let mut req = with_correlation(Request::new(ListModelCredentialsRequest { scope_prn: scope_prn.to_owned() }));
+    attach_credential(&mut req, caller)?;
+    Ok(req)
+}
+
+/// One row of `ListModelCredentials`. A wrong shape is an `Internal` status; its text names the
+/// field and no value.
+fn credential_summary(row: &ModelCredential) -> Result<CredentialSummary, IamError> {
+    let malformed = |why: &str| IamError::Rpc(tonic::Status::internal(format!("malformed IAM credential row: {why}")));
+    Ok(CredentialSummary {
+        id: Uuid::try_parse(&row.id).map_err(|_| malformed("the id is not a UUID"))?,
+        state: state_of(row.state).map_err(|_| malformed("the state is unspecified or unknown"))?,
+        generation: row.generation,
+    })
 }
 
 /// Put the caller's own credential in the `authorization` metadata (and the `dpop` proof for a
@@ -1038,6 +1087,18 @@ mod tests {
         };
         let status = raw_call(&cfg).await.expect_err("a hanging handshake is an error");
         assert_eq!(status.code(), tonic::Code::Unavailable, "{status:?}");
+    }
+
+    #[tokio::test]
+    async fn list_model_credentials_is_bounded() {
+        let addr = headers_then_stall_server().await;
+        let client = IamClient::connect(&loopback(addr)).await.expect("lazy connect");
+        let caller = CallerCredential::Bearer("tok".into());
+        let outcome = tokio::time::timeout(BUDGET, client.list_model_credentials(&caller, "s")).await.expect("must end within the budget");
+        match outcome {
+            Err(IamError::Rpc(status)) => assert_eq!(status.code(), tonic::Code::DeadlineExceeded, "{status:?}"),
+            other => panic!("expected a DeadlineExceeded Rpc error, got {other:?}"),
+        }
     }
 
     #[test]

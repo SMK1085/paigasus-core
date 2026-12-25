@@ -1108,9 +1108,11 @@ def _changelog_reader_rows() -> str | None:
     return None
 
 
-# SMA-688. The registry that every synthetic tree below carries: the same four keys and the same
-# paths as the real ci/images/chains.toml. A tree that reaches _assert_repo or service_state must
-# hold it and both console package.json files at 0.0.0 (spec § 4.2). Without them each console
+# SMA-688. The registry that every synthetic tree below carries. It holds four of the keys of the
+# real ci/images/chains.toml, with the same paths: iam, gateway, iam-console and gateway-console.
+# The real registry also holds agent-host and agents-console, and the fixture leaves them out.
+# A tree that reaches _assert_repo or service_state must hold it and the package.json files of the
+# two fixture consoles at 0.0.0 (spec § 4.2). Without them each console
 # adds a "could not be read" problem, and a fixture that expects exactly one problem passes for
 # the wrong reason.
 _FIXTURE_CHAINS_TOML = """\
@@ -1147,7 +1149,7 @@ _FIXTURE_CHAINS: dict[str, dict[str, str]] = tomllib.loads(_FIXTURE_CHAINS_TOML)
 
 def _write_chain_fixture(repo_root: Path, *, console_versions: dict[str, str] | None = None,
                          console_texts: dict[str, str] | None = None) -> None:
-    """Write ci/images/chains.toml and both console package.json files under `repo_root`.
+    """Write ci/images/chains.toml and the package.json files of the two fixture consoles under `repo_root`.
 
     A console is at 0.0.0 unless `console_versions` names it. `console_texts` replaces the whole
     text of a console's package.json, for the malformed-shape rows.
@@ -1238,7 +1240,7 @@ def _complete_chain_tree(tmp: str, *, versions: dict[str, str] | None = None,
 # but leaves `paigasus-iam` OUT of `[workspace] members` entirely (rather than malforming its
 # manifest), so `crate_manifests(rs_root)["paigasus-iam"]` fails with a plain KeyError that never
 # touches the scan for the healthy `paigasus-gateway` crate or for run()'s own kernel packages.
-# SMA-688: the tree also carries the chain registry and both consoles at 0.0.0.
+# SMA-688: the tree also carries the chain registry and the two fixture consoles at 0.0.0.
 def _mixed_service_tree(tmp: str) -> Path:
     rs_root = Path(tmp) / "rs"
     kernel_dir = rs_root / "crates" / "libs" / "paigasus-kernel"
@@ -1266,7 +1268,7 @@ def _malformed_service_version_tree(tmp: str) -> Path:
     it. `paigasus-gateway` stays healthy, mirroring `_mixed_service_tree`'s shape, to prove the
     rejection stays scoped to `iam` alone.
 
-    SMA-688: the tree carries the chain registry and both consoles at 0.0.0, so the consoles
+    SMA-688: the tree carries the chain registry and the two fixture consoles at 0.0.0, so the consoles
     read as a clean skip and add nothing to the iam verdict under test.
     """
     rs_root = Path(tmp) / "rs"
@@ -1311,8 +1313,8 @@ def _service_unparsable_version_asserts_three_tree(tmp: str) -> Path:
     `_service_unparsable_version_asserts_three` is present, and ZERO if it is not.
 
     PR 2 review, finding 1. `_complete_chain_tree` derives exactly EXPECTED_RELEASABLE, carries a
-    tag, and holds gateway and both consoles at the legitimate 0.0.0 skip (SMA-688: the chain
-    registry and both console package.json files are part of it). That leaves iam's `0.1.0-rc1`
+    tag, and holds gateway and the two fixture consoles at the legitimate 0.0.0 skip (SMA-688: the
+    chain registry and the two console package.json files are part of it). That leaves iam's `0.1.0-rc1`
     — a version `_SERVICE_VERSION_RE` cannot parse — as the ONLY thing that can make
     `_assert_repo` report a problem, which is what proves the fix is load-bearing.
     """

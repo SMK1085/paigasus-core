@@ -6,18 +6,21 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use futures::stream::BoxStream;
-use paigasus_agent_host::adapters::helikon::gateway_model::{GatewayProbe, register};
+use paigasus_agent_host::adapters::helikon::gateway_model::GatewayProbe;
+use paigasus_agent_host::adapters::helikon::model_catalog::ModelCatalog;
 use paigasus_agent_host::adapters::helikon::model_registry::ModelRegistry;
-use paigasus_agent_host::config::{GatewayConfig, ModelConfig, ModelProvider};
+use paigasus_agent_host::adapters::iam::AvailableProvider;
+use paigasus_agent_host::config::GatewayConfig;
 use paigasus_helikon::core::{CancellationToken, FinishReason, Model, ModelCapabilities, ModelError, ModelEvent, ModelRequest};
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 use uuid::Uuid;
 
 use super::inbox::insert_inbox;
+use super::stub_iam::{StubIam, available};
 
-/// The key that `register_on` writes to the key file.
+/// The key that `register_on` writes to the key file. The fake IAM introspects this key.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
-pub const KEY: &str = "sk-gw-test-0123456789";
+pub const KEY: &str = super::stub_iam::CATALOG_KEY;
 
 /// One inbox, one thread and one `running` run of that thread, all with fresh ids.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
@@ -42,9 +45,22 @@ pub async fn fixture(db: &DatabaseConnection) -> Fixture {
     Fixture { inbox, thread, run }
 }
 
-/// A key file, a gateway config on `addr` and the registry with the model `claude`.
+/// A key file, a gateway config on `addr` and the registry with the model `claude`. The model
+/// comes from the live catalog: a fake IAM lists it for the key, and the catalog reads the list once.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
-pub fn register_on(addr: std::net::SocketAddr, read_timeout_ms: u64) -> (ModelRegistry, GatewayProbe, tempfile::TempDir) {
+pub async fn register_on(addr: std::net::SocketAddr, read_timeout_ms: u64) -> (ModelRegistry, GatewayProbe, tempfile::TempDir) {
+    register_provider_on(AvailableProvider::Anthropic, addr, read_timeout_ms).await
+}
+
+/// Like [`register_on`], with `provider` as the vendor of the model `claude`.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub async fn register_provider_on(provider: AvailableProvider, addr: std::net::SocketAddr, read_timeout_ms: u64) -> (ModelRegistry, GatewayProbe, tempfile::TempDir) {
+    register_models_on(&[("claude", provider)], addr, read_timeout_ms).await
+}
+
+/// Like [`register_on`], with the models of `models` as `(name, vendor)`.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub async fn register_models_on(models: &[(&str, AvailableProvider)], addr: std::net::SocketAddr, read_timeout_ms: u64) -> (ModelRegistry, GatewayProbe, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("temp dir");
     let key_file = dir.path().join("gateway.key");
     std::fs::write(&key_file, KEY).expect("write the key file");
@@ -55,16 +71,14 @@ pub fn register_on(addr: std::net::SocketAddr, read_timeout_ms: u64) -> (ModelRe
         connect_timeout_ms: 1000,
         read_timeout_ms,
     };
-    let entries = [ModelConfig {
-        name: "claude".to_owned(),
-        provider: ModelProvider::Anthropic,
-        model: "claude-sonnet-5-5".to_owned(),
-        max_output_tokens: 16000,
-        context_window_tokens: 200_000,
-    }];
-    let mut models = ModelRegistry::default();
-    let probe = register(&mut models, &gateway, &entries).expect("register the gateway model");
-    (models, probe, dir)
+    let listed = models.iter().map(|(name, provider)| available(name, *provider)).collect();
+    let iam = std::sync::Arc::new(StubIam::api_key(Uuid::new_v4()).with_catalog(Uuid::new_v4(), listed));
+    let registry = std::sync::Arc::new(ModelRegistry::default());
+    let catalog = ModelCatalog::new(iam, std::sync::Arc::clone(&registry), &gateway).expect("build the catalog");
+    catalog.refresh_once().await.expect("read the model list");
+    let probe = GatewayProbe::new(&gateway).expect("build the probe");
+    // The registry is cloned out of the `Arc`: the clone holds the catalog models of this read.
+    (ModelRegistry::clone(&registry), probe, dir)
 }
 
 /// A model whose first turn is one complete memory create, and whose later turns are cut: each one

@@ -8,6 +8,8 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+# The MCP `=?base64?…?=` header value form (SMA-934).
+base64 = { workspace = true }
 # `Bytes` is the body currency at the gateway boundary (`axum::body::Bytes` is this type).
 bytes = { workspace = true }
 serde = { workspace = true }

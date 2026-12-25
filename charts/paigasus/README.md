@@ -174,13 +174,11 @@ holding the full base URL of an existing backend elsewhere (the same shape as `p
 
 **This applies to every zone except `iam`.** `zones.iam.backend.deploy=false` is refused: `PAIGASUS_IAM_GRPC_URL` is built from the chart-managed IAM Service, so an external IAM would leave every console pointing at a Service that does not exist. An external IAM needs its own values key, and that is not in this chart yet.
 
-**And `zones.gateway.backend.deploy=true` is refused too**, in the other direction: `GatewayConfig::validate` hard-fails on an empty `upstream.openai.api_key`, and `iam.grpc_addr` accepts `LoopbackInsecure` only for a loopback host, so an in-cluster gateway-to-IAM link needs a TLS design this chart does not have. Rendering that Deployment would produce a pod that cannot boot.
+**And `zones.gateway.backend.deploy=true` is refused too**, in the other direction: `iam.grpc_addr` accepts `LoopbackInsecure` only for a loopback host, so an in-cluster gateway-to-IAM link needs a TLS design this chart does not have. Rendering that Deployment would produce a pod that cannot boot.
 
 The `gateway` zone ships with `backend.deploy: false` because the gateway backend cannot
 currently be deployed safely by this chart:
 
-- `GatewayConfig::validate` hard-fails boot on an empty `upstream.openai.api_key`
-  (`rs/crates/services/paigasus-gateway/src/config.rs:278`).
 - `iam.grpc_addr` accepts `LoopbackInsecure` only for a loopback host
   (`rs/crates/services/paigasus-gateway/src/config.rs:209-222`), so an in-cluster
   gateway-to-IAM gRPC link needs a TLS design this chart does not yet have.
@@ -314,28 +312,30 @@ chart renders the list into the one issuer entry of `IAM_AUTHN__ISSUERS`, after 
 `tests/refusals.sh` holds one row for each refusal and three valid renders. See
 `docs/ops/RUNBOOK-chart.md` § 6 for the IdP setup.
 
-## Invitations before the first login (`oidc.assumeEmailVerified`)
+## Invitations and the deprecated `oidc.assumeEmailVerified`
 
-IAM can apply an invitation at the first login of a new identity (SMA-930). The chart exposes
-one setting, `oidc.assumeEmailVerified`. The chart configures one issuer, so the IAM setting
-`accept_invitations` is on by default and the chart does not expose it.
+An admin invites a person with an invite link (SMA-974). IAM stores only a hash of the link token.
+The chart needs no value for this flow. The setting `oidc.assumeEmailVerified` is deprecated.
+It has no effect since IAM `0.8.0`, and a later release removes it (SMA-930, SMA-974).
 
 - **`false` (the default).** The chart adds nothing. The render is byte-identical to a chart
   without the value. A key that is absent or nil, as under `--reuse-values` from an older
   release, counts as `false` (`dig`).
-- **`true`.** The issuer entry of `IAM_AUTHN__ISSUERS` gets `,assume_email_verified=true` after
-  the audiences and after the two claim lists. One more YAML comment line renders above
-  `IAM_AUTHN__ISSUERS`:
-  `# oidc.assumeEmailVerified is set: IAM treats an access token with no email_verified claim as verified.`
+- **`true`.** The issuer entry of `IAM_AUTHN__ISSUERS` still gets `,assume_email_verified=true`.
+  IAM `0.8.0` ignores the key and writes one `warn` line at boot. One more YAML comment line
+  renders above `IAM_AUTHN__ISSUERS`:
+  `# oidc.assumeEmailVerified is set: IAM 0.8.0 and later ignore it and write one warn line at boot.`
 - **The render fails** for a value that is not a boolean, such as the string `"true"`. The message
   names `oidc.assumeEmailVerified` (`paigasus.validateIamAssumeEmailVerified`).
 - A change of the value restarts the IAM pod and no console pod.
-- **Needs the IAM image `0.7.0` or later (SMA-930).** An older image ignores the unknown key
-  `assume_email_verified`: it starts with no error, and it applies no invitation.
+- **The first login never applies an invite.** The IAM setting `accept_invitations` is also
+  deprecated. The chart does not expose it.
+- **Needs the IAM image `0.8.0` or later for the invite link.** Upgrade IAM before the console.
+  Send no link before every IAM replica runs `0.8.0`.
 
 `tests/env.sh` holds the rows `V1 default` to `V4 explicit-false`, with a row counter.
 `tests/refusals.sh` holds one refusal row and one valid render. See `docs/ops/RUNBOOK-chart.md`
-§ 6 for the rule of the setting.
+§ 6 for the invite flow and the Zitadel steps.
 
 ## DPoP on the gateway path (`zones.iam.backend.dpop`)
 
@@ -426,6 +426,25 @@ them.
 `O9 whitespace-only-scopes`. A fourth row counter checks them.
 `tests/refusals.sh` holds the five refusals and three valid renders. See
 `docs/ops/RUNBOOK-chart.md` § 6 for the IdP setup.
+
+## The model credential public key (`iam.modelCredentials`)
+
+IAM stores the vendor key of an organization as a sealed blob. The gateway holds the private key.
+IAM needs the matching public key to seal a new vendor key.
+
+- `iam.modelCredentials.recipientPublicKeySecret` is the name of an existing Secret. The Secret
+  has the key `public-key`. The value is 32 raw bytes: the X25519 public key of the gateway.
+- The chart mounts the Secret in the IAM pod at `/run/secrets/paigasus/model-recipient/public-key`.
+  It sets `IAM_MODEL_CREDENTIALS__RECIPIENT_PUBLIC_KEY_FILE` to this path.
+- The value is optional. When it is empty, the chart mounts nothing, and IAM does not offer
+  `iam.models`.
+- IAM reads the file again on each seal, so a new key needs no restart. The mount has no
+  `subPath`, so the kubelet updates the file after an in-place change of the Secret. This
+  update can take some time. To use the new key at once, change
+  `iam.modelCredentials.secretVersion`. The IAM pod then restarts.
+
+The agent host gets its models from IAM (ModelService). `agentHost.configToml` must not hold
+`[[models]]`. The chart refuses it (R6b). `[gateway]` needs `[iam]` in the same file.
 
 ## The agent host (`agentHost`)
 
@@ -520,7 +539,10 @@ The agent-host refusals live in `paigasus.validateAgentHost`. `tests/refusals.sh
   value with no scheme is also checked.
 - R5. The ServiceMonitor is on, and `configToml` sets `metrics.addr` or `metrics.enabled = false`.
 - R6. `gateway.apiKeySecret` is set, and `configToml` sets `gateway.api_key_file`, or has no
-  `gateway.base_url`, or has no `[[models]]` entry.
+  `gateway.base_url`.
+- R6b. `configToml` has a `[[models]]` table. The agent host reads its models from IAM
+  (ModelService) and does not boot with `[[models]]`. A comment that names `[[models]]` is not
+  refused.
 - R7. `terminationGracePeriodSeconds` is not larger than `outbox.send_timeout_secs` + 12. The
   default send timeout is 30 s.
 - R8. A `secretFiles` entry has no `name`, `secretName` or `key`; a `name` is not a DNS-1123 label

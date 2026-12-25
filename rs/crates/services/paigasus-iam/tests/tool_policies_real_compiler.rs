@@ -32,7 +32,7 @@ const COUNT_POLICY: &str = "@id(\"search-rate\")\npermit (principal, action == P
 const SEARCH_ONLY: &str = "@id(\"search-only\")\npermit (principal, action == Pgs::Gateway::Action::\"search\", resource);\n";
 
 struct Env {
-    _node: testcontainers_modules::testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    _node: support::TestPostgres,
     state: AppState,
     actor: Prn,
     org: Uuid,

@@ -2,6 +2,8 @@
 
 //! The core types of the agent registry (SMA-852). The ports are in `ports.rs`.
 
+use std::sync::Arc;
+
 use jiff::Timestamp;
 use uuid::Uuid;
 
@@ -97,11 +99,73 @@ pub struct Page<T> {
     pub next_after: Option<Uuid>,
 }
 
-/// The models of the model gateway: the names in `[[models]]` (SMA-851 D3). One gateway key has
-/// the scope of one organization. So every active agent on one of these models must be in one
-/// organization. An empty set means that the host has no gateway, and the rule never applies.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct GatewayModels(Vec<String>);
+/// The organization whose agents a host serves (SMA-986 C13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ServedOrg {
+    /// Every organization. Only a host with no `[gateway]` uses it: the test model `scripted`.
+    Any,
+    /// One organization: the org of the gateway API key of the live model catalog.
+    Only(Uuid),
+    /// The live model catalog does not know its org yet, so the host serves no agent.
+    Unknown,
+}
+
+/// The names of the models that a host serves now. The live model catalog (SMA-986) changes the
+/// set while the host runs, so a reader asks at each use and keeps no copy.
+pub trait ServedModels: Send + Sync {
+    /// The names, sorted, with no duplicate.
+    fn names(&self) -> Arc<[String]>;
+
+    /// The organization whose agents the host serves. The default is every organization.
+    fn org(&self) -> ServedOrg {
+        ServedOrg::Any
+    }
+}
+
+/// The served names, as a list.
+impl std::fmt::Debug for dyn ServedModels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.names().iter()).finish()
+    }
+}
+
+/// A fixed list. The tests use it. It serves every organization, as a host with no `[gateway]` does.
+impl ServedModels for Vec<String> {
+    fn names(&self) -> Arc<[String]> {
+        Arc::from(self.as_slice())
+    }
+}
+
+/// The models of the model gateway (SMA-851 D3). One gateway key has the scope of one
+/// organization. So every active agent on one of these models must be in one organization. An
+/// empty set means that the host has no gateway, and the rule never applies.
+#[derive(Clone, Default)]
+pub struct GatewayModels(GatewaySource);
+
+#[derive(Clone, Default)]
+enum GatewaySource {
+    #[default]
+    None,
+    /// A fixed list of names. The tests use it.
+    Fixed(Arc<[String]>),
+    /// The names that a live source serves at the time of each call (SMA-986).
+    Served(Arc<dyn ServedModels>),
+}
+
+impl std::fmt::Debug for GatewayModels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("GatewayModels").field(&self.names()).finish()
+    }
+}
+
+/// Two sets are equal when they hold the same names now.
+impl PartialEq for GatewayModels {
+    fn eq(&self, other: &Self) -> bool {
+        self.names() == other.names()
+    }
+}
+
+impl Eq for GatewayModels {}
 
 impl GatewayModels {
     /// The set of the names. The order is kept, and a duplicate is removed.
@@ -118,20 +182,30 @@ impl GatewayModels {
                 out.push(name);
             }
         }
-        Self(out)
+        Self(GatewaySource::Fixed(out.into()))
+    }
+
+    /// The names that `served` holds at the time of each call (SMA-986: the live model catalog).
+    #[must_use]
+    pub fn from_served(served: Arc<dyn ServedModels>) -> Self {
+        Self(GatewaySource::Served(served))
     }
 
     /// The names of the gateway models.
     #[must_use]
-    pub fn names(&self) -> &[String] {
-        &self.0
+    pub fn names(&self) -> Arc<[String]> {
+        match &self.0 {
+            GatewaySource::None => Arc::from(Vec::new()),
+            GatewaySource::Fixed(names) => Arc::clone(names),
+            GatewaySource::Served(served) => served.names(),
+        }
     }
 
     /// The rule that a write must keep when it makes an active agent on `model`. It is `None`
     /// when the rule does not apply: `model` is not a gateway model, or the host has no gateway.
     #[must_use]
     pub fn rule_for(&self, model: &str) -> Option<&Self> {
-        self.0.iter().any(|m| m == model).then_some(self)
+        self.names().iter().any(|m| m == model).then_some(self)
     }
 
     /// The one-organization rule (D3). `org` is the organization of the write. `others` holds the
@@ -207,7 +281,7 @@ mod tests {
     #[test]
     fn the_rule_applies_only_to_a_gateway_model() {
         let gateway = GatewayModels::new(["claude", "gpt", "claude"]);
-        assert_eq!(gateway.names(), ["claude".to_owned(), "gpt".to_owned()]);
+        assert_eq!(&*gateway.names(), ["claude".to_owned(), "gpt".to_owned()]);
         assert_eq!(gateway.rule_for("claude"), Some(&gateway));
         assert_eq!(gateway.rule_for("scripted"), None);
         assert_eq!(gateway.rule_for(""), None);
@@ -219,6 +293,23 @@ mod tests {
         assert!(none.names().is_empty());
         assert_eq!(none.rule_for("claude"), None);
         assert_eq!(none.rule_for("scripted"), None);
+    }
+
+    /// SMA-986: a set over a live source reads the source at each call.
+    #[test]
+    fn a_served_set_follows_its_source() {
+        struct Live(std::sync::Mutex<Vec<String>>);
+        impl ServedModels for Live {
+            fn names(&self) -> Arc<[String]> {
+                Arc::from(self.0.lock().unwrap().as_slice())
+            }
+        }
+        let live = Arc::new(Live(std::sync::Mutex::new(Vec::new())));
+        let gateway = GatewayModels::from_served(live.clone());
+        assert_eq!(gateway.rule_for("fast"), None);
+        live.0.lock().unwrap().push("fast".to_owned());
+        assert_eq!(gateway.rule_for("fast"), Some(&gateway));
+        assert_eq!(&*gateway.names(), ["fast".to_owned()]);
     }
 
     #[test]

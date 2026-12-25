@@ -68,7 +68,7 @@ export default async function OrganizationsPage({ searchParams }: { searchParams
         </h1>
         {scopes.value.grantsListed ? null : <p className="text-muted-foreground text-sm">Only your memberships are shown. Your role grants are not listed.</p>}
         {groups.length === 0 ? (
-          <EmptyState title="You have no organizations yet" description="Ask an administrator to add you to an organization." />
+          <EmptyState title="You have no organizations yet" description="Ask an administrator to add you to an organization. If you got an invite link, open it again." />
         ) : (
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {groups.map((group) => (

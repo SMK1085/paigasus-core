@@ -12,6 +12,8 @@
 // SMA-635 § 7.2 adds eight: R22-R28 (the playground project, which runs the real gateway binary) and R29 (the streaming-off composer row, in the single-zone project).
 // SMA-676 § 7.3 adds R30 (one identity grants model access to themself, in the playground project).
 // SMA-917 adds R31 (restrict the tools of an API key, then inherit all, in the single-zone project).
+// SMA-1019 adds eight for the Models tab: R32-R34 (models.spec.ts, single-zone) and R35-R39
+// (playground-models.spec.ts, playground).
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -51,6 +53,14 @@ const ROWS = [
   'R29',
   'R30',
   'R31',
+  'R32',
+  'R33',
+  'R34',
+  'R35',
+  'R36',
+  'R37',
+  'R38',
+  'R39',
 ];
 
 describe('the e2e tier covers every row this zone ships', () => {

@@ -8,6 +8,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [0.7.0] - 2026-12-22
+
+### Added
+
+- The agent setup (SMA-1001, #693). The link **Create agent** is in the Agents section of the
+  organization page. The form offers the models, the tools and the permitted egress domains that
+  the agent host gives with `GetAgentOptions`. The link needs the capability `agents.authoring` of
+  the host and the permission `ManageAgents`. The role Agent admin is required to create an agent.
+  The button **Bind inbox** on the agent page binds an inbox to you or to a service account.
+- Create agent offers the four timer tools when the host has the capability `agents.timers` (#697).
+  A text says which timer tools belong together. A wrong set gives an error at the Tools field. A
+  taken name gives an error at the Name field, and the form keeps the name while a create runs.
+- The Timers tab of an inbox (SMA-963). The owner of the inbox and an admin list the live timers and
+  the failed timers of the agent. They pause, resume and cancel a timer. The tab needs the
+  capability `agents.timers` of the agent host. Without it, the tab is absent, and `?tab=timers`
+  shows Events. The tab order is Events, Runs, Approvals, Timers and Memory.
+- An admin of a person's inbox sees "Only the owner can see this" in place of the note and the
+  failure text of a timer. The page drops both fields for an admin, also when the host sends them.
+- A timer of an archived agent has no button, and the page says that the agent is archived.
+- A change that finds the timer not live (`timer-not-active`) or not found reloads the list with the
+  same filter and page, and shows a notice. A cancel needs a confirmation.
+- The Timers panel keeps its rows and notices when an older answer arrives after a newer change
+  (#699). A failed reload shows its notice with the action `Load the list`.
+- A dialog keeps a margin on a narrow screen (#697).
+
+## [0.6.0] - 2026-12-21
+
+### Changed
+
+- The event page and the replay progress show the link to the approvals only to an owner who can
+  decide. The agent host says this in the new field `caller_can_approve` of `GetOperatedInbox`: the
+  token must come from an approver client. An agent host that does not set the field keeps the
+  link. A direct visit to the approvals tab still explains why the owner cannot decide.
+- The replay progress tries a lost read again after 3, 6 and 12 seconds. It retries only for the
+  codes Unavailable, DeadlineExceeded and ResourceExhausted, or the reason `store-unavailable`
+  (#675). Before, one network error stopped the progress.
+- The decision form moves the focus to its result only when the focus is lost. The page hides the
+  state row of a request that a form can decide (#675).
+- The unchanged notice of the memory editor names the text that the user sent (#675).
+- The agent detail page checks the agent PRN of the answer. An answer that names another agent is
+  not found (#675).
+- The hook `useHydrated` comes from `@paigasus/ui`. The three consoles no longer keep a copy (#675).
+
 ## [0.5.0] - 2026-12-20
 
 ### Added

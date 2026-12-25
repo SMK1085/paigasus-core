@@ -32,6 +32,7 @@ mod invitations;
 /// this adapter, and `grpc::convert`'s transport parity guard drives it directly (SMA-587 D6).
 pub(crate) mod json;
 pub(crate) mod memberships;
+mod models;
 mod organizations;
 // `pub(crate)` for the same reason as `audit`/`dead_letters`/`memberships` above: `grpc::convert`'s
 // transport parity guard drives `UuidPath<DeadLetterId>` directly (SMA-586 fix round 1, Finding 1).
@@ -50,7 +51,6 @@ use axum::{Json, Router, extract::State, http::StatusCode, response::IntoRespons
 use paigasus_iam_core::{Authenticator, AuthnError, Authorizer, Issuer, TokenScheme, ValidatedClaims};
 use sea_orm::DatabaseConnection;
 use serde_json::json;
-use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tower_http::timeout::TimeoutLayer;
@@ -68,6 +68,7 @@ use crate::adapters::oidc::dpop::JoseDpopProofChecker;
 use crate::adapters::oidc::jwks::{HttpJwksFetcher, IdpTls, InMemoryJwksCache, JwksProvider};
 use crate::adapters::oidc::redis_cache::RedisJwksCache;
 use crate::adapters::oidc::validator::OidcAuthenticator;
+use crate::adapters::persistence::PgModelRegistryRepository;
 use crate::adapters::persistence::{
     PgAgentPolicyRepository, PgApiKeyRepository, PgAuditLog, PgDeadLetters, PgEntitySliceLoader, PgExternalIdentityRepository, PgIdentityLinkStore, PgInvitationStore, PgMcpServerRepository,
     PgMembershipRepository, PgOrganizationRepository, PgOutbox, PgPolicyStore, PgPrincipalRepository, PgProjectRepository, PgRecompileLock, PgRoleGrantStore, PgServiceAccountRepository,
@@ -85,9 +86,11 @@ use crate::application::bootstrap_admin::{BootstrapAdminSeeder, BootstrapAdminSe
 use crate::application::create_user::{CreateUser, CreateUserDeps};
 use crate::application::dead_letters::{DeadLetterDeps, DeadLetterService};
 use crate::application::dpop::DpopProofVerifier;
-use crate::application::first_login::{FirstLoginDeps, FirstLoginService};
+use crate::application::invitation_accept::{InvitationAcceptDeps, InvitationAcceptService};
+use crate::application::invitation_links::LinkIssuer;
 use crate::application::invitations::{InvitationDeps, InvitationService};
 use crate::application::memberships::{MembershipService, MembershipServiceDeps};
+use crate::application::models::{CredentialSealer, FileSealer, ModelLimits, ModelRegistryDeps, ModelRegistryService, UnconfiguredSealer};
 use crate::application::organizations::{OrganizationService, OrganizationServiceDeps};
 use crate::application::policies::{PolicyService, PolicyServiceDeps};
 use crate::application::projects::{ProjectService, ProjectServiceDeps};
@@ -100,7 +103,7 @@ use crate::application::tool_policies::grants::{GrantLimits, GrantRegenerator};
 use crate::application::tool_policies::{ToolPolicyLimits, ToolPolicyService, ToolPolicyServiceDeps};
 use crate::application::user_directory::{UserDirectoryDeps, UserDirectoryService};
 use crate::application::user_identities::{UserIdentityDeps, UserIdentityService};
-use crate::config::{ApiKeyCacheBackend, AuthnConfig, AuthzCacheBackend, IamConfig, JwksCacheBackend, RedactedUrl, ToolPoliciesConfig};
+use crate::config::{ApiKeyCacheBackend, AuthnConfig, AuthzCacheBackend, IamConfig, JwksCacheBackend, ModelCredentialsConfig, ModelsConfig, RedactedUrl, ToolPoliciesConfig};
 use paigasus_iam_core::tool_policy::{CatalogLimits, PolicyCompiler};
 use paigasus_iam_core::{
     ApiKeyRepository, AuditLog, AuditSink, DecisionCache, EntityGenBumper, EntitySliceLoader, InvitationStore, OrganizationRepository, Outbox, PolicyGenBumper, PolicyStore, ProjectRepository,
@@ -111,6 +114,7 @@ use paigasus_redis::RedisHandle;
 /// The tool catalog and tool policy set use cases (SMA-774). Present on `AppState` only when the
 /// feature is on and the boot probe found a working compiler.
 pub type ToolPolicySvc = ToolPolicyService<KernelIdGenerator, SystemClock>;
+pub type ModelRegistrySvc = ModelRegistryService<KernelIdGenerator, SystemClock>;
 pub type OrgSvc = OrganizationService<PgOrganizationRepository, KernelIdGenerator, SystemClock>;
 pub type TeamSvc = TeamService<PgTeamRepository, KernelIdGenerator, SystemClock>;
 pub type ProjectSvc = ProjectService<PgProjectRepository, PgTeamRepository, KernelIdGenerator, SystemClock>;
@@ -292,6 +296,9 @@ pub struct AppState {
     /// `DELETE /v1/invitations/{id}` and the three `InvitationService` RPCs call through this. It
     /// authorizes each call itself, with no `enforce_tenancy` gate.
     pub invitations: InvitationService,
+    /// The preview and the accept of an invite link (SMA-974). It authorizes the caller itself:
+    /// only a human user with an OIDC token may call, and the token of the link is the permission.
+    pub invitation_accept: InvitationAcceptService,
     /// Retirement of orphaned system-owned rows (SMA-481) — the `/v1/authz/system-policies/
     /// {id}/retire` route calls through this. Deliberately its own service rather than a
     /// `PolicySvc` method: it drives the privileged `SystemRowRetirer` port, which bypasses
@@ -307,6 +314,11 @@ pub struct AppState {
     /// `capabilities.tool_policies` is true. The transports check the capability first, so a
     /// `None` here never reaches a handler.
     pub tool_policies: Option<ToolPolicySvc>,
+    /// The model registry use case (SMA-986). `Some` after `with_models`. The transports also
+    /// check `capabilities.models`, which is on only when a recipient public key file is set.
+    pub models: Option<Arc<ModelRegistrySvc>>,
+    /// The tenancy node reads that `with_models` gives the model registry.
+    tenancy_nodes: TenancyNodes,
     /// The outbox that `with_tool_policies` gives the tool policy service, so that a new live
     /// version and its event commit together.
     tool_policy_outbox: Arc<dyn Outbox>,
@@ -404,6 +416,37 @@ impl AppState {
             clock: SystemClock,
         }));
         self.capabilities.tool_policies = true;
+        self
+    }
+
+    /// Builds the model registry (SMA-986). The service always exists after this call. The
+    /// capability `iam.models` is on only when `model_credentials.recipient_public_key_file` is
+    /// set. Without the file the sealer fails on each seal, so a write of a secret fails closed
+    /// and IAM never stores an unsealed or an empty blob.
+    #[must_use]
+    pub fn with_models(mut self, creds: &ModelCredentialsConfig, cfg: &ModelsConfig) -> Self {
+        let sealer: Arc<dyn CredentialSealer> = match &creds.recipient_public_key_file {
+            Some(path) => Arc::new(FileSealer::new(path.clone())),
+            None => Arc::new(UnconfiguredSealer),
+        };
+        self.models = Some(Arc::new(ModelRegistryService::new(ModelRegistryDeps {
+            repo: Arc::new(PgModelRegistryRepository::new(self.db.clone())),
+            scopes: self.tenancy_nodes.clone(),
+            authorize: self.authorize.clone(),
+            uow: Arc::new(SeaOrmUnitOfWork::new(self.db.clone())),
+            audit: self.audit_log.clone(),
+            outbox: self.tool_policy_outbox.clone(),
+            sealer,
+            limits: ModelLimits {
+                max_model_credentials: cfg.max_model_credentials,
+                max_models: cfg.max_models,
+                max_model_grants: cfg.max_model_grants,
+            },
+            allowed_kinds: creds.allowed_source_kinds.clone(),
+            ids: KernelIdGenerator,
+            clock: SystemClock,
+        })));
+        self.capabilities.models = creds.recipient_public_key_file.is_some();
         self
     }
 
@@ -851,7 +894,7 @@ impl AppState {
             grants: role_grant_store.clone(),
             authorize: authorize.clone(),
             nodes: tenancy_nodes.clone(),
-            hasher: api_key_hasher,
+            hasher: api_key_hasher.clone(),
             entropy: OsRngKeyEntropy,
             cache: api_key_cache,
             uow: api_key_uow,
@@ -925,32 +968,11 @@ impl AppState {
             SystemClock,
             JitPolicy::from_issuers(&jit_flags),
         );
-        // SMA-930: the write of a first login, which also applies the pending invites of the email.
-        // It shares the uow/outbox/audit/gen_bumper instances of `roles`, so a grant from an invite
-        // is written and audited like an operator-issued one, and its bump moves the counter that
-        // `authz` polls. `issuers` holds only the issuers that can accept invites (spec 8.1).
         let invitation_store: Arc<dyn InvitationStore> = Arc::new(PgInvitationStore::new(db.clone()));
-        let invitation_issuers = authn_cfg
-            .invitation_issuers()
-            .into_iter()
-            .map(|issuer_cfg| Issuer::parse(&issuer_cfg.issuer))
-            .collect::<Result<HashSet<_>, _>>()
-            .map_err(|e| AuthnError::Backend(e.to_string().into()))?;
-        let authn = authn.with_first_login(Arc::new(FirstLoginService::new(FirstLoginDeps {
-            writer: Arc::new(PgExternalIdentityRepository::new(db.clone())),
-            invitations: invitation_store.clone(),
-            principals: Arc::new(PgPrincipalRepository::new(db.clone())),
-            memberships: Arc::new(PgMembershipRepository::new(db.clone())),
-            grants: role_grant_store.clone(),
-            authorize: authorize.clone(),
-            uow: role_uow.clone(),
-            outbox: role_outbox.clone(),
-            audit: audit_log.clone(),
-            gen_bumper: role_gen_bumper.clone(),
-            ids: Arc::new(KernelIdGenerator),
-            clock: Arc::new(SystemClock),
-            issuers: invitation_issuers,
-        })));
+        // SMA-974: both issuer settings are deprecated and have no effect. One `warn` per set value.
+        for (issuer, setting) in authn_cfg.deprecated_invitation_settings() {
+            tracing::warn!(issuer, setting, "this issuer setting has no effect since IAM 0.8.0 and a later release removes it");
+        }
         // SMA-700: ONE replay store for the whole process, shared by every `AppState` clone through
         // the verifier's `Arc` (D3). Correct only with one IAM replica (R2).
         let authn = if authn_cfg.dpop.enabled {
@@ -995,25 +1017,43 @@ impl AppState {
             authorize: authorize.clone(),
             nodes: tenancy_nodes.clone(),
             directory: Arc::new(PgUserDirectory::new(db.clone())),
-            links: Arc::new(PgIdentityLinkStore::new(db.clone())),
             uow: Arc::new(SeaOrmUnitOfWork::new(db.clone())),
             audit: audit_log.clone(),
             ids: Arc::new(KernelIdGenerator),
             clock: Arc::new(SystemClock),
         });
 
-        // SMA-930: the invite calls. Its own `SeaOrmUnitOfWork` writes the create and the cancel
-        // with their audit record on the shared `audit_log` handle. `available` is true when at
-        // least one issuer can accept invites (spec 8.1).
+        // SMA-930: the invite calls. Its own `SeaOrmUnitOfWork` writes the create, the renew and
+        // the cancel with their audit record on the shared `audit_log` handle. SMA-974: the link
+        // token uses the entropy and the keyed hasher of the API keys, with its own hash prefix.
+        let links = LinkIssuer::new(Arc::new(OsRngKeyEntropy), Arc::new(api_key_hasher.clone()));
+        // SMA-974: the accept writes the membership, the role, their events and their audit
+        // records, and bumps the policy generation after the commit, as `RoleService` does.
+        let invitation_accept = InvitationAcceptService::new(InvitationAcceptDeps {
+            authorize: authorize.clone(),
+            nodes: tenancy_nodes.clone(),
+            invitations: invitation_store.clone(),
+            principals: Arc::new(PgPrincipalRepository::new(db.clone())),
+            service_accounts: Arc::new(PgServiceAccountRepository::new(db.clone())),
+            memberships: Arc::new(PgMembershipRepository::new(db.clone())),
+            grants: role_grant_store.clone(),
+            links: links.clone(),
+            uow: Arc::new(SeaOrmUnitOfWork::new(db.clone())),
+            outbox: Arc::new(PgOutbox::new(cfg.outbox.wake_on_commit)),
+            audit: audit_log.clone(),
+            gen_bumper: role_gen_bumper.clone(),
+            ids: Arc::new(KernelIdGenerator),
+            clock: Arc::new(SystemClock),
+        });
         let invitations = InvitationService::new(InvitationDeps {
             authorize: authorize.clone(),
-            nodes: tenancy_nodes,
+            nodes: tenancy_nodes.clone(),
             invitations: invitation_store,
             uow: Arc::new(SeaOrmUnitOfWork::new(db.clone())),
             audit: audit_log.clone(),
             ids: Arc::new(KernelIdGenerator),
             clock: Arc::new(SystemClock),
-            available: !cfg.authn.invitation_issuers().is_empty(),
+            links,
         });
 
         if !authz_cfg.enforce_tenancy {
@@ -1051,9 +1091,12 @@ impl AppState {
             user_identities,
             user_directory,
             invitations,
+            invitation_accept,
             retirement,
             capabilities: crate::service_info::Capabilities::from_config(cfg),
             tool_policies: None,
+            models: None,
+            tenancy_nodes: tenancy_nodes.clone(),
             tool_policy_outbox,
             grant_regenerator,
             gens: gens.clone(),
@@ -1187,6 +1230,9 @@ fn app_routes(state: AppState) -> Router {
     if caps.tool_policies {
         protected = protected.merge(tool_policies::router());
     }
+    // SMA-986: ALWAYS mounted, like the gRPC `ModelService`. Each handler answers
+    // `capability-disabled("iam.models")` when the capability is off.
+    protected = protected.merge(models::router());
     let protected = protected
         // `route_layer` (not `layer`): the enforcement covers exactly the routes defined
         // above and never the merged-in `/healthz`/`/readyz`/introspect or the 404 fallback.

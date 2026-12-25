@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! SMA-756 Task 17: the real MCP TypeScript SDK (v2.5.0) client and server through the gateway
+//! SMA-756 Task 17: the real MCP TypeScript SDK (v2.6.0) client and server through the gateway
 //! route `/mcp/{label}`, in Docker (P-9).
 //!
 //! The gateway runs in this process on `0.0.0.0` with an ephemeral port. The SDK server runs in a
@@ -30,7 +30,6 @@ use paigasus_gateway::service_info::Capabilities;
 use paigasus_gateway_core::{OnUnavailable, TenantMode};
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
 use serde_json::Value;
-use support::limits::openai;
 use testcontainers_modules::testcontainers::core::wait::ExitWaitStrategy;
 use testcontainers_modules::testcontainers::core::{AccessMode, Host, IntoContainerPort, Mount, WaitFor};
 use testcontainers_modules::testcontainers::{ContainerAsync, GenericImage, ImageExt};
@@ -69,6 +68,10 @@ impl Iam for OneCaller {
             role_grants: Vec::new(),
             scope_prn: ORG_PRN.to_owned(),
         })
+    }
+
+    async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<paigasus_gateway::adapters::iam::client::CredentialSummary>, IamError> {
+        Err(IamError::Rpc(tonic::Status::unimplemented("not scripted")))
     }
 
     async fn authorize_audited(&self, _: &CallerCredential, _: &str, _: &str, _: &str, _: &std::collections::BTreeMap<String, String>) -> Result<bool, IamError> {
@@ -131,13 +134,14 @@ fn interop_dir() -> String {
 }
 
 /// The SDK server in a container. `Some((container, url))` with the URL that the gateway uses.
-async fn start_sdk_server() -> Option<(ContainerAsync<GenericImage>, String)> {
+/// `kind` is `dual` (both eras, `createMcpHandler`) or `legacy` (sessions, no modern era).
+async fn start_sdk_server(kind: &str) -> Option<(ContainerAsync<GenericImage>, String)> {
     let image = GenericImage::new("node", NODE_TAG)
         .with_entrypoint("sh")
         .with_exposed_port(3000.tcp())
         .with_wait_for(WaitFor::message_on_stdout("listening"))
         .with_mount(Mount::bind_mount(interop_dir(), "/src").with_access_mode(AccessMode::ReadOnly))
-        .with_cmd(["-c", &format!("{SETUP} && exec node server.mjs")])
+        .with_cmd(["-c", &format!("{SETUP} && exec node server.mjs {kind}")])
         .with_startup_timeout(Duration::from_secs(240));
     let server = paigasus_test_docker::start_or_skip(image, "mcp_interop sdk server").await?;
     let port = server.get_host_port_ipv4(3000.tcp()).await.expect("the server port is mapped");
@@ -190,12 +194,15 @@ async fn start_gateway(server_url: &str, catalog: &[&str]) -> u16 {
     };
     let proxy = McpProxy::new(clients, cache, StreamCounter::new(cfg.max_streams_per_org, cfg.max_streams_per_principal), settings, policy);
     let app = router(AppState {
+        model_routes: support::model_iam::test_routes(),
+        secrets: support::model_iam::test_key("sk-real-openai-key"),
         decision_trace: None,
         agent_export: None,
+        credential_test: None,
         agent_screen: None,
         mcp: Some(Arc::new(proxy)),
         iam: Arc::new(OneCaller),
-        openai: Arc::new(openai("http://127.0.0.1:1", Duration::from_secs(5))),
+        clients: support::limits::clients("http://127.0.0.1:1", Duration::from_secs(5)),
         max_request_bytes: 1_048_576,
         max_response_bytes: 33_554_432,
         capabilities: Capabilities {
@@ -207,7 +214,6 @@ async fn start_gateway(server_url: &str, catalog: &[&str]) -> u16 {
         tool_interception: None,
         tool_policy: None,
         responses: None,
-        anthropic: None,
         messages: None,
     });
     let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await.expect("bind 0.0.0.0");
@@ -244,11 +250,16 @@ async fn run_client(gateway_port: u16, mode: &str) -> Value {
     out
 }
 
+/// The HTTP exchanges that the client recorded.
+fn exchanges(out: &Value) -> &[Value] {
+    out["exchanges"].as_array().expect("the client records its exchanges")
+}
+
 // --- the tests ---------------------------------------------------------------------------------
 
 #[tokio::test]
 async fn the_sdk_client_sees_only_allowed_tools_and_accepts_the_notice() {
-    let Some((_server, url)) = start_sdk_server().await else { return };
+    let Some((_server, url)) = start_sdk_server("dual").await else { return };
     // The catalog holds `echo` only: `secret` is unregistered, so the tenant set does not permit it.
     let port = start_gateway(&url, &["sdk.echo"]).await;
     let out = run_client(port, "legacy").await;
@@ -269,7 +280,7 @@ async fn the_sdk_client_sees_only_allowed_tools_and_accepts_the_notice() {
 
 #[tokio::test]
 async fn the_sdk_server_answers_through_the_gateway() {
-    let Some((_server, url)) = start_sdk_server().await else { return };
+    let Some((_server, url)) = start_sdk_server("dual").await else { return };
     let port = start_gateway(&url, &["sdk.echo", "sdk.secret"]).await;
     let out = run_client(port, "legacy").await;
     if out.is_null() {
@@ -281,22 +292,72 @@ async fn the_sdk_server_answers_through_the_gateway() {
     assert_eq!(out["calls"]["secret"], serde_json::json!({"isError": false, "text": "the secret value"}), "{out}");
 }
 
-/// The SDK client in `auto` mode (`versionNegotiation: { mode: 'auto' }`) offers 2026-07-28 first:
-/// a modern POST with no `initialize`. The test reads the exchanges that the client recorded. The
-/// gateway answers that POST with 400 and its envelope (not JSON-RPC, § 5.3), and the client then
-/// sends `initialize` at 2025-11-25 and ends the session on that version. `{ pin }` is not used: it
-/// has no fallback by design.
+/// The SDK client in `auto` mode (`versionNegotiation: { mode: 'auto' }`) offers 2026-07-28 first.
+/// Against the dual-era server the gateway serves that era, so the client stays on it and sends no
+/// `initialize`. The same server still serves the SDK default mode (legacy) with `initialize`.
 #[tokio::test]
-async fn an_sdk_client_asking_2026_07_28_is_lowered() {
-    let Some((_server, url)) = start_sdk_server().await else { return };
+async fn an_sdk_client_asking_2026_07_28_stays_modern() {
+    let Some((_server, url)) = start_sdk_server("dual").await else { return };
     let port = start_gateway(&url, &["sdk.echo", "sdk.secret"]).await;
     let out = run_client(port, "auto").await;
     if out.is_null() {
         return;
     }
-    let ex = out["exchanges"].as_array().expect("the client records its exchanges");
+    let ex = exchanges(&out);
     let first = ex.first().expect("one exchange at least");
-    assert_eq!(first["version"], "2026-07-28", "the first request offers 2026-07-28: {out}");
+    assert_eq!(first["rpc"], "server/discover", "{out}");
+    assert_eq!(first["version"], "2026-07-28", "{out}");
+    assert_eq!(first["status"], 200, "{out}");
+    assert!(ex.iter().all(|e| e["rpc"] != "initialize"), "{out}");
+    assert_eq!(out["protocolVersion"], "2026-07-28", "{out}");
+    assert_eq!(out["tools"], serde_json::json!(["echo", "secret"]), "{out}");
+    assert_eq!(out["calls"]["echo"]["text"], "echo: hi", "{out}");
+
+    let out = run_client(port, "legacy").await;
+    if out.is_null() {
+        return;
+    }
+    assert!(exchanges(&out).iter().any(|e| e["rpc"] == "initialize"), "{out}");
+    assert_eq!(out["protocolVersion"], "2025-11-25", "{out}");
+    assert_eq!(out["calls"]["echo"]["text"], "echo: hi", "{out}");
+}
+
+/// A `pin` client has no fallback. It works through the gateway only if the modern era does.
+#[tokio::test]
+async fn a_pinned_modern_client_lists_and_calls_through_the_gateway() {
+    let Some((_server, url)) = start_sdk_server("dual").await else { return };
+    // The catalog holds `echo` only: the gateway hides `secret` from the list and blocks its call.
+    let port = start_gateway(&url, &["sdk.echo"]).await;
+    let out = run_client(port, "pin").await;
+    if out.is_null() {
+        return;
+    }
+    assert_eq!(out["protocolVersion"], "2026-07-28", "{out}");
+    assert_eq!(out["tools"], serde_json::json!(["echo"]), "{out}");
+    assert_eq!(out["calls"]["echo"], serde_json::json!({"isError": false, "text": "echo: hi"}), "{out}");
+    let secret = &out["calls"]["secret"];
+    assert!(secret.get("thrown").is_none(), "the client threw: {out}");
+    assert_eq!(secret["isError"], true, "{out}");
+    let text = secret["text"].as_str().expect("a notice text");
+    assert!(text.starts_with("[paigasus] tool call \"sdk.secret\" was blocked ("), "{text}");
+    assert!(!text.contains("the secret value"), "{text}");
+    assert!(exchanges(&out).iter().all(|e| e["rpc"] != "initialize"), "{out}");
+}
+
+/// A server that has only the legacy era, with sessions. The gateway answers the modern probe with
+/// 400 and its envelope (D16, not JSON-RPC), and the `auto` client then sends `initialize`.
+#[tokio::test]
+async fn an_auto_client_falls_back_on_a_legacy_only_server() {
+    let Some((_server, url)) = start_sdk_server("legacy").await else { return };
+    let port = start_gateway(&url, &["sdk.echo"]).await;
+    let out = run_client(port, "auto").await;
+    if out.is_null() {
+        return;
+    }
+    let ex = exchanges(&out);
+    let first = ex.first().expect("one exchange at least");
+    assert_eq!(first["rpc"], "server/discover", "{out}");
+    assert_eq!(first["version"], "2026-07-28", "{out}");
     assert_eq!(first["http"], "POST", "{out}");
     assert_eq!(first["status"], 400, "{out}");
     assert_eq!(first["error"]["code"], "mcp-protocol-unsupported", "the gateway envelope: {out}");
@@ -306,6 +367,6 @@ async fn an_sdk_client_asking_2026_07_28_is_lowered() {
     assert_ne!(ex[init]["version"], "2026-07-28", "initialize is not at 2026-07-28: {out}");
     assert_eq!(ex[init]["status"], 200, "{out}");
     assert_eq!(out["protocolVersion"], "2025-11-25", "{out}");
-    assert_eq!(out["tools"], serde_json::json!(["echo", "secret"]), "{out}");
+    assert_eq!(out["tools"], serde_json::json!(["echo"]), "{out}");
     assert_eq!(out["calls"]["echo"]["text"], "echo: hi", "{out}");
 }

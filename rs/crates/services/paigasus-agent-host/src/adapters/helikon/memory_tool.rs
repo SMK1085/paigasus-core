@@ -63,6 +63,8 @@ impl MemoryTool {
     /// Build the tool over the workspace of the run.
     #[must_use]
     pub fn new(ws: Arc<Mutex<MemoryWorkspace>>) -> Self {
+        // Only `command` is required. A strict OpenAI model sends every argument, so each other
+        // argument permits `null`, and `parse_command` reads `null` as absent.
         let schema = json!({
             "type": "object",
             "properties": {
@@ -71,21 +73,21 @@ impl MemoryTool {
                     "enum": ["view", "create", "str_replace", "insert", "delete", "rename"],
                     "description": "The memory command to run."
                 },
-                "path": {"type": "string", "description": "A path under /memories."},
+                "path": {"type": ["string", "null"], "description": "A path under /memories."},
                 "view_range": {
-                    "type": "array",
+                    "type": ["array", "null"],
                     "items": {"type": "integer"},
                     "minItems": 2,
                     "maxItems": 2,
                     "description": "view: the first and the last line. -1 as the last line means the end."
                 },
-                "file_text": {"type": "string", "description": "create: the content of the file."},
-                "old_str": {"type": "string", "description": "str_replace: the text to replace. It must occur once."},
-                "new_str": {"type": "string", "description": "str_replace: the new text."},
-                "insert_line": {"type": "integer", "description": "insert: the line after which the text goes. 0 is the start."},
-                "insert_text": {"type": "string", "description": "insert: the text to insert."},
-                "old_path": {"type": "string", "description": "rename: the path to rename."},
-                "new_path": {"type": "string", "description": "rename: the new path."}
+                "file_text": {"type": ["string", "null"], "description": "create: the content of the file."},
+                "old_str": {"type": ["string", "null"], "description": "str_replace: the text to replace. It must occur once."},
+                "new_str": {"type": ["string", "null"], "description": "str_replace: the new text."},
+                "insert_line": {"type": ["integer", "null"], "description": "insert: the line after which the text goes. 0 is the start."},
+                "insert_text": {"type": ["string", "null"], "description": "insert: the text to insert."},
+                "old_path": {"type": ["string", "null"], "description": "rename: the path to rename."},
+                "new_path": {"type": ["string", "null"], "description": "rename: the new path."}
             },
             "required": ["command"]
         });
@@ -188,6 +190,32 @@ mod tests {
     fn effect_is_write() {
         let (t, _) = tool();
         assert_eq!(Tool::<()>::effect(&t), ToolEffect::Write);
+    }
+
+    /// A strict OpenAI model sends every argument, with `null` for an argument that the command
+    /// does not use. A `null` argument is an absent argument.
+    #[tokio::test]
+    async fn a_null_argument_is_an_absent_argument() {
+        let (t, _) = tool();
+        let with_nulls = |used: Value| {
+            let mut args = json!({
+                "path": null, "view_range": null, "file_text": null, "old_str": null, "new_str": null,
+                "insert_line": null, "insert_text": null, "old_path": null, "new_path": null
+            });
+            for (key, value) in used.as_object().expect("an object") {
+                args[key] = value.clone();
+            }
+            args
+        };
+        let r = call(&t, with_nulls(json!({"command": "create", "path": "/memories/a.md", "file_text": "one\ntwo\n"}))).await;
+        assert!(r.starts_with("File created successfully at: /memories/a.md"), "{r}");
+        let r = call(&t, with_nulls(json!({"command": "view", "path": "/memories/a.md"}))).await;
+        assert!(r.starts_with("Here's the content of /memories/a.md with line numbers:"), "{r}");
+        // A required argument of the command that is `null` gives the refusal of an absent one.
+        let null = call(&t, with_nulls(json!({"command": "delete"}))).await;
+        let absent = call(&t, json!({"command": "delete"})).await;
+        assert!(absent.contains("missing field `path`"), "{absent}");
+        assert_eq!(null, absent);
     }
 
     #[tokio::test]

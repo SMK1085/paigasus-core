@@ -31,7 +31,7 @@ tasks:
     # exists and does not unpack its archive. Run 48781855031 (PR 610) measured this. The task was
     # `cached` in 65 microseconds, and IAM read generation 3 from a binary of generation 4 source.
     # So the task does not use the Moon cache. Cargo then rebuilds a stale binary, and a fresh
-    # binary costs only the cargo freshness check (the same reason as `paigasus-iam-rs:test-build`).
+    # binary costs only the cargo freshness check.
     options:
       cache: false
       mergeInputs: 'replace'

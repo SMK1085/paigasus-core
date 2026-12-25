@@ -28,9 +28,12 @@ fn app_for(base_url: &str) -> Router {
         decision_trace: None,
         agent_export: None,
         mcp: None,
+        model_routes: support::model_iam::test_routes(),
+        secrets: support::model_iam::test_key("sk-real-openai-key"),
+        credential_test: None,
         agent_screen: None,
         iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
-        openai: Arc::new(openai(base_url, Duration::from_secs(30))),
+        clients: support::limits::clients(base_url, Duration::from_secs(30)),
         max_request_bytes: 1_048_576,
         max_response_bytes: 33_554_432,
         capabilities: Capabilities {
@@ -47,7 +50,6 @@ fn app_for(base_url: &str) -> Router {
             max_record_bytes: 1_048_576,
             max_held_bytes: 2_097_152,
         })),
-        anthropic: None,
         messages: None,
     })
 }

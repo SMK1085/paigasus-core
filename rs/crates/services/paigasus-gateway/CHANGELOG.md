@@ -8,6 +8,97 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
+## [Unreleased]
+
+### Changed
+
+- **Deploy IAM first (SMA-1014).** Deploy the IAM release that contains this change before the
+  gateway release that contains this entry. Roll back the gateway first. With an older IAM, each
+  route load fails with the log kind `unsupported`, and model calls get 503. The key test gives 503
+  with the cause `load_unsupported`.
+- The gateway reads the model routes of one caller scope (`GetScopeModelRoutes`), not of the whole
+  organization. The size of one answer has a bound: 41142000 bytes at the `[models]` ceilings of
+  IAM, and about 2 MB at the defaults. The decode limit stays 64 MiB.
+- The gateway makes one load for each active scope every 30 s, and again after a flush. An active
+  scope is a scope that a request read in the last 3600 s.
+- The vendor key test reads one credential (`GetRouteCredential`). The gateway no longer calls
+  `GetModelRoutes`.
+- At most 8 route loads run at the same time, at most 4 of them for the refresh. The target is 300
+  active scopes for each gateway at the default limits.
+- **Behaviour change.** In an IAM outage, a scope that is not in the cache gets 503
+  `model-registry-unavailable`, also when another scope of its organization is in the cache.
+- The log line `the model routes could not be loaded` has the new field `scope` and the new kind
+  `unsupported`. The new warning `a model with no usable credential was left out` names the model
+  id.
+- See `docs/ops/RUNBOOK-model-credentials.md` sections 1.1 and 4.5.
+
+## [0.7.0] - 2026-12-23
+
+### Added
+
+- The route `POST /v1/model-credentials/test` (SMA-995, #705). It tests a stored vendor key: the
+  gateway opens the key one time, sends `GET /v1/models` to the server of the key and reads only the
+  status. The answer holds an outcome, for example `accepted`, `rejected` or `unreachable`, and no key
+  and no vendor text. Only a person with a `Bearer` sign-in token and `ManageModels` at the scope of the
+  key can use it. An API key and the `DPoP` scheme are refused. See
+  `docs/ops/RUNBOOK-model-credentials.md` section 11.
+- Each gateway process runs at most 2 tests at the same time for each organization, and at most 8 in
+  total. More tests get 429 `rate-limited`.
+- The capability `gateway.credential.test` (18). The gateway always reports it.
+- The error codes `model-credential-test-not-found` (404) and
+  `model-credential-test-caller-unsupported` (401 or 403).
+- The metric `gateway_model_credential_tests_total{provider,outcome}`, and the log line
+  `model credential test finished`.
+
+## [0.6.0] - 2026-12-22
+
+### Changed
+
+- **BREAKING (SMA-986, bring your own key):** the gateway has no operator key. Each call uses the
+  vendor key of the caller's organization. IAM stores the key sealed to the gateway's X25519
+  public key, and the gateway reads the model routes of the organization from IAM
+  (`GetModelRoutes`). A call to a model that the caller does not have gets 404
+  `model-not-configured`. There is no fallback key. **Before you deploy this version, every
+  organization that called models with the operator key must make its vendor keys and models in
+  IAM.** A root key cannot call a model (403 `model-scope-invalid`). A team key or a project key
+  can call only the models of its own scope and the models that it received as a grant. See
+  `docs/ops/RUNBOOK-model-credentials.md`.
+- **BREAKING:** deploy IAM BEFORE this gateway. An old IAM sends the model state 0
+  (`MODEL_STATE_UNSPECIFIED`), and this gateway then fails closed for every organization.
+- **BREAKING:** `upstream.openai.api_key`, `upstream.anthropic.api_key` and the variables
+  `GATEWAY_UPSTREAM__OPENAI__API_KEY` and `GATEWAY_UPSTREAM__ANTHROPIC__API_KEY` are removed. A
+  value that is still set gives a boot warning and is ignored. The boot does not fail.
+- **BREAKING:** `[model_credentials] private_key_files` (at least one absolute path to a raw
+  32-byte X25519 private key) and `iam.service_credential_file` are required at all times. A key
+  file that does not load stops the boot. The boot log shows the key ids.
+- `[iam_events.nats]` replaces `[tool_policy.nats]`. The old table is a deprecated alias with a
+  boot warning. Both tables together stop the boot. The subscription also flushes the cached model
+  routes.
+- `GET /v1/models` is always mounted. It answers from the active models of the caller and makes no
+  upstream call. A request with an `anthropic-version` header gets the Anthropic format, else the
+  OpenAI format.
+- The gateway decodes a `GetModelRoutes` answer of up to 64 MiB (the tonic default is 4 MiB). At
+  the `[models]` ceilings of IAM, the route set of one owner scope encodes to about 35 MB. An
+  organization with a larger answer gets the log kind `unavailable` (SMA-1014 tracks an org-wide
+  bound).
+- At boot, the gateway always resolves its dependency hosts (IAM, Redis, NATS) for the address
+  rules of the model clients. It tries each name 3 times, then the boot fails. A deployment whose
+  DNS is late at start restarts until the names resolve.
+
+### Added
+
+- `[[models.private_target]]`: the private address ranges that one organization may reach with a
+  model `base_url`. A model `base_url` must be `https`, or `http` to such a range only.
+- The error codes `model-scope-invalid` (403), `model-not-configured` (404),
+  `model-protocol-mismatch` (400), `model-credential-disabled` (403),
+  `model-credential-unavailable` (503) and `model-registry-unavailable` (503).
+- The metrics `gateway_model_route_lookups_total{outcome}` (`hit`, `not_configured`, `disabled`,
+  `protocol_mismatch`, `registry_unavailable`) and
+  `gateway_model_credential_open_failures_total{reason}` (`unknown_key_id`, `aad_mismatch`,
+  `format`, `internal`).
+- Tool policies and the decision log see the org model name. The decision context also records
+  `vendor_model`, the model credential id and its generation.
+
 ## [0.5.0] - 2026-12-19
 
 ### Added

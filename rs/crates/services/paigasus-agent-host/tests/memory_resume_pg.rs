@@ -9,12 +9,10 @@
 mod support;
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use paigasus_agent_host::adapters::helikon::memory_tool::{MemoryTool, run_nonce};
 use paigasus_agent_host::adapters::helikon::scripted::ScriptedModel;
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
-use paigasus_agent_host::adapters::persistence::migration_lock::migrate_under_lock;
 use paigasus_agent_host_core::memory::conformance::fresh_scope;
 use paigasus_agent_host_core::memory::layout::{render_run_start, run_start_context};
 use paigasus_agent_host_core::memory::{MemoryCaps, MemoryScope, MemoryWorkspace, execute, parse_command};
@@ -80,10 +78,8 @@ async fn run_one(url: &str, scope: &MemoryScope) -> Arc<Mutex<MemoryWorkspace>> 
     ws
 }
 
-async fn migrated_url() -> Option<(testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>, String)> {
-    let (node, url) = support::start_raw_postgres().await?;
-    let db = support::connect(&url).await;
-    migrate_under_lock(&db, Duration::from_secs(60)).await.expect("migrate");
+async fn migrated_url() -> Option<(support::TestPostgres, String)> {
+    let (node, url, _db) = support::inbox::migrated_postgres().await?;
     Some((node, url))
 }
 

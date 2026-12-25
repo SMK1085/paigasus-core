@@ -52,11 +52,11 @@ impl InMemoryTimerRepository {
 
 #[async_trait]
 impl TimerRepository for InMemoryTimerRepository {
-    async fn list_active(&self, inbox: &InboxId, origin: TimerOrigin) -> Result<Vec<TimerView>, RepositoryError> {
+    async fn list_live(&self, inbox: &InboxId, origin: TimerOrigin) -> Result<Vec<TimerView>, RepositoryError> {
         let views = self.views.lock().unwrap();
         let mut out: Vec<TimerView> = views
             .iter()
-            .filter(|v| v.timer.inbox() == inbox && v.timer.origin() == origin && v.timer.status() == TimerStatus::Active)
+            .filter(|v| v.timer.inbox() == inbox && v.timer.origin() == origin && v.timer.status().is_live())
             .cloned()
             .collect();
         out.sort_by_key(|v| v.timer.next_fire_at());
@@ -68,11 +68,11 @@ impl TimerRepository for InMemoryTimerRepository {
         Ok(views.iter().find(|v| v.timer.inbox() == inbox && v.timer.id() == id).cloned())
     }
 
-    async fn active_agent_ids(&self, inbox: &InboxId) -> Result<Vec<TimerId>, RepositoryError> {
+    async fn live_agent_ids(&self, inbox: &InboxId) -> Result<Vec<TimerId>, RepositoryError> {
         let views = self.views.lock().unwrap();
         Ok(views
             .iter()
-            .filter(|v| v.timer.inbox() == inbox && v.timer.origin() == TimerOrigin::Agent && v.timer.status() == TimerStatus::Active)
+            .filter(|v| v.timer.inbox() == inbox && v.timer.origin() == TimerOrigin::Agent && v.timer.status().is_live())
             .map(|v| v.timer.id())
             .collect())
     }

@@ -633,6 +633,9 @@ importers:
       '@paigasus/proto':
         specifier: workspace:*
         version: link:../paigasus-proto
+      '@playwright/test':
+        specifier: 'catalog:'
+        version: 1.66.0
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.12

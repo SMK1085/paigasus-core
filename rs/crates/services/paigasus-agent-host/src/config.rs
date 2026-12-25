@@ -10,7 +10,6 @@ use figment::providers::{Env, Format, Serialized, Toml};
 use figment::{Figment, error::Error as FigmentError};
 use ipnet::IpNet;
 use paigasus_agent_host_core::claim::ClaimConfig;
-use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::memory::MemoryCaps;
 use paigasus_agent_host_core::mid_run::MidRunPolicy;
 use paigasus_agent_host_core::retry::RetryPolicy;
@@ -113,13 +112,13 @@ pub struct Config {
     /// The removed `[[agents]]` key. Only `validate` reads it, to refuse it (spec §6.9, A5).
     #[serde(default, rename = "agents", skip_serializing)]
     pub removed_agents: Option<figment::value::Value>,
-    /// The model gateway (spec §7.4). Each `[[models]]` entry uses it. No `[gateway]` section
-    /// means no `[[models]]` entry.
+    /// The model gateway (spec §7.4). The live model catalog reads the models of its key from IAM
+    /// (`ModelService`, SMA-986), so a host that runs agents needs `[gateway]` and `[iam]`.
     #[serde(default)]
     pub gateway: Option<GatewayConfig>,
-    /// The models that an agent can name. `scripted` is reserved and is not listed.
-    #[serde(default)]
-    pub models: Vec<ModelConfig>,
+    /// The removed `[[models]]` key. Only `validate` reads it, to refuse it (SMA-986).
+    #[serde(default, rename = "models", skip_serializing)]
+    pub removed_models: Option<figment::value::Value>,
     /// The tool-call permission check (SMA-793). The worker needs it. It needs `[iam]`,
     /// `[gateway]` and `[nats]`.
     #[serde(default)]
@@ -1061,9 +1060,6 @@ impl RetrySettings {
     }
 }
 
-/// The model name that the test model uses. A `[[models]]` entry must not use it.
-pub const RESERVED_MODEL_NAME: &str = "scripted";
-
 /// The model calls of one turn: the first call and two retries.
 pub const IN_RUN_ATTEMPTS: u32 = 3;
 
@@ -1196,34 +1192,6 @@ impl GatewayConfig {
         }
         Ok(())
     }
-}
-
-/// One `[[models]]` entry: a name that an agent can use.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-pub struct ModelConfig {
-    /// The model name. It is not empty, it is unique and it is not `scripted`.
-    pub name: String,
-    pub provider: ModelProvider,
-    /// The model id that the gateway gets. It is not empty.
-    pub model: String,
-    /// The limit of output tokens of one call. Required. Range 1 to 128000.
-    pub max_output_tokens: u32,
-    /// The context window of the model, in tokens. Required. It is at least
-    /// `max_output_tokens` plus 2 and at most 2000000. A smaller room admits no overhead budget.
-    /// The host treats a run or a flush whose last model call ends with `Length` and reaches this
-    /// value as a context-window stop: a run fails as `deterministic`, and a flush ends
-    /// `context_exceeded`. Both close the thread. A normal end of the turn does not close it. If
-    /// the stream of the last call has no finish reason, or an unknown (`Other`) one, the host uses
-    /// only the usage. If this value is lower than the real window of the provider, a `max_tokens`
-    /// stop that reaches it also closes the thread.
-    pub context_window_tokens: u32,
-}
-
-/// The provider of a `[[models]]` entry. `anthropic` is the only value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ModelProvider {
-    Anthropic,
 }
 
 /// The inbox lease (spec §8.6, §8.7).
@@ -1480,9 +1448,12 @@ pub enum ConfigError {
     GrpcNeedsIam,
     #[error("grpc_addr must use a different port than http_addr and metrics.addr")]
     GrpcPortClash,
-    #[error("a [[models]] entry exists, but the [gateway] section is missing")]
-    GatewayMissing,
-    #[error("the [gateway] section is set, but no [[models]] entry exists")]
+    /// The removed `[[models]]` key (SMA-986). The models come from IAM.
+    #[error("[[models]] is no longer read: make the models in IAM (ModelService) and remove [[models]] from agent-host.toml")]
+    ModelsRemoved,
+    /// The `[gateway]` section has no model source: the live model catalog needs the `[iam]`
+    /// section (SMA-986).
+    #[error("the [gateway] section is set, but no [iam] section exists for the model catalog")]
     GatewayUnused,
     #[error("gateway.base_url is not a valid URL")]
     GatewayBaseUrlUnparsable,
@@ -1502,16 +1473,6 @@ pub enum ConfigError {
         "the connect and read timeouts of all attempts and the waits between them (3 x (gateway.connect_timeout_ms ({connect_timeout_ms}) + gateway.read_timeout_ms ({read_timeout_ms})) + 2 x 5000 ms) must be less than run.timeout_secs ({run_timeout_secs}) in milliseconds"
     )]
     GatewayReadTimeoutTooLong { connect_timeout_ms: u64, read_timeout_ms: u64, run_timeout_secs: u64 },
-    #[error("models.name must not be empty")]
-    ModelNameEmpty,
-    #[error("models: the name \"{0}\" is used by two entries")]
-    ModelNameDuplicate(String),
-    #[error("models.name must not be \"scripted\": the name is reserved")]
-    ModelNameReserved,
-    #[error("models.model must not be empty (the entry \"{0}\")")]
-    ModelIdEmpty(String),
-    #[error("agents: the agents \"{first}\" and \"{other}\" use gateway models and belong to different organizations")]
-    GatewayAgentsOrgMismatch { first: String, other: String },
     #[error("[approvals] needs an [iam] section")]
     ApprovalsNeedIam,
     #[error("[approvals] needs the outbox: outbox.enabled must be true")]
@@ -2101,73 +2062,17 @@ impl Config {
         Ok(())
     }
 
-    /// The rules of `[gateway]` and `[[models]]`. Call it after the range check of
-    /// `run.timeout_secs`. The one-organization rule of the agents is
-    /// [`Config::check_gateway_agents_org`]: the agents live in the database (SMA-852).
+    /// The rules of `[gateway]`. Call it after the range check of `run.timeout_secs`. The models
+    /// come from IAM (SMA-986), so `[gateway]` needs `[iam]`, and a `[[models]]` key is refused.
     fn validate_models(&self) -> Result<(), ConfigError> {
-        match (&self.gateway, self.models.is_empty()) {
-            (None, true) => return Ok(()),
-            (None, false) => return Err(ConfigError::GatewayMissing),
-            (Some(_), true) => return Err(ConfigError::GatewayUnused),
-            (Some(gateway), false) => gateway.validate(self.run.timeout_secs)?,
+        if self.removed_models.is_some() {
+            return Err(ConfigError::ModelsRemoved);
         }
-        let mut names = std::collections::HashSet::new();
-        for model in &self.models {
-            if model.name.is_empty() {
-                return Err(ConfigError::ModelNameEmpty);
-            }
-            if model.name == RESERVED_MODEL_NAME {
-                return Err(ConfigError::ModelNameReserved);
-            }
-            if !names.insert(model.name.as_str()) {
-                return Err(ConfigError::ModelNameDuplicate(model.name.clone()));
-            }
-            if model.model.trim().is_empty() {
-                return Err(ConfigError::ModelIdEmpty(model.name.clone()));
-            }
-            let (value, min, max) = (u64::from(model.max_output_tokens), 1, 128_000);
-            if !(min..=max).contains(&value) {
-                return Err(ConfigError::ValueOutOfRange {
-                    key: "models.max_output_tokens",
-                    value,
-                    min,
-                    max,
-                });
-            }
-            // An overhead budget is at least 1 and less than the room, so the room is at least 2.
-            let (value, min, max) = (u64::from(model.context_window_tokens), u64::from(model.max_output_tokens) + 2, 2_000_000);
-            if !(min..=max).contains(&value) {
-                return Err(ConfigError::ValueOutOfRange {
-                    key: "models.context_window_tokens",
-                    value,
-                    min,
-                    max,
-                });
-            }
+        match &self.gateway {
+            None => Ok(()),
+            Some(_) if self.iam.is_none() => Err(ConfigError::GatewayUnused),
+            Some(gateway) => gateway.validate(self.run.timeout_secs),
         }
-        Ok(())
-    }
-
-    /// The one-organization rule (D3): every agent on a gateway model has the same organization.
-    /// `agents` holds each active agent with its model name, in a fixed order. The boot calls it
-    /// after the migration, with the rows of the `agent` table. An agent on a model that is not
-    /// in `[[models]]` does not count. The error names the first agent and the first agent of
-    /// another organization.
-    pub fn check_gateway_agents_org(&self, agents: &[(AgentId, String)]) -> Result<(), ConfigError> {
-        let mut first: Option<&AgentId> = None;
-        for (id, _) in agents.iter().filter(|(_, model)| self.models.iter().any(|m| m.name == *model)) {
-            match first {
-                None => first = Some(id),
-                Some(first_id) if first_id.org() != id.org() => {
-                    return Err(ConfigError::GatewayAgentsOrgMismatch {
-                        first: first_id.as_prn().canonical(),
-                        other: id.as_prn().canonical(),
-                    });
-                }
-                Some(_) => {}
-            }
-        }
-        Ok(())
     }
 }
 
@@ -2175,8 +2080,6 @@ impl Config {
 #[cfg(test)]
 #[allow(clippy::result_large_err)]
 mod tests {
-    use paigasus_agent_host_core::context::{Compaction, ContextPolicy, ModelLimits, OVERHEAD_BUDGET_TOKENS_MIN};
-
     use super::*;
 
     /// The config as the loader gives it: the worker is on by default.
@@ -3730,10 +3633,6 @@ mod tests {
         });
     }
 
-    fn agent_id_in(org: u128, n: u128) -> AgentId {
-        AgentId::new(Uuid::from_u128(org), Uuid::from_u128(n))
-    }
-
     #[test]
     fn the_worker_run_and_retry_defaults_match_the_spec() {
         figment::Jail::expect_with(|jail| {
@@ -3859,29 +3758,26 @@ mod tests {
             let cfg = Config::load()?;
             assert_eq!(cfg.validate(), Ok(()));
             assert!(!cfg.worker.enabled);
-            assert_eq!(cfg.models.len(), 1);
-            assert_eq!(cfg.models[0].max_output_tokens, 4096);
-            assert_eq!(cfg.models[0].context_window_tokens, 200_000);
             assert_eq!(cfg.outbox.send_timeout_secs, 30);
             Ok(())
         });
     }
 
     const GATEWAY: &str = "[gateway]\nbase_url = \"https://gw.example/prefix\"\napi_key_file = \"/run/secrets/k\"\n";
-    const MODEL: &str = "[[models]]\nname = \"claude\"\nprovider = \"anthropic\"\nmodel = \"claude-sonnet-5-5\"\nmax_output_tokens = 16000\ncontext_window_tokens = 200000\n";
+    const IAM: &str = "[iam]\ngrpc_addr = \"https://iam.example:9090\"\ntls = { mode = \"tls\" }\n";
 
     /// Load `toml` as `agent-host.toml`. The load must succeed. `validate` is the caller's job.
     fn gateway_cfg(toml: &str) -> Config {
         s3_cfg(toml, None)
     }
 
-    /// A gateway config with `base_url` replaced, and one model.
+    /// A gateway config with `base_url` replaced.
     fn with_base_url(base_url: &str) -> Config {
-        gateway_cfg(&format!("[gateway]\nbase_url = \"{base_url}\"\napi_key_file = \"/run/secrets/k\"\n{MODEL}"))
+        gateway_cfg(&format!("[gateway]\nbase_url = \"{base_url}\"\napi_key_file = \"/run/secrets/k\"\n{IAM}"))
     }
 
     fn valid_gateway_cfg() -> Config {
-        gateway_cfg(&format!("{GATEWAY}{MODEL}"))
+        gateway_cfg(&format!("{GATEWAY}{IAM}"))
     }
 
     #[test]
@@ -3893,8 +3789,6 @@ mod tests {
         assert_eq!(gw.ca_file, None);
         assert_eq!(cfg.worker.host_fault_pause_after, 3);
         assert_eq!(cfg.worker.host_fault_pause_secs, 30);
-        assert_eq!(cfg.models.len(), 1);
-        assert_eq!(cfg.models[0].provider, ModelProvider::Anthropic);
         assert_eq!(cfg.validate(), Ok(()));
     }
 
@@ -3913,14 +3807,38 @@ mod tests {
     }
 
     #[test]
-    fn models_without_a_gateway_are_refused() {
-        assert_eq!(gateway_cfg(MODEL).validate(), Err(ConfigError::GatewayMissing));
+    fn a_gateway_without_iam_is_unused() {
+        assert_eq!(gateway_cfg(GATEWAY).validate(), Err(ConfigError::GatewayUnused));
+        assert_eq!(valid_gateway_cfg().validate(), Ok(()));
+    }
+
+    /// `[gateway]` with `[iam]` is the only model source: the live catalog. The gateway rules
+    /// still hold in that mode.
+    #[test]
+    fn a_gateway_with_iam_is_the_catalog_mode() {
+        assert_eq!(gateway_cfg(&format!("{GATEWAY}{IAM}")).validate(), Ok(()));
+        let bad = format!("[gateway]\nbase_url = \"http://gw.example\"\napi_key_file = \"/run/secrets/k\"\n{IAM}");
+        assert_eq!(gateway_cfg(&bad).validate(), Err(ConfigError::GatewayBaseUrlScheme));
+    }
+
+    const MODELS_TOML: &str = "[[models]]\nname = \"claude\"\nprovider = \"anthropic\"\nmodel = \"claude-sonnet-5-5\"\nmax_output_tokens = 16000\ncontext_window_tokens = 200000\n";
+
+    #[test]
+    fn a_config_with_models_fails_with_the_iam_message() {
+        for toml in [format!("{GATEWAY}{IAM}{MODELS_TOML}"), MODELS_TOML.to_owned()] {
+            assert_eq!(gateway_cfg(&toml).validate(), Err(ConfigError::ModelsRemoved), "{toml}");
+        }
+        assert_eq!(
+            ConfigError::ModelsRemoved.to_string(),
+            "[[models]] is no longer read: make the models in IAM (ModelService) and remove [[models]] from agent-host.toml"
+        );
     }
 
     #[test]
-    fn a_gateway_without_models_is_unused() {
-        assert_eq!(gateway_cfg(GATEWAY).validate(), Err(ConfigError::GatewayUnused));
+    fn a_config_without_models_loads() {
+        assert!(valid_gateway_cfg().removed_models.is_none());
         assert_eq!(valid_gateway_cfg().validate(), Ok(()));
+        assert_eq!(gateway_cfg("").validate(), Ok(()));
     }
 
     #[test]
@@ -4034,118 +3952,6 @@ mod tests {
     }
 
     #[test]
-    fn model_names_are_unique_not_empty_and_not_scripted() {
-        let named = |name: &str| gateway_cfg(&format!("{GATEWAY}{}", MODEL.replace("\"claude\"", &format!("\"{name}\""))));
-        assert_eq!(named("claude").validate(), Ok(()));
-        assert_eq!(named("").validate(), Err(ConfigError::ModelNameEmpty));
-        assert_eq!(named("scripted").validate(), Err(ConfigError::ModelNameReserved));
-        let twice = gateway_cfg(&format!("{GATEWAY}{MODEL}{MODEL}"));
-        assert_eq!(twice.validate(), Err(ConfigError::ModelNameDuplicate("claude".to_owned())));
-    }
-
-    #[test]
-    fn the_model_id_must_not_be_empty() {
-        let cfg = gateway_cfg(&format!("{GATEWAY}{}", MODEL.replace("\"claude-sonnet-5-5\"", "\" \"")));
-        assert_eq!(cfg.validate(), Err(ConfigError::ModelIdEmpty("claude".to_owned())));
-    }
-
-    #[test]
-    fn max_output_tokens_is_required_and_in_range() {
-        figment::Jail::expect_with(|jail| {
-            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
-            let without = MODEL.replace("max_output_tokens = 16000\n", "");
-            jail.create_file("agent-host.toml", &format!("{GATEWAY}{without}"))?;
-            let err = Config::load().expect_err("max_output_tokens is required");
-            assert!(err.to_string().contains("max_output_tokens"), "{err}");
-            Ok(())
-        });
-        let with = |n: u32| gateway_cfg(&format!("{GATEWAY}{}", MODEL.replace("16000", &n.to_string()))).validate();
-        let err = |value| ConfigError::ValueOutOfRange {
-            key: "models.max_output_tokens",
-            value,
-            min: 1,
-            max: 128_000,
-        };
-        assert_eq!(with(0), Err(err(0)));
-        assert_eq!(with(128_001), Err(err(128_001)));
-        assert_eq!(with(1), Ok(()));
-        assert_eq!(with(128_000), Ok(()));
-    }
-
-    #[test]
-    fn context_window_tokens_is_required_and_leaves_room_for_a_budget() {
-        figment::Jail::expect_with(|jail| {
-            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
-            let without = MODEL.replace("context_window_tokens = 200000\n", "");
-            jail.create_file("agent-host.toml", &format!("{GATEWAY}{without}"))?;
-            let err = Config::load().expect_err("context_window_tokens is required");
-            assert!(err.to_string().contains("context_window_tokens"), "{err}");
-            Ok(())
-        });
-        let with = |n: u32| gateway_cfg(&format!("{GATEWAY}{}", MODEL.replace("200000", &n.to_string()))).validate();
-        let err = |value| ConfigError::ValueOutOfRange {
-            key: "models.context_window_tokens",
-            value,
-            min: 16_002,
-            max: 2_000_000,
-        };
-        assert_eq!(with(16_000), Err(err(16_000)));
-        assert_eq!(with(16_001), Err(err(16_001)));
-        assert_eq!(with(16_002), Ok(()));
-        assert_eq!(with(2_000_000), Ok(()));
-        assert_eq!(with(2_000_001), Err(err(2_000_001)));
-        // The smallest window that the config accepts admits the smallest budget. One less does not.
-        let admits = |context_window_tokens| {
-            let limits = ModelLimits {
-                max_output_tokens: 16_000,
-                context_window_tokens,
-            };
-            let policy = ContextPolicy {
-                overhead_budget_tokens: OVERHEAD_BUDGET_TOKENS_MIN,
-                // `Off` keeps the compaction threshold rule out of this budget check.
-                compaction: Compaction::Off,
-                ..ContextPolicy::default()
-            };
-            policy.validate(Some(limits)).is_ok()
-        };
-        assert!(admits(16_002));
-        assert!(!admits(16_001));
-    }
-
-    #[test]
-    fn an_unknown_provider_fails_the_load() {
-        figment::Jail::expect_with(|jail| {
-            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
-            jail.create_file("agent-host.toml", &format!("{GATEWAY}{}", MODEL.replace("anthropic", "openai")))?;
-            let err = Config::load().expect_err("openai is not a provider");
-            assert!(err.to_string().contains("openai"), "{err}");
-            Ok(())
-        });
-    }
-
-    #[test]
-    fn agents_on_gateway_models_share_one_org() {
-        let cfg = valid_gateway_cfg();
-        let (a1, a2, b1) = (agent_id_in(1, 10), agent_id_in(1, 11), agent_id_in(2, 12));
-        let on = |id: &AgentId, model: &str| (id.clone(), model.to_owned());
-        let two_orgs = [on(&a1, "claude"), on(&b1, "claude")];
-        assert_eq!(
-            cfg.check_gateway_agents_org(&two_orgs),
-            Err(ConfigError::GatewayAgentsOrgMismatch {
-                first: a1.as_prn().canonical(),
-                other: b1.as_prn().canonical(),
-            })
-        );
-        assert_eq!(cfg.check_gateway_agents_org(&[on(&a1, "claude"), on(&a2, "claude")]), Ok(()));
-        // An agent on `scripted` does not count, whatever its org.
-        assert_eq!(cfg.check_gateway_agents_org(&[on(&a1, "claude"), on(&b1, "scripted")]), Ok(()));
-        // An agent on a model that no `[[models]]` entry names does not count either.
-        assert_eq!(cfg.check_gateway_agents_org(&[on(&a1, "claude"), on(&b1, "other")]), Ok(()));
-        // Without `[[models]]`, no agent counts.
-        assert_eq!(gateway_cfg("").check_gateway_agents_org(&two_orgs), Ok(()));
-    }
-
-    #[test]
     fn the_pause_keys_have_ranges() {
         let with = |after: u32, secs: u64| {
             let mut cfg = valid_gateway_cfg();
@@ -4167,7 +3973,7 @@ mod tests {
         figment::Jail::expect_with(|jail| {
             jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
             jail.create_file("key.txt", "sk-gw-secret")?;
-            let toml = format!("[gateway]\nbase_url = \"https://gwuser:gwpass@gw.example/p\"\napi_key_file = \"key.txt\"\n{MODEL}");
+            let toml = format!("[gateway]\nbase_url = \"https://gwuser:gwpass@gw.example/p\"\napi_key_file = \"key.txt\"\n{IAM}");
             jail.create_file("agent-host.toml", &toml)?;
             let cfg = with_url();
             // The key file content is never read into the config.
@@ -4231,31 +4037,33 @@ mod tests {
 
     #[test]
     fn a_worker_without_permissions_does_not_validate() {
-        let cfg = perm_cfg(&[GATEWAY, MODEL, PERM_IAM, PERM_NATS]);
+        let cfg = perm_cfg(&[GATEWAY, PERM_IAM, PERM_NATS]);
         assert!(cfg.worker.enabled && cfg.permissions.is_none());
         assert_eq!(cfg.validate(), Err(ConfigError::PermissionsMissing));
         // Positive control: the same config validates with the section, and with the worker off.
-        assert_eq!(perm_cfg(&[GATEWAY, MODEL, PERM_IAM, PERM_NATS, PERM_SECTION]).validate(), Ok(()));
-        assert_eq!(perm_cfg(&["[worker]\nenabled = false\n", GATEWAY, MODEL, PERM_IAM, PERM_NATS]).validate(), Ok(()));
+        assert_eq!(perm_cfg(&[GATEWAY, PERM_IAM, PERM_NATS, PERM_SECTION]).validate(), Ok(()));
+        assert_eq!(perm_cfg(&["[worker]\nenabled = false\n", GATEWAY, PERM_IAM, PERM_NATS]).validate(), Ok(()));
     }
 
     #[test]
     fn permissions_without_iam_or_gateway_does_not_validate() {
-        let no_iam = perm_cfg(&[GATEWAY, MODEL, PERM_NATS, PERM_SECTION]);
+        let no_iam = perm_cfg(&[PERM_NATS, PERM_SECTION]);
         assert_eq!(no_iam.validate(), Err(ConfigError::PermissionsNeedIam));
+        // With `[gateway]` and no `[iam]`, the gateway rule refuses first: the catalog needs IAM.
+        assert_eq!(perm_cfg(&[GATEWAY, PERM_NATS, PERM_SECTION]).validate(), Err(ConfigError::GatewayUnused));
         let no_gateway = perm_cfg(&[PERM_IAM, PERM_NATS, PERM_SECTION]);
         assert_eq!(no_gateway.validate(), Err(ConfigError::PermissionsNeedGateway));
     }
 
     #[test]
     fn permissions_without_nats_does_not_validate() {
-        let cfg = perm_cfg(&[GATEWAY, MODEL, PERM_IAM, PERM_SECTION]);
+        let cfg = perm_cfg(&[GATEWAY, PERM_IAM, PERM_SECTION]);
         assert_eq!(cfg.validate(), Err(ConfigError::PermissionsNeedNats));
     }
 
     #[test]
     fn the_decision_timeout_defaults_to_5000() {
-        let cfg = perm_cfg(&[GATEWAY, MODEL, PERM_IAM, PERM_NATS, PERM_SECTION]);
+        let cfg = perm_cfg(&[GATEWAY, PERM_IAM, PERM_NATS, PERM_SECTION]);
         let perm = cfg.permissions.as_ref().expect("permissions");
         assert_eq!(perm.decision_timeout_ms, 5000);
         assert_eq!(perm.decision_timeout_ms, DEFAULT_DECISION_TIMEOUT_MS);
@@ -4265,7 +4073,7 @@ mod tests {
     fn a_zero_decision_timeout_is_refused() {
         for (ms, ok) in [(0_u64, false), (1, true), (60_000, true), (60_001, false)] {
             let section = PERM_SECTION.replacen("digest_key_id = \"k1\"\n", &format!("digest_key_id = \"k1\"\ndecision_timeout_ms = {ms}\n"), 1);
-            let cfg = perm_cfg(&[GATEWAY, MODEL, PERM_IAM, PERM_NATS, &section]);
+            let cfg = perm_cfg(&[GATEWAY, PERM_IAM, PERM_NATS, &section]);
             let want = if ok && ms <= 2000 {
                 // In the range, but not above the default iam.call_timeout_ms (Ruling RF3).
                 Err(ConfigError::IamCallTimeoutNotBelowDecisionTimeout { iam: 2000, decision: ms })
@@ -4290,7 +4098,7 @@ mod tests {
         for (iam_ms, decision_ms, ok) in [(2000_u64, 2000_u64, false), (2000, 1999, false), (2000, 2001, true), (5000, 5000, false), (100, 101, true)] {
             let iam = format!("{PERM_IAM}call_timeout_ms = {iam_ms}\n");
             let section = PERM_SECTION.replacen("digest_key_id = \"k1\"\n", &format!("digest_key_id = \"k1\"\ndecision_timeout_ms = {decision_ms}\n"), 1);
-            let got = perm_cfg(&[GATEWAY, MODEL, &iam, PERM_NATS, &section]).validate();
+            let got = perm_cfg(&[GATEWAY, &iam, PERM_NATS, &section]).validate();
             if ok {
                 assert_eq!(got, Ok(()), "iam {iam_ms} ms, decision {decision_ms} ms");
             } else {
@@ -4305,7 +4113,7 @@ mod tests {
             }
         }
         // The defaults (2000 and 5000) pass.
-        assert_eq!(perm_cfg(&[GATEWAY, MODEL, PERM_IAM, PERM_NATS, PERM_SECTION]).validate(), Ok(()));
+        assert_eq!(perm_cfg(&[GATEWAY, PERM_IAM, PERM_NATS, PERM_SECTION]).validate(), Ok(()));
     }
 
     #[test]
@@ -4316,11 +4124,11 @@ mod tests {
             ("digest_key_id = \"k1\"", "digest_key_id = \"\"", "permissions.digest_key_id"),
         ] {
             let section = PERM_SECTION.replacen(from, to, 1);
-            let cfg = perm_cfg(&[GATEWAY, MODEL, PERM_IAM, PERM_NATS, &section]);
+            let cfg = perm_cfg(&[GATEWAY, PERM_IAM, PERM_NATS, &section]);
             assert_eq!(cfg.validate(), Err(ConfigError::PermissionsBlank(key)), "{key}");
         }
         let section = format!("{PERM_SECTION}creds_file = \"\"\n");
-        let cfg = perm_cfg(&[GATEWAY, MODEL, PERM_IAM, PERM_NATS, &section]);
+        let cfg = perm_cfg(&[GATEWAY, PERM_IAM, PERM_NATS, &section]);
         assert_eq!(cfg.validate(), Err(ConfigError::PermissionsBlank("permissions.decisions.creds_file")));
     }
 
@@ -4516,11 +4324,10 @@ mod tests {
     /// Uncomments the sections of the example file that a worker host needs, then loads it.
     #[test]
     fn the_example_file_parses_and_validates() {
-        const OPEN: [&str; 12] = [
+        const OPEN: [&str; 11] = [
             "[telemetry.traces]",
             "[[telemetry.traces.exporters]]",
             "[gateway]",
-            "[[models]]",
             "[iam]",
             "[nats]",
             "[[nats.channels]]",

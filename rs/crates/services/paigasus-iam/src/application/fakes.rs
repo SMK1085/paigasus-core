@@ -11,6 +11,10 @@ use crate::application::tenancy_nodes::TenancyNodes;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use paigasus_iam_core::agent_policy::{AgentPolicyRepository, AgentPolicyVersion};
+use paigasus_iam_core::model_registry::{
+    CallerScope, CredentialRow, GrantFilter, GrantRow, GrantedModelRow, Grantee, ModelRegistryRepository, ModelRow, ModelView, OwnerScope, RecordState, RouteCredential, RouteGrant, RouteModel,
+    RouteSet, SealedBlobs,
+};
 use paigasus_iam_core::tool_policy::{
     CompileOutcome, CompileRequest, CompiledOutput, CompilerFailure, HeldStatus, HeldVersion, McpServer, McpServerRepository, PolicyCompiler, RecompileLock, RecompileLockGuard, StoredOptIn,
     StoredTool, ToolEntry, ToolPolicyRepository, ToolPolicySetKey, ToolPolicySettings, ToolPolicyState, ToolPolicyVersion, VersionStatus, failed_report,
@@ -23,8 +27,8 @@ use paigasus_iam_core::{
     ServiceAccount, ServiceAccountRecord, ServiceAccountRepository, Slug, Stamp, Team, TeamId, TeamRepository, TenancyNodeRef, Transaction, UnitOfWork, User,
 };
 use paigasus_iam_core::{
-    Email, EmailChange, ExternalIdentity, INVITATION_RETENTION_DAYS, IdentityLinkStore, Invitation, InvitationFailure, InvitationStore, InvitationView, Issuer, UserBatchQuery, UserDirectory,
-    UserSearchHit, UserSearchQuery, UserSortKey, UserSummary, UserWithIdentities,
+    Email, EmailChange, ExternalIdentity, INVITATION_RETENTION_DAYS, IdentityLinkStore, Invitation, InvitationLink, InvitationStore, Issuer, LinkHash, UserBatchQuery, UserDirectory, UserSearchHit,
+    UserSearchQuery, UserSortKey, UserSummary, UserWithIdentities,
 };
 use paigasus_kernel::Prn;
 use std::any::Any;
@@ -64,6 +68,8 @@ pub struct TenancyStore {
     /// SMA-930: the `principal.status` column, read by [`InMemoryTenancyPrincipals`]. A principal
     /// with no entry is `Active`.
     pub principal_statuses: Arc<Mutex<HashMap<Uuid, PrincipalStatus>>>,
+    /// SMA-974: the `user` rows that [`InMemoryTenancyPrincipals::find_user`] reads.
+    pub users: Arc<Mutex<HashMap<Uuid, User>>>,
 }
 
 /// In-memory `OrganizationRepository` fake, faithful to the port's doc contracts:
@@ -768,15 +774,18 @@ pub struct InMemoryTenancyPrincipals(pub TenancyStore);
 #[async_trait]
 impl PrincipalRepository for InMemoryTenancyPrincipals {
     async fn create_user(&self, _principal: &Principal, _user: &User) -> Result<(), RepositoryError> {
-        unimplemented!("InMemoryTenancyPrincipals only exercises find_principal")
+        unimplemented!("InMemoryTenancyPrincipals only exercises find_principal and find_user")
     }
 
     async fn create_user_in(&self, _tx: &dyn Transaction, _principal: &Principal, _user: &User) -> Result<(), RepositoryError> {
-        unimplemented!("InMemoryTenancyPrincipals only exercises find_principal")
+        unimplemented!("InMemoryTenancyPrincipals only exercises find_principal and find_user")
     }
 
-    async fn find_user(&self, _id: &PrincipalId) -> Result<Option<(Principal, User)>, RepositoryError> {
-        unimplemented!("InMemoryTenancyPrincipals only exercises find_principal")
+    async fn find_user(&self, id: &PrincipalId) -> Result<Option<(Principal, User)>, RepositoryError> {
+        let Some(user) = self.0.users.lock().unwrap().get(&id.uuid()).cloned() else {
+            return Ok(None);
+        };
+        Ok(self.find_principal(id).await?.map(|principal| (principal, user)))
     }
 
     async fn find_principal(&self, id: &PrincipalId) -> Result<Option<Principal>, RepositoryError> {
@@ -925,6 +934,10 @@ impl IdGenerator for SeqIds {
     }
 
     fn new_correlation_id(&self) -> Uuid {
+        self.next()
+    }
+
+    fn new_model_record_id(&self) -> Uuid {
         self.next()
     }
 }
@@ -1854,8 +1867,9 @@ impl IdentityLinkStore for InMemoryIdentityLinks {
     }
 }
 
-/// A clock and the time that it takes at the next `lock_email_in`.
+/// A clock and the time that it takes at the next `lock_node_in`.
 type ClockStep = (FixedClock, DateTime<Utc>);
+type LockRenew = (InvitationLink, DateTime<Utc>);
 
 /// In-memory `InvitationStore` fake (SMA-930). The tenancy store gives `lock_node_in` its node
 /// status. A row lives in one `Vec`, and `calls()` lists the names of the `_in` methods that were
@@ -1864,11 +1878,15 @@ type ClockStep = (FixedClock, DateTime<Utc>);
 pub struct InMemoryInvitations {
     pub store: TenancyStore,
     rows: Arc<Mutex<Vec<Invitation>>>,
-    user_keys: Arc<Mutex<Vec<String>>>,
     calls: Arc<Mutex<Vec<&'static str>>>,
     lose_next_delete: Arc<AtomicBool>,
-    arrivals: Arc<Mutex<VecDeque<Invitation>>>,
+    lose_next_set_link: Arc<AtomicBool>,
     lock_clock: Arc<Mutex<Option<ClockStep>>>,
+    lock_renew: Arc<Mutex<Option<LockRenew>>>,
+    forget_members: Arc<AtomicBool>,
+    node_lock_answer: Arc<Mutex<Option<Option<NodeStatus>>>>,
+    member_seeds: Arc<Mutex<Vec<(PrincipalId, TenancyNodeRef)>>>,
+    grant_seeds: Arc<Mutex<Vec<(PrincipalId, String, TenancyNodeRef)>>>,
 }
 
 impl InMemoryInvitations {
@@ -1881,14 +1899,19 @@ impl InMemoryInvitations {
         self.rows.lock().unwrap().push(invitation);
     }
 
+    /// Makes `is_member` and `is_member_in` answer `true` for exactly this node.
+    pub fn seed_member(&self, principal: PrincipalId, node: TenancyNodeRef) {
+        self.member_seeds.lock().unwrap().push((principal, node));
+    }
+
+    /// Makes `has_grant_in` answer `true` for exactly this role at exactly this node.
+    pub fn seed_grant(&self, principal: PrincipalId, role_key: &str, node: TenancyNodeRef) {
+        self.grant_seeds.lock().unwrap().push((principal, role_key.to_string(), node));
+    }
+
     /// Every stored row, in insert order.
     pub fn all(&self) -> Vec<Invitation> {
         self.rows.lock().unwrap().clone()
-    }
-
-    /// Makes `user_has_email_in` and `list` see a user with this email.
-    pub fn seed_user_email(&self, email: &str) {
-        self.user_keys.lock().unwrap().push(email.to_ascii_lowercase());
     }
 
     /// The next `delete_in` removes no row and answers `false`, as when a login or another admin
@@ -1897,13 +1920,31 @@ impl InMemoryInvitations {
         self.lose_next_delete.store(true, Ordering::SeqCst);
     }
 
-    /// Queues a row for one later `lock_email_in`, as when another admin commits an invite while
-    /// this transaction waits for the lock. Each call of `lock_email_in` takes one row.
-    pub fn arrive_at_lock(&self, invitation: Invitation) {
-        self.arrivals.lock().unwrap().push_back(invitation);
+    /// The next `set_link_in` removes the row and answers `false`, as when another admin cancelled
+    /// the invite between the service's read and its update.
+    pub fn lose_next_set_link(&self) {
+        self.lose_next_set_link.store(true, Ordering::SeqCst);
     }
 
-    /// The next `lock_email_in` sets `clock` to `later`, as when the wait for the lock lasts past an expiry.
+    /// The next `lock_in` forgets every seeded membership, as when an admin detached the person
+    /// after the lock-free read (SMA-974).
+    pub fn forget_members_at_next_row_lock(&self) {
+        self.forget_members.store(true, Ordering::SeqCst);
+    }
+
+    /// The next `lock_in` renews the row with `link` and `expires_at` before it answers, as when
+    /// another admin renewed the invite between the service's read and its lock (SMA-974).
+    pub fn renew_at_next_row_lock(&self, link: InvitationLink, expires_at: DateTime<Utc>) {
+        *self.lock_renew.lock().unwrap() = Some((link, expires_at));
+    }
+
+    /// The next `lock_node_in` answers `status`, as when an archive or a delete committed between
+    /// the lock-free read of the service and its lock (SMA-974).
+    pub fn answer_next_node_lock(&self, status: Option<NodeStatus>) {
+        *self.node_lock_answer.lock().unwrap() = Some(status);
+    }
+
+    /// The next `lock_in` or `lock_node_in` sets `clock` to `later`, as when the wait for the lock lasts past an expiry.
     pub fn advance_clock_at_lock(&self, clock: FixedClock, later: DateTime<Utc>) {
         *self.lock_clock.lock().unwrap() = Some((clock, later));
     }
@@ -1917,10 +1958,6 @@ impl InMemoryInvitations {
     pub fn record(&self, name: &'static str) {
         self.calls.lock().unwrap().push(name);
     }
-
-    fn user_exists(&self, key: &str) -> bool {
-        self.user_keys.lock().unwrap().iter().any(|k| k == key)
-    }
 }
 
 #[async_trait]
@@ -1929,7 +1966,7 @@ impl InvitationStore for InMemoryInvitations {
         Ok(self.rows.lock().unwrap().iter().find(|i| i.id == id).cloned())
     }
 
-    async fn list(&self, node: &TenancyNodeRef, now: DateTime<Utc>, limit: u64, offset: u64) -> Result<Vec<InvitationView>, RepositoryError> {
+    async fn list(&self, node: &TenancyNodeRef, now: DateTime<Utc>, limit: u64, offset: u64) -> Result<Vec<Invitation>, RepositoryError> {
         let cutoff = now - chrono::TimeDelta::days(INVITATION_RETENTION_DAYS);
         let mut rows: Vec<Invitation> = self.rows.lock().unwrap().iter().filter(|i| i.node == *node && i.expires_at >= cutoff).cloned().collect();
         rows.sort_by_key(|i| (i.created_at, i.id));
@@ -1937,48 +1974,17 @@ impl InvitationStore for InMemoryInvitations {
             .into_iter()
             .skip(usize::try_from(offset).unwrap_or(usize::MAX))
             .take(usize::try_from(limit).unwrap_or(usize::MAX))
-            .map(|invitation| {
-                let user_exists = self.user_exists(&invitation.email.match_key());
-                InvitationView { invitation, user_exists }
-            })
             .collect())
-    }
-
-    async fn live(&self, email_key: &str, now: DateTime<Utc>) -> Result<Vec<Invitation>, RepositoryError> {
-        let mut rows: Vec<Invitation> = self
-            .rows
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|i| i.email.match_key() == email_key && i.failure.is_none() && i.expires_at > now)
-            .cloned()
-            .collect();
-        rows.sort_by_key(|i| i.id);
-        Ok(rows)
-    }
-
-    async fn lock_email_in(&self, _tx: &dyn Transaction, _email_key: &str) -> Result<(), RepositoryError> {
-        self.record("lock_email_in");
-        let arrived = self.arrivals.lock().unwrap().pop_front();
-        self.rows.lock().unwrap().extend(arrived);
-        if let Some((clock, later)) = self.lock_clock.lock().unwrap().take() {
-            clock.set(later);
-        }
-        Ok(())
-    }
-
-    async fn live_in(&self, _tx: &dyn Transaction, email_key: &str, now: DateTime<Utc>) -> Result<Vec<Invitation>, RepositoryError> {
-        self.record("live_in");
-        self.live(email_key, now).await
-    }
-
-    async fn user_has_email_in(&self, _tx: &dyn Transaction, email_key: &str) -> Result<bool, RepositoryError> {
-        self.record("user_has_email_in");
-        Ok(self.user_exists(email_key))
     }
 
     async fn lock_node_in(&self, _tx: &dyn Transaction, node: &TenancyNodeRef) -> Result<Option<NodeStatus>, RepositoryError> {
         self.record("lock_node_in");
+        if let Some((clock, later)) = self.lock_clock.lock().unwrap().take() {
+            clock.set(later);
+        }
+        if let Some(answer) = self.node_lock_answer.lock().unwrap().take() {
+            return Ok(answer);
+        }
         Ok(match node {
             TenancyNodeRef::Organization(id) => InMemoryOrgs(self.store.clone()).find(id.uuid()).await?.map(|v| v.effective_status),
             TenancyNodeRef::Team(id) => InMemoryTeams(self.store.clone()).find(id.uuid()).await?.map(|v| v.effective_status),
@@ -1998,10 +2004,7 @@ impl InvitationStore for InMemoryInvitations {
 
     async fn delete_dead_in(&self, _tx: &dyn Transaction, email_key: &str, node: &TenancyNodeRef, now: DateTime<Utc>) -> Result<(), RepositoryError> {
         self.record("delete_dead_in");
-        self.rows
-            .lock()
-            .unwrap()
-            .retain(|i| !(i.node == *node && i.email.match_key() == email_key && (i.failure.is_some() || i.expires_at <= now)));
+        self.rows.lock().unwrap().retain(|i| !(i.node == *node && i.email.match_key() == email_key && i.expires_at <= now));
         Ok(())
     }
 
@@ -2009,14 +2012,6 @@ impl InvitationStore for InMemoryInvitations {
         self.record("purge_in");
         let cutoff = now - chrono::TimeDelta::days(INVITATION_RETENTION_DAYS);
         self.rows.lock().unwrap().retain(|i| i.expires_at >= cutoff);
-        Ok(())
-    }
-
-    async fn set_failure_in(&self, _tx: &dyn Transaction, id: Uuid, failure: InvitationFailure) -> Result<(), RepositoryError> {
-        self.record("set_failure_in");
-        for row in self.rows.lock().unwrap().iter_mut().filter(|i| i.id == id) {
-            row.failure = Some(failure);
-        }
         Ok(())
     }
 
@@ -2031,6 +2026,55 @@ impl InvitationStore for InMemoryInvitations {
         rows.retain(|i| i.id != id);
         Ok(rows.len() < before)
     }
+
+    async fn find_by_link_hash(&self, hash: &LinkHash) -> Result<Option<Invitation>, RepositoryError> {
+        Ok(self.rows.lock().unwrap().iter().find(|i| i.link.as_ref().is_some_and(|l| l.hash == *hash)).cloned())
+    }
+
+    async fn lock_in(&self, _tx: &dyn Transaction, id: Uuid) -> Result<Option<Invitation>, RepositoryError> {
+        self.record("lock_in");
+        if self.forget_members.swap(false, Ordering::SeqCst) {
+            self.member_seeds.lock().unwrap().clear();
+        }
+        if let Some((clock, later)) = self.lock_clock.lock().unwrap().take() {
+            clock.set(later);
+        }
+        if let Some((link, expires_at)) = self.lock_renew.lock().unwrap().take()
+            && let Some(row) = self.rows.lock().unwrap().iter_mut().find(|i| i.id == id)
+        {
+            row.link = Some(link);
+            row.expires_at = expires_at;
+        }
+        Ok(self.rows.lock().unwrap().iter().find(|i| i.id == id).cloned())
+    }
+
+    async fn set_link_in(&self, _tx: &dyn Transaction, id: Uuid, link: &InvitationLink, expires_at: DateTime<Utc>, invited_by: &PrincipalId) -> Result<bool, RepositoryError> {
+        self.record("set_link_in");
+        let mut rows = self.rows.lock().unwrap();
+        if self.lose_next_set_link.swap(false, Ordering::SeqCst) {
+            rows.retain(|i| i.id != id);
+            return Ok(false);
+        }
+        let Some(row) = rows.iter_mut().find(|i| i.id == id) else { return Ok(false) };
+        row.link = Some(link.clone());
+        row.expires_at = expires_at;
+        row.invited_by = invited_by.clone();
+        Ok(true)
+    }
+
+    async fn is_member(&self, principal: &PrincipalId, node: &TenancyNodeRef) -> Result<bool, RepositoryError> {
+        Ok(self.member_seeds.lock().unwrap().iter().any(|(p, n)| p == principal && n == node))
+    }
+
+    async fn is_member_in(&self, _tx: &dyn Transaction, principal: &PrincipalId, node: &TenancyNodeRef) -> Result<bool, RepositoryError> {
+        self.record("is_member_in");
+        self.is_member(principal, node).await
+    }
+
+    async fn has_grant_in(&self, _tx: &dyn Transaction, principal: &PrincipalId, role_key: &str, node: &TenancyNodeRef) -> Result<bool, RepositoryError> {
+        self.record("has_grant_in");
+        Ok(self.grant_seeds.lock().unwrap().iter().any(|(p, r, n)| p == principal && r == role_key && n == node))
+    }
 }
 
 /// In-memory `UserDirectory` (SMA-928). Users are seeded here. Memberships, node grants and the node tree
@@ -2043,9 +2087,15 @@ pub struct InMemoryUserDirectory {
     pub store: TenancyStore,
     users: Arc<Mutex<Vec<(User, PrincipalStatus)>>>,
     service_accounts: Arc<Mutex<HashSet<Uuid>>>,
+    lookups: Arc<AtomicUsize>,
 }
 
 impl InMemoryUserDirectory {
+    /// How many times `find_for_lookup` ran.
+    pub fn lookup_calls(&self) -> usize {
+        self.lookups.load(Ordering::SeqCst)
+    }
+
     pub fn seed_user(&self, user: User, status: PrincipalStatus) {
         self.users.lock().unwrap().push((user, status));
     }
@@ -2143,6 +2193,28 @@ impl UserDirectory for InMemoryUserDirectory {
                 status: *status,
             })
             .collect())
+    }
+
+    async fn find_for_lookup(&self, org: &OrganizationId, email: &str, email_key: &str) -> Result<Vec<UserSummary>, RepositoryError> {
+        self.lookups.fetch_add(1, Ordering::SeqCst);
+        let scope = TenancyNodeRef::Organization(org.clone());
+        let service_accounts = self.service_accounts.lock().unwrap().clone();
+        let users = self.users.lock().unwrap().clone();
+        let mut found: Vec<UserSummary> = users
+            .iter()
+            .filter(|(u, _)| !service_accounts.contains(&u.principal_id.uuid()))
+            .filter(|(u, _)| u.email.as_str() == email || u.email.match_key() == email_key)
+            .filter(|(u, _)| self.in_scope(&scope, &u.principal_id))
+            .map(|(u, status)| UserSummary {
+                principal_id: u.principal_id.clone(),
+                email: u.email.as_str().to_string(),
+                display_name: u.display_name.clone(),
+                status: *status,
+            })
+            .collect();
+        found.sort_by_key(|u| (u.email != email, u.principal_id.canonical()));
+        found.truncate(2);
+        Ok(found)
     }
 }
 
@@ -3163,6 +3235,303 @@ impl McpServerRepository for InMemoryMcpServers {
     async fn delete_in(&self, _tx: &dyn Transaction, org: Uuid, label_key: &str) -> Result<bool, RepositoryError> {
         self.calls.lock().unwrap().push("delete_in");
         Ok(self.rows.lock().unwrap().get_mut(&org).is_some_and(|m| m.remove(label_key).is_some()))
+    }
+}
+
+/// In-memory `ModelRegistryRepository`. It ignores `tx` and the lock. It keeps no archived
+/// scope, and `set_project_team` states the parent team of a project for `route_set`.
+#[derive(Clone, Default)]
+pub struct InMemoryModelRegistry {
+    state: Arc<Mutex<ModelRegistryState>>,
+}
+
+#[derive(Default)]
+struct ModelRegistryState {
+    credentials: Vec<CredentialRow>,
+    models: Vec<ModelRow>,
+    grants: Vec<GrantRow>,
+    project_teams: HashMap<Uuid, Uuid>,
+}
+
+impl InMemoryModelRegistry {
+    pub fn set_project_team(&self, project: Uuid, team: Uuid) {
+        self.state.lock().unwrap().project_teams.insert(project, team);
+    }
+}
+
+#[async_trait]
+impl ModelRegistryRepository for InMemoryModelRegistry {
+    async fn lock_org(&self, _tx: &dyn Transaction, _org: Uuid) -> Result<(), RepositoryError> {
+        Ok(())
+    }
+
+    async fn credentials_in(&self, _tx: &dyn Transaction, org: Uuid, owner: OwnerScope) -> Result<Vec<CredentialRow>, RepositoryError> {
+        self.credentials(org, owner).await
+    }
+
+    async fn credentials(&self, org: Uuid, owner: OwnerScope) -> Result<Vec<CredentialRow>, RepositoryError> {
+        let mut rows: Vec<CredentialRow> = self.state.lock().unwrap().credentials.iter().filter(|c| c.org == org && c.owner == owner).cloned().collect();
+        rows.sort_by_key(|c| c.name.to_ascii_lowercase());
+        Ok(rows)
+    }
+
+    async fn credential_by_id_in(&self, _tx: &dyn Transaction, org: Uuid, id: Uuid) -> Result<Option<CredentialRow>, RepositoryError> {
+        Ok(self.state.lock().unwrap().credentials.iter().find(|c| c.id == id && c.org == org).cloned())
+    }
+
+    async fn upsert_credential_in(&self, _tx: &dyn Transaction, row: &CredentialRow) -> Result<(), RepositoryError> {
+        let mut st = self.state.lock().unwrap();
+        let clash = st
+            .credentials
+            .iter()
+            .any(|c| c.id != row.id && c.org == row.org && c.owner == row.owner && c.name.eq_ignore_ascii_case(&row.name));
+        if clash {
+            return Err(RepositoryError::Conflict(ConflictKind::Other));
+        }
+        match st.credentials.iter_mut().find(|c| c.id == row.id) {
+            Some(old) => {
+                *old = CredentialRow {
+                    org: old.org,
+                    owner: old.owner,
+                    created_at: old.created_at,
+                    created_by: old.created_by.clone(),
+                    ..row.clone()
+                }
+            }
+            None => st.credentials.push(row.clone()),
+        }
+        Ok(())
+    }
+
+    async fn delete_credential_in(&self, _tx: &dyn Transaction, id: Uuid) -> Result<bool, RepositoryError> {
+        let mut st = self.state.lock().unwrap();
+        if st.models.iter().any(|m| m.credential_id == id) {
+            return Err(RepositoryError::Conflict(ConflictKind::Other));
+        }
+        let before = st.credentials.len();
+        st.credentials.retain(|c| c.id != id);
+        Ok(st.credentials.len() < before)
+    }
+
+    async fn models_in(&self, _tx: &dyn Transaction, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelRow>, RepositoryError> {
+        let mut rows: Vec<ModelRow> = self.state.lock().unwrap().models.iter().filter(|m| m.org == org && m.owner == owner).cloned().collect();
+        rows.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(rows)
+    }
+
+    async fn models(&self, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelView>, RepositoryError> {
+        // As the join of the Postgres adapter: a model with no credential is not in the list.
+        let st = self.state.lock().unwrap();
+        let mut views: Vec<ModelView> = st
+            .models
+            .iter()
+            .filter(|m| m.org == org && m.owner == owner)
+            .filter_map(|m| st.credentials.iter().find(|c| c.id == m.credential_id).map(|c| ModelView { row: m.clone(), provider: c.provider }))
+            .collect();
+        views.sort_by(|a, b| a.row.name.cmp(&b.row.name));
+        Ok(views)
+    }
+
+    async fn models_using_credential_in(&self, _tx: &dyn Transaction, credential_id: Uuid) -> Result<Vec<String>, RepositoryError> {
+        let mut names: Vec<String> = self.state.lock().unwrap().models.iter().filter(|m| m.credential_id == credential_id).map(|m| m.name.clone()).collect();
+        names.sort();
+        Ok(names)
+    }
+
+    async fn model_by_id(&self, id: Uuid) -> Result<Option<ModelRow>, RepositoryError> {
+        Ok(self.state.lock().unwrap().models.iter().find(|m| m.id == id).cloned())
+    }
+
+    async fn model_by_id_in(&self, _tx: &dyn Transaction, id: Uuid) -> Result<Option<ModelRow>, RepositoryError> {
+        self.model_by_id(id).await
+    }
+
+    async fn upsert_model_in(&self, _tx: &dyn Transaction, row: &ModelRow) -> Result<(), RepositoryError> {
+        let mut st = self.state.lock().unwrap();
+        let clash = st.models.iter().any(|m| m.id != row.id && m.org == row.org && m.owner == row.owner && m.name == row.name);
+        if clash {
+            return Err(RepositoryError::Conflict(ConflictKind::Other));
+        }
+        match st.models.iter_mut().find(|m| m.id == row.id) {
+            Some(old) => {
+                *old = ModelRow {
+                    org: old.org,
+                    owner: old.owner,
+                    created_at: old.created_at,
+                    created_by: old.created_by.clone(),
+                    ..row.clone()
+                }
+            }
+            None => st.models.push(row.clone()),
+        }
+        Ok(())
+    }
+
+    async fn delete_model_in(&self, _tx: &dyn Transaction, id: Uuid) -> Result<bool, RepositoryError> {
+        let mut st = self.state.lock().unwrap();
+        let before = st.models.len();
+        st.models.retain(|m| m.id != id);
+        st.grants.retain(|g| g.model_id != id);
+        Ok(st.models.len() < before)
+    }
+
+    /// The order and the rules of `PgModelRegistryRepository`: an inner join with the model and
+    /// its credential, grants oldest first, each model one time, by name.
+    async fn grants_with_models(&self, filter: GrantFilter) -> Result<(Vec<GrantRow>, Vec<GrantedModelRow>), RepositoryError> {
+        let st = self.state.lock().unwrap();
+        let mut grants = Vec::new();
+        let mut models = std::collections::BTreeMap::new();
+        for g in &st.grants {
+            let Some(m) = st.models.iter().find(|m| m.id == g.model_id) else { continue };
+            let Some(c) = st.credentials.iter().find(|c| c.id == m.credential_id) else { continue };
+            let selected = match filter {
+                GrantFilter::Model(id) => g.model_id == id,
+                GrantFilter::Grantee(grantee) => g.grantee == grantee,
+                GrantFilter::Owner { org, owner } => m.org == org && m.owner == owner,
+            };
+            if !selected {
+                continue;
+            }
+            grants.push(g.clone());
+            models.insert(
+                m.id,
+                GrantedModelRow {
+                    id: m.id,
+                    org: m.org,
+                    owner: m.owner,
+                    name: m.name.clone(),
+                    provider: c.provider,
+                    state: m.state,
+                    credential_state: c.state,
+                },
+            );
+        }
+        grants.sort_by_key(|g| (g.created_at, g.id));
+        let mut models: Vec<GrantedModelRow> = models.into_values().collect();
+        models.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok((grants, models))
+    }
+
+    async fn grants_of_model_in(&self, _tx: &dyn Transaction, model_id: Uuid) -> Result<Vec<GrantRow>, RepositoryError> {
+        let mut rows: Vec<GrantRow> = self.state.lock().unwrap().grants.iter().filter(|g| g.model_id == model_id).cloned().collect();
+        rows.sort_by_key(|g| (g.created_at, g.id));
+        Ok(rows)
+    }
+
+    async fn grant_count_in(&self, _tx: &dyn Transaction, org: Uuid) -> Result<usize, RepositoryError> {
+        Ok(self.state.lock().unwrap().grants.iter().filter(|g| g.org == org).count())
+    }
+
+    async fn insert_grant_in(&self, _tx: &dyn Transaction, row: &GrantRow) -> Result<bool, RepositoryError> {
+        let mut st = self.state.lock().unwrap();
+        if st.grants.iter().any(|g| g.model_id == row.model_id && g.grantee == row.grantee) {
+            return Ok(false);
+        }
+        st.grants.push(row.clone());
+        Ok(true)
+    }
+
+    async fn delete_grant_in(&self, _tx: &dyn Transaction, model_id: Uuid, grantee: Grantee) -> Result<bool, RepositoryError> {
+        let mut st = self.state.lock().unwrap();
+        let before = st.grants.len();
+        st.grants.retain(|g| !(g.model_id == model_id && g.grantee == grantee));
+        Ok(st.grants.len() < before)
+    }
+
+    async fn route_set(&self, org: Uuid) -> Result<(RouteSet, HashMap<Uuid, Vec<u8>>), RepositoryError> {
+        let st = self.state.lock().unwrap();
+        let rows = || st.credentials.iter().filter(|c| c.org == org);
+        Ok((
+            RouteSet {
+                org,
+                credentials: rows().map(route_credential).collect(),
+                models: st.models.iter().filter(|m| m.org == org).map(route_model).collect(),
+                grants: st.grants.iter().filter(|g| g.org == org).map(route_grant).collect(),
+                project_teams: st.project_teams.clone(),
+            },
+            route_blobs(rows()),
+        ))
+    }
+
+    async fn scope_route_set(&self, org: Uuid, caller: CallerScope, blobs: SealedBlobs) -> Result<(RouteSet, HashMap<Uuid, Vec<u8>>), RepositoryError> {
+        let st = self.state.lock().unwrap();
+        let (grantee, own, parent) = match caller {
+            CallerScope::Org => (None, OwnerScope::Org, None),
+            CallerScope::Team(t) => (Some(Grantee::Team(t)), OwnerScope::Team(t), None),
+            CallerScope::Project(p) => (Some(Grantee::Project(p)), OwnerScope::Project(p), st.project_teams.get(&p).map(|t| (p, *t))),
+        };
+        let to_caller: Vec<&GrantRow> = st.grants.iter().filter(|g| g.org == org && Some(g.grantee) == grantee).collect();
+        let inherited = |owner: OwnerScope| owner == OwnerScope::Org || parent.is_some_and(|(_, t)| owner == OwnerScope::Team(t));
+        let mut models: Vec<RouteModel> = st
+            .models
+            .iter()
+            .filter(|m| m.org == org && (m.owner == own || (inherited(m.owner) && to_caller.iter().any(|g| g.model_id == m.id))))
+            .map(route_model)
+            .collect();
+        models.sort_by(|a, b| (&a.name, a.id).cmp(&(&b.name, b.id)));
+        let grants = to_caller.into_iter().filter(|g| models.iter().any(|m| m.id == g.model_id)).map(route_grant).collect();
+        let used = || st.credentials.iter().filter(|c| c.org == org && models.iter().any(|m| m.credential_id == c.id));
+        let sealed = match blobs {
+            SealedBlobs::Include => route_blobs(used()),
+            SealedBlobs::Omit => HashMap::new(),
+        };
+        let mut credentials: Vec<RouteCredential> = used().map(route_credential).collect();
+        credentials.sort_by_key(|c| c.id);
+        Ok((
+            RouteSet {
+                org,
+                credentials,
+                models,
+                grants,
+                project_teams: parent.into_iter().collect(),
+            },
+            sealed,
+        ))
+    }
+
+    async fn route_credential(&self, org: Uuid, owner: OwnerScope, id: Uuid) -> Result<Option<(RouteCredential, Option<Vec<u8>>)>, RepositoryError> {
+        let st = self.state.lock().unwrap();
+        let row = st.credentials.iter().find(|c| c.org == org && c.owner == owner && c.id == id);
+        Ok(row.map(|c| (route_credential(c), route_blobs(std::iter::once(c)).remove(&c.id))))
+    }
+}
+
+fn route_credential(c: &CredentialRow) -> RouteCredential {
+    RouteCredential {
+        id: c.id,
+        owner: c.owner,
+        provider: c.provider,
+        base_url: c.base_url.clone(),
+        state: c.state,
+        generation: c.generation,
+    }
+}
+
+/// The blob of each active credential that has one.
+fn route_blobs<'a>(rows: impl Iterator<Item = &'a CredentialRow>) -> HashMap<Uuid, Vec<u8>> {
+    rows.filter(|c| c.state == RecordState::Active).filter_map(|c| c.sealed.clone().map(|b| (c.id, b))).collect()
+}
+
+fn route_model(m: &ModelRow) -> RouteModel {
+    RouteModel {
+        id: m.id,
+        owner: m.owner,
+        name: m.name.clone(),
+        vendor_model: m.vendor_model.clone(),
+        credential_id: m.credential_id,
+        state: m.state,
+        max_output_tokens: m.max_output_tokens,
+        context_window_tokens: m.context_window_tokens,
+        prices: m.prices.clone(),
+        api_support: m.api_support,
+        created_at: m.created_at,
+    }
+}
+
+fn route_grant(g: &GrantRow) -> RouteGrant {
+    RouteGrant {
+        model_id: g.model_id,
+        grantee: g.grantee,
     }
 }
 

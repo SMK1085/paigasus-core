@@ -54,11 +54,12 @@ describe('proxy', () => {
     expect(res.headers.get('location')).toBeNull();
   });
 
-  it('sends a visitor with no cookie to login ONCE under the basePath, and keeps the basePath in returnTo', () => {
+  it('sends a visitor with no cookie to login ONCE under the basePath, and keeps the basePath in the returnTo query', () => {
     const res = proxy(request('/iam/orgs?offset=50'));
     const location = new URL(res.headers.get('location') ?? '', ORIGIN);
     expect(location.pathname).toBe('/iam/auth/login');
     expect(location.searchParams.get('returnTo')).toBe('/iam/orgs?offset=50');
+    expect(res.cookies.get('__Host-pgs_rt')).toBeUndefined();
   });
 
   it('lets a request with the session cookie through, and checks presence only', () => {
@@ -143,5 +144,71 @@ describe('the agent marker (SMA-954)', () => {
   it('an unmarked request with a cookie still continues', () => {
     const res = proxy(request('/iam/orgs', { cookie: true }));
     expect(res.headers.get('x-middleware-next')).toBe('1');
+  });
+});
+
+// SMA-974 spec § 9.3, plan D7. The accept page holds the invite token in its URL path. The proxy keeps the token
+// out of the Referer and out of a cache, writes the request path WITHOUT the token (callIam logs that header),
+// and is the ONLY writer of the token header that the accept action reads. A forged header is dropped on every path.
+describe('the invite path (SMA-974)', () => {
+  const TOKEN = 'Ab-_'.repeat(10) + 'xyz';
+  const INVITE = `/iam/invite/${TOKEN}`;
+
+  it('sets_no_referrer_and_no_store_on_an_invite_path_and_its_login_redirect', () => {
+    const redirect = proxy(request(INVITE));
+    expect(redirect.headers.get('location')).not.toBeNull();
+    expect(redirect.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(redirect.headers.get('cache-control')).toBe('no-store');
+
+    const passed = proxy(request(INVITE, { cookie: true }));
+    expect(passed.headers.get('x-middleware-next')).toBe('1');
+    expect(passed.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(passed.headers.get('cache-control')).toBe('no-store');
+
+    // Another page keeps the headers that Next chooses.
+    const other = proxy(request('/iam/orgs', { cookie: true }));
+    expect(other.headers.get('referrer-policy')).toBeNull();
+    expect(other.headers.get('cache-control')).toBeNull();
+  });
+
+  it('writes_the_request_path_without_the_token', () => {
+    const res = proxy(request(INVITE, { cookie: true }));
+    expect(forwarded(res, 'x-paigasus-request-path')).toBe('/iam/invite');
+    expect(JSON.stringify([...res.headers])).not.toContain(`x-paigasus-request-path","/iam/invite/`);
+  });
+
+  // SMA-974 sweep: the token stays out of the login URL. A visitor with no cookie gets the return-target cookie on the
+  // login redirect. A visitor with a stale cookie passes the proxy, and the page redirects from a server component,
+  // which cannot write a cookie, so the proxy writes it on the pass-through response.
+  it('keeps_the_invite_token_out_of_the_login_url_and_in_the_returnto_cookie', () => {
+    const redirect = proxy(request(INVITE));
+    expect(redirect.headers.get('location')).toBe(`${ORIGIN}/iam/auth/login`);
+    expect(redirect.headers.get('location')).not.toContain(TOKEN);
+    expect(redirect.cookies.get('__Host-pgs_rt')?.value).toBe(INVITE);
+
+    expect(proxy(request(INVITE, { cookie: true })).cookies.get('__Host-pgs_rt')?.value).toBe(INVITE);
+    expect(proxy(request('/iam/orgs', { cookie: true })).cookies.get('__Host-pgs_rt')).toBeUndefined();
+  });
+
+  it('sets_the_invite_token_header_from_the_path_and_drops_a_forged_one', () => {
+    const forged = { 'x-paigasus-invite-token': 'B'.repeat(43) };
+    const invite = proxy(request(INVITE, { cookie: true, headers: forged }));
+    expect(forwarded(invite, 'x-paigasus-invite-token')).toBe(TOKEN);
+
+    // On every other path the header the browser sent is removed from the request that the app sees.
+    for (const path of ['/iam/orgs', '/iam/invite', '/iam/healthz', '/iam/auth/callback']) {
+      const res = proxy(request(path, { cookie: true, headers: forged }));
+      expect(res.headers.get('x-middleware-next'), path).toBe('1');
+      expect(forwarded(res, 'x-paigasus-invite-token'), path).toBeNull();
+      expect((res.headers.get('x-middleware-override-headers') ?? '').split(','), path).not.toContain('x-paigasus-invite-token');
+    }
+  });
+
+  // proxy.ts cannot import lib/invite.ts (server-only, and it reaches @paigasus/auth/server). So the two
+  // literals are bound here, as the correlation header names are above.
+  it('binds the literals that proxy.ts inlines to lib/invite.ts', async () => {
+    const { INVITE_PATH, INVITE_TOKEN_HEADER } = await import('../../lib/invite');
+    expect(INVITE_TOKEN_HEADER).toBe('x-paigasus-invite-token');
+    expect(INVITE_PATH).toBe('/invite');
   });
 });

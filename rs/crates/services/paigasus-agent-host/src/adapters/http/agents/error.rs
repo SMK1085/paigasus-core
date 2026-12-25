@@ -9,6 +9,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use paigasus_iam_core::model_registry::ApiSupport;
 use serde_json::{Map, Value, json};
 
 use crate::adapters::http::error::ApiError;
@@ -57,6 +58,19 @@ impl AgentApiError {
                 vec![("version", current.to_string())],
             ),
             AdminError::UnknownModel(model) => (StatusCode::BAD_REQUEST, "unknown-model", "the host does not serve the model", vec![("model", model.clone())]),
+            AdminError::ModelProviderUnsupported(provider) => (
+                StatusCode::BAD_REQUEST,
+                "model-provider-unsupported",
+                "the host does not support the provider of the model",
+                vec![("provider", provider.clone())],
+            ),
+            AdminError::ModelApiUnsupported { model } => (
+                StatusCode::BAD_REQUEST,
+                "model-api-unsupported",
+                "the model supports only the Responses API, and agents use Chat Completions",
+                vec![("model", model.clone()), ("api_support", ApiSupport::Responses.as_str().to_owned())],
+            ),
+            AdminError::ModelRegistryUnavailable => (StatusCode::SERVICE_UNAVAILABLE, "model-registry-unavailable", "the model list is not available", Vec::new()),
             AdminError::UnknownTool(tool) => (StatusCode::BAD_REQUEST, "unknown-tool", "the host does not have the tool", vec![("tool", tool.clone())]),
             AdminError::InvalidField(field) => (
                 StatusCode::BAD_REQUEST,
@@ -116,6 +130,7 @@ impl AgentApiError {
                 "a memory limit refuses the change",
                 vec![("limit", limit.as_str().to_owned())],
             ),
+            AdminError::TimerNotActive => (StatusCode::CONFLICT, "timer-not-active", "the timer is not in a status that allows this change", Vec::new()),
         }
     }
 }
@@ -162,6 +177,9 @@ mod tests {
             (AdminError::Archived, ErrorReason::AgentArchived),
             (AdminError::UnknownModel("m".to_owned()), ErrorReason::UnknownModel),
             (AdminError::UnknownTool("t".to_owned()), ErrorReason::UnknownTool),
+            (AdminError::ModelProviderUnsupported("p".to_owned()), ErrorReason::ModelProviderUnsupported),
+            (AdminError::ModelRegistryUnavailable, ErrorReason::ModelRegistryUnavailable),
+            (AdminError::ModelApiUnsupported { model: "m".to_owned() }, ErrorReason::ModelApiUnsupported),
             (AdminError::InvalidField("name"), ErrorReason::InvalidAgentField),
             (AdminError::GatewayOrgTaken, ErrorReason::GatewayOrgTaken),
             (AdminError::InvalidPagination, ErrorReason::InvalidPagination),
@@ -184,6 +202,7 @@ mod tests {
             (AdminError::MemoryConflict, ErrorReason::MemoryConflict),
             (AdminError::InvalidMemoryFile(FileRule::PathInvalid), ErrorReason::InvalidMemoryFile),
             (AdminError::MemoryLimit(MemoryLimit::FileBytes), ErrorReason::MemoryLimitReached),
+            (AdminError::TimerNotActive, ErrorReason::TimerNotActive),
         ] {
             let (_status, code, _message, _metadata) = AgentApiError(error).parts();
             assert_eq!(ErrorReason::from_wire_reason(code), Some(reason), "{code} is not declared in common/v1/error.proto");
@@ -205,6 +224,27 @@ mod tests {
             assert_eq!((status, code), (StatusCode::CONFLICT, "memory-limit-reached"));
             assert_eq!(metadata, vec![("limit", limit.as_str().to_owned())]);
         }
+    }
+
+    #[test]
+    fn the_model_answers_have_their_status_and_metadata() {
+        let (status, code, _, metadata) = AgentApiError(AdminError::ModelProviderUnsupported("acme".to_owned())).parts();
+        assert_eq!((status, code), (StatusCode::BAD_REQUEST, "model-provider-unsupported"));
+        assert_eq!(metadata, vec![("provider", "acme".to_owned())]);
+        let (status, code, message, metadata) = AgentApiError(AdminError::ModelApiUnsupported { model: "reasoner".to_owned() }).parts();
+        assert_eq!((status, code), (StatusCode::BAD_REQUEST, "model-api-unsupported"));
+        assert_eq!(message, "the model supports only the Responses API, and agents use Chat Completions");
+        assert_eq!(metadata, vec![("model", "reasoner".to_owned()), ("api_support", "responses".to_owned())]);
+        let (status, code, _, metadata) = AgentApiError(AdminError::ModelRegistryUnavailable).parts();
+        assert_eq!((status, code), (StatusCode::SERVICE_UNAVAILABLE, "model-registry-unavailable"));
+        assert!(metadata.is_empty());
+    }
+
+    #[test]
+    fn the_timer_not_active_answer_is_409_with_no_metadata() {
+        let (status, code, _, metadata) = AgentApiError(AdminError::TimerNotActive).parts();
+        assert_eq!((status, code), (StatusCode::CONFLICT, "timer-not-active"));
+        assert!(metadata.is_empty());
     }
 
     #[test]

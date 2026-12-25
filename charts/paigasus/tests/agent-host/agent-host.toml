@@ -15,9 +15,6 @@ send_timeout_secs = 30
 [gateway]
 base_url = "https://gateway.example.test"
 
-[[models]]
-name = "claude"
-provider = "anthropic"
-model = "claude-sonnet-5-5"
-max_output_tokens = 4096
-context_window_tokens = 200000
+[iam]
+grpc_addr = "https://iam.example.test:9090"
+tls = { mode = "tls" }

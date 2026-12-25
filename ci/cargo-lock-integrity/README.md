@@ -159,8 +159,8 @@ detection as infrastructure, and the gate would never report red at all.
   `cargo metadata --no-deps`, which performs no resolution. A text scan over those files
   was measured to have an intolerable false-positive rate and is deliberately not
   built.
-* **The sibling lockfiles are out of scope.** `ts` is already safe (`ci.yml:177`,
-  `pnpm --dir ts install --frozen-lockfile`). `py` is not: CLAUDE.md records that `py`'s
+* **The sibling lockfiles are out of scope.** `ts` is already safe (the step
+  "Install JS workspace dependencies" of `ci.yml`, `pnpm --dir ts install --frozen-lockfile`). `py` is not: CLAUDE.md records that `py`'s
   `moon.yml` runs bare `uv sync`, not `--locked`, and that `py/uv.lock` drifts silently.
   That is a separate issue.
 * **`wheels.yml` and `prebuild.yml` are out of scope.** Both invoke cargo and maturin,

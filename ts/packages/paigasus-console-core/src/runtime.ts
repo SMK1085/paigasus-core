@@ -27,7 +27,7 @@ import { sessionExpired, type IamResult } from './errors';
 import { createIamClients, type IamClients } from './iam-clients';
 import { requestCorrelationId } from './correlation';
 import { whoAmI, type Principal } from './principal';
-import { createMayI, type MayI } from './authorize';
+import { createMayI, type AnsweringMayI } from './authorize';
 import { cedarCapabilityOf, loadMyScopes, type MyScopes } from './scopes';
 import { createAppDiscovery } from './discovery';
 
@@ -39,7 +39,7 @@ export type ConsoleRuntime = {
   iamClientsForAction: () => Promise<IamResult<IamClients>>;
   iamClientsForToken: (token: string, correlationId?: string | null) => IamClients;
   currentPrincipal: () => Promise<IamResult<Principal>>;
-  mayI: () => Promise<MayI>;
+  mayI: () => Promise<AnsweringMayI>;
   myScopes: () => Promise<IamResult<MyScopes>>;
   discovery: () => Discovery;
 };
@@ -99,7 +99,7 @@ export function createConsoleRuntime(deps: { config: () => ConsoleCoreConfig; au
   const currentPrincipal: () => Promise<IamResult<Principal>> = cache(async () => whoAmI(await iamClients()));
 
   /** One MayI per request, so the memo lives exactly one request. */
-  const mayI: () => Promise<MayI> = cache(async () => {
+  const mayI: () => Promise<AnsweringMayI> = cache(async () => {
     const [principal, clients] = await Promise.all([currentPrincipal(), iamClients()]);
     return createMayI({ authz: clients.authz, principalPrn: principal.ok ? principal.value.prn : null, logger: deps.logger });
   });

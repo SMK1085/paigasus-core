@@ -8,7 +8,7 @@ use crate::audit::{AuditEntry, AuditFilter};
 use crate::authn::{AuthnError, ExternalIdentity, Issuer, Jkt, ProofDefect, TokenScheme, ValidatedClaims};
 use crate::authz::model::RoleGrant;
 use crate::domain_event::DomainEvent;
-use crate::invitation::{Invitation, InvitationFailure, InvitationView};
+use crate::invitation::{Invitation, InvitationLink, LinkHash};
 use crate::principal::{Principal, PrincipalKind, PrincipalStatus};
 use crate::service_account::{ServiceAccount, ServiceAccountRecord};
 use crate::tenancy::{Membership, NodeStatus, Organization, OrganizationId, Project, ProjectId, Slug, Team, TeamId, TenancyNodeRef};
@@ -235,6 +235,12 @@ pub trait UserDirectory: Send + Sync {
     /// in scope and whose stored `principal.prn` equals `PrincipalId::canonical()`. Every other
     /// PRN is left out with no error. The order is not defined.
     async fn get_many(&self, query: &UserBatchQuery) -> Result<Vec<UserSummary>, RepositoryError>;
+    /// The candidates of a member lookup (SMA-974), in ONE query. A candidate is a USER in `org`
+    /// (a membership or a role grant on the organization or below it) whose email is `email`, or
+    /// whose match key (`lower(email COLLATE "C")`) is `email_key`. The exact email comes first.
+    /// At most two rows come back, enough to tell one match from several. A user outside `org`
+    /// is never read, so the other organizations cannot change the result.
+    async fn find_for_lookup(&self, org: &OrganizationId, email: &str, email_key: &str) -> Result<Vec<UserSummary>, RepositoryError>;
 }
 
 /// Persistence port for organizations.
@@ -399,6 +405,9 @@ pub trait IdGenerator: Send + Sync {
     /// A bare UUIDv7 correlating a [`DomainEvent`] with the audit-log entry (and any other
     /// artifacts) produced by the same mutation (SMA-446, Slice B).
     fn new_correlation_id(&self) -> Uuid;
+    /// A bare UUIDv7 for a row of the model registry: a credential, a model or a grant (SMA-986).
+    /// No PRN wrapper: these rows are not authz resources.
+    fn new_model_record_id(&self) -> Uuid;
 }
 
 /// A source of the current time, truncated to microseconds so values round-trip through
@@ -709,26 +718,19 @@ pub enum PublishError {
 /// fail, except `insert_in`, because a failed statement aborts a Postgres transaction and the
 /// callers use no savepoint.
 ///
-/// **Order of a create.** The caller takes `lock_email_in`, then runs `delete_dead_in`, then
+/// **Order of a create.** The caller takes `lock_node_in`, then runs `delete_dead_in`, then
 /// `purge_in`. Never the other way. See `delete_dead_in` and `purge_in`.
 #[async_trait]
 pub trait InvitationStore: Send + Sync {
     async fn find(&self, id: Uuid) -> Result<Option<Invitation>, RepositoryError>;
     /// Every state, exactly this node, `(created_at, id)` order, without rows past the retention.
-    async fn list(&self, node: &TenancyNodeRef, now: DateTime<Utc>, limit: u64, offset: u64) -> Result<Vec<InvitationView>, RepositoryError>;
-    /// Live: `failure` is null and `expires_at > now`. Reads the pool.
-    async fn live(&self, email_key: &str, now: DateTime<Utc>) -> Result<Vec<Invitation>, RepositoryError>;
-    /// The advisory lock. Its own statement, the first one of the transaction.
-    async fn lock_email_in(&self, tx: &dyn Transaction, email_key: &str) -> Result<(), RepositoryError>;
-    /// `live`, with FOR UPDATE, in id order.
-    async fn live_in(&self, tx: &dyn Transaction, email_key: &str, now: DateTime<Utc>) -> Result<Vec<Invitation>, RepositoryError>;
-    async fn user_has_email_in(&self, tx: &dyn Transaction, email_key: &str) -> Result<bool, RepositoryError>;
+    async fn list(&self, node: &TenancyNodeRef, now: DateTime<Utc>, limit: u64, offset: u64) -> Result<Vec<Invitation>, RepositoryError>;
     /// Locks the node and its parents FOR SHARE, parent first. `None` when the node is gone. Else the effective status.
     async fn lock_node_in(&self, tx: &dyn Transaction, node: &TenancyNodeRef) -> Result<Option<NodeStatus>, RepositoryError>;
     /// On `Conflict(InvitationExists)` the transaction is aborted. The caller must roll back and
     /// write nothing more on it.
     async fn insert_in(&self, tx: &dyn Transaction, invitation: &Invitation) -> Result<(), RepositoryError>;
-    /// Deletes the row of this email and node when it is expired or failed. It waits for a row
+    /// Deletes the row of this email and node when it is expired. It waits for a row
     /// that another transaction locks, and it also matches rows past the retention. The caller
     /// MUST run it BEFORE `purge_in`. If `purge_in` ran first, two creates could each hold a
     /// row that the other needs here, and Postgres would abort one of them.
@@ -737,9 +739,21 @@ pub trait InvitationStore: Send + Sync {
     /// waits. The caller MUST run it AFTER `delete_dead_in`. Then a create waits for no
     /// invitation row after this call.
     async fn purge_in(&self, tx: &dyn Transaction, now: DateTime<Utc>) -> Result<(), RepositoryError>;
-    async fn set_failure_in(&self, tx: &dyn Transaction, id: Uuid, failure: InvitationFailure) -> Result<(), RepositoryError>;
     /// Whether a row was deleted.
     async fn delete_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<bool, RepositoryError>;
+    /// The invitation whose current link has this hash. A replaced link finds nothing. Reads the pool.
+    async fn find_by_link_hash(&self, hash: &LinkHash) -> Result<Option<Invitation>, RepositoryError>;
+    /// The row with FOR UPDATE. `None` when it is gone.
+    async fn lock_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<Option<Invitation>, RepositoryError>;
+    /// Writes the link, `expires_at`, `invited_by` and `failure = NULL`. `false` when no row has the id.
+    /// A renew passes the renewing admin as `invited_by`.
+    async fn set_link_in(&self, tx: &dyn Transaction, id: Uuid, link: &InvitationLink, expires_at: DateTime<Utc>, invited_by: &PrincipalId) -> Result<bool, RepositoryError>;
+    /// Whether the principal has a membership of exactly this node. Reads the pool.
+    async fn is_member(&self, principal: &PrincipalId, node: &TenancyNodeRef) -> Result<bool, RepositoryError>;
+    /// `is_member` on the caller's transaction.
+    async fn is_member_in(&self, tx: &dyn Transaction, principal: &PrincipalId, node: &TenancyNodeRef) -> Result<bool, RepositoryError>;
+    /// Whether the principal has a grant of this role at exactly this node.
+    async fn has_grant_in(&self, tx: &dyn Transaction, principal: &PrincipalId, role_key: &str, node: &TenancyNodeRef) -> Result<bool, RepositoryError>;
 }
 
 #[cfg(test)]

@@ -54,8 +54,15 @@ const { tenancy, authz, users, outbox, invitations, toolPolicies, failNext } = v
     users: {},
     // SMA-930: `cancelInvitation` is a recording mock, so a test can make it answer `not-found` and count the calls.
     invitations: {
-      createInvitation: vi.fn<(request: { nodePrn: string; email: string; roleKey: string }) => Promise<Record<string, never>>>(() => Promise.resolve({})),
+      // SMA-974: an invite answers the invite and the token.
+      createInvitation: vi.fn<(request: { nodePrn: string; email: string; roleKey: string }) => Promise<unknown>>(() =>
+        Promise.resolve({ invitation: { id: 'inv-1', email: 'new@example.com', expiresAt: { seconds: 1798848000n, nanos: 0 } }, linkToken: 'T'.repeat(43) }),
+      ),
       cancelInvitation: vi.fn<(request: { id: string }) => Promise<Record<string, never>>>(() => Promise.resolve({})),
+      // SMA-974: a new link answers the invite and the token.
+      renewInvitationLink: vi.fn<(request: { id: string }) => Promise<unknown>>(() =>
+        Promise.resolve({ invitation: { id: 'inv-1', email: 'new@example.com', expiresAt: { seconds: 1798848000n, nanos: 0 } }, linkToken: 'T'.repeat(43) }),
+      ),
     },
     // SMA-917: the tool grant calls answer accepted unless a test says otherwise.
     toolPolicies: {
@@ -72,6 +79,10 @@ const { tenancy, authz, users, outbox, invitations, toolPolicies, failNext } = v
   };
 });
 
+// SMA-974: the link is built from the public origin of the auth runtime.
+const authRuntimeResult = vi.hoisted(() => vi.fn<() => Promise<unknown>>(() => Promise.resolve({ publicOrigin: 'https://console.example.com' })));
+vi.mock('../../lib/auth', () => ({ authRuntime: (): Promise<unknown> => authRuntimeResult() }));
+
 // The session read is the one thing an action does before its command, and it needs a Next request
 // scope. tests/unit/action-session.test.ts covers that read itself; here it always succeeds.
 const currentPrincipalResult = vi.hoisted(() => vi.fn<() => Promise<unknown>>(() => Promise.resolve({ ok: true, value: { prn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e0' } })));
@@ -81,7 +92,7 @@ vi.mock('../../lib/console', () => ({
   currentPrincipal: (): Promise<unknown> => currentPrincipalResult(),
 }));
 
-const { addMemberAction, cancelInviteAction, changeRoleAction, createOrganizationAction, inviteMemberAction, removeMemberAction } = await import('../../app/(console)/orgs/actions');
+const { addMemberAction, cancelInviteAction, createOrganizationAction, editRolesAction, inviteMemberAction, removeMemberAction, renewLinkAction } = await import('../../app/(console)/orgs/actions');
 const { archiveOrganizationAction, createTeamAction, renameOrganizationAction, restoreOrganizationAction } = await import('../../app/(console)/orgs/[org]/actions');
 const { archiveTeamAction, createProjectAction, renameTeamAction, restoreTeamAction } = await import('../../app/(console)/orgs/[org]/teams/[team]/actions');
 const { archiveProjectAction, renameProjectAction, restoreProjectAction } = await import('../../app/(console)/orgs/[org]/teams/[team]/projects/[project]/actions');
@@ -171,10 +182,10 @@ describe('every Server Action revalidates /orgs with the layout scope', () => {
 const MEMBER_FIELDS = { principalPrn: PRINCIPAL_PRN, nodePrn: ORG_PRN };
 const MEMBERSHIP_ID = '0190a1d4-0000-7000-8000-0000000000c1';
 
-describe('the three member actions', () => {
+describe('the member actions', () => {
   it('the member actions revalidate the tenancy layout on success', async () => {
     expect(await addMemberAction(null, form({ ...MEMBER_FIELDS, role: 'member' }))).toEqual({ ok: true });
-    expect(await changeRoleAction(null, form({ ...MEMBER_FIELDS, role: 'admin' }))).toEqual({ ok: true });
+    expect(await editRolesAction(null, form({ ...MEMBER_FIELDS, selected: 'mcp_user' }))).toEqual({ ok: true });
     expect(await removeMemberAction(null, form({ ...MEMBER_FIELDS, membershipId: MEMBERSHIP_ID }))).toEqual({ ok: true });
     expect(revalidatedPaths).toEqual([...LAYOUT_REFRESH, ...LAYOUT_REFRESH, ...LAYOUT_REFRESH]);
   });
@@ -237,7 +248,7 @@ describe('the three member actions', () => {
     for (const mock of [authz.grantRole, authz.revokeRole, authz.listRoleGrants]) mock.mockClear();
     const results = [
       await addMemberAction(null, form({ ...MEMBER_FIELDS, nodePrn: '', role: 'member' })),
-      await changeRoleAction(null, form({ ...MEMBER_FIELDS, role: 'owner' })),
+      await editRolesAction(null, form({ ...MEMBER_FIELDS, selected: 'x'.repeat(65) })),
       await removeMemberAction(null, form({ ...MEMBER_FIELDS, principalPrn: '', membershipId: '' })),
     ];
 
@@ -262,6 +273,65 @@ describe('the three member actions', () => {
     expect(detach).not.toHaveBeenCalled();
     expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
     detach.mockRestore();
+  });
+});
+
+// SMA-1001. The role lists are repeated form fields, so the action must read every value of them.
+describe('editRolesAction', () => {
+  const roles = (base: readonly string[], selected: readonly string[], fields: Record<string, string> = MEMBER_FIELDS): FormData => {
+    const data = form(fields);
+    for (const role of base) data.append('base', role);
+    for (const role of selected) data.append('selected', role);
+    return data;
+  };
+
+  it('grants_every_selected_role_and_revalidates_the_tenancy_layout', async () => {
+    authz.grantRole.mockClear();
+
+    expect(await editRolesAction(null, roles([], ['org_member', 'mcp_user']))).toEqual({ ok: true });
+
+    expect(authz.grantRole.mock.calls.map(([request]) => (request as { roleKey: string }).roleKey)).toEqual(['org_member', 'mcp_user']);
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('reads_every_base_value_so_a_kept_role_is_not_granted_again', async () => {
+    authz.grantRole.mockClear();
+    // The command refuses a save with no change when IAM holds other roles, so IAM holds these two.
+    const held = ['org_member', 'mcp_user'].map((roleKey) => ({ id: `g-${roleKey}`, roleKey, scopePrn: ORG_PRN, principalPrn: PRINCIPAL_PRN }));
+    authz.listRoleGrants.mockResolvedValueOnce({ grants: held as never[] });
+
+    expect(await editRolesAction(null, roles(['org_member', 'mcp_user'], ['org_member', 'mcp_user']))).toEqual({ ok: true });
+
+    expect(authz.grantRole).not.toHaveBeenCalled();
+  });
+
+  it('reads_every_base_value_so_a_cleared_role_is_revoked', async () => {
+    authz.revokeRole.mockClear();
+    const held = ['org_member', 'mcp_user'].map((roleKey) => ({ id: `g-${roleKey}`, roleKey, scopePrn: ORG_PRN, principalPrn: PRINCIPAL_PRN }));
+    authz.listRoleGrants.mockResolvedValueOnce({ grants: held as never[] });
+
+    expect(await editRolesAction(null, roles(['org_member', 'mcp_user'], ['org_member']))).toEqual({ ok: true });
+
+    expect(authz.revokeRole.mock.calls.map(([request]) => request)).toEqual([{ id: 'g-mcp_user' }]);
+  });
+
+  it('also_revalidates_after_a_failed_write', async () => {
+    authz.grantRole.mockRejectedValueOnce(new ConnectError('nope', Code.PermissionDenied));
+
+    expect(await editRolesAction(null, roles([], ['mcp_user']))).toMatchObject({ ok: false });
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('refuses_a_bad_form_and_calls_no_IAM', async () => {
+    for (const mock of [authz.grantRole, authz.revokeRole, authz.listRoleGrants]) mock.mockClear();
+
+    const result = await editRolesAction(null, roles([], ['mcp_user'], { ...MEMBER_FIELDS, principalPrn: '' }));
+
+    expect(result).toMatchObject({ ok: false, error: { presentation: 'invalid-input' } });
+    expect(authz.listRoleGrants).not.toHaveBeenCalled();
+    expect(authz.grantRole).not.toHaveBeenCalled();
+    expect(authz.revokeRole).not.toHaveBeenCalled();
+    expect(revalidatedPaths).toEqual([]);
   });
 });
 
@@ -312,9 +382,20 @@ describe('inviteMemberAction', () => {
   it('invites_with_the_trimmed_email_and_the_level_role_and_revalidates_the_tenancy_layout', async () => {
     invitations.createInvitation.mockClear();
 
-    expect(await inviteMemberAction(null, form(fields))).toEqual({ ok: true });
+    const result = await inviteMemberAction(null, form(fields));
 
+    expect(result).toEqual({ ok: true, link: `https://console.example.com/iam/invite/${'T'.repeat(43)}`, email: 'new@example.com', expiresAt: '2027-01-02T00:00:00.000Z' });
     expect(invitations.createInvitation).toHaveBeenCalledWith({ nodePrn: TEAM_PRN, email: 'New@Example.com', roleKey: 'team_admin' });
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('gives_the_generic_error_when_the_link_cannot_be_built_and_still_revalidates', async () => {
+    authRuntimeResult.mockRejectedValueOnce(new Error('no runtime'));
+
+    const result = await inviteMemberAction(null, form(fields));
+
+    expect(result).toMatchObject({ ok: false, error: { presentation: 'generic' } });
+    expect(JSON.stringify(result)).not.toContain('T'.repeat(43));
     expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
   });
 
@@ -550,6 +631,56 @@ describe.each(TOOL_ACTIONS)('%s', (_name, action, rpc, build) => {
     const result = await action(null, build({ expectedRevision: 'abc' }));
     expect(result).toMatchObject({ ok: false });
     expect(rpc.mock.calls.length).toBe(before);
+    expect(revalidatedPaths).toEqual([]);
+  });
+});
+
+// SMA-974. The renew action revalidates after EVERY run of its command: `not-found` removes the row, and a
+// success changes the "Link" column.
+describe('renewLinkAction', () => {
+  const INVITATION_ID = '0190a1f0-0000-7000-8000-0000000000d1';
+
+  it('gives_the_link_and_revalidates_the_tenancy_layout', async () => {
+    invitations.renewInvitationLink.mockClear();
+
+    const result = await renewLinkAction(null, form({ invitationId: INVITATION_ID }));
+
+    expect(result).toEqual({ ok: true, link: `https://console.example.com/iam/invite/${'T'.repeat(43)}`, email: 'new@example.com', expiresAt: '2027-01-02T00:00:00.000Z' });
+    expect(invitations.renewInvitationLink).toHaveBeenCalledWith({ id: INVITATION_ID });
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('gives_the_generic_error_when_the_link_cannot_be_built_and_still_revalidates', async () => {
+    authRuntimeResult.mockRejectedValueOnce(new Error('no runtime'));
+
+    const result = await renewLinkAction(null, form({ invitationId: INVITATION_ID }));
+
+    expect(result).toMatchObject({ ok: false, error: { presentation: 'generic' } });
+    expect(JSON.stringify(result)).not.toContain('T'.repeat(43));
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('on_not_found_gives_the_gone_text_and_revalidates', async () => {
+    invitations.renewInvitationLink.mockRejectedValueOnce(new ConnectError('nope', Code.NotFound));
+
+    const result = await renewLinkAction(null, form({ invitationId: INVITATION_ID }));
+
+    expect(result).toMatchObject({ ok: false, error: { presentation: 'not-found', message: 'This invite no longer exists. It was cancelled, or the person has logged in.' } });
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('still_revalidates_when_IAM_refuses', async () => {
+    invitations.renewInvitationLink.mockRejectedValueOnce(new ConnectError('nope', Code.PermissionDenied));
+
+    expect(await renewLinkAction(null, form({ invitationId: INVITATION_ID }))).toMatchObject({ ok: false });
+    expect(revalidatedPaths).toEqual(LAYOUT_REFRESH);
+  });
+
+  it('revalidates_nothing_after_a_refused_form', async () => {
+    invitations.renewInvitationLink.mockClear();
+
+    expect(await renewLinkAction(null, form({ invitationId: '' }))).toMatchObject({ ok: false, error: { presentation: 'invalid-input' } });
+    expect(invitations.renewInvitationLink).not.toHaveBeenCalled();
     expect(revalidatedPaths).toEqual([]);
   });
 });

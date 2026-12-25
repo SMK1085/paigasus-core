@@ -7,11 +7,13 @@ use std::sync::Arc;
 use paigasus_agent_host::adapters::memory_commit::MemoryCommit;
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use paigasus_agent_host::adapters::persistence::run_commit::PgRunCommitter;
+use paigasus_agent_host::adapters::persistence::timer_store::PgTimerStore;
 use paigasus_agent_host_core::claim::Claim;
 use paigasus_agent_host_core::fault::NoFaults;
 use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
 use paigasus_agent_host_core::memory::{MemoryCaps, MemoryChangeSet, MemoryCommitSet, MemoryScope};
 use paigasus_agent_host_core::run::{RunClass, RunRecord, RunUsage};
+use paigasus_agent_host_core::timer::{BundledTzResolver, TimerCaps, TimerChanges};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use uuid::Uuid;
 
@@ -53,6 +55,7 @@ pub fn completed_record(claim: &Claim, scope: MemoryScope) -> RunRecord {
         memory: MemoryCommitSet::new(scope, MemoryChangeSet::new()),
         outbox: Vec::new(),
         resolved: Vec::new(),
+        timers: TimerChanges::default(),
     }
 }
 
@@ -76,4 +79,13 @@ pub fn committer(db: &DatabaseConnection) -> Arc<PgRunCommitter> {
         MemoryCaps::default(),
         Arc::new(NoFaults),
     ))
+}
+
+/// Like [`committer`], with a timer store on `db` and the timer caps `caps`.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub fn committer_with_timers(db: &DatabaseConnection, caps: TimerCaps) -> Arc<PgRunCommitter> {
+    Arc::new(
+        PgRunCommitter::new(db.clone(), MemoryCommit::InTransaction(PgMemoryStore::new(db.clone())), MemoryCaps::default(), Arc::new(NoFaults))
+            .with_timers(PgTimerStore::new(db.clone(), Arc::new(BundledTzResolver::new())), caps),
+    )
 }
