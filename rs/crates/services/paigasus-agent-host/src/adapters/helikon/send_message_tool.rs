@@ -45,7 +45,7 @@ impl SendMessageTool {
             "type": "object",
             "properties": {
                 "body": {"type": "string", "description": "The text of the message."},
-                "subject": {"type": "string", "description": "A short subject on one line."}
+                "subject": {"type": ["string", "null"], "description": "A short subject on one line."}
             },
             "required": ["body"],
             "additionalProperties": false
@@ -73,12 +73,15 @@ fn parse_args(args: Value) -> Result<(String, Option<String>), String> {
     if let Some(key) = map.keys().find(|k| !matches!(k.as_str(), "body" | "subject")) {
         return Err(format!("The argument \"{key}\" is not known. Use only body and subject. The message was not queued."));
     }
-    let body = match map.get("body") {
+    // A JSON null is an absent argument. A strict OpenAI model sends `null` for an argument that
+    // it does not use.
+    let arg = |key: &str| map.get(key).filter(|v| !v.is_null());
+    let body = match arg("body") {
         Some(Value::String(body)) => body.clone(),
         Some(_) => return Err("The body must be a string. The message was not queued.".to_owned()),
         None => return Err("The body is missing. The message was not queued.".to_owned()),
     };
-    let subject = match map.get("subject") {
+    let subject = match arg("subject") {
         None => None,
         Some(Value::String(subject)) => Some(subject.clone()),
         Some(_) => return Err("The subject must be a string. The message was not queued.".to_owned()),
@@ -175,6 +178,19 @@ mod tests {
         let (t, ob) = tool_with(5, true);
         assert_eq!(call(&t, json!({"body": "hi", "subject": "s"})).await, SEND_MESSAGE_QUEUED_TEXT);
         assert_eq!(ob.lock().await.len(), 1);
+    }
+
+    /// A strict OpenAI model sends every argument, with `null` for an argument that it does not
+    /// use.
+    #[tokio::test]
+    async fn a_null_subject_is_no_subject() {
+        let (t, ob) = tool_with(5, true);
+        assert_eq!(call(&t, json!({"body": "hi", "subject": null})).await, SEND_MESSAGE_QUEUED_TEXT);
+        let queued = ob.lock().await.take();
+        assert_eq!(queued.len(), 1);
+        assert_eq!(queued[0].subject, None);
+        let missing = call(&t, json!({"body": null, "subject": null})).await;
+        assert!(missing.contains("The body is missing"), "{missing}");
     }
 
     #[tokio::test]

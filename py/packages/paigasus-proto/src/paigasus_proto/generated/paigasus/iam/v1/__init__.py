@@ -100,6 +100,10 @@ __all__ = (
     "GetOrganizationResponse",
     "GetProjectRequest",
     "GetProjectResponse",
+    "GetRouteCredentialRequest",
+    "GetRouteCredentialResponse",
+    "GetScopeModelRoutesRequest",
+    "GetScopeModelRoutesResponse",
     "GetServiceAccountRequest",
     "GetServiceAccountResponse",
     "GetTeamRequest",
@@ -178,6 +182,7 @@ __all__ = (
     "McpServer",
     "Membership",
     "Model",
+    "ModelApiSupport",
     "ModelCredential",
     "ModelCredentialSecret",
     "ModelGrant",
@@ -569,6 +574,38 @@ class InvitationState(betterproto2.Enum):
             "INVITATION_STATE_PENDING": 1,
             "INVITATION_STATE_EXPIRED": 2,
             "INVITATION_STATE_FAILED": 3,
+        }
+
+
+class ModelApiSupport(betterproto2.Enum):
+    """
+    The OpenAI APIs that a model supports.
+    """
+
+    UNSPECIFIED = 0
+
+    CHAT_COMPLETIONS = 1
+
+    RESPONSES = 2
+
+    BOTH = 3
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "MODEL_API_SUPPORT_UNSPECIFIED",
+            1: "MODEL_API_SUPPORT_CHAT_COMPLETIONS",
+            2: "MODEL_API_SUPPORT_RESPONSES",
+            3: "MODEL_API_SUPPORT_BOTH",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "MODEL_API_SUPPORT_UNSPECIFIED": 0,
+            "MODEL_API_SUPPORT_CHAT_COMPLETIONS": 1,
+            "MODEL_API_SUPPORT_RESPONSES": 2,
+            "MODEL_API_SUPPORT_BOTH": 3,
         }
 
 
@@ -1455,6 +1492,16 @@ class AvailableModel(betterproto2.Message):
     context_window_tokens: "int" = betterproto2.field(4, betterproto2.TYPE_UINT32)
 
     owner_scope_prn: "str" = betterproto2.field(5, betterproto2.TYPE_STRING)
+
+    api_support: "ModelApiSupport" = betterproto2.field(
+        6, betterproto2.TYPE_ENUM, default_factory=lambda: ModelApiSupport(0)
+    )
+    """
+    The value that applies (D3, D12 of the agent-host OpenAI adapter spec). For an OpenAI-family
+    model it is the stored value, or `BOTH` if IAM stores none. An `anthropic` model always has
+    `UNSPECIFIED`, also if IAM keeps a value from an earlier provider. A reader treats
+    `UNSPECIFIED` on an OpenAI-family model as `BOTH`: an older IAM sends it.
+    """
 
 
 default_message_pool.register_message(
@@ -2649,6 +2696,72 @@ class GetProjectResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.iam.v1", "GetProjectResponse", GetProjectResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetRouteCredentialRequest(betterproto2.Message):
+    scope_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    """
+    The organization, the team or the project that owns the credential.
+    """
+
+    credential_id: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "GetRouteCredentialRequest", GetRouteCredentialRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetRouteCredentialResponse(betterproto2.Message):
+    credential: "RouteCredential | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+    """
+    A disabled credential has no sealed blob. An id that the scope does not own is NOT_FOUND.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "GetRouteCredentialResponse", GetRouteCredentialResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetScopeModelRoutesRequest(betterproto2.Message):
+    scope_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    """
+    An organization, a team or a project.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "GetScopeModelRoutesRequest", GetScopeModelRoutesRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetScopeModelRoutesResponse(betterproto2.Message):
+    models: "list[RouteModel]" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+    """
+    The models that the scope can use, after the grant and shadowing rules. Each name occurs once.
+    A disabled model is in the list. Sorted by name.
+    """
+
+    credentials: "list[RouteCredential]" = betterproto2.field(
+        2, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+    """
+    Only the credentials that `models` use. Each id occurs once. Sorted by id.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "GetScopeModelRoutesResponse", GetScopeModelRoutesResponse
 )
 
 
@@ -4142,6 +4255,16 @@ class Model(betterproto2.Message):
         optional=True,
     )
 
+    api_support: "ModelApiSupport" = betterproto2.field(
+        12, betterproto2.TYPE_ENUM, default_factory=lambda: ModelApiSupport(0)
+    )
+    """
+    The value that applies (D3, D12 of the agent-host OpenAI adapter spec). For an OpenAI-family
+    model it is the stored value, or `BOTH` if IAM stores none. An `anthropic` model always has
+    `UNSPECIFIED`, also if IAM keeps a value from an earlier provider. A reader treats
+    `UNSPECIFIED` on an OpenAI-family model as `BOTH`: an older IAM sends it.
+    """
+
 
 default_message_pool.register_message("paigasus.iam.v1", "Model", Model)
 
@@ -4635,6 +4758,16 @@ class PutModelRequest(betterproto2.Message):
     prices: "ModelPrices | None" = betterproto2.field(
         8, betterproto2.TYPE_MESSAGE, optional=True
     )
+
+    api_support: "ModelApiSupport | None" = betterproto2.field(
+        9, betterproto2.TYPE_ENUM, optional=True
+    )
+    """
+    Absent keeps the stored value on an update and stores nothing on a create (D13 of the agent-host
+    OpenAI adapter spec). `UNSPECIFIED` clears the stored value, for each provider. IAM refuses a set
+    value (not `UNSPECIFIED`) with an `anthropic` credential, and an unknown number:
+    `model-field-invalid`, field `api_support` (D15).
+    """
 
 
 default_message_pool.register_message(
@@ -5393,6 +5526,16 @@ class RouteModel(betterproto2.Message):
     )
     """
     A disabled model stays in the route set: it shadows the same name at the lower levels.
+    """
+
+    api_support: "ModelApiSupport" = betterproto2.field(
+        11, betterproto2.TYPE_ENUM, default_factory=lambda: ModelApiSupport(0)
+    )
+    """
+    The value that applies (D3, D12 of the agent-host OpenAI adapter spec). For an OpenAI-family
+    model it is the stored value, or `BOTH` if IAM stores none. An `anthropic` model always has
+    `UNSPECIFIED`, also if IAM keeps a value from an earlier provider. A reader treats
+    `UNSPECIFIED` on an OpenAI-family model as `BOTH`: an older IAM sends it.
     """
 
 
@@ -6519,7 +6662,9 @@ class ModelServiceStub(betterproto2_grpclib.ServiceStub):
 
     `ModelService` stores vendor keys, models and model grants for an owner scope. A secret is
     sealed before it is stored. No response carries a secret or a sealed blob, except
-    `GetModelRoutes`, which is for the gateway and the agent host only.
+    `GetScopeModelRoutes`, `GetRouteCredential` and the deprecated `GetModelRoutes`. The gateway
+    reads them. They need `ReadModelRoutes`: the role `tool_policy_reader` and `platform_admin` have
+    it.
     """
 
     async def put_model_credential(
@@ -6728,11 +6873,59 @@ class ModelServiceStub(betterproto2_grpclib.ServiceStub):
         deadline: "Deadline | None" = None,
         metadata: "MetadataLike | None" = None,
     ) -> "GetModelRoutesResponse":
+        """
+        Deprecated: the answer holds the full set of one organization, so its size has no bound. Use
+        GetScopeModelRoutes.
+        """
+
+        warnings.warn("ModelService.get_model_routes is deprecated", DeprecationWarning)
 
         return await self._unary_unary(
             "/paigasus.iam.v1.ModelService/GetModelRoutes",
             message,
             GetModelRoutesResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def get_scope_model_routes(
+        self,
+        message: "GetScopeModelRoutesRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "GetScopeModelRoutesResponse":
+        """
+        The routes that one caller scope needs.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.iam.v1.ModelService/GetScopeModelRoutes",
+            message,
+            GetScopeModelRoutesResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def get_route_credential(
+        self,
+        message: "GetRouteCredentialRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "GetRouteCredentialResponse":
+        """
+        One stored credential that the scope itself owns. The gateway reads it to test a vendor key.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.iam.v1.ModelService/GetRouteCredential",
+            message,
+            GetRouteCredentialResponse,
             timeout=timeout,
             deadline=deadline,
             metadata=metadata,

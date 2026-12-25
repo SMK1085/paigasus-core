@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 //! SMA-986: the shared fake IAM `ModelService` of the gateway tests (ruling F8). It serves
-//! `GetModelRoutes` on a loopback port. A test sets the routes of an org, counts the calls, reads the
-//! `authorization` metadata of each call, and makes IAM fail or hang. SMA-995 adds
-//! `ListModelCredentials`, with its own scripted answer and record of calls. Later tasks extend it
-//! with the other `ModelService` calls and with more scripted behaviour.
+//! `GetScopeModelRoutes` on a loopback port. A test sets the routes of an org, counts the calls,
+//! reads the `authorization` metadata of each call, and makes IAM fail or hang. The fake applies the
+//! real `resolve` of IAM for the scope of the request. It serves `GetRouteCredential` for the vendor
+//! key test (SMA-995), with its own record of calls. It always answers the old `GetModelRoutes` with
+//! `UNIMPLEMENTED`, so a use of that call fails a test. SMA-995 adds `ListModelCredentials`, with
+//! its own scripted answer and record of calls. Later tasks extend it with the other `ModelService`
+//! calls and with more scripted behaviour.
 //!
 //! A test binary uses only part of the interface, so the dead-code lint is off for the whole file.
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use paigasus_proto::paigasus::iam::v1 as pb;
@@ -32,11 +35,22 @@ pub fn project_prn(org: Uuid, project: Uuid) -> String {
     format!("prn:pgs:iam::{}:project/{}", org.hyphenated(), project.hyphenated())
 }
 
-/// One call that reached `GetModelRoutes`.
+/// One call that reached `GetScopeModelRoutes`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoutesCall {
-    /// The `org_prn` of the request.
-    pub org_prn: String,
+    /// The `scope_prn` of the request.
+    pub scope_prn: String,
+    /// The `authorization` metadata of the request, if any.
+    pub authorization: Option<String>,
+}
+
+/// One call that reached `GetRouteCredential`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CredentialReadCall {
+    /// The `scope_prn` of the request.
+    pub scope_prn: String,
+    /// The `credential_id` of the request.
+    pub credential_id: String,
     /// The `authorization` metadata of the request, if any.
     pub authorization: Option<String>,
 }
@@ -52,10 +66,10 @@ pub struct ListCredentialsCall {
     pub correlation_id: Option<String>,
 }
 
-/// How the fake answers `GetModelRoutes`.
+/// How the fake answers `GetScopeModelRoutes` and `GetRouteCredential`.
 #[derive(Clone, Debug)]
 enum Behavior {
-    /// The routes set for the org, or an empty answer.
+    /// The routes of the scope, or an empty answer for an org with no routes.
     Serve,
     /// Every call fails with this status.
     Fail(Status),
@@ -64,11 +78,17 @@ enum Behavior {
 }
 
 struct State {
-    routes: Mutex<HashMap<String, pb::GetModelRoutesResponse>>,
+    routes: Mutex<HashMap<Uuid, RoutesBuilder>>,
+    /// Answers that a test wrote by hand, by scope PRN. They go before `routes`.
+    answers: Mutex<HashMap<String, pb::GetScopeModelRoutesResponse>>,
     /// Every sealed blob that `set_routes` stored, so that a log check can search for each one.
     blobs: Mutex<Vec<Vec<u8>>>,
     behavior: Mutex<Behavior>,
     calls: Mutex<Vec<RoutesCall>>,
+    /// Answers of `GetRouteCredential` that a test wrote by hand, by scope PRN. They go before
+    /// `routes`.
+    credential_answers: Mutex<HashMap<String, pb::GetRouteCredentialResponse>>,
+    credential_reads: Mutex<Vec<CredentialReadCall>>,
     /// The answer of `ListModelCredentials`: the rows, or the status that every call fails with.
     credentials: Mutex<Result<Vec<pb::ModelCredential>, Status>>,
     credential_calls: Mutex<Vec<ListCredentialsCall>>,
@@ -83,18 +103,54 @@ fn unimplemented<T>() -> Result<Response<T>, Status> {
 
 #[tonic::async_trait]
 impl ModelService for Fake {
-    async fn get_model_routes(&self, request: Request<pb::GetModelRoutesRequest>) -> Result<Response<pb::GetModelRoutesResponse>, Status> {
+    async fn get_model_routes(&self, _: Request<pb::GetModelRoutesRequest>) -> Result<Response<pb::GetModelRoutesResponse>, Status> {
+        unimplemented()
+    }
+
+    async fn get_route_credential(&self, request: Request<pb::GetRouteCredentialRequest>) -> Result<Response<pb::GetRouteCredentialResponse>, Status> {
         let authorization = request.metadata().get("authorization").and_then(|v| v.to_str().ok()).map(str::to_owned);
-        let org_prn = request.into_inner().org_prn;
-        self.0.calls.lock().unwrap().push(RoutesCall {
-            org_prn: org_prn.clone(),
+        let pb::GetRouteCredentialRequest { scope_prn, credential_id } = request.into_inner();
+        self.0.credential_reads.lock().unwrap().push(CredentialReadCall {
+            scope_prn: scope_prn.clone(),
+            credential_id: credential_id.clone(),
             authorization,
         });
         let behavior = self.0.behavior.lock().unwrap().clone();
         match behavior {
             Behavior::Fail(status) => Err(status),
             Behavior::Hang => std::future::pending().await,
-            Behavior::Serve => Ok(Response::new(self.0.routes.lock().unwrap().get(&org_prn).cloned().unwrap_or_default())),
+            Behavior::Serve => {
+                if let Some(answer) = self.0.credential_answers.lock().unwrap().get(&scope_prn) {
+                    return Ok(Response::new(answer.clone()));
+                }
+                let key = caller_scope_of(&scope_prn).ok_or_else(|| Status::invalid_argument("scope_prn"))?;
+                let id = Uuid::parse_str(&credential_id).map_err(|_| Status::invalid_argument("credential_id"))?;
+                let routes = self.0.routes.lock().unwrap();
+                let found = routes.get(&key.org).and_then(|r| r.stored(key.caller, id));
+                found.map(Response::new).ok_or_else(|| Status::not_found("model-credential-not-found"))
+            }
+        }
+    }
+
+    async fn get_scope_model_routes(&self, request: Request<pb::GetScopeModelRoutesRequest>) -> Result<Response<pb::GetScopeModelRoutesResponse>, Status> {
+        let authorization = request.metadata().get("authorization").and_then(|v| v.to_str().ok()).map(str::to_owned);
+        let scope_prn = request.into_inner().scope_prn;
+        self.0.calls.lock().unwrap().push(RoutesCall {
+            scope_prn: scope_prn.clone(),
+            authorization,
+        });
+        let behavior = self.0.behavior.lock().unwrap().clone();
+        match behavior {
+            Behavior::Fail(status) => Err(status),
+            Behavior::Hang => std::future::pending().await,
+            Behavior::Serve => {
+                if let Some(answer) = self.0.answers.lock().unwrap().get(&scope_prn) {
+                    return Ok(Response::new(answer.clone()));
+                }
+                let key = caller_scope_of(&scope_prn).ok_or_else(|| Status::invalid_argument("scope_prn"))?;
+                let routes = self.0.routes.lock().unwrap();
+                Ok(Response::new(routes.get(&key.org).map(|r| r.answer(key.caller)).unwrap_or_default()))
+            }
         }
     }
 
@@ -153,9 +209,12 @@ impl FakeModelIam {
         let addr = listener.local_addr().expect("addr");
         let state = Arc::new(State {
             routes: Mutex::default(),
+            answers: Mutex::default(),
             blobs: Mutex::default(),
             behavior: Mutex::new(Behavior::Serve),
             calls: Mutex::default(),
+            credential_answers: Mutex::default(),
+            credential_reads: Mutex::default(),
             credentials: Mutex::new(Ok(Vec::new())),
             credential_calls: Mutex::default(),
         });
@@ -175,15 +234,15 @@ impl FakeModelIam {
         Endpoint::from_shared(format!("http://{}", self.addr)).expect("uri").connect_lazy()
     }
 
-    /// Set the answer of `GetModelRoutes` for `org`. An org with no routes gets an empty answer.
-    pub fn set_routes(&self, org: Uuid, routes: pb::GetModelRoutesResponse) {
-        let mut blobs = self.state.blobs.lock().unwrap();
-        for c in &routes.credentials {
-            if let Some(pb::route_credential::Source::Sealed(s)) = &c.source {
-                blobs.push(s.blob.to_vec());
-            }
-        }
-        self.state.routes.lock().unwrap().insert(org_prn(org), routes);
+    /// Set the records of `org`. An org with no records gets an empty answer.
+    pub fn set_routes(&self, org: Uuid, routes: RoutesBuilder) {
+        self.state.blobs.lock().unwrap().extend(routes.blobs.values().cloned());
+        self.state.routes.lock().unwrap().insert(org, routes);
+    }
+
+    /// Answer the scope `scope_prn` with `answer` as it is, also when IAM could not send it.
+    pub fn set_answer(&self, scope_prn: String, answer: pb::GetScopeModelRoutesResponse) {
+        self.state.answers.lock().unwrap().insert(scope_prn, answer);
     }
 
     /// Every sealed blob that [`FakeModelIam::set_routes`] stored so far.
@@ -191,17 +250,17 @@ impl FakeModelIam {
         self.state.blobs.lock().unwrap().clone()
     }
 
-    /// Make every later `GetModelRoutes` call fail with `status`.
+    /// Make every later `GetScopeModelRoutes` and `GetRouteCredential` call fail with `status`.
     pub fn fail_with(&self, status: Status) {
         *self.state.behavior.lock().unwrap() = Behavior::Fail(status);
     }
 
-    /// Make every later `GetModelRoutes` call wait for ever.
+    /// Make every later `GetScopeModelRoutes` and `GetRouteCredential` call wait for ever.
     pub fn hang(&self) {
         *self.state.behavior.lock().unwrap() = Behavior::Hang;
     }
 
-    /// Serve the routes again after `fail_with` or `hang`.
+    /// Serve both calls again after `fail_with` or `hang`.
     pub fn serve(&self) {
         *self.state.behavior.lock().unwrap() = Behavior::Serve;
     }
@@ -216,12 +275,23 @@ impl FakeModelIam {
         self.state.credential_calls.lock().unwrap().clone()
     }
 
-    /// The `GetModelRoutes` calls so far, oldest first.
+    /// Answer `GetRouteCredential` of the scope `scope_prn` with `answer` as it is, also when IAM
+    /// could not send it.
+    pub fn set_credential_answer(&self, scope_prn: String, answer: pb::GetRouteCredentialResponse) {
+        self.state.credential_answers.lock().unwrap().insert(scope_prn, answer);
+    }
+
+    /// The `GetRouteCredential` calls so far, oldest first.
+    pub fn credential_reads(&self) -> Vec<CredentialReadCall> {
+        self.state.credential_reads.lock().unwrap().clone()
+    }
+
+    /// The `GetScopeModelRoutes` calls so far, oldest first.
     pub fn calls(&self) -> Vec<RoutesCall> {
         self.state.calls.lock().unwrap().clone()
     }
 
-    /// The number of `GetModelRoutes` calls so far.
+    /// The number of `GetScopeModelRoutes` calls so far.
     pub fn call_count(&self) -> usize {
         self.state.calls.lock().unwrap().len()
     }
@@ -232,8 +302,10 @@ impl FakeModelIam {
 use async_trait::async_trait;
 use paigasus_gateway::application::model_routes::{ModelRouteCache, ModelRouteSettings, NoopObserver, ResolveError, ResolvedRoute, SecretResolver, UpstreamKey};
 use paigasus_gateway::domain::limits::SystemClock;
-use paigasus_gateway::domain::model_routes::{ModelRouteSource, OrgRoutes, SealedSecret, SourceError};
-use paigasus_iam_core::model_registry::{ModelProvider, OwnerScope, Prices, RecordState, RouteCredential, RouteModel, RouteSet};
+use paigasus_gateway::domain::model_routes::{ModelRouteSource, ScopeKey, ScopeRoutes, SealedSecret, SourceError, caller_scope_of};
+use paigasus_iam_core::model_registry::{
+    ApiSupport, CallerScope, Decimal, Grantee, ModelProvider, OwnerScope, Prices, RecordState, RouteCredential, RouteGrant, RouteModel, RouteSet, api_support_to_wire, resolve,
+};
 
 /// The OpenAI-family model names that the proxy tests send. Each name is also its vendor id, so
 /// the body that reaches the mock upstream is the body that the test sent.
@@ -293,6 +365,7 @@ impl StaticRoutes {
                     max_output_tokens: 4096,
                     context_window_tokens: 200_000,
                     prices: Prices::default(),
+                    api_support: None,
                     created_at: chrono::DateTime::UNIX_EPOCH,
                 });
             };
@@ -318,14 +391,33 @@ impl StaticRoutes {
     }
 }
 
+/// What IAM answers for `caller`: the real `resolve` of `set`, and the blob of each active
+/// credential that the answer uses.
+pub fn scope_routes(set: &RouteSet, sealed: &HashMap<Uuid, SealedSecret>, caller: CallerScope) -> ScopeRoutes {
+    let mut out = ScopeRoutes::default();
+    for (name, r) in resolve(set, caller) {
+        if r.credential.state == RecordState::Active
+            && let Some(blob) = sealed.get(&r.credential.id)
+        {
+            out.sealed.insert(r.credential.id, blob.clone());
+        }
+        let route = ResolvedRoute {
+            model: r.model.clone(),
+            credential: Arc::new(r.credential.clone()),
+        };
+        out.models.insert(name.to_owned(), route);
+    }
+    out
+}
+
 #[async_trait]
 impl ModelRouteSource for StaticRoutes {
-    async fn routes(&self, org: Uuid) -> Result<OrgRoutes, SourceError> {
-        let set = self.set(org);
+    async fn routes(&self, key: ScopeKey) -> Result<ScopeRoutes, SourceError> {
+        let set = self.set(key.org);
         // A placeholder blob for each credential: the fake resolver does not open it, and a real
         // resolver fails to open it (`format`). A log check can search for it.
         let sealed = set.credentials.iter().map(|c| (c.id, SealedSecret::new(TEST_BLOB.to_vec()))).collect();
-        Ok(OrgRoutes { set, sealed })
+        Ok(scope_routes(&set, &sealed, key.caller))
     }
 }
 
@@ -339,13 +431,13 @@ pub struct FixedKey {
 
 #[async_trait]
 impl SecretResolver for FixedKey {
-    async fn resolve(&self, _org: Uuid, _route: &ResolvedRoute, _sealed: Option<&SealedSecret>) -> Result<UpstreamKey, ResolveError> {
+    async fn resolve(&self, _key: ScopeKey, _route: &ResolvedRoute, _sealed: Option<&SealedSecret>) -> Result<UpstreamKey, ResolveError> {
         match &self.key {
             Some(k) => Ok(UpstreamKey::new(zeroize::Zeroizing::new(k.clone()))),
             None => Err(ResolveError::Missing),
         }
     }
-    fn retain(&self, _org: Uuid, _routes: &OrgRoutes) {}
+    fn retain(&self, _key: ScopeKey, _routes: &ScopeRoutes) {}
 }
 
 /// The route cache over `routes`.
@@ -359,10 +451,10 @@ pub struct OrgKeys(pub HashMap<Uuid, String>);
 
 #[async_trait]
 impl SecretResolver for OrgKeys {
-    async fn resolve(&self, org: Uuid, _route: &ResolvedRoute, _sealed: Option<&SealedSecret>) -> Result<UpstreamKey, ResolveError> {
-        self.0.get(&org).map(|k| UpstreamKey::new(zeroize::Zeroizing::new(k.clone()))).ok_or(ResolveError::Missing)
+    async fn resolve(&self, key: ScopeKey, _route: &ResolvedRoute, _sealed: Option<&SealedSecret>) -> Result<UpstreamKey, ResolveError> {
+        self.0.get(&key.org).map(|k| UpstreamKey::new(zeroize::Zeroizing::new(k.clone()))).ok_or(ResolveError::Missing)
     }
-    fn retain(&self, _org: Uuid, _routes: &OrgRoutes) {}
+    fn retain(&self, _key: ScopeKey, _routes: &ScopeRoutes) {}
 }
 
 /// The routes of [`StaticRoutes`], with the base URL of each credential set for each org. An org
@@ -374,24 +466,20 @@ pub struct OrgBaseUrls {
 
 #[async_trait]
 impl ModelRouteSource for OrgBaseUrls {
-    async fn routes(&self, org: Uuid) -> Result<OrgRoutes, SourceError> {
-        let Some(base) = self.base_urls.get(&org) else {
-            return Ok(OrgRoutes {
-                set: RouteSet {
-                    org,
-                    credentials: Vec::new(),
-                    models: Vec::new(),
-                    grants: Vec::new(),
-                    project_teams: HashMap::new(),
-                },
-                sealed: HashMap::new(),
-            });
+    async fn routes(&self, key: ScopeKey) -> Result<ScopeRoutes, SourceError> {
+        let Some(base) = self.base_urls.get(&key.org) else {
+            return Ok(ScopeRoutes::default());
         };
-        let mut r = self.routes.routes(org).await?;
-        for c in &mut r.set.credentials {
-            c.base_url = Some(base.clone());
-        }
+        let mut r = self.routes.routes(key).await?;
+        set_base_urls(&mut r, base);
         Ok(r)
+    }
+}
+
+/// Point every credential of `routes` at `base_url`.
+pub fn set_base_urls(routes: &mut ScopeRoutes, base_url: &str) {
+    for route in routes.models.values_mut() {
+        Arc::make_mut(&mut route.credential).base_url = Some(base_url.to_owned());
     }
 }
 
@@ -415,6 +503,30 @@ impl StaticRoutes {
 /// The `model_routes` field of a test `AppState`: [`StaticRoutes::for_tests`], for any org.
 pub fn test_routes() -> Option<Arc<ModelRouteCache>> {
     Some(route_cache(StaticRoutes::for_tests()))
+}
+
+/// [`StaticRoutes::for_tests`], with `0` stored as the supported OpenAI API of each model.
+struct ApiSupportRoutes(ApiSupport);
+
+#[async_trait]
+impl ModelRouteSource for ApiSupportRoutes {
+    async fn routes(&self, key: ScopeKey) -> Result<ScopeRoutes, SourceError> {
+        let mut r = StaticRoutes::for_tests().routes(key).await?;
+        for route in r.models.values_mut() {
+            route.model.api_support = Some(self.0);
+        }
+        Ok(r)
+    }
+}
+
+/// As [`test_routes`], with `value` stored as the supported OpenAI API of each model.
+pub fn test_routes_with_api_support(value: ApiSupport) -> Option<Arc<ModelRouteCache>> {
+    Some(ModelRouteCache::new(
+        Arc::new(ApiSupportRoutes(value)),
+        ModelRouteSettings::default(),
+        Arc::new(SystemClock),
+        Arc::new(NoopObserver),
+    ))
 }
 
 /// The `secrets` field of a test `AppState`: the vendor key `key` for every route.
@@ -520,11 +632,12 @@ pub fn seal_for(fields: &SealFields<'_>, secret: &str) -> Vec<u8> {
     seal_to(TEST_PUBLIC_KEY, fields, secret)
 }
 
-/// Builds the `GetModelRoutes` answer of one org, with a sealed blob for each credential.
+/// The records of one org as IAM holds them, with a sealed blob for each credential that has one.
 #[derive(Clone, Debug)]
 pub struct RoutesBuilder {
     pub org: Uuid,
-    pub response: pb::GetModelRoutesResponse,
+    pub set: RouteSet,
+    pub blobs: HashMap<Uuid, Vec<u8>>,
     next: u128,
 }
 
@@ -540,7 +653,14 @@ impl RoutesBuilder {
     pub fn new(org: Uuid) -> Self {
         Self {
             org,
-            response: pb::GetModelRoutesResponse::default(),
+            set: RouteSet {
+                org,
+                credentials: Vec::new(),
+                models: Vec::new(),
+                grants: Vec::new(),
+                project_teams: HashMap::new(),
+            },
+            blobs: HashMap::new(),
             next: 1,
         }
     }
@@ -578,74 +698,137 @@ impl RoutesBuilder {
 
     /// Add or replace the credential `id` with any blob (or none).
     pub fn credential_raw(&mut self, id: Uuid, owner: OwnerScope, provider: ModelProvider, base_url: Option<&str>, generation: i64, blob: Option<Vec<u8>>) {
-        self.response.credentials.retain(|c| c.id != id.to_string());
-        self.response.credentials.push(pb::RouteCredential {
-            id: id.to_string(),
-            scope_prn: scope_prn(self.org, owner),
-            provider: pb_provider(provider),
+        self.set.credentials.retain(|c| c.id != id);
+        self.set.credentials.push(RouteCredential {
+            id,
+            owner,
+            provider,
             base_url: base_url.map(str::to_owned),
-            state: pb::ModelState::Active as i32,
+            state: RecordState::Active,
             generation,
-            source: blob.map(|b| pb::route_credential::Source::Sealed(pb::SealedSource { blob: b.into() })),
         });
+        match blob {
+            Some(blob) => self.blobs.insert(id, blob),
+            None => self.blobs.remove(&id),
+        };
     }
 
     /// Replace the secret of the `openai` credential `id`, as IAM does: the generation goes up by
     /// one and the new blob binds it.
     pub fn replace_secret(&mut self, id: Uuid, secret: &str) {
-        let old = self.response.credentials.iter().find(|c| c.id == id.to_string()).cloned().expect("a known credential");
-        let owner = self.owner_of(&old.scope_prn);
+        let old = self.set.credentials.iter().find(|c| c.id == id).cloned().expect("a known credential");
         let generation = old.generation + 1;
-        let base_url = old.base_url.clone();
-        let blob = seal_for(&self.fields(id, owner, ModelProvider::OpenAi, base_url.as_deref(), generation), secret);
-        self.credential_raw(id, owner, ModelProvider::OpenAi, base_url.as_deref(), generation, Some(blob));
-    }
-
-    fn owner_of(&self, prn: &str) -> OwnerScope {
-        if prn == org_prn(self.org) {
-            return OwnerScope::Org;
-        }
-        let (kind, id) = prn.rsplit_once(':').and_then(|(_, r)| r.split_once('/')).expect("a tenancy PRN");
-        let id = Uuid::parse_str(id).expect("a UUID");
-        match kind {
-            "team" => OwnerScope::Team(id),
-            "project" => OwnerScope::Project(id),
-            _ => panic!("not a team or a project: {prn}"),
-        }
+        let base_url = old.base_url.as_deref();
+        let blob = seal_for(&self.fields(id, old.owner, ModelProvider::OpenAi, base_url, generation), secret);
+        self.credential_raw(id, old.owner, ModelProvider::OpenAi, base_url, generation, Some(blob));
     }
 
     /// An active model `name` of `owner` with the vendor id `vendor`, on the credential `credential`.
     pub fn model(&mut self, owner: OwnerScope, name: &str, vendor: &str, credential: Uuid) -> Uuid {
         let id = self.id();
-        self.response.models.push(pb::RouteModel {
-            id: id.to_string(),
-            scope_prn: scope_prn(self.org, owner),
+        self.set.models.push(RouteModel {
+            id,
+            owner,
             name: name.to_owned(),
             vendor_model: vendor.to_owned(),
-            credential_id: credential.to_string(),
-            prices: None,
-            created_at: Some(prost_types::Timestamp { seconds: 1_700_000_000, nanos: 0 }),
+            credential_id: credential,
+            state: RecordState::Active,
             max_output_tokens: 4096,
             context_window_tokens: 200_000,
-            state: pb::ModelState::Active as i32,
+            prices: Prices::default(),
+            api_support: None,
+            created_at: chrono::DateTime::from_timestamp(1_700_000_000, 0).expect("a fixed time"),
         });
         id
     }
 
+    /// Store `value` as the supported OpenAI API of the model `model`.
+    pub fn api_support(&mut self, model: Uuid, value: ApiSupport) {
+        let found = self.set.models.iter_mut().find(|m| m.id == model).expect("a known model");
+        found.api_support = Some(value);
+    }
+
     /// Grant the org model `model` to `grantee` (a team or a project PRN).
     pub fn grant(&mut self, model: Uuid, grantee_prn: String) {
-        self.response.grants.push(pb::ModelGrant {
-            model_id: model.to_string(),
-            grantee_prn,
-            created_at: None,
-        });
+        let grantee = match caller_scope_of(&grantee_prn).map(|k| k.caller) {
+            Some(CallerScope::Team(t)) => Grantee::Team(t),
+            Some(CallerScope::Project(p)) => Grantee::Project(p),
+            _ => panic!("not a team or a project: {grantee_prn}"),
+        };
+        self.set.grants.push(RouteGrant { model_id: model, grantee });
     }
 
     /// `project` is in `team`.
     pub fn parent(&mut self, project: Uuid, team: Uuid) {
-        self.response.project_parents.push(pb::ProjectParent {
-            project_id: project.to_string(),
-            team_id: team.to_string(),
-        });
+        self.set.project_teams.insert(project, team);
+    }
+
+    /// The `GetScopeModelRoutes` answer for `caller`, as IAM builds it.
+    pub fn answer(&self, caller: CallerScope) -> pb::GetScopeModelRoutesResponse {
+        let resolved = resolve(&self.set, caller);
+        let used: BTreeMap<Uuid, &RouteCredential> = resolved.values().map(|r| (r.credential.id, r.credential)).collect();
+        pb::GetScopeModelRoutesResponse {
+            models: resolved.values().map(|r| self.model_pb(r.model)).collect(),
+            credentials: used.values().map(|c| self.credential_pb(c)).collect(),
+        }
+    }
+
+    /// The `GetRouteCredential` answer for the scope of `caller`, as IAM builds it: the credential
+    /// `id` that the scope itself owns.
+    pub fn stored(&self, caller: CallerScope, id: Uuid) -> Option<pb::GetRouteCredentialResponse> {
+        let own = ScopeKey { org: self.org, caller }.owner();
+        let found = self.set.credentials.iter().find(|c| c.id == id && c.owner == own)?;
+        Some(pb::GetRouteCredentialResponse {
+            credential: Some(self.credential_pb(found)),
+        })
+    }
+
+    fn model_pb(&self, m: &RouteModel) -> pb::RouteModel {
+        pb::RouteModel {
+            id: m.id.to_string(),
+            scope_prn: scope_prn(self.org, m.owner),
+            name: m.name.clone(),
+            vendor_model: m.vendor_model.clone(),
+            credential_id: m.credential_id.to_string(),
+            prices: Some(prices_pb(&m.prices)),
+            created_at: Some(prost_types::Timestamp {
+                seconds: m.created_at.timestamp(),
+                nanos: 0,
+            }),
+            max_output_tokens: m.max_output_tokens,
+            context_window_tokens: m.context_window_tokens,
+            state: pb_state(m.state),
+            api_support: api_support_to_wire(m.api_support),
+        }
+    }
+
+    fn credential_pb(&self, c: &RouteCredential) -> pb::RouteCredential {
+        let blob = self.blobs.get(&c.id).filter(|_| c.state == RecordState::Active);
+        pb::RouteCredential {
+            id: c.id.to_string(),
+            scope_prn: scope_prn(self.org, c.owner),
+            provider: pb_provider(c.provider),
+            base_url: c.base_url.clone(),
+            state: pb_state(c.state),
+            generation: c.generation,
+            source: blob.map(|b| pb::route_credential::Source::Sealed(pb::SealedSource { blob: b.clone().into() })),
+        }
+    }
+}
+
+fn prices_pb(p: &Prices) -> pb::ModelPrices {
+    let text = |d: &Option<Decimal>| d.as_ref().map(|d| d.as_str().to_owned());
+    pb::ModelPrices {
+        input: text(&p.input),
+        output: text(&p.output),
+        cache_read: text(&p.cache_read),
+        cache_write: text(&p.cache_write),
+    }
+}
+
+fn pb_state(s: RecordState) -> i32 {
+    match s {
+        RecordState::Active => pb::ModelState::Active as i32,
+        RecordState::Disabled => pb::ModelState::Disabled as i32,
     }
 }

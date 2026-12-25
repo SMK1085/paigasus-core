@@ -875,21 +875,40 @@ async fn the_route_refusals_make_no_upstream_call() {
     assert_eq!(mock.request_count(), 0, "no refused call reaches the upstream");
 }
 
+/// SMA-1029: a model that supports only `/v1/responses` is refused on the chat route, before the
+/// upstream. The same model is served when it supports the chat route.
+#[tokio::test]
+async fn a_responses_only_model_is_refused_on_chat_with_no_upstream_call() {
+    use paigasus_iam_core::model_registry::ApiSupport;
+    use support::model_iam::{test_key, test_routes_with_api_support};
+
+    let mock = MockOpenAi::spawn_json(StatusCode::OK, "{}").await;
+    let url = mock.base_url.clone();
+    let app = app_byok(FakeIam::allowed(), url.clone(), test_routes_with_api_support(ApiSupport::Responses), test_key(REAL_KEY));
+    let (status, body) = post(app, NON_STREAM_BODY).await;
+    assert_eq!((status, body["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("model-api-unsupported")), "{body}");
+    assert_eq!(body["error"]["param"], "model");
+    assert_eq!(body["error"]["message"], "The model does not support this endpoint. It supports only /v1/responses.");
+    assert_eq!(mock.request_count(), 0, "the refused call does not reach the upstream");
+
+    let app = app_byok(FakeIam::allowed(), url, test_routes_with_api_support(ApiSupport::ChatCompletions), test_key(REAL_KEY));
+    assert_eq!(post(app, NON_STREAM_BODY).await.0, StatusCode::OK);
+    assert_eq!(mock.request_count(), 1);
+}
+
 /// A base URL that the address rules refuse (plain `http` to a public host, for an org with no
 /// private target) is 503 `model-credential-unavailable`, with no upstream call.
 #[tokio::test]
 async fn a_refused_base_url_is_model_credential_unavailable() {
-    use paigasus_gateway::domain::model_routes::{ModelRouteSource, OrgRoutes, SourceError};
-    use support::model_iam::{StaticRoutes, test_key};
+    use paigasus_gateway::domain::model_routes::{ModelRouteSource, ScopeKey, ScopeRoutes, SourceError};
+    use support::model_iam::{StaticRoutes, set_base_urls, test_key};
 
     struct HttpBase(StaticRoutes);
     #[async_trait::async_trait]
     impl ModelRouteSource for HttpBase {
-        async fn routes(&self, org: uuid::Uuid) -> Result<OrgRoutes, SourceError> {
-            let mut r = self.0.routes(org).await?;
-            for c in &mut r.set.credentials {
-                c.base_url = Some("http://api.example.com/v1".to_owned());
-            }
+        async fn routes(&self, key: ScopeKey) -> Result<ScopeRoutes, SourceError> {
+            let mut r = self.0.routes(key).await?;
+            set_base_urls(&mut r, "http://api.example.com/v1");
             Ok(r)
         }
     }

@@ -11,9 +11,9 @@ import { createMayI, organizationPrn, projectPrn, resetDiscoveryForTest, teamPrn
 import type { IamAction } from '@paigasus/console-core';
 import { denial, modelWorldHandlers, type FakeIamHandlers, type FakeIamMethod, type ModelWorldSeed } from '@paigasus/console-core/testing';
 import type { ServiceState } from '@paigasus/discovery/types';
-import { ModelProvider, ModelState, NodeStatus } from '@paigasus/sdk/iam/types';
+import { ModelApiSupport, ModelProvider, ModelState, NodeStatus } from '@paigasus/sdk/iam/types';
 import { PageError } from '../../app/_components/page-error';
-import { loadModels, type ModelsDeps } from '../../app/(console)/models/load';
+import { apiSupportName, loadModels, type ModelsDeps } from '../../app/(console)/models/load';
 import type { ModelScope, ModelsView } from '../../app/(console)/models/view';
 import { IDS, callsSince, clientsFor, installSession, scriptedMayI, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
 
@@ -199,9 +199,52 @@ describe('loadModels: the views', () => {
       contextWindowTokens: 200000,
       prices: { input: '3', output: '15', cacheRead: null, cacheWrite: null },
       grantCount: 2,
+      apiSupport: null,
     });
     expect(rows(view.available)[0]).toMatchObject({ name: 'claude-main', ownerLabel: 'own' });
     expect(view).toMatchObject({ canManage: true, canGrant: true, testable: true });
+  });
+
+  it('maps the supported API of an OpenAI model and null for Anthropic', async () => {
+    const stored = [
+      [ModelApiSupport.CHAT_COMPLETIONS, 'chat_completions'],
+      [ModelApiSupport.RESPONSES, 'responses'],
+      [ModelApiSupport.BOTH, 'both'],
+      [undefined, 'both'],
+    ] as const;
+    for (const [apiSupport, name] of stored) {
+      const seed: ModelWorldSeed = { ...SEED, models: SEED.models!.map((m) => (m.id === TEAM_MODEL && apiSupport !== undefined ? { ...m, apiSupport } : m)) };
+      env.iam.setHandlers(world({}, seed));
+      expect(rows(ok(await loadModels(deps(), TEAM_SCOPE)).models)[0]).toMatchObject({ id: TEAM_MODEL, apiSupport: name });
+    }
+
+    env.iam.setHandlers(world());
+    expect(rows(ok(await loadModels(deps(), ORG_SCOPE)).models).map((row) => row.apiSupport)).toEqual([null, null]);
+    for (const provider of ['anthropic', 'unknown', null] as const) expect(apiSupportName(ModelApiSupport.UNSPECIFIED, provider)).toBeNull();
+  });
+
+  it.each(['openai', 'openai-compatible', 'anthropic'] as const)('gives no name for a value that this build does not know, for %s', (provider) => {
+    expect(apiSupportName(99 as ModelApiSupport, provider)).toBeNull();
+  });
+
+  it('marks a row whose stored value this build does not know', async () => {
+    // The model world refuses such a value, so this test gives the list itself.
+    const listModels = () => ({
+      models: [{ id: TEAM_MODEL, scopePrn: TEAM, name: 'gpt-main', credentialId: TEAM_KEY, vendorModel: 'vendor-b', state: ModelState.ACTIVE, apiSupport: 99 as ModelApiSupport }],
+    });
+    env.iam.setHandlers(world({ 'models.listModels': listModels }));
+    expect(rows(ok(await loadModels(deps(), TEAM_SCOPE)).models)[0]).toMatchObject({ id: TEAM_MODEL, apiSupport: null, apiSupportUnknown: true });
+  });
+
+  it.each(['openai', 'openai-compatible'] as const)('reads UNSPECIFIED on an %s model as both', (provider) => {
+    expect(apiSupportName(ModelApiSupport.UNSPECIFIED, provider)).toBe('both');
+  });
+
+  it('shows both for an OpenAI model when IAM sends UNSPECIFIED, as an older IAM does', async () => {
+    // No `apiSupport` field: the wire gives UNSPECIFIED.
+    const listModels = () => ({ models: [{ id: TEAM_MODEL, scopePrn: TEAM, name: 'gpt-main', credentialId: TEAM_KEY, vendorModel: 'vendor-b', state: ModelState.ACTIVE }] });
+    env.iam.setHandlers(world({ 'models.listModels': listModels }));
+    expect(rows(ok(await loadModels(deps(), TEAM_SCOPE)).models)[0]).toMatchObject({ id: TEAM_MODEL, apiSupport: 'both' });
   });
 
   it('gives the granted models of a team with their owner and the reason', async () => {

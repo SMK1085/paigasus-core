@@ -29,8 +29,9 @@ calls `OperatorService` on it.
 
 The link **Create agent** is in the Agents section of the organization page. It needs the capability
 `agents.authoring`. The form offers the models, the tools and the permitted egress domains of the host.
-The models are the Anthropic models in IAM of the organization of the agent host. Another organization
-gets no model.
+The models are the models in IAM of the organization of the agent host, of the providers `anthropic`,
+`openai` and `openai_compatible`. A model that supports only the Responses API is not offered.
+Another organization gets no model.
 It offers the four timer tools (`schedule_follow_up`, `create_schedule`, `list_timers`, `cancel_timer`) only
 when the host has the capability `agents.timers`. An agent with `schedule_follow_up` or `create_schedule` must
 also have `list_timers` and `cancel_timer`.

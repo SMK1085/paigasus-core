@@ -17,6 +17,7 @@ use axum::Json;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, SecondsFormat, Utc};
+use paigasus_iam_core::model_registry::ApiSupport;
 use paigasus_observability::Retryable;
 use paigasus_observability::correlation::RETRYABLE_HEADER;
 use serde::Serialize;
@@ -290,8 +291,8 @@ pub enum GatewayError {
     /// SMA-986: the key scope cannot call a model (a root key, or a PRN of another service) → 403.
     /// Not retryable.
     ModelScopeInvalid,
-    /// SMA-986: the gateway could not read the model routes of the org, and no entry is young
-    /// enough to serve → 503. Retryable.
+    /// SMA-986: the gateway could not read the model routes of the caller scope, and no entry is
+    /// young enough to serve → 503. Retryable.
     ModelRegistryUnavailable,
     /// SMA-986: the caller has no active model with this name → 404. The message names the model,
     /// never the list. Not retryable.
@@ -300,6 +301,9 @@ pub enum GatewayError {
     ModelProtocolMismatch,
     /// SMA-986: the vendor key of the model is disabled → 403. Not retryable.
     ModelCredentialDisabled,
+    /// SMA-1029: the model does not support this OpenAI route → 400. `supported` is the value of
+    /// the model, so the message can name the route that it serves. Not retryable.
+    ModelApiUnsupported { supported: ApiSupport },
     /// SMA-986: the gateway cannot use the vendor key of the model (no secret, a blob that does not
     /// open, or a base URL that the address rules refuse) → 503. `Unknown`: the cause can be a key
     /// rotation in progress or a configuration fault.
@@ -610,6 +614,18 @@ impl GatewayError {
                 Some("model"),
                 "The model does not support the protocol of this endpoint.",
             ),
+            GatewayError::ModelApiUnsupported { supported } => (
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                Some("model-api-unsupported"),
+                Some("model"),
+                match supported {
+                    ApiSupport::ChatCompletions => "The model does not support this endpoint. It supports only /v1/chat/completions.",
+                    ApiSupport::Responses => "The model does not support this endpoint. It supports only /v1/responses.",
+                    // A model that supports both routes is never refused.
+                    ApiSupport::Both => "The model does not support this endpoint.",
+                },
+            ),
             GatewayError::ModelCredentialDisabled => (
                 StatusCode::FORBIDDEN,
                 "invalid_request_error",
@@ -724,6 +740,7 @@ impl GatewayError {
             | Self::ModelScopeInvalid
             | Self::ModelNotConfigured { .. }
             | Self::ModelProtocolMismatch
+            | Self::ModelApiUnsupported { .. }
             | Self::ModelCredentialDisabled
             | Self::CredentialTestNotFound
             | Self::CredentialTestCallerUnsupported
@@ -1108,7 +1125,7 @@ mod tests {
                 | GatewayError::ToolInterceptionMalformedResponse
                 | GatewayError::McpUpstreamUnavailable
                 | GatewayError::ModelCredentialUnavailable => Retryable::Unknown,
-                GatewayError::BudgetExhausted { .. } | GatewayError::UpstreamResponseTooLarge => Retryable::No,
+                GatewayError::BudgetExhausted { .. } | GatewayError::UpstreamResponseTooLarge | GatewayError::ModelApiUnsupported { .. } => Retryable::No,
                 _ => Retryable::No,
             };
             assert_eq!(err.retryable(), want, "{err:?}");
@@ -1175,6 +1192,20 @@ mod tests {
         assert_eq!(GatewayError::ModelRegistryUnavailable.retryable(), paigasus_observability::Retryable::Yes);
         assert_eq!(GatewayError::ModelCredentialUnavailable.retryable(), paigasus_observability::Retryable::Unknown);
         assert_eq!(GatewayError::ModelScopeInvalid.retryable(), paigasus_observability::Retryable::No);
+
+        // SMA-1029: the message names the route that the model supports.
+        for (supported, route) in [(ApiSupport::ChatCompletions, "/v1/chat/completions"), (ApiSupport::Responses, "/v1/responses")] {
+            let err = GatewayError::ModelApiUnsupported { supported };
+            assert_eq!(err.retryable(), paigasus_observability::Retryable::No);
+            let resp = err.into_response();
+            assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+            let body = body_json(resp).await;
+            let code = body["error"]["code"].as_str().unwrap();
+            assert_eq!(ErrorReason::from_wire_reason(code), Some(ErrorReason::ModelApiUnsupported), "{err:?} emits {code:?}");
+            assert_eq!(body["error"]["type"], "invalid_request_error");
+            assert_eq!(body["error"]["param"], "model");
+            assert_eq!(body["error"]["message"], format!("The model does not support this endpoint. It supports only {route}."));
+        }
     }
 
     #[tokio::test]

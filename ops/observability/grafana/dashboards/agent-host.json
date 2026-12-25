@@ -491,6 +491,39 @@
       ]
     },
     {
+      "id": 33,
+      "type": "stat",
+      "title": "Models paused by host fault",
+      "description": "agent_host_worker_models_paused",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 50
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "max(agent_host_worker_models_paused)",
+          "legendFormat": "models"
+        }
+      ]
+    },
+    {
       "id": 16,
       "type": "row",
       "title": "Timers",

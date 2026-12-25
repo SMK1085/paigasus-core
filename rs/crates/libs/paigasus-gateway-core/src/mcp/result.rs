@@ -28,12 +28,22 @@ fn push_str(out: &mut Vec<String>, v: &Value, key: &str) {
 /// Every text of a `tools/call` result: `content` items, then `structuredContent` as compact JSON.
 #[must_use]
 pub fn scan_result(result: &Value) -> ResultScan {
+    scan_with(result, &[])
+}
+
+/// `scan_result` for an MCP 2026-07-28 result, where `resultType` is also a known member.
+#[must_use]
+pub fn scan_modern_result(result: &Value) -> ResultScan {
+    scan_with(result, &["resultType"])
+}
+
+fn scan_with(result: &Value, also_known: &[&str]) -> ResultScan {
     let mut scan = ResultScan::default();
     let Some(members) = result.as_object() else {
         scan.unscanned = true;
         return scan;
     };
-    if members.keys().any(|k| !RESULT_MEMBERS.contains(&k.as_str())) {
+    if members.keys().any(|k| !RESULT_MEMBERS.contains(&k.as_str()) && !also_known.contains(&k.as_str())) {
         scan.unscanned = true;
     }
     match members.get("content") {

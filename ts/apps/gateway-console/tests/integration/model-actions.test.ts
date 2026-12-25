@@ -6,7 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { organizationPrn } from '@paigasus/console-core';
 import { modelWorldHandlers } from '@paigasus/console-core/testing';
 import { ErrorReason } from '@paigasus/sdk/errors/types';
-import { ModelProvider } from '@paigasus/sdk/iam/types';
+import { ModelApiSupport, ModelProvider } from '@paigasus/sdk/iam/types';
 import { addModelAction, deleteModelAction, editModelAction, setModelStateAction } from '../../app/(console)/models/actions';
 import { revalidatedPaths } from '../support/next-cache';
 import { IDS, clientsFor, installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
@@ -66,6 +66,16 @@ describe('the model actions', () => {
     const result = await action(null, form({ ...MODEL, modelId: KEY, maxOutputTokens: '64,000' }));
     expect(result).toMatchObject({ ok: false, error: { reason: ErrorReason.MODEL_FIELD_INVALID, metadata: { field: 'max_output_tokens' } } });
     expect(revalidatedPaths).toEqual([]);
+  });
+
+  it('passes apiSupport through the action', async () => {
+    env.iam.setHandlers(modelWorldHandlers({ credentials: [{ id: KEY, scopePrn: ORG, name: 'main', provider: ModelProvider.OPENAI }] }));
+    await installSession();
+    const stored = async () => (await clientsFor(env.iam).models.listModels({ scopePrn: ORG })).models[0]!;
+    expect(await addModelAction(null, form({ ...MODEL, apiSupport: 'chat_completions' }))).toEqual({ ok: true, replacedExisting: false });
+    expect((await stored()).apiSupport).toBe(ModelApiSupport.CHAT_COMPLETIONS);
+    expect(await editModelAction(null, form({ ...MODEL, modelId: (await stored()).id, apiSupport: 'responses' }))).toEqual({ ok: true, replacedExisting: false });
+    expect((await stored()).apiSupport).toBe(ModelApiSupport.RESPONSES);
   });
 
   it('refuses an edit, state and delete form with no id', async () => {

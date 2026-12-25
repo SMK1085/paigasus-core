@@ -6,16 +6,16 @@
 //! No label carries a server label, a tool name, an org or a principal.
 
 use metrics::{counter, gauge};
-use paigasus_gateway_core::mcp::Class;
+use paigasus_gateway_core::mcp::{Class, Era};
 use paigasus_observability::names;
 
-use super::proxy::MALFORMED;
+use super::proxy::{LEGACY_UPSTREAM, MALFORMED};
 
 /// The `direction` label values of `gateway_mcp_messages_total`.
 pub(crate) const DIRECTIONS: [&str; 2] = ["to_server", "to_client"];
 /// The `outcome` label values of `gateway_mcp_messages_total`. `upstream_unavailable` counts a
-/// `tools/call` that the gateway answered with `mcp-upstream-unavailable` (HTTP 502 or a JSON-RPC error).
-pub(crate) const MESSAGE_OUTCOMES: [&str; 7] = ["forwarded", "dropped", "answered", "refused", "rewritten", "accepted", "upstream_unavailable"];
+/// `tools/call` that the gateway answered with `mcp-upstream-unavailable` (HTTP 502 or a JSON-RPC error). `legacy_upstream` counts the legacy answer to a modern request.
+pub(crate) const MESSAGE_OUTCOMES: [&str; 8] = ["forwarded", "dropped", "answered", "refused", "rewritten", "accepted", "upstream_unavailable", LEGACY_UPSTREAM];
 /// The `reason` label values of `gateway_mcp_upstream_refusals_total`.
 const REFUSAL_REASONS: [&str; 4] = ["address", "redirect", "cap", "status"];
 /// The `mode` label values of `gateway_mcp_tools_hidden_total` (`TenantMode::as_str`).
@@ -27,10 +27,12 @@ const EXPORT_OUTCOMES: [&str; 5] = ["ok", "unauthorized", "limit", "unavailable"
 
 /// Set every series of the MCP counters and the open-streams gauge to 0. Call it once, with the MCP routes on.
 pub fn prime_mcp_metrics() {
-    for direction in DIRECTIONS {
-        for class in Class::ALL.iter().map(Class::as_str).chain([MALFORMED]) {
-            for outcome in MESSAGE_OUTCOMES {
-                counter!(names::GATEWAY_MCP_MESSAGES_TOTAL, "direction" => direction, "class" => class, "outcome" => outcome).absolute(0);
+    for era in Era::ALL.iter().map(Era::as_str) {
+        for direction in DIRECTIONS {
+            for class in Class::ALL.iter().map(Class::as_str).chain([MALFORMED]) {
+                for outcome in MESSAGE_OUTCOMES {
+                    counter!(names::GATEWAY_MCP_MESSAGES_TOTAL, "era" => era, "direction" => direction, "class" => class, "outcome" => outcome).absolute(0);
+                }
             }
         }
     }
@@ -52,6 +54,9 @@ pub fn prime_mcp_metrics() {
 mod tests {
     use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 
+    use paigasus_gateway_core::mcp::Direction;
+
+    use super::super::proxy::count;
     use super::*;
 
     /// One snapshot series: the name, the labels and the value.
@@ -85,14 +90,13 @@ mod tests {
     #[test]
     fn prime_mcp_metrics_sets_every_series_to_zero() {
         let series = primed();
-        for direction in DIRECTIONS {
-            for class in Class::ALL.iter().map(Class::as_str).chain([MALFORMED]) {
-                for outcome in MESSAGE_OUTCOMES {
-                    assert_eq!(
-                        counter_at(&series, names::GATEWAY_MCP_MESSAGES_TOTAL, &[("direction", direction), ("class", class), ("outcome", outcome)]),
-                        Some(0),
-                        "{direction}/{class}/{outcome}"
-                    );
+        for era in Era::ALL.iter().map(Era::as_str) {
+            for direction in DIRECTIONS {
+                for class in Class::ALL.iter().map(Class::as_str).chain([MALFORMED]) {
+                    for outcome in MESSAGE_OUTCOMES {
+                        let labels = [("era", era), ("direction", direction), ("class", class), ("outcome", outcome)];
+                        assert_eq!(counter_at(&series, names::GATEWAY_MCP_MESSAGES_TOTAL, &labels), Some(0), "{era}/{direction}/{class}/{outcome}");
+                    }
                 }
             }
         }
@@ -116,16 +120,40 @@ mod tests {
             _ => None,
         });
         assert_eq!(gauge, Some(0.0));
-        // 2 directions x 14 classes x 7 outcomes, 4 reasons, 6 hidden pairs, 5 exports and 1 gauge.
-        assert_eq!(series.len(), 2 * 14 * 7 + 4 + 6 + 5 + 1);
+        // 2 eras x 2 directions x 17 classes x 8 outcomes, 4 reasons, 6 hidden pairs, 5 exports and 1 gauge.
+        assert_eq!(series.len(), 2 * 2 * 17 * 8 + 4 + 6 + 5 + 1);
     }
 
     /// The label values that the code emits are all in the primer: a value that the primer lacks would
     /// start at 1 and `increase()` would miss its first sample.
     #[test]
     fn the_primer_covers_the_emitted_outcomes() {
-        for outcome in ["forwarded", "dropped", "answered", "refused", "rewritten", "accepted", "upstream_unavailable"] {
+        for outcome in ["forwarded", "dropped", "answered", "refused", "rewritten", "accepted", "upstream_unavailable", "legacy_upstream"] {
             assert!(MESSAGE_OUTCOMES.contains(&outcome), "{outcome}");
+        }
+    }
+
+    /// `count` writes the same label set as the primer, with the era of the caller: it adds to a
+    /// primed series and starts no new one.
+    #[test]
+    fn count_adds_to_a_primed_series_of_its_era() {
+        for era in Era::ALL {
+            let recorder = DebuggingRecorder::new();
+            let snapshotter = recorder.snapshotter();
+            metrics::with_local_recorder(&recorder, || {
+                prime_mcp_metrics();
+                count(era, Direction::ToClient, Class::ToolsCall.as_str(), "forwarded");
+            });
+            let added: Vec<_> = snapshotter
+                .snapshot()
+                .into_vec()
+                .into_iter()
+                .filter(|(key, _, _, v)| key.key().name() == names::GATEWAY_MCP_MESSAGES_TOTAL && matches!(v, DebugValue::Counter(n) if *n > 0))
+                .map(|(key, _, _, _)| key.key().labels().map(|l| (l.key().to_owned(), l.value().to_owned())).collect::<Vec<_>>())
+                .collect();
+            let want = [("era", era.as_str()), ("direction", "to_client"), ("class", "tools_call"), ("outcome", "forwarded")];
+            let want: Vec<_> = want.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+            assert_eq!(added, [want], "{era:?}");
         }
     }
 }

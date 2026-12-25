@@ -337,6 +337,9 @@
 #                                # and "sealed" is the only valid value today.
 
 # [models]
+# The limits bound the answer of GetScopeModelRoutes. A project caller reads at most three owner
+# scopes. At the ceilings, the largest answer is 41142000 bytes. At the defaults, it is about 2 MB.
+# The gateway decodes at most 64 MiB.
 # max_model_credentials = 50     # default shown; the most vendor keys of one org, team or project.
 #                                # 1 to 1000 (env IAM_MODELS__MAX_MODEL_CREDENTIALS).
 # max_models = 200               # default shown; the most models of one org, team or project.

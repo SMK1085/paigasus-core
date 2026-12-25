@@ -22,7 +22,7 @@ use paigasus_gateway::application::credential_test::CredentialTest;
 use paigasus_gateway::application::model_routes::{ModelRouteCache, ModelRouteObserver, ModelRouteSettings, SealedResolver, SecretResolver};
 use paigasus_gateway::config::{OpenAiConfig, PrivateTarget};
 use paigasus_gateway::domain::limits::SystemClock;
-use paigasus_gateway::domain::model_routes::ModelRouteSource;
+use paigasus_gateway::domain::model_routes::{CredentialSource, ModelRouteSource};
 use paigasus_gateway::runtime;
 use paigasus_iam_core::model_registry::{OwnerScope, RecordState};
 use paigasus_logging::test_support::capture_logs;
@@ -152,7 +152,9 @@ impl Gateway {
         std::fs::write(&credential_file, "GATEWAY-SERVICE-KEY\n").expect("write");
 
         // As `main` wires it: one source, one resolver and one client pool.
-        let source: Arc<dyn ModelRouteSource> = Arc::new(IamModelRouteSource::new(model_iam.channel(), credential_file));
+        let iam_source = Arc::new(IamModelRouteSource::new(model_iam.channel(), credential_file));
+        let source: Arc<dyn ModelRouteSource> = iam_source.clone();
+        let credentials: Arc<dyn CredentialSource> = iam_source;
         let resolver = Arc::new(SealedResolver::new(test_key_ring()));
         let targets = vec![PrivateTarget {
             org: ORG,
@@ -170,8 +172,8 @@ impl Gateway {
         let lookup = Arc::new(paigasus_net_guard::SystemLookup);
         let clients = Arc::new(ModelClients::from_parts(&operator, None, timeouts, &targets, Vec::new(), lookup).expect("clients build"));
         let observer: Arc<dyn ModelRouteObserver> = resolver.clone();
-        let cache = ModelRouteCache::new(Arc::clone(&source), ModelRouteSettings::default(), Arc::new(SystemClock), observer);
-        let test = runtime::build_credential_test(iam.clone(), source, resolver.clone(), Arc::clone(&clients));
+        let cache = ModelRouteCache::new(source, ModelRouteSettings::default(), Arc::new(SystemClock), observer);
+        let test = runtime::build_credential_test(iam.clone(), credentials, resolver.clone(), Arc::clone(&clients));
         let secrets: Arc<dyn SecretResolver> = resolver;
 
         let app = router(AppState {
@@ -218,7 +220,7 @@ impl Gateway {
     fn add_team_key(&self, base_url: Option<&str>) -> (RoutesBuilder, Uuid) {
         let mut routes = RoutesBuilder::new(ORG);
         let id = routes.credential(OwnerScope::Team(TEAM), base_url, SK);
-        self.model_iam.set_routes(ORG, routes.response.clone());
+        self.model_iam.set_routes(ORG, routes.clone());
         self.list(id, 1);
         (routes, id)
     }
@@ -416,7 +418,11 @@ async fn the_paigasus_org_header_has_no_effect() {
         let got = answer(gw.request(Method::POST).bearer_auth(PERSON_TOKEN).header("paigasus-org", org).body(body(id))).await;
         assert_eq!(got.status, StatusCode::OK, "{}", got.text);
     }
-    assert_eq!(gw.model_iam.calls().iter().map(|c| c.org_prn.clone()).collect::<Vec<_>>(), [org_prn(ORG), org_prn(ORG)]);
+    assert_eq!(
+        gw.model_iam.credential_reads().iter().map(|c| c.scope_prn.clone()).collect::<Vec<_>>(),
+        [team_prn(ORG, TEAM), team_prn(ORG, TEAM)]
+    );
+    assert_eq!(gw.model_iam.call_count(), 0, "the test does not load scope routes");
 }
 
 #[tokio::test]
@@ -457,7 +463,7 @@ async fn a_rotated_key_is_tested_with_an_old_route_cache() {
     let (mut routes, id) = gw.add_team_key(Some(&mock.base_url));
     let org_key = routes.credential(OwnerScope::Org, Some(&mock.base_url), SK);
     routes.model(OwnerScope::Org, "org-model", "org-model", org_key);
-    gw.model_iam.set_routes(ORG, routes.response.clone());
+    gw.model_iam.set_routes(ORG, routes.clone());
     let chat = || {
         answer(
             gw.http
@@ -473,16 +479,18 @@ async fn a_rotated_key_is_tested_with_an_old_route_cache() {
 
     routes.replace_secret(id, SK_ROTATED);
     routes.replace_secret(org_key, SK_ROTATED);
-    gw.model_iam.set_routes(ORG, routes.response.clone());
+    gw.model_iam.set_routes(ORG, routes.clone());
     gw.list(id, 2);
     let got = gw.test(id).await;
     assert_eq!(got.text, r#"{"outcome":"answered","vendor_status":200,"generation":2}"#);
-    assert_eq!(gw.model_iam.call_count(), 2, "the test loads from IAM");
+    assert_eq!(gw.model_iam.credential_reads().len(), 1, "the test loads from IAM");
+    assert_eq!(gw.model_iam.call_count(), 1, "the test does not load scope routes");
 
     // The cache entry did not change: the model call still sends the old key, with no load.
     let got = chat().await;
     assert_eq!(got.status, StatusCode::OK, "{}", got.text);
-    assert_eq!(gw.model_iam.call_count(), 2);
+    assert_eq!(gw.model_iam.call_count(), 1);
+    assert_eq!(gw.model_iam.credential_reads().len(), 1);
     let sent: Vec<String> = mock.all_recorded().iter().map(|r| r.header("authorization").unwrap_or_default().to_owned()).collect();
     assert_eq!(sent, [format!("Bearer {SK}"), format!("Bearer {SK_ROTATED}"), format!("Bearer {SK}")]);
 }

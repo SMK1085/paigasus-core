@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // SMA-756 Task 17: a real MCP TypeScript SDK client. It connects to the gateway, lists the tools,
 // calls `echo` and `secret`, and prints ONE JSON line. Arguments: the MCP URL, the API key and the
-// version mode (`legacy`, the SDK default, or `auto`, which probes with the 2026-07-28 era first).
+// version mode (`legacy`, the SDK default; `auto`, which probes with the 2026-07-28 era first; or
+// `pin`, which uses 2026-07-28 only and has no fallback).
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 
 const [url, key, mode] = process.argv.slice(2);
-const client = new Client({ name: 'paigasus-interop-client', version: '0.0.0' }, mode === 'auto' ? { versionNegotiation: { mode: 'auto' } } : {});
+const negotiation = { legacy: undefined, auto: 'auto', pin: { pin: '2026-07-28' } };
+if (!Object.hasOwn(negotiation, mode)) throw new Error(`unknown version mode: ${mode}`);
+const options = negotiation[mode] ? { versionNegotiation: { mode: negotiation[mode] } } : {};
+const client = new Client({ name: 'paigasus-interop-client', version: '0.0.0' }, options);
 // Every HTTP exchange of the SDK: the HTTP method, the JSON-RPC method of a JSON body, the
 // `mcp-protocol-version` request header and the response status (and, if JSON, its error and
 // whether the body has a top-level `jsonrpc` key).

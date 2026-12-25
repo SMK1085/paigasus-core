@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The gateway model adapter (SMA-851): the Helikon Anthropic provider behind the model
-//! registry. It calls the `/v1/messages` route of the AI Gateway with the key of the agent host.
+//! The gateway model adapter (SMA-851): the Helikon providers behind the model registry. An
+//! `anthropic` model calls the `/v1/messages` route of the AI Gateway (the Anthropic provider).
+//! An `openai` or `openai_compatible` model calls the `/v1/chat/completions` route (the OpenAI
+//! provider, SMA-996). Each call uses the key of the agent host.
 //!
 //! The key is never in a log line, a `Debug` output, a serialized value or an error text. An
 //! error names the path of a file, never the content of it.
@@ -14,11 +16,12 @@ use futures::stream::BoxStream;
 use paigasus_helikon::core::{CancellationToken, Model, ModelCapabilities, ModelError, ModelEvent, ModelRequest};
 use paigasus_helikon::runtime_tokio::{RetryPolicy as HelikonRetryPolicy, RetryingModel};
 use paigasus_helikon_providers_anthropic::{AnthropicModel, BuildError};
+use paigasus_helikon_providers_openai::{BuildError as OpenAiBuildError, OpenAiModel, OutputLimitField};
 use reqwest::header::HeaderValue;
 
 use super::classify::GatewayBackOff;
 use super::model_registry::SharedModel;
-use crate::adapters::iam::AvailableModel;
+use crate::adapters::iam::{AvailableModel, AvailableProvider};
 use crate::config::{GatewayConfig, IN_RUN_ATTEMPTS};
 use paigasus_agent_host_core::context::ModelLimits;
 use paigasus_agent_host_core::json::canonical_json;
@@ -29,6 +32,30 @@ pub const IN_RUN_RETRY_AFTER_MAX: Duration = Duration::from_secs(5);
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The `anthropic-version` header value of the probe.
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
+
+/// The provider name of an `openai_compatible` model in `Model::provider` and in traces.
+const OPENAI_COMPATIBLE_PROVIDER: &str = "openai_compatible";
+
+/// The environment variable of the OpenAI admin key. The agent host never uses it.
+pub const OPENAI_ADMIN_KEY_ENV: &str = "OPENAI_ADMIN_KEY";
+
+/// Remove [`OPENAI_ADMIN_KEY_ENV`] from the environment of the process (SMA-996 sweep item 5).
+///
+/// The OpenAI client library reads the default key of each model from the environment, before the
+/// provider sets the key of the agent host. With `OPENAI_ADMIN_KEY` set and `OPENAI_API_KEY` not
+/// set, it logs `Using OPENAI_ADMIN_KEY, OPENAI_API_KEY not set` at warn level for each OpenAI
+/// model that it builds. The key of the agent host replaces that value, so the line is wrong. The
+/// provider and the library have no setting that stops the read, so the host removes the
+/// variable. No part of the host reads it.
+///
+/// # Safety
+///
+/// No other thread may run, because a change of the environment races with each read of it.
+/// `main` calls it before it starts the runtime.
+pub unsafe fn clear_unused_openai_env() {
+    // SAFETY: the caller guarantees that no other thread runs.
+    unsafe { std::env::remove_var(OPENAI_ADMIN_KEY_ENV) };
+}
 
 /// The key. `Debug` and `Serialize` write `<redacted>`.
 #[derive(Clone)]
@@ -81,6 +108,12 @@ pub enum GatewayModelError {
         name: String,
         #[source]
         source: BuildError,
+    },
+    #[error("cannot build the model \"{name}\": {source}")]
+    OpenAiModel {
+        name: String,
+        #[source]
+        source: OpenAiBuildError,
     },
 }
 
@@ -218,24 +251,85 @@ impl<M: Model> Model for CanonicalRequest<M> {
     }
 }
 
-/// One gateway model: the Anthropic provider on the model `name`, inside the retry policy and the
-/// two wrappers.
-fn build_model(name: &str, gateway: &GatewayConfig, key: &GatewayKey, client: &reqwest::Client) -> Result<SharedModel, GatewayModelError> {
-    // Pass the gateway client: the client that `build()` makes has no redirect refusal, no proxy
-    // rule, no timeouts and no CA file.
-    // No `ExtendedThinking`: A31, compaction + stored-history memory strip + `drop_block`.
-    let model = AnthropicModel::messages(name)
-        .base_url(&gateway.base_url)
-        .api_key(key.as_str())
-        .http_client(client.clone())
-        .native_tool_types(false)
-        .build()
-        .map_err(|source| GatewayModelError::Model { name: name.to_owned(), source })?;
+/// The base URL of the OpenAI provider. The provider adds `/chat/completions`, so this adds the
+/// `/v1` of the gateway route once.
+pub(crate) fn chat_base_url(base_url: &str) -> String {
+    format!("{}/v1", base_url.trim_end_matches('/'))
+}
+
+/// The capabilities of an OpenAI-family model. The provider of the registry decides them. The
+/// name table of the provider crate does not apply, because `model` holds the org model name.
+fn openai_capabilities(provider: AvailableProvider) -> ModelCapabilities {
+    let base = ModelCapabilities::empty().with_streaming().with_tools();
+    match provider {
+        AvailableProvider::OpenAi => base.with_parallel_tool_calls(),
+        // `build_model` does not call this for `anthropic`.
+        AvailableProvider::OpenAiCompatible | AvailableProvider::Anthropic => base,
+    }
+}
+
+/// The request field of the output token limit. OpenAI reasoning models refuse `max_tokens`.
+/// Many compatible servers know only `max_tokens`.
+fn output_limit_field(provider: AvailableProvider) -> OutputLimitField {
+    match provider {
+        AvailableProvider::OpenAi => OutputLimitField::MaxCompletionTokens,
+        // `build_model` does not call this for `anthropic`.
+        AvailableProvider::OpenAiCompatible | AvailableProvider::Anthropic => OutputLimitField::MaxTokens,
+    }
+}
+
+/// The retry policy and the two wrappers, the same for every provider.
+fn wrapped(model: impl Model + 'static) -> SharedModel {
     let policy = HelikonRetryPolicy::new()
         .max_attempts(IN_RUN_ATTEMPTS)
         .base_delay(Duration::from_millis(500))
         .max_delay(Duration::from_secs(5));
-    Ok(SharedModel::new(RetryingModel::new(RetryAfterCap(CanonicalRequest(model)), policy)))
+    SharedModel::new(RetryingModel::new(RetryAfterCap(CanonicalRequest(model)), policy))
+}
+
+/// One gateway model: the provider of the model's vendor on the model `name`, inside the retry
+/// policy and the two wrappers.
+fn build_model(model: &AvailableModel, gateway: &GatewayConfig, key: &GatewayKey, client: &reqwest::Client) -> Result<SharedModel, GatewayModelError> {
+    let name = model.name.as_str();
+    // Pass the gateway client: the client that `build()` makes has no redirect refusal, no proxy
+    // rule, no timeouts and no CA file.
+    match model.provider {
+        AvailableProvider::Anthropic => {
+            // No `ExtendedThinking`: A31, compaction + stored-history memory strip + `drop_block`.
+            let built = AnthropicModel::messages(name)
+                .base_url(&gateway.base_url)
+                .api_key(key.as_str())
+                .http_client(client.clone())
+                .native_tool_types(false)
+                .build()
+                .map_err(|source| GatewayModelError::Model { name: name.to_owned(), source })?;
+            Ok(wrapped(built))
+        }
+        provider @ (AvailableProvider::OpenAi | AvailableProvider::OpenAiCompatible) => {
+            // Never format this builder: it holds the key.
+            let builder = OpenAiModel::chat(name);
+            // `Model::provider` and the `gen_ai.provider.name` of a trace give the IAM provider.
+            // The builder default is `openai`.
+            let builder = match provider {
+                AvailableProvider::OpenAiCompatible => builder.provider_name(OPENAI_COMPATIBLE_PROVIDER),
+                _ => builder,
+            };
+            let built = builder
+                .base_url(chat_base_url(&gateway.base_url))
+                .api_key(key.as_str())
+                // The provider reads `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID` of the host process.
+                // Those values must not reach the gateway, and a bad value makes it panic. An
+                // empty value sends no header.
+                .organization("")
+                .project("")
+                .http_client(client.clone())
+                .with_capabilities(openai_capabilities(provider))
+                .output_limit_field(output_limit_field(provider))
+                .build()
+                .map_err(|source| GatewayModelError::OpenAiModel { name: name.to_owned(), source })?;
+            Ok(wrapped(built))
+        }
+    }
 }
 
 /// The catalog models of one IAM list (SMA-986 spec §5.6). Each model sends its org model NAME
@@ -251,7 +345,7 @@ pub fn build_snapshot(gateway: &GatewayConfig, key: &GatewayKey, client: &reqwes
             max_output_tokens: m.max_output_tokens,
             context_window_tokens: m.context_window_tokens,
         };
-        match build_model(&m.name, gateway, key, client) {
+        match build_model(m, gateway, key, client) {
             Ok(model) => {
                 out.insert(m.name.clone(), (model, limits));
             }
@@ -324,7 +418,9 @@ impl GatewayProbe {
                         ProbeOutcome::CredentialRejected(status)
                     }
                     404 => {
-                        tracing::warn!("the gateway probe failed: the route is off or missing; set [messages] enabled = true on the gateway");
+                        tracing::warn!(
+                            "the gateway probe failed: the route is off or missing; agents on anthropic models need [messages] enabled = true on the gateway; agents on openai and openai_compatible models use /v1/chat/completions, which is always mounted"
+                        );
                         ProbeOutcome::RouteMissing
                     }
                     _ => {
@@ -350,6 +446,7 @@ mod tests {
     use axum::http::{HeaderMap, StatusCode};
     use axum::routing::get;
     use futures::stream;
+    use paigasus_iam_core::model_registry::ApiSupport;
 
     use super::*;
 
@@ -374,9 +471,10 @@ mod tests {
     fn listed(name: &str, limit: u32) -> AvailableModel {
         AvailableModel {
             name: name.to_owned(),
-            provider: crate::adapters::iam::AvailableProvider::Anthropic,
+            provider: AvailableProvider::Anthropic,
             max_output_tokens: limit,
             context_window_tokens: 200_000,
+            api_support: None,
         }
     }
 
@@ -446,22 +544,167 @@ mod tests {
         assert!(matches!(gateway_client(&gateway("https://gw.example", &key, Some(&empty))), Err(GatewayModelError::CaEmpty { .. })));
     }
 
+    fn listed_as(name: &str, provider: AvailableProvider, limit: u32) -> AvailableModel {
+        AvailableModel {
+            provider,
+            api_support: (provider != AvailableProvider::Anthropic).then_some(ApiSupport::Both),
+            ..listed(name, limit)
+        }
+    }
+
     #[test]
-    fn build_snapshot_builds_each_model_with_its_limit() {
+    fn the_chat_base_url_adds_v1_once() {
+        assert_eq!(chat_base_url("https://gw.example"), "https://gw.example/v1");
+        assert_eq!(chat_base_url("https://gw.example/"), "https://gw.example/v1");
+        assert_eq!(chat_base_url("https://gw.example/ai/"), "https://gw.example/ai/v1");
+    }
+
+    #[test]
+    fn the_openai_capabilities_follow_the_provider() {
+        let compatible = ModelCapabilities::empty().with_streaming().with_tools();
+        assert_eq!(openai_capabilities(AvailableProvider::OpenAi), compatible.with_parallel_tool_calls());
+        assert_eq!(openai_capabilities(AvailableProvider::OpenAiCompatible), compatible);
+    }
+
+    #[test]
+    fn build_snapshot_builds_anthropic_and_chat_by_provider() {
         let dir = tempfile::tempdir().unwrap();
         let key = write(&dir, "k", KEY.as_bytes());
-        let models = snapshot(&gateway("http://127.0.0.1:1", &key, None), &[listed("a", 16000), listed("b", 800)]);
-        assert_eq!(models.len(), 2);
+        // `gpt-6-luna` has no tools on the Chat backend in the table of the provider crate. The
+        // capabilities must come from the provider of the registry, not from the name.
+        let models = snapshot(
+            &gateway("http://127.0.0.1:1", &key, None),
+            &[
+                listed_as("a", AvailableProvider::Anthropic, 16000),
+                listed_as("gpt-6-luna", AvailableProvider::OpenAi, 800),
+                listed_as("local", AvailableProvider::OpenAiCompatible, 900),
+            ],
+        );
+        assert_eq!(models.len(), 3);
         assert!(!models.contains_key("c"));
         let both = |max_output_tokens| ModelLimits {
             max_output_tokens,
             context_window_tokens: 200_000,
         };
         assert_eq!(models["a"].1, both(16000));
-        assert_eq!(models["b"].1, both(800));
-        let shared = &models["a"].0;
-        assert_eq!(shared.provider(), "anthropic");
-        assert_eq!(shared.model(), "a");
+        assert_eq!(models["gpt-6-luna"].1, both(800));
+        assert_eq!(models["local"].1, both(900));
+        // The literal names: an `openai_compatible` model reports its own provider, not `openai`.
+        for (name, provider) in [("a", "anthropic"), ("gpt-6-luna", "openai"), ("local", "openai_compatible")] {
+            assert_eq!(models[name].0.provider(), provider, "{name}");
+            assert_eq!(models[name].0.model(), name);
+        }
+        let anthropic = AnthropicModel::messages("a").api_key(KEY).native_tool_types(false).build().unwrap();
+        assert_eq!(models["a"].0.capabilities(), anthropic.capabilities());
+        assert_eq!(models["gpt-6-luna"].0.capabilities(), openai_capabilities(AvailableProvider::OpenAi));
+        assert_eq!(models["local"].0.capabilities(), openai_capabilities(AvailableProvider::OpenAiCompatible));
+    }
+
+    /// The path, the headers and the JSON body of one request.
+    type Requests = Arc<Mutex<Vec<(String, HeaderMap, serde_json::Value)>>>;
+
+    /// A fake gateway that keeps each request and answers 400.
+    async fn fake_any() -> (String, Requests) {
+        let requests: Requests = Arc::default();
+        let app = Router::new()
+            .fallback(|State(requests): State<Requests>, uri: axum::http::Uri, headers: HeaderMap, body: axum::body::Bytes| async move {
+                requests.lock().unwrap().push((uri.path().to_owned(), headers, serde_json::from_slice(&body).unwrap()));
+                StatusCode::BAD_REQUEST
+            })
+            .with_state(requests.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (format!("http://{addr}"), requests)
+    }
+
+    #[tokio::test]
+    async fn build_snapshot_sends_an_openai_model_to_the_chat_route_of_the_gateway() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = write(&dir, "k", KEY.as_bytes());
+        let (url, requests) = fake_any().await;
+        // A trailing slash on the configured URL does not give `//v1`.
+        let config = gateway(&format!("{url}/"), &key, None);
+        for (name, provider, field, absent) in [
+            ("gpt", AvailableProvider::OpenAi, "max_completion_tokens", "max_tokens"),
+            ("local", AvailableProvider::OpenAiCompatible, "max_tokens", "max_completion_tokens"),
+        ] {
+            let models = snapshot(&config, &[listed_as(name, provider, 800)]);
+            let mut request = request_with_args(["a", "b", "c"]);
+            request.model_settings.max_output_tokens = Some(64);
+            if let Ok(mut answer) = models[name].0.invoke(request, CancellationToken::new()).await {
+                while answer.next().await.is_some() {}
+            }
+            let (path, headers, body) = requests.lock().unwrap().pop().expect("one request");
+            assert_eq!(path, "/v1/chat/completions", "{name}");
+            assert_eq!(headers["authorization"], format!("Bearer {KEY}").as_str(), "{name}");
+            assert_eq!(body["model"], name);
+            assert_eq!(body[field], 64, "{name}: {body}");
+            assert!(body.get(absent).is_none(), "{name}: {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_openai_env_of_the_host_does_not_reach_the_gateway() {
+        // The test sets process-wide variables. It is safe only with one test per process, which
+        // nextest gives. Under `cargo test` the other tests of this binary share the process, so
+        // the test does nothing there.
+        if std::env::var("NEXTEST_EXECUTION_MODE").as_deref() != Ok("process-per-test") {
+            eprintln!("the_openai_env_of_the_host_does_not_reach_the_gateway runs only under cargo nextest (one test per process); skipped");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let key = write(&dir, "k", KEY.as_bytes());
+        let (url, requests) = fake_any().await;
+        let config = gateway(&url, &key, None);
+        // A value with a newline is not a header value: the provider panics if it keeps it.
+        for value in ["org-of-the-host", "bad\nvalue"] {
+            // SAFETY: nextest runs each test in its own process (checked above). The runtime of
+            // this test has one thread, and the fake gateway task reads no environment variable.
+            unsafe {
+                std::env::set_var("OPENAI_ORG_ID", value);
+                std::env::set_var("OPENAI_PROJECT_ID", value);
+            }
+            let models = snapshot(&config, &[listed_as("gpt", AvailableProvider::OpenAi, 800)]);
+            if let Ok(mut answer) = models["gpt"].0.invoke(request_with_args(["a", "b", "c"]), CancellationToken::new()).await {
+                while answer.next().await.is_some() {}
+            }
+            let (_, headers, _) = requests.lock().unwrap().pop().expect("one request");
+            assert!(!headers.contains_key("openai-organization"), "{value:?}: {headers:?}");
+            assert!(!headers.contains_key("openai-project"), "{value:?}: {headers:?}");
+        }
+    }
+
+    /// Sweep item 5: the OpenAI client library logs that it uses `OPENAI_ADMIN_KEY` when the host
+    /// has that variable and no `OPENAI_API_KEY`. After `clear_unused_openai_env`, a build logs no
+    /// such line. The first build is the positive control.
+    #[test]
+    fn an_openai_admin_key_of_the_host_is_not_logged_after_the_clear() {
+        // The test sets process-wide variables. It is safe only with one test per process, which
+        // nextest gives. Under `cargo test` the other tests of this binary share the process, so
+        // the test does nothing there.
+        if std::env::var("NEXTEST_EXECUTION_MODE").as_deref() != Ok("process-per-test") {
+            eprintln!("an_openai_admin_key_of_the_host_is_not_logged_after_the_clear runs only under cargo nextest (one test per process); skipped");
+            return;
+        }
+        const LINE: &str = "Using OPENAI_ADMIN_KEY";
+        let dir = tempfile::tempdir().unwrap();
+        let key = write(&dir, "k", KEY.as_bytes());
+        let config = gateway("http://127.0.0.1:1", &key, None);
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        // SAFETY: nextest runs each test in its own process (checked above), and this test starts
+        // no thread.
+        unsafe {
+            std::env::remove_var("OPENAI_API_KEY");
+            std::env::set_var(OPENAI_ADMIN_KEY_ENV, "sk-admin-of-the-host");
+        }
+        let _ = snapshot(&config, &[listed_as("gpt", AvailableProvider::OpenAi, 800)]);
+        assert_eq!(logs.text().matches(LINE).count(), 1, "positive control: {}", logs.text());
+        // SAFETY: as above.
+        unsafe { clear_unused_openai_env() };
+        let _ = snapshot(&config, &[listed_as("gpt", AvailableProvider::OpenAi, 800)]);
+        assert_eq!(logs.text().matches(LINE).count(), 1, "a build after the clear logged the line: {}", logs.text());
+        assert!(!logs.text().contains("sk-admin-of-the-host"), "{}", logs.text());
     }
 
     #[test]
@@ -478,6 +721,14 @@ mod tests {
         // A `Model { .. }` error: a base URL that does not parse makes the provider refuse the build.
         let err = AnthropicModel::messages("claude-x").base_url("not a url").api_key(KEY).build().map(|_| ()).unwrap_err();
         let boot = GatewayModelError::Model { name: "a".to_owned(), source: err };
+        assert!(!format!("{boot} {boot:?}").contains(KEY));
+
+        // The OpenAI models. The host never formats an OpenAI builder.
+        let client = gateway_client(&gateway("http://127.0.0.1:1", &key_path, None)).unwrap();
+        let model = OpenAiModel::chat("gpt-x").base_url("http://127.0.0.1:1/v1").api_key(KEY).http_client(client).build().unwrap();
+        assert!(!format!("{model:?}").contains(KEY));
+        let err = OpenAiModel::chat("gpt-x").base_url("not a url").api_key(KEY).build().map(|_| ()).unwrap_err();
+        let boot = GatewayModelError::OpenAiModel { name: "a".to_owned(), source: err };
         assert!(!format!("{boot} {boot:?}").contains(KEY));
     }
 
@@ -563,18 +814,15 @@ mod tests {
 
     type Bodies = Arc<Mutex<Vec<axum::body::Bytes>>>;
 
-    /// A fake gateway that keeps each `/v1/messages` body and answers 400.
+    /// A fake gateway that keeps each `/v1/messages` and `/v1/chat/completions` body and answers
+    /// 400.
     async fn fake_messages() -> (String, Bodies) {
         let bodies: Bodies = Arc::default();
-        let app = Router::new()
-            .route(
-                "/v1/messages",
-                axum::routing::post(|State(bodies): State<Bodies>, body: axum::body::Bytes| async move {
-                    bodies.lock().unwrap().push(body);
-                    StatusCode::BAD_REQUEST
-                }),
-            )
-            .with_state(bodies.clone());
+        let keep = axum::routing::post(|State(bodies): State<Bodies>, body: axum::body::Bytes| async move {
+            bodies.lock().unwrap().push(body);
+            StatusCode::BAD_REQUEST
+        });
+        let app = Router::new().route("/v1/messages", keep.clone()).route("/v1/chat/completions", keep).with_state(bodies.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -677,24 +925,26 @@ mod tests {
         let (base_url, bodies) = fake_messages().await;
         let dir = tempfile::tempdir().unwrap();
         let key = write(&dir, "k", KEY.as_bytes());
-        let models = snapshot(&gateway(&base_url, &key, None), &[listed("m", 1000)]);
-        let model = models["m"].0.clone();
+        let models = snapshot(&gateway(&base_url, &key, None), &[listed("m", 1000), listed_as("g", AvailableProvider::OpenAi, 1000)]);
 
         let orders = [["path", "command", "file_text"], ["file_text", "command", "path"]];
         // Precondition: the two requests serialize differently before the wrapper.
         let raw: Vec<String> = orders.iter().map(|o| serde_json::to_string(&request_with_args(*o)).unwrap()).collect();
         assert_ne!(raw[0], raw[1], "positive control: the maps keep their insertion order in this build");
 
-        let mut sent = Vec::new();
-        for order in orders {
-            let before = bodies.lock().unwrap().len();
-            if let Ok(mut stream) = model.invoke(request_with_args(order), CancellationToken::new()).await {
-                while stream.next().await.is_some() {}
+        for name in ["m", "g"] {
+            let model = models[name].0.clone();
+            let mut sent = Vec::new();
+            for order in orders {
+                let before = bodies.lock().unwrap().len();
+                if let Ok(mut stream) = model.invoke(request_with_args(order), CancellationToken::new()).await {
+                    while stream.next().await.is_some() {}
+                }
+                sent.push(bodies.lock().unwrap()[before].clone());
             }
-            sent.push(bodies.lock().unwrap()[before].clone());
+            assert!(String::from_utf8_lossy(&sent[0]).contains("v-file_text"), "{name}: positive control: the body holds the arguments");
+            assert_eq!(sent[0], sent[1], "{name}: the body bytes depend on the key order of a map");
         }
-        assert!(String::from_utf8_lossy(&sent[0]).contains("v-file_text"), "positive control: the body holds the arguments");
-        assert_eq!(sent[0], sent[1], "the body bytes depend on the key order of a map");
     }
 
     fn probe(base_url: &str) -> GatewayProbe {
@@ -743,20 +993,40 @@ mod tests {
         assert!(text.contains("the gateway rejected the agent host credential"), "{text}");
         assert!(!text.contains(KEY));
 
-        let (url, _seen) = fake(StatusCode::OK).await;
+        // `fake` keeps only a `GET /v1/models`. Any other request gets the 404 of the router and
+        // is not kept. So one kept request proves that each outcome is the answer of that route.
+        let (url, seen) = fake(StatusCode::OK).await;
         assert_eq!(probe(&format!("{url}/")).run().await, ProbeOutcome::Passed(200));
+        assert_eq!(seen.lock().unwrap().len(), 1, "one GET /v1/models, also with a trailing slash");
         assert!(logs.text().contains("the gateway probe passed"));
         assert_eq!(logs.text().matches("probe failed").count(), 1, "only the first probe failed");
 
-        let (url, _seen) = fake(StatusCode::NOT_FOUND).await;
+        let (url, seen) = fake(StatusCode::NOT_FOUND).await;
         assert_eq!(probe(&url).run().await, ProbeOutcome::RouteMissing);
-        let (url, _seen) = fake(StatusCode::BAD_GATEWAY).await;
+        assert_eq!(seen.lock().unwrap().len(), 1, "the 404 came from GET /v1/models");
+        let (url, seen) = fake(StatusCode::BAD_GATEWAY).await;
         assert_eq!(probe(&url).run().await, ProbeOutcome::Unexpected(502));
+        assert_eq!(seen.lock().unwrap().len(), 1);
 
         let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let closed_url = format!("http://{}", closed.local_addr().unwrap());
         drop(closed);
         assert_eq!(probe(&closed_url).run().await, ProbeOutcome::Unreachable);
         assert!(!logs.text().contains(KEY));
+    }
+
+    #[tokio::test]
+    async fn the_probe_404_says_which_agents_need_the_messages_route() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        let (url, seen) = fake(StatusCode::NOT_FOUND).await;
+        assert_eq!(probe(&url).run().await, ProbeOutcome::RouteMissing);
+        assert_eq!(seen.lock().unwrap().len(), 1, "the 404 came from GET /v1/models, not from a wrong path");
+        let text = logs.text();
+        assert!(
+            text.contains(
+                "the gateway probe failed: the route is off or missing; agents on anthropic models need [messages] enabled = true on the gateway; agents on openai and openai_compatible models use /v1/chat/completions, which is always mounted"
+            ),
+            "{text}"
+        );
     }
 }

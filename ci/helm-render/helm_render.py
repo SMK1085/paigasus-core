@@ -53,10 +53,10 @@ SENTINEL_URL = "http://gateway-sentinel.example.test:8088"
 SENTINEL_HOST = "gateway-sentinel.example.test"
 
 # SMA-679: the limit for ONE helm subprocess, in seconds. A render takes well under a second
-# (measured 0.02-0.03 s). The task starts the module 8 times (7 negative-control fixtures + the real
-# run), and each module run can time out once, so the worst case is 8 * HELM_TIMEOUT_S. That sum
-# must stay far below the 30-minute CI job limit, which the whole moon ci graph shares. A call
-# over the limit is an infrastructure error (rc 2), never a row failure.
+# (measured 0.05-0.10 s). The task starts the module 8 times (7 negative-control fixtures + the real
+# run), and each module run can time out once, so the upper bound is 8 * HELM_TIMEOUT_S. That
+# sum and a slow green run must fit in the moon timeout of the task (README.md, "Task timeout"). A
+# call over the limit is an infrastructure error (rc 2), never a row failure.
 HELM_TIMEOUT_S = 30
 # SMA-679: the limit for the one git subprocess (release_tags), in seconds. It reads local refs
 # only. It shares the HELM_TIMEOUT_S sizing rule: one module run can time out at most once, of

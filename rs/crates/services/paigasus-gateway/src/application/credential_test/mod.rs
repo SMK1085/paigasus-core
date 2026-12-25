@@ -4,9 +4,10 @@
 //! model list request to the vendor and reads only the status.
 //!
 //! The order of [`CredentialTest::run`] is: scope, `ManageModels` self-query, the list of the
-//! credentials of the scope, the state of the key, a slot, a load of the route set, the key in that
-//! set, the open, the probe. A step that fails ends the run. No route set is loaded and no key is
-//! opened before both IAM steps pass. The route cache and the cache of opened keys are not used.
+//! credentials of the scope, the state of the key, a slot, a load of the stored credential, the
+//! checks of that credential, the open, the probe. A step that fails ends the run. No credential is
+//! loaded and no key is opened before both IAM steps pass. The route cache and the cache of opened
+//! keys are not used.
 //!
 //! - [`CredentialOpener`] opens the key. `SealedResolver` implements it.
 //! - [`VendorProbe`] asks the vendor. `adapters::vendor_probe::ModelClientsProbe` implements it.
@@ -17,7 +18,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use metrics::counter;
-use paigasus_iam_core::model_registry::{CallerScope, ModelProvider, OwnerScope, RecordState, RouteCredential};
+use paigasus_iam_core::model_registry::{ModelProvider, RecordState, RouteCredential};
 use paigasus_kernel::Prn;
 use paigasus_observability::names;
 use tonic::Code;
@@ -28,7 +29,7 @@ use crate::adapters::http::auth::{authorize_self_for, authz_error, list_model_cr
 use crate::adapters::http::error::GatewayError;
 use crate::adapters::iam::{CallerCredential, Iam, IamError};
 use crate::application::model_routes::{ResolveError, UpstreamKey};
-use crate::domain::model_routes::{ModelRouteSource, SealedSecret, SourceError, caller_scope_of};
+use crate::domain::model_routes::{CredentialSource, ScopeKey, SealedSecret, SourceError, StoredCredential, caller_scope_of};
 
 /// The IAM action of a person who may manage the models of a scope.
 const ACTION: &str = "ManageModels";
@@ -162,7 +163,7 @@ pub struct TestLimits {
     pub per_org: usize,
     /// The most tests at the same time.
     pub total: usize,
-    /// The longest wait for the route set.
+    /// The longest wait for the stored credential.
     pub load_timeout: Duration,
 }
 
@@ -210,8 +211,7 @@ impl Drop for Slot {
 /// The scope of a request, in its canonical form.
 struct Scope {
     prn: String,
-    org: Uuid,
-    owner: OwnerScope,
+    key: ScopeKey,
 }
 
 impl Scope {
@@ -223,13 +223,8 @@ impl Scope {
             return None;
         }
         let prn = parsed.canonical();
-        let (org, caller) = caller_scope_of(&prn)?;
-        let owner = match caller {
-            CallerScope::Org => OwnerScope::Org,
-            CallerScope::Team(team) => OwnerScope::Team(team),
-            CallerScope::Project(project) => OwnerScope::Project(project),
-        };
-        Some(Self { prn, org, owner })
+        let key = caller_scope_of(&prn)?;
+        Some(Self { prn, key })
     }
 }
 
@@ -284,7 +279,7 @@ impl Drop for RunLog {
 /// The test use case.
 pub struct CredentialTest {
     iam: Arc<dyn Iam>,
-    source: Arc<dyn ModelRouteSource>,
+    source: Arc<dyn CredentialSource>,
     opener: Arc<dyn CredentialOpener>,
     probe: Arc<dyn VendorProbe>,
     limits: TestLimits,
@@ -293,7 +288,7 @@ pub struct CredentialTest {
 
 impl CredentialTest {
     #[must_use]
-    pub fn new(iam: Arc<dyn Iam>, source: Arc<dyn ModelRouteSource>, opener: Arc<dyn CredentialOpener>, probe: Arc<dyn VendorProbe>, limits: TestLimits) -> Self {
+    pub fn new(iam: Arc<dyn Iam>, source: Arc<dyn CredentialSource>, opener: Arc<dyn CredentialOpener>, probe: Arc<dyn VendorProbe>, limits: TestLimits) -> Self {
         Self {
             iam,
             source,
@@ -363,20 +358,21 @@ impl CredentialTest {
             return Err(GatewayError::ModelCredentialDisabled);
         }
 
-        let _slot = self.take_slot(scope.org).ok_or(GatewayError::RateLimited { retry_after_secs: RETRY_AFTER_SECS })?;
+        let _slot = self.take_slot(scope.key.org).ok_or(GatewayError::RateLimited { retry_after_secs: RETRY_AFTER_SECS })?;
 
         let unavailable = |facts: &mut Facts, cause| {
             facts.cause = cause;
             GatewayError::ModelRegistryUnavailable
         };
-        let routes = match tokio::time::timeout(self.limits.load_timeout, self.source.routes(scope.org)).await {
-            Ok(Ok(routes)) => routes,
+        let stored = match tokio::time::timeout(self.limits.load_timeout, self.source.credential(scope.key, credential_id)).await {
+            Ok(Ok(stored)) => stored,
             Ok(Err(SourceError::Unavailable(_))) => return Err(unavailable(facts, "load_unavailable")),
             Ok(Err(SourceError::Decode(_))) => return Err(unavailable(facts, "load_decode")),
+            Ok(Err(SourceError::Unsupported)) => return Err(unavailable(facts, "load_unsupported")),
             Err(_) => return Err(unavailable(facts, "load_timeout")),
         };
         // A key that is not as listed changed in this moment: the person tries again.
-        let Some(credential) = routes.set.credentials.iter().find(|c| c.id == credential_id && c.owner == scope.owner).cloned() else {
+        let Some(StoredCredential { credential, sealed }) = stored.filter(|s| s.credential.id == credential_id && s.credential.owner == scope.key.owner()) else {
             return Err(unavailable(facts, "key_absent"));
         };
         facts.provider = Some(credential.provider);
@@ -388,17 +384,14 @@ impl CredentialTest {
         if credential.state != RecordState::Active {
             return Err(GatewayError::ModelCredentialDisabled);
         }
-        let Some(sealed) = routes.sealed.get(&credential_id) else {
+        let Some(sealed) = sealed else {
             return Err(unavailable(facts, "no_sealed_key"));
         };
 
-        let opened = self.opener.open_once(scope.org, &credential, sealed);
-        // The route set holds all models, grants and sealed keys of the organization, up to
-        // 64 MiB. Free it before the vendor call, which can take 10 s.
-        drop(routes);
+        let opened = self.opener.open_once(scope.key.org, &credential, &sealed);
         let (outcome, vendor_status) = match opened {
             Ok(key) => {
-                let result = self.probe.probe(scope.org, credential.provider, credential.base_url.as_deref(), &key).await;
+                let result = self.probe.probe(scope.key.org, credential.provider, credential.base_url.as_deref(), &key).await;
                 match result {
                     ProbeResult::Unreachable { cause } => facts.cause = cause,
                     ProbeResult::KeyInvalid => facts.cause = "invalid_header_value",
