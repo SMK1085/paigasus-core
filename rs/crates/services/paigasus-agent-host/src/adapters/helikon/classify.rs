@@ -284,7 +284,7 @@ fn model_error(e: ModelError, text: String) -> RunEnd {
         // refusals. The variant has no `retry_after`, so the retry delay and the breaker back-off
         // apply.
         ModelError::QuotaExceeded { message } => host_fault(
-            host_fault_text("the gateway budget refused the call", Some(message.as_str()).filter(|m| !m.is_empty())),
+            host_fault_text("the gateway budget or the vendor account limit refused the call", Some(message.as_str()).filter(|m| !m.is_empty())),
             None,
             FaultScope::Model,
         ),
@@ -529,7 +529,10 @@ mod tests {
 
     #[test]
     fn a_budget_refusal_says_so() {
-        for (message, want) in [("m", "the gateway budget refused the call: m"), ("", "the gateway budget refused the call")] {
+        for (message, want) in [
+            ("m", "the gateway budget or the vendor account limit refused the call: m"),
+            ("", "the gateway budget or the vendor account limit refused the call"),
+        ] {
             match classify(Err(agent_model(ModelError::QuotaExceeded { message: message.into() })), None) {
                 RunEnd::HostFault { error, retry_after: None, .. } => assert_eq!(error, want),
                 other => panic!("expected a host fault with no retry_after, got {other:?}"),

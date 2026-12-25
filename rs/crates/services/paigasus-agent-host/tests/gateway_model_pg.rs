@@ -615,9 +615,9 @@ async fn a_429_billing_error_is_a_model_scoped_host_fault() {
     assert!(got.not_before_secs < 115.0, "not_before is {} s from now; {got:?}", got.not_before_secs);
 }
 
-/// A quota refusal is a host fault on the model key, with the budget text.
+/// A quota refusal is a host fault on the model key, with the quota text.
 fn assert_budget_fault(got: &Outcome, message: &str) {
-    let want = format!("the gateway budget refused the call: {message}");
+    let want = format!("the gateway budget or the vendor account limit refused the call: {message}");
     assert!(got.error.as_deref().is_some_and(|e| e.contains(&want)), "{got:?}");
     assert_scope(got, MODEL_SCOPED);
 }
