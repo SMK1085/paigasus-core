@@ -1170,6 +1170,11 @@ tasks:
     # is REQUIRED: Moon does not enable errexit for `script:` blocks and takes the block's status
     # from its LAST command, so without it a failing control is masked by the passing real run.
     # These four lines are pinned by SELF_SCHEDULED_GATES.
+    #
+    # `options.timeout` (seconds, SMA-722) bounds the whole task. It is the only limit on the helm
+    # calls in run.sh and in the chart scripts; helm_render.py has its own limit for each call.
+    # The sizing and the diagnosis of a `timed-out` task are in ci/helm-render/README.md, section
+    # "Task timeout". No gate pins this option.
     script: |
       set -euo pipefail
       bash ci/helm-render/run.sh --self-test
@@ -1195,6 +1200,8 @@ tasks:
       - 'ts/apps/iam-console/package.json'
       - 'ts/packages/paigasus-discovery/src/core/state.ts'
       - 'ts/packages/paigasus-proto/src/capability.ts'
+    options:
+      timeout: 900
 
   moon-diagnosis-exec:
     description: 'Run the CLAUDE.md moon-diagnosis Step 1 query against a real failed moon ci report (SMA-714).'
