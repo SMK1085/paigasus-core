@@ -217,8 +217,10 @@ It is absent for an `anthropic` model.
 #### 5.4.3 Failure classes (G6)
 
 The table gives the `RunEnd` class for every gateway answer that an agent call can get. The OpenAI
-row must equal the Anthropic row. A contract test renders each `GatewayError` with the real
-gateway renderer (both envelopes), sends it through the real provider, and asserts the class.
+row must equal the Anthropic row. The contract test has two halves. The gateway test
+`error_fixtures.rs` keeps golden bodies (both envelopes) equal to the real gateway renderer. The
+agent-host test `gateway_model_pg.rs` sends these bodies through the real provider and asserts the
+class.
 
 | Gateway answer | Class | Breaker key (D16) |
 |---|---|---|
