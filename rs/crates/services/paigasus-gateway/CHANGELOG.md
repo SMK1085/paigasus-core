@@ -19,7 +19,7 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 - The settings `[mcp] modern_enabled` (default `true`) and `[mcp] list_ttl_max_ms`.
   `modern_enabled = false` turns off the new protocol version for the proxy and the export.
 - The gateway obeys `api_support` of a model (SMA-996, #719). A call on an API that the model does not
-  support gets 400 `model-api-unsupported`. With an older IAM, each OpenAI-family model supports both.
+  support gets 400 `model-api-unsupported`. A model with no stored value supports both APIs.
 
 ### Changed
 
