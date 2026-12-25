@@ -45,6 +45,10 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   // Every response of this origin is read: the documents, the RSC GETs, the static files and the POST of each
   // Server Action (the replay, the progress ask and the decision).
   const scan = await startResponseScan(page, (url) => url.origin === harness.origin);
+  // Before a full navigation: the bodies of the old document must be read first (see `settle`).
+  const settled = async (): Promise<void> => {
+    expect(await scan.settle(), 'the page did not go quiet before a full navigation').toBe(true);
+  };
   const issuedBefore = harness.idp.issued.length;
   const idTokensBefore = harness.idp.idTokens.length;
 
@@ -63,6 +67,7 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   await page.waitForURL(harness.url(AGENT_PATH));
   await expect(page.getByTestId('agent-instructions')).toBeVisible();
   // The operator pages by client navigation: org -> inbox -> event -> inbox -> approvals tab -> org -> approvals.
+  await settled();
   await page.goto(harness.url(ORG_PATH));
   await waitForHydration(page);
   await page.getByTestId('attention-table').getByRole('link', { name: INBOX_A_AGENT_NAME }).click();
@@ -89,6 +94,7 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   // The outcome is the positive sign that the action answered. A count of zero alone also holds before the answer.
   await expect(page.getByTestId('approval-outcome')).toBeVisible();
   await expect(page.getByTestId('approval-failure')).toHaveCount(0);
+  await settled();
   await page.goto(harness.url(EVENT_PATH));
   await waitForHydration(page);
   await expect(page.getByTestId('replay-button')).toBeEnabled();
@@ -97,6 +103,7 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   await expect(page.getByTestId('replay-progress')).toHaveAttribute('data-kind', 'done', { timeout: 30_000 });
   // The setup of an agent: the create page by client navigation, the create action, then the list and the
   // bind actions of the dialog on the new agent.
+  await settled();
   await page.goto(harness.url(ORG_PATH));
   await waitForHydration(page);
   await page.getByRole('link', { name: 'Create agent' }).click();
@@ -111,6 +118,7 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   await page.getByTestId('bind-inbox-confirm').getByRole('button', { name: 'Bind inbox' }).click();
   await expect(page.getByTestId('bind-inbox-message')).toContainText('The inbox is bound.');
   expect(harness.agents.registryCalls.filter((call) => call.method === 'CreateAgent' || call.method === 'CreateInbox').map((call) => call.method)).toEqual(['CreateAgent', 'CreateInbox']);
+  await settled();
   // Document navigations: the same pages as HTML, and the 403 view.
   for (const path of [ORG_PATH, AGENT_PATH, NEW_PATH, `${ORG_PATH}/agents/${UNKNOWN_AGENT_ID}`, INBOX_A_PATH, APPROVALS_TAB_PATH, TIMERS_TAB_PATH, MEMORY_TAB_PATH, EVENT_PATH, ORG_APPROVALS_PATH]) {
     await page.goto(harness.url(path));
