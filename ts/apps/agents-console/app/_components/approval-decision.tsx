@@ -6,10 +6,9 @@
 // the two buttons. Both buttons are disabled until hydration. The page is a server component. It passes the Server Action,
 // but it cannot pass a render function such as the failure tail, so this wrapper builds the failure tail itself.
 import { useMemo, type ReactElement } from 'react';
-import { DecisionForm, type DecideState } from '@paigasus/ui';
+import { DecisionForm, type DecideState, useHydrated } from '@paigasus/ui';
 import type { decidePendingApprovalAction } from '../(console)/orgs/[org]/inboxes/[inbox]/actions';
 import { CorrelationReference, SignInAgain } from './error-reference';
-import { useHydrated } from './use-hydrated';
 
 /**
  * The action, with one rule added: a call that THROWS (the browser lost the answer, or the server failed)

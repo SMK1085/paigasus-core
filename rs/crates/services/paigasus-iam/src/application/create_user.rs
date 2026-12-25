@@ -241,6 +241,9 @@ mod tests {
         fn new_correlation_id(&self) -> Uuid {
             self.0
         }
+        fn new_model_record_id(&self) -> Uuid {
+            self.0
+        }
     }
 
     struct FixedClock(DateTime<Utc>);

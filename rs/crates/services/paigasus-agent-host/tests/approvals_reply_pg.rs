@@ -24,7 +24,7 @@ use paigasus_agent_host::adapters::persistence::inbox_repository::PgInboxReposit
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use paigasus_agent_host::application::approvals::{ApprovalDesk, ApprovalRow};
 use paigasus_agent_host_core::ids::InboxId;
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait};
 use serde_json::Value;
 use support::approvals::{KEY, ORG, OTHER_USER_TOKEN, OWNER, OWNER_KEY, OWNER_OUTSIDE_TOKEN, OWNER_TOKEN, fake_iam, open_row, principal_prn, token_of};
 use support::inbox::{insert_inbox, migrated_postgres};
@@ -38,7 +38,7 @@ const APPROVE: &str = r#"{"decision":"approve"}"#;
 const DENY: &str = r#"{"decision":"deny"}"#;
 
 struct Setup {
-    _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    _node: support::TestPostgres,
     _iam: tokio::task::JoinHandle<()>,
     fake: Arc<support::fake_iam::FakeIam>,
     db: DatabaseConnection,
@@ -264,7 +264,33 @@ async fn a_reply_to_a_superseded_row_is_closed() {
 #[tokio::test]
 async fn two_concurrent_replies_make_one_event() {
     let Some(s) = setup().await else { return };
-    let (a, b) = tokio::join!(s.post(OWNER_TOKEN, APPROVE), s.post(OWNER_TOKEN, DENY));
+    // A test transaction holds the row. Both replies arrive and wait on its lock. Then the lock
+    // goes. Without the hold, the second reply could start after the first one ends, and the
+    // test would pass with no overlap.
+    let holder = s.db.begin().await.expect("begin");
+    holder
+        .execute_unprepared(&format!("SELECT id FROM pending_tool_call WHERE id = '{}' FOR UPDATE", s.row.id.uuid()))
+        .await
+        .expect("lock the row");
+    let driver = async {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+        while scalar_i64(
+            &s.db,
+            "SELECT count(*)::bigint AS n FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database()",
+        )
+        .await
+            < 2
+        {
+            assert!(tokio::time::Instant::now() < deadline, "fewer than two replies wait on the row lock");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        holder.rollback().await.expect("release");
+    };
+    let (a, b, ()) = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        tokio::join!(s.post(OWNER_TOKEN, APPROVE), s.post(OWNER_TOKEN, DENY), driver)
+    })
+    .await
+    .expect("the replies end");
     let mut statuses = [a.0, b.0];
     statuses.sort();
     assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT], "{a:?} {b:?}");

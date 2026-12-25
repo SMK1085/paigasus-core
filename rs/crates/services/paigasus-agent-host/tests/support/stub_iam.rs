@@ -8,7 +8,9 @@
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-use paigasus_agent_host::adapters::iam::{CallerCredential, Iam, IamError};
+use paigasus_agent_host::adapters::iam::{AvailableModel, AvailableProvider, CallerCredential, Iam, IamError};
+use paigasus_agent_host::config::GatewayConfig;
+use paigasus_iam_core::model_registry::effective_api_support;
 use paigasus_proto::paigasus::common::v1::ErrorReason;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
 use tonic::{Code, Status};
@@ -62,6 +64,42 @@ pub struct StubIam {
     self_queries: Mutex<Vec<SelfQuery>>,
     /// The answer of `caller_email`. Empty by default.
     email: String,
+    /// The org of [`CATALOG_KEY`] and the answer of `ListAvailableModels` (SMA-986). `None`: the
+    /// catalog key is unknown and the list is empty.
+    catalog: Option<(Uuid, Mutex<Vec<AvailableModel>>)>,
+}
+
+/// The gateway API key of the live model catalog (SMA-986). Its introspection answers an active
+/// key scoped to the org of [`StubIam::with_catalog`].
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub const CATALOG_KEY: &str = "sk-gw-catalog";
+
+/// A `[gateway]` config whose key file in `dir` holds [`CATALOG_KEY`]. The base URL is
+/// unreachable: the catalog builds models and never calls them here.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub fn catalog_gateway(dir: &std::path::Path) -> GatewayConfig {
+    let key_file = dir.join("gateway.key");
+    std::fs::write(&key_file, CATALOG_KEY).expect("write the gateway key");
+    GatewayConfig {
+        base_url: "http://127.0.0.1:1".to_owned(),
+        api_key_file: key_file.to_str().expect("a UTF-8 path").to_owned(),
+        ca_file: None,
+        connect_timeout_ms: 1000,
+        read_timeout_ms: 5000,
+    }
+}
+
+/// A model of the IAM list, with the limits of the gateway tests. The default context policy of
+/// an agent needs room for its summary, so the limits are not small.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub fn available(name: &str, provider: AvailableProvider) -> AvailableModel {
+    AvailableModel {
+        name: name.to_owned(),
+        provider,
+        max_output_tokens: 16_000,
+        context_window_tokens: 200_000,
+        api_support: effective_api_support(provider.registry_provider(), None),
+    }
 }
 
 /// One self-query as IAM received it: `(credential, principal PRN, action, org PRN)`.
@@ -101,7 +139,19 @@ impl StubIam {
             calls: Mutex::new(Vec::new()),
             self_queries: Mutex::new(Vec::new()),
             email: String::new(),
+            catalog: None,
         }
+    }
+
+    /// [`CATALOG_KEY`] is an active key scoped to `org`, and IAM lists `models` for it (SMA-986).
+    pub fn with_catalog(mut self, org: Uuid, models: Vec<AvailableModel>) -> Self {
+        self.catalog = Some((org, Mutex::new(models)));
+        self
+    }
+
+    /// Change the answer of `ListAvailableModels`.
+    pub fn set_catalog_models(&self, models: Vec<AvailableModel>) {
+        *self.catalog.as_ref().expect("with_catalog was called").1.lock().unwrap() = models;
     }
 
     /// The IAM email of the caller (`caller_email`).
@@ -199,6 +249,13 @@ impl StubIam {
 #[async_trait]
 impl Iam for StubIam {
     async fn introspect_api_key(&self, token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
+        if let (CATALOG_KEY, Some((org, _))) = (token, &self.catalog) {
+            return Ok(IntrospectApiKeyResponse {
+                status: "active".to_owned(),
+                scope_prn: org_prn(*org),
+                ..Default::default()
+            });
+        }
         assert_eq!(token, TOKEN);
         self.calls.lock().unwrap().push("introspect_api_key");
         self.key.answer()
@@ -239,5 +296,9 @@ impl Iam for StubIam {
 
     async fn caller_email(&self, _caller: &CallerCredential) -> Result<String, IamError> {
         Ok(self.email.clone())
+    }
+
+    async fn list_available_models(&self, _caller: &CallerCredential) -> Result<Vec<AvailableModel>, IamError> {
+        Ok(self.catalog.as_ref().map(|(_, models)| models.lock().unwrap().clone()).unwrap_or_default())
     }
 }

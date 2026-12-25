@@ -10,7 +10,7 @@ use crate::ids::TimerId;
 pub struct TimerCaps {
     /// The shortest time between two firings of a schedule.
     pub min_schedule_interval_secs: u64,
-    /// The most active timers of one inbox.
+    /// The most live timers (active or paused) of one inbox.
     pub max_active_per_inbox: u32,
     /// The furthest a timer may fire in the future, in days.
     pub max_horizon_days: u32,
@@ -54,14 +54,14 @@ impl TimerChanges {
 pub enum CancelOutcome {
     /// The timer is now cancelled.
     Cancelled,
-    /// The timer was not active, or it is not of this origin.
+    /// The timer was not live (`active` or `paused`), or it is not of this origin.
     NotActive,
 }
 
 /// The result of an apply.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ApplyReport {
-    /// The outcome of each cancel, in order.
+    /// The outcome of each cancel, in ascending timer id order.
     pub cancels: Vec<(TimerId, CancelOutcome)>,
 }
 

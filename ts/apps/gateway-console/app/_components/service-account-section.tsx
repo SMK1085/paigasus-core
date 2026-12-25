@@ -10,7 +10,7 @@
 
 import { useId, type ReactElement } from 'react';
 import { ZoneLink } from '@paigasus/app-shell';
-import { EmptyState, Field, Input, PRIMARY_BUTTON_CLASS, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
+import { EmptyState, Field, Input, PRIMARY_BUTTON_CLASS, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, useHydrated } from '@paigasus/ui';
 import { linkHref } from '../../lib/paging';
 import { PARENT_ARCHIVED_NOTE } from '../(console)/node-status';
 import type { OwnerKind, ReadOnlyView, SectionOk, ServiceAccountActions, ServiceAccountRowView } from '../(console)/service-accounts/view';
@@ -18,7 +18,6 @@ import { Pager } from '@paigasus/ui';
 import { offsetPagerHrefs } from '../../lib/paging';
 import { useSectionRunner } from './service-account-frame';
 import { ServiceAccountPanel } from './service-account-panel';
-import { useHydrated } from './use-hydrated';
 
 export type ServiceAccountSectionProps = {
   readonly ownerKind: OwnerKind;

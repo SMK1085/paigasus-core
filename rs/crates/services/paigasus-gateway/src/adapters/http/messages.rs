@@ -46,14 +46,14 @@ use crate::domain::CallerContext;
 pub const MESSAGES_TERMINAL_SSE_ERROR: &str = "\n\nevent: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"upstream stream error\",\"code\":\"upstream-error\"}}\n\n";
 
 /// Proxy a Messages request to the Anthropic upstream. [`EnvelopeBytes`] consumes the body, so it
-/// comes last. The [`Forward`](crate::adapters::anthropic::Forward) value is empty when the Anthropic client is absent; the pipeline
-/// then answers `500` before any egress.
+/// comes last. The [`Forward`](crate::adapters::anthropic::Forward) value holds the `anthropic-*`
+/// headers and the query. With no Anthropic key, the pipeline answers `500` before any egress.
 pub(crate) async fn create_message(State(state): State<AppState>, caller: Option<Extension<CallerContext>>, headers: HeaderMap, uri: OriginalUri, body: EnvelopeBytes) -> Response {
     let Some(Extension(caller)) = caller else {
         // Unreachable in practice — the auth middleware always attaches a CallerContext.
         return GatewayError::Internal.into_response();
     };
-    let fwd = state.anthropic.as_ref().map(|client| client.forward(&headers, uri.query())).unwrap_or_default();
+    let fwd = state.clients.anthropic_forward(&headers, uri.query());
     pipeline::proxy(&MESSAGES, state, caller, fwd, body).await
 }
 

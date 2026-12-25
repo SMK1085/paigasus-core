@@ -1,0 +1,1 @@
+{"type":"error","error":{"type":"rate_limit_error","message":"Too many requests. Wait for the number of seconds in the Retry-After header, then try again.","code":"rate-limited"},"request_id":null}

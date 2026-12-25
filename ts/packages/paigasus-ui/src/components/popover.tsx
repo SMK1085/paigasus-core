@@ -12,8 +12,8 @@ import { cn } from '../lib/cn';
  * dropdown-menu.tsx: `radix-ui`'s unified export, tokens from src/styles/tokens.css, no new
  * dependency.
  *
- * INTERNAL to this package. Combobox composes this with command.tsx; neither is re-exported
- * from src/index.ts.
+ * src/index.ts exports Popover, PopoverTrigger and PopoverContent for the consoles. PopoverAnchor
+ * stays internal: only Combobox needs it, to compose this file with command.tsx.
  */
 
 export const Popover = PopoverPrimitive.Root;

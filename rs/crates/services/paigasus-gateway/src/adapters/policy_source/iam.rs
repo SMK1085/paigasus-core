@@ -48,21 +48,7 @@ impl IamPolicySource {
 
     /// Read the credential file now (R8: on every fetch). The error text holds the error kind only.
     async fn bearer(&self) -> Result<MetadataValue<tonic::metadata::Ascii>, SourceError> {
-        // Read at most one byte more than the cap, so an oversized file is detected without
-        // reading it whole.
-        let file = tokio::fs::File::open(&self.credential_file).await.map_err(|e| credential_error(&e.kind().to_string()))?;
-        let mut raw = Vec::new();
-        file.take(MAX_CREDENTIAL_BYTES + 1).read_to_end(&mut raw).await.map_err(|e| credential_error(&e.kind().to_string()))?;
-        if raw.len() as u64 > MAX_CREDENTIAL_BYTES {
-            return Err(credential_error("too large (over 4096 bytes)"));
-        }
-        let key = std::str::from_utf8(&raw).map_err(|_| credential_error("invalid data"))?.trim_matches(|c: char| c.is_ascii_whitespace());
-        if key.is_empty() {
-            return Err(credential_error("empty"));
-        }
-        let mut value = MetadataValue::try_from(format!("Bearer {key}")).map_err(|_| credential_error("invalid data"))?;
-        value.set_sensitive(true);
-        Ok(value)
+        read_service_bearer(&self.credential_file).await.map_err(|detail| credential_error(&detail))
     }
 
     /// `message` as a request that carries the service credential and the correlation id.
@@ -72,6 +58,27 @@ impl IamPolicySource {
         req.metadata_mut().insert("authorization", bearer);
         Ok(req)
     }
+}
+
+/// Read the service credential file now and make the bearer value. The file is read on every
+/// call, so a rotation needs no restart. The error is a short detail with the error kind only: it
+/// never holds the file content. Shared by the policy source and the model route source.
+pub(crate) async fn read_service_bearer(path: &std::path::Path) -> Result<MetadataValue<tonic::metadata::Ascii>, String> {
+    // Read at most one byte more than the cap, so an oversized file is detected without
+    // reading it whole.
+    let file = tokio::fs::File::open(path).await.map_err(|e| e.kind().to_string())?;
+    let mut raw = Vec::new();
+    file.take(MAX_CREDENTIAL_BYTES + 1).read_to_end(&mut raw).await.map_err(|e| e.kind().to_string())?;
+    if raw.len() as u64 > MAX_CREDENTIAL_BYTES {
+        return Err("too large (over 4096 bytes)".to_owned());
+    }
+    let key = std::str::from_utf8(&raw).map_err(|_| "invalid data".to_owned())?.trim_matches(|c: char| c.is_ascii_whitespace());
+    if key.is_empty() {
+        return Err("empty".to_owned());
+    }
+    let mut value = MetadataValue::try_from(format!("Bearer {key}")).map_err(|_| "invalid data".to_owned())?;
+    value.set_sensitive(true);
+    Ok(value)
 }
 
 fn credential_error(detail: &str) -> SourceError {

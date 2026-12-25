@@ -163,6 +163,8 @@ MANIFEST = (
     ("rs/crates/services/paigasus-gateway/src/adapters/http/mod.rs", "asserts", None, "test assertion only"),
     ("rs/crates/services/paigasus-gateway/src/adapters/http/anthropic_passthrough.rs", "asserts", None, "test assertion only"),
     ("rs/crates/services/paigasus-iam/src/application/create_user.rs", "asserts", None, "test assertion only"),
+    ("rs/crates/services/paigasus-iam/src/application/invitation_accept.rs", "asserts", None,
+     "test assertions only: the `reason` of a Denied audit record, taken from TenancyError::code()"),
     ("rs/crates/libs/paigasus-observability/src/grpc.rs", "excluded", None,
      "grpc_code_name maps tonic::Code to a METRIC LABEL; its \"internal\" collides with the "
      "registry's reason by spelling only. Single-word codes are ordinary English."),
@@ -174,13 +176,24 @@ MANIFEST = (
      "maps the control-socket ControlErrorCode to a log/refusal label. \"internal\" is a local "
      "control-socket code, not an API error code; it collides with the registry's reason by "
      "spelling only."),
-    ("rs/crates/libs/paigasus-iam-core/src/invitation.rs", "excluded", None,
-     "InvitationFailure::as_str() gives the stored `failure` column key and the wire `failure` enum "
-     "of an invitation (SMA-930). Its \"internal\" collides with the registry's reason by spelling "
-     "only. It is a state of a row, not an API error code."),
     ("rs/crates/services/paigasus-agent-host/src/adapters/approvals/metrics.rs", "excluded", None,
      "ApprovalReplyResult::as_str() maps the reply outcomes to a METRIC LABEL; its \"expired\" and "
      "\"forbidden\" collide with registry reasons by spelling only. Single-word codes are ordinary English."),
+    ("rs/crates/libs/paigasus-observability/src/names.rs", "excluded", None,
+     "TimerOperatorResult::as_str() and its test list give the `result` METRIC LABEL of "
+     "agent_host_timer_operator_changes_total; its \"forbidden\" collides with a registry reason by "
+     "spelling only. Single-word codes are ordinary English."),
+    ("rs/crates/services/paigasus-agent-host/src/adapters/persistence/lease_store/mod.rs", "excluded", None,
+     "a test lists the `result` METRIC LABELS of the memory-edit and timer-operator counters; its "
+     "\"conflict\" collides with a registry reason by spelling only. Single-word codes are ordinary English."),
+    ("rs/crates/libs/paigasus-model-seal/src/blob.rs", "excluded", None,
+     "OpenError::as_reason() maps a model credential open failure to a METRIC LABEL "
+     "(gateway_model_credential_open_failures_total{reason}, SMA-986). Its \"internal\" collides "
+     "with the registry's reason by spelling only. It is not an API error code."),
+    ("rs/crates/services/paigasus-gateway/src/application/model_routes/secrets.rs", "excluded", None,
+     "the gateway secret resolver counts gateway_model_credential_open_failures_total{reason} with "
+     "OpenError::as_reason() (SMA-986). Its tests read the \"internal\" METRIC LABEL, which collides "
+     "with the registry's reason by spelling only. The file emits no API error code."),
     # No `/*.rs` tail: under fnmatch `**/` still needs a literal `/`, so a file emitted DIRECTLY
     # into `src/generated/` would miss this row and be reported as an offender needing a manifest
     # entry. `…/generated/**` covers both shapes and still contains `_GENERATED_SEGMENT`.

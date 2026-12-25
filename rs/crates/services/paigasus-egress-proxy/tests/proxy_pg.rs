@@ -32,8 +32,6 @@ use paigasus_egress_proxy::store::PgEgressStore;
 use paigasus_egress_proxy::upstream::client_tls;
 use paigasus_logging::test_support::{LogBuffer, capture_logs, capture_logs_at};
 use sea_orm::DatabaseConnection;
-use testcontainers::ContainerAsync;
-use testcontainers_modules::postgres::Postgres;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use uuid::Uuid;
 
@@ -116,7 +114,7 @@ impl Default for Case {
 }
 
 struct Harness {
-    _node: ContainerAsync<Postgres>,
+    _node: support::TestPostgres,
     db: DatabaseConnection,
     seed: Seed,
     server: HttpsServer,

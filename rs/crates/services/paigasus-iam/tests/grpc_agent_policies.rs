@@ -22,8 +22,6 @@ use paigasus_proto::paigasus::iam::v1::{GetAgentPolicySetRequest, GetCompiledAge
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use support::{MockIdp, accepted_result, fake_compiler_script};
 use tempfile::TempDir;
-use testcontainers_modules::postgres::Postgres;
-use testcontainers_modules::testcontainers::ContainerAsync;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tonic::transport::Channel;
@@ -32,7 +30,7 @@ use tonic::{Code, Request, Status};
 const ALLOW_ALL: &str = "@id(\"allow-all\")\npermit(principal, action, resource);\n";
 
 struct Env {
-    _node: ContainerAsync<Postgres>,
+    _node: support::TestPostgres,
     _dir: TempDir,
     state: AppState,
     idp: MockIdp,

@@ -72,6 +72,14 @@ pub enum Action {
     ManageMcpServers,
     /// Read the MCP servers of an organization. Held by `org_admin` and `tool_policy_reader`, the gateway service role. `GetCompiledToolPolicies` gives it the enabled servers.
     ReadMcpServers,
+    /// Create, update and delete the model credentials and the models of an owner scope (BYOK). A non-restore write. Held by org_admin, team_admin, project_admin.
+    ManageModels,
+    /// Read the model credentials and the models of an owner scope (BYOK). Never returns a secret. Held by org_admin, team_admin, project_admin, the member roles and gateway_user.
+    ReadModels,
+    /// Create and delete the grants that share a model with a lower node (BYOK). A non-restore write. Held by org_admin and team_admin.
+    ManageModelGrants,
+    /// Read the model routes that the gateway uses to call a vendor (BYOK). Held by `tool_policy_reader`, the gateway service role, at Root.
+    ReadModelRoutes,
     /// Mint a user principal (SMA-584). Authorized at `Root` only: a user principal has no
     /// owner tenancy node (users attach to orgs/teams later, via memberships), so there is no
     /// narrower resource to scope against. Checked in `adapters::http::users` and
@@ -182,6 +190,10 @@ impl Action {
         Action::InvokeMcpTool,
         Action::ManageMcpServers,
         Action::ReadMcpServers,
+        Action::ManageModels,
+        Action::ReadModels,
+        Action::ManageModelGrants,
+        Action::ReadModelRoutes,
         Action::CreateUser,
         Action::GetUser,
         Action::LinkExternalIdentity,
@@ -224,6 +236,8 @@ impl Action {
         Action::ManageToolCatalog,
         Action::ManageMcpServers,
         Action::ManageToolGrants,
+        Action::ManageModels,
+        Action::ManageModelGrants,
     ];
 
     /// The exact Cedar action id, verbatim from `SCHEMA_SRC` — this string doubles as
@@ -277,6 +291,10 @@ impl Action {
             Action::InvokeMcpTool => "InvokeMcpTool",
             Action::ManageMcpServers => "ManageMcpServers",
             Action::ReadMcpServers => "ReadMcpServers",
+            Action::ManageModels => "ManageModels",
+            Action::ReadModels => "ReadModels",
+            Action::ManageModelGrants => "ManageModelGrants",
+            Action::ReadModelRoutes => "ReadModelRoutes",
             Action::CreateUser => "CreateUser",
             Action::GetUser => "GetUser",
             Action::LinkExternalIdentity => "LinkExternalIdentity",
@@ -349,6 +367,8 @@ impl Action {
             | Action::ReadCompiledToolPolicies
             | Action::ReadAgents
             | Action::ReadMcpServers
+            | Action::ReadModels
+            | Action::ReadModelRoutes
             | Action::ExportToolDecisions
             | Action::ScreenToolCalls
             | Action::CheckAgentPrincipals
@@ -394,6 +414,8 @@ impl Action {
             | Action::ManageToolPolicySettings
             | Action::ManageToolPolicyRecompile
             | Action::ManageCredentials
+            | Action::ManageModels
+            | Action::ManageModelGrants
             | Action::ManageToolGrants => true,
         }
     }
@@ -411,6 +433,8 @@ impl Action {
             | Action::ManageToolCatalog
             | Action::ManageCredentials
             | Action::ManageMcpServers
+            | Action::ManageModels
+            | Action::ManageModelGrants
             | Action::ManageToolGrants => true,
             Action::GetOrganization
             | Action::ListOrganizations
@@ -469,6 +493,8 @@ impl Action {
             | Action::ScreenToolCalls
             | Action::CheckAgentPrincipals
             | Action::ReadCredentials
+            | Action::ReadModels
+            | Action::ReadModelRoutes
             | Action::ReadToolGrants => false,
         }
     }
@@ -515,6 +541,8 @@ mod tests {
                 Action::ManageToolCatalog,
                 Action::ManageMcpServers,
                 Action::ManageToolGrants,
+                Action::ManageModels,
+                Action::ManageModelGrants,
             ]
         );
         for a in Action::ALL {
@@ -603,6 +631,10 @@ mod tests {
                 | Action::InvokeMcpTool
                 | Action::ManageMcpServers
                 | Action::ReadMcpServers
+                | Action::ManageModels
+                | Action::ReadModels
+                | Action::ManageModelGrants
+                | Action::ReadModelRoutes
                 | Action::ExportToolDecisions
                 | Action::ScreenToolCalls
                 | Action::CheckAgentPrincipals
@@ -617,8 +649,8 @@ mod tests {
         }
         assert_eq!(
             Action::ALL.len(),
-            68,
-            "2 SMA-793 agent permissions + 27 pre-existing + 7 M4 + 1 audit + 1 invoke-model + 3 outbox dead-letter + 1 SMA-481 RetireSystemPolicy + 1 SMA-584 CreateUser + 4 SMA-712 user identity + 6 SMA-774 tool policies + 2 SMA-775 tool policy settings + 1 SMA-781 tool policy re-compile + 1 SMA-787 WriteInboxEvent + 2 SMA-852 agent registry + 1 SMA-802 ExportToolDecisions + 3 MCP gateway + 2 SMA-794 credentials + 1 SearchUsers + 2 SMA-917 tool grants"
+            72,
+            "2 SMA-793 agent permissions + 27 pre-existing + 7 M4 + 1 audit + 1 invoke-model + 3 outbox dead-letter + 1 SMA-481 RetireSystemPolicy + 1 SMA-584 CreateUser + 4 SMA-712 user identity + 6 SMA-774 tool policies + 2 SMA-775 tool policy settings + 1 SMA-781 tool policy re-compile + 1 SMA-787 WriteInboxEvent + 2 SMA-852 agent registry + 1 SMA-802 ExportToolDecisions + 3 MCP gateway + 2 SMA-794 credentials + 1 SearchUsers + 2 SMA-917 tool grants + 4 BYOK models"
         );
     }
     /// SMA-793: the two agent permission actions are reads (spec 5.14) and round-trip.
@@ -783,5 +815,24 @@ mod tests {
         assert_eq!(Action::InvokeMcpTool.as_wire(), "InvokeMcpTool");
         assert_eq!(Action::ManageMcpServers.as_wire(), "ManageMcpServers");
         assert_eq!(Action::ReadMcpServers.as_wire(), "ReadMcpServers");
+    }
+    /// BYOK: the two manage actions are non-restore writes, the two read actions are reads, and all four round-trip.
+    #[test]
+    fn the_model_actions_are_classified_and_round_trip() {
+        for a in [Action::ManageModels, Action::ManageModelGrants] {
+            assert!(a.is_write(), "{} changes state", a.as_wire());
+            assert!(!a.is_restore(), "{} is not a restore", a.as_wire());
+        }
+        for a in [Action::ReadModels, Action::ReadModelRoutes] {
+            assert!(!a.is_write(), "{} is a read", a.as_wire());
+        }
+        for a in [Action::ManageModels, Action::ReadModels, Action::ManageModelGrants, Action::ReadModelRoutes] {
+            assert_eq!(Action::parse(a.as_wire()), Some(a), "{} must round-trip", a.as_wire());
+            assert!(Action::ALL.contains(&a), "{} must be in ALL", a.as_wire());
+        }
+        assert_eq!(Action::ManageModels.as_wire(), "ManageModels");
+        assert_eq!(Action::ReadModels.as_wire(), "ReadModels");
+        assert_eq!(Action::ManageModelGrants.as_wire(), "ManageModelGrants");
+        assert_eq!(Action::ReadModelRoutes.as_wire(), "ReadModelRoutes");
     }
 }

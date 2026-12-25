@@ -23,13 +23,12 @@
 'use client';
 
 import { startTransition, useActionState, useState, type ReactElement } from 'react';
-import { PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS, ChecklistPicker, type ChecklistItem } from '@paigasus/ui';
+import { PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS, ChecklistPicker, type ChecklistItem, useHydrated } from '@paigasus/ui';
 import type { ActionResult, FormAction } from '@paigasus/console-core';
 import type { ToolGrantOk } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { ConfirmButton } from '../../../_components/confirm-button';
 import { FormError } from '../../../_components/form-error';
-import { useHydrated } from '../../../_components/use-hydrated';
 import { TOOLS_COPY, type SubjectNoun } from './copy';
 
 export type ToolGrantActions = { readonly save: FormAction; readonly inherit: FormAction };

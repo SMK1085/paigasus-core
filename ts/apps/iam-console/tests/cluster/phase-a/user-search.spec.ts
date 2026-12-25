@@ -46,13 +46,23 @@ test.describe.serial('SMA-928 user search', () => {
     const orgId = new URL(page.url()).pathname.split('/').at(-1) ?? '';
     expect(orgId).not.toBe('');
 
-    await page.goto(`/iam/orgs/${orgId}/members`);
+    // SMA-974: the org page has no user search any more. A team page does: Root picks "Someone in this organization".
+    await page.goto(`/iam/orgs/${orgId}/teams`);
     await waitForHydration(page);
-    await page.getByRole('button', { name: 'Add a member' }).click();
+    const team = page.getByRole('form', { name: 'Create team' });
+    await team.getByLabel('Slug').fill(`t-${slug}`);
+    await team.getByLabel('Name').fill(`Team ${slug}`);
+    await team.getByRole('button', { name: 'Create' }).click();
+    await page.getByRole('link', { name: `Team ${slug}` }).click();
+    await page.waitForURL((url) => /\/teams\/[^/]+$/.test(url.pathname));
+    await page.goto(`${new URL(page.url()).pathname}/members`);
+    await waitForHydration(page);
+    await page.getByRole('button', { name: 'Invite', exact: true }).click();
+    await page.getByRole('radio', { name: 'Someone in this organization' }).check();
     const add = page.getByRole('form', { name: 'Add member' });
     await add.getByLabel('User').fill(MISSING_EMAIL);
     await page.getByRole('option', { name: `Find ${MISSING_EMAIL}` }).click();
-    await expect(add.getByText(/^No user has this email/)).toBeVisible();
+    await expect(add.getByText(/^No user in this organization has this email/)).toBeVisible();
 
     await page.goto('/iam/audit');
     await waitForHydration(page);

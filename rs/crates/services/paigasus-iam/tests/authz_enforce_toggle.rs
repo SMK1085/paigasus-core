@@ -115,4 +115,25 @@ async fn enforce_tenancy_false_does_not_open_the_identity_routes() {
         let (status, body) = send(&app, "POST", &uri, Some(body), Some(token.as_str())).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{uri} must stay closed with enforce_tenancy = false: {body}");
     }
+    // SMA-974: a renew of an existing invite needs the same permissions with the toggle off. An
+    // unknown id is 404 before any check, so the invite is real.
+    let now = chrono::Utc::now();
+    let invite = paigasus_iam_core::Invitation {
+        id: uuid::Uuid::from_u128(0xfeed),
+        email: paigasus_iam_core::Email::parse("renew@example.com").unwrap(),
+        node: org.clone(),
+        role_key: "org_member".to_string(),
+        invited_by: paigasus_iam_core::PrincipalId::from_prn(paigasus_kernel::Prn::build("iam", "", None, "principal", uuid::Uuid::from_u128(77)).unwrap()),
+        created_at: now,
+        expires_at: now + chrono::TimeDelta::days(14),
+        link: None,
+    };
+    let uow = paigasus_iam::adapters::persistence::SeaOrmUnitOfWork::new(state.db.clone());
+    let tx = paigasus_iam_core::UnitOfWork::begin(&uow).await.unwrap();
+    paigasus_iam_core::InvitationStore::insert_in(&paigasus_iam::adapters::persistence::PgInvitationStore::new(state.db.clone()), &*tx, &invite)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let (status, body) = send(&app, "POST", &format!("/v1/invitations/{}/link", invite.id), None, Some(token.as_str())).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "a renew must stay closed with enforce_tenancy = false: {body}");
 }

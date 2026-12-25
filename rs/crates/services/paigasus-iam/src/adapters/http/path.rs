@@ -88,6 +88,14 @@ path_field!(/// `{version}` on a held tool policy version route (SMA-781) — a 
     HeldVersionSegment => "held_version");
 path_field!(/// `{name}` on a tool route (SMA-774) — a tool name, not a uuid.
     ToolNameSegment => "tool_name");
+path_field!(/// `{model_id}` on a model grant route (SMA-986) — a model record uuid.
+    ModelId => "model_id");
+path_field!(/// `{credential_id}` on the route credential route (SMA-1014) — a model credential uuid.
+    CredentialId => "credential_id");
+path_field!(/// `{name}` on a model credential route (SMA-986) — a credential name, not a uuid.
+    ModelCredentialNameSegment => "model_credential_name");
+path_field!(/// `{name}` on a model route (SMA-986) — a model name, not a uuid. It can hold `/` and `:`.
+    ModelNameSegment => "model_name");
 path_field!(/// `{label}` on an MCP server route (the MCP gateway) — a label, not a uuid.
     McpServerLabelSegment => "mcp_server_label");
 
@@ -481,5 +489,9 @@ mod tests {
         assert_eq!(ExternalIdentityId::NAME, "external_identity_id");
         assert_eq!(ToolNameSegment::NAME, "tool_name");
         assert_eq!(McpServerLabelSegment::NAME, "mcp_server_label");
+        assert_eq!(ModelId::NAME, "model_id");
+        assert_eq!(CredentialId::NAME, "credential_id");
+        assert_eq!(ModelCredentialNameSegment::NAME, "model_credential_name");
+        assert_eq!(ModelNameSegment::NAME, "model_name");
     }
 }

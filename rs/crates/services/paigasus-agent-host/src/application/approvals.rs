@@ -373,6 +373,12 @@ impl ApprovalDesk {
         self
     }
 
+    /// The access rule of the queue.
+    #[must_use]
+    pub fn access_rule(&self) -> &Arc<AccessRule> {
+        &self.access
+    }
+
     /// The IAM link that authenticates the caller.
     #[must_use]
     pub fn iam(&self) -> &Arc<dyn Iam> {
@@ -596,13 +602,18 @@ impl ApprovalDesk {
 
     /// Is the token of `caller` from an approver client? An API key never is.
     fn caller_has_approver_client(&self, caller: &Caller) -> bool {
-        match &caller.kind {
-            CallerKind::Oidc { issuer, authorized_party, .. } => self.is_approver_client(issuer, authorized_party.as_deref()),
-            CallerKind::ApiKey { .. } => false,
-        }
+        self.approvers.admits(caller)
     }
 
-    /// Is `client` of `issuer` an approver client? Steps 2a and the queue use this one rule.
+    /// The approver clients of the desk. The operator API uses the same list to tell the console
+    /// whether the caller can decide an approval.
+    #[must_use]
+    pub fn approver_clients(&self) -> &ApproverClients {
+        &self.approvers
+    }
+
+    /// Is `client` of `issuer` an approver client? Step 2a uses this check. The queue and the
+    /// operator API use `ApproverClients::admits`, the other path of the same client rule.
     fn is_approver_client(&self, issuer: &str, client: Option<&str>) -> bool {
         client.is_some_and(|c| self.approvers.allows(issuer, c))
     }

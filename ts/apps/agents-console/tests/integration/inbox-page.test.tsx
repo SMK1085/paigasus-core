@@ -8,7 +8,7 @@ import { Code, ConnectError } from '@connectrpc/connect';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { organizationPrn, resetDiscoveryForTest } from '@paigasus/console-core';
 import { agentsError } from '@paigasus/console-core/testing';
-import { InboxAccess, InboxEventStatus, PendingApprovalHidden } from '@paigasus/sdk/agents';
+import { InboxAccess, InboxEventStatus, PendingApprovalHidden, TimerListFilter } from '@paigasus/sdk/agents';
 import { operatorHost, tokenOf } from './host-fake';
 import { agentPrn } from '../../lib/agent-prn';
 import { cutText } from '../../lib/text';
@@ -27,6 +27,7 @@ import {
   hiddenPending,
   inZone,
   MEMORY_CAPABILITIES,
+  TIMER_CAPABILITIES,
   inboxPrnOf,
   operatedInbox,
   operatorMethods,
@@ -425,7 +426,7 @@ describe('the inbox page: the approvals tab', () => {
 
 describe('the inbox page: the states of the host', () => {
   it('says that the host has no operations, with no call to OperatorService, for a host with only agents.registry', async () => {
-    env.agentsHttp.setServiceInfo({ service: 'agents', version: '0.5.0', capabilities: ['agents.registry'] });
+    env.agentsHttp.setServiceInfo({ service: 'agents', version: '0.6.0', capabilities: ['agents.registry'] });
     const html = await renderPage();
     expect(html).toContain('Inboxes are not configured on this host');
     expect(html).not.toContain('Agents are not available');
@@ -850,5 +851,161 @@ describe('the inbox page: the memory tab', () => {
     const flight = await flightOf(await element({ tab: 'memory' }));
     expect(flight.protoMessages).toBe(0);
     expect(flight.text).not.toContain('SECRET-MEMORY-CONTENT-4711');
+  });
+});
+
+describe('the inbox page: the timers tab', () => {
+  // R1: the console reads the real clock for `duePast`, so a seed is far in the past or far ahead.
+  const PAST = 1577836800n; // 2020-01-01T00:00Z
+  const FUTURE = 4070908800n; // 2099-01-01T00:00Z
+  const T1 = '0190a1e1-0000-7000-8000-0000000000a1';
+  const T2 = '0190a1e1-0000-7000-8000-0000000000a2';
+  const T3 = '0190a1e1-0000-7000-8000-0000000000a3';
+  const SEEDS = [
+    { inboxPrn: inboxPrnOf(), seed: { timerId: T1, kind: 'follow-up', createdAt: 1n, scheduledAt: FUTURE, note: 'SECRET-TIMER-NOTE-4711' } },
+    { inboxPrn: inboxPrnOf(), seed: { timerId: T2, kind: 'follow-up', status: 'paused', createdAt: 2n, scheduledAt: PAST } },
+    {
+      inboxPrn: inboxPrnOf(),
+      seed: { timerId: T3, kind: 'schedule', status: 'failed', createdAt: 3n, scheduledAt: PAST, cron: '0 9 * * *', tz: 'Europe/Berlin', fireAttempts: 5, failure: 'SECRET-TIMER-FAILURE-4711' },
+    },
+  ] as const;
+  const serveTimers = (inbox: Record<string, unknown>, data: Partial<Parameters<typeof operatorHost>[0]> = {}): void => {
+    env.agents.setHandlers(operatorHost({ inboxes: [inbox], timers: SEEDS, ...data }));
+  };
+  beforeEach(() => {
+    resetHost(env, TIMER_CAPABILITIES);
+  });
+
+  it('lists the live timers with ListTimers only', async () => {
+    serveTimers(operatedInbox());
+    const html = await renderPage({ tab: 'timers' });
+    expect(html).toContain('data-tab="timers"');
+    expect(operatorMethods(env)).toEqual(['GetOperatedInbox', 'ListTimers']);
+    expect(lastRequest<{ filter: number; inboxPrn: string; pageSize: number }>('ListTimers')).toMatchObject({ filter: TimerListFilter.LIVE, inboxPrn: inboxPrnOf(), pageSize: 50 });
+    expect(html).toMatch(/aria-current="page"[^>]*data-testid="tab-timers"|data-testid="tab-timers"[^>]*aria-current="page"/);
+    expect(html.match(/data-testid="timer-row"/g)).toHaveLength(2);
+    expect(html).toContain(`data-timer-id="${T1}"`);
+    expect(html).toContain(`data-timer-id="${T2}"`);
+    expect(html).not.toContain(`data-timer-id="${T3}"`);
+    expect(html).toContain('Next 2099-01-01 00:00 UTC');
+    expect(html).toContain('It fires at once when you resume it.');
+    expect(html).toContain('A pause stops this timer.');
+  });
+
+  it('?timers=failed sends the failed filter', async () => {
+    serveTimers(operatedInbox());
+    const html = await renderPage({ tab: 'timers', timers: 'failed' });
+    expect(lastRequest<{ filter: number }>('ListTimers').filter).toBe(TimerListFilter.FAILED);
+    expect(html).toContain(`data-timer-id="${T3}"`);
+    expect(html).toContain('data-status="failed"');
+    expect(html).toContain('Tried 5 times');
+    expect(html).toMatch(/aria-current="page"[^>]*data-testid="timers-failed"|data-testid="timers-failed"[^>]*aria-current="page"/);
+  });
+
+  it('uses the live filter for a junk or array timers value', async () => {
+    serveTimers(operatedInbox());
+    await renderPage({ tab: 'timers', timers: ['failed', 'live'] });
+    expect(lastRequest<{ filter: number }>('ListTimers').filter).toBe(TimerListFilter.LIVE);
+    await renderPage({ tab: 'timers', timers: 'x<script>' });
+    expect(lastRequest<{ filter: number }>('ListTimers').filter).toBe(TimerListFilter.LIVE);
+  });
+
+  it('shows the note to the owner and "Only the owner can see this" to an admin, with no note in the HTML', async () => {
+    serveTimers(operatedInbox());
+    const owner = await renderPage({ tab: 'timers' });
+    expect(owner).toContain('SECRET-TIMER-NOTE-4711');
+    // A leaky host sends the note to the admin too. The view drops it.
+    serveTimers(operatedInbox({ access: InboxAccess.ADMIN }), { leakyTimers: true });
+    const admin = await renderPage({ tab: 'timers' });
+    expect(admin).toContain('Only the owner can see this');
+    expect(admin).not.toContain('SECRET-TIMER-NOTE-4711');
+    const failed = await renderPage({ tab: 'timers', timers: 'failed' });
+    expect(failed).not.toContain('SECRET-TIMER-FAILURE-4711');
+  });
+
+  it('shows the failure text to the owner', async () => {
+    serveTimers(operatedInbox());
+    const html = await renderPage({ tab: 'timers', timers: 'failed' });
+    expect(html).toContain('SECRET-TIMER-FAILURE-4711');
+    expect(html).toContain('Failure');
+  });
+
+  it('hides the tab without agents.timers, and ?tab=timers shows events with no timer call', async () => {
+    resetHost(env, MEMORY_CAPABILITIES);
+    env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listInboxEvents: () => ({ events: [eventSummary()] }) });
+    const html = await renderPage({ tab: 'timers' });
+    expect(html).not.toContain('data-testid="tab-timers"');
+    expect(html).toContain('data-tab="events"');
+    expect(operatorMethods(env)).toEqual(['GetOperatedInbox', 'ListInboxEvents']);
+  });
+
+  it('shows the tab order Events Runs Approvals Timers Memory', async () => {
+    serveTimers(operatedInbox());
+    const html = await renderPage({ tab: 'timers' });
+    const order = ['events', 'runs', 'approvals', 'timers', 'memory'].map((tab) => html.indexOf(`data-testid="tab-${tab}"`));
+    expect(order.every((index) => index > -1)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+
+  it('shows a failed schedule with an unknown zone', async () => {
+    serveTimers(operatedInbox(), {
+      timers: [{ inboxPrn: inboxPrnOf(), seed: { timerId: T3, kind: 'schedule', status: 'failed', createdAt: 3n, scheduledAt: PAST, cron: '0 9 * * *', tz: 'Mars/Olympus', fireAttempts: 2 } }],
+    });
+    const html = await renderPage({ tab: 'timers', timers: 'failed' });
+    expect(html).toContain('Due 2020-01-01 00:00 UTC');
+    expect(html).toContain('The console does not know this zone. The times are in UTC.');
+    expect(html).toContain('Mars/Olympus');
+  });
+
+  it('renders a cron with <b> as text', async () => {
+    serveTimers(operatedInbox(), {
+      timers: [{ inboxPrn: inboxPrnOf(), seed: { timerId: T1, kind: 'schedule', createdAt: 1n, scheduledAt: FUTURE, cron: '<b>x</b> * * * *', tz: 'UTC', note: '<i>n</i>' } }],
+    });
+    const html = await renderPage({ tab: 'timers' });
+    expect(html).toContain('&lt;b&gt;x&lt;/b&gt; * * * *');
+    expect(html).toContain('&lt;i&gt;n&lt;/i&gt;');
+    expect(html).not.toContain('<b>x</b>');
+    expect(html).not.toContain('<i>n</i>');
+  });
+
+  it('shows the empty text', async () => {
+    serveTimers(operatedInbox(), { timers: [] });
+    expect(await renderPage({ tab: 'timers' })).toContain('This inbox has no live timers.');
+    expect(await renderPage({ tab: 'timers', timers: 'failed' })).toContain('This inbox has no failed timers.');
+  });
+
+  it('shows the section error, never an empty list, for a failed ListTimers', async () => {
+    env.agents.setHandlers({
+      getOperatedInbox: () => ({ inbox: operatedInbox() }),
+      listTimers: () => {
+        throw new ConnectError('upstream text 4711', Code.Unavailable);
+      },
+    });
+    const html = await renderPage({ tab: 'timers' });
+    expect(html).toContain('data-testid="section-error"');
+    expect(html).not.toContain('This inbox has no live timers.');
+    expect(html).not.toContain('upstream text 4711');
+    expect(html).toContain('data-testid="inbox-header"');
+  });
+
+  it('shows the first page link for a refused token', async () => {
+    serveTimers(operatedInbox());
+    const html = await renderPage({ tab: 'timers', timers: 'failed', pageToken: 'stale' });
+    expect(html).toContain('data-testid="bad-token"');
+    expect(html).toContain(`href="/agents/orgs/${ORG}/inboxes/${INBOX}?tab=timers&amp;timers=failed"`);
+  });
+
+  it('keeps the tab and the filter in the next page link', async () => {
+    env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listTimers: () => ({ timers: [], nextPageToken: 'next-1', access: InboxAccess.OWNER }) });
+    const html = await renderPage({ tab: 'timers', timers: 'failed' });
+    expect(html).toContain(`href="/agents/orgs/${ORG}/inboxes/${INBOX}?tab=timers&amp;timers=failed&amp;pageToken=next-1"`);
+  });
+
+  it('shows the archived text for an archived agent', async () => {
+    serveTimers(operatedInbox({ agentArchived: true }));
+    const html = await renderPage({ tab: 'timers' });
+    expect(html).toContain('This agent is archived. Its timers cannot change.');
+    expect(html).not.toContain('A pause stops this timer.');
+    expect(html.match(/data-testid="timer-row"/g)).toHaveLength(2);
   });
 });

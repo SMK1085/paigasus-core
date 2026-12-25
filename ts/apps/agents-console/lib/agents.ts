@@ -18,6 +18,9 @@ export type AgentsMethod =
   | 'ListAgents'
   | 'GetAgent'
   | 'ListInboxes'
+  | 'GetAgentOptions'
+  | 'CreateAgent'
+  | 'CreateInbox'
   | 'ListOperatedInboxes'
   | 'GetOperatedInbox'
   | 'ListInboxEvents'
@@ -29,7 +32,11 @@ export type AgentsMethod =
   | 'ListMemoryFiles'
   | 'GetMemoryFile'
   | 'PutMemoryFile'
-  | 'DeleteMemoryFile';
+  | 'DeleteMemoryFile'
+  | 'ListTimers'
+  | 'PauseTimer'
+  | 'ResumeTimer'
+  | 'CancelTimer';
 
 export type AgentsResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: PaigasusError };
 
@@ -54,7 +61,8 @@ export async function approvalClient(): Promise<ApprovalClient> {
   return createAgentsClient({ baseUrl: getRuntimeConfig().PAIGASUS_AGENTS_GRPC_URL }, { bearer: session.accessToken });
 }
 
-export type AgentsClientsForAction = { readonly kind: 'ready'; readonly operator: OperatorServiceClient; readonly approval: ApprovalClient } | { readonly kind: 'relogin' };
+export type AgentsClientsForAction =
+  { readonly kind: 'ready'; readonly agent: AgentServiceClient; readonly operator: OperatorServiceClient; readonly approval: ApprovalClient } | { readonly kind: 'relogin' };
 
 /**
  * The clients for a Server Action. It NEVER redirects: the redirect of an action has no base path and
@@ -66,7 +74,7 @@ export async function agentClientsForAction(): Promise<AgentsClientsForAction> {
   if (session === null) return { kind: 'relogin' };
   const options = { baseUrl: getRuntimeConfig().PAIGASUS_AGENTS_GRPC_URL };
   const auth = { bearer: session.accessToken };
-  return { kind: 'ready', operator: createOperatorServiceClient(options, auth), approval: createAgentsClient(options, auth) };
+  return { kind: 'ready', agent: createAgentServiceClient(options, auth), operator: createOperatorServiceClient(options, auth), approval: createAgentsClient(options, auth) };
 }
 
 /**

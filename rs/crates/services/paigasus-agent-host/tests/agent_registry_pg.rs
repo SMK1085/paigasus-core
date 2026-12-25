@@ -5,13 +5,17 @@
 
 mod support;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use paigasus_agent_host::adapters::persistence::agent_registry::{GATEWAY_ORG_LOCK_KEY, PgAgentRegistry};
+use paigasus_agent_host::adapters::persistence::timer_store::PgTimerStore;
 use paigasus_agent_host_core::context::{Compaction, ContextPolicy, ContextPolicyPatch, PromptCache};
+use paigasus_agent_host_core::ids::TimerId;
 use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
 use paigasus_agent_host_core::ports::AgentRegistry;
 use paigasus_agent_host_core::registry::{AgentFields, AgentWrite, FieldsCheck, GatewayModels, PageRequest, RegistryError};
+use paigasus_agent_host_core::timer::{BundledTzResolver, TimerCaps, TimerChanges, TimerOrigin};
 use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
 use support::inbox::migrated_postgres;
 use support::timer::{insert_follow_up_row, timer_state};
@@ -250,6 +254,58 @@ async fn archive_cancels_the_active_timers_of_the_agents_inboxes_only() {
     reg.archive(&agent_id(10)).await.expect("archive");
     assert_eq!(timer_state(&db, u(40)).await.status, "cancelled");
     assert_eq!(timer_state(&db, u(41)).await.status, "active");
+}
+
+#[tokio::test]
+async fn the_archive_cancels_a_paused_timer() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let reg = PgAgentRegistry::new(db.clone());
+    reg.create(&agent_id(10), &fields("a"), None).await.expect("create");
+    reg.create_inbox(&InboxId::new(u(1), u(20)), &agent_id(10), &PrincipalId::from_uuid(u(30))).await.expect("bind");
+    insert_follow_up_row(&db, u(20), u(40), "agent", "now() + interval '1 hour'", "n").await;
+    db.execute_unprepared(&format!("UPDATE timer SET status = 'paused' WHERE id = '{}'", u(40))).await.expect("pause");
+    reg.archive(&agent_id(10)).await.expect("archive");
+    assert_eq!(timer_state(&db, u(40)).await.status, "cancelled");
+}
+
+#[tokio::test]
+async fn two_cancels_in_a_commit_and_an_archive_do_not_deadlock() {
+    let Some((_node, url, db)) = migrated_postgres().await else { return };
+    let reg = PgAgentRegistry::new(support::connect_pinned(&url).await);
+    let store = PgTimerStore::new(support::connect_pinned(&url).await, Arc::new(BundledTzResolver::new()));
+    reg.create(&agent_id(10), &fields("a"), None).await.expect("create");
+    let inbox = InboxId::new(u(1), u(20));
+    reg.create_inbox(&inbox, &agent_id(10), &PrincipalId::from_uuid(u(30))).await.expect("bind");
+    support::timer::ensure_lease_row(&db, u(20)).await;
+    for round in 0..20u128 {
+        let (lo, hi) = (u(100 + round * 2), u(101 + round * 2));
+        insert_follow_up_row(&db, u(20), lo, "agent", "now() + interval '1 hour'", "a").await;
+        insert_follow_up_row(&db, u(20), hi, "agent", "now() + interval '1 hour'", "b").await;
+        db.execute_unprepared("UPDATE agent SET archived_at = NULL").await.expect("reset");
+
+        let commit = {
+            let (db, store, inbox) = (support::connect_pinned(&url).await, store.clone(), inbox.clone());
+            async move {
+                let txn = db.begin().await.expect("begin");
+                support::timer::lock_lease_row(&txn, u(20)).await;
+                let changes = TimerChanges {
+                    inserts: vec![],
+                    cancels: vec![(TimerId::from_uuid(hi), TimerOrigin::Agent), (TimerId::from_uuid(lo), TimerOrigin::Agent)],
+                };
+                let r = store.apply_in(&txn, &inbox, &TimerCaps::default(), changes).await;
+                txn.commit().await.map(|()| r.map(|_| ()))
+            }
+        };
+        let archive = async { reg.archive(&agent_id(10)).await };
+        let (c, a) = tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(commit, archive) })
+            .await
+            .expect("the round finishes within 10 s");
+        let c = c.expect("commit");
+        c.expect("apply");
+        a.expect("archive");
+        assert_eq!(timer_state(&db, lo).await.status, "cancelled");
+        assert_eq!(timer_state(&db, hi).await.status, "cancelled");
+    }
 }
 
 #[tokio::test]

@@ -13,7 +13,7 @@
 // SAME store.
 import { randomUUID } from 'node:crypto';
 import { SESSION_COOKIE, type SessionRecord } from '@paigasus/auth/server';
-import { createIamClients, type IamAction, type IamClients, type MayI } from '@paigasus/console-core';
+import { createIamClients, type IamAction, type IamClients, type AnsweringMayI } from '@paigasus/console-core';
 import { startFakeGateway, startFakeIam, type FakeGateway, type FakeIam, type FakeIamCall, type FakeIamMethod } from '@paigasus/console-core/testing';
 import { authRuntime } from '../../lib/auth';
 import { setRequestCookies } from '../support/next-headers';
@@ -97,7 +97,7 @@ export function callsSince(iam: FakeIam): (method: FakeIamMethod | 'http.getServ
   return (method) => iam.calls.slice(start).filter((call) => call.method === method);
 }
 
-export type ScriptedMayI = MayI & { readonly asked: readonly (readonly [IamAction, string])[] };
+export type ScriptedMayI = AnsweringMayI & { readonly asked: readonly (readonly [IamAction, string])[] };
 
 /**
  * A MayI that answers from a table (absent = false) and records every question. The pattern of
@@ -110,5 +110,6 @@ export function scriptedMayI(allowed: Partial<Record<IamAction, boolean>>): Scri
     asked.push([action, resourcePrn]);
     return Promise.resolve(allowed[action] ?? false);
   };
-  return Object.assign(mayI, { asked });
+  // `answer` is the fail-closed form: the table always answers.
+  return Object.assign(mayI, { asked, answer: mayI });
 }

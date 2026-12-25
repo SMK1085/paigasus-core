@@ -78,4 +78,9 @@ export type CapabilityKey =
   | 'iam.invitations'
   | 'agents.operations'
   | 'agents.approvals'
-  | 'agents.memory';
+  | 'agents.memory'
+  | 'agents.timers'
+  | 'iam.invitation.links'
+  | 'iam.models'
+  | 'agents.authoring'
+  | 'gateway.credential.test';

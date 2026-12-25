@@ -66,7 +66,7 @@ mod tests {
     /// Every registered capability. Deliberately explicit: prost generates no
     /// variant iterator. `adding_a_capability_forces_updating_these_tests`
     /// below is what stops this list going stale.
-    const ALL: [Capability; 13] = [
+    const ALL: [Capability; 18] = [
         Capability::IamAuthzCedar,
         Capability::IamApikeys,
         Capability::IamAudit,
@@ -80,6 +80,11 @@ mod tests {
         Capability::AgentsOperations,
         Capability::AgentsApprovals,
         Capability::AgentsMemory,
+        Capability::AgentsTimers,
+        Capability::IamInvitationLinks,
+        Capability::IamModels,
+        Capability::AgentsAuthoring,
+        Capability::GatewayCredentialTest,
     ];
 
     #[test]
@@ -115,6 +120,15 @@ mod tests {
         assert_eq!(Capability::AgentsApprovals.as_wire_key().unwrap(), "agents.approvals");
         // SMA-799. Pins the two-segment spelling.
         assert_eq!(Capability::AgentsMemory.as_wire_key().unwrap(), "agents.memory");
+        assert_eq!(Capability::AgentsTimers.as_wire_key().unwrap(), "agents.timers");
+        // SMA-974. Pins the three-segment spelling.
+        assert_eq!(Capability::IamInvitationLinks.as_wire_key().unwrap(), "iam.invitation.links");
+        // SMA-986. Pins the two-segment spelling.
+        assert_eq!(Capability::IamModels.as_wire_key().unwrap(), "iam.models");
+        // SMA-1001. Pins the two-segment spelling.
+        assert_eq!(Capability::AgentsAuthoring.as_wire_key().unwrap(), "agents.authoring");
+        // Pins the three-segment spelling.
+        assert_eq!(Capability::GatewayCredentialTest.as_wire_key().unwrap(), "gateway.credential.test");
     }
 
     #[test]
@@ -180,8 +194,8 @@ mod tests {
 
     #[test]
     fn adding_a_capability_forces_updating_these_tests() {
-        // ALL covers discriminants 1..=13. Registering a fourteenth value fails here,
+        // ALL covers discriminants 1..=18. Registering a nineteenth value fails here,
         // which is the signal to extend ALL and the literals test above.
-        assert!(Capability::try_from(14).is_err());
+        assert!(Capability::try_from(19).is_err());
     }
 }

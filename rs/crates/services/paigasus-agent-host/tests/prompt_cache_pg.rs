@@ -27,8 +27,6 @@ use serde_json::{Value, json};
 use support::fake_gateway::{FakeGateway, Reply, TEXT_STREAM};
 use support::inbox::migrated_postgres;
 use support::session::{Fixture, fixture, register_on};
-use testcontainers::ContainerAsync;
-use testcontainers_modules::postgres::Postgres;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -41,7 +39,7 @@ struct Rig {
     fx: Fixture,
     fake: FakeGateway,
     models: Arc<ModelRegistry>,
-    _node: ContainerAsync<Postgres>,
+    _node: support::TestPostgres,
     _dir: tempfile::TempDir,
 }
 
@@ -49,7 +47,7 @@ async fn rig() -> Option<Rig> {
     let (node, _url, db) = migrated_postgres().await?;
     let fx = fixture(&db).await;
     let fake = FakeGateway::start(vec![Reply::Sse(TEXT_STREAM.to_owned())]).await;
-    let (models, _probe, dir) = register_on(fake.addr, 1000);
+    let (models, _probe, dir) = register_on(fake.addr, 1000).await;
     Some(Rig {
         db,
         fx,
@@ -111,6 +109,7 @@ fn spec(rig: &Rig, policy: PromptCache, fresh_thread: bool) -> RunSpec {
         resume: None,
         sandbox: None,
         outbox: std::sync::Arc::new(tokio::sync::Mutex::new(paigasus_agent_host_core::outbox::workspace::OutboxWorkspace::closed())),
+        timers: std::sync::Arc::new(tokio::sync::Mutex::new(paigasus_agent_host_core::timer::TimerWorkspace::closed())),
         agent: AgentDefinition {
             id: AgentId::new(Uuid::new_v4(), Uuid::new_v4()),
             name: "worker".to_owned(),

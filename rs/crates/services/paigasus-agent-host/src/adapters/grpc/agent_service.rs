@@ -16,8 +16,9 @@ use paigasus_agent_host_core::registry::{AgentRecord, AgentWrite, InboxRecord};
 use paigasus_proto::paigasus::agents::v1 as pb;
 use paigasus_proto::paigasus::agents::v1::agent_service_server::AgentService;
 use paigasus_proto::paigasus::agents::v1::{
-    Agent, ArchiveAgentRequest, ArchiveAgentResponse, CreateAgentRequest, CreateAgentResponse, CreateInboxRequest, CreateInboxResponse, GetAgentRequest, GetAgentResponse, GetInboxRequest,
-    GetInboxResponse, Inbox, ListAgentsRequest, ListAgentsResponse, ListInboxesRequest, ListInboxesResponse, UpdateAgentRequest, UpdateAgentResponse,
+    Agent, ArchiveAgentRequest, ArchiveAgentResponse, CreateAgentRequest, CreateAgentResponse, CreateInboxRequest, CreateInboxResponse, GetAgentOptionsRequest, GetAgentOptionsResponse,
+    GetAgentRequest, GetAgentResponse, GetInboxRequest, GetInboxResponse, Inbox, ListAgentsRequest, ListAgentsResponse, ListInboxesRequest, ListInboxesResponse, UpdateAgentRequest,
+    UpdateAgentResponse,
 };
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
@@ -273,6 +274,19 @@ impl AgentService for AgentGrpcSlot {
             Ok(ListInboxesResponse {
                 inboxes: items.iter().map(inbox_message).collect(),
                 next_page_token: token(next),
+            })
+        })
+        .await
+    }
+
+    async fn get_agent_options(&self, request: Request<GetAgentOptionsRequest>) -> Result<Response<GetAgentOptionsResponse>, Status> {
+        self.call("GetAgentOptions", request, |admin, caller, m| async move {
+            let options = admin.options(&caller, org_of(&m.org_prn)?).await?;
+            Ok(GetAgentOptionsResponse {
+                models: options.models,
+                tools: options.tools,
+                egress_allow_domains: options.egress_allow_domains,
+                gateway_org_taken: options.gateway_org_taken,
             })
         })
         .await

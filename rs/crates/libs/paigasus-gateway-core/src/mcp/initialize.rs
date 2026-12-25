@@ -6,8 +6,13 @@ use serde_json::{Map, Value};
 use super::answer::JsonRpcError;
 use super::message::Message;
 
-pub const SUPPORTED_VERSIONS: [&str; 2] = ["2025-06-18", "2025-11-25"];
-pub const NEWEST_VERSION: &str = "2025-11-25";
+/// The versions of the legacy era. The order is from the oldest to the newest.
+pub const LEGACY_VERSIONS: [&str; 2] = ["2025-06-18", "2025-11-25"];
+pub const NEWEST_LEGACY_VERSION: &str = LEGACY_VERSIONS[1];
+pub const MODERN_VERSION: &str = "2026-07-28";
+pub const MODERN_VERSIONS: [&str; 1] = [MODERN_VERSION];
+/// Every version the gateway supports: the legacy versions, then the modern version.
+pub const ALL_VERSIONS: [&str; 3] = [LEGACY_VERSIONS[0], LEGACY_VERSIONS[1], MODERN_VERSION];
 
 /// A protocol version the gateway does not support.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -22,22 +27,22 @@ pub enum VersionError {
 ///
 /// # Errors
 ///
-/// `Missing` without the header, `Unsupported` for a version outside `SUPPORTED_VERSIONS`.
+/// `Missing` without the header, `Unsupported` for a version outside `LEGACY_VERSIONS`.
 pub fn check_version_header(v: Option<&str>) -> Result<(), VersionError> {
     match v {
         None => Err(VersionError::Missing),
-        Some(v) if SUPPORTED_VERSIONS.contains(&v) => Ok(()),
+        Some(v) if LEGACY_VERSIONS.contains(&v) => Ok(()),
         Some(_) => Err(VersionError::Unsupported),
     }
 }
 
-fn is_date(s: &str) -> bool {
+pub(super) fn is_date(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() == 10 && b.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() })
 }
 
 /// Rewrite the `initialize` request: remove the client capabilities that need a server-to-client
-/// request, and lower a newer version to `NEWEST_VERSION`. An older version is not raised.
+/// request, and lower a newer version to `NEWEST_LEGACY_VERSION`. An older version is not raised.
 ///
 /// # Errors
 ///
@@ -47,8 +52,8 @@ pub fn rewrite_initialize_request(m: &Message) -> Result<Value, JsonRpcError> {
     let mut value = m.value.clone();
     let params = value.get_mut("params").and_then(Value::as_object_mut).ok_or(JsonRpcError::INVALID_PARAMS)?;
     let version = params.get("protocolVersion").and_then(Value::as_str).filter(|v| is_date(v)).ok_or(JsonRpcError::INVALID_PARAMS)?;
-    if version > NEWEST_VERSION {
-        params.insert("protocolVersion".to_owned(), Value::String(NEWEST_VERSION.to_owned()));
+    if version > NEWEST_LEGACY_VERSION {
+        params.insert("protocolVersion".to_owned(), Value::String(NEWEST_LEGACY_VERSION.to_owned()));
     }
     match params.get_mut("capabilities") {
         None => {}
@@ -59,7 +64,7 @@ pub fn rewrite_initialize_request(m: &Message) -> Result<Value, JsonRpcError> {
 }
 
 /// Rewrite the `initialize` result: keep only `capabilities.tools.listChanged`, drop `instructions`,
-/// and refuse a version outside `SUPPORTED_VERSIONS`.
+/// and refuse a version outside `LEGACY_VERSIONS`.
 ///
 /// # Errors
 ///
@@ -68,7 +73,7 @@ pub fn rewrite_initialize_result(m: &Message) -> Result<Value, VersionError> {
     let mut value = m.value.clone();
     let result = value.get_mut("result").and_then(Value::as_object_mut).ok_or(VersionError::Unsupported)?;
     match result.get("protocolVersion").and_then(Value::as_str) {
-        Some(v) if SUPPORTED_VERSIONS.contains(&v) => {}
+        Some(v) if LEGACY_VERSIONS.contains(&v) => {}
         _ => return Err(VersionError::Unsupported),
     }
     result.remove("instructions");

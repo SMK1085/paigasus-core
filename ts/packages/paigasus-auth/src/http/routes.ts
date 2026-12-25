@@ -43,7 +43,7 @@ import { CallbackRejected, isOidcDiscoveryFailed } from '../core/errors';
 import type { SessionRecord } from '../core/session';
 import { sidTag, type OidcDiscoveryStage } from '../ports/logger';
 import type { AuthRuntime } from '../runtime';
-import { SESSION_COOKIE, TXN_COOKIE_PREFIX, clearCookie, readCookies, serializeCookie, txnCookieName } from './cookies';
+import { RETURN_TO_COOKIE, SESSION_COOKIE, TXN_COOKIE_PREFIX, clearCookie, readCookies, serializeCookie, txnCookieName } from './cookies';
 import { logDiscoveryFailed } from './discovery-log';
 import { AUTH_ROUTE_SUFFIXES, type AuthRouteSuffix } from './route-table';
 import { STORE_DOWN, loginRetryHref, storeStep, storeUnavailableResponse, type RetryLink } from './store-unavailable';
@@ -140,6 +140,28 @@ function discoveryFailedResponse(runtime: AuthRuntime, stage: OidcDiscoveryStage
   return storeUnavailableResponse({ kind: 'link', href, service: 'identity_provider' });
 }
 
+/**
+ * The target that the proxy wrote to the return-target cookie, or `null` when there is none. The value is
+ * percent-encoded once. A broken escape gives `null`, so the caller uses the zone root. The caller still
+ * runs the value through `validateReturnTo` and the auth-route guard.
+ */
+function readReturnToCookie(cookieHeader: string | null, basePath: string): string | null {
+  const raw = readCookies(cookieHeader).get(RETURN_TO_COOKIE);
+  if (raw === undefined) return null;
+  let target: string;
+  try {
+    target = decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+  // The cookie is ONE slot per browser, shared by every zone on the origin. A target that is not under this zone's
+  // basePath belongs to another zone (or to nothing): ignore it. The caller clears it.
+  const path = target.split(/[?#]/, 1)[0] ?? '';
+  return path === basePath || path.startsWith(`${basePath}/`) ? target : null;
+}
+
+const RETURN_TO_COOKIE_IN_HEADER = new RegExp(`(?:^|;\\s*)${RETURN_TO_COOKIE}=`);
+
 async function handleLogin(runtime: AuthRuntime, req: Request, url: URL): Promise<Response> {
   // /auth/login unconditionally clears __Host-pgs_sid (design doc § 10.1's stale-cookie recovery
   // depends on that staying unconditional), which is exactly what makes a cross-site
@@ -167,7 +189,12 @@ async function handleLogin(runtime: AuthRuntime, req: Request, url: URL): Promis
   // completes on a root-mounted zone. `src/next/get-session.ts:110` and `src/runtime.ts:129` both
   // already use the trailing-slash form; this call is the one place that had drifted from it.
   const fallback = `${runtime.basePath}/`;
-  const requested = validateReturnTo(url.searchParams.get('returnTo'), fallback);
+  // SMA-974 sweep: the query wins, for a login that a link or a "sign in again" control started. The
+  // proxy sends a visitor here with no query and writes the target to the return-target cookie, so a
+  // path that holds a bearer token stays out of the login URL.
+  const queryReturnTo = url.searchParams.get('returnTo');
+  const cookieReturnTo = queryReturnTo === null ? readReturnToCookie(req.headers.get('cookie'), runtime.basePath) : null;
+  const requested = validateReturnTo(queryReturnTo ?? cookieReturnTo, fallback);
   // SMA-511 spec § 6.4: a returnTo under this zone's own auth routes would send the browser back into
   // /auth/login (or /auth/callback) after a successful login, so a crafted link loops, one click per
   // round. validateReturnTo accepts such a path, because it is same-origin; it is refused here.
@@ -205,7 +232,7 @@ async function handleLogin(runtime: AuthRuntime, req: Request, url: URL): Promis
   // validateReturnTo and the auth-route guard above, so it cannot loop back into this route.
   // `readCookies` is pure and cannot throw, so this read before the IdP call changes nothing else.
   const presentedSid = readCookies(req.headers.get('cookie')).get(SESSION_COOKIE);
-  const retry: RetryLink = { kind: 'link', href: presentedSid !== undefined ? returnTo : loginRetryHref(runtime.basePath, returnTo) };
+  const retry: RetryLink = { kind: 'link', href: presentedSid !== undefined ? returnTo : loginRetryHref(runtime.basePath, cookieReturnTo === null ? returnTo : undefined) };
 
   // SMA-656 D1, D2: a discovery failure is the one IdP error that this route answers itself, with a
   // 503. It happens before putTransaction and before the session delete, so no store call runs and
@@ -247,6 +274,9 @@ async function handleLogin(runtime: AuthRuntime, req: Request, url: URL): Promis
   // Kills a stale __Host-pgs_sid cookie pointing at a deleted record — this is the one place
   // allowed to write cookies, since a server component cannot (design doc § 10.1).
   headers.append('Set-Cookie', clearCookie(SESSION_COOKIE));
+  // The target now sits in the login transaction. A copy in the browser has no more use.
+  // Tested on the raw header: readCookies drops a duplicated name, and a duplicate must be cleared too.
+  if (RETURN_TO_COOKIE_IN_HEADER.test(req.headers.get('cookie') ?? '')) headers.append('Set-Cookie', clearCookie(RETURN_TO_COOKIE));
 
   const outstanding = [...readCookies(req.headers.get('cookie')).keys()].filter((name) => name.startsWith(TXN_COOKIE_PREFIX));
   // Oldest first: user agents list same-path cookies earliest-created first (see cookies.ts).

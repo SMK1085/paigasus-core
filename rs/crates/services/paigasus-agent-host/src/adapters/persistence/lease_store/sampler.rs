@@ -5,15 +5,19 @@
 //! (`active_agent_join!`), so the lag and the pending count cover the inboxes that this binary
 //! can take.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use paigasus_agent_host_core::ports::RepositoryError;
+use paigasus_agent_host_core::registry::{ServedModels, ServedOrg};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, Statement, TransactionTrait};
+use uuid::Uuid;
 
 use crate::application::inbox_sampler::{InboxSample, InboxSampler, PENDING_CAP, ROLLBACK_MARGIN};
 
-/// `$1` = the model ids that this binary serves, `$2` = `PENDING_CAP`. Each sub-select is not
+/// `$1` = the model ids that this binary serves, `$2` = `PENDING_CAP`, `$3` = the served org (NULL
+/// for every org, SMA-986). Each sub-select is not
 /// correlated, so Postgres runs it once (an InitPlan).
 ///
 /// - `lag`: the age in seconds, on the database clock, of the oldest due pending event of an
@@ -28,10 +32,10 @@ const SAMPLE_SQL: &str = concat!(
     "SELECT \
      (SELECT COALESCE(EXTRACT(EPOCH FROM now() - min(GREATEST(e.received_at, e.not_before)))::float8, 0) \
         FROM inbox_event e JOIN inbox j ON j.id = e.inbox_id ",
-    active_agent_join!("j", "$1"),
+    active_agent_join!("j", "$1", "$3"),
     " WHERE e.status = 'pending' AND e.not_before <= now()) AS lag, \
      (SELECT count(*) FROM (SELECT 1 FROM inbox_event e JOIN inbox j ON j.id = e.inbox_id ",
-    active_agent_join!("j", "$1"),
+    active_agent_join!("j", "$1", "$3"),
     " WHERE e.status = 'pending' LIMIT $2) p)::bigint AS pending, ",
     archived_pending_select!(),
     " AS archived_pending"
@@ -41,16 +45,16 @@ const SAMPLE_SQL: &str = concat!(
 #[derive(Debug, Clone)]
 pub struct PgInboxSampler {
     db: DatabaseConnection,
-    models: Vec<String>,
+    models: Arc<dyn ServedModels>,
     timeout: Duration,
 }
 
 impl PgInboxSampler {
     /// `models` are the model ids that this binary serves; an empty list reads lag 0 and pending
     /// 0, and still reads the archived-pending count. `timeout` is the statement timeout and the
-    /// client deadline of one read.
+    /// client deadline of one read. The sampler reads `models` at each sample (SMA-986).
     #[must_use]
-    pub fn new(db: DatabaseConnection, models: Vec<String>, timeout: Duration) -> Self {
+    pub fn new(db: DatabaseConnection, models: Arc<dyn ServedModels>, timeout: Duration) -> Self {
         Self { db, models, timeout }
     }
 }
@@ -69,9 +73,15 @@ impl InboxSampler for PgInboxSampler {
         let txn = tokio::time::timeout_at(deadline, self.db.begin()).await.map_err(|_| timed_out())?.map_err(store_err)?;
         let ms = self.timeout.as_millis().max(1);
         let cap = i64::try_from(PENDING_CAP).unwrap_or(i64::MAX);
+        // SMA-986 C13: the same inboxes as the take. An unknown org serves nothing.
+        let (models, org): (Vec<String>, Option<Uuid>) = match self.models.org() {
+            ServedOrg::Any => (self.models.names().to_vec(), None),
+            ServedOrg::Only(org) => (self.models.names().to_vec(), Some(org)),
+            ServedOrg::Unknown => (Vec::new(), None),
+        };
         let read = tokio::time::timeout_at(deadline, async {
             txn.execute_unprepared(&format!("SET LOCAL statement_timeout = '{ms}ms'")).await?;
-            txn.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres, SAMPLE_SQL, [self.models.clone().into(), cap.into()]))
+            txn.query_one_raw(Statement::from_sql_and_values(DatabaseBackend::Postgres, SAMPLE_SQL, [models.into(), cap.into(), org.into()]))
                 .await
         })
         .await;

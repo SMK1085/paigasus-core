@@ -29,7 +29,8 @@ use std::time::{Duration, Instant};
 use metrics::counter;
 use paigasus_gateway_core::decision_log::FindingRecord;
 use paigasus_gateway_core::mcp::{
-    CallRequest, JsonRpcError, Message, ResultScan, call_hold, call_reported, decide_result, error_response, notice_result, qualified, scan_error, scan_result, valid_call_name,
+    CallRequest, Era, JsonRpcError, Message, ResultScan, call_hold, call_reported, decide_result, error_response, mark_complete, notice_result, qualified, scan_error, scan_modern_result, scan_result,
+    valid_call_name,
 };
 use paigasus_gateway_core::{
     BlockCode, DecidedCall, Decision, DecisionContext, INGRESS_MCP, OnUnavailable, PolicyBasis, PolicySet, PolicySnapshot, RequestAction, RequestEntry, RequestReason, ScreenRecord, TenantMode,
@@ -85,6 +86,8 @@ pub struct McpCtx {
     /// The context of the decider and the recorder: ingress `mcp`, model `""`, the snapshot and,
     /// with a history, the session.
     pub decision: Arc<DecisionContext>,
+    /// The era of the request (SMA-934 § 5.1).
+    pub era: Era,
 }
 
 /// The list decision of one page.
@@ -137,8 +140,18 @@ impl McpDecisions {
         McpDecisions { cache, policy }
     }
 
-    /// The decision facts of one request of `call` with the client's `Mcp-Session-Id`.
+    /// The decision facts of one legacy request of `call` with the client's `Mcp-Session-Id`.
     pub(crate) async fn context(&self, call: &McpCall, session: Option<&HeaderValue>) -> McpCtx {
+        self.context_of(call, session, Era::Legacy).await
+    }
+
+    /// The decision facts of one MCP 2026-07-28 request of `call` (SMA-934 § 5.9, D6). The history
+    /// session is random, one for each request: a client `Mcp-Session-Id` is never read.
+    pub(crate) async fn modern_context(&self, call: &McpCall) -> McpCtx {
+        self.context_of(call, None, Era::Modern).await
+    }
+
+    async fn context_of(&self, call: &McpCall, session: Option<&HeaderValue>, era: Era) -> McpCtx {
         let label = call.route.label.clone();
         let session_uuid = history_session(&self.policy.digester, call.org, &call.principal, &label, session);
         let snapshot = self.snapshot(call, session_uuid).await;
@@ -163,6 +176,7 @@ impl McpDecisions {
             mode,
             decision: Arc::new(decision.with_policy(Arc::clone(&snapshot))),
             snapshot,
+            era,
         }
     }
 
@@ -251,7 +265,7 @@ impl McpDecisions {
             return None;
         }
         counter!(names::GATEWAY_MCP_TOOLS_HIDDEN_TOTAL, "mode" => ctx.mode.as_str(), "reason" => "invalid_name").increment(1);
-        Some(notice_result(&call.id, &notice_line(&qualified(&ctx.label, &call.name), BlockCode::Policy, None)))
+        Some(made_by_gateway(ctx, notice_result(&call.id, &notice_line(&qualified(&ctx.label, &call.name), BlockCode::Policy, None))))
     }
 
     /// Decide one `tools/call` (§ 5.5.3). The decider reserves the pending `call` event, runs the
@@ -275,7 +289,7 @@ impl McpDecisions {
         };
         let tool = qualified(&ctx.label, &call.name);
         match decided.decision {
-            Decision::Block { code } => CallOutcome::Notice(notice_result(&call.id, &notice_line(&tool, code, decided.decision_id))),
+            Decision::Block { code } => CallOutcome::Notice(made_by_gateway(ctx, notice_result(&call.id, &notice_line(&tool, code, decided.decision_id)))),
             _ => CallOutcome::Forward {
                 pending: PendingCallEvent {
                     event_id: decided.decision_id,
@@ -304,9 +318,11 @@ impl McpDecisions {
     /// decision record; the call event is already settled by [`Self::decide_call`].
     pub(crate) async fn decide_result(&self, held: &HeldCall, answer: &Message) -> ResultDecision {
         let HeldCall { ctx, request, pending } = held;
-        let scan = match answer.value.get("result") {
-            Some(result) => scan_result(result),
-            None => answer.value.get("error").map(scan_error).unwrap_or_default(),
+        let scan = match (answer.value.get("result"), ctx.era) {
+            // SMA-934 § 5.8: `resultType` is a known member of a modern result.
+            (Some(result), Era::Modern) => scan_modern_result(result),
+            (Some(result), Era::Legacy) => scan_result(result),
+            (None, _) => answer.value.get("error").map(scan_error).unwrap_or_default(),
         };
         self.observe(held);
         let findings = self.result_findings(ctx, &pending.tool, scan).await;
@@ -407,5 +423,15 @@ impl McpDecisions {
 /// The notice result that replaces the whole result of a held call (§ 5.5.4). It is built from the
 /// tool name and the reason only, never from the result.
 fn result_notice_of(held: &HeldCall) -> Value {
-    notice_result(&held.request.id, &result_notice(&held.pending.tool, RequestReason::ToolResultBlocked))
+    made_by_gateway(&held.ctx, notice_result(&held.request.id, &result_notice(&held.pending.tool, RequestReason::ToolResultBlocked)))
+}
+
+/// A result that the gateway makes for a request of `ctx`. On the 2026-07-28 path it carries
+/// `"resultType": "complete"` (SMA-934 § 5.8, P-8); on the legacy path it is unchanged. A response
+/// with no result (an error) is unchanged on both.
+fn made_by_gateway(ctx: &McpCtx, response: Value) -> Value {
+    match ctx.era {
+        Era::Modern => mark_complete(response),
+        Era::Legacy => response,
+    }
 }

@@ -57,7 +57,9 @@ async fn a_fail_open_admission_adds_one_check_failure_of_its_kind() {
 }
 
 #[tokio::test]
-async fn an_unscoped_request_adds_one_unscoped_request() {
+async fn an_unscoped_request_is_refused_before_the_limits() {
+    // SMA-986: a key with no org scope gets 403 `model-scope-invalid` from the model route, before
+    // the limits, so the unscoped counter does not move.
     let mock = MockOpenAi::spawn_json(StatusCode::OK, USAGE_BODY).await;
     let app = app(
         ScopedIam::arc(PRINCIPAL_1, UNSCOPED),
@@ -65,8 +67,8 @@ async fn an_unscoped_request_adds_one_unscoped_request() {
         Some(limits(rules(None, None, Some(10)), Arc::new(MemoryLimitStore::new()))),
     );
     let before = read("gateway_limit_unscoped_requests_total", &[]);
-    assert_eq!(send(&app, NON_STREAM_BODY).await.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(read("gateway_limit_unscoped_requests_total", &[]) - before, 1.0);
+    assert_eq!(send(&app, NON_STREAM_BODY).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(read("gateway_limit_unscoped_requests_total", &[]) - before, 0.0);
 }
 
 /// The answer's cached tokens reach `gateway_cache_tokens_total`, on the non-stream path and on the

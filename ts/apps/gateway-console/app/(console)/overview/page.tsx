@@ -13,7 +13,6 @@ import { gatewayView } from '../../_components/gateway-state';
 import { YourProjects } from '../../_components/your-projects';
 import { ZoneOverview } from '../../_components/zone-overview';
 import { currentSession, discovery, myScopes } from '../../../lib/console';
-import { GATEWAY_BASE_PATH } from '../../../lib/nav';
 
 export default async function OverviewPage(): Promise<ReactElement> {
   const session = await currentSession();
@@ -22,7 +21,7 @@ export default async function OverviewPage(): Promise<ReactElement> {
     <div className="flex flex-col">
       <ZoneOverview view={gatewayView(state)} />
       <div className="px-8 pb-8">
-        <YourProjects scopes={scopes} basePath={GATEWAY_BASE_PATH} />
+        <YourProjects scopes={scopes} />
       </div>
     </div>
   );

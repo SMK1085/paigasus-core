@@ -95,7 +95,11 @@ pub const FORBID_ARCHIVED_WRITES_ID: &str = "forbid-archived-writes";
 ///
 /// `14`: SMA-917 added `ManageToolGrants` (a non-restore write) and `ReadToolGrants` to `org_admin`,
 /// `team_admin` and `project_admin`.
-pub const STARTER_POLICY_REVISION: u32 = 14;
+///
+/// `15`: BYOK added ManageModels, ReadModels, ManageModelGrants and ReadModelRoutes.
+///
+/// `16`: `org_member` holds `ReadModels`, so a normal member can see the models of the organization.
+pub const STARTER_POLICY_REVISION: u32 = 16;
 
 /// Every `policy_id` [`starter_policies`] produces, in the order it produces them. A `const`
 /// so the reserved-namespace check in `PolicyStore::put_in` is a slice scan rather than nine
@@ -128,7 +132,7 @@ pub fn is_starter_policy_id(id: &str) -> bool {
 
 /// The pinned content hash guarding [`STARTER_POLICY_REVISION`] — see the test that reads it.
 #[cfg(test)]
-const EXPECTED_STARTER_CONTENT_HASH: &str = "4909d1e9f205556a24975517e28daba6f36735f520670e66d12225a2a208121d";
+const EXPECTED_STARTER_CONTENT_HASH: &str = "d945dcbca88660536e36327b6dfbd99e7893cc76fcf887677cec9f738b3c6d63";
 
 /// `platform_admin`'s role key — also its template's `policy_id` (see module docs).
 const PLATFORM_ADMIN_KEY: &str = "platform_admin";
@@ -185,10 +189,14 @@ const ORG_ADMIN_ACTIONS: &[Action] = &[
     Action::ReadCredentials,
     Action::ManageToolGrants,
     Action::ReadToolGrants,
+    Action::ManageModels,
+    Action::ReadModels,
+    Action::ManageModelGrants,
 ];
 
-/// `org_member`: org/team/project reads only (design §3.2) — no membership rosters, no grant
-/// management.
+/// `org_member`: org/team/project reads only (design §3.2), with the tool catalog and the models
+/// of each node — no membership rosters, no grant management, and no `InvokeModel`. `ReadModels`
+/// also covers the metadata of the vendor keys, never a key, and the list of model grants.
 const ORG_MEMBER_ACTIONS: &[Action] = &[
     Action::GetOrganization,
     Action::GetTeam,
@@ -196,6 +204,7 @@ const ORG_MEMBER_ACTIONS: &[Action] = &[
     Action::GetProject,
     Action::ListProjects,
     Action::ReadToolCatalog,
+    Action::ReadModels,
 ];
 
 /// `team_admin`: team + project writes/reads, membership, and grant management within the
@@ -228,10 +237,13 @@ const TEAM_ADMIN_ACTIONS: &[Action] = &[
     Action::ListApiKeys,
     Action::ManageToolGrants,
     Action::ReadToolGrants,
+    Action::ManageModels,
+    Action::ReadModels,
+    Action::ManageModelGrants,
 ];
 
 /// `team_member`: team/project reads only (design §3.2).
-const TEAM_MEMBER_ACTIONS: &[Action] = &[Action::GetTeam, Action::GetProject, Action::ListProjects];
+const TEAM_MEMBER_ACTIONS: &[Action] = &[Action::GetTeam, Action::GetProject, Action::ListProjects, Action::ReadModels];
 
 /// `project_admin`: project writes/reads, membership, and grant management within the project
 /// itself (design §3.2) — `Project` is a leaf node, so no `Create*`/`List*` of children. Also
@@ -258,14 +270,16 @@ const PROJECT_ADMIN_ACTIONS: &[Action] = &[
     Action::ListApiKeys,
     Action::ManageToolGrants,
     Action::ReadToolGrants,
+    Action::ManageModels,
+    Action::ReadModels,
 ];
 
 /// `project_member`: project reads only (design §3.2).
-const PROJECT_MEMBER_ACTIONS: &[Action] = &[Action::GetProject];
+const PROJECT_MEMBER_ACTIONS: &[Action] = &[Action::GetProject, Action::ReadModels];
 
 /// `gateway_user`: only [InvokeModel] on its scope subtree (SMA-446, D10 — a dedicated role so
 /// a spend-capable action never dilutes the read-only `*_member` roles).
-const GATEWAY_USER_ACTIONS: &[Action] = &[Action::InvokeModel];
+const GATEWAY_USER_ACTIONS: &[Action] = &[Action::InvokeModel, Action::ReadModels];
 
 /// `mcp_user`: only [InvokeMcpTool] on its scope subtree (the MCP gateway; a dedicated role, so
 /// `gateway_user` never gains the right to call MCP tools).
@@ -276,7 +290,7 @@ const MCP_USER_ACTIONS: &[Action] = &[Action::InvokeMcpTool];
 /// hold [ReadCompiledToolPolicies]. [ReadMcpServers] lets `GetCompiledToolPolicies` fill the MCP
 /// server list for the gateway (the MCP gateway). `agent_host` reads compiled policies too, but
 /// does not hold [ReadMcpServers], because a URL path can name a private system.
-const TOOL_POLICY_READER_ACTIONS: &[Action] = &[Action::ReadCompiledToolPolicies, Action::ReadMcpServers];
+const TOOL_POLICY_READER_ACTIONS: &[Action] = &[Action::ReadCompiledToolPolicies, Action::ReadMcpServers, Action::ReadModelRoutes];
 
 /// `agent_event_writer`: only [WriteInboxEvent], at an Organization (SMA-787 §6.1 — a dedicated
 /// role so `org_admin` and `gateway_user` never gain the right to write agent inbox events).
@@ -1547,7 +1561,31 @@ mod tests {
 
     #[test]
     fn gateway_user_does_not_allow_invoke_mcp_tool() {
-        assert_eq!(GATEWAY_USER_ACTIONS, &[Action::InvokeModel]);
+        assert!(!GATEWAY_USER_ACTIONS.contains(&Action::InvokeMcpTool));
+    }
+
+    /// BYOK (C10): `gateway_user` lists the models it may call.
+    #[test]
+    fn gateway_user_holds_invoke_model_and_read_models() {
+        assert_eq!(GATEWAY_USER_ACTIONS, &[Action::InvokeModel, Action::ReadModels]);
+    }
+
+    /// The whole list, so that `org_member` gains no action by accident. It reads models and
+    /// calls none.
+    #[test]
+    fn org_member_holds_exactly_its_reads() {
+        assert_eq!(
+            ORG_MEMBER_ACTIONS,
+            &[
+                Action::GetOrganization,
+                Action::GetTeam,
+                Action::ListTeams,
+                Action::GetProject,
+                Action::ListProjects,
+                Action::ReadToolCatalog,
+                Action::ReadModels,
+            ]
+        );
     }
 
     #[test]
@@ -1558,6 +1596,27 @@ mod tests {
             assert!(!TEAM_ADMIN_ACTIONS.contains(&a) && !PROJECT_ADMIN_ACTIONS.contains(&a), "{} stays at the org", a.as_wire());
         }
         assert!(!ORG_ADMIN_ACTIONS.contains(&Action::InvokeMcpTool), "org_admin never holds InvokeMcpTool");
+    }
+
+    #[test]
+    fn project_admin_holds_manage_models_and_not_manage_model_grants() {
+        assert!(PROJECT_ADMIN_ACTIONS.contains(&Action::ManageModels));
+        assert!(PROJECT_ADMIN_ACTIONS.contains(&Action::ReadModels));
+        assert!(!PROJECT_ADMIN_ACTIONS.contains(&Action::ManageModelGrants));
+        for a in [Action::ManageModels, Action::ReadModels, Action::ManageModelGrants] {
+            assert!(ORG_ADMIN_ACTIONS.contains(&a) && TEAM_ADMIN_ACTIONS.contains(&a), "{}", a.as_wire());
+        }
+        assert!(TEAM_MEMBER_ACTIONS.contains(&Action::ReadModels) && PROJECT_MEMBER_ACTIONS.contains(&Action::ReadModels));
+        assert!(!ORG_ADMIN_ACTIONS.contains(&Action::ReadModelRoutes), "only the gateway role reads routes");
+    }
+
+    #[test]
+    fn forbid_archived_writes_covers_manage_models_and_manage_model_grants() {
+        let src = forbid_archived_writes_source();
+        assert!(src.contains(r#"Pgs::Iam::Action::"ManageModels""#));
+        assert!(src.contains(r#"Pgs::Iam::Action::"ManageModelGrants""#));
+        assert!(!src.contains(r#"Pgs::Iam::Action::"ReadModels""#), "a read is not forbidden");
+        assert!(!src.contains(r#"Pgs::Iam::Action::"ReadModelRoutes""#), "a read is not forbidden");
     }
 
     #[test]
@@ -1682,8 +1741,10 @@ mod tests {
     /// compiled policies, but a URL path can name a private system, so it does not get the
     /// registry.
     #[test]
-    fn tool_policy_reader_holds_read_mcp_servers_and_agent_host_does_not() {
-        assert_eq!(TOOL_POLICY_READER_ACTIONS, &[Action::ReadCompiledToolPolicies, Action::ReadMcpServers]);
+    fn tool_policy_reader_holds_read_mcp_servers_and_read_model_routes() {
+        assert_eq!(TOOL_POLICY_READER_ACTIONS, &[Action::ReadCompiledToolPolicies, Action::ReadMcpServers, Action::ReadModelRoutes]);
+        assert!(template_source("tool_policy_reader").contains(r#"Pgs::Iam::Action::"ReadModelRoutes""#));
+        assert!(!AGENT_HOST_ACTIONS.contains(&Action::ReadModelRoutes));
         assert!(template_source("tool_policy_reader").contains(r#"Pgs::Iam::Action::"ReadMcpServers""#));
         assert!(!AGENT_HOST_ACTIONS.contains(&Action::ReadMcpServers));
         assert!(!template_source("agent_host").contains("ReadMcpServers"));

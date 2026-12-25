@@ -60,7 +60,18 @@ import type { DescMessage, DescService, MessageInitShape, MessageShape } from '@
 import { Code, ConnectError, type ConnectRouter, type HandlerContext } from '@connectrpc/connect';
 import { connectNodeAdapter } from '@connectrpc/connect-node';
 import { ErrorInfoSchema, ServiceInfoService } from '@paigasus/proto';
-import { AuditService, AuthnService, AuthorizationService, InvitationService, OutboxService, ServiceAccountService, TenancyService, ToolPolicyService, UserService } from '@paigasus/proto/iam';
+import {
+  AuditService,
+  AuthnService,
+  AuthorizationService,
+  InvitationService,
+  ModelService,
+  OutboxService,
+  ServiceAccountService,
+  TenancyService,
+  ToolPolicyService,
+  UserService,
+} from '@paigasus/proto/iam';
 
 /** IAM's error domain on the wire (ErrorDomain.IAM through the registry's mapping rule). */
 export const IAM_ERROR_DOMAIN = 'iam.paigasus.io';
@@ -98,6 +109,11 @@ const SERVICES = {
   invitations: InvitationService,
   // SMA-917. No default answers: an unscripted tool grant RPC answers Unimplemented.
   toolPolicies: ToolPolicyService,
+  // SMA-986. No default answers: an unscripted model RPC answers Unimplemented. The gateway-console
+  // playground tier scripts `models.getScopeModelRoutes` (the routes of a chat call, SMA-1014)
+  // and `models.getRouteCredential` (the key test) for the real gateway. `modelWorldHandlers()`
+  // (model-world.ts) scripts the eleven other methods with state (SMA-1019).
+  models: ModelService,
 } as const;
 
 type ServiceMap = typeof SERVICES;
@@ -184,8 +200,8 @@ const DEFAULT_DESCRIPTOR: ServiceDescriptorBody = { service: 'iam', version: '0.
 const UNENFORCED: ReadonlySet<string> = new Set(['authn.introspect', 'authn.introspectApiKey']);
 
 /** A ConnectError shaped the way IAM's `iam_status` shapes one (convert.rs:76-80). */
-function iamError(code: Code, reason: string, message: string, correlationId?: string): ConnectError {
-  const metadata: Record<string, string> = { retryable: 'false' };
+export function iamError(code: Code, reason: string, message: string, correlationId?: string, extra: Record<string, string> = {}): ConnectError {
+  const metadata: Record<string, string> = { ...extra, retryable: 'false' };
   if (correlationId !== undefined) metadata['correlation_id'] = correlationId;
   return new ConnectError(message, code, undefined, [{ desc: ErrorInfoSchema, value: { reason, domain: IAM_ERROR_DOMAIN, metadata } }]);
 }

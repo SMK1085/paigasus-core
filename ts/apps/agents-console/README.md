@@ -6,13 +6,14 @@ always-on agents of their organizations. Design:
 `docs/superpowers/specs/2026-12-18-sma-799-agents-console-design.md`.
 
 Today it has the sign-in, the console shell, the overview, the page of an organization (your inboxes, with the
-filters "Needs attention" and "All inboxes" in `?inboxes=attention|all`, and the agents), the page of one agent with its inboxes, the page of one inbox (tabs Events, Runs, Approvals and Memory), the page of one event and the list of pending approvals of an organization.
+filters "Needs attention" and "All inboxes" in `?inboxes=attention|all`, and the agents), the page of one agent with its inboxes, the page of one inbox (tabs Events, Runs, Approvals, Timers and Memory), the page of one event, the list of pending approvals of an organization, and the setup of an agent (see
+"Create an agent and bind an inbox").
 The overview shows the state of the agent host and a link for each of your organizations.
 
 The filter `?inboxes=` has the default `attention`. If the host refuses `ListAgents` (a caller with no role),
 the default is `all`, and the section is titled "Your inboxes".
 
-Two actions write. The owner or an admin replays a dead event on the event page. The replay asks for a
+Two actions write on the operator pages. The owner or an admin replays a dead event on the event page. The replay asks for a
 confirmation. A second dialog follows when the replay ends an open approval, and only the owner can confirm it.
 After a replay, the page asks the host for the progress every 3 seconds, at most 40 times, with one request at a
 time. Then it shows a Reload link. The owner approves or denies a pending call in the queue or on the approvals tab.
@@ -20,9 +21,32 @@ An admin sees the row and never the prompt, and has no button. The text of a los
 known. Reload to see the state." It never says that nothing happened.
 
 A page needs the capability of its section: `agents.registry` for the agents, `agents.operations` for the inboxes,
-events and runs, `agents.approvals` for the approvals, and `agents.memory` for the Memory tab. A host that does not answer is a different state from a
+events and runs, `agents.approvals` for the approvals, `agents.memory` for the Memory tab, and `agents.timers` for the Timers tab. A host that does not answer is a different state from a
 host that lacks a capability. A host with only `agents.registry` shows the agent pages, and no page
 calls `OperatorService` on it.
+
+## Create an agent and bind an inbox
+
+The link **Create agent** is in the Agents section of the organization page. It needs the capability
+`agents.authoring`. The form offers the models, the tools and the permitted egress domains of the host.
+The models are the models in IAM of the organization of the agent host, of the providers `anthropic`,
+`openai` and `openai_compatible`. A model that supports only the Responses API is not offered.
+Another organization gets no model.
+It offers the four timer tools (`schedule_follow_up`, `create_schedule`, `list_timers`, `cancel_timer`) only
+when the host has the capability `agents.timers`. An agent with `schedule_follow_up` or `create_schedule` must
+also have `list_timers` and `cancel_timer`.
+
+The button **Bind inbox** is in the Inboxes section of the agent page. It needs `agents.registry`. An archived
+agent has no button. The dialog has two steps: choose the principal, then confirm. The principal is you, an
+active service account of the organization, or a service account that you give by its PRN.
+
+- To create an agent and to bind an inbox, you need `ManageAgents` on the organization. The role
+  **Agent admin** gives it. The role `platform_admin` gives it too.
+- To bind a service account, you also need the role **Org admin**. A `platform_admin` needs no other role.
+- A service account of a team or a project is not in the list. Enter its PRN.
+- You cannot undo a bind. You cannot remove or move an inbox. If you archive the agent, the inbox stops.
+
+The console hides the link and the button from a user with no `ManageAgents`. IAM and the host decide.
 
 ## Rules that the code depends on
 
@@ -64,6 +88,39 @@ a plain argument object and never as a form field, because a form field changes 
   `next dev` does not print the arguments of an action.
 - The decisions of the editor are in the pure reducer `app/_components/memory-model.ts`. It has Node tests.
   This app has no jsdom. Clicks, focus and timers have browser tests.
+
+## The Timers tab
+
+The tab Timers of an inbox lists the timers of the agent. A timer is a follow-up or a schedule. The
+filter "Live" shows the active and paused timers. The filter "Failed" shows the failed timers. The
+query is `?tab=timers&timers=live|failed`. A missing or unknown value means "Live". The list pages
+with the opaque `pageToken`, 50 rows for each page.
+
+- The tab is hidden without `agents.timers`. A direct `?tab=timers` then shows Events, and the
+  console makes no timer call.
+- The owner and an admin can pause, resume and cancel. Pause and Resume have no dialog. Cancel asks
+  for a confirmation ("Cancel the timer" or "Keep the timer"), because a cancel is final.
+- The note and the failure text are for the owner only. An admin of a person's inbox sees "Only the
+  owner can see this". The page reads both fields only when the access value of the answer allows
+  it, whatever the host sent. This holds also for the answer of a change.
+- A timer row has no button for an archived agent, for a `failed`, `done` or `cancelled` timer, and
+  for an unknown status of a newer host. The page then shows "Unknown status".
+- The server makes every time text, in the form `YYYY-MM-DD HH:mm <zone>`. A schedule uses its own
+  zone. A follow-up uses `UTC`. A zone that the console does not know falls back to UTC, with a note.
+- A paused follow-up whose time is past says that it fires at once on a resume. A paused schedule
+  says that it fires at the first slot after a resume. The console server decides "past" with its own
+  clock. The host decides with the database clock, so the hint can differ by a few seconds.
+- After a change, the row shows the timer of the answer. A cancelled row stays, with no button,
+  until the next list read. A resume that answers `failed` shows the row as failed.
+- If the host answers `timer-not-active` or `not-found`, the panel reads the list again with the
+  same filter and page, and shows a notice. If the page token is not valid, the panel shows the First
+  page link.
+- A change with no answer after 20 seconds, or a failed call, shows "The result is not known". The
+  notice offers "Load the list".
+- The cron text, the zone text, the note and the failure text are agent text. The page shows them as
+  plain text. The console has no edit, no create and no page for one timer.
+- The decisions of the panel are in the pure module `app/_components/timer-model.ts`. It has Node
+  tests. Clicks and the dialog have browser tests.
 
 ## Environment
 

@@ -23,15 +23,13 @@ use paigasus_proto::paigasus::iam::v1::authorization_service_client::Authorizati
 use paigasus_proto::paigasus::iam::v1::{CheckAgentPrincipalRequest, CheckAgentPrincipalResponse, CheckPrincipalBindRequest, CheckPrincipalBindResponse, PrincipalKind};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use support::MockIdp;
-use testcontainers_modules::postgres::Postgres;
-use testcontainers_modules::testcontainers::ContainerAsync;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tonic::transport::Channel;
 use tonic::{Code, Request, Status};
 
 struct Env {
-    _node: ContainerAsync<Postgres>,
+    _node: support::TestPostgres,
     state: AppState,
     idp: MockIdp,
     ch: Channel,

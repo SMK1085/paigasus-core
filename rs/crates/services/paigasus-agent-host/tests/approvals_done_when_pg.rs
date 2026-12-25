@@ -124,6 +124,7 @@ impl Pool {
         let store = Arc::new(PgLeaseStore::new(db.clone(), Duration::from_millis(500)));
         let committer = Arc::new(approvals_committer(&db, Some(APPROVAL_TTL_SECS)));
         let ports = WorkerPorts {
+            timers: None,
             approvals: Some(RunApprovals {
                 max_open_per_inbox: 20,
                 facts: Arc::new(PgApprovalFacts::new(db.clone())),
@@ -151,6 +152,7 @@ impl Pool {
             principals: support::permissions::active_principals(),
         };
         let settings = WorkerSettings {
+            timer_caps: paigasus_agent_host_core::timer::TimerCaps::default(),
             outbox_max_messages_per_run: 5,
             claim: ClaimConfig {
                 batch_limit: 20,
@@ -210,7 +212,7 @@ impl Pool {
 /// An inbox of an agent with the test tool. The inbox principal is [`OWNER`] of the fake IAM, and
 /// it has a delivery channel. `app` is the HTTP router with `ApprovalDesk`.
 struct Rig {
-    _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    _node: support::TestPostgres,
     _iam: tokio::task::JoinHandle<()>,
     url: String,
     db: DatabaseConnection,
