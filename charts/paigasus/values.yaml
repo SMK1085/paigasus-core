@@ -22,7 +22,7 @@ zones:
         # Pinned to the image version in ts/apps/iam-console/package.json (SMA-688). A version
         # bump updates this tag in the same PR; repo:helm-render row 8a fails otherwise. An empty
         # tag falls back to .Chart.AppVersion, a version every image released (row 8c).
-        tag: "0.9.0"
+        tag: "0.11.0"
       replicas: 2
     backend:
       # Deployed by this chart. Kept true: the gRPC-to-IAM link from any other zone's backend has
@@ -33,7 +33,7 @@ zones:
         repository: ghcr.io/smk1085/paigasus-iam
         # Pinned to the image version in rs/crates/services/paigasus-iam/Cargo.toml (SMA-688).
         # repo:helm-render row 8a fails when the two differ.
-        tag: "0.7.0"
+        tag: "0.9.0"
       # replicas and maxSurge are pinned; see the comment in templates/backend-deployment.yaml.
       httpPort: 8080
       grpcPort: 9090
@@ -95,7 +95,7 @@ zones:
         repository: ghcr.io/smk1085/paigasus-gateway-console
         # Pinned to the image version in ts/apps/gateway-console/package.json (SMA-688).
         # repo:helm-render row 8a fails when the two differ.
-        tag: "0.5.0"
+        tag: "0.6.0"
       replicas: 2
       # Used only when httpRoute.enabled is true. The chat relay streams text/event-stream for
       # longer than the 15 s default route timeout of Envoy, so this rule gets a longer request
@@ -105,8 +105,7 @@ zones:
         request: 10m
     backend:
       # NOT deployed by this chart (SMA-513 Task 11b). Measured in the tree:
-      # GatewayConfig::validate hard-fails boot on an empty upstream.openai.api_key
-      # (rs/crates/services/paigasus-gateway/src/config.rs:278), and iam.grpc_addr accepts
+      # iam.grpc_addr accepts
       # LoopbackInsecure only for a loopback host (:209-222) — so an in-cluster gateway->IAM
       # link needs a TLS design that is out of scope here. Supply the address of an existing
       # gateway backend instead, the same way postgres.existingSecret and oidc.existingSecret do.
@@ -117,7 +116,7 @@ zones:
         # (SMA-688). This chart does not render it today; the pin stops a later chart that
         # deploys it from falling back to an older appVersion.
         # repo:helm-render row 8a fails when the two differ.
-        tag: "0.5.0"
+        tag: "0.7.0"
       httpPort: 8088
       # Genuinely missing from the original schema (SMA-513 Task 11) — the gateway backend is
       # stateless and horizontally scalable, unlike IAM's SMA-559-pinned single replica, so it
@@ -143,7 +142,7 @@ zones:
         repository: ghcr.io/smk1085/paigasus-agents-console
         # Pinned to the image version in ts/apps/agents-console/package.json (SMA-688).
         # repo:helm-render row 8a fails when the two differ.
-        tag: "0.5.0"
+        tag: "0.7.0"
       replicas: 2
     backend:
       deploy: false
@@ -252,14 +251,11 @@ oidc:
                               # It must equal oidc.audience (the render fails otherwise). A change
                               # restarts every console, not IAM. Quote the value in a values file.
                               # See RUNBOOK-chart.md § 6.
-  assumeEmailVerified: false   # NOT required (SMA-930). Set true only when your IdP never sends
-                               # the email_verified claim in the access token AND a person cannot
-                               # choose their own email there. IAM then treats a token with no
-                               # claim as verified, and a first login can accept an invite. A token
-                               # with the claim set to false is still not verified. Default false:
-                               # a token with no claim is unknown, and an invite fails with
-                               # email_verification_unknown. A change restarts IAM. It must be true
-                               # or false, not a string. See RUNBOOK-chart.md § 6.
+  assumeEmailVerified: false   # DEPRECATED (SMA-974). It has no effect since IAM 0.8.0. A first
+                               # login no longer applies an invite, and an invite link replaces
+                               # that flow. IAM logs one warn line at boot when the setting is
+                               # on. A later release removes the value. It must be true or false,
+                               # not a string. A change restarts IAM. See RUNBOOK-chart.md § 6.
   existingSecret: ""     # REQUIRED. Must hold keys: oidc-client-secret, session-redis-url.
   secretVersion: ""      # NOT required. The chart does not own existingSecret and cannot observe
                          # its contents, so it cannot detect a rotation on its own. Bump this
@@ -283,6 +279,14 @@ oidc:
 
 redis: {}                # the URL lives in oidc.existingSecret, since it may carry a password
 
+# IAM settings that are not part of a zone (SMA-986).
+iam:
+  modelCredentials:
+    # Existing Secret with key `public-key` (32 raw bytes, the gateway's X25519 public key).
+    # Empty: IAM does not offer `iam.models`.
+    recipientPublicKeySecret: ""
+    secretVersion: ""
+
 postgres:
   # NOT required. Bump after rotating existingSecret IN PLACE, so the IAM pod rolls. The
   # chart cannot observe an external Secret's contents, so without this a revoked DSN
@@ -300,7 +304,7 @@ agentHost:
   replicas: 1
   image:
     repository: ghcr.io/smk1085/paigasus-agent-host
-    tag: "0.6.0"           # Empty: falls back to the chart appVersion.
+    tag: "0.8.0"           # Empty: falls back to the chart appVersion.
   terminationGracePeriodSeconds: 60
   database:
     existingSecret: ""     # REQUIRED when enabled. Key "database-url": the DSN of the agent
@@ -317,7 +321,9 @@ agentHost:
                            # rolls. The agent host reads every secret once at boot.
   configToml: ""           # agent-host.toml, verbatim. NO SECRET in it: it goes into a ConfigMap.
                            # It holds [approvals] (the key file paths and link_base_url) and
-                           # [timers] enabled = true. The chart does not parse it.
+                           # [timers] enabled = true. The chart parses it only to refuse some keys.
+                           # It must not hold [[models]]: the agent host reads its models from IAM
+                           # (ModelService). [gateway] needs [iam].
                            # [approvals] needs approver_clients, for example
                            # [{ issuer = "https://idp.example.com/realms/paigasus",
                            #    client_id = "paigasus-console" }].

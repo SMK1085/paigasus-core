@@ -109,6 +109,13 @@ describe('the organization settings page', () => {
     expect(env.iam.callsTo('tenancy.getOrganization').at(-1)?.request).toMatchObject({ prn: ORG_A });
   });
 
+  it('has the tabs of the organization, with the Models link', async () => {
+    env.iam.setHandlers(world());
+    const html = render(await page(IDS.orgA));
+    expect(html).toContain('<nav aria-label="Sections"');
+    expect(html).toContain(`href="/orgs/${IDS.orgA}/models"`);
+  });
+
   it('loads the account that ?sa= selects', async () => {
     env.iam.setHandlers(world());
     const before = env.iam.callsTo('serviceAccounts.getServiceAccount').length;

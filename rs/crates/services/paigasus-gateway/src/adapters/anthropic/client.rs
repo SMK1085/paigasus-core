@@ -2,7 +2,8 @@
 
 //! The outbound Anthropic egress client (SMA-750 § 5).
 //!
-//! Every upstream request is built fresh. The operator key goes in `x-api-key`. Of the caller's
+//! Every upstream request is built fresh. The key of the request goes in `x-api-key`, as a
+//! sensitive header value; the client holds no key (SMA-986). Of the caller's
 //! headers, only the `anthropic-*` ones go upstream (I2). The URL is `base_url + route path`, so
 //! no request value can change the host or the path (I3). The query is appended as raw text.
 //! A `3xx` answer is an error and `location` is never followed (D16).
@@ -13,10 +14,9 @@ use bytes::Bytes;
 use futures::StreamExt;
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Method, StatusCode};
-use secrecy::ExposeSecret;
 
-use crate::adapters::upstream::{Provider, Read, ResponseHead, StreamReadError, UpstreamByteStream, UpstreamError, UpstreamResponse, build_client, classify, read_capped};
-use crate::config::AnthropicConfig;
+use crate::adapters::upstream::{Provider, Read, ResponseHead, StreamReadError, UpstreamByteStream, UpstreamError, UpstreamResponse, classify, read_capped};
+use crate::application::model_routes::UpstreamKey;
 
 /// The upstream routes the client can call. A closed set, so a caller never picks a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,58 +57,9 @@ impl std::fmt::Debug for Forward {
 }
 
 impl Forward {
-    /// The `anthropic-beta` values joined with `,`, or `None` when there is none.
-    pub fn beta_values(&self) -> Option<String> {
-        let values: Vec<&str> = self.headers.iter().filter(|(n, _)| n.as_str() == "anthropic-beta").filter_map(|(_, v)| v.to_str().ok()).collect();
-        if values.is_empty() { None } else { Some(values.join(",")) }
-    }
-}
-
-/// The outbound Anthropic client. `Debug` is derived: `SecretString` redacts the key.
-#[derive(Clone, Debug)]
-pub struct AnthropicClient {
-    http: reqwest::Client,
-    base_url: String,
-    /// The `x-api-key` value, checked in `new` and marked sensitive.
-    api_key: HeaderValue,
-    default_version: HeaderValue,
-    non_stream_timeout: Duration,
-    /// The longest wait for the next chunk of a stream body (§ 5).
-    stream_idle_timeout: Duration,
-}
-
-impl AnthropicClient {
-    /// Build the client. The read timeout is the larger of the stream idle timeout and the
-    /// non-stream timeout, so a slow non-stream head does not hit the idle limit (§ 5). That
-    /// timeout covers the response head. A per-chunk timer in `send` applies the stream idle
-    /// timeout to a stream body.
-    pub fn new(cfg: &AnthropicConfig, connect_timeout: Duration, stream_idle_timeout: Duration) -> Result<Self, UpstreamError> {
-        let non_stream_timeout = Duration::from_secs(cfg.non_stream_timeout_secs);
-        let http = build_client(Provider::Anthropic, cfg.extra_ca_bundle_path.as_deref(), connect_timeout, stream_idle_timeout.max(non_stream_timeout))?;
-        // `AnthropicConfig::validate` checks both values at boot. A direct caller gets an error too.
-        let default_version = HeaderValue::from_str(&cfg.default_version).map_err(|_| UpstreamError::InvalidHeaderValue {
-            provider: Provider::Anthropic,
-            setting: "default_version",
-        })?;
-        // The real key is exposed only to build this header value.
-        let mut api_key = HeaderValue::from_str(cfg.api_key.expose_secret()).map_err(|_| UpstreamError::InvalidHeaderValue {
-            provider: Provider::Anthropic,
-            setting: "api_key",
-        })?;
-        api_key.set_sensitive(true);
-        Ok(Self {
-            http,
-            base_url: cfg.base_url.trim_end_matches('/').to_owned(),
-            api_key,
-            default_version,
-            non_stream_timeout,
-            stream_idle_timeout,
-        })
-    }
-
     /// Pick what to forward from the caller's headers: every `anthropic-*` value in order, plus
     /// `default_version` when the caller sent no `anthropic-version`.
-    pub fn forward(&self, headers: &HeaderMap, query: Option<&str>) -> Forward {
+    pub fn pick(headers: &HeaderMap, query: Option<&str>, default_version: &HeaderValue) -> Self {
         let mut out: Vec<(HeaderName, HeaderValue)> = Vec::new();
         for name in headers.keys().filter(|n| n.as_str().starts_with("anthropic-")) {
             for value in headers.get_all(name) {
@@ -116,7 +67,7 @@ impl AnthropicClient {
             }
         }
         if !out.iter().any(|(n, _)| n.as_str() == "anthropic-version") {
-            out.push((HeaderName::from_static("anthropic-version"), self.default_version.clone()));
+            out.push((HeaderName::from_static("anthropic-version"), default_version.clone()));
         }
         Forward {
             query: query.map(str::to_owned),
@@ -124,10 +75,93 @@ impl AnthropicClient {
         }
     }
 
+    /// The `anthropic-beta` values joined with `,`, or `None` when there is none.
+    pub fn beta_values(&self) -> Option<String> {
+        let values: Vec<&str> = self.headers.iter().filter(|(n, _)| n.as_str() == "anthropic-beta").filter_map(|(_, v)| v.to_str().ok()).collect();
+        if values.is_empty() { None } else { Some(values.join(",")) }
+    }
+}
+
+/// The outbound Anthropic client. It holds no key. `Debug` shows the base URL through
+/// `redact_url` (scheme, host and port only).
+#[derive(Clone)]
+pub struct AnthropicClient {
+    http: reqwest::Client,
+    base_url: String,
+    default_version: HeaderValue,
+    non_stream_timeout: Duration,
+    /// The longest wait for the next chunk of a stream body (§ 5).
+    stream_idle_timeout: Duration,
+}
+
+impl std::fmt::Debug for AnthropicClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AnthropicClient")
+            .field("base_url", &paigasus_net_guard::redact_url(&self.base_url))
+            .field("default_version", &self.default_version)
+            .field("non_stream_timeout", &self.non_stream_timeout)
+            .field("stream_idle_timeout", &self.stream_idle_timeout)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AnthropicClient {
+    /// Wrap `http` for `base_url`. The caller builds `http` with the connect timeout and a read
+    /// timeout that is the larger of the stream idle timeout and the non-stream timeout, so a slow
+    /// non-stream head does not hit the idle limit (§ 5). That timeout covers the response head. A
+    /// per-chunk timer in `send` applies `stream_idle_timeout` to a stream body.
+    pub fn new(base_url: &str, http: reqwest::Client, default_version: HeaderValue, non_stream_timeout: Duration, stream_idle_timeout: Duration) -> Self {
+        Self {
+            http,
+            base_url: base_url.trim_end_matches('/').to_owned(),
+            default_version,
+            non_stream_timeout,
+            stream_idle_timeout,
+        }
+    }
+
+    /// Pick what to forward from the caller's headers: every `anthropic-*` value in order, plus
+    /// `default_version` when the caller sent no `anthropic-version`.
+    pub fn forward(&self, headers: &HeaderMap, query: Option<&str>) -> Forward {
+        Forward::pick(headers, query, &self.default_version)
+    }
+
+    /// The configured base URL, with no trailing slash. It can hold user info: do not log it.
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    /// Ask for the model list with `key` and give the status only (SMA-995). The answer body is
+    /// not read, and a `3xx` is a status like each other one: the client follows no redirect.
+    /// `anthropic-version` is the default version of the model calls.
+    ///
+    /// # Errors
+    /// [`UpstreamError::InvalidHeaderValue`] when the key is not a valid header value, or a
+    /// transport or timeout error.
+    pub async fn probe_models(&self, key: &UpstreamKey, timeout: Duration) -> Result<StatusCode, UpstreamError> {
+        let response = self
+            .http
+            .get(format!("{}{}", self.base_url, AnthropicRoute::Models.path()))
+            .header("x-api-key", api_key_value(key)?)
+            .header(ACCEPT, "application/json")
+            .header("anthropic-version", self.default_version.clone())
+            .timeout(timeout)
+            .send()
+            .await
+            .map_err(|e| classify(Provider::Anthropic, e))?;
+        // The drop of `response` here cancels the body.
+        Ok(response.status())
+    }
+
     /// Send one request upstream. `body` is the caller's raw body. `read` picks the SSE path
     /// (no total timeout) or the buffered path (`non_stream_timeout`). A [`Read::Full`] read stops
-    /// when the body passes its cap (SMA-759).
-    pub async fn send(&self, route: AnthropicRoute, method: Method, body: Bytes, read: Read, fwd: &Forward) -> Result<UpstreamResponse, UpstreamError> {
+    /// when the body passes its cap (SMA-759). `key` goes in `x-api-key`, marked sensitive.
+    ///
+    /// # Errors
+    /// [`UpstreamError::InvalidHeaderValue`] when the key is not a valid header value (the error
+    /// never holds the key), or a transport, timeout, redirect or cap error.
+    pub async fn send(&self, route: AnthropicRoute, key: &UpstreamKey, method: Method, body: Bytes, read: Read, fwd: &Forward) -> Result<UpstreamResponse, UpstreamError> {
+        let api_key = api_key_value(key)?;
         let stream = matches!(read, Read::Stream);
         let mut url = format!("{}{}", self.base_url, route.path());
         if let Some(q) = fwd.query.as_deref().filter(|q| !q.is_empty()) {
@@ -137,7 +171,7 @@ impl AnthropicClient {
         let is_get = method == Method::GET;
         let accept = if stream { "text/event-stream" } else { "application/json" };
 
-        let mut request = self.http.request(method, url).header("x-api-key", self.api_key.clone()).header(ACCEPT, accept);
+        let mut request = self.http.request(method, url).header("x-api-key", api_key).header(ACCEPT, accept);
         if !is_get {
             request = request.header(CONTENT_TYPE, "application/json").body(body);
         }
@@ -175,6 +209,17 @@ impl AnthropicClient {
     }
 }
 
+/// The `x-api-key` value for `key`, marked sensitive. It is the only copy of the key that a call
+/// makes (ruling F10).
+fn api_key_value(key: &UpstreamKey) -> Result<HeaderValue, UpstreamError> {
+    let mut value = HeaderValue::from_str(key.expose()).map_err(|_| UpstreamError::InvalidHeaderValue {
+        provider: Provider::Anthropic,
+        setting: "api_key",
+    })?;
+    value.set_sensitive(true);
+    Ok(value)
+}
+
 /// Wrap a stream body so that each next chunk must arrive within `idle` (§ 5).
 ///
 /// The timer applies always. When `idle` is not smaller than the reqwest read timeout, the
@@ -196,9 +241,27 @@ fn idle_limited(inner: UpstreamByteStream, idle: Duration) -> UpstreamByteStream
 #[cfg(test)]
 mod tests {
     use super::*;
-    use secrecy::SecretString;
+    use zeroize::Zeroizing;
 
-    use crate::config::AnthropicConfig;
+    use crate::adapters::upstream::build_client;
+
+    fn key() -> UpstreamKey {
+        UpstreamKey::new(Zeroizing::new("sk-ant-x".to_owned()))
+    }
+
+    #[test]
+    fn the_api_key_value_is_sensitive_and_a_bad_key_is_refused_without_the_key() {
+        let value = api_key_value(&key()).expect("a header value");
+        assert!(value.is_sensitive());
+        assert_eq!(value.as_bytes(), b"sk-ant-x");
+        let err = api_key_value(&UpstreamKey::new(Zeroizing::new("sk-\r\nx-SECRET".to_owned()))).expect_err("a CR LF is not a header value");
+        assert!(!format!("{err} {err:?}").contains("SECRET"));
+    }
+
+    fn client_at(base_url: &str, idle: Duration) -> AnthropicClient {
+        let http = build_client(Provider::Anthropic, None, Duration::from_secs(10), idle.max(Duration::from_secs(600))).expect("client builds");
+        AnthropicClient::new(base_url, http, HeaderValue::from_static("2023-06-01"), Duration::from_secs(600), idle)
+    }
 
     // ---- the capped non-stream read (SMA-759 T1b) ---------------------------------------------
 
@@ -238,14 +301,43 @@ mod tests {
     }
 
     fn local_client(addr: std::net::SocketAddr) -> AnthropicClient {
-        let cfg = AnthropicConfig {
-            base_url: format!("http://{addr}"),
-            api_key: SecretString::from("sk-ant-x".to_string()),
-            extra_ca_bundle_path: None,
-            default_version: "2023-06-01".to_string(),
-            non_stream_timeout_secs: 600,
-        };
-        AnthropicClient::new(&cfg, Duration::from_secs(10), Duration::from_secs(300)).unwrap()
+        client_at(&format!("http://{addr}"), Duration::from_secs(300))
+    }
+
+    /// An upstream that answers every path with `200 {}` and records the paths it saw.
+    async fn recording_upstream() -> (std::net::SocketAddr, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use axum::Router;
+        use axum::extract::Request;
+        use axum::routing::any;
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log = std::sync::Arc::clone(&seen);
+        let app = Router::new().fallback(any(move |req: Request| {
+            let log = std::sync::Arc::clone(&log);
+            async move {
+                log.lock().unwrap().push(req.uri().path().to_owned());
+                ([("content-type", "application/json")], "{}")
+            }
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (addr, seen)
+    }
+
+    /// The base URL of a credential is an origin and an optional path prefix, with no `/v1`: the
+    /// request path is the prefix plus `/v1/messages` (review I1).
+    #[tokio::test]
+    async fn the_upstream_path_is_the_prefix_plus_v1_messages() {
+        let (addr, seen) = recording_upstream().await;
+        for (suffix, want) in [("", "/v1/messages"), ("/", "/v1/messages"), ("/gw", "/gw/v1/messages"), ("/gw/", "/gw/v1/messages")] {
+            let client = client_at(&format!("http://{addr}{suffix}"), Duration::from_secs(300));
+            let fwd = client.forward(&HeaderMap::new(), None);
+            client
+                .send(AnthropicRoute::Messages, &key(), Method::POST, Bytes::from_static(b"{}"), Read::Full { max_bytes: usize::MAX }, &fwd)
+                .await
+                .expect("the upstream answers");
+            assert_eq!(seen.lock().unwrap().last().map(String::as_str), Some(want), "base URL suffix {suffix:?}");
+        }
     }
 
     #[tokio::test]
@@ -254,7 +346,7 @@ mod tests {
         let fwd = client.forward(&HeaderMap::new(), None);
         let out = tokio::time::timeout(
             Duration::from_secs(2),
-            client.send(AnthropicRoute::Messages, Method::POST, Bytes::from_static(b"{}"), Read::Full { max_bytes: 2000 }, &fwd),
+            client.send(AnthropicRoute::Messages, &key(), Method::POST, Bytes::from_static(b"{}"), Read::Full { max_bytes: 2000 }, &fwd),
         )
         .await;
         assert!(
@@ -277,22 +369,23 @@ mod tests {
         let client = local_client(chunked_upstream().await);
         let fwd = client.forward(&HeaderMap::new(), None);
         let out = client
-            .send(AnthropicRoute::Messages, Method::POST, Bytes::from_static(b"{}"), Read::Full { max_bytes: 2000 }, &fwd)
+            .send(AnthropicRoute::Messages, &key(), Method::POST, Bytes::from_static(b"{}"), Read::Full { max_bytes: 2000 }, &fwd)
             .await;
         assert!(matches!(out, Err(UpstreamError::BodyTooLarge { read: 2000, limit: 2000, .. })), "{out:?}");
+    }
+
+    #[test]
+    fn debug_shows_no_user_info_of_the_base_url() {
+        let client = client_at("https://user:pw-SECRET@llm.example:8443/v1?token=q-SECRET", Duration::from_secs(1));
+        let rendered = format!("{client:?}");
+        assert!(rendered.contains("https://llm.example:8443"), "{rendered}");
+        assert!(!rendered.contains("SECRET"), "{rendered}");
     }
 
     /// SMA-760: the Debug output shows the query length and the header names, never the values.
     #[test]
     fn debug_hides_forward_values() {
-        let cfg = AnthropicConfig {
-            base_url: "http://localhost".to_string(),
-            api_key: SecretString::from("test-operator-key".to_string()),
-            extra_ca_bundle_path: None,
-            default_version: "2023-06-01".to_string(),
-            non_stream_timeout_secs: 60,
-        };
-        let client = AnthropicClient::new(&cfg, Duration::from_secs(1), Duration::from_secs(1)).expect("client builds");
+        let client = client_at("http://localhost", Duration::from_secs(1));
         let mut headers = HeaderMap::new();
         headers.insert("anthropic-beta", HeaderValue::from_static("CANARY-ARGS-7f3a"));
         headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));

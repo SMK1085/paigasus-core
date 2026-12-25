@@ -55,7 +55,7 @@ fn claim_config() -> ClaimConfig {
 /// A migrated database, one inbox of `OWNER` with two channels, and a thread with an open
 /// deferral of two calls (`d1`, `d2`). The lease handle stays held and has no open claim.
 struct Setup {
-    _node: testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
+    _node: support::TestPostgres,
     url: String,
     db: DatabaseConnection,
     store: PgLeaseStore,
@@ -69,7 +69,7 @@ async fn setup() -> Option<Setup> {
     insert_channel(&db, ORG, OWNER, "webhook", true).await;
     insert_channel(&db, ORG, OWNER, "email", true).await;
     insert_pending_event(&db, INBOX, FIRST_EVENT, 1000).await;
-    let store = PgLeaseStore::new(db.clone(), HB_TIMEOUT).serving_models(vec!["scripted".to_owned()]);
+    let store = PgLeaseStore::new(db.clone(), HB_TIMEOUT).serving_models(std::sync::Arc::new(vec!["scripted".to_owned()]));
     let mut handle = store.acquire(&InboxId::new(ORG, INBOX), "w1", TTL).await.expect("acquire").expect("some");
     let claim = store.claim_events(&mut handle, &claim_config()).await.expect("claim").expect("some");
     let thread = claim.thread.uuid();

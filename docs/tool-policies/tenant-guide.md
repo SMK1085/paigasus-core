@@ -662,16 +662,91 @@ The MCP endpoint of a server is `https://<gateway host>/mcp/{label}`. A client s
   `Bearer <token>`. The gateway sends its value as `Authorization` to the server of the label. It
   sends it to no other host. The gateway does not log, store, hash or measure the value.
 
-The gateway forwards only `Content-Type`, `Accept`, `Mcp-Session-Id` and `MCP-Protocol-Version`
-from the client. The gateway supports the MCP versions `2025-06-18` and `2025-11-25`. It lowers a
-newer version in `initialize` to `2025-11-25`. Every request after `initialize` must have the
-`MCP-Protocol-Version` header with a supported version. A request without it gets 400
-`mcp-protocol-unsupported`. The gateway does not support MCP `2026-07-28` yet. A client of that
-version that sends a request with no `initialize` first gets the 400. An MCP client then falls
-back to `initialize` and to `2025-11-25`.
+The gateway supports the MCP versions `2025-06-18`, `2025-11-25` and `2026-07-28`. The versions
+`2025-06-18` and `2025-11-25` are the legacy era. The version `2026-07-28` is the modern era. The
+era rules are different, so read the two parts below.
 
-The gateway does not support a stream resume. A `GET` with `Last-Event-ID` gets 400
+From a legacy client, the gateway forwards only `Content-Type`, `Accept`, `Mcp-Session-Id` and
+`MCP-Protocol-Version`. From a modern client, it forwards `Content-Type`, `Accept` and the
+`Mcp-Param-*` headers. It writes `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` itself, from
+the values that it checked. Both eras also use `paigasus-upstream-authorization`, as above.
+
+**The same era on both sides.** The gateway does not translate between the eras. A modern client
+needs a server that supports `2026-07-28`. A legacy client needs a server that supports the legacy
+era. A request selects its own era, and the gateway keeps no era record.
+
+**Legacy clients.** The gateway lowers a newer version in `initialize` to `2025-11-25`. Every
+legacy request after `initialize` must have the `MCP-Protocol-Version` header with a legacy
+version. A request without it gets 400 `mcp-protocol-unsupported`. A legacy request whose `_meta`
+names a modern version, or a version that differs from the header, gets 400 and `-32020`.
+
+The gateway does not support a stream resume. A legacy `GET` with `Last-Event-ID` gets 400
 `mcp-protocol-unsupported`.
+
+### MCP `2026-07-28`
+
+A request is modern when it is a `POST` with `MCP-Protocol-Version: 2026-07-28` and it is not
+`initialize`. A `GET` or a `DELETE` with that header gets 405 with `Allow: POST`. A `POST` with a
+later unknown version gets 400 and `-32022`. The platform operator can turn off the modern era.
+Then each `2026-07-28` request gets 400 `mcp-protocol-unsupported`.
+
+The gateway forwards `server/discover`, `tools/list` and `tools/call` only. Every other method gets
+404 and `-32601`. The method `subscriptions/listen` is not yet available (SMA-1023). So the gateway
+also removes `tools.listChanged` from the `server/discover` result. It removes every other server
+capability except `tools`, and it removes `instructions`.
+
+**Headers.** The client must send `Mcp-Method` with the value of `method`. For `tools/call`, the
+client must also send `Mcp-Name` with the value of `params.name`. Use the bare tool name of the
+server, for example `create_issue`, and not `github.create_issue`. A header value can have the form
+`=?base64?{value}?=`, with the standard base64 alphabet and padding. A missing header, a duplicate
+header or a value that does not match the body gets 400 and `-32020`. The gateway decides from the
+body only.
+
+**`_meta`.** Each request must hold `io.modelcontextprotocol/protocolVersion` and
+`io.modelcontextprotocol/clientCapabilities` in `params._meta`. A missing field gets 400 and
+`-32602`.
+
+**Client capabilities.** The gateway replaces the client capabilities with `{}`. It also removes
+`io.modelcontextprotocol/logLevel`. So the server cannot ask the client for input. A tool that
+needs a client capability does not work through the gateway. When the server answers `-32021` for
+such a tool, the client gets that error with the reason `mcp-capability-removed`.
+
+**Calls with several round trips.** A server can answer a `tools/call` with `resultType`
+`input_required` and a `requestState`. The gateway passes such a result to the client. It refuses a
+result that asks for input (`inputRequests`). It also refuses an `input_required` result with other
+members, and a result with another `resultType`. A request with a non-empty `inputResponses` gets
+400 and `-32602`. The gateway decides each retry again, as a new call, with a new decision record.
+
+**Warning: the gateway cannot read `requestState`.** Some servers take the effective input of a
+retry from `requestState`, for example the first arguments. Your policy does not see that input.
+Make sure that your server protects `requestState`.
+
+**Warning: the gateway does not check `Mcp-Param-*` headers.** It forwards them as the client sent
+them. The server must check them against the body. A proxy between the gateway and the server can
+act on a header value that your policy did not decide.
+
+**List caching.** The gateway sets `cacheScope` to `"private"` in each `tools/list` and
+`server/discover` result. It also limits `ttlMs` to a maximum that the platform operator sets. The
+default maximum is 60000 milliseconds. So a client can show a tool for that time after a new
+policy hides it. A missing or invalid `ttlMs` becomes 0. The gateway still decides each call.
+
+**Sessions.** Each modern request has its own random history session. The gateway ignores
+`Mcp-Session-Id` on a modern request. So a call and its retry are in two sessions, and a session
+rule never sees an earlier call.
+
+This is a known limit. Where history rules are on, a session-scoped history rule does not count
+across modern requests. A modern call and its retry fall into two history sessions. SMA-1025 tracks
+a fix.
+
+**When the server is legacy.** The gateway sends a modern request to the server without knowing
+its era. When the answer shows a legacy server, the client gets 400 with the gateway envelope and
+the reason `mcp-protocol-unsupported`. A TypeScript SDK client in the `auto` mode and an rmcp
+client in the `Auto` mode then fall back to `initialize`. A client in the `pin` mode (TypeScript)
+or the `Discover` mode (rmcp) gets an error. These two modes cannot use a legacy server.
+
+**Era cache of clients.** The two SDKs keep no automatic era cache. A TypeScript host can store
+the `prior` verdict and give it to the next connection. Such a host must use the full URL as the
+key. All your server labels share one origin, so a key by origin can select the wrong era.
 
 ### Put the tools of a server in your catalog
 
@@ -694,9 +769,12 @@ OIDC user, or an API key with the organization as its scope. A key with a team o
 gets 403 `insufficient-permissions` from the gateway. Reason: IAM does not apply the scope of an
 API key to this check, so the gateway refuses a narrower key itself.
 
-The gateway opens its own session with the server for the export, and it closes the session at
-the end. The export has limits: at most 20 pages and at most 4 MiB. Over a limit, the answer is
-502 `mcp-upstream-unavailable`. The export writes no decision record and no history.
+When the modern era is on, the gateway first asks for the list with a `2026-07-28` request. A
+failure after the first page fails the export. If the first answer is not a valid list, the gateway
+opens its own legacy session with the server. It also does this when the modern era is off. It
+closes the session at the end. The export has limits: at most 20 pages and at most 4 MiB. Over a
+limit, the answer is 502 `mcp-upstream-unavailable`. The export writes no decision record and no
+history.
 
 ### Tool names
 
@@ -751,7 +829,7 @@ same label on both paths, one set of catalog names applies to both.
   give `unscanned_shape`:
   - a result that is not an object, or a result with no `content`;
   - a result member other than `content`, `structuredContent`, `isError` and `_meta`, for example
-    the `toolResult` of the version 2024-11-05;
+    the `toolResult` of the version 2024-11-05. A modern result can also hold `resultType`;
   - an error that is not an object, or an error `message` that is not a string.
 
   Your policy on `detector_error` decides.
@@ -793,6 +871,8 @@ finding.
 
 ### Sessions
 
+These rules apply to the legacy era. For the modern era, see "MCP `2026-07-28`" above.
+
 - The server issues `Mcp-Session-Id`. The gateway passes it to the client with no change.
 - The history session is a keyed hash of your organization, the principal, the label and the
   session id. So two principals never share a history session, also when the server gives the same
@@ -813,10 +893,27 @@ finding.
 | `mcp-registry-unavailable` | 503 | The gateway cannot read the registry of your organization now. Try again. |
 | `mcp-upstream-unavailable` | 502, or a JSON-RPC error | The gateway cannot reach the server, or the address check refused it. Or the server answered 3xx, 5xx or another status that the gateway does not handle. Or a time limit or a cap stopped the answer. One reason covers all of these. |
 | `mcp-upstream-unauthorized` | 502 | The server answered 401 or 403. Check the value of `paigasus-upstream-authorization`. |
-| `mcp-protocol-unsupported` | 400, or a JSON-RPC error | The version is missing or not supported, or a `GET` has `Last-Event-ID`. |
+| `mcp-protocol-unsupported` | 400, or a JSON-RPC error | The version is missing or not supported, or a legacy `GET` has `Last-Event-ID`. Also: a modern request reached a legacy server, or the platform operator turned off the modern era. With the code `-32022`, the request has a later unknown version. |
+| `mcp-capability-removed` | the status of the server, with `-32021` | The server needs a client capability, and the gateway removed all of them. |
 | `rate-limited` | 429 | The request rate, or the cap of open streams. The answer has `Retry-After`. |
 
-A server answer of 400, 404 or 405 goes to the client with the same status. A 404 means that the
+The modern era also uses these JSON-RPC errors and statuses:
+
+| Code | Status | Meaning |
+|---|---|---|
+| `-32020` | 400 | A header is missing, duplicate or invalid, or it does not match the body. A legacy request with a contradicting `_meta` version also gets it. |
+| `-32022` | 400 | A later unknown version. `data.supported` lists the versions of the gateway. |
+| `-32600` | 400 | A batch, a notification, a response or a malformed body. |
+| `-32601` | 404 | A method that the gateway does not forward. |
+| `-32602` | 400 | A missing `_meta` field, a non-empty `inputResponses`, `params.task` or a related task. |
+| none | 405 | A `GET` or a `DELETE` with `MCP-Protocol-Version: 2026-07-28`. |
+
+For a modern request, a server answer of 400, 404 or 405 keeps its status only when it is a modern
+error. These are `-32020` and `-32021` on 400, 404 or 405, and `-32601` on 404. A `-32022` on 400
+is also one, when its `data.supported` names `2026-07-28`. Every other answer of these statuses
+shows a legacy server, and the client gets 400 `mcp-protocol-unsupported`.
+
+For a legacy request, a server answer of 400, 404 or 405 goes to the client with the same status. A 404 means that the
 session expired: the client must send `initialize` again. The body goes with the status only when
 it is a JSON-RPC error with the id of the request, or with the id `null`. The gateway screens the
 error of a `tools/call` as it screens a result. In `enforce` mode a blocked error becomes the result
@@ -917,7 +1014,8 @@ The hand-written examples in section 7 stay valid. They do not use the `grant/` 
 ### When a change takes effect
 
 A grant save publishes the event `iam.policy.tool_set.published`. The gateway drops its cached
-sets on this event only when it has the `[tool_policy.nats]` subscription. Then the next request
+sets on this event only when it has the `[iam_events.nats]` subscription (the deprecated name is
+`[tool_policy.nats]`). Then the next request
 loads the new rules. Without the subscription, the change arrives at the next refresh. The
 setting is `tool_policy.refresh_secs` and the default is 30 seconds. So a change takes effect at
 the next load, not at the moment of the save.

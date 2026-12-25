@@ -24,19 +24,23 @@ import { authRoutePaths, createAuthMiddleware } from '@paigasus/auth/middleware'
 const CORRELATION_HEADER = 'paigasus-correlation-id';
 const REQUEST_PATH_HEADER = 'x-paigasus-request-path';
 
-const authMiddleware = createAuthMiddleware({
-  // '/api/chat' (SMA-635): the playground route answers its own 401 JSON. An exact match, so it
-  // opens no other path. '/readyz' (SMA-705 D9): the kubelet's readiness probe sends no session
-  // cookie. Without this entry the proxy redirects the probe to the login route.
-  publicPaths: [...authRoutePaths(), '/', '/healthz', '/readyz', '/api/chat', '/api/decision-trace'],
-  loginPath: '/auth/login',
-});
-
 // The approval page's URL path holds a bearer token (SMA-795 D6). basePath-relative, as the
 // public paths are. The page must not leak the path in a Referer header or sit in a cache. Next
 // sets its own Cache-Control on a dynamic page, so the proxy sets both headers here, on the login
 // redirect and on the pass-through response.
 const APPROVAL_PREFIX = '/approvals/';
+
+const authMiddleware = createAuthMiddleware({
+  // '/api/chat' (SMA-635): the playground route answers its own 401 JSON. An exact match, so it
+  // opens no other path. '/api/decision-trace' and '/api/model-credential-test' do the same.
+  // '/readyz' (SMA-705 D9): the kubelet's readiness probe sends no session
+  // cookie. Without this entry the proxy redirects the probe to the login route.
+  publicPaths: [...authRoutePaths(), '/', '/healthz', '/readyz', '/api/chat', '/api/decision-trace', '/api/model-credential-test'],
+  loginPath: '/auth/login',
+  // The approval page holds a bearer token in its path. The proxy keeps the path in the return-target cookie,
+  // also for a stale session cookie, so the login URL never holds the token (SMA-974 sweep).
+  returnToCookiePaths: [APPROVAL_PREFIX],
+});
 
 function guardApprovalHeaders(req: NextRequest, res: NextResponse): NextResponse {
   if (req.nextUrl.pathname.startsWith(APPROVAL_PREFIX)) {

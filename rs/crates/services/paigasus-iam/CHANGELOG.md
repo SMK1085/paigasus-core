@@ -8,6 +8,142 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
+## [Unreleased]
+
+### Added
+
+- The gRPC call `ModelService.GetScopeModelRoutes` (SMA-1014). It returns the models that one
+  organization, team or project can use, after the grant and shadowing rules, with only their
+  credentials. It needs `ReadModelRoutes` on the organization. The HTTP form is
+  `GET /v1/{level}/{id}/scope-model-routes`.
+- The gRPC call `ModelService.GetRouteCredential`. It returns one stored credential that the scope
+  itself owns, for the key test of the gateway. The HTTP form is
+  `GET /v1/{level}/{id}/route-credentials/{credential_id}`.
+- The migration `m0025_model_grant_grantee_idx` adds two partial indexes on `model_grant`, by team
+  and by project. An older IAM does not start on a database with this migration. See
+  `docs/ops/RUNBOOK-model-credentials.md` section 4.5.
+
+### Changed
+
+- The answer of `GetScopeModelRoutes` has a bound. A project caller reads at most three owner
+  scopes. At the `[models]` ceilings, the largest answer is 41142000 bytes. At the defaults, it is
+  about 2 MB.
+- `ListAvailableModels` reads only the rows of the caller scope, and no sealed key. Its result does
+  not change.
+
+### Deprecated
+
+- `ModelService.GetModelRoutes`, because the size of its answer has no bound. Use
+  `GetScopeModelRoutes`. The call still works.
+
+### Upgrade
+
+- Deploy the release that contains this entry before the gateway of the same change. Roll back the
+  gateway first.
+
+## [0.9.0] - 2026-12-23
+
+### Added
+
+- `ListModelGrants` accepts the new subject `owner_scope_prn` (SMA-995, #705). It lists every grant of
+  the models that one organization, team or project owns. It needs `ReadModels` at that scope. The
+  HTTP form is `GET /v1/{level}/{id}/model-grants/given`.
+- Each answer of `ListModelGrants` has the new field `models`: the name, the provider, the owner, the
+  state and the key state of each granted model. It holds no base URL, no key name, no key hint and no
+  vendor model name.
+
+### Changed
+
+- **Behaviour change.** The role `org_member` holds `ReadModels` (SMA-1019, #705). A normal member can
+  read the models, the grants and the metadata of the vendor keys of the organization, its teams and
+  its projects. The metadata is the name, the provider, the base URL and the last 4 characters. No call
+  returns a clear key. The starter policy has the revision 16, and IAM loads it at the next start.
+- **Behaviour change.** `LookupUserForMembership` (gRPC, and `POST /v1/users/lookup-for-membership`)
+  answers only for a user in the organization that holds `node_prn` (SMA-974). The organization is the
+  node itself, or the organization of the team or the project. A user is in the organization when the
+  user has a membership or a role grant on the organization or on a node below it, also on an archived
+  node. A role grant that stays after the user left the organization still counts. For any other user,
+  the call answers as for an email with no account: `NOT_FOUND`, the same body, and an audit record
+  with `found: false` and no `user_prn`. The call reads the user with one query that sees only users
+  of that organization, so an account of another organization cannot change the answer. A small
+  difference in database time between a refused user and an unknown email remains. A platform admin
+  has no global lookup: the limit applies to every caller. Before this change, the call found a user of
+  any organization.
+
+## [0.8.0] - 2026-12-22
+
+### Added
+
+- Invite links (SMA-974). Three calls in `InvitationService`: `RenewInvitationLink`,
+  `PreviewInvitation` and `AcceptInvitation`. `CreateInvitation` and `RenewInvitationLink` return
+  a one-time link token of 43 characters. IAM stores only an HMAC hash of it, made with the
+  pepper of the API keys and the prefix `invitation-link:`. A renew sets a new expiry of 14 days
+  and makes the old link stop working. A renew records the admin who renews as the inviter. The migration `m0023` adds `link_hash` and
+  `link_created_at` to the table `invitation`.
+- `PreviewInvitation` and `AcceptInvitation` accept only an authenticated human user. A service
+  account or an API key gets `forbidden`. A disabled user is refused in authentication
+  (`principal-inactive`).
+- The accept rule: IAM compares the invite email with the `email` claim of the token, in ASCII
+  lower case. It uses the stored user email only when the claim is absent. A claim
+  `email_verified` that is not `true` is refused. An absent claim is accepted. A person who is
+  not a member of the organization needs an inviter with `AttachMembership` on the organization.
+- The capability `iam.invitation.links`. It is always on.
+- The audit actions `RenewInvitationLink` and `AcceptInvitation`. A successful accept writes the
+  outcome `allowed`. A refusal writes `denied`, and the detail has `reason`.
+- New error reasons for the accept page, such as `invitation-email-mismatch`,
+  `invitation-email-not-verified`, `invitation-node-archived`,
+  `invitation-inviter-not-permitted` and `invitation-org-membership-required`.
+- Bring your own key (SMA-986). The new gRPC service `ModelService` manages the vendor keys
+  (model credentials), the models and the model grants of an organization, a team or a project.
+  IAM seals each vendor key to the gateway's X25519 public key (HPKE) and stores only the sealed
+  blob. No response holds the clear key.
+- `[model_credentials] recipient_public_key_file` (the 32-byte public key; IAM reads it again on
+  each seal) and `allowed_source_kinds`. The chart value is
+  `iam.modelCredentials.recipientPublicKeySecret`. Without the key, IAM does not offer the
+  capability `iam.models`, and the gRPC and HTTP model transports answer every call with
+  `capability-disabled`. A seal that fails while the capability is on fails with `internal`.
+- `[models]` limits: `max_model_credentials` (default 50), `max_models` (default 200) and
+  `max_model_grants` (default 1000). The credential and the model limits count for each owner
+  scope. At the ceilings (1000, 5000 and 100000), the `GetModelRoutes` answer for one scope
+  encodes to about 35 MB, under the 64 MiB decode limit of the gateway. The answer for a whole
+  organization has no bound yet (SMA-1014).
+- The actions `ManageModels`, `ReadModels`, `ManageModelGrants` and `ReadModelRoutes`, and the
+  starter policy revision 15. The gateway service role (`tool_policy_reader`) gets
+  `ReadModelRoutes`.
+- The event `iam.policy.models.changed`.
+- The error codes `model-name-invalid`, `model-limit-exceeded`, `model-credential-limit-exceeded`,
+  `model-duplicate-name`, `model-credential-in-use`, `model-credential-not-found`,
+  `model-base-url-invalid`, `model-credential-source-unsupported`, `model-secret-too-large`,
+  `model-grant-invalid`, `model-grant-limit-exceeded`, `model-credential-scope-mismatch` and
+  `model-field-invalid`.
+
+### Changed
+
+- `CreateInvitation` no longer refuses an email that a user already has. A team admin or a
+  project admin can invite. IAM checks the organization at accept, not at create.
+- The first login no longer applies an invite. JIT provisioning works as it did before SMA-930.
+- The capability `iam.invitations` is always on. It no longer depends on an issuer.
+- Release note for `0.8.0`: upgrade IAM before the console. During a rolling update, an old
+  replica can still apply an invite at a first login, as in `0.7.0`. Send no link before every
+  IAM replica runs `0.8.0`. An invite from `0.7.0` has no link until an admin renews it.
+- **Rollout order (BREAKING for the gateway):** deploy this IAM before the new gateway. An old
+  IAM sends the model state 0 (`MODEL_STATE_UNSPECIFIED`), and the new gateway then fails closed
+  for every organization. The organizations must make their vendor keys and models in IAM before
+  the new gateway is deployed. See `docs/ops/RUNBOOK-model-credentials.md`.
+
+### Deprecated
+
+- The issuer settings `accept_invitations` and `assume_email_verified`, and the chart value
+  `oidc.assumeEmailVerified`. They still parse and have no effect. IAM writes one `warn` line at
+  boot for each setting that is set. A later release removes them.
+
+### Removed
+
+- The audit action `ApplyInvitation`. IAM no longer writes it.
+- The invitation states `failed` and the failure keys no longer reach a client. IAM writes
+  `null` to the `failure` column and never reads it. The proto values stay, so `buf breaking`
+  passes.
+
 ## [0.7.0] - 2026-12-19
 
 ### Added

@@ -27,6 +27,8 @@ export type EventPage =
       readonly runs: RunView[];
       /** The host has the capability `agents.approvals`: the approvals tab can show a row. */
       readonly approvals: boolean;
+      /** The host says that the caller can decide an approval of the inbox (lib/operated-inbox.ts). */
+      readonly canApprove: boolean;
     }
   | { readonly kind: 'unavailable' }
   | { readonly kind: 'no-operations' }
@@ -63,5 +65,6 @@ export async function loadEvent(input: { orgId: string; inboxId: string; eventId
     content: toContentView(access, result.value.content),
     runs,
     approvals: caps.approvals,
+    canApprove: found.callerCanApprove,
   };
 }

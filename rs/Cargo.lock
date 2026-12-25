@@ -376,6 +376,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "async-openai"
+version = "0.43.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2c30702b56c3a8e7d9b01c94b0d7927019f3fe6aa2d7af7d2f1968bbdb858eec"
+dependencies = [
+ "async-openai-macros",
+ "base64 0.22.1",
+ "bytes",
+ "derive_builder",
+ "eventsource-stream",
+ "futures",
+ "getrandom 0.3.4",
+ "rand 0.9.5",
+ "reqwest",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "thiserror",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+ "tower",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "async-openai-macros"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "492a944774207eed3acf425214eadbd6ce84a2b89331164ff1c11bae92b26302"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "async-stream"
 version = "0.3.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1272,6 +1311,7 @@ dependencies = [
  "ident_case",
  "proc-macro2",
  "quote",
+ "strsim",
  "syn 2.0.119",
 ]
 
@@ -1370,6 +1410,37 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "derive_builder"
+version = "0.20.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "507dfb09ea8b7fa618fcf76e953f4f5e192547945816d5358edffe39f6f94947"
+dependencies = [
+ "derive_builder_macro",
+]
+
+[[package]]
+name = "derive_builder_core"
+version = "0.20.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d5bcf7b024d6835cfb3d473887cd966994907effbe9227e8c8219824d06c4e8"
+dependencies = [
+ "darling 0.20.11",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "derive_builder_macro"
+version = "0.20.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ab63b0e2bf4d5928aff72e83a7dace85d7bba5fe12dcc3c5a572d78caffd3f3c"
+dependencies = [
+ "derive_builder_core",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -1954,9 +2025,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "r-efi 5.3.0",
  "wasip2",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -3136,6 +3209,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d5848f5a9e8117cf94f2f90faac24a87ff81600ff8628c1e3deaab572e76bfa1"
 
 [[package]]
+name = "mime_guess"
+version = "2.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f7c44f8e672c00fe5308fa235f821cb4198414e1c77935c1ab6948d3fd78550e"
+dependencies = [
+ "mime",
+ "unicase",
+]
+
+[[package]]
 name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3614,7 +3697,7 @@ dependencies = [
 
 [[package]]
 name = "paigasus-agent-host"
-version = "0.6.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-nats",
@@ -3644,7 +3727,9 @@ dependencies = [
  "paigasus-gateway-core",
  "paigasus-helikon",
  "paigasus-helikon-providers-anthropic",
+ "paigasus-helikon-providers-openai",
  "paigasus-helikon-sessions-testkit",
+ "paigasus-iam-core",
  "paigasus-kernel",
  "paigasus-logging",
  "paigasus-nats-creds",
@@ -3792,7 +3877,7 @@ dependencies = [
 
 [[package]]
 name = "paigasus-gateway"
-version = "0.5.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "async-nats",
@@ -3811,6 +3896,7 @@ dependencies = [
  "paigasus-iam-core",
  "paigasus-kernel",
  "paigasus-logging",
+ "paigasus-model-seal",
  "paigasus-nats-creds",
  "paigasus-net-guard",
  "paigasus-observability",
@@ -3844,12 +3930,14 @@ dependencies = [
  "tower",
  "tracing",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
 name = "paigasus-gateway-core"
 version = "0.0.0"
 dependencies = [
+ "base64 0.23.1",
  "bytes",
  "cedar-policy",
  "hmac",
@@ -3870,9 +3958,9 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon"
-version = "0.14.0"
+version = "0.14.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8d43b39138a56611863a64996c6fcf4be00638d06bbb6d665ee14ba3eec21219"
+checksum = "ccea1f6243985e311de1f36851395a16c9e48af38fe75e45977ef2e9950b7dce"
 dependencies = [
  "paigasus-helikon-core",
  "paigasus-helikon-runtime-tokio",
@@ -3881,9 +3969,9 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-core"
-version = "0.9.6"
+version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a314971a4e664d9357c5885610f13b65e7f887ddc005468ee7a5f1bfe44142ff"
+checksum = "f6fd6d8187f81a0b7a4065712cb6f1c912c89d0a414f3e9d7ac6ae935359bf8f"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -3903,9 +3991,9 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-providers-anthropic"
-version = "0.5.0"
+version = "0.5.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8133c3b1448eec3e7a5ae4d76e4c5801faf8604338d91a52acdf5f4c646e73a6"
+checksum = "168c240cf1cbc7caa90239c0400e4fde972363782fc8d0f88fbfd9f122e36355"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -3913,6 +4001,7 @@ dependencies = [
  "eventsource-stream",
  "futures-core",
  "futures-util",
+ "indexmap 2.14.2",
  "paigasus-helikon-core",
  "reqwest",
  "serde",
@@ -3924,10 +4013,34 @@ dependencies = [
 ]
 
 [[package]]
-name = "paigasus-helikon-runtime-tokio"
-version = "0.4.6"
+name = "paigasus-helikon-providers-openai"
+version = "0.6.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd008e7f007d26127108afffcb214d9430a2be3328d3f5bb902358da2bdc1472"
+checksum = "8276943b44c4968f784761c2b7a80b7d3f89a1258e4efea9bf6ee56ac35fb999"
+dependencies = [
+ "anyhow",
+ "async-openai",
+ "async-stream",
+ "async-trait",
+ "eventsource-stream",
+ "futures-core",
+ "futures-util",
+ "paigasus-helikon-core",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "paigasus-helikon-runtime-tokio"
+version = "0.4.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "74584e1da0431c8fce6af04ec9e7252fa87990ec01f14365c595a34459f20efe"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -3943,9 +4056,9 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-sessions-testkit"
-version = "0.4.5"
+version = "0.4.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c2feecf2660c24561c66c51c47b378f35e95af305d9a113b44ecd3a5dfc07af"
+checksum = "d2cfc1dbb9e56191b5743f5204cb995b6bd758b2855110dd9af35fb994990be5"
 dependencies = [
  "jiff 1.1.1",
  "paigasus-helikon-core",
@@ -3955,9 +4068,9 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-tools"
-version = "0.6.0"
+version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "96b97b488fe114db5c7e02f59252bc5b614fa04a7c20fc1d0e0dca2e0a22c08e"
+checksum = "c056b8d192b56f9893b5494419e7e9722058d2ffe3e1747db26e83fc7755370d"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3977,7 +4090,7 @@ dependencies = [
 
 [[package]]
 name = "paigasus-iam"
-version = "0.7.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "async-nats",
@@ -4001,6 +4114,7 @@ dependencies = [
  "paigasus-iam-core",
  "paigasus-kernel",
  "paigasus-logging",
+ "paigasus-model-seal",
  "paigasus-nats-creds",
  "paigasus-observability",
  "paigasus-proto",
@@ -4038,6 +4152,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -4091,6 +4206,18 @@ dependencies = [
  "serde_json",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "paigasus-model-seal"
+version = "0.0.0"
+dependencies = [
+ "aws-lc-rs",
+ "aws-lc-sys",
+ "serde_json",
+ "thiserror",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -4224,6 +4351,7 @@ dependencies = [
 name = "paigasus-test-docker"
 version = "0.0.0"
 dependencies = [
+ "sea-orm",
  "testcontainers",
  "testcontainers-modules",
  "tokio",
@@ -5074,6 +5202,7 @@ dependencies = [
  "hyper-util",
  "js-sys",
  "log",
+ "mime_guess",
  "percent-encoding",
  "pin-project-lite",
  "quinn",
@@ -6869,6 +6998,12 @@ checksum = "e1b88fcfe09e89d3866a5c11019378088af2d24c3fbd4f0543f96b479ec90697"
 dependencies = [
  "version_check",
 ]
+
+[[package]]
+name = "unicase"
+version = "2.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "357cc3acc6a036009fd6c973ed009037c732d60d0b4f6c673e9041497482a28f"
 
 [[package]]
 name = "unicode-bidi"

@@ -46,12 +46,7 @@ async fn exec(db: &DatabaseConnection, sql: &str) {
 }
 
 /// A migrated database with one inbox, a store and a lease taken by `w1`.
-async fn setup() -> Option<(
-    testcontainers::ContainerAsync<testcontainers_modules::postgres::Postgres>,
-    DatabaseConnection,
-    PgLeaseStore,
-    LeaseHandle,
-)> {
+async fn setup() -> Option<(support::TestPostgres, DatabaseConnection, PgLeaseStore, LeaseHandle)> {
     let (node, _url, db) = migrated_postgres().await?;
     insert_inbox(&db, u(1), u(INBOX), u(3), u(4)).await;
     let store = PgLeaseStore::new(db.clone(), HB_TIMEOUT);
@@ -456,7 +451,7 @@ async fn a_claim_dropped_during_its_commit_poisons_the_handle() {
         "CREATE CONSTRAINT TRIGGER slow_run AFTER INSERT ON run DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION slow_run()",
     )
     .await;
-    let committing = "SELECT count(*) AS n FROM pg_stat_activity WHERE state = 'active' AND query = 'COMMIT' AND wait_event = 'PgSleep'";
+    let committing = "SELECT count(*) AS n FROM pg_stat_activity WHERE state = 'active' AND query = 'COMMIT' AND wait_event = 'PgSleep' AND datname = current_database()";
     let config = cfg();
     let in_commit = async {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(4);

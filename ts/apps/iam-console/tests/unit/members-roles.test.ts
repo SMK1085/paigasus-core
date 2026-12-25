@@ -61,7 +61,7 @@ describe('roles', () => {
     expect(consoleRuleMessage(errorWith({ consoleRule: 'too-many-grants' }))).toBe(MEMBERS_COPY.tooManyGrants);
     expect(consoleRuleMessage(errorWith({ consoleRule: 'caller-unknown' }))).toBe(MEMBERS_COPY.callerUnknown);
     expect(consoleRuleMessage({ ...errorWith({ consoleRule: 'last-admin' }), message: 'Only admin.' })).toBe('Only admin.');
-    expect(consoleRuleMessage(errorWith({ consoleRule: 'invite-forbidden' }))).toBe('You cannot invite this person. An organization admin must invite a person from outside the organization.');
+    expect(consoleRuleMessage(errorWith({ consoleRule: 'invite-forbidden' }))).toBeUndefined();
     expect(consoleRuleMessage(errorWith({}))).toBeUndefined();
   });
 

@@ -8,6 +8,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [0.11.0] - 2026-12-23
+
+Deploy IAM 0.9.0 before this version. The member picker describes the lookup of IAM 0.9.0.
+
+### Security
+
+- The login redirect of the invite page does not put the invite token in the login URL (SMA-974, #703).
+  The proxy keeps the return target in the cookie `__Host-pgs_rt` for 30 seconds. The "Try again" link
+  of a 503 page of the login callback still holds the target in its query.
+
+### Changed
+
+- **Behaviour change.** The member picker finds a user by exact email only when the user is in the
+  organization of the node (SMA-974). For any other email, the not-found text now begins
+  `No user in this organization has this email`. In the dialog with `Invite by email`, the text also
+  says to use `Invite by email` for a person outside the organization.
+
+## [0.10.0] - 2026-12-22
+
+### Added
+
+- The Members page has an `Invite` button (SMA-974). The dialog asks for an email and a role. IAM makes a
+  link, and the dialog shows the link with a `Copy` button. The link works one time. The console shows the
+  link only once, and only `Done` closes the link view. Paigasus sends no email, so the admin sends the link.
+- The `Invited` list shows the state of the link of each invite, for example `Made today`. An admin makes a
+  new link with `Make new link`. The new link ends the old link.
+- A new accept page at `/iam/invite/<token>`. The invited person logs in, reads who invited them, and selects
+  `Accept`. The page shows a clear text for a link that is wrong, used, cancelled or expired. It also shows a
+  text when the invite is for another email, with a `Log out` button. The page sends no referrer and is not
+  cached.
+- The `Your organizations` page shows a hint when the list is empty: "If you got an invite link, open it
+  again."
+
+### Changed
+
+- `Edit roles` replaces `Change role` in the member list (SMA-1001, #693). The dialog has a multi-select with
+  a search field. A save grants and revokes only the difference to the roles that the dialog showed, and it
+  revokes the admin role last. A save that stops after a write shows as partial. The role cell shows at most
+  two roles and then the number of the other roles.
+- The invite moved from `Add a member` to the `Invite` button. `Add a member` adds an existing user only.
+- The invite controls and the accept page need an IAM with the capability `iam.invitation.links` (IAM 0.8.0).
+  Upgrade IAM before the console. An older IAM shows no `Invite` button, and the accept page says that invites
+  are not available.
+
 ## [0.9.0] - 2026-12-20
 
 ### Added

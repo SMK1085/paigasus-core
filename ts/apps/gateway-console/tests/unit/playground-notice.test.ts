@@ -12,6 +12,7 @@ const view = (state: GatewayView['state'], streaming: boolean): GatewayView => (
   capabilities: streaming ? ['gateway.chat.stream'] : [],
   streaming,
   decisionTrace: false,
+  credentialTest: false,
 });
 
 describe('composerNotice', () => {

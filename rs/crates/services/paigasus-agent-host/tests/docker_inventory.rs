@@ -13,6 +13,8 @@ use std::path::Path;
 
 /// The test files that do not need Docker. Each one was checked by reading the file.
 const NON_DOCKER: &[&str] = &[
+    // The stores hold a disconnected connection and the test reads nothing from them.
+    "access_rule_wiring",
     // It reads `src/main.rs` as text.
     "main_init_first",
     // The gRPC routes run on a loopback port with an in-memory registry and a stub IAM.
@@ -43,6 +45,8 @@ const NON_DOCKER: &[&str] = &[
     "trace_log_stack",
     // The `.enter()` ban reads the source files of `src/`.
     "no_span_enter",
+    // It reads the test files as text.
+    "server_wide_sql",
     // The scanner proof runs in memory.
     "leak_scan",
     // This file.

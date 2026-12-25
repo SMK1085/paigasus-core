@@ -27,7 +27,6 @@ use paigasus_gateway::service_info::Capabilities;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
 use serde_json::Value;
 use support::judge_mock::{JudgeMock, JudgeReply};
-use support::limits::openai;
 use tonic::Status;
 use tower::ServiceExt;
 
@@ -66,6 +65,10 @@ impl Iam for FakeIam {
         })
     }
 
+    async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<paigasus_gateway::adapters::iam::client::CredentialSummary>, IamError> {
+        Err(IamError::Rpc(tonic::Status::unimplemented("not scripted")))
+    }
+
     async fn authorize_audited(&self, _c: &CallerCredential, _p: &str, _a: &str, _r: &str, _d: &BTreeMap<String, String>) -> Result<bool, IamError> {
         panic!("the screen route never asks an audited authorization");
     }
@@ -83,7 +86,7 @@ impl Iam for FakeIam {
 #[allow(clippy::result_large_err)]
 fn config(dir: &tempfile::TempDir, judge_url: &str) -> GatewayConfig {
     let toml = format!(
-        "[upstream.openai]\napi_key = \"sk-test-key\"\n[tool_interception]\nenabled = true\ndecide_timeout_secs = 5\n\
+        "[upstream.openai]\napi_key = \"sk-test-key\"\n[model_credentials]\nprivate_key_files = [\"/run/secrets/model-key-1\"]\n[iam]\nservice_credential_file = \"/run/secrets/gateway-iam-key\"\n[tool_interception]\nenabled = true\ndecide_timeout_secs = 5\n\
          [tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\ndefault_mode = \"enforce\"\nsource = {{ kind = \"file\", dir = \"{}\" }}\n\
          [tool_policy.detectors]\nenabled = true\ntimeout_ms = 500\n\
          [tool_policy.detectors.judge]\nbase_url = \"{judge_url}\"\nmodel = \"mock-judge\"\napi_key_env = \"JUDGE_API_KEY\"\n\
@@ -117,9 +120,12 @@ async fn the_screen_route_answers_the_contract_request() {
         decision_trace: None,
         agent_export: None,
         mcp: None,
+        model_routes: support::model_iam::test_routes(),
+        secrets: support::model_iam::test_key("sk-real-openai-key"),
+        credential_test: None,
         agent_screen: Some(screen),
         iam: Arc::new(FakeIam),
-        openai: Arc::new(openai("http://127.0.0.1:1", Duration::from_secs(10))),
+        clients: support::limits::clients("http://127.0.0.1:1", Duration::from_secs(10)),
         max_request_bytes: 4 << 20,
         max_response_bytes: 33_554_432,
         capabilities: Capabilities {
@@ -131,7 +137,6 @@ async fn the_screen_route_answers_the_contract_request() {
         tool_interception: None,
         tool_policy: None,
         responses: None,
-        anthropic: None,
         messages: None,
     });
     let route = ROUTE_FILE.trim_end();

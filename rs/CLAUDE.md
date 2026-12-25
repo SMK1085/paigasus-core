@@ -71,7 +71,7 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   nextest resolves a profile's report path relative to the shared workspace `target/`, so `moon
   ci`'s 15+ concurrent nextest runs would clobber a report left on `default`. It lives on a
   dedicated `[profile.iam]` instead, selected only by `paigasus-iam-rs:test`'s `args: ['--profile',
-  'iam']` — CI uploads it as the `nextest-junit` artifact, but a bare `cargo nextest run -p
+  'iam']` — CI uploads it as the `nextest-junit-<shard>` artifact, but a bare `cargo nextest run -p
   paigasus-iam` writes no report at all. The agent host has the same setup: `[profile.agent-host]`,
   selected only by `paigasus-agent-host-rs:test`. A new report profile needs a path in both the
   delete step and the upload step of `ci.yml`.
@@ -97,11 +97,20 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   it to a skip, since that hatch is checked before any classification happens. A stray `CI=false` still counts as "CI present" (the
   check is presence-based, not value-based) — clear it with `env -u CI cargo nextest run -p
   paigasus-iam`.
+- **The Postgres tests of `paigasus-iam`, `paigasus-agent-host` and `paigasus-egress-proxy` share one
+  server for each crate in a nextest run** (`paigasus_test_docker::postgres`, feature `postgres`). Each
+  test gets its own database, a copy of a migrated template. The key is `NEXTEST_RUN_ID`. `cargo test`,
+  or `PAIGASUS_TEST_POSTGRES=own`, gives each test its own container. `pg_stat_activity`, `pg_locks`,
+  roles and `ALTER SYSTEM` belong to the whole server: filter those views on `current_database()`. The
+  `tests/server_wide_sql.rs` of each crate checks it. A test that changes, stops or pauses the server,
+  or that measures time, must start its own (`start_own_migrated_postgres` in IAM,
+  `own_migrated_postgres` in the agent host). The server stops itself after 180 s without a client, so
+  a `postgres` container with the label `dev.paigasus.test` can outlive a run.
 - The gateway also has Docker-backed suites now (SMA-677). It has a `docker_preflight` canary.
   It has two Redis test binaries in the nextest `docker-containers` group. Its Moon task
   `paigasus-gateway-rs:test` runs on the `heavy-integration` mutex.
 - This repo now has **twelve** CA-bundle config knobs and they do NOT share semantics. `authn.extra_ca_bundle_path`,
-  `upstream.openai.extra_ca_bundle_path` (SMA-558), `upstream.anthropic.extra_ca_bundle_path` (SMA-750), `memory.s3.extra_ca_bundle_path` (SMA-829)
+  `upstream.openai.extra_ca_bundle_path` (SMA-558; since SMA-986 it also serves the `openai_compatible` model credentials), `upstream.anthropic.extra_ca_bundle_path` (SMA-750), `memory.s3.extra_ca_bundle_path` (SMA-829)
   and the agent host's `outbox.webhook.extra_ca_bundle_path` **ADD** to the trust store — reqwest 0.13 (SMA-809)
   verifies through `rustls-platform-verifier`: `add_root_certificate` calls are ADDED to the OS store, there is
   no compiled-in webpki floor, and on Linux an empty system store with no extra bundle is a client BUILD error.
@@ -173,7 +182,7 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   the corpus and is labelled forward cover in the code; arm 2 reports one, at
   `ci/release-parity/ecosystems/release-plz.sh:156`, waived because it runs against a
   `mktemp -d` fixture outside the repo. What is still true: A4 covers each
-  crate's `lint`/`fmt`, A5 the three derived FFI tasks, and `repo:input-liveness` proves
+  crate's `lint`/`test`/`fmt`, A5 the three derived FFI tasks, and `repo:input-liveness` proves
   DECLARED inputs are live, never that NEEDED ones are declared. A future `repo:*` task can omit
   some OTHER input it reads and nothing reds — check by hand when adding a cargo-invoking gate.
 - An **unlocked cargo invocation repairs a truncated `rs/Cargo.lock` in place, mid-run**, and that

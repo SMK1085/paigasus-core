@@ -582,7 +582,7 @@ async fn a_grant_rule_naming_an_unknown_tool_still_compiles_and_applies() {
 async fn an_iam_that_is_down_at_boot_does_not_stop_the_gateway() {
     let (_dir, path) = credential("K");
     let toml = format!(
-        "[upstream.openai]\napi_key = \"sk-test-key\"\n[iam]\ngrpc_addr = \"http://127.0.0.1:1\"\nservice_credential_file = {:?}\n[iam.tls]\nmode = \"loopback_insecure\"\n[tool_interception]\nenabled = true\n[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\nsource = {{ kind = \"iam\" }}\n",
+        "[upstream.openai]\napi_key = \"sk-test-key\"\n[model_credentials]\nprivate_key_files = [\"/run/secrets/model-key-1\"]\n[iam]\ngrpc_addr = \"http://127.0.0.1:1\"\nservice_credential_file = {:?}\n[iam.tls]\nmode = \"loopback_insecure\"\n[tool_interception]\nenabled = true\n[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\nsource = {{ kind = \"iam\" }}\n",
         path.to_string_lossy()
     );
     let mut config = None;
@@ -772,7 +772,7 @@ fn tenant_with_webhooks(version: u64, webhooks: &[&str]) -> pb::GetCompiledToolP
 #[allow(clippy::result_large_err)]
 fn gateway_config(addr: std::net::SocketAddr, credential_file: &std::path::Path, webhook_url: &str, orgs: &str) -> GatewayConfig {
     let toml = format!(
-        "[upstream.openai]\napi_key = \"sk-test-key\"\n[iam]\ngrpc_addr = \"http://{addr}\"\nservice_credential_file = {:?}\n[iam.tls]\nmode = \"loopback_insecure\"\n[tool_interception]\nenabled = true\n[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\nsource = {{ kind = \"iam\" }}\n[[tool_policy.detectors.webhook]]\nname = \"acme_dlp\"\nurl = {webhook_url:?}\norgs = [\"{orgs}\"]\nsecret_env = \"ACME_DLP_SECRET\"\nkinds = [\"pii_email\"]\n",
+        "[upstream.openai]\napi_key = \"sk-test-key\"\n[model_credentials]\nprivate_key_files = [\"/run/secrets/model-key-1\"]\n[iam]\ngrpc_addr = \"http://{addr}\"\nservice_credential_file = {:?}\n[iam.tls]\nmode = \"loopback_insecure\"\n[tool_interception]\nenabled = true\n[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\nsource = {{ kind = \"iam\" }}\n[[tool_policy.detectors.webhook]]\nname = \"acme_dlp\"\nurl = {webhook_url:?}\norgs = [\"{orgs}\"]\nsecret_env = \"ACME_DLP_SECRET\"\nkinds = [\"pii_email\"]\n",
         credential_file.to_string_lossy()
     );
     let mut out = None;
@@ -891,7 +891,7 @@ fn tenant_with_judge(version: u64, judge: bool) -> pb::GetCompiledToolPoliciesRe
 #[allow(clippy::result_large_err)]
 fn no_judge_config(addr: std::net::SocketAddr, credential_file: &std::path::Path) -> GatewayConfig {
     let toml = format!(
-        "[upstream.openai]\napi_key = \"sk-test-key\"\n[iam]\ngrpc_addr = \"http://{addr}\"\nservice_credential_file = {:?}\n[iam.tls]\nmode = \"loopback_insecure\"\n[tool_interception]\nenabled = true\n[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\nsource = {{ kind = \"iam\" }}\n",
+        "[upstream.openai]\napi_key = \"sk-test-key\"\n[model_credentials]\nprivate_key_files = [\"/run/secrets/model-key-1\"]\n[iam]\ngrpc_addr = \"http://{addr}\"\nservice_credential_file = {:?}\n[iam.tls]\nmode = \"loopback_insecure\"\n[tool_interception]\nenabled = true\n[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\nsource = {{ kind = \"iam\" }}\n",
         credential_file.to_string_lossy()
     );
     let mut out = None;
@@ -978,7 +978,7 @@ async fn an_iam_judge_flag_change_reaches_the_gateway() {
 #[allow(clippy::result_large_err)]
 fn judge_config(addr: std::net::SocketAddr, credential_file: &std::path::Path) -> GatewayConfig {
     let toml = format!(
-        "[upstream.openai]\napi_key = \"sk-test-key\"\n[iam]\ngrpc_addr = \"http://{addr}\"\nservice_credential_file = {:?}\n[iam.tls]\nmode = \"loopback_insecure\"\n[tool_interception]\nenabled = true\n[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\nsource = {{ kind = \"iam\" }}\n[tool_policy.detectors.judge]\nbase_url = \"http://127.0.0.1:9/v1\"\nmodel = \"mock-judge\"\napi_key_env = \"JUDGE_API_KEY\"\n",
+        "[upstream.openai]\napi_key = \"sk-test-key\"\n[model_credentials]\nprivate_key_files = [\"/run/secrets/model-key-1\"]\n[iam]\ngrpc_addr = \"http://{addr}\"\nservice_credential_file = {:?}\n[iam.tls]\nmode = \"loopback_insecure\"\n[tool_interception]\nenabled = true\n[tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\nsource = {{ kind = \"iam\" }}\n[tool_policy.detectors.judge]\nbase_url = \"http://127.0.0.1:9/v1\"\nmodel = \"mock-judge\"\napi_key_env = \"JUDGE_API_KEY\"\n",
         credential_file.to_string_lossy()
     );
     let mut out = None;

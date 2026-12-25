@@ -75,7 +75,7 @@ fn config(toml: &str) -> GatewayConfig {
 /// The gateway config of these tests: the tool policy on `dir` in `mode`, the decision log on.
 fn gateway_config(dir: &TempDir, mode: &str, redis_url: &str, nats_url: &str) -> GatewayConfig {
     config(&format!(
-        "[upstream.openai]\napi_key = \"sk-test-key\"\n[tool_interception]\nenabled = true\n\
+        "[upstream.openai]\napi_key = \"sk-test-key\"\n[model_credentials]\nprivate_key_files = [\"/run/secrets/model-key-1\"]\n[iam]\nservice_credential_file = \"/run/secrets/gateway-iam-key\"\n[tool_interception]\nenabled = true\n\
          [tool_policy]\nenabled = true\non_policy_unavailable = \"closed\"\ndefault_mode = \"{mode}\"\nsource = {{ kind = \"file\", dir = \"{}\" }}\n\
          [decision_log]\nenabled = true\nredis_url = \"{redis_url}\"\ndigest_key = \"{DIGEST_KEY}\"\ndigest_key_id = \"k1\"\n\
          [decision_log.nats]\nurl = \"{nats_url}\"\n",
@@ -196,9 +196,12 @@ fn app(base_url: &str, cfg: &GatewayConfig, recorder: &Arc<paigasus_gateway::app
         decision_trace: None,
         agent_export: None,
         mcp: None,
+        model_routes: support::model_iam::test_routes(),
+        secrets: support::model_iam::test_key("sk-real-openai-key"),
+        credential_test: None,
         agent_screen: None,
         iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
-        openai: Arc::new(openai(base_url, Duration::from_secs(30))),
+        clients: support::limits::clients(base_url, Duration::from_secs(30)),
         max_request_bytes: MIB,
         max_response_bytes: 33_554_432,
         capabilities: Capabilities {
@@ -214,7 +217,6 @@ fn app(base_url: &str, cfg: &GatewayConfig, recorder: &Arc<paigasus_gateway::app
             max_record_bytes: 16 * MIB,
             max_held_bytes: 32 * MIB,
         })),
-        anthropic: None,
         messages: None,
     })
 }
@@ -308,7 +310,7 @@ async fn the_tool_policy_off_writes_nothing() {
     // builds the log anyway, so that it proves that no call reaches it.
     let dir = policy_dir(true);
     let cfg = config(&format!(
-        "[upstream.openai]\napi_key = \"sk-test-key\"\n[tool_interception]\nenabled = true\n\
+        "[upstream.openai]\napi_key = \"sk-test-key\"\n[model_credentials]\nprivate_key_files = [\"/run/secrets/model-key-1\"]\n[iam]\nservice_credential_file = \"/run/secrets/gateway-iam-key\"\n[tool_interception]\nenabled = true\n\
          [decision_log]\nenabled = true\nredis_url = \"{}\"\ndigest_key = \"{DIGEST_KEY}\"\ndigest_key_id = \"k1\"\n[decision_log.nats]\nurl = \"{}\"\n",
         stack.redis_url, stack.nats_url
     ));

@@ -17,11 +17,10 @@
 'use client';
 
 import { useActionState, useState, type ReactElement } from 'react';
-import { Combobox, EmptyState, PRIMARY_BUTTON_CLASS, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
+import { Combobox, EmptyState, PRIMARY_BUTTON_CLASS, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, useHydrated } from '@paigasus/ui';
 import { PEOPLE_COPY, type CandidateView, type HolderRowView, type PeopleModelAccessActions, type PeopleModelAccessOk } from '../(console)/people-model-access/view';
 import { ConfirmButton } from './confirm-button';
 import { FormError } from './form-error';
-import { useHydrated } from './use-hydrated';
 
 function HolderRow({
   row,

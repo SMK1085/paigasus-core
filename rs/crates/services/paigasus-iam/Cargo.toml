@@ -1,6 +1,6 @@
 [package]
 name = "paigasus-iam"
-version = "0.7.0"
+version = "0.9.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -79,6 +79,10 @@ tonic-health = { workspace = true }
 tonic-types = { workspace = true }
 # `adapters::grpc::tenancy` — the generated `paigasus.iam.v1` request/response/service types.
 paigasus-proto = { workspace = true }
+# `application::models` seals a vendor key to the gateway key on receipt (SMA-986, spec section 5.3).
+# The clear key lives in a `Zeroizing` buffer until the seal ends.
+paigasus-model-seal = { workspace = true }
+zeroize = { workspace = true }
 # `adapters::grpc::convert::ts` — builds the `AuditMetadata.created_at`/`modified_at` fields.
 prost-types = { workspace = true }
 # `application::tool_policies::sets` — `Message::encode_to_vec` and `decode` of the stored
@@ -153,6 +157,9 @@ tempfile = "3"
 # the workspace baseline only carries `toml`/`env`, so the "test" feature is added here as
 # a dev-dependency — it's unified into test builds only, never the shipped binary.
 [dev-dependencies]
+# `tests/scope_routes_load_time.rs` serves and calls IAM over TLS on loopback (SMA-1014). A feature
+# only: `tonic` is a normal dependency above, and the shipped binary does not change.
+tonic = { workspace = true, features = ["tls-aws-lc"] }
 # `application::agent_egress` pins its header name to the egress sidecar's name (SMA-954).
 paigasus-egress-core = { path = "../../libs/paigasus-egress-core", version = "0.0.0" }
 # `tests/nats_permissions.rs` builds the agent record subject with `agent_subject`, the call of the agent
@@ -222,7 +229,7 @@ paigasus-logging = { path = "../../libs/paigasus-logging", version = "0.0.0", fe
 paigasus-redis = { workspace = true, features = ["test-support"] }
 # The one Docker-skip policy (SMA-538), moved out of `tests/support/docker.rs` by SMA-726 D22.
 # That file now only re-exports it. Dev-only.
-paigasus-test-docker = { workspace = true }
+paigasus-test-docker = { workspace = true, features = ["postgres"] }
 
 [package.metadata.cargo-machete]
 # `sqlx` is never named in code. The line turns on sqlx's rustls TLS with the aws-lc-rs provider

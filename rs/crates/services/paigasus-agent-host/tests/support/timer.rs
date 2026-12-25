@@ -10,6 +10,17 @@ fn literal(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 
+/// The UTC hour that is 12 hours after the hour of `now_secs` (epoch seconds of the database
+/// time). The next slot of a daily schedule at this hour is then between 11 and 12 hours after
+/// `now_secs`. Thus a test that runs for less than 11 hours never sees that slot pass.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+#[must_use]
+pub fn far_hour(now_secs: i64) -> i64 {
+    const HOUR_SECS: i64 = 3600;
+    const DAY_SECS: i64 = 86_400;
+    (now_secs.rem_euclid(DAY_SECS) / HOUR_SECS + 12) % 24
+}
+
 /// Inserts one active `follow_up` row. `next_fire_at_sql` is a SQL expression. Use
 /// `date_trunc('second', …)` or a whole-second literal, so that the stored value is a whole second.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
@@ -137,4 +148,12 @@ pub async fn lock_lease_row(txn: &DatabaseTransaction, inbox: Uuid) {
     ))
     .await
     .expect("lock lease row");
+}
+
+/// Sets the status of one timer row. `status` is a status word, such as `paused`.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub async fn set_timer_status(db: &DatabaseConnection, id: Uuid, status: &str) {
+    db.execute_unprepared(&format!("UPDATE timer SET status = {} WHERE id = '{id}'", literal(status)))
+        .await
+        .expect("set timer status");
 }

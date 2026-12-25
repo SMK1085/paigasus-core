@@ -53,15 +53,15 @@ function failure(presentation: PaigasusError['presentation'], reason: ErrorReaso
 type Search = (nodePrn: string, text: string, all: boolean) => Promise<IamResult<readonly PickerUser[]>>;
 type Lookup = (nodePrn: string, email: string) => Promise<IamResult<PickerUser>>;
 
-function mount(search: Search, lookup: Lookup, canSearchAll = false) {
+function mount(search: Search, lookup: Lookup, canSearchAll = false, inviteAvailable = false) {
   return render(
     <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-      <AttachMembershipForm nodePrn={TEAM_PRN} action={() => Promise.resolve({ ok: true })} canSearchAll={canSearchAll} search={search} lookup={lookup} />
+      <AttachMembershipForm nodePrn={TEAM_PRN} action={() => Promise.resolve({ ok: true })} canSearchAll={canSearchAll} search={search} lookup={lookup} inviteAvailable={inviteAvailable} />
     </ZoneProvider>,
   );
 }
 
-const NOT_FOUND_TEXT = 'No user has this email, or this organization, team or project no longer exists.';
+const NOT_FOUND_TEXT = 'No user in this organization has this email, or this organization, team or project no longer exists.';
 const ok = <T,>(value: T): Promise<IamResult<T>> => Promise.resolve({ ok: true, value });
 const hidden = (): string => (document.querySelector('input[type="hidden"][name="principalPrn"]') as HTMLInputElement).value;
 
@@ -210,7 +210,36 @@ describe('UserPicker', () => {
     await enter(user, 'nobody@example.com');
     await settle();
     await user.click(await screen.findByRole('option', { name: 'Find nobody@example.com' }));
-    expect(await screen.findByText('No user has this email, or this organization, team or project no longer exists.')).toBeTruthy();
+    expect(await screen.findByText('No user in this organization has this email, or this organization, team or project no longer exists.')).toBeTruthy();
+  });
+
+  it('names Invite for a person outside the organization only when the dialog offers it (SMA-974)', async () => {
+    const hint = 'To add a person outside this organization, use Invite by email.';
+    const miss = () => vi.fn<Lookup>(() => Promise.resolve(failure('not-found', ErrorReason.NOT_FOUND)));
+    const user = typer();
+    const withInvite = mount(
+      vi.fn<Search>(() => ok([])),
+      miss(),
+      false,
+      true,
+    );
+    await enter(user, 'nobody@example.com');
+    await settle();
+    await user.click(await screen.findByRole('option', { name: 'Find nobody@example.com' }));
+    expect(await screen.findByText(new RegExp(hint))).toBeTruthy();
+    withInvite.unmount();
+
+    mount(
+      vi.fn<Search>(() => ok([])),
+      miss(),
+      false,
+      false,
+    );
+    await enter(user, 'nobody@example.com');
+    await settle();
+    await user.click(await screen.findByRole('option', { name: 'Find nobody@example.com' }));
+    expect(await screen.findByText(NOT_FOUND_TEXT)).toBeTruthy();
+    expect(screen.queryByText(new RegExp(hint))).toBeNull();
   });
 
   it('a denied scoped search shows no results and still offers the email lookup', async () => {
@@ -458,321 +487,35 @@ describe('UserPicker', () => {
   });
 });
 
-// SMA-930 spec § 9.1: the invite after a lookup miss. The form posts `inviteEmail` only for the email that
-// the admin saw in the choice, and never together with `principalPrn`.
-describe('UserPicker invite', () => {
+// The attach form after a refusal (SMA-974: ported from the SMA-930 invite tests, whose code stays in the form).
+describe('AttachMembershipForm after a refused attach', () => {
   type Act = (previous: ActionState, form: FormData) => Promise<ActionState>;
-  const MISS = 'No user has this email.';
-  const HINT = 'The person gets access at the first login. Paigasus sends no email, so tell them to log in. The invite expires in 14 days.';
-  const miss = (): Promise<IamResult<PickerUser>> => Promise.resolve(failure('not-found', ErrorReason.NOT_FOUND));
+  const refusedState: ActionState = { ok: false, error: failure('conflict', ErrorReason.DUPLICATE_MEMBERSHIP).error };
 
-  function mountInvite(search: Search, lookup: Lookup, options: { readonly offered?: boolean; readonly withRole?: boolean; readonly result?: ActionState } = {}) {
-    const { offered = true, withRole = true, result = { ok: true } } = options;
-    const invite = vi.fn<Act>(() => Promise.resolve(result));
-    const action = vi.fn<Act>(() => Promise.resolve({ ok: true }));
-    const tree = (withInvite: boolean, withRoleMenu: boolean) => (
+  function mountRefused() {
+    const action = vi.fn<Act>(() => Promise.resolve(refusedState));
+    const search = vi.fn<Search>((_node, text) => ok(text === 'ann' ? [ANN] : [ANNA]));
+    render(
       <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-        <AttachMembershipForm
-          nodePrn={TEAM_PRN}
-          action={action}
-          invite={withInvite ? invite : null}
-          canSearchAll={false}
-          search={search}
-          lookup={lookup}
-          roleChoice={withRoleMenu ? { level: 'team' } : null}
-        />
-      </ZoneProvider>
+        <AttachMembershipForm nodePrn={TEAM_PRN} action={action} canSearchAll={false} search={search} lookup={vi.fn<Lookup>()} roleChoice={{ level: 'team' }} />
+      </ZoneProvider>,
     );
-    const view = render(tree(offered, withRole));
-    // The same form with another `canInvite`: the refresh of a page that lost the role read.
-    const rerenderWith = (withInvite: boolean, withRoleMenu: boolean): void => view.rerender(tree(withInvite, withRoleMenu));
-    return { invite, action, rerenderWith };
+    return action;
   }
 
-  const inviteField = (): HTMLInputElement | null => document.querySelector('input[type="hidden"][name="inviteEmail"]');
-  const principalField = (): HTMLInputElement | null => document.querySelector('input[type="hidden"][name="principalPrn"]');
-
-  async function missFor(user: ReturnType<typeof typer>, email: string): Promise<void> {
-    await enter(user, email);
+  async function choose(user: ReturnType<typeof typer>, text: string, label: string): Promise<void> {
+    await user.clear(screen.getByLabelText('User'));
+    await enter(user, text);
     await settle();
-    await user.click(await screen.findByRole('option', { name: `Find ${email.trim()}` }));
+    await user.click(await screen.findByRole('option', { name: label }));
     await settle(10);
   }
 
-  it('offers_the_invite_after_a_lookup_miss', async () => {
+  it('hides_the_error_when_another_person_is_chosen_and_shows_it_again_for_the_first', async () => {
     const user = typer();
-    mountInvite(
-      vi.fn<Search>(() => ok([])),
-      vi.fn<Lookup>(miss),
-    );
-    await missFor(user, 'nobody@example.com');
-
-    expect(await screen.findByText(MISS)).toBeTruthy();
-    expect(screen.queryByText(NOT_FOUND_TEXT)).toBeNull();
-    expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Invite nobody@example.com' }).checked).toBe(true);
-    expect(inviteField()?.value).toBe('nobody@example.com');
-    expect(principalField()).toBeNull();
-    expect(screen.getByText(HINT)).toBeTruthy();
-    const button = screen.getByRole<HTMLButtonElement>('button', { name: 'Invite' });
-    expect(button.disabled).toBe(false);
-    expect(screen.queryByRole('button', { name: 'Add member' })).toBeNull();
-  });
-
-  it('posts_the_trimmed_email_with_its_letter_case', async () => {
-    const user = typer();
-    mountInvite(
-      vi.fn<Search>(() => ok([])),
-      vi.fn<Lookup>(miss),
-    );
-    await missFor(user, '  New.Person@Example.com ');
-
-    expect(screen.getByRole('radio', { name: 'Invite New.Person@Example.com' })).toBeTruthy();
-    expect(inviteField()?.value).toBe('New.Person@Example.com');
-  });
-
-  it('does_not_offer_the_invite_without_canInvite', async () => {
-    const user = typer();
-    mountInvite(
-      vi.fn<Search>(() => ok([])),
-      vi.fn<Lookup>(miss),
-      { offered: false },
-    );
-    await missFor(user, 'nobody@example.com');
-
-    expect(await screen.findByText(NOT_FOUND_TEXT)).toBeTruthy();
-    expect(screen.queryByText(MISS)).toBeNull();
-    expect(screen.queryByRole('radio')).toBeNull();
-    expect(inviteField()).toBeNull();
-    expect(screen.queryByText(HINT)).toBeNull();
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Add member' }).disabled).toBe(true);
-  });
-
-  it('does_not_offer_the_invite_for_another_lookup_error', async () => {
-    const user = typer();
-    mountInvite(
-      vi.fn<Search>(() => ok([])),
-      vi.fn<Lookup>(() => Promise.resolve(failure('forbidden', ErrorReason.FORBIDDEN))),
-    );
-    await missFor(user, 'nobody@example.com');
-    expect(await screen.findByText('You do not have permission to do this.')).toBeTruthy();
-    expect(screen.queryByRole('radio')).toBeNull();
-    expect(inviteField()).toBeNull();
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Add member' }).disabled).toBe(true);
-    cleanup();
-
-    mountInvite(
-      vi.fn<Search>(() => ok([])),
-      vi.fn<Lookup>(() => Promise.reject(new Error('network'))),
-    );
-    await missFor(user, 'nobody@example.com');
-    expect(await screen.findByText('The lookup failed. Try again.')).toBeTruthy();
-    expect(screen.queryByRole('radio')).toBeNull();
-    expect(inviteField()).toBeNull();
-  });
-
-  it('drops_the_invite_when_the_email_is_edited', async () => {
-    const user = typer();
-    mountInvite(
-      vi.fn<Search>(() => ok([])),
-      vi.fn<Lookup>(miss),
-    );
-    await missFor(user, 'nobody@example.com');
-    expect(inviteField()?.value).toBe('nobody@example.com');
-
-    await user.type(screen.getByLabelText('User'), 'x');
-    await settle();
-
-    expect(inviteField()).toBeNull();
-    expect(screen.queryByRole('radio')).toBeNull();
-    expect(screen.queryByText(HINT)).toBeNull();
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Add member' }).disabled).toBe(true);
-  });
-
-  it('drops_the_invite_for_a_chosen_user_and_for_the_PRN_mode', async () => {
-    const user = typer();
-    mountInvite(
-      vi.fn<Search>((_node, text) => ok(text === 'ann' ? [ANN] : [])),
-      vi.fn<Lookup>(miss),
-    );
-    await missFor(user, 'nobody@example.com');
-    expect(inviteField()).not.toBeNull();
-
-    await user.clear(screen.getByLabelText('User'));
-    await enter(user, 'ann');
-    await settle();
-    await user.click(await screen.findByRole('option', { name: 'Ann Lee <ann@example.com>' }));
-    expect(inviteField()).toBeNull();
-    expect(screen.queryByRole('radio')).toBeNull();
-    expect(principalField()?.value).toBe(ANN.prn);
-    expect(screen.getByRole('button', { name: 'Add member' })).toBeTruthy();
-
-    await user.clear(screen.getByLabelText('User'));
-    await missFor(user, 'nobody@example.com');
-    expect(inviteField()?.value).toBe('nobody@example.com');
-    await user.click(screen.getByRole('button', { name: 'Enter a PRN' }));
-    expect(inviteField()).toBeNull();
-    expect(screen.queryByRole('radio')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Add member' })).toBeTruthy();
-    expect(screen.queryByText(HINT)).toBeNull();
-  });
-
-  it('ignores_a_late_lookup_miss_after_a_new_draft', async () => {
-    const user = typer();
-    let finishLookup: (value: IamResult<PickerUser>) => void = () => {};
-    mountInvite(
-      vi.fn<Search>(() => ok([])),
-      vi.fn<Lookup>(() => new Promise((resolve) => (finishLookup = resolve))),
-    );
-    await enter(user, 'nobody@example.com');
-    await settle();
-    await user.click(await screen.findByRole('option', { name: 'Find nobody@example.com' }));
-    await user.type(screen.getByLabelText('User'), 'x');
-
-    await act(async () => {
-      finishLookup(await miss());
-      await Promise.resolve();
-    });
-    await settle(10);
-
-    expect(inviteField()).toBeNull();
-    expect(screen.queryByRole('radio')).toBeNull();
-    expect(screen.queryByText(MISS)).toBeNull();
-  });
-
-  it('has_no_invite_without_the_role_menu', async () => {
-    const user = typer();
-    mountInvite(
-      vi.fn<Search>(() => ok([])),
-      vi.fn<Lookup>(miss),
-      { withRole: false },
-    );
-    await missFor(user, 'nobody@example.com');
-
-    expect(await screen.findByText(NOT_FOUND_TEXT)).toBeTruthy();
-    expect(screen.queryByRole('radio')).toBeNull();
-    expect(inviteField()).toBeNull();
-  });
-
-  it('posts_the_invite_with_the_chosen_role_and_not_the_add_action', async () => {
-    const user = typer();
-    const { invite, action } = mountInvite(
-      vi.fn<Search>(() => ok([])),
-      vi.fn<Lookup>(miss),
-    );
-    await missFor(user, 'nobody@example.com');
-    await user.selectOptions(screen.getByLabelText('Role'), 'admin');
-    await user.click(screen.getByRole('button', { name: 'Invite' }));
-    await settle(10);
-
-    expect(invite).toHaveBeenCalledTimes(1);
-    expect(action).not.toHaveBeenCalled();
-    const form = invite.mock.calls[0]?.[1];
-    expect(form?.get('inviteEmail')).toBe('nobody@example.com');
-    expect(form?.get('nodePrn')).toBe(TEAM_PRN);
-    expect(form?.get('role')).toBe('admin');
-    expect(form?.has('principalPrn')).toBe(false);
-  });
-
-  it('keeps_the_role_and_the_email_after_a_refused_invite', async () => {
-    const user = typer();
-    const refused = { ok: false, error: failure('conflict', ErrorReason.INVITATION_ALREADY_EXISTS).error } as const;
-    const { invite } = mountInvite(
-      vi.fn<Search>(() => ok([])),
-      vi.fn<Lookup>(miss),
-      { result: refused },
-    );
-    await missFor(user, 'nobody@example.com');
-    await user.selectOptions(screen.getByLabelText('Role'), 'admin');
-    await user.click(screen.getByRole('button', { name: 'Invite' }));
-
-    expect(await screen.findByTestId('form-error')).toBeTruthy();
-    expect(screen.getByLabelText<HTMLSelectElement>('Role').value).toBe('admin');
-    expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Invite nobody@example.com' }).checked).toBe(true);
-    expect(inviteField()?.value).toBe('nobody@example.com');
-
-    // The admin can try again with the same email and role.
-    await user.click(screen.getByRole('button', { name: 'Invite' }));
-    await settle(10);
-    expect(invite).toHaveBeenCalledTimes(2);
-    expect(invite.mock.calls[1]?.[1].get('inviteEmail')).toBe('nobody@example.com');
-    expect(invite.mock.calls[1]?.[1].get('role')).toBe('admin');
-  });
-
-  // The observer runs right after the commit that shows the error, before React runs a passive effect.
-  it('shows_and_posts_the_chosen_role_from_the_first_moment_of_a_refused_invite', async () => {
-    const user = typer();
-    const refused = { ok: false, error: failure('conflict', ErrorReason.INVITATION_ALREADY_EXISTS).error } as const;
-    const { invite } = mountInvite(
-      vi.fn<Search>(() => ok([])),
-      vi.fn<Lookup>(miss),
-      { result: refused },
-    );
-    await missFor(user, 'nobody@example.com');
-    await user.selectOptions(screen.getByLabelText('Role'), 'admin');
-    const shown: string[] = [];
-    const observer = new MutationObserver(() => {
-      if (screen.queryByTestId('form-error') === null) return;
-      observer.disconnect();
-      shown.push(screen.getByLabelText<HTMLSelectElement>('Role').value);
-      screen.getByRole('button', { name: 'Invite' }).click();
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
-    await user.click(screen.getByRole('button', { name: 'Invite' }));
-    await vi.waitFor(() => {
-      expect(invite).toHaveBeenCalledTimes(2);
-    });
-    await settle(10);
-
-    expect(shown).toEqual(['admin']);
-    expect(invite.mock.calls.map(([, form]) => form.get('role'))).toEqual(['admin', 'admin']);
-  });
-
-  it('drops_the_invite_and_disables_the_button_when_invites_become_unavailable', async () => {
-    const user = typer();
-    const { rerenderWith } = mountInvite(
-      vi.fn<Search>(() => ok([])),
-      vi.fn<Lookup>(miss),
-    );
-    await missFor(user, 'nobody@example.com');
-    expect(inviteField()?.value).toBe('nobody@example.com');
-
-    rerenderWith(false, false);
-    await settle(10);
-
-    expect(inviteField()).toBeNull();
-    expect(screen.queryByRole('radio')).toBeNull();
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Add member' }).disabled).toBe(true);
-  });
-
-  it('keeps_the_invite_after_a_refusal_while_invites_stay_available', async () => {
-    const user = typer();
-    const refused = { ok: false, error: failure('conflict', ErrorReason.INVITATION_ALREADY_EXISTS).error } as const;
-    const { rerenderWith } = mountInvite(
-      vi.fn<Search>(() => ok([])),
-      vi.fn<Lookup>(miss),
-      { result: refused },
-    );
-    await missFor(user, 'nobody@example.com');
-    await user.click(screen.getByRole('button', { name: 'Invite' }));
-    expect(await screen.findByTestId('form-error')).toBeTruthy();
-
-    rerenderWith(true, true);
-    await settle(10);
-
-    expect(inviteField()?.value).toBe('nobody@example.com');
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Invite' }).disabled).toBe(false);
-  });
-
-  it('hides_the_error_of_a_refused_invite_when_another_person_is_chosen_and_keeps_it_otherwise', async () => {
-    const user = typer();
-    const refused = { ok: false, error: failure('conflict', ErrorReason.INVITATION_ALREADY_EXISTS).error } as const;
-    mountInvite(
-      vi.fn<Search>((_node, text) => ok(text === 'ann' ? [ANN] : [])),
-      vi.fn<Lookup>(miss),
-      { result: refused },
-    );
-    await missFor(user, 'nobody@example.com');
-    await user.click(screen.getByRole('button', { name: 'Invite' }));
+    mountRefused();
+    await choose(user, 'ann', 'Ann Lee <ann@example.com>');
+    await user.click(screen.getByRole('button', { name: 'Add member' }));
     expect(await screen.findByTestId('form-error')).toBeTruthy();
 
     // The same selection: the error stays, also after the form reset of React and a later render.
@@ -780,11 +523,35 @@ describe('UserPicker invite', () => {
     expect(screen.getByTestId('form-error')).toBeTruthy();
 
     // Another person: the old error goes away.
-    await user.clear(screen.getByLabelText('User'));
-    await enter(user, 'ann');
-    await settle();
-    await user.click(await screen.findByRole('option', { name: 'Ann Lee <ann@example.com>' }));
-    await settle(10);
+    await choose(user, 'anna', 'Anna Ray <anna@example.com>');
     expect(screen.queryByTestId('form-error')).toBeNull();
+
+    // The first person again: the error belongs to that selection, so it shows again.
+    await choose(user, 'ann', 'Ann Lee <ann@example.com>');
+    expect(screen.getByTestId('form-error')).toBeTruthy();
+  });
+
+  // The observer runs right after the commit that shows the error, before React runs a passive effect.
+  it('shows_and_posts_the_chosen_role_from_the_first_moment_of_a_refused_attach', async () => {
+    const user = typer();
+    const action = mountRefused();
+    await choose(user, 'ann', 'Ann Lee <ann@example.com>');
+    await user.selectOptions(screen.getByLabelText('Role'), 'admin');
+    const shown: string[] = [];
+    const observer = new MutationObserver(() => {
+      if (screen.queryByTestId('form-error') === null) return;
+      observer.disconnect();
+      shown.push(screen.getByLabelText<HTMLSelectElement>('Role').value);
+      screen.getByRole('button', { name: 'Add member' }).click();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    await user.click(screen.getByRole('button', { name: 'Add member' }));
+    await vi.waitFor(() => {
+      expect(action).toHaveBeenCalledTimes(2);
+    });
+    await settle(10);
+
+    expect(shown).toEqual(['admin']);
+    expect(action.mock.calls.map(([, form]) => form.get('role'))).toEqual(['admin', 'admin']);
   });
 });

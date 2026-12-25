@@ -4,6 +4,7 @@
 //! test chooses from the request.
 #![allow(dead_code)]
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -134,6 +135,30 @@ type Script = Arc<dyn Fn(&McpRecorded) -> Reply + Send + Sync>;
 struct Shared {
     recorded: Arc<Mutex<Vec<McpRecorded>>>,
     script: Arc<Mutex<Script>>,
+    /// The answers that ended because the peer closed the connection first.
+    closed: Arc<AtomicUsize>,
+}
+
+/// Counts an answer as closed when it is dropped before its last part was sent: the handler or
+/// its body stream was dropped because the peer closed the connection.
+struct CloseGuard {
+    closed: Arc<AtomicUsize>,
+    done: bool,
+}
+
+impl CloseGuard {
+    /// The last part was sent.
+    fn disarm(&mut self) {
+        self.done = true;
+    }
+}
+
+impl Drop for CloseGuard {
+    fn drop(&mut self) {
+        if !self.done {
+            self.closed.fetch_add(1, Ordering::SeqCst);
+        }
+    }
 }
 
 /// The running fake server.
@@ -148,6 +173,7 @@ impl McpMock {
         let shared = Shared {
             recorded: Arc::new(Mutex::new(Vec::new())),
             script: Arc::new(Mutex::new(Arc::new(script))),
+            closed: Arc::new(AtomicUsize::new(0)),
         };
         let app = Router::new().fallback(handle).with_state(shared.clone());
         let listener = tokio::net::TcpListener::bind("[::1]:0").await.expect("bind [::1]");
@@ -176,6 +202,12 @@ impl McpMock {
     pub fn count(&self) -> usize {
         self.shared.recorded.lock().unwrap().len()
     }
+
+    /// The answers that ended because the peer closed the connection before the last part (a
+    /// wait in `delayed`, the parts, or `held_open`).
+    pub fn closed(&self) -> usize {
+        self.shared.closed.load(Ordering::SeqCst)
+    }
 }
 
 async fn handle(State(shared): State<Shared>, request: Request) -> Response {
@@ -190,10 +222,15 @@ async fn handle(State(shared): State<Shared>, request: Request) -> Response {
     shared.recorded.lock().unwrap().push(recorded.clone());
     let script = shared.script.lock().unwrap().clone();
     let reply = script(&recorded);
+    let mut guard = CloseGuard {
+        closed: Arc::clone(&shared.closed),
+        done: false,
+    };
     if !reply.delay.is_zero() {
         tokio::time::sleep(reply.delay).await;
     }
     let body = if reply.hold_open.is_zero() && reply.parts.is_empty() {
+        guard.disarm();
         Body::from(reply.body)
     } else {
         let hold = reply.hold_open;
@@ -211,6 +248,7 @@ async fn handle(State(shared): State<Shared>, request: Request) -> Response {
         });
         let tail = futures::stream::once(async move {
             tokio::time::sleep(hold).await;
+            guard.disarm();
             Ok::<_, std::convert::Infallible>(Bytes::new())
         });
         Body::from_stream(first.chain(wait).chain(parts).chain(tail))

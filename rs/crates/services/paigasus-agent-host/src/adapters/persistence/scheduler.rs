@@ -496,14 +496,22 @@ fn transient(message: &str) -> RepositoryError {
 
 fn plan_category(e: PlanError) -> Fail {
     Fail::permanent(match e {
-        PlanError::Walk(WalkError::BoundExceeded { .. }) => "walk bound exceeded",
-        PlanError::Walk(WalkError::Tz(_)) => "unknown time zone",
-        PlanError::Walk(WalkError::Cron(_)) => "invalid cron",
+        PlanError::Walk(w) => walk_category(&w),
     })
 }
 
+/// The `failure` category of a walk error. The scheduler and the operator resume write the same
+/// category for the same error.
+pub(crate) fn walk_category(e: &WalkError) -> &'static str {
+    match e {
+        WalkError::BoundExceeded { .. } => "walk bound exceeded",
+        WalkError::Tz(_) => "unknown time zone",
+        WalkError::Cron(_) => "invalid cron",
+    }
+}
+
 /// The `failure` text: a fixed category, at most 500 characters, no control character.
-fn failure_text(category: &str) -> String {
+pub(crate) fn failure_text(category: &str) -> String {
     category.chars().filter(|c| !c.is_control()).take(500).collect()
 }
 
@@ -520,11 +528,22 @@ fn read_ctx(row: &QueryResult) -> Result<(Ctx, Uuid), DbErr> {
     Ok((ctx, row.try_get("", "org_id")?))
 }
 
+/// The database time of the start of `txn` (`now()`). A wait for a lock in `txn` does not move it.
 pub(crate) async fn db_now_in(txn: &DatabaseTransaction) -> Result<Timestamp, DbErr> {
+    db_time_in(txn, "now()").await
+}
+
+/// The database time at this statement (`clock_timestamp()`). Read it after the locks of `txn`,
+/// so that a wait for a lock does not leave the time in the past (rs/CLAUDE.md, "Postgres fences").
+pub(crate) async fn db_clock_in(txn: &DatabaseTransaction) -> Result<Timestamp, DbErr> {
+    db_time_in(txn, "clock_timestamp()").await
+}
+
+async fn db_time_in(txn: &DatabaseTransaction, clock: &str) -> Result<Timestamp, DbErr> {
     let row = txn
-        .query_one_raw(stmt("SELECT (EXTRACT(EPOCH FROM now()) * 1000000)::bigint AS n", vec![]))
+        .query_one_raw(stmt(&format!("SELECT (EXTRACT(EPOCH FROM {clock}) * 1000000)::bigint AS n"), vec![]))
         .await?
-        .ok_or_else(|| DbErr::Custom("SELECT now() returned no row".to_string()))?;
+        .ok_or_else(|| DbErr::Custom(format!("SELECT {clock} returned no row")))?;
     let us: i64 = row.try_get("", "n")?;
     from_micros(us).map_err(|e| DbErr::Custom(e.0))
 }

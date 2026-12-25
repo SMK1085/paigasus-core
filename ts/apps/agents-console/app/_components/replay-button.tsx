@@ -17,7 +17,7 @@
 // announces the text that arrives in it. A failure shows in a region that is
 // always mounted (aria-live=assertive), so a screen reader announces the text that comes into it.
 import { useActionState, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, SECONDARY_BUTTON_CLASS, useHydrated } from '@paigasus/ui';
 import type { eventProgressAction, replayEventAction } from '../(console)/orgs/[org]/inboxes/[inbox]/actions';
 import type { ReplayState } from '../(console)/orgs/[org]/inboxes/[inbox]/state';
 import { CorrelationReference, SignInAgain } from './error-reference';
@@ -27,7 +27,6 @@ import { Untrusted } from './untrusted';
 import { startPendingGuard, type GuardEnv } from './pending-guard';
 import { ReplayForm, replayStage } from './replay-model';
 import { ReplayProgress } from './replay-progress';
-import { useHydrated } from './use-hydrated';
 
 /**
  * The action, with one rule added: a call that THROWS (the browser lost the answer, or the server failed)
@@ -67,7 +66,8 @@ export type ReplayButtonProps = {
   /** The caller is the owner of the inbox, as the host says. */
   readonly owner: boolean;
   readonly archived: boolean;
-  readonly approvalsHref: string;
+  /** The link to the approvals of the inbox. `null`: the host says that the caller cannot decide an approval. */
+  readonly approvalsHref: string | null;
   /** This very page, with its page token. For a progress that ended dead again, where the filter still shows the event. */
   readonly reloadHref: string;
   /**

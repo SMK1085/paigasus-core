@@ -3,12 +3,10 @@
 
 import { useActionState, useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement } from 'react';
 import { Field, PRIMARY_BUTTON_CLASS } from '@paigasus/ui';
-import type { ActionState, FormAction } from '@paigasus/console-core';
+import type { ActionState } from '@paigasus/console-core';
 import { FormError } from './form-error';
 import { UserPicker, type UserPickerProps } from './user-picker';
 import { consoleRuleMessage, type LevelRole, type NodeLevel } from '../(console)/orgs/_members/roles';
-
-const INVITE_HINT = 'The person gets access at the first login. Paigasus sends no email, so tell them to log in. The invite expires in 14 days.';
 
 export type MembershipAction = (previous: ActionState, form: FormData) => Promise<ActionState>;
 
@@ -20,33 +18,32 @@ export type MembershipAction = (previous: ActionState, form: FormData) => Promis
 export function AttachMembershipForm({
   nodePrn,
   action,
-  invite = null,
   canSearchAll,
   search,
   lookup,
+  inviteAvailable = false,
   roleChoice = null,
   onAdded,
 }: {
   readonly nodePrn: string;
   readonly action: MembershipAction;
-  /** Set: after a lookup miss the form offers an invite, which posts `inviteEmail` to this action. Null or absent: no invite. */
-  readonly invite?: FormAction | null;
   readonly canSearchAll: boolean;
   readonly search: UserPickerProps['search'];
   readonly lookup: UserPickerProps['lookup'];
+  /** True when the dialog offers "Invite by email" (SMA-974). It goes to the picker for the not-found text. */
+  readonly inviteAvailable?: boolean;
   /** Set: the form shows the role menu. Null or absent: no role menu (spec 7.4). */
   readonly roleChoice?: { readonly level: NodeLevel } | null;
   /** Called once per `{ ok: true }` result. */
   readonly onAdded?: () => void;
 }): ReactElement {
-  // The one action of the form. A form that holds `inviteEmail` is an invite, any other form is an attach.
   // What the last submit posted, and what the picker holds now. An error belongs to the submitted selection only.
   const [submitted, setSubmitted] = useState<string | null>(null);
   const [selection, setSelection] = useState('');
   const [state, formAction, pending] = useActionState<ActionState, FormData>((previous, data) => {
-    const posted = data.get('inviteEmail') ?? data.get('principalPrn');
+    const posted = data.get('principalPrn');
     setSubmitted(typeof posted === 'string' ? posted : '');
-    return invite !== null && data.has('inviteEmail') ? invite(previous, data) : action(previous, data);
+    return action(previous, data);
   }, null);
   const id = useId();
   // Controlled: React 19 resets a form before every action, so a refused action must not reset the role.
@@ -74,9 +71,6 @@ export function AttachMembershipForm({
   const errorMessage = shownError === null ? undefined : consoleRuleMessage(shownError);
   // False while the picker has no chosen user: the hidden field is empty, and `required` does not check it.
   const [ready, setReady] = useState(false);
-  // The email that the form posts as an invite, or null. The invite needs the role menu: IAM's invite has a role.
-  const [inviteEmail, setInviteEmail] = useState<string | null>(null);
-  const canInvite = invite !== null && roleChoice !== null;
   return (
     <form action={formAction} aria-label="Add member" data-testid="attach-membership" className="flex max-w-md flex-col gap-3">
       <input type="hidden" name="nodePrn" value={nodePrn} />
@@ -86,10 +80,9 @@ export function AttachMembershipForm({
           canSearchAll={canSearchAll}
           search={search}
           lookup={lookup}
+          inviteAvailable={inviteAvailable}
           inputId={`${id}-principal`}
           onReadyChange={setReady}
-          canInvite={canInvite}
-          onInviteChange={setInviteEmail}
           onSelectionChange={setSelection}
         />
       </Field>
@@ -107,13 +100,12 @@ export function AttachMembershipForm({
           </select>
         </Field>
       )}
-      {inviteEmail === null ? null : <p className="text-muted-foreground text-sm">{INVITE_HINT}</p>}
       <button type="submit" disabled={pending || !ready} className={PRIMARY_BUTTON_CLASS}>
-        {inviteEmail === null ? 'Add member' : 'Invite'}
+        Add member
       </button>
       {state?.ok === true ? (
         <p role="status" className="text-sm">
-          {inviteEmail === null ? 'Added.' : 'Invited.'}
+          Added.
         </p>
       ) : null}
       <div data-testid="attach-membership-error">

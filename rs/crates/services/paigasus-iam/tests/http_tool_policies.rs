@@ -24,11 +24,9 @@ use sea_orm::{ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, QueryFilter,
 use serde_json::{Value, json};
 use support::{MockIdp, accepted_result, fake_compiler_script, rejected_result, send, send_bytes, send_marked, set_compiler_result};
 use tempfile::TempDir;
-use testcontainers_modules::postgres::Postgres;
-use testcontainers_modules::testcontainers::ContainerAsync;
 
 struct Env {
-    _node: ContainerAsync<Postgres>,
+    _node: support::TestPostgres,
     dir: TempDir,
     app: Router,
     state: AppState,

@@ -59,6 +59,7 @@ describe('proxy', () => {
     '/gateway/auth/logout/callback',
     '/gateway/api/chat',
     '/gateway/api/decision-trace',
+    '/gateway/api/model-credential-test',
   ])('lets %s through with no cookie', (path) => {
     const res = proxy(request(path));
     expect(res.headers.get('location')).toBeNull();
@@ -71,11 +72,12 @@ describe('proxy', () => {
     expect(new URL(res.headers.get('location') ?? '', ORIGIN).pathname).toBe('/gateway/auth/login');
   });
 
-  it('sends a visitor with no cookie to login ONCE under the basePath, and keeps the basePath in returnTo', () => {
+  it('sends a visitor with no cookie to login ONCE under the basePath, and keeps the basePath in the returnTo query', () => {
     const res = proxy(request('/gateway/overview?offset=50'));
     const location = new URL(res.headers.get('location') ?? '', ORIGIN);
     expect(location.pathname).toBe('/gateway/auth/login');
     expect(location.searchParams.get('returnTo')).toBe('/gateway/overview?offset=50');
+    expect(res.cookies.get('__Host-pgs_rt')).toBeUndefined();
   });
 
   it('lets a request with the session cookie through, and checks presence only', () => {
@@ -104,11 +106,20 @@ describe('proxy', () => {
   describe('the approval route (SMA-795)', () => {
     const T = `v1.${'A'.repeat(43)}.${'B'.repeat(43)}`;
 
-    it('redirects a cookieless approval link to login with the full path in returnTo', () => {
+    it('redirects a cookieless approval link to the bare login URL and keeps the full path in the returnTo cookie', () => {
       const res = proxy(request(`/gateway/approvals/${T}`));
-      expect(res.headers.get('location')).toBe(`${ORIGIN}/gateway/auth/login?returnTo=%2Fgateway%2Fapprovals%2F${T}`);
+      expect(res.headers.get('location')).toBe(`${ORIGIN}/gateway/auth/login`);
+      expect(res.headers.get('location')).not.toContain(T);
+      expect(res.cookies.get('__Host-pgs_rt')?.value).toBe(`/gateway/approvals/${T}`);
       expect(res.headers.get('referrer-policy')).toBe('no-referrer');
       expect(res.headers.get('cache-control')).toContain('no-store');
+    });
+
+    // A stale session cookie passes the proxy. The page then redirects from a server component, which cannot
+    // write a cookie, so the proxy writes the return-target cookie on the pass-through response.
+    it('writes the returnTo cookie on a pass-through approval request, and on no other page', () => {
+      expect(proxy(request(`/gateway/approvals/${T}`, { cookie: true })).cookies.get('__Host-pgs_rt')?.value).toBe(`/gateway/approvals/${T}`);
+      expect(proxy(request('/gateway/overview', { cookie: true })).cookies.get('__Host-pgs_rt')).toBeUndefined();
     });
 
     it('marks an approval page response no-referrer and no-store', () => {

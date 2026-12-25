@@ -554,6 +554,9 @@ describe('review fixes 6 and 7: the texts', () => {
     expect(MEMORY_COPY_TEXT.changedAgain).toContain('Load the newer text');
     expect(MEMORY_COPY_TEXT.changedAgain).not.toContain('Open it again');
     expect(MEMORY_COPY_TEXT.savedUnread).toContain('Load the file');
+    // The notice names the text that was SENT. The user may have typed the old text again since then.
+    expect(MEMORY_COPY_TEXT.unchanged).toContain('the text that you sent');
+    expect(MEMORY_COPY_TEXT.unchanged).not.toContain('your text');
     expect(MEMORY_COPY_TEXT.savedUnopened).toContain('list');
     const create = memoryReducer(
       memoryReducer(memoryReducer(memoryReducer(CLOSED_EDITOR, { type: 'opened', target: { kind: 'new' } }), { type: 'path-typed', path: '/n.md' }), { type: 'typed', text: 'x' }),

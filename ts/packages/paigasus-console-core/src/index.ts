@@ -11,6 +11,7 @@ export { ROOT_PRN, isUuid, organizationPrn, parsePrincipalPrn, parseTenancyPrn, 
 export { CORRELATION_HEADER, REQUEST_PATH_HEADER } from './correlation-header';
 export { createJsonLogger, logger, type AppEventFields, type AppEventName, type ConsoleLogger } from './logger';
 export { callIam, neverReachedIam, sessionExpired, type ActionState, type IamResult } from './errors';
+export { resultUnknown } from './result-unknown';
 export { MAX_BULK_REPLAY_ROWS, NAME_MAX_CODE_POINTS, formFields, formValues, invalidFormInput, nameField, prnField, toActionResult, type ActionResult, type FormAction } from './form';
 export { FORBIDDEN_VIEW_CORRELATION, requestCorrelationId, requestPath } from './correlation';
 export { createIamClients, type IamClients } from './iam-clients';
@@ -18,7 +19,7 @@ export { createPrincipalResolver } from './principal-resolver';
 export { createConsoleRuntime, type ConsoleRuntime } from './runtime';
 
 export { whoAmI, type Principal } from './principal';
-export { IAM_ACTIONS, createMayI, type IamAction, type MayI } from './authorize';
+export { IAM_ACTIONS, createMayI, type AnsweringMayI, type IamAction, type MayI } from './authorize';
 export { SCOPE_CAP, cedarCapabilityOf, loadMyScopes, switcherOrgs, type MyScopes, type ScopeEntry, type ScopeLifecycle } from './scopes';
 export { createAppDiscovery, descriptorCacheFor, resetDiscoveryForTest } from './discovery';
 export {

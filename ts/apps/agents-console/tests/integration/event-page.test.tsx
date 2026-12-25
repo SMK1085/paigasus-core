@@ -77,9 +77,10 @@ async function renderPage(org: string = ORG, inbox: string = INBOX, event: strin
 
 type Detail = { event?: Record<string, unknown>; access?: InboxAccess; content?: Record<string, unknown> | undefined; runs?: Record<string, unknown>[] };
 
-function serve(detail: Detail = {}, inbox: Record<string, unknown> = operatedInbox()): void {
+/** `canApprove`: the field `callerCanApprove` of GetOperatedInbox. `undefined`: an older host that does not set it. */
+function serve(detail: Detail = {}, inbox: Record<string, unknown> = operatedInbox(), canApprove?: boolean): void {
   env.agents.setHandlers({
-    getOperatedInbox: () => ({ inbox }),
+    getOperatedInbox: () => ({ inbox, ...(canApprove === undefined ? {} : { callerCanApprove: canApprove }) }),
     getInboxEvent: () => ({ event: eventSummary(), access: InboxAccess.OWNER, content: content(), runs: [run()], ...detail }),
   });
 }
@@ -270,7 +271,7 @@ describe('the checks of the event page', () => {
   });
 
   it('says that the host has no operations, with no call, for a host with only agents.registry', async () => {
-    env.agentsHttp.setServiceInfo({ service: 'agents', version: '0.5.0', capabilities: ['agents.registry'] });
+    env.agentsHttp.setServiceInfo({ service: 'agents', version: '0.6.0', capabilities: ['agents.registry'] });
     expect(await renderPage()).toContain('Inboxes are not configured on this host');
     expect(env.agents.operatorCalls).toEqual([]);
   });
@@ -448,6 +449,21 @@ describe('the link to the approvals on the event page', () => {
 
   it('shows the link to the owner when the newest run is deferred', async () => {
     serve({ runs: [run({ status: 'deferred' }), older({ status: 'failed' })] });
+    expect(await renderPage()).toContain(LINK);
+  });
+
+  it('shows no link to an owner whose token does not come from an approver client', async () => {
+    serve({ event: eventSummary({ status: InboxEventStatus.PENDING, deadReason: EventDeadReason.UNSPECIFIED, waitingOnApproval: true }), runs: [run({ status: 'deferred' })] }, operatedInbox(), false);
+    expect(await renderPage()).not.toContain(LINK);
+  });
+
+  it('shows the link to an owner when the host says that the caller can approve', async () => {
+    serve({ runs: [run({ status: 'deferred' })] }, operatedInbox(), true);
+    expect(await renderPage()).toContain(LINK);
+  });
+
+  it('shows the link to an owner when an older host does not say if the caller can approve', async () => {
+    serve({ runs: [run({ status: 'deferred' })] }, operatedInbox());
     expect(await renderPage()).toContain(LINK);
   });
 
