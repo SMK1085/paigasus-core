@@ -87,6 +87,37 @@ zones:
       # in IAM. Turn it off in IAM first, then in the gateway.
       toolPolicies:
         historyConditions: false
+      # NOT required. TLS on the IAM gRPC port (SMA-972). Empty existingSecret: plain text.
+      # existingSecret names a Secret with the keys tls.crt (the leaf first, then its chain) and
+      # tls.key. When it is set, IAM serves TLS only, and every console calls IAM with https.
+      # The certificate needs a DNS name for each address that a client uses. The consoles use the
+      # Service name alone, normally <release>-paigasus-iam-backend.
+      # IAM reads the files again every 60 s, so a renewed certificate needs no restart.
+      # NEEDED VERSIONS: images later than IAM 0.10.0, iam-console 0.11.1, gateway-console 0.7.0 and
+      # agents-console 0.8.0. An older IAM ignores the setting and serves plain text, and the
+      # consoles then cannot connect.
+      # A client outside this chart, for example the gateway backend, needs its own https address of
+      # IAM and the CA. The agent host needs both in agentHost.configToml:
+      #   [iam]
+      #   grpc_addr = "https://<release>-paigasus-iam-backend:9090"
+      #   tls = { mode = "tls", ca_cert_path = "/etc/paigasus/iam-grpc-ca/ca.crt" }
+      grpcTls:
+        existingSecret: ""
+        # NOT required. The CA of that certificate, when a private CA signed it. Set
+        # existingConfigMap or existingSecret, not both. It has an effect only with
+        # grpcTls.existingSecret. Every console and the agent host mount only the one `key`, at
+        # /etc/paigasus/iam-grpc-ca/<key>. They read it once at start.
+        # existingSecret may name the same Secret as above, because cert-manager writes ca.crt there.
+        # USE THAT FORM ONLY FOR A CA THAT DOES NOT CHANGE: cert-manager replaces ca.crt together
+        # with the certificate, and the running clients still trust only the old CA. To rotate the
+        # CA, use a separate ConfigMap or Secret.
+        caBundle:
+          existingConfigMap: ""
+          existingSecret: ""
+          key: ca.crt
+          # NOT required. Change it (any string) after the CA changes, so the consoles and the agent
+          # host restart. IAM does not restart.
+          version: ""
   gateway:
     enabled: false
     basePath: /gateway

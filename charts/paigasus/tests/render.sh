@@ -93,6 +93,14 @@ render_one "agent-host-grpc" -f "$HERE/agent-host/values.yaml" --set agentHost.g
 render_one "all-zones" -f "$HERE/agent-host/values.yaml" --set zones.gateway.enabled=true \
   --set zones.agents.enabled=true --set agentHost.grpcPort=9096 \
   --set-file "agentHost.configToml=$HERE/agent-host/agent-host-grpc.toml"
+# SMA-972. A byte pin of IAM gRPC TLS: every zone and the agent host on, one Secret for the
+# certificate and the CA. The crate test the_chart_golden_config_boots parses this TOML too.
+render_one "iam-grpc-tls" -f "$HERE/agent-host/values.yaml" --set zones.gateway.enabled=true \
+  --set zones.agents.enabled=true --set agentHost.grpcPort=9096 \
+  --set zones.iam.backend.grpcTls.existingSecret=iam-grpc-tls \
+  --set zones.iam.backend.grpcTls.caBundle.existingSecret=iam-grpc-tls \
+  --set zones.iam.backend.grpcTls.caBundle.version=1 \
+  --set-file "agentHost.configToml=$HERE/agent-host/agent-host-iam-tls.toml"
 
 if [ "$ec" -eq 0 ]; then echo "== chart render OK =="; fi
 exit "$ec"

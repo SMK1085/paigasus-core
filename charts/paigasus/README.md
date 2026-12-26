@@ -630,6 +630,9 @@ adds `agentHost.grpcPort=9096` and the config `tests/agent-host/agent-host-grpc.
 reads that config.
 `tests/golden/all-zones.yaml` pins every zone on: iam, gateway and agents, with the agent host and
 its gRPC port (SMA-799).
+`tests/golden/iam-grpc-tls.yaml` pins TLS on the IAM gRPC port (SMA-972), with every zone and the
+agent host on. It uses the config `tests/agent-host/agent-host-iam-tls.toml`. The crate test of
+`paigasus-agent-host` parses that config too.
 
 `tests/render.sh --update` re-baselines all the files from the current chart. This is a deliberate
 act, done by a human reviewing the resulting diff, never a mechanical step to clear a red. A
