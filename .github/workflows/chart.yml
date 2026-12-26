@@ -22,8 +22,8 @@ on:
   # PRE-merge (SMA-514 D3): this job's own inputs AND the code under test in the journeys: the
   # shell, the auth routes, discovery, the consoles and the lockfile (a Next bump is the most
   # probable cause of a prefetch or RSC change). The check is NOT required. Cost: every such PR pays for a
-  # cold --release IAM build in `run.sh images` (the SMA-520 reason in images.yml). Any other PR
-  # can start the job by hand: `gh workflow run chart.yml --ref <branch>`.
+  # cold --release build of IAM and of the agent host in `run.sh images` (the SMA-520 reason in
+  # images.yml). Any other PR can start the job by hand: `gh workflow run chart.yml --ref <branch>`.
   pull_request:
     branches:
       - main
@@ -38,6 +38,9 @@ on:
       - 'ts/packages/paigasus-console-core/**'
       - 'ts/packages/paigasus-next-config/**'
       - 'ts/packages/paigasus-ui/**'
+      # SMA-972: the two ends of the IAM gRPC TLS connection. The kind job is their only cluster proof.
+      - 'ts/packages/paigasus-sdk/src/transport.ts'
+      - 'rs/crates/services/paigasus-iam/src/adapters/grpc/tls/**'
       - 'ts/apps/iam-console/**'
       - 'ts/apps/gateway-console/**'
       - 'ts/apps/agents-console/**'
@@ -57,22 +60,26 @@ jobs:
     name: kind install + upgrade (amd64)
     # NOT a required check (spec § 7): a broken chart reds main, the same trade images.yml makes.
     runs-on: ubuntu-latest
-    # 182 (SMA-701; 169 in SMA-514). Each step timeout below is sized to the SUM of
+    # 234 (SMA-972; 182 in SMA-701, 169 in SMA-514). Each step timeout below is sized to the SUM of
     # ci/kind/run.sh's own --timeout/deadline values for that mode (review Minor 1), because each is
     # a generous allowance for Docker Hub throttling and can legitimately run close to its cap on the
     # same slow pull. The job budget must hold them all, or a slow but passing run is killed by the
-    # JOB timeout. The step timeouts sum to 171 minutes: 57 (up) + 25 (images) + 19 (install a) +
-    # 10 (specs a) + 9 (stub up) + 10 (specs journeys) + 23 (upgrade b) + 8 (specs b) +
-    # 5 (evidence) + 5 (down). Before SMA-514 the sum was 139 and the budget 150; the budget grew by
+    # JOB timeout. The step timeouts sum to 223 minutes: 59 (up) + 40 (images) + 23 (install a) +
+    # 12 (specs a) + 9 (stub up) + 10 (specs journeys) + 23 (upgrade b) + 8 (specs b) +
+    # 21 (upgrade c) + 8 (specs c) + 5 (evidence) + 5 (down).
+    # Before SMA-514 the sum was 139 and the budget 150; the budget grew by
     # the two new step timeouts (9 + 10). SMA-701 adds the IAM settle: +7 (install a) and
-    # +6 (upgrade b), to the sum and to the budget. Both keep the same 11-minute room for the
-    # untimed steps (reclaim, checkout, tool and dependency installs, Chromium).
-    timeout-minutes: 182
+    # +6 (upgrade b), to the sum and to the budget. SMA-972 adds 52 to both: +2 (up), +15 (images),
+    # +4 (install a), +2 (specs a), and the two steps of phase C (21 + 8). All keep the same 11-minute
+    # room for the untimed steps (reclaim, checkout, tool and dependency installs, Chromium, `df`).
+    timeout-minutes: 234
     env:
       # SMA-609: every captured shim output must set this.
       PROTO_REPORTER: text
     steps:
-      # Same reclaim as images.yml: this job builds IAM in --release on a ~14 GB disk.
+      # Same reclaim as images.yml. MEASURED on 2026-12-25: 113 GB free after it, and images.yml used
+      # 13 GB for four --release builds (iam, gateway, agent-host, egress-proxy) and their images. So
+      # the two --release builds of this job (SMA-972) need no clean-up between them.
       - name: Reclaim runner disk (drop unused preinstalled toolchains)
         run: |
           df -h /
@@ -131,31 +138,42 @@ jobs:
           version: v0.31.0
           kubectl_version: v1.31.14
 
-      # 57, not 15 (review Minor 1). run.sh up's own waits, summed: kind create --wait 180s (3m) +
+      # 59 (SMA-972; 57 in review Minor 1). run.sh up's own waits, summed: kind create --wait 180s (3m) +
       # helm install traefik --timeout 5m (5m) + CoreDNS rollout --timeout=180s (3m) + three
       # dependency rollouts at --timeout=600s each, postgres/redis/keycloak (30m) + preflight's
       # own Keycloak Ready wait at --timeout=600s (10m) + the idp-preflight pod's
-      # Succeeded wait --timeout=180s (3m) = 3+5+3+30+10+3 = 54 minutes. +3 min margin for the
-      # untimed steps in between (openssl, sed, kubectl create/apply) = 57.
-      - name: Cluster up (kind, Traefik, CA, CoreDNS, Postgres, Redis, Keycloak, preflight)
-        timeout-minutes: 57
+      # Succeeded wait --timeout=180s (3m) + the agent host database: the 60-s deadline, one last 20-s
+      # exec bound and the 20-s bound of CREATE DATABASE (1.7m) = 3+5+3+30+10+3+1.7 = 55.7 minutes.
+      # +3.3 min margin for the untimed steps in between (openssl, sed, kubectl create/apply) = 59.
+      - name: Cluster up (kind, Traefik, CAs, CoreDNS, Postgres, Redis, Keycloak, preflight)
+        timeout-minutes: 59
         run: bash ci/kind/run.sh up
 
-      - name: Build and load the three images
-        timeout-minutes: 25
+      # 40 (SMA-972; 25 for three images). MEASURED on 2026-12-25: 11 to 13 min for iam and two
+      # consoles in this job, and 5.6 min for agent-host and 0.7 min for agents-console in images.yml.
+      # So a normal run takes about 20 min, and the limit keeps the old factor of about 2.
+      - name: Build and load the five images
+        timeout-minutes: 40
         run: bash ci/kind/run.sh images
 
-      # 19, not 12 (SMA-701). run.sh install_a's own waits, summed: helm install --timeout 10m
+      # Also after a failed build: a full disk is one reason for a failure.
+      - name: Disk space after the images
+        if: ${{ !cancelled() }}
+        run: df -h
+
+      # 23 (SMA-972; 19 in SMA-701). run.sh install_a's own waits, summed: helm install --timeout 10m
       # (10m) + the IAM rollout status --timeout=240s (4m) + the IAM data-path poll, 1.5 min per
-      # console pod (the 60-s deadline, one last 20-s exec bound and one 2-s sleep), 2 pods in
-      # phase A (3m) = 10+4+3 = 17 minutes. +2 min margin.
-      - name: helm install (phase A, both zones)
+      # console pod (the 60-s deadline, one last 20-s exec bound and one 2-s sleep), 3 pods in
+      # phase A (4.5m) + the agent host rollout status --timeout=120s (2m) = 10+4+4.5+2 = 20.5 minutes.
+      # +2.5 min margin.
+      - name: helm install (phase A, three zones, agent host, IAM gRPC with TLS)
         id: install-a
-        timeout-minutes: 19
+        timeout-minutes: 23
         run: bash ci/kind/run.sh install a
 
-      - name: Specs, phase A (R1, R1-control, R2, R3-control)
-        timeout-minutes: 10
+      # 12 (SMA-972; 10 for seven tests): the new test adds up to 2 min, the config's test timeout.
+      - name: Specs, phase A (R1, R1-control, R2, R3-control, the agent list over TLS)
+        timeout-minutes: 12
         run: bash ci/kind/run.sh specs a
 
       # SMA-514 decision D5: the stub and the journeys run when `install a` succeeded, EVEN IF
@@ -182,13 +200,24 @@ jobs:
       # (3m) + settle_gateway_404's deadline (2m) + the IAM rollout status --timeout=240s (4m) +
       # the IAM data-path poll, 1 pod in phase B (1.5m) = 10+3+2+4+1.5 = 20.5 minutes.
       # +2.5 min margin.
-      - name: helm upgrade (phase B, gateway zone off) and settle
+      - name: helm upgrade (phase B, IAM zone only) and settle
         timeout-minutes: 23
         run: bash ci/kind/run.sh upgrade b
 
       - name: Specs, phase B (R3)
         timeout-minutes: 8
         run: bash ci/kind/run.sh specs b
+
+      # SMA-972: the rollback. 21 min: run.sh upgrade_c's own waits, summed: helm upgrade --timeout 10m
+      # (10m) + the old-ReplicaSet settle deadline (3m) + the IAM rollout status --timeout=240s (4m) +
+      # the IAM data-path poll, 1 pod (1.5m) = 10+3+4+1.5 = 18.5 minutes. +2.5 min margin.
+      - name: helm upgrade (phase C, IAM gRPC TLS off) and settle
+        timeout-minutes: 21
+        run: bash ci/kind/run.sh upgrade c
+
+      - name: Specs, phase C (a login with IAM in plain text)
+        timeout-minutes: 8
+        run: bash ci/kind/run.sh specs c
 
       # `cancelled()` too: a step or job timeout cancels, and a hang is when evidence matters most.
       - name: Collect evidence

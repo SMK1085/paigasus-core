@@ -2,7 +2,7 @@
 
 # The kind job (`ci/kind/`)
 
-`.github/workflows/chart.yml` installs `charts/paigasus` into a kind cluster behind Traefik. It uses a real Keycloak and runs the Playwright specs in `ts/apps/iam-console/tests/cluster/`. This job is NOT a required check. A broken chart makes `main` fail, not the pull request. `repo:helm-render` row 7 renders `values/a.yaml` alone, then renders `values/a.yaml` + `values/b.yaml` together on every pull request. A values break makes a required check fail.
+`.github/workflows/chart.yml` installs `charts/paigasus` into a kind cluster behind Traefik. It uses a real Keycloak and runs the Playwright specs in `ts/apps/iam-console/tests/cluster/`. This job is NOT a required check. A broken chart makes `main` fail, not the pull request. `repo:helm-render` row 7 renders `values/a.yaml` alone, `values/a.yaml` + `values/b.yaml`, and `values/a.yaml` + `values/b.yaml` + `values/c.yaml` on every pull request. A values break makes a required check fail.
 
 Spec: `docs/superpowers/specs/2026-09-23-sma-513-pr3-kind-chart-job-design.md`.
 
@@ -10,15 +10,17 @@ Spec: `docs/superpowers/specs/2026-09-23-sma-513-pr3-kind-chart-job-design.md`.
 
 | Command | Does |
 | -- | -- |
-| `bash ci/kind/run.sh up` | kind v0.31.0 with a Kubernetes 1.31.14 node; Traefik 3.7.13 (chart 41.6.0, SHA-256 checked); a throwaway CA and two leaves; the CoreDNS `hosts` block; Postgres, Redis and Keycloak; the three chart Secrets; the discovery preflight |
-| `bash ci/kind/run.sh images` | `ci/images/run.sh build iam`, `build-console iam` and `build-console gateway`, then `kind load` the three images: `paigasus-iam:dev`, `iam-console:dev`, `gateway-console:dev` |
-| `bash ci/kind/run.sh install a` | `helm install` with `values/a.yaml` (both zones, the CA bundle set), then the IAM settle (SMA-701) and the NOTES check (SMA-691) |
-| `bash ci/kind/run.sh specs a` | Playwright project `phase-a` (tests R1, R1-control, R2, R3-control) |
+| `bash ci/kind/run.sh up` | kind v0.31.0 with a Kubernetes 1.31.14 node; Traefik 3.7.13 (chart 41.6.0, SHA-256 checked); a throwaway CA and two leaves; a second CA and the leaf of the IAM gRPC port (SMA-972); the CoreDNS `hosts` block; Postgres with the databases `iam` and `agent_host`, Redis and Keycloak; the five chart Secrets; the discovery preflight |
+| `bash ci/kind/run.sh images` | `ci/images/run.sh build iam`, `build agent-host`, `build-console iam`, `build-console gateway` and `build-console agents`, then `kind load` the five images: `paigasus-iam:dev`, `paigasus-agent-host:dev`, `iam-console:dev`, `gateway-console:dev`, `agents-console:dev` |
+| `bash ci/kind/run.sh install a` | `helm install` with `values/a.yaml` (three zones, the agent host, the CA bundle of the IdP, TLS on the IAM gRPC port), then the IAM settle (SMA-701), the IAM TLS check (SMA-972), the agent host rollout and the NOTES check (SMA-691) |
+| `bash ci/kind/run.sh specs a` | Playwright project `phase-a` (tests R1, R1-control, R2, R3-control, the user search, the invite link, and the agent list over TLS) |
 | `bash ci/kind/run.sh stub up` | scale the gateway stub to 1 replica, wait for it, and GET `/v1/service-info` from inside the cluster (`manifests/stub-check.yaml`, `stub-check.mjs`). Any failure is rc 2 |
 | `bash ci/kind/run.sh specs journeys` | Playwright project `journeys` (SMA-514: J1 auth round trip, J2 cross-zone round trip, J3 agent marker). Before the run: the skip scan, the step-title check and the checkers' own unit tests. After `--list`: exactly 3 tests. After the run: the JSON report check (`journeys-report.mjs`) |
 | `bash ci/kind/run.sh stub down` | scale the gateway stub to 0 and wait until its Service has no endpoints. For local re-runs only |
-| `bash ci/kind/run.sh upgrade b` | `helm upgrade` with `a.yaml` + `b.yaml` (the gateway zone off), then the settle step, the IAM settle (SMA-701) and the NOTES check (SMA-691) |
+| `bash ci/kind/run.sh upgrade b` | `helm upgrade` with `a.yaml` + `b.yaml` (the gateway zone, the agents zone and the agent host off; TLS stays on), then the settle step, the IAM settle (SMA-701), the IAM TLS check and the NOTES check (SMA-691) |
 | `bash ci/kind/run.sh specs b` | Playwright project `phase-b` (test R3), then check that R3's Deployment does not exist |
+| `bash ci/kind/run.sh upgrade c` | `helm upgrade` with `a.yaml` + `b.yaml` + `c.yaml` (only TLS on the IAM gRPC port off), then the wait for the old console pods, the IAM settle and the check that IAM serves plain text (SMA-972) |
+| `bash ci/kind/run.sh specs c` | Playwright project `phase-c` (a login with IAM in plain text) |
 | `bash ci/kind/run.sh diagnose` | write evidence into `<state>/diagnose` |
 | `bash ci/kind/run.sh down` | delete the cluster |
 
@@ -40,6 +42,16 @@ The chart does not deploy the gateway backend. `values/a.yaml` points `zones.gat
 - `stub up` runs after `specs a` and makes the zone `available` for the journeys.
 - **Order rule for a local re-run.** `specs a` needs the stub down: run `stub down`, then wait about 60 s before `specs a`. The discovery cache keeps a good probe for 60 s (`freshMs`) and a failed probe for 10 s (`negativeMs`). So `available` → `degraded` takes about 60 s plus one render, and `degraded` → `available` takes about 10 s plus two renders: the first render after the 10 s starts a background re-probe, and a later render shows its result. J2 waits up to 30 s for the Gateway link. These times assume the chart sets no `PAIGASUS_DISCOVERY_*` variable (spec assumption A1).
 
+## TLS on the IAM gRPC port (SMA-972)
+
+Phases A and B run with TLS on the IAM gRPC port. Phase C turns off only TLS, so the job also tests the rollback and plain text.
+
+- **Two CAs.** The leaf of IAM comes from a second CA, `iam-ca`. The consoles trust the CA of the IdP for every TLS connection (`NODE_EXTRA_CA_CERTS`). With a leaf from that CA they would connect without `grpcTls.caBundle`, and the job would not prove that setting. `up` fails when the first CA verifies the leaf.
+- **The Secret** `paigasus-iam-grpc-tls` holds `tls.crt`, `tls.key` and `ca.crt`, as cert-manager writes them. The leaf has the names `<service>` and `<service>.<namespace>.svc`.
+- **The IAM TLS check.** `install a` and `upgrade b` need `"grpc_tls":true` in the start line `paigasus-iam listeners bound; migrating` of the running IAM pod, and `upgrade c` needs `"grpc_tls":false`. The other value is rc 1. An empty log, no such line, or more than one running IAM pod is rc 2.
+- **The agent host** has no `[gateway]` section and no worker, so it has no model. Its log shows no IAM connect error in any case: the host connects at the first call. So `install a` checks only that the pod is Ready.
+- **The proof of the link** is `tests/cluster/phase-a/agents-over-tls.spec.ts`. The page shows "This organization has no agents." only when the host reports `agents.registry` and `ListAgents` succeeded, and the host asks IAM for both.
+
 ## The journeys checks
 
 `specs journeys` fails with rc 1 when any of these occur. A test file in `tests/cluster/` calls `.skip(`, `.fixme(`, `.fail(` or `.only(`. A step title in `tests/cluster/journeys/` differs from `EXPECTED_STEPS` in `journeys-report.mjs`. The report shows a skipped, failed, flaky or `test.fail()` test, or a step that never ran.
@@ -48,7 +60,7 @@ It fails with rc 2 when `--list` finds any count other than 3, or when the repor
 
 ## The NOTES check (SMA-691)
 
-`install a` and `upgrade b` end with `helm get notes`. The release NOTES must contain the line `WARNING (SMA-691): the IAM audience equals oidc.clientId`. `values/a.yaml` and `values/b.yaml` keep the default audience, so the chart must show this warning. This check is the end-to-end positive control of `charts/paigasus/templates/NOTES.txt`, on install and on upgrade.
+`install a` and `upgrade b` end with `helm get notes`. The release NOTES must contain the line `WARNING (SMA-691): the IAM audience equals oidc.clientId`. `values/a.yaml`, `values/b.yaml` and `values/c.yaml` keep the default audience, so the chart must show this warning. This check is the end-to-end positive control of `charts/paigasus/templates/NOTES.txt`, on install and on upgrade.
 
 - A missing line is rc 1. A failed `helm get notes` is rc 2.
 - The check is inside `install a`. A NOTES failure there stops the later steps of that run. The rows N0-N6 in `charts/paigasus/tests/env.sh` test the NOTES text offline, on every pull request, so they find a text change first.
@@ -56,7 +68,7 @@ It fails with rc 2 when `--list` finds any count other than 3, or when the repor
 
 ## The IAM settle (SMA-701)
 
-`install a` and `upgrade b` call `settle_iam_service` before the NOTES check. Spec: `docs/superpowers/specs/2026-10-02-sma-701-kind-iam-service-settle-design.md`.
+`install a`, `upgrade b` and `upgrade c` call `settle_iam_service`. In the first two it runs before the NOTES check. Spec: `docs/superpowers/specs/2026-10-02-sma-701-kind-iam-service-settle-design.md`.
 
 - **Why `--wait` is not enough.** Helm 3.22.0 counted a Deployment as ready when `readyReplicas >= replicas - maxUnavailable` (`pkg/kube/ready.go`). The IAM backend Deployment has `replicas: 1` and `maxUnavailable: 1` on purpose (`charts/paigasus/templates/backend-deployment.yaml`). So the floor is 0, and `helm install --wait` can return while IAM has no Ready pod. Then the IAM Service has no endpoint, the console's discovery probe fails, and the IAM nav link stays disabled (PR 316). Do not remove the settle as a copy of `--wait`.
 - **Do not use `kubectl wait --for=condition=Available`.** The Deployment controller sets `Available=True` when `availableReplicas >= replicas - maxUnavailable`, which is 0 here too. `kubectl rollout status` compares `availableReplicas` with `updatedReplicas` and has no such floor. Part A uses it, with a 240 s timeout.
@@ -87,7 +99,7 @@ On a failure or cancel, `chart.yml` runs `diagnose` and uploads `kind-evidence` 
 - `keycloak.log` — Keycloak's own log, under this fixed name, even when the pod name changes
 - `helm-manifest.yaml` — what the chart rendered
 - `idp-preflight.json` — the discovery document the pods saw
-- `playwright/phase-a|b|journeys/` — the HTML report, `report.json`, and the traces of failed tests. For journeys also `skip-scan.txt`, `sources.txt`, `checker-tests.txt`, `list.txt` and `report-check.txt`
+- `playwright/phase-a|b|c|journeys/` — the HTML report, `report.json`, and the traces of failed tests. For journeys also `skip-scan.txt`, `sources.txt`, `checker-tests.txt`, `list.txt` and `report-check.txt`
 - `stub-check.log` — the stub's in-cluster answer; `gateway-stub.txt` — its Deployment, pods and endpoints
 - `endpointslices.txt` — every EndpointSlice in `paigasus` (SMA-701)
 
@@ -98,7 +110,9 @@ Where to look first:
 - The login ends on the IAM console, but IAM shows as unusable: IAM refused the token. Read `logs/paigasus-*-iam-backend-*.log` for the JWKS fetch or the `aud` check (spec F3, F4). A wrong or missing `aud` is the `info` line "its aud claim holds none of the accepted audiences" (at most one line per issuer in 10 seconds). IAM logs two other refusals at `info`. A token that is not an access token shows "a verified marker shows it is not an access token" (SMA-686). A sender-constrained token shows "it is bound to a key, and IAM cannot check the binding" (SMA-690).
 - The preflight fails: read `idp-preflight.json` and `keycloak.log`. A wrong `issuer` comes from Keycloak hostname options. A TLS error comes from the CA or the CoreDNS block.
 - `helm install --wait` times out and a console pod is not Ready: the pod failed its `/readyz` probe (SMA-705). Read `logs/paigasus-*-iam-console-*.log` or `logs/paigasus-*-gateway-console-*.log`. Look for `oidc.discovery_failed` with `"stage":"readiness"`. Its `reason` names the fault. A `tls` reason comes from the CA or the CoreDNS block, same as for the preflight. Or look for `readiness.runtime_failed`: its `error` names the error class.
-- `install a` or `upgrade b` fails in the IAM settle (SMA-701): read the `kind:` line, and see the table in "The IAM settle". For `cannot reach IAM`, read `endpointslices.txt` for the slice whose name starts with `paigasus-paigasus-iam-backend-`, and the `conditions.ready` value of each of its endpoints, then `logs/paigasus-*-iam-backend-*.log`. For `did not become Ready`, read `describe/` for the IAM pod: an image pull error or a failed probe shows there.
+- `install a`, `upgrade b` or `upgrade c` fails in the IAM settle (SMA-701): read the `kind:` line, and see the table in "The IAM settle". For `cannot reach IAM`, read `endpointslices.txt` for the slice whose name starts with `paigasus-paigasus-iam-backend-`, and the `conditions.ready` value of each of its endpoints, then `logs/paigasus-*-iam-backend-*.log`. For `did not become Ready`, read `describe/` for the IAM pod: an image pull error or a failed probe shows there.
+- `helm install --wait` times out and the IAM pod is not Ready: read `logs/paigasus-*-iam-backend-*.log` and its `.previous.log` for `cannot use the certificate of grpc_tls`. The error names the file and the fault, never key material (SMA-972).
+- The agent list spec shows "Agents are not available": read `logs/paigasus-*-agent-host-*.log` and the IAM log. Then check `[iam]` in `agentHost.configToml`: its address must be a name of the IAM leaf, and its `ca_cert_path` must be the file of `grpcTls.caBundle`.
 
 ## Hazards
 
@@ -131,6 +145,8 @@ bash ci/kind/run.sh stub up
 bash ci/kind/run.sh specs journeys
 bash ci/kind/run.sh upgrade b
 bash ci/kind/run.sh specs b
+bash ci/kind/run.sh upgrade c
+bash ci/kind/run.sh specs c
 bash ci/kind/run.sh down
 ```
 

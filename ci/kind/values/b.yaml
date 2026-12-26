@@ -1,6 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# Phase B overlay (spec § 4.5): `helm upgrade -f a.yaml -f b.yaml`. It holds only the change.
+# Phase B overlay (spec § 4.5): `helm upgrade -f a.yaml -f b.yaml`. It holds only the change: IAM is
+# the one zone. R3 wants no console switcher, and the switcher shows with two or more consoles, so the
+# agents zone goes off too, and the agent host with it (SMA-972). TLS on the IAM gRPC port stays ON.
 zones:
   gateway:
     enabled: false
+  agents:
+    enabled: false
+agentHost:
+  enabled: false

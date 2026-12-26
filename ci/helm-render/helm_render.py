@@ -730,7 +730,8 @@ def check4(label, docs):
 
 
 def check7(chart, run=subprocess.run, helm=None, values_dir=KIND_VALUES):
-    """Row 7: ci/kind/values/a.yaml, and a.yaml plus b.yaml, render against `chart` with rc 0.
+    """Row 7: ci/kind/values/a.yaml, a.yaml plus b.yaml, and a.yaml plus b.yaml plus c.yaml render
+    against `chart` with rc 0. These are the three phases of the kind job.
 
     A render that fails is an ASSERTION (the row fails, rc 3): the chart and the kind values
     disagree, which is exactly what this row exists to catch. A missing values file is rc 2, and
@@ -741,14 +742,14 @@ def check7(chart, run=subprocess.run, helm=None, values_dir=KIND_VALUES):
     helm = helm or shutil.which("helm")
     if helm is None:
         raise InfraError("helm is not on PATH; run this module through ci/helm-render/run.sh")
-    a, b = Path(values_dir) / "a.yaml", Path(values_dir) / "b.yaml"
-    for f in (a, b):
+    a, b, c = (Path(values_dir) / name for name in ("a.yaml", "b.yaml", "c.yaml"))
+    for f in (a, b, c):
         if not f.is_file():
             raise InfraError(f"the kind values file {f} does not exist")
 
     def body():
         problems = []
-        for label, files in (("a.yaml", (a,)), ("a.yaml + b.yaml", (a, b))):
+        for label, files in (("a.yaml", (a,)), ("a.yaml + b.yaml", (a, b)), ("a.yaml + b.yaml + c.yaml", (a, b, c))):
             cmd = [helm, "template", RELEASE, str(chart), "--kube-version", KUBE_VERSION]
             for f in files:
                 cmd += ["-f", str(f)]
@@ -1629,23 +1630,31 @@ def self_test():
     with tempfile.TemporaryDirectory(prefix="helm-render-7-") as tmp:
         (Path(tmp) / "a.yaml").write_text("{}\n")
         (Path(tmp) / "b.yaml").write_text("{}\n")
+        (Path(tmp) / "c.yaml").write_text("{}\n")
         calls = []
 
         def ok_run(cmd, **_kw):
             calls.append(cmd)
             return _Proc(0)
 
-        expect("check7 both renders exit 0", [check7(Path(tmp), run=ok_run, helm="helm-stub", values_dir=tmp)], passing=("7 kind-values",))
-        if [c.count("-f") for c in calls] != [1, 2]:
-            failures.append(f"check7: expected a render with a.yaml and one with a.yaml + b.yaml, got {calls}")
+        expect("check7 the three renders exit 0", [check7(Path(tmp), run=ok_run, helm="helm-stub", values_dir=tmp)], passing=("7 kind-values",))
+        if [c.count("-f") for c in calls] != [1, 2, 3]:
+            failures.append(f"check7: expected renders with a.yaml, a.yaml + b.yaml and a.yaml + b.yaml + c.yaml, got {calls}")
         expect("check7 a.yaml fails to render", [check7(Path(tmp), run=lambda cmd, **_kw: _Proc(1), helm="helm-stub", values_dir=tmp)], fail=("7 kind-values",))
         expect(
             "check7 only the overlay fails to render",
             [check7(Path(tmp), run=lambda cmd, **_kw: _Proc(1 if cmd.count("-f") == 2 else 0), helm="helm-stub", values_dir=tmp)],
             fail=("7 kind-values",),
         )
-        (Path(tmp) / "b.yaml").unlink()
-        expect_infra("check7 a missing b.yaml raises InfraError", lambda: check7(Path(tmp), run=ok_run, helm="helm-stub", values_dir=tmp))
+        expect(
+            "check7 only the second overlay fails to render",
+            [check7(Path(tmp), run=lambda cmd, **_kw: _Proc(1 if cmd.count("-f") == 3 else 0), helm="helm-stub", values_dir=tmp)],
+            fail=("7 kind-values",),
+        )
+        for name in ("c.yaml", "b.yaml"):
+            (Path(tmp) / name).unlink()
+            expect_infra(f"check7 a missing {name} raises InfraError", lambda: check7(Path(tmp), run=ok_run, helm="helm-stub", values_dir=tmp))
+            (Path(tmp) / name).write_text("{}\n")
 
     # ---- SMA-679: every helm subprocess is bounded by HELM_TIMEOUT_S, the git one by
     # GIT_TIMEOUT_S. A timeout, or an OSError when helm starts, is rc 2, never a failed row.
@@ -1698,6 +1707,7 @@ def self_test():
         (tmp_chart / "values.yaml").write_text("zones:\n  iam: {}\n  gateway: {}\n")
         (Path(tmp) / "a.yaml").write_text("{}\n")
         (Path(tmp) / "b.yaml").write_text("{}\n")
+        (Path(tmp) / "c.yaml").write_text("{}\n")
         expect_infra_strict("helm timeout: helm_template raises InfraError",
                             lambda: helm_template(tmp_chart, ("iam",), label="t", run=timeout_run, helm="helm-stub"))
         expect_infra_strict("helm timeout: check7 raises InfraError, not a failed row",
@@ -1719,8 +1729,8 @@ def self_test():
         seen.clear()
         check7(tmp_chart, run=recording_run, helm="helm-stub", values_dir=tmp)
         got = [kw.get("timeout") for kw in seen]
-        if got != [HELM_TIMEOUT_S, HELM_TIMEOUT_S]:
-            failures.append(f"helm timeout: check7 passes timeout=HELM_TIMEOUT_S on both renders: got {got}")
+        if got != [HELM_TIMEOUT_S] * 3:
+            failures.append(f"helm timeout: check7 passes timeout=HELM_TIMEOUT_S on the three renders: got {got}")
     exc = expect_infra_strict("git timeout: release_tags maps TimeoutExpired to InfraError", lambda: release_tags(run=timeout_run))
     msg = str(exc) if exc is not None else ""
     for needle in ("GIT_TIMEOUT_S", f"{GIT_TIMEOUT_S} s", "for-each-ref"):

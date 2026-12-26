@@ -37,7 +37,7 @@ exception: it renders against the kind job's own values files, not `STUB_VALUES`
 | `4 iam-grpc <subset>` | Ports and scheme agree | The IAM `grpc` containerPort, `IAM_GRPC_ADDR`, the Service's `grpc` port and target, and `PAIGASUS_IAM_GRPC_URL` disagree; or the scheme of `PAIGASUS_IAM_GRPC_URL` is not `https` while the IAM container has `IAM_GRPC_TLS__CERT_PATH`, or is not `http` while it does not (SMA-972). The stub renders use plain text, so the self-test covers the `https` side |
 | `4 console-port <subset>` | Ports agree | A console's containerPort, `PORT` and its Service's resolved target port disagree |
 | `4 security-context <subset>` | Security context | A pod lacks `runAsUser: 65532`, `runAsGroup: 65532`, `runAsNonRoot: true`; a container lacks `allowPrivilegeEscalation: false` or sets an identity key to another value; either level carries `readOnlyRootFilesystem` |
-| `7 kind-values` | The kind job's values render (SMA-513 PR 3) | `helm template` with `ci/kind/values/a.yaml`, or with `a.yaml` plus `b.yaml`, exits non-zero. A missing values file is rc 2. A render that runs longer than `HELM_TIMEOUT_S` is rc 2, not a failed row (SMA-679) |
+| `7 kind-values` | The kind job's values render (SMA-513 PR 3) | `helm template` with `ci/kind/values/a.yaml`, with `a.yaml` plus `b.yaml`, or with `a.yaml` plus `b.yaml` plus `c.yaml` (SMA-972), exits non-zero. A missing values file is rc 2. A render that runs longer than `HELM_TIMEOUT_S` is rc 2, not a failed row (SMA-679) |
 | `8a default-image-tags` | The default tags track the image versions (SMA-688) | For a chain of `ci/images/chains.toml`, `values.yaml` does not hold exactly one `image` block with its `ghcr` repository, or that block's `tag` is empty or differs from the version in the chain's version file, or that version is `0.0.0`; or an `image` block names a repository that no chain names |
 | `8b default-image-render` | The rendered images use those tags (SMA-688) | `STUB_VALUES` sets an `image` key, or the `iam+gateway` render does not hold exactly three images, each equal to `<repository>:<tag>` of its `values.yaml` block |
 | `8c chart-app-version` | The empty-tag fallback names a released image (SMA-696) | `Chart.yaml` `appVersion` is not a non-empty string; or a chain of `ci/images/chains.toml` that is not in `UNRELEASED_CHAINS` has no git tag `paigasus-<key>-v<appVersion>`; or an `UNRELEASED_CHAINS` key has a release tag or is no chain; or a Deployment image in the render with every `image.tag` cleared does not carry the tag `appVersion`; or a console chain or a chain with `values_path` has no image in that render (`FALLBACK_8C_ARGS` enables the agent host, SMA-911, and the agents zone, SMA-799, for it) |
@@ -138,7 +138,7 @@ The helm and git timeouts (SMA-679) were measured on 2026-09-28. Each mutation i
 `helm_render.py --self-test` exit `rc=3` and `bash ci/helm-render/run.sh --self-test` exit
 `rc=1`, with no traceback. All rows below are `helm timeout: …` or `git timeout: …` rows. M1 (no
 `timeout=` in `_run_helm`): `helm_template passes timeout=HELM_TIMEOUT_S`, `check7 passes
-timeout=HELM_TIMEOUT_S on both renders` and `every subprocess call goes through _run_helm or
+timeout=HELM_TIMEOUT_S on the three renders` and `every subprocess call goes through _run_helm or
 release_tags [the real module]`. The real-subprocess row stays green, because its stub sets its
 own timeout. M2 (`_run_helm` catches `CalledProcessError`, not `TimeoutExpired`): each with
 `expected InfraError, got TimeoutExpired`, `_run_helm maps TimeoutExpired to InfraError`, `the
@@ -148,7 +148,7 @@ and gives InfraError`, `helm_template raises InfraError` and `check7 raises Infr
 failed row`. M3 (`helm_template` calls `run` directly): `helm_template raises InfraError` (got
 `TimeoutExpired`), `helm_template passes timeout=HELM_TIMEOUT_S` and the `[the real module]` row,
 which names `helm_template`. M4 (`check7` calls `run` directly): `check7 raises InfraError, not a
-failed row` (got `TimeoutExpired`), `check7 passes timeout=HELM_TIMEOUT_S on both renders` and
+failed row` (got `TimeoutExpired`), `check7 passes timeout=HELM_TIMEOUT_S on the three renders` and
 the `[the real module]` row, which names `body`. M5 (`HELM_TIMEOUT_S = 120`): `8 module runs fit
 far inside the job limit`. M6 (no `timeout=` in `release_tags`): `release_tags passes
 timeout=GIT_TIMEOUT_S` and the `[the real module]` row. M7 (`release_tags` catches
