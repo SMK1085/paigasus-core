@@ -185,9 +185,10 @@ row_version "version-numbers" 1 2
 #   T8 to T12       Not set, in five forms, renders byte for byte the plain-text render. T10 to T12
 #                   use a copy of the chart without the grpcTls key. This is a release from before
 #                   SMA-972 with --reuse-values, and Helm then keeps a nil value.
+#   T13 to T16      caBundle.key is absent or nil, in four forms: each client mounts ca.crt.
 # A row counter reds the script when a T row call line is deleted.
 TLS_ROWS=0
-TLS_ROWS_WANT=12
+TLS_ROWS_WANT=16
 GT=zones.iam.backend.grpcTls
 TLS_BASE=(
   -f "$HERE/agent-host/values.yaml"
@@ -323,6 +324,13 @@ check_tls_unset "T9 null-ca" "$CHART" --set "$GT.caBundle=null"
 check_tls_unset "T10 reuse-values-no-key" "$TMP/chart-no-tls"
 check_tls_unset "T11 reuse-values-nil-tls" "$TMP/chart-no-tls" --set "$GT=null"
 check_tls_unset "T12 reuse-values-nil-ca" "$TMP/chart-no-tls" --set "$GT.existingSecret=null" --set "$GT.caBundle=null"
+
+NO_KEY=(--set "$GT.caBundle.existingConfigMap=iam-grpc-ca-bundle")
+printf 'zones:\n  iam:\n    backend:\n      grpcTls:\n        caBundle:\n          key:\n' >"$TMP/nil-key.values.yaml"
+check_tls "T13 null-key" configMap ca.crt no "${NO_KEY[@]}" --set "$GT.caBundle.key=null"
+check_tls "T14 nil-key-in-a-file" configMap ca.crt no "${NO_KEY[@]}" -f "$TMP/nil-key.values.yaml"
+CHART="$TMP/chart-no-tls" check_tls "T15 reuse-values-absent-key" configMap ca.crt no "${NO_KEY[@]}"
+CHART="$TMP/chart-no-tls" check_tls "T16 reuse-values-nil-key" configMap ca.crt no "${NO_KEY[@]}" --set "$GT.caBundle.key=null"
 
 if [ "$TLS_ROWS" -lt "$TLS_ROWS_WANT" ]; then
   echo "FAIL [tls rows]: $TLS_ROWS gRPC TLS row(s) ran, want $TLS_ROWS_WANT"; ec=1

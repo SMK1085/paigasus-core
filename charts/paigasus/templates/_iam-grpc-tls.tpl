@@ -60,13 +60,14 @@ paigasus.iamGrpcCaName: the name of that ConfigMap or Secret, or "".
 paigasus.iamGrpcCaKey: the one key that the clients mount. Absent or nil gives ca.crt. An empty
 string stays empty, as for paigasus.idpCaKey. This helper walks the maps by hand, because nil and an
 empty string must differ here: paigasus.iamGrpcTlsValue gives "" for both, and
-paigasus.validateIamGrpcTls refuses only the empty string.
+paigasus.validateIamGrpcTls refuses only the empty string. `get` gives "" for an absent key, so
+hasKey must decide. An absent key is the normal case under --reuse-values.
 */}}
 {{- define "paigasus.iamGrpcCaKey" -}}
 {{- $tls := get .Values.zones.iam.backend "grpcTls" -}}
 {{- $ca := "" -}}
 {{- if kindIs "map" $tls -}}{{- $ca = get $tls "caBundle" -}}{{- end -}}
-{{- if and (kindIs "map" $ca) (not (kindIs "invalid" (get $ca "key"))) -}}
+{{- if and (kindIs "map" $ca) (hasKey $ca "key") (not (kindIs "invalid" (get $ca "key"))) -}}
 {{- include "paigasus.iamGrpcTlsValue" (list . "caBundle" "key") -}}
 {{- else -}}
 ca.crt
@@ -118,7 +119,8 @@ defaultMode: the console pods have no fsGroup, and 0440 would stop user 65532 fr
 paigasus.validateIamGrpcTls: the refusals for zones.iam.backend.grpcTls (SMA-972, spec § 6.4).
 paigasus.validate calls it. It reads the raw values and not the helpers above: a helper reads a
 value of a wrong type as "not set", and the render would then be plain text with no error. Nil
-counts as not set at each level. A message names the kind of a wrong value, never the value.
+counts as not set at each level. A message names the kind of a wrong value, never the value. An
+unknown key is refused too, because a typo in a key name would have no effect and no error.
 
 A CA source needs grpcTls.existingSecret. Without this refusal a CA setting could render beside an
 http address. The key tls.key is refused for each source: in the certificate Secret it is the
@@ -142,6 +144,16 @@ paigasus.validateAgentHost checks the address of the agent host.
 {{- if or (not (hasKey $tls "caBundle")) (kindIs "invalid" $ca) -}}{{- $ca = dict -}}{{- end -}}
 {{- if not (kindIs "map" $ca) -}}
 {{- fail (printf "%s.caBundle must be a map with the keys existingConfigMap, existingSecret, key and version, got %s. Set the name of the CA source in %s.caBundle.existingConfigMap or %s.caBundle.existingSecret" $path (kindOf $ca) $path $path) -}}
+{{- end -}}
+{{- range $k, $_ := $tls -}}
+{{- if not (has $k (list "existingSecret" "caBundle")) -}}
+{{- fail (printf "%s has the unknown key %q; the allowed keys are existingSecret and caBundle" $path $k) -}}
+{{- end -}}
+{{- end -}}
+{{- range $k, $_ := $ca -}}
+{{- if not (has $k (list "existingConfigMap" "existingSecret" "key" "version")) -}}
+{{- fail (printf "%s.caBundle has the unknown key %q; the allowed keys are existingConfigMap, existingSecret, key and version" $path $k) -}}
+{{- end -}}
 {{- end -}}
 {{- $strings := dict "existingSecret" (get $tls "existingSecret") -}}
 {{- range $k := list "existingConfigMap" "existingSecret" "key" -}}

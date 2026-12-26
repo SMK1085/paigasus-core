@@ -95,13 +95,16 @@ Issuer::parse trims.
 {{- if not (and (kindIs "map" $e) (kindIs "string" $e.name) $e.name) -}}
 {{- fail (printf "zones.iam.backend.extraEnv[%d] must be a map with a non-empty string name" $i) -}}
 {{- end -}}
+{{- /* figment ignores the case of an env name. The TLS names are compared without case. */ -}}
+{{- $name := $e.name -}}
+{{- if hasPrefix "IAM_GRPC_TLS" (upper $name) -}}{{- $name = upper $name -}}{{- end -}}
 {{- range $r := $reserved -}}
-{{- if or (eq $e.name $r) (hasPrefix (printf "%s__" $r) $e.name) -}}
+{{- if or (eq $name $r) (hasPrefix (printf "%s__" $r) $name) -}}
 {{- fail (printf "zones.iam.backend.extraEnv[%d].name is %q: the chart sets %s itself. Use the chart value for it (see docs/ops/RUNBOOK-chart.md)" $i $e.name $r) -}}
 {{- end -}}
 {{- end -}}
-{{- /* figment reads IAM_GRPC_TLS as an inline table, and it ignores the case of an env name. */ -}}
-{{- if eq (upper $e.name) "IAM_GRPC_TLS" -}}
+{{- /* figment reads IAM_GRPC_TLS as an inline table. */ -}}
+{{- if eq $name "IAM_GRPC_TLS" -}}
 {{- fail (printf "zones.iam.backend.extraEnv[%d] sets IAM_GRPC_TLS, which IAM reads as the whole grpc_tls table. Remove the entry and set zones.iam.backend.grpcTls.existingSecret (see docs/ops/RUNBOOK-chart.md)" $i) -}}
 {{- end -}}
 {{- if hasKey $seen $e.name -}}

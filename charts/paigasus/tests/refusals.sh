@@ -593,7 +593,12 @@ expect_render "caBundle null" "${TLS[@]}" --set "$GT.caBundle=null"
 expect_render "grpcTls with each value null" --set "$GT.existingSecret=null" \
   --set "$GT.caBundle.existingConfigMap=null" --set "$GT.caBundle.existingSecret=null" \
   --set "$GT.caBundle.key=null" --set "$GT.caBundle.version=null"
-expect_render "caBundle.key null gives ca.crt" "${CA[@]}" --set "$GT.caBundle.key=null"
+# The rows T13 to T16 of ca-bundle.sh check that an absent or nil caBundle.key gives ca.crt.
+# A typo in a key name would render plain text, or leave out the CA, with no error.
+expect_fail "grpcTls unknown key" "$GT has the unknown key \"existingsecret\"; the allowed keys are existingSecret and caBundle" \
+  --set "$GT.existingsecret=iam-grpc-tls"
+expect_fail "caBundle unknown key" "$GT.caBundle has the unknown key \"existingConfigmap\"; the allowed keys are existingConfigMap, existingSecret, key and version" \
+  "${TLS[@]}" --set "$GT.caBundle.existingConfigmap=iam-ca"
 # G2. A CA source and plain text. These two rows are the guard that a CA setting never renders with
 # an http: address. A console with that pair fails on each IAM call.
 expect_fail "CA ConfigMap without a certificate" "$GT.caBundle.existingConfigMap is set, and $GT.existingSecret is empty" \
@@ -629,6 +634,12 @@ expect_fail "extraEnv sets the TLS table" "extraEnv[0] sets IAM_GRPC_TLS, which 
   --set "$EE.name=IAM_GRPC_TLS" --set "$EE.value=x"
 expect_fail "extraEnv sets the TLS table in lower case" "extraEnv[0] sets IAM_GRPC_TLS, which IAM reads as the whole grpc_tls table" \
   --set "$EE.name=iam_grpc_tls" --set "$EE.value=x"
+for n in iam_grpc_tls__cert_path IAM_GRPC_TLS__cert_path; do
+  expect_fail "extraEnv sets the TLS certificate path as $n" "extraEnv[0].name is \"$n\": the chart sets IAM_GRPC_TLS__CERT_PATH itself" \
+    --set "$EE.name=$n" --set "$EE.value=/x"
+done
+expect_fail "extraEnv sets the TLS key path in lower case" "extraEnv[0].name is \"iam_grpc_tls__key_path\": the chart sets IAM_GRPC_TLS__KEY_PATH itself" \
+  --set "$EE.name=iam_grpc_tls__key_path" --set "$EE.value=/x"
 expect_render "extraEnv name that only starts like the TLS table" \
   --set "$EE.name=IAM_GRPC_TLSX" --set "$EE.value=x"
 
@@ -646,6 +657,7 @@ R11P='iam.grpc_addr names the IAM Service of this chart with another port than z
 R11M='iam.grpc_addr names the IAM Service of this chart, and iam.tls has mode = "loopback_insecure"'
 R11C='iam.grpc_addr names the IAM Service of this chart, zones.iam.backend.grpcTls.caBundle names a CA, and iam.tls has no ca_cert_path'
 R11F='iam.tls.ca_cert_path is under /etc/paigasus/iam-grpc-ca, and zones.iam.backend.grpcTls.caBundle names no CA'
+R11K='iam.tls.ca_cert_path is not the file that zones.iam.backend.grpcTls.caBundle.key mounts. Set ca_cert_path'
 for host in "$SVC" "$SVC.default" "$SVC.default.svc" "$SVC.default.svc.cluster.local" \
   "$SVC." "$SVC.default.svc.cluster.local." T-Paigasus-IAM-Backend.Default.SVC; do
   ah_addr "http://$host:9090"
@@ -683,6 +695,12 @@ ah_addr "https://$SVC:9090" tls ', ca_cert_path = \"\"'
 expect_fail "agentHost R11 caBundle with an empty ca_cert_path" "$R11C" "${AH[@]}" "${IAM_CFG[@]}" "${CA[@]}"
 ah_addr "https://$SVC:9090" tls "$CA_FILE"
 expect_render "agentHost R11 caBundle with ca_cert_path" "${AH[@]}" "${IAM_CFG[@]}" "${CA[@]}"
+expect_fail "agentHost R11 ca_cert_path with another file name" "$R11K = \"/etc/paigasus/iam-grpc-ca/root.pem\"" \
+  "${AH[@]}" "${IAM_CFG[@]}" "${CA[@]}" --set "$GT.caBundle.key=root.pem"
+ah_addr https://iam.example.test:9090 tls ', ca_cert_path = \"/etc/paigasus/iam-grpc-ca\"'
+expect_fail "agentHost R11 another IAM, ca_cert_path is the directory" "$R11K = \"/etc/paigasus/iam-grpc-ca/ca.crt\"" \
+  "${AH[@]}" "${IAM_CFG[@]}" "${CA[@]}"
+ah_addr "https://$SVC:9090" tls "$CA_FILE"
 expect_fail "agentHost R11 ca_cert_path without caBundle" "$R11F" "${AH[@]}" "${IAM_CFG[@]}" "${TLS[@]}"
 # An IAM outside the chart. Only the ca_cert_path rule applies to it.
 ah_addr https://iam.example.test:9090 tls "$CA_FILE"
@@ -691,6 +709,7 @@ ah_addr https://iam.example.test:9090 tls ', ca_cert_path = \"/etc/paigasus/x/..
 expect_fail "agentHost R11 ca_cert_path in another spelling" "$R11F" "${AH[@]}" "${IAM_CFG[@]}"
 ah_addr https://iam.example.test:9090 tls ', ca_cert_path = \"/etc/paigasus/iam-grpc-ca-other/ca.crt\"'
 expect_render "agentHost R11 ca_cert_path in another directory" "${AH[@]}" "${IAM_CFG[@]}"
+expect_render "agentHost R11 ca_cert_path in another directory, with caBundle" "${AH[@]}" "${IAM_CFG[@]}" "${CA[@]}"
 for addr in https://iam.example.test:9090 "https://$SVC.other.svc:9090" "https://x-$SVC:9090" \
   "https://$SVC.example.test:443" "https://iam.example.test/$SVC:9090"; do
   ah_addr "$addr"
@@ -719,13 +738,14 @@ expect_render "agentHost R11 does not run when disabled" "${IAM_CFG[@]}"
 # No message shows configToml or the value of an extraEnv entry.
 ah_iam "grpc_addr = \\\"http://$SVC:9090/s3cr3t\\\"\\ntls = { mode = \\\"tls\\\" }\\n[x]\\ny = \\\"s3cr3t\\\""
 for args in agent env; do
-  if [ "$args" = agent ]; then NOSECRET=("${AH[@]}" "${IAM_CFG[@]}" "${TLS[@]}"); else NOSECRET=(--set "$EE.name=IAM_GRPC_TLS" --set "$EE.value=s3cr3t"); fi
+  if [ "$args" = agent ]; then WANT="$R11S"; NOSECRET=("${AH[@]}" "${IAM_CFG[@]}" "${TLS[@]}"); else WANT="extraEnv[0] sets IAM_GRPC_TLS, which"; NOSECRET=(--set "$EE.name=IAM_GRPC_TLS" --set "$EE.value=s3cr3t"); fi
   if out="$(render "${NOSECRET[@]}")"; then
     echo "FAIL [no secret in the message, $args]: rendered, expected a refusal"; ec=1
   else
     case "$out" in
       *s3cr3t*) echo "FAIL [no secret in the message, $args]: the message shows the value"; ec=1 ;;
-      *) echo "  ok [no secret in the message, $args]" ;;
+      *"$WANT"*) echo "  ok [no secret in the message, $args]" ;;
+      *) echo "FAIL [no secret in the message, $args]: refused, but not with \"$WANT\""; printf '%s\n' "$out"; ec=1 ;;
     esac
   fi
 done

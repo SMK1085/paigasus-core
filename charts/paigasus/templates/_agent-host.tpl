@@ -268,7 +268,7 @@ is true.
 paigasus.validateAgentHostIam (R11, SMA-972 spec § 6.4) takes (list $root $cfg), with the parsed
 configToml. When iam.grpc_addr names the IAM Service of this chart, the scheme, the port, the TLS
 mode and the CA must agree with zones.iam.backend. Another host is another IAM, and only the last
-rule applies to it. The Service has four names, each also with a trailing dot. The host, the scheme
+two rules apply to it: a ca_cert_path in the mount directory must name the file that the chart mounts. The Service has four names, each also with a trailing dot. The host, the scheme
 and the mode are compared without regard to case. A path or a slash after the port has no effect.
 An address with no port, or with no scheme, still names the Service, and the agent host cannot use
 it. A value of a wrong type counts as not set: the agent host refuses it at boot.
@@ -313,7 +313,13 @@ A message shows the correct address and never a value of configToml.
 {{- fail (printf "agentHost.configToml: iam.grpc_addr names the IAM Service of this chart, zones.iam.backend.grpcTls.caBundle names a CA, and iam.tls has no ca_cert_path, so the agent host does not trust the certificate. Set ca_cert_path = \"%s/%s\" in iam.tls" $caDir (include "paigasus.iamGrpcCaKey" $root)) -}}
 {{- end -}}
 {{- end -}}
-{{- if and $got.ca (not $caKind) (hasPrefix (printf "%s/" $caDir) (printf "%s/" (clean $got.ca))) -}}
+{{- if and $got.ca (hasPrefix (printf "%s/" $caDir) (printf "%s/" (clean $got.ca))) -}}
+{{- $caFile := printf "%s/%s" $caDir (include "paigasus.iamGrpcCaKey" $root) -}}
+{{- if and $caKind (ne (clean $got.ca) $caFile) -}}
+{{- fail (printf "agentHost.configToml: iam.tls.ca_cert_path is not the file that zones.iam.backend.grpcTls.caBundle.key mounts. Set ca_cert_path = %q" $caFile) -}}
+{{- end -}}
+{{- if not $caKind -}}
 {{- fail (printf "agentHost.configToml: iam.tls.ca_cert_path is under %s, and zones.iam.backend.grpcTls.caBundle names no CA, so the file does not exist and the agent host does not start. Set zones.iam.backend.grpcTls.caBundle.existingConfigMap or existingSecret, or remove ca_cert_path" $caDir) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}

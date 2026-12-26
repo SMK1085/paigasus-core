@@ -135,11 +135,9 @@ zones:
       httpRouteTimeouts:
         request: 10m
     backend:
-      # NOT deployed by this chart (SMA-513 Task 11b). Measured in the tree:
-      # iam.grpc_addr accepts
-      # LoopbackInsecure only for a loopback host (:209-222) — so an in-cluster gateway->IAM
-      # link needs a TLS design that is out of scope here. Supply the address of an existing
-      # gateway backend instead, the same way postgres.existingSecret and oidc.existingSecret do.
+      # NOT deployed by this chart (SMA-513 Task 11b). The chart has no values for the settings and
+      # the secrets of the gateway. Run the gateway outside this chart, and supply its address in
+      # `url`, the same way postgres.existingSecret and oidc.existingSecret do.
       deploy: false
       image:
         repository: ghcr.io/smk1085/paigasus-gateway
