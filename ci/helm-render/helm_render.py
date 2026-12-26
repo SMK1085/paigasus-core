@@ -668,7 +668,14 @@ def check4(label, docs):
             "Service targetPort grpc": _resolve_target(port, container),
             "PAIGASUS_IAM_GRPC_URL": _url_port(_get(env_cm, "data", "PAIGASUS_IAM_GRPC_URL"), "PAIGASUS_IAM_GRPC_URL"),
         }
-        return [] if len(set(got.values())) == 1 else [f"IAM gRPC ports disagree: {got}"]
+        problems = [] if len(set(got.values())) == 1 else [f"IAM gRPC ports disagree: {got}"]
+        # SMA-972. IAM serves TLS if and only if it gets a certificate, and the consoles take the
+        # scheme from this URL. The two come from two templates.
+        scheme = urlsplit(str(_get(env_cm, "data", "PAIGASUS_IAM_GRPC_URL"))).scheme
+        want = "https" if "IAM_GRPC_TLS__CERT_PATH" in _env(container) else "http"
+        if scheme != want:
+            problems.append(f"PAIGASUS_IAM_GRPC_URL has the scheme {scheme!r}, must be {want!r}: https if and only if the IAM container has IAM_GRPC_TLS__CERT_PATH")
+        return problems
 
     def console_port():
         problems = []
@@ -1386,6 +1393,16 @@ def self_test():
         mutated(lambda d: _configmap_with(d, "PAIGASUS_IAM_GRPC_URL")["data"].update(PAIGASUS_IAM_GRPC_URL="http://r-iam-backend:9999")),
         fail=("4 iam-grpc t",),
     )
+
+    def tls(docs, url=True, env=True):
+        if url:
+            _configmap_with(docs, "PAIGASUS_IAM_GRPC_URL")["data"].update(PAIGASUS_IAM_GRPC_URL="https://r-iam-backend:9090")
+        if env:
+            backend_env(docs).append({"name": "IAM_GRPC_TLS__CERT_PATH", "value": "/etc/paigasus/iam-grpc-tls/tls.crt"})
+
+    expect("check4 https and a certificate", mutated(tls), passing=four)
+    expect("check4 https without a certificate", mutated(lambda d: tls(d, env=False)), fail=("4 iam-grpc t",), passing=("4 iam-http t",))
+    expect("check4 a certificate with http", mutated(lambda d: tls(d, url=False)), fail=("4 iam-grpc t",), passing=("4 iam-http t",))
     expect("check4 console PORT drifts", mutated(lambda d: _containers(_find(d, "Deployment", "r-iam-console"))[0]["env"][1].update(value="8080")), fail=("4 console-port t",))
     expect("check4 console PORT is not a number", mutated(lambda d: _containers(_find(d, "Deployment", "r-iam-console"))[0]["env"][1].update(value="http")), fail=("4 console-port t",))
     expect("check4 console Service targets another port", mutated(lambda d: _find(d, "Service", "r-gateway-console")["spec"]["ports"][0].update(targetPort=8080)), fail=("4 console-port t",))

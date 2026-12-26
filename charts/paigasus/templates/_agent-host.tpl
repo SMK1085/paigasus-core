@@ -122,7 +122,7 @@ an empty dict when configToml is not a string, and holds the key "Error" when it
 {{- end -}}
 
 {{/*
-paigasus.validateAgentHost (spec 5.5). R0 runs always. R1 to R10 run only when agentHost.enabled
+paigasus.validateAgentHost (spec 5.5). R0 runs always. R1 to R11 run only when agentHost.enabled
 is true.
 */}}
 {{- define "paigasus.validateAgentHost" -}}
@@ -260,5 +260,60 @@ is true.
 {{- fail (printf "agentHost.configToml grpc_addr %q must be an IPv4 literal or a bracketed IPv6 literal with a port, because the agent host parses it as a socket address and refuses a host name; set grpc_addr = \"0.0.0.0:%d\"" $ga $port) -}}
 {{- end -}}
 {{- end -}}
+{{- include "paigasus.validateAgentHostIam" (list . $cfg) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+paigasus.validateAgentHostIam (R11, SMA-972 spec § 6.4) takes (list $root $cfg), with the parsed
+configToml. When iam.grpc_addr names the IAM Service of this chart, the scheme, the port, the TLS
+mode and the CA must agree with zones.iam.backend. Another host is another IAM, and only the last
+rule applies to it. The Service has four names, each also with a trailing dot. The host, the scheme
+and the mode are compared without regard to case. A path or a slash after the port has no effect.
+An address with no port, or with no scheme, still names the Service, and the agent host cannot use
+it. A value of a wrong type counts as not set: the agent host refuses it at boot.
+A message shows the correct address and never a value of configToml.
+*/}}
+{{- define "paigasus.validateAgentHostIam" -}}
+{{- $root := index . 0 -}}
+{{- $cfg := index . 1 -}}
+{{- $got := dict -}}
+{{- range $k, $p := dict "addr" (list "iam" "grpc_addr") "mode" (list "iam" "tls" "mode") "ca" (list "iam" "tls" "ca_cert_path") -}}
+{{- $w := dict -}}{{- include "paigasus.agentHostWalk" (list $w $cfg $p "") -}}
+{{- $_ := set $got $k (ternary $w.v "" (kindIs "string" $w.v)) -}}
+{{- end -}}
+{{- $caKind := include "paigasus.iamGrpcCaKind" $root -}}
+{{- $caDir := include "paigasus.iamGrpcCaMountPath" $root -}}
+{{- $svc := include "paigasus.name" (list $root "iam-backend") -}}
+{{- $names := list -}}
+{{- range $suffix := list "" (printf ".%s" $root.Release.Namespace) (printf ".%s.svc" $root.Release.Namespace) (printf ".%s.svc.cluster.local" $root.Release.Namespace) -}}
+{{- $names = append $names (lower (printf "%s%s" $svc $suffix)) -}}
+{{- end -}}
+{{- $authority := regexFind `^([a-z][a-z0-9+.-]*://)?[^/?#]*` (lower $got.addr) -}}
+{{- $scheme := regexFind `^[a-z][a-z0-9+.-]*://` $authority -}}
+{{- $hostPort := trimPrefix $scheme $authority -}}
+{{- $port := trimPrefix ":" (regexFind `:[0-9]*$` $hostPort) -}}
+{{- $host := regexReplaceAll `:[0-9]*$` $hostPort "" | trimSuffix "." -}}
+{{- if has $host $names -}}
+{{- $want := int $root.Values.zones.iam.backend.grpcPort -}}
+{{- $fix := printf "https://%s:%d" $svc $want -}}
+{{- if ne $scheme "https://" -}}
+{{- fail (printf "agentHost.configToml: iam.grpc_addr names the IAM Service of this chart without the https:// scheme. The agent host refuses this address, because the link carries credentials. Set zones.iam.backend.grpcTls.existingSecret, and set iam.grpc_addr = %q" $fix) -}}
+{{- end -}}
+{{- if not (include "paigasus.iamGrpcTlsSecret" $root) -}}
+{{- fail "agentHost.configToml: iam.grpc_addr names the IAM Service of this chart with https://, and zones.iam.backend.grpcTls.existingSecret is empty, so IAM serves plain text and the agent host cannot connect. Set zones.iam.backend.grpcTls.existingSecret" -}}
+{{- end -}}
+{{- if ne (atoi $port) $want -}}
+{{- fail (printf "agentHost.configToml: iam.grpc_addr names the IAM Service of this chart with another port than zones.iam.backend.grpcPort. Set iam.grpc_addr = %q" $fix) -}}
+{{- end -}}
+{{- if eq (lower $got.mode) "loopback_insecure" -}}
+{{- fail "agentHost.configToml: iam.grpc_addr names the IAM Service of this chart, and iam.tls has mode = \"loopback_insecure\". The agent host accepts that mode only for a loopback address. Set mode = \"tls\"" -}}
+{{- end -}}
+{{- if and $caKind (not (trim $got.ca)) -}}
+{{- fail (printf "agentHost.configToml: iam.grpc_addr names the IAM Service of this chart, zones.iam.backend.grpcTls.caBundle names a CA, and iam.tls has no ca_cert_path, so the agent host does not trust the certificate. Set ca_cert_path = \"%s/%s\" in iam.tls" $caDir (include "paigasus.iamGrpcCaKey" $root)) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $got.ca (not $caKind) (hasPrefix (printf "%s/" $caDir) (printf "%s/" (clean $got.ca))) -}}
+{{- fail (printf "agentHost.configToml: iam.tls.ca_cert_path is under %s, and zones.iam.backend.grpcTls.caBundle names no CA, so the file does not exist and the agent host does not start. Set zones.iam.backend.grpcTls.caBundle.existingConfigMap or existingSecret, or remove ca_cert_path" $caDir) -}}
 {{- end -}}
 {{- end -}}

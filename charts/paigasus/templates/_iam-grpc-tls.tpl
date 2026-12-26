@@ -58,7 +58,9 @@ paigasus.iamGrpcCaName: the name of that ConfigMap or Secret, or "".
 
 {{/*
 paigasus.iamGrpcCaKey: the one key that the clients mount. Absent or nil gives ca.crt. An empty
-string stays empty, as for paigasus.idpCaKey.
+string stays empty, as for paigasus.idpCaKey. This helper walks the maps by hand, because nil and an
+empty string must differ here: paigasus.iamGrpcTlsValue gives "" for both, and
+paigasus.validateIamGrpcTls refuses only the empty string.
 */}}
 {{- define "paigasus.iamGrpcCaKey" -}}
 {{- $tls := get .Values.zones.iam.backend "grpcTls" -}}
@@ -110,4 +112,73 @@ defaultMode: the console pods have no fsGroup, and 0440 would stop user 65532 fr
     items:
       - key: {{ include "paigasus.iamGrpcCaKey" . | quote }}
         path: {{ include "paigasus.iamGrpcCaKey" . | quote }}
+{{- end -}}
+
+{{/*
+paigasus.validateIamGrpcTls: the refusals for zones.iam.backend.grpcTls (SMA-972, spec § 6.4).
+paigasus.validate calls it. It reads the raw values and not the helpers above: a helper reads a
+value of a wrong type as "not set", and the render would then be plain text with no error. Nil
+counts as not set at each level. A message names the kind of a wrong value, never the value.
+
+A CA source needs grpcTls.existingSecret. Without this refusal a CA setting could render beside an
+http address. The key tls.key is refused for each source: in the certificate Secret it is the
+private key of IAM, and every console pod mounts the named key. Secret keys are case-sensitive, so
+only that exact name is refused. The other key rules are the rules of the API server for a key of a
+Secret or a ConfigMap. The key becomes part of a path, so a "/" must not pass.
+
+paigasus.validateIamBackend refuses the extraEnv names of this feature, and rule R11 of
+paigasus.validateAgentHost checks the address of the agent host.
+*/}}
+{{- define "paigasus.validateIamGrpcTls" -}}
+{{- $path := "zones.iam.backend.grpcTls" -}}
+{{- /* get gives "" for an absent key, and "" itself is a wrong type here. So hasKey decides. */ -}}
+{{- $backend := .Values.zones.iam.backend -}}
+{{- $tls := get $backend "grpcTls" -}}
+{{- if or (not (hasKey $backend "grpcTls")) (kindIs "invalid" $tls) -}}{{- $tls = dict -}}{{- end -}}
+{{- if not (kindIs "map" $tls) -}}
+{{- fail (printf "%s must be a map with the keys existingSecret and caBundle, got %s. Set the name of the certificate Secret in %s.existingSecret" $path (kindOf $tls) $path) -}}
+{{- end -}}
+{{- $ca := get $tls "caBundle" -}}
+{{- if or (not (hasKey $tls "caBundle")) (kindIs "invalid" $ca) -}}{{- $ca = dict -}}{{- end -}}
+{{- if not (kindIs "map" $ca) -}}
+{{- fail (printf "%s.caBundle must be a map with the keys existingConfigMap, existingSecret, key and version, got %s. Set the name of the CA source in %s.caBundle.existingConfigMap or %s.caBundle.existingSecret" $path (kindOf $ca) $path $path) -}}
+{{- end -}}
+{{- $strings := dict "existingSecret" (get $tls "existingSecret") -}}
+{{- range $k := list "existingConfigMap" "existingSecret" "key" -}}
+{{- $_ := set $strings (printf "caBundle.%s" $k) (get $ca $k) -}}
+{{- end -}}
+{{- range $k, $v := $strings -}}
+{{- if not (or (kindIs "invalid" $v) (kindIs "string" $v)) -}}
+{{- fail (printf "%s.%s must be a string, got %s. Quote the value in a values file, or use --set-string" $path $k (kindOf $v)) -}}
+{{- end -}}
+{{- end -}}
+{{- $version := get $ca "version" -}}
+{{- if not (has (kindOf $version) (list "invalid" "string" "int" "int64" "float64")) -}}
+{{- fail (printf "%s.caBundle.version must be a string or a number, got %s. Quote the value in a values file, or use --set-string" $path (kindOf $version)) -}}
+{{- end -}}
+{{- $sources := list -}}
+{{- range $k := list "existingConfigMap" "existingSecret" -}}
+{{- if get $ca $k -}}{{- $sources = append $sources $k -}}{{- end -}}
+{{- end -}}
+{{- if gt (len $sources) 1 -}}
+{{- fail (printf "%s.caBundle sets existingConfigMap and existingSecret. The clients of IAM trust one CA source. Clear one of the two" $path) -}}
+{{- end -}}
+{{- $key := get $ca "key" -}}
+{{- $keySet := and (hasKey $ca "key") (kindIs "string" $key) -}}
+{{- range $source := $sources -}}
+{{- if not (get $tls "existingSecret") -}}
+{{- fail (printf "%s.caBundle.%s is set, and %s.existingSecret is empty: IAM then serves plain text, and a client with a CA cannot use an http address. Set %s.existingSecret to the certificate Secret of IAM, or clear %s.caBundle.%s" $path $source $path $path $path $source) -}}
+{{- end -}}
+{{- if and $keySet (not (trim $key)) -}}
+{{- fail (printf "%s.caBundle.key is empty while %s.caBundle.%s is set: every client pod mounts ONE key of that source, so the key must name it (the default is ca.crt)" $path $path $source) -}}
+{{- end -}}
+{{- end -}}
+{{- if and $keySet (trim $key) -}}
+{{- if eq $key "tls.key" -}}
+{{- fail (printf "%s.caBundle.key is tls.key: that key holds the private key of IAM, and every console pod would mount it. Name the key that holds the CA certificate (the default is ca.crt)" $path) -}}
+{{- end -}}
+{{- if or (not (regexMatch `^[-._a-zA-Z0-9]+$` $key)) (gt (len $key) 253) (eq $key ".") (hasPrefix ".." $key) -}}
+{{- fail (printf "%s.caBundle.key is not a valid key of a Secret or a ConfigMap. Use at most 253 letters, digits, \"-\", \"_\" and \".\", with no \"/\" and no \"..\" at the start (the default is ca.crt)" $path) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
