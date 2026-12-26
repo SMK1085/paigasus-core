@@ -989,3 +989,52 @@ tests:
         exp_alerts:
           - exp_labels: { severity: critical, job: iam-down }
             exp_annotations: { summary: "IAM gRPC health is NOT_SERVING", description: "Every scraped IAM replica of iam-down has reported gRPC health NOT_SERVING for at least 2 minutes. The IAM database ping fails, or IAM is migrating. The gateway /readyz answers 503 in this state, so every gateway replica can leave the balancer. See RUNBOOK-observability section 4, IamGrpcHealthNotServing." }
+
+  # SMA-972: IamGrpcCertificateReloadFailing. IAM reads the files once a minute.
+  # `a` fails on every attempt and fires after the 15m hold. `b` fails one time and must never fire.
+  # `control` never fails.
+  - interval: 1m
+    input_series:
+      - series: 'iam_grpc_tls_reload_failures_total{job="iam", instance="a:8080"}'
+        values: '0+1x40'
+      - series: 'iam_grpc_tls_reload_failures_total{job="iam", instance="b:8080"}'
+        values: '0x4 1x36'
+      - series: 'iam_grpc_tls_reload_failures_total{job="iam", instance="control:8080"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: IamGrpcCertificateReloadFailing
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: IamGrpcCertificateReloadFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: iam, instance: "a:8080" }
+            exp_annotations: { summary: "IAM cannot reload its gRPC certificate", description: "A reload of the IAM gRPC certificate kept the old certificate again and again for 15 minutes on iam/a:8080. New connections get the old certificate until it expires. The error log line names the file and the cause. See RUNBOOK-observability section 4, IamGrpcCertificateReloadFailing." }
+      - eval_time: 30m
+        alertname: IamGrpcCertificateReloadFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: iam, instance: "a:8080" }
+            exp_annotations: { summary: "IAM cannot reload its gRPC certificate", description: "A reload of the IAM gRPC certificate kept the old certificate again and again for 15 minutes on iam/a:8080. New connections get the old certificate until it expires. The error log line names the file and the cause. See RUNBOOK-observability section 4, IamGrpcCertificateReloadFailing." }
+
+  # SMA-972: IamGrpcCertificateExpiringSoon. `time()` is the eval time from 0, so the gauge value is
+  # the time left at 0m. `a` has 23 h left and fires after the 5m hold. `b` has 25 h left.
+  - interval: 1m
+    input_series:
+      - series: 'iam_grpc_tls_certificate_expiry_timestamp_seconds{job="iam", instance="a:8080"}'
+        values: '82800x30'
+      - series: 'iam_grpc_tls_certificate_expiry_timestamp_seconds{job="iam", instance="b:8080"}'
+        values: '90000x30'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: IamGrpcCertificateExpiringSoon
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: IamGrpcCertificateExpiringSoon
+        exp_alerts:
+          - exp_labels: { severity: warning, job: iam, instance: "a:8080" }
+            exp_annotations: { summary: "IAM gRPC certificate expires in less than 24 hours", description: "The certificate that iam/a:8080 gives to new gRPC connections expires in less than 24 hours. After that, every client refuses it. See RUNBOOK-observability section 4, IamGrpcCertificateExpiringSoon." }
+      - eval_time: 30m
+        alertname: IamGrpcCertificateExpiringSoon
+        exp_alerts:
+          - exp_labels: { severity: warning, job: iam, instance: "a:8080" }
+            exp_annotations: { summary: "IAM gRPC certificate expires in less than 24 hours", description: "The certificate that iam/a:8080 gives to new gRPC connections expires in less than 24 hours. After that, every client refuses it. See RUNBOOK-observability section 4, IamGrpcCertificateExpiringSoon." }

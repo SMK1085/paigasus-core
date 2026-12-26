@@ -96,6 +96,9 @@ own bounded `route` template) so scrape/health traffic doesn't dominate the RED 
 | `iam_grpc_requests_total` | counter | `service`, `method`, `grpc_status` | One increment per completed tonic handler call. `service`/`method` are compile-time string literals (e.g. `service="Authorization"`, `method="IsAuthorized"`) — never derived from the request path, so cardinality is bounded to the known RPC set (Tenancy / Authentication / Authorization / ServiceAccount / Audit / ServiceInfo). `grpc_status` is `"ok"` or the canonical tonic status-code name (`permission_denied`, `unavailable`, `invalid_argument`, …). |
 | `iam_grpc_request_duration_seconds` | histogram | `service`, `method` | gRPC handler latency, recorded at the same handler-boundary call site as the counter above. |
 | `iam_grpc_health_serving` | gauge | — | `1` when this IAM replica reports gRPC health `SERVING`, `0` when it reports `NOT_SERVING`. **Per-replica.** It is `0` before and during the migration, and `1` after the install. After that, the database monitor sets it to `0` when `health.db_failure_threshold` pings fail in a row (SMA-937). Use `max by (job)` to ask whether any replica serves. See §4 `IamGrpcHealthNotServing`. |
+| `iam_grpc_tls_certificate_expiry_timestamp_seconds` | gauge | — | SMA-972. The `notAfter` of the leaf certificate that new gRPC connections get, in Unix seconds. Only exists when `[grpc_tls]` is set. **Per-replica**. |
+| `iam_grpc_tls_reload_failures_total` | counter | — | SMA-972. Reload attempts that kept the old gRPC certificate. IAM reads the two files every 60 s. A file that cannot be read or used counts on each attempt. Only exists when `[grpc_tls]` is set. A flat zero is the healthy state. |
+| `iam_grpc_tls_handshake_failures_total` | counter | `reason` | SMA-972. TLS handshakes on the gRPC listener that did not complete. `reason` ∈ `failed` (TLS error, for example a plain-text client), `timeout` (not done in 5 s), `evicted` (closed because 512 handshakes were not done). Only exists when `[grpc_tls]` is set. |
 | `iam_authz_decisions_total` | counter | `decision`, `cache` | Every `CedarAuthorizer::is_authorized` outcome. `decision` ∈ `allow`/`deny`. `cache` ∈ `hit` (served from the decision cache, keyed on the compiled policy set's **content hash** plus the entity generation — deny hits are still re-audited, allow hits are not), `miss` (computed fresh), or `bypass` (the Redis-backed entity-generation counter was unreadable, so the cache was skipped entirely and the decision was computed directly against the last-known-good policy snapshot — see §4 "Authz availability"). The highest-value operational signal in the catalog: allow/deny volume and cache effectiveness. |
 | `iam_redis_breaker_state` | gauge | `role` | Per-connection Redis circuit breaker state (SMA-476): `0` = closed, `1` = half_open, `2` = open. Set at construction as well as on every transition, so "no data" always means a scrape/registration problem, never an unset breaker. `role` ∈ `authz`/`api_keys`/`jwks` (closed set — `api_keys` requires `api_keys.introspect_cache.backend = "redis"` AND that cache holding its own connection, i.e. either `authz.cache.backend = "memory"`, or both Redis-backed with `redis_url`s that differ after trimming — SMA-485). **Per-replica** — aggregate with `max by (job, role)`, never `sum`. See §4 "Authz availability posture" and the three breaker alerts (`IamRedisBreakerOpen`/`IamJwksRedisBreakerOpen`/`IamRedisBreakerFlapping`). |
 | `iam_redis_breaker_transitions_total` | counter | `role`, `to` | Every breaker state transition. `to` ∈ `open`/`half_open`/`closed`. **Not redundant with the gauge above**: a breaker that opens for 2 s every 30 s reads `0` in most 15–30 s scrapes, so this counter is the only artifact that survives a sub-scrape-interval state — it is what `IamRedisBreakerFlapping` watches. |
@@ -282,6 +285,8 @@ below are **starting points** — tune `for:` durations and numeric thresholds p
 | `IamHighErrorRate` | `sum(rate(iam_http_requests_total{status_class="5xx"}[5m])) / sum(rate(iam_http_requests_total[5m])) > 0.05` for 10m | critical |
 | `IamGrpcHighErrorRate` | `sum(rate(iam_grpc_requests_total{grpc_status!="ok"}[5m])) / sum(rate(iam_grpc_requests_total[5m])) > 0.05` for 10m | critical |
 | `IamGrpcHealthNotServing` | `max by (job) (max_over_time(iam_grpc_health_serving[2m])) == 0` for 2m | critical |
+| `IamGrpcCertificateReloadFailing` | `sum by (job, instance) (increase(iam_grpc_tls_reload_failures_total[3m])) > 0` for 15m | warning |
+| `IamGrpcCertificateExpiringSoon` | `min by (job, instance) (iam_grpc_tls_certificate_expiry_timestamp_seconds) - time() < 86400` for 5m | warning |
 | `IamAuthzRedisCacheBypassed` | `sum(rate(iam_authz_decisions_total{cache="bypass"}[5m])) > 0` for 10m | critical |
 | `IamRedisBreakerOpen` | `max by (job, role) (iam_redis_breaker_state{role!="jwks"}) != 0` for 2m | warning |
 | `IamJwksRedisBreakerOpen` | `max by (job, role) (iam_redis_breaker_state{role="jwks"}) != 0` for 1m | critical |
@@ -1240,6 +1245,55 @@ The gateway writes one line for each change of state, not one line for each poll
 gRPC health then stays `SERVING` after the install and does not follow the database. Use the
 switch for a short time only. The monitor settings are `health.db_ping_interval_ms` (5000),
 `health.db_ping_timeout_ms` (2000) and `health.db_failure_threshold` (3).
+
+### `IamGrpcCertificateReloadFailing` — the gRPC certificate cannot be reloaded (warning)
+
+**Meaning.** `increase(iam_grpc_tls_reload_failures_total[3m]) > 0` for 15 minutes on one replica.
+IAM reads `grpc_tls.cert_path` and `grpc_tls.key_path` every 60 s. Each attempt that fails keeps
+the old certificate. IAM does not stop. New connections get the old certificate until it expires.
+Open connections are not affected. One failed attempt does not fire this alert: a read between the
+two halves of an update is that case, and the next attempt repairs it.
+
+**Confirm.** Find the ERROR log line `the gRPC certificate was not replaced`. The field `error` has
+the path of the file and the cause:
+
+- the file cannot be read;
+- the file holds no certificate or no private key, or it is not valid PEM;
+- a certificate cannot be parsed;
+- the key does not match the first certificate of the certificate file (the leaf must come first);
+- the leaf is not valid now (expired, or not valid yet).
+
+**Remediation.** Repair the source of the files, for example the Secret or the certificate issuer.
+No restart is necessary. IAM loads the new pair at the next attempt and writes the INFO line
+`loaded a new gRPC certificate` with the new expiry time.
+
+Do not restart IAM to repair this. IAM does not start when it cannot read or parse a file, or when
+the key does not match. With a leaf that is not valid now, IAM starts and gives that leaf to
+clients, who refuse it.
+
+**Loading the rules.** The Helm chart ships no IAM alert rules and no IAM ServiceMonitor. A chart
+operator must load `ops/observability/prometheus/rules/iam.rules.yml` by hand.
+
+### `IamGrpcCertificateExpiringSoon` — the gRPC certificate expires soon (warning)
+
+**Meaning.** The certificate that a replica gives to new gRPC connections expires in less than
+24 hours, or it has expired. The expression is
+`min by (job, instance) (iam_grpc_tls_certificate_expiry_timestamp_seconds) - time() < 86400`.
+After the expiry, the gateway and every other gRPC client refuse the certificate.
+
+**Confirm.** Read the gauge for each `instance`. Then look at `iam_grpc_tls_reload_failures_total`.
+If it goes up, the new certificate is on disk but IAM refuses it: see
+`IamGrpcCertificateReloadFailing` above. If it is flat, the files did not change: the certificate
+issuer did not renew, or the renewed file did not reach the pod.
+
+**Remediation.** Renew the certificate. IAM loads it in at most 60 s after the file changes, with no
+restart.
+
+**Limit of the threshold.** 24 hours is a starting point. A certificate that lives 24 hours or less
+fires this alert all the time, so set another threshold for a short-lived certificate.
+
+**Loading the rules.** The Helm chart ships no IAM alert rules and no IAM ServiceMonitor. A chart
+operator must load `ops/observability/prometheus/rules/iam.rules.yml` by hand.
 
 ### `IamAuthzRedisCacheBypassed` — authz is bypassing the Redis decision cache (critical)
 

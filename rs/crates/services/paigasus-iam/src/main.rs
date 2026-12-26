@@ -839,12 +839,12 @@ async fn drain_bounded(servers: &mut JoinSet<anyhow::Result<()>>, budget: Durati
     servers.len()
 }
 
-/// Registers `# HELP`/`# TYPE` exposition text for the 40 metric families `paigasus-iam` emits
+/// Registers `# HELP`/`# TYPE` exposition text for the 44 metric families `paigasus-iam` emits
 /// directly (spec §4.1; includes the SMA-467 audit partition-maintenance families, the
 /// SMA-469 outbox retention/dead-letter families, the SMA-476 Redis circuit-breaker families,
 /// the SMA-481 system-row-retirement family, the SMA-471 NATS publisher families, the
-/// SMA-489 commit-nudge/listener families, the SMA-495 notifying-enqueue family and the SMA-698
-/// JIT provisioning-failure family), via the
+/// SMA-489 commit-nudge/listener families, the SMA-495 notifying-enqueue family, the SMA-698
+/// JIT provisioning-failure family and the SMA-972 gRPC TLS families), via the
 /// `names::` consts so the string used here can't drift from the one used at the increment/set
 /// call site, plus the 2 gRPC families via `paigasus_observability::describe_grpc()`. Mirrors
 /// the meanings documented in `docs/ops/RUNBOOK-observability.md` §2.1/§2.2.
@@ -863,6 +863,21 @@ fn describe_iam_metrics() {
     describe_gauge!(names::IAM_HTTP_INFLIGHT_REQUESTS, "Requests currently being handled on IAM's HTTP router.");
 
     paigasus_observability::describe_grpc();
+
+    // SMA-972. `ReloadingCertificate::boot` makes these series, so only a replica with
+    // `[grpc_tls]` set has them.
+    describe_gauge!(
+        names::IAM_GRPC_TLS_CERTIFICATE_EXPIRY_TIMESTAMP_SECONDS,
+        "The notAfter of the leaf certificate that new gRPC connections get, in Unix seconds. Per-replica."
+    );
+    describe_counter!(
+        names::IAM_GRPC_TLS_RELOAD_FAILURES_TOTAL,
+        "Reload attempts of the gRPC certificate that kept the old certificate. A flat zero is the healthy state."
+    );
+    describe_counter!(
+        names::IAM_GRPC_TLS_HANDSHAKE_FAILURES_TOTAL,
+        "TLS handshakes on the gRPC listener that did not complete, labeled by reason (failed/timeout/evicted)."
+    );
 
     describe_counter!(
         names::IAM_AUTHZ_DECISIONS_TOTAL,

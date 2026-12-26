@@ -425,6 +425,13 @@ pub const IAM_HTTP_INFLIGHT_REQUESTS: &str = "iam_http_inflight_requests";
 // IAM gRPC
 pub const IAM_GRPC_REQUESTS_TOTAL: &str = "iam_grpc_requests_total";
 pub const IAM_GRPC_REQUEST_DURATION_SECONDS: &str = "iam_grpc_request_duration_seconds";
+// IAM gRPC TLS (SMA-972). Only a replica with `[grpc_tls]` set has these series.
+/// The `notAfter` of the leaf that new handshakes get, in Unix seconds.
+pub const IAM_GRPC_TLS_CERTIFICATE_EXPIRY_TIMESTAMP_SECONDS: &str = "iam_grpc_tls_certificate_expiry_timestamp_seconds";
+/// Reload attempts that kept the old certificate.
+pub const IAM_GRPC_TLS_RELOAD_FAILURES_TOTAL: &str = "iam_grpc_tls_reload_failures_total";
+/// Handshakes that did not complete, by `reason` (`failed`, `timeout`, `evicted`).
+pub const IAM_GRPC_TLS_HANDSHAKE_FAILURES_TOTAL: &str = "iam_grpc_tls_handshake_failures_total";
 // IAM authz / audit
 pub const IAM_AUTHZ_DECISIONS_TOTAL: &str = "iam_authz_decisions_total";
 pub const IAM_AUTHZ_POLICY_SNAPSHOT_RELOADS_TOTAL: &str = "iam_authz_policy_snapshot_reloads_total";
@@ -1117,6 +1124,9 @@ pub const ALL: &[&str] = &[
     IAM_HTTP_INFLIGHT_REQUESTS,
     IAM_GRPC_REQUESTS_TOTAL,
     IAM_GRPC_REQUEST_DURATION_SECONDS,
+    IAM_GRPC_TLS_CERTIFICATE_EXPIRY_TIMESTAMP_SECONDS,
+    IAM_GRPC_TLS_RELOAD_FAILURES_TOTAL,
+    IAM_GRPC_TLS_HANDSHAKE_FAILURES_TOTAL,
     IAM_AUTHZ_DECISIONS_TOTAL,
     IAM_AUTHZ_POLICY_SNAPSHOT_RELOADS_TOTAL,
     IAM_AUTHZ_GENERATION_REWINDS_TOTAL,
@@ -1415,6 +1425,20 @@ mod tests {
     #[test]
     fn the_iam_grpc_health_family_is_registered() {
         assert!(ALL.contains(&IAM_GRPC_HEALTH_SERVING), "{IAM_GRPC_HEALTH_SERVING} is missing from ALL");
+    }
+
+    #[test]
+    fn the_iam_grpc_tls_families_are_registered() {
+        assert_eq!(IAM_GRPC_TLS_CERTIFICATE_EXPIRY_TIMESTAMP_SECONDS, "iam_grpc_tls_certificate_expiry_timestamp_seconds");
+        assert_eq!(IAM_GRPC_TLS_RELOAD_FAILURES_TOTAL, "iam_grpc_tls_reload_failures_total");
+        assert_eq!(IAM_GRPC_TLS_HANDSHAKE_FAILURES_TOTAL, "iam_grpc_tls_handshake_failures_total");
+        for name in [
+            IAM_GRPC_TLS_CERTIFICATE_EXPIRY_TIMESTAMP_SECONDS,
+            IAM_GRPC_TLS_RELOAD_FAILURES_TOTAL,
+            IAM_GRPC_TLS_HANDSHAKE_FAILURES_TOTAL,
+        ] {
+            assert!(ALL.contains(&name), "{name} is missing from ALL");
+        }
     }
 
     #[test]
