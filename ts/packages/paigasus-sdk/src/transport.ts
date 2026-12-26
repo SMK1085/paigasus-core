@@ -8,18 +8,21 @@ import { createGrpcTransport, Http2SessionManager } from '@connectrpc/connect-no
 /**
  * The identity of a transport.
  *
- * ONE field today, and the whole object is the cache key anyway. That is the point: spec § 7.1's
- * rule exists for the SECOND field. `createGrpcTransport` also accepts `nodeOptions` — the TLS
- * trust material — and this repo already carries four CA-bundle knobs with divergent semantics, so
- * a second option is a question of when, not whether. Keying on the base URL alone would let two
+ * The whole object is the cache key (spec § 7.1). Keying on the base URL alone would let two
  * different trust configurations share one transport.
- *
- * When `nodeOptions` is added it must go to the `Http2SessionManager` CONSTRUCTOR (its third
- * argument), not to `createGrpcTransport`: connect-node documents that supplying `sessionManager`
- * makes a `nodeOptions` passed to the transport ineffective.
  */
 export type TransportOptions = {
   readonly baseUrl: string;
+  /**
+   * PEM text of the CA certificates to trust for this connection (SMA-972). It REPLACES the
+   * default roots. It may hold more than one certificate. It is refused with an `http:` base URL, and
+   * an empty string is refused. This package reads no file: the caller passes the text.
+   *
+   * It goes to the `Http2SessionManager` CONSTRUCTOR (its third argument), not to
+   * `createGrpcTransport`: connect-node documents that supplying `sessionManager` makes a
+   * `nodeOptions` passed to the transport ineffective.
+   */
+  readonly caCertPem?: string;
 };
 
 /**
@@ -140,9 +143,10 @@ export const authInterceptor: Interceptor = (next) => async (req) => {
  * cache key — forking a brand-new `Http2SessionManager` and HTTP/2 session per distinct token,
  * with no eviction (the cache is deliberately unbounded, spec § 7.3), and retaining every bearer
  * string as a Map key for the process's lifetime. Extend this set, in lockstep with
- * `TransportOptions`, the day a real second field (`nodeOptions`) is added.
+ * `TransportOptions` when a field is added. A new field also needs its own own-property check in
+ * `assertCaCertPem`'s style, because `getTransport` reads it through the prototype chain.
  */
-const TRANSPORT_OPTION_KEYS: ReadonlySet<string> = new Set(['baseUrl']);
+const TRANSPORT_OPTION_KEYS: ReadonlySet<string> = new Set(['baseUrl', 'caCertPem']);
 
 /**
  * A stable serialization of the whole options object: keys sorted at every depth, `undefined`
@@ -151,8 +155,8 @@ const TRANSPORT_OPTION_KEYS: ReadonlySet<string> = new Set(['baseUrl']);
  * `TransportOptions` is deliberately restricted to JSON-serializable data — not merely "not a
  * function". MEASURED: `serialize` collapses ANY object with no own enumerable keys to the
  * literal string `{}`, regardless of its actual identity or content — a `Date`, a `Map`, a `Set`,
- * or a class instance all alias to that same `{}`. The concrete future risk is a `nodeOptions`
- * with a `secureContext` (a `tls.SecureContext` object) or a `checkServerIdentity` (a callback
+ * or a class instance all alias to that same `{}`. The concrete future risk is a TLS option such
+ * as a `secureContext` (a `tls.SecureContext` object) or a `checkServerIdentity` (a callback
  * function): two different values there would serialize identically and silently alias two
  * different trust configurations onto one cached transport — precisely the failure this
  * whole-object key exists to prevent. A future option that is not plain JSON data needs its own
@@ -173,6 +177,7 @@ const TRANSPORT_OPTION_KEYS: ReadonlySet<string> = new Set(['baseUrl']);
  * closes that gap. It also rejects an ACCESSOR property outright: `Object.getOwnPropertyDescriptor`
  * reports `value: undefined` for a getter, so the `typeof` check fails it too — deliberately, since
  * a getter could return a different string on a later read than the one baked into the key.
+ * `caCertPem` gets the same protection in `assertCaCertPem`.
  */
 export function stableTransportKey(options: TransportOptions): string {
   const baseUrl = Object.getOwnPropertyDescriptor(options, 'baseUrl');
@@ -190,7 +195,36 @@ export function stableTransportKey(options: TransportOptions): string {
       throw new Error(`@paigasus/sdk: TransportOptions carries an undeclared key "${key}". Add it to TRANSPORT_OPTION_KEYS in transport.ts if it is meant to be part of the transport's identity.`);
     }
   }
+  assertCaCertPem(options, baseUrl.value);
   return serialize(options);
+}
+
+/**
+ * The checks of `caCertPem`. It may be absent or `undefined`. In all other cases it must be an own,
+ * enumerable data property that holds a non-blank string, with a base URL that is not `http:`.
+ *
+ * No message here may contain the value.
+ */
+function assertCaCertPem(options: TransportOptions, baseUrl: string): void {
+  const property = Object.getOwnPropertyDescriptor(options, 'caCertPem');
+  // `in` sees the prototype chain, as the property read in getTransport does. So an inherited
+  // value, for example from a polluted Object.prototype, is refused and never used.
+  if (property === undefined && !('caCertPem' in options)) return;
+  if (property?.enumerable !== true || !Object.hasOwn(property, 'value')) {
+    throw new Error('@paigasus/sdk: TransportOptions.caCertPem must be an own, enumerable data property, not an inherited, non-enumerable or accessor one.');
+  }
+
+  const value: unknown = property.value;
+  if (value === undefined) return;
+  // Node reads an empty `ca` as "use the default roots", so an empty value would silently drop the
+  // trust setting.
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new Error('@paigasus/sdk: TransportOptions.caCertPem must be a string of PEM certificates that is not empty or blank. Leave it out to trust the default roots.');
+  }
+  // URL lower-cases the scheme, so `HTTP:` does not pass.
+  if (new URL(baseUrl).protocol === 'http:') {
+    throw new Error('@paigasus/sdk: TransportOptions.caCertPem has no effect on an http: base URL. Use an https: address, or leave caCertPem out.');
+  }
 }
 
 function serialize(value: unknown): string {
@@ -221,9 +255,10 @@ export function getTransport(options: TransportOptions): Transport {
 
   // The session manager is held so disposeTransports() can close the connection. Without a handle
   // there is no way to close an HTTP/2 session, and an open session keeps the Node process alive.
-  const sessionManager = new Http2SessionManager(options.baseUrl);
+  const { baseUrl, caCertPem } = options;
+  const sessionManager = caCertPem === undefined ? new Http2SessionManager(baseUrl) : new Http2SessionManager(baseUrl, undefined, { ca: caCertPem });
   const transport = createGrpcTransport({
-    baseUrl: options.baseUrl,
+    baseUrl,
     sessionManager,
     defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
     interceptors: [authInterceptor],
