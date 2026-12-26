@@ -131,6 +131,8 @@ impl ReloadingCertificate {
         let cfg = self.cfg.clone();
         // The load reads files, so it does not run on a worker thread. A panic in it comes back
         // as a `JoinError`.
+        // The load has no time limit. A read that hangs stops the reloads and counts no failure.
+        // The alert `IamGrpcCertificateExpiringSoon` covers that case.
         let loaded = match tokio::task::spawn_blocking(move || load(&cfg)).await {
             Ok(Ok(loaded)) => loaded,
             Ok(Err(e)) => return self.kept(&e),
@@ -417,9 +419,16 @@ mod tests {
 
         let (shutdown, rx) = watch::channel(());
         let task = tokio::spawn(cert.run(Duration::from_millis(10), rx));
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut failures = 0;
+            while failures < 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                failures += new_failures(&snapshotter);
+            }
+        })
+        .await
+        .expect("run must try again after a failure");
         assert!(!task.is_finished());
-        assert!(new_failures(&snapshotter) >= 2);
 
         shutdown.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(5), task).await.expect("run must end on shutdown").unwrap();

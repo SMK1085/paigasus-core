@@ -1010,6 +1010,17 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning, job: iam, instance: "a:8080" }
             exp_annotations: { summary: "IAM cannot reload its gRPC certificate", description: "A reload of the IAM gRPC certificate kept the old certificate again and again for 15 minutes on iam/a:8080. New connections get the old certificate until it expires. The error log line names the file and the cause. See RUNBOOK-observability section 4, IamGrpcCertificateReloadFailing." }
+      # A window of 20m, not 3m, would let the one failure of `b` fire from 20m to 24m.
+      - eval_time: 21m
+        alertname: IamGrpcCertificateReloadFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: iam, instance: "a:8080" }
+            exp_annotations: { summary: "IAM cannot reload its gRPC certificate", description: "A reload of the IAM gRPC certificate kept the old certificate again and again for 15 minutes on iam/a:8080. New connections get the old certificate until it expires. The error log line names the file and the cause. See RUNBOOK-observability section 4, IamGrpcCertificateReloadFailing." }
+      - eval_time: 24m
+        alertname: IamGrpcCertificateReloadFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: iam, instance: "a:8080" }
+            exp_annotations: { summary: "IAM cannot reload its gRPC certificate", description: "A reload of the IAM gRPC certificate kept the old certificate again and again for 15 minutes on iam/a:8080. New connections get the old certificate until it expires. The error log line names the file and the cause. See RUNBOOK-observability section 4, IamGrpcCertificateReloadFailing." }
       - eval_time: 30m
         alertname: IamGrpcCertificateReloadFailing
         exp_alerts:
