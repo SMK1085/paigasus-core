@@ -10,6 +10,7 @@
 import 'server-only';
 import { z } from 'zod';
 import { authEnvShape } from '@paigasus/auth/server';
+import { iamGrpcCaShape } from '@paigasus/console-core';
 import { discoveryEnvShape } from '@paigasus/discovery/server';
 import { defineRuntimeConfig } from '@paigasus/next-config/runtime';
 
@@ -51,6 +52,8 @@ export const { getRuntimeConfig, getPublicConfig } = defineRuntimeConfig({
   ...discoveryEnvShape,
   PAIGASUS_SERVICES: servicesWithIam,
   PAIGASUS_IAM_GRPC_URL: iamGrpcUrl,
+  // The CA file of the IAM gRPC connection (SMA-972). Optional: unset trusts the default roots.
+  ...iamGrpcCaShape,
 });
 
 export type ConsoleConfig = ReturnType<typeof getRuntimeConfig>;

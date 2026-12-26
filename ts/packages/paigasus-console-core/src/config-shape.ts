@@ -6,7 +6,8 @@ import 'server-only';
  * ConsoleConfig, so both zones satisfy it without the package knowing either app exists.
  *
  * MEASURED against the two call sites that actually read it (SMA-512 PR 2, task 4, controller
- * ruling C): `iam-clients.ts`'s `iamClientsForToken()` reads `PAIGASUS_IAM_GRPC_URL`;
+ * ruling C): `iam-clients.ts`'s `iamClientsForToken()` reads `PAIGASUS_IAM_GRPC_URL` and
+ * `PAIGASUS_IAM_GRPC_CA_PATH`;
  * `discovery.ts`'s `descriptorCacheFor()` reads the three `PAIGASUS_SESSION_*` keys, and
  * `createAppDiscovery()` reads `PAIGASUS_SERVICES` directly plus, through
  * `@paigasus/discovery/server`'s `timingsFromEnv()`, the six `PAIGASUS_DISCOVERY_*_MS` keys. A
@@ -23,6 +24,8 @@ import 'server-only';
  */
 export type ConsoleCoreConfig = {
   readonly PAIGASUS_IAM_GRPC_URL: string;
+  /** The CA of the IAM gRPC connection, read by `iam-ca.ts`. Unset: the default roots. */
+  readonly PAIGASUS_IAM_GRPC_CA_PATH?: { readonly path: string; readonly pem: string } | undefined;
   readonly PAIGASUS_SESSION_STORE: 'redis' | 'memory';
   readonly PAIGASUS_SESSION_REDIS_URL?: string | undefined;
   readonly PAIGASUS_SESSION_REDIS_TIMEOUT_MS: number;

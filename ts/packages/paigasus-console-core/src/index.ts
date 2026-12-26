@@ -15,6 +15,7 @@ export { resultUnknown } from './result-unknown';
 export { MAX_BULK_REPLAY_ROWS, NAME_MAX_CODE_POINTS, formFields, formValues, invalidFormInput, nameField, prnField, toActionResult, type ActionResult, type FormAction } from './form';
 export { FORBIDDEN_VIEW_CORRELATION, requestCorrelationId, requestPath } from './correlation';
 export { createIamClients, type IamClients } from './iam-clients';
+export { iamGrpcCaShape } from './iam-ca';
 export { createPrincipalResolver } from './principal-resolver';
 export { createConsoleRuntime, type ConsoleRuntime } from './runtime';
 

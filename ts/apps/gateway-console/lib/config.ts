@@ -10,6 +10,7 @@
 import 'server-only';
 import { z } from 'zod';
 import { authEnvShape } from '@paigasus/auth/server';
+import { iamGrpcCaShape } from '@paigasus/console-core';
 import { discoveryEnvShape } from '@paigasus/discovery/server';
 import { defineRuntimeConfig } from '@paigasus/next-config/runtime';
 
@@ -68,6 +69,8 @@ export const { getRuntimeConfig, getPublicConfig } = defineRuntimeConfig({
   ...discoveryEnvShape,
   PAIGASUS_SERVICES: servicesWithIamAndGateway,
   PAIGASUS_IAM_GRPC_URL: grpcUrl,
+  // The CA file of the IAM gRPC connection (SMA-972). Optional: unset trusts the default roots.
+  ...iamGrpcCaShape,
   // The agent host's gRPC address (SMA-795). Optional: a deployment with no agent host leaves it
   // unset, and the approval page then says approvals are not available.
   PAIGASUS_AGENTS_GRPC_URL: grpcUrl.optional(),

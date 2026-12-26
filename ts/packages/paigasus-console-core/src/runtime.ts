@@ -46,12 +46,15 @@ export type ConsoleRuntime = {
 
 export function createConsoleRuntime(deps: { config: () => ConsoleCoreConfig; authRuntime: () => Promise<AuthRuntime>; logger: ConsoleLogger }): ConsoleRuntime {
   /**
-   * The clients for a token the caller already holds, over the app's configured IAM gRPC address.
+   * The clients for a token the caller already holds, over the app's configured IAM gRPC address and CA.
    * No session lookup — used by `iamClients`/`iamClientsForAction` below and by the login
    * callback's resolver factory (the app's `lib/auth.ts`). NOT a `cache()`: it is parameterized by
    * `token`, and every call site already runs behind its own per-request memoization.
    */
-  const iamClientsForToken = (token: string, correlationId: string | null = null): IamClients => createIamClients({ baseUrl: deps.config().PAIGASUS_IAM_GRPC_URL, token, correlationId });
+  const iamClientsForToken = (token: string, correlationId: string | null = null): IamClients => {
+    const { PAIGASUS_IAM_GRPC_URL: baseUrl, PAIGASUS_IAM_GRPC_CA_PATH: ca } = deps.config();
+    return createIamClients({ baseUrl, token, correlationId, ...(ca === undefined ? {} : { caCertPem: ca.pem }) });
+  };
 
   /** The session for this request. Redirects to login when there is none. PAGE RENDERS ONLY. */
   const currentSession: () => Promise<ResolvedSession> = cache(async () => requireSession(await deps.authRuntime()));

@@ -132,7 +132,26 @@ The server reads these variables at the first request. If one value is not valid
 | Auth       | The `authEnvShape` keys (`ts/packages/paigasus-auth/README.md`). `PAIGASUS_SESSION_STORE=redis` is mandatory when `PAIGASUS_ZONES` names more than one zone.          |
 | Discovery  | `PAIGASUS_SERVICES` (JSON, the HTTP addresses). The entries `iam` and `agents` are required. The entry `gateway` is optional. `PAIGASUS_DISCOVERY_*_MS` are optional. |
 | IAM        | `PAIGASUS_IAM_GRPC_URL`: the gRPC address of IAM. It is an absolute `http:` or `https:` URL with no credentials, no query and no fragment.                            |
+| IAM CA     | Optional `PAIGASUS_IAM_GRPC_CA_PATH`: an absolute path to a PEM file with the CA of IAM's gRPC certificate. Read the section below.                                   |
 | Agent host | `PAIGASUS_AGENTS_GRPC_URL`: the gRPC address of the agent host. The same rules apply. It is required.                                                                 |
+
+### `PAIGASUS_IAM_GRPC_CA_PATH`
+
+Set it when IAM serves gRPC over TLS with a certificate of a private CA. The value is an absolute path to a PEM file with one or more certificates.
+
+- The CA **replaces** the default trust for the IAM connection. It applies to no other connection.
+- With no variable, the console trusts the system roots and `NODE_EXTRA_CA_CERTS`.
+- Use it only with an `https:` value of `PAIGASUS_IAM_GRPC_URL`. With an `http:` value, the config parse succeeds, but each IAM call fails.
+- The empty value is not permitted. To trust the default roots, do not set the variable.
+- The console reads the file at the config parse and keeps the text. Restart the console after a change of the CA.
+
+The log names only the variable when the parse fails. The possible causes are:
+
+- The value is empty or is not an absolute path.
+- The file does not exist or cannot be read.
+- The file holds no certificate, or it holds a certificate that cannot be read.
+- A certificate block does not start at the start of a line.
+- The file holds a private key.
 
 The app needs a real OIDC provider, an IAM and an agent host. For local work, the dev stack
 (`pnpm --dir ts dev:stack`, Docker required) starts fakes of all three and serves this zone at

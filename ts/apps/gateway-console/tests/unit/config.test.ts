@@ -3,6 +3,7 @@
 // lib/config.ts (spec § 4.1, § 9.2). defineRuntimeConfig memoizes a SUCCESSFUL parse for the life
 // of the module, so each case imports a fresh copy after vi.resetModules().
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { testTls } from '@paigasus/console-core/testing';
 import { stubConsoleEnv } from '../support/env';
 
 async function load(overrides: Record<string, string | undefined>) {
@@ -118,5 +119,26 @@ describe('getRuntimeConfig', () => {
   it('projects only the zone and the zone map into the public config', async () => {
     const { getPublicConfig } = await load({});
     expect(getPublicConfig()).toEqual({ zone: 'gateway', zones: { gateway: '/gateway' } });
+  });
+});
+
+describe('PAIGASUS_IAM_GRPC_CA_PATH', () => {
+  it('parses an unset variable to undefined', async () => {
+    const { getRuntimeConfig } = await load({ PAIGASUS_IAM_GRPC_CA_PATH: undefined });
+    expect(getRuntimeConfig().PAIGASUS_IAM_GRPC_CA_PATH).toBeUndefined();
+  });
+
+  it('reads the CA file into the config', async () => {
+    const { certPath, cert } = testTls();
+    const { getRuntimeConfig } = await load({ PAIGASUS_IAM_GRPC_URL: 'https://iam.internal:9090', PAIGASUS_IAM_GRPC_CA_PATH: certPath });
+    expect(getRuntimeConfig().PAIGASUS_IAM_GRPC_CA_PATH).toStrictEqual({ path: certPath, pem: cert });
+  });
+
+  it.each([
+    ['the empty value', ''],
+    ['a file that does not exist', '/no/such/iam-ca.pem'],
+  ])('fails the parse for %s, and names the variable', async (_label, value) => {
+    const { getRuntimeConfig } = await load({ PAIGASUS_IAM_GRPC_CA_PATH: value });
+    expect(() => getRuntimeConfig()).toThrow(/PAIGASUS_IAM_GRPC_CA_PATH/);
   });
 });
