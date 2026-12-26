@@ -232,8 +232,8 @@ call. Tell the admins of each key to make models or to ask for a grant.
   remove [[models]] from agent-host.toml`.
 - The agent host needs `[gateway]` and `[iam]`. It reads the models of its gateway key from IAM at
   boot, and then every 30 s.
-- An agent can use a model with the provider `anthropic`, `openai` or `openai_compatible`. It cannot
-  use a model that supports only the Responses API (section 13).
+- An agent can use a model with the provider `anthropic`, `openai` or `openai_compatible`. For a
+  model with `api_support` `responses`, the gateway needs `[responses] enabled = true` (section 13).
 
 ### 4.4 Boot and DNS
 
@@ -494,7 +494,7 @@ client was refused` with the org, the credential id, the provider and the reason
 
 | Code | gRPC / HTTP | Cause | Action |
 |---|---|---|---|
-| `model-api-unsupported` | InvalidArgument / 400 | `CreateAgent` or `UpdateAgent` names a model that supports only the Responses API. Agents use Chat Completions. The metadata names the `model` and its `api_support`. | Use another model, or set `api_support` to `chat_completions` or `both`. |
+| `model-api-unsupported` | InvalidArgument / 400 | Only an agent host before SMA-1033 sends this code. `CreateAgent` or `UpdateAgent` names a model that supports only the Responses API. The metadata names the `model` and its `api_support`. | Upgrade the agent host, and set `[responses] enabled = true` in the gateway (section 13). |
 | `model-provider-unsupported` | InvalidArgument / 400 | The host does not support the provider of the model. It supports `anthropic`, `openai` and `openai_compatible`. The code stays for a later provider. | Use a model of a supported provider. |
 | `model-registry-unavailable` | Unavailable / 503 | The agent host cannot read its models from IAM. | Check IAM and the `[gateway]` key of the agent host. |
 
@@ -791,7 +791,8 @@ these tasks.
 
 The supported API of a model (`api_support`) needs these versions, in this deploy order: IAM `0.10.0`,
 the gateway `0.8.0`, the gateway console `0.7.0`. Agents need the agent host `0.9.0` to use an
-OpenAI-family model.
+OpenAI-family model. For a model with `api_support` `responses`, they need an agent host with
+SMA-1033.
 
 ### 12.1 The pages
 
@@ -851,7 +852,8 @@ restore right of that level still sees the list of keys.
 
 Obey these rules:
 
-- A call uses the model name. Agents cannot use a model that supports only the Responses API.
+- A call uses the model name. Agents on a model that supports only the Responses API need the
+  Responses route of the gateway (section 13).
 - **A grant to a team does not include the projects of that team.** Give each project its own
   grant.
 - A team or a project gets no organization model without a grant.
@@ -912,6 +914,8 @@ The console cannot do these tasks:
 - Set the operator base URLs and the extra CA bundle of `[upstream.*]`.
 - Set `[messages] enabled = true`. The gateway needs it for Anthropic keys and for agents on
   `anthropic` models.
+- Set `[responses] enabled = true`. The gateway needs it for agents on models with `api_support`
+  `responses`.
 - Change the limits of section 7.1, for example `models.max_models`.
 
 An administrator gives the roles of section 12.2 in IAM, not on the Models tab. A person also needs
@@ -922,36 +926,60 @@ An administrator gives the roles of section 12.2 in IAM, not on the Models tab. 
 ## 13. Agents on OpenAI-family models
 
 The agent host calls an `anthropic` model on `/v1/messages`. It calls an `openai` or
-`openai_compatible` model on `/v1/chat/completions`. Only agents on `anthropic` models need
-`[messages] enabled = true`. The `prompt_cache` setting of an agent has no effect on an
-OpenAI-family model. OpenAI caches a long prefix automatically.
+`openai_compatible` model on one of two routes:
+
+| `api_support` of the model | Route |
+|---|---|
+| `responses` | `/v1/responses` |
+| `chat_completions`, `both` or no stored value | `/v1/chat/completions` |
+
+A model with no stored value reads as `both`. So an administrator must set `RESPONSES` on a model
+that needs the Responses API for tool calls, for example `gpt-6-luna`.
+
+Only agents on `anthropic` models need `[messages] enabled = true`. Only agents on `responses`
+models need `[responses] enabled = true`. The `prompt_cache` setting of an agent has no effect on
+an OpenAI-family model. OpenAI caches a long prefix automatically.
 
 ### 13.1 The `api_support` setting
 
-- Agents use only Chat Completions. A model set to `RESPONSES` cannot serve an agent.
 - Set `CHAT_COMPLETIONS` for a vendor with no Responses API. API clients then get a clear 400.
 - Set `RESPONSES` for a model that needs Responses for tool calls (for example GPT-6).
+- Before you set `RESPONSES` on a model that agents use, set `[responses] enabled = true` in the
+  gateway. The default is `false`, and the gateway then answers 404 on `/v1/responses`.
+- `RESPONSES` applies to all callers. API clients of this model on `/v1/chat/completions` then get
+  400 `model-api-unsupported`. If a model has such clients, use a second model name (section 13.5).
+- `RESPONSES` does not stop the agents on a model. To stop them, see section 13.2.
+- An `openai_compatible` vendor can refuse the `store` or `include` field. Agents cannot use such a
+  model on `/v1/responses`. Set `CHAT_COMPLETIONS` or `BOTH` for it. No setting changes these fields.
 - A compatible vendor must return usage on a stream. Without usage, compaction cannot trigger.
 - `PutModel` keeps the stored `api_support` when the field is absent.
+
+**The route is off.** The gateway answers 404. The run ends as a host fault of that model. After
+`worker.host_fault_pause_after` such faults in a row (default 3), only the runs of that model pause
+(`agent_host_worker_models_paused`).
+
+**A change of `api_support`.** The agent host reads the models every 30 s. In this time, a run can
+still use the old route. The gateway can then answer 400 `model-api-unsupported`, and the run fails
+as `deterministic`.
 
 ### 13.2 Stop the agents on one model
 
 There is no kill switch for agents. Do one of these:
 
 - Move the agents to another model (`UpdateAgent`).
-- For an OpenAI-family model, set `api_support` to `RESPONSES`. The events of these agents then
-  wait. API clients on `/v1/chat/completions` then get 400 `model-api-unsupported`. API clients on
-  `/v1/responses` continue to work. That route needs `[responses] enabled = true`.
+- Disable the model. API clients of the model then get 404 `model-not-configured`. The events of
+  the agents wait.
 
-  **With the default gateway config, this step also stops all API clients of the model.** The
-  default is `[responses] enabled = false`, so the gateway has no `/v1/responses` route.
+> **Warning.** An agent host before SMA-1033 did not serve a model with `api_support` `RESPONSES`.
+> An agent host with SMA-1033 serves it. If you used `RESPONSES` to stop agents, they start after
+> the upgrade. Before the upgrade, stop them with one of the two methods above.
 
-The agent host reads the models every 30 s. In this time, a run can still call the model. The
-gateway can then answer 400 `model-api-unsupported`, and the run fails as `deterministic`. The inbox
-alerts do not count the waiting events. See `AgentHostInboxOldestPendingAge` in
+The agent host reads the models every 30 s. In this time, a run can still call a disabled model.
+The gateway then answers 404, and the run ends as a host fault of that model. The inbox alerts do
+not count the waiting events. See `AgentHostInboxOldestPendingAge` in
 `docs/ops/RUNBOOK-agent-host.md`.
 
-This setting is not the same as a pause after host faults. A gateway 403 or 404, or a quota
+A disabled model is not the same as a pause after host faults. A gateway 403 or 404, or a quota
 refusal (429 `insufficient_quota` or `billing_error`), pauses only the runs of that model
 (`agent_host_worker_models_paused`).
 
@@ -961,10 +989,13 @@ The thread continues. A tool-call id of one vendor (for example `toolu_…`) goe
 other vendor. A vendor that needs a fixed id format (for example Mistral models on vLLM) can refuse
 it.
 
+The reasoning items of a `responses` model (section 13.6) go back only to the same provider name
+and model name. A call to another model, to Chat Completions or to Anthropic does not send them.
+
 ### 13.4 `strict` tool schemas
 
-The agent host sends `strict: true` for every tool on `/v1/chat/completions`. OpenAI applies it.
-The notes below come from the documentation of each vendor, read on 2026-12-24. **They are not
+The agent host sends `strict: true` for every tool on `/v1/chat/completions` and on
+`/v1/responses`. OpenAI applies it. The table applies to both routes. The notes below come from the documentation of each vendor, read on 2026-12-24. **They are not
 measured.** Test one tool call on your server before you give the model to an agent.
 
 | Server | What its documentation says | Measured |
@@ -972,4 +1003,66 @@ measured.** Test one tool call on your server before you give the model to an ag
 | vLLM | It supports `strict` on Chat Completions. With `tool_choice` `auto`, a tool with `strict: true` gets its argument schema enforced when the selected tool parser supports structural tags. The server needs `--enable-auto-tool-choice` and `--tool-call-parser`. `VLLM_ENFORCE_STRICT_TOOL_CALLING=false` turns off this enforcement. The `hf` parser **rejects** a request with strict tools, so an agent cannot use a server with that parser. Source: <https://docs.vllm.ai/en/latest/features/tool_calling/> | not measured |
 | Ollama | The OpenAI compatibility page lists `tools` as supported. It says nothing about `strict`. Source: <https://docs.ollama.com/api/openai-compatibility> | not measured |
 | llama.cpp | `llama-server` supports OpenAI-style function calling with `--jinja`. Its function calling page and server README say nothing about `strict` on a tool. Sources: <https://github.com/ggml-org/llama.cpp/blob/master/docs/function-calling.md> and <https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md> | not measured |
+
+### 13.5 Set up a GPT-6 model for agents
+
+1. Set `[responses] enabled = true` in the gateway, and restart it.
+2. If API clients call this model on `/v1/chat/completions`, make a second model name with the same
+   vendor model. Give the new name the same grants. Use the new name in steps 3 and 5.
+3. Set `api_support` to `RESPONSES` on the name for the agents.
+4. Wait 30 seconds.
+5. Make the agent.
+
+**The read timeout.** `gateway.read_timeout_ms` of the agent host limits the time between two pieces
+of data of an answer. The default is 60000, and the maximum is 600000. A reasoning model can send no
+data while it thinks. If the limit ends before the first output, the host tries the call up to 3
+times in the run. The run then ends with a host fault. This fault is host-wide, so repeated faults
+pause the whole worker pool.
+
+- For a model that thinks for a long time, raise `gateway.read_timeout_ms`.
+- `run.timeout_secs` must stay larger than all attempts together. The rule is
+  `3 x (gateway.connect_timeout_ms + gateway.read_timeout_ms) + 2 x 5000 ms < run.timeout_secs x 1000`.
+  If a value breaks it, the host does not start, and the error names the three keys.
+- With the default `connect_timeout_ms` (5000) and `run.timeout_secs` (300), the largest
+  `read_timeout_ms` is 91666. For a larger value, raise `run.timeout_secs` too (maximum 3600).
+- The gateway has its own limit for the time between two chunks of a stream,
+  `stream_idle_timeout_secs` (default 300). For a host value above this limit, raise it too.
+
+### 13.6 Reasoning items on the Responses route
+
+The agent host sends `store: false` in each Responses request. So the vendor stores no response.
+The host keeps the encrypted reasoning items in its session history, and sends them back to the
+same model.
+
+**Removed items.** OpenAI removes reasoning items that do not fit, for example items of another
+model family. The agent host then writes this line at `info` level:
+`the provider removed input items`. It has the fields `removed_items` (the count) and `model`.
+
+**A limit with memory text.** A run sends the memory text with the events, but the stored history
+does not keep the memory text. So the next run sends a changed history. A run that resumes after an
+approval does the same. From GPT-6.2, OpenAI then removes the reasoning from before that point.
+Inside one run, the history does not change.
+
+**A refused item.** The provider can send a request one more time with no reasoning items. It does
+this after a 400 `invalid_encrypted_content`. It also does this after a 400, 404 or 422 when a
+reasoning item has no encrypted content. It writes this line at `warn` level:
+`possibly refused reasoning item, sending the request again without reasoning`. If the second request
+fails, that error counts.
+
+**A new vendor behind a name.** If you change the vendor model behind a model name, use a new model
+name. The agent host cannot see this change, so it sends the old reasoning items to the new model.
+A vendor that refuses them with another 400 stops that thread until its time to live ends
+(`claim.thread_ttl_secs`).
+
+### 13.7 Upgrade and rollback
+
+Deploy in this order:
+
+1. The gateway, with `[responses] enabled = true`.
+2. The agent host.
+3. The consoles.
+
+Read the warning in section 13.2 before you upgrade the agent host. An agent host before SMA-1033
+can read a history with reasoning items. It does not serve `responses` models, so the events of
+those agents wait after a rollback.
 
