@@ -1,6 +1,6 @@
 # SMA-1033: agents on the OpenAI Responses API
 
-Status: draft 2, after the spec challenge. Linear: SMA-1033. Helikon prerequisites: SMA-983, SMA-980. Follows SMA-996, spec
+Status: approved by Sven on 2026-12-26 (gate 1). Linear: SMA-1033. Helikon prerequisites: SMA-983, SMA-980. Follows SMA-996, spec
 `2026-12-23-sma-996-agent-host-openai-adapter-design.md` (named "the SMA-996 spec" below).
 
 ## 1. Intent
