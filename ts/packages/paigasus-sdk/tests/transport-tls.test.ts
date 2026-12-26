@@ -74,8 +74,13 @@ afterEach(() => {
 afterAll(async () => {
   disposeTransports();
   for (const session of sessions) session.destroy();
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  rmSync(dir, { recursive: true, force: true });
+  // `server` is unset when beforeAll failed early. The directory holds private keys, so it is
+  // removed in each case.
+  try {
+    await new Promise<void>((resolve) => (server === undefined ? resolve() : server.close(() => resolve())));
+  } finally {
+    if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 function call(caCertPem?: string): Promise<unknown> {
