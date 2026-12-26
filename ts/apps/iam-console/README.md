@@ -56,9 +56,9 @@ Set it when IAM serves gRPC over TLS with a certificate of a private CA. The val
 - With no variable, the console trusts the system roots and `NODE_EXTRA_CA_CERTS`.
 - Use it only with an `https:` value of `PAIGASUS_IAM_GRPC_URL`. With an `http:` value, the config parse succeeds, but each IAM call fails.
 - The empty value is not permitted. To trust the default roots, do not set the variable.
-- The console reads the file at the config parse and keeps the text. Restart the console after a change of the CA.
+- The console reads the file at the config parse and keeps the certificates. Restart the console after a change of the CA.
 
-The log names only the variable when the parse fails. The possible causes are:
+When the parse fails, the console is not ready, and the readiness probe logs only `readiness.runtime_failed`. Call `/iam/healthz` one time: it answers 500, and the log then names the variable, but not the cause. The possible causes are:
 
 - The value is empty or is not an absolute path.
 - The file does not exist or cannot be read.

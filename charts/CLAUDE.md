@@ -70,3 +70,11 @@ Operator detail is in `docs/ops/RUNBOOK-chart.md`; developer detail in `charts/p
 - **The agent-host refusals live in `templates/_agent-host.tpl`.** Read `agentHost` only through
   `paigasus.agentHostInto`. `configToml` is raw TOML text. Never run it through `toToml`: it writes
   `4096` as `4096.0`, and the agent host then refuses the number.
+- **A new pod that calls the gRPC port of IAM needs four things (SMA-972).** Take the scheme from
+  `paigasus.iamGrpcScheme`. Mount the CA through `paigasus.iamGrpcCaVolume` when
+  `paigasus.iamGrpcCaMounted` is set. Tell the process the path. Add `checksum/iam-grpc-ca`.
+  `tests/ca-bundle.sh` names its clients in a list, so no gate finds a new pod without them. Never name
+  `tls.key` in a client pod.
+- **Read `zones.iam.backend.grpcTls` only through the helpers of `templates/_iam-grpc-tls.tpl`.** A nil at
+  any level must give the plain-text render. `get` gives "" for an absent key, so ask `hasKey` when
+  absent and empty must differ. Only `paigasus.validateIamGrpcTls` reads the raw values.

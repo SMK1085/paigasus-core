@@ -1288,20 +1288,42 @@ The worker is the part of the agent host that runs the agents (`[worker] enabled
   issue (SMA-924). So these four cannot fire today. The tenth alert,
   `AgentHostSandboxUnavailable`, needs no worker. It can fire with the worker off, when
   `[sandbox]` is set and the boot probe fails.
-- With the worker on, you need four things outside the chart.
+- With the worker on, you need four more things. The chart does not make them for you.
   - The agent host's own Postgres database.
   - NATS with the agent-host identities.
-  - An IAM gRPC endpoint over TLS.
+  - An IAM gRPC endpoint over TLS. The IAM of the same chart can be this endpoint (see below).
   - A gateway over `https`.
 
-The chart's own IAM backend has a plain-text gRPC listener. The agent host accepts plain text only
-for a loopback host. So the worker cannot use the IAM backend of the same chart today. A TLS gRPC
-listener for that backend is a follow-up (the parent spec, section 9).
+The gRPC port of the chart's own IAM is plain text by default. The agent host accepts plain text only
+for a loopback host. So turn on TLS for that port (`zones.iam.backend.grpcTls`, SMA-972). The steps, the
+needed versions and the rollback are in `docs/ops/RUNBOOK-chart.md` section 13. Then set `[iam]` in
+`configToml`:
+
+```toml
+[iam]
+grpc_addr = "https://<IAM Service name>:9090"
+tls = { mode = "tls", ca_cert_path = "/etc/paigasus/iam-grpc-ca/ca.crt" }
+```
+
+- The IAM Service name is normally `<release>-paigasus-iam-backend`. Section 13 of the chart runbook
+  shows how to read it.
+- The chart mounts the CA of `grpcTls.caBundle` at this path. The file name is the value of
+  `caBundle.key`. This CA replaces the system roots for the connection to IAM.
+- The agent host reads the CA once, at start. After a change of the CA, change
+  `grpcTls.caBundle.version`. The pod then restarts.
+- The chart refuses an `[iam]` section that cannot work with its own IAM (refusal R11 in
+  `charts/paigasus/README.md`).
+- The agent host connects at its first call to IAM. So a Ready pod does not prove that the address and
+  the CA are correct. A wrong CA shows as `iam-unavailable` on each request.
+
+This applies to `[iam]` also when the worker is off, for example for the agents console.
 
 ### The agents console
 
 The agents console (`zones.agents`, SMA-799) reads agents, inboxes, events, runs and approvals from
-this host. The steps to turn it on are in `docs/ops/RUNBOOK-chart.md` section 12. The console uses
+this host. The steps to turn it on are in `docs/ops/RUNBOOK-chart.md` section 12. The host asks IAM for
+each call of the console, so it needs a working `[iam]` section (see "What the worker needs"). It can use
+the IAM of the same chart when `zones.iam.backend.grpcTls` is on. The console uses
 two addresses of the agent-host Service:
 
 - HTTP, port 8086: `GET /v1/service-info`. Every console calls it to find the state of the host.
@@ -1348,7 +1370,8 @@ another answer as follows:
 - 404: `configToml` has no `[iam]` section. The route is then off.
 - 401: the host refuses the token.
 
-A capability shows only that the host has the listener and the config. It does not show that the
+A capability shows only that the host has the listener and the config. It does not show that the host
+can reach IAM: open an organization in the agents console to prove that. It does not show that the
 Service sends the gRPC port to the pod, or that a user may read an inbox. IAM decides that for each
 call.
 

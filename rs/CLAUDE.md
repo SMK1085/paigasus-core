@@ -109,24 +109,35 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
 - The gateway also has Docker-backed suites now (SMA-677). It has a `docker_preflight` canary.
   It has two Redis test binaries in the nextest `docker-containers` group. Its Moon task
   `paigasus-gateway-rs:test` runs on the `heavy-integration` mutex.
-- This repo now has **twelve** CA-bundle config knobs and they do NOT share semantics. `authn.extra_ca_bundle_path`,
-  `upstream.openai.extra_ca_bundle_path` (SMA-558; since SMA-986 it also serves the `openai_compatible` model credentials), `upstream.anthropic.extra_ca_bundle_path` (SMA-750), `memory.s3.extra_ca_bundle_path` (SMA-829)
-  and the agent host's `outbox.webhook.extra_ca_bundle_path` **ADD** to the trust store — reqwest 0.13 (SMA-809)
-  verifies through `rustls-platform-verifier`: `add_root_certificate` calls are ADDED to the OS store, there is
-  no compiled-in webpki floor, and on Linux an empty system store with no extra bundle is a client BUILD error.
-  The workspace uses reqwest's `rustls` feature. reqwest falls back to `aws_lc_rs::default_provider()`, so no code
-  installs a provider (SMA-912, ADR-0029). `outbox.publisher.root_ca_bundle`, the gateway's
-  `iam.tls.ca_cert_path`, `nats.ca_file` and the agent host's `gateway.ca_file` (SMA-851) **REPLACE** it. The `extra_` prefix is the marker — a thirteenth knob must pick a side
-  and say which in its doc. Anything in an added bundle becomes an **unconstrained** anchor (no `cA` check),
+- This repo has **twenty** CA-bundle config knobs and they do NOT share semantics (counted from the config
+  structs, SMA-972). A twenty-first knob must pick a side and say which in its doc. In Rust the `extra_`
+  prefix is the marker for ADDS.
+  - **Ten ADD to the trust store.** IAM: `authn.extra_ca_bundle_path`. Gateway:
+    `upstream.openai.extra_ca_bundle_path` (SMA-558; since SMA-986 it also serves the `openai_compatible` model
+    credentials), `upstream.anthropic.extra_ca_bundle_path` (SMA-750), `mcp.extra_ca_bundle_path` (SMA-756),
+    `tool_policy.detectors.webhook[].extra_ca_bundle_path` and `tool_policy.detectors.judge.extra_ca_bundle_path`.
+    Agent host: `memory.s3.extra_ca_bundle_path` (SMA-829), `outbox.webhook.extra_ca_bundle_path`,
+    `outbox.smtp.extra_ca_bundle_path` (SMA-792) and `telemetry.traces.exporters[].extra_ca_bundle_path` (SMA-798,
+    the OTLP client in `paigasus-telemetry`).
+  - **Ten REPLACE it.** IAM: `outbox.publisher.root_ca_bundle`. Gateway: `iam.tls.ca_cert_path`,
+    `iam_events.nats.ca_file` (old name `tool_policy.nats.ca_file`), `decision_log.nats.ca_file` and
+    `decision_log.export.ca_file`. Agent host: `iam.tls.ca_cert_path`, `gateway.ca_file` (SMA-851),
+    `nats.ca_file` and `permissions.decisions.ca_file`. The consoles: the variable `PAIGASUS_IAM_GRPC_CA_PATH`
+    (SMA-972), for the connection to IAM only. `NODE_EXTRA_CA_CERTS` of the consoles belongs to Node and ADDS.
+
+  reqwest 0.13 (SMA-809) verifies through `rustls-platform-verifier`: `add_root_certificate` calls are ADDED to
+  the OS store, there is no compiled-in webpki floor, and on Linux an empty system store with no extra bundle is
+  a client BUILD error. The workspace uses reqwest's `rustls` feature. reqwest falls back to
+  `aws_lc_rs::default_provider()`, so no code installs a provider (SMA-912, ADR-0029). The SMTP client is the
+  exception: it is `lettre` with `rustls` and the `aws-lc-rs` provider, and its root store is the built-in webpki
+  set, not the OS store, because this `lettre` version has no platform-verifier feature.
+  Anything in an added bundle becomes an **unconstrained** anchor (no `cA` check),
   so it must contain roots only; a self-signed LEAF works too (put its own cert in the bundle) since rustls
   applies no `cA` check to a trust anchor.
-  The tenth knob is the agent host's `outbox.smtp.extra_ca_bundle_path` (SMA-792). It **ADDS** to the roots of
-  the SMTP client. That client is `lettre` with `rustls` and the `aws-lc-rs` provider, and its root store is
-  the built-in webpki set, not the OS store: this `lettre` version has no platform-verifier feature.
-  The eleventh knob is `telemetry.traces.exporters[].extra_ca_bundle_path` of the agent host (SMA-798).
-  It **ADDS** to the trust store of the OTLP client in `paigasus-telemetry`, like the other `extra_` knobs.
-  The twelfth knob is the gateway's `mcp.extra_ca_bundle_path` (SMA-756). It **ADDS** to the trust store of the
-  MCP upstream client, like the other `extra_` knobs.
+- **Never print or chain the error of a PEM or key parse (SMA-972).** The `Display` text of the PEM error in
+  `rustls-pki-types` holds the bytes of the bad line, so a damaged key file puts key bytes into the log. Map
+  it to an own error with the path and a class, as `adapters/grpc/tls/load.rs` of IAM does. The tests there
+  cover that loader only. No gate finds a new one.
 - **Standing rule: A task is in A10's scope when its cargo subcommand COMPILES or LINKS and its
   cwd resolves inside `rs/`. The test is "does this file influence the output", not "is it
   strictly required".**
