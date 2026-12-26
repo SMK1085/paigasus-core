@@ -2,7 +2,8 @@
 
 - **Issue:** SMA-972, "IAM: serve gRPC over TLS, with support in the Helm chart"
 - **Date:** 2026-12-26
-- **Status:** draft, revised after the adversarial review. Waits for approval by Sven
+- **Status:** approved by Sven on 2026-12-26. One change after the approval: phase B and phase C (§ 9)
+- **ADR:** ADR-0033
 - **Follows:** SMA-799 (agents zone), SMA-911 (agent host in the chart), SMA-571 (bind first),
   SMA-912 / ADR-0029 (the one rustls provider)
 
@@ -364,10 +365,12 @@ also checks that the scheme of `PAIGASUS_IAM_GRPC_URL` agrees with the TLS setti
   text only when the host reports `agents.registry` and `ListAgents` succeeded, and `ListAgents` asks IAM
   for each call **[Read]**. So the text proves the TLS link. The list is empty because a release image
   has no test model **[Read]**, and an agent with a real model needs a gateway and a provider key.
-- Phase B stays as it is: only the gateway zone goes off, with TLS on. That keeps its check that a
-  changed zone map restarts the console. A new **phase C** then turns off TLS, the agents zone and the
-  agent host. Its spec logs in and loads the organizations of the IAM console. This proves the rollback,
-  and plain text keeps a cluster test.
+- Phase B turns off the gateway zone, the agents zone and the agent host, with TLS **on**. The existing
+  phase B spec wants no console switcher at all, and the switcher shows with two or more consoles
+  **[Read]**, so the agents zone must go off here too. The check that a changed zone map restarts the
+  console keeps its meaning.
+- A new **phase C** turns off only TLS. Its spec logs in and loads the organizations of the IAM console.
+  This proves the rollback alone, and plain text keeps a cluster test.
 - The step timeouts and the job timeout in `chart.yml` grow with the two images and phase C. The path
   filter for pull requests gets the IAM TLS module and the SDK transport.
 
@@ -383,8 +386,7 @@ The kind job is not a required check, so the PR must show a green run of it.
   design exists. The refusal stays. Its reason is now that the chart has no values for the settings and
   secrets of the gateway.
 - `rs/CLAUDE.md`: its list of CA settings gets the console setting, marked REPLACE.
-- A short ADR in Notion before the code: one listener, a certificate that reloads in the process, and
-  no mutual TLS.
+- ADR-0033 in Notion, written before the code.
 - `iam.toml.example`, the `.env.local.example` files, `ci/kind/README.md`, and the two alerts.
 
 ## 11. Acceptance criteria and their proof
