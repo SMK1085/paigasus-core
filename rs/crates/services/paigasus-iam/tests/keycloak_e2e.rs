@@ -396,6 +396,7 @@ fn keycloak_config(issuer: &str) -> IamConfig {
         health: paigasus_iam::config::HealthConfig::default(),
         model_credentials: paigasus_iam::config::ModelCredentialsConfig::default(),
         models: paigasus_iam::config::ModelsConfig::default(),
+        grpc_tls: None,
     }
 }
 

@@ -625,6 +625,7 @@ pub fn test_config_with(idps: &[(&MockIdp, bool)], jwks_refresh_cooldown_secs: u
         health: paigasus_iam::config::HealthConfig::default(),
         model_credentials: paigasus_iam::config::ModelCredentialsConfig::default(),
         models: paigasus_iam::config::ModelsConfig::default(),
+        grpc_tls: None,
     }
 }
 

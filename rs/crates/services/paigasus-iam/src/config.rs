@@ -39,6 +39,23 @@ pub struct IamConfig {
     /// `[models]` (SMA-986): the limits of the model registry.
     #[serde(default)]
     pub models: ModelsConfig,
+    /// `[grpc_tls]` (SMA-972): the certificate of the gRPC listener. `None` (the default): the
+    /// listener is plain text.
+    #[serde(default)]
+    pub grpc_tls: Option<GrpcTlsConfig>,
+}
+
+/// `[grpc_tls]` (SMA-972). Both keys are required and an unknown key is an error, so a wrong
+/// section stops IAM and never means plain text. This link carries raw credentials.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct GrpcTlsConfig {
+    /// PEM, the leaf first, then the intermediates. An absolute path (env
+    /// `IAM_GRPC_TLS__CERT_PATH`).
+    pub cert_path: PathBuf,
+    /// PEM: PKCS#8, PKCS#1 or SEC1, not encrypted. An absolute path (env
+    /// `IAM_GRPC_TLS__KEY_PATH`).
+    pub key_path: PathBuf,
 }
 
 /// A connection URL that may embed credentials (`postgres://user:pass@host/db`,
@@ -1471,6 +1488,7 @@ impl IamConfig {
     /// no query, fragment or user info, a window of 1 to 300 s, and quotas from 1 to the capacity.
     /// Also (SMA-937): the `[health]` rules: an interval of 1000 to 60000 ms, a timeout of 100 to
     /// 10000 ms and less than the interval, and a threshold of 1 to 100.
+    /// Also (SMA-972): both `[grpc_tls]` paths are absolute when the section is present.
     pub fn validate(&self) -> Result<(), String> {
         if self.authn.issuers.is_empty() {
             return Err("authn.issuers must contain at least one issuer".to_string());
@@ -1924,6 +1942,17 @@ impl IamConfig {
         }
         if !(1..=100).contains(&health.db_failure_threshold) {
             return Err(format!("health.db_failure_threshold must be between 1 and 100 (got {})", health.db_failure_threshold));
+        }
+
+        // --- SMA-972: `[grpc_tls]` --------------------------------------------------------------
+        if let Some(tls) = &self.grpc_tls {
+            for (key, path) in [("cert_path", &tls.cert_path), ("key_path", &tls.key_path)] {
+                if !path.is_absolute() {
+                    return Err(format!(
+                        "grpc_tls.{key} must be an absolute path (got {path:?}): a relative path depends on the working directory of IAM"
+                    ));
+                }
+            }
         }
 
         // --- SMA-986: `[model_credentials]` and `[models]` ------------------------------------
@@ -5162,5 +5191,74 @@ mod tests {
             let err = cfg.validate().expect_err("0 must be refused");
             assert!(err.contains(key), "unexpected error for {key}: {err}");
         }
+    }
+
+    // ---- SMA-972: `[grpc_tls]` -----------------------------------------------------------------
+
+    #[test]
+    fn grpc_tls_is_none_by_default() {
+        assert_eq!(load_minimal_config().grpc_tls, None);
+    }
+
+    #[test]
+    fn grpc_tls_reads_the_env_form_of_the_chart() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("IAM_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.set_env("IAM_GRPC_TLS__CERT_PATH", "/etc/paigasus/iam-grpc-tls/tls.crt");
+            jail.set_env("IAM_GRPC_TLS__KEY_PATH", "/etc/paigasus/iam-grpc-tls/tls.key");
+            jail.create_file("iam.toml", &format!("{}\n[api_keys]\npepper = \"{}\"\n", minimal_issuer_toml(), valid_pepper_b64()))?;
+            let cfg: IamConfig = IamConfig::figment().extract()?;
+            assert_eq!(
+                cfg.grpc_tls,
+                Some(GrpcTlsConfig {
+                    cert_path: PathBuf::from("/etc/paigasus/iam-grpc-tls/tls.crt"),
+                    key_path: PathBuf::from("/etc/paigasus/iam-grpc-tls/tls.key"),
+                })
+            );
+            assert!(cfg.validate().is_ok(), "{:?}", cfg.validate());
+            Ok(())
+        });
+    }
+
+    /// The extract error of the minimal config plus `extra_toml`. A wrong `[grpc_tls]` section must
+    /// stop the load, so it never means plain text in silence.
+    fn grpc_tls_extract_err(extra_toml: &str) -> String {
+        let mut error = None;
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("IAM_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.create_file("iam.toml", &format!("{}\n{extra_toml}", minimal_issuer_toml()))?;
+            error = IamConfig::figment().extract::<IamConfig>().err().map(|e| e.to_string());
+            Ok(())
+        });
+        error.expect("the config must not load")
+    }
+
+    #[test]
+    fn grpc_tls_refuses_an_empty_section() {
+        let err = grpc_tls_extract_err("[grpc_tls]\n");
+        assert!(err.contains("cert_path"), "{err}");
+    }
+
+    #[test]
+    fn grpc_tls_refuses_one_key() {
+        let err = grpc_tls_extract_err("[grpc_tls]\ncert_path = \"/tls.crt\"\n");
+        assert!(err.contains("key_path"), "{err}");
+    }
+
+    #[test]
+    fn grpc_tls_refuses_an_unknown_key() {
+        let err = grpc_tls_extract_err("[grpc_tls]\ncert_path = \"/tls.crt\"\nkey_path = \"/tls.key\"\ncert_file = \"/tls.crt\"\n");
+        assert!(err.contains("cert_file"), "{err}");
+    }
+
+    #[test]
+    fn grpc_tls_refuses_a_relative_or_empty_path() {
+        for bad in ["", "tls/tls.crt"] {
+            let err = validate_err(&format!("[grpc_tls]\ncert_path = \"{bad}\"\nkey_path = \"/tls.key\"\n"));
+            assert!(err.contains("grpc_tls.cert_path must be an absolute path"), "{err}");
+            let err = validate_err(&format!("[grpc_tls]\ncert_path = \"/tls.crt\"\nkey_path = \"{bad}\"\n"));
+            assert!(err.contains("grpc_tls.key_path must be an absolute path"), "{err}");
+        }
+        assert!(validate_result("[grpc_tls]\ncert_path = \"/tls.crt\"\nkey_path = \"/tls.key\"\n").is_ok());
     }
 }

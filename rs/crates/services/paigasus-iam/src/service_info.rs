@@ -264,6 +264,7 @@ mod tests {
             health: crate::config::HealthConfig::default(),
             model_credentials: crate::config::ModelCredentialsConfig::default(),
             models: crate::config::ModelsConfig::default(),
+            grpc_tls: None,
         }
     }
 

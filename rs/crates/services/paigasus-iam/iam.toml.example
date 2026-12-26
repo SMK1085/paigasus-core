@@ -347,6 +347,20 @@
 # max_model_grants = 1000        # default shown; the most model grants of one org.
 #                                # 1 to 100000 (env IAM_MODELS__MAX_MODEL_GRANTS).
 
+# --- TLS of the gRPC listener (SMA-972) ---
+#
+# No section (default): the gRPC listener is plain text. This link carries raw credentials.
+# With the section, both keys are required, and an unknown key or an empty section stops IAM.
+# The HTTP listener does not change.
+
+# [grpc_tls]
+# cert_path = "/etc/paigasus/iam-grpc-tls/tls.crt"
+#                                # PEM, the leaf first, then the intermediates. An absolute path.
+#                                # Env: IAM_GRPC_TLS__CERT_PATH.
+# key_path = "/etc/paigasus/iam-grpc-tls/tls.key"
+#                                # PEM: PKCS#8, PKCS#1 or SEC1, not encrypted. An absolute path.
+#                                # Env: IAM_GRPC_TLS__KEY_PATH.
+
 # --- Metrics (SMA-446 Unit 3: Prometheus `GET /metrics`) ---
 
 # [metrics]
