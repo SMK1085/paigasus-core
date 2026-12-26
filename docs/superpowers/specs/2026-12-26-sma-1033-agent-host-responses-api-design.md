@@ -11,7 +11,7 @@ function tools there, unless the request has `reasoning_effort: "none"`. Some re
 `reasoning_effort: "none"` is cancelled (SMA-1032), so this change is the only path.
 
 This change lets an agent use a model with `api_support` `RESPONSES`. The agent host calls
-`/v1/responses` of the gateway. The vendor stores no state. The agent host keeps the encrypted
+`/v1/responses` of the gateway. The vendor stores no conversation state. The agent host keeps the encrypted
 reasoning items in its own session history and sends them back.
 
 ## 2. Goals, non-goals, anti-goals

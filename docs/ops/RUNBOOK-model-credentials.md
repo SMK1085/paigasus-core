@@ -494,7 +494,7 @@ client was refused` with the org, the credential id, the provider and the reason
 
 | Code | gRPC / HTTP | Cause | Action |
 |---|---|---|---|
-| `model-api-unsupported` | InvalidArgument / 400 | Only an agent host before SMA-1033 sends this code. `CreateAgent` or `UpdateAgent` names a model that supports only the Responses API. The metadata names the `model` and its `api_support`. | Upgrade the agent host, and set `[responses] enabled = true` in the gateway (section 13). |
+| `model-api-unsupported` | InvalidArgument / 400 | Only an agent host before `0.10.0` sends this code. `CreateAgent` or `UpdateAgent` names a model that supports only the Responses API. The metadata names the `model` and its `api_support`. | Upgrade the agent host, and set `[responses] enabled = true` in the gateway (section 13). |
 | `model-provider-unsupported` | InvalidArgument / 400 | The host does not support the provider of the model. It supports `anthropic`, `openai` and `openai_compatible`. The code stays for a later provider. | Use a model of a supported provider. |
 | `model-registry-unavailable` | Unavailable / 503 | The agent host cannot read its models from IAM. | Check IAM and the `[gateway]` key of the agent host. |
 
@@ -791,8 +791,7 @@ these tasks.
 
 The supported API of a model (`api_support`) needs these versions, in this deploy order: IAM `0.10.0`,
 the gateway `0.8.0`, the gateway console `0.7.0`. Agents need the agent host `0.9.0` to use an
-OpenAI-family model. For a model with `api_support` `responses`, they need an agent host with
-SMA-1033.
+OpenAI-family model. For a model with `api_support` `responses`, they need the agent host `0.10.0`.
 
 ### 12.1 The pages
 
@@ -970,8 +969,8 @@ There is no kill switch for agents. Do one of these:
 - Disable the model. API clients of the model then get 404 `model-not-configured`. The events of
   the agents wait.
 
-> **Warning.** An agent host before SMA-1033 did not serve a model with `api_support` `RESPONSES`.
-> An agent host with SMA-1033 serves it. If you used `RESPONSES` to stop agents, they start after
+> **Warning.** An agent host before `0.10.0` did not serve a model with `api_support` `RESPONSES`.
+> The agent host `0.10.0` serves it. If you used `RESPONSES` to stop agents, they start after
 > the upgrade. Before the upgrade, stop them with one of the two methods above.
 
 The agent host reads the models every 30 s. In this time, a run can still call a disabled model.
@@ -995,8 +994,9 @@ and model name. A call to another model, to Chat Completions or to Anthropic doe
 ### 13.4 `strict` tool schemas
 
 The agent host sends `strict: true` for every tool on `/v1/chat/completions` and on
-`/v1/responses`. OpenAI applies it. The table applies to both routes. The notes below come from the documentation of each vendor, read on 2026-12-24. **They are not
-measured.** Test one tool call on your server before you give the model to an agent.
+`/v1/responses`. OpenAI applies it. The table applies to both routes. The notes below come from the
+documentation of each vendor, read on 2026-12-24. **They are not measured.** Test one tool call on
+your server before you give the model to an agent.
 
 | Server | What its documentation says | Measured |
 |---|---|---|
@@ -1011,15 +1011,40 @@ measured.** Test one tool call on your server before you give the model to an ag
    vendor model. Give the new name the same grants. Use the new name in steps 3 and 5.
 3. Set `api_support` to `RESPONSES` on the name for the agents.
 4. Wait 30 seconds.
-5. Make the agent.
+5. Make the agent, or change the model of an agent that exists (`UpdateAgent`).
 
 **The read timeout.** `gateway.read_timeout_ms` of the agent host limits the time between two pieces
 of data of an answer. The default is 60000, and the maximum is 600000. A reasoning model can send no
-data while it thinks. If the limit ends before the first output, the host tries the call up to 3
-times in the run. The run then ends with a host fault. This fault is host-wide, so repeated faults
-pause the whole worker pool.
+data while it thinks.
 
-- For a model that thinks for a long time, raise `gateway.read_timeout_ms`.
+If the limit ends before the first output item, the host tries the call up to 3 times in the run. So
+one model call can send up to 3 requests to the vendor, and the vendor can bill each one. If the
+limit ends after the first output item, the host does not try again. In both cases the run ends as a
+host fault.
+
+This fault is host-wide. After `worker.host_fault_pause_after` such faults in a row (default 3), the
+worker pool takes no new work. Then the agents on **all** models stop. A completed, stopped or
+deferred run between the faults starts the count again.
+
+The first pause is
+`worker.host_fault_pause_secs` (default 30 s). Each further fault doubles the pause, to a maximum of
+600 s. The metric `agent_host_worker_host_fault_paused` is 1 during a pause.
+
+The event of the run goes back to the inbox, and the host gives back the attempt. So the host tries
+the event again after a delay, with no limit on the number of tries. There is one exception. If a
+later model call is silent when little time is left, `run.timeout_secs` can end the run first. That
+end uses an attempt, so the event can move to `dead`. See "Known limit" in the README of the agent
+host.
+
+To find this fault, read the `error` log line
+`a host fault ended the run; the attempt is given back`. Its `error` field has this text:
+`the gateway link failed: error decoding response body for url (<base URL>/v1/responses)`. The `run`
+record has the same text in `error`, with the `error_class` `host_fault`. The text does not contain
+the word "timeout", and other faults of the link can give the same text.
+
+Raise `gateway.read_timeout_ms` before you use a model that thinks for a long time, or use another
+model. Obey these rules:
+
 - `run.timeout_secs` must stay larger than all attempts together. The rule is
   `3 x (gateway.connect_timeout_ms + gateway.read_timeout_ms) + 2 x 5000 ms < run.timeout_secs x 1000`.
   If a value breaks it, the host does not start, and the error names the three keys.
@@ -1028,9 +1053,32 @@ pause the whole worker pool.
 - The gateway has its own limit for the time between two chunks of a stream,
   `stream_idle_timeout_secs` (default 300). For a host value above this limit, raise it too.
 
+**The output limits.** The output token limits include the reasoning tokens. There are two limits:
+
+- `max_output_tokens` of the model limits each call of a run and of a flush turn.
+- `context.summary_max_tokens` of the agent (default 4096) limits the summary call of the compaction.
+
+If reasoning uses the full summary limit, the summary is empty, and the compaction fails. The log
+line `a compaction failed; the thread stays as it was` then has the error `the summary is empty`.
+After 3 failures in a row (`MAX_COMPACTION_FAILURES`), the host closes the thread. The thread stays
+open if, for example, the flush turn before the close fails its permission check. If reasoning uses
+most of the limit, the summary can be cut, and the host uses the cut summary.
+
+For a `responses` model, set a sufficient `max_output_tokens` on the model. Set a larger
+`context.summary_max_tokens` on the agent (`UpdateAgent`). These rules apply to the value:
+
+- The minimum is 256.
+- With `compaction` `summarize`, it must not be larger than `max_output_tokens` of the model.
+- With `compaction` other than `off`, the compaction threshold must be larger than
+  `overhead_budget_tokens` plus `summary_max_tokens`.
+
+Nobody measured the default of 4096 with a GPT-6 model.
+
 ### 13.6 Reasoning items on the Responses route
 
-The agent host sends `store: false` in each Responses request. So the vendor stores no response.
+The agent host sends `store: false` in each Responses request. So the vendor does not save the
+response for a later API call. This is not zero retention: the vendor can keep data as its own data
+policy says.
 The host keeps the encrypted reasoning items in its session history, and sends them back to the
 same model.
 
@@ -1044,8 +1092,7 @@ approval does the same. From GPT-6.2, OpenAI then removes the reasoning from bef
 Inside one run, the history does not change.
 
 **A refused item.** The provider can send a request one more time with no reasoning items. It does
-this after a 400 `invalid_encrypted_content`. It also does this after a 400, 404 or 422 when a
-reasoning item has no encrypted content. It writes this line at `warn` level:
+this after a 400 `invalid_encrypted_content`. It writes this line at `warn` level:
 `possibly refused reasoning item, sending the request again without reasoning`. If the second request
 fails, that error counts.
 
@@ -1062,7 +1109,7 @@ Deploy in this order:
 2. The agent host.
 3. The consoles.
 
-Read the warning in section 13.2 before you upgrade the agent host. An agent host before SMA-1033
+Read the warning in section 13.2 before you upgrade the agent host. An agent host before `0.10.0`
 can read a history with reasoning items. It does not serve `responses` models, so the events of
 those agents wait after a rollback.
 

@@ -1831,10 +1831,19 @@ unattended `Bash` call needs an approval (Defer). Add the second permit only if 
 `Bash` call with no person to approve it. See `docs/tool-policies/tenant-guide.md` for the rules
 of the policy language.
 
-The built-in guards of Helikon also check each `Bash` command before the policy. They read a command
-that a redirect, an assignment or a substitution hides, for example `X=$(date +%s) sudo id`. The
-host has no approval handler for a guard, so the call is denied. A few harmless lines are denied
-too, for example `echo x >!/etc/passwd`.
+The built-in guards of Helikon also check each `Bash` command before the policy. They match these
+commands:
+
+- Privilege escalation: `sudo`, `doas`, `su`, `pkexec` or `run0`.
+- A destructive delete: a recursive force-remove of `/` or of the home directory.
+- A write to a protected system path: `/`, `/etc`, `/usr`, `/bin`, `/sbin`, `/sys`, `/boot` or
+  `/dev`. Safe devices, for example `/dev/null`, are not protected.
+- A write to a protected repository or secret path: `.git`, `.ssh`, `.env` or `.env.*`.
+
+For `Bash`, a write is a redirect, `tee` or `dd`. The guards read a command that a redirect, an
+assignment or a substitution hides, for example `X=$(date +%s) sudo id`. They do not read every form
+of a command, so they are not a sandbox. The host has no approval handler for a guard, so the call
+is denied. A few harmless lines are denied too, for example `echo x >!/etc/passwd`.
 
 ### Credential guidance and key rotation
 

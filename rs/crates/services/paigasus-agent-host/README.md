@@ -232,10 +232,12 @@ When `retry_after_ms` is more than 5 seconds, the run ends at once as a host fau
 The route `/v1/chat/completions` is always mounted. With the Responses route off, the gateway answers 404, and only the runs of that model pause.
 
 **The Responses route.** The host keeps the encrypted reasoning items in its session history and sends them back to the same model.
-If the agent has memory text, GPT-6.2 and later remove the reasoning from before the changed history, in the next run and after an approval.
+If the agent has memory text, the next run sends a changed history, and so does a run after an approval.
+GPT-6.2 and later then remove the reasoning from before the changed history.
 The `info` line `the provider removed input items` shows a removal. If you change the vendor model behind a model name, use a new model name.
 For a model that thinks for a long time, raise `gateway.read_timeout_ms`.
 Section 13 of `docs/ops/RUNBOOK-model-credentials.md` holds the setup steps and these rules.
+The output limits of a reasoning model include the reasoning tokens; section 13.5 of that runbook gives the rules.
 
 **OpenAI-family models.** The host sends `strict: true` for every tool. So each host tool schema obeys the strict rules: an optional argument accepts `null`, and `null` is the same as an absent argument.
 The same schemas go to `anthropic` models. The schemas of the tools `memory`, `send_message` and `schedule_follow_up` changed. After the deploy of this change, a thread on an `anthropic` model whose agent has one of these tools has one prompt-cache miss. An agent with none of these tools has the same tool bytes.

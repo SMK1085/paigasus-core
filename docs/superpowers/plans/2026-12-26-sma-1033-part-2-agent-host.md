@@ -137,7 +137,7 @@ A failure here that needs a change in Helikon is a stop: report it to Sven, beca
   - Gateway console: `Select Chat Completions for a vendor that has no Responses API (for example vLLM or Ollama). Select Responses for a model that needs it for tool calls (for example GPT-6). Then agents and API clients of this model can use only the Responses route. An operator must turn this route on in the gateway.`
   - Agents console: `This agent host does not support models that support only the Responses API. Choose another model, or ask an admin to update the agent host.`
 - [ ] **Step 2: Change the copy.** The failure case itself and its tests stay. The README of the agents console says that a `responses` model is offered.
-- [ ] **Step 3: Run** `moon run gateway-console:test agents-console:test ts:lint ts:fmt` and the typecheck targets of both apps (use `moon query projects` for the exact ids). Expected: PASS. **Commit** `feat(ts): update the responses api texts of the consoles`.
+- [ ] **Step 3: Run** `moon run gateway-console-ts:test agents-console-ts:test ts:lint ts:fmt` and the typecheck targets of both apps (use `moon query projects` for the exact ids). Expected: PASS. **Commit** `feat(ts): update the responses api texts of the consoles`.
 
 ---
 
