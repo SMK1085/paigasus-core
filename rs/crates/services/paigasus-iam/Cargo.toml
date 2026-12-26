@@ -71,8 +71,9 @@ jsonwebtoken = { workspace = true, features = ["aws_lc_rs"] }
 # UNVERIFIED `iss` read that selects which issuer's JWKS to check against (Task 7).
 base64 = { workspace = true }
 # `adapters::grpc` — tonic Server hosting the well-known `grpc.health.v1.Health` service and
-# (Task 16) the `TenancyService` gRPC server.
-tonic = { workspace = true }
+# (Task 16) the `TenancyService` gRPC server. `tls-connect-info` lets the server take a
+# `tokio_rustls::server::TlsStream` (SMA-972).
+tonic = { workspace = true, features = ["tls-connect-info"] }
 tonic-health = { workspace = true }
 # `adapters::grpc::convert::iam_status` — `tonic_types::{ErrorDetails, StatusExt}` attaches
 # `google.rpc.ErrorInfo` to every gRPC status (SMA-504, ADR-0019 decision 4).
@@ -149,6 +150,8 @@ paigasus-tls = { workspace = true }
 # `tests/support::RecordingAcceptor` names `tokio_rustls::server::TlsStream` (SMA-912).
 rustls = { workspace = true }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
+# `adapters::grpc::tls::accept` names `Stream`, the incoming connections of the gRPC server.
+tokio-stream = { workspace = true }
 # `adapters::grpc::tls::load` reads `notBefore` and `notAfter` of each certificate. Never the
 # `verify` feature: it pulls `ring` (ADR-0029). Already in `rs/Cargo.lock` through `rcgen`.
 x509-parser = { version = "0.18", default-features = false }

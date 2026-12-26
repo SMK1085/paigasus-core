@@ -6,6 +6,7 @@
 //! leaf is not valid now, leaves the old certificate in place. No log line holds file content: it
 //! holds the path, the failure class and the expiry time.
 
+use super::accept::HandshakeFailure;
 use super::load::{LoadedCertificate, TlsLoadError, load};
 use crate::config::GrpcTlsConfig;
 use chrono::Utc;
@@ -19,35 +20,6 @@ use tokio::sync::watch;
 
 /// The time between two reads of the files.
 pub const RELOAD_INTERVAL: Duration = Duration::from_secs(60);
-
-/// Why a TLS handshake did not complete: the `reason` label of
-/// `iam_grpc_tls_handshake_failures_total`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HandshakeFailure {
-    /// A TLS error.
-    Failed,
-    /// Not done in the handshake limit.
-    Timeout,
-    /// Closed to make room for a newer handshake.
-    Evicted,
-}
-
-impl HandshakeFailure {
-    pub const ALL: [Self; 3] = [Self::Failed, Self::Timeout, Self::Evicted];
-
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Failed => "failed",
-            Self::Timeout => "timeout",
-            Self::Evicted => "evicted",
-        }
-    }
-
-    /// Adds `n` to the series of this reason. `0` makes the series.
-    pub fn count(self, n: u64) {
-        metrics::counter!(names::IAM_GRPC_TLS_HANDSHAKE_FAILURES_TOTAL, "reason" => self.as_str()).increment(n);
-    }
-}
 
 /// What one reload did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
