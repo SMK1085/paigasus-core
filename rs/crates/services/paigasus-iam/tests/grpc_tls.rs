@@ -27,13 +27,15 @@ use rustls::{ClientConfig, ProtocolVersion, RootCertStore, ServerConfig};
 use tempfile::TempDir;
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 use tokio_rustls::TlsConnector;
 use tokio_stream::StreamExt;
+use tonic::service::Routes;
 use tonic::transport::server::TcpIncoming;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
 use tonic_health::pb::{HealthCheckRequest, health_client::HealthClient};
+use tower::ServiceExt;
 
 /// The limit of a wait for something that must happen.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -84,11 +86,14 @@ fn bind() -> (TcpIncoming, SocketAddr) {
 }
 
 async fn serve(config: Arc<ServerConfig>, limits: AcceptLimits) -> Server {
+    let (reporter, health) = health_service().await;
+    serve_routes(config, limits, boot_grpc_routes(BootSlot::new(reporter), health))
+}
+
+fn serve_routes(config: Arc<ServerConfig>, limits: AcceptLimits, routes: Routes) -> Server {
     let (incoming, addr) = bind();
     let (shutdown, rx) = watch::channel(());
     let (incoming, driver) = tls_incoming(incoming, config, limits, rx.clone());
-    let (reporter, health) = health_service().await;
-    let routes = boot_grpc_routes(BootSlot::new(reporter), health);
     let mut tasks = JoinSet::new();
     tasks.spawn(driver);
     let mut rx = rx;
@@ -386,6 +391,48 @@ async fn a_shutdown_ends_both_tasks_and_drops_unfinished_handshakes() {
     assert_eq!((counters.get("failed"), counters.get("timeout"), counters.get("evicted")), (0, 0, 0));
 }
 
+/// The empty slot has no call that stays open and then ends well. So this test has its own route,
+/// which waits for the test before it answers.
+#[tokio::test]
+async fn a_request_in_flight_completes_in_the_shutdown_drain() {
+    let p = pair();
+    let (_dir, cfg) = files(&p);
+    let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let slow = {
+        let (entered, release) = (entered.clone(), release.clone());
+        move || async move {
+            entered.notify_one();
+            release.notified().await;
+            "done"
+        }
+    };
+    let routes = Routes::from(axum::Router::new().route("/slow", axum::routing::get(slow)));
+    let config = server_config(ReloadingCertificate::boot(cfg).unwrap()).unwrap();
+    let mut server = serve_routes(config, AcceptLimits::default(), routes);
+    let channel = tls_channel(server.addr, &p).await.unwrap();
+    let request = axum::http::Request::builder().uri("/slow").body(tonic::body::Body::empty()).unwrap();
+    let call = tokio::spawn(channel.oneshot(request));
+    tokio::time::timeout(PATIENCE, entered.notified()).await.expect("the request must reach the route");
+
+    server.shutdown.send(()).unwrap();
+    // The accept driver ends first. The gRPC server waits for the request.
+    let first = tokio::time::timeout(PATIENCE, server.tasks.join_next()).await.expect("the driver must end");
+    first.unwrap().unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), server.tasks.join_next()).await.is_err(),
+        "the server must wait for the request"
+    );
+    assert!(!call.is_finished());
+
+    release.notify_one();
+    let response = tokio::time::timeout(PATIENCE, call).await.expect("the request must complete").unwrap().unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let body = axum::body::to_bytes(axum::body::Body::new(response.into_body()), 64).await.unwrap();
+    assert_eq!(&body[..], b"done");
+    let last = tokio::time::timeout(PATIENCE, server.tasks.join_next()).await.expect("the server must end");
+    last.unwrap().unwrap();
+}
+
 #[tokio::test]
 async fn the_driver_ends_when_the_server_is_gone() {
     let (_dir, cfg) = files(&pair());
@@ -492,7 +539,9 @@ async fn renewal_over_a_symlink_swap() {
 fn boot_fails_on_a_missing_certificate() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("tls.crt");
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_paigasus-iam"))
+    // A file and not a pipe: nothing reads the output before the process ends.
+    let stderr_path = dir.path().join("stderr");
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_paigasus-iam"))
         .env("IAM_DATABASE_URL", "postgres://u:p@127.0.0.1:1/none")
         .env("IAM_HTTP_ADDR", "127.0.0.1:0")
         .env("IAM_GRPC_ADDR", "127.0.0.1:0")
@@ -500,10 +549,25 @@ fn boot_fails_on_a_missing_certificate() {
         .env("IAM_API_KEYS__PEPPER", "cGFpZ2FzdXMtc21va2UtcGVwcGVyLW5vdC1hLXJlYWwtc2VjcmV0LTAwMA==")
         .env("IAM_GRPC_TLS__CERT_PATH", &missing)
         .env("IAM_GRPC_TLS__KEY_PATH", dir.path().join("tls.key"))
-        .output()
+        .stdout(std::process::Stdio::null())
+        .stderr(std::fs::File::create(&stderr_path).unwrap())
+        .spawn()
         .unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success());
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if start.elapsed() > Duration::from_secs(20) {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let stderr = std::fs::read_to_string(&stderr_path).unwrap();
+    let status = status.unwrap_or_else(|| panic!("IAM did not stop in 20 s on a missing certificate; does it wait for the database first? stderr: {stderr}"));
+    assert!(!status.success());
     assert!(stderr.contains(missing.to_str().unwrap()), "{stderr}");
     for text in ["database", "Connection", "connect", "pool"] {
         assert!(!stderr.contains(text), "the boot must stop before the database: {stderr}");
