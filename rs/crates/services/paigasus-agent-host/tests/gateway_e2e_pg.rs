@@ -308,6 +308,9 @@ async fn the_real_binary_runs_a_responses_agent_with_two_tool_turns() {
     let turns = ["reasoning:rs_1", "call:call_01", "output:call_01", "reasoning:rs_2", "call:call_02", "output:call_02"];
     assert_eq!(labels[labels.len() - turns.len()..], turns, "{}", requests[2].body);
     assert!(log.len() < 16 * 1024, "the log buffer is full, so the next checks do not see all lines");
+    // A positive control: an empty log passes the two checks below. The host writes this line
+    // before it can run the agent. A completed run writes no `info` line of its own.
+    assert!(log.contains("the model catalog changed"), "a host line is not in the log; log:\n{log}");
     assert!(!log.contains("enc-"), "encrypted reasoning must not reach the log; log:\n{log}");
     assert!(!log.contains(KEY), "the key must not reach the log; log:\n{log}");
 }

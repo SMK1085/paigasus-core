@@ -485,9 +485,9 @@ async fn thread_closed(rig: &Rig, got: &Outcome) -> bool {
     support::scalar_bool(&rig.db, &format!("SELECT closed AS v FROM thread WHERE id = '{}'", got.thread_id)).await
 }
 
-/// A 401 or a 403 with `body` ends the run of a `provider` agent with a credential host fault.
-async fn assert_credential_fault(provider: Vendor, status: u16, body: &str) {
-    let Some((_rig, got)) = class_case_on(provider, vec![body_reply(status, body, None)], host_fault_want(1)).await else {
+/// A 401 or a 403 with `body` ends the run of a `vendor` agent with a credential host fault.
+async fn assert_credential_fault(vendor: Vendor, status: u16, body: &str) {
+    let Some((_rig, got)) = class_case_on(vendor, vec![body_reply(status, body, None)], host_fault_want(1)).await else {
         return;
     };
     let head = format!("the gateway rejected the agent host credential (status {status}");
@@ -496,9 +496,9 @@ async fn assert_credential_fault(provider: Vendor, status: u16, body: &str) {
     assert_scope(&got, if status == 401 { HOST_WIDE } else { MODEL_SCOPED });
 }
 
-/// A 404 with `body` ends the run of a `provider` agent with a route host fault.
-async fn assert_route_fault(provider: Vendor, body: &str) {
-    let Some((_rig, got)) = class_case_on(provider, vec![body_reply(404, body, None)], host_fault_want(1)).await else {
+/// A 404 with `body` ends the run of a `vendor` agent with a route host fault.
+async fn assert_route_fault(vendor: Vendor, body: &str) {
+    let Some((_rig, got)) = class_case_on(vendor, vec![body_reply(404, body, None)], host_fault_want(1)).await else {
         return;
     };
     assert!(
@@ -511,8 +511,8 @@ async fn assert_route_fault(provider: Vendor, body: &str) {
 }
 
 /// A 400 or a 413 with `body` is deterministic, and the thread stays open.
-async fn assert_bad_request(provider: Vendor, status: u16, body: &str) {
-    let Some((rig, got)) = class_case_on(provider, vec![body_reply(status, body, None)], deterministic_want()).await else {
+async fn assert_bad_request(vendor: Vendor, status: u16, body: &str) {
+    let Some((rig, got)) = class_case_on(vendor, vec![body_reply(status, body, None)], deterministic_want()).await else {
         return;
     };
     assert!(!thread_closed(&rig, &got).await, "the thread is closed; {body}");
@@ -1212,6 +1212,20 @@ async fn responses_stalled_stream_is_a_host_fault() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_stall_before_the_first_item_is_a_host_fault() {
+    // The first frame of this route gives no item, so `RetryingModel` retries: three requests.
+    let Some((_rig, got)) = timed_case_on(RESPONSES, vec![Reply::Stall(RESPONSES_TEXT.to_owned())], host_fault_want(3)).await else {
+        return;
+    };
+    assert!(got.served_in < Duration::from_secs(20), "the run took {:?}", got.served_in);
+    // reqwest gives this text for a body that stops, also for the read timeout.
+    let error = got.error.as_deref().unwrap_or_default();
+    assert!(error.starts_with("the gateway link failed: error decoding response body for url ("), "{got:?}");
+    assert!(error.ends_with("/v1/responses)"), "{got:?}");
+    assert_scope(&got, HOST_WIDE);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn responses_mid_stream_upstream_error_is_a_host_fault() {
     // The text to the first delta, then the terminal error frame of the gateway. An item arrived,
     // so `RetryingModel` does not retry: one request.
@@ -1273,6 +1287,10 @@ async fn responses_tool_turns_send_the_reasoning_items_back() {
     assert_eq!(encrypted_contents(third), ["enc-1", "enc-2"], "{}", requests[2].body);
     let arguments: Vec<&str> = third.iter().filter(|i| i["type"] == "function_call").map(|i| i["arguments"].as_str().expect("arguments")).collect();
     assert_eq!(arguments, [RESPONSES_ARGUMENTS, RESPONSES_ARGUMENTS], "the exact strings of the vendor");
+    // The summary of a reasoning item goes back unchanged.
+    let summaries: Vec<&serde_json::Value> = third.iter().filter(|i| i["type"] == "reasoning").map(|i| &i["summary"]).collect();
+    let summary = json!([{"type": "summary_text", "text": "The memory can hold notes for this task. I read it first."}]);
+    assert_eq!(summaries, [&summary, &json!([])], "{}", requests[2].body);
     // The replay sends no id on a call.
     assert!(third.iter().filter(|i| i["type"] == "function_call").all(|i| i.get("id").is_none()), "{}", requests[2].body);
 
@@ -1307,6 +1325,8 @@ async fn the_next_run_sends_the_same_bytes() {
     let added = &input_of(&requests[2])[last_of_run_one.len()..];
     assert_eq!(input_labels(added), ["reasoning:rs_3", "assistant", "user"], "{}", requests[2].body);
     assert_eq!(added[1]["phase"], "final_answer", "{}", requests[2].body);
+    // The stored message has the id `msg_1`. The replay does not send it.
+    assert_eq!(added[1].get("id"), None, "{}", requests[2].body);
 }
 
 /// The input items without their memory parts.

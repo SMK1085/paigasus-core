@@ -476,28 +476,44 @@ mod tests {
         let iam = FakeIam::new(Some(vec![supporting("reasoner", ApiSupport::Both)]));
         let (catalog, _registry) = catalog(Arc::clone(&iam), "http://127.0.0.1:1", &dir);
         catalog.refresh_once().await.unwrap();
-        let stop = Arc::new(AtomicBool::new(false));
+        /// Stops the reader also when an assert of the refresh loop fails.
+        struct StopOnDrop(Arc<AtomicBool>);
+        impl Drop for StopOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let stop = StopOnDrop(Arc::new(AtomicBool::new(false)));
+        let (first_read, read_once) = std::sync::mpsc::channel();
         let reader = std::thread::spawn({
             let catalog = Arc::clone(&catalog);
-            let stop = Arc::clone(&stop);
+            let stop = Arc::clone(&stop.0);
             move || {
-                let mut not_served = 0_usize;
+                let (mut reads, mut not_served) = (0_usize, 0_usize);
                 while !stop.load(Ordering::Relaxed) {
                     if !matches!(verdict(&*catalog, "reasoner"), CatalogVerdict::Served(_)) {
                         not_served += 1;
                     }
+                    reads += 1;
+                    if reads == 1 {
+                        first_read.send(()).expect("the test waits for the first read");
+                    }
                 }
-                not_served
+                (reads, not_served)
             }
         });
+        // The refreshes start only after the reader reads. A reader that panics ends this wait.
+        read_once.recv_timeout(std::time::Duration::from_secs(10)).expect("the first read");
         for round in 0..200 {
             let api_support = if round % 2 == 0 { ApiSupport::Responses } else { ApiSupport::Both };
             iam.set(Some(vec![supporting("reasoner", api_support)]));
             catalog.refresh_once().await.unwrap();
             assert!(matches!(verdict(&*catalog, "reasoner"), CatalogVerdict::Served(Some(_))), "{api_support:?}");
         }
-        stop.store(true, Ordering::Relaxed);
-        assert_eq!(reader.join().unwrap(), 0, "reads that did not see the model as served");
+        drop(stop);
+        let (reads, not_served) = reader.join().unwrap();
+        assert!(reads > 0, "the reader did no read");
+        assert_eq!(not_served, 0, "reads that did not see the model as served, of {reads}");
     }
 
     /// `refresh_once` publishes the served names before it replaces the registry (sweep item 1).

@@ -41,7 +41,7 @@ pub const RESPONSES_TEXT: &str = include_str!("../fixtures/openai/responses_text
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 pub const RESPONSES_ARGUMENTS: &str = r#"{"command": "view", "path": "/memories", "view_range": null, "file_text": null, "old_str": null, "new_str": null, "insert_line": null, "insert_text": null, "old_path": null, "new_path": null}"#;
 
-/// One answer of `POST /v1/messages` or `POST /v1/chat/completions`.
+/// One answer of `POST /v1/messages`, `POST /v1/chat/completions` or `POST /v1/responses`.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 #[derive(Clone)]
 pub enum Reply {

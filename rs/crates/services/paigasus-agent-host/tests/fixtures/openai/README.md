@@ -22,7 +22,7 @@ A person wrote these files by hand, in the event shapes of the recorded streams 
 
 | File | Output items |
 |---|---|
-| `responses_tool_call_1.sse` | The reasoning item `rs_1` (`enc-1`) and the call `fc_1` = `call_01`: `memory` `view` of `/memories`. Every other property of the schema is `null`. The keys are in schema order, with a space after each colon, so that a serialized copy has other bytes. |
+| `responses_tool_call_1.sse` | The reasoning item `rs_1` (`enc-1`), with one `summary_text` entry and its summary events, and the call `fc_1` = `call_01`: `memory` `view` of `/memories`. Every other property of the schema is `null`. The keys are in schema order, with a space after each colon, so that a serialized copy has other bytes. |
 | `responses_tool_call_2.sse` | `rs_2` (`enc-2`) and `fc_2` = `call_02`: the same call. |
 | `responses_text.sse` | `rs_3` (`enc-3`) and the message `msg_1` with `phase: final_answer` and the text `Hello, nice to meet you!`. |
 
