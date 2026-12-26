@@ -1019,8 +1019,8 @@ data while it thinks.
 
 If the limit ends before the first output item, the host tries the call up to 3 times in the run. So
 one model call can send up to 3 requests to the vendor, and the vendor can bill each one. If the
-limit ends after the first output item, the host does not try again. In both cases the run ends as a
-host fault.
+limit ends after the first output item, the host does not try again. The run ends as a host fault
+only if the last try also fails, or if the host does not try again.
 
 This fault is host-wide. After `worker.host_fault_pause_after` such faults in a row (default 3), the
 worker pool takes no new work. Then the agents on **all** models stop. A completed, stopped or

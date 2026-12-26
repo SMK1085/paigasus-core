@@ -295,7 +295,7 @@ pub(crate) struct PostError { pub error: ModelError, pub code: Option<String> }
 
   In the unit tests of `responses.rs`, `a_refused_reasoning_item_does_not_leak`: `SENTINEL` is in no log line (`assert_no_sentinel_in_logs`), and in no error text for the row `the_second_error_counts`. There is exactly one WARN line.
 - [ ] **Step 2: Run them.** Expected: FAIL (1 request).
-- [ ] **Step 3: Implement.** The condition is design 5.4: HTTP 400 with the code and an `InputItem::Item(Item::Reasoning(_))` in the first body, or HTTP 404 and such an item without `encrypted_content`. If the `ModelError` does not hold the status, `PostError` gets a `status: Option<u16>` field. Build the second body only then. Both POSTs run in the `select!` with `cancel`. The Chat backend uses `.error` only.
+- [ ] **Step 3: Implement.** The condition is design 5.4: HTTP 400 with the code and an `InputItem::Item(Item::Reasoning(_))` in the first body, or HTTP 400, 404 or 422 with any code and such an item without `encrypted_content`. If the `ModelError` does not hold the status, `PostError` gets a `status: Option<u16>` field. Build the second body only then. Both POSTs run in the `select!` with `cancel`. The Chat backend uses `.error` only.
 - [ ] **Step 4: Run** the crate tests. Expected: PASS. **Commit** `feat(providers-openai): SMA-980 retry once without a refused reasoning item`.
 
 ---
