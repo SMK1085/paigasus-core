@@ -109,7 +109,23 @@ Rules for the result:
 - If question 3 gives another code than `invalid_encrypted_content`, section 5.4 uses that code. If
   the vendor drops the item with no error, section 5.4 stays for other vendors.
 
-The results go into this section before the implementation starts.
+**Results, 2026-12-26.** Live requests with `store: false`, 3 for each case. The first response had a
+commentary message, a reasoning item and a call. `gpt-6-luna` ran with the default effort,
+`gpt-6.3-astra` with effort `high`, because it did not reason on the first prompt.
+
+| Replay | `gpt-6-luna` | `gpt-6.3-astra` |
+|---|---|---|
+| With ids, in the form that `async-openai` writes | 200, nothing removed | 200, nothing removed |
+| No ids on messages and calls | 200, nothing removed | 200, nothing removed |
+| Other key order in `arguments` | 200, nothing removed | 200, nothing removed |
+| Damaged `encrypted_content` | 400 `invalid_encrypted_content` | 400 `invalid_encrypted_content` |
+| One more text part before the prompt (F10) | 200, nothing removed | 200, 1 reasoning item removed, `prefix_mismatch` |
+| No reasoning item | 200, nothing removed | 200, nothing removed |
+
+So the replay sends the ids, and section 5.4 uses the code `invalid_encrypted_content`. The memory
+case shows that `input_transformations` reports a removal. F5: the tested models accept another key
+order and missing ids. The stored `arguments` string stays in the layout, because OpenAI does not
+document this.
 
 ### 5.1 `store(bool)` (SMA-983)
 

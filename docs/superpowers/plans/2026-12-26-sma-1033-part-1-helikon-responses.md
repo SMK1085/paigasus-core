@@ -55,7 +55,7 @@ Needs an OpenAI key from Sven, as the path of a key file outside the repositorie
 - Create: `spike.py` in the session scratchpad (not committed)
 - Modify: section 5.0 of the spec in paigasus-core (the results)
 
-- [ ] **Step 1: Write `spike.py`** with the Python standard library only. It reads the key from the file in `OPENAI_API_KEY_FILE`. It lists `/v1/models` and selects `gpt-6-luna`, and the newest GPT-6.2 or later model if there is one. Every request has `stream: true` and `store: false`.
+- [x] **Step 1: Write `spike.py`** with the Python standard library only. It reads the key from the file in `OPENAI_API_KEY_FILE`. It lists `/v1/models` and selects `gpt-6-luna`, and the newest GPT-6.2 or later model if there is one. Every request has `stream: true` and `store: false`.
 
   Turn 1 has a function tool `lookup(city: string, unit: string)`, `strict: true`, and the prompt `First write one sentence about your plan. Then call lookup for Berlin, and use its answer to choose the next city to look up.` It repeats until a response has a reasoning item and a call (maximum 5 times). The items come from `response.output_item.done`.
 
@@ -72,11 +72,11 @@ Needs an OpenAI key from Sven, as the path of a key file outside the repositorie
 
   For each request it prints the HTTP status, the error `code` and `type`, the length of `input_transformations`, and the `type` and reason field of each entry. It prints no key, no `encrypted_content` and no full message.
 
-- [ ] **Step 2: Run it** on each selected model. Expected: a table with 18 rows for each model.
+- [x] **Step 2: Run it** on each selected model. Expected: a table with 18 rows for each model.
 
-- [ ] **Step 3: Apply the rules of spec 5.0.** A works with `[]`: send ids. A is refused and B works: send no ids. A and B both give removed items: **stop, Sven decides**. D gives another code: use that code in Task 6. E and F are for information.
+- [x] **Step 3: Apply the rules of spec 5.0.** A works with `[]`: send ids. A is refused and B works: send no ids. A and B both give removed items: **stop, Sven decides**. D gives another code: use that code in Task 6. E and F are for information.
 
-- [ ] **Step 4: Write the results** as a table into section 5.0 of the spec, with the models and the date. If the result changes section 5.2 or 5.4, change that section too. Commit in paigasus-core: `docs(repo): record the responses replay spike for sma-1033`.
+- [x] **Step 4: Write the results** as a table into section 5.0 of the spec, with the models and the date. If the result changes section 5.2 or 5.4, change that section too. Commit in paigasus-core: `docs(repo): record the responses replay spike for sma-1033`.
 
 ---
 
