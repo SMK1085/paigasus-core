@@ -45,8 +45,8 @@ pub struct IamConfig {
     pub grpc_tls: Option<GrpcTlsConfig>,
 }
 
-/// `[grpc_tls]` (SMA-972). Both keys are required and an unknown key is an error, so a wrong
-/// section stops IAM and never means plain text. This link carries raw credentials.
+/// `[grpc_tls]` (SMA-972). An unknown key, a missing key or an empty section stops IAM. A misspelt
+/// section name is ignored, as for every section of IAM, and the listener is then plain text.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct GrpcTlsConfig {
@@ -1948,9 +1948,8 @@ impl IamConfig {
         if let Some(tls) = &self.grpc_tls {
             for (key, path) in [("cert_path", &tls.cert_path), ("key_path", &tls.key_path)] {
                 if !path.is_absolute() {
-                    return Err(format!(
-                        "grpc_tls.{key} must be an absolute path (got {path:?}): a relative path depends on the working directory of IAM"
-                    ));
+                    // Never print the value: an operator can put the key itself here.
+                    return Err(format!("grpc_tls.{key} must be an absolute path: a relative path depends on the working directory of IAM"));
                 }
             }
         }
@@ -5260,5 +5259,19 @@ mod tests {
             assert!(err.contains("grpc_tls.key_path must be an absolute path"), "{err}");
         }
         assert!(validate_result("[grpc_tls]\ncert_path = \"/tls.crt\"\nkey_path = \"/tls.key\"\n").is_ok());
+    }
+
+    /// An operator can put the key itself into a path setting. The error must not print it.
+    #[test]
+    fn grpc_tls_does_not_print_a_refused_value() {
+        const MARKER: &str = "S3CRETKEYMATERIAL";
+        let pem = format!("-----BEGIN PRIVATE KEY-----\\n{MARKER}\\n-----END PRIVATE KEY-----\\n");
+        for value in [MARKER, pem.as_str()] {
+            for (bad, good) in [("cert_path", "key_path"), ("key_path", "cert_path")] {
+                let err = validate_err(&format!("[grpc_tls]\n{bad} = \"{value}\"\n{good} = \"/tls\"\n"));
+                assert!(err.contains(&format!("grpc_tls.{bad} must be an absolute path")), "{err}");
+                assert!(!err.contains(MARKER), "{err}");
+            }
+        }
     }
 }

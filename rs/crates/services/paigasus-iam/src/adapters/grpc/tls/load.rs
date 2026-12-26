@@ -15,6 +15,7 @@ use rustls::sign::CertifiedKey;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use zeroize::Zeroizing;
 
 /// A certificate chain and its key, ready for rustls. It has no `Debug` on purpose: it holds the
 /// key.
@@ -72,7 +73,7 @@ pub enum TlsLoadErrorKind {
 /// [`TlsLoadError`] when a file cannot be read or used, or when the key does not match the leaf.
 pub fn load(cfg: &GrpcTlsConfig) -> Result<LoadedCertificate, TlsLoadError> {
     let cert_pem = read(&cfg.cert_path)?;
-    let key_pem = read(&cfg.key_path)?;
+    let key_pem = Zeroizing::new(read(&cfg.key_path)?);
     let cert_error = |kind| TlsLoadError { path: cfg.cert_path.clone(), kind };
     let key_error = |kind| TlsLoadError { path: cfg.key_path.clone(), kind };
 
@@ -115,9 +116,13 @@ fn read(path: &Path) -> Result<Vec<u8>, TlsLoadError> {
     })
 }
 
-/// `notBefore` and `notAfter` of one certificate, or `None` when it cannot be parsed.
+/// `notBefore` and `notAfter` of one certificate, or `None` when it cannot be parsed or when bytes
+/// follow it.
 fn dates(der: &[u8]) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
-    let (_, cert) = x509_parser::parse_x509_certificate(der).ok()?;
+    let (rest, cert) = x509_parser::parse_x509_certificate(der).ok()?;
+    if !rest.is_empty() {
+        return None;
+    }
     let validity = cert.validity();
     Some((
         DateTime::from_timestamp(validity.not_before.timestamp(), 0)?,
@@ -135,8 +140,10 @@ fn digest(cert_pem: &[u8], key_pem: &[u8]) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
     use chrono::{TimeZone, Utc};
-    use p256::pkcs8::DecodePrivateKey;
+    use p256::pkcs8::{DecodePrivateKey, PrivateKeyInfoRef};
     use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, date_time_ymd};
     use tempfile::TempDir;
 
@@ -162,6 +169,10 @@ mod tests {
         let key = KeyPair::generate().unwrap();
         let cert = CertificateParams::new(vec!["localhost".to_owned()]).unwrap().self_signed(&key).unwrap();
         (cert.pem(), key.serialize_pem())
+    }
+
+    fn pem_block(label: &str, der: &[u8]) -> String {
+        format!("-----BEGIN {label}-----\n{}\n-----END {label}-----\n", STANDARD.encode(der))
     }
 
     /// The PEM of a leaf, of the CA that signed it, and of the key of the leaf.
@@ -219,6 +230,29 @@ mod tests {
         let sec1 = p256::SecretKey::from_pkcs8_pem(&pkcs8).unwrap().to_sec1_pem(Default::default()).unwrap();
         assert!(sec1.contains("BEGIN EC PRIVATE KEY"));
         assert_eq!(loaded(&cert, &sec1).key.cert.len(), 1);
+    }
+
+    #[test]
+    fn loads_a_pkcs1_key() {
+        let rsa = KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256).unwrap();
+        let cert = CertificateParams::new(vec!["localhost".to_owned()]).unwrap().self_signed(&rsa).unwrap().pem();
+        // rcgen writes PKCS#8 only. The private key octets of an RSA PKCS#8 key are its PKCS#1 form.
+        let der = rsa.serialize_der();
+        let info = PrivateKeyInfoRef::try_from(der.as_slice()).unwrap();
+        let pkcs1 = pem_block("RSA PRIVATE KEY", info.private_key.as_bytes());
+        assert_eq!(loaded(&cert, &pkcs1).key.cert.len(), 1);
+    }
+
+    #[test]
+    fn bytes_after_the_der_of_a_certificate_are_refused() {
+        let key = KeyPair::generate().unwrap();
+        let cert = CertificateParams::new(vec!["localhost".to_owned()]).unwrap().self_signed(&key).unwrap();
+        let mut der = cert.der().to_vec();
+        der.push(0);
+        let long = pem_block("CERTIFICATE", &der);
+        for chain in [long.clone(), format!("{}{long}", cert.pem())] {
+            assert_refused(&chain, &key.serialize_pem(), TlsLoadErrorKind::InvalidCertificate, "tls.crt");
+        }
     }
 
     #[test]
