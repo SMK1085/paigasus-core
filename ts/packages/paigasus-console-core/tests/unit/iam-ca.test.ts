@@ -60,15 +60,19 @@ describe('PAIGASUS_IAM_GRPC_CA_PATH', () => {
     expect(schema.parse(target)).toStrictEqual({ path: target, pem: first });
   });
 
-  it('accepts a file with two certificates, and keeps the whole text', () => {
-    const text = `# the old CA\n${first}# the new CA\n${second}`;
-    const target = file('two.pem', text);
-    expect(schema.parse(target)).toStrictEqual({ path: target, pem: text });
+  it('accepts two certificates with comments, and keeps the certificates only', () => {
+    const target = file('two.pem', `# the old CA\n${first}# the new CA\n${second}`);
+    expect(schema.parse(target)).toStrictEqual({ path: target, pem: `${first}${second}` });
   });
 
-  it('accepts CRLF line ends', () => {
-    const text = first.replaceAll('\n', '\r\n');
-    expect(schema.parse(file('crlf.pem', text))?.pem).toBe(text);
+  // Each form broke the TLS handshake, or lost a CA, when TLS got the raw text of the file.
+  it.each([
+    ['a BOM', () => `\uFEFF${first}${second}`],
+    ['CRLF line ends', () => `${first}${second}`.replaceAll('\n', '\r\n')],
+    ['text after an END marker', () => `${first.trimEnd()} # the old CA\n${second}`],
+    ['an indented second certificate marker', () => `${first}  ${second}`],
+  ])('accepts %s, and gives clean PEM', (label, content) => {
+    expect(schema.parse(file(`${label.replaceAll(' ', '-')}.pem`, content()))?.pem).toBe(`${first}${second}`);
   });
 
   function refused(value: string): string {
@@ -105,8 +109,12 @@ describe('PAIGASUS_IAM_GRPC_CA_PATH', () => {
     ['a block with no end line', () => first.replace('-----END CERTIFICATE-----', '')],
     ['a good block and then a bad block', () => `${first}-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n`],
     ['a good block and then a cut block', () => `${first}-----BEGIN CERTIFICATE-----\n${bodyLine(second)}\n`],
-    // Node's TLS reads a PEM block only from the start of a line, so it would skip this one.
-    ['an indented block', () => `${first}  ${second}`],
+    ['a cut block before a good block', () => `-----BEGIN CERTIFICATE-----\n${bodyLine(second)}\n${first}`],
+    ['a cut TRUSTED CERTIFICATE block before a good block', () => `-----BEGIN TRUSTED CERTIFICATE-----\n${bodyLine(second)}\n${first}`],
+    ['a cut block of another label before a good block', () => `-----BEGIN X509 CRL-----\nAAAA\n${first}`],
+    ['a complete block of another label', () => `${first}-----BEGIN X509 CRL-----\nAAAA\n-----END X509 CRL-----\n`],
+    ['a TRUSTED CERTIFICATE label', () => `${first}${second.replaceAll('CERTIFICATE', 'TRUSTED CERTIFICATE')}`],
+    ['a marker with a dash too few', () => `${first}${second.replace('-----BEGIN CERTIFICATE-----', '-----BEGIN CERTIFICATE----')}`],
   ])('refuses %s', (label, content) => {
     const message = refused(file(`${label.replaceAll(' ', '-')}.pem`, content()));
     expect(message).not.toContain(bodyLine(first));
@@ -118,6 +126,14 @@ describe('PAIGASUS_IAM_GRPC_CA_PATH', () => {
     const block = key.replaceAll('PRIVATE KEY', label);
     const message = refused(file(`${label.replaceAll(' ', '-')}.key.pem`, `${first}${block}`));
     expect(message).not.toContain(bodyLine(key));
+  });
+
+  it.each([
+    ['a key marker with a dash too few', () => `${first}----BEGIN PRIVATE KEY-----\n${bodyLine(key)}\n`],
+    ['the words PRIVATE KEY in a comment', () => `# holds no PRIVATE KEY\n${first}`],
+  ])('refuses %s', (label, content) => {
+    const message = refused(file(`${label.replaceAll(' ', '-')}.pem`, content()));
+    expect(message).toBe('must not hold a private key');
   });
 });
 
@@ -151,6 +167,19 @@ describe('iamClientsForToken', () => {
     const transports = transportsOf({ ...IAM_CONFIG, PAIGASUS_IAM_GRPC_CA_PATH: { path: '/ca.pem', pem } });
     expect(transports).toHaveLength(10);
     for (const transport of transports) expect(transport).toStrictEqual({ baseUrl: 'https://iam.internal:9090', caCertPem: pem });
+  });
+
+  // The config parse has no rule across two keys, so this is where the pair fails (see the READMEs).
+  it('throws for an http: address with a CA, and the message holds no PEM text', () => {
+    let message = '';
+    try {
+      transportsOf({ ...IAM_CONFIG, PAIGASUS_IAM_GRPC_URL: 'http://iam.internal:9090', PAIGASUS_IAM_GRPC_CA_PATH: { path: '/ca.pem', pem: first } });
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err);
+    }
+    expect(message).toMatch(/http: base URL/);
+    expect(message).not.toContain('BEGIN CERTIFICATE');
+    expect(message).not.toContain(bodyLine(first));
   });
 
   it('gives no CA option when the variable is not set', () => {

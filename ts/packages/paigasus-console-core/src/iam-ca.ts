@@ -16,39 +16,45 @@ import { readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 
+const BEGIN = '-----BEGIN';
 const BEGIN_CERTIFICATE = '-----BEGIN CERTIFICATE-----';
-const END_CERTIFICATE = '-----END CERTIFICATE-----';
-/** Each PEM label of a private key: plain, `RSA`, `EC`, `ENCRYPTED` and `OPENSSH`. */
-const PRIVATE_KEY_BEGIN = /-----BEGIN [^\r\n]*PRIVATE KEY/;
+const CERTIFICATE_BLOCK = /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g;
 
-function parses(certificate: string): boolean {
+/** The number of times `marker` is in `text`. */
+function count(text: string, marker: string): number {
+  return text.split(marker).length - 1;
+}
+
+/** The certificate as clean PEM, or null when it cannot be read. */
+function cleanPem(block: string): string | null {
   try {
-    new X509Certificate(certificate);
-    return true;
+    return new X509Certificate(block).toString().trimEnd();
   } catch {
     // The parse error is dropped: it must not reach a message or a log.
-    return false;
+    return null;
   }
 }
 
 /**
- * Why `pem` is not an acceptable CA file, or null when it is. Each certificate block must parse:
- * one bad block refuses the file. The dates are not checked, because the TLS client judges them.
+ * The certificates of the CA file `text` as clean PEM, or why the file is not acceptable. The dates
+ * are not checked, because the TLS client judges them.
+ *
+ * TLS gets this rebuilt text and never the text of the file. OpenSSL stops at the first block that
+ * it cannot read and Node reports nothing, so the file text could silently give fewer CAs than a
+ * check of each block shows. No block may be dropped here either: each BEGIN marker of the file must
+ * be a certificate that parsed.
  */
-function caProblem(pem: string): string | null {
-  if (PRIVATE_KEY_BEGIN.test(pem)) return 'must not hold a private key';
-  const parts = pem.split(BEGIN_CERTIFICATE);
-  if (parts.length === 1) return 'must hold a PEM certificate';
-  // Node's TLS reads a block only from the start of a line. It skips any other one without a word.
-  if (parts.slice(0, -1).some((before) => before !== '' && !before.endsWith('\n'))) return 'holds a certificate that does not start a line';
-  for (const block of parts.slice(1)) {
-    const end = block.indexOf(END_CERTIFICATE);
-    if (end === -1 || !parses(`${BEGIN_CERTIFICATE}${block.slice(0, end)}${END_CERTIFICATE}`)) return 'holds a certificate that cannot be read';
-  }
-  return null;
+function readCa(text: string): { pem: string } | { problem: string } {
+  if (text.includes('PRIVATE KEY')) return { problem: 'must not hold a private key' };
+  const begins = count(text, BEGIN_CERTIFICATE);
+  if (count(text, BEGIN) !== begins) return { problem: 'must hold no PEM block other than CERTIFICATE' };
+  const certificates = (text.match(CERTIFICATE_BLOCK) ?? []).map(cleanPem).filter((pem) => pem !== null);
+  if (certificates.length !== begins) return { problem: 'holds a certificate that cannot be read' };
+  if (certificates.length === 0) return { problem: 'must hold a PEM certificate' };
+  return { pem: `${certificates.join('\n')}\n` };
 }
 
-/** The absolute path of a PEM file, transformed to the path and the text of the file. */
+/** The absolute path of a PEM file, transformed to the path and the certificates of the file. */
 const caFile = z.string().transform((path, ctx): { path: string; pem: string } => {
   const refuse = (message: string): never => {
     ctx.addIssue({ code: 'custom', message });
@@ -56,14 +62,14 @@ const caFile = z.string().transform((path, ctx): { path: string; pem: string } =
   };
   // The empty value is not absolute, so it is refused here and never read as "not set".
   if (!isAbsolute(path)) return refuse('must be an absolute path');
-  let pem: string;
+  let text: string;
   try {
-    pem = readFileSync(path, 'utf8');
+    text = readFileSync(path, 'utf8');
   } catch {
     return refuse('names a file that cannot be read');
   }
-  const problem = caProblem(pem);
-  return problem === null ? { path, pem } : refuse(problem);
+  const ca = readCa(text);
+  return 'problem' in ca ? refuse(ca.problem) : { path, pem: ca.pem };
 });
 
 export const iamGrpcCaShape = {

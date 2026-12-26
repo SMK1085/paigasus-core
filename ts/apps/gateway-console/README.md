@@ -53,7 +53,7 @@ The image reads these variables at the first request. A parse failure stops ever
 
 ### `PAIGASUS_IAM_GRPC_CA_PATH`
 
-Set it when IAM serves gRPC over TLS with a certificate of a private CA. The value is an absolute path to a PEM file with one or more certificates.
+Set it when IAM serves gRPC over TLS with a certificate of a private CA. The value is an absolute path to a PEM file with one or more certificates. The console gives TLS the certificates only, not the comments of the file.
 
 - The CA **replaces** the default trust for the IAM connection. It applies to no other connection.
 - With no variable, the console trusts the system roots and `NODE_EXTRA_CA_CERTS`.
@@ -65,9 +65,9 @@ The log names only the variable when the parse fails. The possible causes are:
 
 - The value is empty or is not an absolute path.
 - The file does not exist or cannot be read.
-- The file holds no certificate, or it holds a certificate that cannot be read.
-- A certificate block does not start at the start of a line.
-- The file holds a private key.
+- The file holds no certificate, or it holds a certificate that cannot be read or is cut.
+- The file holds a PEM block with a label other than `CERTIFICATE`, for example `TRUSTED CERTIFICATE`.
+- The file holds the text `PRIVATE KEY`, also in a comment.
 
 See `.env.local.example` for a working set of values for `next dev`.
 
