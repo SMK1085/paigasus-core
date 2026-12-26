@@ -3,8 +3,9 @@
 //! The gateway model of the agent host against a fake AI Gateway (SMA-851). `RunWorker` runs on the
 //! real adapters and a Postgres container. The model is the Helikon Anthropic provider or the
 //! Helikon OpenAI provider, built by the model catalog. One test for each error class of the spec
-//! (§7.5) for each provider (SMA-996 §5.4.3), the redirect rule and the rule that the key never
-//! reaches a log line. The bodies of the gateway errors are the golden files of the gateway.
+//! (§7.5) for each provider (SMA-996 §5.4.3) and for the Responses route (SMA-1033), the replay
+//! of reasoning items, the redirect rule and the rule that the key never reaches a log line. The
+//! bodies of the gateway errors are the golden files of the gateway.
 
 mod support;
 
@@ -51,15 +52,18 @@ use paigasus_agent_host_core::retry::RetryPolicy;
 use paigasus_agent_host_core::screen::AllowAll;
 use paigasus_helikon::core::{Model, ModelRequest};
 use paigasus_iam_core::model_registry::ApiSupport;
-use paigasus_proto::paigasus::iam::v1 as pb;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use serde_json::json;
 use support::commit::committer;
-use support::fake_gateway::{FakeGateway, ModelsReply, PROMPT_TOO_LONG, Reply, TEXT_STREAM, counting_listener, error_body, text_sse, tool_use_sse, with_stop_reason, with_usage};
-use support::inbox::{insert_agent, insert_inbox, migrated_postgres, own_migrated_postgres};
+use support::fake_gateway::{
+    FakeGateway, ModelsReply, PROMPT_TOO_LONG, RESPONSES_ARGUMENTS, RESPONSES_TEXT, RESPONSES_TOOL_CALL_1, RESPONSES_TOOL_CALL_2, Recorded, Reply, TEXT_STREAM, counting_listener, encrypted_contents,
+    error_body, input_labels, input_of, text_sse, tool_use_sse, with_stop_reason, with_usage,
+};
+use support::inbox::{insert_agent, insert_inbox, insert_memory_file, migrated_postgres, own_migrated_postgres};
 use support::lease::{insert_event_on_thread, insert_pending_event, newest_run_thread};
-use support::session::{KEY, register_models_on, register_on, register_provider_on};
-use support::stub_iam::{StubIam, TOKEN};
+use support::session::{KEY, register_listed_on, register_models_on, register_on, responses_model};
+use support::stub_iam::{StubIam, TOKEN, available};
+use support::wire::{items, member_span, whole};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -97,16 +101,46 @@ struct Rig {
     _dir: tempfile::TempDir,
 }
 
-async fn rig(replies: Vec<Reply>) -> Option<Rig> {
-    rig_on(AvailableProvider::Anthropic, replies).await
+/// The kind of the model of an agent. It selects the route of the gateway.
+#[derive(Clone, Copy)]
+enum Vendor {
+    Anthropic,
+    OpenAi,
+    OpenAiCompatible,
+    /// An `openai` model that supports only the Responses API.
+    OpenAiResponses,
 }
 
-async fn rig_on(provider: AvailableProvider, replies: Vec<Reply>) -> Option<Rig> {
-    rig_in(migrated_postgres().await?, provider, replies).await
+impl Vendor {
+    fn route(self) -> &'static str {
+        match self {
+            Vendor::Anthropic => "/v1/messages",
+            Vendor::OpenAi | Vendor::OpenAiCompatible => "/v1/chat/completions",
+            Vendor::OpenAiResponses => "/v1/responses",
+        }
+    }
+
+    /// The model `name` as IAM lists it.
+    fn listed(self, name: &str) -> AvailableModel {
+        match self {
+            Vendor::Anthropic => available(name, AvailableProvider::Anthropic),
+            Vendor::OpenAi => available(name, AvailableProvider::OpenAi),
+            Vendor::OpenAiCompatible => available(name, AvailableProvider::OpenAiCompatible),
+            Vendor::OpenAiResponses => responses_model(name),
+        }
+    }
+}
+
+async fn rig(replies: Vec<Reply>) -> Option<Rig> {
+    rig_on(Vendor::Anthropic, replies).await
+}
+
+async fn rig_on(vendor: Vendor, replies: Vec<Reply>) -> Option<Rig> {
+    rig_in(migrated_postgres().await?, vendor, replies).await
 }
 
 /// The rig on the database `postgres`.
-async fn rig_in(postgres: (support::TestPostgres, String, DatabaseConnection), provider: AvailableProvider, replies: Vec<Reply>) -> Option<Rig> {
+async fn rig_in(postgres: (support::TestPostgres, String, DatabaseConnection), vendor: Vendor, replies: Vec<Reply>) -> Option<Rig> {
     let (node, _url, db) = postgres;
     let f = Fixture {
         org: Uuid::new_v4(),
@@ -119,7 +153,7 @@ async fn rig_in(postgres: (support::TestPostgres, String, DatabaseConnection), p
     insert_inbox(&db, f.org, f.inbox, f.agent, f.principal).await;
     insert_pending_event(&db, f.inbox, f.event, 5).await;
     let fake = FakeGateway::start(replies).await;
-    let (models, _probe, dir) = register_provider_on(provider, fake.addr, 1000).await;
+    let (models, _probe, dir) = register_listed_on(vec![vendor.listed("claude")], fake.addr, 1000).await;
     Some(Rig {
         db,
         f,
@@ -286,19 +320,19 @@ struct Want {
 
 /// Serve one run of an `anthropic` agent against `replies` and check the table row of `Want`.
 async fn class_case(replies: Vec<Reply>, want: Want) -> Option<(Rig, Outcome)> {
-    class_case_on(pb::ModelProvider::Anthropic, replies, want).await
+    class_case_on(Vendor::Anthropic, replies, want).await
 }
 
-/// Serve one run of a `provider` agent against `replies` and check the table row of `Want`. Each
-/// request must go to the route of the provider.
-async fn class_case_on(provider: pb::ModelProvider, replies: Vec<Reply>, want: Want) -> Option<(Rig, Outcome)> {
-    run_case(Server::Shared, provider, replies, want).await
+/// Serve one run of a `vendor` agent against `replies` and check the table row of `Want`. Each
+/// request must go to the route of the vendor.
+async fn class_case_on(vendor: Vendor, replies: Vec<Reply>, want: Want) -> Option<(Rig, Outcome)> {
+    run_case(Server::Shared, vendor, replies, want).await
 }
 
 /// `class_case_on` for a test that measures time. The test has its own Postgres server, because the
 /// load of other tests on the shared server changes the measured times.
-async fn timed_case_on(provider: pb::ModelProvider, replies: Vec<Reply>, want: Want) -> Option<(Rig, Outcome)> {
-    run_case(Server::Own, provider, replies, want).await
+async fn timed_case_on(vendor: Vendor, replies: Vec<Reply>, want: Want) -> Option<(Rig, Outcome)> {
+    run_case(Server::Own, vendor, replies, want).await
 }
 
 /// The Postgres server of a class case.
@@ -307,17 +341,12 @@ enum Server {
     Own,
 }
 
-async fn run_case(server: Server, provider: pb::ModelProvider, replies: Vec<Reply>, want: Want) -> Option<(Rig, Outcome)> {
-    let (provider, route) = match provider {
-        pb::ModelProvider::Anthropic => (AvailableProvider::Anthropic, "/v1/messages"),
-        pb::ModelProvider::Openai => (AvailableProvider::OpenAi, "/v1/chat/completions"),
-        pb::ModelProvider::OpenaiCompatible => (AvailableProvider::OpenAiCompatible, "/v1/chat/completions"),
-        pb::ModelProvider::Unspecified => panic!("a model has a provider"),
-    };
+async fn run_case(server: Server, vendor: Vendor, replies: Vec<Reply>, want: Want) -> Option<(Rig, Outcome)> {
+    let route = vendor.route();
     let rig = match server {
-        Server::Shared => rig_on(provider, replies).await,
+        Server::Shared => rig_on(vendor, replies).await,
         Server::Own => match own_migrated_postgres().await {
-            Some(postgres) => rig_in(postgres, provider, replies).await,
+            Some(postgres) => rig_in(postgres, vendor, replies).await,
             None => None,
         },
     };
@@ -457,7 +486,7 @@ async fn thread_closed(rig: &Rig, got: &Outcome) -> bool {
 }
 
 /// A 401 or a 403 with `body` ends the run of a `provider` agent with a credential host fault.
-async fn assert_credential_fault(provider: pb::ModelProvider, status: u16, body: &str) {
+async fn assert_credential_fault(provider: Vendor, status: u16, body: &str) {
     let Some((_rig, got)) = class_case_on(provider, vec![body_reply(status, body, None)], host_fault_want(1)).await else {
         return;
     };
@@ -468,7 +497,7 @@ async fn assert_credential_fault(provider: pb::ModelProvider, status: u16, body:
 }
 
 /// A 404 with `body` ends the run of a `provider` agent with a route host fault.
-async fn assert_route_fault(provider: pb::ModelProvider, body: &str) {
+async fn assert_route_fault(provider: Vendor, body: &str) {
     let Some((_rig, got)) = class_case_on(provider, vec![body_reply(404, body, None)], host_fault_want(1)).await else {
         return;
     };
@@ -482,7 +511,7 @@ async fn assert_route_fault(provider: pb::ModelProvider, body: &str) {
 }
 
 /// A 400 or a 413 with `body` is deterministic, and the thread stays open.
-async fn assert_bad_request(provider: pb::ModelProvider, status: u16, body: &str) {
+async fn assert_bad_request(provider: Vendor, status: u16, body: &str) {
     let Some((rig, got)) = class_case_on(provider, vec![body_reply(status, body, None)], deterministic_want()).await else {
         return;
     };
@@ -491,18 +520,18 @@ async fn assert_bad_request(provider: pb::ModelProvider, status: u16, body: &str
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_401_is_a_host_fault() {
-    assert_credential_fault(pb::ModelProvider::Anthropic, 401, gateway_error!("invalid_credential.anthropic.json")).await;
+    assert_credential_fault(Vendor::Anthropic, 401, gateway_error!("invalid_credential.anthropic.json")).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_403_is_a_host_fault() {
-    assert_credential_fault(pb::ModelProvider::Anthropic, 403, gateway_error!("credential_disabled.anthropic.json")).await;
+    assert_credential_fault(Vendor::Anthropic, 403, gateway_error!("credential_disabled.anthropic.json")).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_404_is_a_host_fault() {
-    assert_route_fault(pb::ModelProvider::Anthropic, gateway_error!("not_configured.anthropic.json")).await;
-    assert_route_fault(pb::ModelProvider::Anthropic, gateway_error!("route_off.anthropic.json")).await;
+    assert_route_fault(Vendor::Anthropic, gateway_error!("not_configured.anthropic.json")).await;
+    assert_route_fault(Vendor::Anthropic, gateway_error!("route_off.anthropic.json")).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -512,13 +541,13 @@ async fn a_400_is_deterministic() {
         gateway_error!("protocol_mismatch.anthropic.json"),
         gateway_error!("bad_request_body.anthropic.json"),
     ] {
-        assert_bad_request(pb::ModelProvider::Anthropic, 400, body).await;
+        assert_bad_request(Vendor::Anthropic, 400, body).await;
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_413_is_deterministic() {
-    assert_bad_request(pb::ModelProvider::Anthropic, 413, gateway_error!("request_too_large.anthropic.json")).await;
+    assert_bad_request(Vendor::Anthropic, 413, gateway_error!("request_too_large.anthropic.json")).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -602,7 +631,7 @@ async fn a_tool_call_turn_cut_one_token_below_the_window_keeps_the_thread_open()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_429_billing_error_is_a_model_scoped_host_fault() {
     let Some((_rig, got)) = timed_case_on(
-        pb::ModelProvider::Anthropic,
+        Vendor::Anthropic,
         vec![body_reply(429, gateway_error!("budget_exhausted.anthropic.json"), Some(120))],
         host_fault_want(1),
     )
@@ -625,7 +654,7 @@ fn assert_budget_fault(got: &Outcome, message: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_short_429_is_retried_in_the_run() {
     let replies = vec![body_reply(429, gateway_error!("rate_limited.anthropic.json"), Some(2)), Reply::Sse(TEXT_STREAM.to_owned())];
-    let Some((_rig, got)) = timed_case_on(pb::ModelProvider::Anthropic, replies, completed_want(2)).await else {
+    let Some((_rig, got)) = timed_case_on(Vendor::Anthropic, replies, completed_want(2)).await else {
         return;
     };
     assert!(got.served_in >= Duration::from_secs(2), "the retry did not wait for retry-after: {:?}", got.served_in);
@@ -637,7 +666,7 @@ async fn a_short_429_is_retried_in_the_run() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_long_429_is_a_host_fault_with_back_off() {
     let reply = body_reply(429, gateway_error!("rate_limited.anthropic.json"), Some(60));
-    let Some((_rig, got)) = timed_case_on(pb::ModelProvider::Anthropic, vec![reply], host_fault_want(1)).await else {
+    let Some((_rig, got)) = timed_case_on(Vendor::Anthropic, vec![reply], host_fault_want(1)).await else {
         return;
     };
     assert!(got.not_before_secs >= 55.0, "not_before is {} s from now; {got:?}", got.not_before_secs);
@@ -679,7 +708,7 @@ async fn a_5xx_on_every_attempt_is_a_host_fault() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stalled_stream_is_a_host_fault() {
     // The first frame arrived, so `RetryingModel` does not retry: one request.
-    let Some((_rig, got)) = timed_case_on(pb::ModelProvider::Anthropic, vec![Reply::Stall(TEXT_STREAM.to_owned())], host_fault_want(1)).await else {
+    let Some((_rig, got)) = timed_case_on(Vendor::Anthropic, vec![Reply::Stall(TEXT_STREAM.to_owned())], host_fault_want(1)).await else {
         return;
     };
     assert!(got.served_in < Duration::from_secs(10), "the run took {:?}", got.served_in);
@@ -705,7 +734,7 @@ async fn an_unknown_status_is_transient() {
 
 // ---- the same classes for an `openai` agent (SMA-996 §5.4.3) ----
 
-const OPENAI: pb::ModelProvider = pb::ModelProvider::Openai;
+const OPENAI: Vendor = Vendor::OpenAi;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn openai_401_is_a_host_fault() {
@@ -768,7 +797,7 @@ async fn openai_long_429_is_a_host_fault_with_back_off() {
 /// The gateway budget refusal in the OpenAI form. The reply has no `retry-after` header.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_openai_429_insufficient_quota_is_a_model_scoped_host_fault() {
-    for provider in [OPENAI, pb::ModelProvider::OpenaiCompatible] {
+    for provider in [OPENAI, Vendor::OpenAiCompatible] {
         let Some((_rig, got)) = class_case_on(provider, vec![body_reply(429, gateway_error!("budget_exhausted.openai.json"), None)], host_fault_want(1)).await else {
             return;
         };
@@ -779,12 +808,16 @@ async fn an_openai_429_insufficient_quota_is_a_model_scoped_host_fault() {
 /// The account limit of a vendor. The gateway passes this body through unchanged.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_vendor_429_insufficient_quota_is_a_model_scoped_host_fault() {
-    const MESSAGE: &str = "You exceeded your current quota, please check your plan and billing details.";
-    let body = serde_json::json!({"error": {"message": MESSAGE, "type": "insufficient_quota", "param": null, "code": "insufficient_quota"}}).to_string();
-    let Some((_rig, got)) = class_case_on(OPENAI, vec![body_reply(429, &body, None)], host_fault_want(1)).await else {
+    let Some((_rig, got)) = class_case_on(OPENAI, vec![body_reply(429, &vendor_quota_body(), None)], host_fault_want(1)).await else {
         return;
     };
-    assert_budget_fault(&got, MESSAGE);
+    assert_budget_fault(&got, VENDOR_QUOTA_MESSAGE);
+}
+
+const VENDOR_QUOTA_MESSAGE: &str = "You exceeded your current quota, please check your plan and billing details.";
+
+fn vendor_quota_body() -> String {
+    serde_json::json!({"error": {"message": VENDOR_QUOTA_MESSAGE, "type": "insufficient_quota", "param": null, "code": "insufficient_quota"}}).to_string()
 }
 
 /// 502, 503 and 504, each with the body of the 502 fixture (see `a_5xx_on_every_attempt_is_a_host_fault`).
@@ -858,7 +891,7 @@ async fn openai_stream_with_no_usage_completes_the_run() {
 /// servers know only that field.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_openai_compatible_body_uses_max_tokens() {
-    let Some((rig, _)) = class_case_on(pb::ModelProvider::OpenaiCompatible, vec![Reply::Sse(CHAT_TEXT.to_owned())], completed_want(1)).await else {
+    let Some((rig, _)) = class_case_on(Vendor::OpenAiCompatible, vec![Reply::Sse(CHAT_TEXT.to_owned())], completed_want(1)).await else {
         return;
     };
     let body = &rig.fake.requests()[0].body;
@@ -871,7 +904,7 @@ async fn an_openai_compatible_body_uses_max_tokens() {
 /// cannot trigger. This is the recorded limit of spec § 5.4.4.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_chat_stream_without_usage_completes_with_no_usage() {
-    let Some((rig, got)) = class_case_on(pb::ModelProvider::OpenaiCompatible, vec![Reply::Sse(CHAT_NO_USAGE.to_owned())], completed_want(1)).await else {
+    let Some((rig, got)) = class_case_on(Vendor::OpenAiCompatible, vec![Reply::Sse(CHAT_NO_USAGE.to_owned())], completed_want(1)).await else {
         return;
     };
     let body = &rig.fake.requests()[0].body;
@@ -940,6 +973,11 @@ async fn run_on_model(rig: &Rig, model: &str) {
     let status = response.status();
     let answer = axum::body::to_bytes(response.into_body(), 1 << 20).await.expect("the body");
     assert_eq!(status, StatusCode::OK, "update the agent: {}", String::from_utf8_lossy(&answer));
+    run_again(rig).await;
+}
+
+/// Put the next event on the thread of the last run, and serve once.
+async fn run_again(rig: &Rig) {
     let thread = newest_run_thread(&rig.db, rig.f.inbox).await.expect("the thread of the last run");
     insert_event_on_thread(&rig.db, rig.f.inbox, Uuid::new_v4(), 5, thread).await;
     serve_once(rig).await;
@@ -1018,6 +1056,359 @@ async fn a_thread_moves_from_anthropic_to_openai_and_back() {
     ] {
         assert!(!keys.contains(key), "the Anthropic body holds `{key}`: {third}");
     }
+}
+
+// ---- the same classes for a model on the Responses route (SMA-1033) ----
+
+const RESPONSES: Vendor = Vendor::OpenAiResponses;
+
+/// The fake gateway must refuse a wrong replay. Without this, a replay test could pass on a body
+/// that a vendor refuses.
+#[tokio::test]
+async fn the_fake_refuses_a_bad_responses_input() {
+    let fake = FakeGateway::start(vec![Reply::Sse(RESPONSES_TEXT.to_owned())]).await;
+    let client = reqwest::Client::builder().no_proxy().build().expect("the client");
+    let user = json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hi"}]});
+    let assistant = json!({"type": "message", "role": "assistant", "content": "hello"});
+    let reasoning = json!({"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "enc"});
+    let call = json!({"type": "function_call", "call_id": "call_01", "name": "memory", "arguments": "{}"});
+    let output = json!({"type": "function_call_output", "call_id": "call_01", "output": "ok"});
+    let body = |store: serde_json::Value, items: &[&serde_json::Value]| json!({"model": "claude", "store": store, "input": items});
+    let good = body(json!(false), &[&user, &reasoning, &reasoning, &call, &output, &reasoning, &assistant, &user]);
+    let bad = [
+        ("store is true", body(json!(true), &[&user])),
+        ("store is absent", json!({"model": "claude", "input": [&user]})),
+        ("one call twice", body(json!(false), &[&user, &call, &call, &output])),
+        ("an output with no call", body(json!(false), &[&user, &output])),
+        ("an output before its call", body(json!(false), &[&user, &output, &call])),
+        ("a call with no output", body(json!(false), &[&user, &call])),
+        ("reasoning at the end", body(json!(false), &[&user, &reasoning])),
+        ("reasoning before a user message", body(json!(false), &[&user, &reasoning, &user])),
+    ];
+    let send = |body: serde_json::Value| {
+        client
+            .post(format!("http://{}/v1/responses", fake.addr))
+            .header(CONTENT_TYPE, "application/json")
+            .body(body.to_string())
+            .send()
+    };
+    let answer = send(good).await.expect("send the good body");
+    assert_eq!(answer.status().as_u16(), 200, "a good body is refused: {}", answer.text().await.expect("the body"));
+    for (case, body) in &bad {
+        assert_eq!(send(body.clone()).await.expect("send a bad body").status().as_u16(), 400, "{case}: {body}");
+    }
+    assert_eq!(fake.requests().len(), 1 + bad.len(), "each request is recorded");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_401_is_a_host_fault() {
+    assert_credential_fault(RESPONSES, 401, gateway_error!("invalid_credential.openai.json")).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_403_is_a_host_fault() {
+    assert_credential_fault(RESPONSES, 403, gateway_error!("credential_disabled.openai.json")).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_404_is_a_host_fault() {
+    assert_route_fault(RESPONSES, gateway_error!("not_configured.openai.json")).await;
+}
+
+/// A gateway with the Responses route off answers 404 with no body.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_404_with_an_empty_body_pauses_only_the_model() {
+    assert_route_fault(RESPONSES, "").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_400_and_413_are_deterministic() {
+    for (status, body) in [
+        (400, gateway_error!("api_unsupported.openai.json")),
+        (400, gateway_error!("protocol_mismatch.openai.json")),
+        (400, gateway_error!("bad_request_body.openai.json")),
+        (413, gateway_error!("request_too_large.openai.json")),
+    ] {
+        assert_bad_request(RESPONSES, status, body).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_context_length_is_deterministic_and_closes_the_thread() {
+    let reply = body_reply(400, CHAT_CONTEXT_LENGTH, None);
+    let Some((rig, got)) = class_case_on(RESPONSES, vec![reply], deterministic_want()).await else {
+        return;
+    };
+    assert!(thread_closed(&rig, &got).await, "the thread is not closed");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_short_429_is_retried_in_the_run() {
+    let replies = vec![body_reply(429, gateway_error!("rate_limited.openai.json"), Some(2)), Reply::Sse(RESPONSES_TEXT.to_owned())];
+    let Some((_rig, got)) = timed_case_on(RESPONSES, replies, completed_want(2)).await else {
+        return;
+    };
+    assert!(got.served_in >= Duration::from_secs(2), "the retry did not wait for retry-after: {:?}", got.served_in);
+    assert_eq!(got.final_output.as_deref(), Some("Hello, nice to meet you!"));
+    assert_eq!(got.input_tokens, Some(19));
+    assert_eq!(got.output_tokens, Some(15));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_long_429_is_a_host_fault_with_back_off() {
+    let reply = body_reply(429, gateway_error!("rate_limited.openai.json"), Some(60));
+    let Some((_rig, got)) = timed_case_on(RESPONSES, vec![reply], host_fault_want(1)).await else {
+        return;
+    };
+    assert!(got.not_before_secs >= 55.0, "not_before is {} s from now; {got:?}", got.not_before_secs);
+    assert_scope(&got, HOST_WIDE);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_responses_429_insufficient_quota_is_a_model_scoped_host_fault() {
+    let reply = body_reply(429, gateway_error!("budget_exhausted.openai.json"), None);
+    let Some((_rig, got)) = class_case_on(RESPONSES, vec![reply], host_fault_want(1)).await else {
+        return;
+    };
+    assert_budget_fault(&got, BUDGET_MESSAGE);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_responses_vendor_429_insufficient_quota_is_a_model_scoped_host_fault() {
+    let Some((_rig, got)) = class_case_on(RESPONSES, vec![body_reply(429, &vendor_quota_body(), None)], host_fault_want(1)).await else {
+        return;
+    };
+    assert_budget_fault(&got, VENDOR_QUOTA_MESSAGE);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_5xx_is_a_host_fault() {
+    for status in [502, 503, 504] {
+        let reply = body_reply(status, gateway_error!("upstream_unavailable.openai.json"), None);
+        let Some((_rig, got)) = class_case_on(RESPONSES, vec![reply], host_fault_want(3)).await else {
+            return;
+        };
+        assert_scope(&got, HOST_WIDE);
+    }
+}
+
+/// `RESPONSES_TEXT` up to the end of its first text delta.
+fn responses_text_to_the_first_delta() -> &'static str {
+    let delta = RESPONSES_TEXT.find("event: response.output_text.delta").expect("a text delta");
+    let end = delta + RESPONSES_TEXT[delta..].find("\n\n").expect("the end of the frame") + 2;
+    &RESPONSES_TEXT[..end]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_stalled_stream_is_a_host_fault() {
+    // The first text delta arrived, so `RetryingModel` does not retry: one request. The first
+    // frames of this route give no item, so a stall after only those is retried.
+    let reply = Reply::StallAfter(responses_text_to_the_first_delta().to_owned());
+    let Some((_rig, got)) = timed_case_on(RESPONSES, vec![reply], host_fault_want(1)).await else {
+        return;
+    };
+    assert!(got.served_in < Duration::from_secs(10), "the run took {:?}", got.served_in);
+    assert_scope(&got, HOST_WIDE);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_mid_stream_upstream_error_is_a_host_fault() {
+    // The text to the first delta, then the terminal error frame of the gateway. An item arrived,
+    // so `RetryingModel` does not retry: one request.
+    let sse = format!("{}{}", responses_text_to_the_first_delta(), gateway_error!("responses_terminal.sse"));
+    let Some((_rig, got)) = class_case_on(RESPONSES, vec![Reply::Sse(sse)], host_fault_want(1)).await else {
+        return;
+    };
+    assert_eq!(got.final_output, None, "the cut output is not committed; {got:?}");
+    assert_scope(&got, HOST_WIDE);
+}
+
+// ---- the replay of the reasoning items (SMA-1033) ----
+
+fn sse(text: &str) -> Reply {
+    Reply::Sse(text.to_owned())
+}
+
+/// Replace the model registry of `rig`.
+async fn use_models(rig: &mut Rig, models: Vec<AvailableModel>) {
+    let (models, _probe, dir) = register_listed_on(models, rig.fake.addr, 1000).await;
+    (rig.models, rig._dir) = (models, dir);
+}
+
+/// The number of completed runs of the inbox. All of them are on one thread.
+async fn completed_runs_on_one_thread(rig: &Rig) -> i64 {
+    let threads = format!("SELECT count(DISTINCT thread_id) AS n FROM run WHERE inbox_id = '{}'", rig.f.inbox);
+    assert_eq!(support::scalar_i64(&rig.db, &threads).await, 1, "one thread");
+    let completed = format!("SELECT count(*) AS n FROM run WHERE inbox_id = '{}' AND status = 'completed'", rig.f.inbox);
+    support::scalar_i64(&rig.db, &completed).await
+}
+
+/// The bytes of each item of the `input` of a request.
+fn input_bytes(request: &Recorded) -> Vec<&[u8]> {
+    items(&request.raw, member_span(&request.raw, whole(&request.raw), "input"))
+        .into_iter()
+        .map(|span| &request.raw[span])
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_tool_turns_send_the_reasoning_items_back() {
+    let replies = vec![sse(RESPONSES_TOOL_CALL_1), sse(RESPONSES_TOOL_CALL_2), sse(RESPONSES_TEXT)];
+    let Some((rig, got)) = class_case_on(RESPONSES, replies, completed_want(3)).await else {
+        return;
+    };
+    let requests = rig.fake.requests();
+    for request in &requests {
+        assert_eq!(request.body["store"], false, "{}", request.body);
+        assert_eq!(request.body["include"], json!(["reasoning.encrypted_content"]), "{}", request.body);
+    }
+    let (first, second, third) = (input_of(&requests[0]), input_of(&requests[1]), input_of(&requests[2]));
+    let turn_one = ["reasoning:rs_1", "call:call_01", "output:call_01"];
+    let turn_two = ["reasoning:rs_2", "call:call_02", "output:call_02"];
+    assert_eq!(second[..first.len()], *first, "request 2 starts with the input of request 1");
+    assert_eq!(input_labels(&second[first.len()..]), turn_one, "{}", requests[1].body);
+    assert_eq!(third[..second.len()], *second, "request 3 starts with the input of request 2");
+    assert_eq!(input_labels(&third[second.len()..]), turn_two, "{}", requests[2].body);
+    // The values of `output_item.done`, not those of the terminal event.
+    assert_eq!(encrypted_contents(third), ["enc-1", "enc-2"], "{}", requests[2].body);
+    let arguments: Vec<&str> = third.iter().filter(|i| i["type"] == "function_call").map(|i| i["arguments"].as_str().expect("arguments")).collect();
+    assert_eq!(arguments, [RESPONSES_ARGUMENTS, RESPONSES_ARGUMENTS], "the exact strings of the vendor");
+    // The replay sends no id on a call.
+    assert!(third.iter().filter(|i| i["type"] == "function_call").all(|i| i.get("id").is_none()), "{}", requests[2].body);
+
+    assert_eq!(got.final_output.as_deref(), Some("Hello, nice to meet you!"));
+    let parts = format!(
+        "FROM session_event e, jsonb_array_elements(e.payload->'content') p WHERE e.thread_id = '{}' AND e.kind = 'assistant_message' AND p->>'type' = 'text'",
+        got.thread_id
+    );
+    assert_eq!(support::scalar_i64(&rig.db, &format!("SELECT count(*) AS n {parts}")).await, 1, "one text of the assistant");
+    assert_eq!(support::scalar_i64(&rig.db, &format!("SELECT count(*) AS n {parts} AND p->>'text' = ''")).await, 0, "no empty message");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_next_run_sends_the_same_bytes() {
+    let replies = vec![sse(RESPONSES_TOOL_CALL_1), sse(RESPONSES_TEXT), sse(RESPONSES_TEXT)];
+    let Some(rig) = rig_on(RESPONSES, replies).await else {
+        eprintln!("skipping gateway_model_pg: Docker unavailable");
+        return;
+    };
+    serve_once(&rig).await;
+    run_again(&rig).await;
+
+    assert_eq!(completed_runs_on_one_thread(&rig).await, 2);
+    let requests = rig.fake.requests();
+    assert_eq!(requests.len(), 3);
+    let (last_of_run_one, run_two) = (input_bytes(&requests[1]), input_bytes(&requests[2]));
+    assert_eq!(input_labels(input_of(&requests[1]))[last_of_run_one.len() - 3..], ["reasoning:rs_1", "call:call_01", "output:call_01"]);
+    assert!(run_two.len() > last_of_run_one.len(), "run 2 adds items: {}", requests[2].body);
+    for (index, (before, after)) in last_of_run_one.iter().zip(&run_two).enumerate() {
+        assert_eq!(String::from_utf8_lossy(after), String::from_utf8_lossy(before), "input item {index}");
+    }
+    let added = &input_of(&requests[2])[last_of_run_one.len()..];
+    assert_eq!(input_labels(added), ["reasoning:rs_3", "assistant", "user"], "{}", requests[2].body);
+    assert_eq!(added[1]["phase"], "final_answer", "{}", requests[2].body);
+}
+
+/// The input items without their memory parts.
+fn without_memory(items: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    let mut items = items.to_vec();
+    for item in &mut items {
+        if let Some(content) = item.get_mut("content").and_then(serde_json::Value::as_array_mut) {
+            content.retain(|part| !part["text"].as_str().is_some_and(|text| text.starts_with("<memory-")));
+        }
+    }
+    items
+}
+
+/// F10: the stored row of a user message has no memory text. That part is the only difference of
+/// the shared history of two runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn memory_text_changes_only_its_own_part() {
+    let replies = vec![sse(RESPONSES_TOOL_CALL_1), sse(RESPONSES_TEXT), sse(RESPONSES_TEXT)];
+    let Some(rig) = rig_on(RESPONSES, replies).await else {
+        eprintln!("skipping gateway_model_pg: Docker unavailable");
+        return;
+    };
+    insert_memory_file(&rig.db, rig.f.org, rig.f.agent, rig.f.principal, "/instructions.md", "Answer in English.").await;
+    serve_once(&rig).await;
+    run_again(&rig).await;
+
+    assert_eq!(completed_runs_on_one_thread(&rig).await, 2);
+    let requests = rig.fake.requests();
+    assert_eq!(requests.len(), 3);
+    let (before, after) = (input_of(&requests[1]), input_of(&requests[2]));
+    let shared = &after[..before.len()];
+    assert!(shared != before, "positive control: run 1 sends a memory part that run 2 does not keep");
+    assert_eq!(without_memory(shared), without_memory(before), "{}", requests[2].body);
+    assert_eq!(encrypted_contents(shared), ["enc-1"], "{}", requests[2].body);
+    assert!(after[before.len()..].iter().any(|item| item.to_string().contains("<memory-")), "run 2 has its own memory part");
+}
+
+/// The rows of a Chat turn have no provider data. A model that moves to the Responses route reads
+/// them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rows_from_before_the_upgrade_still_work() {
+    let replies = vec![sse(CHAT_TOOL_CALL), sse(CHAT_TEXT), sse(RESPONSES_TEXT)];
+    let Some(mut rig) = rig_on(Vendor::OpenAi, replies).await else {
+        eprintln!("skipping gateway_model_pg: Docker unavailable");
+        return;
+    };
+    serve_once(&rig).await;
+    let provider_data = format!("SELECT count(*) AS n FROM session_event WHERE inbox_id = '{}' AND payload::text LIKE '%provider_data%'", rig.f.inbox);
+    assert_eq!(support::scalar_i64(&rig.db, &provider_data).await, 0, "the rows of a Chat turn have no provider data");
+    use_models(&mut rig, vec![responses_model("claude")]).await;
+    run_again(&rig).await;
+
+    assert_eq!(completed_runs_on_one_thread(&rig).await, 2);
+    let requests = rig.fake.requests();
+    let paths: Vec<&str> = requests.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, ["/v1/chat/completions", "/v1/chat/completions", "/v1/responses"]);
+    let labels = input_labels(input_of(&requests[2]));
+    assert!(labels.windows(3).any(|w| w == ["call:call_01", "output:call_01", "assistant"]), "the Chat turn: {}", requests[2].body);
+    assert!(!labels.iter().any(|label| label.starts_with("reasoning:")), "{}", requests[2].body);
+    assert!(support::scalar_i64(&rig.db, &provider_data).await > 0, "positive control: a Responses turn stores provider data");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_moves_between_responses_chat_and_anthropic() {
+    let replies = vec![sse(RESPONSES_TOOL_CALL_1), sse(RESPONSES_TEXT), sse(CHAT_TEXT), sse(TEXT_STREAM), sse(RESPONSES_TEXT)];
+    let Some(mut rig) = rig_on(RESPONSES, replies).await else {
+        eprintln!("skipping gateway_model_pg: Docker unavailable");
+        return;
+    };
+    // `claude` is the `openai` model of this test, and `gpt-test` is the `anthropic` model.
+    let anthropic = available("gpt-test", AvailableProvider::Anthropic);
+    let both = AvailableModel {
+        api_support: Some(ApiSupport::Both),
+        ..responses_model("claude")
+    };
+    use_models(&mut rig, vec![responses_model("claude"), anthropic.clone()]).await;
+    serve_once(&rig).await;
+    use_models(&mut rig, vec![both, anthropic.clone()]).await;
+    run_again(&rig).await;
+    run_on_model(&rig, "gpt-test").await;
+    use_models(&mut rig, vec![responses_model("claude"), anthropic]).await;
+    run_on_model(&rig, "claude").await;
+
+    assert_eq!(completed_runs_on_one_thread(&rig).await, 4);
+    let requests = rig.fake.requests();
+    let paths: Vec<&str> = requests.iter().map(|r| r.path.as_str()).collect();
+    assert_eq!(paths, ["/v1/responses", "/v1/responses", "/v1/chat/completions", "/v1/messages", "/v1/responses"]);
+    for other in [&requests[2], &requests[3]] {
+        let raw = String::from_utf8_lossy(&other.raw);
+        let mut keys = std::collections::BTreeSet::new();
+        object_keys(&other.body, &mut keys);
+        for word in ["encrypted_content", "openai_responses", "phase"] {
+            assert!(!keys.contains(word), "the body of {} has the key `{word}`: {raw}", other.path);
+            assert!(!raw.contains(word), "the body of {} has `{word}`: {raw}", other.path);
+        }
+        assert!(!raw.contains("enc-1"), "{raw}");
+        assert!(raw.contains("call_01"), "the earlier tool call: {raw}");
+    }
+    let last = input_of(&requests[4]);
+    assert_eq!(encrypted_contents(last), ["enc-1", "enc-3"], "{}", requests[4].body);
+    let labels = input_labels(last);
+    assert!(labels.windows(3).any(|w| w == ["reasoning:rs_1", "call:call_01", "output:call_01"]), "{}", requests[4].body);
 }
 
 // ---- the redirect rule and the key ----

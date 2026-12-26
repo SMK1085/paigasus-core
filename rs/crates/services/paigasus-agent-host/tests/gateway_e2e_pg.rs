@@ -6,7 +6,8 @@
 //! inbox and the event never gets to `done` (SMA-852 keeps the agents in the database). The second
 //! test is the org check at boot: an agent of another org is logged, and the boot goes on. The
 //! third test runs an `openai` agent with a tool call, on a gateway behind a path prefix
-//! (SMA-996).
+//! (SMA-996). One more test runs an agent on a model that supports only the Responses API,
+//! with two tool turns (SMA-1033).
 
 mod support;
 
@@ -14,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use paigasus_agent_host::adapters::helikon::BASH_TOOL_NAME;
 use paigasus_agent_host::adapters::helikon::capabilities::KNOWN_TOOLS;
-use paigasus_proto::paigasus::iam::v1::ModelProvider;
-use support::fake_gateway::{FakeGateway, Reply, TEXT_STREAM};
+use paigasus_proto::paigasus::iam::v1::{self as pb, ModelApiSupport, ModelProvider};
+use support::fake_gateway::{FakeGateway, RESPONSES_TEXT, RESPONSES_TOOL_CALL_1, RESPONSES_TOOL_CALL_2, Reply, TEXT_STREAM, encrypted_contents, input_labels, input_of};
 use support::fake_iam::{FakeIam, HOST_ORG, serve_grpc};
 use support::inbox::{insert_agent, insert_inbox, migrated_postgres};
 use support::lease::insert_pending_event;
@@ -210,6 +211,104 @@ async fn the_real_binary_runs_an_openai_agent_with_a_tool_call() {
     let messages = requests[1].body["messages"].as_array().expect("messages");
     let result = messages.iter().find(|m| m["role"] == "tool" && m["tool_call_id"] == "call_01").expect("the tool message of call_01");
     assert!(result["content"].to_string().contains("File created successfully"), "the memory tool ran: {result}");
+    assert!(!log.contains(KEY), "the key must not reach the log; log:\n{log}");
+}
+
+/// SMA-1033: an agent on a model that supports only the Responses API, with two tool turns, end
+/// to end. Each request sends the earlier reasoning items back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_real_binary_runs_a_responses_agent_with_two_tool_turns() {
+    let Some((_node, url, db)) = migrated_postgres().await else {
+        eprintln!("skipping the gateway e2e test: Docker unavailable");
+        return;
+    };
+    let Some(stack) = support::permissions::PermissionsStack::start("the_real_binary_runs_a_responses_agent_with_two_tool_turns", &db).await else {
+        return;
+    };
+    let (org, inbox, agent, principal, event) = (HOST_ORG, Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let replies = [RESPONSES_TOOL_CALL_1, RESPONSES_TOOL_CALL_2, RESPONSES_TEXT].map(|text| Reply::Sse(text.to_owned())).to_vec();
+    let fake = FakeGateway::start_with_prefix("/ai", replies).await;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let key_file = dir.path().join("gateway-key");
+    std::fs::write(&key_file, KEY).expect("write the key file");
+    write_config(dir.path(), &format!("{}/ai/", fake.addr), &key_file);
+    let config = dir.path().join("agent-host.toml");
+    let text = std::fs::read_to_string(&config).expect("read agent-host.toml");
+    std::fs::write(&config, format!("{text}\n{}", stack.toml(dir.path(), false))).expect("write agent-host.toml");
+
+    let fake_iam = FakeIam::new("e2e-responses-token", Uuid::new_v4());
+    fake_iam.set_available_model_rows(vec![pb::AvailableModel {
+        name: "gpt-test".to_owned(),
+        provider: ModelProvider::Openai as i32,
+        max_output_tokens: 16_000,
+        context_window_tokens: 200_000,
+        api_support: ModelApiSupport::Responses as i32,
+        ..Default::default()
+    }]);
+    let (iam, _iam_server) = serve_grpc(fake_iam).await;
+    let env = [
+        ("RUST_LOG", "paigasus_agent_host=info,warn".to_owned()),
+        ("AGENT_HOST_WORKER__ENABLED", "true".to_owned()),
+        ("AGENT_HOST_IAM__GRPC_ADDR", format!("http://{iam}")),
+    ];
+    let (mut child, port) = support::spawn_service_in(&url, Some(dir.path()), &env);
+    support::wait_for_status(&mut child, port, "/readyz", 200, READY_BUDGET).await;
+
+    insert_agent(&db, org, agent, "gpt-test", "Answer.", &offered_tools()).await;
+    insert_inbox(&db, org, inbox, agent, principal).await;
+    insert_pending_event(&db, inbox, event, 0).await;
+
+    let done = format!("SELECT count(*) AS n FROM inbox_event WHERE id = '{event}' AND status = 'done'");
+    let started = Instant::now();
+    while support::scalar_i64(&db, &done).await != 1 {
+        if let Some(exit) = child.child.try_wait().expect("try_wait") {
+            panic!("the service exited ({exit}) before the event was done; log:\n{}", child.tail());
+        }
+        assert!(started.elapsed() < DONE_BUDGET, "the event was not done within {DONE_BUDGET:?}; log:\n{}", child.tail());
+        tokio::time::sleep(POLL).await;
+    }
+
+    let log = child.tail();
+    assert_eq!(
+        support::scalar_i64(
+            &db,
+            &format!("SELECT count(*) AS n FROM run WHERE inbox_id = '{inbox}' AND status = 'completed' AND final_output = 'Hello, nice to meet you!'")
+        )
+        .await,
+        1,
+        "one completed run with the text of the fixture; log:\n{log}"
+    );
+
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 3, "two tool calls and the answer; log:\n{log}");
+    for request in &requests {
+        assert_eq!(request.path, "/ai/v1/responses", "the route behind the prefix");
+        assert_eq!(
+            request.headers.get("authorization").and_then(|v| v.to_str().ok()),
+            Some(format!("Bearer {KEY}").as_str()),
+            "the key header"
+        );
+        let body = &request.body;
+        assert_eq!(body["model"], "gpt-test", "the org model name: {body}");
+        assert_eq!(body["store"], false, "{body}");
+        assert_eq!(body["max_output_tokens"], 16000, "{body}");
+        let tools = body["tools"].as_array().expect("tools");
+        let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().expect("a tool name")).collect();
+        assert_eq!(names, offered_tools(), "every offered tool is in the request");
+        for tool in tools {
+            assert_eq!(tool["strict"], true, "{tool}");
+            assert_eq!(tool["parameters"]["additionalProperties"], false, "{tool}");
+        }
+    }
+    let (second, third) = (input_of(&requests[1]), input_of(&requests[2]));
+    assert_eq!(encrypted_contents(second), ["enc-1"], "{}", requests[1].body);
+    assert_eq!(encrypted_contents(third), ["enc-1", "enc-2"], "{}", requests[2].body);
+    let labels = input_labels(third);
+    let turns = ["reasoning:rs_1", "call:call_01", "output:call_01", "reasoning:rs_2", "call:call_02", "output:call_02"];
+    assert_eq!(labels[labels.len() - turns.len()..], turns, "{}", requests[2].body);
+    assert!(log.len() < 16 * 1024, "the log buffer is full, so the next checks do not see all lines");
+    assert!(!log.contains("enc-"), "encrypted reasoning must not reach the log; log:\n{log}");
     assert!(!log.contains(KEY), "the key must not reach the log; log:\n{log}");
 }
 

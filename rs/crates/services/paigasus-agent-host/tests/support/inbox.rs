@@ -65,3 +65,20 @@ pub async fn insert_inbox(db: &DatabaseConnection, org: Uuid, id: Uuid, agent: U
         .await
         .expect("insert inbox");
 }
+
+/// Stores one memory file of the scope `(org, agent, principal)`. `path` has no `/memories` prefix.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub async fn insert_memory_file(db: &DatabaseConnection, org: Uuid, agent: Uuid, principal: Uuid, path: &str, content: &str) {
+    db.execute_unprepared(&format!(
+        "INSERT INTO memory_scope (org_id, agent_id, principal_id) VALUES ('{org}', '{agent}', '{principal}') ON CONFLICT DO NOTHING"
+    ))
+    .await
+    .expect("insert the memory scope");
+    db.execute_raw(Statement::from_sql_and_values(
+        DatabaseBackend::Postgres,
+        "INSERT INTO memory_file (org_id, agent_id, principal_id, path, content) VALUES ($1, $2, $3, $4, $5)",
+        [org.into(), agent.into(), principal.into(), path.into(), content.into()],
+    ))
+    .await
+    .expect("insert the memory file");
+}

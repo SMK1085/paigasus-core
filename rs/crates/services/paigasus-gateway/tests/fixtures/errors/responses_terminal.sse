@@ -1,0 +1,5 @@
+
+
+event: error
+data: {"type":"error","code":"upstream-error","message":"upstream stream error","param":null}
+
