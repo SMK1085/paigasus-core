@@ -14,10 +14,11 @@
 #   run.sh install a       helm install with values/a.yaml (three zones, the agent host, TLS on the IAM
 #                          gRPC port), then the IAM settle (the IAM rollout, then IAM /readyz from each
 #                          console pod), the IAM TLS check, the agent host rollout and the NOTES check
-#   run.sh specs a         Playwright project phase-a (R1, R1-control, R2, R3-control, the agent list)
+#   run.sh specs a         Playwright project phase-a (R1, R1-control, R2, R3-control, the agents and
+#                          gateway consoles over TLS, the user journeys)
 #   run.sh stub up         scale the gateway stub to 1 and check /v1/service-info in-cluster (SMA-514)
-#   run.sh specs journeys  Playwright project journeys (SMA-514's two scenarios) with its guards:
-#                          the skip scan, the step-title check, exactly 2 tests, the JSON report
+#   run.sh specs journeys  Playwright project journeys (SMA-514's two scenarios, SMA-954) with its guards:
+#                          the skip scan, the step-title check, exactly 3 tests, the JSON report
 #   run.sh stub down       scale the gateway stub to 0 (local re-runs only; README order rule)
 #   run.sh upgrade b       helm upgrade with a.yaml + b.yaml (gateway zone, agents zone and agent host
 #                          off), then settle, the IAM settle, the IAM TLS check and the NOTES check

@@ -38,9 +38,11 @@ on:
       - 'ts/packages/paigasus-console-core/**'
       - 'ts/packages/paigasus-next-config/**'
       - 'ts/packages/paigasus-ui/**'
-      # SMA-972: the two ends of the IAM gRPC TLS connection. The kind job is their only cluster proof.
+      # SMA-972: the IAM gRPC TLS server, and its two clients: the consoles and the agent host. The kind
+      # job is their only cluster proof.
       - 'ts/packages/paigasus-sdk/src/transport.ts'
       - 'rs/crates/services/paigasus-iam/src/adapters/grpc/tls/**'
+      - 'rs/crates/services/paigasus-agent-host/src/adapters/iam/**'
       - 'ts/apps/iam-console/**'
       - 'ts/apps/gateway-console/**'
       - 'ts/apps/agents-console/**'
@@ -60,19 +62,19 @@ jobs:
     name: kind install + upgrade (amd64)
     # NOT a required check (spec § 7): a broken chart reds main, the same trade images.yml makes.
     runs-on: ubuntu-latest
-    # 234 (SMA-972; 182 in SMA-701, 169 in SMA-514). Each step timeout below is sized to the SUM of
+    # 236 (SMA-972; 182 in SMA-701, 169 in SMA-514). Each step timeout below is sized to the SUM of
     # ci/kind/run.sh's own --timeout/deadline values for that mode (review Minor 1), because each is
     # a generous allowance for Docker Hub throttling and can legitimately run close to its cap on the
     # same slow pull. The job budget must hold them all, or a slow but passing run is killed by the
-    # JOB timeout. The step timeouts sum to 223 minutes: 59 (up) + 40 (images) + 23 (install a) +
-    # 12 (specs a) + 9 (stub up) + 10 (specs journeys) + 23 (upgrade b) + 8 (specs b) +
+    # JOB timeout. The step timeouts sum to 225 minutes: 59 (up) + 40 (images) + 23 (install a) +
+    # 14 (specs a) + 9 (stub up) + 10 (specs journeys) + 23 (upgrade b) + 8 (specs b) +
     # 21 (upgrade c) + 8 (specs c) + 5 (evidence) + 5 (down).
     # Before SMA-514 the sum was 139 and the budget 150; the budget grew by
     # the two new step timeouts (9 + 10). SMA-701 adds the IAM settle: +7 (install a) and
-    # +6 (upgrade b), to the sum and to the budget. SMA-972 adds 52 to both: +2 (up), +15 (images),
-    # +4 (install a), +2 (specs a), and the two steps of phase C (21 + 8). All keep the same 11-minute
+    # +6 (upgrade b), to the sum and to the budget. SMA-972 adds 54 to both: +2 (up), +15 (images),
+    # +4 (install a), +4 (specs a), and the two steps of phase C (21 + 8). All keep the same 11-minute
     # room for the untimed steps (reclaim, checkout, tool and dependency installs, Chromium, `df`).
-    timeout-minutes: 234
+    timeout-minutes: 236
     env:
       # SMA-609: every captured shim output must set this.
       PROTO_REPORTER: text
@@ -171,9 +173,10 @@ jobs:
         timeout-minutes: 23
         run: bash ci/kind/run.sh install a
 
-      # 12 (SMA-972; 10 for seven tests): the new test adds up to 2 min, the config's test timeout.
-      - name: Specs, phase A (R1, R1-control, R2, R3-control, the agent list over TLS)
-        timeout-minutes: 12
+      # 14 (SMA-972; 10 for seven tests): the two new tests add up to 2 min each, the config's test
+      # timeout.
+      - name: Specs, phase A (R1, R1-control, R2, R3-control, the agents and gateway consoles over TLS)
+        timeout-minutes: 14
         run: bash ci/kind/run.sh specs a
 
       # SMA-514 decision D5: the stub and the journeys run when `install a` succeeded, EVEN IF
@@ -188,9 +191,9 @@ jobs:
         timeout-minutes: 9
         run: bash ci/kind/run.sh stub up
 
-      # 10 min: two tests at the config's 120-s test timeout (4m), `--list`, the pre-run checks and
-      # the report check (under 1m), and the room phase A's step uses for its four tests.
-      - name: Specs, journeys (SMA-514 scenarios 1 and 2)
+      # 10 min: three tests at the config's 120-s test timeout (6m), `--list`, the pre-run checks and
+      # the report check (under 1m), and 3 min of room.
+      - name: Specs, journeys (SMA-514 scenarios 1 and 2, SMA-954)
         if: ${{ !cancelled() && steps.install-a.outcome == 'success' }}
         timeout-minutes: 10
         run: bash ci/kind/run.sh specs journeys
