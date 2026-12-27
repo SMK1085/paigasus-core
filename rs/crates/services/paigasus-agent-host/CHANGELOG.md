@@ -8,6 +8,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false`.
 
+## [0.10.1] - 2026-12-27
+
+### Fixed
+
+- **Behaviour change.** A model that sends no data before `gateway.read_timeout_ms` ends now pauses only
+  its own runs (#734). The agents on the other models continue. Before this version, 3 such faults in a
+  row paused all agents of the host. The number of faults and the length of the pause do not change.
+
+### Upgrade notes
+
+- The error text of this fault now starts with `the model gave no output before the read timeout ended: `.
+  Change your log searches if they use the start of the old text.
+- Watch the metric `agent_host_worker_models_paused` and the alert `AgentHostModelRunsPaused` for this fault.
+- If the gateway hangs, the models pause one at a time.
+- Keep `stream_idle_timeout_secs` of the gateway (default 300) larger than the read timeout of the host. If
+  it is smaller, the gateway ends the call first, and that fault still pauses all agents. See section 13.5
+  of `docs/ops/RUNBOOK-model-credentials.md`.
+- There is no migration and no new configuration. A rollback to 0.10.0 is safe.
+
 ## [0.10.0] - 2026-12-27
 
 Before this version, deploy gateway 0.8.0 with `[responses] enabled = true`.
