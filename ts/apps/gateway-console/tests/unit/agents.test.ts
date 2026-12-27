@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Code, ConnectError } from '@connectrpc/connect';
 import { SESSION_COOKIE } from '@paigasus/auth/server';
 import { CORRELATION_HEADER } from '@paigasus/console-core';
-import { agentsError } from '@paigasus/console-core/testing';
+import { agentsError, testTls } from '@paigasus/console-core/testing';
 import { ErrorReason } from '@paigasus/sdk/errors/types';
 import { stubConsoleEnv } from '../support/env';
 
@@ -130,5 +130,25 @@ describe('agentsGrpcUrl and approvalClientForToken', () => {
     const mod = await load({ PAIGASUS_AGENTS_GRPC_URL: 'http://agent-host:9096/' });
     expect(mod.agentsGrpcUrl()).toBe('http://agent-host:9096');
     expect(mod.approvalClientForToken('tok')).not.toBeNull();
+  });
+});
+
+describe('the CA of the IAM connection (SMA-972)', () => {
+  it('does not reach the transport to PAIGASUS_AGENTS_GRPC_URL', async () => {
+    const createAgentsClient = vi.fn(() => ({}));
+    vi.doMock('@paigasus/sdk/agents', async (importOriginal) => ({ ...(await importOriginal<object>()), createAgentsClient }));
+    try {
+      const { certPath, cert } = testTls();
+      const { approvalClientForToken } = await load({ PAIGASUS_AGENTS_GRPC_URL: 'https://agent-host.internal:9096', PAIGASUS_IAM_GRPC_CA_PATH: certPath });
+      // The CA is set, so this test says something.
+      const { getRuntimeConfig } = await import('../../lib/config');
+      expect(getRuntimeConfig().PAIGASUS_IAM_GRPC_CA_PATH?.pem).toBe(cert);
+
+      approvalClientForToken('token');
+
+      expect(createAgentsClient.mock.calls).toStrictEqual([[{ baseUrl: 'https://agent-host.internal:9096' }, { bearer: 'token' }]]);
+    } finally {
+      vi.doUnmock('@paigasus/sdk/agents');
+    }
   });
 });

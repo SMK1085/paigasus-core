@@ -20,7 +20,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 // `argsIgnorePattern: '^_'` (measured: `moon run ts:lint` reds on exactly that rule). The explicit
 // type argument gets the 1-tuple without introducing a binding at all. Runtime behavior is
 // unchanged: the mock implementation still ignores its argument.
-const { createGrpcTransport } = vi.hoisted(() => ({
+const { createGrpcTransport, sessionManagerArgs } = vi.hoisted(() => ({
+  sessionManagerArgs: [] as unknown[][],
   createGrpcTransport: vi.fn<(options: unknown) => { unary: ReturnType<typeof vi.fn>; stream: ReturnType<typeof vi.fn> }>(() => ({ unary: vi.fn(), stream: vi.fn() })),
 }));
 
@@ -28,7 +29,14 @@ vi.mock('@connectrpc/connect-node', async (importOriginal) => {
   // Spread the real module: transport.ts also imports Http2SessionManager from it, and a factory
   // that returned only the spy would break the constructor call rather than the assertion.
   const actual = await importOriginal<typeof import('@connectrpc/connect-node')>();
-  return { ...actual, createGrpcTransport };
+  // A subclass, so that the real manager is still built and disposeTransports() can abort it.
+  class RecordingSessionManager extends actual.Http2SessionManager {
+    constructor(...args: ConstructorParameters<typeof actual.Http2SessionManager>) {
+      super(...args);
+      sessionManagerArgs.push(args);
+    }
+  }
+  return { ...actual, createGrpcTransport, Http2SessionManager: RecordingSessionManager };
 });
 
 const { DEFAULT_TIMEOUT_MS, authInterceptor, disposeTransports, getTransport } = await import('../src/transport.js');
@@ -36,6 +44,7 @@ const { DEFAULT_TIMEOUT_MS, authInterceptor, disposeTransports, getTransport } =
 afterEach(() => {
   disposeTransports();
   createGrpcTransport.mockClear();
+  sessionManagerArgs.length = 0;
 });
 
 describe('what getTransport builds (spec § 7.2, § 7.4)', () => {
@@ -67,5 +76,17 @@ describe('what getTransport builds (spec § 7.2, § 7.4)', () => {
     getTransport({ baseUrl: 'https://iam.invalid' });
     getTransport({ baseUrl: 'https://gateway.invalid' });
     expect(createGrpcTransport).toHaveBeenCalledTimes(2);
+  });
+
+  // SMA-972. connect-node ignores a `nodeOptions` on the transport when a `sessionManager` is
+  // given, so the CA must go into the third argument of the manager.
+  it('gives the CA to the session manager', () => {
+    getTransport({ baseUrl: 'https://iam.invalid', caCertPem: 'CA TEXT' });
+    expect(sessionManagerArgs).toStrictEqual([['https://iam.invalid', undefined, { ca: 'CA TEXT' }]]);
+  });
+
+  it('keeps the one-argument manager call when there is no CA', () => {
+    getTransport({ baseUrl: 'https://iam.invalid' });
+    expect(sessionManagerArgs).toStrictEqual([['https://iam.invalid']]);
   });
 });

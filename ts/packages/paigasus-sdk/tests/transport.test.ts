@@ -51,8 +51,8 @@ describe('stableTransportKey (spec § 7.1)', () => {
   // distinct value. `TRANSPORT_OPTION_KEYS` now closes that: an undeclared own key throws instead
   // of joining the key. That supersedes both tests, since their premise — an undeclared key
   // reaching `serialize` at all — is exactly what is now refused. `serialize`'s recursive,
-  // order-insensitive sort still exists (see the comment above `stableTransportKey`) and will be
-  // re-exercised through a real multi-field `TransportOptions` the day a second field is added.
+  // order-insensitive sort still exists (see the comment above `stableTransportKey`) and is
+  // exercised through the second field, `caCertPem`, below.
   it('throws for an own key outside TRANSPORT_OPTION_KEYS, so an undeclared option cannot silently join the cache key', () => {
     // `as never`: TypeScript's excess-property check only fires on an object LITERAL passed
     // directly to a typed parameter, never on a wider-typed variable — so this reproduces the
@@ -95,6 +95,81 @@ describe('stableTransportKey (spec § 7.1)', () => {
   it('throws for a non-string baseUrl', () => {
     const nonString = { baseUrl: 42 } as never;
     expect(() => stableTransportKey(nonString)).toThrow(/own, enumerable string property/);
+  });
+});
+
+// SMA-972. The CA text is part of the identity of a transport: two trust settings must never share
+// one HTTP/2 session.
+const PEM_A = '-----BEGIN CERTIFICATE-----\nAAAA-marker\n-----END CERTIFICATE-----\n';
+const PEM_B = '-----BEGIN CERTIFICATE-----\nBBBB-marker\n-----END CERTIFICATE-----\n';
+
+/** The message of the error that `run` throws, or a hard failure if it did not throw. */
+function thrownMessage(run: () => unknown): string {
+  try {
+    run();
+  } catch (error: unknown) {
+    return (error as Error).message;
+  }
+  throw new Error('expected a throw, but there was none');
+}
+
+describe('the caCertPem option (SMA-972)', () => {
+  const baseUrl = 'https://iam.invalid';
+
+  it('gives two transports for two CA values', () => {
+    expect(getTransport({ baseUrl, caCertPem: PEM_A })).not.toBe(getTransport({ baseUrl, caCertPem: PEM_B }));
+  });
+
+  it('gives one transport for one CA value', () => {
+    expect(getTransport({ baseUrl, caCertPem: PEM_A })).toBe(getTransport({ baseUrl, caCertPem: PEM_A }));
+  });
+
+  it('does not share a transport between a CA and the default roots', () => {
+    expect(getTransport({ baseUrl, caCertPem: PEM_A })).not.toBe(getTransport({ baseUrl }));
+  });
+
+  it('keys an undefined value the same as an absent one', () => {
+    // `as never`: exactOptionalPropertyTypes rejects the explicit undefined that plain JS can pass.
+    expect(stableTransportKey({ baseUrl, caCertPem: undefined } as never)).toBe(stableTransportKey({ baseUrl }));
+  });
+
+  it('keys the same options the same in either property order', () => {
+    expect(stableTransportKey({ caCertPem: PEM_A, baseUrl })).toBe(stableTransportKey({ baseUrl, caCertPem: PEM_A }));
+  });
+
+  it.each([
+    ['an inherited', (): object => Object.assign(Object.create({ caCertPem: PEM_A }) as object, { baseUrl })],
+    ['a non-enumerable', (): object => Object.defineProperty({ baseUrl }, 'caCertPem', { value: PEM_A, enumerable: false })],
+    ['an accessor', (): object => Object.defineProperty({ baseUrl }, 'caCertPem', { get: () => PEM_A, enumerable: true })],
+    ['a number as the', (): object => ({ baseUrl, caCertPem: 42 })],
+    ['a Buffer as the', (): object => ({ baseUrl, caCertPem: Buffer.from(PEM_A) })],
+    ['a null', (): object => ({ baseUrl, caCertPem: null })],
+    ['an empty', (): object => ({ baseUrl, caCertPem: '' })],
+    ['a blank', (): object => ({ baseUrl, caCertPem: ' \n\t ' })],
+  ])('refuses %s caCertPem', (_label, options) => {
+    const message = thrownMessage(() => getTransport(options() as never));
+    expect(message).toMatch(/caCertPem/);
+    expect(message).not.toContain('marker');
+  });
+
+  it.each(['http://iam.invalid', 'HTTP://iam.invalid', 'HtTp://iam.invalid:8080'])('refuses caCertPem with the plain text address %s', (plain) => {
+    const message = thrownMessage(() => getTransport({ baseUrl: plain, caCertPem: PEM_A }));
+    expect(message).toMatch(/caCertPem/);
+    expect(message).toMatch(/http:/);
+    expect(message).not.toContain('marker');
+  });
+
+  it('accepts caCertPem with an upper-case https scheme', () => {
+    expect(() => getTransport({ baseUrl: 'HTTPS://iam.invalid', caCertPem: PEM_A })).not.toThrow();
+  });
+
+  it('refuses a CA that a polluted prototype adds', () => {
+    Object.defineProperty(Object.prototype, 'caCertPem', { value: PEM_A, enumerable: false, configurable: true });
+    try {
+      expect(() => getTransport({ baseUrl })).toThrow(/caCertPem/);
+    } finally {
+      delete (Object.prototype as { caCertPem?: string }).caCertPem;
+    }
   });
 });
 

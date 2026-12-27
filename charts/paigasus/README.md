@@ -74,6 +74,10 @@ with its own message, rather than letting a bad values file produce broken Kuber
   character outside printable ASCII, a space, `"`, `$` and `\`. It checks the entries also while DPoP is
   off.
 
+- **A bad `grpcTls` block (SMA-972).** `paigasus.validateIamGrpcTls` in
+  `templates/_iam-grpc-tls.tpl` refuses values that cannot work, and an unknown key. See "TLS on the IAM
+  gRPC port" below. The list is in `docs/ops/RUNBOOK-chart.md` § 2.
+
 - **A bad `httpRoute` block (SMA-694).** `paigasus.validateHttpRoute` in
   `templates/_httproute.tpl` refuses:
   - `httpRoute` that is not a map: `httpRoute must be a map`;
@@ -174,17 +178,12 @@ holding the full base URL of an existing backend elsewhere (the same shape as `p
 
 **This applies to every zone except `iam`.** `zones.iam.backend.deploy=false` is refused: `PAIGASUS_IAM_GRPC_URL` is built from the chart-managed IAM Service, so an external IAM would leave every console pointing at a Service that does not exist. An external IAM needs its own values key, and that is not in this chart yet.
 
-**And `zones.gateway.backend.deploy=true` is refused too**, in the other direction: `iam.grpc_addr` accepts `LoopbackInsecure` only for a loopback host, so an in-cluster gateway-to-IAM link needs a TLS design this chart does not have. Rendering that Deployment would produce a pod that cannot boot.
+**And `zones.gateway.backend.deploy=true` is refused too**, in the other direction. The chart has no
+values for the settings and the secrets of the gateway, so it would render a pod that cannot boot. The
+`gateway` zone ships with `backend.deploy: false` for this reason. Run the gateway outside this chart.
+Its link to IAM can use TLS on the gRPC port of the chart's IAM (`docs/ops/RUNBOOK-chart.md` § 13).
 
-The `gateway` zone ships with `backend.deploy: false` because the gateway backend cannot
-currently be deployed safely by this chart:
-
-- `iam.grpc_addr` accepts `LoopbackInsecure` only for a loopback host
-  (`rs/crates/services/paigasus-gateway/src/config.rs:209-222`), so an in-cluster
-  gateway-to-IAM gRPC link needs a TLS design this chart does not yet have.
-
-The `iam` zone ships with `backend.deploy: true` because IAM has no such dependency and this
-chart can deploy it directly.
+The `iam` zone ships with `backend.deploy: true`, because the chart has all the values that IAM needs.
 
 ## Trusting an IdP with a private CA (`oidc.caBundle`)
 
@@ -203,6 +202,32 @@ env and not in the shared `console-env` ConfigMap. IAM gets `IAM_AUTHN__EXTRA_CA
 
 With the value empty, the render is byte-identical to a chart without it. See
 `docs/ops/RUNBOOK-chart.md` for the failure modes.
+
+## TLS on the IAM gRPC port (`zones.iam.backend.grpcTls`)
+
+IAM can serve TLS on its gRPC port (SMA-972). The operator steps are in `docs/ops/RUNBOOK-chart.md`
+§ 13: the certificate, the needed image versions, the order of the change and the rollback.
+
+- **Off (the default).** The chart adds nothing. The render is byte-identical to a chart without the
+  value. Under `helm upgrade --reuse-values` from an older release, the block is absent, and a nil at
+  any level counts as not set.
+- **On (`existingSecret`).** The IAM pod mounts exactly `tls.crt` and `tls.key` of the Secret at
+  `/etc/paigasus/iam-grpc-tls`, with mode `0440` and `fsGroup: 65532`. It gets
+  `IAM_GRPC_TLS__CERT_PATH` and `IAM_GRPC_TLS__KEY_PATH`. `PAIGASUS_IAM_GRPC_URL` changes to `https://`,
+  so every console restarts. The mount has no `subPath`: the kubelet does not update such a mount, and
+  IAM would see no renewal. No annotation restarts IAM for a new certificate, because IAM reads the
+  files every 60 s.
+- **The CA (`caBundle`).** Every console and the agent host mount the one named key at
+  `/etc/paigasus/iam-grpc-ca/<key>`, from a ConfigMap or a Secret. So a client pod never gets `tls.key`.
+  The consoles get `PAIGASUS_IAM_GRPC_CA_PATH` in the pod env. The operator writes the path into
+  `agentHost.configToml`. `caBundle.version` feeds `checksum/iam-grpc-ca` on these pods.
+- **The CA in the certificate Secret is only for a CA that does not change.** cert-manager replaces
+  `ca.crt` together with the certificate, and the running clients still trust only the old CA.
+
+The helpers and the refusals are in `templates/_iam-grpc-tls.tpl`. Rule R11 below checks the agent host.
+`tests/ca-bundle.sh` holds the rows T1 to T16, and `tests/refusals.sh` one row for each refusal. Check 4
+of `repo:helm-render` compares the scheme of `PAIGASUS_IAM_GRPC_URL` with the setting of the IAM
+container. `tests/golden/iam-grpc-tls.yaml` pins the projection.
 
 ## The access-token audience (`oidc.audience`)
 
@@ -549,8 +574,15 @@ The agent-host refusals live in `paigasus.validateAgentHost`. `tests/refusals.sh
   (at most 56 characters); or two entries have one `name`. The `name` `gateway` is reserved.
 - R9. `grpcPort` is set, and it is not an integer from 1 to 65535, or it is 8086 (the http port), or it equals the port of `metrics.addr` in `configToml`.
 - R10. `grpcPort` is set, and `configToml` has no string `grpc_addr` that ends in `:<grpcPort>`, or the `grpc_addr` host is a loopback address (`127.x.x.x`, `localhost` or `[::1]`). Or the `grpc_addr` host is not an IPv4 literal or a bracketed IPv6 literal, because the agent host parses it as a socket address and refuses a host name. `0.0.0.0` and `[::]` are valid.
+- R11. The `[iam]` section of `configToml` does not fit `zones.iam.backend.grpcTls` (SMA-972). When the
+  host of `iam.grpc_addr` is the IAM Service of this chart (the name alone, or with `.<namespace>`,
+  `.<namespace>.svc` or `.<namespace>.svc.cluster.local`), the render fails for: a scheme other than
+  `https://`; `https://` while `grpcTls.existingSecret` is empty; another port than
+  `zones.iam.backend.grpcPort`; `mode = "loopback_insecure"`; and no `ca_cert_path` while
+  `grpcTls.caBundle` names a source. For every address, it fails for an `iam.tls.ca_cert_path` under
+  `/etc/paigasus/iam-grpc-ca` that is not the mounted file, or while `caBundle` names no source.
 
-R1 to R10 apply only when `agentHost.enabled` is true.
+R1 to R11 apply only when `agentHost.enabled` is true.
 
 ## The agents zone (`zones.agents`)
 
@@ -576,9 +608,9 @@ The render fails when one of these three values is missing. Each message names t
 - `agentHost.enabled`.
 - `agentHost.grpcPort`.
 
-The zone has a fourth condition that the render does not check. The agent host cannot use the
-plain-text gRPC listener of the chart's own IAM backend. It needs an IAM gRPC address with TLS. See
-`docs/ops/RUNBOOK-chart.md` § 12 ([RUNBOOK-chart.md](../../docs/ops/RUNBOOK-chart.md)).
+The zone has a fourth condition. The agent host needs an IAM gRPC address with TLS in `[iam]`. The IAM of
+this chart gives one when `zones.iam.backend.grpcTls` is on. R11 checks the address when it names that
+IAM. The render does not check another address. See `docs/ops/RUNBOOK-chart.md` § 12 ([RUNBOOK-chart.md](../../docs/ops/RUNBOOK-chart.md)).
 
 Add two URIs to the OIDC client of the console before you turn the zone on:
 
@@ -630,6 +662,9 @@ adds `agentHost.grpcPort=9096` and the config `tests/agent-host/agent-host-grpc.
 reads that config.
 `tests/golden/all-zones.yaml` pins every zone on: iam, gateway and agents, with the agent host and
 its gRPC port (SMA-799).
+`tests/golden/iam-grpc-tls.yaml` pins TLS on the IAM gRPC port (SMA-972), with every zone and the
+agent host on. It uses the config `tests/agent-host/agent-host-iam-tls.toml`. The crate test of
+`paigasus-agent-host` parses that config too.
 
 `tests/render.sh --update` re-baselines all the files from the current chart. This is a deliberate
 act, done by a human reviewing the resulting diff, never a mechanical step to clear a red. A

@@ -14,7 +14,7 @@ export const TRAEFIK_404_BODY = '404 page not found';
 export function credential(name: 'PAIGASUS_KIND_USERNAME' | 'PAIGASUS_KIND_PASSWORD'): string {
   const value = process.env[name];
   if (value === undefined || value === '') {
-    throw new Error(`${name} is not set; run these specs through ci/kind/run.sh specs a|b|journeys`);
+    throw new Error(`${name} is not set; run these specs through ci/kind/run.sh specs a|b|c|journeys`);
   }
   return value;
 }

@@ -20,6 +20,11 @@ addenda. `charts/paigasus/README.md` holds the developer detail.
 | `zones.iam.backend.extraEnv` | no | More env entries (Kubernetes `EnvVar`) for the IAM container, for example `RUST_LOG`. Default `[]` (§ 9) |
 | `zones.iam.backend.dpop.enabled` | no | Default `false`. `true`: IAM checks the DPoP proof that the gateway sends (SMA-700). Turn it on in IAM first. Then set `GATEWAY_DPOP__ENABLED=true` on the gateway (§ 6) |
 | `zones.iam.backend.dpop.forwardedBaseUrls` | when `dpop.enabled` is true | The public URLs at which clients reach the gateway. Add any path prefix that a proxy removes. Use `https`, or `http` on `localhost`, `127.x.x.x` or `[::1]`. No query, fragment or user info (§ 6) |
+| `zones.iam.backend.grpcTls.existingSecret` | no | A Secret with the keys `tls.crt` and `tls.key`. IAM then serves TLS on its gRPC port, and every console uses `https`. Empty: plain text. Read § 13 before you set it |
+| `zones.iam.backend.grpcTls.caBundle.existingConfigMap` | no | A ConfigMap with the CA of that certificate, for the consoles and the agent host (§ 13). Set this or `existingSecret`, not both |
+| `zones.iam.backend.grpcTls.caBundle.existingSecret` | no | The same, from a Secret. It can be the certificate Secret, but only for a CA that does not change (§ 13) |
+| `zones.iam.backend.grpcTls.caBundle.key` | no | The key in that ConfigMap or Secret (default `ca.crt`) |
+| `zones.iam.backend.grpcTls.caBundle.version` | no | Change it after the CA changes, so every console and the agent host restart |
 | `zones.gateway.backend.url` | when `gateway` is on | The base URL of an existing gateway backend. The chart does not deploy it |
 | `zones.agents.*` | no | The agents console. Off by default. It has no backend key to set: the agent host serves it. Read § 12 before you turn it on |
 | `ingress.enabled` | no | Default `true`. `false`: the chart renders no Ingress. Then set `httpRoute.enabled`, or route the traffic yourself (§ 11). It must be a boolean |
@@ -52,9 +57,10 @@ addenda. `charts/paigasus/README.md` holds the developer detail.
 
 ## 2. Refused combinations
 
-`paigasus.validate` in `templates/_helpers.tpl` stops the render with its own message. Two other
-files hold refusals: the two `oidc.authorizationAudience` items are in `templates/_audience.tpl`,
-and the `httpRoute` items are in `templates/_httproute.tpl` (`paigasus.validateHttpRoute`, which
+`paigasus.validate` in `templates/_helpers.tpl` stops the render with its own message. It
+calls the refusals in `templates/_iam-backend.tpl`, `templates/_iam-grpc-tls.tpl` and
+`templates/_agent-host.tpl`. Two more files hold refusals: the two `oidc.authorizationAudience` items
+are in `templates/_audience.tpl`, and the `httpRoute` items are in `templates/_httproute.tpl` (`paigasus.validateHttpRoute`, which
 `paigasus.validate` calls). `templates/console-env-configmap.yaml` calls the `_audience.tpl`
 checks, and that file renders on every install. The chart refuses:
 
@@ -83,8 +89,23 @@ checks, and that file renders on every install. The chart refuses:
   two entries with one name;
 - an `extraEnv` name that the chart sets itself, or a name that starts with such a name and `__`
   (§ 9);
+- `zones.iam.backend.grpcTls` or its `caBundle` that is not a map, or that has a key other than the
+  ones in § 1. This covers only the keys **inside** `grpcTls`. A misspelt block name, for example
+  `grpcTLS`, is ignored: the render is then plain text, with no message (§ 13 has a check for it);
+- a `grpcTls` or `caBundle` value that is not a string. Only `caBundle.version` can also be a number;
+- `grpcTls.caBundle` with `existingConfigMap` and `existingSecret` both set, or with one of them set
+  while `grpcTls.existingSecret` is empty;
+- `grpcTls.caBundle.key` that is empty while a source is set, that is `tls.key` (every console would
+  mount the private key of IAM), or that is not a valid key name of a Secret;
+- the `extraEnv` names `IAM_GRPC_TLS`, `IAM_GRPC_TLS__CERT_PATH` and `IAM_GRPC_TLS__KEY_PATH`, in any
+  letter case;
+- an agent host whose `[iam]` section does not fit `grpcTls` (refusal R11). When `iam.grpc_addr` names
+  the IAM Service of this chart: no `https://`, `https://` while `grpcTls.existingSecret` is empty,
+  another port than `zones.iam.backend.grpcPort`, `mode = "loopback_insecure"`, or no `ca_cert_path`
+  while `caBundle` names a source. For every address: a `ca_cert_path` under
+  `/etc/paigasus/iam-grpc-ca` that is not the file that `caBundle` mounts;
 - `httpRoute` that is not a map, or `httpRoute.enabled` that is not a boolean;
-- a bad `agentHost` block (refusals R0 to R8): see `charts/paigasus/README.md` ("The agent host") and
+- a bad `agentHost` block (refusals R0 to R11): see `charts/paigasus/README.md` ("The agent host") and
   `docs/ops/RUNBOOK-agent-host.md` section 6;
 - with `httpRoute.enabled: true`: an absent, null, empty or non-list `httpRoute.parentRefs`; a
   parentRef without a string `name`; a parentRef with neither `sectionName` nor `port`; an
@@ -142,6 +163,11 @@ pods, not for the old pods to go. The kind job waits for both (`ci/kind/run.sh`,
 | the contents of `oidc.existingSecret` | nothing, until you change `oidc.secretVersion` | the chart cannot see the Secret |
 | the contents of `postgres.existingSecret` or the pepper Secret | nothing, until you change its version value | the same |
 | the contents of the CA ConfigMap | nothing, until you change `oidc.caBundle.version` | Node and IAM read the file once, at start |
+| the contents of `zones.iam.backend.grpcTls.existingSecret` | nothing | IAM reads the files again every 60 s (§ 13, "Renewal") |
+| `zones.iam.backend.grpcTls.existingSecret`, from empty to set or back | the IAM pod and every console. With a `caBundle`, the agent host too | the IAM pod template and `PAIGASUS_IAM_GRPC_URL` change. IAM is not available during the restart, as for `oidc.audience`. The clients get errors until they are changed too (§ 13) |
+| `zones.iam.backend.grpcTls.existingSecret`, from one Secret name to another | the IAM pod | it changes the IAM pod template. When `caBundle.existingSecret` changes too, the consoles and the agent host restart |
+| the contents of the ConfigMap or Secret of `grpcTls.caBundle` | nothing, until you change `grpcTls.caBundle.version` | the clients read the CA once, at start |
+| `zones.iam.backend.grpcTls.caBundle.version` | every console and the agent host, not IAM | `checksum/iam-grpc-ca` (`tests/ca-bundle.sh` rows T5 and T6). An external gateway needs a restart by hand |
 | `oidc.audience` | the IAM pod, not the consoles | it changes `IAM_AUTHN__ISSUERS` in the IAM pod template. IAM has one replica and `maxSurge: 0` (`templates/backend-deployment.yaml`). IAM is not available during the restart. |
 | `zones.iam.backend.bootstrapAdmins` or `zones.iam.backend.extraEnv` | the IAM pod, not the consoles | it changes the env in the IAM pod template (`tests/env.sh` rows B7a and B7b). IAM is not available during the restart, as for `oidc.audience` |
 | `zones.iam.backend.dpop` | the IAM pod, not the consoles | it changes the env in the IAM pod template (`tests/env.sh` row D5). IAM is not available during the restart, as for `oidc.audience`. The restart also clears the DPoP replay store |
@@ -790,8 +816,8 @@ the IAM pod. The consoles get `NODE_EXTRA_CA_CERTS`. IAM gets `IAM_AUTHN__EXTRA_
 - **A key whose content is not a valid PEM certificate, for the consoles.** This case fails OPEN.
   Node prints a warning and starts. The failure shows only at login, as a TLS error against the
   IdP in the console log. After a change, read the console log for a `NODE_EXTRA_CA_CERTS` warning.
-- **Scope.** The consoles trust the bundle for EVERY TLS connection, Redis included. IAM trusts it
-  only for JWKS fetches. Put only the roots the IdP needs in the bundle.
+- **Scope.** The consoles trust the bundle for EVERY TLS connection, Redis included. The connection to
+  IAM is the exception when `grpcTls.caBundle` is set (§ 13). IAM trusts it only for JWKS fetches. Put only the roots the IdP needs in the bundle.
 - **Rotation.** After you change the ConfigMap, change `oidc.caBundle.version`. Node and IAM read
   the bundle only at start.
 
@@ -811,9 +837,10 @@ see `ci/kind/README.md`. The job maps the two host names with a CoreDNS `hosts` 
 kind-only device: a real cluster needs real DNS for the IdP host.
 
 The job runs the steps in this order: `up`, `images`, `install a`, `specs a`, `stub up`,
-`specs journeys`, `upgrade b`, `specs b`. `stub up` starts a static gateway stub, so the gateway
-zone is `available` for the two journeys (SMA-514). `stub up` and `specs journeys` run when
-`install a` succeeded, even if `specs a` failed. Phase B runs only when every step before it passed.
+`specs journeys`, `upgrade b`, `specs b`, `upgrade c`, `specs c`. `stub up` starts a static gateway
+stub, so the gateway zone is `available` for the journeys (SMA-514). `stub up` and `specs journeys` run
+when `install a` succeeded, even if `specs a` failed. Phase B runs only when every step before it
+passed. Phases A and B run with TLS on the IAM gRPC port. Phase C turns off only TLS (SMA-972).
 
 To re-run one journey on a local kind cluster after `stub up`:
 
@@ -823,7 +850,7 @@ To re-run one journey on a local kind cluster after `stub up`:
       pnpm --dir ts/apps/iam-console exec playwright test \
         --config tests/cluster/playwright.config.ts --project journeys journeys/auth-roundtrip.spec.ts
 
-Use `journeys/zone-round-trip.spec.ts` for the other one. This direct run skips the job's guards (the skip scan, the exactly-2 count and the report check). Only `run.sh specs journeys` applies them. In CI there is no per-journey re-run: re-run the failed job with `gh run rerun <run-id> --failed`.
+Give the path of another file in `tests/cluster/journeys/` for another one. This direct run skips the job's guards (the skip scan, the exactly-3 count and the report check). Only `run.sh specs journeys` applies them. In CI there is no per-journey re-run: re-run the failed job with `gh run rerun <run-id> --failed`.
 
 ## 9. The first platform admin and extra IAM env (SMA-697)
 
@@ -867,8 +894,9 @@ grant heals at the next login.
 `RUST_LOG`, which IAM reads at start (`paigasus_logging::env_filter`). The chart refuses a name
 that it sets itself: `IAM_HTTP_ADDR`, `IAM_GRPC_ADDR`, `IAM_MIGRATION__LOCK_WAIT_SECS`,
 `IAM_DATABASE_URL`, `IAM_AUTHN__ISSUERS`, `IAM_API_KEYS__PEPPER`,
-`IAM_AUTHN__EXTRA_CA_BUNDLE_PATH`, `IAM_AUTHZ__BOOTSTRAP_ADMINS`, `IAM_AUTHN__DPOP__ENABLED` and
-`IAM_AUTHN__DPOP__FORWARDED_BASE_URLS`. It also refuses a name that starts with one of these
+`IAM_AUTHN__EXTRA_CA_BUNDLE_PATH`, `IAM_AUTHZ__BOOTSTRAP_ADMINS`, `IAM_AUTHN__DPOP__ENABLED`,
+`IAM_AUTHN__DPOP__FORWARDED_BASE_URLS`, `IAM_TOOL_POLICIES__HISTORY_CONDITIONS`,
+`IAM_GRPC_TLS__CERT_PATH` and `IAM_GRPC_TLS__KEY_PATH`. It refuses `IAM_GRPC_TLS` too. It also refuses a name that starts with one of these
 names and `__`. Set those values through their chart values. The other `IAM_AUTHN__DPOP__*`
 names stay settable through `extraEnv`. The list is `paigasus.iamReservedEnv` in
 `templates/_iam-backend.tpl`, and `tests/env.sh` row B6 keeps it equal to the rendered names. `extraEnv` can set other `IAM_*` keys, for example
@@ -887,7 +915,9 @@ does not say why. Read the pod log:
   cannot resolve the issuer host.
 - `readiness.runtime_failed`: the runtime build failed. The `error` field holds only the error's
   name. Check the console env (`PAIGASUS_*`), and check `PAIGASUS_SESSION_REDIS_URL` for a
-  malformed URL. A cross-field rule logs `AuthConfigError`.
+  malformed URL. A cross-field rule logs `AuthConfigError`. With `"error":"Error"`, one of the
+  variables is not valid, and this line does not name it. § 13 ("A bad `PAIGASUS_IAM_GRPC_CA_PATH`")
+  shows how to get its name, for every variable.
 
 A pod that was ready one time stays ready for the life of the process. An IdP outage after that
 does not make it not ready. Readiness does not check Redis (SMA-705 D1).
@@ -1013,9 +1043,10 @@ renders and what it refuses.
 | `paigasus-iam-console` | `0.8.0` or later | The console throws at its first request, because it does not know the service `agents` |
 | `paigasus-gateway-console` | `0.5.0` or later | The same as for `paigasus-iam-console` |
 
-**The agent host needs an IAM gRPC address with TLS.** `grpc_addr` needs the `[iam]` section, and
-the IAM backend of this chart has a plain-text gRPC listener. See `docs/ops/RUNBOOK-agent-host.md`
-section 6 ("What the worker needs"). The rule applies to `[iam]` also when the worker is off.
+**The agent host needs an IAM gRPC address with TLS.** `grpc_addr` needs the `[iam]` section, and the
+agent host refuses a plain-text IAM. Turn on TLS for the IAM of this chart (§ 13), or use an IAM
+address with TLS in front of it. See `docs/ops/RUNBOOK-agent-host.md` section 6 ("What the worker
+needs"). The rule applies to `[iam]` also when the worker is off.
 
 Do the steps in this order:
 
@@ -1026,7 +1057,8 @@ Do the steps in this order:
    release of a new chain").
 4. Upgrade the release to these image versions, with the zone still off. In the same upgrade, set up
    the agent host: `agentHost.enabled: true`, `agentHost.grpcPort`, and `grpc_addr` and `[iam]` in
-   `agentHost.configToml` (`docs/ops/RUNBOOK-agent-host.md` section 6). Wait until no old console pod
+   `agentHost.configToml` (`docs/ops/RUNBOOK-agent-host.md` section 6). When `[iam]` uses the IAM of
+   this chart, turn on its TLS first or in the same upgrade (§ 13). Wait until no old console pod
    exists. An old pod that restarts after step 6 reads the new service map and throws.
 5. Add two URIs to the OIDC client of the console in the identity provider:
    - the redirect URI `https://<ingress.host>/agents/auth/callback`;
@@ -1065,3 +1097,594 @@ tags. Upgrade with your values file and without `--reuse-values`, or use
 
 **Turn it off.** Set `zones.agents.enabled: false` and upgrade. Do this before you roll back the IAM
 console or the gateway console to a version that does not know the zone.
+
+## 13. TLS for the IAM gRPC port (`zones.iam.backend.grpcTls`, SMA-972)
+
+The gRPC port of IAM carries access tokens and API keys. Without `grpcTls` it is plain text. With
+`grpcTls.existingSecret` set, IAM serves only TLS on this port, and the chart changes the address in
+the consoles to `https://`. The agent host refuses an `http://` address that is not a loopback
+address. So it needs this setting, or a proxy with TLS in front of IAM.
+
+Only the gRPC port changes. The HTTP port of IAM and the links from the consoles to the agent host
+stay plain text. IAM uses TLS 1.3 only, and it asks for no client certificate.
+
+**There is an interruption.** One port serves either plain text or TLS. IAM has one replica, and the
+old pod stops before the new pod starts. A client that is not changed yet gets errors. A client never
+goes back to the other mode by itself. Do the change in a maintenance window.
+
+**The names in this section.** Read the name of the IAM Service first. The chart shortens it for a
+long release name, so do not guess it:
+
+```bash
+helm template <release> charts/paigasus --namespace <namespace> -f <your-values.yaml> \
+  -s templates/console-env-configmap.yaml | grep PAIGASUS_IAM_GRPC_URL
+```
+
+The host in the answer is the Service name, normally `<release>-paigasus-iam-backend`. The IAM
+Deployment has the same name. The commands below use these shell variables. Set them first:
+
+```bash
+NS='<namespace>'
+IAM='<IAM Service name>'
+SECRET='paigasus-iam-grpc-tls'
+```
+
+### Needed versions
+
+The images must be **later than** these versions:
+
+| Image | Later than |
+| -- | -- |
+| `paigasus-iam` | `0.10.0` |
+| `paigasus-iam-console` | `0.11.2` |
+| `paigasus-gateway-console` | `0.7.1` |
+| `paigasus-agents-console` | `0.8.2` |
+
+An older IAM ignores the setting and serves plain text, and the consoles then cannot connect. An older
+console ignores `caBundle`. The agent host and the gateway need no new version for this.
+`helm upgrade --reuse-values` keeps the old image tags. So use your values file without
+`--reuse-values`, or set the new tags too.
+
+### The check function
+
+The steps below use this shell function (bash or zsh). Paste it one time in each terminal. It reads the
+private key from its standard input, compares only public keys, and prints no key:
+
+```bash
+check_iam_pair() {
+  [ "$#" -ge 3 ] || { echo 'usage: check_iam_pair <tls.crt> <ca.crt> <DNS name>... < <tls.key>'; return 1; }
+  crt="$1"; ca="$2"; shift 2; bad=0
+  openssl x509 -in "$crt" -noout -subject -issuer -dates || bad=1
+  SSL_CERT_DIR=/nonexistent openssl verify -CAfile "$ca" -purpose sslserver -untrusted "$crt" "$crt" \
+    || { echo 'BAD: the CA does not verify the certificate, or its dates are not valid now'; bad=1; }
+  text="$(openssl x509 -in "$crt" -noout -text)"
+  case "$text" in *CA:TRUE*) echo 'BAD: this is a CA certificate'; bad=1 ;; esac
+  for name in "$@"; do
+    printf '%s\n' "$text" | grep -A1 'Subject Alternative Name' | tr ',' '\n' | sed 's/^ *//' | grep -Fx "DNS:$name" \
+      || { echo "BAD: the certificate has no DNS name $name"; bad=1; }
+  done
+  cert_pub="$(openssl x509 -in "$crt" -noout -pubkey)"
+  key_pub="$(openssl pkey -passin pass: -pubout)"
+  if [ -z "$cert_pub" ] || [ "$cert_pub" != "$key_pub" ]; then echo 'BAD: the key does not match'; bad=1; fi
+  if [ "$bad" = 0 ]; then echo 'ALL CHECKS ARE GOOD'; else echo 'STOP: DO NOT USE THIS CERTIFICATE'; fi
+  return "$bad"
+}
+```
+
+Keep the prefix `SSL_CERT_DIR=/nonexistent` before each `openssl verify` in this section: without it,
+OpenSSL also trusts the CAs that are installed on your machine, and says OK for a CA file that does not
+hold the correct CA.
+
+Give **each** DNS name that a client uses. The function looks for the exact name, so it does not accept a
+wildcard. "The key does not match" has three usual causes: another key, a `tls.crt` that does not start
+with the certificate of IAM, or a key with a password.
+
+### The certificate
+
+The Secret needs the keys `tls.crt` and `tls.key`:
+
+- `tls.crt` is PEM: the certificate of IAM **first**, then the intermediate certificates.
+- `tls.key` is a PEM key with no password.
+- The certificate has a DNS name for **each** address that a client uses. The consoles use the Service
+  name alone. Add `<IAM Service name>.<namespace>.svc` for a client in another namespace, for example
+  the gateway. A client that uses `.svc.cluster.local` needs that name too. The common name (CN) does
+  not count.
+- It is not a CA certificate (`CA:FALSE`). The gateway and the agent host refuse a CA certificate as a
+  server certificate, so a certificate from a plain `openssl req -x509` does not work.
+
+A public CA does not sign such names. So the normal case is a private CA, and the clients need it in
+`grpcTls.caBundle`.
+
+An example for cert-manager. The Issuer must exist, and it must sign with your private CA:
+
+```yaml
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: paigasus-iam-grpc-tls
+  namespace: <namespace>
+spec:
+  secretName: paigasus-iam-grpc-tls
+  duration: 2160h      # 90 days
+  renewBefore: 720h    # 30 days
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  usages:
+    - digital signature
+    - server auth
+  dnsNames:
+    - <IAM Service name>
+    - <IAM Service name>.<namespace>.svc
+  issuerRef:
+    name: <your-issuer>
+    kind: Issuer
+```
+
+With files from another source, make the Secret by hand:
+
+```bash
+kubectl -n "$NS" create secret tls "$SECRET" --cert=<chain.pem> --key=<key.pem>
+```
+
+To put new files into this Secret later, do not use this command. See "Renew by hand" below.
+
+### The CA for the clients (`grpcTls.caBundle`)
+
+`caBundle` names one ConfigMap or one Secret, and one key in it (default `ca.crt`). The chart mounts
+only this key, at `/etc/paigasus/iam-grpc-ca/<key>`, in every console pod and in the agent-host pod.
+The CA **replaces** the default roots for the connection to IAM, and it applies to no other connection.
+
+- **A separate ConfigMap (recommended).** You own it, so you can change the CA in a safe order (see
+  "Change the CA" below).
+
+  ```bash
+  kubectl -n "$NS" create configmap paigasus-iam-grpc-ca --from-file=ca.crt=<your-ca.pem>
+  ```
+
+- **The same Secret as the certificate. Only for a CA that does not change.** cert-manager can write
+  `ca.crt` into the certificate Secret, so `caBundle.existingSecret` can name that Secret. But
+  cert-manager replaces `ca.crt` together with the certificate. After a change of the CA, IAM serves
+  the new certificate, and the running clients trust only the old CA. Every IAM call then fails until
+  the clients restart.
+- **No `caBundle`.** The consoles then trust the default roots of Node.js and `oidc.caBundle` (§ 7). When one
+  private CA signs for the IdP and for IAM, the consoles need no `caBundle` here. The agent host does
+  not read `oidc.caBundle`. It needs a `ca_cert_path`, so with an agent host set `caBundle` too.
+
+### Turn it on
+
+**Step 1. Upgrade the images, with TLS off.** Do this as its own upgrade. Then a rollback of step 3
+does not change an image or a database. Check that IAM knows the setting:
+
+```bash
+kubectl -n "$NS" logs "deployment/$IAM" | grep 'listeners bound'
+```
+
+The line must have `"grpc_tls":false`. A line without the field `grpc_tls` means that the image is too
+old. No line at all means that the log is cut or that the log level hides `info`.
+
+**Step 2. Make the certificate Secret and the CA source, and check them.** Do not skip the check. With
+a wrong pair IAM does not start, and the old IAM pod is gone by then. The HTTP API of IAM is then down
+too.
+
+Get the certificate and the CA. Both are public:
+
+```bash
+kubectl -n "$NS" get secret "$SECRET" -o jsonpath='{.data.tls\.crt}' | base64 -d > iam-tls.crt
+kubectl -n "$NS" get configmap paigasus-iam-grpc-ca -o jsonpath='{.data.ca\.crt}' > iam-ca.crt
+```
+
+If `caBundle` names the certificate Secret, get the CA with this command and not with the second one:
+
+```bash
+kubectl -n "$NS" get secret "$SECRET" -o jsonpath='{.data.ca\.crt}' | base64 -d > iam-ca.crt
+```
+
+Without a `caBundle`, get the CA from the ConfigMap of `oidc.caBundle`, and save it as `iam-ca.crt` too.
+
+Then check the pair. The key goes through a pipe and not into a file. Remove the second name if no client
+uses it, and add each other name that a client uses:
+
+```bash
+kubectl -n "$NS" get secret "$SECRET" -o jsonpath='{.data.tls\.key}' | base64 -d \
+  | check_iam_pair iam-tls.crt iam-ca.crt "$IAM" "$IAM.$NS.svc"
+```
+
+Go on only when the last line is `ALL CHECKS ARE GOOD`.
+
+**Step 3. Turn TLS on, in one change.** Change these three things together:
+
+1. The values of the chart:
+
+   ```yaml
+   zones:
+     iam:
+       backend:
+         grpcTls:
+           existingSecret: paigasus-iam-grpc-tls
+           caBundle:
+             existingConfigMap: paigasus-iam-grpc-ca
+   ```
+
+2. When the agent host is on: the `[iam]` section in `agentHost.configToml`. Keep the other keys of
+   the section. The file name is the value of `caBundle.key`. The port `9090` here and below is
+   `zones.iam.backend.grpcPort`. If you changed that value, use your port:
+
+   ```toml
+   [iam]
+   grpc_addr = "https://<IAM Service name>:9090"
+   tls = { mode = "tls", ca_cert_path = "/etc/paigasus/iam-grpc-ca/ca.crt" }
+   ```
+
+3. When you run a gateway: its IAM address, from the proxy to the IAM Service. Give the gateway the CA
+   as a file. The chart does not deploy the gateway, so it does not mount this file:
+
+   ```toml
+   [iam]
+   grpc_addr = "https://<IAM Service name>.<namespace>.svc:9090"
+
+   [iam.tls]
+   mode = "tls"
+   ca_cert_path = "<path of the CA file in the gateway>"
+   ```
+
+   The address must start with `https://`. The gateway does **not** refuse `http://` here, also with
+   `mode = "tls"`: it then sends its credentials in plain text. A NetworkPolicy must let the gateway
+   reach IAM on this port. If the gateway is a separate release, prepare its change now, and apply it
+   directly after IAM serves TLS (see below). Its requests fail in between.
+
+Render first. A refusal (§ 2) stops here and changes nothing in the cluster. The two `grep` commands are
+necessary: a misspelt block name such as `grpcTLS` gives a plain-text render with no message.
+
+```bash
+if helm template <release> charts/paigasus --namespace "$NS" -f <your-values.yaml> > iam-tls-render.yaml \
+  && grep 'PAIGASUS_IAM_GRPC_URL: "https://' iam-tls-render.yaml \
+  && grep 'name: IAM_GRPC_TLS__CERT_PATH' iam-tls-render.yaml
+then echo 'THE RENDER HAS TLS'; else echo 'STOP: DO NOT UPGRADE'; fi
+```
+
+Go on only when the last line is `THE RENDER HAS TLS`. Before you start the upgrade, start this command in
+a second terminal (set the shell variables there too). It ends when IAM serves TLS:
+
+```bash
+until kubectl -n "$NS" logs "deployment/$IAM" 2>/dev/null | grep '"grpc_tls":true'; do sleep 2; done
+```
+
+Then upgrade:
+
+```bash
+helm upgrade <release> charts/paigasus --namespace "$NS" -f <your-values.yaml> --wait --timeout 10m
+```
+
+**Change the gateway when the second terminal shows the line `"grpc_tls":true`. Do not wait for `helm`.**
+With `--wait`, `helm` returns only when every workload is Ready, and that can take the full 10 minutes. The
+gateway has no IAM in that time. If the line does not come in a few minutes, look at the IAM pod
+(`kubectl -n "$NS" get pods`) and at "If a check fails" below.
+
+**Do not remove a proxy in front of IAM in this step.** After step 3 the proxy does not work, because it
+sends plain text to IAM. But the rollback needs it.
+
+During the upgrade the consoles and IAM restart in no fixed order. A console does not check IAM for
+its readiness, so a new console can be Ready and show errors until IAM is up.
+
+**Step 4. Check each client.** Wait until no old console pod exists (§ 4). Then:
+
+1. The IAM line `listeners bound` (the command of step 1) has `"grpc_tls":true`.
+2. Look at the certificate that IAM gives. Run the first command in one terminal and the second one in
+   another terminal:
+
+   ```bash
+   kubectl -n "$NS" port-forward "service/$IAM" 9090:9090
+   ```
+
+   ```bash
+   openssl s_client -connect 127.0.0.1:9090 -servername "$IAM" -alpn h2 -tls1_3 -CAfile iam-ca.crt </dev/null 2>/dev/null \
+     | grep -E 'ALPN|Verify return code'
+   ```
+
+   You must see **both** `ALPN protocol: h2` and `Verify return code: 0 (ok)`. The second line alone
+   proves nothing: `openssl` prints it for a plain-text port too. This command does not check the DNS
+   name. Step 2 did. The second `9090` of `port-forward` is `grpcPort`. Without a `caBundle`, give the
+   CA that the clients trust as `-CAfile`.
+3. Log in to the IAM console. It must show "Your organizations". Open the overview of the gateway
+   console and an organization in the agents console, when these zones are on.
+4. The agent host reports `agents.registry`, and the agents console shows the agents of an organization
+   or "This organization has no agents." (`docs/ops/RUNBOOK-agent-host.md` section 6). An answer of
+   `/v1/service-info` with `agents.registry` proves the HTTP route of the agent host and its link to
+   IAM, because the host asks IAM about the token first. It does not prove the gRPC port of the host.
+   The page does.
+5. `GET /readyz` of the gateway answers 200. The gateway asks IAM for its health on this path.
+
+**Step 5. Remove the proxy.** Do this only after every check of step 4 is good. To roll back
+after this step, first put the proxy back.
+
+### Roll back
+
+Undo step 3 as one change:
+
+1. Set `grpcTls.existingSecret` to `""`, and set the CA source in `grpcTls.caBundle` to `""`. The chart
+   refuses a CA without a certificate Secret. With `--reuse-values` you must give both empty strings:
+   Helm keeps the old values when you only delete the lines.
+2. Put back the old `[iam]` section of the agent host. The chart refuses the `https://` address of its
+   own IAM without TLS, and a path under `/etc/paigasus/iam-grpc-ca/` without a `caBundle`. An agent
+   host that had no working IAM address before step 3 must go off (`agentHost.enabled: false`), and the
+   agents zone with it.
+3. Upgrade the release. When IAM logs `"grpc_tls":false`, set the gateway back to the address of the proxy
+   and to the CA of the proxy, and restart it. Do not wait for the end of `helm upgrade --wait`.
+
+`helm rollback` does items 1 and 2 when step 3 was an upgrade of its own. Find the revision from before
+step 3 first:
+
+```bash
+helm history <release> --namespace "$NS"
+helm rollback <release> <revision> --namespace "$NS"
+```
+
+Then do item 3 for the gateway. IAM must log `"grpc_tls":false`.
+
+### If a check fails
+
+| What you see | Cause | What to do |
+| -- | -- | -- |
+| The IAM pod stays in `ContainerCreating`, with a `FailedMount` event | The Secret, or its key `tls.crt` or `tls.key`, does not exist | Make the Secret, or roll back |
+| IAM exits at start with `cannot use the certificate of grpc_tls` | The lines after it name the file and the cause: the file cannot be read; no certificate or no key in it; the PEM is not valid; a certificate cannot be parsed; the key cannot be used; the key does not match the first certificate | Repair the Secret (made by hand: "Renew by hand" below) and delete the IAM pod, or roll back. IAM is down until then, its HTTP API too. The log never shows key content |
+| IAM logs `the gRPC certificate is not valid now; clients will refuse it` | The certificate is expired, or its start date is in the future. IAM starts anyway | Renew it. IAM loads it without a restart. For a start date in the future no alert fires. This is the only line in the IAM log. The clients fail, and `iam_grpc_tls_handshake_failures_total` can rise |
+| `listeners bound` has no field `grpc_tls` | The IAM image is too old | Upgrade the image, or roll back |
+| `listeners bound` has `"grpc_tls":false` | IAM did not get the setting. With the chart: `grpcTls.existingSecret` is empty, or a name above it is misspelt, for example `grpcTLS`. The chart ignores such a block. Without the chart: see "Without the chart" below | Correct the values, and do the render check of step 3 |
+| A console shows "Something went wrong", and its log has `iam.call_failed` with `"code":"Internal"` | The console does not trust the certificate: a wrong CA, a missing DNS name, or an expired certificate. The console does **not** say "IAM is not available", because the SDK reports a certificate failure as `Internal` | Do the checks of step 2 again, with the CA that the pod mounts. `iam_grpc_tls_handshake_failures_total{reason="failed"}` can rise too |
+| A console pod stays in `ContainerCreating`, with a `FailedMount` event | The ConfigMap or Secret of `caBundle`, or its key, does not exist. With the certificate Secret as the source: the issuer wrote no `ca.crt` | Make the source, or name the correct key |
+| A console pod stays NotReady | Its CA file is not acceptable | See the next part |
+| The agent host exits at start and names `iam.tls ca_cert_path` | The file does not exist in the pod | Set `ca_cert_path` to `/etc/paigasus/iam-grpc-ca/<caBundle.key>` |
+| The gateway or the agent host runs, and each request gives 503. For the agent host, the agents console can show "Agents are not available" | It does not trust the certificate, or it still uses the old address | Check `iam.grpc_addr` and `ca_cert_path`, and restart it. Both read the CA once, at start. For the agent host, these keys are in its `[iam]` section, and its log can show nothing about this fault |
+
+**A bad `PAIGASUS_IAM_GRPC_CA_PATH`.** The chart sets this variable in the consoles from `caBundle`. A
+console that cannot accept the file stays NotReady. Its log has only `readiness.runtime_failed` with
+`"error":"Error"`. To see which variable is wrong, call `healthz` of that pod one time, and read the log
+again:
+
+```bash
+kubectl -n "$NS" port-forward pod/<console pod> 3000:3000
+```
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/iam/healthz
+kubectl -n "$NS" logs <console pod> | grep 'Invalid runtime configuration'
+```
+
+Use the `basePath` of the zone (`/iam`, `/gateway` or `/agents`). The answer is 500, and the log line
+names `PAIGASUS_IAM_GRPC_CA_PATH: custom`. The log does not give the cause. These are the causes:
+
+- the value is empty, or it is not an absolute path;
+- the file does not exist, or the console cannot read it;
+- the file has no certificate;
+- one certificate in the file is damaged or cut. One bad block refuses the whole file;
+- the file has a PEM block other than `CERTIFICATE`, for example `TRUSTED CERTIFICATE`;
+- the file has the text `PRIVATE KEY`, also in a comment.
+
+After a repair of the ConfigMap or the Secret, change `caBundle.version`, so the pods restart.
+
+### Renewal
+
+No action is necessary for a new certificate from the **same** CA. The kubelet updates the mounted files
+after a delay, normally one to two minutes. IAM reads the files every 60 s and writes
+`loaded a new gRPC certificate` with the new expiry time. No pod restarts. cert-manager renews the Secret
+by itself. A Secret that you made by hand needs new files before the expiry ("Renew by hand" below).
+
+- An open connection keeps the old certificate until it closes. That is normal. A new connection gets
+  the new certificate.
+- IAM keeps the old certificate when it cannot use the new one. It then writes the error
+  `the gRPC certificate was not replaced` with the cause, and tries again after 60 s. Repair the Secret.
+  Do not restart IAM: with a pair that it cannot use, it does not start.
+- The alerts `IamGrpcCertificateReloadFailing` and `IamGrpcCertificateExpiringSoon` watch this
+  (`docs/ops/RUNBOOK-observability.md` section 4). **The chart does not install them.** It has no IAM
+  alert rules and no IAM ServiceMonitor. Load `ops/observability/prometheus/rules/iam.rules.yml` by
+  hand. The limit of the expiry alert is fixed at 24 hours, so a certificate that lives 24 hours or
+  less fires it all the time.
+
+### Renew by hand
+
+Use this for a Secret that you made by hand, for a renewal or a repair. Do not use it on a Secret that
+cert-manager owns. **IAM does not protect you here.** It refuses a key that does not match and dates that
+are not valid now. It does **not** refuse a certificate with a missing DNS name or from another CA. It
+serves that certificate, and every new connection then fails.
+
+1. Get the CA that the clients use now, `iam-ca.crt`, from the cluster (step 2 of "Turn it on"). Without a
+   `caBundle`, get it from the source in step 1 of "Change the CA", and save it as `iam-ca.crt`.
+2. Check the new **local** files. Go on only when the last line is `ALL CHECKS ARE GOOD`:
+
+   ```bash
+   check_iam_pair <chain.pem> iam-ca.crt "$IAM" "$IAM.$NS.svc" < <key.pem>
+   ```
+
+   Add each other DNS name that a client uses, for example `"$IAM.$NS.svc.cluster.local"`. The command
+   checks only the names that you give. If the new certificate comes from another CA, stop. Do "Change
+   the CA" below.
+3. Keep the old pair. The directory is only for your user, because it holds a private key. Do not put it
+   into a backup, a repository or a shared folder:
+
+   ```bash
+   mkdir -m 700 iam-tls-old \
+     && kubectl -n "$NS" get secret "$SECRET" -o jsonpath='{.data.tls\.crt}' | base64 -d > iam-tls-old/tls.crt \
+     && test -s iam-tls-old/tls.crt \
+     && kubectl -n "$NS" get secret "$SECRET" -o jsonpath='{.data.tls\.key}' | base64 -d > iam-tls-old/tls.key \
+     && test -s iam-tls-old/tls.key \
+     && echo 'THE COPY HAS BOTH FILES' \
+     && check_iam_pair iam-tls-old/tls.crt iam-ca.crt "$IAM" "$IAM.$NS.svc" < iam-tls-old/tls.key
+   ```
+
+   **If you do not see `THE COPY HAS BOTH FILES`, stop. Do not replace the Secret.** There is no copy of
+   the pair that is in use now:
+
+   - `mkdir` failed: nothing is written. The directory of an earlier renewal is still there. It can
+     hold the only copy of a good pair, so move it to another private place, and do this item again.
+   - `kubectl` gave an error, or a file is empty: find the cause (the names, the access rights, the
+     cluster). Delete the incomplete `iam-tls-old`, and do this item again. Only when
+     `kubectl describe` (item 4) shows 0 bytes for `tls.crt` or `tls.key` in the Secret itself, there is
+     no pair to keep, and you can go on.
+
+   If you see that line and the check of the old pair then says `STOP`, the copy is complete, but the old
+   pair is not good to go back to. That is normal when you repair a bad or an expired certificate.
+4. See which keys the Secret has. This command prints names and sizes, and no content:
+
+   ```bash
+   kubectl -n "$NS" describe secret "$SECRET"
+   ```
+
+5. Replace the files. `replace` writes the whole Secret: it removes each other key, label and annotation.
+   When the Secret has only `tls.crt` and `tls.key`:
+
+   ```bash
+   kubectl -n "$NS" create secret tls "$SECRET" --cert=<chain.pem> --key=<key.pem> \
+     --dry-run=client -o yaml | kubectl replace -f -
+   ```
+
+   When it also has `ca.crt`, keep that key. If `caBundle.existingSecret` uses it and it is gone, each new
+   client pod stops with `FailedMount`:
+
+   ```bash
+   kubectl -n "$NS" create secret generic "$SECRET" --type=kubernetes.io/tls \
+     --from-file=tls.crt=<chain.pem> --from-file=tls.key=<key.pem> --from-file=ca.crt=iam-ca.crt \
+     --dry-run=client -o yaml | kubectl replace -f -
+   ```
+
+6. Wait for the IAM line `loaded a new gRPC certificate`. Then do the checks 2 to 5 of step 4 of "Turn it
+   on" at once. Open connections still use the old certificate, so a fault can stay hidden until a client
+   connects again.
+
+**The way back.** Do step 5 again with `iam-tls-old/tls.crt` and `iam-tls-old/tls.key`. IAM loads the old
+pair without a restart, if it is still valid.
+
+**Delete the old key** when the checks of item 6 are good: `rm -r iam-tls-old`. Protect or delete the local
+`<key.pem>` too.
+
+### Change the CA
+
+Every client reads the CA **once**, at start. So a client must trust the new CA before IAM uses a
+certificate from it. This needs a CA source that you own. If `caBundle` names the certificate Secret,
+move to a separate ConfigMap in step 1. If cert-manager also renews your CA, find the date of that
+renewal and do this work before it.
+
+1. Give the clients the old CA **and** the new CA.
+
+   Get the CA and the certificate that are in use **now** from the cluster. Do not use files from an earlier
+   day: they can be of another CA.
+
+   ```bash
+   kubectl -n "$NS" get configmap paigasus-iam-grpc-ca -o jsonpath='{.data.ca\.crt}' > iam-ca-now.crt
+   kubectl -n "$NS" get secret "$SECRET" -o jsonpath='{.data.tls\.crt}' | base64 -d > iam-tls-now.crt
+   ```
+
+   The first command is for a `caBundle` from this ConfigMap. If your name or your key is not
+   `paigasus-iam-grpc-ca` and `ca.crt`, use yours in every command of this part. For another source, use one of these commands
+   for `iam-ca-now.crt`:
+
+   - `caBundle.existingSecret` names the certificate Secret:
+
+     ```bash
+     kubectl -n "$NS" get secret "$SECRET" -o jsonpath='{.data.ca\.crt}' | base64 -d > iam-ca-now.crt
+     ```
+
+   - There is no `caBundle`, and the consoles trust IAM through `oidc.caBundle` (§ 7). Use the names from
+     your values. Do not change `oidc.caBundle` itself: the IdP still needs it.
+
+     ```bash
+     kubectl -n "$NS" get configmap <oidc.caBundle.existingConfigMap> -o jsonpath='{.data.ca\.crt}' > iam-ca-now.crt
+     ```
+
+   Make the combined file. The check must say `iam-tls-now.crt: OK`, and the count is normally 2:
+
+   ```bash
+   { cat iam-ca-now.crt; echo; cat <new-ca.pem>; } > iam-ca-both.crt
+   grep -c -- '^-----BEGIN CERTIFICATE-----' iam-ca-both.crt
+   SSL_CERT_DIR=/nonexistent openssl verify -CAfile iam-ca-both.crt -purpose sslserver -untrusted iam-tls-now.crt iam-tls-now.crt \
+     && echo 'THE BUNDLE HAS THE CURRENT CA' || echo 'STOP: DO NOT REPLACE THE CA'
+   ```
+
+   **If it says `STOP`, do not replace anything.** A client that restarts with this file loses IAM. Read
+   the error of `openssl`:
+
+   - "unable to get local issuer certificate": `iam-ca-now.crt` is not the CA of the current certificate.
+     Read its issuer (`openssl x509 -in iam-tls-now.crt -noout -issuer`), and get that CA from the owner of
+     the CA. cert-manager can have it as `ca.crt` in the certificate Secret. Put it into `iam-ca-now.crt`,
+     and make the combined file again.
+   - "certificate has expired" or "not yet valid": the certificate of IAM is the fault. Renew it first.
+
+   Also look for the IAM error `the gRPC certificate was not replaced`. With it, IAM serves an older
+   certificate than the one in the Secret. Repair that first.
+
+   When the check is good, replace the ConfigMap. This removes other keys from it:
+
+   ```bash
+   kubectl -n "$NS" create configmap paigasus-iam-grpc-ca --from-file=ca.crt=iam-ca-both.crt \
+     --dry-run=client -o yaml | kubectl replace -f -
+   ```
+
+   If the ConfigMap does not exist yet, make it with this command:
+
+   ```bash
+   kubectl -n "$NS" create configmap paigasus-iam-grpc-ca --from-file=ca.crt=iam-ca-both.crt
+   ```
+
+   Then set `caBundle.existingConfigMap` to its name and `caBundle.existingSecret` to `""`. The chart
+   refuses two sources.
+
+   Change `caBundle.version` to a new string, and upgrade the release. The consoles and the agent host
+   restart. IAM does not. Put the same two CAs into the CA file of the gateway, and restart the gateway.
+2. Wait until every client runs with both CAs: no old console pod exists, and the agent host and the
+   gateway are Ready.
+3. Issue the certificate of IAM from the new CA.
+   - **With cert-manager:** change the Issuer, and renew the `Certificate`
+     (`cmctl renew -n <namespace> paigasus-iam-grpc-tls`).
+   - **With a Secret that you made by hand:** do "Renew by hand" above with the new certificate and key. In
+     its items 1 to 3, use `iam-ca-both.crt` in place of `iam-ca.crt`, because the clients trust this file
+     now. If the Secret has a `ca.crt`, give `iam-ca-both.crt` for it too. Keep `iam-tls-old` until step 4
+     below is complete. Until then the way back works, because the clients still trust the old CA.
+
+   Wait for the IAM line `loaded a new gRPC certificate`. Do the checks 2 to 5 of step 4 of "Turn it on",
+   with `<new-ca.pem>` as the `-CAfile`.
+4. Take the old CA out. Do this last: until IAM serves the new certificate, the clients need the old CA.
+   First check that the new CA alone verifies the current certificate:
+
+   ```bash
+   kubectl -n "$NS" get secret "$SECRET" -o jsonpath='{.data.tls\.crt}' | base64 -d > iam-tls-now.crt
+   SSL_CERT_DIR=/nonexistent openssl verify -CAfile <new-ca.pem> -purpose sslserver -untrusted iam-tls-now.crt iam-tls-now.crt \
+     && echo 'THE NEW CA IS IN USE' || echo 'STOP: KEEP BOTH CAS'
+   ```
+
+   Then replace the ConfigMap as in step 1, with `--from-file=ca.crt=<new-ca.pem>`. Change
+   `caBundle.version` again, and upgrade the release. Do the same for the gateway. After this step the old
+   pair does not work any more: delete `iam-tls-old`.
+
+**Repair, when the CA changed without this order.** The signs are "Something went wrong" in every
+console, directly after a renewal. The clients must read the new CA:
+
+1. Make sure that the source of `caBundle` holds the CA of the certificate that IAM serves now
+   (the `openssl verify` command of step 4 above, with the CA from the cluster as the `-CAfile`). With the
+   certificate Secret as the source, cert-manager has done this already. A separate ConfigMap needs the
+   new CA.
+2. Change `caBundle.version` to a new string, and upgrade the release. The consoles and the agent host
+   restart and read the new CA.
+3. Give the gateway the new CA file, and restart it.
+
+IAM needs no restart for this.
+
+### Without the chart
+
+For an IAM that you deploy yourself, set both variables. The files must be absolute paths:
+
+```text
+IAM_GRPC_TLS__CERT_PATH=/etc/paigasus/iam-grpc-tls/tls.crt
+IAM_GRPC_TLS__KEY_PATH=/etc/paigasus/iam-grpc-tls/tls.key
+```
+
+- **A wrong section name means plain text.** After `GRPC_TLS` there are **two** underscores. IAM ignores
+  a misspelt section, for example `[grpc-tls]`, and it ignores `IAM_GRPC_TLS_CERT_PATH`. It gives no
+  error and serves plain text. A wrong or missing key inside the correct section stops IAM.
+- So always read the line `listeners bound` after the start. The field `grpc_tls` tells which mode runs.
+  A client with an `https:` address fails against a plain-text IAM. It never goes back to plain text.
+- Do not mount the files with `subPath` in Kubernetes. Such a mount never changes, and IAM then sees no
+  renewal.
+- For a console, set `PAIGASUS_IAM_GRPC_URL` to the `https:` address, and `PAIGASUS_IAM_GRPC_CA_PATH` to
+  the CA file. **With a CA path and an `http:` address the console starts and is Ready, but every IAM
+  call fails.** The chart cannot render this pair.

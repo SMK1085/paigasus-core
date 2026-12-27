@@ -8,7 +8,7 @@ data:
   PAIGASUS_PUBLIC_ORIGIN: {{ printf "https://%s" .Values.ingress.host | quote }}
   PAIGASUS_OIDC_ISSUER: {{ .Values.oidc.issuer | quote }}
   PAIGASUS_OIDC_CLIENT_ID: {{ .Values.oidc.clientId | quote }}
-  PAIGASUS_IAM_GRPC_URL: {{ printf "http://%s:%d" (include "paigasus.name" (list . "iam-backend")) (int .Values.zones.iam.backend.grpcPort) | quote }}
+  PAIGASUS_IAM_GRPC_URL: {{ printf "%s://%s:%d" (include "paigasus.iamGrpcScheme" .) (include "paigasus.name" (list . "iam-backend")) (int .Values.zones.iam.backend.grpcPort) | quote }}
   # Forced, not exposed. createAuthRuntime refuses "memory" once PAIGASUS_ZONES names more than
   # one zone, and console-core's descriptor cache needs Redis regardless. A knob whose only other
   # setting crash-loops the pod is not a knob.

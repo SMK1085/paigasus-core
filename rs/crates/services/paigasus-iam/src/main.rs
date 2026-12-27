@@ -7,10 +7,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use anyhow::Context as _;
 use paigasus_iam::adapters::boot;
 use paigasus_iam::adapters::db_health::{DbHealthMonitor, DbHealthSettings};
 use paigasus_iam::adapters::events::{NatsEventPublisher, OutboxRelay, TracingEventPublisher};
 use paigasus_iam::adapters::grpc;
+use paigasus_iam::adapters::grpc::tls::accept::{AcceptLimits, server_config, tls_incoming};
+use paigasus_iam::adapters::grpc::tls::reload::{RELOAD_INTERVAL, ReloadingCertificate};
 use paigasus_iam::adapters::http::{AppState, serve_http};
 use paigasus_iam::adapters::persistence::{OutboxRetentionPolicy, PgDatabasePing, PgOutboxListener, PgOutboxMaintainer, PgPartitionMaintainer, RetentionPolicy, migrate_under_lock};
 use paigasus_iam::application::tool_policies::{RECOMPILE_RESULT_LABELS, RecompileRun, RecompileTasks};
@@ -18,7 +21,10 @@ use paigasus_iam::config::{IamConfig, PublisherBackend};
 use paigasus_iam_core::EventPublisher;
 use paigasus_observability::names;
 use sea_orm::Database;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::task::JoinSet;
+use tokio_stream::Stream;
+use tonic::transport::server::Connected;
 
 /// Dispatch before any runtime is built. `healthcheck` is what the image's `HEALTHCHECK` runs:
 /// the images are shell-less, so the binary probes itself (SMA-500 D4).
@@ -121,6 +127,16 @@ async fn serve() -> anyhow::Result<()> {
             metrics::counter!(names::IAM_OUTBOX_RELAY_PUBLISH_FAILURES_TOTAL).increment(0);
         }
     }
+
+    // SMA-972: before the database, so a wrong certificate stops the boot at once. After the
+    // metrics recorder, because the boot of the certificate sets a gauge and makes the counters.
+    let grpc_tls = match config.grpc_tls.clone() {
+        Some(cfg) => {
+            let cert = ReloadingCertificate::boot(cfg).context("cannot use the certificate of grpc_tls")?;
+            Some((server_config(cert.clone())?, cert))
+        }
+        None => None,
+    };
 
     let db = Database::connect(config.database_url.as_str()).await?;
 
@@ -233,8 +249,8 @@ async fn serve() -> anyhow::Result<()> {
             });
         }
     }
+    let grpc_tls_on = grpc_tls.is_some();
     {
-        let mut rx = rx.clone();
         // As with HTTP: the object `boot_grpc_routes` returns is the single, permanent service
         // bound to this listener — health as a matched route plus an `UNAVAILABLE` catch-all
         // that delegates to the real, `AuthLayer`-wrapped routes once the slot is filled.
@@ -242,20 +258,29 @@ async fn serve() -> anyhow::Result<()> {
         // it needs `AppState`, which does not exist yet, so it lives inside `boot::Serving`.
         let routes = boot::boot_grpc_routes(slot.clone(), health_server);
         let max_token_bytes = config.authn.max_token_bytes;
-        servers.spawn(async move {
-            tonic::transport::Server::builder()
-                .timeout(request_timeout)
-                // SMA-700 § 4.8: room for the DPoP follow-up's token and proof metadata.
-                .http2_max_header_list_size(grpc::grpc_max_header_list_size(max_token_bytes))
-                .layer(paigasus_observability::CorrelationLayer)
-                .serve_with_incoming_shutdown(routes.prepare(), grpc_incoming, async move {
-                    let _ = rx.changed().await;
-                })
-                .await
-                .map_err(anyhow::Error::from)
-        });
+        match grpc_tls {
+            Some((tls_config, cert)) => {
+                // Both tasks end only on the shutdown signal. The accept driver also ends when the
+                // gRPC server is gone.
+                let (tls_connections, driver) = tls_incoming(grpc_incoming, tls_config, AcceptLimits::default(), rx.clone());
+                let reload = cert.run(RELOAD_INTERVAL, rx.clone());
+                servers.spawn(async move {
+                    reload.await;
+                    Ok(())
+                });
+                servers.spawn(async move {
+                    driver.await;
+                    Ok(())
+                });
+                servers.spawn(serve_grpc(tls_connections, routes, max_token_bytes, request_timeout, rx.clone()));
+            }
+            None => {
+                servers.spawn(serve_grpc(grpc_incoming, routes, max_token_bytes, request_timeout, rx.clone()));
+            }
+        }
     }
-    tracing::info!(%config.http_addr, %config.grpc_addr, "paigasus-iam listeners bound; migrating");
+    // ci/kind/run.sh and docs/ops/RUNBOOK-chart.md read this text and the field `grpc_tls`.
+    tracing::info!(%config.http_addr, %config.grpc_addr, grpc_tls = grpc_tls_on, "paigasus-iam listeners bound; migrating");
 
     // SMA-571 §4.6: the whole post-bind boot is ONE fallible function so `?` can be used freely
     // inside it and the drain is structural rather than per-`?`. Adding a fallible step there can
@@ -334,6 +359,25 @@ async fn serve() -> anyhow::Result<()> {
     let shutdown_deadline = tokio::time::Instant::now() + SHUTDOWN_TIMEOUT;
     let result = early_error.map_or(Ok(()), Err);
     drain_until(&mut servers, &recompile_tasks, boot_recompile.as_ref(), shutdown_deadline, result).await
+}
+
+/// The gRPC server over plain text or TLS connections (SMA-972). It ends when `shutdown` changes and
+/// the open connections are closed.
+async fn serve_grpc<I, IO>(incoming: I, routes: tonic::service::Routes, max_token_bytes: usize, request_timeout: Duration, mut shutdown: tokio::sync::watch::Receiver<()>) -> anyhow::Result<()>
+where
+    I: Stream<Item = std::io::Result<IO>>,
+    IO: AsyncRead + AsyncWrite + Connected + Unpin + Send + 'static,
+{
+    tonic::transport::Server::builder()
+        .timeout(request_timeout)
+        // SMA-700 § 4.8: room for the DPoP follow-up's token and proof metadata.
+        .http2_max_header_list_size(grpc::grpc_max_header_list_size(max_token_bytes))
+        .layer(paigasus_observability::CorrelationLayer)
+        .serve_with_incoming_shutdown(routes.prepare(), incoming, async move {
+            let _ = shutdown.changed().await;
+        })
+        .await
+        .map_err(anyhow::Error::from)
 }
 
 /// The graceful shutdown after the boot (SMA-781). Drains the server tasks (the boot re-compile
@@ -839,12 +883,12 @@ async fn drain_bounded(servers: &mut JoinSet<anyhow::Result<()>>, budget: Durati
     servers.len()
 }
 
-/// Registers `# HELP`/`# TYPE` exposition text for the 40 metric families `paigasus-iam` emits
+/// Registers `# HELP`/`# TYPE` exposition text for the 44 metric families `paigasus-iam` emits
 /// directly (spec §4.1; includes the SMA-467 audit partition-maintenance families, the
 /// SMA-469 outbox retention/dead-letter families, the SMA-476 Redis circuit-breaker families,
 /// the SMA-481 system-row-retirement family, the SMA-471 NATS publisher families, the
-/// SMA-489 commit-nudge/listener families, the SMA-495 notifying-enqueue family and the SMA-698
-/// JIT provisioning-failure family), via the
+/// SMA-489 commit-nudge/listener families, the SMA-495 notifying-enqueue family, the SMA-698
+/// JIT provisioning-failure family and the SMA-972 gRPC TLS families), via the
 /// `names::` consts so the string used here can't drift from the one used at the increment/set
 /// call site, plus the 2 gRPC families via `paigasus_observability::describe_grpc()`. Mirrors
 /// the meanings documented in `docs/ops/RUNBOOK-observability.md` §2.1/§2.2.
@@ -863,6 +907,21 @@ fn describe_iam_metrics() {
     describe_gauge!(names::IAM_HTTP_INFLIGHT_REQUESTS, "Requests currently being handled on IAM's HTTP router.");
 
     paigasus_observability::describe_grpc();
+
+    // SMA-972. `ReloadingCertificate::boot` makes these series, so only a replica with
+    // `[grpc_tls]` set has them.
+    describe_gauge!(
+        names::IAM_GRPC_TLS_CERTIFICATE_EXPIRY_TIMESTAMP_SECONDS,
+        "The notAfter of the leaf certificate that new gRPC connections get, in Unix seconds. Per-replica."
+    );
+    describe_counter!(
+        names::IAM_GRPC_TLS_RELOAD_FAILURES_TOTAL,
+        "Reload attempts of the gRPC certificate that kept the old certificate. A flat zero is the healthy state."
+    );
+    describe_counter!(
+        names::IAM_GRPC_TLS_HANDSHAKE_FAILURES_TOTAL,
+        "TLS handshakes on the gRPC listener that did not complete, labeled by reason (failed/timeout/evicted)."
+    );
 
     describe_counter!(
         names::IAM_AUTHZ_DECISIONS_TOTAL,

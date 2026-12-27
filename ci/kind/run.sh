@@ -5,20 +5,27 @@
 # and the Playwright specs against a real ingress
 # (docs/superpowers/specs/2026-09-23-sma-513-pr3-kind-chart-job-design.md).
 #
-#   run.sh up              kind cluster, Traefik, a throwaway CA and two leaves, the CoreDNS hosts
-#                          block, Postgres, Redis, Keycloak, the three chart Secrets, the gateway
-#                          stub at 0 replicas, the preflight
-#   run.sh images          build paigasus-iam, iam-console and gateway-console; load them into kind
-#   run.sh install a       helm install with values/a.yaml (both zones), then the IAM settle (the
-#                          IAM rollout, then IAM /readyz from each console pod) and the NOTES check
-#   run.sh specs a         Playwright project phase-a (R1, R1-control, R2, R3-control)
+#   run.sh up              kind cluster, Traefik, a throwaway CA and two leaves, a second CA and the
+#                          leaf of the IAM gRPC port (SMA-972), the CoreDNS hosts block, Postgres with
+#                          the databases iam and agent_host, Redis, Keycloak, the five chart Secrets,
+#                          the gateway stub at 0 replicas, the preflight
+#   run.sh images          build paigasus-iam, paigasus-agent-host, iam-console, gateway-console and
+#                          agents-console; load them into kind
+#   run.sh install a       helm install with values/a.yaml (three zones, the agent host, TLS on the IAM
+#                          gRPC port), then the IAM settle (the IAM rollout, then IAM /readyz from each
+#                          console pod), the IAM TLS check, the agent host rollout and the NOTES check
+#   run.sh specs a         Playwright project phase-a (R1, R1-control, R2, R3-control, the agents and
+#                          gateway consoles over TLS, the user journeys)
 #   run.sh stub up         scale the gateway stub to 1 and check /v1/service-info in-cluster (SMA-514)
-#   run.sh specs journeys  Playwright project journeys (SMA-514's two scenarios) with its guards:
-#                          the skip scan, the step-title check, exactly 2 tests, the JSON report
+#   run.sh specs journeys  Playwright project journeys (SMA-514's two scenarios, SMA-954) with its guards:
+#                          the skip scan, the step-title check, exactly 3 tests, the JSON report
 #   run.sh stub down       scale the gateway stub to 0 (local re-runs only; README order rule)
-#   run.sh upgrade b       helm upgrade with a.yaml + b.yaml (gateway zone off), then settle, the
-#                          IAM settle and the NOTES check
+#   run.sh upgrade b       helm upgrade with a.yaml + b.yaml (gateway zone, agents zone and agent host
+#                          off), then settle, the IAM settle, the IAM TLS check and the NOTES check
 #   run.sh specs b         Playwright project phase-b (R3), then R3's Deployment check
+#   run.sh upgrade c       helm upgrade with a.yaml + b.yaml + c.yaml (TLS off, SMA-972), then settle,
+#                          the IAM settle and the check that IAM serves plain text
+#   run.sh specs c         Playwright project phase-c (a login with IAM in plain text)
 #   run.sh diagnose        evidence into <state>/diagnose (never a Secret, never the realm ConfigMap)
 #   run.sh down            delete the cluster
 #
@@ -65,7 +72,7 @@ TRAEFIK_CHART_SHA256=cd7254ea853da73bdb88edc896f079b88d43ffa0bfe699fdbf21081361e
 # Traefik's own body for a request no router matches (Review Focus 3).
 TRAEFIK_404_BODY="404 page not found"
 
-USAGE="usage: ci/kind/run.sh up | images | install a | specs a|b|journeys | stub up|down | upgrade b | diagnose | down"
+USAGE="usage: ci/kind/run.sh up | images | install a | specs a|b|c|journeys | stub up|down | upgrade b|c | diagnose | down"
 
 # helm's cache and config stay in the state directory, never in the operator's home.
 export HELM_CACHE_HOME="$STATE/helm/cache" HELM_CONFIG_HOME="$STATE/helm/config" HELM_DATA_HOME="$STATE/helm/data"
@@ -174,39 +181,60 @@ install_traefik() {
 }
 
 # The leaf profile that IAM's rustls/webpki needs (spec § 4.2 step 3). Node and Chromium accept a
-# v1 leaf, a leaf with no SAN and a CA used as a leaf; webpki refuses all three.
-check_leaf() {
-  local crt="$1" host="$2" text
+# v1 leaf, a leaf with no SAN and a CA used as a leaf; webpki refuses all three. The SAN match ends at
+# a comma or a line end: <service> is a prefix of <service>.<ns>.svc.
+check_leaf() {  # $1 = certificate file, $2 = one DNS name it must have, $3 = the file of its CA
+  local crt="$1" host="$2" ca="$3" text
   text="$(openssl x509 -in "$crt" -noout -text)" || die_infra "cannot read $crt"
   case "$text" in *"Version: 3 (0x2)"*) ;; *) die_infra "$crt is not X.509 v3" ;; esac
-  case "$text" in *"DNS:$host"*) ;; *) die_infra "$crt has no subjectAltName DNS:$host" ;; esac
+  case "$text" in *"DNS:$host,"*|*"DNS:$host"$'\n'*) ;; *) die_infra "$crt has no subjectAltName DNS:$host" ;; esac
   case "$text" in *"TLS Web Server Authentication"*) ;; *) die_infra "$crt lacks extendedKeyUsage serverAuth" ;; esac
   case "$text" in *"CA:FALSE"*) ;; *) die_infra "$crt lacks basicConstraints CA:FALSE" ;; esac
-  openssl verify -CAfile "$STATE/pki/ca.crt" "$crt" >/dev/null || die_infra "$crt does not verify against the throwaway CA"
+  openssl verify -CAfile "$ca" "$crt" >/dev/null || die_infra "$crt does not verify against $ca"
+}
+
+make_ca() {  # $1 = file base in the pki directory, $2 = common name
+  local p="$STATE/pki" base="$1" cn="$2"
+  printf '%s\n' '[req]' 'prompt = no' 'distinguished_name = dn' '[dn]' "CN = $cn" \
+    '[v3_ca]' 'basicConstraints = critical,CA:TRUE' 'keyUsage = critical,keyCertSign' 'subjectKeyIdentifier = hash' \
+    >"$p/$base.cnf" || die_infra "cannot write $p/$base.cnf"
+  openssl req -x509 -new -nodes -newkey rsa:2048 -sha256 -days 2 -config "$p/$base.cnf" -extensions v3_ca \
+    -keyout "$p/$base.key" -out "$p/$base.crt" 2>>"$p/openssl.log" || die_infra "openssl could not make $base (see $p/openssl.log)"
+}
+
+make_leaf() {  # $1 = the file base of its CA, then its DNS names; the first one is the file base and the CN
+  local p="$STATE/pki" ca="$1" host="$2" name san="" serial
+  shift
+  for name in "$@"; do san="${san:+$san,}DNS:$name"; done
+  printf '%s\n' '[v3_leaf]' 'basicConstraints = CA:FALSE' 'extendedKeyUsage = serverAuth' "subjectAltName = $san" \
+    >"$p/$host.cnf" || die_infra "cannot write $p/$host.cnf"
+  openssl req -new -nodes -newkey rsa:2048 -subj "/CN=$host" -keyout "$p/$host.key" -out "$p/$host.csr" 2>>"$p/openssl.log" \
+    || die_infra "openssl could not make the $host key and CSR"
+  serial="$(openssl rand -hex 8)" || die_infra "openssl rand failed for the $host serial"
+  [ -n "$serial" ] || die_infra "openssl rand gave an empty serial for $host"
+  openssl x509 -req -sha256 -days 2 -in "$p/$host.csr" -CA "$p/$ca.crt" -CAkey "$p/$ca.key" \
+    -set_serial "0x$serial" -extfile "$p/$host.cnf" -extensions v3_leaf -out "$p/$host.crt" 2>>"$p/openssl.log" \
+    || die_infra "openssl could not sign the $host leaf"
+  for name in "$@"; do check_leaf "$p/$host.crt" "$name" "$p/$ca.crt"; done
 }
 
 make_pki() {
-  local p="$STATE/pki" host serial
+  local p="$STATE/pki" iam_svc
   rm -rf "$p" || die_infra "cannot remove $p"
   mkdir -p "$p" || die_infra "cannot make $p"
-  printf '%s\n' '[req]' 'prompt = no' 'distinguished_name = dn' '[dn]' 'CN = paigasus-kind-throwaway-ca' \
-    '[v3_ca]' 'basicConstraints = critical,CA:TRUE' 'keyUsage = critical,keyCertSign' 'subjectKeyIdentifier = hash' \
-    >"$p/ca.cnf" || die_infra "cannot write $p/ca.cnf"
-  openssl req -x509 -new -nodes -newkey rsa:2048 -sha256 -days 2 -config "$p/ca.cnf" -extensions v3_ca \
-    -keyout "$p/ca.key" -out "$p/ca.crt" 2>>"$p/openssl.log" || die_infra "openssl could not make the CA (see $p/openssl.log)"
-  for host in "$CONSOLE_HOST" "$IDP_HOST"; do
-    printf '%s\n' '[v3_leaf]' 'basicConstraints = CA:FALSE' 'extendedKeyUsage = serverAuth' "subjectAltName = DNS:$host" \
-      >"$p/$host.cnf" || die_infra "cannot write $p/$host.cnf"
-    openssl req -new -nodes -newkey rsa:2048 -subj "/CN=$host" -keyout "$p/$host.key" -out "$p/$host.csr" 2>>"$p/openssl.log" \
-      || die_infra "openssl could not make the $host key and CSR"
-    serial="$(openssl rand -hex 8)" || die_infra "openssl rand failed for the $host serial"
-    [ -n "$serial" ] || die_infra "openssl rand gave an empty serial for $host"
-    openssl x509 -req -sha256 -days 2 -in "$p/$host.csr" -CA "$p/ca.crt" -CAkey "$p/ca.key" \
-      -set_serial "0x$serial" -extfile "$p/$host.cnf" -extensions v3_leaf -out "$p/$host.crt" 2>>"$p/openssl.log" \
-      || die_infra "openssl could not sign the $host leaf"
-    check_leaf "$p/$host.crt" "$host"
-  done
-  echo "  CA and two leaves OK (v3, SAN, serverAuth, CA:FALSE, verified)"
+  make_ca ca paigasus-kind-throwaway-ca
+  make_leaf ca "$CONSOLE_HOST"
+  make_leaf ca "$IDP_HOST"
+  # SMA-972: the certificate of the IAM gRPC port, from a SECOND CA. The consoles trust the first one
+  # for every TLS connection (NODE_EXTRA_CA_CERTS). With a leaf from that CA, they would connect
+  # without grpcTls.caBundle, and the job would not prove that setting.
+  iam_svc="$(chart_resource_name iam-backend)" || die_infra "cannot derive the IAM backend Service name"
+  make_ca iam-ca paigasus-kind-iam-ca
+  make_leaf iam-ca "$iam_svc" "$iam_svc.$NS.svc"
+  if openssl verify -CAfile "$p/ca.crt" "$p/$iam_svc.crt" >/dev/null 2>&1; then
+    die_infra "the IAM gRPC leaf verifies against the CA of the IdP, so the job would not prove grpcTls.caBundle"
+  fi
+  echo "  two CAs and three leaves OK (v3, SAN, serverAuth, CA:FALSE, verified; the IdP CA does not verify the IAM leaf)"
 }
 
 # A `hosts` answer has the question name as its owner, so glibc accepts it (spec § 4.2 step 4).
@@ -269,14 +297,38 @@ deps() {
   for d in postgres redis keycloak; do
     k -n "$DEPS_NS" rollout status "deployment/$d" --timeout=600s || die_infra "$d did not become ready in 600 s"
   done
+  create_agent_host_database
+}
+
+# SMA-972: the agent host needs its OWN database. psql runs in the Postgres pod, over TCP on the
+# loopback address, which the image trusts with no password. TCP on purpose: during its first start the
+# image runs a temporary server that listens only on the Unix socket and stops again, and the
+# readiness probe (pg_isready on the socket) can see that one.
+create_agent_host_database() {
+  local deadline out="$STATE/agent-host-db.out" err="$STATE/agent-host-db.err" rc
+  deadline=$(( $(date +%s) + 60 ))
+  while :; do
+    rc=0
+    run_bounded 20 "$out" "$err" kubectl --context "$CONTEXT" -n "$DEPS_NS" exec deployment/postgres -c postgres -- \
+      pg_isready -h 127.0.0.1 -U paigasus -d iam || rc=$?
+    [ "$rc" != 0 ] || break
+    [ "$(date +%s)" -lt "$deadline" ] || die_infra "Postgres does not answer on 127.0.0.1 in its pod in 60 s (rc $rc): $(cat "$out" "$err" 2>/dev/null || true)"
+    sleep 2
+  done
+  run_bounded 20 "$out" "$err" kubectl --context "$CONTEXT" -n "$DEPS_NS" exec deployment/postgres -c postgres -- \
+    psql -h 127.0.0.1 -U paigasus -d iam -v ON_ERROR_STOP=1 -c 'CREATE DATABASE agent_host' \
+    || die_infra "cannot create the database agent_host: $(cat "$err" 2>/dev/null || true)"
+  echo "  database agent_host created"
 }
 
 chart_secrets() {
-  local pg
+  local pg iam_svc
   pg="$(read_state postgres-password)" || die_infra "$STATE/postgres-password is missing or empty"
   # User and database as in manifests/postgres.yaml (POSTGRES_USER paigasus, POSTGRES_DB iam).
   printf '%s' "postgres://paigasus:$pg@postgres.$DEPS_NS.svc.cluster.local:5432/iam" >"$STATE/database-url" \
     || die_infra "cannot write $STATE/database-url"
+  printf '%s' "postgres://paigasus:$pg@postgres.$DEPS_NS.svc.cluster.local:5432/agent_host" >"$STATE/agent-host-database-url" \
+    || die_infra "cannot write $STATE/agent-host-database-url"
   k -n "$NS" create secret generic paigasus-oidc \
     --from-file=oidc-client-secret="$STATE/client-secret" \
     --from-literal=session-redis-url="redis://redis.$DEPS_NS.svc.cluster.local:6379" >/dev/null \
@@ -285,6 +337,15 @@ chart_secrets() {
     || die_infra "cannot create the Secret paigasus-postgres"
   k -n "$NS" create secret generic paigasus-iam-pepper --from-file=pepper="$STATE/pepper" >/dev/null \
     || die_infra "cannot create the Secret paigasus-iam-pepper"
+  k -n "$NS" create secret generic paigasus-agent-host-db --from-file=database-url="$STATE/agent-host-database-url" >/dev/null \
+    || die_infra "cannot create the Secret paigasus-agent-host-db"
+  # SMA-972: the keys of a cert-manager Secret. ca.crt is the SECOND CA (make_pki).
+  iam_svc="$(chart_resource_name iam-backend)" || die_infra "cannot derive the IAM backend Service name"
+  k -n "$NS" create secret generic paigasus-iam-grpc-tls \
+    --from-file=tls.crt="$STATE/pki/$iam_svc.crt" \
+    --from-file=tls.key="$STATE/pki/$iam_svc.key" \
+    --from-file=ca.crt="$STATE/pki/iam-ca.crt" >/dev/null \
+    || die_infra "cannot create the Secret paigasus-iam-grpc-tls"
   k apply -f "$HERE/manifests/gateway-stub.yaml" >/dev/null || die_infra "cannot apply gateway-stub"
 }
 
@@ -336,7 +397,7 @@ up() {
     || die_infra "kind create cluster failed (does a cluster named $CLUSTER exist already? run.sh down)"
   echo "== 2. Traefik $TRAEFIK_CHART_VERSION =="
   install_traefik
-  echo "== 3. throwaway CA, two leaves, two TLS Secrets, the CA ConfigMap =="
+  echo "== 3. two throwaway CAs, three leaves, two TLS Secrets, the CA ConfigMap =="
   make_pki
   k create namespace "$NS" >/dev/null || die_infra "cannot create namespace $NS"
   k create namespace "$DEPS_NS" >/dev/null || die_infra "cannot create namespace $DEPS_NS"
@@ -349,10 +410,10 @@ up() {
     || die_infra "cannot create the ConfigMap paigasus-idp-ca"
   echo "== 4. CoreDNS hosts block =="
   coredns_hosts
-  echo "== 5. Postgres, Redis, Keycloak =="
+  echo "== 5. Postgres (iam, agent_host), Redis, Keycloak =="
   make_credentials
   deps
-  echo "== 6. the three Secrets the chart refers to =="
+  echo "== 6. the five Secrets the chart refers to =="
   chart_secrets
   echo "== 7. discovery preflight =="
   preflight
@@ -383,11 +444,13 @@ images() {
   need docker; need kind
   mkdir -p "$STATE" || die_infra "cannot make $STATE"
   bash "$REPO_ROOT/ci/images/run.sh" build iam || die_infra "building paigasus-iam failed"
-  # SMA-799: one call per zone that the kind values enable. `build-console` with no argument also
-  # builds agents-console, and this job does not install the agents zone.
+  # SMA-972: a second release Rust build. rs/Dockerfile gives each binary its own target cache.
+  bash "$REPO_ROOT/ci/images/run.sh" build agent-host || die_infra "building paigasus-agent-host failed"
+  # One call per zone, so a failure names its console.
   bash "$REPO_ROOT/ci/images/run.sh" build-console iam || die_infra "building iam-console failed"
   bash "$REPO_ROOT/ci/images/run.sh" build-console gateway || die_infra "building gateway-console failed"
-  load_images paigasus-iam:dev iam-console:dev gateway-console:dev
+  bash "$REPO_ROOT/ci/images/run.sh" build-console agents || die_infra "building agents-console failed"
+  load_images paigasus-iam:dev paigasus-agent-host:dev iam-console:dev gateway-console:dev agents-console:dev
 }
 
 # --------------------------------------------------------------------------- install/upgrade
@@ -406,8 +469,34 @@ assert_notes_marker() {  # $1 = the step name, for the messages
   esac
 }
 
+# SMA-972: the running IAM pod itself says whether its gRPC port has TLS. IAM writes one JSON line at
+# each start, after it bound its listeners, with the field "grpc_tls". The log comes from the ONE
+# Running pod that is not shutting down, so call this after settle_iam_service: a rollout has replaced
+# the old pod then. An empty log, or a log without the line, is rc 2 and never a pass.
+IAM_BOUND_LINE='paigasus-iam listeners bound; migrating'
+assert_iam_grpc_tls() {  # $1 = the step name, $2 = true | false
+  local step="$1" want="$2" pods e pod="" n=0 log="$STATE/iam-grpc-tls.log" bound got
+  pods="$(k -n "$NS" get pods -l "app.kubernetes.io/name=iam-backend,app.kubernetes.io/instance=$RELEASE" \
+    --field-selector=status.phase=Running \
+    -o jsonpath='{range .items[*]}{.metadata.name}{"/"}{.metadata.deletionTimestamp}{" "}{end}')" \
+    || die_infra "$step: cannot list the IAM pods in $NS"
+  for e in $pods; do
+    [ -z "${e#*/}" ] || continue
+    pod="${e%%/*}"
+    n=$(( n + 1 ))
+  done
+  [ "$n" = 1 ] || die_infra "$step: want one Running IAM pod that is not shutting down, found $n (${pods:-none})"
+  k -n "$NS" logs "$pod" -c backend >"$log" || die_infra "$step: cannot read the log of $pod"
+  bound="$(count_matches "\"$IAM_BOUND_LINE\"" "$log")" || die_infra "$step: cannot read $log"
+  [ "$bound" = 1 ] || die_infra "$step: the log of $pod has $bound lines with '$IAM_BOUND_LINE', want 1, so it does not show the TLS state"
+  got="$(count_matches "\"$IAM_BOUND_LINE\".*\"grpc_tls\":${want}[,}]|\"grpc_tls\":${want}[,}].*\"$IAM_BOUND_LINE\"" "$log")" \
+    || die_infra "$step: cannot read $log"
+  [ "$got" = 1 ] || die_assert "$step: the IAM pod $pod does not log \"grpc_tls\":$want at its start"
+  echo "  $step: $pod logs \"grpc_tls\":$want"
+}
+
 install_a() {
-  local gw_name gw
+  local gw_name gw ah_name
   need kubectl; resolve_helm
   h install "$RELEASE" "$REPO_ROOT/charts/paigasus" --namespace "$NS" -f "$HERE/values/a.yaml" --wait --timeout 10m \
     || die_assert "helm install with values/a.yaml did not become ready in 10 minutes"
@@ -419,6 +508,14 @@ install_a() {
     || die_assert "phase A has no Deployment $gw_name: the name R3 checks does not match the chart's paigasus.name"
   echo "  phase A: $gw exists"
   settle_iam_service
+  assert_iam_grpc_tls "install a" true
+  # SMA-972: the agent host is Ready: it read its TOML and the CA file, and it migrated its database.
+  # This does NOT prove its IAM link: the host connects at the first call, and it logs no connect
+  # error. The agent list spec of `specs a` proves the link.
+  ah_name="$(chart_resource_name agent-host)" || die_infra "cannot derive the agent host Deployment name"
+  k -n "$NS" get deployment "$ah_name" -o name >/dev/null || die_infra "cannot find the agent host Deployment $ah_name in $NS"
+  k -n "$NS" rollout status "deployment/$ah_name" --timeout=120s \
+    || die_assert "the agent host Deployment did not become Ready in 120 s after the install"
   assert_notes_marker "install a"
   echo "== install a: done =="
 }
@@ -528,8 +625,8 @@ settle_iam_service() {
       *-console) if [ "$dinst" = "$RELEASE" ]; then expected="$expected $dname"; fi ;;
     esac
   done
-  # A jsonpath that matches nothing must not skip Part B in silence: iam-console exists in phase A
-  # and in phase B.
+  # A jsonpath that matches nothing must not skip Part B in silence: iam-console exists in every
+  # phase.
   case "$expected " in
     *" iam-console "*) ;;
     *) die_infra "no iam-console Deployment of release $RELEASE in $NS (found:${expected:- none}), so Part B has nothing to check" ;;
@@ -537,10 +634,10 @@ settle_iam_service() {
   echo "  iam settle: console Deployments:$expected"
 
   # Step 2: the Running console pods. A pod with a deletionTimestamp is shutting down (phase B:
-  # the gateway console pods after the upgrade removed their Deployment), so it is not checked and
-  # it does not count for coverage. Each console Deployment needs one pod to check.
+  # the gateway and agents console pods after the upgrade removed their Deployments), so it is not
+  # checked and it does not count for coverage. Each console Deployment needs one pod to check.
   pods="$(k -n "$NS" get pods \
-    -l "app.kubernetes.io/name in (gateway-console,iam-console),app.kubernetes.io/instance=$RELEASE" \
+    -l "app.kubernetes.io/name in (agents-console,gateway-console,iam-console),app.kubernetes.io/instance=$RELEASE" \
     --field-selector=status.phase=Running \
     -o jsonpath='{range .items[*]}{.metadata.name}{"/"}{.metadata.labels.app\.kubernetes\.io/name}{"/"}{.metadata.deletionTimestamp}{" "}{end}')" \
     || die_infra "cannot list the console pods in $NS"
@@ -561,8 +658,8 @@ settle_iam_service() {
     rest="${e#*/}"
     del="${rest#*/}"
     [ -z "$del" ] || continue
-    # Only the pods of the console Deployments in $expected: in phase B a gateway pod that GC has
-    # not yet marked can still be listed.
+    # Only the pods of the console Deployments in $expected: in phase B a gateway or agents pod that GC
+    # has not yet marked can still be listed.
     pname="${rest%%/*}"
     case " $expected " in *" $pname "*) ;; *) continue ;; esac
     pstart="$(date +%s)"
@@ -598,15 +695,10 @@ settle_iam_service() {
   done
 }
 
-upgrade_b() {
-  local old new left deadline h1 h2 all_old
-  need kubectl; need curl; resolve_helm
-  old="$(active_hashes)" || die_infra "cannot list iam-console ReplicaSets"
-  [ -n "$old" ] || die_infra "no active iam-console ReplicaSet before the upgrade; run 'run.sh install a' first"
-  h upgrade "$RELEASE" "$REPO_ROOT/charts/paigasus" --namespace "$NS" -f "$HERE/values/a.yaml" -f "$HERE/values/b.yaml" \
-    --wait --timeout 10m || die_assert "helm upgrade with values/b.yaml did not become ready in 10 minutes"
-  # Settle step, part 1 (spec § 4.5): every OLD ReplicaSet at spec.replicas=0 and no old pod. helm
-  # --wait returns when the NEW ReplicaSet is ready; the old one can still be scaling down.
+# Settle step, part 1 (spec § 4.5): every OLD ReplicaSet at spec.replicas=0 and no old pod. helm
+# --wait returns when the NEW ReplicaSet is ready; the old one can still be scaling down.
+settle_old_consoles() {  # $1 = the step name, $2 = the old hashes, $3 = the setting that must roll the console
+  local step="$1" old="$2" what="$3" new left deadline h1 h2 all_old
   deadline=$(( $(date +%s) + 180 ))
   while :; do
     left="$(old_leftovers "$old")" || die_infra "cannot read the old iam-console ReplicaSets and pods"
@@ -617,7 +709,7 @@ upgrade_b() {
       for h2 in $new; do case " $old " in *" $h2 "*) ;; *) all_old=0 ;; esac; done
       # Review Focus 5: no new ReplicaSet at all means the pod template did not change.
       [ "$all_old" = 0 ] \
-        || die_assert "the iam-console pod template did not change on upgrade b (active: $new): the zone map no longer rolls the console"
+        || die_assert "the iam-console pod template did not change on $step (active: $new): $what no longer rolls the console"
       die_infra "the old iam-console ReplicaSets or pods still exist 180 s after the upgrade:$left"
     fi
     sleep 2
@@ -625,17 +717,45 @@ upgrade_b() {
   echo "  settled: every old iam-console ReplicaSet is at 0 replicas and no old pod exists"
   # Only now are the active hashes the new ones alone.
   new="$(active_hashes)" || die_infra "cannot list iam-console ReplicaSets"
-  [ -n "$new" ] || die_assert "no active iam-console ReplicaSet after upgrade b"
+  [ -n "$new" ] || die_assert "no active iam-console ReplicaSet after $step"
   for h1 in $old; do
     for h2 in $new; do
-      [ "$h1" != "$h2" ] || die_assert "the iam-console pod template did not change on upgrade b (hash $h1): the zone map no longer rolls the console"
+      [ "$h1" != "$h2" ] || die_assert "the iam-console pod template did not change on $step (hash $h1): $what no longer rolls the console"
     done
   done
   echo "  iam-console pod-template-hash: old [${old% }] -> new [${new% }]"
+}
+
+upgrade_b() {
+  local old
+  need kubectl; need curl; resolve_helm
+  old="$(active_hashes)" || die_infra "cannot list iam-console ReplicaSets"
+  [ -n "$old" ] || die_infra "no active iam-console ReplicaSet before the upgrade; run 'run.sh install a' first"
+  h upgrade "$RELEASE" "$REPO_ROOT/charts/paigasus" --namespace "$NS" -f "$HERE/values/a.yaml" -f "$HERE/values/b.yaml" \
+    --wait --timeout 10m || die_assert "helm upgrade with values/b.yaml did not become ready in 10 minutes"
+  settle_old_consoles "upgrade b" "$old" "the zone map"
   settle_gateway_404
   settle_iam_service
+  # The control of the same check in upgrade c: TLS is still on before the rollback.
+  assert_iam_grpc_tls "upgrade b" true
   assert_notes_marker "upgrade b"
   echo "== upgrade b: done =="
+}
+
+# SMA-972: only TLS on the IAM gRPC port goes off. IAM restarts, and the console restarts with an http
+# address. The old console pods must be gone before `specs c`: they still call IAM with https.
+upgrade_c() {
+  local old
+  need kubectl; resolve_helm
+  old="$(active_hashes)" || die_infra "cannot list iam-console ReplicaSets"
+  [ -n "$old" ] || die_infra "no active iam-console ReplicaSet before the upgrade; run 'run.sh upgrade b' first"
+  h upgrade "$RELEASE" "$REPO_ROOT/charts/paigasus" --namespace "$NS" \
+    -f "$HERE/values/a.yaml" -f "$HERE/values/b.yaml" -f "$HERE/values/c.yaml" \
+    --wait --timeout 10m || die_assert "helm upgrade with values/c.yaml did not become ready in 10 minutes"
+  settle_old_consoles "upgrade c" "$old" "the IAM gRPC address"
+  settle_iam_service
+  assert_iam_grpc_tls "upgrade c" false
+  echo "== upgrade c: done =="
 }
 
 # --------------------------------------------------------------------------------------- specs
@@ -669,11 +789,12 @@ journeys_prerun() {
   echo "  ok [checkers]: journeys-report.test.mjs and stub-check.test.mjs pass"
 }
 
-specs() {  # $1 = a | b | journeys
+specs() {  # $1 = a | b | c | journeys
   local which="$1" project rc=0 out report pw gw_name gw failed="" list_out list_rc=0 total check_rc=0
   case "$which" in
     a) project=phase-a ;;
     b) project=phase-b ;;
+    c) project=phase-c ;;
     journeys) project=journeys ;;
     *) die_infra "$USAGE" ;;
   esac
@@ -841,10 +962,16 @@ case "$cmd" in
   up) [ "$#" = 1 ] || die_infra "$USAGE"; up ;;
   images) [ "$#" = 1 ] || die_infra "$USAGE"; images ;;
   install) [ "$#" = 2 ] && [ "$2" = a ] || die_infra "$USAGE"; install_a ;;
-  upgrade) [ "$#" = 2 ] && [ "$2" = b ] || die_infra "$USAGE"; upgrade_b ;;
+  upgrade)
+    [ "$#" = 2 ] || die_infra "$USAGE"
+    case "$2" in
+      b) upgrade_b ;;
+      c) upgrade_c ;;
+      *) die_infra "$USAGE" ;;
+    esac ;;
   specs)
     [ "$#" = 2 ] || die_infra "$USAGE"
-    case "$2" in a|b|journeys) ;; *) die_infra "$USAGE" ;; esac
+    case "$2" in a|b|c|journeys) ;; *) die_infra "$USAGE" ;; esac
     specs "$2" ;;
   stub)
     [ "$#" = 2 ] || die_infra "$USAGE"

@@ -11,10 +11,11 @@ empty list.
 paigasus.iamReservedEnv: the env names that the IAM backend template sets itself, joined by
 spaces. extraEnv must not repeat one of them. Two entries with one name in one container make
 the result depend on the order, and server-side apply refuses a duplicate merge key. Keep this
-list equal to the IAM env entries in backend-deployment.yaml.
+list equal to the IAM env entries in backend-deployment.yaml. So IAM_GRPC_TLS, which the template
+does not set, is not in the list: paigasus.validateIamBackend refuses it with its own check.
 */}}
 {{- define "paigasus.iamReservedEnv" -}}
-IAM_HTTP_ADDR IAM_GRPC_ADDR IAM_MIGRATION__LOCK_WAIT_SECS IAM_DATABASE_URL IAM_AUTHN__ISSUERS IAM_API_KEYS__PEPPER IAM_AUTHN__EXTRA_CA_BUNDLE_PATH IAM_AUTHZ__BOOTSTRAP_ADMINS IAM_AUTHN__DPOP__ENABLED IAM_AUTHN__DPOP__FORWARDED_BASE_URLS IAM_TOOL_POLICIES__HISTORY_CONDITIONS
+IAM_HTTP_ADDR IAM_GRPC_ADDR IAM_MIGRATION__LOCK_WAIT_SECS IAM_DATABASE_URL IAM_AUTHN__ISSUERS IAM_API_KEYS__PEPPER IAM_AUTHN__EXTRA_CA_BUNDLE_PATH IAM_AUTHZ__BOOTSTRAP_ADMINS IAM_AUTHN__DPOP__ENABLED IAM_AUTHN__DPOP__FORWARDED_BASE_URLS IAM_TOOL_POLICIES__HISTORY_CONDITIONS IAM_GRPC_TLS__CERT_PATH IAM_GRPC_TLS__KEY_PATH
 {{- end -}}
 
 {{/*
@@ -94,10 +95,17 @@ Issuer::parse trims.
 {{- if not (and (kindIs "map" $e) (kindIs "string" $e.name) $e.name) -}}
 {{- fail (printf "zones.iam.backend.extraEnv[%d] must be a map with a non-empty string name" $i) -}}
 {{- end -}}
+{{- /* figment ignores the case of an env name. The TLS names are compared without case. */ -}}
+{{- $name := $e.name -}}
+{{- if hasPrefix "IAM_GRPC_TLS" (upper $name) -}}{{- $name = upper $name -}}{{- end -}}
 {{- range $r := $reserved -}}
-{{- if or (eq $e.name $r) (hasPrefix (printf "%s__" $r) $e.name) -}}
+{{- if or (eq $name $r) (hasPrefix (printf "%s__" $r) $name) -}}
 {{- fail (printf "zones.iam.backend.extraEnv[%d].name is %q: the chart sets %s itself. Use the chart value for it (see docs/ops/RUNBOOK-chart.md)" $i $e.name $r) -}}
 {{- end -}}
+{{- end -}}
+{{- /* figment reads IAM_GRPC_TLS as an inline table. */ -}}
+{{- if eq $name "IAM_GRPC_TLS" -}}
+{{- fail (printf "zones.iam.backend.extraEnv[%d] sets IAM_GRPC_TLS, which IAM reads as the whole grpc_tls table. Remove the entry and set zones.iam.backend.grpcTls.existingSecret (see docs/ops/RUNBOOK-chart.md)" $i) -}}
 {{- end -}}
 {{- if hasKey $seen $e.name -}}
 {{- fail (printf "zones.iam.backend.extraEnv[%d].name %q is already used by extraEnv[%d]" $i $e.name (index $seen $e.name)) -}}

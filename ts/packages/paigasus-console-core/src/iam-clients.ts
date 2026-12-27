@@ -67,9 +67,12 @@ function withCorrelation<S extends DescService>(client: Client<S>, correlationId
   });
 }
 
-/** The ten clients for one bearer token, over one base URL. Pure: tests call it with a fake IAM. */
-export function createIamClients(opts: { baseUrl: string; token: string; correlationId?: string | null }): IamClients {
-  const transport = { baseUrl: opts.baseUrl };
+/**
+ * The ten clients for one bearer token, over one base URL. `caCertPem` is the CA to trust for an
+ * `https:` base URL, in place of the default roots. Pure: tests call it with a fake IAM.
+ */
+export function createIamClients(opts: { baseUrl: string; token: string; correlationId?: string | null; caCertPem?: string }): IamClients {
+  const transport = opts.caCertPem === undefined ? { baseUrl: opts.baseUrl } : { baseUrl: opts.baseUrl, caCertPem: opts.caCertPem };
   const auth = { bearer: opts.token };
   const id = opts.correlationId ?? null;
   return {
