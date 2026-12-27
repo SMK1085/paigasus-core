@@ -8,11 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
-## [Unreleased]
+## [0.9.0] - 2026-12-27
 
 ### Changed
 
-- **BREAKING (SMA-1036):** the gateway does not start when `iam.tls` has the mode `tls` (the default)
+- **BREAKING (SMA-1036, #736):** the gateway does not start when `iam.tls` has the mode `tls` (the default)
   and `iam.grpc_addr` does not start with `https://`. This includes a loopback address. Older versions
   accept `http://` in this mode, ignore the TLS settings and send the credentials in plain text.
   **Before you deploy this version, check `iam.grpc_addr`.** If it does not start with `https://`:
