@@ -46,6 +46,25 @@ The image reads these variables at the first request. A parse failure stops ever
 | Auth      | the `authEnvShape` keys (`ts/packages/paigasus-auth/README.md`). Use `PAIGASUS_SESSION_STORE=redis` in a deployment with more than one zone. |
 | Discovery | `PAIGASUS_SERVICES` (JSON; it must contain `iam`, IAM's HTTP address), optional `PAIGASUS_DISCOVERY_*_MS`                                    |
 | IAM       | `PAIGASUS_IAM_GRPC_URL` (IAM's gRPC address: absolute `http:` or `https:`, no credentials, no query, no fragment)                            |
+| IAM CA    | optional `PAIGASUS_IAM_GRPC_CA_PATH`: an absolute path to a PEM file with the CA of IAM's gRPC certificate. Read the section below.          |
+
+### `PAIGASUS_IAM_GRPC_CA_PATH`
+
+Set it when IAM serves gRPC over TLS with a certificate of a private CA. The value is an absolute path to a PEM file with one or more certificates. The console gives TLS the certificates only, not the comments of the file.
+
+- The CA **replaces** the default trust for the IAM connection. It applies to no other connection.
+- With no variable, the console trusts the default roots of Node.js and `NODE_EXTRA_CA_CERTS`.
+- Use it only with an `https:` value of `PAIGASUS_IAM_GRPC_URL`. With an `http:` value, the config parse succeeds, but each IAM call fails.
+- The empty value is not permitted. To trust the default roots, do not set the variable.
+- The console reads the file at the config parse and keeps the certificates. Restart the console after a change of the CA.
+
+When the parse fails, the console is not ready, and the readiness probe logs only `readiness.runtime_failed`. Call `/iam/healthz` one time: it answers 500, and the log then names the variable, but not the cause. The possible causes are:
+
+- The value is empty or is not an absolute path.
+- The file does not exist or cannot be read.
+- The file holds no certificate, or it holds a certificate that cannot be read or is cut.
+- The file holds a PEM block with a label other than `CERTIFICATE`, for example `TRUSTED CERTIFICATE`.
+- The file holds the text `PRIVATE KEY`, also in a comment.
 
 `.env.local.example` still carries the pre-rename variable set. This branch could not update it: a
 session permission rule denied access to `.env.*` paths. The table below, plus spec § 10, are the
@@ -55,7 +74,7 @@ Deployment assumptions (spec § 10):
 
 - IAM's `authn.issuers[].audiences` accepts the audience of the console client's access tokens.
 - The ingress forwards `Host` (or `X-Forwarded-Host`) unchanged. Otherwise Next's Server Action origin check fails.
-- The console reaches IAM's gRPC port over h2c in the cluster, or over TLS with a CA that Node trusts (`NODE_EXTRA_CA_CERTS`).
+- The console reaches IAM's gRPC port over h2c in the cluster, or over TLS with a CA that Node trusts (`NODE_EXTRA_CA_CERTS`) or that `PAIGASUS_IAM_GRPC_CA_PATH` names.
 - The OIDC client registers `https://<origin>/iam/auth/callback` as a redirect URI and `https://<origin>/iam/` as the post-logout URI.
 
 ## Commands

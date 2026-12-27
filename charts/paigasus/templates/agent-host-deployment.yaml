@@ -32,6 +32,11 @@ spec:
         # the pod.
         checksum/agent-host-config: {{ $c.raw | sha256sum }}
         checksum/agent-host-secrets: {{ toString (dig "secretsVersion" "" $a) | sha256sum }}
+{{- if and (include "paigasus.iamGrpcCaMounted" .) (include "paigasus.iamGrpcCaVersion" .) }}
+        # zones.iam.backend.grpcTls.caBundle.version: the operator's signal that the CA changed. The
+        # pod reads the CA once at start, so only a restart picks up a new one.
+        checksum/iam-grpc-ca: {{ include "paigasus.iamGrpcCaVersion" . | sha256sum }}
+{{- end }}
     spec:
       securityContext:
         runAsUser: 65532
@@ -115,6 +120,12 @@ spec:
               mountPath: {{ printf "%s/%s" $secretsDir ($f.name | toString) }}
               readOnly: true
 {{- end }}
+{{- if include "paigasus.iamGrpcCaMounted" . }}
+            # zones.iam.backend.grpcTls.caBundle (SMA-972). configToml names the file: iam.tls.ca_cert_path.
+            - name: iam-grpc-ca
+              mountPath: {{ include "paigasus.iamGrpcCaMountPath" . }}
+              readOnly: true
+{{- end }}
       volumes:
         - name: config
           configMap:
@@ -136,5 +147,9 @@ spec:
             items:
               - key: {{ $f.key | quote }}
                 path: {{ $f.key | quote }}
+{{- end }}
+{{- if include "paigasus.iamGrpcCaMounted" . }}
+        # One key only, through `items`: this pod must never get the private key of IAM.
+        {{- include "paigasus.iamGrpcCaVolume" . | nindent 8 }}
 {{- end }}
 {{- end }}

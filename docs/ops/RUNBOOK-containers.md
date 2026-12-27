@@ -311,7 +311,9 @@ build itself — they bite the first operator who deploys without reading this s
 - **Emergency switch.** Set `health.db_monitor_enabled = false`
   (`IAM_HEALTH__DB_MONITOR_ENABLED=false`) if the monitor removes every gateway replica for a
   wrong reason. gRPC health then no longer follows the database. IAM logs a WARN at boot.
-- **Neither service terminates TLS.** Both require a TLS-terminating ingress in front of them.
+- **The HTTP ports of both services are plain text.** Both require a TLS-terminating ingress in front of
+  them. The gRPC port of IAM can serve TLS itself (`[grpc_tls]`, SMA-972). It is plain text by default.
+  See `docs/ops/RUNBOOK-chart.md` section 13, and "Without the chart" there for the variables.
 - **A private-CA identity provider is supported (SMA-558), and the routes are not equivalent.**
   Both services' `reqwest` clients now trust the operating-system store (reqwest 0.13, via
   `rustls-platform-verifier`; there is no compiled-in Mozilla floor) **and** any bundle you name —

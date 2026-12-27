@@ -25,9 +25,8 @@ zones:
         tag: "0.11.2"
       replicas: 2
     backend:
-      # Deployed by this chart. Kept true: the gRPC-to-IAM link from any other zone's backend has
-      # no TLS design yet (see zones.gateway.backend below), but IAM itself has no such backend
-      # dependency, so this chart deploys it directly.
+      # Deployed by this chart. Kept true: the chart builds PAIGASUS_IAM_GRPC_URL from its own IAM
+      # Service, so an external IAM is not supported, and the render refuses false.
       deploy: true
       image:
         repository: ghcr.io/smk1085/paigasus-iam
@@ -87,6 +86,39 @@ zones:
       # in IAM. Turn it off in IAM first, then in the gateway.
       toolPolicies:
         historyConditions: false
+      # NOT required. TLS on the IAM gRPC port (SMA-972). Empty existingSecret: plain text.
+      # existingSecret names a Secret with the keys tls.crt (the leaf first, then its chain) and
+      # tls.key. When it is set, IAM serves TLS only, and every console calls IAM with https.
+      # The certificate needs a DNS name for each address that a client uses. The consoles use the
+      # Service name alone, normally <release>-paigasus-iam-backend.
+      # IAM reads the files again every 60 s, so a renewed certificate needs no restart.
+      # READ docs/ops/RUNBOOK-chart.md § 13 FIRST: all clients change together, and a wrong certificate
+      # stops IAM.
+      # NEEDED VERSIONS: images later than IAM 0.10.0, iam-console 0.11.2, gateway-console 0.7.1 and
+      # agents-console 0.8.2. An older IAM ignores the setting and serves plain text, and the
+      # consoles then cannot connect.
+      # A client outside this chart, for example the gateway backend, needs its own https address of
+      # IAM and the CA. The agent host needs both in agentHost.configToml:
+      #   [iam]
+      #   grpc_addr = "https://<release>-paigasus-iam-backend:9090"
+      #   tls = { mode = "tls", ca_cert_path = "/etc/paigasus/iam-grpc-ca/ca.crt" }
+      grpcTls:
+        existingSecret: ""
+        # NOT required. The CA of that certificate, when a private CA signed it. Set
+        # existingConfigMap or existingSecret, not both. It has an effect only with
+        # grpcTls.existingSecret. Every console and the agent host mount only the one `key`, at
+        # /etc/paigasus/iam-grpc-ca/<key>. They read it once at start.
+        # existingSecret may name the same Secret as above, because cert-manager writes ca.crt there.
+        # USE THAT FORM ONLY FOR A CA THAT DOES NOT CHANGE: cert-manager replaces ca.crt together
+        # with the certificate, and the running clients still trust only the old CA. To rotate the
+        # CA, use a separate ConfigMap or Secret.
+        caBundle:
+          existingConfigMap: ""
+          existingSecret: ""
+          key: ca.crt
+          # NOT required. Change it (any string) after the CA changes, so the consoles and the agent
+          # host restart. IAM does not restart.
+          version: ""
   gateway:
     enabled: false
     basePath: /gateway
@@ -104,11 +136,10 @@ zones:
       httpRouteTimeouts:
         request: 10m
     backend:
-      # NOT deployed by this chart (SMA-513 Task 11b). Measured in the tree:
-      # iam.grpc_addr accepts
-      # LoopbackInsecure only for a loopback host (:209-222) — so an in-cluster gateway->IAM
-      # link needs a TLS design that is out of scope here. Supply the address of an existing
-      # gateway backend instead, the same way postgres.existingSecret and oidc.existingSecret do.
+      # NOT deployed by this chart (SMA-513 Task 11b). The chart has no values for the settings and
+      # the secrets of the gateway. Run the gateway outside this chart, and supply its address in
+      # `url`, the same way postgres.existingSecret and oidc.existingSecret do. The gateway can reach the IAM of
+      # this chart with TLS: see zones.iam.backend.grpcTls and docs/ops/RUNBOOK-chart.md § 13.
       deploy: false
       image:
         repository: ghcr.io/smk1085/paigasus-gateway

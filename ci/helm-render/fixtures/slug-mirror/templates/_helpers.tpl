@@ -98,7 +98,7 @@ template would fire only when that template happens to render first.
 {{- fail "zones.iam.backend.apiKeysPepperSecret is required; IamConfig::validate hard-fails boot without it" -}}
 {{- end -}}
 {{- if and .Values.zones.gateway.enabled .Values.zones.gateway.backend.deploy -}}
-{{- fail "zones.gateway.backend.deploy is true: this chart cannot run the gateway backend. iam.grpc_addr accepts LoopbackInsecure only for a loopback host, so an in-cluster gateway-to-IAM link needs a TLS design this chart does not have. Supply the address through zones.gateway.backend.url instead (decision D9)" -}}
+{{- fail "zones.gateway.backend.deploy is true: this chart cannot run the gateway backend. It has no values for the settings and the secrets of the gateway. Run the gateway outside this chart, and supply its address through zones.gateway.backend.url instead (decision D9)" -}}
 {{- end -}}
 {{- if not .Values.zones.iam.backend.deploy -}}
 {{- fail "zones.iam.backend.deploy is false: this chart deploys the IAM backend itself (see decision D2), and an external IAM is not supported yet" -}}
@@ -159,6 +159,7 @@ in EVERY console. The TypeScript already rejects it; the chart should never rend
 {{- if and (include "paigasus.idpCaConfigMap" .) (not (include "paigasus.idpCaKey" .)) -}}
 {{- fail "oidc.caBundle.key is empty while oidc.caBundle.existingConfigMap is set: every pod mounts ONE key of that ConfigMap, so the key must name it (the default is ca.crt)" -}}
 {{- end -}}
+{{- include "paigasus.validateIamGrpcTls" . -}}
 {{- include "paigasus.validateIamBackend" . -}}
 {{- include "paigasus.validateHttpRoute" . -}}
 {{- include "paigasus.validateAgentHost" . -}}

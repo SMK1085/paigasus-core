@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# SMA-972. The agent-host.toml of the chart golden case "iam-grpc-tls" (charts/paigasus/tests/
+# render.sh passes it with --set-file). The crate test the_chart_golden_config_boots parses it too.
+# This file is agent-host-grpc.toml with another [iam] section: the IAM Service of the chart, for
+# the release name "paigasus", and the CA file that zones.iam.backend.grpcTls.caBundle mounts.
+# grpc_addr must stay above the first table header. NO SECRET here: the chart puts this text into a
+# ConfigMap.
+log_level = "info"
+grpc_addr = "0.0.0.0:9096"
+
+[worker]
+enabled = false
+
+[outbox]
+send_timeout_secs = 30
+
+[gateway]
+base_url = "https://gateway.example.test"
+
+[iam]
+grpc_addr = "https://paigasus-paigasus-iam-backend:9090"
+tls = { mode = "tls", ca_cert_path = "/etc/paigasus/iam-grpc-ca/ca.crt" }

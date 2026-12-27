@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The package's one entry. Server-only: every module it re-exports imports 'server-only', so a
+// The package's main entry. It loads the wasm of the kernel. `lib/config.ts` of a zone must not load
+// it, so `iamGrpcCaShape` has its own entry, `./iam-ca`. Server-only: every module it re-exports imports 'server-only', so a
 // client component that reaches this package fails the build loudly rather than shipping a
 // token-bearing module into a browser bundle.
 import 'server-only';

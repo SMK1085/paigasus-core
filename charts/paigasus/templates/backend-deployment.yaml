@@ -77,6 +77,10 @@ spec:
         runAsUser: 65532
         runAsGroup: 65532
         runAsNonRoot: true
+{{- if and (eq $id "iam") (include "paigasus.iamGrpcTlsSecret" $root) }}
+        # fsGroup makes the 0440 files of the iam-grpc-tls volume readable by group 65532.
+        fsGroup: 65532
+{{- end }}
         # NO readOnlyRootFilesystem. RUNBOOK-containers.md § 7: that posture is untested for
         # every image in this repo. It is a follow-up to measure, not a default to ship.
       # 45s, not the 30s default. IAM drains a JoinSet of relays and maintainers on SIGTERM and
@@ -190,6 +194,14 @@ spec:
             - name: IAM_TOOL_POLICIES__HISTORY_CONDITIONS
               value: "true"
 {{- end }}
+{{- if include "paigasus.iamGrpcTlsSecret" $root }}
+            # zones.iam.backend.grpcTls (SMA-972): grpc_tls.cert_path and grpc_tls.key_path. IAM
+            # reads the files again every 60 s, so a renewed certificate needs no restart.
+            - name: IAM_GRPC_TLS__CERT_PATH
+              value: {{ printf "%s/tls.crt" (include "paigasus.iamGrpcTlsMountPath" $root) | quote }}
+            - name: IAM_GRPC_TLS__KEY_PATH
+              value: {{ printf "%s/tls.key" (include "paigasus.iamGrpcTlsMountPath" $root) | quote }}
+{{- end }}
 {{- if dig "iam" "modelCredentials" "recipientPublicKeySecret" "" $root.Values.AsMap }}
             # iam.modelCredentials.recipientPublicKeySecret (SMA-986): model_credentials.recipient_public_key_file.
             # IAM offers iam.models only when it reads this key.
@@ -218,7 +230,8 @@ spec:
             periodSeconds: 10
             failureThreshold: 3
 {{- $modelKey := dig "iam" "modelCredentials" "recipientPublicKeySecret" "" $root.Values.AsMap }}
-{{- if or (include "paigasus.idpCaConfigMap" $root) $modelKey }}
+{{- $grpcTlsSecret := include "paigasus.iamGrpcTlsSecret" $root }}
+{{- if or (include "paigasus.idpCaConfigMap" $root) $modelKey $grpcTlsSecret }}
           volumeMounts:
 {{- if include "paigasus.idpCaConfigMap" $root }}
             - name: idp-ca
@@ -228,6 +241,13 @@ spec:
 {{- if $modelKey }}
             - name: model-recipient
               mountPath: /run/secrets/paigasus/model-recipient
+              readOnly: true
+{{- end }}
+{{- if $grpcTlsSecret }}
+            # No subPath: the kubelet does not update such a mount, and IAM would then never see a
+            # renewed certificate.
+            - name: iam-grpc-tls
+              mountPath: {{ include "paigasus.iamGrpcTlsMountPath" $root }}
               readOnly: true
 {{- end }}
       volumes:
@@ -246,6 +266,18 @@ spec:
             items:
               - key: public-key
                 path: public-key
+{{- end }}
+{{- if $grpcTlsSecret }}
+        # `items` and no `optional`: a missing Secret or key stops the pod at volume setup.
+        - name: iam-grpc-tls
+          secret:
+            secretName: {{ $grpcTlsSecret | quote }}
+            defaultMode: 0440
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
 {{- end }}
 {{- end }}
 {{- else }}

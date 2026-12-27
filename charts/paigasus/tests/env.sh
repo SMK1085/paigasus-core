@@ -628,8 +628,8 @@ print("|".join(problems) if problems else "OK")' "$TMP/boot.yaml" 2>&1)"; then
 }
 
 # check_boot_reserved <label>: the chart's own names, with every optional entry on (the CA bundle,
-# one admin, DPoP since SMA-700, and history conditions since SMA-753), equal the
-# paigasus.iamReservedEnv list. The list is read from the template file, not copied here.
+# one admin, DPoP since SMA-700, history conditions since SMA-753, and gRPC TLS since SMA-972),
+# equal the paigasus.iamReservedEnv list. The list is read from the template file, not copied here.
 check_boot_reserved() {
   local label="$1" reserved
   BOOT_ROWS=$((BOOT_ROWS + 1))
@@ -641,7 +641,8 @@ check_boot_reserved() {
   check_boot "$label" "[{issuer=\"$ISS\",subject=\"s\"}]" - "$reserved" \
     --set oidc.caBundle.existingConfigMap=idp-ca --set "$ADMIN0.issuer=$ISS" --set "$ADMIN0.subject=s" \
     --set zones.iam.backend.dpop.enabled=true --set 'zones.iam.backend.dpop.forwardedBaseUrls[0]=https://gw.example.test' \
-    --set zones.iam.backend.toolPolicies.historyConditions=true
+    --set zones.iam.backend.toolPolicies.historyConditions=true \
+    --set zones.iam.backend.grpcTls.existingSecret=iam-grpc-tls
 }
 
 # check_boot_restart <label> [helm args...]: the args change the IAM pod template only.

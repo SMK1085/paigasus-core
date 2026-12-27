@@ -3745,23 +3745,32 @@ mod tests {
         });
     }
 
-    /// SMA-911: the chart golden case "agent-host" renders this file into its ConfigMap. The env
-    /// values are the ones that the chart sets on the container.
+    /// SMA-911, SMA-972: the chart golden cases "agent-host" and "iam-grpc-tls" render these files
+    /// into the ConfigMap. The env values are the ones that the chart sets on the container.
     #[test]
     fn the_chart_golden_config_boots() {
-        let text = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../charts/paigasus/tests/agent-host/agent-host.toml"));
-        assert!(!text.contains("database_url") && !text.contains("http_addr"), "the chart refuses both keys (R3)");
-        figment::Jail::expect_with(|jail| {
-            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@db.example.test/agent_host");
-            jail.set_env("AGENT_HOST_HTTP_ADDR", "0.0.0.0:8086");
-            jail.set_env("AGENT_HOST_GATEWAY__API_KEY_FILE", "/etc/paigasus/agent-host-secrets/gateway/api-key");
-            jail.create_file("agent-host.toml", text)?;
-            let cfg = Config::load()?;
-            assert_eq!(cfg.validate(), Ok(()));
-            assert!(!cfg.worker.enabled);
-            assert_eq!(cfg.outbox.send_timeout_secs, 30);
-            Ok(())
-        });
+        let plain = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../charts/paigasus/tests/agent-host/agent-host.toml"));
+        let iam_tls = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../charts/paigasus/tests/agent-host/agent-host-iam-tls.toml"));
+        for text in [plain, iam_tls] {
+            assert!(!text.contains("database_url") && !text.contains("http_addr"), "the chart refuses both keys (R3)");
+            figment::Jail::expect_with(|jail| {
+                jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@db.example.test/agent_host");
+                jail.set_env("AGENT_HOST_HTTP_ADDR", "0.0.0.0:8086");
+                jail.set_env("AGENT_HOST_GATEWAY__API_KEY_FILE", "/etc/paigasus/agent-host-secrets/gateway/api-key");
+                jail.create_file("agent-host.toml", text)?;
+                let cfg = Config::load()?;
+                assert_eq!(cfg.validate(), Ok(()));
+                assert!(!cfg.worker.enabled);
+                assert_eq!(cfg.outbox.send_timeout_secs, 30);
+                if text == iam_tls {
+                    let iam = cfg.iam.as_ref().expect("iam");
+                    assert_eq!(iam.grpc_addr, "https://paigasus-paigasus-iam-backend:9090");
+                    let IamTlsConfig::Tls { ca_cert_path, .. } = &iam.tls else { panic!("the TLS mode is not tls") };
+                    assert_eq!(ca_cert_path.as_deref(), Some("/etc/paigasus/iam-grpc-ca/ca.crt"));
+                }
+                Ok(())
+            });
+        }
     }
 
     const GATEWAY: &str = "[gateway]\nbase_url = \"https://gw.example/prefix\"\napi_key_file = \"/run/secrets/k\"\n";

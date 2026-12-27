@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Phase C overlay (SMA-972): `helm upgrade -f a.yaml -f b.yaml -f c.yaml`. It holds only the change: TLS
+# on the IAM gRPC port goes off. This is the rollback alone, and it keeps a cluster test of plain text.
+# An empty string is the default of both values. The chart refuses a CA with no certificate Secret, so both go off together.
+zones:
+  iam:
+    backend:
+      grpcTls:
+        existingSecret: ""
+        caBundle:
+          existingSecret: ""

@@ -21,6 +21,7 @@ pub mod models;
 pub mod service_accounts;
 pub mod service_info;
 pub mod tenancy;
+pub mod tls;
 pub mod tool_policies;
 pub mod users;
 

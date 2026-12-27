@@ -17,11 +17,12 @@
       "redirectUris": [
         "https://console.paigasus.test/iam/auth/callback",
         "https://console.paigasus.test/gateway/auth/callback",
+        "https://console.paigasus.test/agents/auth/callback",
         "https://console.paigasus.test/kind-sso-probe"
       ],
       "webOrigins": ["https://console.paigasus.test"],
       "attributes": {
-        "post.logout.redirect.uris": "https://console.paigasus.test/iam/*##https://console.paigasus.test/gateway/*"
+        "post.logout.redirect.uris": "https://console.paigasus.test/iam/*##https://console.paigasus.test/gateway/*##https://console.paigasus.test/agents/*"
       },
       "protocolMappers": [
         {

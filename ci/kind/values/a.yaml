@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# The kind job's release values, phase A (SMA-513 PR 3, spec § 4.5): both zones on. The names
-# below are the ones ci/kind/run.sh makes: the three Secrets, the CA ConfigMap, the TLS Secret, the
-# gateway stub Service (SMA-514), and the three images it loads with `kind load` (tag `dev` is not
-# `latest`, so the kubelet uses IfNotPresent and never pulls, decision B11).
+# The kind job's release values, phase A (SMA-513 PR 3, spec § 4.5): the three zones and
+# the agent host on, and TLS on the IAM gRPC port (SMA-972). The names below are the ones
+# ci/kind/run.sh makes: the five Secrets, the CA ConfigMap, the TLS Secret, the gateway stub Service
+# (SMA-514), and the five images it loads with `kind load` (tag `dev` is not `latest`, so the kubelet
+# uses IfNotPresent and never pulls, decision B11).
 #
-# repo:helm-render row 7 renders this file (and this file plus b.yaml) on every PR. A new REQUIRED
+# repo:helm-render row 7 renders this file (alone, plus b.yaml, and plus b.yaml and c.yaml) on every PR. A new REQUIRED
 # chart value must be set here too, or that required check goes red.
 zones:
   iam:
@@ -19,6 +20,13 @@ zones:
         repository: paigasus-iam
         tag: dev
       apiKeysPepperSecret: paigasus-iam-pepper
+      # SMA-972. One Secret with the leaf, its key and the CA. A SECOND throwaway CA signs the leaf,
+      # not the one of oidc.caBundle: the consoles trust that one for every TLS connection, and the
+      # job would then not prove grpcTls.caBundle.
+      grpcTls:
+        existingSecret: paigasus-iam-grpc-tls
+        caBundle:
+          existingSecret: paigasus-iam-grpc-tls
       # The kind realm's second user is the Root caller of the user search journeys (SMA-928).
       # The subject is the fixed "id" of that user in ci/kind/realm/paigasus-realm.json.
       bootstrapAdmins:
@@ -37,6 +45,13 @@ zones:
       # a refused connection, and the gateway zone is `degraded` (R3-control). After `stub up` the
       # zone is `available` for the journeys (SMA-514 spec § 4).
       url: http://gateway-stub.paigasus.svc.cluster.local:8088
+  agents:
+    enabled: true
+    console:
+      image:
+        repository: agents-console
+        tag: dev
+      replicas: 1
 ingress:
   host: console.paigasus.test
   className: traefik
@@ -55,3 +70,24 @@ oidc:
     existingConfigMap: paigasus-idp-ca
 postgres:
   existingSecret: paigasus-postgres
+# The agent host (SMA-972). It has no [gateway] and no worker, so it has no model and it makes no call
+# out of the cluster. It serves an empty agent registry, and it asks IAM for every call. The address
+# holds the release name and the Service name of the chart; rule R11 of the chart checks it.
+agentHost:
+  enabled: true
+  image:
+    repository: paigasus-agent-host
+    tag: dev
+  database:
+    existingSecret: paigasus-agent-host-db
+  grpcPort: 9096
+  configToml: |
+    log_level = "info"
+    grpc_addr = "0.0.0.0:9096"
+
+    [worker]
+    enabled = false
+
+    [iam]
+    grpc_addr = "https://paigasus-paigasus-iam-backend:9090"
+    tls = { mode = "tls", ca_cert_path = "/etc/paigasus/iam-grpc-ca/ca.crt" }
