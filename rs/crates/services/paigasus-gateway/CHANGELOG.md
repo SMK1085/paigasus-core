@@ -8,6 +8,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
+## [Unreleased]
+
+### Changed
+
+- **BREAKING (SMA-1036):** the gateway does not start when `iam.tls` has the mode `tls` (the default)
+  and `iam.grpc_addr` does not start with `https://`. This includes a loopback address. Older versions
+  accept `http://` in this mode, ignore the TLS settings and send the credentials in plain text.
+  **Before you deploy this version, check `iam.grpc_addr`.** If it does not start with `https://`:
+  - IAM serves TLS, or has a TLS proxy: use the `https://` address.
+  - IAM is on the same host: set `mode = "loopback_insecure"` in `[iam.tls]`.
+  - IAM is plain text on another host: turn on TLS in IAM first. Then deploy this version together
+    with the new address. See `docs/ops/RUNBOOK-chart.md` section 13.
+
+  A gateway that used `http://` to another host sent API keys, user tokens and its service
+  credential in plain text. Replace the service credential (`iam.service_credential_file`), and
+  decide if you must replace the API keys.
+
 ## [0.8.0] - 2026-12-25
 
 ### Added

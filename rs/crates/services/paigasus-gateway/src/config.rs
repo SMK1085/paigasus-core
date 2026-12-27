@@ -181,6 +181,9 @@ const IAM_CALL_TIMEOUT_MS_RANGE: std::ops::RangeInclusive<u64> = 100..=30_000;
 /// flag + always-present cert-path options) makes "insecure but cert paths configured" or
 /// "secure but disabled" unrepresentable at the type level; G4 matches on this to build the
 /// tonic channel.
+///
+/// The mode `tls` accepts only an `iam.grpc_addr` that starts with `https://`, loopback included
+/// (SMA-1036). [`GatewayConfig::validate`] checks this too.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum IamTlsConfig {
@@ -906,7 +909,8 @@ impl GatewayConfig {
     /// non-empty (an empty key is a misconfiguration — reject at boot rather than fail every
     /// request at runtime), and — D8 — an `iam.tls = loopback_insecure` opt-out is only valid
     /// when `iam.grpc_addr` is a loopback host (the introspect link otherwise carries raw
-    /// caller-presented API keys in the clear).
+    /// caller-presented API keys in the clear). The mode `tls` accepts only an `https://`
+    /// `iam.grpc_addr`, loopback included (SMA-1036).
     pub fn validate(&self) -> Result<Vec<String>, String> {
         for (name, secs) in [
             ("connect_timeout_secs", self.connect_timeout_secs),
@@ -942,6 +946,14 @@ impl GatewayConfig {
                 "iam.tls = \"loopback_insecure\" requires iam.grpc_addr to be a loopback host (127.0.0.0/8, localhost, or ::1) — the introspect link otherwise carries raw API keys in the clear (D8); got {:?}",
                 self.iam.grpc_addr
             ));
+        }
+
+        // tonic takes the transport from the URI scheme. For `http` it ignores the TLS config
+        // without an error, so the link is plain text (SMA-1036). The error does not show the
+        // address, because an address can hold userinfo. `get` cannot panic on a short or
+        // non-ASCII value.
+        if matches!(self.iam.tls, IamTlsConfig::Tls { .. }) && !self.iam.grpc_addr.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
+            return Err("iam.tls mode = \"tls\" requires iam.grpc_addr to start with https:// — an http:// link is plain text and carries raw API keys in the clear (D8). Use an https:// address, or set iam.tls mode = \"loopback_insecure\" when IAM is on a loopback host".to_string());
         }
 
         // A same-PORT check, not exact-address-equality: an unequal-but-same-port pair (e.g.
@@ -2918,6 +2930,76 @@ mod tests {
             assert!(cfg.validate().is_ok(), "expected loopback_insecure with localhost to pass validation");
             Ok(())
         });
+    }
+
+    // --- SMA-1036: the mode `tls` needs an `https://` address ---------------------------------
+
+    /// `validate` of a complete config with the given address and the given `[iam.tls]` lines.
+    /// `None` leaves out the `[iam.tls]` table, so the default mode applies.
+    fn validate_iam_addr(grpc_addr: &str, tls_table: Option<&str>) -> Result<Vec<String>, String> {
+        let mut result = Ok(Vec::new());
+        figment::Jail::expect_with(|jail| {
+            let tls = tls_table.map(|lines| format!("[iam.tls]\n{lines}\n")).unwrap_or_default();
+            let base = no_iam_toml();
+            jail.create_file("gateway.toml", &format!("{base}\n[iam]\ngrpc_addr = \"{grpc_addr}\"\nservice_credential_file = \"/k\"\n{tls}"))?;
+            let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
+            result = cfg.validate();
+            Ok(())
+        });
+        result
+    }
+
+    /// The `loopback_insecure` error names the same two keys, so assert the rule itself.
+    const NEEDS_HTTPS: &str = "requires iam.grpc_addr to start with https://";
+
+    #[test]
+    fn validate_rejects_a_non_https_iam_address_in_tls_mode() {
+        for addr in [
+            "http://iam.internal:9090",
+            "HTTP://iam.internal:9090",
+            "iam.internal:9090",
+            "",
+            " https://iam.internal:9090",
+            "http://127.0.0.1:9090",
+            "http://localhost:9090",
+            "http://[::1]:9090",
+            "http",
+            "https:/",
+            "ééééé",
+        ] {
+            for tls in [Some("mode = \"tls\""), Some("mode = \"tls\"\nca_cert_path = \"/ca.pem\""), None] {
+                let err = validate_iam_addr(addr, tls).expect_err(addr);
+                assert!(err.contains(NEEDS_HTTPS), "{addr:?} with {tls:?}: {err}");
+            }
+        }
+    }
+
+    #[test]
+    fn validate_accepts_an_https_iam_address_in_tls_mode() {
+        for addr in ["https://iam.internal:9090", "HTTPS://iam.internal:9090", "https://127.0.0.1:9090"] {
+            for tls in [Some("mode = \"tls\""), None] {
+                assert!(validate_iam_addr(addr, tls).is_ok(), "{addr:?} with {tls:?} must pass");
+            }
+        }
+    }
+
+    #[test]
+    fn validate_rejects_a_non_https_iam_address_from_the_environment() {
+        figment::Jail::expect_with(|jail| {
+            jail.create_file("gateway.toml", valid_toml())?;
+            jail.set_env("GATEWAY_IAM__GRPC_ADDR", "http://iam.internal:9090");
+            let cfg: GatewayConfig = GatewayConfig::figment().extract()?;
+            let err = cfg.validate().expect_err("http:// from the environment");
+            assert!(err.contains(NEEDS_HTTPS), "{err}");
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn the_https_error_does_not_show_the_address() {
+        let err = validate_iam_addr("http://user:s3cret@iam.internal:9090", None).expect_err("http://");
+        assert!(err.contains(NEEDS_HTTPS), "{err}");
+        assert!(!err.contains("s3cret") && !err.contains("iam.internal"), "{err}");
     }
 
     #[test]
