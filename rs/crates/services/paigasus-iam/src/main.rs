@@ -279,6 +279,7 @@ async fn serve() -> anyhow::Result<()> {
             }
         }
     }
+    // ci/kind/run.sh and docs/ops/RUNBOOK-chart.md read this text and the field `grpc_tls`.
     tracing::info!(%config.http_addr, %config.grpc_addr, grpc_tls = grpc_tls_on, "paigasus-iam listeners bound; migrating");
 
     // SMA-571 §4.6: the whole post-bind boot is ONE fallible function so `?` can be used freely

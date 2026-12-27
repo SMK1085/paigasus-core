@@ -115,6 +115,8 @@ describe('PAIGASUS_IAM_GRPC_CA_PATH', () => {
     ['a complete block of another label', () => `${first}-----BEGIN X509 CRL-----\nAAAA\n-----END X509 CRL-----\n`],
     ['a TRUSTED CERTIFICATE label', () => `${first}${second.replaceAll('CERTIFICATE', 'TRUSTED CERTIFICATE')}`],
     ['a marker with a dash too few', () => `${first}${second.replace('-----BEGIN CERTIFICATE-----', '-----BEGIN CERTIFICATE----')}`],
+    ['a block whose BEGIN marker lost a leading dash', () => `${first}${second.replace('-----BEGIN CERTIFICATE-----', '----BEGIN CERTIFICATE-----')}`],
+    ['a block in lower case', () => `${first}${second.replace('-----BEGIN CERTIFICATE-----', '-----begin certificate-----').replace('-----END CERTIFICATE-----', '-----end certificate-----')}`],
   ])('refuses %s', (label, content) => {
     const message = refused(file(`${label.replaceAll(' ', '-')}.pem`, content()));
     expect(message).not.toContain(bodyLine(first));

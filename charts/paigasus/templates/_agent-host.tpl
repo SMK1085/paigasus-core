@@ -268,7 +268,8 @@ is true.
 paigasus.validateAgentHostIam (R11, SMA-972 spec § 6.4) takes (list $root $cfg), with the parsed
 configToml. When iam.grpc_addr names the IAM Service of this chart, the scheme, the port, the TLS
 mode and the CA must agree with zones.iam.backend. Another host is another IAM, and only the last
-two rules apply to it: a ca_cert_path in the mount directory must name the file that the chart mounts. The Service has four names, each also with a trailing dot. The host, the scheme
+two rules apply to it: a ca_cert_path in the mount directory must name the file that the chart
+mounts. The Service has four names, each also with a trailing dot. The host, the scheme
 and the mode are compared without regard to case. A path or a slash after the port has no effect.
 An address with no port, or with no scheme, still names the Service, and the agent host cannot use
 it. A value of a wrong type counts as not set: the agent host refuses it at boot.

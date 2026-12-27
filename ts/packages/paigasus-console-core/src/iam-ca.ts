@@ -19,6 +19,7 @@ import { z } from 'zod';
 const BEGIN = '-----BEGIN';
 const BEGIN_CERTIFICATE = '-----BEGIN CERTIFICATE-----';
 const CERTIFICATE_BLOCK = /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g;
+const END_CERTIFICATE = /-----END CERTIFICATE-----/gi;
 
 /** The number of times `marker` is in `text`. */
 function count(text: string, marker: string): number {
@@ -42,14 +43,16 @@ function cleanPem(block: string): string | null {
  * TLS gets this rebuilt text and never the text of the file. OpenSSL stops at the first block that
  * it cannot read and Node reports nothing, so the file text could silently give fewer CAs than a
  * check of each block shows. No block may be dropped here either: each BEGIN marker of the file must
- * be a certificate that parsed.
+ * be a certificate that parsed. Each END CERTIFICATE marker, in any case, must end one of them: a
+ * block with a damaged BEGIN marker would otherwise be dropped in silence.
  */
 function readCa(text: string): { pem: string } | { problem: string } {
   if (text.includes('PRIVATE KEY')) return { problem: 'must not hold a private key' };
   const begins = count(text, BEGIN_CERTIFICATE);
   if (count(text, BEGIN) !== begins) return { problem: 'must hold no PEM block other than CERTIFICATE' };
   const certificates = (text.match(CERTIFICATE_BLOCK) ?? []).map(cleanPem).filter((pem) => pem !== null);
-  if (certificates.length !== begins) return { problem: 'holds a certificate that cannot be read' };
+  const ends = (text.match(END_CERTIFICATE) ?? []).length;
+  if (certificates.length !== begins || certificates.length !== ends) return { problem: 'holds a certificate that cannot be read' };
   if (certificates.length === 0) return { problem: 'must hold a PEM certificate' };
   return { pem: `${certificates.join('\n')}\n` };
 }

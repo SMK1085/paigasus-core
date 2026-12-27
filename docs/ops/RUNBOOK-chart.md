@@ -1390,8 +1390,10 @@ its readiness, so a new console can be Ready and show errors until IAM is up.
 3. Log in to the IAM console. It must show "Your organizations". Open the overview of the gateway
    console and an organization in the agents console, when these zones are on.
 4. The agent host reports `agents.registry`, and the agents console shows the agents of an organization
-   or "This organization has no agents." (`docs/ops/RUNBOOK-agent-host.md` section 6). The capability
-   alone does not prove the link to IAM. The page does.
+   or "This organization has no agents." (`docs/ops/RUNBOOK-agent-host.md` section 6). An answer of
+   `/v1/service-info` with `agents.registry` proves the HTTP route of the agent host and its link to
+   IAM, because the host asks IAM about the token first. It does not prove the gRPC port of the host.
+   The page does.
 5. `GET /readyz` of the gateway answers 200. The gateway asks IAM for its health on this path.
 
 **Step 5. Remove the proxy.** Do this only after every check of step 4 is good. To roll back
@@ -1434,7 +1436,7 @@ Then do item 3 for the gateway. IAM must log `"grpc_tls":false`.
 | A console pod stays in `ContainerCreating`, with a `FailedMount` event | The ConfigMap or Secret of `caBundle`, or its key, does not exist. With the certificate Secret as the source: the issuer wrote no `ca.crt` | Make the source, or name the correct key |
 | A console pod stays NotReady | Its CA file is not acceptable | See the next part |
 | The agent host exits at start and names `iam.tls ca_cert_path` | The file does not exist in the pod | Set `ca_cert_path` to `/etc/paigasus/iam-grpc-ca/<caBundle.key>` |
-| The gateway or the agent host runs, and each request gives 503 | It does not trust the certificate, or it still uses the old address | Check `iam.grpc_addr` and `ca_cert_path`, and restart it. Both read the CA once, at start |
+| The gateway or the agent host runs, and each request gives 503. For the agent host, the agents console can show "Agents are not available" | It does not trust the certificate, or it still uses the old address | Check `iam.grpc_addr` and `ca_cert_path`, and restart it. Both read the CA once, at start. For the agent host, these keys are in its `[iam]` section. Then read its log |
 
 **A bad `PAIGASUS_IAM_GRPC_CA_PATH`.** The chart sets this variable in the consoles from `caBundle`. A
 console that cannot accept the file stays NotReady. Its log has only `readiness.runtime_failed` with

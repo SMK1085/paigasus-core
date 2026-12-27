@@ -1370,10 +1370,12 @@ another answer as follows:
 - 404: `configToml` has no `[iam]` section. The route is then off.
 - 401: the host refuses the token.
 
-A capability shows only that the host has the listener and the config. It does not show that the host
-can reach IAM: open an organization in the agents console to prove that. It does not show that the
-Service sends the gRPC port to the pod, or that a user may read an inbox. IAM decides that for each
-call.
+A capability shows that the host has the listener and the config. An answer with the list also shows
+that the HTTP route works and that the host reached IAM, because the host asks IAM about the token
+before it answers. A request with no token gets 401 and the host does not ask IAM. When the host
+cannot reach IAM, the answer is 503. The answer does not show that the gRPC port of the host works,
+or that the Service sends this port to the pod: open an organization in the agents console to prove
+that. It does not show that a user may read an inbox. IAM decides that for each call.
 
 #### Upgrade order for the operator API
 

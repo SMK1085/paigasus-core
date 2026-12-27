@@ -39,9 +39,11 @@ on:
       - 'ts/packages/paigasus-next-config/**'
       - 'ts/packages/paigasus-ui/**'
       # SMA-972: the IAM gRPC TLS server, and its two clients: the consoles and the agent host. The kind
-      # job is their only cluster proof.
+      # job is their only cluster proof. IAM's main.rs selects TLS or plain text and writes the start
+      # line that ci/kind/run.sh reads.
       - 'ts/packages/paigasus-sdk/src/transport.ts'
       - 'rs/crates/services/paigasus-iam/src/adapters/grpc/tls/**'
+      - 'rs/crates/services/paigasus-iam/src/main.rs'
       - 'rs/crates/services/paigasus-agent-host/src/adapters/iam/**'
       - 'ts/apps/iam-console/**'
       - 'ts/apps/gateway-console/**'
