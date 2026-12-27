@@ -1030,10 +1030,9 @@ agents on **all** models stop.
 
 If the gateway hangs, the host sees the same fault. Then the models pause one at a time.
 
-Two silent cases still pause **all** agents, because the gateway ends the call first:
-
-- The vendor sends no answer headers for `first_byte_timeout_secs` of the gateway (default 30).
-- `stream_idle_timeout_secs` of the gateway (default 300) is less than the host value.
+One silent case still pauses **all** agents. If `stream_idle_timeout_secs` of the gateway (default
+300) is less than the host value, the gateway ends the call first. Its error is a host-wide fault.
+Keep the gateway value larger than the host value.
 
 The first pause is
 `worker.host_fault_pause_secs` (default 30 s). Each further fault doubles the pause, to a maximum of

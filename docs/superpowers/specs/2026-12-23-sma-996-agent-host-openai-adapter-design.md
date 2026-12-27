@@ -274,8 +274,8 @@ Why each row has its key:
   `Transport` error after no item for `gateway.read_timeout_ms` or longer. The adapter measures the
   time, because the error text does not name a timeout. It keeps the variant `Transport`, so the
   retries in the run do not change. A gateway that hangs gives the same fault, and it then pauses the
-  models one at a time. A vendor that sends no answer headers gives a gateway 504, so it stays
-  host-wide.
+  models one at a time. When the gateway ends the silent call first (`stream_idle_timeout_secs`,
+  default 300), the fault stays host-wide.
 
 Rules of the model key:
 
