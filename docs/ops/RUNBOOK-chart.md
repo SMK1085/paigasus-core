@@ -1436,7 +1436,7 @@ Then do item 3 for the gateway. IAM must log `"grpc_tls":false`.
 | A console pod stays in `ContainerCreating`, with a `FailedMount` event | The ConfigMap or Secret of `caBundle`, or its key, does not exist. With the certificate Secret as the source: the issuer wrote no `ca.crt` | Make the source, or name the correct key |
 | A console pod stays NotReady | Its CA file is not acceptable | See the next part |
 | The agent host exits at start and names `iam.tls ca_cert_path` | The file does not exist in the pod | Set `ca_cert_path` to `/etc/paigasus/iam-grpc-ca/<caBundle.key>` |
-| The gateway or the agent host runs, and each request gives 503. For the agent host, the agents console can show "Agents are not available" | It does not trust the certificate, or it still uses the old address | Check `iam.grpc_addr` and `ca_cert_path`, and restart it. Both read the CA once, at start. For the agent host, these keys are in its `[iam]` section. Then read its log |
+| The gateway or the agent host runs, and each request gives 503. For the agent host, the agents console can show "Agents are not available" | It does not trust the certificate, or it still uses the old address | Check `iam.grpc_addr` and `ca_cert_path`, and restart it. Both read the CA once, at start. For the agent host, these keys are in its `[iam]` section, and its log can show nothing about this fault |
 
 **A bad `PAIGASUS_IAM_GRPC_CA_PATH`.** The chart sets this variable in the consoles from `caBundle`. A
 console that cannot accept the file stays NotReady. Its log has only `readiness.runtime_failed` with
