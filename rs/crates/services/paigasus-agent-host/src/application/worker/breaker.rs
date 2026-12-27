@@ -10,10 +10,11 @@
 //!
 //! There are two kinds of key (spec D16, § 5.4.3):
 //!
-//! - The host key. A host-wide fault (a gateway 401, a long 429, 5xx, a transport error, a sandbox
+//! - The host key. A host-wide fault (a gateway 401, a long 429, 5xx, a failed link, a sandbox
 //!   fault) counts on it, and its pause stops every claim of the pool.
-//! - A model key, one per model name. A model-scoped fault (a gateway 403 or 404) counts only on
-//!   the key of the model of the run, and its pause stops only the runs of that model. Model pauses
+//! - A model key, one per model name. A model-scoped fault (a gateway 403 or 404, a quota refusal or
+//!   a silent model) counts only on the key of the model of the run, and its pause stops only the
+//!   runs of that model. Model pauses
 //!   never start a host pause. A completed run on a model resets its key but keeps the start of its
 //!   last pause, so a stale run of that model does not count later. A model key with no running
 //!   pause and no fault for `MODEL_KEY_IDLE` is dropped, and the map holds at most `MAX_MODEL_KEYS`

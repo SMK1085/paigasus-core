@@ -529,7 +529,8 @@ So the boot budget check is a lower bound, not a guarantee. A total deadline for
 | Status 404 (the route is off, or the model id is unknown) | host fault, key: model |
 | Rate limit, after the in-run retries | host fault, key: host, delay at least `retry_after` |
 | Quota or budget refusal (429 `insufficient_quota` or `billing_error`), with no in-run retry | host fault, key: model. The provider drops `retry_after`, so the retry delay of the host applies. |
-| `Unavailable` or `Transport`, after the in-run retries (5xx, connect failure, read timeout, redirect) | host fault, key: host |
+| `Transport` after no item of the model for `gateway.read_timeout_ms` or longer, after the in-run retries | host fault, key: model |
+| `Unavailable` or another `Transport`, after the in-run retries (5xx, connect failure, redirect) | host fault, key: host |
 | Status 400 or 413 | deterministic |
 | `Refused` (a model refusal) | deterministic |
 | `ContextLengthExceeded` | deterministic, and the thread closes |
@@ -541,13 +542,14 @@ So the boot budget check is a lower bound, not a guarantee. A total deadline for
 **The pause after host faults.** The breaker counts host faults in a row for each key.
 There are two kinds of key:
 
-- The host key. A 401, a rate limit refusal, a 5xx, a transport error and a sandbox fault count on it. Its pause stops every claim of the worker pool.
-- A model key, one for each model name. A 403, a 404 or a quota refusal counts only on the key of the model of the run. Its pause stops only the runs of that model.
+- The host key. A 401, a rate limit refusal, a 5xx, a failed gateway link and a sandbox fault count on it. Its pause stops every claim of the worker pool.
+- A model key, one for each model name. A 403, a 404, a quota refusal or a silent model counts only on the key of the model of the run. Its pause stops only the runs of that model.
 
 A model pause never starts a host pause, also when many models pause.
 A 403 that is about the agent host key is host-wide in fact. The agent host cannot see this, so it pauses the models one at a time.
 A quota refusal comes from the budget of the gateway or from the account limit of one vendor. The gateway passes a vendor answer through unchanged, so the agent host cannot tell them apart.
 A gateway budget refusal thus pauses the models one at a time. The gateway refuses these calls itself, so the vendor does not charge them.
+A model is silent when it gives no item for `gateway.read_timeout_ms` and the call then ends with a transport error. The agent host cannot tell a silent model from a gateway that hangs, so a gateway that hangs also pauses the models one at a time.
 
 A key pauses after `worker.host_fault_pause_after` faults in a row (default 3).
 The first pause is `worker.host_fault_pause_secs` (default 30). Each further fault on the key doubles the pause, up to 600 seconds.

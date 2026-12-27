@@ -232,7 +232,8 @@ class.
 | 429 with a short `retry-after` | retried in the run | none |
 | 429 with a long `retry-after` | host fault with back-off (`GatewayBackOff`) | host |
 | 429 quota or budget refusal (`insufficient_quota` or `billing_error`) | host fault with no `retry_after` | model |
-| 5xx, a transport error, the mid-stream `upstream-error` frame | host fault | host |
+| 5xx, a failed link, the mid-stream `upstream-error` frame | host fault | host |
+| no item for `gateway.read_timeout_ms`, then a transport error | host fault | model |
 | `content_filter` refusal | deterministic | none |
 
 `QuotaExceeded` (a quota or budget refusal) is a host fault on the model key for every provider.
@@ -268,6 +269,13 @@ Why each row has its key:
   is down must pause the host fast, so 5xx stays host-wide for now. A gateway code in the Helikon
   errors needs a Helikon core change (§ 13). **Known limit:** an outage of one vendor
   still pauses the agents on the models of the other vendors, as before D16.
+- A silent model: `Model` (Sven, 2026-12-27, after SMA-1033). A reasoning model can send no data
+  while it thinks, and one slow model must not stop the agents on the other models. The fault is a
+  `Transport` error after no item for `gateway.read_timeout_ms` or longer. The adapter measures the
+  time, because the error text does not name a timeout. It keeps the variant `Transport`, so the
+  retries in the run do not change. A gateway that hangs gives the same fault, and it then pauses the
+  models one at a time. A vendor that sends no answer headers gives a gateway 504, so it stays
+  host-wide.
 
 Rules of the model key:
 

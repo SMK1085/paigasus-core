@@ -20,8 +20,9 @@ use paigasus_helikon::runtime_tokio::{RetryPolicy as HelikonRetryPolicy, Retryin
 use paigasus_helikon_providers_anthropic::{AnthropicModel, BuildError};
 use paigasus_helikon_providers_openai::{BuildError as OpenAiBuildError, OpenAiModel, OutputLimitField};
 use reqwest::header::HeaderValue;
+use tokio::time::Instant;
 
-use super::classify::GatewayBackOff;
+use super::classify::{GatewayBackOff, MODEL_SILENT};
 use super::model_registry::SharedModel;
 use crate::adapters::iam::{AvailableModel, AvailableProvider};
 use crate::config::{GatewayConfig, IN_RUN_ATTEMPTS};
@@ -202,6 +203,53 @@ impl<M: Model> Model for RetryAfterCap<M> {
     }
 }
 
+/// Marks the transport error of a silent call with [`MODEL_SILENT`]. A call is silent when it
+/// gave no item for at least `limit`, the read timeout of the gateway client. The provider gives
+/// every failure of the link as `ModelError::Transport` with a text, so the time is the only sure
+/// sign of a read timeout.
+///
+/// The read timer starts again with each piece of data, also with one that gives no item. So the
+/// time since the last item is never less than the read timeout when that timeout ends the call. A
+/// link that breaks after such a time counts as silent too.
+struct SilentModel<M> {
+    inner: M,
+    limit: Duration,
+}
+
+fn mark_silent(error: ModelError, waited: Duration, limit: Duration) -> ModelError {
+    match error {
+        ModelError::Transport(m) if waited >= limit => ModelError::Transport(format!("{MODEL_SILENT}: {m}")),
+        other => other,
+    }
+}
+
+#[async_trait::async_trait]
+impl<M: Model> Model for SilentModel<M> {
+    async fn invoke(&self, request: ModelRequest, cancel: CancellationToken) -> Result<BoxStream<'static, Result<ModelEvent, ModelError>>, ModelError> {
+        let limit = self.limit;
+        let mut last = Instant::now();
+        let stream = self.inner.invoke(request, cancel).await.map_err(|e| mark_silent(e, last.elapsed(), limit))?;
+        let marked = stream.map(move |item| {
+            let waited = last.elapsed();
+            last = Instant::now();
+            item.map_err(|e| mark_silent(e, waited, limit))
+        });
+        Ok(marked.boxed())
+    }
+
+    fn capabilities(&self) -> ModelCapabilities {
+        self.inner.capabilities()
+    }
+
+    fn provider(&self) -> &str {
+        self.inner.provider()
+    }
+
+    fn model(&self) -> &str {
+        self.inner.model()
+    }
+}
+
 /// Gives every JSON value inside a `ModelRequest` (tool call arguments, tool schemas, tool
 /// results, provider data) the canonical key order before the provider builds the body. With
 /// `serde_json/preserve_order` on (Cedar turns it on), a `Map` keeps its insertion order, so a
@@ -285,17 +333,22 @@ fn output_limit_field(provider: AvailableProvider) -> OutputLimitField {
     }
 }
 
-/// The retry policy and the two wrappers, the same for every provider.
-fn wrapped(model: impl Model + 'static) -> SharedModel {
+/// The retry policy and the three wrappers, the same for every provider. `SilentModel` is inside
+/// the retry, so it measures each attempt alone.
+fn wrapped(model: impl Model + 'static, gateway: &GatewayConfig) -> SharedModel {
     let policy = HelikonRetryPolicy::new()
         .max_attempts(IN_RUN_ATTEMPTS)
         .base_delay(Duration::from_millis(500))
         .max_delay(Duration::from_secs(5));
-    SharedModel::new(RetryingModel::new(RetryAfterCap(CanonicalRequest(model)), policy))
+    let silent = SilentModel {
+        inner: model,
+        limit: Duration::from_millis(gateway.read_timeout_ms),
+    };
+    SharedModel::new(RetryingModel::new(RetryAfterCap(CanonicalRequest(silent)), policy))
 }
 
 /// One gateway model: the provider of the model's vendor on the model `name`, inside the retry
-/// policy and the two wrappers.
+/// policy and the three wrappers.
 fn build_model(model: &AvailableModel, gateway: &GatewayConfig, key: &GatewayKey, client: &reqwest::Client) -> Result<SharedModel, GatewayModelError> {
     let name = model.name.as_str();
     // Pass the gateway client: the client that `build()` makes has no redirect refusal, no proxy
@@ -310,7 +363,7 @@ fn build_model(model: &AvailableModel, gateway: &GatewayConfig, key: &GatewayKey
                 .native_tool_types(false)
                 .build()
                 .map_err(|source| GatewayModelError::Model { name: name.to_owned(), source })?;
-            Ok(wrapped(built))
+            Ok(wrapped(built, gateway))
         }
         provider @ (AvailableProvider::OpenAi | AvailableProvider::OpenAiCompatible) => {
             // Only a model with no Chat Completions support uses the Responses API.
@@ -336,7 +389,7 @@ fn build_model(model: &AvailableModel, gateway: &GatewayConfig, key: &GatewayKey
                 .output_limit_field(output_limit_field(provider))
                 .build()
                 .map_err(|source| GatewayModelError::OpenAiModel { name: name.to_owned(), source })?;
-            Ok(wrapped(built))
+            Ok(wrapped(built, gateway))
         }
     }
 }
@@ -840,6 +893,75 @@ mod tests {
         let wrapped = RetryAfterCap(Scripted(Mutex::new(None)));
         assert_eq!(wrapped.provider(), "scripted-provider");
         assert_eq!(wrapped.model(), "scripted-model");
+    }
+
+    /// A model whose stream gives each step after its wait. A transport error is the last step.
+    struct Timed(Vec<(Duration, Option<ModelError>)>);
+
+    #[async_trait::async_trait]
+    impl Model for Timed {
+        async fn invoke(&self, _r: ModelRequest, _c: CancellationToken) -> Result<BoxStream<'static, Result<ModelEvent, ModelError>>, ModelError> {
+            let steps = self
+                .0
+                .iter()
+                .map(|(wait, error)| {
+                    let item = match error {
+                        Some(ModelError::Transport(m)) => Err(ModelError::Transport(m.clone())),
+                        Some(_) => Err(ModelError::Unavailable),
+                        None => Ok(ModelEvent::TokenDelta { text: "t".to_owned() }),
+                    };
+                    (*wait, item)
+                })
+                .collect::<Vec<_>>();
+            Ok(stream::iter(steps)
+                .then(|(wait, item)| async move {
+                    tokio::time::sleep(wait).await;
+                    item
+                })
+                .boxed())
+        }
+        fn capabilities(&self) -> ModelCapabilities {
+            ModelCapabilities::default()
+        }
+    }
+
+    /// The error that ends the stream of `steps`, with a read timeout of 1000 ms.
+    async fn timed_error(steps: Vec<(u64, Option<ModelError>)>) -> ModelError {
+        let steps = steps.into_iter().map(|(ms, error)| (Duration::from_millis(ms), error)).collect();
+        let model = SilentModel {
+            inner: Timed(steps),
+            limit: Duration::from_millis(1000),
+        };
+        let mut s = model.invoke(ModelRequest::default(), CancellationToken::new()).await.expect("a stream");
+        while let Some(item) = s.next().await {
+            if let Err(e) = item {
+                return e;
+            }
+        }
+        panic!("the stream ended with no error");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_transport_error_after_the_read_timeout_is_silent() {
+        let broken = || Some(ModelError::Transport("x".into()));
+        let silent = format!("{MODEL_SILENT}: x");
+        // The wait before the first item, and the wait after an item.
+        for (steps, want) in [
+            (vec![(1000, broken())], silent.as_str()),
+            (vec![(999, broken())], "x"),
+            (vec![(0, broken())], "x"),
+            (vec![(5, None), (1000, broken())], silent.as_str()),
+            // An item starts the time again: 1800 ms in total, but only 900 ms after the item.
+            (vec![(900, None), (900, broken())], "x"),
+        ] {
+            let shown = format!("{steps:?}");
+            match timed_error(steps).await {
+                ModelError::Transport(m) => assert_eq!(m, want, "{shown}"),
+                other => panic!("{shown}: expected Transport, got {other:?}"),
+            }
+        }
+        // A 5xx that comes late keeps its class.
+        assert!(matches!(timed_error(vec![(5000, Some(ModelError::Unavailable))]).await, ModelError::Unavailable));
     }
 
     type Seen = Arc<Mutex<Vec<HeaderMap>>>;

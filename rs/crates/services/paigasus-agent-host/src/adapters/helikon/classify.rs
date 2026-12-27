@@ -23,6 +23,11 @@ pub const CONTEXT_WINDOW_STOP: &str = "the model stopped at the context window: 
 /// The error text of a run whose last model call the content filter of the provider cut.
 pub const CONTENT_FILTER_STOP: &str = "the content filter of the model provider cut the last model call";
 
+/// The start of a `ModelError::Transport` text when no data of the model came for the whole read
+/// timeout. The gateway adapter (`SilentModel`) writes it, and [`classify`] reads it. The error
+/// stays a `Transport`, so that `RetryingModel` still retries it.
+pub const MODEL_SILENT: &str = "no data of the model came before the read timeout ended";
+
 /// Map the result of `TokioRunner::run` to its class. `context_window` is the
 /// `context_window_tokens` of the model, `None` when the model has no limits. `last` is what the
 /// `CallRecorder` of the run saw of the last model call.
@@ -270,7 +275,7 @@ fn model_error(e: ModelError, text: String) -> RunEnd {
             _ => transient(text, None),
         },
         // Spec D16: the rate limit applies to the caller, and a failed link or a 5xx has no status
-        // or code. These are host-wide.
+        // or code. These are host-wide. A silent model is the exception, see below.
         ModelError::RateLimited { retry_after_ms } => host_fault(
             host_fault_text("the gateway rate limit or budget refused the call", None),
             retry_after_ms.map(Duration::from_millis),
@@ -289,6 +294,10 @@ fn model_error(e: ModelError, text: String) -> RunEnd {
             FaultScope::Model,
         ),
         ModelError::Unavailable => host_fault(host_fault_text("the gateway link failed", None), None, FaultScope::Host),
+        // One slow model must not stop the agents on the other models, so a silent call is
+        // model-scoped. The host cannot tell a silent model from a gateway that hangs. A gateway
+        // that hangs thus pauses the models one at a time.
+        ModelError::Transport(m) if m.starts_with(MODEL_SILENT) => host_fault(replace_nul(&m), None, FaultScope::Model),
         ModelError::Transport(m) => host_fault(host_fault_text("the gateway link failed", Some(m.as_str()).filter(|m| !m.is_empty())), None, FaultScope::Host),
         ModelError::Other(e) => match e.downcast_ref::<GatewayBackOff>() {
             Some(back_off) => host_fault(
@@ -315,7 +324,7 @@ mod tests {
     };
     use paigasus_helikon::runtime_tokio::TokioRunner;
 
-    use super::{CONTENT_FILTER_STOP, CONTEXT_WINDOW_STOP, GatewayBackOff, fills_window, last_call_usage, run_usage, window_stop};
+    use super::{CONTENT_FILTER_STOP, CONTEXT_WINDOW_STOP, GatewayBackOff, MODEL_SILENT, fills_window, last_call_usage, run_usage, window_stop};
     use crate::adapters::helikon::call_recorder::{CallRecorder, LastCall};
     use crate::adapters::helikon::model_registry::SharedModel;
     use crate::application::worker::ports::{FaultScope, FlushEnd, RunEnd};
@@ -497,6 +506,23 @@ mod tests {
             let end = classify(Err(agent_model(ModelError::QuotaExceeded { message: message.into() })), None);
             assert_eq!(scope(&end), Some(FaultScope::Model), "{message:?}: {end:?}");
         }
+    }
+
+    /// A slow model pauses only its own runs. The text has no "gateway link failed", because the
+    /// link is not the likely cause.
+    #[test]
+    fn a_silent_model_host_fault_is_model_scoped() {
+        let end = classify(Err(agent_model(ModelError::Transport(format!("{MODEL_SILENT}: x")))), None);
+        match end {
+            RunEnd::HostFault { error, retry_after: None, scope } => {
+                assert_eq!(error, "no data of the model came before the read timeout ended: x");
+                assert_eq!(scope, FaultScope::Model);
+            }
+            other => panic!("expected a host fault with no retry_after, got {other:?}"),
+        }
+        // Only the start of the text counts: a provider text that quotes it is a failed link.
+        let end = classify(Err(agent_model(ModelError::Transport(format!("x: {MODEL_SILENT}")))), None);
+        assert_eq!(scope(&end), Some(FaultScope::Host), "{end:?}");
     }
 
     #[test]

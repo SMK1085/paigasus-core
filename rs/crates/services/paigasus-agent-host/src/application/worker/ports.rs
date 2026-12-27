@@ -160,7 +160,8 @@ pub enum RunEnd {
 pub enum FaultScope {
     /// The whole worker pool: the gateway key of the host, the gateway link or a host resource.
     Host,
-    /// Only the runs of the model of the agent: a gateway 403 or 404 for that model.
+    /// Only the runs of the model of the agent: a gateway 403 or 404, a quota refusal, or a silent
+    /// model.
     Model,
 }
 
