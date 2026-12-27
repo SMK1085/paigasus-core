@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
+## [0.11.0] - 2026-12-27
+
+### Added
+
+- TLS for the gRPC port (SMA-972, #731). The new section `[grpc_tls]` has the keys `cert_path` and
+  `key_path`. With it, the gRPC port serves only TLS 1.3. Without it, the port stays plain text. IAM reads
+  the files again every 60 s, so a renewed certificate needs no restart. A certificate that IAM cannot use
+  stops the boot. **All clients must change together with this setting.** See
+  `docs/ops/RUNBOOK-chart.md` section 13.
+- The metrics `iam_grpc_tls_certificate_expiry_timestamp_seconds`, `iam_grpc_tls_reload_failures_total` and
+  `iam_grpc_tls_handshake_failures_total`. They exist only when `[grpc_tls]` is set.
+- The field `grpc_tls` in the log line `paigasus-iam listeners bound; migrating`.
+
 ## [0.10.0] - 2026-12-25
 
 ### Added
