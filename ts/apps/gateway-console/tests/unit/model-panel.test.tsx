@@ -335,7 +335,7 @@ describe('the supported API', () => {
     await chooseKey(user, 'key-3');
     expect(
       screen.getByText(
-        'Select Chat Completions for a vendor that has no Responses API (for example vLLM or Ollama). Select Responses for a model that needs it for tool calls (for example GPT-6). Agents cannot use a model that supports only Responses.',
+        'Select Chat Completions for a vendor that has no Responses API (for example vLLM or Ollama). Select Responses for a model that needs it for tool calls (for example GPT-6). Then agents and API clients of this model can use only the Responses route. An operator must turn this route on in the gateway.',
       ),
     ).toBeTruthy();
   });

@@ -311,27 +311,22 @@ async fn create_agent_with_an_openai_model_is_accepted() {
     assert_eq!(agents_of(&db, org_a()).await, 1);
 }
 
-/// SMA-996 D9: agents use Chat Completions, so a write on a model that supports only the
-/// Responses API is refused with `model-api-unsupported`.
+/// SMA-1033 D8: an agent can use a model that supports only the Responses API.
 #[tokio::test]
-async fn create_and_update_agent_with_a_responses_only_model_give_model_api_unsupported() {
+async fn create_and_update_agent_with_a_responses_only_model_are_accepted() {
     let Some((_node, _url, db)) = migrated_postgres().await else { return };
     let dir = tempfile::tempdir().unwrap();
     let app = catalog_router(&db, dir.path(), true).await;
-    let assert_unsupported = |status: StatusCode, body: &Value, what: &str| {
-        assert_eq!((status, code(body)), (StatusCode::BAD_REQUEST, "model-api-unsupported"), "{what}: {body}");
-        assert_eq!(body["error"]["metadata"], json!({ "model": "reasoner", "api_support": "responses" }), "{what}: {body}");
-    };
     let (status, body, _) = create(&app, org_a(), "responses", "reasoner").await;
-    assert_unsupported(status, &body, "create");
-    assert_eq!(agents_of(&db, org_a()).await, 0, "the refused create writes nothing");
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(agents_of(&db, org_a()).await, 1);
 
     let (status, body, id) = create(&app, org_a(), "own", "fast").await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let id = id.expect("id");
     let (status, body) = update(&app, id, 1, "own", "reasoner").await;
-    assert_unsupported(status, &body, "update");
-    assert_eq!(model_of(&db, id).await, ("fast".to_owned(), 1), "a refused update changes nothing");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(model_of(&db, id).await, ("reasoner".to_owned(), 2));
 }
 
 /// SMA-986 C13: the gateway key fixes the org of the host. An agent of another org on a catalog

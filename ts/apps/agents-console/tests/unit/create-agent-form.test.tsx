@@ -74,10 +74,7 @@ describe('CreateAgentView', () => {
   it.each([
     ['name-taken', 'An active agent of this organization has this name.'],
     ['options-changed', 'The options of the host changed. Reload the page.'],
-    [
-      'model-api-unsupported',
-      'The model supports only the Responses API. Agents need a model that supports Chat Completions. Choose another model, or ask an admin to change the supported API of this model.',
-    ],
+    ['model-api-unsupported', 'This agent host does not support models that support only the Responses API. Choose another model, or ask an admin to update the agent host.'],
     ['gateway-org-taken', 'Another organization already uses the models of this host.'],
     ['forbidden', 'You need the role Agent admin on this organization.'],
     ['unknown', 'The agent may exist. Check the list before you try again.'],
@@ -128,7 +125,7 @@ describe('CreateAgentView', () => {
     const html = view({ outcome: failure('model-api-unsupported') });
     expect(html).toMatch(new RegExp(`<select[^>]*id="${FIELD_IDS.model}"[^>]*aria-invalid="true"`));
     expect(html).toContain(`aria-describedby="${FIELD_IDS.model}-error"`);
-    expect(html).toMatch(/role="alert"[^>]*><p class="sr-only">The model supports only the Responses API\./);
+    expect(html).toMatch(/role="alert"[^>]*><p class="sr-only">This agent host does not support models that support only the Responses API\./);
     expectTypedValues(html);
   });
 

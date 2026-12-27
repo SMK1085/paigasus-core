@@ -677,10 +677,9 @@ async fn catalog_admin_over(registry: Arc<dyn AgentRegistry>, iam: StubIam, refr
     (admin, models)
 }
 
-/// SMA-996 D9 over gRPC: `CreateAgent` on a model that supports only the Responses API is
-/// `InvalidArgument` with `model-api-unsupported`, and it writes nothing.
+/// SMA-1033 D8 over gRPC: `CreateAgent` accepts a model that supports only the Responses API.
 #[tokio::test]
-async fn create_agent_with_a_responses_only_model_is_model_api_unsupported() {
+async fn create_agent_with_a_responses_only_model_is_accepted() {
     let registry = Arc::new(MemoryRegistry::default());
     let admin = catalog_admin(Arc::clone(&registry) as Arc<dyn AgentRegistry>, key_iam().granting(org(), BOTH), true).await;
     let mut client = serve_admin(Some(admin)).await;
@@ -693,13 +692,7 @@ async fn create_agent_with_a_responses_only_model_is_model_api_unsupported() {
         context: None,
         egress_domains: None,
     };
-    let status = client.create_agent(req(create, Some(TOKEN))).await.unwrap_err();
-    assert_eq!(status.code(), Code::InvalidArgument, "{status:?}");
-    let (reason_text, domain, metadata) = info(&status);
-    assert_eq!(reason_text, reason(ErrorReason::ModelApiUnsupported));
-    assert_eq!(domain, *paigasus_proto::error::AGENTS_DOMAIN);
-    assert_eq!(metadata.get("model").map(String::as_str), Some("reasoner"));
-    assert_eq!(metadata.get("api_support").map(String::as_str), Some("responses"));
+    client.create_agent(req(create, Some(TOKEN))).await.expect("the create");
     let listed = client
         .list_agents(req(
             ListAgentsRequest {
@@ -711,21 +704,22 @@ async fn create_agent_with_a_responses_only_model_is_model_api_unsupported() {
         .await
         .unwrap()
         .into_inner();
-    assert!(listed.agents.is_empty(), "the refused create wrote an agent: {:?}", listed.agents);
+    assert_eq!(listed.agents.len(), 1, "{:?}", listed.agents);
 }
 
 fn options_of(org: Uuid) -> Request<GetAgentOptionsRequest> {
     req(GetAgentOptionsRequest { org_prn: org_prn(org) }, Some(TOKEN))
 }
 
-/// The host org gets the models of the catalog that `CreateAgent` accepts: no model that supports
-/// only the Responses API and no model that is too small. Each returned model passes `CreateAgent`.
+/// The host org gets the models of the catalog that `CreateAgent` accepts: a model that supports
+/// only the Responses API too, and no model that is too small. Each returned model passes
+/// `CreateAgent`.
 #[tokio::test]
 async fn get_agent_options_gives_the_catalog_models_of_the_host_org() {
     let admin = catalog_admin(Arc::new(MemoryRegistry::default()), key_iam().granting(org(), BOTH), true).await;
     let mut client = serve_admin(Some(admin)).await;
     let options = client.get_agent_options(options_of(org())).await.unwrap().into_inner();
-    assert_eq!(options.models, ["fast", "gpt-4o", "large"]);
+    assert_eq!(options.models, ["fast", "gpt-4o", "large", "reasoner"]);
     for model in &options.models {
         let create = CreateAgentRequest {
             org_prn: org_prn(org()),
@@ -796,7 +790,11 @@ async fn get_agent_options_with_a_listed_catalog_and_no_limits_is_unavailable() 
 /// host org has models.
 #[tokio::test]
 async fn get_agent_options_with_a_fixed_model_follows_the_admission_rule() {
-    let cases: [(bool, Uuid, &[&str]); 3] = [(false, org(), &["scripted"]), (true, org(), &["fast", "gpt-4o", "large", "scripted"]), (true, other_org(), &[])];
+    let cases: [(bool, Uuid, &[&str]); 3] = [
+        (false, org(), &["scripted"]),
+        (true, org(), &["fast", "gpt-4o", "large", "reasoner", "scripted"]),
+        (true, other_org(), &[]),
+    ];
     for (refresh, target, want) in cases {
         let mut models = ModelRegistry::default();
         models.register("scripted", SharedModel::new(ScriptedModel::new(vec![])));

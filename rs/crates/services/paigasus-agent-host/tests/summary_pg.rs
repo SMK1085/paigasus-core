@@ -13,6 +13,7 @@ use paigasus_agent_host::adapters::helikon::model_registry::ModelRegistry;
 use paigasus_agent_host::adapters::helikon::runner::HelikonAgentRunner;
 use paigasus_agent_host::adapters::helikon::session::to_session_row;
 use paigasus_agent_host::adapters::helikon::summarizer::HelikonSummarizer;
+use paigasus_agent_host::adapters::iam::{AvailableModel, AvailableProvider};
 use paigasus_agent_host::adapters::persistence::memory::PgMemoryStore;
 use paigasus_agent_host::adapters::persistence::session_store::write_session;
 use paigasus_agent_host::application::worker::ports::{AgentRunner, CallCounter, RunEnd, RunLimits, RunSpec, Summarizer, SummaryEnd, SummarySpec, UserTurn};
@@ -26,9 +27,10 @@ use paigasus_agent_host_core::run::SessionRow;
 use paigasus_helikon::core::{ContentPart, SessionEvent};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait};
 use serde_json::Value;
-use support::fake_gateway::{FakeGateway, PROMPT_TOO_LONG, Recorded, Reply, TEXT_STREAM, text_sse, text_sse_without_stop, text_then_tool_use_sse, with_stop_reason, with_usage};
+use support::fake_gateway::{FakeGateway, PROMPT_TOO_LONG, RESPONSES_TEXT, Recorded, Reply, TEXT_STREAM, text_sse, text_sse_without_stop, text_then_tool_use_sse, with_stop_reason, with_usage};
 use support::inbox::migrated_postgres;
-use support::session::{Fixture, fixture, register_on};
+use support::session::{Fixture, fixture, register_listed_on, responses_model};
+use support::stub_iam::available;
 use support::wire::{Span, items, member_span, message_spans, other_members};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
@@ -49,10 +51,15 @@ struct Rig {
 }
 
 async fn rig(replies: Vec<Reply>) -> Option<Rig> {
+    rig_with(available("claude", AvailableProvider::Anthropic), replies).await
+}
+
+/// The rig with `model` as the model of the agent.
+async fn rig_with(model: AvailableModel, replies: Vec<Reply>) -> Option<Rig> {
     let (node, _url, db) = migrated_postgres().await?;
     let fx = fixture(&db).await;
     let fake = FakeGateway::start(replies).await;
-    let (models, _probe, dir) = register_on(fake.addr, 1000).await;
+    let (models, _probe, dir) = register_listed_on(vec![model], fake.addr, 1000).await;
     Some(Rig {
         db,
         fx,
@@ -402,4 +409,28 @@ async fn no_request_carries_thinking() {
             assert!(!value.contains("thinking-binding-controls"), "{value}");
         }
     }
+}
+
+/// SMA-1033: the summary call uses the same model object as a run, so it has `store: false` too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_responses_summary_has_store_false() {
+    let Some(rig) = rig_with(responses_model("claude"), vec![Reply::Sse(RESPONSES_TEXT.to_owned())]).await else {
+        eprintln!("skipping summary_pg: Docker unavailable");
+        return;
+    };
+    store(&rig, &run_of("a-user", "a-tail")).await;
+    let cut = last_sequence(&rig).await;
+
+    let (end, requests) = summarize_once(&rig, summary_spec(&rig, PromptCache::FiveMinutes, cut, RUN_MAX_TOKENS)).await;
+
+    assert_eq!(
+        end,
+        SummaryEnd::Done {
+            text: "Hello, nice to meet you!".to_owned()
+        }
+    );
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].path, "/v1/responses");
+    assert_eq!(requests[0].body["store"], false, "{}", requests[0].body);
+    assert!(requests[0].body.to_string().contains(SUMMARY_REQUEST), "{}", requests[0].body);
 }

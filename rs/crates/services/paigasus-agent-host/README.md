@@ -197,7 +197,9 @@ The `[iam]`, `[nats]` and `[timers]` sections are optional. A nested value that 
 ## Model gateway
 
 The agent host calls a model only through the gateway. It never calls a model vendor.
-It calls an `anthropic` model on `POST /v1/messages`. It calls an `openai` or `openai_compatible` model on `POST /v1/chat/completions`.
+It calls an `anthropic` model on `POST /v1/messages`.
+It calls an `openai` or `openai_compatible` model with `api_support` `responses` on `POST /v1/responses`, with `store: false`.
+It calls each other `openai` or `openai_compatible` model on `POST /v1/chat/completions`.
 An agent uses a gateway model when its `model` names a model that IAM lists for the gateway key.
 
 The models come from the IAM `ModelService`. They do not come from the configuration file. The host needs the `[gateway]` and `[iam]` sections for this.
@@ -205,7 +207,6 @@ The key `[[models]]` is no longer read. The host refuses to start when the file 
 
 The host reads the models of its gateway key once at boot. Then it reads them every 30 seconds.
 It serves the models with the provider `anthropic`, `openai` or `openai_compatible`. A model with limits out of range is not served, and the host logs a warning.
-A model that supports only the Responses API (`api_support` `responses`) is not served. The host logs one `info` line for it.
 The name `scripted` is reserved. A read that fails keeps the old list, and the host logs a warning.
 An IAM model has a name, a provider, `max_output_tokens` (range 1 to 128000) and `context_window_tokens`.
 `context_window_tokens` is at least `max_output_tokens` plus 2 and at most 2000000.
@@ -226,8 +227,17 @@ When `retry_after_ms` is more than 5 seconds, the run ends at once as a host fau
 - Streaming on.
 - A service-account API key with the `gateway_user` role on the target scope.
 - Only for agents on `anthropic` models: `[messages] enabled = true`. The `[upstream.anthropic]` section is optional. Without it, the gateway uses the defaults.
+- Only for agents on models with `api_support` `responses`: `[responses] enabled = true`. The default is `false`.
 
-The route `/v1/chat/completions` is always mounted.
+The route `/v1/chat/completions` is always mounted. With the Responses route off, the gateway answers 404, and only the runs of that model pause.
+
+**The Responses route.** The host keeps the encrypted reasoning items in its session history and sends them back to the same model.
+If the agent has memory text, the next run sends a changed history, and so does a run after an approval.
+GPT-6.2 and later then remove the reasoning from before the changed history.
+The `info` line `the provider removed input items` shows a removal. If you change the vendor model behind a model name, use a new model name.
+For a model that thinks for a long time, raise `gateway.read_timeout_ms`.
+Section 13 of `docs/ops/RUNBOOK-model-credentials.md` holds the setup steps and these rules.
+The output limits of a reasoning model include the reasoning tokens; section 13.5 of that runbook gives the rules.
 
 **OpenAI-family models.** The host sends `strict: true` for every tool. So each host tool schema obeys the strict rules: an optional argument accepts `null`, and `null` is the same as an absent argument.
 The same schemas go to `anthropic` models. The schemas of the tools `memory`, `send_message` and `schedule_follow_up` changed. After the deploy of this change, a thread on an `anthropic` model whose agent has one of these tools has one prompt-cache miss. An agent with none of these tools has the same tool bytes.
@@ -561,7 +571,7 @@ The log line `the runs of one model pause after host faults in a row` names the 
 **The boot probe.** At boot, the host sends `GET <base_url>/v1/models` with the key. Any status that is not 2xx, or a connect failure, writes one `warn` line.
 The boot does not stop, because the gateway can be down for a short time during a deploy.
 For a 404, the warning says that the route is off or missing. Agents on `anthropic` models need `[messages] enabled = true` on the gateway.
-The route `/v1/chat/completions` is always mounted. The probe does not call a model route.
+The route `/v1/chat/completions` is always mounted. Agents on `responses` models use `/v1/responses`, which needs `[responses] enabled = true`. The probe does not call a model route.
 
 ## Event ingress
 
@@ -665,7 +675,7 @@ The service does not terminate TLS. The ingress or the mesh in front of it does.
 - `models`: the models that `CreateAgent` accepts for this organization, sorted. They come from
   the IAM model list of the host organization. See the Model gateway section. A model of the
   provider `anthropic`, `openai` or `openai_compatible` is an option. A model that supports only
-  the Responses API is not an option. Another organization gets no model. A model that is too small
+  the Responses API is also an option. Another organization gets no model. A model that is too small
   for the default context policy is not an option. The default policy needs two things:
   `context_window_tokens` of at least `max_output_tokens` plus 33495, and `max_output_tokens` of at
   least 4096. The Compaction section holds the room rule. Before the host has its first model list,

@@ -61,9 +61,11 @@ use paigasus_helikon::core::{CancellationToken as ModelCancel, Model, ModelCapab
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, TransactionTrait};
 use serde_json::{Value, json};
 use support::approvals::{APPROVAL_TTL_SECS, approvals_committer};
-use support::inbox::{insert_agent, insert_inbox, migrated_postgres};
+use support::fake_gateway::{FakeGateway, RESPONSES_TEXT, Reply, encrypted_contents, input_labels, input_of, responses_call_sse};
+use support::inbox::{insert_agent, insert_inbox, insert_memory_file, migrated_postgres};
 use support::lease::{expire, insert_pending_event};
 use support::outbox::insert_channel;
+use support::session::{register_listed_on, responses_model};
 use support::{scalar_bool, scalar_i64};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -143,6 +145,8 @@ struct Rig {
     principals: Mutex<Arc<dyn PrincipalCheck>>,
     /// The store facts of the deferral gate of the next worker. `None` reads Postgres.
     facts: Mutex<Option<Arc<dyn ApprovalFactsSource>>>,
+    /// The model registry of the next worker. `None` is the scripted model.
+    models: Mutex<Option<ModelRegistry>>,
 }
 
 /// Store facts that cannot be read: a transient store error at the run start.
@@ -190,6 +194,7 @@ async fn rig() -> Option<Rig> {
         approvals_on: AtomicBool::new(true),
         principals: Mutex::new(support::permissions::active_principals()),
         facts: Mutex::new(None),
+        models: Mutex::new(None),
     })
 }
 
@@ -198,16 +203,20 @@ impl Rig {
         Arc::new(approvals_committer(&self.db, Some(APPROVAL_TTL_SECS)))
     }
 
-    /// A worker on the real adapters with the model `script` and the worker fault point `faults`.
+    /// A worker on the real adapters with the model `script` (or the registry of `models`) and the
+    /// worker fault point `faults`.
     fn worker(&self, store: Arc<PgLeaseStore>, script: Vec<Vec<ScriptedCall>>, faults: Arc<dyn FaultPoint>) -> RunWorker {
-        let mut models = ModelRegistry::default();
-        models.register(
-            MODEL,
-            SharedModel::new(RecordingModel {
-                inner: ScriptedModel::new(script),
-                requests: self.requests.clone(),
-            }),
-        );
+        let models = self.models.lock().expect("models").clone().unwrap_or_else(|| {
+            let mut models = ModelRegistry::default();
+            models.register(
+                MODEL,
+                SharedModel::new(RecordingModel {
+                    inner: ScriptedModel::new(script),
+                    requests: self.requests.clone(),
+                }),
+            );
+            models
+        });
         let models = Arc::new(models);
         let ports = WorkerPorts {
             timers: None,
@@ -1710,4 +1719,56 @@ async fn a_resume_with_no_rendered_event_re_checks_with_the_stored_user_turn() {
     assert_eq!(resumed.messages.latest_user, at_defer.messages.latest_user, "the screen reads the stored user turn");
     assert_eq!(resumed.messages.first_user, at_defer.messages.first_user);
     assert_eq!(resumed.turn, at_defer.turn, "the resume adds no user turn");
+}
+
+/// The arguments of the test tool call on the Responses route. The space after the colon makes
+/// the string differ from a serialized copy.
+const EXTERNAL_ARGUMENTS: &str = r#"{"to": "a@example.test"}"#;
+
+/// A run of a Responses model defers a call, the approval arrives, and the resumed run sends the
+/// reasoning item directly before its call. With `memory`, the run has memory text.
+async fn resumed_responses_run(memory: Option<&str>) {
+    let Some(r) = rig().await else {
+        eprintln!("skipping approvals_resume_pg: Docker unavailable");
+        return;
+    };
+    let fake = FakeGateway::start(vec![Reply::Sse(responses_call_sse(TEST_EXTERNAL_TOOL_NAME, EXTERNAL_ARGUMENTS)), Reply::Sse(RESPONSES_TEXT.to_owned())]).await;
+    let (models, _probe, _dir) = register_listed_on(vec![responses_model(MODEL)], fake.addr, 1000).await;
+    *r.models.lock().expect("models") = Some(models);
+    if let Some(memory) = memory {
+        let principal = r.uuid("SELECT principal_id AS v FROM inbox WHERE id = '$INBOX'").await;
+        insert_memory_file(&r.db, r.org, r.agent, principal, "/instructions.md", memory).await;
+    }
+
+    let thread = r.defer(Vec::new()).await;
+    let deferral = r.deferral_of("call_01").await;
+    r.approve_with_event(thread, &deferral).await;
+    assert_eq!(r.serve(Vec::new()).await, LeaseEnd::Released);
+
+    let completed = r.n("SELECT count(*) AS n FROM run WHERE inbox_id = '$INBOX' AND status = 'completed'").await;
+    assert_eq!(completed, 1, "the resumed run completed");
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 2, "the deferred run and the resumed run");
+    let first_has_memory = requests[0].body.to_string().contains("<memory-");
+    assert_eq!(first_has_memory, memory.is_some(), "the memory text of the deferred run: {}", requests[0].body);
+    let resumed = input_of(&requests[1]);
+    let labels = input_labels(resumed);
+    let at = labels
+        .iter()
+        .position(|label| label == "reasoning:rs_1")
+        .unwrap_or_else(|| panic!("no reasoning item: {}", requests[1].body));
+    assert_eq!(labels[at..at + 3], ["reasoning:rs_1", "call:call_01", "output:call_01"], "{}", requests[1].body);
+    assert_eq!(encrypted_contents(resumed), ["enc-1"], "{}", requests[1].body);
+    assert_eq!(resumed[at + 1]["arguments"], EXTERNAL_ARGUMENTS, "{}", requests[1].body);
+    assert_eq!(resumed[at + 2]["output"], "ran", "the approved call ran: {}", requests[1].body);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resumed_run_sends_the_reasoning_with_its_call() {
+    resumed_responses_run(None).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resumed_run_with_memory_text_sends_the_reasoning_with_its_call() {
+    resumed_responses_run(Some("Answer in English.")).await;
 }
