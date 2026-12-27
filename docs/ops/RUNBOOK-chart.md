@@ -1234,7 +1234,7 @@ To put new files into this Secret later, do not use this command. See "Renew by 
 
 `caBundle` names one ConfigMap or one Secret, and one key in it (default `ca.crt`). The chart mounts
 only this key, at `/etc/paigasus/iam-grpc-ca/<key>`, in every console pod and in the agent-host pod.
-The CA **replaces** the system roots for the connection to IAM, and it applies to no other connection.
+The CA **replaces** the default roots for the connection to IAM, and it applies to no other connection.
 
 - **A separate ConfigMap (recommended).** You own it, so you can change the CA in a safe order (see
   "Change the CA" below).
@@ -1248,7 +1248,7 @@ The CA **replaces** the system roots for the connection to IAM, and it applies t
   cert-manager replaces `ca.crt` together with the certificate. After a change of the CA, IAM serves
   the new certificate, and the running clients trust only the old CA. Every IAM call then fails until
   the clients restart.
-- **No `caBundle`.** The consoles then trust the system roots and `oidc.caBundle` (§ 7). When one
+- **No `caBundle`.** The consoles then trust the default roots of Node.js and `oidc.caBundle` (§ 7). When one
   private CA signs for the IdP and for IAM, the consoles need no `caBundle` here. The agent host does
   not read `oidc.caBundle`. It needs a `ca_cert_path`, so with an agent host set `caBundle` too.
 

@@ -284,7 +284,7 @@ gets its own setting **[Sven, by no objection]**.
   with an `http:` address. The SDK reads no file: its surface test forbids that.
 - The CA **replaces** the default trust for the IAM connection, and it applies to no other
   connection. The gateway and the agent host pin their `ca_cert_path` in the same way.
-- With no variable, a console trusts the system roots and `NODE_EXTRA_CA_CERTS`, as today. So an
+- With no variable, a console trusts the default roots of Node.js and `NODE_EXTRA_CA_CERTS`, as today. So an
   operator who uses one private CA for the IdP and for IAM needs only `oidc.caBundle` for the
   consoles.
 

@@ -1028,13 +1028,14 @@ tests:
             exp_annotations: { summary: "IAM cannot reload its gRPC certificate", description: "A reload of the IAM gRPC certificate kept the old certificate again and again for 15 minutes on iam/a:8080. New connections get the old certificate until it expires. The error log line names the file and the cause. See RUNBOOK-observability section 4, IamGrpcCertificateReloadFailing." }
 
   # SMA-972: IamGrpcCertificateExpiringSoon. `time()` is the eval time from 0, so the gauge value is
-  # the time left at 0m. `a` has 23 h left and fires after the 5m hold. `b` has 25 h left.
+  # the time left at 0m. `a` has 23 h left and fires after the 5m hold. `b` has 25 h left, so it
+  # goes below 24 h at 61m and fires at 66m. Without `- time()` in the rule, `b` never fires.
   - interval: 1m
     input_series:
       - series: 'iam_grpc_tls_certificate_expiry_timestamp_seconds{job="iam", instance="a:8080"}'
-        values: '82800x30'
+        values: '82800x66'
       - series: 'iam_grpc_tls_certificate_expiry_timestamp_seconds{job="iam", instance="b:8080"}'
-        values: '90000x30'
+        values: '90000x66'
     alert_rule_test:
       - eval_time: 4m
         alertname: IamGrpcCertificateExpiringSoon
@@ -1049,3 +1050,15 @@ tests:
         exp_alerts:
           - exp_labels: { severity: warning, job: iam, instance: "a:8080" }
             exp_annotations: { summary: "IAM gRPC certificate expires in less than 24 hours", description: "The certificate that iam/a:8080 gives to new gRPC connections expires in less than 24 hours. After that, every client refuses it. See RUNBOOK-observability section 4, IamGrpcCertificateExpiringSoon." }
+      - eval_time: 65m
+        alertname: IamGrpcCertificateExpiringSoon
+        exp_alerts:
+          - exp_labels: { severity: warning, job: iam, instance: "a:8080" }
+            exp_annotations: { summary: "IAM gRPC certificate expires in less than 24 hours", description: "The certificate that iam/a:8080 gives to new gRPC connections expires in less than 24 hours. After that, every client refuses it. See RUNBOOK-observability section 4, IamGrpcCertificateExpiringSoon." }
+      - eval_time: 66m
+        alertname: IamGrpcCertificateExpiringSoon
+        exp_alerts:
+          - exp_labels: { severity: warning, job: iam, instance: "a:8080" }
+            exp_annotations: { summary: "IAM gRPC certificate expires in less than 24 hours", description: "The certificate that iam/a:8080 gives to new gRPC connections expires in less than 24 hours. After that, every client refuses it. See RUNBOOK-observability section 4, IamGrpcCertificateExpiringSoon." }
+          - exp_labels: { severity: warning, job: iam, instance: "b:8080" }
+            exp_annotations: { summary: "IAM gRPC certificate expires in less than 24 hours", description: "The certificate that iam/b:8080 gives to new gRPC connections expires in less than 24 hours. After that, every client refuses it. See RUNBOOK-observability section 4, IamGrpcCertificateExpiringSoon." }

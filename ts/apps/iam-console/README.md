@@ -53,7 +53,7 @@ The image reads these variables at the first request. A parse failure stops ever
 Set it when IAM serves gRPC over TLS with a certificate of a private CA. The value is an absolute path to a PEM file with one or more certificates. The console gives TLS the certificates only, not the comments of the file.
 
 - The CA **replaces** the default trust for the IAM connection. It applies to no other connection.
-- With no variable, the console trusts the system roots and `NODE_EXTRA_CA_CERTS`.
+- With no variable, the console trusts the default roots of Node.js and `NODE_EXTRA_CA_CERTS`.
 - Use it only with an `https:` value of `PAIGASUS_IAM_GRPC_URL`. With an `http:` value, the config parse succeeds, but each IAM call fails.
 - The empty value is not permitted. To trust the default roots, do not set the variable.
 - The console reads the file at the config parse and keeps the certificates. Restart the console after a change of the CA.
