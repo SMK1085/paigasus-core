@@ -13,9 +13,7 @@ use uuid::Uuid;
 pub enum CatalogVerdict {
     /// Served; `None` while a refresh has published the name before its limits.
     Served(Option<ModelLimits>),
-    /// IAM lists the model, but it supports only the Responses API (D9).
-    ApiUnsupported,
-    /// Not served, and no named reason.
+    /// Not served.
     Unknown,
 }
 

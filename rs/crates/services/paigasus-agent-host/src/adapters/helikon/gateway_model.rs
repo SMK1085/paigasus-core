@@ -2,8 +2,10 @@
 
 //! The gateway model adapter (SMA-851): the Helikon providers behind the model registry. An
 //! `anthropic` model calls the `/v1/messages` route of the AI Gateway (the Anthropic provider).
-//! An `openai` or `openai_compatible` model calls the `/v1/chat/completions` route (the OpenAI
-//! provider, SMA-996). Each call uses the key of the agent host.
+//! An `openai` or `openai_compatible` model uses the OpenAI provider (SMA-996). A model that
+//! supports only the Responses API calls the `/v1/responses` route, with `store: false`
+//! (SMA-1033). Each other model of these two providers calls the `/v1/chat/completions` route.
+//! Each call uses the key of the agent host.
 //!
 //! The key is never in a log line, a `Debug` output, a serialized value or an error text. An
 //! error names the path of a file, never the content of it.
@@ -25,6 +27,7 @@ use crate::adapters::iam::{AvailableModel, AvailableProvider};
 use crate::config::{GatewayConfig, IN_RUN_ATTEMPTS};
 use paigasus_agent_host_core::context::ModelLimits;
 use paigasus_agent_host_core::json::canonical_json;
+use paigasus_iam_core::model_registry::ApiSupport;
 
 /// The longest `retry-after` that a run waits for. A longer value ends the run with a host fault.
 pub const IN_RUN_RETRY_AFTER_MAX: Duration = Duration::from_secs(5);
@@ -251,16 +254,19 @@ impl<M: Model> Model for CanonicalRequest<M> {
     }
 }
 
-/// The base URL of the OpenAI provider. The provider adds `/chat/completions`, so this adds the
-/// `/v1` of the gateway route once.
-pub(crate) fn chat_base_url(base_url: &str) -> String {
+/// The base URL of the OpenAI provider. The provider adds `/chat/completions` or `/responses`,
+/// so this adds the `/v1` of the gateway route once.
+pub(crate) fn openai_base_url(base_url: &str) -> String {
     format!("{}/v1", base_url.trim_end_matches('/'))
 }
 
 /// The capabilities of an OpenAI-family model. The provider of the registry decides them. The
 /// name table of the provider crate does not apply, because `model` holds the org model name.
-fn openai_capabilities(provider: AvailableProvider) -> ModelCapabilities {
+/// `responses` adds `reasoning`. The host stores no response at the vendor, so
+/// `server_managed_state` stays off.
+fn openai_capabilities(provider: AvailableProvider, responses: bool) -> ModelCapabilities {
     let base = ModelCapabilities::empty().with_streaming().with_tools();
+    let base = if responses { base.with_reasoning() } else { base };
     match provider {
         AvailableProvider::OpenAi => base.with_parallel_tool_calls(),
         // `build_model` does not call this for `anthropic`.
@@ -268,8 +274,9 @@ fn openai_capabilities(provider: AvailableProvider) -> ModelCapabilities {
     }
 }
 
-/// The request field of the output token limit. OpenAI reasoning models refuse `max_tokens`.
-/// Many compatible servers know only `max_tokens`.
+/// The request field of the output token limit on Chat Completions. OpenAI reasoning models
+/// refuse `max_tokens`. Many compatible servers know only `max_tokens`. The Responses route does
+/// not use this value: the provider sends `max_output_tokens` there.
 fn output_limit_field(provider: AvailableProvider) -> OutputLimitField {
     match provider {
         AvailableProvider::OpenAi => OutputLimitField::MaxCompletionTokens,
@@ -306,8 +313,10 @@ fn build_model(model: &AvailableModel, gateway: &GatewayConfig, key: &GatewayKey
             Ok(wrapped(built))
         }
         provider @ (AvailableProvider::OpenAi | AvailableProvider::OpenAiCompatible) => {
+            // Only a model with no Chat Completions support uses the Responses API.
+            let responses = model.api_support == Some(ApiSupport::Responses);
             // Never format this builder: it holds the key.
-            let builder = OpenAiModel::chat(name);
+            let builder = if responses { OpenAiModel::responses(name).store(false) } else { OpenAiModel::chat(name) };
             // `Model::provider` and the `gen_ai.provider.name` of a trace give the IAM provider.
             // The builder default is `openai`.
             let builder = match provider {
@@ -315,7 +324,7 @@ fn build_model(model: &AvailableModel, gateway: &GatewayConfig, key: &GatewayKey
                 _ => builder,
             };
             let built = builder
-                .base_url(chat_base_url(&gateway.base_url))
+                .base_url(openai_base_url(&gateway.base_url))
                 .api_key(key.as_str())
                 // The provider reads `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID` of the host process.
                 // Those values must not reach the gateway, and a bad value makes it panic. An
@@ -323,7 +332,7 @@ fn build_model(model: &AvailableModel, gateway: &GatewayConfig, key: &GatewayKey
                 .organization("")
                 .project("")
                 .http_client(client.clone())
-                .with_capabilities(openai_capabilities(provider))
+                .with_capabilities(openai_capabilities(provider, responses))
                 .output_limit_field(output_limit_field(provider))
                 .build()
                 .map_err(|source| GatewayModelError::OpenAiModel { name: name.to_owned(), source })?;
@@ -419,7 +428,7 @@ impl GatewayProbe {
                     }
                     404 => {
                         tracing::warn!(
-                            "the gateway probe failed: the route is off or missing; agents on anthropic models need [messages] enabled = true on the gateway; agents on openai and openai_compatible models use /v1/chat/completions, which is always mounted"
+                            "the gateway probe failed: the route is off or missing; agents on anthropic models need [messages] enabled = true on the gateway; agents on openai and openai_compatible models use /v1/chat/completions, which is always mounted, or /v1/responses, which needs [responses] enabled = true"
                         );
                         ProbeOutcome::RouteMissing
                     }
@@ -446,7 +455,6 @@ mod tests {
     use axum::http::{HeaderMap, StatusCode};
     use axum::routing::get;
     use futures::stream;
-    use paigasus_iam_core::model_registry::ApiSupport;
 
     use super::*;
 
@@ -552,18 +560,29 @@ mod tests {
         }
     }
 
+    /// An OpenAI-family model that supports only the Responses API.
+    fn responses_model(name: &str, provider: AvailableProvider) -> AvailableModel {
+        AvailableModel {
+            api_support: Some(ApiSupport::Responses),
+            ..listed_as(name, provider, 800)
+        }
+    }
+
     #[test]
-    fn the_chat_base_url_adds_v1_once() {
-        assert_eq!(chat_base_url("https://gw.example"), "https://gw.example/v1");
-        assert_eq!(chat_base_url("https://gw.example/"), "https://gw.example/v1");
-        assert_eq!(chat_base_url("https://gw.example/ai/"), "https://gw.example/ai/v1");
+    fn the_openai_base_url_adds_v1_once() {
+        assert_eq!(openai_base_url("https://gw.example"), "https://gw.example/v1");
+        assert_eq!(openai_base_url("https://gw.example/"), "https://gw.example/v1");
+        assert_eq!(openai_base_url("https://gw.example/ai/"), "https://gw.example/ai/v1");
     }
 
     #[test]
     fn the_openai_capabilities_follow_the_provider() {
         let compatible = ModelCapabilities::empty().with_streaming().with_tools();
-        assert_eq!(openai_capabilities(AvailableProvider::OpenAi), compatible.with_parallel_tool_calls());
-        assert_eq!(openai_capabilities(AvailableProvider::OpenAiCompatible), compatible);
+        for (provider, chat) in [(AvailableProvider::OpenAi, compatible.with_parallel_tool_calls()), (AvailableProvider::OpenAiCompatible, compatible)] {
+            assert_eq!(openai_capabilities(provider, false), chat, "{provider:?}");
+            assert_eq!(openai_capabilities(provider, true), chat.with_reasoning(), "{provider:?}");
+            assert!(!openai_capabilities(provider, true).server_managed_state, "{provider:?}");
+        }
     }
 
     #[test]
@@ -578,9 +597,11 @@ mod tests {
                 listed_as("a", AvailableProvider::Anthropic, 16000),
                 listed_as("gpt-6-luna", AvailableProvider::OpenAi, 800),
                 listed_as("local", AvailableProvider::OpenAiCompatible, 900),
+                responses_model("o-resp", AvailableProvider::OpenAi),
+                responses_model("local-resp", AvailableProvider::OpenAiCompatible),
             ],
         );
-        assert_eq!(models.len(), 3);
+        assert_eq!(models.len(), 5);
         assert!(!models.contains_key("c"));
         let both = |max_output_tokens| ModelLimits {
             max_output_tokens,
@@ -590,14 +611,22 @@ mod tests {
         assert_eq!(models["gpt-6-luna"].1, both(800));
         assert_eq!(models["local"].1, both(900));
         // The literal names: an `openai_compatible` model reports its own provider, not `openai`.
-        for (name, provider) in [("a", "anthropic"), ("gpt-6-luna", "openai"), ("local", "openai_compatible")] {
+        for (name, provider) in [
+            ("a", "anthropic"),
+            ("gpt-6-luna", "openai"),
+            ("local", "openai_compatible"),
+            ("o-resp", "openai"),
+            ("local-resp", "openai_compatible"),
+        ] {
             assert_eq!(models[name].0.provider(), provider, "{name}");
             assert_eq!(models[name].0.model(), name);
         }
         let anthropic = AnthropicModel::messages("a").api_key(KEY).native_tool_types(false).build().unwrap();
         assert_eq!(models["a"].0.capabilities(), anthropic.capabilities());
-        assert_eq!(models["gpt-6-luna"].0.capabilities(), openai_capabilities(AvailableProvider::OpenAi));
-        assert_eq!(models["local"].0.capabilities(), openai_capabilities(AvailableProvider::OpenAiCompatible));
+        assert_eq!(models["gpt-6-luna"].0.capabilities(), openai_capabilities(AvailableProvider::OpenAi, false));
+        assert_eq!(models["local"].0.capabilities(), openai_capabilities(AvailableProvider::OpenAiCompatible, false));
+        assert_eq!(models["o-resp"].0.capabilities(), openai_capabilities(AvailableProvider::OpenAi, true));
+        assert_eq!(models["local-resp"].0.capabilities(), openai_capabilities(AvailableProvider::OpenAiCompatible, true));
     }
 
     /// The path, the headers and the JSON body of one request.
@@ -619,28 +648,45 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn build_snapshot_sends_an_openai_model_to_the_chat_route_of_the_gateway() {
+    async fn build_snapshot_sends_a_model_to_the_route_of_its_api_support() {
         let dir = tempfile::tempdir().unwrap();
         let key = write(&dir, "k", KEY.as_bytes());
         let (url, requests) = fake_any().await;
         // A trailing slash on the configured URL does not give `//v1`.
         let config = gateway(&format!("{url}/"), &key, None);
-        for (name, provider, field, absent) in [
+        for (name, provider, chat_field, chat_absent) in [
             ("gpt", AvailableProvider::OpenAi, "max_completion_tokens", "max_tokens"),
             ("local", AvailableProvider::OpenAiCompatible, "max_tokens", "max_completion_tokens"),
         ] {
-            let models = snapshot(&config, &[listed_as(name, provider, 800)]);
-            let mut request = request_with_args(["a", "b", "c"]);
-            request.model_settings.max_output_tokens = Some(64);
-            if let Ok(mut answer) = models[name].0.invoke(request, CancellationToken::new()).await {
-                while answer.next().await.is_some() {}
+            for api_support in [Some(ApiSupport::Responses), Some(ApiSupport::Both), Some(ApiSupport::ChatCompletions), None] {
+                let case = format!("{name} {api_support:?}");
+                let model = AvailableModel {
+                    api_support,
+                    ..listed_as(name, provider, 800)
+                };
+                let models = snapshot(&config, &[model]);
+                let mut request = request_with_args(["a", "b", "c"]);
+                request.model_settings.max_output_tokens = Some(64);
+                if let Ok(mut answer) = models[name].0.invoke(request, CancellationToken::new()).await {
+                    while answer.next().await.is_some() {}
+                }
+                let (path, headers, body) = requests.lock().unwrap().pop().expect("one request");
+                assert_eq!(headers["authorization"], format!("Bearer {KEY}").as_str(), "{case}");
+                assert_eq!(body["model"], name, "{case}");
+                if api_support == Some(ApiSupport::Responses) {
+                    assert_eq!(path, "/v1/responses", "{case}");
+                    assert_eq!(body["store"], false, "{case}: {body}");
+                    assert_eq!(body["include"], serde_json::json!(["reasoning.encrypted_content"]), "{case}: {body}");
+                    assert_eq!(body["max_output_tokens"], 64, "{case}: {body}");
+                    assert!(!headers.contains_key("openai-organization"), "{case}: {headers:?}");
+                    assert!(!headers.contains_key("openai-project"), "{case}: {headers:?}");
+                } else {
+                    assert_eq!(path, "/v1/chat/completions", "{case}");
+                    assert!(body.get("store").is_none(), "{case}: {body}");
+                    assert_eq!(body[chat_field], 64, "{case}: {body}");
+                    assert!(body.get(chat_absent).is_none(), "{case}: {body}");
+                }
             }
-            let (path, headers, body) = requests.lock().unwrap().pop().expect("one request");
-            assert_eq!(path, "/v1/chat/completions", "{name}");
-            assert_eq!(headers["authorization"], format!("Bearer {KEY}").as_str(), "{name}");
-            assert_eq!(body["model"], name);
-            assert_eq!(body[field], 64, "{name}: {body}");
-            assert!(body.get(absent).is_none(), "{name}: {body}");
         }
     }
 
@@ -665,13 +711,16 @@ mod tests {
                 std::env::set_var("OPENAI_ORG_ID", value);
                 std::env::set_var("OPENAI_PROJECT_ID", value);
             }
-            let models = snapshot(&config, &[listed_as("gpt", AvailableProvider::OpenAi, 800)]);
-            if let Ok(mut answer) = models["gpt"].0.invoke(request_with_args(["a", "b", "c"]), CancellationToken::new()).await {
-                while answer.next().await.is_some() {}
+            for model in [listed_as("gpt", AvailableProvider::OpenAi, 800), responses_model("gpt", AvailableProvider::OpenAi)] {
+                let api_support = model.api_support;
+                let models = snapshot(&config, &[model]);
+                if let Ok(mut answer) = models["gpt"].0.invoke(request_with_args(["a", "b", "c"]), CancellationToken::new()).await {
+                    while answer.next().await.is_some() {}
+                }
+                let (_, headers, _) = requests.lock().unwrap().pop().expect("one request");
+                assert!(!headers.contains_key("openai-organization"), "{value:?} {api_support:?}: {headers:?}");
+                assert!(!headers.contains_key("openai-project"), "{value:?} {api_support:?}: {headers:?}");
             }
-            let (_, headers, _) = requests.lock().unwrap().pop().expect("one request");
-            assert!(!headers.contains_key("openai-organization"), "{value:?}: {headers:?}");
-            assert!(!headers.contains_key("openai-project"), "{value:?}: {headers:?}");
         }
     }
 
@@ -1024,7 +1073,7 @@ mod tests {
         let text = logs.text();
         assert!(
             text.contains(
-                "the gateway probe failed: the route is off or missing; agents on anthropic models need [messages] enabled = true on the gateway; agents on openai and openai_compatible models use /v1/chat/completions, which is always mounted"
+                "the gateway probe failed: the route is off or missing; agents on anthropic models need [messages] enabled = true on the gateway; agents on openai and openai_compatible models use /v1/chat/completions, which is always mounted, or /v1/responses, which needs [responses] enabled = true"
             ),
             "{text}"
         );

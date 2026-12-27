@@ -1392,8 +1392,8 @@ class ErrorReason(betterproto2.Enum):
     MODEL_API_UNSUPPORTED = 939
     """
     "model-api-unsupported" — the model does not support the OpenAI API of this call. Emitted by the
-    gateway and the agent host. HTTP 400, gRPC INVALID_ARGUMENT. Metadata: model, api_support. Only
-    the agent host sends the metadata. The gateway's envelope has no metadata. Not retryable.
+    gateway. HTTP 400, gRPC INVALID_ARGUMENT. The gateway's envelope has no metadata. An agent host
+    before SMA-1033 also emitted it, with the metadata model and api_support. Not retryable.
     """
 
     @classmethod

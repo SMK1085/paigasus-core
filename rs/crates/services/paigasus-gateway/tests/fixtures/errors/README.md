@@ -10,6 +10,7 @@ They let the agent host test against the bodies that the gateway sends.
 - `<case>.anthropic.json`: `anthropic_error::render(err, None)`.
 - `chat_terminal.sse`: `TERMINAL_SSE_ERROR` of the chat completions route.
 - `messages_terminal.sse`: `MESSAGES_TERMINAL_SSE_ERROR` of the Messages route.
+- `responses_terminal.sse`: `RESPONSES_TERMINAL_SSE_ERROR` of the Responses route.
 - `route_off.anthropic.json`: the 404 of `/v1/messages` when `[messages]` is not enabled. It has no
   OpenAI twin, because the chat completions route is always mounted.
 

@@ -381,8 +381,8 @@ sampler started but no read has succeeded yet: read the pod log after the line
 
 The gauge counts only inboxes of active agents with a model that the host serves. The host serves the
 `anthropic`, `openai` and `openai_compatible` models that IAM lists for its gateway key, to the agents
-of the organization of that key. It does not serve a model that supports only the Responses API. It
-logs `the model supports only the Responses API; agents cannot use it` for such a model.
+of the organization of that key. A model with `api_support` `responses` is served on the
+`/v1/responses` route of the gateway. The gateway needs `[responses] enabled = true` for it.
 If an agent has a model that the host does not serve, its events wait with no worker. The sampler does
 not count these events, so this alert does not fire for them. The first SQL query below has no model
 filter, so it shows these events too. Compare the model of each agent with the served names. The last
@@ -418,8 +418,7 @@ FROM inbox_lease WHERE inbox_id = '<inbox id>';
 3. If the pool is too small, add pods, or raise the claim and worker settings.
 4. If the events belong to an agent with a model that the host does not serve, make or enable the
    model in IAM (`ModelService`) for the organization of the gateway key. Use the provider
-   `anthropic`, `openai` or `openai_compatible`. If the model has `api_support` `responses`, set it
-   to `chat_completions` or `both`, or move the agent to another model. The host reads the models
+   `anthropic`, `openai` or `openai_compatible`. The host reads the models
    every 30 seconds, so no restart is necessary. A model with limits out of range is not served, and
    the host logs a warning. See `docs/ops/RUNBOOK-model-credentials.md`, section "Agents on
    OpenAI-family models". Archive the agent only to dispose of it on purpose: archiving does not process
@@ -490,6 +489,8 @@ that are over every 15 s, also while every worker task is inside a long run.
 
 - The gateway answers 403 for the model. For example, the key of the host has no grant for it.
 - The gateway answers 404 for the model. For example, an administrator removed or renamed it.
+- The model has `api_support` `responses`, and the Responses route of the gateway is off. The
+  gateway then answers 404.
 - A call for the model gets 429 `insufficient_quota` or `billing_error`. The token budget of the
   organization is used up, or the account of the vendor has no credit. With a used-up gateway budget,
   the models pause one at a time.
@@ -507,6 +508,9 @@ The log line `the runs of one model pause after host faults in a row` names the 
 
 1. Read the model name in the log line.
 2. In IAM, check that the model exists and that the organization of the gateway key can use it.
+   For a `responses` model, check that the gateway has `[responses] enabled = true`. See
+   `docs/ops/RUNBOOK-model-credentials.md`, section 13. That section also describes the read
+   timeout and the reasoning items of these models.
 3. Correct the model, the grant, the budget or the vendor account. The next probe run then succeeds, and the pause ends.
 4. If you cannot correct the model, change the model of each agent that uses it.
 
@@ -1851,6 +1855,20 @@ The first permit lets the call run when a person is present. Without the second 
 unattended `Bash` call needs an approval (Defer). Add the second permit only if you accept a
 `Bash` call with no person to approve it. See `docs/tool-policies/tenant-guide.md` for the rules
 of the policy language.
+
+The built-in guards of Helikon also check each `Bash` command before the policy. They match these
+commands:
+
+- Privilege escalation: `sudo`, `doas`, `su`, `pkexec` or `run0`.
+- A destructive delete: a recursive force-remove of `/` or of the home directory.
+- A write to a protected system path: `/`, `/etc`, `/usr`, `/bin`, `/sbin`, `/sys`, `/boot` or
+  `/dev`. Safe devices, for example `/dev/null`, are not protected.
+- A write to a protected repository or secret path: `.git`, `.ssh`, `.env` or `.env.*`.
+
+For `Bash`, a write is a redirect, `tee` or `dd`. The guards read a command that a redirect, an
+assignment or a substitution hides, for example `X=$(date +%s) sudo id`. They do not read every form
+of a command, so they are not a sandbox. The host has no approval handler for a guard, so the call
+is denied. A few harmless lines are denied too, for example `echo x >!/etc/passwd`.
 
 ### Credential guidance and key rotation
 

@@ -138,7 +138,6 @@ mod tests {
             AdminError::InvalidMemoryFile(FileRule::ContentNul),
             AdminError::MemoryLimit(MemoryLimit::StoreFiles),
             AdminError::TimerNotActive,
-            AdminError::ModelApiUnsupported { model: "m".to_owned() },
         ]
     }
 
@@ -195,7 +194,6 @@ mod tests {
             Code::InvalidArgument,
             Code::FailedPrecondition,
             Code::FailedPrecondition,
-            Code::InvalidArgument,
         ];
         let errors = all_errors();
         assert_eq!(errors.len(), expected.len());

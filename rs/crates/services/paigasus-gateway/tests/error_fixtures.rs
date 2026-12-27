@@ -10,6 +10,7 @@ use paigasus_gateway::adapters::http::anthropic_error;
 use paigasus_gateway::adapters::http::chat::TERMINAL_SSE_ERROR;
 use paigasus_gateway::adapters::http::error::{GatewayError, ModelLabel};
 use paigasus_gateway::adapters::http::messages::MESSAGES_TERMINAL_SSE_ERROR;
+use paigasus_gateway::adapters::http::responses::RESPONSES_TERMINAL_SSE_ERROR;
 use paigasus_gateway::domain::limits::BudgetPeriod;
 use paigasus_iam_core::model_registry::ApiSupport;
 
@@ -73,6 +74,7 @@ async fn the_error_fixtures_match_the_renderer() {
     }
     compare("chat_terminal.sse", TERMINAL_SSE_ERROR.as_bytes(), &mut mismatches);
     compare("messages_terminal.sse", MESSAGES_TERMINAL_SSE_ERROR.as_bytes(), &mut mismatches);
+    compare("responses_terminal.sse", RESPONSES_TERMINAL_SSE_ERROR.as_bytes(), &mut mismatches);
 
     // `[messages] enabled = false`: the 404 of `/v1/messages`. The chat route is always mounted.
     let response = anthropic_error::not_found().await;

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! A fake AI Gateway for the tests of the gateway model (SMA-851). It answers `POST /v1/messages`
-//! with scripted replies and `GET /v1/models` with the models fixture. The SSE fixtures are the
-//! files of the gateway tests (SMA-750 D21: one provenance rule).
+//! with scripted replies and `GET /v1/models` with the models fixture. The Anthropic SSE fixtures
+//! are the files of the gateway tests (SMA-750 D21: one provenance rule). `POST /v1/responses`
+//! also refuses a request whose input a real vendor would refuse (SMA-1033).
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -29,8 +31,17 @@ pub const PARALLEL_TOOL_USE: &str = include_str!("../../../paigasus-gateway/test
 pub const PROMPT_TOO_LONG: &str = include_str!("../../../paigasus-gateway/tests/fixtures/anthropic/prompt_too_long.body.json");
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 const MODELS_BODY: &str = include_str!("../../../paigasus-gateway/tests/fixtures/anthropic/models.body.json");
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub const RESPONSES_TOOL_CALL_1: &str = include_str!("../fixtures/openai/responses_tool_call_1.sse");
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub const RESPONSES_TOOL_CALL_2: &str = include_str!("../fixtures/openai/responses_tool_call_2.sse");
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub const RESPONSES_TEXT: &str = include_str!("../fixtures/openai/responses_text.sse");
+/// The `arguments` string of the call in `RESPONSES_TOOL_CALL_1` and `_2`, byte for byte.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub const RESPONSES_ARGUMENTS: &str = r#"{"command": "view", "path": "/memories", "view_range": null, "file_text": null, "old_str": null, "new_str": null, "insert_line": null, "insert_text": null, "old_path": null, "new_path": null}"#;
 
-/// One answer of `POST /v1/messages` or `POST /v1/chat/completions`.
+/// One answer of `POST /v1/messages`, `POST /v1/chat/completions` or `POST /v1/responses`.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 #[derive(Clone)]
 pub enum Reply {
@@ -42,6 +53,8 @@ pub enum Reply {
     },
     /// Send the first frame of the SSE text, then keep the connection open with no more bytes.
     Stall(String),
+    /// Send all of the SSE text, then keep the connection open with no more bytes.
+    StallAfter(String),
     /// Send `count` ping frames, `gap` apart, after `message_start`, then the rest.
     Pings {
         sse: String,
@@ -61,7 +74,7 @@ pub enum ModelsReply {
     Redirect { location: String },
 }
 
-/// One request of `POST /v1/messages` or `POST /v1/chat/completions`.
+/// One request of `POST /v1/messages`, `POST /v1/chat/completions` or `POST /v1/responses`.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 #[derive(Clone)]
 pub struct Recorded {
@@ -89,8 +102,9 @@ pub struct FakeGateway {
 
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 impl FakeGateway {
-    /// `POST /v1/messages` and `POST /v1/chat/completions` answer the replies in order and repeat the
-    /// last one.
+    /// `POST /v1/messages`, `POST /v1/chat/completions` and `POST /v1/responses` answer the replies
+    /// in order and repeat the last one. `POST /v1/responses` answers 400 in place of the reply when
+    /// [`responses_fault`] finds a fault.
     /// `GET /v1/models` records its headers and answers 200 with `models.body.json`.
     pub async fn start(replies: Vec<Reply>) -> FakeGateway {
         Self::start_with_models(replies, ModelsReply::Ok).await
@@ -118,6 +132,7 @@ impl FakeGateway {
         let app = Router::new()
             .route("/v1/messages", post(messages))
             .route("/v1/chat/completions", post(messages))
+            .route("/v1/responses", post(messages))
             .route("/v1/models", get(models_route))
             .route("/v1/agent-tool-calls/screen", get(screen_health))
             .with_state(inner.clone());
@@ -152,6 +167,7 @@ fn split_first_frame(sse: &str) -> (String, String) {
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 async fn messages(State(state): State<Arc<Inner>>, OriginalUri(uri): OriginalUri, headers: HeaderMap, body: Bytes) -> Response {
     let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let fault = uri.path().ends_with("/v1/responses").then(|| responses_fault(&parsed)).flatten();
     let index = {
         let mut requests = state.requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         requests.push(Recorded {
@@ -162,6 +178,14 @@ async fn messages(State(state): State<Arc<Inner>>, OriginalUri(uri): OriginalUri
         });
         requests.len() - 1
     };
+    if let Some(fault) = fault {
+        let body = json!({"error": {"message": format!("the fake gateway: {fault}"), "type": "invalid_request_error", "param": null, "code": null}});
+        return Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("response");
+    }
     match state.replies[index.min(state.replies.len() - 1)].clone() {
         Reply::Sse(text) => sse_response(Body::from(text)),
         Reply::Error { status, body, retry_after } => {
@@ -174,6 +198,10 @@ async fn messages(State(state): State<Arc<Inner>>, OriginalUri(uri): OriginalUri
         Reply::Stall(text) => {
             let (first, _) = split_first_frame(&text);
             let stream = stream::once(async move { Ok::<_, Infallible>(Bytes::from(first)) }).chain(stream::pending());
+            sse_response(Body::from_stream(stream))
+        }
+        Reply::StallAfter(text) => {
+            let stream = stream::once(async move { Ok::<_, Infallible>(Bytes::from(text)) }).chain(stream::pending());
             sse_response(Body::from_stream(stream))
         }
         Reply::Pings { sse, gap, count } => {
@@ -375,4 +403,99 @@ pub fn text_then_tool_use_sse(text: &str, id: &str, name: &str, input: &Value) -
 pub fn text_sse_without_stop(text: &str) -> String {
     let kept: Vec<(String, Value)> = frames(&text_sse(text)).into_iter().take_while(|(_, data)| data["type"] != "message_delta").collect();
     render(&kept)
+}
+
+/// The rule that the input of a `/v1/responses` request breaks, or `None`. A wrong replay of a
+/// history breaks one of them (SMA-1033).
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub fn responses_fault(body: &Value) -> Option<&'static str> {
+    if body["store"] != json!(false) {
+        return Some("store is not false");
+    }
+    let Some(input) = body["input"].as_array() else {
+        return Some("input is not a list");
+    };
+    // `call_id` to "an output answered it".
+    let mut calls: HashMap<&str, bool> = HashMap::new();
+    for (index, item) in input.iter().enumerate() {
+        let call_id = item["call_id"].as_str().unwrap_or_default();
+        match item["type"].as_str() {
+            Some("function_call") => {
+                if calls.insert(call_id, false).is_some() {
+                    return Some("one call_id in two function_call items");
+                }
+            }
+            Some("function_call_output") => match calls.get_mut(call_id) {
+                Some(answered) => *answered = true,
+                None => return Some("a function_call_output with no earlier call"),
+            },
+            Some("reasoning") => {
+                let follower = input[index + 1..].iter().find(|next| next["type"] != "reasoning");
+                if !follower.is_some_and(|next| next["type"] == "function_call" || (next["type"] == "message" && next["role"] == "assistant")) {
+                    return Some("a reasoning item with no assistant message or function_call after it");
+                }
+            }
+            _ => {}
+        }
+    }
+    calls.values().any(|answered| !answered).then_some("a function_call with no output")
+}
+
+/// The `input` of a `/v1/responses` request.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub fn input_of(request: &Recorded) -> &[Value] {
+    request.body["input"].as_array().unwrap_or_else(|| panic!("no input list: {}", request.body))
+}
+
+/// One short name for each input item: `reasoning:rs_1`, `call:call_01`, `output:call_01`, or the
+/// role of a message.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub fn input_labels(items: &[Value]) -> Vec<String> {
+    let text = |value: &Value| value.as_str().unwrap_or("?").to_owned();
+    items
+        .iter()
+        .map(|item| match item["type"].as_str() {
+            Some("reasoning") => format!("reasoning:{}", text(&item["id"])),
+            Some("function_call") => format!("call:{}", text(&item["call_id"])),
+            Some("function_call_output") => format!("output:{}", text(&item["call_id"])),
+            _ => text(&item["role"]),
+        })
+        .collect()
+}
+
+/// The `encrypted_content` of each reasoning item of `items`, in order.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub fn encrypted_contents(items: &[Value]) -> Vec<&str> {
+    items
+        .iter()
+        .filter(|item| item["type"] == "reasoning")
+        .map(|item| item["encrypted_content"].as_str().unwrap_or("?"))
+        .collect()
+}
+
+/// `RESPONSES_TOOL_CALL_1` with the tool `name` and the `arguments` string in place of its own.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub fn responses_call_sse(name: &str, arguments: &str) -> String {
+    let mut all = frames(RESPONSES_TOOL_CALL_1);
+    for (_, data) in &mut all {
+        if data["type"] == "response.function_call_arguments.delta" {
+            data["delta"] = json!(arguments);
+        }
+        if data["type"] == "response.function_call_arguments.done" {
+            data["arguments"] = json!(arguments);
+        }
+        let mut items: Vec<&mut Value> = Vec::new();
+        match data.get("type").and_then(Value::as_str) {
+            Some("response.output_item.added" | "response.output_item.done") => items.push(&mut data["item"]),
+            Some("response.completed") => items.extend(data["response"]["output"].as_array_mut().into_iter().flatten()),
+            _ => {}
+        }
+        for item in items.into_iter().filter(|item| item["type"] == "function_call") {
+            item["name"] = json!(name);
+            if item["status"] == "completed" {
+                item["arguments"] = json!(arguments);
+            }
+        }
+    }
+    render(&all)
 }

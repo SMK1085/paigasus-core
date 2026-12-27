@@ -14,8 +14,7 @@ export const NO_MODEL_TEXT = 'No model is available for this organization. Ask a
 export const CREATE_FAILURE_COPY = {
   'name-taken': 'An active agent of this organization has this name.',
   'options-changed': 'The options of the host changed. Reload the page.',
-  'model-api-unsupported':
-    'The model supports only the Responses API. Agents need a model that supports Chat Completions. Choose another model, or ask an admin to change the supported API of this model.',
+  'model-api-unsupported': 'This agent host does not support models that support only the Responses API. Choose another model, or ask an admin to update the agent host.',
   'gateway-org-taken': 'Another organization already uses the models of this host.',
   forbidden: 'You need the role Agent admin on this organization.',
   unknown: 'The agent may exist. Check the list before you try again.',

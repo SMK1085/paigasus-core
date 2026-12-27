@@ -100,8 +100,7 @@ impl AgentAdmin {
 
     /// Sets the live model catalog (SMA-986 spec §5.6, C13). A write on a model that the catalog
     /// does not serve is then refused with `ModelRegistryUnavailable` while the catalog has no
-    /// list, with `UnknownModel` in an org other than the host org, and with
-    /// `ModelApiUnsupported` for a model that supports only the Responses API.
+    /// list, and with `UnknownModel` in an org other than the host org.
     #[must_use]
     pub fn with_catalog(mut self, catalog: Arc<dyn ModelAdmission>) -> Self {
         self.catalog = Some(catalog);
@@ -329,8 +328,7 @@ impl AgentAdmin {
     /// The run checks the host org for every model once the catalog is ready, so admission must
     /// refuse what the run refuses: a fixed model outside the host org is `UnknownModel`, as a
     /// catalog model is. Before the first list, a fixed model passes in any org, as at run time.
-    /// While the catalog has no list, an unregistered model is `ModelRegistryUnavailable`. A
-    /// model that IAM lists for the Responses API only is `ModelApiUnsupported` (D9).
+    /// While the catalog has no list, an unregistered model is `ModelRegistryUnavailable`.
     ///
     /// It returns the token limits of the model, read once. The policy rule uses this value and
     /// does not read the limits again. A catalog model always has limits here.
@@ -359,7 +357,6 @@ impl AgentAdmin {
             // A refresh publishes the name before the limits. Without the limits, the policy check
             // cannot bound the summary tokens, so the model is not admitted yet.
             CatalogVerdict::Served(limits) => limits.map(Some).ok_or(AdminError::ModelRegistryUnavailable),
-            CatalogVerdict::ApiUnsupported => Err(AdminError::ModelApiUnsupported { model: model_id.to_owned() }),
             CatalogVerdict::Unknown => Err(unknown()),
         }
     }
