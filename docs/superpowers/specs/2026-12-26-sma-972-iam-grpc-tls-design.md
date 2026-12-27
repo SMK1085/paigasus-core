@@ -263,8 +263,8 @@ does not sign such names, so the normal case is a private CA with `caBundle`.
 The feature needs an IAM image and console images that contain this change. An older IAM ignores the
 new variables and serves plain text, and the consoles then cannot connect. The pinned tags in
 `values.yaml` move in the release PR, not here. The runbook and `values.yaml` name the needed versions
-as "later than" the versions of today: IAM 0.10.0, iam-console 0.11.2, gateway-console 0.7.0 and
-agents-console 0.8.1.
+as "later than" the versions of today: IAM 0.10.0, iam-console 0.11.2, gateway-console 0.7.1 and
+agents-console 0.8.2.
 
 ## 7. The consoles
 

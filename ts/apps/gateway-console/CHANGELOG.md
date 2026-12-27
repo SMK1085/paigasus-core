@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [0.7.1] - 2026-12-27
+
+### Changed
+
+- The help text of the field "Supported API" now says that agents can use a model that supports only the
+  Responses API. An operator must turn on the Responses route in the gateway (SMA-1033, #729).
+
 ## [0.7.0] - 2026-12-25
 
 Deploy IAM 0.10.0 before this version. An older IAM does not store the supported API.
