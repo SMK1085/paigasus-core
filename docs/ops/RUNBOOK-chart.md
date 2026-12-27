@@ -1410,7 +1410,8 @@ its readiness, so a new console can be Ready and show errors until IAM is up.
 If your gateway used an `http://` address of IAM on another host before, it sent secrets in plain text.
 These are API keys, user tokens and its service credential. After the checks are good, replace the
 service credential (`iam.service_credential_file`). Then revoke the old credential. The gateway reads
-the file again, so it needs no restart. Decide if you must replace the API keys.
+the file again, so it needs no restart. See `docs/ops/RUNBOOK-tool-policies.md` section 3. Decide if you
+must replace the API keys.
 
 **Step 5. Remove the proxy.** Do this only after every check of step 4 is good. To roll back
 after this step, first put the proxy back.
