@@ -1258,7 +1258,7 @@ The CA **replaces** the default roots for the connection to IAM, and it applies 
 ### Turn it on
 
 **Step 1. Upgrade the images, with TLS off.** Do this as its own upgrade. Then a rollback of step 3
-does not change an image or a database.
+does not change an image of the chart or a database.
 
 If your gateway uses an `http://` address of IAM in the mode `tls` (the default), do not upgrade its image
 here. A gateway later than `0.8.0` does not start with that address. Upgrade it in step 3, together with
@@ -1407,6 +1407,11 @@ its readiness, so a new console can be Ready and show errors until IAM is up.
    The page does.
 5. `GET /readyz` of the gateway answers 200. The gateway asks IAM for its health on this path.
 
+If your gateway used an `http://` address of IAM on another host before, it sent secrets in plain text.
+These are API keys, user tokens and its service credential. After the checks are good, replace the
+service credential (`iam.service_credential_file`). Then revoke the old credential. The gateway reads
+the file again, so it needs no restart. Decide if you must replace the API keys.
+
 **Step 5. Remove the proxy.** Do this only after every check of step 4 is good. To roll back
 after this step, first put the proxy back.
 
@@ -1423,10 +1428,10 @@ Undo step 3 as one change:
    agents zone with it.
 3. Upgrade the release. When IAM logs `"grpc_tls":false`, set the gateway back to the address of the proxy
    and to the CA of the proxy, and restart it. Do not wait for the end of `helm upgrade --wait`.
-   A gateway that used an `http://` address of IAM in the mode `tls` before step 3, with no TLS proxy, has
-   no valid address now if its version is later than `0.8.0`. Put a TLS proxy in front of IAM, and use its
-   `https://` address. The other way is version `0.8.0` with the old address. That version sends the
-   credentials in plain text.
+   Some gateways had no TLS proxy before step 3 and used an `http://` address of IAM on another host. A
+   version later than `0.8.0` does not start with that old address. Put a TLS proxy in front of IAM, and
+   use its `https://` address. Give the gateway the CA of this proxy, not the CA of IAM. The other way is
+   version `0.8.0` with the old address. That version sends the credentials in plain text.
 
 `helm rollback` does items 1 and 2 when step 3 was an upgrade of its own. Find the revision from before
 step 3 first:
@@ -1451,7 +1456,7 @@ Then do item 3 for the gateway. IAM must log `"grpc_tls":false`.
 | A console pod stays in `ContainerCreating`, with a `FailedMount` event | The ConfigMap or Secret of `caBundle`, or its key, does not exist. With the certificate Secret as the source: the issuer wrote no `ca.crt` | Make the source, or name the correct key |
 | A console pod stays NotReady | Its CA file is not acceptable | See the next part |
 | The agent host exits at start and names `iam.tls ca_cert_path` | The file does not exist in the pod | Set `ca_cert_path` to `/etc/paigasus/iam-grpc-ca/<caBundle.key>` |
-| The gateway exits at start with `iam.tls mode = "tls" requires iam.grpc_addr to start with https://` | Its version is later than `0.8.0`, and its address is not `https://` | When IAM serves TLS or has a TLS proxy, use the `https://` address. When IAM is on the same host, use a loopback address and the mode `loopback_insecure`. In all other cases, turn on TLS in IAM first (step 3) |
+| The gateway exits at start with `iam.tls mode = "tls" requires iam.grpc_addr to start with https://` | Its version is later than `0.8.0`, and its address is not `https://` | When IAM serves TLS or has a TLS proxy, use the `https://` address. When IAM is on the same host, use a loopback address and the mode `loopback_insecure`. In all other cases, turn on TLS in IAM first (step 3). Until IAM serves TLS, the previous gateway image starts with the old address. It sends the credentials in plain text |
 | The gateway or the agent host runs, and each request gives 503. For the agent host, the agents console can show "Agents are not available" | It does not trust the certificate, or it still uses the old address | Check `iam.grpc_addr` and `ca_cert_path`, and restart it. Both read the CA once, at start. For the agent host, these keys are in its `[iam]` section, and its log can show nothing about this fault |
 
 **A bad `PAIGASUS_IAM_GRPC_CA_PATH`.** The chart sets this variable in the consoles from `caBundle`. A
