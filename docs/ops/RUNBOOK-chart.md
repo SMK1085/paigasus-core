@@ -1136,9 +1136,9 @@ The images must be **later than** these versions:
 | Image | Later than |
 | -- | -- |
 | `paigasus-iam` | `0.10.0` |
-| `paigasus-iam-console` | `0.11.1` |
+| `paigasus-iam-console` | `0.11.2` |
 | `paigasus-gateway-console` | `0.7.0` |
-| `paigasus-agents-console` | `0.8.0` |
+| `paigasus-agents-console` | `0.8.1` |
 
 An older IAM ignores the setting and serves plain text, and the consoles then cannot connect. An older
 console ignores `caBundle`. The agent host and the gateway need no new version for this.

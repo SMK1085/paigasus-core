@@ -94,8 +94,8 @@ zones:
       # IAM reads the files again every 60 s, so a renewed certificate needs no restart.
       # READ docs/ops/RUNBOOK-chart.md § 13 FIRST: all clients change together, and a wrong certificate
       # stops IAM.
-      # NEEDED VERSIONS: images later than IAM 0.10.0, iam-console 0.11.1, gateway-console 0.7.0 and
-      # agents-console 0.8.0. An older IAM ignores the setting and serves plain text, and the
+      # NEEDED VERSIONS: images later than IAM 0.10.0, iam-console 0.11.2, gateway-console 0.7.0 and
+      # agents-console 0.8.1. An older IAM ignores the setting and serves plain text, and the
       # consoles then cannot connect.
       # A client outside this chart, for example the gateway backend, needs its own https address of
       # IAM and the CA. The agent host needs both in agentHost.configToml:
