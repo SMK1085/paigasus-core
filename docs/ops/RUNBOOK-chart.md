@@ -1497,7 +1497,9 @@ serves that certificate, and every new connection then fails.
    check_iam_pair <chain.pem> iam-ca.crt "$IAM" "$IAM.$NS.svc" < <key.pem>
    ```
 
-   If the new certificate comes from another CA, stop. Do "Change the CA" below.
+   Add each other DNS name that a client uses, for example `"$IAM.$NS.svc.cluster.local"`. The command
+   checks only the names that you give. If the new certificate comes from another CA, stop. Do "Change
+   the CA" below.
 3. Keep the old pair. The directory is only for your user, because it holds a private key. Do not put it
    into a backup, a repository or a shared folder:
 

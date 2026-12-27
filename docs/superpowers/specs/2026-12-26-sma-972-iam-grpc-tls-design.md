@@ -13,10 +13,12 @@ checked yet; the plan must check it before it builds on it.
 
 ## 1. Problem and intent
 
-IAM serves gRPC as plain text only. The agent host and the gateway accept a plain-text IAM address
-only on a loopback host, because the link carries raw credentials. So the agent host of the chart
-cannot use the IAM of the same chart, and the agents console cannot work without a TLS proxy that
-the operator adds. Such a proxy is only a temporary solution.
+IAM serves gRPC as plain text only. The agent host accepts a plain-text IAM address only on a
+loopback host, because the link carries raw credentials. So the agent host of the chart cannot use
+the IAM of the same chart, and the agents console cannot work without a TLS proxy that the operator
+adds. Such a proxy is only a temporary solution. The gateway has the same rule only for its mode
+`loopback_insecure`. In the mode `tls` it also accepts a remote `http://` address, and the link is then
+plain text. That is an older gap, SMA-1036.
 
 An operator must be able to turn on TLS for the IAM gRPC listener with chart values. The agent host
 then connects with no extra component.
