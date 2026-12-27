@@ -16,7 +16,7 @@ checked yet; the plan must check it before it builds on it.
 IAM serves gRPC as plain text only. The agent host and the gateway accept a plain-text IAM address
 only on a loopback host, because the link carries raw credentials. So the agent host of the chart
 cannot use the IAM of the same chart, and the agents console cannot work without a TLS proxy that
-the operator adds. The homelab runs such a proxy as a temporary solution.
+the operator adds. Such a proxy is only a temporary solution.
 
 An operator must be able to turn on TLS for the IAM gRPC listener with chart values. The agent host
 then connects with no extra component.
@@ -57,7 +57,7 @@ reload. Two options were not chosen:
 
 - The TLS of tonic with a restart for each renewal. `ServerTlsConfig` takes one fixed identity
   **[Read]**. A missed restart lets the certificate expire, and then every client loses IAM.
-- A TLS sidecar in the IAM pod. That is the homelab proxy inside the chart.
+- A TLS sidecar in the IAM pod. That is the same proxy inside the chart.
 
 ## 4. IAM configuration
 
@@ -290,7 +290,7 @@ gets its own setting **[Sven, by no objection]**.
 
 The transports to the agent host get no CA option. That link stays plain text.
 
-## 8. Turning TLS on, rollback, and the homelab proxy
+## 8. Turning TLS on, rollback, and a present proxy
 
 One listener makes this one cut-over. IAM has one replica and `maxSurge: 0`, so each restart has a
 short gap today too. After the restart, a client that still uses plain text gets errors: a console pod
