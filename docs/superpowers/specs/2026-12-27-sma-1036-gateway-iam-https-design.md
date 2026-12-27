@@ -1,6 +1,6 @@
 # SMA-1036: the gateway refuses a plain-text IAM address in TLS mode
 
-Status: draft for approval. Issue: SMA-1036. Related: SMA-972 (merged, PR 731).
+Status: approved (Sven, 2026-12-27). Issue: SMA-1036. Related: SMA-972 (merged, PR 731).
 
 ## 1. Problem
 
