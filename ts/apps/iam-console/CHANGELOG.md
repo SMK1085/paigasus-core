@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [0.11.2] - 2026-12-27
+
+### Fixed
+
+- A click immediately after a dialog closes does not open the dialog again behind the old content. The
+  overlay and the content of a dialog now close in the same time (#728).
+
 ## [0.11.1] - 2026-12-25
 
 ### Changed
