@@ -8,6 +8,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false`.
 
+## [0.10.0] - 2026-12-27
+
+Before this version, deploy gateway 0.8.0 with `[responses] enabled = true`.
+
+### Added
+
+- An agent can use a model that supports only the Responses API (SMA-1033, #729). The host calls the
+  gateway on `/v1/responses`. All other models stay on their route.
+- Each request on this route has `store: false`. The host sends the encrypted reasoning items back only to
+  the same provider name and model name.
+
+### Changed
+
+- **Behaviour change.** `CreateAgent` and `UpdateAgent` accept such a model. They do not answer
+  `model-api-unsupported` any more.
+- The host uses Helikon 0.14.9. Its guards of the tool `Bash` read more shell forms, so they deny a few
+  more commands. Some of these commands are harmless.
+
+### Upgrade notes
+
+- **Agents that waited start after the upgrade.** 0.9.0 did not serve a model with `api_support`
+  `RESPONSES`. If you used that value to stop agents, stop them in another way before the upgrade. See
+  section 13.2 of `docs/ops/RUNBOOK-model-credentials.md`.
+- A reasoning model can send no data while it thinks. If that time is longer than
+  `gateway.read_timeout_ms` (default 60000), the call fails as a host fault. After 3 such faults in a row,
+  all agents of the host pause. Increase the value for a slow model.
+- The output limits include the reasoning tokens. This is also true for `context.summary_max_tokens`.
+- There is no migration. A rollback to 0.9.0 is safe. The agents on a Responses-only model then wait again.
+- No agent of this version ran against a live vendor yet. The tests use a fake gateway.
+
 ## [0.9.0] - 2026-12-25
 
 Deploy IAM 0.10.0 and gateway 0.8.0 before this version.

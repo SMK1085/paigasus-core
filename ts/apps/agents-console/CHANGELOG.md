@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [0.8.2] - 2026-12-27
+
+### Changed
+
+- The refusal text for a model that supports only the Responses API now asks for an update of the agent
+  host. The agent host 0.10.0 accepts such a model (SMA-1033, #729).
+
 ## [0.8.1] - 2026-12-27
 
 ### Fixed
