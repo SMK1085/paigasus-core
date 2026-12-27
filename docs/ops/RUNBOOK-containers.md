@@ -313,6 +313,8 @@ build itself — they bite the first operator who deploys without reading this s
   wrong reason. gRPC health then no longer follows the database. IAM logs a WARN at boot.
 - **The HTTP ports of both services are plain text.** Both require a TLS-terminating ingress in front of
   them. The gRPC port of IAM can serve TLS itself (`[grpc_tls]`, SMA-972). It is plain text by default.
+  A gateway later than `0.8.0` does not start with an `http://` address of IAM, except in the mode
+  `loopback_insecure` on a loopback host.
   See `docs/ops/RUNBOOK-chart.md` section 13, and "Without the chart" there for the variables.
 - **A private-CA identity provider is supported (SMA-558), and the routes are not equivalent.**
   Both services' `reqwest` clients now trust the operating-system store (reqwest 0.13, via
