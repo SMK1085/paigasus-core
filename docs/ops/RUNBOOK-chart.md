@@ -1155,7 +1155,7 @@ check_iam_pair() {
   [ "$#" -ge 3 ] || { echo 'usage: check_iam_pair <tls.crt> <ca.crt> <DNS name>... < <tls.key>'; return 1; }
   crt="$1"; ca="$2"; shift 2; bad=0
   openssl x509 -in "$crt" -noout -subject -issuer -dates || bad=1
-  openssl verify -CAfile "$ca" -purpose sslserver -untrusted "$crt" "$crt" \
+  SSL_CERT_DIR=/nonexistent openssl verify -CAfile "$ca" -purpose sslserver -untrusted "$crt" "$crt" \
     || { echo 'BAD: the CA does not verify the certificate, or its dates are not valid now'; bad=1; }
   text="$(openssl x509 -in "$crt" -noout -text)"
   case "$text" in *CA:TRUE*) echo 'BAD: this is a CA certificate'; bad=1 ;; esac
@@ -1170,6 +1170,10 @@ check_iam_pair() {
   return "$bad"
 }
 ```
+
+Keep the prefix `SSL_CERT_DIR=/nonexistent` before each `openssl verify` in this section: without it,
+OpenSSL also trusts the CAs that are installed on your machine, and says OK for a CA file that does not
+hold the correct CA.
 
 Give **each** DNS name that a client uses. The function looks for the exact name, so it does not accept a
 wildcard. "The key does not match" has three usual causes: another key, a `tls.crt` that does not start
@@ -1498,14 +1502,25 @@ serves that certificate, and every new connection then fails.
    ```bash
    mkdir -m 700 iam-tls-old \
      && kubectl -n "$NS" get secret "$SECRET" -o jsonpath='{.data.tls\.crt}' | base64 -d > iam-tls-old/tls.crt \
+     && test -s iam-tls-old/tls.crt \
      && kubectl -n "$NS" get secret "$SECRET" -o jsonpath='{.data.tls\.key}' | base64 -d > iam-tls-old/tls.key \
+     && test -s iam-tls-old/tls.key \
+     && echo 'THE COPY HAS BOTH FILES' \
      && check_iam_pair iam-tls-old/tls.crt iam-ca.crt "$IAM" "$IAM.$NS.svc" < iam-tls-old/tls.key
    ```
 
-   If `mkdir` fails, nothing is written: the directory of an earlier renewal is still there. Look at it
-   first, and do not go on without a copy of the pair that is in use now. If the check of the old pair
-   says `STOP`, there is no good pair to go back to. That is normal when you repair a bad or an expired
-   certificate.
+   **If you do not see `THE COPY HAS BOTH FILES`, stop. Do not replace the Secret.** There is no copy of
+   the pair that is in use now:
+
+   - `mkdir` failed: nothing is written. The directory of an earlier renewal is still there. It can
+     hold the only copy of a good pair, so move it to another private place, and do this item again.
+   - `kubectl` gave an error, or a file is empty: find the cause (the names, the access rights, the
+     cluster). Delete the incomplete `iam-tls-old`, and do this item again. Only when
+     `kubectl describe` (item 4) shows 0 bytes for `tls.crt` or `tls.key` in the Secret itself, there is
+     no pair to keep, and you can go on.
+
+   If you see that line and the check of the old pair then says `STOP`, the copy is complete, but the old
+   pair is not good to go back to. That is normal when you repair a bad or an expired certificate.
 4. See which keys the Secret has. This command prints names and sizes, and no content:
 
    ```bash
@@ -1578,7 +1593,7 @@ renewal and do this work before it.
    ```bash
    { cat iam-ca-now.crt; echo; cat <new-ca.pem>; } > iam-ca-both.crt
    grep -c -- '^-----BEGIN CERTIFICATE-----' iam-ca-both.crt
-   openssl verify -CAfile iam-ca-both.crt -purpose sslserver -untrusted iam-tls-now.crt iam-tls-now.crt \
+   SSL_CERT_DIR=/nonexistent openssl verify -CAfile iam-ca-both.crt -purpose sslserver -untrusted iam-tls-now.crt iam-tls-now.crt \
      && echo 'THE BUNDLE HAS THE CURRENT CA' || echo 'STOP: DO NOT REPLACE THE CA'
    ```
 
@@ -1629,7 +1644,7 @@ renewal and do this work before it.
 
    ```bash
    kubectl -n "$NS" get secret "$SECRET" -o jsonpath='{.data.tls\.crt}' | base64 -d > iam-tls-now.crt
-   openssl verify -CAfile <new-ca.pem> -purpose sslserver -untrusted iam-tls-now.crt iam-tls-now.crt \
+   SSL_CERT_DIR=/nonexistent openssl verify -CAfile <new-ca.pem> -purpose sslserver -untrusted iam-tls-now.crt iam-tls-now.crt \
      && echo 'THE NEW CA IS IN USE' || echo 'STOP: KEEP BOTH CAS'
    ```
 
