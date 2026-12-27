@@ -11,6 +11,7 @@
 //! error names the path of a file, never the content of it.
 
 use std::collections::HashMap;
+use std::task::Poll;
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -208,9 +209,11 @@ impl<M: Model> Model for RetryAfterCap<M> {
 /// every failure of the link as `ModelError::Transport` with a text, so the time is the only sure
 /// sign of a read timeout.
 ///
-/// The read timer starts again with each piece of data, also with one that gives no item. So the
-/// time since the last item is never less than the read timeout when that timeout ends the call. A
-/// link that breaks after such a time counts as silent too.
+/// The client starts its read timer again when a piece of data arrives. The item of that data comes
+/// out later, after the parse, and one piece can give many items. So the wrapper keeps the start of
+/// the poll that ended a wait: the data cannot arrive before that poll. The measured time is thus
+/// never less than the read timeout when that timeout ends the call. Data that gives no item (a
+/// ping) does not count, so a link that breaks after a long time with only pings counts as silent.
 struct SilentModel<M> {
     inner: M,
     limit: Duration,
@@ -228,11 +231,23 @@ impl<M: Model> Model for SilentModel<M> {
     async fn invoke(&self, request: ModelRequest, cancel: CancellationToken) -> Result<BoxStream<'static, Result<ModelEvent, ModelError>>, ModelError> {
         let limit = self.limit;
         let mut last = Instant::now();
-        let stream = self.inner.invoke(request, cancel).await.map_err(|e| mark_silent(e, last.elapsed(), limit))?;
-        let marked = stream.map(move |item| {
-            let waited = last.elapsed();
-            last = Instant::now();
-            item.map_err(|e| mark_silent(e, waited, limit))
+        let mut stream = self.inner.invoke(request, cancel).await.map_err(|e| mark_silent(e, last.elapsed(), limit))?;
+        let mut waiting = false;
+        let marked = futures::stream::poll_fn(move |cx| {
+            let now = Instant::now();
+            match stream.poll_next_unpin(cx) {
+                Poll::Pending => {
+                    waiting = true;
+                    Poll::Pending
+                }
+                Poll::Ready(Some(Err(e))) => Poll::Ready(Some(Err(mark_silent(e, last.elapsed(), limit)))),
+                Poll::Ready(item) => {
+                    if std::mem::take(&mut waiting) {
+                        last = now;
+                    }
+                    Poll::Ready(item)
+                }
+            }
         });
         Ok(marked.boxed())
     }
@@ -895,27 +910,31 @@ mod tests {
         assert_eq!(wrapped.model(), "scripted-model");
     }
 
-    /// A model whose stream gives each step after its wait. A transport error is the last step.
+    /// A model whose stream gives each step at its time after the call starts, as data that arrives
+    /// on the link. A step whose time is over comes at once.
     struct Timed(Vec<(Duration, Option<ModelError>)>);
 
     #[async_trait::async_trait]
     impl Model for Timed {
         async fn invoke(&self, _r: ModelRequest, _c: CancellationToken) -> Result<BoxStream<'static, Result<ModelEvent, ModelError>>, ModelError> {
+            let start = Instant::now();
             let steps = self
                 .0
                 .iter()
-                .map(|(wait, error)| {
+                .map(|(at, error)| {
                     let item = match error {
                         Some(ModelError::Transport(m)) => Err(ModelError::Transport(m.clone())),
                         Some(_) => Err(ModelError::Unavailable),
                         None => Ok(ModelEvent::TokenDelta { text: "t".to_owned() }),
                     };
-                    (*wait, item)
+                    (start + *at, item)
                 })
                 .collect::<Vec<_>>();
             Ok(stream::iter(steps)
-                .then(|(wait, item)| async move {
-                    tokio::time::sleep(wait).await;
+                .then(|(at, item)| async move {
+                    if at > Instant::now() {
+                        tokio::time::sleep_until(at).await;
+                    }
                     item
                 })
                 .boxed())
@@ -925,8 +944,9 @@ mod tests {
         }
     }
 
-    /// The error that ends the stream of `steps`, with a read timeout of 1000 ms.
-    async fn timed_error(steps: Vec<(u64, Option<ModelError>)>) -> ModelError {
+    /// The error that ends the stream of `steps`, with a read timeout of 1000 ms. The reader works
+    /// for `reader_ms` after each item.
+    async fn timed_error(steps: Vec<(u64, Option<ModelError>)>, reader_ms: u64) -> ModelError {
         let steps = steps.into_iter().map(|(ms, error)| (Duration::from_millis(ms), error)).collect();
         let model = SilentModel {
             inner: Timed(steps),
@@ -937,6 +957,7 @@ mod tests {
             if let Err(e) = item {
                 return e;
             }
+            tokio::time::sleep(Duration::from_millis(reader_ms)).await;
         }
         panic!("the stream ended with no error");
     }
@@ -945,23 +966,26 @@ mod tests {
     async fn only_a_transport_error_after_the_read_timeout_is_silent() {
         let broken = || Some(ModelError::Transport("x".into()));
         let silent = format!("{MODEL_SILENT}: x");
-        // The wait before the first item, and the wait after an item.
-        for (steps, want) in [
-            (vec![(1000, broken())], silent.as_str()),
-            (vec![(999, broken())], "x"),
-            (vec![(0, broken())], "x"),
-            (vec![(5, None), (1000, broken())], silent.as_str()),
-            // An item starts the time again: 1800 ms in total, but only 900 ms after the item.
-            (vec![(900, None), (900, broken())], "x"),
+        for (steps, reader_ms, want) in [
+            // No item before the error.
+            (vec![(1000, broken())], 0, silent.as_str()),
+            (vec![(999, broken())], 0, "x"),
+            (vec![(0, broken())], 0, "x"),
+            // An item before the error: the time starts again.
+            (vec![(5, None), (1005, broken())], 0, silent.as_str()),
+            (vec![(900, None), (1800, broken())], 0, "x"),
+            // One piece of data at 100 ms gives three items, and the reader is slow. The time counts
+            // from the arrival of the data, not from the last item.
+            (vec![(100, None), (100, None), (100, None), (1100, broken())], 200, silent.as_str()),
         ] {
             let shown = format!("{steps:?}");
-            match timed_error(steps).await {
+            match timed_error(steps, reader_ms).await {
                 ModelError::Transport(m) => assert_eq!(m, want, "{shown}"),
                 other => panic!("{shown}: expected Transport, got {other:?}"),
             }
         }
         // A 5xx that comes late keeps its class.
-        assert!(matches!(timed_error(vec![(5000, Some(ModelError::Unavailable))]).await, ModelError::Unavailable));
+        assert!(matches!(timed_error(vec![(5000, Some(ModelError::Unavailable))], 0).await, ModelError::Unavailable));
     }
 
     type Seen = Arc<Mutex<Vec<HeaderMap>>>;

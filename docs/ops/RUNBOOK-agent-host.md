@@ -495,7 +495,7 @@ that are over every 15 s, also while every worker task is inside a long run.
   organization is used up, or the account of the vendor has no credit. With a used-up gateway budget,
   the models pause one at a time.
 - The model sends no data for longer than `gateway.read_timeout_ms`. The `error` of the run starts
-  with `no data of the model came before the read timeout ended`. If all models pause for this
+  with `the model gave no output before the read timeout ended`. If all models pause for this
   reason, check first if the gateway hangs.
 
 **Confirm:**

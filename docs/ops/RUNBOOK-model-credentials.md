@@ -978,9 +978,9 @@ The gateway then answers 404, and the run ends as a host fault of that model. Th
 not count the waiting events. See `AgentHostInboxOldestPendingAge` in
 `docs/ops/RUNBOOK-agent-host.md`.
 
-A disabled model is not the same as a pause after host faults. A gateway 403 or 404, or a quota
-refusal (429 `insufficient_quota` or `billing_error`), pauses only the runs of that model
-(`agent_host_worker_models_paused`).
+A disabled model is not the same as a pause after host faults. A gateway 403 or 404, a quota
+refusal (429 `insufficient_quota` or `billing_error`), or a model that is silent for the read timeout
+(section 13.5) pauses only the runs of that model (`agent_host_worker_models_paused`).
 
 ### 13.3 Change the model of an agent to another provider
 
@@ -1030,6 +1030,11 @@ agents on **all** models stop.
 
 If the gateway hangs, the host sees the same fault. Then the models pause one at a time.
 
+Two silent cases still pause **all** agents, because the gateway ends the call first:
+
+- The vendor sends no answer headers for `first_byte_timeout_secs` of the gateway (default 30).
+- `stream_idle_timeout_secs` of the gateway (default 300) is less than the host value.
+
 The first pause is
 `worker.host_fault_pause_secs` (default 30 s). Each further fault doubles the pause, to a maximum of
 600 s. The metric `agent_host_worker_models_paused` is the number of paused models. The alert is
@@ -1043,7 +1048,7 @@ host.
 
 To find this fault, read the `error` log line
 `a host fault ended the run; the attempt is given back`. Its `error` field has this text:
-`no data of the model came before the read timeout ended: error decoding response body for url (<base URL>/v1/responses)`.
+`the model gave no output before the read timeout ended: error decoding response body for url (<base URL>/v1/responses)`.
 The `run` record has the same text in `error`, with the `error_class` `host_fault`. Agent host
 `0.10.0` and earlier write `the gateway link failed: ` at the start, also for other faults of the
 link.

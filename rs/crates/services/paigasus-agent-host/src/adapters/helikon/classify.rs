@@ -23,10 +23,10 @@ pub const CONTEXT_WINDOW_STOP: &str = "the model stopped at the context window: 
 /// The error text of a run whose last model call the content filter of the provider cut.
 pub const CONTENT_FILTER_STOP: &str = "the content filter of the model provider cut the last model call";
 
-/// The start of a `ModelError::Transport` text when no data of the model came for the whole read
+/// The start of a `ModelError::Transport` text when the model gave no item for the whole read
 /// timeout. The gateway adapter (`SilentModel`) writes it, and [`classify`] reads it. The error
 /// stays a `Transport`, so that `RetryingModel` still retries it.
-pub const MODEL_SILENT: &str = "no data of the model came before the read timeout ended";
+pub const MODEL_SILENT: &str = "the model gave no output before the read timeout ended";
 
 /// Map the result of `TokioRunner::run` to its class. `context_window` is the
 /// `context_window_tokens` of the model, `None` when the model has no limits. `last` is what the
@@ -515,7 +515,7 @@ mod tests {
         let end = classify(Err(agent_model(ModelError::Transport(format!("{MODEL_SILENT}: x")))), None);
         match end {
             RunEnd::HostFault { error, retry_after: None, scope } => {
-                assert_eq!(error, "no data of the model came before the read timeout ended: x");
+                assert_eq!(error, "the model gave no output before the read timeout ended: x");
                 assert_eq!(scope, FaultScope::Model);
             }
             other => panic!("expected a host fault with no retry_after, got {other:?}"),

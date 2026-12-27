@@ -76,7 +76,8 @@ pub async fn register_listed_on(models: Vec<AvailableModel>, addr: std::net::Soc
         base_url: format!("http://{addr}"),
         api_key_file: key_file.to_str().expect("utf-8 path").to_owned(),
         ca_file: None,
-        connect_timeout_ms: 1000,
+        // Larger than the read timeout of the stall tests, so a swap of the two values fails them.
+        connect_timeout_ms: 3000,
         read_timeout_ms,
     };
     let iam = std::sync::Arc::new(StubIam::api_key(Uuid::new_v4()).with_catalog(Uuid::new_v4(), models));

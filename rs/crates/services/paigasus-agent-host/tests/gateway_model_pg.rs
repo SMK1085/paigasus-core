@@ -1220,7 +1220,7 @@ async fn responses_stall_before_the_first_item_is_a_host_fault() {
     assert!(got.served_in < Duration::from_secs(20), "the run took {:?}", got.served_in);
     // The adapter names the read timeout. The text of reqwest after it does not.
     let error = got.error.as_deref().unwrap_or_default();
-    let start = "no data of the model came before the read timeout ended: error decoding response body for url (";
+    let start = "the model gave no output before the read timeout ended: error decoding response body for url (";
     assert!(error.starts_with(start), "{got:?}");
     assert!(error.ends_with("/v1/responses)"), "{got:?}");
     assert_scope(&got, MODEL_SCOPED);

@@ -550,6 +550,7 @@ A 403 that is about the agent host key is host-wide in fact. The agent host cann
 A quota refusal comes from the budget of the gateway or from the account limit of one vendor. The gateway passes a vendor answer through unchanged, so the agent host cannot tell them apart.
 A gateway budget refusal thus pauses the models one at a time. The gateway refuses these calls itself, so the vendor does not charge them.
 A model is silent when it gives no item for `gateway.read_timeout_ms` and the call then ends with a transport error. The agent host cannot tell a silent model from a gateway that hangs, so a gateway that hangs also pauses the models one at a time.
+Keep `gateway.connect_timeout_ms` less than `gateway.read_timeout_ms`. If not, a gateway that accepts no connection also counts as a silent model.
 
 A key pauses after `worker.host_fault_pause_after` faults in a row (default 3).
 The first pause is `worker.host_fault_pause_secs` (default 30). Each further fault on the key doubles the pause, up to 600 seconds.
