@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01QEb9K95C8RmWHx36QifQdG",
+  "agent_id": "afa3e6fa1f43c5305",
+  "task_description": "Core sweep: IAM, consoles, ops",
+  "token_usage": {
+    "input_tokens": 114,
+    "cache_creation_tokens": 461972,
+    "cache_read_tokens": 8780365,
+    "output_tokens": 35194,
+    "api_call_count": 54
+  },
+  "started_at": "2026-12-24T21:36:16.602722+01:00",
+  "completed_at": "2026-12-24T21:51:58.429756+01:00"
+}

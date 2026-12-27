@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_017rAuJww8pTL2174X4bVyb6",
+  "agent_id": "a3e30d830043cdeae",
+  "task_description": "Re-review Helikon fix round",
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 96335,
+    "cache_read_tokens": 478961,
+    "output_tokens": 5069,
+    "api_call_count": 6
+  },
+  "started_at": "2026-12-24T22:07:10.606001+01:00",
+  "completed_at": "2026-12-24T22:07:56.744592+01:00"
+}

@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01EMCvQTctXABHo3fbw7sv2M",
+  "agent_id": "a3cf69c4c03a214f3",
+  "task_description": "Re-review agent-host fix round",
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 102985,
+    "cache_read_tokens": 492625,
+    "output_tokens": 5653,
+    "api_call_count": 6
+  },
+  "started_at": "2026-12-24T22:10:01.077666+01:00",
+  "completed_at": "2026-12-24T22:10:42.238785+01:00"
+}

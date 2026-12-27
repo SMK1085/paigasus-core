@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01TVj36VEBeHgHXb6z16P54B",
+  "agent_id": "a17ac1c455a66a1f5",
+  "task_description": "Review sweep and re-pin commits",
+  "token_usage": {
+    "input_tokens": 24,
+    "cache_creation_tokens": 154874,
+    "cache_read_tokens": 1342500,
+    "output_tokens": 12764,
+    "api_call_count": 12
+  },
+  "started_at": "2026-12-25T00:54:51.374692+01:00",
+  "completed_at": "2026-12-25T00:57:16.105501+01:00"
+}

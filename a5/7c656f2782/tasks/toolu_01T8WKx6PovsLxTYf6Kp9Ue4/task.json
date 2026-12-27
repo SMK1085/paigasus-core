@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01T8WKx6PovsLxTYf6Kp9Ue4",
+  "agent_id": "a8881d4f9b8a47e06",
+  "task_description": "Build live strict-schema check script",
+  "token_usage": {
+    "input_tokens": 30,
+    "cache_creation_tokens": 142016,
+    "cache_read_tokens": 1842782,
+    "output_tokens": 16429,
+    "api_call_count": 15
+  },
+  "started_at": "2026-12-25T11:40:33.789103+01:00",
+  "completed_at": "2026-12-25T11:45:53.815159+01:00"
+}

@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_0155DnG4BowyaKP76ogYVC9k",
+  "agent_id": "abec51059d93cfc8a",
+  "task_description": "Quota error text sweep PR",
+  "token_usage": {
+    "input_tokens": 64,
+    "cache_creation_tokens": 251796,
+    "cache_read_tokens": 3286355,
+    "output_tokens": 14283,
+    "api_call_count": 31
+  },
+  "started_at": "2026-12-25T11:39:04.919329+01:00",
+  "completed_at": "2026-12-25T12:28:59.152949+01:00"
+}

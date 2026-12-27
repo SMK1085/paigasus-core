@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01V8Bx35tVdvACyRuz81dzt1",
+  "agent_id": "a208e5211cf5db296",
+  "task_description": "Helikon sweep items 31-39",
+  "token_usage": {
+    "input_tokens": 60,
+    "cache_creation_tokens": 381945,
+    "cache_read_tokens": 4442098,
+    "output_tokens": 37647,
+    "api_call_count": 29
+  },
+  "started_at": "2026-12-24T21:36:16.402839+01:00",
+  "completed_at": "2026-12-24T21:51:16.741148+01:00"
+}

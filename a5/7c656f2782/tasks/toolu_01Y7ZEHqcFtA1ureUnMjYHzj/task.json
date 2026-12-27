@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01Y7ZEHqcFtA1ureUnMjYHzj",
+  "agent_id": "a2cc95be79b6364ad",
+  "task_description": "Review core-b and Helikon diffs",
+  "token_usage": {
+    "input_tokens": 44,
+    "cache_creation_tokens": 224781,
+    "cache_read_tokens": 3665727,
+    "output_tokens": 23236,
+    "api_call_count": 22
+  },
+  "started_at": "2026-12-24T22:00:58.814663+01:00",
+  "completed_at": "2026-12-24T22:03:57.791352+01:00"
+}

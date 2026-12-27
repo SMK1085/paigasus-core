@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01XMzrAbi4zV9C12VgDqTuAX",
+  "agent_id": "a4a55c916dfd9e4eb",
+  "task_description": "Local CodeRabbit on core sweep",
+  "token_usage": {
+    "input_tokens": 16,
+    "cache_creation_tokens": 74004,
+    "cache_read_tokens": 598415,
+    "output_tokens": 2534,
+    "api_call_count": 8
+  },
+  "started_at": "2026-12-24T23:12:06.106574+01:00",
+  "completed_at": "2026-12-24T23:16:19.24619+01:00"
+}

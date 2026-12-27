@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01V5sbWW8XjGtEFAnwncSHSa",
+  "agent_id": "ad5bb0b2d618ab790",
+  "task_description": "Recover SMA-996 sweep list",
+  "token_usage": {
+    "input_tokens": 30,
+    "cache_creation_tokens": 227086,
+    "cache_read_tokens": 2073182,
+    "output_tokens": 17982,
+    "api_call_count": 15
+  },
+  "started_at": "2026-12-24T19:13:36.704232+01:00",
+  "completed_at": "2026-12-24T19:15:49.135546+01:00"
+}

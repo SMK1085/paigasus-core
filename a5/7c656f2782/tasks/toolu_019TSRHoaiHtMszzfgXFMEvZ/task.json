@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_019TSRHoaiHtMszzfgXFMEvZ",
+  "agent_id": "aba2208e795623267",
+  "task_description": "Core sweep: agent host items",
+  "token_usage": {
+    "input_tokens": 390,
+    "cache_creation_tokens": 1115804,
+    "cache_read_tokens": 43753141,
+    "output_tokens": 121983,
+    "api_call_count": 189
+  },
+  "started_at": "2026-12-24T21:36:16.401223+01:00",
+  "completed_at": "2026-12-24T22:00:32.144652+01:00"
+}

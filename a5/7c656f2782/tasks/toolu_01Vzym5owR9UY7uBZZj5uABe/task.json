@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01Vzym5owR9UY7uBZZj5uABe",
+  "agent_id": "a57651cb711ec6d34",
+  "task_description": "CodeRabbit loop on Helikon PR 530",
+  "token_usage": {
+    "input_tokens": 106,
+    "cache_creation_tokens": 424400,
+    "cache_read_tokens": 6301318,
+    "output_tokens": 24280,
+    "api_call_count": 52
+  },
+  "started_at": "2026-12-24T22:56:04.39963+01:00",
+  "completed_at": "2026-12-25T00:04:15.264665+01:00"
+}
