@@ -59,6 +59,9 @@
 # # client_cert_path  = "/path/to/client.pem"   # mTLS — set together with client_key_path
 # # client_key_path   = "/path/to/client-key.pem"
 #
+# The mode "tls" needs a grpc_addr that starts with https://, also for a loopback host. The
+# gateway does not start with another address (SMA-1036).
+#
 # ONLY valid when grpc_addr resolves to a loopback host (127.0.0.0/8, localhost, ::1) — e.g.
 # a local dev IAM instance on the same machine with no TLS cert provisioned:
 # [iam.tls]
