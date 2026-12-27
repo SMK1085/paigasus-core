@@ -712,7 +712,7 @@ async fn a_stalled_stream_is_a_host_fault() {
         return;
     };
     assert!(got.served_in < Duration::from_secs(10), "the run took {:?}", got.served_in);
-    assert_scope(&got, HOST_WIDE);
+    assert_scope(&got, MODEL_SCOPED);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -855,13 +855,13 @@ async fn openai_content_filter_is_deterministic() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn openai_transport_error_is_a_host_fault() {
+async fn openai_stalled_stream_is_a_host_fault() {
     // The first frame arrived, so `RetryingModel` does not retry: one request.
     let Some((_rig, got)) = timed_case_on(OPENAI, vec![Reply::Stall(CHAT_TEXT.to_owned())], host_fault_want(1)).await else {
         return;
     };
     assert!(got.served_in < Duration::from_secs(10), "the run took {:?}", got.served_in);
-    assert_scope(&got, HOST_WIDE);
+    assert_scope(&got, MODEL_SCOPED);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1208,7 +1208,7 @@ async fn responses_stalled_stream_is_a_host_fault() {
         return;
     };
     assert!(got.served_in < Duration::from_secs(10), "the run took {:?}", got.served_in);
-    assert_scope(&got, HOST_WIDE);
+    assert_scope(&got, MODEL_SCOPED);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1218,11 +1218,12 @@ async fn responses_stall_before_the_first_item_is_a_host_fault() {
         return;
     };
     assert!(got.served_in < Duration::from_secs(20), "the run took {:?}", got.served_in);
-    // reqwest gives this text for a body that stops, also for the read timeout.
+    // The adapter names the read timeout. The text of reqwest after it does not.
     let error = got.error.as_deref().unwrap_or_default();
-    assert!(error.starts_with("the gateway link failed: error decoding response body for url ("), "{got:?}");
+    let start = "the model gave no output before the read timeout ended: error decoding response body for url (";
+    assert!(error.starts_with(start), "{got:?}");
     assert!(error.ends_with("/v1/responses)"), "{got:?}");
-    assert_scope(&got, HOST_WIDE);
+    assert_scope(&got, MODEL_SCOPED);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

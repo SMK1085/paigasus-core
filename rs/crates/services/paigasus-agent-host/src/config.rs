@@ -1084,8 +1084,9 @@ pub struct GatewayConfig {
     pub connect_timeout_ms: u64,
     /// The time limit of each read, also of the wait for the response head. It must be more than
     /// the longest silent gap of the gateway stream: the tool-hold `ping` interval (SMA-750 D12,
-    /// `tool_interception.keepalive_secs`, default 15 s) and the wait for the first upstream byte
-    /// (`first_byte_timeout_secs`, default 30 s). Range 1000 to 600000. Three times the sum of
+    /// `tool_interception.keepalive_secs`, default 15 s) and the time that a model is silent. The
+    /// gateway limits that time of a stream only with `stream_idle_timeout_secs` (default 300 s).
+    /// Keep this value less than that. Range 1000 to 600000. Three times the sum of
     /// `connect_timeout_ms` and this value, plus two waits of 5000 ms, must be less than
     /// `run.timeout_secs` in milliseconds.
     #[serde(default = "default_gateway_read_timeout_ms")]
