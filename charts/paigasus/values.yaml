@@ -335,7 +335,7 @@ agentHost:
   replicas: 1
   image:
     repository: ghcr.io/smk1085/paigasus-agent-host
-    tag: "0.10.0"          # Empty: falls back to the chart appVersion.
+    tag: "0.10.1"          # Empty: falls back to the chart appVersion.
   terminationGracePeriodSeconds: 60
   database:
     existingSecret: ""     # REQUIRED when enabled. Key "database-url": the DSN of the agent
