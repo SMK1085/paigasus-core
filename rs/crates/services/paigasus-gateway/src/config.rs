@@ -2965,7 +2965,8 @@ mod tests {
             "http://[::1]:9090",
             "http",
             "https:/",
-            "ééééé",
+            // Byte 8 is inside an `é`, so a byte slice of the first 8 bytes panics.
+            "aééééé",
         ] {
             for tls in [Some("mode = \"tls\""), Some("mode = \"tls\"\nca_cert_path = \"/ca.pem\""), None] {
                 let err = validate_iam_addr(addr, tls).expect_err(addr);

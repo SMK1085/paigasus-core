@@ -17,7 +17,8 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
   accept `http://` in this mode, ignore the TLS settings and send the credentials in plain text.
   **Before you deploy this version, check `iam.grpc_addr`.** If it does not start with `https://`:
   - IAM serves TLS, or has a TLS proxy: use the `https://` address.
-  - IAM is on the same host: set `mode = "loopback_insecure"` in `[iam.tls]`.
+  - IAM is on the same host: use a loopback address (for example `http://127.0.0.1:9090`), and set
+    `mode = "loopback_insecure"` in `[iam.tls]`.
   - IAM is plain text on another host: turn on TLS in IAM first. Then deploy this version together
     with the new address. See `docs/ops/RUNBOOK-chart.md` section 13.
 
