@@ -1046,8 +1046,13 @@ end uses an attempt, so the event can move to `dead`. See "Known limit" in the R
 host.
 
 To find this fault, read the `error` log line
-`a host fault ended the run; the attempt is given back`. Its `error` field has this text:
-`the model gave no output before the read timeout ended: error decoding response body for url (<base URL>/v1/responses)`.
+`a host fault ended the run; the attempt is given back`. Its `error` field starts with
+`the model gave no output before the read timeout ended: `. The end of the text shows where the call
+stopped:
+
+- `error sending request for url (…)`: the gateway sent no response headers.
+- `error decoding response body for url (…)`: the headers came, and then the stream was silent.
+
 The `run` record has the same text in `error`, with the `error_class` `host_fault`. Agent host
 `0.10.0` and earlier write `the gateway link failed: ` at the start, also for other faults of the
 link.
