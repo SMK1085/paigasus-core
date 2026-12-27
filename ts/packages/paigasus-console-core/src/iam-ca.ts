@@ -8,6 +8,9 @@
 // The CA REPLACES the default roots for the IAM connection, and it applies to no other connection.
 // The transports to the agent host get no CA.
 //
+// This module is its own entry, `@paigasus/console-core/iam-ca`, and the main entry does not export
+// it. The public `/healthz` route of each zone parses the config, and it must not load the kernel.
+//
 // No message here holds file content. @paigasus/next-config renders only the issue code for this
 // key, so a container log names the variable and not the cause.
 import 'server-only';

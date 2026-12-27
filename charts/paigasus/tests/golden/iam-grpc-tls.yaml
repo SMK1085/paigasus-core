@@ -195,7 +195,7 @@ spec:
         checksum/agent-host-secrets: 6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b
         # zones.iam.backend.grpcTls.caBundle.version: the operator's signal that the CA changed. The
         # pod reads the CA once at start, so only a restart picks up a new one.
-        checksum/iam-grpc-ca: 6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b
+        checksum/iam-grpc-ca: aa1088bfa911416714f914ee6b78ab4b18e711772f810d9b51f663128d1b6612
     spec:
       securityContext:
         runAsUser: 65532
@@ -470,7 +470,7 @@ spec:
         checksum/secret: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
         # zones.iam.backend.grpcTls.caBundle.version: the operator's signal that the CA changed. The
         # pod reads the CA once at start, so only a restart picks up a new one.
-        checksum/iam-grpc-ca: 6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b
+        checksum/iam-grpc-ca: aa1088bfa911416714f914ee6b78ab4b18e711772f810d9b51f663128d1b6612
     spec:
       securityContext:
         runAsUser: 65532
@@ -580,7 +580,7 @@ spec:
         checksum/secret: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
         # zones.iam.backend.grpcTls.caBundle.version: the operator's signal that the CA changed. The
         # pod reads the CA once at start, so only a restart picks up a new one.
-        checksum/iam-grpc-ca: 6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b
+        checksum/iam-grpc-ca: aa1088bfa911416714f914ee6b78ab4b18e711772f810d9b51f663128d1b6612
     spec:
       securityContext:
         runAsUser: 65532
@@ -690,7 +690,7 @@ spec:
         checksum/secret: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
         # zones.iam.backend.grpcTls.caBundle.version: the operator's signal that the CA changed. The
         # pod reads the CA once at start, so only a restart picks up a new one.
-        checksum/iam-grpc-ca: 6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b
+        checksum/iam-grpc-ca: aa1088bfa911416714f914ee6b78ab4b18e711772f810d9b51f663128d1b6612
     spec:
       securityContext:
         runAsUser: 65532

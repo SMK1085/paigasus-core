@@ -10,7 +10,7 @@
 import 'server-only';
 import { z } from 'zod';
 import { authEnvShape } from '@paigasus/auth/server';
-import { iamGrpcCaShape } from '@paigasus/console-core';
+import { iamGrpcCaShape } from '@paigasus/console-core/iam-ca';
 import { discoveryEnvShape } from '@paigasus/discovery/server';
 import { defineRuntimeConfig } from '@paigasus/next-config/runtime';
 

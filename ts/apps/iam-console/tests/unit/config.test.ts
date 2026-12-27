@@ -88,3 +88,20 @@ describe('PAIGASUS_IAM_GRPC_CA_PATH', () => {
     expect(() => getRuntimeConfig()).toThrow(/PAIGASUS_IAM_GRPC_CA_PATH/);
   });
 });
+
+describe('the import graph', () => {
+  // GET /iam/healthz reads this file. The main entry of @paigasus/console-core loads the wasm of the
+  // kernel, so an import of it here makes the health route fail when the kernel does. The image
+  // smoke (ci/images/run.sh, the kernel control row) proves the same on the built image.
+  it('does not reach the main entry of @paigasus/console-core', async () => {
+    vi.doMock('@paigasus/console-core', () => {
+      throw new Error('lib/config.ts loaded the main entry of @paigasus/console-core');
+    });
+    try {
+      const { getRuntimeConfig } = await load({});
+      expect(getRuntimeConfig().PAIGASUS_IAM_GRPC_CA_PATH).toBeUndefined();
+    } finally {
+      vi.doUnmock('@paigasus/console-core');
+    }
+  });
+});
