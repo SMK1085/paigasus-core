@@ -20,8 +20,10 @@ import {
   type ToolGrantDeps,
   type ToolGrantView,
 } from '@paigasus/console-core';
+import type { ServiceState } from '@paigasus/discovery/types';
 import { loadMemberRows, type MemberRowsDeps } from '../../../_members/load';
 import { memberCountLabel } from '../../../_members/model';
+import type { NodeAccess } from '../../../node-tabs';
 import { sameNode, type NodeResult } from '../../../node-ref';
 import { lifecycleOf, lifecycleView, type NodeLifecycle } from '../../../../node-status';
 import type { OrganizationNode, OverviewData } from '../../load';
@@ -43,10 +45,8 @@ export async function loadTeam(deps: { readonly tenancy: Pick<IamClients['tenanc
   return { kind: 'ok', node: { orgId, teamId, prn, name: team.name, slug: team.slug, lifecycle: lifecycleOf(team) } };
 }
 
-export async function loadTeamOverview(
-  deps: MemberRowsDeps & { readonly tenancy: Pick<IamClients['tenancy'], 'listProjects' | 'listMemberships'>; readonly mayI: MayI },
-  node: TeamNode,
-): Promise<OverviewData> {
+/** The permission questions of a team node (SMA-1097). They select the tabs and the overview rows. */
+export async function loadTeamAccess(deps: { readonly mayI: MayI; readonly iam: ServiceState }, node: TeamNode): Promise<NodeAccess> {
   const [rename, archive, restore, canListMembers, canListProjects, canCreateProject, tools] = await Promise.all([
     deps.mayI('RenameTeam', node.prn),
     deps.mayI('ArchiveTeam', node.prn),
@@ -54,22 +54,30 @@ export async function loadTeamOverview(
     deps.mayI('ListMemberships', node.prn),
     deps.mayI('ListProjects', node.prn),
     deps.mayI('CreateProject', node.prn),
-    // Without the capability the row is hidden and IAM gets no question.
+    // Without the capability the tab is hidden and IAM gets no question.
     toolPoliciesCapabilityOf(deps.iam) ? deps.mayI('ReadToolGrants', node.prn) : false,
   ]);
-  const projectsShown = canListProjects || canCreateProject;
+  return { settings: rename || archive || restore, members: canListMembers, childList: { tab: canListProjects || canCreateProject, list: canListProjects }, tools };
+}
+
+export async function loadTeamOverview(
+  deps: MemberRowsDeps & { readonly tenancy: Pick<IamClients['tenancy'], 'listProjects' | 'listMemberships'>; readonly mayI: MayI },
+  node: TeamNode,
+): Promise<OverviewData> {
+  const access = await loadTeamAccess(deps, node);
+  const projectsShown = access.childList.tab;
   // A hidden row reads no list. A count that fails shows no count, and the row stays.
   const projects = projectsShown ? await callIam(() => deps.tenancy.listProjects({ teamPrn: node.prn, limit: PAGE_SIZE, offset: 0n })) : null;
   let memberCount: string | null = null;
-  if (canListMembers) {
+  if (access.members) {
     const loaded = await loadMemberRows(deps, node.prn);
     if (loaded.ok) memberCount = memberCountLabel(loaded.value.rows.length, loaded.value.truncated);
   }
   return {
-    general: rename || archive || restore,
-    members: { shown: canListMembers, count: memberCount },
+    general: access.settings,
+    members: { shown: access.members, count: memberCount },
     children: { shown: projectsShown, count: projects?.ok === true ? childCountLabel(projects.value.projects.length, 'project') : null },
-    tools,
+    tools: access.tools,
   };
 }
 

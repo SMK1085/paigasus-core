@@ -8,7 +8,7 @@ import type { ServiceState } from '@paigasus/discovery/types';
 import { disposeTransports } from '@paigasus/sdk/iam';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { loadOrganization, loadOrganizationGeneral, loadOrganizationOverview, loadTeamList, type OrganizationNode } from '../../app/(console)/orgs/[org]/load';
+import { loadOrganization, loadOrganizationAccess, loadOrganizationGeneral, loadOrganizationOverview, loadTeamList, type OrganizationNode } from '../../app/(console)/orgs/[org]/load';
 import { PAGE_SIZE } from '../../lib/paging';
 import { organizationPrn, teamPrn } from '@paigasus/console-core';
 import { denial, startFakeIam, type FakeIam, type FakeIamHandlers } from '@paigasus/console-core/testing';
@@ -215,6 +215,42 @@ describe('loadOrganizationOverview', () => {
       expect((await loadOrganizationOverview(d, NODE)).general).toBe(true);
       expect(d.mayI.asked).toEqual(expect.arrayContaining([[action, ORG_A]]));
     }
+  });
+});
+
+describe('loadOrganizationAccess', () => {
+  it('gives settings for each lifecycle action alone', async () => {
+    for (const action of ['RenameOrganization', 'ArchiveOrganization', 'RestoreOrganization'] as const) {
+      expect((await loadOrganizationAccess({ mayI: scriptedMayI({ [action]: true }) }, NODE)).settings).toBe(true);
+    }
+  });
+
+  it('shows the Teams tab for CreateTeam or ListTeams, and lists only for ListTeams', async () => {
+    expect((await loadOrganizationAccess({ mayI: scriptedMayI({ CreateTeam: true }) }, NODE)).childList).toEqual({ tab: true, list: false });
+    expect((await loadOrganizationAccess({ mayI: scriptedMayI({ ListTeams: true }) }, NODE)).childList).toEqual({ tab: true, list: true });
+  });
+
+  it('asks the six questions at the organization, and reads no list', async () => {
+    iam.setHandlers(world(1));
+    const calls = callsSince(iam);
+    const d = scriptedMayI({});
+
+    expect(await loadOrganizationAccess({ mayI: d }, NODE)).toEqual({ settings: false, members: false, childList: { tab: false, list: false }, tools: false });
+
+    expect(d.asked).toHaveLength(6);
+    expect(d.asked).toEqual(
+      expect.arrayContaining([
+        ['RenameOrganization', ORG_A],
+        ['ArchiveOrganization', ORG_A],
+        ['RestoreOrganization', ORG_A],
+        ['ListMemberships', ORG_A],
+        ['ListTeams', ORG_A],
+        ['CreateTeam', ORG_A],
+      ]),
+    );
+    expect(calls('tenancy.listTeams')).toHaveLength(0);
+    expect(calls('tenancy.listProjects')).toHaveLength(0);
+    expect(calls('tenancy.listMemberships')).toHaveLength(0);
   });
 });
 

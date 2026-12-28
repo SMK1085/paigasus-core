@@ -12,8 +12,8 @@ import { disposeTransports } from '@paigasus/sdk/iam';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createProject, createProjectForm } from '../../app/(console)/orgs/[org]/teams/[team]/commands';
-import { loadProjectList, loadTeam, loadTeamGeneral, loadTeamOverview, loadTeamTools, type TeamNode } from '../../app/(console)/orgs/[org]/teams/[team]/load';
-import { loadProject, loadProjectGeneral, loadProjectOverview, loadProjectTools, type ProjectNode } from '../../app/(console)/orgs/[org]/teams/[team]/projects/[project]/load';
+import { loadProjectList, loadTeam, loadTeamAccess, loadTeamGeneral, loadTeamOverview, loadTeamTools, type TeamNode } from '../../app/(console)/orgs/[org]/teams/[team]/load';
+import { loadProject, loadProjectAccess, loadProjectGeneral, loadProjectOverview, loadProjectTools, type ProjectNode } from '../../app/(console)/orgs/[org]/teams/[team]/projects/[project]/load';
 import { PAGE_SIZE } from '../../lib/paging';
 import { organizationPrn, projectPrn, teamPrn } from '@paigasus/console-core';
 import { denial, startFakeIam, type FakeIam, type FakeIamHandlers } from '@paigasus/console-core/testing';
@@ -356,6 +356,56 @@ describe('the Tools tab and row', () => {
   });
 });
 
+describe('loadTeamAccess', () => {
+  const accessDeps = (allowed: Parameters<typeof scriptedMayI>[0] = {}, state: ServiceState = WITH_TOOLS) => ({ iam: state, mayI: scriptedMayI(allowed) });
+
+  it('gives settings for each lifecycle action alone', async () => {
+    for (const action of ['RenameTeam', 'ArchiveTeam', 'RestoreTeam'] as const) {
+      expect((await loadTeamAccess(accessDeps({ [action]: true }), TEAM_NODE)).settings).toBe(true);
+    }
+  });
+
+  it('shows the child tab for CreateProject or ListProjects, and lists only for ListProjects', async () => {
+    expect((await loadTeamAccess(accessDeps({ CreateProject: true }), TEAM_NODE)).childList).toEqual({ tab: true, list: false });
+    expect((await loadTeamAccess(accessDeps({ ListProjects: true }), TEAM_NODE)).childList).toEqual({ tab: true, list: true });
+  });
+
+  it('asks the seven questions at the node, and reads no list', async () => {
+    iam.setHandlers(world());
+    const calls = callsSince(iam);
+    const d = accessDeps();
+
+    expect(await loadTeamAccess(d, TEAM_NODE)).toEqual({ settings: false, members: false, childList: { tab: false, list: false }, tools: false });
+
+    expect(d.mayI.asked).toHaveLength(7);
+    expect(d.mayI.asked).toEqual(
+      expect.arrayContaining([
+        ['RenameTeam', TEAM_A1],
+        ['ArchiveTeam', TEAM_A1],
+        ['RestoreTeam', TEAM_A1],
+        ['ListMemberships', TEAM_A1],
+        ['ListProjects', TEAM_A1],
+        ['CreateProject', TEAM_A1],
+        ['ReadToolGrants', TEAM_A1],
+      ]),
+    );
+    expect(calls('tenancy.listTeams')).toHaveLength(0);
+    expect(calls('tenancy.listProjects')).toHaveLength(0);
+    expect(calls('tenancy.listMemberships')).toHaveLength(0);
+  });
+
+  it('gives the Tools tab for ReadToolGrants with the capability', async () => {
+    expect((await loadTeamAccess(accessDeps({ ReadToolGrants: true }), TEAM_NODE)).tools).toBe(true);
+  });
+
+  it('gives no Tools tab without the capability, and does not ask', async () => {
+    const d = accessDeps({ ReadToolGrants: true }, NO_CEDAR);
+
+    expect((await loadTeamAccess(d, TEAM_NODE)).tools).toBe(false);
+    expect(d.mayI.asked.filter(([action]) => action === 'ReadToolGrants')).toEqual([]);
+  });
+});
+
 describe('loadTeamGeneral', () => {
   it('asks the three lifecycle questions about the team, and follows the answers', async () => {
     const d = scriptedMayI({ RenameTeam: true, ArchiveTeam: false, RestoreTeam: true });
@@ -502,6 +552,49 @@ describe('loadProjectOverview', () => {
 
     expect(await loadProjectOverview(overviewDeps({}), PROJECT_NODE)).toEqual({ general: false, members: { shown: false, count: null }, children: { shown: false, count: null }, tools: false });
     expect(calls('tenancy.listMemberships')).toHaveLength(0);
+  });
+});
+
+describe('loadProjectAccess', () => {
+  const accessDeps = (allowed: Parameters<typeof scriptedMayI>[0] = {}, state: ServiceState = WITH_TOOLS) => ({ iam: state, mayI: scriptedMayI(allowed) });
+
+  it('gives settings for each lifecycle action alone', async () => {
+    for (const action of ['RenameProject', 'ArchiveProject', 'RestoreProject'] as const) {
+      expect((await loadProjectAccess(accessDeps({ [action]: true }), PROJECT_NODE)).settings).toBe(true);
+    }
+  });
+
+  it('asks the five questions at the node, and reads no list', async () => {
+    iam.setHandlers(world());
+    const calls = callsSince(iam);
+    const d = accessDeps();
+
+    expect(await loadProjectAccess(d, PROJECT_NODE)).toEqual({ settings: false, members: false, childList: { tab: false, list: false }, tools: false });
+
+    expect(d.mayI.asked).toHaveLength(5);
+    expect(d.mayI.asked).toEqual(
+      expect.arrayContaining([
+        ['RenameProject', PROJECT_A1],
+        ['ArchiveProject', PROJECT_A1],
+        ['RestoreProject', PROJECT_A1],
+        ['ListMemberships', PROJECT_A1],
+        ['ReadToolGrants', PROJECT_A1],
+      ]),
+    );
+    expect(calls('tenancy.listTeams')).toHaveLength(0);
+    expect(calls('tenancy.listProjects')).toHaveLength(0);
+    expect(calls('tenancy.listMemberships')).toHaveLength(0);
+  });
+
+  it('gives the Tools tab for ReadToolGrants with the capability', async () => {
+    expect((await loadProjectAccess(accessDeps({ ReadToolGrants: true }), PROJECT_NODE)).tools).toBe(true);
+  });
+
+  it('gives no Tools tab without the capability, and does not ask', async () => {
+    const d = accessDeps({ ReadToolGrants: true }, NO_CEDAR);
+
+    expect((await loadProjectAccess(d, PROJECT_NODE)).tools).toBe(false);
+    expect(d.mayI.asked.filter(([action]) => action === 'ReadToolGrants')).toEqual([]);
   });
 });
 

@@ -10,6 +10,7 @@ import { callIam, isUuid, organizationPrn, parseTenancyPrn, type IamClients, typ
 import { lifecycleOf, type NodeLifecycle } from '../../node-status';
 import { loadMemberRows, type MemberRowsDeps } from '../_members/load';
 import { memberCountLabel } from '../_members/model';
+import type { NodeAccess } from '../node-tabs';
 import type { NodeResult } from '../node-ref';
 
 export type TeamRow = { readonly prn: string; readonly teamId: string | null; readonly slug: string; readonly name: string; readonly lifecycle: NodeLifecycle };
@@ -36,10 +37,8 @@ export type OverviewData = {
   readonly tools: boolean;
 };
 
-export async function loadOrganizationOverview(
-  deps: MemberRowsDeps & { readonly tenancy: Pick<IamClients['tenancy'], 'listTeams' | 'listMemberships'>; readonly mayI: MayI },
-  node: OrganizationNode,
-): Promise<OverviewData> {
+/** The permission questions of an organization node (SMA-1097). They select the tabs and the overview rows. */
+export async function loadOrganizationAccess(deps: { readonly mayI: MayI }, node: OrganizationNode): Promise<NodeAccess> {
   const [rename, archive, restore, canListMembers, canListTeams, canCreateTeam] = await Promise.all([
     deps.mayI('RenameOrganization', node.prn),
     deps.mayI('ArchiveOrganization', node.prn),
@@ -48,19 +47,28 @@ export async function loadOrganizationOverview(
     deps.mayI('ListTeams', node.prn),
     deps.mayI('CreateTeam', node.prn),
   ]);
-  const teamsShown = canListTeams || canCreateTeam;
+  // The organization has no Tools page.
+  return { settings: rename || archive || restore, members: canListMembers, childList: { tab: canListTeams || canCreateTeam, list: canListTeams }, tools: false };
+}
+
+export async function loadOrganizationOverview(
+  deps: MemberRowsDeps & { readonly tenancy: Pick<IamClients['tenancy'], 'listTeams' | 'listMemberships'>; readonly mayI: MayI },
+  node: OrganizationNode,
+): Promise<OverviewData> {
+  const access = await loadOrganizationAccess(deps, node);
+  const teamsShown = access.childList.tab;
   // A hidden row reads no list. A count that fails shows no count, and the row stays.
   const teams = teamsShown ? await callIam(() => deps.tenancy.listTeams({ orgPrn: node.prn, limit: PAGE_SIZE, offset: 0n })) : null;
   let memberCount: string | null = null;
-  if (canListMembers) {
+  if (access.members) {
     const loaded = await loadMemberRows(deps, node.prn);
     if (loaded.ok) memberCount = memberCountLabel(loaded.value.rows.length, loaded.value.truncated);
   }
   return {
-    general: rename || archive || restore,
-    members: { shown: canListMembers, count: memberCount },
+    general: access.settings,
+    members: { shown: access.members, count: memberCount },
     children: { shown: teamsShown, count: teams?.ok === true ? childCountLabel(teams.value.teams.length, 'team') : null },
-    tools: false,
+    tools: access.tools,
   };
 }
 
