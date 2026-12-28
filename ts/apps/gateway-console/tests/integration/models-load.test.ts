@@ -624,6 +624,16 @@ describe('the Models pages', () => {
     expect(meta).toBe('<p>acme</p>');
   });
 
+  it('shows the "Team: X" line in the header of the project page', async () => {
+    iamWithModels();
+    env.iam.setHandlers(pageWorld());
+
+    const html = render(await PAGES.project());
+
+    const meta = /<div data-slot="page-header-meta"[^>]*>([\s\S]*?)<\/div>/.exec(html)?.[1] ?? '';
+    expect(meta).toMatch(/<p data-testid="project-team"[^>]*>Team: Search team<\/p>/);
+  });
+
   it('shows the breadcrumbs of a project with its organization and team', async () => {
     iamWithModels();
     env.iam.setHandlers(pageWorld());

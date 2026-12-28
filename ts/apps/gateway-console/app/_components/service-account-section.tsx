@@ -154,7 +154,7 @@ export function ServiceAccountRow({
 }
 
 function ServiceAccountList({ view, path }: { readonly view: SectionOk; readonly path: string }): ReactElement {
-  if (view.rows.length === 0 && view.saOffset === 0) return <EmptyState title="No service accounts yet" />;
+  if (view.rows.length === 0 && view.saOffset === 0) return <EmptyState headingLevel={3} title="No service accounts yet" />;
   return (
     <Table>
       <TableHeader>

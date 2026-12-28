@@ -131,6 +131,18 @@ async function revokeFirstKey(user: ReturnType<typeof userEvent.setup>): Promise
   await user.click(within(row).getByRole('button', { name: 'Confirm revoke' }));
 }
 
+describe('the empty states are one level below the card title', () => {
+  it('for a list with no service account', () => {
+    render(section(view({ rows: [], selected: { kind: 'none' } }), actions()));
+    expect(screen.getByRole('heading', { level: 3, name: 'No service accounts yet' })).toBeDefined();
+  });
+
+  it('for an account with no API key', () => {
+    render(section(view({ selected: selected({ keys: { kind: 'ok', rows: [], page: { offset: 0, nextOffset: null } } }) }), actions()));
+    expect(screen.getByRole('heading', { level: 3, name: 'No API keys yet' })).toBeDefined();
+  });
+});
+
 describe('one result region: a result survives the refresh that unmounts its control (§ 4.6)', () => {
   it('keeps "Service account archived." after the archived account loses every control', async () => {
     const user = userEvent.setup();

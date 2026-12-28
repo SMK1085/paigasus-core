@@ -14,7 +14,7 @@ import { HOME_CRUMB, iamManageHref } from '../../../../../lib/nav';
 import { nodePath } from '../../../../../lib/node-tabs';
 import { modelsBlock } from '../../../models/block';
 import { loadModels } from '../../../models/load';
-import { lifecycleView, statusColumnLabel } from '../../../node-status';
+import { isArchivedView, lifecycleView, statusColumnLabel } from '../../../node-status';
 import { loadSettingsPrelude } from '../../../settings-prelude';
 import { loadOrganizationHead } from '../load';
 
@@ -29,7 +29,7 @@ export default async function OrganizationModelsPage({ params }: Props): Promise
   if (head.kind === 'error') return <PageError error={head.error} />;
 
   const lifecycle = lifecycleView(head.organization.lifecycle);
-  const archived = lifecycle === 'archived' || lifecycle === 'archived-parent';
+  const archived = isArchivedView(lifecycle);
   const view = await loadModels(
     { models: clients.models, mayI: may, iam, gateway, ownerNames: { [head.orgPrn]: head.organization.name } },
     { kind: 'organization', prn: head.orgPrn, writable: lifecycle === 'active', archived },

@@ -36,7 +36,7 @@ export function yourProjectRows(scopes: IamResult<MyScopes>): YourProjectRow[] {
 
 function ListBody({ scopes, rows }: { readonly scopes: IamResult<MyScopes>; readonly rows: readonly YourProjectRow[] }): ReactElement {
   if (!scopes.ok) return <p className="text-muted-foreground text-sm">Your teams and projects could not be loaded.</p>;
-  if (rows.length === 0) return <EmptyState title="No team or project scopes" />;
+  if (rows.length === 0) return <EmptyState headingLevel={3} title="No team or project scopes" />;
   return (
     <ul className="flex flex-col gap-1 text-sm">
       {rows.map((row) => {

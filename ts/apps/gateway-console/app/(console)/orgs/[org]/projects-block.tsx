@@ -66,7 +66,7 @@ export async function projectsBlock({ orgId, projects }: { readonly orgId: strin
   if (projects.kind === 'error') {
     body = await SectionError({ error: projects.error });
   } else if (projects.teams.length === 0) {
-    body = <EmptyState title="No teams yet" />;
+    body = <EmptyState headingLevel={3} title="No teams yet" />;
   } else {
     body = (
       <div className="flex flex-col gap-4">

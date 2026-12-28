@@ -10,6 +10,7 @@ import { ZoneProvider } from '@paigasus/app-shell';
 import type { PaigasusError, Presentation } from '@paigasus/sdk/errors/types';
 import Forbidden from '../../app/(console)/forbidden';
 import { FORBIDDEN_VIEW_CORRELATION } from '@paigasus/console-core';
+import { SectionError } from '../../app/_components/section-error';
 import { PageError } from '../../app/_components/page-error';
 import { setRequestHeaders } from '../support/next-headers';
 
@@ -80,6 +81,15 @@ describe('PageError', () => {
     setRequestHeaders({ 'x-paigasus-request-path': '/gateway/overview' });
     const html = render(await PageError({ error: errorWith('relogin') }));
     expect(html).toContain('href="/gateway/auth/login?returnTo=%2Fgateway%2Foverview"');
+  });
+});
+
+describe('SectionError', () => {
+  // Each caller puts it in the body of a SectionCard, below the card's h2.
+  it.each(['disabled', 'not-found'] as const)('puts the %s empty state one level below the card title', async (presentation) => {
+    const html = render(await SectionError({ error: errorWith(presentation) }));
+    expect(html).toContain('<h3');
+    expect(html).not.toContain('<h2');
   });
 });
 

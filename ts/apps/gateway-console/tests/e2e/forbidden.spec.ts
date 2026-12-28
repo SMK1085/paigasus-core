@@ -9,10 +9,10 @@ import { denial } from '@paigasus/console-core/testing';
 import { forbiddenViewCorrelation } from './support/correlation';
 import { signIn } from './support/login';
 import { ORG_ID } from './support/world';
+import { expect, test } from './support/harness';
 
 /** An organization that the fake IAM of this test does not know. */
 const UNKNOWN_ORG_ID = '0190a100-0000-7000-8000-0000000000e9';
-import { expect, test } from './support/harness';
 
 test('R7: a denied GetOrganization is a real HTTP 403, with the forbidden view inside the console shell', async ({ page, harness }) => {
   await signIn(page, harness, '/gateway/overview');

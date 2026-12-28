@@ -15,7 +15,7 @@ import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { callIam, isUuid, organizationPrn, parseTenancyPrn, type IamClients, type IamResult } from '@paigasus/console-core';
 import { mapWithLimit } from '../../../../lib/concurrency';
 import { REQUEST_LIMIT, pageOf } from '../../../../lib/paging';
-import { lifecycleOf, lifecycleView, type NodeLifecycle } from '../../node-status';
+import { isArchivedView, lifecycleOf, lifecycleView, type NodeLifecycle } from '../../node-status';
 import { loadPeopleModelAccess, type PeopleModelAccessDeps } from '../../people-model-access/load';
 import type { PeopleModelAccessView } from '../../people-model-access/view';
 import { loadOrganizationStats, type OrganizationStats, type OrganizationStatsDeps } from './stats';
@@ -111,7 +111,7 @@ export async function loadOrganizationSettings(deps: OrganizationSettingsDeps, p
   const [projects, people, stats] = await Promise.all([
     loadProjects(deps.tenancy, head.orgPrn),
     loadPeopleModelAccess(deps, { orgPrn: head.orgPrn, orgActive: lifecycle === 'active' }),
-    loadOrganizationStats(deps, { prn: head.orgPrn, archived: lifecycle === 'archived' || lifecycle === 'archived-parent' }),
+    loadOrganizationStats(deps, { prn: head.orgPrn, archived: isArchivedView(lifecycle) }),
   ]);
   return { kind: 'ok', orgId: head.orgId, orgPrn: head.orgPrn, organization: head.organization, projects, people, stats };
 }

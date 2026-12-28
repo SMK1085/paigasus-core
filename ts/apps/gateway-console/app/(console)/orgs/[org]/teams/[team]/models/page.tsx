@@ -14,7 +14,7 @@ import { iamManageHref, HOME_CRUMB } from '../../../../../../../lib/nav';
 import { nodePath, nodeTabs } from '../../../../../../../lib/node-tabs';
 import { modelsBlock } from '../../../../../models/block';
 import { loadModels } from '../../../../../models/load';
-import { lifecycleView, statusColumnLabel } from '../../../../../node-status';
+import { isArchivedView, lifecycleView, statusColumnLabel } from '../../../../../node-status';
 import { loadSettingsPrelude } from '../../../../../settings-prelude';
 import { loadTeamHead } from '../load';
 
@@ -29,7 +29,7 @@ export default async function TeamModelsPage({ params }: Props): Promise<ReactEl
   if (head.kind === 'error') return <PageError error={head.error} />;
 
   const lifecycle = lifecycleView(head.team.lifecycle);
-  const archived = lifecycle === 'archived' || lifecycle === 'archived-parent';
+  const archived = isArchivedView(lifecycle);
   const ownerNames = { [head.teamPrn]: head.team.name, ...(head.organizationName !== null && { [organizationPrn(head.orgId)]: head.organizationName }) };
   const view = await loadModels({ models: clients.models, mayI: may, iam, gateway, ownerNames }, { kind: 'team', prn: head.teamPrn, writable: lifecycle === 'active', archived });
   const manage = iamManageHref(getPublicConfig().zones, { kind: 'team', orgId: head.orgId, teamId: head.teamId });

@@ -43,7 +43,7 @@ export function ZoneOverview({ view }: { readonly view: GatewayView }): ReactEle
         <div>
           <h3 className="text-base font-semibold">Capabilities</h3>
           {view.capabilities.length === 0 ? (
-            <EmptyState title="No capabilities reported" />
+            <EmptyState headingLevel={3} title="No capabilities reported" />
           ) : (
             <ul className="text-sm" data-testid="gateway-capabilities">
               {view.capabilities.map((capability) => (

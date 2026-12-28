@@ -144,7 +144,7 @@ function KeysList({ keys, saPrn, path, saOffset, sa, revoke, disabled, onRevoke 
     <div data-testid="api-keys" className="flex flex-col gap-2">
       <h3 className="text-sm font-medium">API keys</h3>
       {keys.rows.length === 0 && keys.page.offset === 0 ? (
-        <EmptyState title="No API keys yet" />
+        <EmptyState headingLevel={3} title="No API keys yet" />
       ) : (
         <Table>
           <TableHeader>

@@ -14,7 +14,7 @@ import { iamManageHref, HOME_CRUMB } from '../../../../../../../lib/nav';
 import { nodePath, nodeTabs } from '../../../../../../../lib/node-tabs';
 import { modelsBlock } from '../../../../../models/block';
 import { loadModels } from '../../../../../models/load';
-import { lifecycleView, statusColumnLabel } from '../../../../../node-status';
+import { isArchivedView, lifecycleView, statusColumnLabel } from '../../../../../node-status';
 import { loadSettingsPrelude } from '../../../../../settings-prelude';
 import { loadProjectHead } from '../load';
 
@@ -29,7 +29,7 @@ export default async function ProjectModelsPage({ params }: Props): Promise<Reac
   if (head.kind === 'error') return <PageError error={head.error} />;
 
   const lifecycle = lifecycleView(head.project.lifecycle);
-  const archived = lifecycle === 'archived' || lifecycle === 'archived-parent';
+  const archived = isArchivedView(lifecycle);
   const ownerNames = {
     [head.projectPrn]: head.project.name,
     ...(head.team.name !== null && { [head.teamPrn]: head.team.name }),

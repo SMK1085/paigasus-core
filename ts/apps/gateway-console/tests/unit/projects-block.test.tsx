@@ -34,6 +34,11 @@ describe('projectsBlock', () => {
     expect(region.getAttribute('data-slot')).toBe('card');
   });
 
+  it('puts the empty state one level below the card title', async () => {
+    render(await projectsBlock({ orgId: ORG, projects: { kind: 'ok', moreTeams: false, teams: [] } }));
+    expect(screen.getByRole('heading', { level: 3, name: 'No teams yet' })).toBeDefined();
+  });
+
   it('links a team name to the team page, and a project to the project page', async () => {
     const section = await projectsBlock({
       orgId: ORG,

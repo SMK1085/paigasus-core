@@ -53,6 +53,11 @@ describe('ZoneOverview', () => {
     expect(screen.queryByTestId('playground-note')).toBeNull();
   });
 
+  it('puts the empty state below the card title', () => {
+    mount(<ZoneOverview view={gatewayView(available([]))} />);
+    expect(screen.getByRole('heading', { level: 3, name: 'No capabilities reported' })).toBeDefined();
+  });
+
   it('reports an available gateway with the capability as streaming, with its version', () => {
     const html = render(available(['gateway.chat.stream']));
     expect(html).toContain('data-state="available"');

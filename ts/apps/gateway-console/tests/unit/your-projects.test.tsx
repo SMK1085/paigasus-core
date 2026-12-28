@@ -99,6 +99,15 @@ describe('Your projects', () => {
     expect(render({ ok: false, error })).toContain('Your teams and projects could not be loaded.');
   });
 
+  it('puts the empty state one level below the card title', () => {
+    mount(
+      <ZoneProvider zone="gateway" zones={{ gateway: '/gateway' }}>
+        <YourProjects scopes={{ ok: true, value: { entries: [], hiddenCount: 0, grantsListed: true } }} />
+      </ZoneProvider>,
+    );
+    expect(screen.getByRole('heading', { level: 3, name: 'No team or project scopes' })).toBeDefined();
+  });
+
   it('does not link a denied team or project: the link would only lead to a 403', () => {
     expect(yourProjectRows(SCOPES_WITH_DENIED)).toEqual([
       { key: `prn:pgs:iam::${ORG}:team/${DENIED_TEAM}`, kind: 'team', label: 'No access to details', href: null },

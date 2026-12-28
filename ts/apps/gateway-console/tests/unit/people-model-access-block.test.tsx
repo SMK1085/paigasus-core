@@ -142,7 +142,7 @@ describe('peopleModelAccessBlock', () => {
 
   it('shows the empty states', async () => {
     render(await block(ok({ holders: [], candidates: [] })));
-    expect(screen.getByText(PEOPLE_COPY.noHolders)).toBeDefined();
+    expect(screen.getByRole('heading', { level: 3, name: PEOPLE_COPY.noHolders })).toBeDefined();
     expect(screen.getByText(PEOPLE_COPY.noCandidates)).toBeDefined();
     expect(screen.queryByRole('combobox')).toBeNull();
   });
