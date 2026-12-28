@@ -53,8 +53,8 @@ use crate::application::principal_kind::PrincipalKindFilter;
 use paigasus_iam_core::authz::model::root_prn;
 use paigasus_iam_core::authz::roles as authz_roles;
 use paigasus_iam_core::{
-    Action, AuditEntry, AuditLog, AuditOutcome, Clock, DomainEvent, EventType, GrantScope, IdGenerator, LastAdminGuard, OrganizationRepository, Outbox, PolicyGenBumper, PrincipalId,
-    PrincipalRepository, ProjectRepository, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantStore, TeamRepository, TenancyNodeRef, UnitOfWork,
+    Action, AgentId, AuditEntry, AuditLog, AuditOutcome, Clock, DomainEvent, EventType, GrantScope, IdGenerator, LastAdminGuard, OrganizationId, OrganizationRepository, Outbox, PolicyGenBumper,
+    PrincipalId, PrincipalRepository, ProjectRepository, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantStore, TeamRepository, TenancyNodeRef, UnitOfWork,
 };
 use paigasus_kernel::Prn;
 use std::sync::Arc;
@@ -64,7 +64,8 @@ use uuid::Uuid;
 const AGENT_HOST_ROLE_KEY: &str = "agent_host";
 
 /// Parses a raw grant-scope PRN string into a [`GrantScope`]: the synthetic Root sentinel's
-/// own canonical PRN maps to `GrantScope::Root`; anything else must parse as a tenancy-node
+/// own canonical PRN maps to `GrantScope::Root`; a PRN of the type `agent` of the service
+/// `agents` becomes `GrantScope::Agent` (SMA-1073); anything else must parse as a tenancy-node
 /// PRN (`TenancyNodeRef::from_prn`, whose `DomainError` auto-converts to `TenancyError::
 /// InvalidPrn`) and becomes `GrantScope::Node`.
 fn parse_grant_scope(raw: &str) -> Result<GrantScope, TenancyError> {
@@ -72,20 +73,18 @@ fn parse_grant_scope(raw: &str) -> Result<GrantScope, TenancyError> {
         return Ok(GrantScope::Root);
     }
     let prn = Prn::parse(raw).map_err(|e| TenancyError::InvalidPrn(e.kind().to_owned()))?;
+    if AgentId::is_agent_prn(&prn) {
+        return Ok(GrantScope::Agent(AgentId::from_prn(prn)?));
+    }
     Ok(GrantScope::Node(TenancyNodeRef::from_prn(prn)?))
 }
 
 /// The `Prn` a [`GrantScope`] represents as an authorization *resource* — `root_prn()` for
-/// `Root`, or the tenancy node's own PRN. This is what `grant`/`revoke` authorize the actor
+/// `Root`, or the own PRN of the tenancy node or the agent. This is what `grant`/`revoke` authorize the actor
 /// against: the scope node itself, not the grant's target principal (the anti-escalation
 /// invariant — see module docs).
 fn scope_resource_prn(scope: &GrantScope) -> Prn {
-    match scope {
-        GrantScope::Root => root_prn(),
-        GrantScope::Node(TenancyNodeRef::Organization(id)) => id.prn().clone(),
-        GrantScope::Node(TenancyNodeRef::Team(id)) => id.prn().clone(),
-        GrantScope::Node(TenancyNodeRef::Project(id)) => id.prn().clone(),
-    }
+    scope.prn()
 }
 
 /// May `actor` confer `role_key` at `scope`? The ONE copy of the grant rule (SMA-793 sweep).
@@ -265,6 +264,13 @@ where
             GrantScope::Node(TenancyNodeRef::Project(id)) => {
                 let view = self.projects.find(id.uuid()).await?.ok_or(TenancyError::NotFound)?;
                 (id.canonical(), view.node.id.canonical())
+            }
+            // IAM stores no agent, so it checks only the organization (SMA-1073). It cannot refuse a
+            // grant at an agent that does not exist. Such a grant permits only that one id.
+            GrantScope::Agent(id) => {
+                let org = OrganizationId::from_uuid(id.org_uuid());
+                let view = self.orgs.find(org.uuid()).await?.ok_or(TenancyError::NotFound)?;
+                (org.canonical(), view.node.id.canonical())
             }
         };
         if claimed != stored {

@@ -3,7 +3,8 @@
 //! SeaORM entity for the `role_grant` table. Persistence representation only — mapped
 //! to/from the pure-core `RoleGrant`/`GrantScope` in the repository adapter (never derives on
 //! core types). Exactly one of `scope_org_id`/`scope_team_id`/`scope_project_id` is set when
-//! `scope_kind` names a tenancy node kind, and all three are NULL for `scope_kind == "root"` —
+//! `scope_kind` names a tenancy node kind, and all three are NULL for `scope_kind == "root"`
+//! and for `scope_kind == "agent"` (SMA-1073: the PRN in `scope_node_prn` names the agent) —
 //! enforced in Postgres by `ck_role_grant_scope`, not here.
 
 use sea_orm::entity::prelude::*;

@@ -12,9 +12,8 @@
 //! plan's "roles.rs") **must** give each role's Cedar template document a `policy_id`
 //! equal to that role's `key` for grants to link correctly.
 
-use super::model::{AccessRequest, AuthzError, ContextValue, Decision, Effect, EntitySlice, GrantScope, PolicyDocument, PolicyKind, RoleGrant, SliceEntity, root_prn};
+use super::model::{AccessRequest, AuthzError, ContextValue, Decision, Effect, EntitySlice, GrantScope, PolicyDocument, PolicyKind, RoleGrant, SliceEntity};
 use super::schema::schema;
-use crate::tenancy::TenancyNodeRef;
 use cedar_policy::entities_errors::EntitiesError;
 use cedar_policy::{
     Authorizer, Context, Decision as CedarDecision, Entities, Entity, EntityId, EntityTypeName, EntityUid, ParseErrors, Policy, PolicyId, PolicySet, Request, RestrictedExpression, SlotId, Template,
@@ -160,7 +159,7 @@ impl PolicyEngine {
 /// Link `template_id` into a concrete `grant:<uuid>` policy for `grant`, binding
 /// `?principal` to the grantee (via [`to_cedar_uid`] on [`RoleGrant::principal`]) and
 /// `?resource` to the grant's [`GrantScope`] — both routed uniformly through
-/// [`to_cedar_uid`] (see [`scope_entity_uid`]; `GrantScope::Root` uses [`root_prn`], not a
+/// [`to_cedar_uid`] (see [`scope_entity_uid`]; `GrantScope::Root` uses `root_prn`, not a
 /// special case).
 ///
 /// # Errors
@@ -320,18 +319,11 @@ fn entity_uid(entity_type: &str, entity_id: &str) -> Result<EntityUid, Box<Parse
     Ok(EntityUid::from_type_name_and_id(type_name, EntityId::new(entity_id)))
 }
 
-/// The `EntityUid` for a [`GrantScope`]: [`root_prn`] for [`GrantScope::Root`], or the
-/// node's own `Prn` for [`GrantScope::Node`] — both routed uniformly through
-/// [`to_cedar_uid`], with no special-casing.
+/// The `EntityUid` for a [`GrantScope`]: its own `Prn` ([`GrantScope::prn`]), routed through
+/// [`to_cedar_uid`] with no special-casing.
 fn scope_entity_uid(scope: &GrantScope) -> Result<EntityUid, Box<ParseErrors>> {
-    let prn = match scope {
-        GrantScope::Root => root_prn(),
-        GrantScope::Node(TenancyNodeRef::Organization(id)) => id.prn().clone(),
-        GrantScope::Node(TenancyNodeRef::Team(id)) => id.prn().clone(),
-        GrantScope::Node(TenancyNodeRef::Project(id)) => id.prn().clone(),
-    };
-    let cedar = to_cedar_uid(&prn);
-    entity_uid(&cedar.entity_type, &cedar.entity_id)
+    let uid = to_cedar_uid(&scope.prn());
+    entity_uid(&uid.entity_type, &uid.entity_id)
 }
 
 /// Map a [`ContextValue`] to the `RestrictedExpression` Cedar needs for entity attrs and
@@ -349,7 +341,7 @@ mod tests {
     use super::*;
     use crate::authz::action::Action;
     use crate::authz::model::{ROOT_ENTITY, RequestContext};
-    use crate::tenancy::{OrganizationId, ProjectId, TeamId};
+    use crate::tenancy::{OrganizationId, ProjectId, TeamId, TenancyNodeRef};
     use crate::value::PrincipalId;
     use chrono::Utc;
     use paigasus_kernel::Prn;

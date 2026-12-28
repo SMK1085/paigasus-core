@@ -112,6 +112,7 @@ fn owner_grant_scope_columns(scope: &GrantScope) -> (&'static str, Option<Uuid>,
         GrantScope::Node(TenancyNodeRef::Organization(id)) => ("organization", Some(id.uuid()), None, None),
         GrantScope::Node(TenancyNodeRef::Team(id)) => ("team", None, Some(id.uuid()), None),
         GrantScope::Node(TenancyNodeRef::Project(id)) => ("project", None, None, Some(id.uuid())),
+        GrantScope::Agent(_) => ("agent", None, None, None),
     }
 }
 
