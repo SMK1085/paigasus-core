@@ -7,6 +7,9 @@
 //! caller with only `ReadAgents` gets a [`Redacted`](Access::Redacted) view: the address without its
 //! path, no health path and no digest of an address. The path can say something about the deployment.
 //!
+//! IAM refuses `ManageExternalAgents` for agent egress (spec 6.3). So a read of a request with the
+//! agent marker ([`ReadSource::AgentEgress`]) counts only `ReadAgents`.
+//!
 //! An unknown id, the id of a hosted agent and the id of another org all give the probe answer of
 //! `AgentAdmin`, so the answer does not tell which ids exist.
 
@@ -26,8 +29,25 @@ use crate::application::auth::{
     Caller, CallerKind, MANAGE_EXTERNAL_AGENTS_ACTION, READ_AGENT_ROUTES_ACTION, READ_AGENTS_ACTION, authorize_org, authorize_org_any, deny_unknown, deny_unknown_any, self_query,
 };
 
-/// The actions that permit a read. The first one counts more: it gives the full view.
-const READ_ACTIONS: [&str; 2] = [MANAGE_EXTERNAL_AGENTS_ACTION, READ_AGENTS_ACTION];
+/// Where a read comes from. The transport reads it from the agent marker of the request. Each read
+/// method asks for it, so a transport cannot forget it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadSource {
+    /// A request with no agent marker.
+    Direct,
+    /// A request that the agent egress sidecar marked.
+    AgentEgress,
+}
+
+impl ReadSource {
+    /// The actions that permit a read. The first one counts more: it gives the full view.
+    fn actions(self) -> &'static [&'static str] {
+        match self {
+            Self::Direct => &[MANAGE_EXTERNAL_AGENTS_ACTION, READ_AGENTS_ACTION],
+            Self::AgentEgress => &[READ_AGENTS_ACTION],
+        }
+    }
+}
 
 /// The prefix of a page token of the list of external agents. A hosted list has the same scope and
 /// the same flag, so the prefix keeps the tokens of the two lists apart.
@@ -124,14 +144,14 @@ impl ExternalAgentAdmin {
     }
 
     /// Read an agent.
-    pub async fn get(&self, caller: &Caller, agent: ResourceKey) -> Result<ExternalAgentView, AdminError> {
-        let (record, access) = self.readable(caller, agent).await?;
+    pub async fn get(&self, caller: &Caller, source: ReadSource, agent: ResourceKey) -> Result<ExternalAgentView, AdminError> {
+        let (record, access) = self.readable(caller, source, agent).await?;
         Ok(ExternalAgentView::new(record, access))
     }
 
     /// List the agents of `org`, in order of id, with the next page token.
-    pub async fn list(&self, caller: &Caller, org: Uuid, include_archived: bool, page_size: u32, page_token: &str) -> Result<(Vec<ExternalAgentView>, Option<String>), AdminError> {
-        let access = Access::of(authorize_org_any(self.iam.as_ref(), caller, org, &READ_ACTIONS).await?);
+    pub async fn list(&self, caller: &Caller, source: ReadSource, org: Uuid, include_archived: bool, page_size: u32, page_token: &str) -> Result<(Vec<ExternalAgentView>, Option<String>), AdminError> {
+        let access = Access::of(authorize_org_any(self.iam.as_ref(), caller, org, source.actions()).await?);
         let size = page_size_of(page_size)?;
         let after = decode_token(AGENTS, page_token, org, include_archived)?;
         let page = self.registry.list(org, include_archived, PageRequest { size, after }).await?;
@@ -167,8 +187,8 @@ impl ExternalAgentAdmin {
     }
 
     /// List the change record of an agent, newest first, with the next page token.
-    pub async fn changes(&self, caller: &Caller, agent: ResourceKey, page_size: u32, page_token: &str) -> Result<(Vec<ChangeRecord>, Option<String>), AdminError> {
-        let (record, access) = self.readable(caller, agent).await?;
+    pub async fn changes(&self, caller: &Caller, source: ReadSource, agent: ResourceKey, page_size: u32, page_token: &str) -> Result<(Vec<ChangeRecord>, Option<String>), AdminError> {
+        let (record, access) = self.readable(caller, source, agent).await?;
         let scope = record.id.uuid();
         let size = page_size_of(page_size)?;
         let after = decode_token(CHANGES, page_token, scope, false)?;
@@ -186,11 +206,11 @@ impl ExternalAgentAdmin {
         Ok(self.registry.get(agent.id).await?.filter(|r| in_org(agent, r.id.org())))
     }
 
-    async fn readable(&self, caller: &Caller, agent: ResourceKey) -> Result<(ExternalAgentRecord, Access), AdminError> {
+    async fn readable(&self, caller: &Caller, source: ReadSource, agent: ResourceKey) -> Result<(ExternalAgentRecord, Access), AdminError> {
         let Some(row) = self.row(agent).await? else {
-            return Err(deny_unknown_any(self.iam.as_ref(), caller, &READ_ACTIONS).await.into());
+            return Err(deny_unknown_any(self.iam.as_ref(), caller, source.actions()).await.into());
         };
-        let action = authorize_org_any(self.iam.as_ref(), caller, row.id.org(), &READ_ACTIONS).await?;
+        let action = authorize_org_any(self.iam.as_ref(), caller, row.id.org(), source.actions()).await?;
         Ok((row, Access::of(action)))
     }
 

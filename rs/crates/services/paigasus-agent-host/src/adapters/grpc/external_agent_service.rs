@@ -18,6 +18,7 @@ use tonic::{Request, Response, Status};
 use super::agent_service::{agent_key, invalid, org_of};
 use super::slot::{GrpcAdmin, GrpcSlot};
 use crate::adapters::http::agents::dto::org_prn;
+use crate::adapters::http::auth::read_source;
 use crate::adapters::iam::Iam;
 use crate::application::agents::AdminError;
 use crate::application::external_agents::{AgentRoutes, ExternalAgentAdmin, ExternalAgentView};
@@ -217,17 +218,19 @@ impl ExternalAgentService for ExternalAgentGrpcSlot {
     }
 
     async fn get_external_agent(&self, request: Request<pb::GetExternalAgentRequest>) -> Result<Response<pb::GetExternalAgentResponse>, Status> {
+        let source = read_source(&request.metadata().clone().into_headers());
         self.call("GetExternalAgent", request, |admin, caller, m| async move {
-            let view = admin.get(&caller, agent_key(&m.agent_prn)?).await?;
+            let view = admin.get(&caller, source, agent_key(&m.agent_prn)?).await?;
             Ok(pb::GetExternalAgentResponse { agent: Some(agent_message(view)) })
         })
         .await
     }
 
     async fn list_external_agents(&self, request: Request<pb::ListExternalAgentsRequest>) -> Result<Response<pb::ListExternalAgentsResponse>, Status> {
+        let source = read_source(&request.metadata().clone().into_headers());
         self.call("ListExternalAgents", request, |admin, caller, m| async move {
             let org = org_of(&m.org_prn)?;
-            let (items, next) = admin.list(&caller, org, m.include_archived, m.page_size, &m.page_token).await?;
+            let (items, next) = admin.list(&caller, source, org, m.include_archived, m.page_size, &m.page_token).await?;
             Ok(pb::ListExternalAgentsResponse {
                 agents: items.into_iter().map(agent_message).collect(),
                 next_page_token: next.unwrap_or_default(),
@@ -275,8 +278,9 @@ impl ExternalAgentService for ExternalAgentGrpcSlot {
     }
 
     async fn list_agent_changes(&self, request: Request<pb::ListAgentChangesRequest>) -> Result<Response<pb::ListAgentChangesResponse>, Status> {
+        let source = read_source(&request.metadata().clone().into_headers());
         self.call("ListAgentChanges", request, |admin, caller, m| async move {
-            let (items, next) = admin.changes(&caller, agent_key(&m.agent_prn)?, m.page_size, &m.page_token).await?;
+            let (items, next) = admin.changes(&caller, source, agent_key(&m.agent_prn)?, m.page_size, &m.page_token).await?;
             Ok(pb::ListAgentChangesResponse {
                 changes: items.into_iter().map(change_message).collect(),
                 next_page_token: next.unwrap_or_default(),

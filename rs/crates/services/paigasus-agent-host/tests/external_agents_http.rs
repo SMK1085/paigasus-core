@@ -138,8 +138,39 @@ async fn a_marked_write_is_refused() {
     let marker = [("paigasus-agent-egress", "1")];
     let (status, _) = send(&app, Method::POST, "/v1/external-agents", Some(body("support")), &marker).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, list) = send(&app, Method::GET, &format!("/v1/external-agents?org={}", org_prn(org())), None, &marker).await;
-    assert_eq!((status, &list["items"]), (StatusCode::OK, &json!([])));
+}
+
+/// Spec 6.3 refuses `ManageExternalAgents` for agent egress. So a marked read counts only
+/// `ReadAgents`, and its view is the reduced one.
+#[tokio::test]
+async fn a_marked_read_uses_only_read_agents() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let app = router(&db, &["ManageExternalAgents", "ReadAgents"], true);
+    let marker = [("paigasus-agent-egress", "1")];
+    let (status, made) = send(&app, Method::POST, "/v1/external-agents", Some(body("support")), &[]).await;
+    assert_eq!((status, &made["address_redacted"]), (StatusCode::CREATED, &json!(false)), "{made}");
+    let one = format!("/v1/external-agents/{}", made["agent"].as_str().and_then(|prn| prn.rsplit('/').next()).expect("the id"));
+    let all = format!("/v1/external-agents?org={}", org_prn(org()));
+    let changes = format!("{one}/changes");
+
+    let (status, read) = send(&app, Method::GET, &one, None, &marker).await;
+    assert_eq!((status, &read["url"], &read["address_redacted"]), (StatusCode::OK, &json!("https://agent.example.com"), &json!(true)));
+    let (status, list) = send(&app, Method::GET, &all, None, &marker).await;
+    assert_eq!((status, &list["items"]), (StatusCode::OK, &json!([read])));
+    for answer in [&read, &list] {
+        assert!(!answer.to_string().contains("healthz"), "{answer}");
+    }
+    let digest = |page: &Value| page["items"][0]["url_change"]["new_url_sha256"].as_str().map(str::len);
+    let (_, full) = send(&app, Method::GET, &changes, None, &[]).await;
+    assert_eq!(digest(&full), Some(64), "{full}");
+    let (status, page) = send(&app, Method::GET, &changes, None, &marker).await;
+    assert_eq!((status, digest(&page).unwrap_or(0)), (StatusCode::OK, 0), "{page}");
+
+    let app = router(&db, &["ManageExternalAgents"], true);
+    for path in [&one, &all, &changes] {
+        let (status, _) = send(&app, Method::GET, path, None, &marker).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+    }
 }
 
 #[tokio::test]

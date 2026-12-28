@@ -874,12 +874,13 @@ curl -sS -X POST http://localhost:8086/v1/external-agents \
 
 `version` increases with each change of a value. `route_generation` increases only with a change of
 the URL, the protocol, the protocol version, `enabled`, the entry paths or `allow_system_messages`.
-A change of the URL clears the result of the last health probe.
+A change of the URL or of the health path clears the result of the last health probe.
 
 **Rights.** A write needs the IAM action `ManageExternalAgents` on the organization. The role
 `external_agent_registrar` holds only this action, and `agent_admin` holds it too. A read needs that action or `ReadAgents`. A caller with only
 `ReadAgents` gets the URL without its path, no `health_path` and no digest, and
-`address_redacted` is `true`.
+`address_redacted` is `true`. A request with the agent marker (`paigasus-agent-egress`) can only read,
+and its read counts only `ReadAgents`. So it always gets this reduced view.
 
 **Change record.** Each change adds one row in the same transaction. The row holds the time, the
 principal, the type of the credential, the id of the API key, the version and the names of the
@@ -889,7 +890,9 @@ the two full URLs. No row holds a path.
 **Routes for the gateway.** The gRPC call `AgentRouteService.ListAgentRoutes` returns the enabled and
 active external agents of one organization. It has no REST route. It needs the IAM action
 `ReadAgentRoutes`, which the role `agent_gateway` holds at Root. The scope of the API key is not a
-rule for this call: only the IAM decision counts.
+rule for this call: only the IAM decision counts. If a row holds a word that this binary does not know,
+the answer leaves out that agent. The host logs a warning and adds 1 to
+`agent_host_agent_routes_skipped_total`.
 
 IAM must know the three actions first. An older IAM gives `InvalidAction`, and the API answers 503.
 
@@ -905,8 +908,15 @@ rollback past a migration always needs a manual step.
 Migration `m0016_create_external_agent` adds the column `kind` to `agent`. Each existing agent gets
 the kind `hosted` and keeps each value. It adds the tables `agent_external`, `agent_observation` and
 `agent_change`. It adds the column `agent_kind` and a foreign key to `inbox`, so an external agent
-cannot have an inbox. The migration takes an `ACCESS EXCLUSIVE` lock on `agent` and on `inbox` for a
-short time.
+cannot have an inbox. The migration takes an `ACCESS EXCLUSIVE` lock on `inbox` and then on `agent` for
+a short time.
+
+**Running replicas.** The lease poll of an old replica takes its locks in the same order, so it waits
+for the migration and does not deadlock with it. Some rare writes of an old replica lock `agent` first,
+for example the archive of an agent. Postgres can then stop the write or the migration with
+`deadlock detected`. It undoes the stopped transaction as a whole. A stopped migration ends the boot,
+and the next start tries it again. To prevent this, stop the old pods before the new pod applies m0016.
+The `Recreate` strategy does this (the chart uses it).
 
 An old binary that still runs does not know the kind. It shows an external agent as an agent with
 no model. So replace all replicas before you register the first external agent. An old binary that
