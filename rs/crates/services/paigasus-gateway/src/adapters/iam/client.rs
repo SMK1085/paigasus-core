@@ -1063,6 +1063,41 @@ mod tests {
         expect_deadline("is_authorized_self", tokio::time::timeout(BUDGET, client.is_authorized_self(&caller, "p", "a", "r")).await);
     }
 
+    /// SMA-1040: the question of the agent route on the wire.
+    #[tokio::test]
+    async fn can_invoke_agent_sends_the_action_the_agent_and_the_entry_path() {
+        use prost::Message as _;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let app = axum::Router::new().fallback(move |request: axum::extract::Request| {
+            let tx = tx.clone();
+            async move {
+                let token = request.headers()["authorization"].clone();
+                let body = axum::body::to_bytes(request.into_body(), 10_000).await.expect("a body");
+                // A gRPC frame: 5 bytes and the message.
+                tx.send((token, paigasus_proto::paigasus::iam::v1::IsAuthorizedRequest::decode(&body[5..]).expect("a request")))
+                    .expect("send");
+                axum::http::Response::builder()
+                    .header("content-type", "application/grpc")
+                    .header("grpc-status", "0")
+                    .body(axum::body::Body::from(vec![0u8; 5]))
+                    .expect("a response")
+            }
+        });
+        tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+        let client = IamClient::connect(&loopback(addr)).await.expect("lazy connect");
+        let _ = client.can_invoke_agent(&CallerCredential::ApiKey("key".into()), "the-principal", "the-agent", "interactive").await;
+        let (token, asked) = rx.recv().await.expect("one call");
+        assert_eq!(token, "Bearer key");
+        assert_eq!(
+            (asked.principal_prn.as_str(), asked.action.as_str(), asked.resource_prn.as_str()),
+            ("the-principal", "InvokeAgent", "the-agent")
+        );
+        assert_eq!(asked.context, std::collections::HashMap::from([("entry_path".to_owned(), "interactive".to_owned())]));
+    }
+
     /// The text of an audited call names the real limit that applied: the key, its value and the allowance.
     #[tokio::test]
     async fn the_audited_deadline_text_names_the_real_limit() {

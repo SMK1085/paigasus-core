@@ -1202,7 +1202,11 @@ mod tests {
         ] {
             let resp = err.into_response();
             assert_eq!(resp.status().as_u16(), status, "{err:?}");
-            let retryable = if err == GatewayError::AgentRegistryUnavailable { "true" } else { "false" };
+            let retryable = match err {
+                GatewayError::AgentRegistryUnavailable => "true",
+                GatewayError::AgentUnavailable => "unknown",
+                _ => "false",
+            };
             assert_eq!(resp.headers()["paigasus-retryable"], retryable, "{err:?}");
             let body = body_json(resp).await;
             assert_eq!(ErrorReason::from_wire_reason(body["error"]["code"].as_str().expect("a code")), Some(reason), "{err:?}");

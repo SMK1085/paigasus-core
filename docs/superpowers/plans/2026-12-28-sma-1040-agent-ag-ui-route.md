@@ -14,9 +14,13 @@ The base is `feature/sma-1063-gateway-agent-routes` (#760). Two other branches a
 |---|---|---|
 | `c975f76b` | #756, AG-UI run rules | `a6a2252a`, `1b4f023e`, `8ceff776` |
 | `eaba6f57` | #757, IAM agent permissions | `773c2d46`, `c8a1de39` |
+| `3d21a841` | #757, a later state | `af7e1615`, `6c818936` |
+| `46f97727` | #760, a later state (the base) | `b2549b73`, `997f74b1` |
 | none (the base) | #759 and #760 | `6ffbade9`, `f386e980`, `17a7ad35`, `cb4f0a48`, `6181c31a`, `2c5e0700` |
 
-Later merges of the same two branches go away too.
+Later merges of the same branches go away too.
+
+Two counts depend on the order of the merges: the number of error reasons in `rs/crates/libs/paigasus-proto/src/error.rs` and in `ts/packages/paigasus-sdk/tests/presentation.test.ts`. #757 and #759 each add one reason to 177, and this branch adds seven: 186.
 
 ## Global Constraints
 
@@ -36,12 +40,12 @@ Later merges of the same two branches go away too.
 
 ## Tasks
 
-- [ ] **Task 1: the reason codes** in `error.proto`, the bindings, `GatewayError`.
-- [ ] **Task 2: the settings** `max_request_bytes`, `connect_timeout_ms`, `first_byte_timeout_ms`, `sse_max_stream_secs`, `max_event_bytes`.
-- [ ] **Task 3: the deny list.** Names resolve in the background and again each 30 s. The agent client uses the list with all dependencies, the agent host and `denied_targets`. The MCP and model clients use a list with the agent host. The start warning of section 8.6.
-- [ ] **Task 4: the caller.** `require_agent_caller`, the org from an agent grant, the `InvokeAgent` question with its context, the request rate with no foreign org.
-- [ ] **Task 5: the agent client** and its address tests.
-- [ ] **Task 6: the use case and the routes**, the relay, the log line, the metrics.
-- [ ] **Task 7: the wiring** in `runtime.rs` and `main.rs`, T1 and T2 over HTTP.
-- [ ] **Task 8: the records of the spike and the official AG-UI SDK** through the route.
-- [ ] **Task 9: `gateway.toml.example` and the runbooks.**
+- [x] **Task 1: the reason codes** in `error.proto`, the bindings, `GatewayError`.
+- [x] **Task 2: the settings** `max_request_bytes`, `connect_timeout_ms`, `first_byte_timeout_ms`, `sse_max_stream_secs`, `max_event_bytes`.
+- [x] **Task 3: the deny list.** Names resolve in the background and again each 30 s. The agent client uses the list with all dependencies, the agent host and `denied_targets`. The MCP and model clients use a list with the agent host. The start warning of section 8.6.
+- [x] **Task 4: the caller.** `require_agent_caller`, the org from an agent grant, the `InvokeAgent` question with its context, the request rate with no foreign org.
+- [x] **Task 5: the agent client** and its address tests.
+- [x] **Task 6: the use case and the routes**, the relay, the log line, the metrics.
+- [x] **Task 7: the wiring** in `runtime.rs` and `main.rs`, T1 and T2 over HTTP.
+- [x] **Task 8: the records of the spike and the official AG-UI SDK** through the route.
+- [x] **Task 9: `gateway.toml.example` and the runbooks.**
