@@ -41,11 +41,12 @@ beforeAll(async () => {
 afterAll(async () => {
   await stopIntegrationEnv(env);
 });
-function world(mayManage: boolean): void {
+function world(mayManage: boolean, mayRead = true): void {
   env.agents.setHandlers(
     createFakeExternalAgents({
       orgId: ORG,
       mayManage,
+      mayRead,
       seeds: [
         { id: AGENT, label: 'planner', url: 'https://agent.example.com:8443/private-name/run' },
         { id: DISABLED, label: 'disabled-one', url: 'https://a.example.com/', enabled: false },
@@ -93,6 +94,13 @@ describe('the call page', () => {
     const html = await call(agent);
     expect(html).toContain(title);
     expect(html).not.toContain('<textarea');
+  });
+
+  it('opens for a caller with only ManageExternalAgents, and gives the 403 page with neither right', async () => {
+    world(true, false);
+    expect(await call()).toContain('<textarea');
+    world(false, false);
+    await expect(call()).rejects.toThrow('called forbidden()');
   });
 
   it('is not available on a host with no agents.external', async () => {
