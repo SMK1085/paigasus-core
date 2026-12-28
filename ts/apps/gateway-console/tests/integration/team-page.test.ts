@@ -166,7 +166,9 @@ describe('the team page', () => {
     expect(html).toContain('>platform</p>');
     expect(/<span data-testid="node-status"[^>]*>([^<]*)</.exec(html)?.[1]).toBe('Active');
     expect(html).toContain(`href="/iam/orgs/${IDS.orgA}/teams/${IDS.teamA1}"`);
-    expect(html).toContain('<nav aria-label="Sections"');
+    expect(html.match(/<h1/g)).toHaveLength(1);
+    const sections = /<nav aria-label="Sections"[^>]*>([\s\S]*?)<\/nav>/.exec(html)?.[1] ?? '';
+    expect(sections.match(/<a /g)).toHaveLength(2);
     expect(html).toContain(`<a href="/orgs/${IDS.orgA}/teams/${IDS.teamA1}" aria-current="page">Overview</a>`);
     expect(html).toContain(`<a href="/orgs/${IDS.orgA}/teams/${IDS.teamA1}/models">Models</a>`);
     expect(html).toContain('<a href="/overview">Home</a>');

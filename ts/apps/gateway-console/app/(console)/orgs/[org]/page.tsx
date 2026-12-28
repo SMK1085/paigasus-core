@@ -11,13 +11,12 @@
 // zone map has an IAM zone (§ 4.4).
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
-import { ConsolePage, ZoneLink } from '@paigasus/app-shell';
+import { ConsolePage } from '@paigasus/app-shell';
 import { isUuid } from '@paigasus/console-core';
 import { gatewayView } from '../../../_components/gateway-state';
 import { GatewayStateLine } from '../../../_components/gateway-state-line';
-import { NodeTabs } from '../../../_components/node-tabs';
+import { NodeHeader } from '../../../_components/node-header';
 import { PageError } from '../../../_components/page-error';
-import { SettingsHeader } from '../../../_components/settings-header';
 import { getPublicConfig } from '../../../../lib/config';
 import { GATEWAY_BASE_PATH, iamManageHref, HOME_CRUMB } from '../../../../lib/nav';
 import { parseOffset } from '../../../../lib/paging';
@@ -48,19 +47,19 @@ export default async function OrganizationSettingsPage({ params, searchParams }:
   const path = `${GATEWAY_BASE_PATH}/orgs/${data.orgId}`;
   const manage = iamManageHref(getPublicConfig().zones, { kind: 'organization', orgId: data.orgId });
   return (
-    <ConsolePage crumbs={[HOME_CRUMB, { label: data.organization.name }]} data-testid="org-settings">
-      <SettingsHeader name={data.organization.name} status={statusColumnLabel(data.organization.lifecycle)} slug={data.organization.slug} manage={manage} />
-      <NodeTabs node={{ kind: 'organization', orgId: data.orgId }} current="overview" />
-      <GatewayStateLine view={gatewayView(gateway)} />
-      <p>
-        <ZoneLink prefetch={false} href={`${path}/playground`} className="hover:underline" data-testid="playground-link">
-          Playground
-        </ZoneLink>
-        {' · '}
-        <ZoneLink prefetch={false} href={`${path}/decision-trace`} className="hover:underline" data-testid="decision-trace-link">
-          Decision trace
-        </ZoneLink>
-      </p>
+    <ConsolePage
+      crumbs={[HOME_CRUMB, { label: data.organization.name }]}
+      header={
+        <NodeHeader
+          name={data.organization.name}
+          status={statusColumnLabel(data.organization.lifecycle)}
+          slug={data.organization.slug}
+          extra={<GatewayStateLine view={gatewayView(gateway)} />}
+          manage={manage}
+        />
+      }
+      data-testid="org-settings"
+    >
       {await serviceAccountsBlock({ view: data.section, ownerKind: 'organization', ownerPrn: data.orgPrn, path })}
       {await peopleModelAccessBlock({ view: data.people })}
       {await projectsBlock({ orgId: data.orgId, projects: data.projects })}

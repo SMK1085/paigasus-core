@@ -28,10 +28,18 @@ const { forbiddenMock, notFoundMock } = vi.hoisted(() => ({
     throw new Error('called notFound()');
   }),
 }));
+// The single-zone map of this tier. One case adds an IAM zone. `beforeEach` sets it.
+const zones = vi.hoisted((): { current: Record<string, string> } => ({ current: {} }));
 vi.mock('next/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/navigation')>()), forbidden: forbiddenMock, notFound: notFoundMock, usePathname: () => '/orgs' }));
 // ZoneLink renders next/link, which needs the App Router's context that a static render does not have.
 vi.mock('next/link', () => ({
   default: ({ href, children }: { href: string; children?: ReactNode }) => createElement('a', { href }, children),
+}));
+
+// A second zone in PAIGASUS_ZONES needs a Redis session store, so only the public config is replaced.
+vi.mock('../../lib/config', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lib/config')>()),
+  getPublicConfig: () => ({ zones: zones.current }),
 }));
 
 import OrganizationSettingsPage from '../../app/(console)/orgs/[org]/page';
@@ -50,6 +58,7 @@ beforeEach(async () => {
   await installSession();
   forbiddenMock.mockClear();
   notFoundMock.mockClear();
+  zones.current = { gateway: '/gateway' };
 });
 
 afterEach(() => {
@@ -57,7 +66,7 @@ afterEach(() => {
 });
 
 function render(element: ReactElement): string {
-  return renderToStaticMarkup(createElement(ZoneProvider, { zone: 'gateway', zones: { gateway: '/gateway' }, children: element }));
+  return renderToStaticMarkup(createElement(ZoneProvider, { zone: 'gateway', zones: zones.current, children: element }));
 }
 
 /** The text of the header's `data-testid="node-status"` span, or null when the span is absent. */
@@ -110,11 +119,28 @@ describe('the organization settings page', () => {
     expect(env.iam.callsTo('tenancy.getOrganization').at(-1)?.request).toMatchObject({ prn: ORG_A });
   });
 
-  it('has the tabs of the organization, with the Models link', async () => {
+  it('has one page header: the name, the status, the slug, "Manage in IAM" and the gateway line in its meta slot', async () => {
+    zones.current = { gateway: '/gateway', iam: '/iam' };
+    env.iam.setHandlers(world());
+
+    const html = render(await page(IDS.orgA));
+
+    expect(html.match(/<h1/g)).toHaveLength(1);
+    expect(html).toMatch(/<h1[^>]*>Acme Corp<\/h1>/);
+    expect(nodeStatusText(html)).toBe('Active');
+    const meta = /<div data-slot="page-header-meta"[^>]*>([\s\S]*?)<\/div>/.exec(html)?.[1] ?? '';
+    expect(meta).toContain('>acme</p>');
+    expect(meta).toContain('data-testid="gateway-state-line"');
+    expect(html).toContain(`href="/iam/orgs/${IDS.orgA}"`);
+    expect(html).toContain('data-testid="manage-in-iam"');
+  });
+
+  it('has no tabs and no text links to the Playground and Decision trace pages (SMA-1095)', async () => {
     env.iam.setHandlers(world());
     const html = render(await page(IDS.orgA));
-    expect(html).toContain('<nav aria-label="Sections"');
-    expect(html).toContain(`href="/orgs/${IDS.orgA}/models"`);
+    expect(html).not.toContain('aria-label="Sections"');
+    expect(html).not.toContain('data-testid="playground-link"');
+    expect(html).not.toContain('data-testid="decision-trace-link"');
   });
 
   it('loads the account that ?sa= selects', async () => {

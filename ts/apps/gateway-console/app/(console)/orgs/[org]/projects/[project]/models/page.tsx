@@ -5,14 +5,13 @@
 // organization's project never shows the project.
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
-import { ConsolePage } from '@paigasus/app-shell';
+import { ConsolePage, TabNav } from '@paigasus/app-shell';
 import { isUuid } from '@paigasus/console-core';
-import { NodeTabs } from '../../../../../../_components/node-tabs';
+import { NodeHeader } from '../../../../../../_components/node-header';
 import { PageError } from '../../../../../../_components/page-error';
-import { SettingsHeader } from '../../../../../../_components/settings-header';
 import { getPublicConfig } from '../../../../../../../lib/config';
 import { iamManageHref, HOME_CRUMB } from '../../../../../../../lib/nav';
-import { nodePath } from '../../../../../../../lib/node-tabs';
+import { nodePath, nodeTabs } from '../../../../../../../lib/node-tabs';
 import { modelsBlock } from '../../../../../models/block';
 import { loadModels } from '../../../../../models/load';
 import { lifecycleView, statusColumnLabel } from '../../../../../node-status';
@@ -48,10 +47,22 @@ export default async function ProjectModelsPage({ params }: Props): Promise<Reac
         { label: head.project.name, href: nodePath({ kind: 'project', orgId: head.orgId, projectId: head.projectId }) },
         { label: 'Models' },
       ]}
+      header={
+        <NodeHeader
+          name={head.project.name}
+          status={statusColumnLabel(head.project.lifecycle)}
+          slug={head.project.slug}
+          extra={
+            <p data-testid="project-team" className="text-sm">
+              {`Team: ${head.team.name ?? head.team.id ?? 'unknown'}`}
+            </p>
+          }
+          manage={manage}
+        />
+      }
+      tabs={<TabNav label="Sections" items={nodeTabs({ kind: 'project', orgId: head.orgId, projectId: head.projectId })} current="models" />}
       data-testid="models-page"
     >
-      <SettingsHeader name={head.project.name} status={statusColumnLabel(head.project.lifecycle)} slug={head.project.slug} manage={manage} />
-      <NodeTabs node={{ kind: 'project', orgId: head.orgId, projectId: head.projectId }} current="models" />
       {await modelsBlock({ view, kind: 'project', scopePrn: head.projectPrn, archived })}
     </ConsolePage>
   );

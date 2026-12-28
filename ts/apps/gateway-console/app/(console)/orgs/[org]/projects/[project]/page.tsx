@@ -11,16 +11,15 @@
 // Rename and archive of the project stay in the IAM zone (D10).
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
-import { ConsolePage } from '@paigasus/app-shell';
+import { ConsolePage, TabNav } from '@paigasus/app-shell';
 import { isUuid } from '@paigasus/console-core';
 import { gatewayView } from '../../../../../_components/gateway-state';
 import { GatewayStateLine } from '../../../../../_components/gateway-state-line';
-import { NodeTabs } from '../../../../../_components/node-tabs';
+import { NodeHeader } from '../../../../../_components/node-header';
 import { PageError } from '../../../../../_components/page-error';
-import { SettingsHeader } from '../../../../../_components/settings-header';
 import { getPublicConfig } from '../../../../../../lib/config';
 import { iamManageHref, HOME_CRUMB } from '../../../../../../lib/nav';
-import { nodePath } from '../../../../../../lib/node-tabs';
+import { nodePath, nodeTabs } from '../../../../../../lib/node-tabs';
 import { parseOffset } from '../../../../../../lib/paging';
 import { statusColumnLabel } from '../../../../node-status';
 import { loadSettingsPrelude } from '../../../../settings-prelude';
@@ -49,20 +48,27 @@ export default async function ProjectSettingsPage({ params, searchParams }: Prop
   const teamCrumbs = data.team.id === null ? [] : [{ label: data.team.name ?? data.team.id, href: nodePath({ kind: 'team', orgId: data.orgId, teamId: data.team.id }) }];
   const manage = iamManageHref(getPublicConfig().zones, { kind: 'project', orgId: data.orgId, teamId: data.team.id, projectId: data.projectId });
   return (
-    <ConsolePage crumbs={[HOME_CRUMB, { label: data.organizationName ?? data.orgId, href: orgPath }, ...teamCrumbs, { label: data.project.name }]} data-testid="project-settings">
-      <SettingsHeader
-        name={data.project.name}
-        status={statusColumnLabel(data.project.lifecycle)}
-        slug={data.project.slug}
-        extra={
-          <p data-testid="project-team" className="text-sm">
-            {`Team: ${data.team.name ?? data.team.id ?? 'unknown'}`}
-          </p>
-        }
-        manage={manage}
-      />
-      <NodeTabs node={{ kind: 'project', orgId: data.orgId, projectId: data.projectId }} current="overview" />
-      <GatewayStateLine view={gatewayView(gateway)} />
+    <ConsolePage
+      crumbs={[HOME_CRUMB, { label: data.organizationName ?? data.orgId, href: orgPath }, ...teamCrumbs, { label: data.project.name }]}
+      header={
+        <NodeHeader
+          name={data.project.name}
+          status={statusColumnLabel(data.project.lifecycle)}
+          slug={data.project.slug}
+          extra={
+            <>
+              <p data-testid="project-team" className="text-sm">
+                {`Team: ${data.team.name ?? data.team.id ?? 'unknown'}`}
+              </p>
+              <GatewayStateLine view={gatewayView(gateway)} />
+            </>
+          }
+          manage={manage}
+        />
+      }
+      tabs={<TabNav label="Sections" items={nodeTabs({ kind: 'project', orgId: data.orgId, projectId: data.projectId })} current="overview" />}
+      data-testid="project-settings"
+    >
       {await serviceAccountsBlock({ view: data.section, ownerKind: 'project', ownerPrn: data.projectPrn, path })}
     </ConsolePage>
   );

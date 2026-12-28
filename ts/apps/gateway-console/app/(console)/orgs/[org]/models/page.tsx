@@ -6,15 +6,13 @@ import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
 import { isUuid } from '@paigasus/console-core';
-import { NodeTabs } from '../../../../_components/node-tabs';
+import { PageHeader } from '@paigasus/ui';
 import { PageError } from '../../../../_components/page-error';
-import { SettingsHeader } from '../../../../_components/settings-header';
-import { getPublicConfig } from '../../../../../lib/config';
-import { iamManageHref, HOME_CRUMB } from '../../../../../lib/nav';
+import { HOME_CRUMB } from '../../../../../lib/nav';
 import { nodePath } from '../../../../../lib/node-tabs';
 import { modelsBlock } from '../../../models/block';
 import { loadModels } from '../../../models/load';
-import { lifecycleView, statusColumnLabel } from '../../../node-status';
+import { lifecycleView } from '../../../node-status';
 import { loadSettingsPrelude } from '../../../settings-prelude';
 import { loadOrganizationHead } from '../load';
 
@@ -34,11 +32,12 @@ export default async function OrganizationModelsPage({ params }: Props): Promise
     { models: clients.models, mayI: may, iam, gateway, ownerNames: { [head.orgPrn]: head.organization.name } },
     { kind: 'organization', prn: head.orgPrn, writable: lifecycle === 'active', archived },
   );
-  const manage = iamManageHref(getPublicConfig().zones, { kind: 'organization', orgId: head.orgId });
   return (
-    <ConsolePage crumbs={[HOME_CRUMB, { label: head.organization.name, href: nodePath({ kind: 'organization', orgId: head.orgId }) }, { label: 'Models' }]} data-testid="models-page">
-      <SettingsHeader name={head.organization.name} status={statusColumnLabel(head.organization.lifecycle)} slug={head.organization.slug} manage={manage} />
-      <NodeTabs node={{ kind: 'organization', orgId: head.orgId }} current="models" />
+    <ConsolePage
+      crumbs={[HOME_CRUMB, { label: head.organization.name, href: nodePath({ kind: 'organization', orgId: head.orgId }) }, { label: 'Models' }]}
+      header={<PageHeader title="Models" />}
+      data-testid="models-page"
+    >
       {await modelsBlock({ view, kind: 'organization', scopePrn: head.orgPrn, archived })}
     </ConsolePage>
   );

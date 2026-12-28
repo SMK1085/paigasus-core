@@ -560,7 +560,15 @@ const PATHS = {
 describe('the Models pages', () => {
   const iamWithModels = () => env.iam.setServiceInfo({ service: 'iam', version: '0.0.0-fake', capabilities: ['iam.authz.cedar', 'iam.models'] });
 
-  it.each(['organization', 'team', 'project'] as const)('shows the %s page with the Models tab current', async (level) => {
+  const expectModelLists = (html: string, level: keyof typeof PATHS): void => {
+    expect(html).toContain('data-testid="models-page"');
+    expect(html).toContain('data-testid="model-keys"');
+    expect(html).toContain('data-testid="models-available"');
+    expect(html.includes('data-testid="models-granted"')).toBe(level !== 'organization');
+    expect(html).not.toContain('IAM refuses changes to its models.');
+  };
+
+  it.each(['team', 'project'] as const)('shows the %s page with the Models tab current', async (level) => {
     iamWithModels();
     env.iam.setHandlers(pageWorld());
 
@@ -568,11 +576,20 @@ describe('the Models pages', () => {
 
     expect(html).toContain(`<a href="${PATHS[level]}/models" aria-current="page">Models</a>`);
     expect(html).toContain(`<a href="${PATHS[level]}">Overview</a>`);
-    expect(html).toContain('data-testid="models-page"');
-    expect(html).toContain('data-testid="model-keys"');
-    expect(html).toContain('data-testid="models-available"');
-    expect(html.includes('data-testid="models-granted"')).toBe(level !== 'organization');
-    expect(html).not.toContain('IAM refuses changes to its models.');
+    expect(html.match(/<h1/g)).toHaveLength(1);
+    expectModelLists(html, level);
+  });
+
+  it('shows the organization page with the title "Models" and no tabs (SMA-1095)', async () => {
+    iamWithModels();
+    env.iam.setHandlers(pageWorld());
+
+    const html = render(await PAGES.organization());
+
+    expect(html.match(/<h1/g)).toHaveLength(1);
+    expect(html).toMatch(/<h1[^>]*>Models<\/h1>/);
+    expect(html).not.toContain('aria-label="Sections"');
+    expectModelLists(html, 'organization');
   });
 
   it('shows the breadcrumbs of a project with its organization and team', async () => {

@@ -5,14 +5,13 @@
 // organization's team never shows the team.
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
-import { ConsolePage } from '@paigasus/app-shell';
+import { ConsolePage, TabNav } from '@paigasus/app-shell';
 import { isUuid, organizationPrn } from '@paigasus/console-core';
-import { NodeTabs } from '../../../../../../_components/node-tabs';
+import { NodeHeader } from '../../../../../../_components/node-header';
 import { PageError } from '../../../../../../_components/page-error';
-import { SettingsHeader } from '../../../../../../_components/settings-header';
 import { getPublicConfig } from '../../../../../../../lib/config';
 import { iamManageHref, HOME_CRUMB } from '../../../../../../../lib/nav';
-import { nodePath } from '../../../../../../../lib/node-tabs';
+import { nodePath, nodeTabs } from '../../../../../../../lib/node-tabs';
 import { modelsBlock } from '../../../../../models/block';
 import { loadModels } from '../../../../../models/load';
 import { lifecycleView, statusColumnLabel } from '../../../../../node-status';
@@ -42,10 +41,10 @@ export default async function TeamModelsPage({ params }: Props): Promise<ReactEl
         { label: head.team.name, href: nodePath({ kind: 'team', orgId: head.orgId, teamId: head.teamId }) },
         { label: 'Models' },
       ]}
+      header={<NodeHeader name={head.team.name} status={statusColumnLabel(head.team.lifecycle)} slug={head.team.slug} manage={manage} />}
+      tabs={<TabNav label="Sections" items={nodeTabs({ kind: 'team', orgId: head.orgId, teamId: head.teamId })} current="models" />}
       data-testid="models-page"
     >
-      <SettingsHeader name={head.team.name} status={statusColumnLabel(head.team.lifecycle)} slug={head.team.slug} manage={manage} />
-      <NodeTabs node={{ kind: 'team', orgId: head.orgId, teamId: head.teamId }} current="models" />
       {await modelsBlock({ view, kind: 'team', scopePrn: head.teamPrn, archived })}
     </ConsolePage>
   );
