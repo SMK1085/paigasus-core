@@ -38,27 +38,9 @@ pub enum SseItem {
     Record(Record),
     /// A record passed `max_record_bytes`. Its bytes were discarded (P-3).
     Oversized,
-    /// A comment line. Only a splitter from [`SseSplitter::with_comments`] gives it (SMA-1040).
-    Comment(Comment),
-}
-
-/// One comment line, with the `:` and without the line end.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Comment(Vec<u8>);
-
-impl Comment {
-    /// The comment as a frame of its own. The line cannot hold a CR or LF: the splitter ended it there.
-    #[must_use]
-    pub fn frame(&self) -> Bytes {
-        Bytes::from([&self.0[..], b"\n\n"].concat())
-    }
-}
-
-/// The text is raw upstream content, so only its length is printed (SMA-760).
-impl std::fmt::Debug for Comment {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Comment").field("len", &self.0.len()).finish_non_exhaustive()
-    }
+    /// A comment line, without its text: some clients read a new line in it (SMA-1040). Only a
+    /// splitter from [`SseSplitter::with_comments`] gives it.
+    Comment,
 }
 
 const BOM: &[u8] = b"\xEF\xBB\xBF";
@@ -233,7 +215,7 @@ impl SseSplitter {
         if line.first() == Some(&b':') {
             // A comment: dropped (D3), except for a caller that asked for it.
             if self.comments {
-                out.push(SseItem::Comment(Comment(line.to_vec())));
+                out.push(SseItem::Comment);
             }
             return;
         }
@@ -498,7 +480,7 @@ mod tests {
             .map(|i| match i {
                 SseItem::Record(r) => (r.event, String::from_utf8(r.data).unwrap()),
                 SseItem::Oversized => (None, "<oversized>".to_owned()),
-                SseItem::Comment(_) => unreachable!("only with_comments gives a comment"),
+                SseItem::Comment => unreachable!("only with_comments gives a comment"),
             })
             .collect()
     }
@@ -591,10 +573,8 @@ mod tests {
         let mut s = SseSplitter::with_comments(100);
         let mut items = s.push(input);
         items.extend(s.finish());
-        let comment = |c: &[u8]| SseItem::Comment(Comment(c.to_vec()));
         let record = SseItem::Record(Record { event: None, data: b"a".to_vec() });
-        assert_eq!(items, vec![comment(b":"), comment(b": x"), record.clone(), comment(b":tail")]);
-        assert!(!format!("{items:?}").contains("tail"));
+        assert_eq!(items, vec![SseItem::Comment, SseItem::Comment, record.clone(), SseItem::Comment]);
         let mut s = SseSplitter::new(100);
         let mut items = s.push(input);
         items.extend(s.finish());

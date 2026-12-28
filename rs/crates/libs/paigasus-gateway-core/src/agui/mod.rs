@@ -14,6 +14,6 @@ mod events;
 mod input;
 mod thread;
 
-pub use events::{DroppedEvent, EventFilter, FilterItem, RUN_ERROR_TEXT, StreamFailure};
+pub use events::{DroppedEvent, EventFilter, FilterItem, RUN_ERROR_TEXT, SUBAGENT_ERROR_TEXT, StreamFailure};
 pub use input::{DROPPED_FIELDS_HEADER, DroppedFields, InputError, InputRules, RunInput, parse_run_input};
 pub use thread::{BoundThreadId, EntryPath, ThreadKey, ThreadKeyError, ThreadParts};

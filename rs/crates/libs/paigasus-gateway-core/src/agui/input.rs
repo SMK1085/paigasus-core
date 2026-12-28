@@ -3,7 +3,7 @@
 //! the spec lists. A field that these types do not know does not get to the agent.
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use serde::de::{self, DeserializeOwned, DeserializeSeed, MapAccess, SeqAccess, Visitor};
@@ -68,6 +68,15 @@ pub enum InputError {
     ToolResultBeforeCall { id: String },
     #[error("the tool call id `{id}` occurs more than one time")]
     RepeatedToolCall { id: String },
+    #[error("a tool call id is empty")]
+    EmptyToolCallId,
+    #[error("the tool call `{id}` and its result do not have the same `subagentRunId`")]
+    SubagentMismatch { id: String },
+    /// Some adapters read `<call id>::` as the mark of a subagent message, and drop the message.
+    #[error("the id of a tool message starts with the tool call id `{id}` and `::`, and its `toolCallId` does not")]
+    SubagentMessageId { id: String },
+    #[error("the id `{id}` of a tool message is also the id of a different message")]
+    RepeatedToolMessage { id: String },
 }
 
 /// The names of the top-level keys that the gateway dropped. The names are cut and clean, so they
@@ -189,7 +198,7 @@ pub fn parse_run_input(body: &[u8], rules: &InputRules) -> Result<RunInput, Inpu
     let run_id = id(run_id, "runId")?;
     let messages = items(messages.ok_or(InputError::Missing("messages"))?, "messages")?
         .into_iter()
-        .map(|m| message(m, rules))
+        .filter_map(|m| message(m, rules).transpose())
         .collect::<Result<Vec<_>, _>>()?;
     check_tool_calls(&messages)?;
 
@@ -242,7 +251,6 @@ wire_objects! {
     UserMessage { id: String, role: String, content: Content; name: String, encrypted_value: String, metadata: Object, subagent_run_id: String }
     AssistantMessage { id: String, role: String; content: String, tool_calls: List<ToolCall>, name: String, encrypted_value: String, metadata: Object, subagent_run_id: String }
     ToolMessage { id: String, role: String, content: Content, tool_call_id: String; error: String, encrypted_value: String, metadata: Object, subagent_run_id: String }
-    ActivityMessage { id: String, role: String, activity_type: String, content: Object; metadata: Object, subagent_run_id: String }
     ReasoningMessage { id: String, role: String, content: String; encrypted_value: String, metadata: Object, subagent_run_id: String }
     ToolCall { id: String, r#type: FunctionTag, function: Strict<FunctionCall>; encrypted_value: String, metadata: Object }
     FunctionCall { name: String, arguments: String; }
@@ -270,7 +278,6 @@ enum Message {
     User(UserMessage),
     Assistant(AssistantMessage),
     Tool(ToolMessage),
-    Activity(ActivityMessage),
     Reasoning(ReasoningMessage),
 }
 
@@ -348,49 +355,99 @@ fn part(raw: &RawValue) -> Option<Part> {
     }
 }
 
-fn message(raw: &RawValue, rules: &InputRules) -> Result<Message, InputError> {
+/// `None` for an `activity` message: AG-UI 1.0 tells the client to remove it before it sends a run.
+fn message(raw: &RawValue, rules: &InputRules) -> Result<Option<Message>, InputError> {
     let role = tag(raw, "role").ok_or(InputError::Invalid("messages"))?;
     let message = match role.as_str() {
         "system" | "developer" if rules.allow_system_messages => object(raw).map(Message::Instruction),
         "user" => object(raw).map(Message::User),
         "assistant" => object(raw).map(Message::Assistant),
         "tool" => object(raw).map(Message::Tool),
-        "activity" => object(raw).map(Message::Activity),
+        "activity" => return Ok(None),
         "reasoning" => object(raw).map(Message::Reasoning),
         _ => return Err(InputError::Role { role: sanitize_name(&role) }),
     };
-    message.ok_or(InputError::Invalid("messages"))
+    message.map(Some).ok_or(InputError::Invalid("messages"))
 }
 
-/// Each tool call needs a result after it, and an id can occur in only one call (spec 8.3). An agent
-/// that trusts the history can run a call that has no result, with no approval.
-fn check_tool_calls(messages: &[Message]) -> Result<(), InputError> {
-    let mut calls: Vec<&str> = Vec::new();
-    let mut seen: HashSet<&str> = HashSet::new();
-    let mut results: HashSet<&str> = HashSet::new();
-    for message in messages {
-        match message {
-            Message::Assistant(m) => {
-                for call in m.tool_calls.iter().flat_map(|l| &l.0) {
-                    let id = call.id.as_str();
-                    if !seen.insert(id) {
-                        return Err(InputError::RepeatedToolCall { id: sanitize_name(id) });
-                    }
-                    if results.contains(id) {
-                        return Err(InputError::ToolResultBeforeCall { id: sanitize_name(id) });
-                    }
-                    calls.push(id);
-                }
-            }
-            Message::Tool(m) => {
-                results.insert(&m.tool_call_id);
-            }
-            _ => {}
+impl Message {
+    fn id(&self) -> &str {
+        match self {
+            Self::Instruction(m) => &m.id,
+            Self::User(m) => &m.id,
+            Self::Assistant(m) => &m.id,
+            Self::Tool(m) => &m.id,
+            Self::Reasoning(m) => &m.id,
         }
     }
-    // A result before its call is an error above. So each result here is after the call.
-    match calls.into_iter().find(|id| !results.contains(id)) {
-        Some(id) => Err(InputError::ToolCallWithoutResult { id: sanitize_name(id) }),
+
+    fn tool_calls(&self) -> (&[ToolCall], Option<&str>) {
+        match self {
+            Self::Assistant(m) => (m.tool_calls.as_ref().map_or(&[], |l| &l.0), m.subagent_run_id.as_deref()),
+            _ => (&[], None),
+        }
+    }
+}
+
+/// The mark of `ag_ui_strands` for the messages of a subagent: `<call id>::<id>`.
+const SUBAGENT_ID_SEPARATOR: &str = "::";
+
+/// Each tool call needs a result after it (spec 8.3). An agent that trusts the history can run a call
+/// that has no result, with no approval. Adapters also remove or merge messages before they make the
+/// history, so the rule refuses each form in which a result can go away while its call stays.
+fn check_tool_calls(messages: &[Message]) -> Result<(), InputError> {
+    // The place of the message of each call, and its subagent.
+    let mut calls: HashMap<&str, (usize, Option<&str>)> = HashMap::new();
+    let mut id_uses: HashMap<&str, usize> = HashMap::new();
+    for (at, message) in messages.iter().enumerate() {
+        *id_uses.entry(message.id()).or_default() += 1;
+        let (tool_calls, subagent) = message.tool_calls();
+        for call in tool_calls {
+            if call.id.is_empty() {
+                return Err(InputError::EmptyToolCallId);
+            }
+            if calls.insert(&call.id, (at, subagent)).is_some() {
+                return Err(InputError::RepeatedToolCall { id: sanitize_name(&call.id) });
+            }
+        }
+    }
+
+    let mut answered: HashSet<&str> = HashSet::new();
+    for (at, message) in messages.iter().enumerate() {
+        let Message::Tool(m) = message else { continue };
+        let call_id = m.tool_call_id.as_str();
+        if call_id.is_empty() {
+            return Err(InputError::EmptyToolCallId);
+        }
+        let call = calls.get(call_id);
+        if let Some((call_at, subagent)) = call {
+            if at < *call_at {
+                return Err(InputError::ToolResultBeforeCall { id: sanitize_name(call_id) });
+            }
+            // Strands (`subagent_visibility = "attributed"`) and LangGraph drop the messages of a subagent.
+            if m.subagent_run_id.as_deref() != *subagent {
+                return Err(InputError::SubagentMismatch { id: sanitize_name(call_id) });
+            }
+            answered.insert(call_id);
+        }
+        // Strands compares only the text before the first separator with the call ids.
+        if let Some((parent, _)) = m.id.split_once(SUBAGENT_ID_SEPARATOR)
+            && calls.contains_key(parent)
+            && call_id.split_once(SUBAGENT_ID_SEPARATOR).map(|(p, _)| p) != Some(parent)
+        {
+            return Err(InputError::SubagentMessageId { id: sanitize_name(parent) });
+        }
+        // LangGraph keeps one message for each id. Only the message of the call can have the id too:
+        // then the result replaces the call.
+        let shared_with_call = call.is_some_and(|(call_at, _)| messages[*call_at].id() == m.id);
+        if id_uses[m.id.as_str()] > 1 + usize::from(shared_with_call) {
+            return Err(InputError::RepeatedToolMessage { id: sanitize_name(&m.id) });
+        }
+    }
+
+    let mut all = messages.iter().flat_map(|m| m.tool_calls().0);
+    match all.find(|call| !answered.contains(call.id.as_str())) {
+        Some(call) => Err(InputError::ToolCallWithoutResult { id: sanitize_name(&call.id) }),
         None => Ok(()),
     }
 }
@@ -601,7 +658,6 @@ mod tests {
                 {"id": "3", "role": "assistant", "content": "c", "name": "n", "encryptedValue": "e", "metadata": {}, "subagentRunId": "s",
                  "toolCalls": [{"id": "c1", "type": "function", "function": {"name": "f", "arguments": "{\"a\":1}"}, "encryptedValue": "e", "metadata": {"m": 1}}]},
                 {"id": "4", "role": "tool", "content": [{"type": "text", "text": "x"}], "toolCallId": "c1", "error": "no", "encryptedValue": "e", "metadata": {}, "subagentRunId": "s"},
-                {"id": "5", "role": "activity", "activityType": "PLAN", "content": {"steps": []}, "metadata": {}, "subagentRunId": "s"},
                 {"id": "6", "role": "reasoning", "content": "why", "encryptedValue": "e", "metadata": {}, "subagentRunId": "s"},
             ],
             "tools": [{"name": "f", "description": "d", "parameters": {"type": "object"}, "metadata": {"m": 1}}],
@@ -748,7 +804,6 @@ mod tests {
             json!({"id": "1", "role": "assistant", "toolCalls": [{"id": "c", "type": "custom", "function": {"name": "f", "arguments": ""}}]}),
             json!({"id": "1", "role": "assistant", "toolCalls": [{"id": "c", "type": "function", "function": ["f", ""]}]}),
             json!({"id": "1", "role": "assistant", "toolCalls": [{"id": "c", "type": "function", "function": {"name": "f", "arguments": {}}}]}),
-            json!({"id": "1", "role": "activity", "activityType": "P", "content": "x"}),
         ] {
             assert_eq!(error(&with_messages(json!([message]))), InputError::Invalid("messages"));
         }
@@ -799,11 +854,107 @@ mod tests {
             (json!([result("X"), call("X")]), before.clone()),
             (json!([result("X"), call("X"), result("X")]), before),
         ] {
-            assert_eq!(error(&with_messages(messages.clone())), want, "{messages}");
+            assert_eq!(error(&history(messages.as_array().unwrap())), want, "{messages}");
         }
         for messages in [json!([call("X"), result("X")]), json!([call("X"), user, result("X"), call("Y"), result("Y")]), json!([result("X")])] {
-            assert!(parse(&with_messages(messages.clone()).to_string()).is_ok(), "{messages}");
+            assert!(parse(&history(messages.as_array().unwrap()).to_string()).is_ok(), "{messages}");
         }
+    }
+
+    /// A list of messages, each with an `id` of its own, except where a message has one.
+    fn history(messages: &[Value]) -> Value {
+        let mut messages = messages.to_vec();
+        for (i, m) in messages.iter_mut().enumerate() {
+            if m["id"] == "a" || m["id"] == "b" {
+                m["id"] = json!(format!("m{i}"));
+            }
+        }
+        with_messages(json!(messages))
+    }
+
+    fn with(mut message: Value, field: &str, value: &str) -> Value {
+        message[field] = json!(value);
+        message
+    }
+
+    /// Adapters drop the messages of a subagent. The call and its result must go or stay together.
+    #[test]
+    fn a_call_and_its_result_have_the_same_subagent() {
+        let sub = |m, s| with(m, "subagentRunId", s);
+        let want = InputError::SubagentMismatch { id: "X".into() };
+        for messages in [
+            vec![call("X"), sub(result("X"), "s")],
+            vec![call("X"), sub(result("X"), "")],
+            vec![sub(call("X"), "s"), result("X")],
+            vec![sub(call("X"), "s"), sub(result("X"), "t")],
+            vec![call("X"), result("X"), sub(result("X"), "s")],
+            vec![call("X"), sub(result("X"), "s"), result("X")],
+        ] {
+            assert_eq!(error(&history(&messages)), want, "{messages:?}");
+        }
+        for messages in [vec![sub(call("X"), "s"), sub(result("X"), "s")], vec![sub(result("X"), "s")]] {
+            assert!(parse(&history(&messages).to_string()).is_ok(), "{messages:?}");
+        }
+    }
+
+    /// `ag_ui_strands` drops a message with the id `<call id>::...` as a message of a subagent.
+    #[test]
+    fn a_tool_message_id_does_not_hide_a_result() {
+        let want = InputError::SubagentMessageId { id: "X".into() };
+        for messages in [
+            vec![call("X"), with(result("X"), "id", "X::1")],
+            vec![call("X"), with(result("X"), "id", "X::")],
+            vec![call("X"), result("X"), call("Y"), with(result("Y"), "id", "X::Y")],
+            // The call of the prefix can come later.
+            vec![call("Y"), with(result("Y"), "id", "X::Y"), call("X"), result("X")],
+        ] {
+            assert_eq!(error(&history(&messages)), want, "{messages:?}");
+        }
+        for messages in [
+            vec![call("X"), call("X::y"), with(result("X::y"), "id", "X::y::result"), result("X")],
+            vec![call("X"), with(result("X"), "id", "Z::1")],
+            vec![call("X"), with(result("X"), "id", "X:1")],
+        ] {
+            assert!(parse(&history(&messages).to_string()).is_ok(), "{messages:?}");
+        }
+    }
+
+    /// LangGraph keeps one message for each id, at the place of the first one. So a repeated id can
+    /// remove a result, or move it before its call.
+    #[test]
+    fn a_tool_message_id_is_not_the_id_of_a_different_message() {
+        let user = |id: &str| json!({"id": id, "role": "user", "content": "x"});
+        let want = InputError::RepeatedToolMessage { id: "t".into() };
+        let t = |m| with(m, "id", "t");
+        for messages in [
+            vec![user("t"), call("X"), t(result("X"))],
+            vec![call("X"), t(result("X")), user("t")],
+            vec![call("X"), call("Y"), t(result("X")), t(result("Y"))],
+            vec![t(call("Y")), call("X"), t(result("X")), result("Y")],
+        ] {
+            assert_eq!(error(&history(&messages)), want, "{messages:?}");
+        }
+        // An AG-UI client can give a call message and its result the tool call id as their id.
+        for messages in [vec![t(call("X")), t(result("X"))], vec![user("u"), user("u"), call("X"), t(result("X"))]] {
+            assert!(parse(&history(&messages).to_string()).is_ok(), "{messages:?}");
+        }
+    }
+
+    #[test]
+    fn an_empty_tool_call_id_is_refused() {
+        for messages in [vec![call(""), result("")], vec![result("")]] {
+            assert_eq!(error(&history(&messages)), InputError::EmptyToolCallId);
+        }
+    }
+
+    /// AG-UI 1.0 tells the client to remove them. The tool call rule applies to the rest.
+    #[test]
+    fn an_activity_message_is_dropped() {
+        let activity = json!({"id": "t", "role": "activity", "activityType": "PLAN", "content": {"steps": []}});
+        let messages = history(&[activity.clone(), call("X"), with(result("X"), "id", "t")]);
+        let got = sent(&messages);
+        assert_eq!(got["messages"], json!([messages["messages"][1], messages["messages"][2]]));
+        assert_eq!(error(&history(&[call("X"), activity])), InputError::ToolCallWithoutResult { id: "X".into() });
     }
 
     #[test]

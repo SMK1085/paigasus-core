@@ -18,8 +18,10 @@
 1. `[call X, result X, changed call X]` gives an error, and a result before its call does not count.
 2. `resume: null` is refused too. The key is the condition, not the value.
 3. A `RunInput` cannot become a body without a `BoundThreadId`.
-4. An interrupt outcome that loses its last interrupt must not look like a success.
+4. An outcome with a reserved interrupt ends the stream. It must not look like a success or like a different question.
 5. A key with an escape (`"\u0074ype"`) is the same key for each rule.
+6. No history that passes gives a call without a result after the steps of an adapter that remove or merge messages. `tests/agui_properties.rs` has a model of these steps for Strands and LangGraph.
+7. No free text of the agent in an error event or in a comment.
 
 ## Tasks
 
@@ -29,3 +31,4 @@
 - [x] **Task 4: comments in `SseSplitter`.** `SseSplitter::with_comments` gives `SseItem::Comment`. `SseSplitter::new` does not change.
 - [x] **Task 5: `agui/events.rs`.** `EventFilter` with `push` and `finish`.
 - [x] **Task 6: tests over the fixtures of SMA-1065** (`tests/agui_fixtures.rs`) and property tests (`tests/agui_properties.rs`). The Moon task `test` gets the fixtures as an input.
+- [x] **Task 7: the fixes of the independent review.** The call and its result stay together, `SUBAGENT_ERROR`, comments with no text, the lists for error events, the Python names, one reserved interrupt, the depth limit, the `input` of `RUN_STARTED`, and `activity` messages.

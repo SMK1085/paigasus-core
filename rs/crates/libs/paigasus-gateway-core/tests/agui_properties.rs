@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The AG-UI rules over hostile input: no panic, and an output with a bound (SMA-1040).
 
-use paigasus_gateway_core::agui::{BoundThreadId, EntryPath, EventFilter, FilterItem, InputRules, RUN_ERROR_TEXT, ThreadKey, ThreadParts, parse_run_input};
+use paigasus_gateway_core::agui::{BoundThreadId, EntryPath, EventFilter, FilterItem, InputRules, RUN_ERROR_TEXT, SUBAGENT_ERROR_TEXT, ThreadKey, ThreadParts, parse_run_input};
 use proptest::collection::vec;
 use proptest::prelude::*;
-use serde_json::Value;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 const THREAD: &str = "t\"\u{1}ä";
@@ -49,6 +49,11 @@ fn json_text() -> impl Strategy<Value = String> {
         "interrupts",
         "reason",
         "rawEvent",
+        "raw_event",
+        "input",
+        "usage",
+        "timestamp",
+        "subagentRunId",
         "event",
         "message",
         "code",
@@ -77,6 +82,8 @@ fn json_text() -> impl Strategy<Value = String> {
             "\"CUSTOM\"",
             "\"RUN_FINISHED\"",
             "\"RUN_ERROR\"",
+            "\"SUBAGENT_ERROR\"",
+            "\"\u{85}\u{2028}\u{2029}\"",
             "\"paigasus.x\"",
             "\"paigasus:x\"",
             "\"\\u0001\"",
@@ -142,9 +149,89 @@ fn check_body(body: &[u8]) -> Result<(), TestCaseError> {
     let keys = ["threadId", "runId", "parentRunId", "state", "messages", "tools", "context"];
     prop_assert!(sent.as_object().unwrap().keys().all(|k| keys.contains(&k.as_str())));
     prop_assert_eq!(&sent["threadId"], &Value::String(bound().to_string()));
+    let messages = sent["messages"].as_array().unwrap();
+    prop_assert!(messages.iter().all(|m| m["role"] != "activity"));
+    prop_assert!(open_calls(messages).is_empty(), "{sent}");
     let header = input.dropped().header_value().unwrap_or_default();
     prop_assert!(header.len() < 1100 && header.bytes().all(|b| (0x21..0x7f).contains(&b)));
     Ok(())
+}
+
+/// The calls with no result after them.
+fn open_calls<'a>(messages: impl IntoIterator<Item = &'a Value>) -> Vec<&'a str> {
+    let mut open: Vec<&str> = Vec::new();
+    for m in messages {
+        open.extend(m["toolCalls"].as_array().into_iter().flatten().filter_map(|c| c["id"].as_str()));
+        if m["role"] == "tool" {
+            open.retain(|c| *c != m["toolCallId"]);
+        }
+    }
+    open
+}
+
+/// The history of `ag_ui_strands` 1.2.0 with `subagent_visibility = "attributed"`
+/// (`strip_subagent_messages`).
+fn strands_history(messages: &[Value]) -> Vec<Value> {
+    let calls = |m: &Value| m["toolCalls"].as_array().cloned().unwrap_or_default();
+    let ids: Vec<Value> = messages.iter().flat_map(calls).map(|c| c["id"].clone()).collect();
+    let inner = |v: &Value| v.as_str().and_then(|v| v.split_once("::")).is_some_and(|(parent, _)| ids.iter().any(|i| i == parent));
+    let mut out = Vec::new();
+    for m in messages {
+        if m["subagentRunId"].as_str().is_some_and(|s| !s.is_empty()) || inner(&m["id"]) || (m["role"] == "tool" && inner(&m["toolCallId"])) {
+            continue;
+        }
+        let mut m = m.clone();
+        if m["role"] == "assistant" {
+            m["toolCalls"] = calls(&m).into_iter().filter(|c| !inner(&c["id"])).collect();
+        }
+        out.push(m);
+    }
+    out
+}
+
+/// The first history of a thread with `ag_ui_langgraph` 0.2.0: no messages of a subagent, and one
+/// message for each id (`add_messages`).
+fn langgraph_history(messages: &[Value]) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    for m in messages.iter().filter(|m| m.get("subagentRunId").is_none()) {
+        match out.iter_mut().find(|o| o["id"] == m["id"]) {
+            Some(old) => *old = m.clone(),
+            None => out.push(m.clone()),
+        }
+    }
+    out
+}
+
+/// A history in which most calls have a result, with ids and marks that adapters read.
+fn tool_history() -> impl Strategy<Value = Vec<Value>> {
+    let id = || prop::sample::select(vec!["X", "Y", "X::1", "X::Y", "m1", "m2", "m3", "m4", "m5"]);
+    let call_id = prop::sample::select(vec!["X", "X", "Y", "X::Y", "Z", ""]);
+    let tag = || prop::sample::select(vec![None, None, None, Some("s"), Some("")]);
+    let step = (id(), id(), call_id, tag(), tag(), any::<[bool; 2]>()).prop_map(|(call_msg, result_msg, call, tag, other_tag, [same_tag, user])| {
+        let mark = |mut m: Value, tag: Option<&str>| {
+            if let Some(tag) = tag {
+                m["subagentRunId"] = tag.into();
+            }
+            m
+        };
+        let tool_calls = json!([{"id": call, "type": "function", "function": {"name": "f", "arguments": "{}"}}]);
+        let mut out = vec![mark(json!({"id": call_msg, "role": "assistant", "toolCalls": tool_calls}), tag)];
+        out.push(mark(
+            json!({"id": result_msg, "role": "tool", "toolCallId": call, "content": "ok"}),
+            if same_tag { tag } else { other_tag },
+        ));
+        if user {
+            out.push(json!({"id": call_msg, "role": "user", "content": "x"}));
+        }
+        out
+    });
+    (vec(step, 1..4), any::<bool>()).prop_map(|(steps, user_first)| {
+        let mut out: Vec<Value> = steps.into_iter().flatten().collect();
+        if user_first {
+            out.rotate_right(1);
+        }
+        out
+    })
 }
 
 /// The items of the stream, cut at `cuts`.
@@ -170,14 +257,15 @@ fn check_stream(input: &[u8], cuts: &[usize], max: usize) -> Result<(), TestCase
                 prop_assert!(f.len() <= 7 * max + 128, "{} bytes for a limit of {max}", f.len());
                 prop_assert!(f.ends_with(b"\n\n") && !f.contains(&b'\r'));
                 let text = std::str::from_utf8(f).map_err(|e| TestCaseError::fail(e.to_string()))?;
+                let separators = ['\u{85}', '\u{2028}', '\u{2029}', '\u{b}', '\u{c}', '\u{1c}', '\u{1d}', '\u{1e}'];
+                prop_assert!(!text.contains(separators));
                 let mut lines = text.strip_suffix("\n\n").unwrap().split('\n');
                 prop_assert!(lines.all(|l| l.starts_with("data: ")), "{text}");
                 check_event(&text.replace("\ndata: ", "\n")["data: ".len()..])?;
             }
             FilterItem::Comment(c) => {
                 total += c.len();
-                prop_assert!(c.starts_with(b":") && c.len() <= max + 2);
-                prop_assert!(!c[..c.len() - 2].contains(&b'\n') && !c.contains(&b'\r'));
+                prop_assert_eq!(&c[..], b":\n\n");
             }
             FilterItem::Dropped(_) => {}
             FilterItem::Failed(_) => prop_assert_eq!(i, items.len() - 1),
@@ -194,13 +282,20 @@ fn check_event(json: &str) -> Result<(), TestCaseError> {
         return Ok(());
     };
     prop_assert!(event["type"].is_string() && event["type"] != "RAW", "{json}");
-    prop_assert!(event.get("rawEvent").is_none(), "{json}");
-    prop_assert!(event["threadId"] != bound().to_string(), "{json}");
+    prop_assert!(event.get("rawEvent").is_none() && event.get("raw_event").is_none(), "{json}");
+    prop_assert!(event["threadId"] != bound().to_string() && event["thread_id"] != bound().to_string(), "{json}");
+    prop_assert!(event["type"] != "RUN_STARTED" || event.get("input").is_none(), "{json}");
     if event["type"] == "CUSTOM" {
         prop_assert!(!event["name"].as_str().unwrap_or_default().starts_with("paigasus."), "{json}");
     }
-    if event["type"] == "RUN_ERROR" {
-        prop_assert_eq!(&event["message"], RUN_ERROR_TEXT);
+    for (kind, text, fields) in [
+        ("RUN_ERROR", RUN_ERROR_TEXT, ["type", "message", "code", "timestamp", "usage"]),
+        ("SUBAGENT_ERROR", SUBAGENT_ERROR_TEXT, ["type", "message", "code", "timestamp", "subagentRunId"]),
+    ] {
+        if event["type"] == kind {
+            prop_assert_eq!(&event["message"], text);
+            prop_assert!(event.as_object().unwrap().keys().all(|k| fields.contains(&k.as_str())), "{json}");
+        }
     }
     if event["type"] == "RUN_FINISHED"
         && let Some(list) = event["outcome"]["interrupts"].as_array()
@@ -212,7 +307,7 @@ fn check_event(json: &str) -> Result<(), TestCaseError> {
 
 /// One event near to a valid one.
 fn event() -> impl Strategy<Value = String> {
-    let kind = prop::sample::select(vec!["RAW", "CUSTOM", "RUN_FINISHED", "RUN_ERROR", "RUN_STARTED", "X"]);
+    let kind = prop::sample::select(vec!["RAW", "CUSTOM", "RUN_FINISHED", "RUN_ERROR", "SUBAGENT_ERROR", "RUN_STARTED", "X"]);
     let outcome = vec(prop::sample::select(vec!["paigasus:x", "tool_call"]), 0..4).prop_map(|r| {
         format!(
             "{{\"type\":\"interrupt\",\"interrupts\":[{}]}}",
@@ -222,7 +317,8 @@ fn event() -> impl Strategy<Value = String> {
     let name = prop::sample::select(vec!["paigasus.x", "n"]);
     (kind, name, prop_oneof![outcome, json_text()], json_text()).prop_map(|(kind, name, outcome, x)| {
         format!(
-            "{{\"type\":\"{kind}\",\"threadId\":\"{}\",\"name\":\"{name}\",\n\"outcome\":{outcome},\"rawEvent\":{x},\"message\":{x}}}",
+            "{{\"type\":\"{kind}\",\"threadId\":\"{}\",\"name\":\"{name}\",\n\"outcome\":{outcome},\"rawEvent\":{x},\"message\":{x},\"code\":{x},\"usage\":[{x}],\"input\":{x},\"raw_event\":{x},\"thread_id\":\"{}\",\"subagentRunId\":\"s\"}}",
+            bound(),
             bound()
         )
     })
@@ -234,6 +330,7 @@ fn sse() -> impl Strategy<Value = Vec<u8>> {
         6 => prop_oneof![event(), json_text()].prop_map(|e| e.split('\n').map(|l| format!("data:{l}")).collect::<Vec<_>>().join("\n") + "\n"),
         2 => Just(String::new()),
         1 => Just(": ping".to_owned()),
+        1 => Just(":\u{2028}data: {}\u{b}data: {}".to_owned()),
         1 => Just("event: RAW".to_owned()),
         1 => Just("data".to_owned()),
     ];
@@ -251,6 +348,19 @@ proptest! {
     #[test]
     fn hostile_json_as_a_body(body in prop_oneof![json_text(), body()]) {
         check_body(body.as_bytes())?;
+    }
+
+    /// The adapters remove and merge messages. No call may lose its result then.
+    #[test]
+    fn no_adapter_makes_a_call_without_a_result(messages in tool_history()) {
+        let body = json!({"threadId": "t", "runId": "r", "messages": messages}).to_string();
+        if let Ok(input) = parse_run_input(body.as_bytes(), &InputRules::default()) {
+            let sent: Value = serde_json::from_slice(&input.to_body(&bound())).unwrap();
+            let messages = sent["messages"].as_array().unwrap();
+            for history in [messages.clone(), strands_history(messages), langgraph_history(messages)] {
+                prop_assert!(open_calls(&history).is_empty(), "{history:?} from {messages:?}");
+            }
+        }
     }
 
     #[test]

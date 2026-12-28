@@ -138,6 +138,7 @@ fn each_recorded_stream_follows_the_event_rules() {
             if fields["type"] == "RUN_ERROR" {
                 errors += 1;
                 fields.insert("message".into(), json!(RUN_ERROR_TEXT));
+                fields.retain(|k, _| ["type", "message", "code", "timestamp", "usage"].contains(&k.as_str()));
             }
             interrupts += usize::from(fields.get("outcome").is_some_and(|o| o["type"] == "interrupt"));
             e
@@ -178,7 +179,7 @@ fn a_recorded_interrupt_with_a_reserved_reason_does_not_pass() {
             seen += 1;
             event["outcome"]["interrupts"][0]["reason"] = json!("paigasus:approval");
             let items = EventFilter::new(1 << 20, &bind("t"), "t").push(format!("data: {event}\n\n").as_bytes());
-            assert!(items == [FilterItem::Dropped(DroppedEvent::ReservedInterrupt), FilterItem::Failed(StreamFailure::ReservedInterrupt)]);
+            assert!(items == [FilterItem::Failed(StreamFailure::ReservedInterrupt)]);
         }
     }
     assert!(seen > 3);
