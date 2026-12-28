@@ -5,8 +5,9 @@
 //! the port [`ResealIam`].
 //!
 //! The operator removes the old private key when the command exits with 0. So [`Exit::Done`] needs
-//! a last list of IAM that is empty. The clear vendor key stays in the `Zeroizing` buffer that
-//! [`paigasus_model_seal::open`] returns. It is dropped before the call that writes.
+//! a last list of IAM that is empty. In a dry run, exit 0 comes from the first and only list. The
+//! clear vendor key stays in the `Zeroizing` buffer that [`paigasus_model_seal::open`] returns. It
+//! is dropped before the call that writes.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -64,13 +65,14 @@ pub struct ResealArgs {
 /// # Errors
 ///
 /// A text for the operator when an argument is unknown, missing, bad or given two times. The exit
-/// code is 1. The text never holds an argument value: it can be a token.
+/// code is 1. The text never holds a value or an unknown name: it can be a token.
 pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<ResealArgs, String> {
     let (mut to, mut token, mut dry_run) = (None, None, false);
     let twice = |flag: &str| format!("{flag} is given two times");
     let mut it = args.into_iter();
     while let Some(flag) = it.next() {
-        let mut value = || it.next().filter(|v| !v.is_empty()).ok_or_else(|| format!("missing value for {flag}"));
+        // A flag is not a value: a run that reads `--dry-run` as a file name writes to IAM.
+        let mut value = || it.next().filter(|v| !v.is_empty() && !v.starts_with("--")).ok_or_else(|| format!("missing value for {flag}"));
         match flag.as_str() {
             "--to-key-id" => {
                 let id = KeyId::from_hex(&value()?).ok_or("--to-key-id must be 16 hex characters")?;
@@ -90,10 +92,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<ResealArgs,
                     return Err(twice(&flag));
                 }
             }
-            other if other.starts_with("--") => {
-                let name = other.split_once('=').map_or(other, |(name, _)| name);
-                return Err(format!("unknown argument {name}"));
-            }
+            other if other.starts_with("--") => return Err("unknown argument (its name is not shown)".to_owned()),
             _ => return Err("unexpected positional argument (the value is not shown)".to_owned()),
         }
     }
@@ -430,7 +429,6 @@ mod tests {
         fixed_next: Option<Uuid>,
         lists: usize,
         writes: usize,
-        disabled: Vec<Uuid>,
     }
 
     struct FakeIam(Mutex<State>);
@@ -447,7 +445,6 @@ mod tests {
                 fixed_next: None,
                 lists: 0,
                 writes: 0,
-                disabled: Vec::new(),
             }))
         }
 
@@ -583,10 +580,24 @@ mod tests {
             &["--iam-credential-file", "-", "--to-key-id"],
             &["--to-key-id", hex, "--iam-credential-file"],
             &["--to-key-id", hex, "--iam-credential-file", ""],
+            &["--to-key-id", hex, "--iam-credential-file", "-", "--canary-token"],
         ];
         for case in cases {
             let text = args(case).expect_err(&format!("{case:?}"));
             assert!(!text.contains(token), "{case:?}: {text}");
+        }
+    }
+
+    /// A flag that is read as a value makes a write run of a dry run.
+    #[test]
+    fn parse_args_refuses_a_flag_as_a_value() {
+        let hex = "0123456789abcdef";
+        let cases: &[(&[&str], &str)] = &[
+            (&["--to-key-id", hex, "--iam-credential-file", "--dry-run"], "missing value for --iam-credential-file"),
+            (&["--iam-credential-file", "-", "--to-key-id", "--dry-run"], "missing value for --to-key-id"),
+        ];
+        for (case, text) in cases {
+            assert_eq!(args(case).expect_err(&format!("{case:?}")), *text);
         }
     }
 
@@ -598,7 +609,6 @@ mod tests {
     #[tokio::test]
     async fn a_full_run_reseals_all_and_exits_0() {
         let iam = FakeIam::new(vec![candidate(1, 1), candidate(2, 1), candidate(3, 3)]);
-        iam.set(|s| s.disabled.push(Uuid::from_u128(2)));
         let (summary, exit, err) = run(&iam, false).await;
         assert_eq!((counts(&summary), exit), ((3, 0, 0, 0, Some(0)), Exit::Done), "{err}");
         // Two pages, then the second list.
@@ -782,6 +792,40 @@ mod tests {
             summary.to_string(),
             "dry run: nothing was written\nresealed: 1\nchanged: 2\ngone: 3\nfailed: 4\nremaining: unknown\ncandidates for each old key id:\n  unreadable: 6\n"
         );
+    }
+
+    /// A writer that always fails, as a closed stderr.
+    struct BadWriter;
+
+    impl Write for BadWriter {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_error_writer_changes_no_result() {
+        // A bad row, a blob that does not open, and (in the second case) a stop.
+        for stop_write in [None, Some(1)] {
+            let make = || {
+                let iam = FakeIam::new(vec![candidate(1, 1), candidate(2, 9), candidate(4, 1)]);
+                iam.set(|s| {
+                    s.bad.push((Uuid::from_u128(3), "prn:bad".to_owned(), "bad".to_owned()));
+                    s.stop_write = stop_write;
+                });
+                iam
+            };
+            let (good, bad) = (make(), make());
+            let (summary, exit, err) = run(&good, false).await;
+            assert!(!err.is_empty());
+            let (bad_summary, bad_exit) = reseal(&bad, &full_ring(), to(), false, &mut BadWriter).await;
+            assert_eq!((bad_summary.to_string(), bad_exit, bad.calls()), (summary.to_string(), exit, good.calls()));
+            assert_eq!(exit, if stop_write.is_some() { Exit::Stopped } else { Exit::Remain });
+        }
     }
 
     /// The new blob does not give the secret back, or the seal fails.
