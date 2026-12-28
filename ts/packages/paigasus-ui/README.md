@@ -19,12 +19,14 @@ consumer resolves `@paigasus/ui` and `@paigasus/ui/styles.css` straight through
 
 These components give each console page the same parts.
 
-| Component     | What it renders                                        | Runs in a server component |
-| ------------- | ------------------------------------------------------ | -------------------------- |
-| `PageHeader`  | the head of a page, with the one `h1`                  | yes                        |
-| `SectionCard` | a card that is one named section, with an `h2` title   | yes                        |
-| `StatCard`    | one number with its label                              | no (`'use client'`)        |
-| `StatGrid`    | a grid for a row of `StatCard`: one, two, or four wide | no (`'use client'`)        |
+| Component     | What it renders                                        | Component type |
+| ------------- | ------------------------------------------------------ | -------------- |
+| `PageHeader`  | the head of a page, with the one `h1`                  | shared         |
+| `SectionCard` | a card that is one named section, with an `h2` title   | shared         |
+| `StatCard`    | one number with its label                              | client         |
+| `StatGrid`    | a grid for a row of `StatCard`: one, two, or four wide | client         |
+
+A server page can render each of them.
 
 ### `PageHeader`
 
@@ -38,6 +40,12 @@ title on a narrow screen. An empty slot renders no element.
 `description`, `actions`, and `footer` are optional. Put buttons in `actions`.
 Put a pager in `footer`. The card can shrink in a grid or flex parent. The card
 adds no scroll area: a wide `Table` scrolls sideways in its own wrapper.
+
+`description` takes phrasing content only (text, links, inline elements). Do not
+pass a `div`, a `p`, or a list, because it renders in a `p`.
+
+Each `SectionCard` is a `region` landmark. Use a plain `Card` for a small or
+repeated block. Use `headingLevel={3}` for an `EmptyState` in the card body.
 
 ### `StatCard` and `StatGrid`
 

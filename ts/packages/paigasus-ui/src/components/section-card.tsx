@@ -13,6 +13,7 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 
 export type SectionCardProps = Omit<HTMLAttributes<HTMLElement>, 'title'> & {
   readonly title: string;
+  /** Phrasing content only (text, links, inline elements): it renders in a `p`. No `div`, `p` or list. */
   readonly description?: ReactNode;
   /** Buttons, links or dialog triggers, at the right of the header. */
   readonly actions?: ReactNode;
@@ -25,12 +26,12 @@ export function SectionCard({ title, description, actions, footer, children, cla
   return (
     <Card {...rest} className={cn('min-w-0', className)} role="region" aria-labelledby={titleId}>
       <CardHeader>
-        <div className="flex min-w-0 flex-col gap-1">
+        <div className="flex min-w-0 flex-1 basis-60 flex-col gap-1">
           <CardTitle id={titleId}>{title}</CardTitle>
           {isAbsent(description) ? null : <CardDescription>{description}</CardDescription>}
         </div>
         {isAbsent(actions) ? null : (
-          <div data-slot="section-card-actions" className="ml-auto flex flex-wrap items-center gap-2">
+          <div data-slot="section-card-actions" className="ml-auto flex max-w-full shrink-0 flex-wrap items-center gap-2">
             {actions}
           </div>
         )}
