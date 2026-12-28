@@ -19,8 +19,8 @@ const ACTIVE = { status: NodeStatus.ACTIVE, effectiveStatus: NodeStatus.ACTIVE }
 const IAM: ServiceState = {
   state: 'available',
   service: 'iam',
-  descriptor: { service: 'iam', version: '1.0.0', capabilities: ['iam.authz.cedar', 'iam.apikeys'] },
-  capabilities: ['iam.authz.cedar', 'iam.apikeys'],
+  descriptor: { service: 'iam', version: '1.0.0', capabilities: ['iam.authz.cedar', 'iam.apikeys', 'iam.models'] },
+  capabilities: ['iam.authz.cedar', 'iam.apikeys', 'iam.models'],
 };
 
 const uuid = (tag: string, index: number): string => `0190a1${tag}-0000-7000-8000-${String(index).padStart(12, '0')}`;
@@ -48,6 +48,8 @@ function world(opts: { teams?: number; projectsPerTeam?: number } = {}): FakeIam
     'serviceAccounts.listServiceAccounts': () => ({ serviceAccounts: [] }),
     'authz.listRoleGrants': () => ({ grants: [] }),
     'tenancy.listMemberships': () => ({ memberships: [] }),
+    'models.listModels': () => ({ models: [] }),
+    'models.listModelCredentials': () => ({ credentials: [] }),
   };
 }
 
@@ -67,7 +69,9 @@ function deps(): OrganizationSettingsDeps {
   return {
     tenancy: clients.tenancy,
     authz: clients.authz,
-    mayI: scriptedMayI({}),
+    models: clients.models,
+    serviceAccounts: clients.serviceAccounts,
+    mayI: scriptedMayI({ ManageModels: true }),
     iam: IAM,
   };
 }
@@ -125,6 +129,8 @@ describe('loadOrganizationSettings', () => {
     expect(data.error.presentation).toBe('forbidden');
     expect(calls('tenancy.listTeams')).toHaveLength(0);
     expect(calls('serviceAccounts.listServiceAccounts')).toHaveLength(0);
+    expect(calls('models.listModels')).toHaveLength(0);
+    expect(calls('models.listModelCredentials')).toHaveLength(0);
     // SMA-676: a denied GetOrganization must make no people call either (controller ruling F10).
     expect(calls('authz.listRoleGrants')).toHaveLength(0);
     expect(calls('tenancy.listMemberships')).toHaveLength(0);
@@ -211,11 +217,15 @@ describe('loadOrganizationSettings', () => {
     expect(peak).toBe(8);
   });
 
-  it('lists no service accounts (SMA-1095)', async () => {
+  it('makes one list call for each stat card, and keeps the numbers (SMA-1095)', async () => {
     iam.setHandlers(world());
     const calls = callsSince(iam);
-    await loadOrganizationSettings(deps(), params());
-    expect(calls('serviceAccounts.listServiceAccounts')).toHaveLength(0);
+    const data = await loadOrganizationSettings(deps(), params());
+    if (data.kind !== 'ok') throw new Error(`expected ok, got ${data.kind}`);
+    expect(data.stats).toEqual({ models: { value: '0', note: null }, vendorKeys: { value: '0', note: null }, serviceAccounts: { value: '0', note: null } });
+    expect(calls('serviceAccounts.listServiceAccounts')).toHaveLength(1);
+    expect(calls('models.listModels')).toHaveLength(1);
+    expect(calls('models.listModelCredentials')).toHaveLength(1);
   });
 
   it('loads the people section with the org PRN, reading role grants and memberships for it (SMA-676)', async () => {

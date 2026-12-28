@@ -110,6 +110,7 @@ test('R15: a viewer sees no mutation control, and a user who may not list accoun
   await expect(page.getByTestId('service-accounts-denied')).toHaveText('You cannot view service accounts here.');
   const organization = await page.goto(harness.url(ORG_PATH));
   expect(organization?.status()).toBe(200);
+  await expect(page.getByTestId('stat-service-accounts')).toContainText('No access');
   await expect(page.getByTestId('projects')).toBeVisible();
 });
 

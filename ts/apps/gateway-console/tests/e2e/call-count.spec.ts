@@ -30,7 +30,7 @@ const SCOPES = { organization: 1, team: 1, project: 1 } as const;
 /** The default world's teams in the organization (support/world.ts `tenancy.listTeams`). */
 const TEAMS = 1;
 
-/** § 7.3's table for S scopes and T teams. SMA-676 adds the people section. SMA-1095 moves the service accounts to the API keys page. */
+/** § 7.3's table for S scopes and T teams. SMA-676 adds the people section. SMA-1095 moves the service accounts to the API keys page, and adds the stat cards. */
 function formula(): Record<string, number> {
   return {
     'authn.whoAmI': 1, // the session principal, memoized per request
@@ -38,7 +38,10 @@ function formula(): Record<string, number> {
     'tenancy.getOrganization': 1 + SCOPES.organization, // the page, plus myScopes()'s label of the org scope
     'tenancy.getTeam': SCOPES.team, // myScopes() labels
     'tenancy.getProject': SCOPES.project, // myScopes() labels
-    'authz.isAuthorized': 2, // mayI(): GrantRole and RevokeRole at the org (SMA-676)
+    'authz.isAuthorized': 3, // mayI(): GrantRole and RevokeRole at the org (SMA-676), and ManageModels for the vendor keys card
+    'models.listModels': 1, // the Models card
+    'models.listModelCredentials': 1, // the Vendor keys card
+    'serviceAccounts.listServiceAccounts': 1, // the Service accounts card
     'tenancy.listTeams': 1, // the Projects list
     'tenancy.listProjects': TEAMS, // the Projects list, one per shown team
     'tenancy.listMemberships': 1, // the people section's user members of the org (SMA-676): one short page, no probe

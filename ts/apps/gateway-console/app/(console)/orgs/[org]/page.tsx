@@ -4,8 +4,8 @@
 // SMA-512 scope route, which changed only the URL and the breadcrumbs.
 //
 // GetOrganization first (in the loader): a denial is the 403 view through PageError, and nothing
-// else runs; this route is still why forbidden.tsx is reachable in this zone. Then the people
-// section and the Projects list. A section failure never fails the page.
+// else runs; this route is still why forbidden.tsx is reachable in this zone. Then the stat cards,
+// the people section and the Projects list. A section failure never fails the page.
 //
 // The service accounts are on the API keys page (SMA-1095). An old link with `?sa=` goes there,
 // before this page asks IAM anything.
@@ -28,6 +28,7 @@ import { loadSettingsPrelude } from '../../settings-prelude';
 import { keysRedirectPath } from './keys/load';
 import { loadOrganizationSettings } from './load';
 import { projectsBlock } from './projects-block';
+import { statsBlock } from './stats-block';
 
 type Props = {
   params: Promise<{ org: string }>;
@@ -39,7 +40,7 @@ export default async function OrganizationSettingsPage({ params, searchParams }:
   if (!isUuid(org)) notFound();
   if (query['sa'] !== undefined) redirect(keysRedirectPath(org, query));
   const { clients, may, iam, gateway } = await loadSettingsPrelude();
-  const data = await loadOrganizationSettings({ tenancy: clients.tenancy, authz: clients.authz, mayI: may, iam }, { org });
+  const data = await loadOrganizationSettings({ tenancy: clients.tenancy, authz: clients.authz, models: clients.models, serviceAccounts: clients.serviceAccounts, mayI: may, iam }, { org });
   if (data.kind === 'not-found') notFound();
   if (data.kind === 'error') return <PageError error={data.error} />;
 
@@ -58,6 +59,7 @@ export default async function OrganizationSettingsPage({ params, searchParams }:
       }
       data-testid="org-settings"
     >
+      {statsBlock({ orgId: data.orgId, stats: data.stats, projects: data.projects })}
       {await peopleModelAccessBlock({ view: data.people })}
       {await projectsBlock({ orgId: data.orgId, projects: data.projects })}
     </ConsolePage>

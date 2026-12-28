@@ -72,6 +72,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   resetDiscoveryForTest();
+  env.iam.setServiceInfo(IAM_INFO);
 });
 
 function render(element: ReactElement): string {
@@ -93,9 +94,22 @@ function world(overrides: FakeIamHandlers = {}): FakeIamHandlers {
     'tenancy.getOrganization': (req) => ({ organization: { prn: req.prn, slug: 'acme', name: 'Acme Corp', ...ACTIVE } }),
     'tenancy.listTeams': () => ({ teams: [{ prn: TEAM_A1, orgPrn: ORG_A, slug: 'platform', name: 'Platform Team', ...ACTIVE }] }),
     'tenancy.listProjects': () => ({ projects: [{ prn: PROJECT_A1, teamPrn: TEAM_A1, orgPrn: ORG_A, slug: 'gw', name: 'Inference Gateway', ...ACTIVE }] }),
+    'serviceAccounts.listServiceAccounts': () => ({ serviceAccounts: [{}] }),
+    'models.listModels': () => ({ models: [{}, {}] }),
+    'models.listModelCredentials': () => ({ credentials: [{}] }),
     ...overrides,
   };
 }
+
+/** The fake's own default descriptor. A case that adds a capability sets it back in afterEach. */
+const IAM_INFO = { service: 'iam', version: '0.0.0-fake', capabilities: ['iam.authz.cedar', 'iam.audit'] };
+
+/** The HTML of one stat card, up to the next test id, or null when the page does not have it. */
+function card(html: string, testId: string): string | null {
+  return new RegExp(`data-testid="${testId}"([\\s\\S]*?)data-testid=`).exec(html)?.[1] ?? null;
+}
+
+const STAT_CARDS = ['stat-models', 'stat-vendor-keys', 'stat-service-accounts', 'stat-teams', 'stat-projects'] as const;
 
 function page(org: string, query: Record<string, string> = {}): Promise<ReactElement> {
   return OrganizationSettingsPage({ params: Promise.resolve({ org }), searchParams: Promise.resolve(query) });
@@ -139,6 +153,46 @@ describe('the organization settings page', () => {
     expect(meta).toContain('data-testid="gateway-state-line"');
     expect(html).toContain(`href="/iam/orgs/${IDS.orgA}"`);
     expect(html).toContain('data-testid="manage-in-iam"');
+  });
+
+  it('has the five stat cards, with links to the Models and API keys pages (SMA-1095)', async () => {
+    env.iam.setServiceInfo({ ...IAM_INFO, capabilities: [...IAM_INFO.capabilities, 'iam.models'] });
+    env.iam.setHandlers(world({ 'authz.isAuthorized': () => ({ allowed: true }) }));
+
+    const html = render(await page(IDS.orgA));
+
+    for (const testId of STAT_CARDS) expect(card(html, testId), testId).not.toBeNull();
+    const base = `/gateway/orgs/${IDS.orgA}`;
+    expect(card(html, 'stat-models')).toContain(`href="${base}/models"`);
+    expect(card(html, 'stat-vendor-keys')).toContain(`href="${base}/models"`);
+    expect(card(html, 'stat-service-accounts')).toContain(`href="${base}/keys"`);
+    expect(card(html, 'stat-teams')).not.toContain('href=');
+    // The Projects card is the last card. Its text ends before the people section.
+    expect(card(html, 'stat-projects')).not.toContain('href=');
+    expect(card(html, 'stat-models')).toContain('>2</span>');
+  });
+
+  it('has three stat cards for an IAM without iam.models (SMA-1095)', async () => {
+    env.iam.setHandlers(world());
+
+    const html = render(await page(IDS.orgA));
+
+    expect(STAT_CARDS.filter((testId) => card(html, testId) !== null)).toEqual(['stat-service-accounts', 'stat-teams', 'stat-projects']);
+  });
+
+  it('shows "No access" on the service accounts card, and still renders the page (SMA-1095)', async () => {
+    env.iam.setHandlers(
+      world({
+        'serviceAccounts.listServiceAccounts': () => {
+          throw denial();
+        },
+      }),
+    );
+
+    const html = render(await page(IDS.orgA));
+
+    expect(card(html, 'stat-service-accounts')).toContain('No access');
+    expect(html).toContain('data-testid="projects"');
   });
 
   it('has no tabs and no text links to the Playground and Decision trace pages (SMA-1095)', async () => {
