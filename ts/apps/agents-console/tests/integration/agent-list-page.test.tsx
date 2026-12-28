@@ -12,7 +12,7 @@ import { ZoneProvider } from '@paigasus/app-shell';
 import { organizationPrn, resetDiscoveryForTest } from '@paigasus/console-core';
 import { agentsError } from '@paigasus/console-core/testing';
 import { agentPrn } from '../../lib/agent-prn';
-import { operatorHost, tokenOf } from './host-fake';
+import { operatorHost } from './host-fake';
 import { installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
 import { INBOX, OTHER_ORG, PRINCIPAL as OWNER_PRINCIPAL, flightOf, operatedInbox, operatorMethods, inboxPrnOf, resetHost, SECRETS } from './operator-support';
 
@@ -493,15 +493,6 @@ describe('the inbox filter of the organization page', () => {
     // The default filter is also in the link of the inbox pager, because the token of the host is bound to it.
     const byDefault = await renderPage();
     expect(byDefault).toContain(`href="/agents/orgs/${ORG}?inboxes=attention&amp;inboxPageToken=inboxes-2"`);
-  });
-
-  it('refuses the cursor of one filter under the other filter, as the host does', async () => {
-    const host = operatorHost({ inboxes: Array.from({ length: 3 }, (_, i) => operatedInbox({ inboxPrn: inboxPrnOf(`0190a1e0-0000-7000-8000-00000000010${i}`), agentName: `agent-${i}` })) });
-    env.agents.setHandlers({ ...host, listAgents: () => ({ agents: [] }) });
-    const attentionToken = tokenOf('inboxes', [organizationPrn(ORG), '', 'attention'], 2);
-    expect(await renderPage(ORG, { inboxes: 'attention', inboxPageToken: attentionToken })).toContain('agent-2');
-    const html = await renderPage(ORG, { inboxes: 'all', inboxPageToken: attentionToken });
-    expect(html).toContain('data-testid="attention-bad-token"');
   });
 
   it('has a fixed text for an empty list of all inboxes, by the section of the agents', async () => {

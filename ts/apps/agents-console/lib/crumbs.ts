@@ -5,7 +5,7 @@
 import 'server-only';
 import type { Crumb } from '@paigasus/app-shell';
 import { switcherOrgs } from '@paigasus/console-core';
-import { AGENTS_BASE_PATH, agentsPath, orgPath } from './nav';
+import { AGENTS_BASE_PATH, agentsPath, inboxesPath, orgPath } from './nav';
 
 export const homeCrumb: Crumb = { label: 'Home', href: `${AGENTS_BASE_PATH}/overview` };
 
@@ -23,4 +23,8 @@ export function orgCrumbs(orgId: string, orgName: string): Crumb[] {
 
 export function agentsCrumbs(orgId: string, orgName: string): Crumb[] {
   return [...orgCrumbs(orgId, orgName), { label: 'Agents', href: agentsPath(orgId) }];
+}
+
+export function inboxesCrumbs(orgId: string, orgName: string): Crumb[] {
+  return [...orgCrumbs(orgId, orgName), { label: 'Inboxes', href: inboxesPath(orgId) }];
 }

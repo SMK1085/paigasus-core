@@ -2,7 +2,7 @@
 //
 // lib/crumbs.ts: the trails of the pages of one organization, and the name of the organization.
 import { describe, expect, it } from 'vitest';
-import { agentsCrumbs, homeCrumb, orgCrumbs, orgNameOf } from '../../lib/crumbs';
+import { agentsCrumbs, homeCrumb, inboxesCrumbs, orgCrumbs, orgNameOf } from '../../lib/crumbs';
 
 const ORG = '0190a100-0000-7000-8000-00000000000a';
 const OTHER = '0190a100-0000-7000-8000-00000000000b';
@@ -29,6 +29,16 @@ describe('the trails', () => {
       { label: 'Home', href: '/agents/overview' },
       { label: 'Acme', href: `/agents/orgs/${ORG}` },
       { label: 'Agents', href: `/agents/orgs/${ORG}/agents` },
+    ]);
+  });
+});
+
+describe('the trail of the inbox list', () => {
+  it('has Home, the organization and Inboxes', () => {
+    expect(inboxesCrumbs(ORG, 'Acme')).toEqual([
+      { label: 'Home', href: '/agents/overview' },
+      { label: 'Acme', href: `/agents/orgs/${ORG}` },
+      { label: 'Inboxes', href: `/agents/orgs/${ORG}/inboxes` },
     ]);
   });
 });

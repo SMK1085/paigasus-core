@@ -108,7 +108,7 @@ function callIamWithHostMethod(file: string, text: string): string[] {
 const CHECKED = [...sourceFiles(path.join(APP_DIR, 'app')), ...sourceFiles(path.join(APP_DIR, 'lib'))].filter((file) => !file.endsWith('lib/agents.ts'));
 
 // A loader of a list page calls no RPC itself: it calls a loader of `../load`, which this check reads.
-const DELEGATING: readonly string[] = ['app/(console)/orgs/[org]/agents/load.ts'];
+const DELEGATING: readonly string[] = ['app/(console)/orgs/[org]/agents/load.ts', 'app/(console)/orgs/[org]/inboxes/load.ts'];
 
 describe('calls to the agent host', () => {
   it('has files to check', () => {

@@ -20,6 +20,7 @@ export const orgPath = (orgId: string): string => `${AGENTS_BASE_PATH}/orgs/${or
 export const inboxPath = (orgId: string, inboxId: string): string => `${orgPath(orgId)}/inboxes/${inboxId}`;
 export const eventPath = (orgId: string, inboxId: string, eventId: string): string => `${inboxPath(orgId, inboxId)}/events/${eventId}`;
 export const agentsPath = (orgId: string): string => `${orgPath(orgId)}/agents`;
+export const inboxesPath = (orgId: string): string => `${orgPath(orgId)}/inboxes`;
 export const approvalsPath = (orgId: string): string => `${orgPath(orgId)}/approvals`;
 export const newAgentPath = (orgId: string): string => `${orgPath(orgId)}/agents/new`;
 
@@ -31,6 +32,7 @@ const startEntry = (label: string, agents: ServiceState): NavEntry => ({ zone: '
  * them with the constants of that file.
  */
 const REGISTRY = 'agents.registry';
+const OPERATIONS = 'agents.operations';
 const APPROVALS = 'agents.approvals';
 
 /** A page of the selected organization. AppShell completes `href` with the organization and `orgSuffix`. */
@@ -49,6 +51,7 @@ export function buildNavEntries(input: { agents: ServiceState }): NavEntry[] {
     startEntry('Home', input.agents),
     orgEntry('Overview', '', input.agents),
     orgEntry('Agents', '/agents', input.agents, REGISTRY),
+    orgEntry('Inboxes', '/inboxes', input.agents, OPERATIONS),
     orgEntry('Approvals', '/approvals', input.agents, APPROVALS),
   ];
 }
