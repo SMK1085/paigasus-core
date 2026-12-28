@@ -54,7 +54,7 @@ export default async function UsersPage({ searchParams }: Props): Promise<ReactE
             </button>
           </form>
           {users.length === 0 ? (
-            <EmptyState title="No users found" />
+            <EmptyState headingLevel={3} title="No users found" />
           ) : (
             <Table>
               <TableHeader>

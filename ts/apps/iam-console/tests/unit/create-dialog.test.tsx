@@ -85,4 +85,33 @@ describe('CreateDialog', () => {
     expect(alert.getAttribute('data-presentation')).toBe('invalid-input');
     expect(screen.getByRole('dialog', { name: 'Create team' })).toBeTruthy();
   });
+
+  it('cannot be closed while the action is pending, so a refusal is not lost', async () => {
+    const refused = { ok: false, error: { presentation: 'invalid-input', message: 'No', correlationId: null, metadata: {}, transport: { kind: 'http', status: 400 } } } as unknown as ActionState;
+    let answer: (state: ActionState) => void = () => {};
+    const action = vi.fn<(previous: ActionState, form: FormData) => Promise<ActionState>>(
+      () =>
+        new Promise<ActionState>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const user = userEvent.setup();
+    view(action);
+
+    await openAndSubmit(user);
+    const close = () => screen.getByRole('button', { name: 'Close' });
+    await waitFor(() => {
+      expect(close().hasAttribute('disabled')).toBe(true);
+    });
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('dialog', { name: 'Create team' })).toBeTruthy();
+
+    answer(refused);
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(close().hasAttribute('disabled')).toBe(false);
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+  });
 });

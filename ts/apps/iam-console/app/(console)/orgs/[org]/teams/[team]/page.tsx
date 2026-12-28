@@ -22,10 +22,10 @@ export default async function TeamPage({ params }: Props): Promise<ReactElement>
   if (loaded.kind === 'not-found') notFound();
   if (loaded.kind === 'error') return <PageError error={loaded.error} />;
   const node = loaded.node;
+  const base = `/iam/orgs/${node.orgId}/teams/${node.teamId}`;
   const iam = await discovery().getServiceState('iam', await sessionToken());
   const access = await loadTeamAccess({ mayI: may, iam }, node);
   const stats = await loadTeamOverview({ tenancy: clients.tenancy, authz: clients.authz, iam }, node, access);
-  const base = `/iam/orgs/${node.orgId}/teams/${node.teamId}`;
 
   return (
     <ConsolePage

@@ -167,7 +167,7 @@ export default async function DeadLettersPage({ searchParams }: Props): Promise<
       {/* SMA-661 § 6.2: under the filter that defines it, and also over an empty list. */}
       {canReplay ? <BulkReplayForm scope={kept} ceiling={MAX_BULK_REPLAY_ROWS} /> : null}
       <SectionCard title="Parked events" footer={pages}>
-        {rows.length === 0 ? <EmptyState title="No dead letters" /> : <DeadLetterTable canReplay={canReplay} rows={rows} />}
+        {rows.length === 0 ? <EmptyState headingLevel={3} title="No dead letters" /> : <DeadLetterTable canReplay={canReplay} rows={rows} />}
       </SectionCard>
     </>,
   );

@@ -20,7 +20,7 @@ import { groupByOrganization, OrganizationCard } from './organization-card';
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;
 
 function OrganizationTable({ list }: { readonly list: OrganizationList }): ReactElement {
-  if (list.rows.length === 0 && list.offset === 0) return <EmptyState title="No organizations" />;
+  if (list.rows.length === 0 && list.offset === 0) return <EmptyState headingLevel={3} title="No organizations" />;
   return (
     <Table>
       <TableHeader>
@@ -79,7 +79,7 @@ export default async function OrganizationsPage({ searchParams }: { searchParams
           actions={create}
           footer={data.all.ok ? pagerFooter({ label: 'Organization pages', ...offsetPagerHrefs('/iam/orgs', 'offset', data.all.value.offset, data.all.value.nextOffset) }) : undefined}
         >
-          {data.all.ok ? <OrganizationTable list={data.all.value} /> : <SectionError error={data.all.error} />}
+          {data.all.ok ? <OrganizationTable list={data.all.value} /> : <SectionError headingLevel={3} error={data.all.error} />}
         </SectionCard>
       )}
     </ConsolePage>

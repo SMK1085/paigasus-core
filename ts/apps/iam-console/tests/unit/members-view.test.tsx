@@ -174,10 +174,10 @@ describe('MembersView', () => {
 
   it('shows_no_members_and_no_member_matches', () => {
     mount(page({ rows: [], total: 0 }));
-    expect(screen.getByRole('heading', { name: 'No members' })).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 3, name: 'No members' })).toBeTruthy();
     cleanup();
     mount(page({ rows: [], total: 4, query: { q: 'zzz', role: { kind: 'all' }, offset: 0 } }));
-    expect(screen.getByRole('heading', { name: 'No member matches' })).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 3, name: 'No member matches' })).toBeTruthy();
   });
 
   it('pager_links_keep_q_and_role', () => {

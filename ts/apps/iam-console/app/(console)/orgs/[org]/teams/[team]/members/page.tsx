@@ -30,6 +30,7 @@ export default async function TeamMembersPage({ params, searchParams }: Props): 
     <MembersPage
       node={{ level: 'team', prn: node.prn, name: node.name, path: `${base}/members` }}
       searchParams={query}
+      iam={iam}
       breadcrumbs={[{ label: 'Organizations', href: '/iam/orgs' }, { label: 'Organization', href: `/iam/orgs/${node.orgId}` }, { label: node.name, href: base }, { label: 'Members' }]}
       header={<NodeHeader name={node.name} slug={node.slug} lifecycle={node.lifecycle} />}
       tabs={<NodeTabs level="team" base={base} access={access} current="members" />}

@@ -7,6 +7,7 @@ import type { ReactElement } from 'react';
 import { renderToReadableStream, renderToStaticMarkup } from 'react-dom/server';
 import { Code, ConnectError } from '@connectrpc/connect';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { isValidElement, type ReactNode } from 'react';
 import { organizationPrn, projectPrn, teamPrn } from '@paigasus/console-core';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
 import type { NodeLevel } from '../../app/(console)/orgs/_members/roles';
@@ -24,6 +25,7 @@ const mocks = vi.hoisted(() => ({
   listRoleGrants: vi.fn(),
   getToolGrant: vi.fn(),
   may: vi.fn<May>(),
+  getServiceState: vi.fn(),
 }));
 
 vi.mock('../../lib/console', () => ({
@@ -46,10 +48,7 @@ vi.mock('../../lib/console', () => ({
   mayI: () => Promise.resolve(mocks.may),
   sessionToken: () => Promise.resolve('tok-page'),
   currentPrincipal: () => Promise.resolve({ ok: false }),
-  discovery: () => ({
-    getServiceState: () =>
-      Promise.resolve({ state: 'available', service: 'iam', descriptor: { service: 'iam', version: '1.0.0', capabilities: ['iam.tool.policies'] }, capabilities: ['iam.tool.policies'] }),
-  }),
+  discovery: () => ({ getServiceState: mocks.getServiceState }),
 }));
 
 const { default: OrganizationPage } = await import('../../app/(console)/orgs/[org]/page');
@@ -67,9 +66,11 @@ const { default: ProjectMembersPage } = await import('../../app/(console)/orgs/[
 const { default: ProjectToolsPage } = await import('../../app/(console)/orgs/[org]/teams/[team]/projects/[project]/tools/page');
 const { NodeHeader } = await import('../../app/(console)/orgs/node-header');
 const { NodeTabs } = await import('../../app/(console)/orgs/node-tabs');
+const { NodeStats } = await import('../../app/(console)/orgs/node-stats');
 const { MembersPage } = await import('../../app/(console)/orgs/_members/members-page');
 const { PageError } = await import('../../app/_components/page-error');
 const { Providers } = await import('../../app/providers');
+const { ConsolePage } = await import('@paigasus/app-shell');
 
 const ORG_ID = '0190a100-0000-7000-8000-00000000000a';
 const TEAM_ID = '0190a1b2-0000-7000-8000-0000000000a1';
@@ -126,6 +127,12 @@ beforeEach(() => {
   const active = { status: NodeStatus.ACTIVE, effectiveStatus: NodeStatus.ACTIVE };
   for (const mock of Object.values(mocks)) mock.mockReset();
   mocks.may.mockResolvedValue(true);
+  mocks.getServiceState.mockResolvedValue({
+    state: 'available',
+    service: 'iam',
+    descriptor: { service: 'iam', version: '1.0.0', capabilities: ['iam.tool.policies'] },
+    capabilities: ['iam.tool.policies'],
+  });
   mocks.getOrganization.mockImplementation((request: { prn: string }) => Promise.resolve({ organization: { prn: request.prn, slug: 'acme', name: 'Acme', ...active } }));
   mocks.getTeam.mockImplementation((request: { prn: string }) => Promise.resolve({ team: { prn: request.prn, orgPrn: organizationPrn(ORG_ID), slug: 'core', name: 'Core', ...active } }));
   mocks.getProject.mockImplementation((request: { prn: string }) =>
@@ -139,6 +146,15 @@ beforeEach(() => {
   mocks.listRoleGrants.mockResolvedValue({ grants: [] });
 });
 
+/** Every element below `node`, through `children` only. Components are not rendered. */
+function elements(node: ReactNode): ReactElement[] {
+  if (Array.isArray(node)) return (node as ReactNode[]).flatMap(elements);
+  if (!isValidElement(node)) return [];
+  return [node, ...elements((node.props as { children?: ReactNode }).children)];
+}
+
+const childrenOf = (root: ReactElement) => elements((root.props as { children?: ReactNode }).children);
+
 describe('the node pages', () => {
   it.each(ROWS)('$name gives the header and its tab to the frame', async (row) => {
     const root = await visit(row);
@@ -147,6 +163,39 @@ describe('the node pages', () => {
     expect(header.type).toBe(NodeHeader);
     expect(tabs.type).toBe(NodeTabs);
     expect(tabs.props).toMatchObject({ level: row.level, base: row.base, current: row.current });
+    // Every mayI() question answered yes. Only a team and a project have a Tools page.
+    expect(tabs.props).toMatchObject({ access: { settings: true, members: true, tools: row.level !== 'organization' } });
+  });
+
+  it.each(ROWS.filter((row) => row.current === 'overview'))('$name holds the stat cards, and no second header', async (row) => {
+    const children = childrenOf(await visit(row));
+
+    const stats = children.filter((element) => element.type === NodeStats);
+    expect(stats).toHaveLength(1);
+    expect(stats[0]?.props).toMatchObject({ level: row.level, base: row.base });
+    expect(children.filter((element) => element.type === NodeHeader)).toHaveLength(0);
+  });
+
+  it.each(ROWS.filter((row) => row.current === 'settings'))('$name ends its breadcrumbs and its title with "Settings"', async (row) => {
+    const root = await visit(row);
+
+    const { crumbs } = root.props as { crumbs: { label: string; href?: string }[] };
+    expect(crumbs.at(-1)).toEqual({ label: 'Settings' });
+    const titles = childrenOf(root).filter((element) => element.type === 'h2');
+    expect(titles.map((title) => (title.props as { children: ReactNode }).children)).toEqual(['Settings']);
+  });
+
+  it.each(ROWS.filter((row) => row.current === 'members'))('MembersPage on the $name page gives the header and the tabs to the frame', async (row) => {
+    const page = await visit(row);
+
+    const frame = await MembersPage(page.props as Parameters<typeof MembersPage>[0]);
+
+    const { header, tabs } = page.props as FrameProps;
+    expect(frame.type).toBe(ConsolePage);
+    expect((frame.props as FrameProps).header).toBe(header);
+    expect((frame.props as FrameProps).tabs).toBe(tabs);
+    // One read of the IAM state for the whole page.
+    expect(mocks.getServiceState).toHaveBeenCalledTimes(1);
   });
 
   it.each(ROWS.filter((row) => row.current !== 'overview'))('$name loads no count', async (row) => {
@@ -270,6 +319,22 @@ describe.each(LIST_PAGES)('$name', (page) => {
     mocks.may.mockImplementation((action) => Promise.resolve(action !== page.action));
 
     expect(await markup(page)).not.toMatch(button(page.button));
+  });
+
+  it('gives the empty list a title below the card title', async () => {
+    const html = await markup(page);
+
+    expect(html).toMatch(new RegExp(`<h3[^>]*>No ${page.title.toLowerCase()} yet</h3>`));
+  });
+
+  it('gives a missing list a title below the card title', async () => {
+    mocks[page.list].mockRejectedValue(new ConnectError('gone', Code.NotFound));
+
+    const html = await streamedMarkup(page);
+
+    expect(html).toContain('data-testid="section-error"');
+    expect(html).toContain('<h3');
+    expect(html.match(/<h2/g)).toHaveLength(1);
   });
 
   it('keeps the create button beside a failed list, with no footer', async () => {

@@ -43,10 +43,15 @@ export async function loadOrganizationAccess(deps: { readonly mayI: MayI }, node
   return { settings: rename || archive || restore, members: canListMembers, childList: { tab: canListTeams || canCreateTeam, list: canListTeams }, tools: false };
 }
 
-/** The member count of a node, for its stat card. It reads the same rows as the Members page. */
+/**
+ * The member count of a node, for its stat card. It reads the same rows as the Members page. When the role
+ * grants cannot be read, a member with a role grant and no membership is missing, so the count is "N+".
+ */
 export async function loadMemberStat(deps: MemberRowsDeps, nodePrn: string): Promise<Stat> {
   const loaded = await loadMemberRows(deps, nodePrn);
-  return loaded.ok ? countStat(memberCountValue(loaded.value.rows.length, loaded.value.truncated)) : failedStat(loaded.error);
+  if (!loaded.ok) return failedStat(loaded.error);
+  const { rows, truncated, rolesKnown, grantApi } = loaded.value;
+  return countStat(memberCountValue(rows.length, truncated || (grantApi && !rolesKnown)));
 }
 
 async function loadTeamStat(tenancy: Pick<IamClients['tenancy'], 'listTeams'>, orgPrn: string, childList: NodeAccess['childList']): Promise<Stat | null> {

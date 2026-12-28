@@ -52,6 +52,7 @@ function world(teamCount: number, organizationStatus: StatusPair = ACTIVE, teamS
 }
 
 const NO_CEDAR: ServiceState = { state: 'available', service: 'iam', descriptor: { service: 'iam', version: '1.0.0', capabilities: [] }, capabilities: [] };
+const CEDAR: ServiceState = { state: 'available', service: 'iam', descriptor: { service: 'iam', version: '1.0.0', capabilities: ['iam.authz.cedar'] }, capabilities: ['iam.authz.cedar'] };
 const NODE: OrganizationNode = { orgId: IDS.orgA, prn: ORG_A, name: 'Acme', slug: 'acme', lifecycle: { own: 'active', effective: 'active' } };
 
 const deps = () => ({ tenancy: clientsFor(iam).tenancy });
@@ -162,6 +163,19 @@ describe('loadOrganizationOverview', () => {
     const stats = await loadOrganizationOverview(overviewDeps(), NODE, access({ members: true }));
 
     expect(stats.members).toEqual({ value: null, note });
+  });
+
+  it('says "N+" when the role grants cannot be read, because a member with only a role grant is not counted', async () => {
+    iam.setHandlers({
+      ...world(2),
+      'authz.listRoleGrants': () => {
+        throw denial({ code: Code.PermissionDenied });
+      },
+    });
+
+    const stats = await loadOrganizationOverview({ ...overviewDeps(), iam: CEDAR }, NODE, access({ members: true }));
+
+    expect(stats.members).toEqual({ value: '1+', note: null });
   });
 
   it('says 50+ teams for a full page, with one list call', async () => {

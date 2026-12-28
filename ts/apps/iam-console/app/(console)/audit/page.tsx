@@ -57,7 +57,7 @@ export default async function AuditPage({ searchParams }: Props): Promise<ReactE
     <ConsolePage crumbs={[{ label: 'Audit' }]} className="gap-6" header={<PageHeader title="Audit log" />}>
       <SectionCard title="Entries" footer={pages}>
         {rows.length === 0 ? (
-          <EmptyState title="No audit entries" />
+          <EmptyState headingLevel={3} title="No audit entries" />
         ) : (
           <Table>
             <TableHeader>

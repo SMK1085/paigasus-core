@@ -31,6 +31,7 @@ export default async function ProjectMembersPage({ params, searchParams }: Props
     <MembersPage
       node={{ level: 'project', prn: node.prn, name: node.name, path: `${base}/members` }}
       searchParams={query}
+      iam={iam}
       breadcrumbs={[
         { label: 'Organizations', href: '/iam/orgs' },
         { label: 'Organization', href: `/iam/orgs/${node.orgId}` },

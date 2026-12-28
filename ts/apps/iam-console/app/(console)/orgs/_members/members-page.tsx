@@ -6,6 +6,7 @@
 // breadcrumbs, the caller's header and tabs, and the view.
 import type { ReactElement } from 'react';
 import { ConsolePage } from '@paigasus/app-shell';
+import type { ServiceState } from '@paigasus/discovery/types';
 import { PageError } from '../../../_components/page-error';
 import { currentPrincipal, discovery, iamClients, mayI, sessionToken } from '../../../../lib/console';
 import { loadMembersPage, type MembersNode } from './load';
@@ -18,13 +19,15 @@ export type MembersPageProps = {
   readonly breadcrumbs: readonly { readonly label: string; readonly href?: string }[];
   readonly header: ReactElement;
   readonly tabs: ReactElement;
+  /** The IAM state, when the page read it for its tabs. Without it, this helper reads it. */
+  readonly iam?: ServiceState;
 };
 
-export async function MembersPage({ node, searchParams, breadcrumbs, header, tabs }: MembersPageProps): Promise<ReactElement> {
+export async function MembersPage({ node, searchParams, breadcrumbs, header, tabs, iam: known }: MembersPageProps): Promise<ReactElement> {
   const parsed = parseMembersQuery(searchParams);
   if (!parsed.ok) return <PageError error={parsed.error} />;
   const [clients, may, principal, token] = await Promise.all([iamClients(), mayI(), currentPrincipal(), sessionToken()]);
-  const iam = await discovery().getServiceState('iam', token);
+  const iam = known ?? (await discovery().getServiceState('iam', token));
   const result = await loadMembersPage(
     { tenancy: clients.tenancy, authz: clients.authz, users: clients.users, invitations: clients.invitations, iam, mayI: may, callerPrn: principal.ok ? principal.value.prn : null },
     node,

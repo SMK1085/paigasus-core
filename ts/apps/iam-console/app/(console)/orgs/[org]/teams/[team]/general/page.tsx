@@ -21,19 +21,15 @@ export default async function TeamGeneralPage({ params }: Props): Promise<ReactE
   if (loaded.kind === 'not-found') notFound();
   if (loaded.kind === 'error') return <PageError error={loaded.error} />;
   const node = loaded.node;
+  const base = `/iam/orgs/${node.orgId}/teams/${node.teamId}`;
   const iam = await discovery().getServiceState('iam', await sessionToken());
   const [access, can] = await Promise.all([loadTeamAccess({ mayI: may, iam }, node), loadTeamGeneral({ mayI: may }, node)]);
 
   return (
     <ConsolePage
-      crumbs={[
-        { label: 'Organizations', href: '/iam/orgs' },
-        { label: 'Organization', href: `/iam/orgs/${node.orgId}` },
-        { label: node.name, href: `/iam/orgs/${node.orgId}/teams/${node.teamId}` },
-        { label: 'Settings' },
-      ]}
+      crumbs={[{ label: 'Organizations', href: '/iam/orgs' }, { label: 'Organization', href: `/iam/orgs/${node.orgId}` }, { label: node.name, href: base }, { label: 'Settings' }]}
       header={<NodeHeader name={node.name} slug={node.slug} lifecycle={node.lifecycle} />}
-      tabs={<NodeTabs level="team" base={`/iam/orgs/${node.orgId}/teams/${node.teamId}`} access={access} current="settings" />}
+      tabs={<NodeTabs level="team" base={base} access={access} current="settings" />}
     >
       <h2 className="text-lg font-semibold">Settings</h2>
       <ManageSection

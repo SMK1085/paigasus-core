@@ -23,7 +23,7 @@ type Props = {
 };
 
 function ProjectTable({ base, list }: { readonly base: string; readonly list: ProjectList }): ReactElement {
-  if (list.rows.length === 0 && list.offset === 0) return <EmptyState title="No projects yet" />;
+  if (list.rows.length === 0 && list.offset === 0) return <EmptyState headingLevel={3} title="No projects yet" />;
   return (
     <Table>
       <TableHeader>
@@ -79,7 +79,7 @@ export default async function TeamProjectsPage({ params, searchParams }: Props):
         actions={canCreateProject ? <CreateDialog label="Create project" testId="create-project" formTitle="Create project" action={createProjectAction} hidden={{ teamPrn: node.prn }} /> : undefined}
         footer={projects.ok ? pagerFooter({ label: 'Project pages', ...offsetPagerHrefs(`${base}/projects`, 'offset', projects.value.offset, projects.value.nextOffset) }) : undefined}
       >
-        {projects.ok ? <ProjectTable base={base} list={projects.value} /> : <SectionError error={projects.error} />}
+        {projects.ok ? <ProjectTable base={base} list={projects.value} /> : <SectionError headingLevel={3} error={projects.error} />}
       </SectionCard>
     </ConsolePage>
   );

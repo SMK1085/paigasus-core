@@ -107,7 +107,7 @@ export function MembersView({ view }: { readonly view: MembersPageView }): React
         {/* Outside the rows and always mounted: the error of a save must outlive its row. */}
         <RoleSaveFailures>
           {view.rows.length === 0 ? (
-            <EmptyState title={view.total === 0 ? MEMBERS_COPY.noMembers : MEMBERS_COPY.noMatch} />
+            <EmptyState headingLevel={3} title={view.total === 0 ? MEMBERS_COPY.noMembers : MEMBERS_COPY.noMatch} />
           ) : (
             <Table>
               <TableHeader>

@@ -136,6 +136,20 @@ describe('/orgs', () => {
   });
 });
 
+describe('the empty state of a card', () => {
+  it.each<[string, PageFunction, string]>([
+    ['organizations', OrganizationsPage, 'No organizations'],
+    ['users', UsersPage, 'No users found'],
+    ['audit', AuditPage, 'No audit entries'],
+    ['dead letters', DeadLettersPage, 'No dead letters'],
+  ])('%s: the title is below the card title', async (_name, page, title) => {
+    mocks.searchUsers.mockResolvedValue({ users: [], nextCursor: '' });
+    mocks.listAuditEntries.mockResolvedValue({ entries: [], nextCursor: '' });
+    const screen = await mount(page);
+    expect(screen.getByRole('heading', { level: 3, name: title })).toBeTruthy();
+  });
+});
+
 describe('the cards of the other lists', () => {
   it('users: the card holds the search form and the table, and the footer holds the Next link', async () => {
     mocks.searchUsers.mockResolvedValue({ users: [{ prn: 'prn:u/1', email: 'ada@example.com', displayName: 'Ada', status: 'active' }], nextCursor: 'c2' });
