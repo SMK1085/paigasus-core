@@ -25,7 +25,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::task::TaskTracker;
 
 use crate::adapters::agent_client::AgentClients;
-use crate::adapters::agent_host::{AgentHostAddress, GrpcAgentRouteSource, LookupRules, ThreadKey};
+use crate::adapters::agent_host::{AgentHostAddress, GrpcAgentRouteSource, LinkCredential, LookupRules, ThreadKey};
 use crate::adapters::decision_log::jetstream;
 use crate::adapters::decision_log::{RedisDecisionLog, RedisSlot, RelaySettings, WriterSettings, connect_loop, prime_decision_log_metrics, run_relay, run_writer};
 use crate::adapters::deny_list::{DenyList, DenyName, DenyRules};
@@ -39,7 +39,7 @@ use crate::adapters::mcp::McpClients;
 use crate::adapters::model_source::iam::IamModelRouteSource;
 use crate::adapters::nats::PolicyEvents;
 use crate::adapters::policy_source::file::FilePolicySource;
-use crate::adapters::policy_source::iam::{IamPolicySource, read_service_bearer};
+use crate::adapters::policy_source::iam::IamPolicySource;
 use crate::adapters::upstream::{ExtraCaError, build_extra_ca_client};
 use crate::application::agent_routes::{AgentRouteCache, AgentRouteSettings};
 use crate::application::agent_run::{AgentProxy, AgentRunSettings, prime_agent_run_metrics};
@@ -168,9 +168,11 @@ pub async fn build_agents(config: &GatewayConfig, lookup: Arc<dyn paigasus_net_g
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("agents.enabled = true requires agents.thread_key_file"))?;
     let thread_key = ThreadKey::load(key_file).map_err(|e| anyhow::anyhow!("agents.thread_key_file: {e}"))?;
-    read_service_bearer(std::path::Path::new(&host.service_credential_file))
-        .await
-        .map_err(|e| anyhow::anyhow!("agents.host.service_credential_file: {e}"))?;
+    let credential = LinkCredential {
+        file: (&host.service_credential_file).into(),
+        iam_file: config.iam.service_credential_file.as_ref().map(Into::into),
+    };
+    credential.read().await.map_err(anyhow::Error::msg)?;
     // tonic takes a CA file with no certificate and then trusts nothing. So a trial build of a client checks
     // the two CA files: a file that cannot be read, that is malformed or that is empty stops the start.
     let host_ca = match &host.tls {
@@ -185,8 +187,8 @@ pub async fn build_agents(config: &GatewayConfig, lookup: Arc<dyn paigasus_net_g
     let channel = build_link_channel("agents.host", &host.grpc_addr, &host.tls, host.call_timeout_ms).map_err(anyhow::Error::msg)?;
     let (denied, host_denied) = agent_deny_lists(config, &lookup)?;
     let host_address = Arc::new(AgentHostAddress::new(name, port, lookup));
-    let source = GrpcAgentRouteSource::new(channel, &host.service_credential_file, Duration::from_millis(host.call_timeout_ms), Arc::clone(&host_address));
-    let routes = AgentRouteCache::new(Arc::new(source), AgentRouteSettings::default(), Arc::new(SystemClock));
+    let source = GrpcAgentRouteSource::new(channel, credential, Duration::from_millis(host.call_timeout_ms), Arc::clone(&host_address));
+    let routes = AgentRouteCache::new(Arc::new(source), AgentRouteSettings::default());
     tracing::info!("the external agents are on (SMA-1063)");
     Ok(Some(AgentRuntime {
         routes,

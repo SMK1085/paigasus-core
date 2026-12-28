@@ -9,25 +9,30 @@
 //!   away does not cancel it. Each waiter waits at most `load_timeout`.
 //! - When a load fails, the old entry is served while it is younger than `max_stale`. After that time,
 //!   and for an org with no entry, the lookup gives [`AgentRegistryUnavailable`]. There is no open mode.
+//! - After a failed load, the lookups do not wait: they get the old entry at once. The cache loads that org
+//!   again after `failure_pause` at the earliest. So an outage does not give one call for each lookup.
 //! - The age of an entry starts before the call, not after it. So the time that the call took does not
 //!   make the limits longer.
+//! - The cache reads a monotonic clock only. A wall clock can step back, and an entry would then stay in
+//!   use for longer than `max_stale`.
 //!
-//! A log line holds a code and the org id. It never holds a URL or a credential.
+//! A log line holds the org id and the cause as a gRPC code or a fixed text. It never holds a URL, an address,
+//! a credential or a text of the agent host.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use futures::future::{BoxFuture, Shared};
 use futures::{FutureExt, StreamExt};
 use metrics::{counter, gauge};
 use paigasus_observability::names;
 use tokio::sync::{Semaphore, watch};
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::domain::agent_routes::{AgentRoute, AgentRouteSource, AgentSourceError, OrgAgentRoutes};
-use crate::domain::limits::Clock;
 
 /// How many loads run at the same time, for the refresh pass and the lookups together.
 const MAX_LOADS: usize = 8;
@@ -57,6 +62,8 @@ pub struct AgentRouteSettings {
     /// How long one lookup waits for a load, and how long one load waits for the agent host. For one
     /// load, the agent host calls IAM two times and reads its database.
     pub load_timeout: Duration,
+    /// How long the cache waits after a failed load of an org before it loads that org again.
+    pub failure_pause: Duration,
 }
 
 impl Default for AgentRouteSettings {
@@ -66,6 +73,7 @@ impl Default for AgentRouteSettings {
             max_stale: Duration::from_secs(300),
             idle_evict: Duration::from_secs(3600),
             load_timeout: Duration::from_millis(3000),
+            failure_pause: Duration::from_secs(5),
         }
     }
 }
@@ -73,8 +81,8 @@ impl Default for AgentRouteSettings {
 struct Entry {
     routes: Arc<OrgAgentRoutes>,
     /// The time before the call of the load.
-    loaded_at: SystemTime,
-    last_read: SystemTime,
+    loaded_at: Instant,
+    last_read: Instant,
 }
 
 /// The result of one load: the routes, or `None` after a failure.
@@ -83,10 +91,11 @@ type Load = Shared<BoxFuture<'static, Option<Arc<OrgAgentRoutes>>>>;
 struct Inner {
     source: Arc<dyn AgentRouteSource>,
     settings: AgentRouteSettings,
-    clock: Arc<dyn Clock>,
     entries: Mutex<HashMap<Uuid, Entry>>,
     /// The running load of each org.
     loads: Mutex<HashMap<Uuid, Load>>,
+    /// The orgs whose last load failed, with the end of the pause.
+    failed: Mutex<HashMap<Uuid, Instant>>,
     /// It is never closed.
     permits: Semaphore,
     /// The agent host answered `UNIMPLEMENTED`, and the log says so. The next good answer clears it.
@@ -123,11 +132,6 @@ impl Drop for Unlist<'_> {
 }
 
 impl Inner {
-    /// The time since `since`. A clock that went back counts as age zero.
-    fn age(&self, since: SystemTime) -> Duration {
-        self.clock.now().duration_since(since).unwrap_or(Duration::ZERO)
-    }
-
     /// Join the running load of `org`, or start one.
     fn load(self: &Arc<Self>, org: Uuid) -> Load {
         let mut loads = lock(&self.loads);
@@ -145,7 +149,7 @@ impl Inner {
     async fn run_load(self: Arc<Self>, org: Uuid) -> Option<Arc<OrgAgentRoutes>> {
         let _unlist = Unlist { inner: &self, org };
         let _permit = self.permits.acquire().await.ok()?;
-        let started = self.clock.now();
+        let started = Instant::now();
         let result = match tokio::time::timeout(self.settings.load_timeout, self.source.routes(org)).await {
             Ok(Ok(routes)) => {
                 let routes = Arc::new(routes);
@@ -161,29 +165,37 @@ impl Inner {
                 );
                 Ok(routes)
             }
-            Ok(Err(e)) => Err(match e {
-                AgentSourceError::Unavailable(_) => "unavailable",
-                AgentSourceError::Unresolved => "unresolved",
-                AgentSourceError::Decode(_) => "decode",
-                AgentSourceError::Unsupported => "unsupported",
-            }),
-            Err(_) => Err("timeout"),
+            Ok(Err(e)) => {
+                let kind = match e {
+                    AgentSourceError::Unavailable(_) => "unavailable",
+                    AgentSourceError::Unresolved => "unresolved",
+                    AgentSourceError::Decode(_) => "decode",
+                    AgentSourceError::Unsupported => "unsupported",
+                };
+                // The text of the error is a gRPC code or a fixed text of this crate.
+                Err((kind, e.to_string()))
+            }
+            Err(_) => Err(("timeout", "the agent host gave no answer in time".to_owned())),
         };
-        counter!(names::GATEWAY_AGENT_ROUTE_LOADS_TOTAL, "result" => result.as_ref().err().copied().unwrap_or("ok")).increment(1);
+        counter!(names::GATEWAY_AGENT_ROUTE_LOADS_TOTAL, "result" => result.as_ref().map_or_else(|(kind, _)| *kind, |_| "ok")).increment(1);
         match result {
             Ok(routes) => {
                 self.unsupported.store(false, Ordering::SeqCst);
+                lock(&self.failed).remove(&org);
                 Some(routes)
             }
-            Err("unsupported") => {
+            // The gateway made no call, so a pause protects nothing. The name lookup writes the log line.
+            Err(("unresolved", _)) => None,
+            Err((kind, cause)) => {
+                lock(&self.failed).insert(org, Instant::now() + self.settings.failure_pause);
+                if kind != "unsupported" {
+                    tracing::warn!(%org, kind, cause, "the agent routes could not be loaded");
+                    return None;
+                }
                 // One line for the state, not one for each load.
                 if !self.unsupported.swap(true, Ordering::SeqCst) {
                     tracing::warn!("the agent host does not serve AgentRouteService: it is older than this gateway. The agent registry is unavailable until the agent host is upgraded");
                 }
-                None
-            }
-            Err(kind) => {
-                tracing::warn!(%org, kind, "the agent routes could not be loaded");
                 None
             }
         }
@@ -193,8 +205,11 @@ impl Inner {
     async fn refresh_pass(self: &Arc<Self>) {
         let keep: Vec<Uuid> = {
             let mut entries = lock(&self.entries);
-            entries.retain(|_, e| self.age(e.last_read) < self.settings.idle_evict);
-            entries.keys().copied().collect()
+            entries.retain(|_, e| e.last_read.elapsed() < self.settings.idle_evict);
+            let mut failed = lock(&self.failed);
+            let now = Instant::now();
+            failed.retain(|org, until| now < *until || entries.contains_key(org));
+            entries.keys().filter(|org| failed.get(org).is_none_or(|until| now >= *until)).copied().collect()
         };
         futures::stream::iter(keep)
             .for_each_concurrent(REFRESH_CONCURRENCY, |org| async move {
@@ -202,22 +217,23 @@ impl Inner {
                 let _ = self.load(org).await;
             })
             .await;
-        let oldest = lock(&self.entries).values().map(|e| self.age(e.loaded_at)).filter(|a| *a < self.settings.max_stale).max();
+        // Also an entry that is too old to serve: in a long outage the age goes on.
+        let oldest = lock(&self.entries).values().map(|e| e.loaded_at.elapsed()).max();
         gauge!(names::GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS).set(oldest.unwrap_or_default().as_secs_f64());
     }
 }
 
 impl AgentRouteCache {
     #[must_use]
-    pub fn new(source: Arc<dyn AgentRouteSource>, settings: AgentRouteSettings, clock: Arc<dyn Clock>) -> Arc<Self> {
+    pub fn new(source: Arc<dyn AgentRouteSource>, settings: AgentRouteSettings) -> Arc<Self> {
         prime_metrics();
         Arc::new(Self {
             inner: Arc::new(Inner {
                 source,
                 settings,
-                clock,
                 entries: Mutex::default(),
                 loads: Mutex::default(),
+                failed: Mutex::default(),
                 permits: Semaphore::new(MAX_LOADS),
                 unsupported: AtomicBool::new(false),
             }),
@@ -235,10 +251,19 @@ impl AgentRouteCache {
         if let Some(routes) = self.cached(org, inner.settings.refresh) {
             return Ok(routes);
         }
-        if let Ok(Some(routes)) = tokio::time::timeout(inner.settings.load_timeout, inner.load(org)).await {
-            if let Some(e) = lock(&inner.entries).get_mut(&org) {
-                e.last_read = inner.clock.now();
+        let paused_until = lock(&inner.failed).get(&org).copied();
+        if let Some(until) = paused_until {
+            let old = self.cached(org, inner.settings.max_stale);
+            if Instant::now() < until {
+                return old.ok_or(AgentRegistryUnavailable);
             }
+            if let Some(routes) = old {
+                // The load runs in its own task. This lookup does not wait for it.
+                drop(inner.load(org));
+                return Ok(routes);
+            }
+        }
+        if let Ok(Some(routes)) = tokio::time::timeout(inner.settings.load_timeout, inner.load(org)).await {
             return Ok(routes);
         }
         self.cached(org, inner.settings.max_stale).ok_or(AgentRegistryUnavailable)
@@ -254,19 +279,20 @@ impl AgentRouteCache {
         Ok(self.org(org).await?.get(label).cloned())
     }
 
-    /// The entry of `org` when it is younger than `limit`. It counts as a read.
+    /// The entry of `org` when it is younger than `limit`. It counts as a read of the entry, also when the
+    /// entry is too old.
     fn cached(&self, org: Uuid, limit: Duration) -> Option<Arc<OrgAgentRoutes>> {
         let mut entries = lock(&self.inner.entries);
-        let entry = entries.get_mut(&org).filter(|e| self.inner.age(e.loaded_at) < limit)?;
-        entry.last_read = self.inner.clock.now();
-        Some(Arc::clone(&entry.routes))
+        let entry = entries.get_mut(&org)?;
+        entry.last_read = Instant::now();
+        (entry.loaded_at.elapsed() < limit).then(|| Arc::clone(&entry.routes))
     }
 
     /// Load the entries again every `refresh` and drop the idle ones, until `shutdown` changes or its
     /// sender is dropped.
     pub async fn run_refresh(&self, mut shutdown: watch::Receiver<()>) {
         let period = self.inner.settings.refresh;
-        let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+        let mut ticker = tokio::time::interval_at(Instant::now() + period, period);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
@@ -295,18 +321,9 @@ mod tests {
     const ORG: Uuid = Uuid::from_u128(0xa1);
     const OTHER: Uuid = Uuid::from_u128(0xb2);
 
-    struct ManualClock(Mutex<SystemTime>);
-
-    impl ManualClock {
-        fn advance(&self, secs: u64) {
-            *self.0.lock().unwrap() += Duration::from_secs(secs);
-        }
-    }
-
-    impl Clock for ManualClock {
-        fn now(&self) -> SystemTime {
-            *self.0.lock().unwrap()
-        }
+    /// Move the paused clock of tokio.
+    async fn advance(secs: u64) {
+        tokio::time::advance(Duration::from_secs(secs)).await;
     }
 
     #[derive(Clone)]
@@ -368,18 +385,17 @@ mod tests {
         Mode::Fail(AgentSourceError::Unavailable("down".to_owned()))
     }
 
-    fn setup_with(delay: Duration) -> (Arc<AgentRouteCache>, Arc<FakeSource>, Arc<ManualClock>) {
+    fn setup_with(delay: Duration) -> (Arc<AgentRouteCache>, Arc<FakeSource>) {
         let source = Arc::new(FakeSource {
             mode: Mutex::new(Mode::Serve(vec!["bot"])),
             calls: AtomicUsize::new(0),
             delay,
         });
-        let clock = Arc::new(ManualClock(Mutex::new(SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000))));
-        let cache = AgentRouteCache::new(Arc::clone(&source) as Arc<dyn AgentRouteSource>, AgentRouteSettings::default(), Arc::clone(&clock) as Arc<dyn Clock>);
-        (cache, source, clock)
+        let cache = AgentRouteCache::new(Arc::clone(&source) as Arc<dyn AgentRouteSource>, AgentRouteSettings::default());
+        (cache, source)
     }
 
-    fn setup() -> (Arc<AgentRouteCache>, Arc<FakeSource>, Arc<ManualClock>) {
+    fn setup() -> (Arc<AgentRouteCache>, Arc<FakeSource>) {
         setup_with(Duration::ZERO)
     }
 
@@ -392,9 +408,9 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_first_lookup_loads_and_the_second_reads_the_cache() {
-        let (cache, source, _) = setup();
+        let (cache, source) = setup();
         assert!(cache.route(ORG, "BOT").await.expect("available").is_some());
         assert!(cache.route(ORG, "other").await.expect("available").is_none(), "an unknown label is not an outage");
         assert_eq!(source.calls(), 1);
@@ -402,35 +418,47 @@ mod tests {
         assert_eq!(source.calls(), 2, "each org has an entry of its own");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_disabled_agent_goes_away_after_one_refresh_period() {
-        let (cache, source, clock) = setup();
+        let (cache, source) = setup();
         cache.org(ORG).await.expect("available");
         source.set(Mode::Serve(vec![]));
-        clock.advance(29);
+        advance(29).await;
         assert!(cache.route(ORG, "bot").await.expect("available").is_some());
-        clock.advance(1);
+        advance(1).await;
         assert!(cache.route(ORG, "bot").await.expect("available").is_none());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_outage_serves_the_entry_until_the_maximum_stale_time() {
         for outage in [down(), Mode::Fail(AgentSourceError::Unsupported), Mode::Fail(AgentSourceError::Decode("x"))] {
-            let (cache, source, clock) = setup();
+            let (cache, source) = setup();
             cache.org(ORG).await.expect("available");
             source.set(outage);
-            clock.advance(299);
+            advance(299).await;
             assert!(cache.route(ORG, "bot").await.expect("served stale").is_some());
-            clock.advance(1);
+            advance(1).await;
             assert_eq!(cache.route(ORG, "bot").await, Err(AgentRegistryUnavailable));
             source.set(Mode::Serve(vec!["bot"]));
+            advance(5).await;
             assert!(cache.route(ORG, "bot").await.expect("available again").is_some());
         }
     }
 
-    #[tokio::test]
+    /// The entry holds instants of a monotonic clock, so a step of the wall clock cannot keep an entry in use. The
+    /// type is the guard: this test does not compile with a `SystemTime`.
+    #[tokio::test(start_paused = true)]
+    async fn the_age_of_an_entry_does_not_depend_on_the_wall_clock() {
+        let (cache, _) = setup();
+        cache.org(ORG).await.expect("available");
+        let entries = lock(&cache.inner.entries);
+        let Entry { loaded_at, last_read, .. } = &entries[&ORG];
+        let _: (&Instant, &Instant) = (loaded_at, last_read);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn an_org_with_no_entry_is_unavailable_and_not_unknown() {
-        let (cache, source, _) = setup();
+        let (cache, source) = setup();
         for e in [
             AgentSourceError::Unavailable("down".to_owned()),
             AgentSourceError::Unresolved,
@@ -439,6 +467,7 @@ mod tests {
         ] {
             source.set(Mode::Fail(e));
             assert_eq!(cache.route(ORG, "bot").await, Err(AgentRegistryUnavailable));
+            advance(5).await;
         }
         source.set(Mode::Panic);
         assert_eq!(cache.route(ORG, "bot").await, Err(AgentRegistryUnavailable));
@@ -448,30 +477,30 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_load_that_hangs_ends_after_3000_ms() {
-        let (cache, source, _) = setup();
+        let (cache, source) = setup();
         source.set(Mode::Hang);
-        let started = tokio::time::Instant::now();
+        let started = Instant::now();
         assert_eq!(cache.org(ORG).await, Err(AgentRegistryUnavailable));
         assert_eq!(started.elapsed().as_millis() / 10, 300);
     }
 
     #[tokio::test(start_paused = true)]
     async fn concurrent_lookups_share_one_load_and_a_lost_waiter_does_not_cancel_it() {
-        let (cache, source, _) = setup_with(Duration::from_millis(100));
+        let (cache, source) = setup_with(Duration::from_millis(100));
         assert!(tokio::time::timeout(Duration::from_millis(10), cache.org(ORG)).await.is_err(), "the first waiter goes away");
         let results = futures::future::join_all((0..20).map(|_| cache.org(ORG))).await;
         assert!(results.iter().all(Result::is_ok));
         assert_eq!(source.calls(), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_refresh_loads_a_read_entry_and_drops_an_idle_one() {
-        let (cache, source, clock) = setup();
+        let (cache, source) = setup();
         cache.org(ORG).await.expect("available");
-        clock.advance(3599);
+        advance(3599).await;
         cache.inner.refresh_pass().await;
         assert_eq!(source.calls(), 2);
-        clock.advance(1);
+        advance(1).await;
         cache.inner.refresh_pass().await;
         assert_eq!(source.calls(), 2, "a refresh is not a read");
         assert!(lock(&cache.inner.entries).is_empty());
@@ -479,7 +508,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_refresh_task_runs_each_period_and_stops_at_shutdown() {
-        let (cache, source, clock) = setup();
+        let (cache, source) = setup();
         cache.org(ORG).await.expect("available");
         let (tx, rx) = watch::channel(());
         let task = tokio::spawn({
@@ -487,7 +516,7 @@ mod tests {
             async move { cache.run_refresh(rx).await }
         });
         source.set(Mode::Serve(vec![]));
-        clock.advance(30);
+        advance(30).await;
         tokio::time::sleep(Duration::from_secs(31)).await;
         assert_eq!(source.calls(), 2);
         tx.send(()).expect("the task listens");
@@ -496,7 +525,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_shutdown_does_not_wait_for_a_slow_pass() {
-        let (cache, source, _) = setup();
+        let (cache, source) = setup();
         cache.org(ORG).await.expect("available");
         source.set(Mode::Hang);
         let (tx, rx) = watch::channel(());
@@ -506,20 +535,95 @@ mod tests {
         });
         tokio::time::sleep(Duration::from_millis(30_100)).await;
         assert_eq!(source.calls(), 2, "the pass runs");
-        let stopped = tokio::time::Instant::now();
+        let stopped = Instant::now();
         tx.send(()).expect("the task listens");
         task.await.expect("a clean stop");
         assert!(stopped.elapsed() < Duration::from_secs(1), "{:?}", stopped.elapsed());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
+    async fn after_a_failed_load_the_lookups_pause_the_loads_of_that_org() {
+        let (cache, source) = setup();
+        source.set(down());
+        for _ in 0..1000 {
+            assert!(cache.org(ORG).await.is_err());
+        }
+        assert_eq!(source.calls(), 1, "no entry");
+        assert!(cache.org(OTHER).await.is_err());
+        assert_eq!(source.calls(), 2, "the pause is for one org");
+        source.set(Mode::Serve(vec!["bot"]));
+        advance(5).await;
+        assert!(cache.route(ORG, "bot").await.expect("available after the pause").is_some());
+
+        source.set(down());
+        advance(30).await;
+        for _ in 0..1000 {
+            assert!(cache.route(ORG, "bot").await.expect("the old entry").is_some());
+        }
+        assert_eq!(source.calls(), 4, "with an entry");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn after_a_failed_load_a_lookup_gets_the_old_entry_with_no_wait() {
+        let (cache, source) = setup();
+        cache.org(ORG).await.expect("available");
+        source.set(Mode::Hang);
+        advance(30).await;
+        cache.org(ORG).await.expect("the old entry, after the wait of the first lookup");
+        let started = Instant::now();
+        // 80 s, so many pauses end in this loop.
+        for _ in 0..40 {
+            let lookup = Instant::now();
+            assert!(cache.route(ORG, "bot").await.expect("the old entry").is_some());
+            assert_eq!(lookup.elapsed(), Duration::ZERO);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        assert!((8..=12).contains(&source.calls()), "one load of 3 s and one pause of 5 s in turn: {}", source.calls());
+        // The limit of the entry holds.
+        tokio::time::sleep(Duration::from_secs(270).saturating_sub(started.elapsed())).await;
+        assert_eq!(cache.org(ORG).await, Err(AgentRegistryUnavailable));
+        // The agent host is back, and the agent is disabled: the lookups see it after the pause.
+        source.set(Mode::Serve(vec![]));
+        tokio::time::sleep(Duration::from_secs(9)).await;
+        assert!(cache.route(ORG, "bot").await.expect("available").is_none());
+    }
+
+    /// The gateway made no call, so there is nothing to protect. A lookup works when the name resolves.
+    #[tokio::test(start_paused = true)]
+    async fn an_unresolved_name_gives_no_pause_and_no_log_line_for_each_lookup() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::INFO);
+        let (cache, source) = setup();
+        source.set(Mode::Fail(AgentSourceError::Unresolved));
+        assert!(cache.org(ORG).await.is_err());
+        source.set(Mode::Serve(vec!["bot"]));
+        assert!(cache.org(ORG).await.is_ok());
+        assert_eq!(logs.text(), "", "the name lookup has a log line of its own");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_log_line_of_a_failed_load_holds_the_cause() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        let (cache, source) = setup();
+        source.set(Mode::Fail(AgentSourceError::Unavailable("agent host PermissionDenied".to_owned())));
+        assert!(cache.org(ORG).await.is_err());
+        source.set(Mode::Fail(AgentSourceError::Decode("a label occurs twice")));
+        assert!(cache.org(OTHER).await.is_err());
+        source.set(Mode::Hang);
+        assert!(cache.org(Uuid::from_u128(3)).await.is_err());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        for cause in ["PermissionDenied", "a label occurs twice", "timeout"] {
+            assert!(logs.text().contains(cause), "{cause}: {}", logs.text());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn an_old_agent_host_gives_one_log_line() {
         let (logs, _guard) = paigasus_logging::test_support::capture_logs();
-        let (cache, source, clock) = setup();
+        let (cache, source) = setup();
         source.set(Mode::Fail(AgentSourceError::Unsupported));
         for org in [ORG, OTHER, ORG] {
             assert!(cache.org(org).await.is_err());
-            clock.advance(30);
+            advance(30).await;
         }
         assert_eq!(logs.text().matches("does not serve AgentRouteService").count(), 1, "{}", logs.text());
         // A good answer ends the state, so a later one gets a line again.
@@ -531,27 +635,35 @@ mod tests {
     }
 
     #[test]
-    fn the_metrics_count_each_load_and_show_the_oldest_served_age() {
+    fn the_metrics_count_each_load_and_show_the_oldest_age() {
         let recorder = DebuggingRecorder::new();
         let snapshotter = recorder.snapshotter();
         let loads = |result| counter_value(&snapshotter, names::GATEWAY_AGENT_ROUTE_LOADS_TOTAL, &[("result", result)]);
         let age = || gauge_value(&snapshotter, names::GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS, &[]);
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
         metrics::with_local_recorder(&recorder, || {
-            let (cache, source, clock) = setup();
+            let (cache, source) = setup();
             assert_eq!(loads("timeout"), Some(0), "primed");
             rt.block_on(cache.org(ORG)).expect("available");
             assert_eq!(loads("ok"), Some(1));
             source.set(down());
-            clock.advance(60);
+            rt.block_on(advance(60));
             rt.block_on(cache.inner.refresh_pass());
             assert_eq!(age(), Some(60.0));
+            rt.block_on(advance(5));
             // Each snapshot clears the counters, so this one shows only the next load.
             rt.block_on(cache.inner.refresh_pass());
             assert_eq!(loads("unavailable"), Some(1));
-            clock.advance(240);
+            rt.block_on(advance(235));
             rt.block_on(cache.inner.refresh_pass());
-            assert_eq!(age(), Some(0.0), "the gateway does not serve an entry of 300 s");
+            assert_eq!(age(), Some(300.0));
+            // An outage of some hours: a lookup that fails keeps the entry, so the gauge does not go back to 0.
+            for _ in 0..3 {
+                rt.block_on(advance(3000));
+                assert!(rt.block_on(cache.org(ORG)).is_err());
+                rt.block_on(cache.inner.refresh_pass());
+            }
+            assert_eq!(age(), Some(9300.0));
         });
     }
 }

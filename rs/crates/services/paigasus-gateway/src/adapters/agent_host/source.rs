@@ -12,9 +12,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use aws_lc_rs::constant_time::verify_slices_are_equal;
 use paigasus_kernel::Prn;
 use paigasus_proto::paigasus::agents::v1 as pb;
 use paigasus_proto::paigasus::agents::v1::agent_route_service_client::AgentRouteServiceClient;
+use tonic::metadata::{Ascii, MetadataValue};
 use tonic::transport::Channel;
 use tonic::{Code, Request};
 use uuid::Uuid;
@@ -24,20 +26,48 @@ use crate::adapters::iam::client::with_correlation;
 use crate::adapters::policy_source::iam::read_service_bearer;
 use crate::domain::agent_routes::{AgentProtocol, AgentRoute, AgentRouteSource, AgentSourceError, EntryPath, OrgAgentRoutes};
 
+/// The credential of the link to the agent host.
+#[derive(Clone)]
+pub struct LinkCredential {
+    /// `agents.host.service_credential_file`.
+    pub file: PathBuf,
+    /// `iam.service_credential_file`. The agent host sees the credential of the link, so the two must differ.
+    pub iam_file: Option<PathBuf>,
+}
+
+impl LinkCredential {
+    /// Read the credential now. It compares the value with the IAM credential at each read, because a rotation
+    /// can change the two files after the start. When it cannot compare them, it gives no credential.
+    ///
+    /// # Errors
+    ///
+    /// A text that names the config key and the kind of the error. It holds no value and no path.
+    pub async fn read(&self) -> Result<MetadataValue<Ascii>, String> {
+        let own = read_service_bearer(&self.file).await.map_err(|e| format!("agents.host.service_credential_file: {e}"))?;
+        if let Some(iam_file) = &self.iam_file {
+            let iam = read_service_bearer(iam_file).await.map_err(|e| format!("iam.service_credential_file: {e}"))?;
+            if verify_slices_are_equal(own.as_encoded_bytes(), iam.as_encoded_bytes()).is_ok() {
+                return Err("agents.host.service_credential_file holds the credential of iam.service_credential_file: the agent host needs a credential of its own (role agent_gateway)".to_owned());
+            }
+        }
+        Ok(own)
+    }
+}
+
 /// Reads the routes from the agent host.
 pub struct GrpcAgentRouteSource {
     client: AgentRouteServiceClient<Channel>,
-    credential_file: PathBuf,
+    credential: LinkCredential,
     call_timeout: Duration,
     address: Arc<AgentHostAddress>,
 }
 
 impl GrpcAgentRouteSource {
     /// A source over `channel`. It makes no call before `address` is resolved.
-    pub fn new(channel: Channel, credential_file: impl Into<PathBuf>, call_timeout: Duration, address: Arc<AgentHostAddress>) -> Self {
+    pub fn new(channel: Channel, credential: LinkCredential, call_timeout: Duration, address: Arc<AgentHostAddress>) -> Self {
         Self {
             client: AgentRouteServiceClient::new(channel),
-            credential_file: credential_file.into(),
+            credential,
             call_timeout,
             address,
         }
@@ -50,9 +80,7 @@ impl AgentRouteSource for GrpcAgentRouteSource {
         if self.address.addresses().is_none() {
             return Err(AgentSourceError::Unresolved);
         }
-        let bearer = read_service_bearer(&self.credential_file)
-            .await
-            .map_err(|detail| AgentSourceError::Unavailable(format!("service credential file: {detail}")))?;
+        let bearer = self.credential.read().await.map_err(AgentSourceError::Unavailable)?;
         let mut req = with_correlation(Request::new(pb::ListAgentRoutesRequest {
             org_prn: format!("prn:pgs:iam:::organization/{}", org.hyphenated()),
         }));

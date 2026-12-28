@@ -162,19 +162,44 @@ async fn a_new_credential_in_the_file_needs_no_restart() {
     assert_eq!(host.calls()[1].authorization.as_deref(), Some("Bearer a-new-credential"));
 }
 
+/// The agent host sees the credential of its link. So it must not be the IAM key of the gateway, also at a
+/// different path and also after a rotation of the files.
+#[tokio::test]
+async fn the_iam_key_never_goes_to_the_agent_host() {
+    let dir = TempDir::new().unwrap();
+    let same = config(dir.path(), "http://127.0.0.1:9");
+    std::fs::write(dir.path().join("agent-key"), format!("{IAM_KEY}\n")).unwrap();
+    let err = build_agents(&same, Arc::new(SystemLookup)).await.err().expect("one key for two links").to_string();
+    assert!(err.contains("agents.host.service_credential_file") && err.contains("iam.service_credential_file"), "{err}");
+    assert!(!err.contains(IAM_KEY), "{err}");
+
+    let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+    let host = FakeAgentHost::start().await;
+    let running = on(&host).await;
+    std::fs::write(running._dir.path().join("agent-key"), IAM_KEY).unwrap();
+    assert_eq!(running.agents.routes.org(ORG).await, Err(AgentRegistryUnavailable));
+    std::fs::write(running._dir.path().join("agent-key"), AGENT_KEY).unwrap();
+    std::fs::remove_file(running._dir.path().join("iam-key")).unwrap();
+    assert_eq!(running.agents.routes.org(Uuid::from_u128(2)).await, Err(AgentRegistryUnavailable), "no comparison is possible");
+    assert!(host.calls().is_empty(), "{:?}", host.calls());
+    assert!(!logs.text().contains(IAM_KEY));
+}
+
 #[tokio::test]
 async fn no_log_line_holds_the_credential_or_the_text_of_the_agent_host() {
     let (logs, _guard) = paigasus_logging::test_support::capture_logs();
     let host = FakeAgentHost::start().await;
     let running = on(&host).await;
-    for code in [tonic::Code::Unauthenticated, tonic::Code::PermissionDenied, tonic::Code::Unimplemented, tonic::Code::Internal] {
+    let codes = [tonic::Code::Unauthenticated, tonic::Code::PermissionDenied, tonic::Code::Unimplemented, tonic::Code::Internal];
+    for (n, code) in codes.into_iter().enumerate() {
+        let org = Uuid::from_u128(n as u128 + 1);
         host.fail_with(tonic::Status::new(code, format!("refused {AGENT_KEY} from the peer")));
-        assert_eq!(running.agents.routes.org(ORG).await, Err(AgentRegistryUnavailable), "{code:?}");
+        assert_eq!(running.agents.routes.org(org).await, Err(AgentRegistryUnavailable), "{code:?}");
     }
     host.serve(vec![route(ORG, "bot")]);
     running.agents.routes.org(ORG).await.expect("available");
     let text = logs.text();
-    assert!(text.contains("could not be loaded"), "the capture works: {text}");
+    assert!(text.contains("PermissionDenied"), "the log names the cause: {text}");
     // The lines of this crate only: at TRACE, the fake server in this process logs its own headers.
     let ours: Vec<&str> = text.lines().filter(|l| l.contains("paigasus_gateway")).collect();
     assert!(!ours.is_empty() && ours.iter().all(|l| !l.contains(AGENT_KEY)), "{ours:?}");

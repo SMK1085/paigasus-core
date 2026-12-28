@@ -512,7 +512,7 @@ fn describe_gateway_metrics() {
     );
     describe_gauge!(
         names::GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS,
-        "Age in seconds of the oldest agent route entry that the gateway still serves, set after each refresh pass (SMA-1063)."
+        "Age in seconds of the oldest agent route entry in the cache, set after each refresh pass; the gateway serves an entry below 300 s (SMA-1063)."
     );
     describe_counter!(
         names::GATEWAY_AGENT_RUNS_TOTAL,
