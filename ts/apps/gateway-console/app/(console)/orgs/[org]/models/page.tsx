@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// /gateway/orgs/[org]/models — the Models tab of an organization (SMA-1019 spec § 5.1, § 5.2).
+// /gateway/orgs/[org]/models — the Models page of an organization (SMA-1019 spec § 5.1, § 5.2).
 // GetOrganization first: a denial is the 403 view through PageError, and nothing else runs.
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
@@ -38,7 +38,7 @@ export default async function OrganizationModelsPage({ params }: Props): Promise
   return (
     <ConsolePage
       crumbs={[HOME_CRUMB, { label: head.organization.name, href: nodePath({ kind: 'organization', orgId: head.orgId }) }, { label: 'Models' }]}
-      header={<PageHeader title="Models" badge={<NodeStatusBadge status={statusColumnLabel(head.organization.lifecycle)} />} actions={manageInIam(manage)} />}
+      header={<PageHeader title="Models" badge={<NodeStatusBadge status={statusColumnLabel(head.organization.lifecycle)} />} meta={<p>{head.organization.slug}</p>} actions={manageInIam(manage)} />}
       data-testid="models-page"
     >
       {await modelsBlock({ view, kind: 'organization', scopePrn: head.orgPrn, archived })}

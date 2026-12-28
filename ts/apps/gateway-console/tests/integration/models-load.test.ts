@@ -614,6 +614,16 @@ describe('the Models pages', () => {
     expect(actions).toContain('data-testid="manage-in-iam"');
   });
 
+  it('shows the organization slug below the title of the organization page', async () => {
+    iamWithModels();
+    env.iam.setHandlers(pageWorld());
+
+    const html = render(await PAGES.organization());
+
+    const meta = /<div data-slot="page-header-meta"[^>]*>([\s\S]*?)<\/div>/.exec(html)?.[1] ?? '';
+    expect(meta).toBe('<p>acme</p>');
+  });
+
   it('shows the breadcrumbs of a project with its organization and team', async () => {
     iamWithModels();
     env.iam.setHandlers(pageWorld());
