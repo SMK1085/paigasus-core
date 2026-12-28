@@ -108,7 +108,10 @@ describe('CreateDialog', () => {
 
     answer(refused);
     expect(await screen.findByRole('alert')).toBeTruthy();
-    expect(close().hasAttribute('disabled')).toBe(false);
+    // The form reports the end of the submit in an effect, one render after the alert.
+    await waitFor(() => {
+      expect(close().hasAttribute('disabled')).toBe(false);
+    });
     await user.keyboard('{Escape}');
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).toBeNull();
