@@ -32,7 +32,9 @@ test('R5: no response body, header, RSC payload or action result contains a fake
   // page (SMA-1095). The organization page above stays in the scan.
   await page.goto(harness.url(`/gateway/orgs/${ORG_ID}/keys`));
   await waitForHydration(page);
-  const create = page.getByTestId('service-accounts').getByRole('form', { name: 'Create service account' });
+  // The create form is in a dialog (SMA-1095), and the dialog is in a portal.
+  await page.getByTestId('service-accounts').getByRole('button', { name: 'Create service account' }).click();
+  const create = page.getByRole('dialog').getByRole('form', { name: 'Create service account' });
   await create.getByLabel('Name').fill('leak-check');
   await create.getByRole('button', { name: 'Create' }).click();
   await expect(page.getByTestId('sa-result').getByRole('status')).toContainText('Service account created.');

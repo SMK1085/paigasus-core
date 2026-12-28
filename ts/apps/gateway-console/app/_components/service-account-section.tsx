@@ -1,20 +1,39 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The service-accounts section body (SMA-636 spec § 4.6): the read-only note, the create form, the
-// list, the pager and the selected-account panel. CLIENT component. It renders inside
+// The service-accounts section body (SMA-636 spec § 4.6). The card "Service accounts" holds the
+// read-only note, the list, the pager and the create dialog; the selected-account panel is the card
+// below it (SMA-1095). CLIENT component. It renders inside
 // ServiceAccountFrame (./service-account-frame.tsx), which owns the ONE result region, the
 // TokenPanel and the runners that call the actions. The frame survives a revalidated render that
 // turns this body into an error or a denial, so a shown token stays (§ 5.4 rule 3).
 // Every submit control renders only after hydration (rule 7; plan SPEC DEVIATION 7 for the rest).
 'use client';
 
-import { useId, type ReactElement } from 'react';
+import { useId, useState, type ReactElement } from 'react';
 import { ZoneLink } from '@paigasus/app-shell';
-import { EmptyState, Field, Input, PRIMARY_BUTTON_CLASS, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, useHydrated } from '@paigasus/ui';
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+  EmptyState,
+  Field,
+  Input,
+  Pager,
+  PRIMARY_BUTTON_CLASS,
+  SectionCard,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+  useHydrated,
+} from '@paigasus/ui';
 import { linkHref } from '../../lib/paging';
 import { PARENT_ARCHIVED_NOTE } from '../(console)/node-status';
-import type { OwnerKind, ReadOnlyView, SectionOk, ServiceAccountActions, ServiceAccountRowView } from '../(console)/service-accounts/view';
-import { Pager } from '@paigasus/ui';
+import { SECTION_TITLE, type OwnerKind, type ReadOnlyView, type SectionOk, type ServiceAccountActions, type ServiceAccountRowView } from '../(console)/service-accounts/view';
 import { offsetPagerHrefs } from '../../lib/paging';
 import { useSectionRunner } from './service-account-frame';
 import { ServiceAccountPanel } from './service-account-panel';
@@ -34,28 +53,68 @@ function readOnlyNote(readOnly: ReadOnlyView, ownerKind: OwnerKind): string | nu
   return null;
 }
 
-export function CreateServiceAccountForm({ ownerPrn, disabled, onSubmit }: { readonly ownerPrn: string; readonly disabled: boolean; readonly onSubmit: (form: FormData) => void }): ReactElement {
+const CREATE_TITLE = 'Create service account';
+
+/**
+ * The create form in a dialog (SMA-1095). The create result has no token, so it needs no place in
+ * the dialog: a submit closes the dialog, and the one result region of the frame shows the result. An
+ * open modal dialog would hide that region from a screen reader. The typed name belongs to the
+ * caller, so it stays for the next open after a failure. The trigger is never disabled, because the
+ * focus returns to it when the dialog closes.
+ */
+function CreateServiceAccountDialog({
+  ownerPrn,
+  disabled,
+  name,
+  onNameChange,
+  onSubmit,
+}: {
+  readonly ownerPrn: string;
+  /** Disables "Create" while an action of the section runs. */
+  readonly disabled: boolean;
+  readonly name: string;
+  readonly onNameChange: (name: string) => void;
+  readonly onSubmit: (form: FormData) => void;
+}): ReactElement {
   const id = useId();
+  const [open, setOpen] = useState(false);
   return (
-    <form
-      aria-label="Create service account"
-      data-testid="sa-create-form"
-      className="flex max-w-md flex-col gap-3"
-      onSubmit={(event) => {
-        event.preventDefault();
-        onSubmit(new FormData(event.currentTarget));
-      }}
-    >
-      <h3 className="text-sm font-medium">Create service account</h3>
-      {/* Under client control, and safe: IAM checks CreateServiceAccount at this node (§ 5.1). */}
-      <input type="hidden" name="ownerPrn" value={ownerPrn} />
-      <Field label="Name" htmlFor={`${id}-name`}>
-        <Input name="name" required autoComplete="off" />
-      </Field>
-      <button type="submit" disabled={disabled} className={PRIMARY_BUTTON_CLASS}>
-        Create
-      </button>
-    </form>
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger className={PRIMARY_BUTTON_CLASS}>{CREATE_TITLE}</DialogTrigger>
+      <DialogContent aria-describedby={undefined}>
+        <DialogHeader>
+          <DialogTitle>{CREATE_TITLE}</DialogTitle>
+        </DialogHeader>
+        <form
+          aria-label={CREATE_TITLE}
+          data-testid="sa-create-form"
+          className="flex flex-col gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const form = new FormData(event.currentTarget);
+            setOpen(false);
+            onSubmit(form);
+          }}
+        >
+          {/* Under client control, and safe: IAM checks CreateServiceAccount at this node (§ 5.1). */}
+          <input type="hidden" name="ownerPrn" value={ownerPrn} />
+          <Field label="Name" htmlFor={`${id}-name`}>
+            <Input
+              name="name"
+              required
+              autoComplete="off"
+              value={name}
+              onChange={(event) => {
+                onNameChange(event.currentTarget.value);
+              }}
+            />
+          </Field>
+          <button type="submit" disabled={disabled} className={PRIMARY_BUTTON_CLASS}>
+            Create
+          </button>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -122,25 +181,37 @@ export function ServiceAccountSection({ ownerKind, path, view, actions }: Servic
   const runner = useSectionRunner();
   const busy = runner.busy;
   const note = readOnlyNote(view.readOnly, ownerKind);
+  const [name, setName] = useState('');
+  const pages = offsetPagerHrefs(path, 'saOffset', view.page.offset, view.page.nextOffset, { sa: view.sa });
 
   return (
     <div className="flex flex-col gap-4">
-      {note === null ? null : (
-        <p data-testid="sa-read-only" className="text-muted-foreground text-sm">
-          {note}
-        </p>
-      )}
-      {view.canCreate && hydrated ? (
-        <CreateServiceAccountForm
-          ownerPrn={view.ownerPrn}
-          disabled={busy}
-          onSubmit={(form) => {
-            runner.runCreate(actions.create, form);
-          }}
-        />
-      ) : null}
-      <ServiceAccountList view={view} path={path} />
-      <Pager label="Service account pages" prefetch={false} {...offsetPagerHrefs(path, 'saOffset', view.page.offset, view.page.nextOffset, { sa: view.sa })} />
+      <SectionCard
+        title={SECTION_TITLE}
+        actions={
+          view.canCreate && hydrated ? (
+            <CreateServiceAccountDialog
+              ownerPrn={view.ownerPrn}
+              disabled={busy}
+              name={name}
+              onNameChange={setName}
+              onSubmit={(form) => {
+                runner.runCreate(actions.create, form, () => {
+                  setName('');
+                });
+              }}
+            />
+          ) : null
+        }
+        footer={pages.previousHref === null && pages.nextHref === null ? null : <Pager label="Service account pages" prefetch={false} {...pages} />}
+      >
+        {note === null ? null : (
+          <p data-testid="sa-read-only" className="text-muted-foreground text-sm">
+            {note}
+          </p>
+        )}
+        <ServiceAccountList view={view} path={path} />
+      </SectionCard>
       <ServiceAccountPanel
         selected={view.selected}
         path={path}

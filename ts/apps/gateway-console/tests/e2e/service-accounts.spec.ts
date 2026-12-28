@@ -24,7 +24,9 @@ test('R13: create an account that can call models, issue a key once, revoke it, 
   const section = page.getByTestId('service-accounts');
   const result = section.getByTestId('sa-result');
 
-  const create = section.getByRole('form', { name: 'Create service account' });
+  // The create form is in a dialog (SMA-1095). The dialog is in a portal, outside the section.
+  await section.getByRole('button', { name: 'Create service account' }).click();
+  const create = page.getByRole('dialog').getByRole('form', { name: 'Create service account' });
   await create.getByLabel('Name').fill('ci-bot');
   await create.getByRole('button', { name: 'Create' }).click();
   await expect(result.getByText('Service account created. It can call models.')).toBeVisible();
@@ -72,7 +74,9 @@ test('R14: a failed grant leaves the account unable to call models, and "Allow m
   const section = page.getByTestId('service-accounts');
   const result = section.getByTestId('sa-result');
 
-  const create = section.getByRole('form', { name: 'Create service account' });
+  // The create form is in a dialog (SMA-1095). The dialog is in a portal, outside the section.
+  await section.getByRole('button', { name: 'Create service account' }).click();
+  const create = page.getByRole('dialog').getByRole('form', { name: 'Create service account' });
   await create.getByLabel('Name').fill('repair-bot');
   await create.getByRole('button', { name: 'Create' }).click();
   await expect(result.getByText('Service account created, but it cannot call models yet.')).toBeVisible();

@@ -110,6 +110,21 @@ async function refresh(rerender: (ui: ReactNode) => void, ui: ReactNode): Promis
 const region = (): HTMLElement => screen.getByTestId('sa-result');
 const panel = (): HTMLElement => screen.getByTestId('sa-panel');
 
+const trigger = (): HTMLButtonElement => screen.getByRole<HTMLButtonElement>('button', { name: 'Create service account' });
+
+/** Opens the create dialog from its trigger. */
+async function openCreate(user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> {
+  await user.click(trigger());
+  return screen.getByRole('dialog');
+}
+
+/** Opens the dialog, types the name and submits. */
+async function createAccount(user: ReturnType<typeof userEvent.setup>, name = 'ci-bot'): Promise<void> {
+  const dialog = await openCreate(user);
+  await user.type(within(dialog).getByLabelText('Name'), name);
+  await user.click(within(dialog).getByRole('button', { name: 'Create' }));
+}
+
 async function revokeFirstKey(user: ReturnType<typeof userEvent.setup>): Promise<void> {
   const row = within(panel()).getByTestId('api-key-row');
   await user.click(within(row).getByRole('button', { name: 'Revoke' }));
@@ -169,17 +184,11 @@ describe('one result region: a result survives the refresh that unmounts its con
 });
 
 describe('the create result (§ 5.2)', () => {
-  async function create(user: ReturnType<typeof userEvent.setup>): Promise<void> {
-    const form = screen.getByRole('form', { name: 'Create service account' });
-    await user.type(within(form).getByLabelText('Name'), 'ci-bot');
-    await user.click(within(form).getByRole('button', { name: 'Create' }));
-  }
-
   it('says the account can call models, and links to select it', async () => {
     const user = userEvent.setup();
     render(section(view({ selected: { kind: 'none' }, sa: null }), actions()));
 
-    await create(user);
+    await createAccount(user);
 
     expect(await within(region()).findByText('Service account created. It can call models.')).toBeDefined();
     expect(within(region()).getByRole('link', { name: 'Select it' }).getAttribute('href')).toBe(`/orgs/${ORG_ID}?sa=${SA_ID}`);
@@ -189,7 +198,7 @@ describe('the create result (§ 5.2)', () => {
     const user = userEvent.setup();
     render(section(view({ selected: { kind: 'none' }, sa: null }), actions({ create: () => Promise.resolve({ kind: 'partial', saPrn: SA_PRN, error: errorWith('generic') }) })));
 
-    await create(user);
+    await createAccount(user);
 
     expect(await within(region()).findByText('Service account created, but it cannot call models yet.')).toBeDefined();
     expect(within(region()).getByTestId('form-error')).toBeDefined();
@@ -200,9 +209,143 @@ describe('the create result (§ 5.2)', () => {
     const user = userEvent.setup();
     render(section(view(), actions({ create: () => Promise.resolve({ kind: 'failed', error: errorWith('conflict', ErrorReason.SERVICE_ACCOUNT_NAME_CONFLICT) }) })));
 
-    await create(user);
+    await createAccount(user);
 
     expect(await within(region()).findByText(FORM_REASON_COPY[ErrorReason.SERVICE_ACCOUNT_NAME_CONFLICT] ?? '')).toBeDefined();
+  });
+});
+
+describe('the create dialog (SMA-1095)', () => {
+  const NOT_SELECTED = view({ selected: { kind: 'none' }, sa: null });
+  const nameField = (dialog: HTMLElement): string => within(dialog).getByLabelText<HTMLInputElement>('Name').value;
+
+  it('closes on submit, and the one result region shows the created account', async () => {
+    const user = userEvent.setup();
+    render(section(NOT_SELECTED, actions()));
+
+    await createAccount(user);
+
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(await within(region()).findByText('Service account created. It can call models.')).toBeDefined();
+  });
+
+  it('sends the owner and the name', async () => {
+    const user = userEvent.setup();
+    const create = vi.fn<ServiceAccountActions['create']>(() => Promise.resolve({ kind: 'created', saPrn: SA_PRN, granted: true }));
+    render(section(NOT_SELECTED, actions({ create })));
+
+    await createAccount(user);
+
+    expect(Object.fromEntries(create.mock.calls[0]?.[1] ?? new FormData())).toEqual({ ownerPrn: OWNER, name: 'ci-bot' });
+  });
+
+  it('keeps the typed name after a failed create', async () => {
+    const user = userEvent.setup();
+    render(section(NOT_SELECTED, actions({ create: () => Promise.resolve({ kind: 'failed', error: errorWith('conflict', ErrorReason.SERVICE_ACCOUNT_NAME_CONFLICT) }) })));
+
+    await createAccount(user);
+
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(await within(region()).findByText(FORM_REASON_COPY[ErrorReason.SERVICE_ACCOUNT_NAME_CONFLICT] ?? '')).toBeDefined();
+    expect(nameField(await openCreate(user))).toBe('ci-bot');
+  });
+
+  it('keeps the typed name after a rejected create', async () => {
+    const user = userEvent.setup();
+    render(section(NOT_SELECTED, actions({ create: () => Promise.reject(new TypeError('Failed to fetch')) })));
+
+    await createAccount(user);
+
+    await within(region()).findByTestId('form-error');
+    expect(nameField(await openCreate(user))).toBe('ci-bot');
+  });
+
+  it.each<[string, Awaited<ReturnType<ServiceAccountActions['create']>>]>([
+    ['created', { kind: 'created', saPrn: SA_PRN, granted: true }],
+    ['partial', { kind: 'partial', saPrn: SA_PRN, error: errorWith('generic') }],
+  ])('opens with an empty name after a %s result', async (_kind, state) => {
+    const user = userEvent.setup();
+    render(section(NOT_SELECTED, actions({ create: () => Promise.resolve(state) })));
+
+    await createAccount(user);
+    await within(region()).findByRole('link', { name: 'Select it' });
+
+    expect(nameField(await openCreate(user))).toBe('');
+  });
+
+  it('clears the name also when a newer action replaced the result', async () => {
+    const user = userEvent.setup();
+    let finish: () => void = () => undefined;
+    const create: ServiceAccountActions['create'] = () =>
+      new Promise((resolve) => {
+        finish = () => {
+          resolve({ kind: 'created', saPrn: SA_PRN, granted: true });
+        };
+      });
+    render(section(view(), actions({ create })));
+    const row = within(panel()).getByTestId('api-key-row');
+    // Open the revoke confirmation BEFORE the create starts.
+    await user.click(within(row).getByRole('button', { name: 'Revoke' }));
+    await createAccount(user);
+    fireEvent.submit(within(row).getByRole('form', { name: 'Confirm revoke' }));
+    await act(async () => {
+      finish();
+      await Promise.resolve();
+    });
+
+    await within(region()).findByText('Key revoked.');
+    expect(within(region()).queryByRole('link', { name: 'Select it' })).toBeNull();
+    expect(nameField(await openCreate(user))).toBe('');
+  });
+
+  it('returns the focus to the trigger when it closes', async () => {
+    const user = userEvent.setup();
+    render(section(NOT_SELECTED, actions()));
+
+    await openCreate(user);
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(document.activeElement).toBe(trigger());
+    });
+
+    await createAccount(user);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(trigger());
+    });
+  });
+
+  it('has the title, and one form with no heading of its own', async () => {
+    const user = userEvent.setup();
+    render(section(NOT_SELECTED, actions()));
+
+    const dialog = await openCreate(user);
+
+    expect(screen.getByRole('dialog', { name: 'Create service account' })).toBe(dialog);
+    const form = within(dialog).getByRole('form', { name: 'Create service account' });
+    expect(form.getAttribute('data-testid')).toBe('sa-create-form');
+    expect(within(form).queryByRole('heading')).toBeNull();
+  });
+
+  it('has the trigger in the header of the card "Service accounts", before the list', () => {
+    render(section(view(), actions()));
+    const card = screen.getByRole('region', { name: 'Service accounts' });
+    expect(trigger().closest('[data-slot="section-card-actions"]')).not.toBeNull();
+    expect(card.contains(trigger())).toBe(true);
+    expect(trigger().compareDocumentPosition(within(card).getByRole('table')) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  });
+
+  it('puts the selected account in a second card, with "Archived" below its title', () => {
+    render(section(view({ selected: selected({ account: ARCHIVED_ACCOUNT, controls: NO_CONTROLS }) }), actions()));
+    const card = screen.getByRole('region', { name: 'Service account ci-bot' });
+    expect(card).toBe(panel());
+    expect(screen.getByRole('region', { name: 'Service accounts' }).contains(card)).toBe(false);
+    expect(within(card).getByTestId('sa-panel-archived').closest('[data-slot="card-description"]')).not.toBeNull();
+    expect(within(card).getByRole('heading', { level: 3, name: 'API keys' })).toBeDefined();
+  });
+
+  it('has no trigger for an owner that is archived', () => {
+    render(section(view({ readOnly: 'archived', canCreate: false }), actions()));
+    expect(screen.queryByRole('button', { name: 'Create service account' })).toBeNull();
   });
 });
 
@@ -369,7 +512,7 @@ describe('the token (§ 5.4)', () => {
     });
   });
 
-  it('disables every other submit in the section while an issue is pending (rule 5)', async () => {
+  it('disables every other submit in the section while an issue is pending (rule 5), and not the dialog trigger', async () => {
     const user = userEvent.setup();
     let finishIssue: (state: IssueKeyState) => void = () => undefined;
     const issue = (): Promise<IssueKeyState> =>
@@ -382,8 +525,11 @@ describe('the token (§ 5.4)', () => {
 
     await waitFor(() => {
       const enabled = screen.getAllByRole('button').filter((button) => !(button as HTMLButtonElement).disabled);
-      expect(enabled.map((button) => button.textContent)).toEqual([]);
+      // The trigger is no submit: the focus returns to it, so it stays enabled (SMA-1095).
+      expect(enabled.map((button) => button.textContent)).toEqual(['Create service account']);
     });
+    const dialog = await openCreate(user);
+    expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Create' }).disabled).toBe(true);
     // Settle the issue. React 19 entangles pending async transitions, so an issue left pending
     // forever keeps `isPending` true in every LATER test of this file too.
     await act(async () => {
@@ -407,6 +553,7 @@ describe('the token (§ 5.4)', () => {
     expect(html).toContain('data-testid="sa-panel"');
     expect(html).not.toContain('data-testid="issue-key-form"');
     expect(html).not.toContain('data-testid="sa-create-form"');
+    expect(html).not.toContain('Create service account');
     expect(html).not.toContain('Allow model calls');
   });
 });
@@ -438,9 +585,7 @@ describe('a rejected action (§ 5.4 rule 6)', () => {
     render(section(view(), actions({ [control]: reject })));
 
     if (control === 'create') {
-      const form = screen.getByRole('form', { name: 'Create service account' });
-      await user.type(within(form).getByLabelText('Name'), 'ci-bot');
-      await user.click(within(form).getByRole('button', { name: 'Create' }));
+      await createAccount(user);
     } else if (control === 'issue') {
       await user.click(within(panel()).getByRole('button', { name: 'Issue key' }));
     } else if (control === 'allow') {
@@ -459,6 +604,7 @@ describe('what the section shows', () => {
   it('says why an archived owner is read-only (§ 5.8)', () => {
     render(section(view({ readOnly: 'archived', canCreate: false, selected: selected({ controls: NO_CONTROLS }) }), actions()));
     expect(screen.getByTestId('sa-read-only').textContent).toBe('This organization is archived. IAM refuses changes to its service accounts and keys.');
+    expect(screen.queryByRole('button', { name: 'Create service account' })).toBeNull();
     expect(screen.queryByRole('form', { name: 'Create service account' })).toBeNull();
   });
 
