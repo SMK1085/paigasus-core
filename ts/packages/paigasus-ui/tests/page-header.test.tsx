@@ -17,6 +17,22 @@ describe('PageHeader', () => {
     expect(header).toHaveClass('extra');
   });
 
+  it('lets a long unbroken title shrink and break', () => {
+    render(<PageHeader title="Acme" data-testid="header" />);
+    const title = screen.getByRole('heading', { level: 1, name: 'Acme' });
+    expect(title).toHaveClass('min-w-0', 'break-words');
+    const header = screen.getByTestId('header');
+    for (let element = title.parentElement; element !== null && header.contains(element); element = element.parentElement) {
+      expect(element).toHaveClass('min-w-0');
+    }
+  });
+
+  it('gives the text column a basis, so long meta does not push the actions down', () => {
+    const { container } = render(<PageHeader title="Acme" meta="Created today" actions={<button type="button">Edit</button>} />);
+    expect(screen.getByRole('heading', { level: 1 }).parentElement?.parentElement).toHaveClass('min-w-0', 'flex-1', 'basis-60');
+    expect(container.querySelector('[data-slot="page-header-actions"]')).toHaveClass('shrink-0', 'max-w-full');
+  });
+
   it('renders the badge, the meta line and the actions', () => {
     render(<PageHeader title="Acme" badge={<span>Active</span>} meta="Created today" actions={<button type="button">Edit</button>} />);
     expect(screen.getByText('Active')).toBeInTheDocument();
