@@ -32,6 +32,6 @@ data:
 {{- if include "paigasus.agentHostEnabled" $ }}
   # agentHost.grpcPort is set (SMA-795). Gateway-console calls ApprovalService here. The value
   # holds no secret, and the console reads it on the server only.
-  PAIGASUS_AGENTS_GRPC_URL: {{ printf "http://%s:%s" (include "paigasus.agentHostName" $) . | quote }}
+  PAIGASUS_AGENTS_GRPC_URL: {{ printf "%s://%s:%s" (include "paigasus.agentHostGrpcScheme" $) (include "paigasus.agentHostName" $) . | quote }}
 {{- end }}
 {{- end }}
