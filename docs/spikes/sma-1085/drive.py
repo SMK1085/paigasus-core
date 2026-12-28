@@ -180,6 +180,15 @@ async def send(token: str, tool: str, task: str, kind: str) -> None:
         await http.post(f"{table.GATEWAY_URL}/mcp", json=message)
 
 
+async def token_of(run: str, job: asyncio.Task) -> str:
+    while not job.done():
+        await asyncio.sleep(0.02)
+        async with httpx.AsyncClient(trust_env=False) as http:
+            if tokens := (await http.get(f"{table.GATEWAY_URL}/tokens", params={"run": run})).json():
+                return tokens[0]
+    raise RuntimeError(f"{run} ended before its token was known")
+
+
 async def controls(agent: str) -> None:
     record_set = f"control-{agent}"
 
@@ -187,11 +196,7 @@ async def controls(agent: str) -> None:
         # A run of A is open. A different client has its token. The scenario makes 5 calls.
         run = client.new_token("run")
         job = asyncio.create_task(one(agent, "mix", record_set, run=run, mode="enforce", test="direct"))
-        token = None
-        while token is None and not job.done():
-            await asyncio.sleep(0.02)
-            async with httpx.AsyncClient(trust_env=False) as http:
-                token = next(iter((await http.get(f"{table.GATEWAY_URL}/tokens", params={"run": run})).json()), None)
+        token = await token_of(run, job)
         await asyncio.gather(
             send(token, "agent_b", f"{run} never asked", "control-absent"),
             send(token, "agent_c", f"{run} task 4", "control-other-name"),
@@ -202,9 +207,7 @@ async def controls(agent: str) -> None:
         # The same call two times: A made one call, so one of the two must be refused.
         run = client.new_token("run")
         job = asyncio.create_task(one(agent, "mix", record_set, run=run, mode="enforce", test="copy"))
-        await asyncio.sleep(0.1)
-        async with httpx.AsyncClient(trust_env=False) as http:
-            token = (await http.get(f"{table.GATEWAY_URL}/tokens", params={"run": run})).json()[0]
+        token = await token_of(run, job)
         await send(token, "agent_b", f"{run} task 5", "control-copy")
         await job
 
@@ -254,8 +257,8 @@ def main() -> int:
     if names[:1] == ["--smoke"]:
         REPEAT, FORM_REPEAT, ROUNDS, names = 1, 1, {2: 1, 8: 1}, names[1:]
     available = sets()
-    if names and names[-1].endswith("*"):  # each set with this start
-        names = [n for n in available if n.startswith(names[-1][:-1])]
+    # `start*` selects each set with this start. A name with no set stays, so it is an error below.
+    names = [m for n in names for m in ([a for a in available if n[-1] == "*" and a.startswith(n[:-1])] or [n])]
     if unknown := set(names) - set(available):
         print(f"unknown set: {', '.join(sorted(unknown))}. Sets: {', '.join(available)}")
         return 2

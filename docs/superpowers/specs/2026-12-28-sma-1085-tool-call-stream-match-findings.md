@@ -205,6 +205,12 @@ With `fields` in enforce mode, on each of the three frameworks:
 In the copy control, the gateway cannot know which call is the copy. The real call was the refused one
 in 20 of 20 pairs on Strands and on Helikon, and in 2 of 20 pairs on LangGraph.
 
+A review found small errors in the test code after the measurement (for example, a match could accept an
+event some milliseconds after the deadline). The code is corrected. The count on the records did not
+change. The control, hostile and carry-over sets ran again with the corrected code and gave the same
+result, but the copy control on LangGraph refused the real call in 4 of 20 pairs. The other sets did
+not run again in full. The records in `fixtures/` are from the first run.
+
 ## 7. What this means for D2 (SMA-1086)
 
 These are proposals. The owner decides, because item 1 changes the contract with the developer.

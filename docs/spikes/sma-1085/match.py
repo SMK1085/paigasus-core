@@ -75,7 +75,7 @@ def canonical(value):
     if isinstance(value, bool) or value is None:
         return ("const", value)
     if isinstance(value, (int, float)):
-        return ("number", Decimal(str(value)).normalize())
+        return ("number", Decimal(str(value)))
     if isinstance(value, str):
         return ("text", value)
     if isinstance(value, list):

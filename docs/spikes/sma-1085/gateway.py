@@ -66,7 +66,7 @@ class Run:
         self.carried: list[match.EventCall] = []
         previous = LAST_OF_THREAD.get(thread)
         if query.get("carry") == "1" and previous:
-            self.carried = [c for c in previous.stream.calls if not c.used]
+            self.carried = [c for c in previous.events() if not c.used]
 
     def events(self) -> list[match.EventCall]:
         return self.carried + self.stream.calls
@@ -201,7 +201,7 @@ async def decide(run: Run, call: dict, arrived: float) -> match.EventCall | None
     limit = arrived + run.wait_ms
     while True:
         changed = run.changed
-        if found := match.find(run.rule, run.events(), call, now()):
+        if found := match.find(run.rule, run.events(), call, min(now(), limit)):
             found[0].used = True
             return found[0]
         left = (limit - now()) / 1000
