@@ -33,8 +33,18 @@ impl KeyId {
         Self(id)
     }
 
-    pub(crate) fn from_bytes(bytes: [u8; KEY_ID_LEN]) -> Self {
+    /// A key id from its 8 bytes.
+    pub fn from_bytes(bytes: [u8; KEY_ID_LEN]) -> Self {
         Self(bytes)
+    }
+
+    /// A key id from exactly 16 hex characters, upper case or lower case.
+    pub fn from_hex(text: &str) -> Option<Self> {
+        // `from_str_radix` also accepts a leading `+`, so check each byte first.
+        if text.len() != 2 * KEY_ID_LEN || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        u64::from_str_radix(text, 16).ok().map(|id| Self(id.to_be_bytes()))
     }
 
     /// The 8 bytes, as the blob holds them.
@@ -106,7 +116,7 @@ fn boxed_zero_key() -> BoxedKey {
 
 /// The X25519 private keys that the gateway opens blobs with, each under its key id.
 pub struct KeyRing {
-    keys: Vec<(KeyId, BoxedKey)>,
+    keys: Vec<(RecipientPublicKey, BoxedKey)>,
 }
 
 impl KeyRing {
@@ -139,25 +149,30 @@ impl KeyRing {
         if keys.is_empty() {
             return Err(KeyRingError::Empty);
         }
-        let mut ring: Vec<(KeyId, BoxedKey)> = Vec::with_capacity(keys.len());
+        let mut ring: Vec<(RecipientPublicKey, BoxedKey)> = Vec::with_capacity(keys.len());
         for key in keys {
             let pk = hpke::public_key_of(&key).map_err(|_| KeyRingError::InvalidKey)?;
-            let id = KeyId::of_public_key(&pk);
-            if ring.iter().any(|(other, _)| *other == id) {
+            let pk = RecipientPublicKey::from_bytes(pk);
+            if ring.iter().any(|(other, _)| other.id == pk.id) {
                 return Err(KeyRingError::DuplicateKey);
             }
-            ring.push((id, key));
+            ring.push((pk, key));
         }
         Ok(Self { keys: ring })
     }
 
     /// The key ids, in the order of the keys.
     pub fn ids(&self) -> Vec<KeyId> {
-        self.keys.iter().map(|(id, _)| *id).collect()
+        self.keys.iter().map(|(pk, _)| pk.id).collect()
+    }
+
+    /// The public key of the ring key with this id.
+    pub fn public_key(&self, id: &KeyId) -> Option<&RecipientPublicKey> {
+        self.keys.iter().map(|(pk, _)| pk).find(|pk| pk.id == *id)
     }
 
     pub(crate) fn find(&self, id: &KeyId) -> Option<&[u8; KEY_LEN]> {
-        self.keys.iter().find(|(other, _)| other == id).map(|(_, key)| &***key)
+        self.keys.iter().find(|(pk, _)| pk.id == *id).map(|(_, key)| &***key)
     }
 }
 
@@ -249,6 +264,25 @@ mod tests {
         assert_eq!(ring.find(&ids[0]), Some(&[1u8; 32]));
         assert_eq!(ring.find(&ids[1]), Some(&[2u8; 32]));
         assert_eq!(ring.find(&KeyId::from_bytes([0; 8])), None);
+    }
+
+    #[test]
+    fn key_id_from_hex_accepts_16_hex_characters_only() {
+        let id = KeyId::from_bytes([0, 1, 2, 3, 0xfc, 0xfd, 0xfe, 0xff]);
+        assert_eq!(KeyId::from_hex("00010203fcfdfeff"), Some(id));
+        assert_eq!(KeyId::from_hex("00010203FCFDFEFF"), Some(id));
+        for bad in ["", "00010203fcfdfef", "00010203fcfdfeff0", "00010203fcfdfefg", "+0010203fcfdfeff", "0x010203fcfdfeff", "éééééééé"] {
+            assert_eq!(KeyId::from_hex(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn public_key_returns_the_key_of_the_id() {
+        let ring = KeyRing::new(vec![Zeroizing::new([1u8; 32]), Zeroizing::new([2u8; 32])]).expect("ring");
+        for id in ring.ids() {
+            assert_eq!(ring.public_key(&id).expect("in the ring").id(), id);
+        }
+        assert_eq!(ring.public_key(&KeyId::from_bytes([0; 8])), None);
     }
 
     #[test]
