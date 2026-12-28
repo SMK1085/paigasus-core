@@ -56,6 +56,7 @@ export const ALL_ACTIONS = [
   'ManageToolGrants',
   'ReadToolGrants',
   'ManageAgents',
+  'ManageExternalAgents',
   'ListOrganizations',
   'CreateOrganization',
   'RenameOrganization',

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// A fake agent host: ApprovalService (SMA-795), AgentService reads and setup calls (SMA-799, SMA-1001)
-// and OperatorService reads (SMA-799). HTTP/2 cleartext with connectNodeAdapter, like the
+// A fake agent host: ApprovalService (SMA-795), AgentService reads and setup calls (SMA-799, SMA-1001),
+// OperatorService reads (SMA-799) and ExternalAgentService (SMA-1041). HTTP/2 cleartext with connectNodeAdapter, like the
 // gRPC half of fake-iam.ts. A test scripts an answer per method; a handler throws a ConnectError
 // (see `agentsError`) for an error answer. A method with no handler answers `approval-not-found`
-// (`forbidden` for the AgentService calls).
+// (`forbidden` for the AgentService and ExternalAgentService calls).
 //
 // It imports NO `server-only` module, for the reason fake-iam.ts gives. The service descriptor
 // comes from @paigasus/proto.
@@ -66,6 +66,19 @@ import {
   type ReplayInboxEventRequest,
   type ReplayInboxEventResponseSchema,
   OperatorService,
+  ExternalAgentService,
+  type RegisterExternalAgentRequest,
+  type RegisterExternalAgentResponseSchema,
+  type GetExternalAgentRequest,
+  type GetExternalAgentResponseSchema,
+  type ListExternalAgentsRequest,
+  type ListExternalAgentsResponseSchema,
+  type UpdateExternalAgentRequest,
+  type UpdateExternalAgentResponseSchema,
+  type SetExternalAgentEnabledRequest,
+  type SetExternalAgentEnabledResponseSchema,
+  type ArchiveExternalAgentRequest,
+  type ArchiveExternalAgentResponseSchema,
 } from '@paigasus/proto/agents';
 
 const AGENTS_ERROR_DOMAIN = 'agents.paigasus.io';
@@ -79,6 +92,14 @@ export type FakeAgentsCall = {
 
 export type FakeAgentsRegistryCall = {
   readonly method: 'ListAgents' | 'GetAgent' | 'ListInboxes' | 'GetAgentOptions' | 'CreateAgent' | 'CreateInbox';
+  readonly authorization: string | null;
+  /** The decoded request message. A test asserts on its fields. */
+  readonly request: unknown;
+};
+
+/** One call of ExternalAgentService (SMA-1041). */
+export type FakeAgentsExternalCall = {
+  readonly method: 'RegisterExternalAgent' | 'GetExternalAgent' | 'ListExternalAgents' | 'UpdateExternalAgent' | 'SetExternalAgentEnabled' | 'ArchiveExternalAgent';
   readonly authorization: string | null;
   /** The decoded request message. A test asserts on its fields. */
   readonly request: unknown;
@@ -142,6 +163,13 @@ export type FakeAgentsHandlers = {
   pauseTimer?: (req: PauseTimerRequest) => Answer<MessageInitShape<typeof PauseTimerResponseSchema>>;
   resumeTimer?: (req: ResumeTimerRequest) => Answer<MessageInitShape<typeof ResumeTimerResponseSchema>>;
   cancelTimer?: (req: CancelTimerRequest) => Answer<MessageInitShape<typeof CancelTimerResponseSchema>>;
+  // The registry of external agents (SMA-1041). No handler: the host answers `forbidden`.
+  registerExternalAgent?: (req: RegisterExternalAgentRequest) => Answer<MessageInitShape<typeof RegisterExternalAgentResponseSchema>>;
+  getExternalAgent?: (req: GetExternalAgentRequest) => Answer<MessageInitShape<typeof GetExternalAgentResponseSchema>>;
+  listExternalAgents?: (req: ListExternalAgentsRequest) => Answer<MessageInitShape<typeof ListExternalAgentsResponseSchema>>;
+  updateExternalAgent?: (req: UpdateExternalAgentRequest) => Answer<MessageInitShape<typeof UpdateExternalAgentResponseSchema>>;
+  setExternalAgentEnabled?: (req: SetExternalAgentEnabledRequest) => Answer<MessageInitShape<typeof SetExternalAgentEnabledResponseSchema>>;
+  archiveExternalAgent?: (req: ArchiveExternalAgentRequest) => Answer<MessageInitShape<typeof ArchiveExternalAgentResponseSchema>>;
 };
 
 export type FakeAgents = {
@@ -151,6 +179,8 @@ export type FakeAgents = {
   readonly registryCalls: FakeAgentsRegistryCall[];
   /** The OperatorService reads and ListPendingApprovals (SMA-799), kept apart for the same reason. */
   readonly operatorCalls: FakeAgentsOperatorCall[];
+  /** The ExternalAgentService calls (SMA-1041), kept apart for the same reason. */
+  readonly externalCalls: FakeAgentsExternalCall[];
   /** Replaces the whole map, as `FakeIam.setHandlers` does. */
   setHandlers(handlers: FakeAgentsHandlers): void;
   close(): Promise<void>;
@@ -169,6 +199,7 @@ export async function startFakeAgents(opts: { handlers?: FakeAgentsHandlers } = 
   const calls: FakeAgentsCall[] = [];
   const registryCalls: FakeAgentsRegistryCall[] = [];
   const operatorCalls: FakeAgentsOperatorCall[] = [];
+  const externalCalls: FakeAgentsExternalCall[] = [];
   const notFound = (): ConnectError => agentsError(Code.NotFound, 'approval-not-found');
 
   // The real agent host answers an unknown id with PermissionDenied and the reason `forbidden`, so a
@@ -283,6 +314,38 @@ export async function startFakeAgents(opts: { handlers?: FakeAgentsHandlers } = 
             return handlers.cancelTimer(req);
           },
         });
+        router.service(ExternalAgentService, {
+          registerExternalAgent(req: RegisterExternalAgentRequest, ctx: HandlerContext) {
+            externalCalls.push({ method: 'RegisterExternalAgent', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.registerExternalAgent === undefined) throw registryForbidden();
+            return handlers.registerExternalAgent(req);
+          },
+          getExternalAgent(req: GetExternalAgentRequest, ctx: HandlerContext) {
+            externalCalls.push({ method: 'GetExternalAgent', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.getExternalAgent === undefined) throw registryForbidden();
+            return handlers.getExternalAgent(req);
+          },
+          listExternalAgents(req: ListExternalAgentsRequest, ctx: HandlerContext) {
+            externalCalls.push({ method: 'ListExternalAgents', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.listExternalAgents === undefined) throw registryForbidden();
+            return handlers.listExternalAgents(req);
+          },
+          updateExternalAgent(req: UpdateExternalAgentRequest, ctx: HandlerContext) {
+            externalCalls.push({ method: 'UpdateExternalAgent', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.updateExternalAgent === undefined) throw registryForbidden();
+            return handlers.updateExternalAgent(req);
+          },
+          setExternalAgentEnabled(req: SetExternalAgentEnabledRequest, ctx: HandlerContext) {
+            externalCalls.push({ method: 'SetExternalAgentEnabled', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.setExternalAgentEnabled === undefined) throw registryForbidden();
+            return handlers.setExternalAgentEnabled(req);
+          },
+          archiveExternalAgent(req: ArchiveExternalAgentRequest, ctx: HandlerContext) {
+            externalCalls.push({ method: 'ArchiveExternalAgent', authorization: ctx.requestHeader.get('authorization'), request: req });
+            if (handlers.archiveExternalAgent === undefined) throw registryForbidden();
+            return handlers.archiveExternalAgent(req);
+          },
+        });
         router.service(ApprovalService, {
           listPendingApprovals(req: ListPendingApprovalsRequest, ctx: HandlerContext) {
             operatorCalls.push({ method: 'ListPendingApprovals', authorization: ctx.requestHeader.get('authorization'), request: req });
@@ -330,6 +393,7 @@ export async function startFakeAgents(opts: { handlers?: FakeAgentsHandlers } = 
     calls,
     registryCalls,
     operatorCalls,
+    externalCalls,
     setHandlers(next) {
       handlers = next;
     },
