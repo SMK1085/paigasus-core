@@ -11,7 +11,7 @@
 // /gateway/overview, which is never scoped to one organization. The header can
 // show a remembered organization here (SMA-975), so the text says that the status is for all of them.
 import type { ReactElement } from 'react';
-import { EmptyState } from '@paigasus/ui';
+import { EmptyState, SectionCard } from '@paigasus/ui';
 import { STREAM_CAPABILITY, type GatewayView } from './gateway-state';
 
 const STATE_COPY: Record<GatewayView['state'], { title: string; body: string }> = {
@@ -23,51 +23,41 @@ const STATE_COPY: Record<GatewayView['state'], { title: string; body: string }> 
 export function ZoneOverview({ view }: { readonly view: GatewayView }): ReactElement {
   const copy = STATE_COPY[view.state];
   return (
-    <section className="flex flex-col gap-6 p-8" data-testid="zone-overview">
-      <div>
-        <h1 className="text-2xl font-semibold">AI Gateway</h1>
-        <p className="text-muted-foreground text-sm" data-testid="gateway-scope">
-          This status applies to all organizations.
-        </p>
-      </div>
+    <SectionCard title={copy.title} description={<span data-testid="gateway-scope">This status applies to all organizations.</span>} data-testid="zone-overview">
+      <div className="flex flex-col gap-4">
+        <div data-testid="gateway-state" data-state={view.state}>
+          <p className="text-muted-foreground text-sm">{copy.body}</p>
+          {view.reason === null ? null : (
+            <p className="text-muted-foreground mt-1 text-xs" data-testid="gateway-reason">
+              Reason: <code>{view.reason}</code>
+            </p>
+          )}
+        </div>
 
-      <div data-testid="gateway-state" data-state={view.state}>
-        <h2 className="text-lg font-semibold">{copy.title}</h2>
-        <p className="text-muted-foreground text-sm">{copy.body}</p>
-        {view.reason === null ? null : (
-          <p className="text-muted-foreground mt-1 text-xs" data-testid="gateway-reason">
-            Reason: <code>{view.reason}</code>
+        {view.version === null ? null : (
+          <p className="text-sm" data-testid="gateway-version">
+            Version: <code>{view.version}</code>
           </p>
         )}
+
+        <div>
+          <h3 className="text-base font-semibold">Capabilities</h3>
+          {view.capabilities.length === 0 ? (
+            <EmptyState title="No capabilities reported" />
+          ) : (
+            <ul className="text-sm" data-testid="gateway-capabilities">
+              {view.capabilities.map((capability) => (
+                <li key={capability}>
+                  <code>{capability}</code>
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="text-muted-foreground mt-2 text-sm" data-testid="gateway-streaming" data-streaming={String(view.streaming)}>
+            {view.streaming ? `Streaming chat (${STREAM_CAPABILITY}) is available.` : `Streaming chat (${STREAM_CAPABILITY}) is not available.`}
+          </p>
+        </div>
       </div>
-
-      {view.version === null ? null : (
-        <p className="text-sm" data-testid="gateway-version">
-          Version: <code>{view.version}</code>
-        </p>
-      )}
-
-      <div>
-        <h2 className="text-lg font-semibold">Capabilities</h2>
-        {view.capabilities.length === 0 ? (
-          <EmptyState title="No capabilities reported" />
-        ) : (
-          <ul className="text-sm" data-testid="gateway-capabilities">
-            {view.capabilities.map((capability) => (
-              <li key={capability}>
-                <code>{capability}</code>
-              </li>
-            ))}
-          </ul>
-        )}
-        <p className="text-muted-foreground mt-2 text-sm" data-testid="gateway-streaming" data-streaming={String(view.streaming)}>
-          {view.streaming ? `Streaming chat (${STREAM_CAPABILITY}) is available.` : `Streaming chat (${STREAM_CAPABILITY}) is not available.`}
-        </p>
-      </div>
-
-      <p className="text-muted-foreground text-sm" data-testid="playground-note">
-        The chat playground is not part of this zone yet. It needs the gateway to authenticate an interactive user, which is tracked separately.
-      </p>
-    </section>
+    </SectionCard>
   );
 }

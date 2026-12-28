@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
+// @vitest-environment jsdom
 //
 // "Your projects" on the overview (SMA-636 D16): the TEAM and PROJECT entries of myScopes(), a
 // project as a link to its settings page, with no prefetch. An organization entry is the switcher's.
 import type { ReactNode } from 'react';
+import { cleanup, render as mount, screen } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
 import type { IamResult, MyScopes } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
@@ -58,7 +60,22 @@ function render(scopes: IamResult<MyScopes>): string {
   );
 }
 
+afterEach(() => {
+  cleanup();
+});
+
 describe('Your projects', () => {
+  it('is a card that "Your projects" names, with the hidden scopes in its footer', () => {
+    mount(
+      <ZoneProvider zone="gateway" zones={{ gateway: '/gateway' }}>
+        <YourProjects scopes={SCOPES} />
+      </ZoneProvider>,
+    );
+    const region = screen.getByRole('region', { name: 'Your projects' });
+    expect(region.getAttribute('data-testid')).toBe('your-projects');
+    expect(region.querySelector('[data-slot="card-footer"]')?.textContent).toBe('2 more scopes are not shown.');
+  });
+
   it('keeps the team and project entries only, and links a team and a project to their pages', () => {
     expect(yourProjectRows(SCOPES)).toEqual([
       { key: `prn:pgs:iam::${ORG}:team/${TEAM}`, kind: 'team', label: 'Platform Team', href: `/gateway/orgs/${ORG}/teams/${TEAM}` },

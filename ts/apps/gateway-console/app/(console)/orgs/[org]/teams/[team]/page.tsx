@@ -8,6 +8,7 @@ import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage, TabNav } from '@paigasus/app-shell';
 import { isUuid } from '@paigasus/console-core';
+import { SectionCard } from '@paigasus/ui';
 import { NodeHeader } from '../../../../../_components/node-header';
 import { PageError } from '../../../../../_components/page-error';
 import { SectionError } from '../../../../../_components/section-error';
@@ -38,12 +39,9 @@ export default async function TeamPage({ params }: Props): Promise<ReactElement>
       tabs={<TabNav label="Sections" items={nodeTabs({ kind: 'team', orgId: head.orgId, teamId: head.teamId })} current="overview" />}
       data-testid="team-page"
     >
-      <section aria-labelledby="projects-heading" data-testid="projects" className="flex flex-col gap-3">
-        <h2 id="projects-heading" className="text-lg font-semibold">
-          Projects
-        </h2>
+      <SectionCard title="Projects" data-testid="projects">
         {projects.kind === 'error' ? await SectionError({ error: projects.error }) : <ProjectList orgId={head.orgId} projects={projects.projects} moreProjects={projects.moreProjects} />}
-      </section>
+      </SectionCard>
     </ConsolePage>
   );
 }

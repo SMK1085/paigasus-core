@@ -114,6 +114,24 @@ describe('the server render', () => {
   });
 });
 
+describe('the card', () => {
+  it('has "Add a model" in its header, before the list', () => {
+    panel();
+    const region = screen.getByRole('region', { name: 'Models' });
+    expect(region.getAttribute('data-testid')).toBe('models');
+    const add = within(region).getByRole('button', { name: 'Add a model' });
+    expect(add.closest('[data-slot="section-card-actions"]')).not.toBeNull();
+    expect(add.compareDocumentPosition(within(region).getByText(ROW.name)) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  });
+
+  it('keeps the "no key yet" text in its body', () => {
+    panel({}, [], []);
+    const region = screen.getByRole('region', { name: 'Models' });
+    expect(within(region).getByText('Add a key first.').closest('[data-slot="card-content"]')).not.toBeNull();
+    expect(region.querySelector('[data-slot="section-card-actions"]')).toBeNull();
+  });
+});
+
 describe('with no key', () => {
   it('says to add a key first, and has no form and no "Add a model"', () => {
     panel({}, [], []);

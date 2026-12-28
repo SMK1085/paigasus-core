@@ -49,7 +49,28 @@ function render(element: ReactElement): string {
   return renderToStaticMarkup(createElement(ZoneProvider, { zone: 'gateway', zones: { gateway: '/gateway' }, children: element }));
 }
 
+/** The name of the region that carries `testId`: the text of the `h2` that labels it. */
+function regionName(html: string, testId: string): string | null {
+  const tag = new RegExp(`<div[^>]*data-testid="${testId}"[^>]*>`).exec(html)?.[0] ?? '';
+  const id = /aria-labelledby="([^"]*)"/.exec(tag)?.[1];
+  if (!tag.includes('role="region"') || id === undefined) return null;
+  return new RegExp(`<h2[^>]*id="${id}"[^>]*>([^<]*)</h2>`).exec(html)?.[1] ?? null;
+}
+
 describe('OverviewPage', () => {
+  it('has one page heading, the breadcrumb "Home", two named cards and no playground note (SMA-1095)', async () => {
+    const html = render(await OverviewPage());
+
+    expect(html.match(/<h1/g)).toHaveLength(1);
+    expect(html).toMatch(/<h1[^>]*>AI Gateway<\/h1>/);
+    const trail = /<nav aria-label="Breadcrumb"[^>]*>([\s\S]*?)<\/nav>/.exec(html)?.[1] ?? '';
+    expect(trail).toContain('<span aria-current="page">Home</span>');
+    expect(regionName(html, 'zone-overview')).toBe('The gateway is available');
+    expect(regionName(html, 'your-projects')).toBe('Your projects');
+    expect(html).toContain('This status applies to all organizations.');
+    expect(html).not.toContain('playground-note');
+  });
+
   it('reports available with streaming and the version when the descriptor lists gateway.chat.stream', async () => {
     env.gateway.setServiceInfo({ service: 'gateway', version: '1.2.3', capabilities: ['gateway.chat.stream'] });
 

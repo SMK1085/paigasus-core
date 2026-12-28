@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
+// @vitest-environment jsdom
 //
 // The zone overview's full discovery-state matrix (spec § 10.2). Assert on the rendered markup,
 // never on the props passed in.
+import { cleanup, render as mount, screen } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { ServiceState } from '@paigasus/discovery/types';
 import { gatewayView } from '../../app/_components/gateway-state';
 import { ZoneOverview } from '../../app/_components/zone-overview';
@@ -30,7 +32,27 @@ function render(state: ServiceState): string {
   return renderToStaticMarkup(<ZoneOverview view={gatewayView(state)} />);
 }
 
+afterEach(() => {
+  cleanup();
+});
+
 describe('ZoneOverview', () => {
+  it.each([
+    [available([]), 'The gateway is available'],
+    [degraded(), 'The gateway is not available'],
+    [absent(), 'The gateway is not configured'],
+  ])('is one card that the state title names', (state, title) => {
+    mount(<ZoneOverview view={gatewayView(state)} />);
+    expect(screen.getByRole('region', { name: title }).getAttribute('data-testid')).toBe('zone-overview');
+  });
+
+  it('has no page heading, no playground note, and "Capabilities" one level below the card title', () => {
+    mount(<ZoneOverview view={gatewayView(available([]))} />);
+    expect(screen.queryByRole('heading', { level: 1 })).toBeNull();
+    expect(screen.getByRole('heading', { level: 3, name: 'Capabilities' })).toBeDefined();
+    expect(screen.queryByTestId('playground-note')).toBeNull();
+  });
+
   it('reports an available gateway with the capability as streaming, with its version', () => {
     const html = render(available(['gateway.chat.stream']));
     expect(html).toContain('data-state="available"');

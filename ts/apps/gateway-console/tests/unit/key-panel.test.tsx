@@ -106,6 +106,17 @@ describe('the server render', () => {
   });
 });
 
+describe('the card', () => {
+  it('has "Add a key" in its header, before the list', () => {
+    panel();
+    const region = screen.getByRole('region', { name: 'Vendor keys' });
+    expect(region.getAttribute('data-testid')).toBe('model-keys');
+    const add = within(region).getByRole('button', { name: 'Add a key' });
+    expect(add.closest('[data-slot="section-card-actions"]')).not.toBeNull();
+    expect(add.compareDocumentPosition(within(region).getByText('local')) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  });
+});
+
 describe('the key field', () => {
   it('is a password field that the browser does not fill', async () => {
     const user = userEvent.setup();
@@ -567,6 +578,20 @@ describe('the block', () => {
     const section = screen.getByTestId('model-keys');
     expect(section.textContent).toContain('local');
     expect(within(section).queryAllByRole('button')).toHaveLength(buttons);
+  });
+
+  it.each([true, false])('puts each section in one card with its title (canManage %s)', async (canManage) => {
+    render(zoned(await modelsBlock({ view: view(canManage), kind: 'organization', scopePrn: SCOPE, archived: !canManage })));
+    for (const [testId, title] of [
+      ['model-keys', 'Vendor keys'],
+      ['models', 'Models'],
+      ['models-available', 'Models that this organization can use'],
+    ] as const) {
+      const region = screen.getByRole('region', { name: title });
+      expect(region.getAttribute('data-testid')).toBe(testId);
+      expect(screen.getAllByTestId(testId)).toHaveLength(1);
+      expect(within(region).queryAllByRole('region')).toHaveLength(0);
+    }
   });
 
   it('gives "Test" only when the view is testable', async () => {

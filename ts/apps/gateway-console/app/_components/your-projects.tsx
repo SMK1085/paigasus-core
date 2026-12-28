@@ -11,7 +11,7 @@
 import type { ReactElement } from 'react';
 import { ZoneLink } from '@paigasus/app-shell';
 import type { IamResult, MyScopes, ScopeEntry } from '@paigasus/console-core';
-import { EmptyState } from '@paigasus/ui';
+import { EmptyState, SectionCard } from '@paigasus/ui';
 import { nodePath } from '../../lib/node-tabs';
 
 export type YourProjectRow = { readonly key: string; readonly kind: 'team' | 'project'; readonly label: string; readonly href: string | null };
@@ -59,13 +59,10 @@ function ListBody({ scopes, rows }: { readonly scopes: IamResult<MyScopes>; read
 
 export function YourProjects({ scopes }: { readonly scopes: IamResult<MyScopes> }): ReactElement {
   const rows = yourProjectRows(scopes);
+  const hidden = scopes.ok ? scopes.value.hiddenCount : 0;
   return (
-    <section aria-labelledby="your-projects-heading" data-testid="your-projects" className="flex flex-col gap-2">
-      <h2 id="your-projects-heading" className="text-lg font-semibold">
-        Your projects
-      </h2>
+    <SectionCard title="Your projects" data-testid="your-projects" footer={hidden > 0 ? <p className="text-muted-foreground text-xs">{`${String(hidden)} more scopes are not shown.`}</p> : null}>
       <ListBody scopes={scopes} rows={rows} />
-      {scopes.ok && scopes.value.hiddenCount > 0 ? <p className="text-muted-foreground text-xs">{`${String(scopes.value.hiddenCount)} more scopes are not shown.`}</p> : null}
-    </section>
+    </SectionCard>
   );
 }

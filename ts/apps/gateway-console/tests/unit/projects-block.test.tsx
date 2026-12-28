@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
+// @vitest-environment jsdom
 //
 // The Projects section of the organization page: a team name is a link to the team page (SMA-1019
 // spec § 5.1). A team with no id is a label.
 import type { ReactNode } from 'react';
+import { cleanup, render, screen } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
 import { projectsBlock } from '../../app/(console)/orgs/[org]/projects-block';
 
@@ -20,7 +22,18 @@ const ORG = '0190a100-0000-7000-8000-00000000000a';
 const TEAM = '0190a1b2-0000-7000-8000-0000000000a1';
 const PROJECT = '0190a1c3-0000-7000-8000-0000000000a1';
 
+afterEach(() => {
+  cleanup();
+});
+
 describe('projectsBlock', () => {
+  it('is a card that "Projects" names', async () => {
+    render(await projectsBlock({ orgId: ORG, projects: { kind: 'ok', moreTeams: false, teams: [] } }));
+    const region = screen.getByRole('region', { name: 'Projects' });
+    expect(region.getAttribute('data-testid')).toBe('projects');
+    expect(region.getAttribute('data-slot')).toBe('card');
+  });
+
   it('links a team name to the team page, and a project to the project page', async () => {
     const section = await projectsBlock({
       orgId: ORG,

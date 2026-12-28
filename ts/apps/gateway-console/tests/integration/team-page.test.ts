@@ -155,7 +155,20 @@ describe('loadTeamProjects', () => {
   });
 });
 
+/** The name of the region that carries `testId`: the text of the `h2` that labels it. */
+function regionName(html: string, testId: string): string | null {
+  const tag = new RegExp(`<div[^>]*data-testid="${testId}"[^>]*>`).exec(html)?.[0] ?? '';
+  const id = /aria-labelledby="([^"]*)"/.exec(tag)?.[1];
+  if (!tag.includes('role="region"') || id === undefined) return null;
+  return new RegExp(`<h2[^>]*id="${id}"[^>]*>([^<]*)</h2>`).exec(html)?.[1] ?? null;
+}
+
 describe('the team page', () => {
+  it('shows the projects in a card that "Projects" names (SMA-1095)', async () => {
+    env.iam.setHandlers(world());
+    expect(regionName(render(await page()), 'projects')).toBe('Projects');
+  });
+
   it('renders the header, the tabs, the breadcrumbs and the projects as links', async () => {
     env.iam.setHandlers(world());
 
