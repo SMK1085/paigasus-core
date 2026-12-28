@@ -285,8 +285,11 @@ Step 5 returns an interrupt. Then:
    applies.
 5. **When the gate refuses.** The gate of a hosted agent refuses before the call: no channel, or
    the limit of open rows **[Read]** (`gate.rs:203-219`). An interrupt of an external agent exists
-   at B already. So for a refusal, the worker asks the gateway at once for a resume with "deny" for
-   each call, with a request id of its own, and the run ends with that result.
+   at B already. So for a refusal, the agent host stores the rows with the decision "deny" and the
+   decider "the gate", with the reason of the refusal. The worker then asks the gateway at once for
+   the resume, with the row ids and a request id of its own. The gateway reads these stored
+   decisions as it reads each other one (step 3), so the source of a deny is the same. The run ends
+   with that result.
 
 Nothing waits in memory between step 1 and step 3: only rows.
 
@@ -664,13 +667,18 @@ Hosted A:
   `root_run_id` of the first run, and the limit of calls for each root run (default 16) counts each
   call of the chain. Without it, A and B could call each other with no end, each time at depth 1.
 - A remote run of B that ends as `unknown` gives A a result event with that state.
-- **The path of B is `agent_call`, not `inbox`.** The event `agents.subagent.call` is the only
-  event that an inbox of an agent with no path `inbox` accepts. The inbox query of the worker, its
+- **The path of B is `agent_call`, not `inbox`.** An inbox of an agent with no path `inbox`
+  accepts only the event `agents.subagent.call`, and the events that belong to a run that it
+  started: `agents.approval.decision` for an approval row with the path `agent_call`, and the expiry
+  timer of such a row. So B can ask for an approval and resume. The inbox query of the worker, its
   path check and the route `/agents/inbox-run` accept an external B with the path `agent_call` for a
   run that this event starts, and with the path `inbox` for each other run. The request to the
   gateway names the path, and the thread hash and the call record hold `agent_call`.
 - **The inbox (B, P) must exist.** An inbox is never made by an event **[Read]**. The agent host
-  makes it at the first permitted call **[Call]**. This changes that rule of ADR-0028 for this case.
+  makes it at the first permitted call **[Call]**, in the commit of A, not through the RPC
+  `CreateInbox`. The check there is: B has the path `agent_call`, and P passed the checks of step 2.
+  `CreateInbox` still needs the path `inbox`. An inbox that was made this way accepts only the
+  events above until B gets the path `inbox`. This changes that rule of ADR-0028 for this case.
 - The timeout timer gives A the event `agents.subagent.timeout`. A late result still arrives, with
   a mark.
 
@@ -910,23 +918,23 @@ After the first slice (part 1, section 17):
 
 | Issue | Content | Size | After |
 |---|---|---|---|
-| B1 | Agent host: the remote runner, the inbox query and the admission for the kind `external`, the mark `remote_sent`, the status `unknown`, the removal of the temporary foreign key with the review list of part 1, 5.5, the final text as an outbox message. | L | First slice |
-| B2 | Gateway: the route `POST /agents/inbox-run`, the action `RunAgentForInbox`, the run id that passes one time, the path tag `inbox`, the result for the worker. IAM: the action `CheckAgentInvoke`, and the two actions on `agent_host`. | M | First slice |
-| C1 | Approver rule `role` for a service-account inbox: the gate, the decision rule, `DecideAgentApprovals`, `agent_approver`, the IAM RPC `ListAgentApprovers`, the receivers, the outbox insert with a list, the `CheckPrincipalBind` flag. It works for hosted agents alone. | L | Nothing |
-| C2 | The new fields of `pending_tool_call`, and the page: one list for each path. | M | C1 |
-| C3 | The approval format: the field, the reader and the writer `approved-flag` in the gateway, tests with a real Strands agent. | M | SMA-1043 |
-| C4 | An approval on a remote inbox run (5.4), and the deny resume and the blocked thread of 6.6. | M | B1, B2, C2, C3 |
-| C5 | The format `decisions-list`, tests with a real LangGraph agent. | M | C3 |
-| C6 | Live approval of an `interactive` run: `agent_interrupt_approval`, the lock, the RPCs, the gateway flow (6.5). | L | C1, C2, C3 |
-| D1 | IAM: `CallAgentAsAgent` and `agent_caller`, and the two checks. Gateway: the token and the "run open" key. The service account of an agent with its unique index (part 1, 5.4), moved here from SMA-1053, because the tool server finds agent A by it. | M | First slice, B2 |
-| D2 | The agent tool server: the two token places, the checks, the hold with comments, the time limits, `notifications/cancelled`, the closed console. | L | D1 |
-| D3 | The approval of a subagent on a live run: the held call, "pending", the card in the console. | L | D2, C6 |
-| D4 | The conformance kit and the switch "can call agents". | M | D2 |
-| D5 | A call with no user: `call_agent`, `agent_call`, the events, the inbox event in the commit, the inbox at the first call, `callable_agents`. For an external A on the inbox, also D1 and D2. | L | B1, C1 |
-| D6 | Helikon: a value for each call in the MCP client, from the run context. A Helikon issue. | S | Nothing |
-| X1, later | IAM as a token service of RFC 8693 with signed tokens. Trigger: the first service outside Paigasus that must verify a token. | L | A need |
-| X2 | A test: can the gateway match a call of the tool server with the tool call events in the AG-UI stream of A, on Strands, LangGraph and Helikon, with no refusal of a correct call. It must be done before D2 is complete. | M | SMA-1065 fixtures |
-| D7, optional | The fallback of 7.5 in the gateway and the console. | M | SMA-1069 |
+| B1 (SMA-1077) | Agent host: the remote runner, the inbox query and the admission for the kind `external`, the mark `remote_sent`, the status `unknown`, the removal of the temporary foreign key with the review list of part 1, 5.5, the final text as an outbox message. | L | First slice |
+| B2 (SMA-1076) | Gateway: the route `POST /agents/inbox-run`, the action `RunAgentForInbox`, the run id that passes one time, the path tag `inbox`, the result for the worker. IAM: the action `CheckAgentInvoke`, and the two actions on `agent_host`. | M | First slice |
+| C1 (SMA-1078) | Approver rule `role` for a service-account inbox: the gate, the decision rule, `DecideAgentApprovals`, `agent_approver`, the IAM RPC `ListAgentApprovers`, the receivers, the outbox insert with a list, the `CheckPrincipalBind` flag. It works for hosted agents alone. | L | Nothing |
+| C2 (SMA-1079) | The new fields of `pending_tool_call`, and the page: one list for each path. | M | C1 |
+| C3 (SMA-1080) | The approval format: the field, the reader and the writer `approved-flag` in the gateway, tests with a real Strands agent. | M | SMA-1043 |
+| C4 (SMA-1081) | An approval on a remote inbox run (5.4), and the deny resume and the blocked thread of 6.6. | M | B1, B2, C2, C3 |
+| C5 (SMA-1082) | The format `decisions-list`, tests with a real LangGraph agent. | M | C3 |
+| C6 (SMA-1083) | Live approval of an `interactive` run: `agent_interrupt_approval`, the lock, the RPCs, the gateway flow (6.5). | L | C1, C2, C3 |
+| D1 (SMA-1084) | IAM: `CallAgentAsAgent` and `agent_caller`, and the two checks. Gateway: the token and the "run open" key. The service account of an agent with its unique index (part 1, 5.4), moved here from SMA-1053, because the tool server finds agent A by it. | M | First slice, B2 |
+| D2 (SMA-1086) | The agent tool server: the two token places, the checks, the hold with comments, the time limits, `notifications/cancelled`, the closed console. It has the switch "can call agents" from its first release, default off, so no agent can call the server before an admin enabled it. | L | D1 |
+| D3 (SMA-1087) | The approval of a subagent on a live run: the held call, "pending", the card in the console. | L | D2, C6 |
+| D4 (SMA-1088) | The conformance kit, and the console step that asks for the statement before the switch of D2 goes on. No agent outside a test gets the switch before D4 is done. | M | D2 |
+| D5 (SMA-1089) | A call with no user: `call_agent`, `agent_call`, the events, the inbox event in the commit, the inbox at the first call, `callable_agents`. For an external A on the inbox, also D1, D2 and D4. | L | B1, C1 |
+| D6 (SMA-1090) | Helikon: a value for each call in the MCP client, from the run context. A Helikon issue. | S | Nothing |
+| X1, later (SMA-1092) | IAM as a token service of RFC 8693 with signed tokens. Trigger: the first service outside Paigasus that must verify a token. | L | A need |
+| X2 (SMA-1085) | A test: can the gateway match a call of the tool server with the tool call events in the AG-UI stream of A, on Strands, LangGraph and Helikon, with no refusal of a correct call. It must be done before D2 is complete. | M | SMA-1065 fixtures |
+| D7, optional (SMA-1091) | The fallback of 7.5 in the gateway and the console. | M | SMA-1069 |
 
 Changed issues: SMA-1072 comes after C6 and uses 6.5. SMA-1067 (Helikon interrupt) must use the
 form `approved-flag`. SMA-1061 (the guide) gets 7.4, 6.3 and the conformance kit. The issues N1 to

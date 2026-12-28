@@ -15,7 +15,7 @@ if __name__ == "__main__":
     job = d3_hold.start("strands-d", d3_hold.LONGEST, "progress")
     row = d3_hold.evaluate(job)
     after = d3_hold.start("strands-d", 0, "json")
-    row["call_after_the_test_works"] = bool(dlib.stub_calls(after["run"]))
+    row["call_after_the_test_works"] = d3_hold.follow_up_works(after)
     dlib.verdict("d3b_keepalive", "strands-d", "pass" if row["passed"] else "fail",
                  f"a call of {d3_hold.LONGEST} s with a comment each 10 s, alone: passed = {row['passed']}", row)
-    sys.exit(0)
+    sys.exit(0 if row["passed"] else 1)

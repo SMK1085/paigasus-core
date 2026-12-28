@@ -58,7 +58,9 @@ def d4(agent: str) -> None:
     reason = (f"after the client closed at {CLOSE_S} s: A kept the MCP call open = {bool(kept)}, "
               f"A sent the result to the model in that run = {continued}, a later run on the thread "
               f"shows the result to the model = {closed['later_run_model_saw_result_of_b']}")
-    dlib.verdict("d4_close", agent, "measured" if control_ok else "fail", reason, details)
+    # The result counts only when the client did close and the closed run reached the held call.
+    valid = control_ok and bool(closed["closed_by_client"]) and bool(closed["stub_calls"])
+    dlib.verdict("d4_close", agent, "measured" if valid else "fail", reason, details)
 
 
 def d5(agent: str) -> None:
@@ -104,7 +106,8 @@ def d6(agent: str) -> None:
                "run1_model_requests": requests1, "run1_result_seen_by_model_in_run1": placeholder,
                "run1_finish": next((e for e in reversed(first["events"]) if e.get("type") in ("RUN_FINISHED", "RUN_ERROR")), None),
                "run1_snapshot_roles": [m.get("role") for m in history or []], "stub_calls": len(dlib.stub_calls(run))}
-    stopped = bool(starts) and types1[-1:] == ["RUN_FINISHED"] and requests1 == 1
+    right_tool = bool(starts) and starts[0].get("toolCallName") == CLIENT_TOOL["name"]
+    stopped = right_tool and types1[-1:] == ["RUN_FINISHED"] and requests1 == 1
     details["run1_stopped_at_tool_call"] = stopped
     if not starts:
         dlib.verdict("d6_client_tool", agent, "fail", "the model call of the client tool gave no TOOL_CALL_START", details)
@@ -114,7 +117,7 @@ def d6(agent: str) -> None:
         history = [*payload["messages"], {
             "id": client.new_token("msg"), "role": "assistant",
             "toolCalls": [{"id": call_id, "type": "function",
-                           "function": {"name": "agent_b_client", "arguments": '{"run": "%s", "task": "client"}' % run}}]}]
+                           "function": {"name": starts[0].get("toolCallName"), "arguments": '{"run": "%s", "task": "client"}' % run}}]}]
     history = [m for m in history if not (m.get("role") == "tool" and m.get("toolCallId") == call_id)]
     result_text = f"B result from the client {client.new_token('')}"
     history.append({"id": client.new_token("msg"), "role": "tool", "toolCallId": call_id, "content": result_text})

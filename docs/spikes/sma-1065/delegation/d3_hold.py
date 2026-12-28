@@ -54,6 +54,14 @@ def evaluate(job: dict) -> dict:
     }
 
 
+def follow_up_works(job: dict) -> bool:
+    """True only when the call reached the stub, got an answer, and the run ended with no error."""
+    calls = dlib.stub_calls(job["run"])
+    result = job["result"]
+    return (bool(calls) and calls[0].get("outcome") == "answered" and not result["error"]
+            and not any(e.get("type") == "RUN_ERROR" for e in result["events"]))
+
+
 if __name__ == "__main__":
     jobs = [(a, s, m) for a in AGENTS for s in TIMES for m in MODES if "short" not in a or s <= 60]
     jobs += [(a, LONGEST, m) for a in AGENTS[:2] for m in MODES]
@@ -64,18 +72,20 @@ if __name__ == "__main__":
     usable = {}
     for agent in AGENTS:  # does a call of B still work after the failed calls?
         job = start(agent, 0, "json")
-        usable[agent] = {"works": bool(dlib.stub_calls(job["run"])),
+        usable[agent] = {"works": follow_up_works(job),
                          "tool_result": [e.get("content") for e in job["result"]["events"] if e.get("type") == "TOOL_CALL_RESULT"]}
+    all_ok = True
     for agent in AGENTS:
         mine = [row for name, row in rows if name == agent]
         longest = {m: max([r["hold_s"] for r in mine if r["mode"] == m and r["passed"]], default=0) for m in MODES}
         repeats = sum(r["call_count"] > 1 for r in mine)
         control = "short" in agent
         ok = not any(r["passed"] for r in mine) if control else all(longest[m] >= 120 for m in MODES)
+        all_ok = all_ok and ok
         reason = f"longest held call that passed, by answer form: {longest}; runs with a repeated call: {repeats}"
         if control:
             reason = f"control with a client timeout of 10 s: held calls that passed = {sum(r['passed'] for r in mine)}; runs with a repeated call: {repeats}"
         dlib.verdict(CHECK, agent, "pass" if ok else "fail", reason,
                      {"longest_pass_s": longest, "runs_with_repeated_call": repeats, "control": control,
                       "call_after_the_test": usable[agent], "runs": mine})
-    sys.exit(0)
+    sys.exit(0 if all_ok else 1)

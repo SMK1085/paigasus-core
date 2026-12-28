@@ -1276,7 +1276,8 @@ call to a tenant URL.
     success and a reason code. Only a probe writes it.
   - The credential result of the last call: not known, accepted, refused. Only a real call writes
     it. When the agent answers 401 or 403 to a call, the gateway reports "refused". When a call
-    gets a 200 answer after a "refused" report, the gateway reports "accepted". The gateway sends at
+    gets a 200 answer and the last report for that agent was not "accepted" (the state is "not
+    known" or "refused"), the gateway reports "accepted". The gateway sends at
     most one such report for an agent in 60 s.
   - A GET to a POST endpoint does not show reliably if a credential is correct. So a probe cannot
     write the second field, and with one field a probe would overwrite "refused" each 60 s.
@@ -1311,7 +1312,9 @@ agents to probe.
 - The agent host owns the periods: `[external_agents] health_period_secs = 60` with a jitter of 10 %,
   `detection_period_secs = 86400`, `claim_secs = 60`. An agent with a changed URL is due at once for
   the two kinds.
-- The gateway asks for work each 15 s, with at most 50 rows for each call.
+- The gateway asks for work each 15 s, with at most 50 rows for each call. When a call returns 50
+  rows, the gateway asks again at once, so that a deployment with more than 200 due probes in a
+  minute does not fall behind.
 - When the agent host is down, the gateway drops its results.
 
 ### 10.3 Detection signals
@@ -1718,9 +1721,9 @@ SMA-1068) and detection (SMA-1050 to SMA-1055).
 
 | New issue | Content | Size | After |
 |---|---|---|---|
-| F1 | IAM: the resource type `Agent`, its parent rule, the role grant with the scope of one agent, `InvokeAgent` with its context, `agent_user`, the screens (6.4). SMA-1048 can become this issue. | L | Nothing |
-| F2 | The list `forwarded_props_keys` of an agent: the field, the route answer, the gateway rule, the console field. | S | SMA-1040, SMA-1039 |
-| F3, optional | A reporter for the stream signals of 10.3 (event names, error codes), tokens only. | S | SMA-1051, SMA-1047 |
+| F1 (SMA-1073) | IAM: the resource type `Agent`, its parent rule, the role grant with the scope of one agent, `InvokeAgent` with its context, `agent_user`, the screens (6.4). SMA-1048 can become this issue. | L | Nothing |
+| F2 (SMA-1074) | The list `forwarded_props_keys` of an agent: the field, the route answer, the gateway rule, the console field. | S | SMA-1040, SMA-1039 |
+| F3, optional (SMA-1075) | A reporter for the stream signals of 10.3 (event names, error codes), tokens only. | S | SMA-1051, SMA-1047 |
 
 | Issue | Change |
 |---|---|
