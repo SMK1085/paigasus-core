@@ -33,6 +33,7 @@ describe('roles', () => {
       agent_admin: 'Agent admin',
       agent_host: 'Agent host',
       mcp_user: 'MCP user',
+      model_credential_resealer: 'Model credential resealer',
       tool_policy_reader: 'Tool policy reader',
       agent_event_writer: 'Agent event writer',
     };

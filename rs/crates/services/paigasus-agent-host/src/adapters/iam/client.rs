@@ -897,6 +897,12 @@ mod tests {
         async fn get_route_credential(&self, _: Request<pb::GetRouteCredentialRequest>) -> Result<tonic::Response<pb::GetRouteCredentialResponse>, tonic::Status> {
             unimplemented_call()
         }
+        async fn list_reseal_candidates(&self, _: Request<pb::ListResealCandidatesRequest>) -> Result<tonic::Response<pb::ListResealCandidatesResponse>, tonic::Status> {
+            unimplemented_call()
+        }
+        async fn reseal_model_credential(&self, _: Request<pb::ResealModelCredentialRequest>) -> Result<tonic::Response<pb::ResealModelCredentialResponse>, tonic::Status> {
+            unimplemented_call()
+        }
     }
 
     /// Serve the fake on a loopback port and connect a real `IamClient` to it.

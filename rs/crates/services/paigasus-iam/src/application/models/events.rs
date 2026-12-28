@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The outbox event of the model registry (SMA-986, spec section 5.2). Each write enqueues one
-//! event in its transaction. The gateway and the agent host drop their cached routes of the
-//! organization on it.
+//! event in its transaction, except a reseal. The gateway and the agent host drop their cached
+//! routes of the organization on it.
+//!
+//! **A reseal sends no event** (SMA-994, spec section 5.4). The vendor key does not change, and
+//! each gateway has both private keys during the reseal, so a cached old blob continues to open.
+//! One event for each credential would empty the route caches again and again, and can cause 503
+//! answers.
 
 use chrono::{DateTime, Utc};
 use paigasus_iam_core::{DomainEvent, EventType, IdGenerator};

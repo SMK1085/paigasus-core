@@ -3239,10 +3239,12 @@ impl McpServerRepository for InMemoryMcpServers {
 }
 
 /// In-memory `ModelRegistryRepository`. It ignores `tx` and the lock. It keeps no archived
-/// scope, and `set_project_team` states the parent team of a project for `route_set`.
+/// scope, and `set_project_team` states the parent team of a project for `route_set`. `calls`
+/// records the methods that a reseal uses (SMA-994), so a test can prove their order.
 #[derive(Clone, Default)]
 pub struct InMemoryModelRegistry {
     state: Arc<Mutex<ModelRegistryState>>,
+    calls: Arc<Mutex<Vec<&'static str>>>,
 }
 
 #[derive(Default)]
@@ -3257,11 +3259,22 @@ impl InMemoryModelRegistry {
     pub fn set_project_team(&self, project: Uuid, team: Uuid) {
         self.state.lock().unwrap().project_teams.insert(project, team);
     }
+
+    /// The calls of `lock_org`, `credential_by_id_in`, `upsert_credential_in` and
+    /// `reseal_candidates`, in order.
+    pub fn calls(&self) -> Vec<&'static str> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    pub fn clear_calls(&self) {
+        self.calls.lock().unwrap().clear();
+    }
 }
 
 #[async_trait]
 impl ModelRegistryRepository for InMemoryModelRegistry {
     async fn lock_org(&self, _tx: &dyn Transaction, _org: Uuid) -> Result<(), RepositoryError> {
+        self.calls.lock().unwrap().push("lock_org");
         Ok(())
     }
 
@@ -3276,10 +3289,12 @@ impl ModelRegistryRepository for InMemoryModelRegistry {
     }
 
     async fn credential_by_id_in(&self, _tx: &dyn Transaction, org: Uuid, id: Uuid) -> Result<Option<CredentialRow>, RepositoryError> {
+        self.calls.lock().unwrap().push("credential_by_id_in");
         Ok(self.state.lock().unwrap().credentials.iter().find(|c| c.id == id && c.org == org).cloned())
     }
 
     async fn upsert_credential_in(&self, _tx: &dyn Transaction, row: &CredentialRow) -> Result<(), RepositoryError> {
+        self.calls.lock().unwrap().push("upsert_credential_in");
         let mut st = self.state.lock().unwrap();
         let clash = st
             .credentials
@@ -3311,6 +3326,20 @@ impl ModelRegistryRepository for InMemoryModelRegistry {
         let before = st.credentials.len();
         st.credentials.retain(|c| c.id != id);
         Ok(st.credentials.len() < before)
+    }
+
+    async fn reseal_candidates(&self, header: &[u8; 9], after: Option<Uuid>, limit: u32) -> Result<Vec<CredentialRow>, RepositoryError> {
+        self.calls.lock().unwrap().push("reseal_candidates");
+        let state = self.state.lock().unwrap();
+        let mut rows: Vec<CredentialRow> = state
+            .credentials
+            .iter()
+            .filter(|c| c.sealed.as_ref().is_some_and(|b| !b.starts_with(header)) && after.is_none_or(|a| c.id > a))
+            .cloned()
+            .collect();
+        rows.sort_by_key(|c| c.id);
+        rows.truncate(limit as usize);
+        Ok(rows)
     }
 
     async fn models_in(&self, _tx: &dyn Transaction, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelRow>, RepositoryError> {

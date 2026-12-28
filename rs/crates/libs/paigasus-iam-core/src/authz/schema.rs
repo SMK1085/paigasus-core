@@ -34,7 +34,8 @@ namespace Pgs::Iam {
          ScreenToolCalls, CheckAgentPrincipals,
          ManageCredentials, ReadCredentials,
          ManageToolGrants, ReadToolGrants,
-         ManageModels, ReadModels, ManageModelGrants, ReadModelRoutes
+         ManageModels, ReadModels, ManageModelGrants, ReadModelRoutes,
+         ResealModelCredentials
     appliesTo { principal: [Principal], resource: [Root, Organization, Team, Project] };
 }
 "#;
@@ -143,7 +144,7 @@ mod tests {
     /// BYOK: the four model actions must be declared in `SCHEMA_SRC`.
     #[test]
     fn the_model_actions_validate_against_the_embedded_schema() {
-        for name in ["ManageModels", "ReadModels", "ManageModelGrants", "ReadModelRoutes"] {
+        for name in ["ManageModels", "ReadModels", "ManageModelGrants", "ReadModelRoutes", "ResealModelCredentials"] {
             let src = format!(r#"permit(principal, action == Pgs::Iam::Action::"{name}", resource);"#);
             assert!(validate_policy(&src).is_ok(), "{name} must be declared in SCHEMA_SRC");
         }

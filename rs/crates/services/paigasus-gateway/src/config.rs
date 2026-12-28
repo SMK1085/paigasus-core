@@ -105,7 +105,7 @@ pub struct GatewayConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct ModelCredentialsConfig {
     /// Each file holds one raw 32-byte X25519 private key. A rotation adds the new key and keeps
-    /// the old keys until IAM re-seals the credentials.
+    /// the old keys until `model-credentials reseal` sealed each credential to the new key.
     pub private_key_files: Vec<PathBuf>,
 }
 

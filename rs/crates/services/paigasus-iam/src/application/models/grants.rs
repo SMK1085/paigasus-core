@@ -58,12 +58,12 @@ struct StoredGrantee {
     prn: Prn,
 }
 
-/// The PRN of the owner scope of a model.
-fn scope_prn(model: &ModelRow) -> Prn {
-    match model.owner {
-        OwnerScope::Org => OrganizationId::from_uuid(model.org).prn().clone(),
-        OwnerScope::Team(t) => TeamId::from_parts(model.org, t).prn().clone(),
-        OwnerScope::Project(p) => ProjectId::from_parts(model.org, p).prn().clone(),
+/// The PRN of an owner scope of `org`.
+pub(super) fn scope_prn(org: Uuid, owner: OwnerScope) -> Prn {
+    match owner {
+        OwnerScope::Org => OrganizationId::from_uuid(org).prn().clone(),
+        OwnerScope::Team(t) => TeamId::from_parts(org, t).prn().clone(),
+        OwnerScope::Project(p) => ProjectId::from_parts(org, p).prn().clone(),
     }
 }
 
@@ -110,7 +110,7 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
     /// Loads the model of a grant call and authorizes `action` at its stored owner scope.
     async fn model_and_owner(&self, actor: &Prn, model_id: Uuid, action: Action, operation: &'static str) -> Result<(ModelRow, Owner), TenancyError> {
         let model = self.repo.model_by_id(model_id).await?.ok_or(TenancyError::NotFound)?;
-        let owner = self.owner_of(actor, &scope_prn(&model), action, operation).await?;
+        let owner = self.owner_of(actor, &scope_prn(model.org, model.owner), action, operation).await?;
         check_model_owner(&model, &owner)?;
         Ok((model, owner))
     }
@@ -817,6 +817,9 @@ mod tests {
         }
         async fn delete_credential_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<bool, RepositoryError> {
             self.inner.delete_credential_in(tx, id).await
+        }
+        async fn reseal_candidates(&self, header: &[u8; 9], after: Option<Uuid>, limit: u32) -> Result<Vec<CredentialRow>, RepositoryError> {
+            self.inner.reseal_candidates(header, after, limit).await
         }
         async fn models_in(&self, tx: &dyn Transaction, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelRow>, RepositoryError> {
             self.inner.models_in(tx, org, owner).await

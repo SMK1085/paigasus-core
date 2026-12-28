@@ -632,7 +632,7 @@ static DPOP_QUOTA_EXCEEDED: LazyLock<String> = LazyLock::new(|| {
 /// The `ErrorInfo` reason of an IAM `Status`, read only on the IAM domain — never the message
 /// string — and with no log line. For `Unauthenticated` and `ResourceExhausted` (SMA-700), where a
 /// status with no `ErrorInfo` is ordinary and must not write the SMA-504 skew warning.
-fn iam_reason_quiet(status: &Status) -> Option<String> {
+pub(crate) fn iam_reason_quiet(status: &Status) -> Option<String> {
     let details = status.get_error_details();
     let info = details.error_info()?;
     (info.domain == *paigasus_proto::error::IAM_DOMAIN).then(|| info.reason.clone())

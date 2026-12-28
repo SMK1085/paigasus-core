@@ -99,10 +99,11 @@ fn scope_resource_prn(scope: &GrantScope) -> Prn {
 ///    its org, and would otherwise confer the screen route on its own service account. The mark
 ///    of a platform admin is `GrantRole` AT Root: "may grant roles at platform scope". In the
 ///    starter policy set only `platform_admin` holds it. Every other role is granted below Root,
-///    and Cedar's `resource in ?resource` never puts Root under a lower scope. `tool_policy_reader`
-///    is the only other Root role, and it holds only `ReadCompiledToolPolicies` and
-///    `ReadMcpServers`. A custom Cedar
-///    policy needs `PutPolicy`, which is Root-only.
+///    and Cedar's `resource in ?resource` never puts Root under a lower scope. The other Root
+///    roles are `tool_policy_reader` and `model_credential_resealer`, and neither holds
+///    `GrantRole`. `tool_policy_reader` holds `ReadCompiledToolPolicies`, `ReadMcpServers` and
+///    `ReadModelRoutes`. `model_credential_resealer` holds only `ResealModelCredentials`. A
+///    custom Cedar policy needs `PutPolicy`, which is Root-only.
 ///
 /// A denial is `Forbidden`.
 pub(crate) async fn authorize_grant_of(authorize: &Authorize, actor: &Prn, role_key: &str, scope: &GrantScope) -> Result<(), TenancyError> {

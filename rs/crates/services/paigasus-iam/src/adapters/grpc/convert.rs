@@ -1159,6 +1159,7 @@ mod tests {
         for (err, code, retryable) in [
             (TenancyError::ToolCatalogConflict, Code::AlreadyExists, "false"),
             (TenancyError::ToolPolicyVersionConflict, Code::Aborted, "false"),
+            (TenancyError::ModelCredentialChanged, Code::Aborted, "false"),
             (TenancyError::ToolPolicyRecompilePending, Code::FailedPrecondition, "false"),
             (TenancyError::ToolPolicyHeldNotAcceptable, Code::FailedPrecondition, "false"),
             (TenancyError::ToolPolicyCompilerUnavailable, Code::Unavailable, "unknown"),

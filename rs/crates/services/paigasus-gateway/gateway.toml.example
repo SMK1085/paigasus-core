@@ -262,10 +262,8 @@
 # SMA-986: the HPKE private keys that open the sealed model credentials of IAM. REQUIRED.
 # Each file holds one raw 32-byte X25519 private key (an absolute path). The gateway loads the files
 # at boot and logs the key ids. It never logs the key bytes. During a rotation, list the new key and
-# keep the old key until no sealed credential uses it. IAM cannot seal an old credential again, and
-# the re-seal command of the gateway is a follow-up. Until it exists, keep the old key for an
-# unlimited time, or ask the organization admins to enter each vendor key again
-# (ReplaceModelCredentialSecret). See docs/ops/RUNBOOK-model-credentials.md section 5.
+# keep the old key. Remove the old key only after `model-credentials reseal --dry-run` exits with 0
+# and no IAM pod has the old public key. See docs/ops/RUNBOOK-model-credentials.md section 5.
 # [model_credentials]
 # private_key_files = ["/run/secrets/model-key-1"]   # env GATEWAY_MODEL_CREDENTIALS__PRIVATE_KEY_FILES='["/a","/b"]'
 #
