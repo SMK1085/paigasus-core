@@ -21,7 +21,7 @@ use super::{PgOrganizationRepository, PgProjectRepository, PgTeamRepository};
 use crate::adapters::authz::Generations;
 use async_trait::async_trait;
 use paigasus_iam_core::authz::model::{ContextValue, EntitySlice, ROOT_ENTITY, SliceEntity, root_prn};
-use paigasus_iam_core::{AuthzError, EntitySliceLoader, NodeStatus, OrganizationId, OrganizationRepository, ProjectRepository, RepositoryError, TeamRepository, TenancyNodeRef};
+use paigasus_iam_core::{AgentId, AuthzError, EntitySliceLoader, NodeStatus, OrganizationId, OrganizationRepository, ProjectRepository, RepositoryError, TeamRepository, TenancyNodeRef};
 use paigasus_kernel::{Prn, to_cedar_uid};
 use sea_orm::{DatabaseConnection, EntityTrait};
 use std::collections::BTreeMap;
@@ -122,6 +122,34 @@ impl PgEntitySliceLoader {
         }
     }
 
+    /// The chain of an agent (SMA-1073): the agent and its organization. IAM stores no agent, so it
+    /// cannot tell if the agent exists. The caller (the gateway) reads the agent from the agent host.
+    /// IAM does store the organization, and it takes the status of the agent from it.
+    ///
+    /// The organization comes from the PRN of the caller. This is safe here, and is not the
+    /// forged-org-slot defect of the `Team` branch: the Cedar id of an agent holds the organization
+    /// (`paigasus_kernel::to_cedar_uid`). A PRN with a different organization names a different
+    /// agent, and a grant at the real agent does not match it.
+    async fn load_agent(&self, agent: &AgentId, root_uid: &(String, String)) -> Result<Vec<SliceEntity>, AuthzError> {
+        let org_id = OrganizationId::from_uuid(agent.org_uuid());
+        let org_repo = PgOrganizationRepository::new(self.db.clone(), self.gens.clone());
+        let org_view = org_repo.find(org_id.uuid()).await.map_err(backend)?.ok_or_else(|| missing("organization", org_id.uuid()))?;
+
+        let org_uid = uid_pair(org_id.prn());
+        Ok(vec![
+            SliceEntity {
+                uid: uid_pair(agent.prn()),
+                parents: vec![org_uid.clone()],
+                attrs: status_attrs(org_view.effective_status),
+            },
+            SliceEntity {
+                uid: org_uid,
+                parents: vec![root_uid.clone()],
+                attrs: status_attrs(org_view.effective_status),
+            },
+        ])
+    }
+
     /// The principal entity: `kind`/`status` are both read from the `principal` table (one
     /// cheap PK lookup) — `kind` distinguishes a `User` from a `ServiceAccount` principal
     /// (SMA-445 D1: both resolve as a Cedar `Pgs::Iam::Principal`, just with a different
@@ -159,7 +187,12 @@ impl EntitySliceLoader for PgEntitySliceLoader {
 
         // The Root scope itself has no tenancy node to load — the slice is just Root +
         // the principal.
-        if *resource != root_prn() {
+        if AgentId::is_agent_prn(resource) {
+            // An agent PRN with a region or with no organization names no agent. The answer is a
+            // denial, not an internal error.
+            let agent = AgentId::from_prn(resource.clone()).map_err(|e| AuthzError::ResourceNotFound(e.to_string()))?;
+            entities.extend(self.load_agent(&agent, &root_uid).await?);
+        } else if *resource != root_prn() {
             let node = TenancyNodeRef::from_prn(resource.clone()).map_err(|e| AuthzError::Backend(Box::new(e)))?;
             entities.extend(self.load_chain(node, &root_uid).await?);
         }

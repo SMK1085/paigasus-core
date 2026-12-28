@@ -6,7 +6,7 @@
 
 use super::action::Action;
 use crate::principal::PrincipalKind;
-use crate::tenancy::TenancyNodeRef;
+use crate::tenancy::{AgentId, TenancyNodeRef};
 use crate::value::PrincipalId;
 use chrono::{DateTime, Utc};
 use paigasus_kernel::Prn;
@@ -85,21 +85,27 @@ pub struct AccessRequest {
 }
 
 /// The kind of node a [`GrantScope`] or [`Role`] targets. `Root` is the synthetic
-/// platform-wide scope (D4); the rest mirror [`TenancyNodeRef`]'s variants.
+/// platform-wide scope (D4); `Agent` is one agent of the agent host (SMA-1073); the rest mirror
+/// [`TenancyNodeRef`]'s variants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NodeKind {
     Root,
     Organization,
     Team,
     Project,
+    Agent,
 }
 
-/// Where a [`RoleGrant`] applies: the synthetic platform [`Root`](GrantScope::Root), or a
-/// concrete tenancy node.
+/// Where a [`RoleGrant`] applies: the synthetic platform [`Root`](GrantScope::Root), a concrete
+/// tenancy node, or one agent.
+///
+/// `Agent` is a variant of its own and not a [`TenancyNodeRef`], because IAM stores no agent
+/// (SMA-1073). Only the organization in its PRN is a node of IAM.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GrantScope {
     Root,
     Node(TenancyNodeRef),
+    Agent(AgentId),
 }
 
 impl GrantScope {
@@ -111,6 +117,20 @@ impl GrantScope {
         match self {
             GrantScope::Root => root_prn().canonical(),
             GrantScope::Node(node) => node.canonical(),
+            GrantScope::Agent(id) => id.canonical(),
+        }
+    }
+
+    /// The scope as an authorization resource: [`root_prn`], the PRN of the node, or the PRN of the
+    /// agent.
+    #[must_use]
+    pub fn prn(&self) -> Prn {
+        match self {
+            GrantScope::Root => root_prn(),
+            GrantScope::Node(TenancyNodeRef::Organization(id)) => id.prn().clone(),
+            GrantScope::Node(TenancyNodeRef::Team(id)) => id.prn().clone(),
+            GrantScope::Node(TenancyNodeRef::Project(id)) => id.prn().clone(),
+            GrantScope::Agent(id) => id.prn().clone(),
         }
     }
 
@@ -122,6 +142,7 @@ impl GrantScope {
             GrantScope::Node(TenancyNodeRef::Organization(_)) => NodeKind::Organization,
             GrantScope::Node(TenancyNodeRef::Team(_)) => NodeKind::Team,
             GrantScope::Node(TenancyNodeRef::Project(_)) => NodeKind::Project,
+            GrantScope::Agent(_) => NodeKind::Agent,
         }
     }
 }

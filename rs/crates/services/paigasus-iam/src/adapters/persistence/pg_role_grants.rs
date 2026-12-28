@@ -35,7 +35,7 @@ use super::uow::{SeaOrmTransaction, recover_txn};
 use crate::adapters::authz::Generations;
 use async_trait::async_trait;
 use paigasus_iam_core::authz::roles::is_admin_role_at;
-use paigasus_iam_core::{AuthzError, GrantScope, LastAdminGuard, PrincipalId, RepositoryError, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantStore, TenancyNodeRef, Transaction};
+use paigasus_iam_core::{AgentId, AuthzError, GrantScope, LastAdminGuard, PrincipalId, RepositoryError, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantStore, TenancyNodeRef, Transaction};
 use paigasus_kernel::Prn;
 use sea_orm::{ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, DbErr, EntityTrait, FromQueryResult, QueryFilter, QuerySelect, Set, SqlErr, Statement, TransactionTrait};
 use uuid::Uuid;
@@ -118,14 +118,16 @@ fn backend_err(msg: impl std::fmt::Display) -> AuthzError {
 
 /// Splits a [`GrantScope`] into the row's `scope_kind` string and its (at most one non-null)
 /// `scope_org_id`/`scope_team_id`/`scope_project_id` columns — the inverse of
-/// [`model_to_grant`]'s scope reconstruction. `GrantScope::Root` maps to all three NULL
-/// (`ck_role_grant_scope`'s `root` arm).
+/// [`model_to_grant`]'s scope reconstruction. `GrantScope::Root` and `GrantScope::Agent` map to
+/// all three NULL (the `root` and `agent` arms of `ck_role_grant_scope`). An agent has no row in IAM,
+/// and its organization must not be in `scope_org_id` (see m0027).
 fn scope_columns(scope: &GrantScope) -> (&'static str, Option<Uuid>, Option<Uuid>, Option<Uuid>) {
     match scope {
         GrantScope::Root => ("root", None, None, None),
         GrantScope::Node(TenancyNodeRef::Organization(id)) => ("organization", Some(id.uuid()), None, None),
         GrantScope::Node(TenancyNodeRef::Team(id)) => ("team", None, Some(id.uuid()), None),
         GrantScope::Node(TenancyNodeRef::Project(id)) => ("project", None, None, Some(id.uuid())),
+        GrantScope::Agent(_) => ("agent", None, None, None),
     }
 }
 
@@ -150,6 +152,7 @@ fn grant_to_model(g: &RoleGrant) -> role_grant::ActiveModel {
 
 /// Reconstructs the domain `RoleGrant` from a stored row: `scope_kind = 'root'` rebuilds
 /// [`GrantScope::Root`] directly (there is no tenancy row for the synthetic Root sentinel);
+/// `scope_kind = 'agent'` parses `scope_node_prn` as an [`AgentId`] (SMA-1073);
 /// otherwise `scope_node_prn` — the node's own canonical PRN, already carrying its org
 /// context — round-trips through `Prn::parse` + `TenancyNodeRef::from_prn`, so the
 /// `scope_*_id` FK columns (query/index-only) are never needed for this reconstruction.
@@ -158,12 +161,11 @@ fn grant_to_model(g: &RoleGrant) -> role_grant::ActiveModel {
 /// rather than joining back to the `principal` table (mirrors
 /// `application/memberships.rs`'s/`authenticate_token.rs`'s precedent).
 fn model_to_grant(m: role_grant::Model) -> Result<RoleGrant, AuthzError> {
-    let scope = if m.scope_kind == "root" {
-        GrantScope::Root
-    } else {
-        let prn = Prn::parse(&m.scope_node_prn).map_err(backend_err)?;
-        let node = TenancyNodeRef::from_prn(prn).map_err(backend_err)?;
-        GrantScope::Node(node)
+    let prn = || Prn::parse(&m.scope_node_prn).map_err(backend_err);
+    let scope = match m.scope_kind.as_str() {
+        "root" => GrantScope::Root,
+        "agent" => GrantScope::Agent(AgentId::from_prn(prn()?).map_err(backend_err)?),
+        _ => GrantScope::Node(TenancyNodeRef::from_prn(prn()?).map_err(backend_err)?),
     };
     let principal_prn = Prn::build("iam", "", None, "principal", m.principal_id).map_err(backend_err)?;
     Ok(RoleGrant {
@@ -334,7 +336,7 @@ impl FindSql {
 }
 
 /// `RoleGrantQuery::find`'s statement (SMA-676, SMA-699). One predicate per set filter, in a
-/// fixed order: principal, scope, role, kind. D5: a node scope matches its stored canonical PRN
+/// fixed order: principal, scope, role, kind. D5: a node or an agent scope matches its stored canonical PRN
 /// exactly (`ix_role_grant_scope_node_prn_principal_id`, m0012, serves it); the Root sentinel
 /// matches `scope_kind = 'root'` and binds nothing (spec E3: no stored-PRN invariant for Root).
 ///
@@ -350,7 +352,7 @@ pub fn find_statement(f: &RoleGrantFilter, limit: u64, offset: u64) -> Statement
     match f.scope() {
         None => {}
         Some(GrantScope::Root) => q.literal("g.scope_kind = 'root'"),
-        Some(scope @ GrantScope::Node(_)) => q.bind("g.scope_node_prn", "text", scope.canonical_prn().into()),
+        Some(scope @ (GrantScope::Node(_) | GrantScope::Agent(_))) => q.bind("g.scope_node_prn", "text", scope.canonical_prn().into()),
     }
     if let Some(role_key) = f.role_key() {
         q.bind("g.role_key", "text", role_key.to_owned().into());
