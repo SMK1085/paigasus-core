@@ -9,11 +9,16 @@ import { cn } from '@paigasus/ui';
 import { useZone } from '../zone/context';
 import { isAtOrUnder, pathOf } from '../zone/resolve';
 import { ZoneLink } from '../zone/zone-link';
+import { SELECT_ORG_NOTE, withOrganization } from './org-entries';
 import { navRows, type NavEntry, type NavRow } from './rows';
 
 export type { NavEntry };
 
-export type PrimaryNavProps = { readonly entries: readonly NavEntry[] };
+export type PrimaryNavProps = {
+  readonly entries: readonly NavEntry[];
+  /** The selected organization (SMA-1094). It completes the entries that have an `orgSuffix`. */
+  readonly orgId?: string | null;
+};
 
 /**
  * Of the link rows whose path matches the pathname, the one with the longest path (§ 7.4). The
@@ -49,26 +54,30 @@ function sectionsOf(rows: readonly NavRow[]): Section[] {
  * The primary navigation of the CURRENT console, as a left sidebar (SMA-783). The entry rules are
  * navRows()'s (./rows), with rule 2a on: an entry for another configured zone throws, because
  * another console is reached through the console switcher, never through this list.
- * Returns null when no entry remains: no empty nav landmark, and so no empty sidebar column.
+ * Returns null when no entry and no note remains: no empty nav landmark, and so no empty sidebar
+ * column. An organization entry with no organization leaves a note under its group (SMA-1094).
  *
  * useSession() is called unconditionally (rules of hooks). PrimaryNav is rendered only inside
  * AppShell, which is always under a SessionProvider.
  */
-export function PrimaryNav({ entries }: PrimaryNavProps): ReactElement | null {
+export function PrimaryNav({ entries, orgId }: PrimaryNavProps): ReactElement | null {
   const session = useSession();
   const { zone: currentZone, zones } = useZone();
   const pathname = usePathname();
   const baseId = useId();
 
-  const rows = navRows('PrimaryNav', entries, zones, session, currentZone);
-  if (rows.length === 0) return null;
+  const organization = withOrganization(entries, orgId);
+  const rows = navRows('PrimaryNav', organization.entries, zones, session, currentZone);
+  if (rows.length === 0 && organization.noteGroups.length === 0) return null;
 
   const active = activeEntry(rows, pathname);
+  const sections = sectionsOf(rows);
+  const noteOnly = organization.noteGroups.filter((group) => sections.every((section) => section.label !== group));
 
   return (
     <nav aria-label="Primary" className="w-56 shrink-0 border-r border-border p-2">
       <div className="flex flex-col gap-4">
-        {sectionsOf(rows).map((section, sectionIndex) => {
+        {sections.map((section, sectionIndex) => {
           const headingId = `${baseId}-group-${String(sectionIndex)}`;
           return (
             <div key={section.label ?? `untitled-${String(sectionIndex)}`} className="flex flex-col gap-1">
@@ -102,6 +111,8 @@ export function PrimaryNav({ entries }: PrimaryNavProps): ReactElement | null {
                     <li key={key}>
                       <ZoneLink
                         href={row.entry.href}
+                        // An organization link changes with the selection; do not render each target early.
+                        {...(row.entry.orgSuffix !== undefined ? { prefetch: false } : {})}
                         aria-current={current ? 'page' : undefined}
                         className={cn('flex rounded-pgs px-2 py-1.5 text-sm text-muted-foreground hover:bg-muted hover:text-foreground', current && 'bg-muted font-medium text-foreground')}
                       >
@@ -114,6 +125,12 @@ export function PrimaryNav({ entries }: PrimaryNavProps): ReactElement | null {
             </div>
           );
         })}
+        {noteOnly.map((group, noteIndex) => (
+          <div key={group ?? `untitled-note-${String(noteIndex)}`} className="flex flex-col gap-1">
+            {group === undefined ? null : <span className="px-2 text-xs font-medium text-muted-foreground">{group}</span>}
+            <p className="px-2 text-xs text-muted-foreground">{SELECT_ORG_NOTE}</p>
+          </div>
+        ))}
       </div>
     </nav>
   );

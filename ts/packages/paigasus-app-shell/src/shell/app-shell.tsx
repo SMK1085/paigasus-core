@@ -4,6 +4,7 @@
 import { useEffect, useId, useRef, type ReactElement, type ReactNode } from 'react';
 import { useSession } from '@paigasus/auth/client';
 import { cn } from '@paigasus/ui';
+import { withOrganization } from '../nav/org-entries';
 import { PrimaryNav, type NavEntry } from '../nav/primary-nav';
 import { navRows } from '../nav/rows';
 import { useZone } from '../zone/context';
@@ -42,6 +43,8 @@ export type AppShellProps = {
   readonly consoles?: readonly NavEntry[];
   /** One Switcher per level (org, team). */
   readonly switchers?: readonly SwitcherProps[];
+  /** The selected organization, for the `nav` entries that have an `orgSuffix` (SMA-1094). */
+  readonly orgId?: string | null;
   readonly children: ReactNode;
 };
 
@@ -71,7 +74,7 @@ function PanelLeftGlyph(): ReactElement {
   );
 }
 
-export function AppShell({ brand, nav, consoles, switchers, children }: AppShellProps): ReactElement {
+export function AppShell({ brand, nav, consoles, switchers, orgId, children }: AppShellProps): ReactElement {
   const session = useSession();
   const { zone, zones, basePath } = useZone();
   const sidebar = useSidebar();
@@ -81,7 +84,8 @@ export function AppShell({ brand, nav, consoles, switchers, children }: AppShell
   const mainRef = useRef<HTMLElement>(null);
   useMainScroll(mainRef, basePath);
   // The toggle exists only when the sidebar would show something (PrimaryNav's own rules).
-  const hasNav = navRows('PrimaryNav', nav, zones, session, zone).length > 0;
+  const organization = withOrganization(nav, orgId);
+  const hasNav = navRows('PrimaryNav', organization.entries, zones, session, zone).length > 0 || organization.noteGroups.length > 0;
 
   // Narrow screens only, where the open sidebar covers main: Escape inside it closes it and returns
   // focus to the toggle, and following one of its links closes it so the page is visible. Native
@@ -153,7 +157,7 @@ export function AppShell({ brand, nav, consoles, switchers, children }: AppShell
               'flex-col overflow-y-auto overflow-x-hidden overscroll-y-contain [&>nav]:flex-1',
             )}
           >
-            <PrimaryNav entries={nav} />
+            <PrimaryNav entries={nav} {...(orgId !== undefined ? { orgId } : {})} />
           </div>
           <main ref={mainRef} id={MAIN_ID} tabIndex={-1} className="min-w-0 flex-1 overflow-y-auto overscroll-y-contain outline-none print:h-auto print:overflow-visible">
             {children}
