@@ -25,11 +25,7 @@ export default async function PlaygroundPage({ params }: Props): Promise<ReactEl
   if (head.kind === 'not-found') notFound();
   if (head.kind === 'error') return <PageError error={head.error} />;
   return (
-    <ConsolePage
-      crumbs={[HOME_CRUMB, { label: head.organization.name, href: `${GATEWAY_BASE_PATH}/orgs/${head.orgId}` }, { label: 'Playground' }]}
-      className="gap-6"
-      data-testid="playground-page"
-    >
+    <ConsolePage crumbs={[HOME_CRUMB, { label: head.organization.name, href: `${GATEWAY_BASE_PATH}/orgs/${head.orgId}` }, { label: 'Playground' }]} className="gap-6" data-testid="playground-page">
       <h1 className="text-xl font-semibold">Playground</h1>
       <Playground orgId={head.orgId} notice={composerNotice(gatewayView(gateway))} />
     </ConsolePage>

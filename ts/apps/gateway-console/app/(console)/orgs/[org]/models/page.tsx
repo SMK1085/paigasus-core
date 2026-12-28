@@ -36,10 +36,7 @@ export default async function OrganizationModelsPage({ params }: Props): Promise
   );
   const manage = iamManageHref(getPublicConfig().zones, { kind: 'organization', orgId: head.orgId });
   return (
-    <ConsolePage
-      crumbs={[HOME_CRUMB, { label: head.organization.name, href: nodePath({ kind: 'organization', orgId: head.orgId }) }, { label: 'Models' }]}
-      data-testid="models-page"
-    >
+    <ConsolePage crumbs={[HOME_CRUMB, { label: head.organization.name, href: nodePath({ kind: 'organization', orgId: head.orgId }) }, { label: 'Models' }]} data-testid="models-page">
       <SettingsHeader name={head.organization.name} status={statusColumnLabel(head.organization.lifecycle)} slug={head.organization.slug} manage={manage} />
       <NodeTabs node={{ kind: 'organization', orgId: head.orgId }} current="models" />
       {await modelsBlock({ view, kind: 'organization', scopePrn: head.orgPrn, archived })}

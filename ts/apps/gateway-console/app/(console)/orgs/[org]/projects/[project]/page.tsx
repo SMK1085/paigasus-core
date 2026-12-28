@@ -49,10 +49,7 @@ export default async function ProjectSettingsPage({ params, searchParams }: Prop
   const teamCrumbs = data.team.id === null ? [] : [{ label: data.team.name ?? data.team.id, href: nodePath({ kind: 'team', orgId: data.orgId, teamId: data.team.id }) }];
   const manage = iamManageHref(getPublicConfig().zones, { kind: 'project', orgId: data.orgId, teamId: data.team.id, projectId: data.projectId });
   return (
-    <ConsolePage
-      crumbs={[HOME_CRUMB, { label: data.organizationName ?? data.orgId, href: orgPath }, ...teamCrumbs, { label: data.project.name }]}
-      data-testid="project-settings"
-    >
+    <ConsolePage crumbs={[HOME_CRUMB, { label: data.organizationName ?? data.orgId, href: orgPath }, ...teamCrumbs, { label: data.project.name }]} data-testid="project-settings">
       <SettingsHeader
         name={data.project.name}
         status={statusColumnLabel(data.project.lifecycle)}

@@ -33,14 +33,7 @@ export default async function TeamPage({ params }: Props): Promise<ReactElement>
 
   const manage = iamManageHref(getPublicConfig().zones, { kind: 'team', orgId: head.orgId, teamId: head.teamId });
   return (
-    <ConsolePage
-      crumbs={[
-        HOME_CRUMB,
-        { label: head.organizationName ?? head.orgId, href: nodePath({ kind: 'organization', orgId: head.orgId }) },
-        { label: head.team.name },
-      ]}
-      data-testid="team-page"
-    >
+    <ConsolePage crumbs={[HOME_CRUMB, { label: head.organizationName ?? head.orgId, href: nodePath({ kind: 'organization', orgId: head.orgId }) }, { label: head.team.name }]} data-testid="team-page">
       <SettingsHeader name={head.team.name} status={statusColumnLabel(head.team.lifecycle)} slug={head.team.slug} manage={manage} />
       <NodeTabs node={{ kind: 'team', orgId: head.orgId, teamId: head.teamId }} current="overview" />
       <section aria-labelledby="projects-heading" data-testid="projects" className="flex flex-col gap-3">
