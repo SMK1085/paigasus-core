@@ -30,7 +30,7 @@ steps in this order. Each step shows the HTTP route and the gRPC method.
 4. **Grant the reader role at Root.** `POST /v1/authz/role-grants` (`GrantRole`). The body is
    `{"principal_prn": "<the service account PRN>", "role_key": "tool_policy_reader",
    "scope_prn": "prn:pgs:iam:::root/00000000-0000-0000-0000-000000000000"}`.
-   The role holds one action: `ReadCompiledToolPolicies`.
+   The role holds three actions: `ReadCompiledToolPolicies`, `ReadMcpServers` and `ReadModelRoutes`.
 5. **Mount the key and configure the gateway.** Write the token to a file with mode `0400`. Mount
    the file into the gateway. Set `iam.service_credential_file` to the path of the file. Set
    `tool_policy.source = { kind = "iam" }`. See section 2.
