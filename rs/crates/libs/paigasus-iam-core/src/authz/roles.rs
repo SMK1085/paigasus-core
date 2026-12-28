@@ -99,7 +99,9 @@ pub const FORBID_ARCHIVED_WRITES_ID: &str = "forbid-archived-writes";
 /// `15`: BYOK added ManageModels, ReadModels, ManageModelGrants and ReadModelRoutes.
 ///
 /// `16`: `org_member` holds `ReadModels`, so a normal member can see the models of the organization.
-pub const STARTER_POLICY_REVISION: u32 = 16;
+///
+/// `17`: SMA-994 added `ResealModelCredentials` (a non-restore write) and the `model_credential_resealer` role.
+pub const STARTER_POLICY_REVISION: u32 = 17;
 
 /// Every `policy_id` [`starter_policies`] produces, in the order it produces them. A `const`
 /// so the reserved-namespace check in `PolicyStore::put_in` is a slice scan rather than nine
@@ -120,6 +122,7 @@ pub const STARTER_POLICY_IDS: &[&str] = &[
     "agent_admin",
     "agent_host",
     "mcp_user",
+    "model_credential_resealer",
 ];
 
 /// Whether `id` is one of the code-owned starter policy ids. The public `PutPolicy` API
@@ -132,7 +135,7 @@ pub fn is_starter_policy_id(id: &str) -> bool {
 
 /// The pinned content hash guarding [`STARTER_POLICY_REVISION`] — see the test that reads it.
 #[cfg(test)]
-const EXPECTED_STARTER_CONTENT_HASH: &str = "d945dcbca88660536e36327b6dfbd99e7893cc76fcf887677cec9f738b3c6d63";
+const EXPECTED_STARTER_CONTENT_HASH: &str = "59cd8d48f46620e7823f7d7b19de574103fe62092334de144551171203ad9664";
 
 /// `platform_admin`'s role key — also its template's `policy_id` (see module docs).
 const PLATFORM_ADMIN_KEY: &str = "platform_admin";
@@ -285,6 +288,11 @@ const GATEWAY_USER_ACTIONS: &[Action] = &[Action::InvokeModel, Action::ReadModel
 /// `gateway_user` never gains the right to call MCP tools).
 const MCP_USER_ACTIONS: &[Action] = &[Action::InvokeMcpTool];
 
+/// `model_credential_resealer`: only [ResealModelCredentials], at Root, for the operator's reseal
+/// command (SMA-994). A holder can replace a vendor key, so no other listed role has the action,
+/// and the gateway role `tool_policy_reader` must never have it.
+const MODEL_CREDENTIAL_RESEALER_ACTIONS: &[Action] = &[Action::ResealModelCredentials];
+
 /// `tool_policy_reader`: [ReadCompiledToolPolicies] and [ReadMcpServers], at Root, for the
 /// gateway's service identity (SMA-775). Of the Root roles, only this one and `platform_admin`
 /// hold [ReadCompiledToolPolicies]. [ReadMcpServers] lets `GetCompiledToolPolicies` fill the MCP
@@ -427,6 +435,13 @@ pub fn system_roles() -> Vec<Role> {
             description: "Call MCP tools through the gateway within a scope subtree (org/team/project).".to_string(),
             system: true,
         },
+        Role {
+            key: "model_credential_resealer".to_string(),
+            template_id: "model_credential_resealer".to_string(),
+            scope_kinds: vec![NodeKind::Root],
+            description: "Seal the stored model credentials to a new gateway key (the operator's reseal command).".to_string(),
+            system: true,
+        },
     ]
 }
 
@@ -501,6 +516,7 @@ fn template_source(key: &str) -> String {
         "agent_admin" => AGENT_ADMIN_ACTIONS,
         "agent_host" => AGENT_HOST_ACTIONS,
         "mcp_user" => MCP_USER_ACTIONS,
+        "model_credential_resealer" => MODEL_CREDENTIAL_RESEALER_ACTIONS,
         other => panic!("template_source: unknown system role key {other:?}"),
     };
     format!("permit(principal == ?principal, action in [{}], resource in ?resource);", action_refs(actions))
@@ -1441,6 +1457,41 @@ mod tests {
                 resource: uni.team_o.prn().clone(),
                 expect: Effect::Allow,
             },
+            Case {
+                name: "model_credential_resealer at Root allows ResealModelCredentials at Root (SMA-994)",
+                grants: vec![grant(190, &uni.principal, "model_credential_resealer", GrantScope::Root)],
+                action: Action::ResealModelCredentials,
+                resource: root_prn(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "platform_admin at Root allows ResealModelCredentials at Root (SMA-994)",
+                grants: vec![grant(191, &uni.principal, "platform_admin", GrantScope::Root)],
+                action: Action::ResealModelCredentials,
+                resource: root_prn(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "tool_policy_reader at Root denies ResealModelCredentials at Root (SMA-994)",
+                grants: vec![grant(192, &uni.principal, "tool_policy_reader", GrantScope::Root)],
+                action: Action::ResealModelCredentials,
+                resource: root_prn(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "org_admin of an organization denies ResealModelCredentials at Root (SMA-994)",
+                grants: vec![grant(193, &uni.principal, "org_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ResealModelCredentials,
+                resource: root_prn(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "model_credential_resealer at Root denies ReadModelRoutes on an org (SMA-994)",
+                grants: vec![grant(194, &uni.principal, "model_credential_resealer", GrantScope::Root)],
+                action: Action::ReadModelRoutes,
+                resource: uni.org_o.prn().clone(),
+                expect: Effect::Deny,
+            },
         ];
 
         for case in cases {
@@ -1748,6 +1799,25 @@ mod tests {
         assert!(template_source("tool_policy_reader").contains(r#"Pgs::Iam::Action::"ReadMcpServers""#));
         assert!(!AGENT_HOST_ACTIONS.contains(&Action::ReadMcpServers));
         assert!(!template_source("agent_host").contains("ReadMcpServers"));
+    }
+
+    /// SMA-994: a holder can replace a vendor key. So the action is on this Root-only role and on
+    /// no other listed role. `platform_admin` has it through its every-action template.
+    #[test]
+    fn model_credential_resealer_is_root_only_and_holds_one_action() {
+        assert_eq!(role("model_credential_resealer").unwrap().scope_kinds, vec![NodeKind::Root]);
+        assert_eq!(MODEL_CREDENTIAL_RESEALER_ACTIONS, &[Action::ResealModelCredentials]);
+        for r in system_roles() {
+            if r.key == PLATFORM_ADMIN_KEY || r.key == "model_credential_resealer" {
+                continue;
+            }
+            assert!(
+                !template_source(&r.key).contains(r#"Pgs::Iam::Action::"ResealModelCredentials""#),
+                "{} must not hold the reseal action",
+                r.key
+            );
+        }
+        assert!(forbid_archived_writes_source().contains(r#"Pgs::Iam::Action::"ResealModelCredentials""#));
     }
 
     /// SMA-787: `agent_event_writer` is an Organization-only role. A team grant must not exist.
