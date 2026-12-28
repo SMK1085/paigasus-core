@@ -38,6 +38,27 @@ pub enum SseItem {
     Record(Record),
     /// A record passed `max_record_bytes`. Its bytes were discarded (P-3).
     Oversized,
+    /// A comment line. Only a splitter from [`SseSplitter::with_comments`] gives it (SMA-1040).
+    Comment(Comment),
+}
+
+/// One comment line, with the `:` and without the line end.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Comment(Vec<u8>);
+
+impl Comment {
+    /// The comment as a frame of its own. The line cannot hold a CR or LF: the splitter ended it there.
+    #[must_use]
+    pub fn frame(&self) -> Bytes {
+        Bytes::from([&self.0[..], b"\n\n"].concat())
+    }
+}
+
+/// The text is raw upstream content, so only its length is printed (SMA-760).
+impl std::fmt::Debug for Comment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Comment").field("len", &self.0.len()).finish_non_exhaustive()
+    }
 }
 
 const BOM: &[u8] = b"\xEF\xBB\xBF";
@@ -66,6 +87,7 @@ pub struct SseSplitter {
     has_data: bool,
     event: Option<String>,
     skipping: bool,
+    comments: bool,
 }
 
 impl SseSplitter {
@@ -82,6 +104,17 @@ impl SseSplitter {
             has_data: false,
             event: None,
             skipping: false,
+            comments: false,
+        }
+    }
+
+    /// A splitter that also gives each comment line, at its place before the record that it is in
+    /// (SMA-1040). A comment counts toward the record size, as with [`new`](Self::new).
+    #[must_use]
+    pub fn with_comments(max_record_bytes: usize) -> Self {
+        SseSplitter {
+            comments: true,
+            ..Self::new(max_record_bytes)
         }
     }
 
@@ -189,16 +222,20 @@ impl SseSplitter {
             return;
         }
         if !self.skipping {
-            self.field();
+            self.field(out);
         }
         self.line.clear();
     }
 
     /// Handles the completed line in `self.line`.
-    fn field(&mut self) {
+    fn field(&mut self, out: &mut Vec<SseItem>) {
         let line = &self.line[..];
         if line.first() == Some(&b':') {
-            return; // a comment (dropped, D3)
+            // A comment: dropped (D3), except for a caller that asked for it.
+            if self.comments {
+                out.push(SseItem::Comment(Comment(line.to_vec())));
+            }
+            return;
         }
         let (name, value) = match memchr::memchr(b':', line) {
             Some(i) => {
@@ -461,6 +498,7 @@ mod tests {
             .map(|i| match i {
                 SseItem::Record(r) => (r.event, String::from_utf8(r.data).unwrap()),
                 SseItem::Oversized => (None, "<oversized>".to_owned()),
+                SseItem::Comment(_) => unreachable!("only with_comments gives a comment"),
             })
             .collect()
     }
@@ -545,6 +583,22 @@ mod tests {
     fn frame_writes_one_data_line_per_payload_line() {
         assert_eq!(&frame(None, b"{}")[..], b"data: {}\n\n");
         assert_eq!(&frame(Some("ping"), b"a\nb")[..], b"event: ping\ndata: a\ndata: b\n\n");
+    }
+
+    #[test]
+    fn comments_are_items_only_for_a_caller_that_asks() {
+        let input = b":\r\ndata: a\r\n: x\r\n\r\n:tail";
+        let mut s = SseSplitter::with_comments(100);
+        let mut items = s.push(input);
+        items.extend(s.finish());
+        let comment = |c: &[u8]| SseItem::Comment(Comment(c.to_vec()));
+        let record = SseItem::Record(Record { event: None, data: b"a".to_vec() });
+        assert_eq!(items, vec![comment(b":"), comment(b": x"), record.clone(), comment(b":tail")]);
+        assert!(!format!("{items:?}").contains("tail"));
+        let mut s = SseSplitter::new(100);
+        let mut items = s.push(input);
+        items.extend(s.finish());
+        assert_eq!(items, vec![record]);
     }
 
     #[test]

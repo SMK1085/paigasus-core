@@ -928,10 +928,8 @@ The fields of the body:
   client library that sends `forwardedProps` by default. The answer has a header
   `paigasus-agent-dropped-fields` with the names of the dropped top-level keys, and the gateway
   writes a log line. From SMA-1044 on, the call record (11.3) holds the names too.
-- **The field list is not in this document.** The spec does not list the roles of AG-UI 1.0, or
-  the fields of a message, a content part, a tool call and a tool. The first step of SMA-1040 is a
-  table of these fields from the 1.0 schema, added to this section and reviewed, before code. A field
-  that the table does not have is lost with no error, so the table is a part of the contract.
+- **The field list is the table "The field table (SMA-1040)" at the end of the rules for the body.**
+  A field that the table does not have is lost with no error, so the table is a part of the contract.
 - **The cost for a developer.** A client cannot send `forwardedProps` to the agent until that issue, and
   then only keys that an admin registered. LangGraph commands of the client (`command`) never pass. A
   new field of a later AG-UI version does not pass until a gateway release knows it. A field of a
@@ -972,6 +970,56 @@ The fields of the body:
     approval.
   - Limit: one adapter in one configuration was measured. A different adapter can run a call from
     the history in a different way. The guide must say: a Strands agent needs a session manager.
+
+**The field table (SMA-1040).** The source is the frozen schema of AG-UI 1.0,
+`https://ag-ui.com/spec/1.0/schema.json`, in the official repository
+`ag-ui-protocol/ag-ui`, file `spec/1.0/schema.json` at commit
+`4b5a76cc1a03d491a12935431e4f8883a584e5bb`, SHA-256
+`4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a`. The project does not change a
+frozen version: its own test holds the same digest. The column "Source" names the definition below
+`$defs`. A field with `*` is necessary, and a body without it gives 400. "Opaque" means any JSON
+value: the gateway keeps its text and does not look inside, except for duplicate keys.
+
+| Object | Fields that pass | Source |
+|---|---|---|
+| The body | `threadId`\* (the bound value), `runId`\*, `parentRunId`: text. `messages`\*: list. `tools`, `context`: lists. `state`: opaque. | `RunAgentInput` |
+| The body, not passed | `protocolVersion`, `forwardedProps`: dropped. `resume`: refused. | `RunAgentInput` |
+| Message `user` | `id`\*, `role`\*, `content`\* (text or a list of content parts), `name`, `encryptedValue`, `metadata`, `subagentRunId` | `UserMessage`, `BaseMessage`, `Attributable` |
+| Message `assistant` | `id`\*, `role`\*, `content` (text), `toolCalls` (list), `name`, `encryptedValue`, `metadata`, `subagentRunId` | `AssistantMessage`, `BaseMessage`, `Attributable` |
+| Message `system`, `developer` (only with `allow_system_messages`) | `id`\*, `role`\*, `content`\* (text), `name`, `encryptedValue`, `metadata`, `subagentRunId` | `SystemMessage`, `DeveloperMessage`, `BaseMessage`, `Attributable` |
+| Message `tool` | `id`\*, `role`\*, `content`\* (text or a list of content parts), `toolCallId`\*, `error`, `encryptedValue`, `metadata`, `subagentRunId` | `ToolMessage`, `Attributable` |
+| Message `activity` | `id`\*, `role`\*, `activityType`\*, `content`\* (an opaque object), `metadata`, `subagentRunId` | `ActivityMessage`, `Attributable` |
+| Message `reasoning` | `id`\*, `role`\*, `content`\* (text), `encryptedValue`, `metadata`, `subagentRunId` | `ReasoningMessage`, `Attributable` |
+| Tool call | `id`\*, `type`\* (`function`), `function`\*, `encryptedValue`, `metadata` | `ToolCall` |
+| `function` of a tool call | `name`\*, `arguments`\* (text) | `FunctionCall` |
+| Content part `text` | `type`\*, `text`\*, `id`, `metadata` (opaque) | `TextPart` |
+| Content part `image`, `audio`, `video`, `document` | `type`\*, `source`\*, `id`, `metadata` (opaque) | `ImagePart`, `AudioPart`, `VideoPart`, `DocumentPart` |
+| Source `data` | `type`\*, `value`\*, `mimeType`\* | `DataSource` |
+| Source `url` | `type`\*, `value`\*, `mimeType` | `UrlSource` |
+| Source `file` | `type`\*, `value`\*, `mimeType`, `provider` | `FileSource` |
+| Tool | `name`\*, `description`\*, `parameters` (opaque), `metadata` | `Tool` |
+| Context entry | `description`\*, `value`\* (text) | `Context` |
+
+The roles of AG-UI 1.0 (`Role`) are `developer`, `system`, `assistant`, `user`, `tool`, `activity`
+and `reasoning`. So the default list of the gateway is `user`, `assistant`, `tool`, `activity` and
+`reasoning`.
+
+Rules for the table:
+
+- `metadata` is an object with free keys (`Metadata`), except in a content part, where it can be any
+  value.
+- A known field with a wrong type gives 400. A role, a content part type, a source type or a tool
+  call type that the table does not have gives 400 too. The retired part type `binary` is one of
+  them.
+- An optional field with the value `null` is left out. AG-UI 1.0 does not permit this `null`, and
+  older clients send it.
+- An unknown field of a nested object is dropped with no name in the header. The header and the log
+  line name only the top-level keys.
+- A duplicate key at each depth gives 400. The rule above asks for it at the top level and in each
+  message. A value that passes with its text must not have two readings either.
+- The schema has the top-level field `protocolVersion`, and a 1.0 client must send it. The body
+  table above does not have it, so the gateway drops it. An agent then treats the caller as a client
+  from before 1.0. This is an open point for the owner.
 
 **The events of the answer.**
 
@@ -1030,8 +1078,20 @@ bound = HMAC-SHA256(key, "paigasus-agui-thread-v1" | path | org | principal | ag
   key was equal to it on Strands with a session manager and on LangGraph with SQLite, the two
   variants where it was checked **[Measured]**. No agent checks the
   form of the id.
-- SMA-1040 adds one test vector to this section before it merges. A later change of the encoding
-  loses each thread.
+- **The test vector (SMA-1040).** A later change of the encoding loses each thread. Two
+  implementations, Python and Rust, gave the same values.
+
+  | Part | Value |
+  |---|---|
+  | key | the 32 bytes `00 01 02 ... 1f` |
+  | tag, path | `paigasus-agui-thread-v1`, `interactive` |
+  | org | `0190a000-0000-7000-8000-000000000001` |
+  | principal | `0190a000-0000-7000-8000-000000000002` |
+  | agent id | `0190a000-0000-7000-8000-000000000003` |
+  | `threadId` | `thread-ä-1` (11 bytes of UTF-8, `ä` is `c3 a4`) |
+  | HMAC-SHA256 | `3bf2c2bbbd3fd9d68d6bd7ca6b9b8ea00c9aa63efa39ea83308d08aca0a4319a` |
+  | bound value | `3bf2c2bb-bd3f-89d6-8d6b-d7ca6b9b8ea0` |
+
 - An application that serves many end users with one service account gets no separation between its
   end users from the gateway. Its thread ids must be values that nobody can guess. The guide must
   say it.
