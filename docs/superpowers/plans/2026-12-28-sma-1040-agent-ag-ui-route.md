@@ -16,6 +16,7 @@ The base is `feature/sma-1063-gateway-agent-routes` (#760). Two other branches a
 | `eaba6f57` | #757, IAM agent permissions | `773c2d46`, `c8a1de39` |
 | `3d21a841` | #757, a later state | `af7e1615`, `6c818936` |
 | `56fd1b09` | #756, a later state | `a6a93860` |
+| `fa0bbc15` | #759, a later state | `98d7c442`, `f601c270`, `533cd60e` |
 | `46f97727` | #760, a later state (the base) | `b2549b73`, `997f74b1` |
 | none (the base) | #759 and #760 | `6ffbade9`, `f386e980`, `17a7ad35`, `cb4f0a48`, `6181c31a`, `2c5e0700` |
 
