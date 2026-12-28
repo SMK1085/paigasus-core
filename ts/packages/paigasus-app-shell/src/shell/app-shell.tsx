@@ -4,9 +4,8 @@
 import { useEffect, useId, useRef, type ReactElement, type ReactNode } from 'react';
 import { useSession } from '@paigasus/auth/client';
 import { cn } from '@paigasus/ui';
-import { withOrganization } from '../nav/org-entries';
+import { orgNavRows } from '../nav/org-entries';
 import { PrimaryNav, type NavEntry } from '../nav/primary-nav';
-import { navRows } from '../nav/rows';
 import { useZone } from '../zone/context';
 import { BrandLink, type Brand } from './brand-link';
 import { ConsoleSwitcher } from './console-switcher';
@@ -84,8 +83,8 @@ export function AppShell({ brand, nav, consoles, switchers, orgId, children }: A
   const mainRef = useRef<HTMLElement>(null);
   useMainScroll(mainRef, basePath);
   // The toggle exists only when the sidebar would show something (PrimaryNav's own rules).
-  const organization = withOrganization(nav, orgId);
-  const hasNav = navRows('PrimaryNav', organization.entries, zones, session, zone).length > 0 || organization.noteGroups.length > 0;
+  const { rows, noteGroups } = orgNavRows('PrimaryNav', nav, orgId, zones, session, zone);
+  const hasNav = rows.length > 0 || noteGroups.length > 0;
 
   // Narrow screens only, where the open sidebar covers main: Escape inside it closes it and returns
   // focus to the toggle, and following one of its links closes it so the page is visible. Native

@@ -274,6 +274,21 @@ describe('organization entries (SMA-1094)', () => {
     expect(screen.getByText('Select an organization.')).toBeInTheDocument();
   });
 
+  it('shows no note when every organization entry is absent', () => {
+    const { container } = render(
+      inShell(
+        <PrimaryNav
+          entries={[
+            { ...ORG_HOME, state: ABSENT },
+            { ...ORG_TEAMS, state: ABSENT },
+          ]}
+        />,
+      ),
+    );
+    expect(screen.queryByText('Select an organization.')).not.toBeInTheDocument();
+    expect(container).toBeEmptyDOMElement();
+  });
+
   it('adds no note to a group that already has a row', () => {
     render(inShell(<PrimaryNav entries={[{ ...USERS, group: 'Organization' }, ORG_TEAMS]} />));
     expect(screen.getAllByText('Organization')).toHaveLength(1);

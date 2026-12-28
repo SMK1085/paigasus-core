@@ -9,8 +9,8 @@ import { cn } from '@paigasus/ui';
 import { useZone } from '../zone/context';
 import { isAtOrUnder, pathOf } from '../zone/resolve';
 import { ZoneLink } from '../zone/zone-link';
-import { SELECT_ORG_NOTE, withOrganization } from './org-entries';
-import { navRows, type NavEntry, type NavRow } from './rows';
+import { orgNavRows, SELECT_ORG_NOTE } from './org-entries';
+import type { NavEntry, NavRow } from './rows';
 
 export type { NavEntry };
 
@@ -66,13 +66,12 @@ export function PrimaryNav({ entries, orgId }: PrimaryNavProps): ReactElement | 
   const pathname = usePathname();
   const baseId = useId();
 
-  const organization = withOrganization(entries, orgId);
-  const rows = navRows('PrimaryNav', organization.entries, zones, session, currentZone);
-  if (rows.length === 0 && organization.noteGroups.length === 0) return null;
+  const { rows, noteGroups } = orgNavRows('PrimaryNav', entries, orgId, zones, session, currentZone);
+  if (rows.length === 0 && noteGroups.length === 0) return null;
 
   const active = activeEntry(rows, pathname);
   const sections = sectionsOf(rows);
-  const noteOnly = organization.noteGroups.filter((group) => sections.every((section) => section.label !== group));
+  const noteOnly = noteGroups.filter((group) => sections.every((section) => section.label !== group));
 
   return (
     <nav aria-label="Primary" className="w-56 shrink-0 border-r border-border p-2">
