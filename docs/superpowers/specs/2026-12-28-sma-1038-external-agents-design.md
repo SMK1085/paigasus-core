@@ -509,7 +509,7 @@ Rules:
 
 - `ListAgentRoutes(org)`. It returns the active, enabled external agents of the org: agent PRN,
   label, description, URL, protocol, protocol version, `route_generation`, the entry paths, the
-  switch `allow_system_messages`, and the stored credential result (10.2). A change of that result
+  switch `allow_system_messages`, and the stored credential result (10.1). A change of that result
   does not change `route_generation`. Later issues add the approval settings and the list
   `forwarded_props_keys`. The description is there for the descriptor of 8.1. Later the answer also
   holds the sealed credential and the bound service account. It holds no instructions, no model, no
