@@ -64,7 +64,10 @@ fn refused(sent: &Sent, status: u16, code: &str) {
 fn events(text: &str) -> Vec<Value> {
     let text = text.replace("\r\n", "\n");
     assert!(text.is_empty() || text.ends_with("\n\n"), "{text}");
-    text.split("\n\n").filter_map(|e| e.strip_prefix("data: ")).map(|e| serde_json::from_str(e).unwrap()).collect()
+    text.split("\n\n")
+        .filter_map(|e| e.strip_prefix("data: "))
+        .map(|e| serde_json::from_str(&e.replace("\ndata: ", "\n")).unwrap())
+        .collect()
 }
 
 /// An agent that starts and finishes a run with the ids of its input.
@@ -99,6 +102,7 @@ async fn a_run_goes_to_the_agent_and_its_events_come_back() {
     let gateway = TestGateway::with_agent(Setup::default(), &agent).await;
     let mut body = input("client-thread");
     body["forwardedProps"] = json!({"x": 1});
+    body["protocolVersion"] = json!("1.7");
     let headers = [
         ("content-type", "application/json"),
         ("paigasus-delegation", SECRET),
@@ -130,6 +134,7 @@ async fn a_run_goes_to_the_agent_and_its_events_come_back() {
     assert_ne!(at_agent["threadId"], "client-thread");
     assert_eq!(at_agent["messages"], body["messages"]);
     assert!(at_agent.get("forwardedProps").is_none());
+    assert_eq!(at_agent["protocolVersion"], "1.0");
 
     let asked = gateway.iam.asked();
     assert_eq!(asked.len(), 1);
@@ -317,7 +322,12 @@ async fn an_org_with_no_relation_to_the_caller_does_not_reach_the_route_cache() 
         assert_eq!(sent.body, own_404.body);
     }
     assert_eq!(gateway.host.calls().len(), loads);
-    // A grant at Root, and a right that only a policy of the operator gives.
+    // A role at Root that cannot call an agent is no relation to an org.
+    gateway.iam.caller("reader", Who::Role(43, ROOT, "tool_policy_reader"));
+    let sent = send(&gateway, request("GET", "/agents/bot", "reader", &[("paigasus-org", &Uuid::from_u128(78).to_string())], "")).await;
+    refused(&sent, 404, "agent-not-found");
+    assert_eq!(gateway.host.calls().len(), loads);
+    // The role `platform_admin` at Root, and a right that only a policy of the operator gives.
     gateway.iam.caller("admin", Who::User(41, vec![ROOT.to_owned()]));
     gateway.iam.caller("by-policy", Who::User(42, Vec::new()));
     for (token, id, questions) in [("admin", 41, 1), ("by-policy", 42, 2)] {
@@ -508,6 +518,7 @@ async fn a_body_that_breaks_a_rule_gives_400_and_no_call() {
         (with("resume", json!([{"interruptId": "i", "status": "resolved"}])), "`resume`"),
         (with("messages", open_call), "`call-7`"),
         (with("messages", json!([{"id": "m", "role": "system", "content": "x"}])), "`system`"),
+        (with("protocolVersion", json!("2.0")), "`protocolVersion`"),
         (with("state", json!("x".repeat(3000))), "larger than 2000 bytes"),
     ] {
         let sent = send(&gateway, request("POST", RUN, "key-a", &[("content-type", "application/json")], body)).await;
@@ -765,6 +776,23 @@ async fn an_event_goes_out_when_it_arrives_and_a_client_that_goes_away_stops_the
     assert_eq!(field(run_lines(&text)[0], "outcome"), "client_closed");
 }
 
+/// The agent ends the run and does not close the stream. The client gets the last event and goes away.
+#[tokio::test]
+async fn a_client_that_goes_away_after_the_last_event_does_not_change_the_outcome() {
+    for (kind, want) in [("RUN_FINISHED", "completed"), ("RUN_ERROR", "agent_error"), ("RUN_STARTED", "client_closed")] {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        let (agent, dropped) = holding(Bytes::from(format!("data: {}\n\n", json!({"type": kind, "runId": "r"})))).await;
+        let gateway = TestGateway::with_agent(Setup::default(), &agent).await;
+        let answer = gateway.app.clone().oneshot(request("POST", RUN, "key-a", &[], input("t").to_string())).await.unwrap();
+        let mut body = answer.into_body().into_data_stream();
+        let last = body.next().await.unwrap().unwrap();
+        assert_eq!(events(std::str::from_utf8(&last).unwrap())[0]["type"], kind);
+        drop(body);
+        wait_for(&dropped).await;
+        assert_eq!(field(run_lines(&logs.text())[0], "outcome"), want, "{kind}");
+    }
+}
+
 /// The events of one run and the outcome of its log line.
 async fn finished(agent: &TestAgent, agents: &str) -> (Vec<Value>, String) {
     let (logs, _guard) = paigasus_logging::test_support::capture_logs();
@@ -823,6 +851,107 @@ async fn a_run_that_the_gateway_stops_ends_with_a_run_error() {
     assert_eq!(got[1]["code"], "agent-unavailable");
 }
 
+/// A client that opens a real connection, sends a run and reads nothing.
+async fn silent_client(gateway: &TestGateway) -> tokio::net::TcpStream {
+    use tokio::io::AsyncWriteExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = gateway.app.clone();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let body = input("t").to_string();
+    let head = format!(
+        "POST {RUN} HTTP/1.1\r\nhost: gateway\r\nauthorization: Bearer key-a\r\nconnection: close\r\ncontent-length: {}\r\n\r\n",
+        body.len()
+    );
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    client.write_all((head + &body).as_bytes()).await.unwrap();
+    client
+}
+
+/// An agent that always has data, the flag of its end, and the count of the bytes that it gave.
+async fn flooding() -> (TestAgent, Arc<AtomicBool>, Arc<AtomicUsize>) {
+    let (dropped, sent) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+    let (flag, count) = (Arc::clone(&dropped), Arc::clone(&sent));
+    let agent = TestAgent::start(move |_| {
+        let (guard, count) = (OnDrop(Arc::clone(&flag)), Arc::clone(&count));
+        let event = text_event(&"x".repeat(60_000));
+        sse(Body::from_stream(futures::stream::repeat_with(move || {
+            let _guard = &guard;
+            count.fetch_add(event.len(), Ordering::SeqCst);
+            Ok::<_, Infallible>(event.clone())
+        })))
+    })
+    .await;
+    (agent, dropped, sent)
+}
+
+/// The body of the client is not polled when the client does not read. The limit must hold without it.
+#[tokio::test]
+async fn the_time_limit_holds_for_a_client_that_does_not_read() {
+    use tokio::io::AsyncReadExt;
+    let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+    let (agent, dropped, sent) = flooding().await;
+    let setup = Setup {
+        agents: "sse_max_stream_secs = 1".to_owned(),
+        ..Setup::default()
+    };
+    let gateway = TestGateway::with_agent(setup, &agent).await;
+    let mut client = silent_client(&gateway).await;
+    let started = Instant::now();
+    wait_for(&dropped).await;
+    assert!(started.elapsed() >= Duration::from_millis(800), "{:?}", started.elapsed());
+    assert!(sent.load(Ordering::SeqCst) < 40_000_000, "the memory of a stream has a limit: {sent:?}");
+    let text = logs.text();
+    assert_eq!(field(run_lines(&text)[0], "outcome"), "stream_limit");
+    // The client reads later. It gets the events that the gateway held, and then the reason of the end.
+    let mut answer = String::new();
+    tokio::time::timeout(Duration::from_secs(10), client.read_to_string(&mut answer))
+        .await
+        .expect("the answer ends")
+        .unwrap();
+    assert_eq!(answer.matches("RUN_ERROR").count(), 1);
+    let last = answer.rfind("data: ").unwrap();
+    assert!(answer[last..].contains("agent-stream-limit"), "{}", &answer[last..]);
+}
+
+#[tokio::test]
+async fn a_client_that_does_not_read_and_goes_away_stops_the_agent_before_the_limit() {
+    let (agent, dropped, _) = flooding().await;
+    let gateway = TestGateway::with_agent(Setup::default(), &agent).await;
+    let client = silent_client(&gateway).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!dropped.load(Ordering::SeqCst));
+    drop(client);
+    wait_for(&dropped).await;
+}
+
+/// After the end of the run, the client gets no event: no event of the agent and no error of the gateway.
+#[tokio::test]
+async fn a_finished_run_has_no_event_after_its_end() {
+    const DONE: &str = r#"data: {"type":"RUN_FINISHED","runId":"r"}"#;
+    for (name, stream) in [
+        ("one line", format!("{DONE}\n\n")),
+        ("two data lines", "data: {\"type\":\"RUN_FINISHED\",\ndata: \"runId\":\"r\"}\n\n".to_owned()),
+        (
+            "a late event",
+            format!("{DONE}\n\ndata: {{\"type\":\"TEXT_MESSAGE_CONTENT\",\"messageId\":\"m\",\"delta\":\"late\"}}\n\n"),
+        ),
+        ("a second end", format!("{DONE}\n\ndata: {{\"type\":\"RUN_ERROR\",\"message\":\"x\"}}\n\n")),
+        ("a late event that is not valid", format!("{DONE}\n\ndata: nope\n\n")),
+        ("a late event that is too large", format!("{DONE}\n\ndata: {}\n\n", "y".repeat(3000))),
+    ] {
+        let agent = TestAgent::start(move |_| sse(stream.clone())).await;
+        let (got, outcome) = finished(&agent, "max_event_bytes = 2000").await;
+        assert_eq!(got.iter().map(|e| e["type"].as_str().unwrap()).collect::<Vec<_>>(), ["RUN_FINISHED"], "{name}");
+        assert_eq!(outcome, "completed", "{name}");
+    }
+    // The agent ends the run and does not close the stream.
+    let (open, dropped) = holding(Bytes::from(format!("{DONE}\n\n"))).await;
+    let (got, outcome) = finished(&open, "sse_max_stream_secs = 1").await;
+    assert_eq!((got.len(), outcome.as_str()), (1, "completed"));
+    wait_for(&dropped).await;
+}
+
 #[tokio::test]
 async fn raw_events_and_the_error_text_of_the_agent_do_not_reach_the_client() {
     let agent = TestAgent::start(|_| {
@@ -835,8 +964,13 @@ async fn raw_events_and_the_error_text_of_the_agent_do_not_reach_the_client() {
     })
     .await;
     let (got, outcome) = finished(&agent, "").await;
-    assert_eq!((got.len(), outcome.as_str()), (2, "completed"));
+    // The run failed in the agent. An operator must see it.
+    assert_eq!((got.len(), outcome.as_str()), (2, "agent_error"));
     assert_eq!(got[1]["type"], "RUN_ERROR");
+    // The agent does not close the stream after its error.
+    let (open, _) = holding(Bytes::from(format!("data: {}\n\n", json!({"type": "RUN_ERROR", "message": SECRET})))).await;
+    let (got, outcome) = finished(&open, "sse_max_stream_secs = 1").await;
+    assert_eq!((got.len(), outcome.as_str()), (1, "agent_error"));
 }
 
 // ---- The records of the spike (SMA-1065) --------------------------------------------------------------

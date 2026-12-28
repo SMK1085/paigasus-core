@@ -242,6 +242,15 @@ pub fn build_credential_test(
     Arc::new(CredentialTest::new(iam, source, secrets, probe, TestLimits::default()))
 }
 
+/// The log filter for `log_level`. The HTTP and TLS crates write the address or the name of a target at
+/// `debug`, for example of an external agent, and the gateway never logs these. So they stay at `info`, unless
+/// `log_level` names them itself. `RUST_LOG` replaces the complete filter.
+#[must_use]
+pub fn log_filter(log_level: &str) -> String {
+    // The last directive for a target wins.
+    format!("hyper_util=info,reqwest=info,rustls=info,{log_level}")
+}
+
 /// D16: how long shutdown waits for in-flight limit charges.
 pub const CHARGE_DRAIN_BUDGET: Duration = Duration::from_secs(5);
 
@@ -1776,6 +1785,17 @@ mod tool_policy_tests {
 mod tests {
     use super::*;
     use std::future::{pending, ready};
+
+    #[test]
+    fn the_log_filter_hides_the_address_of_a_target() {
+        for (level, shown) in [("debug", false), ("trace", false), ("debug,hyper_util=debug", true)] {
+            let (logs, _guard) = paigasus_logging::test_support::capture_json(&log_filter(level), None);
+            tracing::debug!(target: "hyper_util::client::legacy::connect::http", "connecting to canary-address");
+            tracing::debug!("a line of the gateway");
+            assert_eq!(logs.text().contains("canary-address"), shown, "{level}: {}", logs.text());
+            assert!(logs.text().contains("a line of the gateway"), "{level}");
+        }
+    }
 
     /// I1 (SMA-821): with the production values, the relay's wait for an in-flight KV step after the shutdown
     /// signal fits inside the time that `DecisionLogTasks::drain` gives the relay task. A wait of `kv_timeout`

@@ -122,7 +122,7 @@ fn healthcheck(path: &str) -> std::process::ExitCode {
 async fn serve() -> anyhow::Result<()> {
     let config = GatewayConfig::load()?;
     let warnings = config.validate().map_err(anyhow::Error::msg)?;
-    paigasus_logging::init("paigasus-gateway", &config.log_level);
+    paigasus_logging::init("paigasus-gateway", &runtime::log_filter(&config.log_level));
     for warning in &warnings {
         tracing::warn!("{warning}");
     }
@@ -516,7 +516,7 @@ fn describe_gateway_metrics() {
     );
     describe_counter!(
         names::GATEWAY_AGENT_RUNS_TOTAL,
-        "Calls to external agents that ended, labeled by outcome (completed, client_closed, address, connect, timeout, redirect, credential, status, not_sse, broken, stream_limit, event_refused) (SMA-1040)."
+        "Calls to external agents that ended, labeled by outcome (completed, agent_error, client_closed, address, connect, timeout, redirect, credential, status, not_sse, broken, stream_limit, event_refused) (SMA-1040)."
     );
     describe_histogram!(
         names::GATEWAY_AGENT_RUN_DURATION_SECONDS,

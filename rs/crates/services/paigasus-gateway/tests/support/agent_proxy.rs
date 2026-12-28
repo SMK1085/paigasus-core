@@ -80,8 +80,11 @@ impl Lookup for Names {
 pub enum Who {
     /// A service account with the id, the id of the key, and the scope.
     Key(u128, &'static str, String),
-    /// A user with the id and the scopes of the grants.
+    /// A user with the id and the scopes of the grants. The role is `platform_admin` at Root and
+    /// `agent_user` at each other scope.
     User(u128, Vec<String>),
+    /// A user with one grant: the id, the scope and the role.
+    Role(u128, &'static str, &'static str),
 }
 
 pub fn principal(id: u128) -> String {
@@ -144,21 +147,24 @@ impl Iam for TestIam {
 
     async fn introspect_token(&self, token: &str, dpop: Option<DpopContext>) -> Result<IntrospectResponse, IamError> {
         *self.proof.lock().unwrap() = dpop.map(|d| d.proof);
-        match self.callers.lock().unwrap().get(token) {
-            Some(Who::User(id, grants)) => Ok(IntrospectResponse {
-                principal_prn: principal(*id),
-                status: "active".to_owned(),
-                role_grants: grants
-                    .iter()
-                    .map(|scope| RoleGrantRef {
-                        scope_prn: scope.clone(),
-                        role_key: "agent_user".to_owned(),
-                    })
-                    .collect(),
-                ..Default::default()
-            }),
-            _ => Err(IamError::Rpc(Status::unauthenticated("not a token"))),
-        }
+        let grant = |scope: &str, role: &str| RoleGrantRef {
+            scope_prn: scope.to_owned(),
+            role_key: role.to_owned(),
+        };
+        let (id, role_grants) = match self.callers.lock().unwrap().get(token) {
+            Some(Who::User(id, scopes)) => {
+                let role = |scope: &str| if scope == ROOT { "platform_admin" } else { "agent_user" };
+                (*id, scopes.iter().map(|s| grant(s, role(s))).collect())
+            }
+            Some(Who::Role(id, scope, role)) => (*id, vec![grant(scope, role)]),
+            _ => return Err(IamError::Rpc(Status::unauthenticated("not a token"))),
+        };
+        Ok(IntrospectResponse {
+            principal_prn: principal(id),
+            status: "active".to_owned(),
+            role_grants,
+            ..Default::default()
+        })
     }
 
     async fn is_authorized_self(&self, _: &CallerCredential, _: &str, action: &str, _: &str) -> Result<bool, IamError> {

@@ -19,11 +19,12 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures::{Stream, StreamExt, stream};
 use metrics::{counter, histogram};
-use paigasus_gateway_core::agui::{BoundThreadId, EntryPath as ThreadPath, EventFilter, FilterItem, InputError, InputRules, StreamFailure, ThreadKey, ThreadParts, parse_run_input};
+use paigasus_gateway_core::agui::{BoundThreadId, EntryPath as ThreadPath, EventFilter, FilterItem, InputError, InputRules, RunEnd, StreamFailure, ThreadKey, ThreadParts, parse_run_input};
 use paigasus_iam_core::tenancy::AgentId;
 use paigasus_kernel::Prn;
 use paigasus_observability::names;
 use paigasus_proto::paigasus::common::v1::ErrorReason;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 use uuid::Uuid;
 
@@ -37,8 +38,9 @@ use crate::domain::agent_routes::{AgentProtocol, AgentRoute, EntryPath};
 use crate::domain::{CallerContext, Credential};
 
 /// Each value of the label `outcome`.
-const OUTCOMES: [&str; 12] = [
+const OUTCOMES: [&str; 13] = [
     COMPLETED,
+    AGENT_ERROR,
     CLIENT_CLOSED,
     "address",
     "connect",
@@ -52,6 +54,8 @@ const OUTCOMES: [&str; 12] = [
     EVENT_REFUSED,
 ];
 const COMPLETED: &str = "completed";
+/// The agent ended the run with `RUN_ERROR`.
+const AGENT_ERROR: &str = "agent_error";
 const CLIENT_CLOSED: &str = "client_closed";
 const BROKEN: &str = "broken";
 const STREAM_LIMIT: &str = "stream_limit";
@@ -70,8 +74,8 @@ pub struct AgentCaller {
     pub context: CallerContext,
     /// The credential of the caller, for the `InvokeAgent` question.
     pub credential: CallerCredential,
-    /// The caller has a membership or a grant in the org or at Root, or a key of the org. A person can also name an org
-    /// that they have no relation to: IAM then refuses, but only after the rate check.
+    /// The caller has a membership or a grant in the org, the role `platform_admin` at Root, or a key of
+    /// the org. A person can also name an org that they have no relation to: IAM then refuses, but only after the rate check.
     pub org_known: bool,
 }
 
@@ -135,16 +139,18 @@ impl AgentProxy {
         if !self.denied.ready() {
             return Err(GatewayError::AgentRegistryUnavailable);
         }
+        // Computed for each request, so that an unknown label does not take longer than a known one.
+        let absent = self.absent_agent(org, label);
         // The cache keeps an entry for each org that it is asked for, and a person can name each UUID in the
         // header. A person with no relation to the org can have a right only through a policy of the operator,
         // which also permits an agent that does not exist. So this question comes before the cache. IAM takes a
         // DPoP proof for one question only, so such a person needs a grant when they use DPoP.
-        if !caller.org_known && !self.ask(caller, org, self.absent_agent(org, label)).await? {
+        if !caller.org_known && !self.ask(caller, org, absent).await? {
             tracing::info!(reason = "org", principal = %caller.context.principal_prn, "agent call refused");
             return Err(GatewayError::AgentNotFound);
         }
         let route = self.routes.route(org, label).await.map_err(|_| GatewayError::AgentRegistryUnavailable)?;
-        let agent = route.as_ref().map_or_else(|| self.absent_agent(org, label), |r| r.agent_id);
+        let agent = route.as_ref().map_or(absent, |r| r.agent_id);
         let allowed = self.ask(caller, org, agent).await?;
         let reason = match &route {
             None => "no_route",
@@ -214,16 +220,15 @@ impl AgentProxy {
         };
         record.status = Some(200);
         let relay = Relay {
-            upstream: Some(upstream),
+            upstream,
             filter: EventFilter::new(self.settings.max_event_bytes, &bound, input.thread_id()),
             ready: VecDeque::new(),
-            last_event: Bytes::new(),
             deadline,
             record,
         };
         Ok(AgentRun {
             dropped_fields,
-            events: relay.into_stream().boxed(),
+            events: relay.spawn().boxed(),
         })
     }
 }
@@ -295,102 +300,132 @@ impl Drop for RunRecord {
     }
 }
 
-/// The relay of one event stream. The client body owns it: a client that goes away drops it, and the drop
-/// of `upstream` closes the connection to the agent.
+/// The relay of one event stream. It runs in a task of its own, because the server polls the body only while
+/// the client reads: a limit in the body would not hold for a client that does not read.
+///
+/// The channel to the body holds one frame, and the relay reads the agent only when all frames of the last
+/// chunk are in the channel. So a slow client slows the agent down, and the memory has a limit. The relay ends
+/// with the stream of the agent, at the deadline, or when the client goes away: the drop of `upstream` closes the
+/// connection to the agent.
 struct Relay {
-    /// `None` after the end of the stream.
-    upstream: Option<AgentStream>,
+    upstream: AgentStream,
     filter: EventFilter,
+    /// The frames that are not in the channel yet.
     ready: VecDeque<Bytes>,
-    /// The last event for the client. A comment is not an event.
-    last_event: Bytes,
     deadline: Instant,
     record: RunRecord,
 }
 
+/// How the stream of the agent ended: the outcome, the error code and the text for the client.
+type Failure = (&'static str, &'static LazyLock<String>, &'static str);
+
 impl Relay {
-    fn into_stream(self) -> impl Stream<Item = Bytes> + Send {
-        stream::unfold(self, |mut relay| async move { relay.next().await.map(|frame| (frame, relay)) })
+    /// Start the task and give the frames for the client.
+    fn spawn(self) -> impl Stream<Item = Bytes> + Send {
+        let (frames, mut body) = mpsc::channel(1);
+        // The rest goes around the channel. So the task never waits for the client after the end.
+        let (rest, last) = oneshot::channel();
+        tokio::spawn(self.run(frames, rest));
+        stream::poll_fn(move |cx| body.poll_recv(cx)).chain(stream::once(last).flat_map(|rest| {
+            // No rest means that the task panicked, because the body is still here.
+            stream::iter(rest.unwrap_or_else(|_| VecDeque::from([run_error(&AGENT_UNAVAILABLE, "The gateway lost the stream.")])))
+        }))
     }
 
-    async fn next(&mut self) -> Option<Bytes> {
-        loop {
-            if let Some(frame) = self.ready.pop_front() {
-                return Some(frame);
+    async fn run(mut self, frames: mpsc::Sender<Bytes>, rest: oneshot::Sender<VecDeque<Bytes>>) {
+        let failure = tokio::select! {
+            failure = self.relay(&frames) => Some(failure),
+            () = frames.closed() => None,
+        };
+        let Self {
+            upstream,
+            filter,
+            mut ready,
+            mut record,
+            ..
+        } = self;
+        drop(upstream);
+        // After the end of the run, a break or a limit changes nothing for the client.
+        // The client got the end of the run when only comments wait. A later close does not change the outcome.
+        let sent = ready.iter().all(|frame| frame.starts_with(b":"));
+        record.outcome = match (filter.run_end(), failure) {
+            (Some(_), None) if !sent => CLIENT_CLOSED,
+            (Some(RunEnd::Finished), _) => COMPLETED,
+            (Some(RunEnd::Error), _) => AGENT_ERROR,
+            (None, None) => CLIENT_CLOSED,
+            (None, Some((outcome, code, text))) => {
+                ready.push_back(run_error(code, text));
+                outcome
             }
-            let upstream = self.upstream.as_mut()?;
-            // `timeout_at` reads the stream first, so an agent that always has data would never reach it.
-            let read = if Instant::now() < self.deadline {
-                tokio::time::timeout_at(self.deadline, upstream.next()).await.ok()
-            } else {
-                None
-            };
-            match read {
-                None => self.fail(STREAM_LIMIT, &AGENT_STREAM_LIMIT, "The run reached the time limit of the gateway."),
-                Some(Some(Err(_))) => self.fail(BROKEN, &AGENT_UNAVAILABLE, "The connection to the agent broke."),
-                Some(Some(Ok(chunk))) => {
-                    let items = self.filter.push(&chunk);
-                    self.accept(items);
-                }
-                Some(None) => {
-                    let items = self.filter.finish();
-                    self.accept(items);
-                    if self.upstream.is_some() {
-                        self.fail(BROKEN, &AGENT_UNAVAILABLE, "The agent ended the stream before the end of the run.");
+        };
+        // The log line comes before the end of the body.
+        drop(record);
+        let _ = rest.send(ready);
+    }
+
+    /// Relay until the stream ends. The result counts only when the agent did not end the run.
+    async fn relay(&mut self, frames: &mpsc::Sender<Bytes>) -> Failure {
+        loop {
+            while !self.ready.is_empty() {
+                match tokio::time::timeout_at(self.deadline, frames.reserve()).await {
+                    Ok(Ok(place)) => {
+                        if let Some(frame) = self.ready.pop_front() {
+                            place.send(frame);
+                        }
                     }
+                    // The client went away, and `run` sees it too.
+                    Ok(Err(_)) => std::future::pending().await,
+                    Err(_) => return LIMIT,
                 }
+            }
+            // `timeout_at` reads the stream first, so an agent that always has data would never reach it.
+            if Instant::now() >= self.deadline {
+                return LIMIT;
+            }
+            let Ok(read) = tokio::time::timeout_at(self.deadline, self.upstream.next()).await else {
+                return LIMIT;
+            };
+            let (items, end) = match read {
+                Some(Ok(chunk)) => (self.filter.push(&chunk), None),
+                Some(Err(_)) => return (BROKEN, &AGENT_UNAVAILABLE, "The connection to the agent broke."),
+                None => (self.filter.finish(), Some((BROKEN, &AGENT_UNAVAILABLE, "The agent ended the stream before the end of the run."))),
+            };
+            if let Some(failure) = self.accept(items).or(end) {
+                return failure;
             }
         }
     }
 
-    fn accept(&mut self, items: Vec<FilterItem>) {
+    /// Take the items of the filter. A failure is the last item.
+    fn accept(&mut self, items: Vec<FilterItem>) -> Option<Failure> {
         for item in items {
             match item {
                 FilterItem::Frame(frame) => {
                     self.record.events += 1;
-                    self.last_event = frame.clone();
                     self.ready.push_back(frame);
                 }
                 FilterItem::Comment(frame) => self.ready.push_back(frame),
                 FilterItem::Dropped(_) => self.record.dropped_events += 1,
-                FilterItem::Failed(failure) => self.fail(
-                    EVENT_REFUSED,
-                    &AGENT_EVENT_REFUSED,
-                    match failure {
+                FilterItem::Failed(failure) => {
+                    let text = match failure {
                         StreamFailure::EventTooLarge => "An event of the agent is too large.",
                         StreamFailure::MalformedEvent => "An event of the agent is not valid.",
                         StreamFailure::ReservedInterrupt => "The agent used a reserved interrupt reason.",
-                    },
-                ),
+                    };
+                    return Some((EVENT_REFUSED, &AGENT_EVENT_REFUSED, text));
+                }
             }
         }
-    }
-
-    /// End the stream with a `RUN_ERROR` event of the gateway. When the agent already ended the run, a
-    /// break or a limit after it changes nothing for the client.
-    fn fail(&mut self, outcome: &'static str, code: &LazyLock<String>, message: &str) {
-        self.upstream = None;
-        if outcome != EVENT_REFUSED && ends_run(&self.last_event) {
-            self.record.outcome = COMPLETED;
-            return;
-        }
-        self.record.outcome = outcome;
-        let event = serde_json::json!({"type": "RUN_ERROR", "message": message, "code": code.as_str()});
-        self.ready.push_back(Bytes::from(format!("data: {event}\n\n")));
+        None
     }
 }
 
-/// True when the frame is the last event of a run.
-fn ends_run(frame: &[u8]) -> bool {
-    #[derive(serde::Deserialize)]
-    struct Event<'a> {
-        #[serde(borrow, rename = "type")]
-        kind: std::borrow::Cow<'a, str>,
-    }
-    frame
-        .strip_prefix(b"data: ")
-        .and_then(|data| serde_json::from_slice::<Event<'_>>(data).ok())
-        .is_some_and(|e| matches!(e.kind.as_ref(), "RUN_FINISHED" | "RUN_ERROR"))
+const LIMIT: Failure = (STREAM_LIMIT, &AGENT_STREAM_LIMIT, "The run reached the time limit of the gateway.");
+
+/// The `RUN_ERROR` event of the gateway.
+fn run_error(code: &str, message: &str) -> Bytes {
+    let event = serde_json::json!({"type": "RUN_ERROR", "message": message, "code": code});
+    Bytes::from(format!("data: {event}\n\n"))
 }
 
 static AGENT_UNAVAILABLE: LazyLock<String> = LazyLock::new(|| wire(ErrorReason::AgentUnavailable));
@@ -404,18 +439,6 @@ fn wire(reason: ErrorReason) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_a_last_event_ends_a_run() {
-        for (frame, want) in [
-            (&b"data: {\"type\":\"RUN_FINISHED\",\"runId\":\"r\"}\n\n"[..], true),
-            (b"data: {\"threadId\":\"t\",\"type\":\"RUN_ERROR\"}\n\n", true),
-            (b"data: {\"type\":\"TEXT_MESSAGE_CONTENT\",\"delta\":\"\\\"type\\\":\\\"RUN_FINISHED\\\"\"}\n\n", false),
-            (b"", false),
-        ] {
-            assert_eq!(ends_run(frame), want, "{}", String::from_utf8_lossy(frame));
-        }
-    }
 
     #[test]
     fn each_call_error_has_a_primed_outcome() {

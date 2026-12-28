@@ -314,6 +314,10 @@ fn org_evidence(user: &IntrospectResponse) -> Vec<&str> {
         .collect()
 }
 
+/// The only role that holds `InvokeAgent` at Root (`only_agent_user_and_platform_admin_can_invoke_an_agent`
+/// in `paigasus-iam-core`; the role `agent_user` has no grant at Root).
+const PLATFORM_ADMIN: &str = "platform_admin";
+
 /// Authenticate the caller of an agent route (SMA-1040, spec SMA-1038 § 8.2 step 1). The credential legs of
 /// [`require_iam_auth`], but no authorization: the right is on the agent, and the gateway knows the agent
 /// only after the lookup of the label. The request carries an [`AgentCaller`] extension, with the credential
@@ -383,7 +387,9 @@ async fn agent_caller(iam: &dyn Iam, headers: &HeaderMap, token: String, dpop: O
     let agent_orgs: Vec<String> = user.role_grants.iter().filter_map(|g| agent_org_prn(&g.scope_prn)).collect();
     let nodes: Vec<&str> = nodes.into_iter().chain(agent_orgs.iter().map(String::as_str)).collect();
     let scope = resolve_org(org_header(headers)?, &nodes)?;
-    let org_known = nodes.iter().any(|n| is_root(n) || org_of(n) == Some(scope.resource_id()));
+    // A role at Root holds for each org, but most of them cannot call an agent. Only a caller with a real
+    // relation can put an org into the route cache and use the request rate of the org.
+    let org_known = user.role_grants.iter().any(|g| g.role_key == PLATFORM_ADMIN && is_root(&g.scope_prn)) || nodes.iter().any(|n| org_of(n) == Some(scope.resource_id()));
     Ok(AgentCaller {
         context: CallerContext {
             principal_prn: user.principal_prn,

@@ -78,6 +78,7 @@ async fn an_agent_and_a_client_of_the_official_sdk_work_through_the_gateway() {
     assert!(events.iter().filter_map(|e| e.get("threadId")).all(|t| t == "client-thread"), "{out}");
     assert!(!line.contains("canary-raw"));
 
+    // The client declares its version, and the agent gets the version of the gateway.
     // The agent got one thread id for the two runs, and it is not the id of the client.
     let answers: Vec<&str> = out["messages"]
         .as_array()
@@ -88,8 +89,8 @@ async fn an_agent_and_a_client_of_the_official_sdk_work_through_the_gateway() {
         .collect();
     assert_eq!(answers.len(), 2, "{out}");
     let (first, second) = (
-        answers[0].strip_prefix("echo: one thread: ").expect("the first answer"),
-        answers[1].strip_prefix("echo: two thread: ").expect("the second answer"),
+        answers[0].strip_prefix("echo: one version: 1.0 thread: ").expect("the first answer"),
+        answers[1].strip_prefix("echo: two version: 1.0 thread: ").expect("the second answer"),
     );
     assert_eq!(first, second);
     assert_ne!(first, "client-thread");

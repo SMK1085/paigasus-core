@@ -51,3 +51,15 @@ Two counts depend on the order of the merges: the number of error reasons in `rs
 - [x] **Task 7: the wiring** in `runtime.rs` and `main.rs`, T1 and T2 over HTTP.
 - [x] **Task 8: the records of the spike and the official AG-UI SDK** through the route.
 - [x] **Task 9: `gateway.toml.example` and the runbooks.**
+
+## After the security review (2026-12-29)
+
+- [x] The relay runs in a task of its own, so the time limit holds for a client that does not read.
+- [x] `EventFilter` knows the end of the run. No event passes after it.
+- [x] Only `platform_admin` at Root is a relation to each org. The route cache has at most 10,000 orgs.
+- [x] The default log filter keeps the HTTP and TLS crates at `info`.
+- [x] `absent_agent` is computed for each request.
+- [x] The agent gets `protocolVersion` `"1.0"` when the client declares a 1.x version (decision of the owner).
+- [x] A run that the agent ends with `RUN_ERROR` has the outcome `agent_error`. A client that goes away after the
+      last event does not change the outcome.
+- [x] The runbook: the accounts, the registration, the check of a new agent, TLS to the agent host, the times.

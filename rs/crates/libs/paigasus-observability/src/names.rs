@@ -119,8 +119,8 @@ pub const GATEWAY_AGENT_ROUTE_LOADS_TOTAL: &str = "gateway_agent_route_loads_tot
 /// gateway serves an entry below 300 s only, but the age goes on in a longer outage. 0 with no entry.
 pub const GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS: &str = "gateway_agent_routes_oldest_entry_age_seconds";
 /// Calls that the gateway sent to an external agent and that ended (SMA-1040). `outcome` = `completed` |
-/// `client_closed` | `address` | `connect` | `timeout` | `redirect` | `credential` | `status` | `not_sse` |
-/// `broken` | `stream_limit` | `event_refused`. No label carries an org or an agent. Primed at 0 for all twelve.
+/// `agent_error` | `client_closed` | `address` | `connect` | `timeout` | `redirect` | `credential` | `status` | `not_sse` |
+/// `broken` | `stream_limit` | `event_refused`. No label carries an org or an agent. Primed at 0 for all thirteen.
 pub const GATEWAY_AGENT_RUNS_TOTAL: &str = "gateway_agent_runs_total";
 /// Seconds from the start of a call to an external agent to its end, with the stream (SMA-1040). `outcome` as above.
 pub const GATEWAY_AGENT_RUN_DURATION_SECONDS: &str = "gateway_agent_run_duration_seconds";
