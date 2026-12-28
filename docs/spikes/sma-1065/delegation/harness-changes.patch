@@ -1,0 +1,83 @@
+diff --git a/docs/spikes/sma-1065/harness/common.py b/docs/spikes/sma-1065/harness/common.py
+index a045facb..3768cc2a 100644
+--- a/docs/spikes/sma-1065/harness/common.py
++++ b/docs/spikes/sma-1065/harness/common.py
+@@ -28,6 +28,10 @@ PROXY_PORT = 18101 + PORT_OFFSET
+ DENY_PORT = 18102 + PORT_OFFSET
+ MOCK_URL = f"http://{HOST}:{MOCK_PORT}"
+ PROXY_URL = f"http://{HOST}:{PROXY_PORT}"
++STUB_MCP_PORT = 18140 + PORT_OFFSET
++STUB_MCP_URL = f"http://{HOST}:{STUB_MCP_PORT}/mcp"
++DELEGATION_HEADER = "paigasus-delegation"
++DELEGATION_META = "io.paigasus/delegation"
+ 
+ SESSION_HEADER_IN = "x-spike-session"
+ SESSION_HEADER_OUT = "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id"
+@@ -63,6 +67,14 @@ AGENTS: dict[str, AgentSpec] = {
+         AgentSpec("langgraph-openai", 18133, "/", "openai", "langgraph", "l1"),
+         AgentSpec("stub-close", 18103, "/", None, "stub"),
+         AgentSpec("stub-comment", 18104, "/", None, "stub"),
++        # The agents of the delegation check. `delegation/run_d.py` starts them.
++        AgentSpec("strands-d", 18141, "/", "anthropic", "delegation", "function"),
++        AgentSpec("strands-d-sub", 18142, "/", "anthropic", "delegation", "subclass"),
++        AgentSpec("strands-d-shared", 18143, "/", "anthropic", "delegation", "shared"),
++        AgentSpec("langgraph-d", 18144, "/", "anthropic", "delegation", "contextvar"),
++        AgentSpec("langgraph-d-shared", 18145, "/", "anthropic", "delegation", "shared"),
++        AgentSpec("strands-d-short", 18146, "/", "anthropic", "delegation", "function"),
++        AgentSpec("langgraph-d-short", 18147, "/", "anthropic", "delegation", "contextvar"),
+     )
+ }
+ 
+diff --git a/docs/spikes/sma-1065/harness/mock_model.py b/docs/spikes/sma-1065/harness/mock_model.py
+index 9a408e47..afd1c137 100644
+--- a/docs/spikes/sma-1065/harness/mock_model.py
++++ b/docs/spikes/sma-1065/harness/mock_model.py
+@@ -116,6 +116,20 @@ def plan_turn(run: str | None, scenario: str | None, k: int) -> list[tuple] | No
+         return done if k else [tool(name, **TOOL_ARGS.get(name, {}))]
+     if scenario == "approval-fixed-id":
+         return done if k else [(*tool("guarded", target="original"), FIXED_TOOL_ID)]
++    # Scenarios of the delegation check. `agent_b` is the MCP tool of the stub gateway.
++    if scenario == "agentb-mix":
++        if k == 0:
++            return [tool("agent_b", task=f"delay {n}") for n in (1, 2, 3)]
++        return [tool("agent_b", task=f"delay {k + 1}")] if k < 5 else done
++    if scenario == "agentb-one":
++        return done if k else [tool("agent_b", task="delay 1")]
++    if scenario == "agentb-pending":
++        return done if k else [tool("agent_b", task="pending")]
++    if scenario and scenario.startswith("agentb-hold-"):
++        seconds, mode = scenario.removeprefix("agentb-hold-").split("-")
++        return done if k else [tool("agent_b", task=f"hold:{seconds}:{mode}")]
++    if scenario == "client-tool":
++        return done if k else [tool("agent_b_client", task="client")]
+     if scenario == "approval-two":
+         return done if k else [tool("guarded", target="first"), tool("guarded", target="second")]
+     return None
+diff --git a/docs/spikes/sma-1065/harness/proxy.py b/docs/spikes/sma-1065/harness/proxy.py
+index 92a9605a..72dda621 100644
+--- a/docs/spikes/sma-1065/harness/proxy.py
++++ b/docs/spikes/sma-1065/harness/proxy.py
+@@ -205,7 +205,9 @@ async def run(request: Request):
+     body = raw
+     if mode == "hash":
+         body = rewrite_thread_id(raw, request.headers.get(common.CALLER_HEADER, ""), spec.name)
+-    headers = {name: request.headers[name] for name in ("content-type", "accept") if name in request.headers}
++    # The delegation check: the client has the role of the gateway and sends the token.
++    passed = ("content-type", "accept", common.DELEGATION_HEADER)
++    headers = {name: request.headers[name] for name in passed if name in request.headers}
+     if common.SESSION_HEADER_IN in request.headers:
+         headers[common.SESSION_HEADER_OUT] = request.headers[common.SESSION_HEADER_IN]
+ 
+diff --git a/docs/spikes/sma-1065/harness/run.py b/docs/spikes/sma-1065/harness/run.py
+index 063829e9..51b2c6d6 100644
+--- a/docs/spikes/sma-1065/harness/run.py
++++ b/docs/spikes/sma-1065/harness/run.py
+@@ -33,7 +33,7 @@ LOGS_DIR = HOME_DIR / "logs"
+ 
+ VENVS = ("harness", "strands", "langgraph")
+ HELIKON_BINARY = "sma-1065-helikon-agent"
+-AGENT_NAMES = [name for name, spec in common.AGENTS.items() if spec.process != "stub"]
++AGENT_NAMES = [name for name, spec in common.AGENTS.items() if spec.process not in ("stub", "delegation")]
+ 
+ START_TIMEOUT_S = 60
+ FREE_TIMEOUT_S = 15

@@ -2,19 +2,23 @@
 
 - **Issue:** SMA-1038. Part 0 of SMA-1037.
 - **Date:** 2026-12-28
-- **Status:** draft for Gate 1. Sven decided the model of section 1. Sven did not approve this text.
+- **Status:** approved at Gate 1 on 2026-12-28. The words of the owner, as the coordinator of the
+  work gave them: "yes approved, go ahead with the PR, ADR and Linear issues". The coordinator states
+  that the approval covers each recommendation of this text. Each reason in this text is the reason
+  of the author, unless a line quotes the owner.
+  Sven decided the model of section 1 before that.
 - **Part 1:** `2026-12-28-sma-1038-external-agents-design.md` has the registry, the gateway route
   for live calls and the first slice. This document builds on it and does not repeat it. "Part 1,
   8.3" means section 8.3 of that document.
-- **ADR:** `2026-12-28-sma-1038-adr-0034-draft.md`
-- **Code base:** paigasus-core at `fd40df25`, paigasus-helikon at `6ced66e5`
+- **ADR:** ADR-0034. `2026-12-28-sma-1038-adr-0034-draft.md` has the text as it was at Gate 1.
+- **Code base:** paigasus-core at `9b61d7e2`, paigasus-helikon at `6ced66e5`
 
 Labels:
 
 - **[Sven]** is a decision by Sven, in his words or by a clear statement to the coordinator.
 - **[Call]** is a decision by the author. It is open to correction at Gate 1.
-- **[Confirm]** is a [Call] that Sven must confirm in words. Each one has the recommendation
-  "accept".
+- **[Approved]** is a [Call] that Sven approved at Gate 1 on 2026-12-28. The reason in the text is
+  the reason of the author, not of the owner.
 - **[Read]** is a fact read in the source on 2026-12-28. Nobody ran the code.
 - **[Measured]** is a result of a run in SMA-1065: the spike findings (commit `17cf8852`) or the
   delegation check (commit `f8bb485f`). "Read in code" in such a line means that no run shows it.
@@ -334,10 +338,10 @@ permit null, and a migration of open rows.
 - **The role rule does not change the rules of SMA-954 for a user inbox.** There, only the inbox
   principal decides, as today. A holder of `agent_approver` cannot decide for a user inbox.
 - **A person who controls the service account can approve its run, if that person holds
-  `agent_approver` [Confirm].** In a small org, one person has each role. The agent host asks IAM
+  `agent_approver` [Approved].** In a small org, one person has each role. The agent host asks IAM
   with `CheckPrincipalBind` at the decision, stores the answer in the row, and the page shows a
   warning. The alternative is a rule of two people, as a later switch.
-- **The notification is in the first approval release [Confirm].** For the inbox paths it is the
+- **The notification is in the first approval release [Approved].** For the inbox paths it is the
   outbox, which exists. Without it, an approval of a service-account inbox has no approver who knows
   of it.
 - Each approver of the org sees the arguments of each service-account run. A later setting can name
@@ -363,7 +367,7 @@ permit null, and a migration of open rows.
 The form of an interrupt and of its resume is different for each framework **[Measured]** (part 1,
 section 15, P16). So:
 
-- `agent_external.approval_format` is a field of the registration **[Confirm]**: `none` (the
+- `agent_external.approval_format` is a field of the registration **[Approved]**: `none` (the
   default), `approved-flag` (the Strands adapter 1.2.0) or `decisions-list` (the LangGraph adapter
   0.2.0). An admin selects it. Detection only suggests a value in the console. The detected value
   never gets to the gateway.
@@ -500,25 +504,70 @@ Not measured: a deny resume for a superseded group on each adapter, and a succes
 
 ### 7.2 Live: the run token and the agent tool server
 
-**The token.** For each run that the gateway sends to an agent on `interactive`, it makes a token:
-"agent A acts for subject S in run R". It is not a right. Each call still gets the two decisions of
-4.4.
+**The token [Sven, 2026-12-28].** The owner asked for an on-behalf-of (OBO) token from the start.
+The approved form: the gateway mints it at the first call to A, it stays encrypted and opaque to A,
+it ends with its run, and it uses the standard OBO meaning.
 
-- Form: `pgd1.<base64url(nonce ‖ AEAD(key, claims))>`. The claims: a token id, the org, the subject,
-  the agent A, the root run id and the run id (the gateway makes them), the bound thread id of A,
-  the depth, the issue time and the expiry time.
-- The agent cannot read it. So the agent still gets no readable identity of the caller (part 1,
-  9.4).
+It says "agent A acts for subject S in run R". It is not a right. Each call still gets the two
+decisions of 4.4.
+
+- **The meaning is the delegation of RFC 8693,** not impersonation (RFC 8693, section 1.1): the
+  agent keeps an identity of its own. `sub` is the party that the token is about, and `act` names
+  the current actor (section 4.1).
+- **The claims:**
+
+  | Claim | Value |
+  |---|---|
+  | `iss` | The gateway |
+  | `aud` | The agent tool server |
+  | `sub` | The PRN of the subject: the user of a live run. With no user, the inbox principal. |
+  | `act.sub` | The registered service account of A |
+  | `jti` | The token id |
+  | `txn` | The root run id |
+  | `iat`, `exp` | The issue time and the expiry time |
+  | org, run, bound thread of A, depth | Private claims |
+  | `attended` | True on a live run with a person. False with no user. |
+
+- **The token is opaque, and its format can change.** The gateway encrypts the claims (AEAD), so
+  the agent cannot read them. The agent still gets no readable identity of the caller (part 1, 9.4).
+  **The stable contract for a developer is: the two places of the token (below), and the rule "copy
+  it, do not read it".** A later version can change the encoding with no change of agent code.
 - The key is `[agents] delegation_key_file`, 32 bytes, with a current and a previous key.
-- **The token ends with its run [Call].** When the gateway makes the token, it writes a key "run
-  open" to Redis, with the maximum stream time. When the run ends, it removes the key. The tool
-  server refuses a token with no such key. With Redis down, each subagent call is refused.
+- **The token ends with its run.** When the gateway makes the token, it writes a key "run open" to
+  Redis, with the maximum stream time. When the run ends, it removes the key. The tool server
+  refuses a token with no such key. With Redis down, each subagent call is refused.
 - The gateway sends the token to A in the request header `paigasus-delegation`. It never puts it
   into the body: a token in `context` reached the model request and the session file on Strands, and
   a token in `state` reached the AG-UI events **[Measured]**.
+- **The gateway never forwards a value of a client for the two token places,** and it calls B with
+  no token. B is called by the gateway, with the credential of the gateway for B.
 - With the header, and correct code of the developer, no token was in a model request, an AG-UI
   event, a session file, a checkpoint or a log, in 195 tokens for each framework **[Measured]**. Not
   measured: a debug log level, a crash dump.
+
+**Why the gateway mints the token and no token service does [Call].** RFC 8693 defines an exchange
+at an authorization server, and a signed token that a different party verifies. Inside Paigasus,
+the gateway is in the path of the two hops (the client to A, and A to B), and it asks IAM for each
+call. So no second verifier exists: the service that makes the token is the only service that reads
+it. An exchange endpoint and a signature would protect a hop that does not exist. A later issue
+(section 11, X1) makes IAM a token service of RFC 8693 with signed tokens. Its trigger is the first
+service outside Paigasus that must verify a token.
+
+**How other systems do it** (each page was opened on 2026-12-28 by a search agent, not by the
+author):
+
+- Amazon Bedrock AgentCore: the runtime validates the token of the user, takes `iss` and `sub`,
+  asks for a "workload access token" with the identity of the agent, and gives it to the agent code
+  in a header of the call. The page calls it an "opaque access token" that holds the user and the
+  agent identity. This is the same shape: the platform mints, and the agent copies.
+- Keycloak 26.8: each hop gets a new token through a token exchange with its own audience, and the
+  agent sends its own token as `actor_token`, so the result has `act`. The page calls this a preview
+  feature.
+- Zitadel: token exchange with an `actor_token`. The result has `act` with the `iss` and the `sub`
+  of the actor. The page says that it makes no distinction between impersonation and delegation.
+- The MCP specification (2026-07-28, authorization security considerations): a server must check
+  that a token was issued for it, and must not pass the token that it received to an upstream
+  service. The tool server follows the two rules: it checks `aud`, and B gets no token.
 
 **The agent tool server.** A new MCP server in the gateway, at `POST /agents/mcp`. It is new code:
 the MCP route of today is a proxy and passes no such call **[Read]**.
@@ -531,7 +580,8 @@ the MCP route of today is a proxy and passes no such call **[Read]**.
   `agent-call-delegation-conflict`. If the two are equal, or one is present, the call continues.
   LangGraph also sends the header on `initialize`; the server reads the token only on `tools/call`.
 - The checks, in order: the credential of the caller, which must be the registered service account
-  of an agent A; the token (open, not expired, made for A, its run open); the depth; the path
+  of an agent A; the token (it opens, `aud` is the tool server, it is not expired, `act.sub` is the
+  service account of the API key that calls, its run is open); the depth; the path
   `agent_call` of B; the two decisions of 4.4; the limit of calls for each root run (default 16).
 - With no token, the call is refused with `agent-call-delegation-required`.
 - Then the gateway calls B over AG-UI, with the body rules of part 1, 8.3. The result of the tool
@@ -611,7 +661,8 @@ Hosted A:
 - The timeout timer gives A the event `agents.subagent.timeout`. A late result still arrives, with
   a mark.
 
-External A on the inbox: the remote run of A gets a token with the mark "no user". The tool server
+External A on the inbox: the remote run of A gets a token with `sub` = the inbox principal and
+`attended` = false. The tool server
 then does not run B. It gives the call to the agent host, which does steps 4 to 7. The tool result
 is "queued".
 
@@ -719,8 +770,16 @@ open rows applies).
 
 **[Measured]** Developer code that keeps the token in a module variable sent the token of a
 different run in 325 of 500 calls on Strands and in 314 of 500 on LangGraph (63 to 65 percent), with
-overlapping runs. Correct code had 0 wrong calls of 500. The gateway cannot see the error: the token
-is valid and belongs to the same agent.
+overlapping runs. Correct code had 0 wrong calls of 500. The token check cannot see the error: the
+token is valid and belongs to the same agent.
+
+**No standard that was checked prevents this.** The error is in one process that holds valid tokens
+of two active users and sends the wrong one. RFC 8693 names who acts for whom, and says nothing on
+it. DPoP (RFC 9449) binds a token to a key of the client: the same process has the key, and signs a
+valid proof for the wrong token. Section 7 of RFC 9449 covers the replay of a captured proof with a
+second token, which is a different attack. Mutual TLS binds to the same client too. The pages of
+AgentCore, Keycloak, Zitadel and MCP describe no control for it. AgentCore says of its variant with
+a user id that the binding "relies on the calling workload passing the correct userId".
 
 The result: a call of B with the rights of a different user, on the thread of that user at B. B can
 return data of user 1 into the conversation of user 2.
@@ -755,8 +814,20 @@ approval. In detail:
 - The window is the time that the run of user 1 is open: up to the maximum stream time, also after
   a crash of the gateway that leaves the "run open" key.
 
-No control of the platform finds it. The conformance step is a statement of a person. An org that
-cannot accept this must use the fallback of 7.5 or not permit `agent_call`.
+**A control that could find it, not proven [Call].** The gateway is the proxy of the AG-UI stream
+of each run of A. A real tool call of the model of A shows in that stream as tool call events. So the
+tool server could accept a call with the token of run R only if the stream of run R shows a call of
+that tool with the same task. A token of a different run would then have no such call.
+
+- It is not proven. In old fixtures of the spike, LangGraph often sent `TOOL_CALL_END` only after
+  the tool started (8 of 10 cases, as a different agent counted them; the author did not count
+  again). So a strict check could refuse correct calls. A check on `TOOL_CALL_START` or on the
+  arguments has other limits: the events come from A, and two users can send the same task.
+- The test issue X2 (section 11) measures it on Strands, LangGraph and Helikon. It comes before the
+  subagent issues are complete, and it decides if D2 gets this check.
+
+Without that check, no control of the platform finds the error. The conformance step is a statement
+of a person. An org that cannot accept this must use the fallback of 7.5 or not permit `agent_call`.
 
 ### 9.2 Other threats
 
@@ -773,7 +844,24 @@ cannot accept this must use the fallback of 7.5 or not permit `agent_call`.
 | An approval loop: A asks again and again. | The limit of open rows (20 for each principal and agent) and the limit of calls for each root run. | Many cards inside the limits. |
 | An admin opens a path by error. | The default is deny. A change is in the change record. | An admin with `ManageExternalAgents` can open each path. |
 
+### 9.3 Sources
+
+- RFC 8693, OAuth 2.0 Token Exchange: https://www.rfc-editor.org/rfc/rfc8693 (sections 1.1, 2.1,
+  4.1, 4.4)
+- RFC 9449, DPoP: https://www.rfc-editor.org/rfc/rfc9449 (sections 2, 7, 11.4)
+- MCP, authorization security considerations:
+  https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/security-considerations.md
+- Amazon Bedrock AgentCore, workload access token:
+  https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/get-workload-access-token.html
+- Keycloak, multi-hop delegation:
+  https://www.keycloak.org/2026/12/keycloak-as-authorization-server-for-multi-hop-delegation
+- Zitadel, token exchange: https://zitadel.com/docs/guides/integrate/token-exchange
+
 ## 10. What was measured, and its limits
+
+The findings are in `2026-12-28-sma-1065-delegation-check-findings.md`, and the code and the
+verdict files are below `docs/spikes/sma-1065/delegation/`. The code needs the harness of the spike
+(pull request #747) with the changes of `harness-changes.patch` in that folder.
 
 The delegation check ran a real Strands agent and a real LangGraph agent as A, with a mock model, a
 stub tool server and a recording proxy, on one machine. Versions: `strands-agents` 1.71.0 with `mcp`
@@ -822,7 +910,9 @@ After the first slice (part 1, section 17):
 | D3 | The approval of a subagent on a live run: the held call, "pending", the card in the console. | L | D2, C6 |
 | D4 | The conformance kit and the switch "can call agents". | M | D2 |
 | D5 | A call with no user: `call_agent`, `agent_call`, the events, the inbox event in the commit, the inbox at the first call, `callable_agents`. For an external A on the inbox, also D1 and D2. | L | B1, C1 |
-| D6 | Helikon: a value for each call in the MCP client. A Helikon issue. | S | Nothing |
+| D6 | Helikon: a value for each call in the MCP client, from the run context. A Helikon issue. | S | Nothing |
+| X1, later | IAM as a token service of RFC 8693 with signed tokens. Trigger: the first service outside Paigasus that must verify a token. | L | A need |
+| X2 | A test: can the gateway match a call of the tool server with the tool call events in the AG-UI stream of A, on Strands, LangGraph and Helikon, with no refusal of a correct call. It must be done before D2 is complete. | M | SMA-1065 fixtures |
 | D7, optional | The fallback of 7.5 in the gateway and the console. | M | SMA-1069 |
 
 Changed issues: SMA-1072 comes after C6 and uses 6.5. SMA-1067 (Helikon interrupt) must use the
@@ -843,7 +933,8 @@ N6 and N9 of the earlier draft are replaced by C1 to C6. N5 (A2A approval) stays
   wrong format, two resumes at the same time with one effect.
 - C6: no interrupt with no stored group. An edited message supersedes the group. A stolen gateway
   credential cannot write a decision. A caller that is not a person in the console cannot resume.
-- D2: a token in the header, in `_meta`, in the two with equal values, and in the two with
+- D2: a token with a wrong `aud`, and a token whose `act.sub` is not the caller, are refused. A
+  header `paigasus-delegation` of a client does not get to A or to B. A token in the header, in `_meta`, in the two with equal values, and in the two with
   different values. A token of a closed run. A call of 330 s ends at the limit with comments before
   it. A second level is refused.
 - D3: a second call with a different task returns the result with the line that names the stored
@@ -855,6 +946,11 @@ N6 and N9 of the earlier draft are replaced by C1 to C6. N5 (A2A approval) stays
   commit of A gives one `agent_call`, one call event and one result event. Four chains with a worker limit of 2 do not stop.
 
 ## 13. Not verified, and open
+
+- The six sources on tokens (RFC 8693, RFC 9449, the MCP page, the AgentCore page, the Keycloak page,
+  the Zitadel page): a search agent opened each page and reported quotes. The author did not open
+  them again.
+- The count "8 of 10" for `TOOL_CALL_END` on LangGraph comes from a different agent.
 
 - Each **[Read]** fact had one reader, a search agent. Nobody ran the code. This includes the facts
   of section 2.

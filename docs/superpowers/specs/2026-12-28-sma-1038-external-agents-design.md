@@ -3,7 +3,10 @@
 - **Issue:** SMA-1038, "External agents: spec and ADR for the registry in the agent host, the gateway
   route and framework detection". Part 0 of SMA-1037.
 - **Date:** 2026-12-28
-- **Status:** draft for Gate 1. Sven did not approve this text.
+- **Status:** approved at Gate 1 on 2026-12-28. The words of the owner, as the coordinator of the
+  work gave them: "yes approved, go ahead with the PR, ADR and Linear issues". The coordinator states
+  that the approval covers each recommendation of this text. Each reason in this text is the reason
+  of the author, unless a line quotes the owner.
 - **Part 2:** `2026-12-28-sma-1038-entry-paths-inbox-subagents-approvals-design.md` has the entry
   paths, external agents on the inbox, subagent calls and approvals. "Part 2, 6.4" means section 6.4
   of that document.
@@ -11,7 +14,9 @@
   `2026-12-28-sma-1038-adr-0034-draft.md`. The page in Notion does not exist yet.
 - **Follows:** SMA-852 (agent registry), SMA-799 and SMA-1001 (agents console), SMA-756 (MCP route),
   SMA-986 (sealed model credentials), SMA-972 and SMA-1036 (TLS to IAM)
-- **Code base:** paigasus-core at `9b61d7e2` (the IAM facts of 6.4 at `fd40df25`), paigasus-helikon at
+- **Code base:** paigasus-core at `9b61d7e2`. The branch is now on `c311532d` (SMA-994), which
+  changed IAM and the gateway: the facts that a decision depends on were checked again there, and
+  the file line numbers of `action.rs` and `roles.rs` moved by a few lines. paigasus-helikon at
   `6ced66e5`
 - **History:** this text had three challenge rounds, and a fourth after the owner decided the model
   of part 2. The earlier versions are in the history of the branch
@@ -21,10 +26,8 @@ Labels in this document:
 
 - **[Sven]** is a decision by Sven, in his words or by a clear statement to the coordinator.
 - **[Call]** is a decision by the author. It is open to correction at Gate 1.
-- **[Confirm]** is a [Call] that Sven must confirm in words. Each one has the recommendation
-  "accept".
-- **[Accepted]** is a [Call] that the coordinator of this work reads as accepted by Sven: Sven saw
-  the recommendation and answered "Okay". Sven did not accept each of these items in words.
+- **[Approved]** is a [Call] that Sven approved at Gate 1 on 2026-12-28. The reason in the text is
+  the reason of the author, not of the owner.
 - **[Read]** is a fact read in the source on 2026-12-28. Nobody ran the code.
 - **[Assumed]** is not checked. The plan must check it before it builds on it.
 - **[Measured]** is a result of a run in the spike SMA-1065 (section 15). "Read in code" in such a
@@ -92,28 +95,28 @@ The numbers are the numbers of SMA-1038. Other issues refer to them.
 | No. | Decision | Answer | Label | Section |
 |---|---|---|---|---|
 | 1 | Home of the registry | Not IAM. The pages are in `agents-console`. | [Sven] | 5 |
-| 1a | Service that stores the data | The agent host, in `agents/v1`. | [Accepted] | 5 |
+| 1a | Service that stores the data | The agent host, in `agents/v1`. | [Approved] | 5 |
 | 2 | Delivery to the gateway | The gateway reads the routes from the agent host with one RPC, and keeps a cache for each org. | [Call] | 6, 7 |
-| 3 | Protocol | AG-UI 1.0 first, A2A after it. No translation between protocols. Inside AG-UI, the gateway builds the body that it sends (8.3). | [Accepted] | 4 |
+| 3 | Protocol | AG-UI 1.0 first, A2A after it. No translation between protocols. Inside AG-UI, the gateway builds the body that it sends (8.3). | [Approved] | 4 |
 | 4 | Trust between the agent and the gateway | A bearer credential for each agent. The agent host seals it to the gateway key. | [Call] | 9 |
 | 5 | Service that probes | The gateway. It reports to the agent host. | [Call] | 10 |
-| 6 | Authorization | New IAM actions and roles (6.3). The invoke action has the agent as its resource [Sven]. The narrow role for registration is [Accepted]. | [Call] | 6.3, 6.4 |
+| 6 | Authorization | New IAM actions and roles (6.3). The invoke action has the agent as its resource [Sven]. The narrow role for registration is [Approved]. | [Call] | 6.3, 6.4 |
 | 7 | Private addresses | The rule of the MCP route, with a list of its own: `[[agents.private_target]]`. | [Call] | 8.6 |
 | 8 | Console | `agents-console`. `gateway-console` gets no Agents page. | [Sven] | 12 |
 | 9 | Identity of the agent | A registration can name one service account for model calls. `CheckPrincipalBind` guards it. | [Call] | 5.4 |
 | 10 | Ids that are bound to the caller | A keyed hash for the AG-UI thread id, with the entry path in it, and a body that the gateway builds from a list of known fields. An owner record in Redis for the A2A ids. | [Call] | 8.3, 8.4, 8.9 |
-| 11 | Shape of the record | A kind on `agent`, a side table for the external fields, and a service of its own in the API. | [Accepted] | 5 |
+| 11 | Shape of the record | A kind on `agent`, a side table for the external fields, and a service of its own in the API. | [Approved] | 5 |
 | 12 | Audit of a registry change | A change record in the database of the agent host, in the same transaction, for external agents. | [Call] | 5.6 |
 | 13 | Probe work | The agent host gives it. One RPC returns the due agents and claims them. | [Call] | 10.2 |
-| 14 | Speed of a change | No event in the first version. A new call sees a change in at most 30 s, or 300 s while the agent host is down. | [Accepted] | 7.3 |
+| 14 | Speed of a change | No event in the first version. A new call sees a change in at most 30 s, or 300 s while the agent host is down. | [Approved] | 7.3 |
 | 15 | Permissions for each agent | The invoke action has the agent as its resource, for a person and for a key. A role at one agent permits that agent. In the first slice. | [Sven] | 6.4 |
-| 16 | Scope of the gateway key | An API key cannot have the Root scope. The gateway services of the agent host do not use the key scope rule. The gateway uses a credential of its own for the agent host. | [Accepted] | 6.2 |
+| 16 | Scope of the gateway key | An API key cannot have the Root scope. The gateway services of the agent host do not use the key scope rule. The gateway uses a credential of its own for the agent host. | [Approved] | 6.2 |
 | E1 | Entry paths | An agent has a set of permitted paths: `interactive`, `agent_call`, `inbox`. The default is deny. Each run records its path. The first slice has only `interactive`. | [Sven] | 5.2, 8.2, part 2 |
 | E2 | Background jobs | They use the inbox and the outbox, not the gateway route. | [Sven] | part 2 |
 | S2 | Resume in the audit record (SMA-1072) | The record marks a run as a resume. It names the caller as each record does. | [Call] | 11.3 |
-| S4 | The approval format of an agent | An admin selects it at registration. Detection only suggests a value. | [Confirm] | part 2, 6.4 |
-| S5 | `forwardedProps` | The gateway drops it at first. A later list of permitted keys for each agent can open single keys. | [Confirm] | 8.3 |
-| S6 | The text of a `RUN_ERROR` event of the agent | The code passes. The gateway replaces the text. | [Confirm] | 8.3 |
+| S4 | The approval format of an agent | An admin selects it at registration. Detection only suggests a value. | [Approved] | part 2, 6.4 |
+| S5 | `forwardedProps` | The gateway drops it at first. A later list of permitted keys for each agent can open single keys. | [Approved] | 8.3 |
+| S6 | The text of a `RUN_ERROR` event of the agent | The code passes. The gateway replaces the text. | [Approved] | 8.3 |
 | A12 | `system` and `developer` messages | The gateway refuses them by default. Each agent has a switch. | [Call] | 8.3 |
 
 ## 4. Decision 3: the protocol
@@ -124,7 +127,7 @@ The numbers are the numbers of SMA-1038. Other issues refer to them.
 support each protocol. The clients have this rank: the console, background jobs, other agents, then
 people.
 
-The owner did not confirm the protocol order in words **[Confirm]**.
+The owner approved the protocol order at Gate 1 **[Approved]**.
 
 ### 4.2 Direction
 
@@ -587,11 +590,11 @@ Claims and reports are batches for this reason.
 
 ### 6.3 IAM actions and roles (decision 6)
 
-All actions and roles stay in IAM. `STARTER_POLICY_REVISION` goes from 16 to 17 **[Read: it is 16]**.
+All actions and roles stay in IAM. `STARTER_POLICY_REVISION` goes from 17 to 18 **[Read: it is 17 at `c311532d`]**.
 The table has the actions of this document. Part 2 adds its own, each with a later revision.
 
 IAM sorts each action in two exhaustive matches **[Read]**: `is_write` and
-`refused_for_agent_egress` (`paigasus-iam-core/src/authz/action.rs:346`, `:425`). A write action is
+`refused_for_agent_egress` (`paigasus-iam-core/src/authz/action.rs:351`, `:431`). A write action is
 refused in an archived org. The table gives the class of each new action.
 
 | Action | RPCs | Write | Refused for agent egress | Role that holds it |
@@ -620,7 +623,7 @@ refused in an archived org. The table gives the class of each new action.
 **[Sven]** Permissions are for each agent, also for a person. The invoke action has the agent as
 its resource. This is in the first slice.
 
-**The code does not permit this today [Read]** (one search agent, at `fd40df25`, not run):
+**The code does not permit this today [Read]** (one search agent, at `9b61d7e2`, not run):
 
 - IAM knows four resource types: Root, Organization, Team and Project
   (`paigasus-iam-core/src/authz/schema.rs:14-18`, `tenancy.rs:146-153`).
@@ -912,7 +915,7 @@ The fields of the body:
 | `messages` | Necessary, can be empty. The adapters answer 422 with no `messages` **[Measured]**. The role rule and the tool call rule below apply. |
 | `parentRunId`, `tools`, `state`, `context` | They pass, as parsed values. They did not select stored state on the measured agents **[Measured]**. |
 | `resume` | Refused in the first slice, for each caller. Part 2, 6.5 says when a resume passes. |
-| `forwardedProps` | Dropped **[Confirm]** (point S5). With a later issue (F2 of section 17), an agent can have a list `forwarded_props_keys`: the gateway then sends an object with only these top-level keys. The names `command` and `resume`, in each case form, can never be in the list. A value that is not an object is dropped. |
+| `forwardedProps` | Dropped **[Approved]** (point S5). With a later issue (F2 of section 17), an agent can have a list `forwarded_props_keys`: the gateway then sends an object with only these top-level keys. The names `command` and `resume`, in each case form, can never be in the list. A value that is not an object is dropped. |
 | Each other key, also `thread_id` and `forwarded_props` | Dropped. |
 
 - A duplicate key gives 400, at the top level and in each message.
@@ -982,7 +985,7 @@ The fields of the body:
 - **`context` is never a place for platform data.** A value in `context` reached the model request
   and the session file on Strands **[Measured]**.
 - **A `RUN_ERROR` event of the agent passes with its code, and the gateway replaces its text by a
-  fixed text [Confirm] (point S6).** The evidence for "the text is safe" is thin: one planned HTTP
+  fixed text [Approved] (point S6).** The evidence for "the text is safe" is thin: one planned HTTP
   500 of a mock model. LangGraph passed the error text of the model and the path of the endpoint
   **[Measured]**. The text of a real vendor error, for example a 401, was not tested. The cost: a
   developer sees the text only in the log of the agent. A later switch for each agent can pass it.
@@ -1236,9 +1239,10 @@ credential, and only the network protects the agent.
 
 A rotation of the gateway key needs a reseal of these blobs. The agent host cannot open them. So a
 reseal needs the gateway: a command of the gateway reads each blob, opens it with the old key, seals
-it to the new key, and writes it back with a new RPC of the agent host. No reseal command exists
-today, also not for IAM **[Read]** (`docs/ops/RUNBOOK-model-credentials.md:408-409`, SMA-994 is in
-progress). SMA-1045 must add the agent part after SMA-994, with the same command shape.
+it to the new key, and writes it back with a new RPC of the agent host. A reseal command
+exists for the model credentials in IAM since SMA-994 **[Read at `c311532d`]**
+(`model-credentials reseal`, `docs/ops/RUNBOOK-model-credentials.md`). SMA-1045 must add the agent
+part, with the same command shape.
 
 ### 9.4 No caller identity for the agent
 
@@ -1588,7 +1592,7 @@ SMA-1065 ran Helikon (`runtime-agentcore` 0.6.16), Strands (`strands-agents` 1.7
 1.2.0, with and without a file session manager) and LangGraph (`langgraph` 1.3.6, `ag-ui-langgraph`
 0.2.0, SQLite store, three adapter settings) behind a recording proxy, with a mock model. The source
 is `docs/superpowers/specs/2026-12-28-sma-1065-spike-findings.md` of the branch
-`feature/sma-1065-ag-ui-proxy-spike`, read at commit `1e953d09` and its changes to `17cf8852`. One run
+`feature/sma-1065-ag-ui-proxy-spike` (pull request #747, not merged when this text was written), read at commit `1e953d09` and its changes to `17cf8852`. One run
 gives about 94 MB of records, and the repository holds the verdict files and 59 selected records. The author of this document read the report, and not the
 verdict files, which come with a later commit.
 
@@ -1803,7 +1807,7 @@ has no NetworkPolicy. Helikon is still at `6ced66e5`, and each Helikon fact of t
 - Each [Read] fact was read by a search agent or by the spec challenger and not run. The author did
   not open each file again.
 - The TypeScript statements of section 12 had one reader only.
-- The IAM facts of 6.4. One search agent read them at `fd40df25`. The code was not run. The design
+- The IAM facts of 6.4. One search agent read them at `9b61d7e2`. The code was not run. The design
   of the resource type `Agent` has no prototype: that a Cedar entity with a parent that IAM does not
   store works with the slice loader and the caches is not shown.
 - That the role templates permit a resource below the scope of a grant (`resource in ?resource`)
