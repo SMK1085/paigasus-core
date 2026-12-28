@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [0.9.0] - 2026-12-27
+
+### Added
+
+- The optional variable `PAIGASUS_IAM_GRPC_CA_PATH` (SMA-972, #731): an absolute path to a PEM file with the
+  CA of the IAM gRPC certificate. The console trusts only this CA for the connection to IAM. Without the
+  variable, nothing changes. A console that cannot use the file stays NotReady. See
+  `docs/ops/RUNBOOK-chart.md` section 13.
+
 ## [0.8.2] - 2026-12-27
 
 ### Changed
