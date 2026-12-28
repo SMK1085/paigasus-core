@@ -197,8 +197,8 @@ mod tests {
 
     #[test]
     fn adding_a_capability_forces_updating_these_tests() {
-        // ALL covers discriminants 1..=18. Registering a nineteenth value fails here,
+        // ALL covers discriminants 1..=19. Registering a twentieth value fails here,
         // which is the signal to extend ALL and the literals test above.
-        assert!(Capability::try_from(19).is_err());
+        assert!(Capability::try_from(20).is_err());
     }
 }
