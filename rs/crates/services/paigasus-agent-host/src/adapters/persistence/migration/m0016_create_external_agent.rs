@@ -28,7 +28,11 @@ use sea_orm_migration::prelude::*;
 pub struct Migration;
 
 /// The statements of `up`, in order.
-const UP: [&str; 7] = [
+const UP: [&str; 8] = [
+    // An old replica can still run. Its lease poll locks `inbox`, then `agent`, in one statement. This
+    // migration takes the two locks in the same order before it changes a table, so the two cannot
+    // wait on each other.
+    "LOCK TABLE inbox, agent IN ACCESS EXCLUSIVE MODE",
     // The default is a constant, so Postgres rewrites no row.
     "ALTER TABLE agent
         ADD COLUMN kind text NOT NULL DEFAULT 'hosted',
