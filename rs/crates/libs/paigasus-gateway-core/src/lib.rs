@@ -10,6 +10,7 @@ mod body;
 mod debug_guard;
 mod decider;
 pub mod decision_log;
+pub mod framework;
 mod interceptor;
 mod json;
 mod limits;

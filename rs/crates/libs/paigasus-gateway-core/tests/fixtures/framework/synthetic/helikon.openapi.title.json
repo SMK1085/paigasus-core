@@ -1,0 +1,23 @@
+{
+  "rule": "helikon.openapi.title",
+  "provenance": "synthetic",
+  "source": [
+    "paigasus-helikon crates/paigasus-helikon-runtime-axum/src/handlers/openapi.rs, read in code. The spike did not run the runs server."
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "signals": {
+    "answers": {
+      "openapi": {
+        "status": 200,
+        "body": {
+          "openapi": "3.1.0",
+          "info": {
+            "title": "Paigasus Helikon Agent Server",
+            "version": "1"
+          }
+        }
+      }
+    }
+  }
+}

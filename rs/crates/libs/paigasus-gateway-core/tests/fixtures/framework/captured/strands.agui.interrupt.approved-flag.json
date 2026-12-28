@@ -1,0 +1,57 @@
+{
+  "rule": "strands.agui.interrupt.approved-flag",
+  "provenance": "captured",
+  "source": [
+    "docs/spikes/sma-1065/fixtures/verdicts/check3_interrupt/strands-s1.json"
+  ],
+  "framework_version": "strands-agents 1.71.0, ag_ui_strands 1.2.0",
+  "capture_date": "2026-12-28",
+  "signals": {
+    "events": [
+      {
+        "type": "RUN_FINISHED",
+        "threadId": "thr-e461a6c54814b0f6",
+        "runId": "run-a51dabc0d44410b5",
+        "outcome": {
+          "type": "interrupt",
+          "interrupts": [
+            {
+              "id": "v1:before_tool_call:toolu_1c11954994447bc6f870e4be:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "reason": "tool_call",
+              "message": "Approve call to guarded?",
+              "toolCallId": "toolu_1c11954994447bc6f870e4be",
+              "responseSchema": {
+                "type": "object",
+                "properties": {
+                  "approved": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "approved"
+                ]
+              },
+              "metadata": {
+                "tool_name": "guarded",
+                "tool_input": {
+                  "run": "cf8e087d2c908e77",
+                  "target": "original"
+                },
+                "strandsName": "ag_ui:tool_call:guarded"
+              }
+            }
+          ]
+        },
+        "usage": [
+          {
+            "provider": "anthropic",
+            "model": "claude-spike",
+            "inputTokens": 10,
+            "outputTokens": 20,
+            "totalTokens": 30
+          }
+        ]
+      }
+    ]
+  }
+}

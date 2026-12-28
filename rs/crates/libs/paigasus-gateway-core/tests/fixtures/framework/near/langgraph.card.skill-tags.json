@@ -1,0 +1,34 @@
+{
+  "rule": "langgraph.card.skill-tags",
+  "provenance": "synthetic",
+  "source": [
+    "hand-written near miss"
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "note": "No one skill has the two tags.",
+  "signals": {
+    "answers": {
+      "agent_card": {
+        "status": 200,
+        "body": {
+          "name": "a",
+          "skills": [
+            {
+              "id": "a",
+              "tags": [
+                "langgraph"
+              ]
+            },
+            {
+              "id": "b",
+              "tags": [
+                "assistant"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}
