@@ -59,7 +59,6 @@
   - `KeyId::from_hex(text: &str) -> Option<KeyId>`: exactly 16 ASCII hex characters, upper or lower case
   - `KeyRing::public_key(&self, id: &KeyId) -> Option<&RecipientPublicKey>`
   - `pub const BLOB_OVERHEAD: usize` = 57, the size of a blob of an empty secret (the present private `MIN_BLOB_LEN`, renamed)
-  - `KeyId` derives `PartialOrd, Ord`
 
 - [ ] **Step 1: Write the failing tests** in `keys.rs`:
 
