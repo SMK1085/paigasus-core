@@ -1,0 +1,282 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The call page of an external agent (SMA-1069) in a real browser, against the built server and a fake
+// gateway with the contract of SMA-1040. This app has no jsdom, so these tests are the only proof of the
+// mounted wiring: the answer in parts, Stop, two sends, the focus and the thread id.
+import type { Locator, Page } from '@playwright/test';
+import { callTool, FINISHED, gatewayError, RAW_GATEWAY_TEXT, say, sse, STARTED, toolResult, type GatewayAnswer } from '../support/fake-agent-gateway';
+import { expect, test, type Harness } from './support/harness';
+import { signIn } from './support/login';
+import { AGENTS_PATH } from './support/ops-page';
+import { EXTERNAL_AGENT_ID, EXTERNAL_AGENT_LABEL, ORG_ID } from './support/world';
+
+const AGENT_PATH = `${AGENTS_PATH}/external/${EXTERNAL_AGENT_ID}`;
+const CALL_PATH = `${AGENT_PATH}/call`;
+const RUN_PATH = '/agents/api/agent-run';
+
+type SentBody = {
+  readonly threadId: string;
+  readonly runId: string;
+  readonly messages: readonly { readonly id: string; readonly role: string; readonly content?: string; readonly toolCallId?: string; readonly error?: string }[];
+};
+
+const field = (page: Page): Locator => page.getByLabel('Message', { exact: true });
+const button = (page: Page, name: string): Locator => page.getByRole('button', { name, exact: true });
+const lastRun = (page: Page): Locator => page.getByTestId('call-run').last();
+const problem = (page: Page): Locator => page.getByRole('alert').getByTestId('call-problem');
+const bodies = (harness: Harness): SentBody[] => harness.gateway.runs.map((run) => run.body as SentBody);
+const stream = (...steps: Extract<GatewayAnswer, { kind: 'stream' }>['steps']): GatewayAnswer => ({ kind: 'stream', steps });
+const HOLD = { hold: true } as const;
+
+async function send(page: Page, text: string): Promise<void> {
+  await field(page).fill(text);
+  await button(page, 'Send').click();
+}
+async function expectEnd(page: Page, end: string): Promise<void> {
+  await expect(lastRun(page)).toHaveAttribute('data-end', end);
+}
+
+test('a person opens the page from the agent, and the answer and a tool call come in parts', async ({ page, harness }) => {
+  harness.gateway.setAnswer(
+    stream(
+      sse(STARTED),
+      say('m1', 'Check'),
+      HOLD,
+      sse({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'ing.' }),
+      callTool('t1', 'lookup', '{"q":"spike"}'),
+      HOLD,
+      toolResult('t1', 'found it'),
+      say('m2', 'Done.'),
+      sse(FINISHED),
+    ),
+  );
+  const { accessToken } = await signIn(page, harness, AGENT_PATH);
+  await page.getByRole('link', { name: 'Call', exact: true }).click();
+  await page.waitForURL(harness.url(CALL_PATH));
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Call ${EXTERNAL_AGENT_LABEL}`);
+
+  await send(page, 'Find the spike.');
+  await expect(lastRun(page).getByTestId('answer-text')).toHaveText('Check');
+  await expect(page.getByTestId('call-state')).toHaveText('The agent answers.');
+  await expect(field(page)).toBeFocused();
+  harness.gateway.release();
+  await expect(lastRun(page).getByTestId('answer-text')).toHaveText('Checking.');
+  const tool = page.getByTestId('tool-call');
+  await expect(tool.getByTestId('tool-name')).toHaveText('lookup');
+  await expect(tool.getByTestId('tool-args')).toHaveText('{"q":"spike"}');
+  await expect(tool).toContainText('The tool gave no result yet.');
+  harness.gateway.release();
+  await expect(tool.getByTestId('tool-result')).toHaveText('found it');
+  await expect(lastRun(page).getByTestId('answer-text').last()).toHaveText('Done.');
+  await expectEnd(page, 'done');
+  await expect(page.getByTestId('call-state')).toHaveText('The answer is complete.');
+  await expect(problem(page)).toHaveCount(0);
+
+  expect(harness.gateway.runs).toHaveLength(1);
+  expect(harness.gateway.runs[0]).toMatchObject({ method: 'POST', path: `/agents/${EXTERNAL_AGENT_LABEL}/ag-ui`, headers: { authorization: `Bearer ${accessToken}`, 'paigasus-org': ORG_ID } });
+  expect(Object.keys(bodies(harness)[0] ?? {}).sort()).toEqual(['messages', 'runId', 'threadId']);
+});
+
+test('Stop closes the request to the gateway, and the next request has a result for the open tool call', async ({ page, harness }) => {
+  harness.gateway.setAnswer(
+    stream(sse(STARTED), say('m1', 'Wait'), sse({ type: 'TOOL_CALL_START', toolCallId: 't1', toolCallName: 'slow' }, { type: 'TOOL_CALL_ARGS', toolCallId: 't1', delta: '{"cut": "in the mid' }), HOLD),
+  );
+  await signIn(page, harness, CALL_PATH);
+  await send(page, 'first');
+  await expect(page.getByTestId('tool-name')).toHaveText('slow');
+  expect(harness.gateway.closed()).toBe(0);
+  await button(page, 'Stop').click();
+  await expectEnd(page, 'stopped');
+  await expect.poll(() => harness.gateway.closed()).toBe(1);
+  await expect(page.getByTestId('call-state')).toHaveText('You stopped the call.');
+  await expect(page.getByTestId('tool-call')).toContainText('No result.');
+  await expect(field(page)).toBeFocused();
+
+  harness.gateway.setAnswer(stream(say('m1', 'Again.'), sse(FINISHED)));
+  await send(page, 'second');
+  await expectEnd(page, 'done');
+  const [first, second] = bodies(harness);
+  expect(second?.threadId).toBe(first?.threadId);
+  expect(second?.runId).not.toBe(first?.runId);
+  expect(second?.messages).toMatchObject([
+    { role: 'user', content: 'first' },
+    { role: 'assistant', content: 'Wait', toolCalls: [{ id: 't1', function: { name: 'slow', arguments: '{}' } }] },
+    { role: 'tool', toolCallId: 't1', error: 'The tool call has no result. The run ended before the tool gave one.' },
+    { role: 'user', content: 'second' },
+  ]);
+});
+
+test('Stop before the first byte closes the request to the gateway', async ({ page, harness }) => {
+  harness.gateway.setAnswer({ kind: 'silent' });
+  await signIn(page, harness, CALL_PATH);
+  await send(page, 'first');
+  await expect.poll(() => harness.gateway.runs.length).toBe(1);
+  await button(page, 'Stop').click();
+  await expectEnd(page, 'stopped');
+  await expect.poll(() => harness.gateway.closed()).toBe(1);
+});
+
+test('a navigation away closes the request to the gateway', async ({ page, harness }) => {
+  harness.gateway.setAnswer(stream(say('m1', 'Wait'), HOLD));
+  await signIn(page, harness, CALL_PATH);
+  await send(page, 'first');
+  await expect(page.getByTestId('answer-text')).toHaveText('Wait');
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: EXTERNAL_AGENT_LABEL }).click();
+  await page.waitForURL(harness.url(AGENT_PATH));
+  await expect.poll(() => harness.gateway.closed()).toBe(1);
+});
+
+test('two sends at the same time make one call', async ({ page, harness }) => {
+  harness.gateway.setAnswer(stream(say('m1', 'One'), HOLD, sse(FINISHED)));
+  await signIn(page, harness, CALL_PATH);
+  await field(page).fill('first');
+  await button(page, 'Send').evaluate((element: HTMLElement) => {
+    element.click();
+    element.click();
+  });
+  await expect(page.getByTestId('answer-text')).toHaveText('One');
+  await expect(button(page, 'Send')).toBeDisabled();
+  // The person can write the next message, and Send stays off until the run ends.
+  await field(page).fill('next');
+  await expect(button(page, 'Send')).toBeDisabled();
+  harness.gateway.release();
+  await expect(button(page, 'Send')).toBeEnabled();
+  expect(harness.gateway.runs).toHaveLength(1);
+  await expect(page.getByTestId('call-run')).toHaveCount(1);
+});
+
+test('a new conversation has a new thread id and no old message, also while an answer runs', async ({ page, harness }) => {
+  await signIn(page, harness, CALL_PATH);
+  await expect(button(page, 'New conversation')).toBeDisabled();
+  await send(page, 'one');
+  await expectEnd(page, 'done');
+  harness.gateway.setAnswer(stream(say('m1', 'Wait'), HOLD, say('m2', 'late'), sse(FINISHED)));
+  await send(page, 'two');
+  await expect(lastRun(page).getByTestId('answer-text')).toHaveText('Wait');
+  await button(page, 'New conversation').click();
+  await expect(page.getByTestId('call-run')).toHaveCount(0);
+  await expect.poll(() => harness.gateway.closed()).toBe(1);
+  await expect(field(page)).toBeFocused();
+  harness.gateway.setAnswer(stream(say('m1', 'Fresh.'), sse(FINISHED)));
+  await send(page, 'three');
+  await expectEnd(page, 'done');
+  await expect(page.getByTestId('call-run')).toHaveCount(1);
+
+  const [one, two, three] = bodies(harness);
+  expect(two?.threadId).toBe(one?.threadId);
+  expect(three?.threadId).not.toBe(one?.threadId);
+  expect(three?.messages.map((message) => message.content)).toEqual(['three']);
+});
+
+test('a person with no role gets a clear text, and the message comes back into the field', async ({ page, harness }) => {
+  // The person can read and manage the agent, so the page opens. Only the gateway checks InvokeAgent.
+  harness.gateway.setMayInvoke(false);
+  await signIn(page, harness, CALL_PATH);
+  await send(page, 'hello');
+  await expectEnd(page, 'refused');
+  await expect(problem(page)).toContainText('You need the role agent_user on the organization or on this agent');
+  await expect(problem(page).getByTestId('correlation-id')).not.toBeEmpty();
+  await expect(field(page)).toHaveValue('hello');
+  expect(await page.content()).not.toContain(RAW_GATEWAY_TEXT);
+
+  harness.gateway.setMayInvoke(true);
+  // The agent did not get the message, so the next request does not hold it two times.
+  harness.gateway.setAnswer(stream(say('m1', 'Hi.'), sse(FINISHED)));
+  await button(page, 'Send').click();
+  await expectEnd(page, 'done');
+  await expect(problem(page)).toHaveCount(0);
+  expect(bodies(harness)[1]?.messages.map((message) => message.content)).toEqual(['hello']);
+});
+
+test('each other answer of the gateway has its own text', async ({ page, harness }) => {
+  await signIn(page, harness, CALL_PATH);
+  const cases: readonly [GatewayAnswer, string][] = [
+    [{ kind: 'error', status: 404, body: '' }, 'The gateway has no route for external agents.'],
+    [gatewayError(403, 'insufficient-permissions'), 'The gateway did not permit this call. The right to read or to manage an agent does not include the right to call it.'],
+    [gatewayError(429, 'rate-limited'), 'Too many requests.'],
+    [gatewayError(502, 'agent-unavailable'), 'The gateway got no valid answer from the agent.'],
+    [gatewayError(502, 'agent-credential-refused'), 'The agent refused the credential of the gateway.'],
+    [gatewayError(503, 'agent-registry-unavailable'), 'The gateway cannot read the list of the agents now.'],
+  ];
+  for (const [answer, text] of cases) {
+    harness.gateway.setAnswer(answer);
+    await send(page, text);
+    await expect(problem(page)).toContainText(text);
+    await expect(button(page, 'Send')).toBeEnabled();
+  }
+  expect(await page.content()).not.toContain(RAW_GATEWAY_TEXT);
+});
+
+test('an unknown event does not break the page, a cut stream says it, and an error shows its code only', async ({ page, harness }) => {
+  await signIn(page, harness, CALL_PATH);
+  harness.gateway.setAnswer(stream(': keep-alive\n\n', sse({ type: 'A_NEW_EVENT', value: { a: 1 } }), say('m1', 'Fine.'), sse(FINISHED)));
+  await send(page, 'unknown');
+  await expectEnd(page, 'done');
+  await expect(lastRun(page).getByTestId('answer-text')).toHaveText('Fine.');
+
+  harness.gateway.setAnswer(stream(say('m1', 'Half'), HOLD, { drop: true }));
+  await send(page, 'cut');
+  await expect(lastRun(page).getByTestId('answer-text')).toHaveText('Half');
+  harness.gateway.release();
+  await expectEnd(page, 'cut');
+  await expect(problem(page)).toContainText('The answer ended before it was complete.');
+
+  harness.gateway.setAnswer(stream(sse({ type: 'RUN_ERROR', message: RAW_GATEWAY_TEXT, code: 'agent-stream-limit' })));
+  await send(page, 'limit');
+  await expect(problem(page)).toContainText('The answer reached a limit of the gateway.');
+  await expect(problem(page).getByTestId('problem-code')).toHaveText('agent-stream-limit');
+  expect(await page.content()).not.toContain(RAW_GATEWAY_TEXT);
+});
+
+test('an interrupt says that the page cannot answer, and only a new conversation goes on', async ({ page, harness }) => {
+  harness.gateway.setAnswer(stream(callTool('t1', 'pay', '{}'), sse({ type: 'RUN_FINISHED', outcome: { type: 'interrupt', interrupts: [{ id: 'i', reason: 'tool_call' }] } })));
+  await signIn(page, harness, CALL_PATH);
+  await send(page, 'Pay.');
+  await expect(problem(page)).toContainText('The agent waits for an approval. This page cannot answer it.');
+  await expect(button(page, 'Send')).toBeDisabled();
+  await expect(field(page)).toHaveAttribute('readonly', '');
+  await button(page, 'New conversation').click();
+  await expect(problem(page)).toHaveCount(0);
+  await field(page).fill('Hello.');
+  await expect(button(page, 'Send')).toBeEnabled();
+});
+
+test('an ended session gives the login in a new tab, and the conversation stays', async ({ page, harness }) => {
+  await signIn(page, harness, CALL_PATH);
+  await send(page, 'one');
+  await expectEnd(page, 'done');
+  await page.context().clearCookies();
+  await send(page, 'two');
+  await expect(problem(page)).toContainText('Your session has ended.');
+  await expect(problem(page).getByRole('link', { name: 'Sign in again' })).toHaveAttribute('target', '_blank');
+  await expect(page.getByTestId('call-run')).toHaveCount(2);
+  expect(harness.gateway.runs).toHaveLength(1);
+});
+
+test('the text of an agent makes no element and no request, and a very long text is cut', async ({ page, harness }) => {
+  const evil = '<img src="/agents/evil.png"><a href="https://evil.test">x</a><script>window.evil = 1</script>';
+  harness.gateway.setAnswer(stream(say('m1', evil), callTool('t1', evil, evil), toolResult('t1', evil), say('m2', 'x'.repeat(150_000)), sse(FINISHED)));
+  await signIn(page, harness, CALL_PATH);
+  const requested: string[] = [];
+  page.on('request', (request) => requested.push(request.url()));
+  await send(page, evil);
+  await expectEnd(page, 'done');
+  await expect(lastRun(page).getByTestId('answer-text').first()).toHaveText(evil);
+  await expect(page.getByTestId('call-run').locator('img, a, script')).toHaveCount(0);
+  expect((await lastRun(page).getByTestId('answer-text').last().innerText()).length).toBe(20_000);
+  await expect(lastRun(page)).toContainText('The page shows only the first 20,000 characters.');
+  // The page also prefetches the links of the menu. Nothing asks for an address in the text of the agent.
+  expect(requested.map((url) => new URL(url).pathname)).toContain(RUN_PATH);
+  expect(requested.filter((url) => url.includes('evil'))).toEqual([]);
+});
+
+test('a request with a foreign Origin, with no Origin or with no session is refused before a gateway call', async ({ page, harness }) => {
+  await signIn(page, harness, CALL_PATH);
+  const data = { org: ORG_ID, agent: EXTERNAL_AGENT_LABEL, threadId: 't', runId: 'r', messages: [{ id: 'u', role: 'user', content: 'x' }] };
+  const post = async (origin: string | null): Promise<number> => (await page.request.post(harness.url(RUN_PATH), { data, headers: origin === null ? {} : { origin }, maxRedirects: 0 })).status();
+  expect(await post('https://evil.test')).toBe(403);
+  expect(await post(null)).toBe(403);
+  await page.context().clearCookies();
+  expect(await post(harness.origin)).toBe(401);
+  expect(harness.gateway.runs).toEqual([]);
+});

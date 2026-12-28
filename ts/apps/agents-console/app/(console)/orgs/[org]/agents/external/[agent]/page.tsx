@@ -2,19 +2,20 @@
 //
 // /agents/orgs/[org]/agents/external/[agent]: one external agent (SMA-1041). The host answers an unknown
 // id, and the id of a hosted agent, with PermissionDenied: that is the 403 page. The page has no Bind
-// inbox. The controls show only when the host says that the caller can manage external agents.
+// inbox. The controls show only when the host says that the caller can manage external agents. The link
+// Call shows for each caller of an enabled AG-UI agent: the gateway decides if the person may call it.
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
 import { isUuid } from '@paigasus/console-core';
-import { Link, PageHeader, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
+import { Link, PageHeader, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
 import { AgentsUnavailable } from '../../../../../../_components/agents-unavailable';
 import { ExternalAgentActions } from '../../../../../../_components/external-agent-actions';
 import { ExternalAgentDetails } from '../../../../../../_components/external-agent-details';
 import { PageError } from '../../../../../../_components/page-error';
 import { myScopes } from '../../../../../../../lib/console';
 import { agentsCrumbs, orgNameOf } from '../../../../../../../lib/crumbs';
-import { editExternalAgentPath, externalAgentPath } from '../../../../../../../lib/nav';
+import { callExternalAgentPath, editExternalAgentPath, externalAgentPath } from '../../../../../../../lib/nav';
 import { archiveExternalAgentAction, setExternalAgentEnabledAction } from '../actions';
 import { loadExternalAgent } from '../load';
 
@@ -44,6 +45,21 @@ export default async function ExternalAgentPage({ params }: Props): Promise<Reac
         Edit
       </Link>
     ) : undefined;
+  const call =
+    agent.enabled && !agent.archived && agent.protocol === 'AG-UI' ? (
+      <Link prefetch={false} href={callExternalAgentPath(orgId, agentId)} className={`${PRIMARY_BUTTON_CLASS} inline-block`}>
+        Call
+      </Link>
+    ) : undefined;
+  const links =
+    call === undefined ? (
+      edit
+    ) : (
+      <>
+        {edit}
+        {call}
+      </>
+    );
   // Mounted for an archived agent too: the message of an archive stays through router.refresh().
   const actions = canManage ? (
     <ExternalAgentActions
@@ -59,7 +75,7 @@ export default async function ExternalAgentPage({ params }: Props): Promise<Reac
     />
   ) : undefined;
   return (
-    <ConsolePage crumbs={[...crumbs, { label: agent.label }]} className="gap-6" data-testid="external-agent" header={<PageHeader title={agent.label} className="wrap-anywhere" actions={edit} />}>
+    <ConsolePage crumbs={[...crumbs, { label: agent.label }]} className="gap-6" data-testid="external-agent" header={<PageHeader title={agent.label} className="wrap-anywhere" actions={links} />}>
       <ExternalAgentDetails agent={agent} actions={actions} />
     </ConsolePage>
   );

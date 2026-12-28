@@ -37,6 +37,8 @@ const { default: NewPage } = await import('../../app/(console)/orgs/[org]/agents
 const { default: DetailPage } = await import('../../app/(console)/orgs/[org]/agents/external/[agent]/page');
 const { default: EditPage } = await import('../../app/(console)/orgs/[org]/agents/external/[agent]/edit/page');
 
+const { default: CallPage } = await import('../../app/(console)/orgs/[org]/agents/external/[agent]/call/page');
+
 const ORG = '0190a100-0000-7000-8000-000000000001';
 const OTHER_ORG = '0190a100-0000-7000-8000-000000000002';
 const AGENT = '0190a100-0000-7000-8000-0000000000b1';
@@ -259,6 +261,16 @@ describe('the page of an external agent', () => {
     expect(await edit()).toContain('Agents are not available');
     expect(await register()).toContain('Agents are not available');
     expect(methods()).toEqual([]);
+  });
+});
+
+// SMA-1069. This file has no `gateway` entry in PAIGASUS_SERVICES. agent-call-page.test.tsx has one.
+describe('the call page with no gateway entry', () => {
+  it('gives the explanation, with no field and no error', async () => {
+    const html = markup(await CallPage({ params: Promise.resolve({ org: ORG, agent: AGENT }) }));
+    expect(html).toContain('The gateway is not configured');
+    expect(html).not.toContain('<textarea');
+    expect(html).not.toContain('data-testid="page-error"');
   });
 });
 

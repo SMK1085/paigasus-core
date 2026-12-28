@@ -158,8 +158,8 @@ during a cut-over. The prerequisites:
 
 `httpRoute.timeouts` sets `request` and `backendRequest` on the rule of every enabled zone.
 `zones.<id>.console.httpRouteTimeouts` sets them for one zone, and a key there wins. The gateway
-zone has the default `request: 10m`, because its chat relay streams for longer than the 15 s
-default route timeout of Envoy. `httpRoute.annotations` goes on each HTTPRoute, for example for
+zone and the agents zone have the default `request: 10m`, because the chat relay and the call page
+of an external agent stream for longer than the 15 s default route timeout of Envoy. `httpRoute.annotations` goes on each HTTPRoute, for example for
 external-dns. `tests/ingress.sh` (rows H1-H8), `tests/refusals.sh`, `tests/names.sh` and the
 third golden hold the SMA-694 rows. The chart does not check that the cluster has the CRDs: a
 `.Capabilities` gate would fail `helm template` in CI and in the Argo CD repo server.

@@ -3,16 +3,19 @@
 // `Cache-Control: no-store` on each dynamic response of the zone (SMA-799 Task 12): an allow, the login
 // redirect, the 403, the 404, a Server Action POST and an RSC navigation. proxy.ts sets the header, and
 // Next can replace it on a dynamic page, so this test reads it on the REAL responses of a real browser.
-// The probes keep the header of their own route, and a static file keeps its immutable cache.
+// The probes keep the header of their own route, and a static file keeps its immutable cache. The stream of the
+// call route (SMA-1069) has `no-cache, no-transform`, and each other answer of that route has `no-store`.
 import type { Response } from '@playwright/test';
 import { waitForHydration } from './support/hydration';
 import { signIn } from './support/login';
+import { gatewayError } from '../support/fake-agent-gateway';
 import { expect, test } from './support/harness';
 import { EVENT_PATH, MEMORY_TAB_PATH, openFromMenu, ORG_APPROVALS_PATH, ORG_PATH, TIMERS_TAB_PATH } from './support/ops-page';
 import { TIMER_SCHEDULE_ID } from './support/ops-world';
-import { EXTERNAL_AGENT_ID } from './support/world';
+import { EXTERNAL_AGENT_ID, ORG_ID } from './support/world';
 
 const NO_STORE = 'no-store';
+const RUN_PATH = '/agents/api/agent-run';
 
 /**
  * The header holds the directive `no-store`. Next REPLACES the value of the proxy on some responses: for a
@@ -88,6 +91,33 @@ test('each dynamic response has Cache-Control: no-store, and the probes and stat
     expect(response?.status(), path).toBe(200);
     expectNoStore(response?.headers()['cache-control'], path);
   }
+  // The call page (SMA-1069), and a stream of its route in the browser.
+  const callPage = await page.goto(harness.url(`${externalPath}/call`));
+  expect(callPage?.status()).toBe(200);
+  expectNoStore(callPage?.headers()['cache-control'], 'the call page');
+  await waitForHydration(page);
+  const streamed = page.waitForResponse((response) => new URL(response.url()).pathname === RUN_PATH);
+  await page.getByLabel('Message', { exact: true }).fill('hello');
+  await page.getByRole('button', { name: 'Send' }).click();
+  const stream = await streamed;
+  expect(stream.headers()).toMatchObject({ 'content-type': 'text/event-stream', 'cache-control': 'no-cache, no-transform' });
+  await expect(page.getByTestId('call-run')).toHaveAttribute('data-end', 'done');
+  // The other answers of the route: a refusal of the gateway, a foreign Origin and a GET.
+  harness.gateway.setAnswer(gatewayError(404, 'agent-not-found'));
+  const data = { org: ORG_ID, agent: 'travel-planner', threadId: 't', runId: 'r', messages: [{ id: 'u', role: 'user', content: 'x' }] };
+  for (const [origin, status] of [
+    [harness.origin, 404],
+    ['https://evil.test', 403],
+  ] as const) {
+    const refused = await page.request.post(harness.url(RUN_PATH), { data, headers: { origin } });
+    expect(refused.status()).toBe(status);
+    expectNoStore(refused.headers()['cache-control'], `the call route, ${String(status)}`);
+  }
+  const wrongMethod = await page.request.get(harness.url(RUN_PATH), { maxRedirects: 0 });
+  expect(wrongMethod.status()).toBe(405);
+  expectNoStore(wrongMethod.headers()['cache-control'], 'the call route, GET');
+
+  await page.goto(harness.url(externalPath));
   await waitForHydration(page);
   await page.getByTestId('external-agent-disable').click();
   const externalAction = page.waitForResponse((response) => response.request().method() === 'POST' && response.request().headers()['next-action'] !== undefined);
@@ -153,7 +183,8 @@ test('each dynamic response has Cache-Control: no-store, and the probes and stat
 
 /**
  * Every response of the zone that is no static file and no probe has the directive. A response that the
- * list above did not name (a redirect after the login, a callback, a prefetch) is in this loop too.
+ * list above did not name (a redirect after the login, a callback, a prefetch) is in this loop too. The one
+ * exception is the stream of the call route, which has the exact value `no-cache, no-transform`.
  */
 function expectEveryDynamicResponse(responses: readonly Response[]): void {
   const dynamic = responses.filter((response) => {
@@ -161,8 +192,11 @@ function expectEveryDynamicResponse(responses: readonly Response[]): void {
     return !path.startsWith('/agents/_next/static/') && path !== '/agents/healthz' && path !== '/agents/readyz' && path !== '/agents/favicon.ico';
   });
   expect(dynamic.length, 'no dynamic response was collected').toBeGreaterThan(10);
+  const isStream = (response: Response): boolean => new URL(response.url()).pathname === RUN_PATH && response.headers()['content-type'] === 'text/event-stream';
+  expect(dynamic.filter(isStream).map((response) => response.headers()['cache-control'])).toEqual(['no-cache, no-transform']);
   const missing = dynamic.filter(
     (response) =>
+      !isStream(response) &&
       !(response.headers()['cache-control'] ?? '')
         .toLowerCase()
         .split(',')

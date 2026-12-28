@@ -36,7 +36,7 @@ addenda. `charts/paigasus/README.md` holds the developer detail.
 | `httpRoute.parentRefs` | when `httpRoute.enabled` is true | A non-empty list of Gateway API `ParentReference` objects, rendered as written. Each entry needs a `name`, and a `sectionName` or `port` that selects the HTTPS listener |
 | `httpRoute.timeouts` | no | `request` and `backendRequest` (durations such as `30s`, `10m`, `1h`) for the rule of every enabled zone. Default `{}` (§ 11, "Route timeouts") |
 | `httpRoute.annotations` | no | Annotations on each HTTPRoute, for example for external-dns. String values only. Default `{}` |
-| `zones.<id>.console.httpRouteTimeouts` | no | The same shape as `httpRoute.timeouts`, for one zone. A key here wins. The gateway zone default is `request: 10m` |
+| `zones.<id>.console.httpRouteTimeouts` | no | The same shape as `httpRoute.timeouts`, for one zone. A key here wins. The default of the gateway zone and the agents zone is `request: 10m` |
 | `oidc.issuer` | yes | The IdP issuer URL. It must be `https` |
 | `oidc.clientId` | yes | The console's OIDC client. By default IAM also uses it as the access-token audience. Then an ID token passes IAM's audience check, and the chart shows a warning (§ 6) |
 | `oidc.audience` | no | The access-token audience IAM accepts. Default: `oidc.clientId`. Recommended: a dedicated API audience. Follow the migration order in § 6 |
@@ -960,7 +960,8 @@ A status alone does not prove that the route carries traffic.
 **Route timeouts.** Envoy, which Cilium's Gateway API uses, ends a request after 15 s by default.
 The gateway console relays chat as `text/event-stream`, and a chat stream can take longer. So the
 gateway zone's rule has `request: 10m` by default (`zones.gateway.console.httpRouteTimeouts`). The
-iam zone has no default. `httpRoute.timeouts` sets `request` and `backendRequest` for every zone.
+agents zone has the same default, because the call page of an external agent streams its answer
+(SMA-1069). The iam zone has no default. `httpRoute.timeouts` sets `request` and `backendRequest` for every zone.
 A non-empty key in a zone's `httpRouteTimeouts` wins over the same key, key by key. `0s` means "no
 timeout". Do not use it: a hung upstream connection then stays open with no limit. The chart
 refuses a `backendRequest` longer than `request`, unless `request` is `0s`. `timeouts` is an
@@ -1094,6 +1095,17 @@ tags. Upgrade with your values file and without `--reuse-values`, or use
   403 page, so the page does not tell a user that an agent exists.
 - A login that stops at the identity provider: the redirect URI of step 5 is absent.
 - The agents console pods stay NotReady: see § 10.
+
+**The call page of an external agent (SMA-1069).** The page calls the gateway from the console pod.
+The chart does not require the gateway zone for it.
+
+- With `zones.gateway.enabled: false`, `PAIGASUS_SERVICES` has no `gateway` entry. The page then says
+  "The gateway is not configured", and all other pages work.
+- With the gateway zone on, the console pod must reach `zones.gateway.backend.url`.
+- The gateway needs its route for external agents (`[agents]`). Without it, a call gives the text "The
+  gateway has no route for external agents."
+- The person needs the role `agent_user` on the organization or on the agent.
+- If you keep your own route (§ 11), its timeout for `/agents` must be longer than an answer of an agent.
 
 **Turn it off.** Set `zones.agents.enabled: false` and upgrade. Do this before you roll back the IAM
 console or the gateway console to a version that does not know the zone.

@@ -7,9 +7,10 @@
 // document never scrolls: the page checks measure `<main>`. The width is 1280 px, or 360 px in the narrow tests.
 import type { Locator, Page } from '@playwright/test';
 import { signIn } from './support/login';
+import { callTool, FINISHED, say, sse, toolResult } from '../support/fake-agent-gateway';
 import { expect, test } from './support/harness';
 import { AGENTS_PATH, APPROVALS_TAB_PATH, EVENT_PATH, EVENTS_TAB_PATH, INBOXES_PATH, MEMORY_TAB_PATH, ORG_APPROVALS_PATH, open } from './support/ops-page';
-import { agentId, agentPrn, LONG_NAME, LONG_TEXT_AGENT_INDEX, ORG_ID, ORG_PRN } from './support/world';
+import { agentId, agentPrn, EXTERNAL_AGENT_ID, LONG_NAME, LONG_TEXT_AGENT_INDEX, ORG_ID, ORG_PRN } from './support/world';
 
 /** The `Table` of @paigasus/ui wraps the table in a box with `overflow-x: auto`. That box is the parent. */
 async function expectNoSidewaysScroll(table: Locator): Promise<void> {
@@ -99,6 +100,21 @@ test('a long label, address and description of an external agent do not widen th
     await expect(page.getByRole('dialog')).toContainText(agent.label);
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog')).toHaveCount(0);
+  }
+});
+
+// The text of an agent with no space, on the call page (SMA-1069).
+test('a long word in a question, an answer, a tool name, arguments and a result does not widen the call page, also at a narrow width', async ({ page, harness }) => {
+  const word = 'w'.repeat(600);
+  harness.gateway.setAnswer({ kind: 'stream', steps: [say('m', word), callTool('t', word, `{"a":"${word}"}`), toolResult('t', word), sse(FINISHED)] });
+  await signIn(page, harness, `${AGENTS_PATH}/external/${EXTERNAL_AGENT_ID}/call`);
+  await page.getByLabel('Message', { exact: true }).fill(word);
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(page.getByTestId('call-run')).toHaveAttribute('data-end', 'done');
+  await expect(page.getByTestId('tool-result')).toHaveText(word);
+  for (const width of [1280, 360]) {
+    await page.setViewportSize({ width, height: 740 });
+    await expectMainFits(page);
   }
 });
 

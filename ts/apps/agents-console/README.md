@@ -16,7 +16,7 @@ Today it has the sign-in, the console shell and these pages:
   Memory) and the page of one event.
 - The list of pending approvals of an organization.
 - The setup of an agent (see "Create an agent and bind an inbox").
-- The pages of an external agent (see "External agents").
+- The pages of an external agent, with a page to call it (see "External agents").
 
 The side menu has **Home**. Under "Organization" it has **Overview**, **Agents**, **Inboxes** and
 **Approvals** for the selected organization. **Agents** needs `agents.registry`, **Inboxes** needs
@@ -74,6 +74,7 @@ no call to that service.
 | `/agents/orgs/<org>/agents/external/new`          | The register form                                           |
 | `/agents/orgs/<org>/agents/external/<agent>`      | One agent, with Enable or Disable, Archive and **Edit**     |
 | `/agents/orgs/<org>/agents/external/<agent>/edit` | The edit form. The label cannot change                      |
+| `/agents/orgs/<org>/agents/external/<agent>/call` | A conversation with the agent through the gateway           |
 
 - The section has its own page token, `externalPageToken`. A link of one list keeps the token of the other
   list. `?archived=1` applies to both lists, and it drops both tokens.
@@ -90,6 +91,37 @@ no call to that service.
 - The column "Framework" shows `unknown`, because the contract has no framework value yet. "Health" shows "Not
   checked" until the gateway reports a probe.
 - An active hosted agent and an active external agent cannot have the same name.
+
+### Call an external agent
+
+The link **Call** is on the page of an enabled agent with the protocol AG-UI. The page sends a text to the agent
+and shows the answer while it arrives. Each tool call shows with its name, its arguments and its result.
+
+- `ReadAgents`, `ManageExternalAgents` and `InvokeAgent` are three independent rights. The page reads the agent from
+  the agent host, so it opens with one of the first two. Only the gateway checks `InvokeAgent` (role `agent_user` on
+  the organization or on the agent), for each call. So a person can open the page and get a refusal: the page then
+  names the role. The gateway gives the same 404 for a missing right, a disabled agent and an unknown agent.
+- The page needs the entry `gateway` in `PAIGASUS_SERVICES`. Without it, and for an agent that nobody can call, the
+  page shows an explanation and no field. The gateway reports no capability for external agents. So the page finds
+  out only after a call that the feature is off there.
+- The browser posts to `/agents/api/agent-run` (`lib/agent-run-route.ts`). The route checks the Origin, the content
+  type, the session, the size (4 MiB) and the form of the body, in this order. Then it calls
+  `POST /agents/{label}/ag-ui` of the gateway with the access token of the person.
+- An error answer of the route holds a code of `app/_components/agent-call-failure.ts`, a presentation and the
+  correlation id. It never holds a text or an unknown code of the gateway.
+- The stream passes unchanged. The text of the agent is thus as the agent sent it. If an agent writes its own
+  address into a text, the person sees it.
+- The reader (`app/_components/agui-stream.ts`) ignores an event type that it does not know. It reads the old forms
+  of Helikon (SMA-1066) and both forms of an interrupt. Its tests use the recorded streams in
+  `docs/spikes/sma-1065/fixtures`.
+- The conversation is only in the memory of the tab. Each request sends all messages. A tool call with no result
+  gets an error text as its result, because the gateway refuses a history without it. "New conversation" makes a new
+  thread id.
+- **Stop** closes the request of the browser, and the server closes its request to the gateway. It does not stop a
+  tool that runs in the agent now.
+- The page cannot answer an interrupt. It then permits only a new conversation.
+- The page shows the first 20 000 characters of a text. It ends a run that is longer than 4 Mi characters.
+- Known limit: the `fetch` of Node.js ends an answer after 300 s with no byte. The gateway permits 600 s.
 
 ## Rules that the code depends on
 
@@ -169,14 +201,14 @@ with the opaque `pageToken`, 50 rows for each page.
 
 The server reads these variables at the first request. If one value is not valid, every request fails.
 
-| Group      | Variables                                                                                                                                                             |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Zone       | `PAIGASUS_ZONE=agents`, `PAIGASUS_ZONES` (JSON, the same in every zone)                                                                                               |
-| Auth       | The `authEnvShape` keys (`ts/packages/paigasus-auth/README.md`). `PAIGASUS_SESSION_STORE=redis` is mandatory when `PAIGASUS_ZONES` names more than one zone.          |
-| Discovery  | `PAIGASUS_SERVICES` (JSON, the HTTP addresses). The entries `iam` and `agents` are required. The entry `gateway` is optional. `PAIGASUS_DISCOVERY_*_MS` are optional. |
-| IAM        | `PAIGASUS_IAM_GRPC_URL`: the gRPC address of IAM. It is an absolute `http:` or `https:` URL with no credentials, no query and no fragment.                            |
-| IAM CA     | Optional `PAIGASUS_IAM_GRPC_CA_PATH`: an absolute path to a PEM file with the CA of IAM's gRPC certificate. Read the section below.                                   |
-| Agent host | `PAIGASUS_AGENTS_GRPC_URL`: the gRPC address of the agent host. The same rules apply. It is required.                                                                 |
+| Group      | Variables                                                                                                                                                                                                          |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Zone       | `PAIGASUS_ZONE=agents`, `PAIGASUS_ZONES` (JSON, the same in every zone)                                                                                                                                            |
+| Auth       | The `authEnvShape` keys (`ts/packages/paigasus-auth/README.md`). `PAIGASUS_SESSION_STORE=redis` is mandatory when `PAIGASUS_ZONES` names more than one zone.                                                       |
+| Discovery  | `PAIGASUS_SERVICES` (JSON, the HTTP addresses). The entries `iam` and `agents` are required. The entry `gateway` is optional: the call page of an external agent needs it. `PAIGASUS_DISCOVERY_*_MS` are optional. |
+| IAM        | `PAIGASUS_IAM_GRPC_URL`: the gRPC address of IAM. It is an absolute `http:` or `https:` URL with no credentials, no query and no fragment.                                                                         |
+| IAM CA     | Optional `PAIGASUS_IAM_GRPC_CA_PATH`: an absolute path to a PEM file with the CA of IAM's gRPC certificate. Read the section below.                                                                                |
+| Agent host | `PAIGASUS_AGENTS_GRPC_URL`: the gRPC address of the agent host. The same rules apply. It is required.                                                                                                              |
 
 ### `PAIGASUS_IAM_GRPC_CA_PATH`
 
