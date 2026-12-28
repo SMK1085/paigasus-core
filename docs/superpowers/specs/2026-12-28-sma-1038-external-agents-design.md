@@ -1017,6 +1017,8 @@ Rules for the table:
   line name only the top-level keys.
 - A duplicate key at each depth gives 400. The rule above asks for it at the top level and in each
   message. A value that passes with its text must not have two readings either.
+- A number over the range of a 64-bit float, for example `1e400`, and a nesting of more than 127
+  levels give 400.
 - The schema has the top-level field `protocolVersion`, and a 1.0 client must send it. The body
   table above does not have it, so the gateway drops it. An agent then treats the caller as a client
   from before 1.0. This is an open point for the owner.

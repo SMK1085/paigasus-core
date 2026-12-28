@@ -462,7 +462,8 @@ impl<'de> Deserialize<'de> for Members<'de> {
 }
 
 /// Walks the whole body and finds a duplicate key at each depth. It also decodes each text, so the
-/// raw values that pass later hold no invalid escape. serde_json stops at a depth of 128.
+/// raw values that pass later hold no invalid escape. serde_json stops at a depth of 128, and it refuses
+/// a number over the range of an f64, as `parse_value_strict` does: agents read it as infinity or fail.
 fn check_keys(body: &[u8]) -> Result<(), InputError> {
     let duplicate = Cell::new(false);
     let mut de = serde_json::Deserializer::from_slice(body);
@@ -690,7 +691,7 @@ mod tests {
 
     #[test]
     fn a_body_that_is_not_one_json_object() {
-        for body in ["", "{", "{}{}", "\u{feff}{}", r#"{"threadId":"\ud800"}"#, "nul"] {
+        for body in ["", "{", "{}{}", "\u{feff}{}", r#"{"threadId":"\ud800"}"#, r#"{"state":1e400}"#, "nul"] {
             assert_eq!(parse(body).err(), Some(InputError::InvalidJson), "{body}");
         }
         assert_eq!(parse_run_input(b"{\"a\":\"\xff\"}", &InputRules::default()).err(), Some(InputError::InvalidJson));
