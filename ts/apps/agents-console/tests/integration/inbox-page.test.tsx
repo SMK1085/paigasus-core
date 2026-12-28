@@ -222,7 +222,7 @@ describe('the inbox page: the events tab', () => {
 
   it('shows an empty state for an inbox with no event of that status', async () => {
     env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listInboxEvents: () => ({ events: [] }) });
-    expect(await renderPage()).toContain('No event has this status.');
+    expect(await renderPage()).toMatch(/<h3[^>]*>No event has this status\.<\/h3>/);
   });
 
   it('shows the replay count with the person who replayed, named by BatchGetUsers or by PRN', async () => {

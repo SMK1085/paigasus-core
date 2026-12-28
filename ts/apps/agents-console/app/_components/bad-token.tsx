@@ -7,7 +7,7 @@ import { EmptyState, Link } from '@paigasus/ui';
 export function BadToken({ first }: { readonly first: string }): ReactElement {
   return (
     <div data-testid="bad-token">
-      <EmptyState title="This page link is not valid any more." />
+      <EmptyState title="This page link is not valid any more." headingLevel={3} />
       <Link prefetch={false} href={first} className="text-sm hover:underline">
         First page
       </Link>

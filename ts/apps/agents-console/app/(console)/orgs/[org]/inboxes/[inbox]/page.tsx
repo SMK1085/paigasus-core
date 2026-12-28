@@ -50,7 +50,7 @@ type Props = {
 /** The part of a tab that is not a list: an error, a refused token, or "not configured". `null` for a list. */
 async function sectionProblem(section: Section<unknown>, first: string): Promise<ReactElement | null> {
   if (section.kind === 'bad-token') return <BadToken first={first} />;
-  if (section.kind === 'not-configured') return <EmptyState title={APPROVALS_NOT_CONFIGURED} />;
+  if (section.kind === 'not-configured') return <EmptyState title={APPROVALS_NOT_CONFIGURED} headingLevel={3} />;
   if (section.kind === 'error') return await SectionError({ error: section.error });
   return null;
 }
@@ -150,7 +150,7 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
         {content.tab === 'memory' ? null : problem}
         {content.tab === 'events' && content.section.kind === 'ok' ? (
           content.section.value.length === 0 ? (
-            <EmptyState title="No event has this status." />
+            <EmptyState title="No event has this status." headingLevel={3} />
           ) : (
             <EventTable
               orgId={orgId}
@@ -164,14 +164,14 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
         ) : null}
         {content.tab === 'runs' && content.section.kind === 'ok' ? (
           content.section.value.length === 0 ? (
-            <EmptyState title="This inbox has no runs." />
+            <EmptyState title="This inbox has no runs." headingLevel={3} />
           ) : (
             <RunTable runs={content.section.value} />
           )
         ) : null}
         {content.tab === 'approvals' && content.section.kind === 'ok' ? (
           content.section.value.length === 0 ? (
-            <EmptyState title="No approval waits for a decision." />
+            <EmptyState title="No approval waits for a decision." headingLevel={3} />
           ) : (
             <PendingApprovals orgId={orgId} items={content.section.value} linkInbox={false} reloadHref={pageToken === '' ? first : (nextHref(path, pageToken, keep) ?? first)} />
           )

@@ -158,7 +158,7 @@ describe('the approvals page', () => {
     env.agents.setHandlers({ listPendingApprovals: () => ({ approvals: [pending({ inboxPrn: inboxPrnOf(INBOX, OTHER_ORG) })] }) });
     const html = await renderPage();
     expect(html).not.toContain(SECRET.tool);
-    expect(html).toContain('No approval waits for a decision.');
+    expect(html).toMatch(/<h3[^>]*>No approval waits for a decision\.<\/h3>/);
   });
 
   it('says that approvals are not configured, with no call, when the host has no agents.approvals', async () => {

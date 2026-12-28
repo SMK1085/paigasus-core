@@ -29,7 +29,13 @@ export function inboxesCrumbs(orgId: string, orgName: string): Crumb[] {
   return [...orgCrumbs(orgId, orgName), { label: 'Inboxes', href: inboxesPath(orgId) }];
 }
 
-/** The crumb of one inbox. U+2068 and U+2069 isolate the agent name, so its direction cannot change the principal. */
+/** The bidi controls: embeddings and overrides (U+202A to U+202E), and isolates (U+2066 to U+2069). */
+const BIDI_CONTROLS = /[\u202A-\u202E\u2066-\u2069]/g;
+
+/**
+ * The crumb of one inbox. U+2068 and U+2069 isolate the agent name, so its direction cannot change the
+ * principal. A control in the name could end the isolate early, so the name loses its bidi controls.
+ */
 export function inboxLabel(agentName: string, principal: string): string {
-  return `\u2068${agentName}\u2069 (${principal})`;
+  return `\u2068${agentName.replace(BIDI_CONTROLS, '')}\u2069 (${principal})`;
 }

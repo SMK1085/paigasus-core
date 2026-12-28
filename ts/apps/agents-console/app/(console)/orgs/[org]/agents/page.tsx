@@ -64,7 +64,7 @@ export default async function AgentsPage({ params, searchParams }: Props): Promi
           {agents.kind === 'bad-token' ? (
             <BadToken first={first} />
           ) : agents.agents.length === 0 ? (
-            <EmptyState title="This organization has no agents." />
+            <EmptyState title="This organization has no agents." headingLevel={3} />
           ) : (
             <AgentTable orgId={orgId} agents={agents.agents} />
           )}

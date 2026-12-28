@@ -49,7 +49,7 @@ export default async function ApprovalsPage({ params, searchParams }: Props): Pr
           {data.kind === 'bad-token' ? (
             <BadToken first={path} />
           ) : data.items.length === 0 ? (
-            <EmptyState title="No approval waits for a decision." />
+            <EmptyState title="No approval waits for a decision." headingLevel={3} />
           ) : (
             <PendingApprovals orgId={orgId} items={data.items} linkInbox={data.operations} reloadHref={nextHref(path, pageToken) ?? path} />
           )}

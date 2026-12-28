@@ -149,7 +149,7 @@ describe('the agent detail page', () => {
 
   it('says so when the agent has no inboxes', async () => {
     env.agents.setHandlers({ getAgent: () => ({ agent: agent() }), listInboxes: () => ({ inboxes: [] }) });
-    expect(await renderPage()).toContain('This agent has no inboxes.');
+    expect(await renderPage()).toMatch(/<h3[^>]*>This agent has no inboxes\.<\/h3>/);
   });
 
   it('shows the definition and a section error when ListInboxes fails', async () => {

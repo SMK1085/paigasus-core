@@ -34,7 +34,7 @@ type Props = {
   params: Promise<{ org: string }>;
 };
 
-export default async function AgentListPage({ params }: Props): Promise<ReactElement> {
+export default async function OrgPage({ params }: Props): Promise<ReactElement> {
   const { org } = await params;
   if (!isUuid(org)) notFound();
   const orgId = org.toLowerCase();
@@ -74,7 +74,7 @@ export default async function AgentListPage({ params }: Props): Promise<ReactEle
               ) : attention.kind === 'error' ? (
                 await SectionError({ error: attention.error })
               ) : attention.rows.length === 0 ? (
-                <EmptyState title="No inbox needs attention." />
+                <EmptyState title="No inbox needs attention." headingLevel={3} />
               ) : (
                 <AttentionTable orgId={orgId} rows={attention.rows} labels={attention.labels} />
               )}

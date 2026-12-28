@@ -62,7 +62,7 @@ export default async function InboxListPage({ params, searchParams }: Props): Pr
           {list.kind === 'bad-token' ? (
             <BadToken first={first} />
           ) : list.rows.length === 0 ? (
-            <EmptyState title={filter === 'attention' ? 'No inbox needs attention.' : 'You operate no inbox in this organization.'} />
+            <EmptyState title={filter === 'attention' ? 'No inbox needs attention.' : 'You operate no inbox in this organization.'} headingLevel={3} />
           ) : (
             <AttentionTable orgId={orgId} rows={list.rows} labels={list.labels} caption={filter === 'attention' ? 'Inboxes that need attention' : 'Inboxes'} />
           )}

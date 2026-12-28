@@ -147,7 +147,7 @@ describe('the agent list page', () => {
 
   it('says so when the organization has no agents', async () => {
     env.agents.setHandlers({ listAgents: () => ({ agents: [] }) });
-    expect(await renderPage()).toContain('This organization has no agents.');
+    expect(await renderPage()).toMatch(/<h3[^>]*>This organization has no agents\.<\/h3>/);
   });
 
   it('renders the text of an agent as text only', async () => {

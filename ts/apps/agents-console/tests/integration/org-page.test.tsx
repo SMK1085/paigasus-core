@@ -33,7 +33,7 @@ vi.mock('next/link', () => ({
   ),
 }));
 
-const { default: AgentListPage } = await import('../../app/(console)/orgs/[org]/page');
+const { default: OrgPage } = await import('../../app/(console)/orgs/[org]/page');
 
 const ORG = '0190a100-0000-7000-8000-00000000000a';
 const AGENT_1 = '0190a100-0000-7000-8000-0000000000a1';
@@ -73,7 +73,7 @@ function markup(element: ReactNode): string {
 }
 
 async function renderPage(org: string = ORG): Promise<string> {
-  return markup(await AgentListPage({ params: Promise.resolve({ org }) }));
+  return markup(await OrgPage({ params: Promise.resolve({ org }) }));
 }
 
 /** The text of one stat card: from its test id to the next test id, with no tags. */
@@ -153,7 +153,8 @@ describe('the organization page with a host that has operations', () => {
     expect(html).toContain(`href="/agents/orgs/${ORG}/inboxes/${INBOX}?tab=approvals">1</a>`);
     expect(html).toContain('owner@example.test');
     expect(html).toContain('Administrator');
-    expect(html).toContain('All inboxes');
+    expect(html).toMatch(new RegExp(`<a href="/agents/orgs/${ORG}/inboxes"[^>]*>All inboxes</a>`));
+    expect(html).toMatch(new RegExp(`data-testid="stat-agents"[^>]*><a href="/agents/orgs/${ORG}/agents"`));
     expect(html).not.toContain('data-testid="agents-section"');
     expect(html).not.toContain('data-testid="agent-table"');
     expect(html).not.toContain('data-testid="inbox-filter"');
@@ -171,6 +172,8 @@ describe('the organization page with a host that has operations', () => {
     expect(cardText(html, 'stat-attention')).toContain('2');
     expect(cardText(html, 'stat-approvals')).toContain('2');
     expect(cardText(html, 'stat-failed-events')).toContain('4');
+    // No list has a next page, so no count has a "+".
+    for (const id of ['stat-agents', 'stat-attention', 'stat-approvals', 'stat-failed-events']) expect(cardText(html, id)).not.toContain('+');
     expect(html.match(/in the inboxes that you operate/g)).toHaveLength(3);
     expect(html.match(/\/inboxes\?inboxes=attention"/g)).toHaveLength(2);
   });
@@ -268,8 +271,10 @@ describe('the organization page with a host that has operations', () => {
   it('sends the same two requests for an old link with a query (Review Focus 1)', async () => {
     const plain = await renderPage();
     const old = { params: Promise.resolve({ org: ORG }), searchParams: Promise.resolve({ inboxes: 'all', archived: '1', pageToken: 'a', inboxPageToken: 'b' }) };
-    const withQuery = markup(await AgentListPage(old));
+    const withQuery = markup(await OrgPage(old));
     const requests = [...env.agents.registryCalls, ...env.agents.operatorCalls].map((call) => call.request);
+    // Two renders, each with one ListAgents and one ListOperatedInboxes.
+    expect(requests).toHaveLength(4);
     expect(requests[1]).toEqual(requests[0]);
     expect(requests[3]).toEqual(requests[2]);
     // React makes the id of a card title from its place in one render, so the two texts are the same.
@@ -289,7 +294,7 @@ describe('the organization page with a host that has operations', () => {
 
   it('says so when no inbox needs attention', async () => {
     env.agents.setHandlers({ listAgents: () => ({ agents: [] }), listOperatedInboxes: () => ({ inboxes: [] }) });
-    expect(await renderPage()).toContain('No inbox needs attention.');
+    expect(await renderPage()).toMatch(/<h3[^>]*>No inbox needs attention\.<\/h3>/);
   });
 
   it('drops an inbox of another organization', async () => {
@@ -381,7 +386,7 @@ describe('the organization page with a host that has operations', () => {
   it('has no private text and no whole proto message in any prop of the attention section', async () => {
     // This case has no agent.
     env.agents.setHandlers({ listAgents: () => ({ agents: [] }), listOperatedInboxes: () => ({ inboxes: [operatedInbox()] }) });
-    const flight = await flightOf(await AgentListPage({ params: Promise.resolve({ org: ORG }) }));
+    const flight = await flightOf(await OrgPage({ params: Promise.resolve({ org: ORG }) }));
     for (const secret of SECRETS) expect(flight.text).not.toContain(secret);
     expect(flight.protoMessages).toBe(0);
   });

@@ -98,7 +98,7 @@ describe('OverviewPage', () => {
 
   it('says so when there is no organization to show', async () => {
     env.iam.setHandlers({ 'authn.whoAmI': () => ({ memberships: [] }) });
-    expect(await renderPage()).toContain('No organization to show.');
+    expect(await renderPage()).toMatch(/<h3[^>]*>No organization to show\.<\/h3>/);
   });
 
   it('shows the section error, and still the state of the agent host, when the scopes cannot be read', async () => {

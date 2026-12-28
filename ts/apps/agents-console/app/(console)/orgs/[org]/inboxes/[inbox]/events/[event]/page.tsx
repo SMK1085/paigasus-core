@@ -167,7 +167,7 @@ export default async function EventPage({ params }: Props): Promise<ReactElement
       </SectionCard>
       <SectionCard title="Runs" data-testid="event-runs">
         {runs.length === 0 ? (
-          <EmptyState title="No run has claimed this event." />
+          <EmptyState title="No run has claimed this event." headingLevel={3} />
         ) : (
           <>
             {runs.length >= EVENT_RUNS_MAX ? (

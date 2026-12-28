@@ -176,7 +176,7 @@ describe('the event page for an owner', () => {
 
   it('shows an empty state for an event that no run has claimed', async () => {
     serve({ runs: [] });
-    expect(await renderPage()).toContain('No run has claimed this event.');
+    expect(await renderPage()).toMatch(/<h3[^>]*>No run has claimed this event\.<\/h3>/);
   });
 
   it('shows the PRN of the principal when BatchGetUsers fails, and the page still shows', async () => {

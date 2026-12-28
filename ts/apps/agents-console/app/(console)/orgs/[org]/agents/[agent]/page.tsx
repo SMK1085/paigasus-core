@@ -82,7 +82,7 @@ export default async function AgentDetailPage({ params, searchParams }: Props): 
       >
         {inboxes.ok ? (
           inboxes.value.inboxes.length === 0 ? (
-            <EmptyState title="This agent has no inboxes." />
+            <EmptyState title="This agent has no inboxes." headingLevel={3} />
           ) : (
             <InboxTable inboxes={inboxes.value.inboxes} {...(data.operations ? { linkOrgId: orgId, openable: data.openable } : {})} />
           )

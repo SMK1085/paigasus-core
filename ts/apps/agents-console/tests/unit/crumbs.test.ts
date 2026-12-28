@@ -48,8 +48,9 @@ describe('inboxLabel', () => {
     expect(inboxLabel('support', 'owner@example.test')).toBe('\u2068support\u2069 (owner@example.test)');
   });
 
-  it('keeps a direction override of the agent name inside the isolate', () => {
-    expect(inboxLabel('a\u202Eb', 'owner@example.test').endsWith('\u2069 (owner@example.test)')).toBe(true);
+  it('removes each bidi control from the agent name, so the name cannot end the isolate', () => {
+    const controls = ['\u202A', '\u202B', '\u202C', '\u202D', '\u202E', '\u2066', '\u2067', '\u2068', '\u2069'];
+    expect(inboxLabel(`a${controls.join('b')}c`, 'owner@example.test')).toBe(`\u2068a${'b'.repeat(controls.length - 1)}c\u2069 (owner@example.test)`);
   });
 });
 

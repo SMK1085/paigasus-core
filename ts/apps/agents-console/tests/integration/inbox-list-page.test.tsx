@@ -107,6 +107,8 @@ describe('the inbox list page', () => {
     expect(html).toContain('>Needs attention</');
     expect(html).toContain('>Inboxes that need attention</caption>');
     expect(html).not.toContain(`inboxes/${INBOX}"`);
+    expect(html).toMatch(/aria-current="page"[^>]*data-testid="inboxes-attention"|data-testid="inboxes-attention"[^>]*aria-current="page"/);
+    expect(html).not.toMatch(/aria-current="page"[^>]*data-testid="inboxes-all"|data-testid="inboxes-all"[^>]*aria-current="page"/);
   });
 
   it('uses "all" for an unknown value and for an array', async () => {
@@ -133,11 +135,12 @@ describe('the inbox list page', () => {
     expect(await renderPage(ORG, { inboxes: 'attention', inboxPageToken: attentionToken })).toContain('agent-2');
     const html = await renderPage(ORG, { inboxes: 'all', inboxPageToken: attentionToken });
     expect(html).toContain('data-testid="bad-token"');
+    expect(html).toMatch(/<h3[^>]*>This page link is not valid any more\.<\/h3>/);
   });
 
   it('has a fixed text for an empty list, by filter', async () => {
     hosted();
-    expect(await renderPage()).toContain('You operate no inbox in this organization.');
+    expect(await renderPage()).toMatch(/<h3[^>]*>You operate no inbox in this organization\.<\/h3>/);
     expect(await renderPage(ORG, { inboxes: 'attention' })).toContain('No inbox needs attention.');
   });
 
@@ -207,6 +210,8 @@ describe('the inbox list page', () => {
   it('has no private text and no whole proto message in any prop', async () => {
     env.agents.setHandlers({ listOperatedInboxes: () => ({ inboxes: [operatedInbox()] }) });
     const flight = await flightOf(await InboxListPage({ params: Promise.resolve({ org: ORG }), searchParams: Promise.resolve({}) }));
+    // The row rendered, so the two checks below read a real row.
+    expect(flight.text).toContain('support');
     for (const secret of SECRETS) expect(flight.text).not.toContain(secret);
     expect(flight.protoMessages).toBe(0);
   });

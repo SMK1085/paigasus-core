@@ -125,7 +125,12 @@ describe('calls to the agent host', () => {
 
   it('the loaders do call the host: the check sees them', () => {
     const delegating = DELEGATING.map((file) => path.join(APP_DIR, file));
-    for (const file of delegating) expect(readFileSync(file, 'utf8')).toContain("from '../load'");
+    for (const file of delegating) {
+      const text = readFileSync(file, 'utf8');
+      expect(text).toContain("from '../load'");
+      expect(text).not.toContain('agentClient(');
+      expect(text).not.toContain('operatorClient(');
+    }
     const loaders = CHECKED.filter((file) => (file.endsWith('load.ts') || file.endsWith('operated-inbox.ts')) && !delegating.includes(file));
     expect(loaders.length).toBeGreaterThanOrEqual(5);
     for (const file of loaders) expect(readFileSync(file, 'utf8')).toContain('callAgents(');
