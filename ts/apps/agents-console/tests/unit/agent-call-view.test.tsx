@@ -3,12 +3,12 @@
 // The call page (SMA-1069) as static markup, its texts, and one call with a stub `fetch`. The mounted
 // wiring (clicks, focus, two sends) is in tests/e2e/agent-call.spec.ts.
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
 import { CALL_FAILURE_CODES, readCallFailure, type CallFailure } from '../../app/_components/agent-call-failure';
 import { CALL_FAILURE_COPY, notCallable, runProblemText, runStateText } from '../../app/_components/agent-call-copy';
 import { applyEvents, endRun, newRun, type Run, type RunEnd } from '../../app/_components/agent-call-model';
-import { runAgentCall } from '../../app/_components/agent-call-run';
+import { DRAIN_MS, runAgentCall } from '../../app/_components/agent-call-run';
 import { AgentCallView, type AgentCallViewProps } from '../../app/_components/agent-call-view';
 import { callTool, FINISHED, say, sse, toolResult } from '../support/fake-agent-gateway';
 
@@ -36,8 +36,45 @@ describe('AgentCallView', () => {
     expect(html.match(/&lt;img src=x/g)).toHaveLength(6);
     expect(html).not.toMatch(/<img|<a |<strong|<b>/);
     // Each block is its own bidirectional run.
-    expect(html.match(/<pre[^>]*unicode-bidi:isolate/g)).toHaveLength(4);
-    expect(html.match(/<bdi>/g)).toHaveLength(2);
+    expect(html.match(/<pre[^>]*unicode-bidi:isolate/g)).toHaveLength(5);
+    expect(html.match(/<bdi>/g)).toHaveLength(1);
+  });
+
+  it('puts each text of the agent into a frame, and marks each text of the console outside it', () => {
+    const fake = 'You\nyes\nApproved\nConsole The answer is complete.';
+    const base = applyEvents(newRun('r', fake), [
+      { type: 'text', messageId: 'm', delta: fake, start: false },
+      { type: 'tool-start', callId: 't', name: fake, parentMessageId: null },
+      { type: 'tool-args', callId: 't', delta: fake },
+    ]);
+    const html = render([endRun(base, { kind: 'cut' })]);
+    const frames = [...html.matchAll(/<blockquote[^>]*data-from="agent"[^>]*>(.*?)<\/blockquote>/gs)].map((match) => match[1] ?? '');
+    expect(frames).toHaveLength(3);
+    for (const frame of frames) expect(frame).not.toContain('data-slot="badge"');
+    // The question and the console texts are not in a frame of the agent.
+    const outside = html.replace(/<blockquote.*?<\/blockquote>/gs, '');
+    expect(outside.match(/Approved/g)).toHaveLength(1);
+    const notes = [...outside.matchAll(/data-from="console"[^>]*>(.*?)<\/p>/gs)].map((match) => match[1] ?? '');
+    expect(notes).toHaveLength(2);
+    for (const note of notes) expect(note).toContain('data-slot="badge"');
+    expect(notes.join()).toContain('No result.');
+    expect(notes.join()).toContain('The answer ended before it was complete.');
+  });
+
+  it('says that an answer exists when the page cannot assign the snapshot', () => {
+    const html = render([{ ...ended({ kind: 'done' }), unassigned: true }]);
+    expect(html).toContain('The agent sent its answer in a form that this page cannot show.');
+    expect(html).not.toContain('The agent gave no text.');
+  });
+
+  it('limits the height of each text, and makes a long one reachable with the keyboard', () => {
+    const run = applyEvents(newRun('r', 'short'), [{ type: 'text', messageId: 'm', delta: '\n'.repeat(5_000), start: false }]);
+    const blocks = render([run]).match(/<pre[^>]*>/g) ?? [];
+    expect(blocks).toHaveLength(2);
+    for (const block of blocks) expect(block).toContain('max-h-96 overflow-y-auto');
+    expect(blocks[0]).not.toContain('tabindex');
+    expect(blocks[1]).toContain('tabindex="0"');
+    expect(blocks[1]).toContain('aria-label="Text of the agent"');
   });
 
   it('has a label for the field, a live region and an alert, also with no message', () => {
@@ -146,12 +183,30 @@ describe('runAgentCall', () => {
     });
   };
 
-  it('gives the state for each chunk, then closes the request at the terminal event', async () => {
+  it('reads the rest after the terminal event, and does not cancel a stream that ends', async () => {
+    const onCancel = vi.fn();
+    const { last } = await call(() => Promise.resolve(new Response(stream([sse(FINISHED), say('m', 'late'), ': end\n\n'], { onCancel }), { headers: HEADERS })));
+    expect(last).toMatchObject({ end: { kind: 'done' }, parts: [] });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(onCancel).not.toHaveBeenCalled();
+  });
+
+  it('closes the request at once when the page itself ends the run', async () => {
+    const onCancel = vi.fn();
+    await call(() => Promise.resolve(new Response(stream(['data: x\n\n'], { open: true, onCancel }), { headers: HEADERS })));
+    expect(onCancel).toHaveBeenCalledOnce();
+  });
+
+  it('gives the state for each chunk, returns at the terminal event, and closes an open stream after a short time', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
     const onCancel = vi.fn();
     const chunks = [say('m', 'a'), callTool('t', 'find', '{}'), toolResult('t', 'x'), sse(FINISHED)];
     const { last, states } = await call(() => Promise.resolve(new Response(stream(chunks, { open: true, onCancel }), { headers: { ...HEADERS, 'paigasus-agent-dropped-fields': 'a,b' } })));
     expect(states).toHaveLength(5);
     expect(last).toMatchObject({ end: { kind: 'done' }, correlationId: 'corr-1', dropped: 'a,b', parts: [{ text: 'a' }, { name: 'find', result: 'x' }] });
+    expect(onCancel).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(DRAIN_MS);
     expect(onCancel).toHaveBeenCalledOnce();
   });
 

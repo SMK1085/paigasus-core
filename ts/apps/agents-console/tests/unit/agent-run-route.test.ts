@@ -177,6 +177,23 @@ describe('the call to the gateway', () => {
     await expectFailure(await setup().route(post({ ...GOOD, org: ORG.replace(/1$/, '2') })), 404, 'agent-not-found');
   });
 
+  it('passes a long id of a message and of a tool call, because the gateway limits only the thread id and the run id', async () => {
+    const long = 'i'.repeat(400);
+    const messages = [
+      { ...USER, id: `u${long}` },
+      { id: `a${long}`, role: 'assistant', toolCalls: [{ id: long, type: 'function', function: { name: 'x', arguments: '{}' } }] },
+      { id: `r${long}`, role: 'tool', toolCallId: long, content: 'c' },
+    ];
+    expect((await setup({ maxBodyBytes: 10_000 }).route(post({ ...GOOD, messages }))).status).toBe(200);
+    expect(gateway.runs[0]?.body).toMatchObject({ messages });
+    await expectFailure(await setup().route(post({ ...GOOD, threadId: 't'.repeat(257) })), 400, 'invalid-request');
+  });
+
+  it.each([300, 304])('gives 502 for the status %i of the gateway, which is no error and no stream', async (status) => {
+    const startRun: AgentRunRouteDeps['startRun'] = (request) => startAgentRun({ ...request, fetch: () => Promise.resolve(new Response(null, { status })) });
+    await expectFailure(await setup({ startRun }).route(post(GOOD)), 502, 'no-stream');
+  });
+
   it('gives input-refused for a history that the gateway refuses', async () => {
     const call = { id: 'a', role: 'assistant', toolCalls: [{ id: 't', type: 'function', function: { name: 'x', arguments: '{}' } }] };
     await expectFailure(await setup().route(post({ ...GOOD, messages: [USER, call] })), 400, 'input-refused');

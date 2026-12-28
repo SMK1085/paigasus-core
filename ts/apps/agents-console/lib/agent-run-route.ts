@@ -42,7 +42,9 @@ const Label = z
   .regex(/^[A-Za-z0-9_-]{1,64}$/)
   .refine((label) => !RESERVED_LABELS.includes(label.toLowerCase()));
 
-const Id = z.string().min(1).max(256);
+/** The gateway limits only these two ids. An agent makes the other ids, so only the body size limits them. */
+const RunScopeId = z.string().min(1).max(256);
+const Id = z.string().min(1);
 const ToolCall = z.strictObject({ id: Id, type: z.literal('function'), function: z.strictObject({ name: z.string(), arguments: z.string() }) });
 /** The three roles that the page sends. `system` and `developer` are not in the list. */
 const Message = z.discriminatedUnion('role', [
@@ -50,7 +52,7 @@ const Message = z.discriminatedUnion('role', [
   z.strictObject({ id: Id, role: z.literal('assistant'), content: z.string().exactOptional(), toolCalls: z.array(ToolCall).min(1).exactOptional() }),
   z.strictObject({ id: Id, role: z.literal('tool'), toolCallId: Id, content: z.string(), error: z.string().exactOptional() }),
 ]);
-const Body = z.strictObject({ org: z.string().refine(isUuid), agent: Label, threadId: Id, runId: Id, messages: z.array(Message).min(1) });
+const Body = z.strictObject({ org: z.string().refine(isUuid), agent: Label, threadId: RunScopeId, runId: RunScopeId, messages: z.array(Message).min(1) });
 
 export function createAgentRunRoute(deps: AgentRunRouteDeps): (request: Request) => Promise<Response> {
   return async function agentRunRoute(request: Request): Promise<Response> {

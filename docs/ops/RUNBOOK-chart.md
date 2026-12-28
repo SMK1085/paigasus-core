@@ -1105,6 +1105,8 @@ The chart does not require the gateway zone for it.
 - The gateway needs its route for external agents (`[agents]`). Without it, a call gives the text "The
   gateway has no route for external agents."
 - The person needs the role `agent_user` on the organization or on the agent.
+- Until the gateway sends keep-alive comments (SMA-1043), a tool that is silent for more than 300 s ends the answer
+  with "The answer ended before it was complete." The console stops to wait then. The tool can run to its end.
 - If you keep your own route (§ 11), its timeout for `/agents` must be longer than an answer of an agent.
 
 **Turn it off.** Set `zones.agents.enabled: false` and upgrade. Do this before you roll back the IAM

@@ -34,8 +34,13 @@ export function AgentCall({ orgId, label, returnTo }: { readonly orgId: string; 
     const controller = new AbortController();
     activeRef.current = controller;
     threadIdRef.current ??= crypto.randomUUID();
-    const run = newRun(crypto.randomUUID(), question);
-    const messages = historyOf(runs, { id: run.id, question });
+    const id = crypto.randomUUID();
+    const messages = historyOf(runs, { id, question });
+    const run = newRun(
+      id,
+      question,
+      messages.map((message) => message.id),
+    );
     setRuns((all) => [...all, run]);
     setDraft('');
     // The Send button is now disabled, and a disabled button drops the focus.

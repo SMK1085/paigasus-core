@@ -17,7 +17,7 @@ import {
   type HistoryMessage,
   type Run,
 } from '../../app/_components/agent-call-model';
-import { createAguiParser, type AguiEvent } from '../../app/_components/agui-stream';
+import { createAguiParser, type AguiEvent, type SnapshotMessage } from '../../app/_components/agui-stream';
 import { recordedStream, type RecordName } from '../support/agui-records';
 
 const text = (delta: string, messageId: string | null = 'm'): AguiEvent => ({ type: 'text', messageId, delta, start: false });
@@ -170,6 +170,107 @@ describe('the history of the next request', () => {
     expect(history(refused, run('r2', { type: 'failed', code: null }))).toHaveLength(1);
     expect(history(run('r3', text('part'), { type: 'failed', code: null }))).toHaveLength(3);
     expect(history(endRun(newRun('r4', 'a'), { kind: 'stopped' }))).toHaveLength(2);
+  });
+});
+
+describe('an answer that is only in a snapshot', () => {
+  const user = (content: string, id: string | null = null): SnapshotMessage => ({ role: 'user', id, content });
+  const assistant = (content: string, id: string | null = null, ...calls: readonly string[]): SnapshotMessage => ({
+    role: 'assistant',
+    id,
+    content,
+    calls: calls.map((call) => ({ id: call, name: 'lookup', args: '{}' })),
+  });
+  const found = (callId: string): SnapshotMessage => ({ role: 'tool', id: null, callId, content: 'found' });
+  const snapshot = (...messages: SnapshotMessage[]): AguiEvent => ({ type: 'snapshot', messages });
+
+  it('shows the new messages of the last snapshot at the end, and the next request holds them', () => {
+    const state = run(
+      'r',
+      snapshot(user('question r'), assistant('Old state')),
+      snapshot(assistant('before'), user('question r'), assistant('Checking.', 'a1', 't'), found('t'), assistant('Done.', 'a2')),
+      DONE,
+    );
+    expect(state).toMatchObject({ end: { kind: 'done' }, unassigned: false, snapshot: null });
+    expect(state.parts).toMatchObject([
+      { kind: 'text', text: 'Checking.' },
+      { kind: 'tool', callId: 't', name: 'lookup', result: 'found' },
+      { kind: 'text', text: 'Done.' },
+    ]);
+    expect(history(state).map((message) => message.content)).toEqual(['question r', 'Checking.', 'found', 'Done.', 'and now?']);
+  });
+
+  it('gives the same answer for the recorded stream of LangGraph with and without its streamed events', () => {
+    const events = createAguiParser().push(recordedStream('langgraph'));
+    const [snap] = events.filter((item) => item.type === 'snapshot').slice(-1);
+    const question = snap?.messages?.find((message) => message.role === 'user')?.content ?? '';
+    const of = (items: readonly AguiEvent[]): Run => applyEvents(newRun('r', question), items);
+    const only = of(events.filter((item) => item.type === 'snapshot' || item.type === 'finished'));
+    const visible = (state: Run) => state.parts.map((part) => (part.kind === 'text' ? part.text : [part.callId, part.name, part.args, part.result]));
+    expect(visible(only)).toEqual(visible(of(events)));
+    expect(visible(only)).toHaveLength(3);
+    history(only);
+  });
+
+  it('finds the question by its id also when the agent changed its text', () => {
+    expect(run('r', snapshot(user('changed', 'r-user'), assistant('Hi.')), DONE).parts).toMatchObject([{ text: 'Hi.' }]);
+  });
+
+  it('keeps the streamed calls when the snapshot does not have them', () => {
+    const state = run('r', tool('t'), result('t', 'x'), snapshot(user('question r'), assistant('Done.')), DONE);
+    expect(state.parts).toMatchObject([
+      { kind: 'tool', result: 'x' },
+      { kind: 'text', text: 'Done.' },
+    ]);
+    history(state);
+  });
+
+  it('does not show a call two times, and keeps its streamed result', () => {
+    const state = run('r', tool('t'), result('t', 'x'), snapshot(user('question r'), assistant('Checking.', null, 't'), assistant('Done.')), DONE);
+    expect(state.parts).toMatchObject([{ text: 'Checking.' }, { callId: 't', result: 'x' }, { text: 'Done.' }]);
+  });
+
+  it('does not use the snapshot when the agent streamed a text', () => {
+    expect(run('r', text('Hi.'), snapshot(user('question r'), assistant('Other.')), DONE).parts).toMatchObject([{ text: 'Hi.' }]);
+  });
+
+  it('never shows an old answer as the new one, and says that the answer is not shown', () => {
+    // The last message of the person is not the question of this run.
+    const old = run('r', snapshot(user('something else'), assistant('Old answer.')), DONE);
+    // The same question two times: the id of the answer was in the request.
+    const sent = applyEvents(newRun('r', 'question r', ['q0', 'a0', 'r-user']), [snapshot(user('question r', 'q0'), assistant('Old answer.', 'a0')), DONE]);
+    const unknown = run('r', { type: 'snapshot', messages: null }, DONE);
+    for (const state of [old, sent, unknown]) expect(state).toMatchObject({ parts: [], unassigned: true, end: { kind: 'done' } });
+    expect(run('r', snapshot(user('question r')), DONE).unassigned).toBe(false);
+  });
+
+  it('ends a run whose snapshot is too long', () => {
+    expect(run('r', snapshot(user('question r'), assistant('x'.repeat(MAX_RUN_CHARS + 1))), DONE).end).toEqual({ kind: 'too-long' });
+  });
+});
+
+describe('texts and ids that a request cannot hold', () => {
+  it('replaces half of a surrogate pair in each text, and gives an own id for a bad id', () => {
+    const half = '\ud83d';
+    const bad = {
+      ...run('r', text(`a${half}`, `m${half}`), tool(`t${half}`, null, `n${half}`), args(`t${half}`, `{"q":"${half}"}`), result(`t${half}`, `x${half}`, `r${half}`), DONE),
+      question: `q${half}`,
+    };
+    const messages = history(bad);
+    expect(JSON.stringify(messages)).not.toMatch(/\\ud[89a-f]/i);
+    expect(messages).toMatchObject([
+      { content: 'q\ufffd' },
+      { id: 'r-assistant-0', content: 'a\ufffd', toolCalls: [{ id: 'r-call-1', function: { name: 'n\ufffd', arguments: '{"q":"\ufffd"}' } }] },
+      { id: 'r-tool-1', toolCallId: 'r-call-1', content: 'x\ufffd' },
+      { content: 'and now?' },
+    ]);
+    // A whole pair stays.
+    expect(history(run('r', text('😀'), DONE))[1]).toMatchObject({ content: '😀' });
+  });
+
+  it('keeps each id apart when an agent uses the ids of the console', () => {
+    const taken = run('r', text('a', 'r2-user'), tool('r2-call-0', 'r2-user'), result('r2-call-0', 'x', 'next-user'), DONE);
+    history(taken, run('r2', tool('r2-call-0'), result('r2-call-0', 'x', 'r2-user'), DONE));
   });
 });
 

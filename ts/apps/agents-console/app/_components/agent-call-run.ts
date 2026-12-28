@@ -9,6 +9,9 @@ import { applyEvents, endOfStream, endRun, type HistoryMessage, type Run } from 
 /** The full path: a browser `fetch` does not add the basePath. */
 export const AGENT_RUN_PATH = '/agents/api/agent-run';
 
+/** How long the page reads on after the last event of a run. */
+export const DRAIN_MS = 2_000;
+
 export type AgentRunBody = { readonly org: string; readonly agent: string; readonly threadId: string; readonly runId: string; readonly messages: readonly HistoryMessage[] };
 
 /**
@@ -53,8 +56,9 @@ export async function runAgentCall(input: {
       if (done) break;
       set(applyEvents(run, parser.push(value)));
       if (run.end !== null) {
-        // The answer is over for the page. The cancel closes the request, also when the agent holds it open.
-        await reader.cancel();
+        // Not awaited: the person can send the next message at once.
+        if (run.end.kind === 'done' || run.end.kind === 'interrupted' || run.end.kind === 'failed') void drain(reader);
+        else await reader.cancel();
         return;
       }
     }
@@ -64,5 +68,21 @@ export async function runAgentCall(input: {
     if (signal.aborted) set(endRun(run, run.interrupt ? { kind: 'interrupted' } : { kind: 'stopped' }));
     else if (started) set(endOfStream(run));
     else set(endRun(run, { kind: 'refused', failure: { code: 'lost', presentation: 'generic', correlationId: null } }));
+  }
+}
+
+/**
+ * Reads the rest of an answer whose run is over, and drops it. A cancel at the last event would look like a
+ * client that goes away, to the gateway and to the agent. An agent that holds the stream open gets the
+ * cancel after a short time.
+ */
+async function drain(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<void> {
+  const timer = setTimeout(() => void reader.cancel().catch(() => undefined), DRAIN_MS);
+  try {
+    while (!(await reader.read()).done);
+  } catch {
+    // The stream broke after its last event. The run is complete.
+  } finally {
+    clearTimeout(timer);
   }
 }

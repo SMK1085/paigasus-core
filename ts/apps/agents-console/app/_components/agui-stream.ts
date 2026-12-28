@@ -10,12 +10,20 @@
 // special case here: a TOOL_CALL_RESULT with no `messageId`, THINKING_* events, and any key order.
 // LangGraph can report an interrupt as `CUSTOM` with the name `on_interrupt`, with no `outcome` later.
 
+/** A message of a snapshot. The roles that the page does not use are not in the list. */
+export type SnapshotMessage =
+  | { readonly role: 'user'; readonly id: string | null; readonly content: string }
+  | { readonly role: 'assistant'; readonly id: string | null; readonly content: string; readonly calls: readonly { readonly id: string; readonly name: string; readonly args: string }[] }
+  | { readonly role: 'tool'; readonly id: string | null; readonly callId: string; readonly content: string };
+
 export type AguiEvent =
   | { readonly type: 'text'; readonly messageId: string | null; readonly delta: string; readonly start: boolean }
   | { readonly type: 'tool-start'; readonly callId: string; readonly name: string; readonly parentMessageId: string | null }
   | { readonly type: 'tool-args'; readonly callId: string | null; readonly delta: string }
   | { readonly type: 'tool-result'; readonly callId: string; readonly content: string; readonly messageId: string | null }
   | { readonly type: 'interrupt' }
+  /** All messages of the thread. `null` for a form that this reader does not know. */
+  | { readonly type: 'snapshot'; readonly messages: readonly SnapshotMessage[] | null }
   | { readonly type: 'finished'; readonly interrupted: boolean }
   /** The code only. The gateway replaces the text of the agent, and the page shows its own text. */
   | { readonly type: 'failed'; readonly code: string | null }
@@ -55,6 +63,53 @@ function resultText(value: unknown): string {
   throw new Unreadable();
 }
 
+/** The text of a message: a text, a list of content parts, or nothing. */
+function messageText(value: unknown): string {
+  if (value === undefined || value === null) return '';
+  if (typeof value === 'string') return value;
+  if (!Array.isArray(value)) throw new Unreadable();
+  return value.map((part) => ((part as Fields | null)?.['type'] === 'text' ? required(part as Fields, 'text') : '')).join('');
+}
+
+function snapshotMessage(value: unknown): SnapshotMessage[] {
+  if (typeof value !== 'object' || value === null) throw new Unreadable();
+  const fields = value as Fields;
+  const id = optional(fields, 'id');
+  switch (required(fields, 'role')) {
+    case 'user':
+      return [{ role: 'user', id, content: messageText(fields['content']) }];
+    case 'assistant': {
+      const calls = fields['toolCalls'] ?? [];
+      if (!Array.isArray(calls)) throw new Unreadable();
+      return [
+        {
+          role: 'assistant',
+          id,
+          content: messageText(fields['content']),
+          calls: calls.map((call: unknown) => {
+            const made = (call ?? {}) as Fields;
+            const target = (made['function'] ?? {}) as Fields;
+            return { id: required(made, 'id'), name: required(target, 'name'), args: required(target, 'arguments') };
+          }),
+        },
+      ];
+    }
+    case 'tool':
+      return [{ role: 'tool', id, callId: required(fields, 'toolCallId'), content: resultText(fields['content']) }];
+    default:
+      return [];
+  }
+}
+
+/** A snapshot matters only for an agent that streams no text. So a bad one does not end the run. */
+function snapshotOf(messages: unknown): readonly SnapshotMessage[] | null {
+  try {
+    return Array.isArray(messages) ? messages.flatMap(snapshotMessage) : null;
+  } catch {
+    return null;
+  }
+}
+
 function isInterrupted(outcome: unknown): boolean {
   return typeof outcome === 'object' && outcome !== null && (outcome as Fields)['type'] === 'interrupt';
 }
@@ -84,6 +139,8 @@ function eventsOf(fields: Fields): AguiEvent[] {
       return [{ type: 'tool-result', callId: required(fields, 'toolCallId'), content: resultText(fields['content']), messageId: optional(fields, 'messageId') }];
     case 'CUSTOM':
       return fields['name'] === 'on_interrupt' ? [{ type: 'interrupt' }] : [];
+    case 'MESSAGES_SNAPSHOT':
+      return [{ type: 'snapshot', messages: snapshotOf(fields['messages']) }];
     case 'RUN_FINISHED':
       return [{ type: 'finished', interrupted: isInterrupted(fields['outcome']) }];
     case 'RUN_ERROR': {

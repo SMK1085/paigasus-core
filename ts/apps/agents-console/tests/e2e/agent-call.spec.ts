@@ -235,6 +235,52 @@ test('an unknown event does not break the page, a cut stream says it, and an err
   expect(await page.content()).not.toContain(RAW_GATEWAY_TEXT);
 });
 
+test('an answer that is only in a snapshot shows, and the next request holds it', async ({ page, harness }) => {
+  await signIn(page, harness, CALL_PATH);
+  harness.gateway.setAnswer((run) => {
+    const { messages } = run.body as SentBody;
+    return stream(sse({ type: 'MESSAGES_SNAPSHOT', messages: [...messages, { id: `a${String(messages.length)}`, role: 'assistant', content: `Answer ${String(messages.length)}` }] }, FINISHED));
+  });
+  await send(page, 'one');
+  await expect(lastRun(page).getByTestId('answer-text')).toHaveText('Answer 1');
+  await send(page, 'two');
+  await expect(lastRun(page).getByTestId('answer-text')).toHaveText('Answer 3');
+  expect(bodies(harness)[1]?.messages.map((message) => message.content)).toEqual(['one', 'Answer 1', 'two']);
+});
+
+test('a text with very many line ends, a long id and half of a character do not break the conversation', async ({ page, harness }) => {
+  await signIn(page, harness, CALL_PATH);
+  const id = 'c'.repeat(317);
+  harness.gateway.setAnswer(stream(say('m'.repeat(257), `${'\n'.repeat(5_000)}\ud83d`), callTool(id, 'lookup', '{}'), toolResult(id, 'x'), sse(FINISHED)));
+  await send(page, 'one');
+  await expectEnd(page, 'done');
+  // Send stays near the answer: each text has its own scroll bar.
+  const top = await lastRun(page).evaluate((element) => element.getBoundingClientRect().height);
+  expect(top).toBeLessThan(1_000);
+  const text = lastRun(page).getByTestId('answer-text');
+  await text.focus();
+  await page.keyboard.press('End');
+  await expect.poll(() => text.evaluate((element) => element.scrollTop)).toBeGreaterThan(1_000);
+  harness.gateway.setAnswer(stream(say('m', 'Two.'), sse(FINISHED)));
+  await send(page, 'two');
+  await expect(lastRun(page).getByTestId('answer-text')).toHaveText('Two.');
+  expect(bodies(harness)[1]?.messages[1]?.id).toHaveLength(257);
+});
+
+test('after the end of a run the page reads the rest for a short time, and the next message can go at once', async ({ page, harness }) => {
+  await signIn(page, harness, CALL_PATH);
+  harness.gateway.setAnswer(stream(say('m1', 'One'), sse(FINISHED), HOLD));
+  await send(page, 'one');
+  await expectEnd(page, 'done');
+  expect(harness.gateway.closed()).toBe(0);
+  harness.gateway.setAnswer(stream(say('m2', 'Two'), sse(FINISHED)));
+  await send(page, 'two');
+  await expect(lastRun(page).getByTestId('answer-text')).toHaveText('Two');
+  expect(harness.gateway.closed()).toBe(0);
+  // The agent holds the first stream open, so the page closes it.
+  await expect.poll(() => harness.gateway.closed()).toBe(1);
+});
+
 test('an interrupt says that the page cannot answer, and only a new conversation goes on', async ({ page, harness }) => {
   harness.gateway.setAnswer(stream(callTool('t1', 'pay', '{}'), sse({ type: 'RUN_FINISHED', outcome: { type: 'interrupt', interrupts: [{ id: 'i', reason: 'tool_call' }] } })));
   await signIn(page, harness, CALL_PATH);

@@ -55,7 +55,7 @@ const isCall = (response: Seen): boolean => [CALL_PATH, RUN_PATH].includes(new U
 
 /**
  * Sends one text, and returns the answer of the route as the browser got it. The scan cannot read this
- * answer from the page: the page cancels its reader at the terminal event. So the route handler of
+ * answer from the page: the page can cancel its reader after the terminal event. So the route handler of
  * Playwright reads the whole body, and then gives it to the page.
  */
 async function callAgent(page: Page, text: string): Promise<{ readonly status: number; readonly text: string }> {

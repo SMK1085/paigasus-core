@@ -125,8 +125,18 @@ and shows the answer while it arrives. Each tool call shows with its name, its a
 - **Stop** closes the request of the browser, and the server closes its request to the gateway. It does not stop a
   tool that runs in the agent now.
 - The page cannot answer an interrupt. It then permits only a new conversation.
-- The page shows the first 20 000 characters of a text. It ends a run that is longer than 4 Mi characters.
-- Known limit: the `fetch` of Node.js ends an answer after 300 s with no byte. The gateway permits 600 s.
+- The page shows the first 20 000 characters of a text, and each text has a maximum height with a scroll bar. It
+  ends a run that is longer than 4 Mi characters.
+- Each text of the agent has a side line, and each text of the console in a message has the badge "Console". So an
+  agent cannot imitate a text of the console. Put a new text of the agent into `AgentFrame`, and a new text of the
+  console into `ConsoleNote` (`app/_components/agent-call-view.tsx`).
+- An agent can send its answer only in `MESSAGES_SNAPSHOT`. When a run ends with no streamed text, the page uses the
+  messages of the last snapshot that come after the question of this run. If the page cannot find the question
+  there, it shows no old answer as a new one: it says that it cannot show the answer.
+- After the last event of a run, the page reads on for 2 s at most and drops the rest. Then it closes the request.
+- Known limit: the `fetch` of Node.js ends an answer after 300 s with no byte. The gateway permits 600 s. Until the
+  gateway sends keep-alive comments (SMA-1043), a tool that is silent for longer ends the answer with "The answer
+  ended before it was complete."
 
 ## Rules that the code depends on
 

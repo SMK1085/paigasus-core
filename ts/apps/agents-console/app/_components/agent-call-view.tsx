@@ -3,10 +3,14 @@
 // The markup of the call page (SMA-1069). CLIENT-SAFE and with no state, so the tests render it. Each text
 // of the agent is a React text child in a block of its own: no HTML, no Markdown and no link.
 //
+// An agent can write "You", "Approved" or a text of the console into its answer. So each text of the agent is
+// in a frame with a side line (`AgentFrame`), and each text of the console in a message is outside it, with a
+// badge (`ConsoleNote`). A plain text cannot make either one.
+//
 // The live region says only the state of the run, not each part of the text: a screen reader cannot follow
 // a text that grows many times each second. A problem goes into the alert.
 import type { ReactElement, ReactNode, Ref } from 'react';
-import { Label, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS, SectionCard } from '@paigasus/ui';
+import { Badge, Label, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS, SectionCard } from '@paigasus/ui';
 import { CALL_COPY, runProblemText, runStateText } from './agent-call-copy';
 import { isBlocked, shownText, type Part, type Run, type ToolPart } from './agent-call-model';
 import { CorrelationReference, SignInAgain } from './error-reference';
@@ -28,14 +32,40 @@ export type AgentCallViewProps = {
 const FIELD_ID = 'agent-call-message';
 const HINT_ID = 'agent-call-hint';
 
-function PlainText({ text, code = false, testId }: { readonly text: string; readonly code?: boolean; readonly testId: string }): ReactElement {
+/** More than this can be higher than the block. The person must then be able to scroll it with the keyboard. */
+const isLong = (text: string): boolean => text.length > 600 || text.split('\n', 16).length > 15;
+
+function PlainText({ text, label, code = false, testId }: { readonly text: string; readonly label: string; readonly code?: boolean; readonly testId: string }): ReactElement {
   const shown = shownText(text);
   return (
+    <pre
+      style={ISOLATE}
+      data-testid={testId}
+      className={`wrap-anywhere max-h-96 overflow-y-auto whitespace-pre-wrap ${code ? 'text-xs' : 'font-sans text-sm'}`}
+      {...(isLong(shown.text) ? { tabIndex: 0, role: 'group', 'aria-label': label } : {})}
+    >
+      {shown.text}
+    </pre>
+  );
+}
+
+function ConsoleNote({ children, testId }: { readonly children: ReactNode; readonly testId?: string }): ReactElement {
+  return (
+    <p className="flex min-w-0 flex-wrap items-baseline gap-2 text-sm" data-from="console" data-testid={testId}>
+      <Badge tone="muted">Console</Badge>
+      <span className="wrap-anywhere min-w-0">{children}</span>
+    </p>
+  );
+}
+
+/** A text of the agent. A screen reader says the quote, so the frame is not only a colour. */
+function AgentFrame(props: { readonly text: string; readonly label: string; readonly code?: boolean; readonly testId: string }): ReactElement {
+  return (
     <>
-      <pre style={ISOLATE} data-testid={testId} className={`wrap-anywhere whitespace-pre-wrap ${code ? 'text-xs' : 'font-sans text-sm'}`}>
-        {shown.text}
-      </pre>
-      {shown.cut ? <p className="text-muted-foreground text-xs">{CALL_COPY.shownStart}</p> : null}
+      <blockquote className="border-primary min-w-0 border-l-4 pl-3" data-from="agent">
+        <PlainText {...props} />
+      </blockquote>
+      {shownText(props.text).cut ? <ConsoleNote>{CALL_COPY.shownStart}</ConsoleNote> : null}
     </>
   );
 }
@@ -53,15 +83,13 @@ function ToolCall({ tool, running }: { readonly tool: ToolPart; readonly running
   return (
     <dl className="flex min-w-0 flex-col gap-2 rounded border p-3" data-testid="tool-call">
       <Row name="Tool">
-        <span className="wrap-anywhere text-sm font-medium" data-testid="tool-name">
-          <Untrusted>{tool.name}</Untrusted>
-        </span>
+        <AgentFrame text={tool.name} label="Name of the tool" testId="tool-name" />
       </Row>
       <Row name="Arguments">
-        <PlainText code text={tool.args} testId="tool-args" />
+        <AgentFrame code text={tool.args} label="Arguments of the tool" testId="tool-args" />
       </Row>
       <Row name="Result">
-        {tool.result === null ? <p className="text-muted-foreground text-sm">{running ? CALL_COPY.waiting : CALL_COPY.noResult}</p> : <PlainText code text={tool.result} testId="tool-result" />}
+        {tool.result === null ? <ConsoleNote>{running ? CALL_COPY.waiting : CALL_COPY.noResult}</ConsoleNote> : <AgentFrame code text={tool.result} label="Result of the tool" testId="tool-result" />}
       </Row>
     </dl>
   );
@@ -69,7 +97,7 @@ function ToolCall({ tool, running }: { readonly tool: ToolPart; readonly running
 
 function AnswerPart({ part, running }: { readonly part: Part; readonly running: boolean }): ReactElement | null {
   if (part.kind === 'tool') return <ToolCall tool={part} running={running} />;
-  return part.text === '' ? null : <PlainText text={part.text} testId="answer-text" />;
+  return part.text === '' ? null : <AgentFrame text={part.text} label="Text of the agent" testId="answer-text" />;
 }
 
 function RunItem({ run }: { readonly run: Run }): ReactElement {
@@ -80,24 +108,22 @@ function RunItem({ run }: { readonly run: Run }): ReactElement {
     <li className="flex min-w-0 flex-col gap-3" data-testid="call-run" data-end={run.end?.kind ?? 'running'}>
       <div className="bg-muted min-w-0 rounded p-3">
         <p className="text-muted-foreground text-xs">You</p>
-        <PlainText text={run.question} testId="question-text" />
+        <PlainText text={run.question} label="Your message" testId="question-text" />
+        {shownText(run.question).cut ? <ConsoleNote>{CALL_COPY.shownStart}</ConsoleNote> : null}
       </div>
       <div className="flex min-w-0 flex-col gap-2">
         <p className="text-muted-foreground text-xs">Agent</p>
         {run.parts.map((part) => (
           <AnswerPart key={part.key} part={part} running={running} />
         ))}
-        {isEmpty && run.end?.kind === 'done' ? <p className="text-muted-foreground text-sm">{CALL_COPY.noText}</p> : null}
-        {run.end?.kind === 'stopped' ? <p className="text-muted-foreground text-sm">Stopped</p> : null}
-        {problem === null ? null : (
-          <p className="text-sm" data-testid="run-problem">
-            {problem}
-          </p>
-        )}
+        {run.unassigned ? <ConsoleNote>{CALL_COPY.unassigned}</ConsoleNote> : null}
+        {isEmpty && !run.unassigned && run.end?.kind === 'done' ? <ConsoleNote>{CALL_COPY.noText}</ConsoleNote> : null}
+        {run.end?.kind === 'stopped' ? <ConsoleNote>Stopped</ConsoleNote> : null}
+        {problem === null ? null : <ConsoleNote testId="run-problem">{problem}</ConsoleNote>}
         {run.dropped === null ? null : (
-          <p className="text-muted-foreground wrap-anywhere text-xs" data-testid="dropped-fields">
+          <ConsoleNote testId="dropped-fields">
             The gateway did not send these fields to the agent: <Untrusted>{run.dropped}</Untrusted>
-          </p>
+          </ConsoleNote>
         )}
       </div>
     </li>

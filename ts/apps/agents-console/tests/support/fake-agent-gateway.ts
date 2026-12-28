@@ -60,8 +60,15 @@ export const DEFAULT_ANSWER: GatewayAnswer = { kind: 'stream', steps: [sse(START
 
 type InputMessage = { readonly id?: unknown; readonly role?: unknown; readonly toolCallId?: unknown; readonly toolCalls?: readonly { readonly id: string }[] };
 
+/** Half of a surrogate pair in a text. The JSON reader of the gateway refuses it. */
+function hasLoneSurrogate(body: unknown): boolean {
+  if (typeof body === 'string') return /\p{Surrogate}/u.test(body);
+  return typeof body === 'object' && body !== null && Object.values(body).some(hasLoneSurrogate);
+}
+
 /** The rule of section 8.3 that a run input breaks, or `null`. */
 function inputProblem(body: unknown): string | null {
+  if (hasLoneSurrogate(body)) return 'not valid JSON';
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return 'not an object';
   const input = body as Readonly<Record<string, unknown>>;
   if ('resume' in input) return 'resume';

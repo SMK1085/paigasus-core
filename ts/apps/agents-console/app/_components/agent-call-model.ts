@@ -9,7 +9,10 @@
 // occurs two times (spec 8.3). So `historyOf` gives a call with no result an error text, and it gives an
 // id of its own to each message and call whose id is already used. Helikon uses `msg-0` in each run. The
 // ids of the agent stay in each other case: LangGraph finds a message that it already has by its id.
-import type { AguiEvent } from './agui-stream';
+//
+// A SNAPSHOT. An agent can send its answer only in MESSAGES_SNAPSHOT, which holds the whole thread. The run
+// uses it at its end, and only when no text was streamed. See `fromSnapshot` for the rule of what is new.
+import type { AguiEvent, SnapshotMessage } from './agui-stream';
 import type { CallFailure } from './agent-call-failure';
 
 export type TextPart = { readonly kind: 'text'; readonly key: number; readonly group: number; readonly messageId: string | null; readonly text: string };
@@ -52,6 +55,12 @@ export type Run = {
   readonly dropped: string | null;
   readonly interrupt: boolean;
   readonly size: number;
+  /** The ids of the messages in the request of this run. The last one is the question. */
+  readonly sent: readonly string[];
+  /** The last snapshot of an active run. */
+  readonly snapshot: { readonly messages: readonly SnapshotMessage[] | null } | null;
+  /** The agent sent an answer in a snapshot, and the page cannot tell that it belongs to this run. */
+  readonly unassigned: boolean;
 };
 
 export type HistoryMessage =
@@ -69,12 +78,12 @@ export const SHOWN_CHARS = 20_000;
 
 export const NO_RESULT_TEXT = 'The tool call has no result. The run ended before the tool gave one.';
 
-export function newRun(id: string, question: string): Run {
-  return { id, question, parts: [], end: null, correlationId: null, dropped: null, interrupt: false, size: 0 };
+export function newRun(id: string, question: string, sent: readonly string[] = [`${id}-user`]): Run {
+  return { id, question, parts: [], end: null, correlationId: null, dropped: null, interrupt: false, size: 0, sent, snapshot: null, unassigned: false };
 }
 
 export function endRun(run: Run, end: RunEnd): Run {
-  return run.end === null ? { ...run, end } : run;
+  return run.end === null ? { ...run, end, snapshot: null } : run;
 }
 
 /** The end of the stream with no terminal event. */
@@ -106,11 +115,59 @@ function lastPart(parts: readonly Part[], matches: (part: Part) => boolean): num
 
 const lastTool = (parts: readonly Part[], callId: string | null): number => lastPart(parts, (part) => part.kind === 'tool' && (callId === null || part.callId === callId));
 
+/**
+ * The parts of a run that streamed no text, from the last snapshot. New are the messages after the LAST
+ * message of a person, and only when that message is the question of this run: it has the id of the question,
+ * or its text and no id of an older message. A message that was in the request is never new. So an old answer
+ * cannot show as the new one: the page then says that it cannot show the answer (`unassigned`).
+ *
+ * A call that was streamed keeps its arguments and its result. A streamed call that the snapshot does not
+ * have stays before the new messages.
+ */
+function fromSnapshot(run: Run, parts: readonly Part[], snapshot: readonly SnapshotMessage[] | null): { readonly parts: readonly Part[]; readonly unassigned: boolean } {
+  if (snapshot === null) return { parts, unassigned: true };
+  let at = snapshot.length - 1;
+  while (at >= 0 && snapshot[at]?.role !== 'user') at -= 1;
+  const asked = snapshot[at];
+  const isQuestion = asked !== undefined && (asked.id === run.sent.at(-1) || (asked.content === run.question && (asked.id === null || !run.sent.includes(asked.id))));
+  if (!isQuestion) return { parts, unassigned: snapshot.some((message) => message.role === 'assistant' && message.content !== '') };
+
+  const after = snapshot.slice(at + 1);
+  const fresh = after.filter((message) => message.id === null || !run.sent.includes(message.id));
+  const calls = new Set(fresh.flatMap((message) => (message.role === 'assistant' ? message.calls.map((call) => call.id) : [])));
+  const made: Part[] = parts.filter((part) => part.kind === 'tool' && !calls.has(part.callId));
+  let group = made.at(-1)?.group ?? -1;
+  for (const message of fresh) {
+    if (message.role !== 'assistant') continue;
+    group += 1;
+    if (message.content !== '') made.push({ kind: 'text', key: 0, group, messageId: message.id, text: message.content });
+    for (const call of message.calls) {
+      const streamed = parts.find((part): part is ToolPart => part.kind === 'tool' && part.callId === call.id);
+      const answer = fresh.find((other) => other.role === 'tool' && other.callId === call.id);
+      made.push({
+        kind: 'tool',
+        key: 0,
+        group,
+        messageId: message.id,
+        callId: call.id,
+        name: call.name,
+        args: streamed === undefined || streamed.args === '' ? call.args : streamed.args,
+        result: streamed?.result ?? answer?.content ?? null,
+        resultId: streamed?.resultId ?? answer?.id ?? null,
+      });
+    }
+  }
+  return { parts: made.map((part, key) => ({ ...part, key })), unassigned: fresh.length < after.length };
+}
+
+const sizeOf = (parts: readonly Part[]): number =>
+  parts.reduce((size, part) => size + PART_COST + (part.kind === 'text' ? part.text.length : part.name.length + part.args.length + (part.result?.length ?? 0)), 0);
+
 /** The run after `events`. An event after the end has no effect. */
 export function applyEvents(run: Run, events: readonly AguiEvent[]): Run {
   if (run.end !== null || events.length === 0) return run;
-  const parts = [...run.parts];
-  let { interrupt, size } = run;
+  let parts = [...run.parts];
+  let { interrupt, size, snapshot, unassigned } = run;
   let end: RunEnd | null = null;
   let key = parts.length;
 
@@ -168,7 +225,20 @@ export function applyEvents(run: Run, events: readonly AguiEvent[]): Run {
       case 'interrupt':
         interrupt = true;
         break;
+      case 'snapshot':
+        snapshot = { messages: event.messages };
+        break;
       case 'finished':
+        if (snapshot !== null && !parts.some((part) => part.kind === 'text' && part.text !== '')) {
+          const found = fromSnapshot(run, parts, snapshot.messages);
+          ({ unassigned } = found);
+          size = sizeOf(found.parts);
+          if (size <= MAX_RUN_CHARS) parts = [...found.parts];
+          else {
+            end = { kind: 'too-long' };
+            break;
+          }
+        }
         end = event.interrupted || interrupt ? { kind: 'interrupted' } : { kind: 'done' };
         break;
       case 'failed':
@@ -181,8 +251,14 @@ export function applyEvents(run: Run, events: readonly AguiEvent[]): Run {
     if (end === null && size > MAX_RUN_CHARS) end = { kind: 'too-long' };
     if (end !== null) break;
   }
-  return { ...run, parts, interrupt, size, end };
+  return { ...run, parts, interrupt, size, end, unassigned, snapshot: end === null ? snapshot : null };
 }
+
+/**
+ * A text with no half of a surrogate pair. JSON.stringify writes such a half as an escape, and the JSON
+ * reader of the gateway refuses it. (`toWellFormed` is not in the `lib` of the workspace.)
+ */
+const wellFormed = (text: string): string => text.replace(/\p{Surrogate}/gu, '\ufffd');
 
 /** Arguments that a stop cut in the middle are no JSON. An agent parses them, so they become `{}`. */
 function wholeArguments(args: string): string {
@@ -205,40 +281,44 @@ export function historyOf(runs: readonly Run[], next: { readonly id: string; rea
   const messages: HistoryMessage[] = [];
   const messageIds = new Set<string>();
   const callIds = new Set<string>();
-  /** The id of the agent when it is free, else an id of the console. */
+  /** The id of the agent when it is good and free, else an id of the console, with a counter when that is not free. */
   const free = (used: Set<string>, wanted: string | null, own: string): string => {
     // `<call id>::` is the mark of a subagent message, and the gateway refuses it on some messages.
-    const id = wanted !== null && !wanted.includes('::') && !used.has(wanted) ? wanted : own;
+    let id = wanted !== null && !wanted.includes('::') && wellFormed(wanted) === wanted && !used.has(wanted) ? wanted : own;
+    for (let count = 2; used.has(id); count += 1) id = `${own}-${String(count)}`;
     used.add(id);
     return id;
   };
 
   for (const run of runs) {
     if (!isInHistory(run)) continue;
-    messages.push({ id: free(messageIds, null, `${run.id}-user`), role: 'user', content: run.question });
+    messages.push({ id: free(messageIds, null, `${run.id}-user`), role: 'user', content: wellFormed(run.question) });
     for (const group of new Set(run.parts.map((part) => part.group))) {
       const members = groupOf(run.parts, group);
       const text = members.flatMap((part) => (part.kind === 'text' ? part.text : [])).join('');
+      const content = wellFormed(text);
       const tools = members.filter((part) => part.kind === 'tool').map((tool) => ({ tool, id: free(callIds, tool.callId === '' ? null : tool.callId, `${run.id}-call-${String(tool.key)}`) }));
       if (text === '' && tools.length === 0) continue;
       const wanted = members.find((part) => part.messageId !== null)?.messageId ?? null;
       messages.push({
         id: free(messageIds, wanted, `${run.id}-assistant-${String(group)}`),
         role: 'assistant',
-        ...(text === '' ? {} : { content: text }),
-        ...(tools.length === 0 ? {} : { toolCalls: tools.map(({ tool, id }) => ({ id, type: 'function' as const, function: { name: tool.name, arguments: wholeArguments(tool.args) } })) }),
+        ...(content === '' ? {} : { content }),
+        ...(tools.length === 0
+          ? {}
+          : { toolCalls: tools.map(({ tool, id }) => ({ id, type: 'function' as const, function: { name: wellFormed(tool.name), arguments: wholeArguments(wellFormed(tool.args)) } })) }),
       });
       for (const { tool, id } of tools) {
         messages.push({
           id: free(messageIds, tool.resultId, `${run.id}-tool-${String(tool.key)}`),
           role: 'tool',
           toolCallId: id,
-          ...(tool.result === null ? { content: NO_RESULT_TEXT, error: NO_RESULT_TEXT } : { content: tool.result }),
+          ...(tool.result === null ? { content: NO_RESULT_TEXT, error: NO_RESULT_TEXT } : { content: wellFormed(tool.result) }),
         });
       }
     }
   }
-  messages.push({ id: `${next.id}-user`, role: 'user', content: next.question });
+  messages.push({ id: free(messageIds, null, `${next.id}-user`), role: 'user', content: wellFormed(next.question) });
   return messages;
 }
 

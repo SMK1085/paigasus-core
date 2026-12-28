@@ -79,6 +79,7 @@ export const CALL_COPY = {
   stopHint: 'Stop closes the connection. It does not stop a tool that runs in the agent now.',
   memoryHint: 'The conversation is only in this tab. It is gone when you leave the page.',
   noText: 'The agent gave no text.',
+  unassigned: 'The agent sent its answer in a form that this page cannot show. The next message does not hold that answer.',
   shownStart: 'The page shows only the first 20,000 characters.',
   noResult: 'No result.',
   waiting: 'The tool gave no result yet.',

@@ -28,7 +28,7 @@ describe('the recorded streams', () => {
     const [found] = events.filter((item) => item.type === 'tool-result');
     expect(name === 'strands' ? JSON.stringify(found?.content) : found?.content).toBe(result);
     expect(events.at(-1)).toEqual({ type: 'finished', interrupted: false });
-    expect(kinds(events)).toEqual(['finished', 'text', 'tool-args', 'tool-result', 'tool-start']);
+    expect(kinds(events).filter((kind) => kind !== 'snapshot')).toEqual(['finished', 'text', 'tool-args', 'tool-result', 'tool-start']);
   });
 
   it('reads the tool result of Helikon, which has no messageId', () => {
@@ -107,7 +107,7 @@ describe('the SSE form', () => {
 
 describe('the events', () => {
   it('ignores an unknown type and the types that the page does not show', () => {
-    const ignored = ['SOMETHING_NEW', 'STEP_STARTED', 'STATE_SNAPSHOT', 'MESSAGES_SNAPSHOT', 'THINKING_TEXT_MESSAGE_CONTENT', 'RAW', 'RUN_STARTED', 'TEXT_MESSAGE_END', 'TOOL_CALL_END'];
+    const ignored = ['SOMETHING_NEW', 'STEP_STARTED', 'STATE_SNAPSHOT', 'THINKING_TEXT_MESSAGE_CONTENT', 'RAW', 'RUN_STARTED', 'TEXT_MESSAGE_END', 'TOOL_CALL_END'];
     expect(readText(ignored.map((type) => event({ type, delta: 7, messageId: {} })).join(''))).toEqual([]);
     expect(readText(event({ type: 'CUSTOM', name: 'helikon.permission_denied' }))).toEqual([]);
   });
@@ -122,6 +122,35 @@ describe('the events', () => {
     ['a tool call with no name', event({ type: 'TOOL_CALL_START', toolCallId: 't' })],
   ])('gives unreadable for %s', (_name, text) => {
     expect(readText(text)).toEqual([{ type: 'unreadable' }]);
+  });
+
+  it('reads the messages of a snapshot, and gives null for a form that it does not know', () => {
+    const read = (messages: unknown): unknown => createAguiParser().push(new TextEncoder().encode(`data: ${JSON.stringify({ type: 'MESSAGES_SNAPSHOT', messages })}\n\n`));
+    const parts = [
+      { type: 'text', text: 'a' },
+      { type: 'binary', data: 'x' },
+      { type: 'text', text: 'b' },
+    ];
+    expect(
+      read([
+        { id: 's', role: 'system', content: 'x' },
+        { id: 'u', role: 'user', content: parts },
+        { id: 'a', role: 'assistant', toolCalls: [{ id: 't', type: 'function', function: { name: 'n', arguments: '{}' } }] },
+        { id: 'r', role: 'tool', toolCallId: 't', content: 'found' },
+        { role: 'assistant', content: 'Done.' },
+      ]),
+    ).toEqual([
+      {
+        type: 'snapshot',
+        messages: [
+          { role: 'user', id: 'u', content: 'ab' },
+          { role: 'assistant', id: 'a', content: '', calls: [{ id: 't', name: 'n', args: '{}' }] },
+          { role: 'tool', id: 'r', callId: 't', content: 'found' },
+          { role: 'assistant', id: null, content: 'Done.', calls: [] },
+        ],
+      },
+    ]);
+    for (const bad of [undefined, 'x', [null], [{ role: 'assistant', content: 5 }], [{ role: 'assistant', toolCalls: [{}] }]]) expect(read(bad)).toEqual([{ type: 'snapshot', messages: null }]);
   });
 
   it('reads the chunk forms', () => {

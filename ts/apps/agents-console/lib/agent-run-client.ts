@@ -101,6 +101,11 @@ export async function startAgentRun(request: AgentRunRequest): Promise<AgentRunR
       cache: 'no-store',
       signal: AbortSignal.any([request.signal, timeout.signal]),
     });
+    // An answer that is no error and no stream, for example 304. Such a status cannot go to the browser.
+    if (!response.ok && (response.status < 400 || response.status > 599)) {
+      void response.body?.cancel().catch(() => undefined);
+      return fail(502, 'no-stream', 'degraded');
+    }
     if (!response.ok) {
       const body = await readBounded(response, ERROR_BODY_MAX_BYTES);
       const error = mapError({ kind: 'http', status: response.status, headers: response.headers, body: body.ok ? parsed(body.text) : null });
