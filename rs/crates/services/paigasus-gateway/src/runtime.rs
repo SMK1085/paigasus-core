@@ -139,7 +139,7 @@ pub async fn build_agents(config: &GatewayConfig, lookup: Arc<dyn paigasus_net_g
     let channel = build_link_channel("agents.host", &host.grpc_addr, &host.tls, host.call_timeout_ms).map_err(anyhow::Error::msg)?;
     let host_address = Arc::new(AgentHostAddress::new(name, port, lookup));
     let source = GrpcAgentRouteSource::new(channel, &host.service_credential_file, Duration::from_millis(host.call_timeout_ms), Arc::clone(&host_address));
-    let routes = AgentRouteCache::new(Arc::new(source), AgentRouteSettings::default(), Arc::new(SystemClock));
+    let routes = AgentRouteCache::new(Arc::new(source), AgentRouteSettings::default());
     tracing::info!("the external agents are on (SMA-1063)");
     Ok(Some(AgentRuntime { routes, host_address, thread_key }))
 }
