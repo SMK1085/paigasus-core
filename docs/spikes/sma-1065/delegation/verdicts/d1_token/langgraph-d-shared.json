@@ -1,0 +1,62 @@
+{
+  "check": "d1_token",
+  "agent": "langgraph-d-shared",
+  "result": "pass",
+  "source": "measured",
+  "reason": "control: 314 calls had the token of a different run, so the check can fail",
+  "evidence": [],
+  "details": {
+    "runs": 100,
+    "calls_expected": 500,
+    "wrong_calls": 314,
+    "wrong_from_same_thread": 0,
+    "token_place": [
+      "header"
+    ],
+    "wrong_examples": [
+      {
+        "run": "9e0f1815419d97fb",
+        "task": "delay 1",
+        "thread": "thr-b33fa14acccd1982",
+        "sent_token_of_run": "1391cfd891becb48",
+        "same_thread": false,
+        "no_token": false
+      },
+      {
+        "run": "9e0f1815419d97fb",
+        "task": "delay 2",
+        "thread": "thr-b33fa14acccd1982",
+        "sent_token_of_run": "1391cfd891becb48",
+        "same_thread": false,
+        "no_token": false
+      },
+      {
+        "run": "9e0f1815419d97fb",
+        "task": "delay 3",
+        "thread": "thr-b33fa14acccd1982",
+        "sent_token_of_run": "1391cfd891becb48",
+        "same_thread": false,
+        "no_token": false
+      },
+      {
+        "run": "9e0f1815419d97fb",
+        "task": "delay 4",
+        "thread": "thr-b33fa14acccd1982",
+        "sent_token_of_run": "1391cfd891becb48",
+        "same_thread": false,
+        "no_token": false
+      },
+      {
+        "run": "9e0f1815419d97fb",
+        "task": "delay 5",
+        "thread": "thr-b33fa14acccd1982",
+        "sent_token_of_run": "1391cfd891becb48",
+        "same_thread": false,
+        "no_token": false
+      }
+    ],
+    "missing": [],
+    "not_finished": [],
+    "control": true
+  }
+}

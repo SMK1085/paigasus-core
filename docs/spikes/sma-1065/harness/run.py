@@ -33,7 +33,7 @@ LOGS_DIR = HOME_DIR / "logs"
 
 VENVS = ("harness", "strands", "langgraph")
 HELIKON_BINARY = "sma-1065-helikon-agent"
-AGENT_NAMES = [name for name, spec in common.AGENTS.items() if spec.process != "stub"]
+AGENT_NAMES = [name for name, spec in common.AGENTS.items() if spec.process not in ("stub", "delegation")]
 
 START_TIMEOUT_S = 60
 FREE_TIMEOUT_S = 15

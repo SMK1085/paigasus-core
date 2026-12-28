@@ -1,0 +1,46 @@
+{
+  "check": "d3b_keepalive",
+  "agent": "strands-d",
+  "result": "pass",
+  "source": "measured",
+  "reason": "a call of 330 s with a comment each 10 s, alone: passed = True",
+  "evidence": [],
+  "details": {
+    "hold_s": 330,
+    "mode": "progress",
+    "run": "ffe05ff3e6c30897",
+    "run_seconds": 330.56,
+    "last_event": "RUN_FINISHED",
+    "run_error": [],
+    "client_error": null,
+    "tool_result_events": [
+      "\"B done after 330 s\""
+    ],
+    "tool_results_seen_by_model": [
+      {
+        "content": [
+          {
+            "text": "B done after 330 s",
+            "type": "text"
+          }
+        ],
+        "is_error": false,
+        "tool_use_id": "toolu_34f5e23d3723be4b5da7a58e",
+        "type": "tool_result"
+      }
+    ],
+    "model_requests": 2,
+    "stub_calls": [
+      {
+        "outcome": "answered",
+        "held_s": 330.17,
+        "keep_alives": 32,
+        "progress_token": false,
+        "right_token": true
+      }
+    ],
+    "call_count": 1,
+    "passed": true,
+    "call_after_the_test_works": true
+  }
+}

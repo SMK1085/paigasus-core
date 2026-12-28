@@ -1,0 +1,61 @@
+{
+  "check": "d6_client_tool",
+  "agent": "strands-d",
+  "result": "pass",
+  "source": "measured",
+  "reason": "run 1 stopped at the tool call = True; run 2 continued with the result of the client = True",
+  "evidence": [],
+  "details": {
+    "run1_event_types": [
+      "RUN_STARTED",
+      "STATE_SNAPSHOT",
+      "MESSAGES_SNAPSHOT",
+      "TOOL_CALL_START",
+      "TOOL_CALL_ARGS",
+      "TOOL_CALL_ARGS",
+      "TOOL_CALL_END",
+      "MESSAGES_SNAPSHOT",
+      "STATE_SNAPSHOT",
+      "RUN_FINISHED"
+    ],
+    "run1_last_event": [
+      "RUN_FINISHED"
+    ],
+    "run1_tool_call_names": [
+      "agent_b_client"
+    ],
+    "run1_model_requests": 1,
+    "run1_result_seen_by_model_in_run1": [],
+    "run1_finish": {
+      "type": "RUN_FINISHED",
+      "threadId": "thr-42287935bee38575",
+      "runId": "run-0e70fab0dd1b7301",
+      "outcome": {
+        "type": "success"
+      },
+      "usage": [
+        {
+          "provider": "anthropic",
+          "model": "claude-spike",
+          "inputTokens": 10,
+          "outputTokens": 20,
+          "totalTokens": 30
+        }
+      ]
+    },
+    "run1_snapshot_roles": [
+      "user",
+      "assistant"
+    ],
+    "stub_calls": 0,
+    "run1_stopped_at_tool_call": true,
+    "run2_last_event": [
+      "RUN_FINISHED"
+    ],
+    "run2_model_requests": 1,
+    "run2_model_saw_client_result": true,
+    "run2_text": "Done.",
+    "run2_error": [],
+    "run2_tool_calls": []
+  }
+}
