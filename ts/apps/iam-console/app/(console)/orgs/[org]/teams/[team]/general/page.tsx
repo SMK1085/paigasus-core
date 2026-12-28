@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// /iam/orgs/[org]/teams/[team]/general (SMA-931 spec § 7.1): rename, archive and restore.
+// /iam/orgs/[org]/teams/[team]/general (SMA-931 spec § 7.1): the Settings tab, with rename, archive and restore.
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
 import { PageError } from '../../../../../../_components/page-error';
-import { iamClients, mayI } from '../../../../../../../lib/console';
+import { discovery, iamClients, mayI, sessionToken } from '../../../../../../../lib/console';
 import { ManageSection } from '../../../../../manage-section';
 import { NodeHeader } from '../../../../node-header';
+import { NodeTabs } from '../../../../node-tabs';
 import { archiveTeamAction, renameTeamAction, restoreTeamAction } from '../actions';
-import { loadTeam, loadTeamGeneral } from '../load';
+import { loadTeam, loadTeamAccess, loadTeamGeneral } from '../load';
 
 type Props = { params: Promise<{ org: string; team: string }> };
 
@@ -20,7 +21,8 @@ export default async function TeamGeneralPage({ params }: Props): Promise<ReactE
   if (loaded.kind === 'not-found') notFound();
   if (loaded.kind === 'error') return <PageError error={loaded.error} />;
   const node = loaded.node;
-  const can = await loadTeamGeneral({ mayI: may }, node);
+  const iam = await discovery().getServiceState('iam', await sessionToken());
+  const [access, can] = await Promise.all([loadTeamAccess({ mayI: may, iam }, node), loadTeamGeneral({ mayI: may }, node)]);
 
   return (
     <ConsolePage
@@ -28,11 +30,12 @@ export default async function TeamGeneralPage({ params }: Props): Promise<ReactE
         { label: 'Organizations', href: '/iam/orgs' },
         { label: 'Organization', href: `/iam/orgs/${node.orgId}` },
         { label: node.name, href: `/iam/orgs/${node.orgId}/teams/${node.teamId}` },
-        { label: 'General' },
+        { label: 'Settings' },
       ]}
+      header={<NodeHeader name={node.name} slug={node.slug} lifecycle={node.lifecycle} />}
+      tabs={<NodeTabs level="team" base={`/iam/orgs/${node.orgId}/teams/${node.teamId}`} access={access} current="settings" />}
     >
-      <NodeHeader name={node.name} slug={node.slug} lifecycle={node.lifecycle} />
-      <h2 className="text-lg font-semibold">General</h2>
+      <h2 className="text-lg font-semibold">Settings</h2>
       <ManageSection
         node="team"
         prn={node.prn}

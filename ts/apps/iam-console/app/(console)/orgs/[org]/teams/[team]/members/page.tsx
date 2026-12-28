@@ -5,10 +5,11 @@
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { PageError } from '../../../../../../_components/page-error';
-import { iamClients } from '../../../../../../../lib/console';
+import { discovery, iamClients, mayI, sessionToken } from '../../../../../../../lib/console';
 import { MembersPage } from '../../../../_members/members-page';
 import { NodeHeader } from '../../../../node-header';
-import { loadTeam } from '../load';
+import { NodeTabs } from '../../../../node-tabs';
+import { loadTeam, loadTeamAccess } from '../load';
 
 type Props = {
   params: Promise<{ org: string; team: string }>;
@@ -17,11 +18,13 @@ type Props = {
 
 export default async function TeamMembersPage({ params, searchParams }: Props): Promise<ReactElement> {
   const [{ org, team }, query] = await Promise.all([params, searchParams]);
-  const clients = await iamClients();
+  const [clients, may] = await Promise.all([iamClients(), mayI()]);
   const loaded = await loadTeam({ tenancy: clients.tenancy }, { org, team });
   if (loaded.kind === 'not-found') notFound();
   if (loaded.kind === 'error') return <PageError error={loaded.error} />;
   const node = loaded.node;
+  const iam = await discovery().getServiceState('iam', await sessionToken());
+  const access = await loadTeamAccess({ mayI: may, iam }, node);
   const base = `/iam/orgs/${node.orgId}/teams/${node.teamId}`;
   return (
     <MembersPage
@@ -29,6 +32,7 @@ export default async function TeamMembersPage({ params, searchParams }: Props): 
       searchParams={query}
       breadcrumbs={[{ label: 'Organizations', href: '/iam/orgs' }, { label: 'Organization', href: `/iam/orgs/${node.orgId}` }, { label: node.name, href: base }, { label: 'Members' }]}
       header={<NodeHeader name={node.name} slug={node.slug} lifecycle={node.lifecycle} />}
+      tabs={<NodeTabs level="team" base={base} access={access} current="members" />}
     />
   );
 }

@@ -3,7 +3,7 @@
 // The shared Tools page of a team or a project (SMA-917). The page's own accessors are mocked at the
 // lib/console boundary, and the test reads the element tree that the function returns. It proves the
 // branch of each view kind, and that the panel `key` is the stable subject, never the revision.
-import { isValidElement, type ReactElement, type ReactNode } from 'react';
+import { createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import type { ToolGrantOk, ToolGrantView } from '@paigasus/console-core';
@@ -74,6 +74,20 @@ const text = (tree: ReactNode): string =>
   [...walk(tree)].flatMap((element) => (typeof (element.props as { children?: unknown }).children === 'string' ? [(element.props as { children: string }).children] : [])).join('|');
 
 describe('ToolsPage', () => {
+  it('gives_the_header_and_the_tabs_to_the_frame', () => {
+    const header = createElement('header');
+    const tabs = createElement('nav');
+
+    const root = ToolsPage({ view: ok('1'), noun: 'team', breadcrumbs: [{ label: 'Tools' }], header, tabs });
+
+    const props = root.props as { header?: ReactElement; tabs?: ReactElement; children?: ReactNode };
+    expect(props.header).toBe(header);
+    expect(props.tabs).toBe(tabs);
+    const inChildren = [...walk(props.children)];
+    expect(inChildren).not.toContain(header);
+    expect(inChildren).not.toContain(tabs);
+  });
+
   it('an_ok_view_renders_the_panel_keyed_by_the_subject', () => {
     const tree = page(ok('1'));
 

@@ -9,8 +9,9 @@ import { ConsolePage } from '@paigasus/app-shell';
 import { PageError } from '../../../../../_components/page-error';
 import { discovery, iamClients, mayI, sessionToken } from '../../../../../../lib/console';
 import { NodeHeader } from '../../../node-header';
+import { NodeTabs } from '../../../node-tabs';
 import { OverviewRows } from '../../../overview-rows';
-import { loadTeam, loadTeamOverview } from './load';
+import { loadTeam, loadTeamAccess, loadTeamOverview } from './load';
 
 type Props = { params: Promise<{ org: string; team: string }> };
 
@@ -22,11 +23,14 @@ export default async function TeamPage({ params }: Props): Promise<ReactElement>
   if (loaded.kind === 'error') return <PageError error={loaded.error} />;
   const node = loaded.node;
   const iam = await discovery().getServiceState('iam', await sessionToken());
-  const data = await loadTeamOverview({ tenancy: clients.tenancy, authz: clients.authz, iam, mayI: may }, node);
+  const [access, data] = await Promise.all([loadTeamAccess({ mayI: may, iam }, node), loadTeamOverview({ tenancy: clients.tenancy, authz: clients.authz, iam, mayI: may }, node)]);
 
   return (
-    <ConsolePage crumbs={[{ label: 'Organizations', href: '/iam/orgs' }, { label: 'Organization', href: `/iam/orgs/${node.orgId}` }, { label: node.name }]}>
-      <NodeHeader name={node.name} slug={node.slug} lifecycle={node.lifecycle} />
+    <ConsolePage
+      crumbs={[{ label: 'Organizations', href: '/iam/orgs' }, { label: 'Organization', href: `/iam/orgs/${node.orgId}` }, { label: node.name }]}
+      header={<NodeHeader name={node.name} slug={node.slug} lifecycle={node.lifecycle} />}
+      tabs={<NodeTabs level="team" base={`/iam/orgs/${node.orgId}/teams/${node.teamId}`} access={access} current="overview" />}
+    >
       <OverviewRows label="Team settings" base={`/iam/orgs/${node.orgId}/teams/${node.teamId}`} data={data} childList={{ title: 'Projects', description: 'Projects in this team' }} />
     </ConsolePage>
   );

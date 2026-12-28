@@ -8,12 +8,13 @@ import { EmptyState, Pager, Table, TableBody, TableCell, TableHead, TableHeader,
 import { CreateForm } from '../../../../../../_components/create-form';
 import { PageError } from '../../../../../../_components/page-error';
 import { SectionError } from '../../../../../../_components/section-error';
-import { iamClients, mayI } from '../../../../../../../lib/console';
+import { discovery, iamClients, mayI, sessionToken } from '../../../../../../../lib/console';
 import { offsetPagerHrefs, parseOffset } from '../../../../../../../lib/paging';
 import { statusColumnLabel } from '../../../../../node-status';
 import { NodeHeader } from '../../../../node-header';
+import { NodeTabs } from '../../../../node-tabs';
 import { createProjectAction } from '../actions';
-import { loadProjectList, loadTeam, type ProjectList } from '../load';
+import { loadProjectList, loadTeam, loadTeamAccess, type ProjectList } from '../load';
 
 type Props = {
   params: Promise<{ org: string; team: string }>;
@@ -63,11 +64,18 @@ export default async function TeamProjectsPage({ params, searchParams }: Props):
   if (loaded.kind === 'error') return <PageError error={loaded.error} />;
   const node = loaded.node;
   const base = `/iam/orgs/${node.orgId}/teams/${node.teamId}`;
-  const { projects, canCreateProject } = await loadProjectList({ tenancy: clients.tenancy, mayI: may }, node, parseOffset(query.offset));
+  const iam = await discovery().getServiceState('iam', await sessionToken());
+  const [access, { projects, canCreateProject }] = await Promise.all([
+    loadTeamAccess({ mayI: may, iam }, node),
+    loadProjectList({ tenancy: clients.tenancy, mayI: may }, node, parseOffset(query.offset)),
+  ]);
 
   return (
-    <ConsolePage crumbs={[{ label: 'Organizations', href: '/iam/orgs' }, { label: 'Organization', href: `/iam/orgs/${node.orgId}` }, { label: node.name, href: base }, { label: 'Projects' }]}>
-      <NodeHeader name={node.name} slug={node.slug} lifecycle={node.lifecycle} />
+    <ConsolePage
+      crumbs={[{ label: 'Organizations', href: '/iam/orgs' }, { label: 'Organization', href: `/iam/orgs/${node.orgId}` }, { label: node.name, href: base }, { label: 'Projects' }]}
+      header={<NodeHeader name={node.name} slug={node.slug} lifecycle={node.lifecycle} />}
+      tabs={<NodeTabs level="team" base={base} access={access} current="projects" />}
+    >
       <section aria-labelledby="projects-heading" className="flex flex-col gap-3">
         <h2 id="projects-heading" className="text-lg font-semibold">
           Projects
