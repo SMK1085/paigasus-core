@@ -4151,7 +4151,6 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
- "x509-parser",
  "zeroize",
 ]
 
@@ -4361,8 +4360,27 @@ dependencies = [
 name = "paigasus-tls"
 version = "0.0.0"
 dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "chrono",
+ "libc",
+ "metrics",
+ "metrics-util",
+ "p256",
+ "paigasus-logging",
  "rcgen",
  "rustls",
+ "serde",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tokio-stream",
+ "tonic",
+ "tracing",
+ "x509-parser",
+ "zeroize",
 ]
 
 [[package]]
