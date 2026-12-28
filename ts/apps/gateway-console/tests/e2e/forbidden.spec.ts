@@ -9,6 +9,9 @@ import { denial } from '@paigasus/console-core/testing';
 import { forbiddenViewCorrelation } from './support/correlation';
 import { signIn } from './support/login';
 import { ORG_ID } from './support/world';
+
+/** An organization that the fake IAM of this test does not know. */
+const UNKNOWN_ORG_ID = '0190a100-0000-7000-8000-0000000000e9';
 import { expect, test } from './support/harness';
 
 test('R7: a denied GetOrganization is a real HTTP 403, with the forbidden view inside the console shell', async ({ page, harness }) => {
@@ -42,4 +45,35 @@ test('R7: a denied GetOrganization is a real HTTP 403, with the forbidden view i
     // The fallback: no id in the view.
     await expect(page.getByTestId('correlation-id')).toHaveCount(0);
   }
+});
+
+test('R40: the API keys page is a real HTTP 403 for a denied organization (SMA-1095)', async ({ page, harness }) => {
+  await signIn(page, harness, '/gateway/overview');
+  harness.useWorld({
+    overrides: {
+      'tenancy.getOrganization': () => {
+        throw denial({ code: Code.PermissionDenied, reason: 'forbidden' });
+      },
+    },
+  });
+
+  const response = await page.goto(harness.url(`/gateway/orgs/${ORG_ID}/keys`));
+
+  expect(response?.status()).toBe(403);
+  await expect(page.getByTestId('forbidden-view')).toBeVisible();
+});
+
+test('R41: the API keys page is a real HTTP 404 for an unknown organization (SMA-1095)', async ({ page, harness }) => {
+  await signIn(page, harness, '/gateway/overview');
+  harness.useWorld({
+    overrides: {
+      'tenancy.getOrganization': () => {
+        throw denial({ code: Code.NotFound, reason: 'not-found' });
+      },
+    },
+  });
+
+  const response = await page.goto(harness.url(`/gateway/orgs/${UNKNOWN_ORG_ID}/keys`));
+
+  expect(response?.status()).toBe(404);
 });

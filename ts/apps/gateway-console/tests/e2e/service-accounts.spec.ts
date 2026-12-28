@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The settings pages in the single-zone tier (SMA-636 spec § 7.2 rows 1, 2, 3, 5 and 6). The world
+// The settings pages in the single-zone tier (SMA-636 spec § 7.2 rows 1, 2, 3, 5 and 6). Since
+// SMA-1095 the service accounts of an organization are on its API keys page; R43 is its old link. The world
 // is stateful (support/world.ts): an account, a key and a grant that one action makes are what the
 // next render reads. Row 4, the token exposure, is api-key-token.spec.ts.
 import { Code } from '@connectrpc/connect';
@@ -10,14 +11,18 @@ import { ORG_ID, PROJECT_ID, PROJECT_NAME, SEEDED_SA_ID, TOKEN_PREFIX } from './
 import { expect, test } from './support/harness';
 
 const ORG_PATH = `/gateway/orgs/${ORG_ID}`;
+const KEYS_PATH = `${ORG_PATH}/keys`;
 const PROJECT_PATH = `/gateway/orgs/${ORG_ID}/projects/${PROJECT_ID}`;
 
 test('R13: create an account that can call models, issue a key once, revoke it, archive the account (§ 7.2 row 1)', async ({ page, harness }) => {
   await signIn(page, harness, ORG_PATH);
+  // The single-zone map has no IAM zone, so there is no "Manage in IAM" link (§ 4.4).
+  await expect(page.getByTestId('org-settings')).toBeVisible();
+  await expect(page.getByTestId('manage-in-iam')).toHaveCount(0);
+  await page.goto(harness.url(KEYS_PATH));
+  await waitForHydration(page);
   const section = page.getByTestId('service-accounts');
   const result = section.getByTestId('sa-result');
-  // The single-zone map has no IAM zone, so there is no "Manage in IAM" link (§ 4.4).
-  await expect(page.getByTestId('manage-in-iam')).toHaveCount(0);
 
   const create = section.getByRole('form', { name: 'Create service account' });
   await create.getByLabel('Name').fill('ci-bot');
@@ -63,7 +68,7 @@ test('R13: create an account that can call models, issue a key once, revoke it, 
 
 test('R14: a failed grant leaves the account unable to call models, and "Allow model calls" repairs it (§ 7.2 row 2)', async ({ page, harness }) => {
   harness.useWorld({ failFirstGrant: true });
-  await signIn(page, harness, ORG_PATH);
+  await signIn(page, harness, KEYS_PATH);
   const section = page.getByTestId('service-accounts');
   const result = section.getByTestId('sa-result');
 
@@ -84,8 +89,8 @@ test('R14: a failed grant leaves the account unable to call models, and "Allow m
 
 test('R15: a viewer sees no mutation control, and a user who may not list accounts gets the section denial with HTTP 200 (§ 7.2 row 3)', async ({ page, harness }) => {
   harness.useWorld({ allow: [], seedServiceAccount: true });
-  await signIn(page, harness, ORG_PATH);
-  await page.goto(harness.url(`${ORG_PATH}?sa=${SEEDED_SA_ID}`));
+  await signIn(page, harness, KEYS_PATH);
+  await page.goto(harness.url(`${KEYS_PATH}?sa=${SEEDED_SA_ID}`));
   await waitForHydration(page);
   const section = page.getByTestId('service-accounts');
   await expect(section.getByTestId('sa-row')).toHaveCount(1);
@@ -100,9 +105,11 @@ test('R15: a viewer sees no mutation control, and a user who may not list accoun
       },
     },
   });
-  const response = await page.goto(harness.url(ORG_PATH));
-  expect(response?.status()).toBe(200);
+  const keys = await page.goto(harness.url(KEYS_PATH));
+  expect(keys?.status()).toBe(200);
   await expect(page.getByTestId('service-accounts-denied')).toHaveText('You cannot view service accounts here.');
+  const organization = await page.goto(harness.url(ORG_PATH));
+  expect(organization?.status()).toBe(200);
   await expect(page.getByTestId('projects')).toBeVisible();
 });
 
@@ -122,10 +129,10 @@ test('R17: a project_admin reaches the project page from "Your projects", and th
 
 test('R18: without iam.apikeys in the IAM descriptor, no key control shows and no ListApiKeys call is made (§ 7.2 row 6)', async ({ page, harness }) => {
   harness.useWorld({ seedServiceAccount: true, iamDescriptor: { service: 'iam', version: '0.0.0-e2e', capabilities: ['iam.authz.cedar'] } });
-  await signIn(page, harness, ORG_PATH);
+  await signIn(page, harness, KEYS_PATH);
   const before = harness.iam.callsTo('serviceAccounts.listApiKeys').length;
 
-  await page.goto(harness.url(`${ORG_PATH}?sa=${SEEDED_SA_ID}`));
+  await page.goto(harness.url(`${KEYS_PATH}?sa=${SEEDED_SA_ID}`));
   await waitForHydration(page);
   const panel = page.getByTestId('sa-panel');
   // Vacuity: the panel renders, and a control that is not a key control still shows.
@@ -133,4 +140,14 @@ test('R18: without iam.apikeys in the IAM descriptor, no key control shows and n
   await expect(panel.getByRole('form', { name: 'Issue API key' })).toHaveCount(0);
   await expect(panel.getByTestId('api-keys')).toHaveCount(0);
   expect(harness.iam.callsTo('serviceAccounts.listApiKeys').length - before).toBe(0);
+});
+
+test('R43: an old ?sa= link of the organization page ends on the API keys page with the account open (SMA-1095)', async ({ page, harness }) => {
+  harness.useWorld({ seedServiceAccount: true });
+  await signIn(page, harness, '/gateway/overview');
+
+  await page.goto(harness.url(`${ORG_PATH}?sa=${SEEDED_SA_ID}`));
+
+  await page.waitForURL((url) => url.pathname === KEYS_PATH && url.searchParams.get('sa') === SEEDED_SA_ID);
+  await expect(page.getByTestId('sa-panel')).toBeVisible();
 });

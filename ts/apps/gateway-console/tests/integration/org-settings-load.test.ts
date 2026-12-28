@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The organization settings loader (SMA-636 spec § 4.2). GetOrganization first: a denial is the
-// PAGE error (403), and nothing else runs. Then the section and the Projects list, in parallel.
+// PAGE error (403), and nothing else runs. Then the Projects list and the people section, in
+// parallel. The service accounts are on the API keys page (SMA-1095, keys-page.test.ts).
 // A Projects failure is a SECTION error: the page stays 200.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Code, ConnectError } from '@connectrpc/connect';
@@ -13,9 +14,7 @@ import { denial, startFakeIam, type FakeIam, type FakeIamHandlers } from '@paiga
 import { loadOrganizationSettings, type OrganizationSettingsDeps } from '../../app/(console)/orgs/[org]/load';
 import { IDS, callsSince, clientsFor, scriptedMayI } from './support';
 
-const CALLER_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e0';
 const ORG = organizationPrn(IDS.orgA);
-const NOW = Date.UTC(2026, 8, 18, 12, 0, 0);
 const ACTIVE = { status: NodeStatus.ACTIVE, effectiveStatus: NodeStatus.ACTIVE };
 const IAM: ServiceState = {
   state: 'available',
@@ -67,18 +66,13 @@ function deps(): OrganizationSettingsDeps {
   const clients = clientsFor(iam);
   return {
     tenancy: clients.tenancy,
-    serviceAccounts: clients.serviceAccounts,
     authz: clients.authz,
-    toolPolicies: clients.toolPolicies,
-    users: clients.users,
-    callerPrn: CALLER_PRN,
     mayI: scriptedMayI({}),
     iam: IAM,
-    now: () => NOW,
   };
 }
 
-const params = (org: string = IDS.orgA) => ({ org, saOffset: 0, keyOffset: 0, sa: null, tools: null });
+const params = (org: string = IDS.orgA) => ({ org });
 
 describe('loadOrganizationSettings', () => {
   it('answers not-found for a segment that is not a UUID, and calls IAM not at all', async () => {
@@ -88,7 +82,7 @@ describe('loadOrganizationSettings', () => {
     expect(iam.calls.length).toBe(start);
   });
 
-  it('returns the organization, its section and its projects grouped by team', async () => {
+  it('returns the organization and its projects grouped by team', async () => {
     iam.setHandlers(world({ teams: 2 }));
     const calls = callsSince(iam);
 
@@ -98,7 +92,6 @@ describe('loadOrganizationSettings', () => {
     expect(data.orgId).toBe(IDS.orgA);
     expect(data.orgPrn).toBe(ORG);
     expect(data.organization).toEqual({ name: 'Acme', slug: 'acme', lifecycle: { own: 'active', effective: 'active' } });
-    expect(data.section).toMatchObject({ kind: 'ok', ownerPrn: ORG });
     expect(data.projects).toEqual({
       kind: 'ok',
       moreTeams: false,
@@ -185,7 +178,7 @@ describe('loadOrganizationSettings', () => {
     const data = await loadOrganizationSettings(deps(), params());
     if (data.kind !== 'ok') throw new Error('expected ok');
     expect(data.projects).toMatchObject({ kind: 'error', error: { presentation: 'degraded' } });
-    expect(data.section.kind).toBe('ok');
+    expect(data.people.kind).toBe('ok');
   });
 
   it('fails the Projects section when one ListProjects fails', async () => {
@@ -216,6 +209,13 @@ describe('loadOrganizationSettings', () => {
     });
     await loadOrganizationSettings(deps(), params());
     expect(peak).toBe(8);
+  });
+
+  it('lists no service accounts (SMA-1095)', async () => {
+    iam.setHandlers(world());
+    const calls = callsSince(iam);
+    await loadOrganizationSettings(deps(), params());
+    expect(calls('serviceAccounts.listServiceAccounts')).toHaveLength(0);
   });
 
   it('loads the people section with the org PRN, reading role grants and memberships for it (SMA-676)', async () => {

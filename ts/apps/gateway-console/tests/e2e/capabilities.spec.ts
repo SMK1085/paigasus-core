@@ -5,7 +5,7 @@
 // two loads. This also proves the capability gate reads a LIVE state, not one cached at login time.
 import { signIn } from './support/login';
 import { expect, test } from './support/harness';
-import { ORG_ID } from './support/world';
+import { ORG_ID, ORG_NAME } from './support/world';
 
 test('R4: the gateway reported degraded, so the Home nav entry is disabled with a reason (AC 4)', async ({ page, harness }) => {
   await signIn(page, harness, '/gateway/overview');
@@ -44,4 +44,23 @@ test('R29: the playground composer is disabled with a notice when the gateway do
   await expect(page.getByLabel('Model')).toBeDisabled();
   await expect(page.getByLabel('Message')).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Send' })).toBeDisabled();
+});
+
+test('R42: from the organization page, each organization entry of the side menu opens its page (SMA-1095)', async ({ page, harness }) => {
+  const orgPath = `/gateway/orgs/${ORG_ID}`;
+  await signIn(page, harness, orgPath);
+  const nav = page.getByRole('navigation', { name: 'Primary' });
+  const entries = [
+    { label: 'Models', path: `${orgPath}/models`, heading: 'Models' },
+    { label: 'API keys', path: `${orgPath}/keys`, heading: 'API keys' },
+    { label: 'Playground', path: `${orgPath}/playground`, heading: 'Playground' },
+    { label: 'Decision trace', path: `${orgPath}/decision-trace`, heading: 'Decision trace' },
+    // Last: the sign-in already opened this page, so only a click from another page proves the entry.
+    { label: 'Overview', path: orgPath, heading: ORG_NAME },
+  ];
+  for (const entry of entries) {
+    await nav.getByRole('link', { name: entry.label, exact: true }).click();
+    await page.waitForURL((url) => url.pathname === entry.path);
+    await expect(page.getByRole('heading', { level: 1, name: entry.heading, exact: true })).toBeVisible();
+  }
 });

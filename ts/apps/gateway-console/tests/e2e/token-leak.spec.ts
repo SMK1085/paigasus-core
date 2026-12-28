@@ -28,14 +28,17 @@ test('R5: no response body, header, RSC payload or action result contains a fake
   await page.goto(harness.url(`/gateway/orgs/${ORG_ID}`));
   await waitForHydration(page);
 
-  // One Server Action (SMA-636 § 7.4): create a service account through the form.
+  // One Server Action (SMA-636 § 7.4): create a service account through the form, on the API keys
+  // page (SMA-1095). The organization page above stays in the scan.
+  await page.goto(harness.url(`/gateway/orgs/${ORG_ID}/keys`));
+  await waitForHydration(page);
   const create = page.getByTestId('service-accounts').getByRole('form', { name: 'Create service account' });
   await create.getByLabel('Name').fill('leak-check');
   await create.getByRole('button', { name: 'Create' }).click();
   await expect(page.getByTestId('sa-result').getByRole('status')).toContainText('Service account created.');
 
   // SMA-917: a page with an open Tools panel is in the scan too.
-  await page.goto(harness.url(`/gateway/orgs/${ORG_ID}?sa=${SEEDED_SA_ID}&tools=${SEEDED_KEY_ID}`));
+  await page.goto(harness.url(`/gateway/orgs/${ORG_ID}/keys?sa=${SEEDED_SA_ID}&tools=${SEEDED_KEY_ID}`));
   await waitForHydration(page);
   await expect(page.getByTestId('tool-grant-panel')).toBeVisible();
 

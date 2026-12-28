@@ -17,20 +17,28 @@ import type { PaigasusError } from '@paigasus/sdk/errors';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
 import { denial, type FakeIamHandlers } from '@paigasus/console-core/testing';
 import { PageError } from '../../app/_components/page-error';
-import { serviceAccountPrn } from '../../app/(console)/service-accounts/service-account-id';
 import { IDS, installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
 
-const { forbiddenMock, notFoundMock } = vi.hoisted(() => ({
+const { forbiddenMock, notFoundMock, redirectMock } = vi.hoisted(() => ({
   forbiddenMock: vi.fn(() => {
     throw new Error('called forbidden()');
   }),
   notFoundMock: vi.fn(() => {
     throw new Error('called notFound()');
   }),
+  redirectMock: vi.fn((path: string) => {
+    throw new Error(`called redirect(${path})`);
+  }),
 }));
 // The single-zone map of this tier. One case adds an IAM zone. `beforeEach` sets it.
 const zones = vi.hoisted((): { current: Record<string, string> } => ({ current: {} }));
-vi.mock('next/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/navigation')>()), forbidden: forbiddenMock, notFound: notFoundMock, usePathname: () => '/orgs' }));
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  forbidden: forbiddenMock,
+  notFound: notFoundMock,
+  redirect: redirectMock,
+  usePathname: () => '/orgs',
+}));
 // ZoneLink renders next/link, which needs the App Router's context that a static render does not have.
 vi.mock('next/link', () => ({
   default: ({ href, children }: { href: string; children?: ReactNode }) => createElement('a', { href }, children),
@@ -58,6 +66,7 @@ beforeEach(async () => {
   await installSession();
   forbiddenMock.mockClear();
   notFoundMock.mockClear();
+  redirectMock.mockClear();
   zones.current = { gateway: '/gateway' };
 });
 
@@ -77,7 +86,6 @@ function nodeStatusText(html: string): string | null {
 const ORG_A = organizationPrn(IDS.orgA);
 const TEAM_A1 = teamPrn(IDS.orgA, IDS.teamA1);
 const PROJECT_A1 = projectPrn(IDS.orgA, IDS.projectA1);
-const SA_A = serviceAccountPrn(IDS.saA);
 const ACTIVE = { status: NodeStatus.ACTIVE, effectiveStatus: NodeStatus.ACTIVE };
 
 function world(overrides: FakeIamHandlers = {}): FakeIamHandlers {
@@ -85,8 +93,6 @@ function world(overrides: FakeIamHandlers = {}): FakeIamHandlers {
     'tenancy.getOrganization': (req) => ({ organization: { prn: req.prn, slug: 'acme', name: 'Acme Corp', ...ACTIVE } }),
     'tenancy.listTeams': () => ({ teams: [{ prn: TEAM_A1, orgPrn: ORG_A, slug: 'platform', name: 'Platform Team', ...ACTIVE }] }),
     'tenancy.listProjects': () => ({ projects: [{ prn: PROJECT_A1, teamPrn: TEAM_A1, orgPrn: ORG_A, slug: 'gw', name: 'Inference Gateway', ...ACTIVE }] }),
-    'serviceAccounts.listServiceAccounts': () => ({ serviceAccounts: [{ prn: SA_A, ownerPrn: ORG_A, name: 'ci-bot', status: 'active' }] }),
-    'serviceAccounts.getServiceAccount': () => ({ serviceAccount: { prn: SA_A, ownerPrn: ORG_A, name: 'ci-bot', status: 'active' } }),
     ...overrides,
   };
 }
@@ -96,7 +102,7 @@ function page(org: string, query: Record<string, string> = {}): Promise<ReactEle
 }
 
 describe('the organization settings page', () => {
-  it('renders the header, the gateway line, the service accounts and the projects — not the zone overview', async () => {
+  it('renders the header, the gateway line and the projects — not the zone overview', async () => {
     env.iam.setHandlers(world());
 
     const html = render(await page(IDS.orgA));
@@ -107,8 +113,8 @@ describe('the organization settings page', () => {
     // F17a: the header shows the node status for every lifecycle, "Active" included.
     expect(nodeStatusText(html)).toBe('Active');
     expect(html).toContain('data-testid="gateway-state-line"');
-    expect(html).toContain('data-testid="service-accounts"');
-    expect(html).toContain('ci-bot');
+    // SMA-1095: the service accounts are on the API keys page (keys-page.test.ts).
+    expect(html).not.toContain('data-testid="service-accounts"');
     expect(html).toContain('data-testid="projects"');
     expect(html).toContain('Platform Team');
     // ZoneLink hands next/link the zone-relative remainder.
@@ -143,32 +149,35 @@ describe('the organization settings page', () => {
     expect(html).not.toContain('data-testid="decision-trace-link"');
   });
 
-  it('loads the account that ?sa= selects', async () => {
+  it('sends an old ?sa= link to the API keys page, and makes no IAM call (SMA-1095)', async () => {
     env.iam.setHandlers(world());
-    const before = env.iam.callsTo('serviceAccounts.getServiceAccount').length;
+    const before = env.iam.calls.length;
+    const target = `/orgs/${IDS.orgA}/keys?sa=${IDS.saA}&tools=key-1`;
 
-    const html = render(await page(IDS.orgA, { sa: IDS.saA }));
+    await expect(page(IDS.orgA, { sa: IDS.saA, tools: 'key-1' })).rejects.toThrow(`called redirect(${target})`);
 
-    expect(html).toContain('data-testid="sa-panel"');
-    const calls = env.iam.callsTo('serviceAccounts.getServiceAccount').slice(before);
-    expect(calls).toHaveLength(1);
-    expect(calls[0]?.request).toMatchObject({ prn: SA_A });
+    expect(redirectMock).toHaveBeenCalledWith(target);
+    expect(env.iam.calls.length).toBe(before);
   });
 
-  it('shows only the section denial, and still renders the page, when ListServiceAccounts is forbidden', async () => {
-    env.iam.setHandlers(
-      world({
-        'serviceAccounts.listServiceAccounts': () => {
-          throw denial();
-        },
-      }),
-    );
+  it.each(['', 'not-an-id'])('redirects also for ?sa="%s": the API keys page checks the value', async (sa) => {
+    env.iam.setHandlers(world());
+    await expect(page(IDS.orgA, { sa })).rejects.toThrow(`called redirect(/orgs/${IDS.orgA}/keys?sa=${sa})`);
+  });
 
-    const html = render(await page(IDS.orgA));
+  it('does not redirect for ?saOffset= alone', async () => {
+    env.iam.setHandlers(world());
 
-    expect(html).toContain('data-testid="service-accounts-denied"');
-    expect(html).toContain('You cannot view service accounts here.');
-    expect(html).toContain('data-testid="projects"');
+    const html = render(await page(IDS.orgA, { saOffset: '50' }));
+
+    expect(html).toContain('data-testid="org-settings"');
+    expect(redirectMock).not.toHaveBeenCalled();
+  });
+
+  it('calls notFound(), not redirect(), for a segment that is not a UUID with ?sa=', async () => {
+    env.iam.setHandlers(world());
+    await expect(page('not-a-uuid', { sa: 'x' })).rejects.toThrow('called notFound()');
+    expect(redirectMock).not.toHaveBeenCalled();
   });
 
   it('calls forbidden() when GetOrganization is denied, and the correlation id survives into the error the view would render', async () => {
