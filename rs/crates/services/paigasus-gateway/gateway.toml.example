@@ -422,3 +422,36 @@
 # [[mcp.private_target]]
 # org   = "6f1c0000-0000-4000-8000-000000000001"
 # cidrs = ["10.20.0.0/16", "fd00:20::/32"]
+
+# SMA-1063: the external agents (ADR-0034). Off by default; with enabled = false the gateway opens no
+# connection to the agent host. The gateway reads the agents of an org from the agent host and keeps
+# them for 30 s. When the agent host is down, it uses them for 300 s at most. The agent host can be down
+# when the gateway starts, and /readyz does not depend on it. A misspelt key fails at start.
+# [agents]
+# enabled              = false     # env GATEWAY_AGENTS__ENABLED
+# The key of the thread id binding: a file with exactly 32 raw bytes. Required with enabled = true.
+# Each replica needs the same key.
+# thread_key_file      = "/run/secrets/paigasus-gateway-agent-thread-key"
+# Host names, addresses and CIDR ranges that no agent URL can use. Put the real addresses of the
+# platform services here.
+# denied_targets       = ["iam.example.com", "10.0.0.0/24"]
+# extra_ca_bundle_path = "/etc/paigasus/agents-ca.pem"   # optional; ADDS to the platform trust store
+
+# The gRPC link to the agent host. Required with enabled = true. The rules of [iam] apply: the mode
+# "tls" (the default) needs https://, and "loopback_insecure" needs a loopback host.
+# The MCP clients and the model clients do not refuse the address of the agent host. Keep it out of each
+# [[mcp.private_target]] and [[models.private_target]].
+# [agents.host]
+# grpc_addr               = "https://agent-host.example.com:9096"
+# An IAM API key of a service account that holds only the role agent_gateway, at Root. It must not be
+# the file of iam.service_credential_file. The file is read for each call. The value is never logged.
+# service_credential_file = "/run/secrets/paigasus-gateway-agent-host-key"
+# call_timeout_ms         = 3000   # default shown; 100 to 30000
+# [agents.host.tls]
+# mode         = "tls"
+# ca_cert_path = "/path/to/ca.pem"   # unset = system trust store only
+
+# Private address ranges for the agents of one org (TOML only), as [[mcp.private_target]].
+# [[agents.private_target]]
+# org   = "6f1c0000-0000-4000-8000-000000000001"
+# cidrs = ["10.20.0.0/16"]

@@ -237,6 +237,8 @@ async fn serve() -> anyhow::Result<()> {
 
     // SMA-756: the MCP proxy over the tool-policy cache, only with `[mcp] enabled = true`.
     let mcp = runtime::build_mcp(&config, &tool_policy_runtime).await?;
+    // SMA-1063: the routes of the external agents. The agent host can be down or have no name yet.
+    let agents = runtime::build_agents(&config, Arc::new(paigasus_net_guard::SystemLookup)).await?;
     // SMA-986: one IAM source of the model routes. The cache reads it, and so does the vendor key
     // test (SMA-995), which does not use the cache.
     let model_source = runtime::build_model_source(&config)?;
@@ -367,6 +369,13 @@ async fn serve() -> anyhow::Result<()> {
             Ok(())
         });
     }
+    if let Some(agents) = agents {
+        let rx = rx.clone();
+        servers.spawn(async move {
+            agents.run(rx).await;
+            Ok(())
+        });
+    }
     {
         let rx = rx.clone();
         servers.spawn(async move {
@@ -488,6 +497,14 @@ fn describe_gateway_metrics() {
     describe_counter!(
         names::GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL,
         "Model route lookups of the gateway calls, labeled by outcome (hit, not_configured, disabled, protocol_mismatch, api_unsupported, registry_unavailable) (SMA-986)."
+    );
+    describe_counter!(
+        names::GATEWAY_AGENT_ROUTE_LOADS_TOTAL,
+        "Loads of the external agent routes of one organization from the agent host, labeled by result (ok, unavailable, unresolved, unsupported, decode, timeout) (SMA-1063)."
+    );
+    describe_gauge!(
+        names::GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS,
+        "Age in seconds of the oldest agent route entry that the gateway still serves, set after each refresh pass (SMA-1063)."
     );
     describe_counter!(
         names::GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL,

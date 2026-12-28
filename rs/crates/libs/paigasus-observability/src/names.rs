@@ -112,6 +112,12 @@ pub const GATEWAY_MODEL_CREDENTIAL_TESTS_TOTAL: &str = "gateway_model_credential
 /// `protocol_mismatch` | `api_unsupported` | `registry_unavailable`. No label carries an org, a model name or a
 /// key. Primed at 0 for all six.
 pub const GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL: &str = "gateway_model_route_lookups_total";
+/// Loads of the external agent routes of one org from the agent host (SMA-1063). `result` = `ok` | `unavailable` |
+/// `unresolved` | `unsupported` | `decode` | `timeout`. No label carries an org or an agent. Primed at 0 for all six.
+pub const GATEWAY_AGENT_ROUTE_LOADS_TOTAL: &str = "gateway_agent_route_loads_total";
+/// The age in seconds of the oldest agent route entry that the gateway still serves (SMA-1063), set after each
+/// refresh pass. 0 with no such entry.
+pub const GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS: &str = "gateway_agent_routes_oldest_entry_age_seconds";
 /// Tool-history store calls that failed or ran past the request budget (SMA-753 D13). `op` = `lookup` |
 /// `write` | `reserve` | `settle` | `append`; `kind` = `io` | `server` | `decode` | `deadline`. Primed at 0
 /// for all twenty pairs.
@@ -1096,6 +1102,8 @@ pub const ALL: &[&str] = &[
     GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL,
     GATEWAY_MODEL_CREDENTIAL_TESTS_TOTAL,
     GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL,
+    GATEWAY_AGENT_ROUTE_LOADS_TOTAL,
+    GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS,
     GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL,
     GATEWAY_TOOL_HISTORY_IDS_CAPPED_TOTAL,
     GATEWAY_TOOL_HISTORY_EVENTS_TRIMMED_TOTAL,
@@ -1370,6 +1378,12 @@ mod tests {
         assert!(ALL.contains(&GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL), "the open failure counter is missing from ALL");
         assert!(ALL.contains(&GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL), "the route lookup counter is missing from ALL");
         assert!(ALL.contains(&GATEWAY_MODEL_CREDENTIAL_TESTS_TOTAL), "the credential test counter is missing from ALL");
+    }
+
+    #[test]
+    fn the_gateway_agent_route_families_are_registered() {
+        assert!(ALL.contains(&GATEWAY_AGENT_ROUTE_LOADS_TOTAL));
+        assert!(ALL.contains(&GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS));
     }
 
     #[test]

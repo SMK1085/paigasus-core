@@ -24,19 +24,21 @@ use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::task::TaskTracker;
 
+use crate::adapters::agent_host::{AgentHostAddress, GrpcAgentRouteSource, LookupRules, ThreadKey};
 use crate::adapters::decision_log::jetstream;
 use crate::adapters::decision_log::{RedisDecisionLog, RedisSlot, RelaySettings, WriterSettings, connect_loop, prime_decision_log_metrics, run_relay, run_writer};
 use crate::adapters::detectors::{BuiltInDetector, NonceSource, OsNonce, WebhookDetector, prime_webhook_failure_metrics};
 use crate::adapters::history::HmacHistoryDigester;
 use crate::adapters::http::interception::ToolInterception;
-use crate::adapters::iam::client::build_channel;
+use crate::adapters::iam::client::{build_channel, build_link_channel};
 use crate::adapters::judge::{JudgeBuildError, OpenAiJudge};
 use crate::adapters::mcp::McpClients;
 use crate::adapters::model_source::iam::IamModelRouteSource;
 use crate::adapters::nats::PolicyEvents;
 use crate::adapters::policy_source::file::FilePolicySource;
-use crate::adapters::policy_source::iam::IamPolicySource;
-use crate::adapters::upstream::ExtraCaError;
+use crate::adapters::policy_source::iam::{IamPolicySource, read_service_bearer};
+use crate::adapters::upstream::{ExtraCaError, build_extra_ca_client};
+use crate::application::agent_routes::{AgentRouteCache, AgentRouteSettings};
 use crate::application::agent_screen::{AgentScreen, OptIns, ScreenSettings};
 use crate::application::decision_log::DecisionRecorder;
 use crate::application::detectors::DetectorPipeline;
@@ -49,8 +51,8 @@ use crate::application::mcp::{McpPolicy, McpProxy, McpSettings, ModernSettings, 
 use crate::application::tool_history::ToolHistory;
 use crate::application::tool_policy::{CacheSettings, CedarDecider, FindingLabels, Invalidate, PolicyCache, RequestToolPolicy, prime_tool_policy_metrics};
 use crate::config::{
-    DEFAULT_JUDGE_MAX_MESSAGE_BYTES, DependencyHost, EnvReader, GatewayConfig, JudgeBilling, JudgeConfig, PolicySourceConfig, ProcessEnv, ProviderSecrets, ToolHistoryConfig, load_judge_key,
-    load_webhook_secrets,
+    DEFAULT_JUDGE_MAX_MESSAGE_BYTES, DependencyHost, EnvReader, GatewayConfig, IamTlsConfig, JudgeBilling, JudgeConfig, PolicySourceConfig, ProcessEnv, ProviderSecrets, ToolHistoryConfig,
+    load_judge_key, load_webhook_secrets,
 };
 use crate::domain::decision_log::{Entropy, TracingDecisionLog};
 use crate::domain::detectors::{WebhookEntry, WebhookRegistry};
@@ -73,6 +75,73 @@ pub fn build_model_routes(
 ) -> Arc<crate::application::model_routes::ModelRouteCache> {
     use crate::application::model_routes::{ModelRouteCache, ModelRouteSettings};
     ModelRouteCache::new(source, ModelRouteSettings::default(), Arc::new(SystemClock), observer)
+}
+
+/// SMA-1063: what the composition root wires for the external agents.
+pub struct AgentRuntime {
+    /// The routes of the external agents of each org.
+    pub routes: Arc<AgentRouteCache>,
+    /// The addresses of the agent host. No agent URL can use one of them.
+    pub host_address: Arc<AgentHostAddress>,
+    /// The key of the thread id binding.
+    pub thread_key: ThreadKey,
+}
+
+impl AgentRuntime {
+    /// Look up the agent host in the background, and refresh the routes, until `shutdown` changes. It never
+    /// ends before that, because the end of a server task stops the gateway.
+    pub async fn run(&self, mut shutdown: watch::Receiver<()>) {
+        let refresh = self.routes.run_refresh(shutdown.clone());
+        let resolve = async {
+            tokio::select! {
+                _ = shutdown.changed() => {}
+                () = self.host_address.resolve(LookupRules::default()) => {}
+            }
+        };
+        tokio::join!(refresh, resolve);
+    }
+}
+
+/// SMA-1063: the external agents, only with `[agents] enabled = true`. It checks the settings and the files.
+/// It makes no call and no name lookup: the agent host needs the gateway for its own start, so the gateway
+/// must not need the agent host (spec section 7.5).
+///
+/// # Errors
+///
+/// A credential file, a thread key file or a TLS file that cannot be used. The error names the config key and
+/// holds no content of a file.
+pub async fn build_agents(config: &GatewayConfig, lookup: Arc<dyn paigasus_net_guard::Lookup>) -> anyhow::Result<Option<AgentRuntime>> {
+    let agents = &config.agents;
+    if !agents.enabled {
+        return Ok(None);
+    }
+    let host = agents.host.as_ref().ok_or_else(|| anyhow::anyhow!("agents.enabled = true requires [agents.host]"))?;
+    let (name, port) = host.host_port().ok_or_else(|| anyhow::anyhow!("agents.host.grpc_addr has no host"))?;
+    let key_file = agents
+        .thread_key_file
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("agents.enabled = true requires agents.thread_key_file"))?;
+    let thread_key = ThreadKey::load(key_file).map_err(|e| anyhow::anyhow!("agents.thread_key_file: {e}"))?;
+    read_service_bearer(std::path::Path::new(&host.service_credential_file))
+        .await
+        .map_err(|e| anyhow::anyhow!("agents.host.service_credential_file: {e}"))?;
+    // tonic takes a CA file with no certificate and then trusts nothing. So a trial build of a client checks
+    // the two CA files: a file that cannot be read, that is malformed or that is empty stops the start.
+    let host_ca = match &host.tls {
+        IamTlsConfig::Tls { ca_cert_path, .. } => ca_cert_path.as_deref(),
+        IamTlsConfig::LoopbackInsecure => None,
+    };
+    for (key, path) in [("agents.host.tls ca_cert_path", host_ca), ("agents.extra_ca_bundle_path", agents.extra_ca_bundle_path.as_deref())] {
+        if path.is_some() {
+            build_extra_ca_client(key, path, Duration::from_millis(host.call_timeout_ms), |b| b)?;
+        }
+    }
+    let channel = build_link_channel("agents.host", &host.grpc_addr, &host.tls, host.call_timeout_ms).map_err(anyhow::Error::msg)?;
+    let host_address = Arc::new(AgentHostAddress::new(name, port, lookup));
+    let source = GrpcAgentRouteSource::new(channel, &host.service_credential_file, Duration::from_millis(host.call_timeout_ms), Arc::clone(&host_address));
+    let routes = AgentRouteCache::new(Arc::new(source), AgentRouteSettings::default(), Arc::new(SystemClock));
+    tracing::info!("the external agents are on (SMA-1063)");
+    Ok(Some(AgentRuntime { routes, host_address, thread_key }))
 }
 
 /// SMA-995: the longest wait of the vendor key test for the status of the vendor.

@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The route source over `AgentRouteService.ListAgentRoutes` of the agent host.
+//!
+//! The credential of this link is a key of its own (`agents.host.service_credential_file`), not the IAM
+//! credential of the gateway. The file is read for each call, so a rotation needs no restart. The key is
+//! never logged and never put in an error.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use paigasus_kernel::Prn;
+use paigasus_proto::paigasus::agents::v1 as pb;
+use paigasus_proto::paigasus::agents::v1::agent_route_service_client::AgentRouteServiceClient;
+use tonic::transport::Channel;
+use tonic::{Code, Request};
+use uuid::Uuid;
+
+use super::AgentHostAddress;
+use crate::adapters::iam::client::with_correlation;
+use crate::adapters::policy_source::iam::read_service_bearer;
+use crate::domain::agent_routes::{AgentProtocol, AgentRoute, AgentRouteSource, AgentSourceError, EntryPath, OrgAgentRoutes};
+
+/// Reads the routes from the agent host.
+pub struct GrpcAgentRouteSource {
+    client: AgentRouteServiceClient<Channel>,
+    credential_file: PathBuf,
+    call_timeout: Duration,
+    address: Arc<AgentHostAddress>,
+}
+
+impl GrpcAgentRouteSource {
+    /// A source over `channel`. It makes no call before `address` is resolved.
+    pub fn new(channel: Channel, credential_file: impl Into<PathBuf>, call_timeout: Duration, address: Arc<AgentHostAddress>) -> Self {
+        Self {
+            client: AgentRouteServiceClient::new(channel),
+            credential_file: credential_file.into(),
+            call_timeout,
+            address,
+        }
+    }
+}
+
+#[async_trait]
+impl AgentRouteSource for GrpcAgentRouteSource {
+    async fn routes(&self, org: Uuid) -> Result<OrgAgentRoutes, AgentSourceError> {
+        if self.address.addresses().is_none() {
+            return Err(AgentSourceError::Unresolved);
+        }
+        let bearer = read_service_bearer(&self.credential_file)
+            .await
+            .map_err(|detail| AgentSourceError::Unavailable(format!("service credential file: {detail}")))?;
+        let mut req = with_correlation(Request::new(pb::ListAgentRoutesRequest {
+            org_prn: format!("prn:pgs:iam:::organization/{}", org.hyphenated()),
+        }));
+        req.metadata_mut().insert("authorization", bearer);
+        // The timer covers the complete call: the connection, the headers, the message and the trailers.
+        let answer = tokio::time::timeout(self.call_timeout, self.client.clone().list_agent_routes(req))
+            .await
+            .map_err(|_| AgentSourceError::Unavailable("the call timed out".to_owned()))?;
+        match answer {
+            Ok(resp) => routes_from_response(org, resp.into_inner()),
+            Err(status) if status.code() == Code::Unimplemented => Err(AgentSourceError::Unsupported),
+            // The message of the status can hold text of the peer. The code is sufficient.
+            Err(status) => Err(AgentSourceError::Unavailable(format!("agent host {:?}", status.code()))),
+        }
+    }
+}
+
+/// The routes of `org`. One wrong row makes the complete answer wrong, so that the old entry stays in
+/// use for its remaining time: the gateway does not guess which rows it can trust. An unknown protocol
+/// or entry path is not a wrong row, because a newer agent host can send one. It permits no call.
+fn routes_from_response(org: Uuid, answer: pb::ListAgentRoutesResponse) -> Result<OrgAgentRoutes, AgentSourceError> {
+    let mut routes = OrgAgentRoutes::default();
+    for r in answer.routes {
+        let entry_paths = r.entry_paths().filter_map(entry_path_of).collect::<BTreeSet<_>>();
+        let protocol = match r.protocol() {
+            pb::ExternalAgentProtocol::AgUi => AgentProtocol::AgUi,
+            pb::ExternalAgentProtocol::Unspecified => AgentProtocol::Unknown,
+        };
+        let agent_id = agent_id_of(org, &r.agent_prn)?;
+        if r.label.is_empty() {
+            return Err(AgentSourceError::Decode("a route has no label"));
+        }
+        if r.url.is_empty() {
+            return Err(AgentSourceError::Decode("a route has no URL"));
+        }
+        let added = routes.insert(AgentRoute {
+            agent_id,
+            label: r.label,
+            description: r.description,
+            url: r.url,
+            protocol,
+            protocol_version: r.protocol_version,
+            generation: r.route_generation,
+            entry_paths,
+            allow_system_messages: r.allow_system_messages,
+        });
+        if !added {
+            return Err(AgentSourceError::Decode("a label occurs twice"));
+        }
+    }
+    Ok(routes)
+}
+
+fn entry_path_of(path: pb::AgentEntryPath) -> Option<EntryPath> {
+    match path {
+        pb::AgentEntryPath::Interactive => Some(EntryPath::Interactive),
+        pb::AgentEntryPath::AgentCall => Some(EntryPath::AgentCall),
+        pb::AgentEntryPath::Inbox => Some(EntryPath::Inbox),
+        pb::AgentEntryPath::Unspecified => None,
+    }
+}
+
+/// The id of the agent PRN `text`. The agent must belong to `org`.
+fn agent_id_of(org: Uuid, text: &str) -> Result<Uuid, AgentSourceError> {
+    let prn = Prn::parse(text).map_err(|_| AgentSourceError::Decode("agent_prn is not a PRN"))?;
+    if prn.service() != "agents" || prn.resource_type() != "agent" {
+        return Err(AgentSourceError::Decode("agent_prn is not the PRN of an agent"));
+    }
+    if prn.org() != Some(org) {
+        return Err(AgentSourceError::Decode("agent_prn belongs to another organization"));
+    }
+    Ok(prn.resource_id())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ORG: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000a1);
+    const AGENT: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000b2);
+
+    fn row() -> pb::AgentRoute {
+        pb::AgentRoute {
+            agent_prn: format!("prn:pgs:agents::{ORG}:agent/{AGENT}"),
+            label: "Bot".to_owned(),
+            description: "d".to_owned(),
+            url: "https://agent.example.test/invocations".to_owned(),
+            protocol: pb::ExternalAgentProtocol::AgUi as i32,
+            protocol_version: String::new(),
+            route_generation: 7,
+            entry_paths: vec![pb::AgentEntryPath::Interactive as i32],
+            allow_system_messages: true,
+        }
+    }
+
+    fn read(rows: Vec<pb::AgentRoute>) -> Result<OrgAgentRoutes, AgentSourceError> {
+        routes_from_response(ORG, pb::ListAgentRoutesResponse { routes: rows })
+    }
+
+    #[test]
+    fn each_field_of_a_route_is_read() {
+        let routes = read(vec![row()]).expect("routes");
+        let route = routes.get("bot").expect("the route");
+        assert_eq!(
+            **route,
+            AgentRoute {
+                agent_id: AGENT,
+                label: "Bot".to_owned(),
+                description: "d".to_owned(),
+                url: "https://agent.example.test/invocations".to_owned(),
+                protocol: AgentProtocol::AgUi,
+                protocol_version: String::new(),
+                generation: 7,
+                entry_paths: BTreeSet::from([EntryPath::Interactive]),
+                allow_system_messages: true,
+            }
+        );
+        assert!(route.permits(EntryPath::Interactive));
+    }
+
+    #[test]
+    fn an_unknown_protocol_or_path_or_an_empty_list_stays_in_the_answer_and_permits_no_call() {
+        let changes: [fn(&mut pb::AgentRoute); 5] = [
+            |r| r.protocol = 99,
+            |r| r.protocol = 0,
+            |r| r.entry_paths = vec![],
+            |r| r.entry_paths = vec![0, 99],
+            |r| r.entry_paths = vec![pb::AgentEntryPath::Inbox as i32],
+        ];
+        for (i, change) in changes.into_iter().enumerate() {
+            let mut r = row();
+            change(&mut r);
+            let routes = read(vec![r]).expect("the answer is good");
+            assert!(!routes.get("bot").expect("the route").permits(EntryPath::Interactive), "case {i}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_row_makes_the_answer_wrong_and_the_error_shows_no_value() {
+        let changes: [fn(&mut pb::AgentRoute); 6] = [
+            |r| r.agent_prn = "canary".to_owned(),
+            |r| r.agent_prn = format!("prn:pgs:agents::{AGENT}:agent/{AGENT}"),
+            |r| r.agent_prn = format!("prn:pgs:agents::{ORG}:inbox/{AGENT}"),
+            |r| r.agent_prn = format!("prn:pgs:iam::{ORG}:agent/{AGENT}"),
+            |r| r.label = String::new(),
+            |r| r.url = String::new(),
+        ];
+        for (i, change) in changes.into_iter().enumerate() {
+            let mut r = row();
+            change(&mut r);
+            let err = read(vec![r]).expect_err("a wrong row");
+            assert!(matches!(err, AgentSourceError::Decode(_)), "case {i}");
+            assert!(!err.to_string().contains("canary"), "{err}");
+        }
+        let mut second = row();
+        second.label = "BOT".to_owned();
+        assert_eq!(read(vec![row(), second]), Err(AgentSourceError::Decode("a label occurs twice")));
+    }
+}
