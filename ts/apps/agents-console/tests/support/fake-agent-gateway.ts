@@ -8,6 +8,8 @@
 // credential (401), then the org, the label and the right of the caller (one 404 for all), then the run
 // input of section 8.3 (400). So a request that the real gateway refuses gets no scripted answer here.
 //
+// Compared with the code of the route and docs/ops/RUNBOOK-external-agents.md in #764 (d8a48d1f).
+//
 // A test scripts the answer in steps. `hold` keeps the answer open until the test releases it, or until the
 // client goes away. `closed` counts the requests that the client closed before the end.
 import { createServer, type IncomingHttpHeaders, type ServerResponse } from 'node:http';
@@ -137,6 +139,10 @@ export async function startFakeAgentGateway({ org, label }: { readonly org: stri
         return;
       }
     }
+    // The gateway ends a run that the agent did not end. `drop` is a break between the console and the gateway.
+    const written = next.steps.filter((step) => typeof step === 'string').join('');
+    const bytes = next.steps.some((step) => step instanceof Uint8Array);
+    if (!bytes && !/"type":"RUN_(FINISHED|ERROR)"/.test(written)) res.write(sse({ type: 'RUN_ERROR', message: RAW_GATEWAY_TEXT, code: 'agent-unavailable' }));
     res.end();
   }
 

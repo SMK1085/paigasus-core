@@ -5,6 +5,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startAgentRun } from '../../lib/agent-run-client';
 import { createAgentRunRoute, type AgentRunRouteDeps } from '../../lib/agent-run-route';
+import { readBounded } from '../../lib/route-checks';
 import { FINISHED, gatewayError, RAW_GATEWAY_TEXT, say, sse, STARTED, startFakeAgentGateway, type FakeAgentGateway, type GatewayAnswer } from '../support/fake-agent-gateway';
 
 const ORIGIN = 'https://console.test';
@@ -194,13 +195,24 @@ describe('the call to the gateway', () => {
   });
 });
 
+describe('readBounded', () => {
+  it('cancels a body whose declared size is too large, and does not read it', async () => {
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({ cancel });
+    expect(await readBounded({ headers: new Headers({ 'content-length': '11' }), body }, 10)).toEqual({ ok: false, tooLarge: true });
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+});
+
 describe('the stream', () => {
   const open: GatewayAnswer = { kind: 'stream', steps: [say('m', 'first'), { hold: true }, say('m2', 'second'), sse(FINISHED)] };
 
   it('passes each part at once, while the gateway holds the rest', async () => {
     gateway.setAnswer(open);
     const reader = (await setup().route(post(GOOD))).body?.getReader();
-    expect(new TextDecoder().decode((await reader?.read())?.value)).toContain('first');
+    // A chunk of the network can end inside an event. A relay that buffers gives nothing here, and the test times out.
+    let start = '';
+    while (!start.includes('first')) start += new TextDecoder().decode((await reader?.read())?.value);
     gateway.release();
     let rest = '';
     for (;;) {

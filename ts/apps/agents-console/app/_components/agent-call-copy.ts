@@ -39,7 +39,7 @@ export function callFailureText(failure: CallFailure): string {
 
 /** The codes that the gateway writes into a stream that it ends (spec 8.8). */
 const STREAM_FAILURE_COPY: ReadonlyMap<string, string> = new Map([
-  ['agent-unavailable', 'The gateway lost the connection to the agent. The answer is not complete.'],
+  ['agent-unavailable', 'The connection to the agent ended before the end of the run. The answer is not complete.'],
   ['agent-stream-limit', 'The answer reached a limit of the gateway. The answer is not complete.'],
   ['agent-event-refused', 'The gateway stopped the answer, because the agent sent data that is not permitted. The answer is not complete.'],
   ['agent-route-changed', 'The registration of the agent changed during the call. The answer is not complete.'],

@@ -60,7 +60,8 @@ export async function runAgentCall(input: {
     }
     set(endOfStream(run));
   } catch {
-    if (signal.aborted) set(endRun(run, { kind: 'stopped' }));
+    // A Stop after an interrupt: the agent still waits, so the conversation stays blocked.
+    if (signal.aborted) set(endRun(run, run.interrupt ? { kind: 'interrupted' } : { kind: 'stopped' }));
     else if (started) set(endOfStream(run));
     else set(endRun(run, { kind: 'refused', failure: { code: 'lost', presentation: 'generic', correlationId: null } }));
   }

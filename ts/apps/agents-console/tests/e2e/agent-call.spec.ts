@@ -221,6 +221,13 @@ test('an unknown event does not break the page, a cut stream says it, and an err
   await expectEnd(page, 'cut');
   await expect(problem(page)).toContainText('The answer ended before it was complete.');
 
+  // The agent ends its stream early: the gateway adds a RUN_ERROR of its own.
+  harness.gateway.setAnswer(stream(say('m1', 'Early')));
+  await send(page, 'early end');
+  await expectEnd(page, 'failed');
+  await expect(problem(page)).toContainText('The connection to the agent ended before the end of the run.');
+  await expect(problem(page).getByTestId('problem-code')).toHaveText('agent-unavailable');
+
   harness.gateway.setAnswer(stream(sse({ type: 'RUN_ERROR', message: RAW_GATEWAY_TEXT, code: 'agent-stream-limit' })));
   await send(page, 'limit');
   await expect(problem(page)).toContainText('The answer reached a limit of the gateway.');
@@ -239,6 +246,16 @@ test('an interrupt says that the page cannot answer, and only a new conversation
   await expect(problem(page)).toHaveCount(0);
   await field(page).fill('Hello.');
   await expect(button(page, 'Send')).toBeEnabled();
+});
+
+test('a Stop after an interrupt keeps the conversation blocked', async ({ page, harness }) => {
+  harness.gateway.setAnswer(stream(callTool('t1', 'pay', '{}'), sse({ type: 'CUSTOM', name: 'on_interrupt', value: '{}' }), HOLD));
+  await signIn(page, harness, CALL_PATH);
+  await send(page, 'Pay.');
+  await expect(page.getByTestId('tool-name')).toHaveText('pay');
+  await button(page, 'Stop').click();
+  await expectEnd(page, 'interrupted');
+  await expect(field(page)).toHaveAttribute('readonly', '');
 });
 
 test('an ended session gives the login in a new tab, and the conversation stays', async ({ page, harness }) => {

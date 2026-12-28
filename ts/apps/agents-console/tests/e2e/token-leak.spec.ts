@@ -203,6 +203,7 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   ]) {
     await page.goto(harness.url(path));
     await waitForHydration(page);
+    await settled();
   }
 
   const { seen, quiesced } = await scan.finish();

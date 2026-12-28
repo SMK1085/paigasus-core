@@ -18,7 +18,11 @@ export type BodyRead = { readonly ok: true; readonly text: string } | { readonly
 /** Reads at most `max` bytes. A declared or a counted size over it is `tooLarge`; a read failure is not. */
 export async function readBounded(message: { readonly headers: Headers; readonly body: ReadableStream<Uint8Array> | null }, max: number): Promise<BodyRead> {
   const declared = message.headers.get('content-length');
-  if (declared !== null && Number(declared) > max) return { ok: false, tooLarge: true };
+  if (declared !== null && Number(declared) > max) {
+    // An unread body can hold the connection.
+    void message.body?.cancel().catch(() => undefined);
+    return { ok: false, tooLarge: true };
+  }
   if (message.body === null) return { ok: true, text: '' };
   const reader = message.body.getReader();
   const chunks: Uint8Array[] = [];
