@@ -911,6 +911,11 @@ class ErrorReason(betterproto2.Enum):
     "model-credential-changed" — the vendor key changed after it was read. gRPC ABORTED, HTTP 409.
     """
 
+    AGENT_GRANTS_DISABLED = 100
+    """
+    "agent-grants-disabled" — a role grant at one agent, while the IAM setting authz.agent_grants_enabled is off. gRPC FAILED_PRECONDITION, HTTP 409.
+    """
+
     MISSING_AUTHORIZATION = 300
     """
     ---- Gateway (300-599) ---------------------------------------------------
@@ -1570,6 +1575,7 @@ class ErrorReason(betterproto2.Enum):
             97: "ERROR_REASON_MODEL_CREDENTIAL_SCOPE_MISMATCH",
             98: "ERROR_REASON_MODEL_FIELD_INVALID",
             99: "ERROR_REASON_MODEL_CREDENTIAL_CHANGED",
+            100: "ERROR_REASON_AGENT_GRANTS_DISABLED",
             300: "ERROR_REASON_MISSING_AUTHORIZATION",
             301: "ERROR_REASON_INVALID_API_KEY",
             302: "ERROR_REASON_INSUFFICIENT_PERMISSIONS",
@@ -1761,6 +1767,7 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_MODEL_CREDENTIAL_SCOPE_MISMATCH": 97,
             "ERROR_REASON_MODEL_FIELD_INVALID": 98,
             "ERROR_REASON_MODEL_CREDENTIAL_CHANGED": 99,
+            "ERROR_REASON_AGENT_GRANTS_DISABLED": 100,
             "ERROR_REASON_MISSING_AUTHORIZATION": 300,
             "ERROR_REASON_INVALID_API_KEY": 301,
             "ERROR_REASON_INSUFFICIENT_PERMISSIONS": 302,

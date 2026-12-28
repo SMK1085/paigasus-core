@@ -388,6 +388,13 @@ pub struct AuthzConfig {
     pub refresh_interval_secs: u64,
     pub cache: AuthzCacheConfig,
     pub bootstrap_admins: Vec<BootstrapAdmin>,
+    /// SMA-1073: whether `RoleService::grant` accepts a grant at one agent. The default is `false`.
+    ///
+    /// An IAM pod of a version before this setting cannot read such a grant. One row stops its policy
+    /// load for all tenants, and a revoked right stays active on it. So the version that reads the
+    /// grants ships first, and an operator sets this to `true` only when no older pod runs. The setting
+    /// has no effect on a grant that exists: decisions, listings and revokes do not read it.
+    pub agent_grants_enabled: bool,
 }
 
 /// The longest `tool_policies.max_window_secs` that `validate` accepts: 24 hours. Dogwood caps
@@ -1098,6 +1105,7 @@ struct AuthzDefaults {
     refresh_interval_secs: u64,
     cache: AuthzCacheConfig,
     bootstrap_admins: Vec<BootstrapAdmin>,
+    agent_grants_enabled: bool,
 }
 
 // Mirrors `ApiKeyConfig` field-for-field, EXCEPT `pepper`'s TYPE: this struct only ever feeds
@@ -1211,6 +1219,7 @@ impl Default for AuthzDefaults {
                 redis_url: None,
             },
             bootstrap_admins: Vec::new(),
+            agent_grants_enabled: false,
         }
     }
 }
@@ -1375,6 +1384,7 @@ impl Default for AuthzConfig {
             refresh_interval_secs: d.refresh_interval_secs,
             cache: d.cache,
             bootstrap_admins: d.bootstrap_admins,
+            agent_grants_enabled: d.agent_grants_enabled,
         }
     }
 }
@@ -2966,6 +2976,7 @@ mod tests {
             jail.create_file("iam.toml", &format!("{}\n[api_keys]\npepper = \"{}\"", minimal_issuer_toml(), valid_pepper_b64()))?;
             let cfg: IamConfig = IamConfig::figment().extract()?;
             assert!(cfg.authz.enforce_tenancy, "enforce_tenancy must default to true");
+            assert!(!cfg.authz.agent_grants_enabled, "agent_grants_enabled must default to false (SMA-1073)");
             assert_eq!(cfg.authz.policy_cache_ttl_secs, 30);
             assert_eq!(cfg.authz.slice_cache_ttl_secs, 60);
             assert_eq!(cfg.authz.decision_cache_ttl_secs, 30);

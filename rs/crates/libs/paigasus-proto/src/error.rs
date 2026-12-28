@@ -265,6 +265,7 @@ mod tests {
         "model-credential-scope-mismatch",
         "model-field-invalid",
         "model-credential-changed",
+        "agent-grants-disabled",
         // Gateway
         "missing-authorization",
         "invalid-api-key",

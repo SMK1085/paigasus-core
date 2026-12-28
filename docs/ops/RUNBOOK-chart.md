@@ -896,7 +896,7 @@ that it sets itself: `IAM_HTTP_ADDR`, `IAM_GRPC_ADDR`, `IAM_MIGRATION__LOCK_WAIT
 `IAM_DATABASE_URL`, `IAM_AUTHN__ISSUERS`, `IAM_API_KEYS__PEPPER`,
 `IAM_AUTHN__EXTRA_CA_BUNDLE_PATH`, `IAM_AUTHZ__BOOTSTRAP_ADMINS`, `IAM_AUTHN__DPOP__ENABLED`,
 `IAM_AUTHN__DPOP__FORWARDED_BASE_URLS`, `IAM_TOOL_POLICIES__HISTORY_CONDITIONS`,
-`IAM_GRPC_TLS__CERT_PATH` and `IAM_GRPC_TLS__KEY_PATH`. It refuses `IAM_GRPC_TLS` too. It also refuses a name that starts with one of these
+`IAM_AUTHZ__AGENT_GRANTS_ENABLED`, `IAM_GRPC_TLS__CERT_PATH` and `IAM_GRPC_TLS__KEY_PATH`. It refuses `IAM_GRPC_TLS` too. It also refuses a name that starts with one of these
 names and `__`. Set those values through their chart values. The other `IAM_AUTHN__DPOP__*`
 names stay settable through `extraEnv`. The list is `paigasus.iamReservedEnv` in
 `templates/_iam-backend.tpl`, and `tests/env.sh` row B6 keeps it equal to the rendered names. `extraEnv` can set other `IAM_*` keys, for example

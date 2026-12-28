@@ -65,6 +65,7 @@ async fn authz_schema_has_named_constraints_and_indexes() {
         "fk_role_grant_org",
         "fk_role_grant_team",
         "fk_role_grant_project",
+        "fk_role_grant_agent_org",
         "ck_role_grant_scope_kind",
         "uq_role_grant_principal_role_scope",
         "uq_role_grant_linked_policy",
@@ -78,7 +79,7 @@ async fn authz_schema_has_named_constraints_and_indexes() {
         assert!(row.is_some(), "missing constraint {n}");
     }
 
-    for n in ["ix_role_grant_principal", "ix_role_grant_org", "ix_role_grant_team", "ix_role_grant_project"] {
+    for n in ["ix_role_grant_principal", "ix_role_grant_org", "ix_role_grant_team", "ix_role_grant_project", "ix_role_grant_agent_org"] {
         let row = db
             .query_one_raw(Statement::from_sql_and_values(DbBackend::Postgres, "SELECT 1 AS one FROM pg_indexes WHERE indexname = $1", [n.into()]))
             .await
@@ -145,6 +146,7 @@ async fn policy_role_role_grant_round_trip_through_postgres() {
         scope_org_id: Set(Some(org_id)),
         scope_team_id: Set(None),
         scope_project_id: Set(None),
+        scope_agent_org_id: Set(None),
         linked_policy_id: Set("grant:org-scope".to_string()),
         created_at: Set(now),
     };
@@ -168,6 +170,7 @@ async fn policy_role_role_grant_round_trip_through_postgres() {
         scope_org_id: Set(None),
         scope_team_id: Set(None),
         scope_project_id: Set(None),
+        scope_agent_org_id: Set(None),
         linked_policy_id: Set("grant:root-scope".to_string()),
         created_at: Set(now),
     };

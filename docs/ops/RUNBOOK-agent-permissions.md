@@ -17,36 +17,86 @@ The roles `org_admin`, `org_member`, `gateway_user` and `mcp_user` do not hold `
 `platform_admin` holds each action.
 
 Grant it with `POST /v1/authz/role-grants` (`GrantRole`). The caller must hold `GrantRole` at the agent.
-An `org_admin` of the organization holds it.
+An `org_admin` of the organization holds it. A grant at one agent also needs the setting of section 2.
+
+**Find the grants.** The list by scope is an exact match, so `scope_prn=<organization>` does not show a
+grant at an agent. Use `GET /v1/authz/role-grants?agent_org_prn=<organization>`, or the field
+`agent_org_prn` of `ListRoleGrants`. It shows each grant at an agent of the organization, also when the
+principal is not a member and when the agent does not exist. The caller must hold `ListRoleGrants` at the
+organization. An `org_admin` holds it. Revoke a grant with `DELETE /v1/authz/role-grants/{id}`.
+
+**The end of a membership.** When a membership in the organization is deleted, IAM also deletes the grants
+of this principal at the agents of this organization. It is one transaction. IAM writes the event
+`iam.role.revoked` and the audit entry `RevokeRole` for each grant. The detail of the entry names the
+membership in `cascade_of`.
+
+- IAM does not delete a grant at the organization, at a team or at a project. This is the same for each
+  role. `agent_user` at the organization stays active until you revoke it. The member page of the IAM
+  console revokes the grants at the organization before it deletes the membership.
+- The end of a team or project membership deletes no grant.
+- A grant that you make after the end of the membership is active. IAM does not ask for a membership.
+  Look at the list by `agent_org_prn` after you remove a person.
 
 Know these points:
 
 - **IAM does not store agents.** It checks that the organization exists. It does not check that the
   agent exists. A grant at a wrong agent id has no effect.
-- **A grant stays when an agent is deleted.** Revoke it with `DELETE /v1/authz/role-grants/{id}`. The agent
+- **A grant stays when an agent is deleted.** Find it with `agent_org_prn`, and revoke it. The agent
   host makes a new id for each agent, so an old grant gives no access to a new agent.
 - **A grant at one agent does not make a principal a member of the organization.** The user directory
   of the organization does not show the principal because of such a grant. `CheckAgentPrincipals`
   does not count it.
-- **An agent of an archived organization cannot be called.** The grants stay.
+- **An agent of an archived organization cannot be called.** The grants stay. You cannot revoke a grant at
+  an agent of an archived organization, also not as a platform admin. The grant is active again after the
+  restore of the organization. Restore the organization, and revoke the grant immediately.
 
 ## 2. Upgrade
 
 The new IAM adds the migration `m0027_role_grant_agent_scope` and the starter policy revision 19.
 
-> **WARNING: do not grant a role at an agent before each IAM pod runs the new version.** An older pod
-> cannot read such a grant. It then keeps its last policy snapshot, and it does not see a later grant
-> or revoke of any role. A revoked right stays active on that pod until the pod stops.
+A grant at one agent needs a setting. The default is off.
 
-1. Before the upgrade, look for a policy of your own with the id `agent_user`. The new system role uses
-   this id.
-2. Upgrade IAM, and wait until no old IAM pod runs.
-3. Then grant `agent_user`.
+| Where | Name |
+|---|---|
+| IAM configuration | `agent_grants_enabled` in `[authz]` |
+| Environment | `IAM_AUTHZ__AGENT_GRANTS_ENABLED` |
+| Helm chart | `zones.iam.backend.agentGrants.enabled` |
+
+When the setting is off, IAM refuses a grant at one agent with the code `agent-grants-disabled` (HTTP 409,
+gRPC `FAILED_PRECONDITION`). A grant at an organization works. The setting does not change a grant that
+exists. You can list it, revoke it and use it.
+
+> **WARNING: do not turn the setting on before each IAM pod runs the new version.** A pod of a version
+> before this one cannot read a grant at an agent. One such grant has these effects on that pod:
+>
+> - The pod keeps its last policy snapshot, for all organizations. It does not see a later grant or revoke
+>   of any role. A person who lost `org_admin` can use it on that pod, and can grant it to themself again.
+> - `POST /v1/authn/whoami` and each other call that reads the grants of this principal fail with HTTP 500.
+
+1. Before the upgrade, look for a policy of your own with one of these ids. The new system roles use them:
+
+   - `agent_user`
+   - `external_agent_registrar`
+   - `agent_gateway`
+
+2. Upgrade IAM. Keep the setting off.
+3. Wait until no old IAM pod runs.
+4. Turn the setting on. This is a second change, not a part of the upgrade.
+5. Then grant `agent_user` at an agent.
+
+**A later version.** From this version on, IAM does not stop its policy load when it finds a grant with a
+scope kind that it does not know. It skips the grant, writes a warning, and adds to
+`iam_authz_role_grants_skipped_total`. A skipped grant gives no right. IAM skips it only when the policy
+template of the role is a `permit`. If the template is not a `permit`, the load fails, and IAM keeps its
+last snapshot. The reads for one principal do not skip such a grant. They fail.
 
 ## 3. Rollback
 
 An older IAM does not start on a database that holds this migration. The error is `Migration file of
 version 'm0027_role_grant_agent_scope' is missing`.
+
+First turn the setting of section 2 off, and wait until each IAM pod has the change. Then nobody makes a
+new grant at an agent.
 
 **You lose the grants at an agent.** The older IAM cannot read them. The grants at an organization stay.
 After the next upgrade, an administrator must make the lost grants again. No agent becomes callable by
@@ -67,6 +117,7 @@ the rollback, because the older IAM does not know `InvokeAgent`.
    ALTER TABLE role_grant
      DROP CONSTRAINT ck_role_grant_scope_kind,
      DROP CONSTRAINT ck_role_grant_scope,
+     DROP COLUMN scope_agent_org_id,
      ADD CONSTRAINT ck_role_grant_scope_kind
        CHECK (scope_kind IN ('root', 'organization', 'team', 'project')),
      ADD CONSTRAINT ck_role_grant_scope

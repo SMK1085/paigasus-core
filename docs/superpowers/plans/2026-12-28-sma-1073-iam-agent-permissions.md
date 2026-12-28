@@ -30,3 +30,20 @@ The spec says that the design of `Agent` has no prototype. So the first tests pr
 - [x] `GrantRole`, `RevokeRole` and `ListRoleGrants` at an agent. The organization must exist.
 - [x] The negative tests of section 16.
 - [x] The upgrade and rollback note: `docs/ops/RUNBOOK-agent-permissions.md`.
+
+## After the first review
+
+- [x] The end of an organization membership deletes the agent grants of the principal in this
+      organization. It is one transaction, with the events and the audit entries of a revoke.
+- [x] The column `scope_agent_org_id`, with a foreign key and an index. It is not `scope_org_id`.
+- [x] The list filter `agent_org_prn`: all agent grants of an organization, authorized with
+      `ListRoleGrants` at the organization.
+- [x] The setting `authz.agent_grants_enabled`, off by default. An older pod cannot read an agent grant,
+      so the version that reads it ships one release before the first grant.
+- [x] The policy load skips a grant with an unknown scope kind. It does this only when the policy
+      template of the role is a `permit`, because a missing `forbid` gives a wider right.
+- [x] The runbook: the three reserved ids, the effects on an old pod, the archived organization, the
+      setting.
+
+An organization, a principal and a service account cannot be deleted in IAM. So the end of the
+membership is the only place that deletes agent grants.
