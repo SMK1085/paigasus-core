@@ -26,7 +26,7 @@ export function SectionCard({ title, description, actions, footer, children, cla
   return (
     <Card {...rest} className={cn('min-w-0', className)} role="region" aria-labelledby={titleId}>
       <CardHeader>
-        <div className="flex min-w-0 flex-1 basis-60 flex-col gap-1">
+        <div className="flex min-w-0 flex-1 basis-60 flex-col gap-1 break-words">
           <CardTitle id={titleId}>{title}</CardTitle>
           {isAbsent(description) ? null : <CardDescription>{description}</CardDescription>}
         </div>
