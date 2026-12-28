@@ -3,8 +3,9 @@
 // The members view of a node page (SMA-931 spec § 7.2). A SERVER component: it passes the Server Actions
 // to the client dialogs as props. It renders only from a loaded `MembersPageView`.
 import type { ReactElement } from 'react';
-import { Badge, EmptyState, Pager, SECONDARY_BUTTON_CLASS, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
+import { Badge, EmptyState, SECONDARY_BUTTON_CLASS, SectionCard, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
 import { listHref, MAX_SEARCH_TEXT, PAGE_SIZE } from '../../../../lib/paging';
+import { pagerFooter } from '../../../_components/pager-footer';
 import { addMemberAction, cancelInviteAction, editRolesAction, inviteMemberAction, lookupUserAction, removeMemberAction, renewLinkAction, searchUsersAction } from '../actions';
 import type { MemberRowView, MembersPageView } from './load';
 import { AddMemberDialog } from './add-member-dialog';
@@ -50,12 +51,30 @@ export function MembersView({ view }: { readonly view: MembersPageView }): React
   const hrefFor = (offset: number): string => listHref(node.path, { q: query.q, role: roleValue, offset });
   const previousHref = view.offset > 0 ? hrefFor(Math.max(0, view.offset - PAGE_SIZE)) : null;
   const nextHref = view.nextOffset === null ? null : hrefFor(view.nextOffset);
+  const dialog = view.add.allowed ? (
+    view.add.invite ? (
+      <InviteDialog
+        nodePrn={node.prn}
+        level={view.level}
+        invite={inviteMemberAction}
+        orgPicker={view.add.orgPicker ? { add: addMemberAction, search: searchUsersAction, lookup: lookupUserAction } : null}
+      />
+    ) : (
+      <AddMemberDialog
+        nodePrn={node.prn}
+        level={view.level}
+        withRole={view.add.withRole}
+        canSearchAll={view.canSearchAll}
+        action={addMemberAction}
+        search={searchUsersAction}
+        lookup={lookupUserAction}
+      />
+    )
+  ) : undefined;
+  const footer = pagerFooter({ label: 'Member pages', previousHref, nextHref });
   return (
-    <section aria-labelledby="members-heading" className="flex flex-col gap-3">
-      <h2 id="members-heading" className="text-lg font-semibold">
-        Members
-      </h2>
-      <div className="flex flex-wrap items-end justify-between gap-3">
+    <SectionCard title="Members" actions={dialog} footer={footer}>
+      <div className="flex flex-col gap-3">
         <form role="search" method="get" action={node.path} className="flex flex-wrap items-end gap-2">
           <input type="search" name="q" aria-label="Search members" placeholder="Search by name or email" defaultValue={query.q} maxLength={MAX_SEARCH_TEXT} className={FIELD_CLASS} />
           {rolesKnown ? (
@@ -76,76 +95,55 @@ export function MembersView({ view }: { readonly view: MembersPageView }): React
             Search
           </button>
         </form>
-        {view.add.allowed ? (
-          view.add.invite ? (
-            <InviteDialog
-              nodePrn={node.prn}
-              level={view.level}
-              invite={inviteMemberAction}
-              orgPicker={view.add.orgPicker ? { add: addMemberAction, search: searchUsersAction, lookup: lookupUserAction } : null}
-            />
+        <div className="flex flex-col gap-1">
+          {noticeTexts.map((text) => (
+            <p key={text} role="status" className="text-muted-foreground text-sm">
+              {text}
+            </p>
+          ))}
+        </div>
+        {/* Always mounted when IAM has the capability: its cancel state must outlive the row that the refresh removes. */}
+        <InvitedSection invites={view.invites} cancel={cancelInviteAction} renew={renewLinkAction} />
+        {/* Outside the rows and always mounted: the error of a save must outlive its row. */}
+        <RoleSaveFailures>
+          {view.rows.length === 0 ? (
+            <EmptyState title={view.total === 0 ? MEMBERS_COPY.noMembers : MEMBERS_COPY.noMatch} />
           ) : (
-            <AddMemberDialog
-              nodePrn={node.prn}
-              level={view.level}
-              withRole={view.add.withRole}
-              canSearchAll={view.canSearchAll}
-              action={addMemberAction}
-              search={searchUsersAction}
-              lookup={lookupUserAction}
-            />
-          )
-        ) : null}
-      </div>
-      <div className="flex flex-col gap-1">
-        {noticeTexts.map((text) => (
-          <p key={text} role="status" className="text-muted-foreground text-sm">
-            {text}
-          </p>
-        ))}
-      </div>
-      {/* Always mounted when IAM has the capability: its cancel state must outlive the row that the refresh removes. */}
-      <InvitedSection invites={view.invites} cancel={cancelInviteAction} renew={renewLinkAction} />
-      {/* Outside the rows and always mounted: the error of a save must outlive its row. */}
-      <RoleSaveFailures>
-        {view.rows.length === 0 ? (
-          <EmptyState title={view.total === 0 ? MEMBERS_COPY.noMembers : MEMBERS_COPY.noMatch} />
-        ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Name</TableHead>
-                <TableHead>Email</TableHead>
-                {rolesKnown ? <TableHead>Role</TableHead> : null}
-                <TableHead>
-                  <span className="sr-only">Actions</span>
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {view.rows.map((row) => (
-                <TableRow key={row.principalPrn}>
-                  <TableCell>
-                    <NameCell row={row} />
-                  </TableCell>
-                  <TableCell>{emailCell(row)}</TableCell>
-                  {rolesKnown ? (
-                    <TableCell>
-                      <RoleBadges roleKeys={row.grants.map((grant) => grant.roleKey)} level={node.level} />
-                    </TableCell>
-                  ) : null}
-                  <TableCell>
-                    {row.actions.editRoles || row.actions.remove ? (
-                      <MemberRowActions key={row.principalPrn} row={row} node={{ prn: node.prn, name: node.name, level: node.level }} editRoles={editRolesAction} remove={removeMemberAction} />
-                    ) : null}
-                  </TableCell>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Name</TableHead>
+                  <TableHead>Email</TableHead>
+                  {rolesKnown ? <TableHead>Role</TableHead> : null}
+                  <TableHead>
+                    <span className="sr-only">Actions</span>
+                  </TableHead>
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        )}
-      </RoleSaveFailures>
-      <Pager label="Member pages" previousHref={previousHref} nextHref={nextHref} />
-    </section>
+              </TableHeader>
+              <TableBody>
+                {view.rows.map((row) => (
+                  <TableRow key={row.principalPrn}>
+                    <TableCell>
+                      <NameCell row={row} />
+                    </TableCell>
+                    <TableCell>{emailCell(row)}</TableCell>
+                    {rolesKnown ? (
+                      <TableCell>
+                        <RoleBadges roleKeys={row.grants.map((grant) => grant.roleKey)} level={node.level} />
+                      </TableCell>
+                    ) : null}
+                    <TableCell>
+                      {row.actions.editRoles || row.actions.remove ? (
+                        <MemberRowActions key={row.principalPrn} row={row} node={{ prn: node.prn, name: node.name, level: node.level }} editRoles={editRolesAction} remove={removeMemberAction} />
+                      ) : null}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </RoleSaveFailures>
+      </div>
+    </SectionCard>
   );
 }

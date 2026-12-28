@@ -197,6 +197,20 @@ describe('MembersView', () => {
     expect(screen.queryByRole('button', { name: 'Add a member' })).toBeNull();
   });
 
+  it('puts_the_add_button_in_the_card_header', () => {
+    mount(page());
+    const card = screen.getByRole('region', { name: 'Members' });
+    const header = card.querySelector<HTMLElement>('[data-slot="card-header"]') as HTMLElement;
+    expect(within(header).getByRole('button', { name: 'Add a member' })).toBeTruthy();
+    expect(within(header).queryByRole('search')).toBeNull();
+    expect(within(card).getByRole('search')).toBeTruthy();
+    expect(card.querySelector('[data-slot="card-footer"]')).toBeNull();
+    cleanup();
+    mount(page({ nextOffset: 50 }));
+    const footer = screen.getByRole('region', { name: 'Members' }).querySelector<HTMLElement>('[data-slot="card-footer"]') as HTMLElement;
+    expect(within(footer).getByRole('link', { name: 'Next' })).toBeTruthy();
+  });
+
   // SMA-974 D10: with the capability the page shows the invite dialog in place of the add dialog.
   it('shows_the_invite_dialog_in_place_of_the_add_dialog_when_add_invite_is_true', async () => {
     class ResizeObserverStub {
