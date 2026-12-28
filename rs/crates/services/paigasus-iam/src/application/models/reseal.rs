@@ -80,8 +80,10 @@ impl fmt::Debug for ResealInput {
 
 /// The new blob has the version 1, the id of the current key and the size of a sealed secret.
 fn validate_blob(blob: &[u8], current: KeyId) -> Result<(), TenancyError> {
-    // `blob_key_id` refuses another version and a blob that is shorter than `BLOB_OVERHEAD`.
-    if blob.len() > MAX_SECRET_BYTES + BLOB_OVERHEAD || blob_key_id(blob) != Some(current) {
+    // A blob of `BLOB_OVERHEAD` bytes holds an empty secret, and IAM never stores one.
+    let size_ok = blob.len() > BLOB_OVERHEAD && blob.len() <= MAX_SECRET_BYTES + BLOB_OVERHEAD;
+    // `blob_key_id` also refuses another version.
+    if !size_ok || blob_key_id(blob) != Some(current) {
         return Err(TenancyError::ModelFieldInvalid { field: "sealed_blob" });
     }
     Ok(())
@@ -599,6 +601,7 @@ mod tests {
             ("the old key", blob_of(pk(OLD_PK).id(), 80)),
             ("version 2", version_2),
             ("56 bytes", blob_of(new_id, 56)),
+            ("57 bytes, an empty secret", blob_of(new_id, 57)),
             ("no bytes", vec![]),
             ("too large", blob_of(new_id, max + 1)),
         ] {
@@ -608,11 +611,15 @@ mod tests {
         assert_eq!(h.repo.calls(), Vec::<&str>::new(), "the validation is before the lock");
         h.assert_nothing_written(&row, commits).await;
 
-        let largest = ResealInput {
-            sealed: blob_of(new_id, max),
-            ..input(h.org.prn(), &row)
-        };
-        assert_eq!(h.reseal(largest).await, Ok(2));
+        for len in [58, max] {
+            let h = harness();
+            let row = h.put_then_rotate(RecordState::Active).await;
+            let good = ResealInput {
+                sealed: blob_of(new_id, len),
+                ..input(h.org.prn(), &row)
+            };
+            assert_eq!(h.reseal(good).await, Ok(2), "{len} bytes");
+        }
     }
 
     #[tokio::test]
