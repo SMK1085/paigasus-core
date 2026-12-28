@@ -409,7 +409,9 @@ vendor keys do not change, and model calls continue to work during the run.
 step 7 before you stop. That account must not stay. Each gateway must keep all its private keys until
 step 8.
 
-**To continue later.** Keep the new key id of step 1, and continue with the same new key:
+**To continue later.** Keep the new key id of step 1, and continue with the same new key. Step 7
+deleted `admin-header`. So first go into the working directory and make that file again. Then start
+the port forward, and set the shell variables again.
 
 - If you did not complete step 2, continue at the first item that you did not complete.
 - If step 2 is complete, do the IAM key check of step 2 again. Then start at step 3 with a new
@@ -624,8 +626,10 @@ to a key that this gateway does not have.
 
    - `null`, or no output: the call failed. Check the token and `IAM_URL`, and do this item again.
    - A different id: **stop**. IAM does not use the Secret that you changed. Compare the Secret name
-     of item 2 with the chart value of item 1. Correct the name, and do items 2 to 7 again. If
-     item 2 made a new Secret with a wrong name, delete that Secret. It holds a public key only.
+     of item 2 with the chart value of item 1. Correct the name, and do items 2 to 7 again. Then
+     look at the output of item 2 for the wrong name. If it was `created`, delete that Secret. It
+     holds a public key only. If it was `configured`, the Secret existed before. **Do not delete
+     it**, because it can hold private keys. Remove only its entry `public-key`, if item 2 added it.
 
 An IAM pod with the old key seals each new vendor key to the old key. The IAM key check and the
 command cannot find such a pod, because each asks one pod only. An exit code 0 is then true only for
@@ -979,17 +983,21 @@ start the next item.
    OLD_ENTRY="<old entry>"
    OLD_COPY="model-key-<old key id>"
    GATEWAY_SECRET="paigasus-gateway-model-key"
-   (umask 077 && kubectl -n <namespace> get secret "$GATEWAY_SECRET" -o json |
-     jq -er --arg entry "$OLD_ENTRY" '.data[$entry]' | base64 -d > "$OLD_COPY")
-   wc -c "$OLD_COPY"
+   [ ! -e "$OLD_COPY" ] &&
+     (umask 077 && kubectl -n <namespace> get secret "$GATEWAY_SECRET" -o json |
+       jq -er --arg entry "$OLD_ENTRY" '.data[$entry]' | base64 -d > "$OLD_COPY") &&
+     wc -c "$OLD_COPY"
    ```
+
+   No output means that the file `$OLD_COPY` exists already. Move that file to its safe place first,
+   and do the command again. The command must not write over a good copy.
 
    **`wc -c` must show 32. If it does not, stop.** The copy is not good, and item 5 deletes the
    original. Also calculate the key id of the copy (step 5, "To add an old private key again", item
    3). It must be `<old key id>`. If it is different, `<old entry>` is the name of another key: stop.
 
    Put the copy in a safe place, and do `wc -c` there too. Then delete the local file. If two Secrets
-   have a key with the same key id, one copy is sufficient.
+   have a key with the same key id, make and check a copy from each Secret. Then keep one copy.
 
 2. For each Deployment, remove the old path from `private_key_files`, and remove the old file from
    the Deployment. A listed file that does not exist stops the boot.
@@ -1004,13 +1012,23 @@ start the next item.
    new key id and no old key id. **Do not do item 5 before you see this for all pods.** It shows
    that you removed the correct key. If the new key id is missing, you removed the wrong path. Then
    put that path back, and restart.
-5. Remove the old key one time from each Secret:
+5. Remove the old key one time from each Secret. `<old entry>` must be the same name as in item 1.
+   The command refuses the name of the new key:
 
    ```bash
+   OLD_ENTRY="<old entry>"
+   NEW_ENTRY="model-key-<new key id>"
    GATEWAY_SECRET="paigasus-gateway-model-key"
-   kubectl -n <namespace> patch secret "$GATEWAY_SECRET" --type=json \
-     -p '[{"op":"remove","path":"/data/<old entry>"}]'
+   [ -n "$OLD_ENTRY" ] && [ "$OLD_ENTRY" != "$NEW_ENTRY" ] &&
+     kubectl -n <namespace> patch secret "$GATEWAY_SECRET" --type=json \
+       -p "[{\"op\":\"remove\",\"path\":\"/data/$OLD_ENTRY\"}]"
+   kubectl -n <namespace> describe secret "$GATEWAY_SECRET"
    ```
+
+   The list must still show `model-key-<new key id>` with `32 bytes`. **If it does not, do not
+   restart a gateway.** The running gateways have the new key in memory only, and no other copy
+   exists. Model calls work until the next restart. To repair this, do steps 1 and 2 with another new
+   key. Then the admins must enter each vendor key again.
 
 A blob that still names the old key does not open. The call fails with 503
 `model-credential-unavailable`, and the counter
