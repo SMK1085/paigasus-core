@@ -12,9 +12,9 @@ vi.mock('@paigasus/app-shell', async (importOriginal) => {
   return { ...actual, navStateOf };
 });
 
-const { AGENTS_BASE_PATH, approvalsPath, buildConsoleEntries, buildNavEntries, eventPath, inboxPath, orgPath } = await import('../../lib/nav');
+const { AGENTS_BASE_PATH, agentsPath, approvalsPath, buildConsoleEntries, buildNavEntries, eventPath, inboxPath, orgPath } = await import('../../lib/nav');
 
-const { APPROVALS_CAPABILITY } = await import('../../lib/capabilities');
+const { APPROVALS_CAPABILITY, REGISTRY_CAPABILITY } = await import('../../lib/capabilities');
 
 const ZONES = { iam: '/iam', gateway: '/gateway', agents: '/agents' };
 
@@ -39,6 +39,7 @@ describe('buildNavEntries', () => {
     expect(buildNavEntries({ agents: withCaps('agents.approvals') }).map((e) => [e.label, e.href, e.orgSuffix, e.group])).toEqual([
       ['Home', '/agents/overview', undefined, undefined],
       ['Overview', '/agents/orgs', '', 'Organization'],
+      ['Agents', '/agents/orgs', '/agents', 'Organization'],
       ['Approvals', '/agents/orgs', '/approvals', 'Organization'],
     ]);
   });
@@ -46,6 +47,7 @@ describe('buildNavEntries', () => {
   it('hides an entry whose capability is absent', () => {
     expect(shown(withCaps())).toEqual(['Home', 'Overview']);
     expect(shown(withCaps(APPROVALS_CAPABILITY))).toEqual(['Home', 'Overview', 'Approvals']);
+    expect(shown(withCaps(REGISTRY_CAPABILITY))).toEqual(['Home', 'Overview', 'Agents']);
   });
 
   it('gives every entry the degraded state of the agent host', () => {
@@ -98,6 +100,7 @@ describe('the paths of the operator pages', () => {
     expect(orgPath('o')).toBe('/agents/orgs/o');
     expect(inboxPath('o', 'i')).toBe('/agents/orgs/o/inboxes/i');
     expect(eventPath('o', 'i', 'e')).toBe('/agents/orgs/o/inboxes/i/events/e');
+    expect(agentsPath('o')).toBe('/agents/orgs/o/agents');
     expect(approvalsPath('o')).toBe('/agents/orgs/o/approvals');
   });
 });

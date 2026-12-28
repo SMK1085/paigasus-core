@@ -75,7 +75,7 @@ export async function loadAttention(input: { orgId: string; pageToken: string; f
  * decide. A host that is not reachable, or with no `agents.registry` or no `agents.authoring`, gets no
  * link, because the create page would say "not available". Such a host costs no question to IAM.
  */
-async function loadCanCreate(orgId: string, caps: AgentsCapabilities): Promise<boolean> {
+export async function loadCanCreate(orgId: string, caps: AgentsCapabilities): Promise<boolean> {
   if (!caps.reachable || !caps.registry || !caps.authoring) return false;
   const may = await mayI();
   return may('ManageAgents', organizationPrn(orgId));

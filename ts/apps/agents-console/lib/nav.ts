@@ -19,6 +19,7 @@ export const AGENTS_BASE_PATH = '/agents';
 export const orgPath = (orgId: string): string => `${AGENTS_BASE_PATH}/orgs/${orgId}`;
 export const inboxPath = (orgId: string, inboxId: string): string => `${orgPath(orgId)}/inboxes/${inboxId}`;
 export const eventPath = (orgId: string, inboxId: string, eventId: string): string => `${inboxPath(orgId, inboxId)}/events/${eventId}`;
+export const agentsPath = (orgId: string): string => `${orgPath(orgId)}/agents`;
 export const approvalsPath = (orgId: string): string => `${orgPath(orgId)}/approvals`;
 export const newAgentPath = (orgId: string): string => `${orgPath(orgId)}/agents/new`;
 
@@ -29,6 +30,7 @@ const startEntry = (label: string, agents: ServiceState): NavEntry => ({ zone: '
  * loads the console runtime, and the public page imports this file. tests/unit/nav.test.ts compares
  * them with the constants of that file.
  */
+const REGISTRY = 'agents.registry';
 const APPROVALS = 'agents.approvals';
 
 /** A page of the selected organization. AppShell completes `href` with the organization and `orgSuffix`. */
@@ -43,7 +45,12 @@ const orgEntry = (label: string, orgSuffix: string, agents: ServiceState, need?:
 
 /** The primary nav lists the pages of this console only: the start page, then those of one organization. */
 export function buildNavEntries(input: { agents: ServiceState }): NavEntry[] {
-  return [startEntry('Home', input.agents), orgEntry('Overview', '', input.agents), orgEntry('Approvals', '/approvals', input.agents, APPROVALS)];
+  return [
+    startEntry('Home', input.agents),
+    orgEntry('Overview', '', input.agents),
+    orgEntry('Agents', '/agents', input.agents, REGISTRY),
+    orgEntry('Approvals', '/approvals', input.agents, APPROVALS),
+  ];
 }
 
 /**

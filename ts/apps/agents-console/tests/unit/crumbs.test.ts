@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// lib/crumbs.ts: the trails of the pages of one organization, and the name of the organization.
+import { describe, expect, it } from 'vitest';
+import { agentsCrumbs, homeCrumb, orgCrumbs, orgNameOf } from '../../lib/crumbs';
+
+const ORG = '0190a100-0000-7000-8000-00000000000a';
+const OTHER = '0190a100-0000-7000-8000-00000000000b';
+
+const scopes = (orgId: string): Parameters<typeof orgNameOf>[0] => ({
+  ok: true,
+  value: { entries: [{ kind: 'organization', prn: `prn:pgs:iam::${orgId}:organization/${orgId}`, orgId, label: 'Acme', lifecycle: null, denied: false }], hiddenCount: 0, grantsListed: true },
+});
+
+describe('the trails', () => {
+  it('starts at Home', () => {
+    expect(homeCrumb).toEqual({ label: 'Home', href: '/agents/overview' });
+  });
+
+  it('has Home and the organization', () => {
+    expect(orgCrumbs(ORG, 'Acme')).toEqual([
+      { label: 'Home', href: '/agents/overview' },
+      { label: 'Acme', href: `/agents/orgs/${ORG}` },
+    ]);
+  });
+
+  it('has Home, the organization and Agents', () => {
+    expect(agentsCrumbs(ORG, 'Acme')).toEqual([
+      { label: 'Home', href: '/agents/overview' },
+      { label: 'Acme', href: `/agents/orgs/${ORG}` },
+      { label: 'Agents', href: `/agents/orgs/${ORG}/agents` },
+    ]);
+  });
+});
+
+describe('orgNameOf', () => {
+  it('gives the label of a listed organization, also with an upper-case id in the scopes', () => {
+    expect(orgNameOf(scopes(ORG), ORG)).toBe('Acme');
+    expect(orgNameOf(scopes(ORG.toUpperCase()), ORG)).toBe('Acme');
+  });
+
+  it('gives the UUID of an organization that is not listed', () => {
+    expect(orgNameOf(scopes(ORG), OTHER)).toBe(OTHER);
+  });
+});
