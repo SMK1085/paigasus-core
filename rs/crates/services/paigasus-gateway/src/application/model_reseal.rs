@@ -167,9 +167,11 @@ pub trait ResealIam: Send + Sync {
     async fn reseal(&self, c: &Candidate, expected_key: KeyId, blob: Vec<u8>) -> Result<Written, Stop>;
 }
 
-/// The counts of one run.
-#[derive(Debug, Default)]
+/// The target key and the counts of one run.
+#[derive(Debug)]
 pub struct Summary {
+    /// The operator compares it with the new key id. A run to the old key can also exit with 0.
+    pub target: KeyId,
     pub resealed: usize,
     pub changed: usize,
     pub gone: usize,
@@ -181,11 +183,29 @@ pub struct Summary {
     pub dry_run: bool,
 }
 
+impl Summary {
+    /// The summary of a run that did nothing yet.
+    #[must_use]
+    pub fn new(target: KeyId, dry_run: bool) -> Self {
+        Self {
+            target,
+            resealed: 0,
+            changed: 0,
+            gone: 0,
+            failed: 0,
+            remaining: None,
+            by_old_key: BTreeMap::new(),
+            dry_run,
+        }
+    }
+}
+
 impl fmt::Display for Summary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.dry_run {
             writeln!(f, "dry run: nothing was written")?;
         }
+        writeln!(f, "target key: {}", self.target)?;
         writeln!(f, "resealed: {}", self.resealed)?;
         writeln!(f, "changed: {}", self.changed)?;
         writeln!(f, "gone: {}", self.gone)?;
@@ -214,7 +234,7 @@ pub async fn reseal(iam: &dyn ResealIam, ring: &KeyRing, to: KeyId, dry_run: boo
 }
 
 async fn reseal_with(iam: &dyn ResealIam, ring: &KeyRing, to: KeyId, dry_run: bool, err: &mut (dyn Write + Send), seal: &SealFn) -> (Summary, Exit) {
-    let mut summary = Summary { dry_run, ..Summary::default() };
+    let mut summary = Summary::new(to, dry_run);
     // A failed write to `err` has no other place to go.
     let Some(target) = ring.public_key(&to) else {
         let _ = writeln!(err, "the key ring does not have the target key {to}");
@@ -782,15 +802,16 @@ mod tests {
             gone: 3,
             failed: 4,
             remaining: Some(5),
-            ..Summary::default()
+            ..Summary::new(to(), false)
         };
-        assert_eq!(summary.to_string(), "resealed: 1\nchanged: 2\ngone: 3\nfailed: 4\nremaining: 5\n");
+        let target = format!("target key: {}\n", to().to_hex());
+        assert_eq!(summary.to_string(), format!("{target}resealed: 1\nchanged: 2\ngone: 3\nfailed: 4\nremaining: 5\n"));
         summary.remaining = None;
         summary.dry_run = true;
         summary.by_old_key.insert("unreadable".to_owned(), 6);
         assert_eq!(
             summary.to_string(),
-            "dry run: nothing was written\nresealed: 1\nchanged: 2\ngone: 3\nfailed: 4\nremaining: unknown\ncandidates for each old key id:\n  unreadable: 6\n"
+            format!("dry run: nothing was written\n{target}resealed: 1\nchanged: 2\ngone: 3\nfailed: 4\nremaining: unknown\ncandidates for each old key id:\n  unreadable: 6\n")
         );
     }
 

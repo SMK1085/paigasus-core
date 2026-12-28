@@ -39,6 +39,9 @@ const TRIES: u32 = 3;
 /// The wait between two tries.
 const RETRY_WAIT: Duration = Duration::from_millis(500);
 
+/// The name of the call that writes.
+const RESEAL: &str = "ResealModelCredential";
+
 /// The two reseal calls of IAM, with the token of the operator.
 struct IamReseal {
     client: ModelServiceClient<Channel>,
@@ -98,7 +101,7 @@ impl ResealIam for IamReseal {
             Err(status) => match (status.code(), known_reason(&status)) {
                 (Code::Aborted, Some(ErrorReason::ModelCredentialChanged)) => Ok(Written::Changed),
                 (Code::NotFound, Some(ErrorReason::ModelCredentialNotFound)) => Ok(Written::Gone),
-                _ => Err(stop("ResealModelCredential", &status)),
+                _ => Err(stop(RESEAL, &status)),
             },
         }
     }
@@ -123,7 +126,8 @@ fn stop(call: &str, status: &Status) -> Stop {
     let hint = match (code, known_reason(status)) {
         (Code::Unimplemented, Some(ErrorReason::CapabilityDisabled)) => ": the capability iam.models is off in IAM",
         (Code::Unimplemented, _) if sent.is_none() => ": IAM is too old and does not have this call",
-        (Code::InvalidArgument, Some(ErrorReason::ModelFieldInvalid)) => ": IAM can have another recipient key",
+        // Only this call sends a blob, so only here can the recipient key be the cause.
+        (Code::InvalidArgument, Some(ErrorReason::ModelFieldInvalid)) if call == RESEAL => ": IAM can have another recipient key",
         _ => "",
     };
     let tries = if no_answer(code) { format!(" after {TRIES} tries") } else { String::new() };

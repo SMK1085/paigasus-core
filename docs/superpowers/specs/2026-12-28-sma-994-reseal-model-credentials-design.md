@@ -187,10 +187,10 @@ paigasus-gateway model-credentials reseal --to-key-id <16 hex> --iam-credential-
   list is empty. This finds a credential that changed during the run.
 - `--dry-run` opens each blob and writes nothing. It reports how many credentials need a reseal and
   how many do not open.
-- **Output.** The summary goes to stdout: resealed, changed, gone, failed and remaining, and the number
-  of candidates for each old key id. Errors and the blobs that do not open go to stderr. The command does
-  not start the logger, because the logger writes to stdout. The summary prints also when the command
-  stops early. No output has a name, a hint, a URL or a key.
+- **Output.** The summary goes to stdout: the target key id, resealed, changed, gone, failed and
+  remaining, and the number of candidates for each old key id. Errors and the blobs that do not open go to
+  stderr. The command does not start the logger, because the logger writes to stdout. The summary prints
+  also when the command stops early. No output has a name, a hint, a URL or a key.
 
 **The answers of IAM.** Each call has the time limit `iam.call_timeout_ms`.
 

@@ -222,8 +222,12 @@ impl Env {
     }
 }
 
+/// The summary of a run to the new key.
 fn summary(resealed: usize, changed: usize, gone: usize, failed: usize, remaining: &str) -> String {
-    format!("resealed: {resealed}\nchanged: {changed}\ngone: {gone}\nfailed: {failed}\nremaining: {remaining}\n")
+    format!(
+        "target key: {}\nresealed: {resealed}\nchanged: {changed}\ngone: {gone}\nfailed: {failed}\nremaining: {remaining}\n",
+        key_id(NEW).to_hex()
+    )
 }
 
 fn old_keys(n: usize) -> String {
@@ -272,6 +276,22 @@ async fn a_dry_run_over_grpc_writes_nothing() {
     assert_eq!((out.code, out.stderr.as_str()), (Some(3), ""), "{}", out.stdout);
     assert_eq!(out.stdout, format!("dry run: nothing was written\n{}{}", summary(0, 0, 0, 0, "1"), old_keys(1)));
     assert_eq!(env.calls(), (1, 0));
+}
+
+/// With the id of the old key and an IAM that still seals to the old key, the exit code is 0. Only
+/// the line `target key:` shows the operator that this result is for the old key.
+#[tokio::test]
+async fn the_summary_shows_the_target_key_of_a_run_to_the_old_key() {
+    let env = Env::new().await;
+    let old_iam = pb::ListResealCandidatesResponse {
+        recipient_key_id: key_id(OLD).as_bytes().to_vec().into(),
+        ..page(vec![], "")
+    };
+    env.script(vec![Scripted::Answer(old_iam)], vec![]);
+    let (to, token) = (key_id(OLD).to_hex(), env.path("token"));
+    let out = env.command(&["model-credentials", "reseal", "--to-key-id", &to, "--iam-credential-file", &token], "").await;
+    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
+    assert_eq!(out.stdout.lines().next(), Some(format!("target key: {to}").as_str()), "{}", out.stdout);
 }
 
 #[tokio::test]
@@ -329,6 +349,7 @@ async fn a_missing_file_a_bad_config_and_a_missing_target_key_are_exit_1() {
     let out = env.reseal(&[]).await;
     assert_eq!(out.code, Some(1), "{}", out.stderr);
     assert!(out.stderr.contains(&to), "{}", out.stderr);
+    assert_eq!(out.stdout, summary(0, 0, 0, 0, "unknown"));
 
     // The key file does not exist.
     env.config(LONG_MS, &[OLD, NEW, 9]);
@@ -338,14 +359,17 @@ async fn a_missing_file_a_bad_config_and_a_missing_target_key_are_exit_1() {
 
     // The first file does not load, and the second one does not pass the validation. The errors of
     // both hold the value.
-    for text in [
-        "http_addr = \"canary-value\"\n",
-        "[iam]\ngrpc_addr = \"http://canary.example\"\ntls = { mode = \"loopback_insecure\" }\n",
+    for (text, cause) in [
+        ("http_addr = \"canary-value\"\n", "the gateway configuration does not load"),
+        (
+            "[iam]\ngrpc_addr = \"http://canary.example\"\ntls = { mode = \"loopback_insecure\" }\n",
+            "the gateway configuration is not valid",
+        ),
     ] {
         env.file("gateway.toml", text);
         let out = env.reseal(&[]).await;
         assert_eq!((out.code, out.stdout.as_str()), (Some(1), ""), "{}", out.stderr);
-        assert!(out.stderr.contains("configuration"), "{}", out.stderr);
+        assert!(out.stderr.contains(cause), "{}", out.stderr);
     }
     assert_eq!(env.calls(), (0, 0));
 }
@@ -374,6 +398,22 @@ async fn an_unavailable_iam_is_tried_three_times() {
     }
 }
 
+/// IAM can have stored the blob or not, so the command does not know the number.
+#[tokio::test]
+async fn an_unavailable_iam_is_tried_three_times_for_a_write() {
+    let env = Env::new().await;
+    // The last answer of a script repeats, so a fourth try also fails.
+    env.script(vec![list(vec![org_row(1)]), list(vec![])], vec![fail(Code::Unavailable, None)]);
+    let out = env.reseal(&[]).await;
+    assert_eq!((out.code, env.calls()), (Some(2), (1, 3)), "{}", out.stderr);
+    assert!(
+        out.stderr.contains("ResealModelCredential") && out.stderr.contains("Unavailable") && out.stderr.contains("3 tries"),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(out.stdout, summary(0, 0, 0, 0, "unknown") + &old_keys(1));
+}
+
 /// IAM stored the blob, and the answer was lost. The next try then finds another credential.
 #[tokio::test]
 async fn a_lost_answer_to_a_write_is_changed() {
@@ -398,6 +438,7 @@ async fn other_answers_stop_at_once() {
         (Code::Internal, "internal"),
         (Code::InvalidArgument, "model-field-invalid"),
     ];
+    const HINT: &str = "another recipient key";
     for (code, reason) in cases {
         let env = Env::new().await;
         env.script(vec![fail(code, Some(reason))], vec![]);
@@ -405,6 +446,8 @@ async fn other_answers_stop_at_once() {
         assert_eq!((out.code, env.calls()), (Some(2), (1, 0)), "{}", out.stderr);
         assert!(out.stderr.contains(&format!("{code:?}")) && out.stderr.contains(reason), "{}", out.stderr);
         assert_eq!(out.stdout, summary(0, 0, 0, 0, "unknown"));
+        // A list call sends no blob, so the recipient key is not the cause.
+        assert!(!out.stderr.contains(HINT), "{}", out.stderr);
 
         // The second write stops the run, and the summary keeps the first one.
         let env = Env::new().await;
@@ -413,6 +456,7 @@ async fn other_answers_stop_at_once() {
         assert_eq!((out.code, env.calls()), (Some(2), (1, 2)), "{}", out.stderr);
         assert!(out.stderr.contains(&format!("{code:?}")) && out.stderr.contains(reason), "{}", out.stderr);
         assert_eq!(out.stdout, summary(1, 0, 0, 0, "unknown") + &old_keys(2));
+        assert_eq!(out.stderr.contains(HINT), reason == "model-field-invalid", "{}", out.stderr);
     }
 }
 

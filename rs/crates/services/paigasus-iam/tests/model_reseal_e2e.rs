@@ -92,6 +92,9 @@ async fn setup() -> Option<Env> {
     })
 }
 
+/// The provider and the base URL of a credential.
+const ANTHROPIC: (pb::ModelProvider, Option<&str>) = (pb::ModelProvider::Anthropic, None);
+
 fn authed<T>(msg: T, token: &str) -> Request<T> {
     let mut req = Request::new(msg);
     support::grpc_bearer(&mut req, token);
@@ -111,6 +114,7 @@ fn sealed_of_candidate(c: &pb::ResealCandidate) -> Sealed {
         credential_id: c.credential_id.clone(),
         provider: match pb::ModelProvider::try_from(c.provider) {
             Ok(pb::ModelProvider::Anthropic) => "anthropic",
+            Ok(pb::ModelProvider::Openai) => "openai",
             Ok(pb::ModelProvider::OpenaiCompatible) => "openai_compatible",
             other => panic!("not a provider of this test: {other:?}"),
         },
@@ -144,8 +148,7 @@ fn reseal_request(old: &Sealed) -> pb::ResealModelCredentialRequest {
 }
 
 impl Env {
-    async fn put(&self, scope_prn: &str, name: &str, key: &str, state: pb::ModelState, base_url: Option<&str>) {
-        let provider = if base_url.is_some() { pb::ModelProvider::OpenaiCompatible } else { pb::ModelProvider::Anthropic };
+    async fn put(&self, scope_prn: &str, name: &str, key: &str, state: pb::ModelState, (provider, base_url): (pb::ModelProvider, Option<&str>)) {
         let request = pb::PutModelCredentialRequest {
             scope_prn: scope_prn.to_owned(),
             name: name.to_owned(),
@@ -202,12 +205,13 @@ async fn a_rotation_reseals_every_credential() {
 
     // Each owner scope, with the number of the canary key.
     let (active, disabled) = (pb::ModelState::Active, pb::ModelState::Disabled);
-    let url = Some("https://llm.example.test/prefix");
-    env.put(&env.org_prn, "active", "sk-canary-1", active, None).await;
-    env.put(&env.org_prn, "disabled", "sk-canary-2", disabled, url).await;
-    env.put(&old_org.canonical(), "in-org", "sk-canary-3", active, None).await;
-    env.put(&team.canonical(), "in-team", "sk-canary-4", active, url).await;
-    env.put(&project.canonical(), "in-project", "sk-canary-5", active, None).await;
+    let openai = (pb::ModelProvider::Openai, None);
+    let compatible = (pb::ModelProvider::OpenaiCompatible, Some("https://llm.example.test/prefix"));
+    env.put(&env.org_prn, "active", "sk-canary-1", active, ANTHROPIC).await;
+    env.put(&env.org_prn, "disabled", "sk-canary-2", disabled, compatible).await;
+    env.put(&old_org.canonical(), "in-org", "sk-canary-3", active, openai).await;
+    env.put(&team.canonical(), "in-team", "sk-canary-4", active, compatible).await;
+    env.put(&project.canonical(), "in-project", "sk-canary-5", active, ANTHROPIC).await;
     env.state.orgs.archive(old_org.uuid(), &env.admin_id).await.expect("archive the organization");
     env.state.teams.archive(team.uuid(), &env.admin_id).await.expect("archive the team");
     env.state.projects.archive(project.uuid(), &env.admin_id).await.expect("archive the project");
@@ -265,7 +269,7 @@ async fn a_rotation_reseals_every_credential() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_replace_during_a_reseal_always_wins() {
     let Some(env) = setup().await else { return };
-    env.put(&env.org_prn, "main", "sk-canary-first", pb::ModelState::Active, None).await;
+    env.put(&env.org_prn, "main", "sk-canary-first", pb::ModelState::Active, ANTHROPIC).await;
     let both = ring(&[OLD_SK, NEW_SK]);
     let (mut resealed, mut refused) = (0, 0);
     for round in 0..20_u64 {
@@ -314,7 +318,7 @@ async fn a_replace_during_a_reseal_always_wins() {
 #[tokio::test]
 async fn a_reseal_waits_for_an_open_replace_and_then_refuses() {
     let Some(env) = setup().await else { return };
-    env.put(&env.org_prn, "main", "sk-canary-old", pb::ModelState::Active, None).await;
+    env.put(&env.org_prn, "main", "sk-canary-old", pb::ModelState::Active, ANTHROPIC).await;
     std::fs::write(&env.key_path, NEW_PK).unwrap();
     let old = sealed_of_candidate(&env.list("", 0).await.candidates[0]);
     let row = env.rows(env.org, OwnerScope::Org).await.remove(0);
