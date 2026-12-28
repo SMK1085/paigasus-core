@@ -693,7 +693,11 @@ Hosted A:
     An admin gave that right.
   - B is in `callable_agents` of A, or the action `CallAgentAsAgent` permits A. An admin set that.
   - `CheckAgentPrincipal` runs at each run of B, as for each inbox: P is in the org and active.
-  The inbox row keeps "made by a subagent call" and the id of A. A person does not own such an
+  The inbox row keeps "made by a subagent call" and the id of A.
+- **Such an inbox does not become a normal inbox by itself.** When B gets the path `inbox`, the
+  inbox (B, P) still accepts only the events above, and a run from it cannot call an agent. An
+  admin must call `CreateInbox` for (B, P). That call does the normal `CheckPrincipalBind` check
+  and removes the mark. Only then the inbox accepts other events, and its runs can call agents. A person does not own such an
   inbox through this rule: P gets no right that it did not have. This changes that rule of ADR-0028 for this case.
 - The timeout timer gives A the event `agents.subagent.timeout`. A late result still arrives, with
   a mark.

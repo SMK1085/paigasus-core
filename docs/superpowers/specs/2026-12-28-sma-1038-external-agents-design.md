@@ -1275,13 +1275,13 @@ call to a tenant URL.
   - Reachability: not checked, reachable, not reachable. It also holds the last check, the last
     success and a reason code. Only a probe writes it.
   - The credential result of the last call: not known, accepted, refused. Only a real call writes
-    it. When the agent answers 401 or 403 to a call, the gateway reports "refused". When a call
-    gets a 200 answer and the last report for that agent was not "accepted" (the state is "not
-    known" or "refused"), the gateway reports "accepted". The gateway keeps its last report in
-    memory, for each agent and `route_generation`. A new `route_generation` (each URL change and
-    each credential change makes one) and a restart of the gateway clear it, so the next call
-    reports again. A report that repeats the stored value changes nothing. The gateway sends at
-    most one such report for an agent in 60 s.
+    it. The route answer holds the stored value, so each gateway replica has it in its route
+    cache, at most 30 s old. A replica reports when the result of a call differs from that value:
+    "refused" for a 401 or 403 answer, "accepted" for a 200 answer. So a second replica corrects a
+    report of the first one, and a URL change, which sets the stored value back to "not known",
+    gives a new report at the next call. A replica sends at most one report with the same value for
+    an agent in 60 s. A report with a different value is not held back. The stored value can be
+    wrong for at most 30 s after a report of a different replica, until the next real call.
   - A GET to a POST endpoint does not show reliably if a credential is correct. So a probe cannot
     write the second field, and with one field a probe would overwrite "refused" each 60 s.
   - The console shows "not authorized" when the second field is "refused".
