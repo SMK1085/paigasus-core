@@ -15,6 +15,38 @@ consumer resolves `@paigasus/ui` and `@paigasus/ui/styles.css` straight through
    `@source` obligation" below. Skipping this is the single most likely way to break a new
    consumer, and the breakage looks like missing styling, not a build error.
 
+## The page parts (SMA-1094)
+
+These components give each console page the same parts.
+
+| Component     | What it renders                                        | Runs in a server component |
+| ------------- | ------------------------------------------------------ | -------------------------- |
+| `PageHeader`  | the head of a page, with the one `h1`                  | yes                        |
+| `SectionCard` | a card that is one named section, with an `h2` title   | yes                        |
+| `StatCard`    | one number with its label                              | no (`'use client'`)        |
+| `StatGrid`    | a grid for a row of `StatCard`: one, two, or four wide | no (`'use client'`)        |
+
+### `PageHeader`
+
+`title` is necessary. `badge` shows next to the title. `meta` is one line of
+muted text below the title. `actions` shows at the right, and it wraps below the
+title on a narrow screen. An empty slot renders no element.
+
+### `SectionCard`
+
+`title` is necessary. The card is a region, and the title is its accessible name.
+`description`, `actions`, and `footer` are optional. Put buttons in `actions`.
+Put a pager in `footer`. The content scrolls sideways when it is too wide, for
+example a `Table`.
+
+### `StatCard` and `StatGrid`
+
+`label` and `value` are necessary. Pass `value={null}` when there is no number.
+The card then shows a dash, and a screen reader reads "No value". `note` is a
+short line below the value. With an `href`, the whole card is one link. The link
+uses `Link`, so an injected `LinkProvider` applies to it. The label is not a
+heading.
+
 ## The approval view (`src/approval/`)
 
 `ApprovalDetails`, `DecisionForm` and the texts in `APPROVAL_COPY` are shared by the gateway console and

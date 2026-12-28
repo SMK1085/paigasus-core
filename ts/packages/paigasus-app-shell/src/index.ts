@@ -23,5 +23,6 @@ export { useOrgSelection, type OrgSelection, type OrgSelectionInput } from './sh
 export { UserMenu } from './shell/user-menu';
 export { Breadcrumbs, type BreadcrumbsProps, type Crumb } from './shell/breadcrumbs';
 export { ConsolePage, type ConsolePageProps } from './shell/console-page';
+export { TabNav, type TabNavItem, type TabNavProps } from './shell/tab-nav';
 export { AppShell, type AppShellProps, type Brand } from './shell/app-shell';
 export { PublicShell, type PublicShellProps } from './shell/public-shell';
