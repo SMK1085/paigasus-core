@@ -180,6 +180,34 @@ describe('axe (AC 5)', () => {
   });
 });
 
+describe('AppShell organization entries (SMA-1094)', () => {
+  const ORG_TEAMS: NavEntry = { zone: 'iam', href: '/iam/orgs', orgSuffix: '/teams', label: 'Teams', state: { state: 'available' }, group: 'Organization' };
+
+  it('keeps the sidebar and its toggle when only the note remains', () => {
+    render(
+      inShell(
+        <AppShell brand={BRAND} nav={[ORG_TEAMS]}>
+          <p>page content</p>
+        </AppShell>,
+      ),
+    );
+    expect(screen.getByRole('button', { name: 'Navigation' })).toBeInTheDocument();
+    expect(screen.getByText('Select an organization.')).toBeInTheDocument();
+  });
+
+  it('passes the organization id to the Primary nav', () => {
+    const org = '0b9f4e2a-1c3d-4e5f-8a7b-9c0d1e2f3a4b';
+    render(
+      inShell(
+        <AppShell brand={BRAND} nav={[ORG_TEAMS]} orgId={org}>
+          <p>page content</p>
+        </AppShell>,
+      ),
+    );
+    expect(screen.getByRole('link', { name: 'Teams' })).toHaveAttribute('href', `/orgs/${org}/teams`);
+  });
+});
+
 describe('AppShell with consoles (SMA-783)', () => {
   it('makes the brand the console switcher inside the banner, and keeps the Primary nav to the current console', () => {
     const consoles: readonly NavEntry[] = [
