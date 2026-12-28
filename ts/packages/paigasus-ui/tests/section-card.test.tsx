@@ -53,6 +53,16 @@ describe('SectionCard', () => {
     expect(screen.getByText('Page 1')).toBeInTheDocument();
   });
 
+  it('gives the text column a basis, so a long description does not push the actions down', () => {
+    const { container } = render(
+      <SectionCard title="Members" description="People with access" actions={<button type="button">Add</button>}>
+        Body
+      </SectionCard>,
+    );
+    expect(screen.getByRole('heading', { level: 2 }).parentElement).toHaveClass('min-w-0', 'flex-1', 'basis-60');
+    expect(container.querySelector('[data-slot="section-card-actions"]')).toHaveClass('shrink-0', 'max-w-full');
+  });
+
   it.each([
     ['omitted', {}],
     ['false or null', { description: null, actions: false, footer: false }],

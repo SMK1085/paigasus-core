@@ -53,10 +53,18 @@ Pass the organization as the optional `orgId` prop of `AppShell` or
 `PrimaryNav`. Only a value in the UUID form counts as an organization. Only the
 Primary nav reads `orgSuffix`.
 
+Pass the `[org]` route segment as written when the page has one. Pass
+`useOrgSelection().currentId` only when it has none. `currentId` alone is wrong:
+it is `null` for an organization that is not in the user's list.
+
 With no organization, the nav drops each organization entry that would be
 visible. A group that then has no entry shows its heading and the text "Select an
 organization.". A group that still has another entry shows no note. An entry that
 is `absent`, or that `requires` hides, leaves no note.
+
+A group that holds organization entries and other entries shows no note when no
+organization is selected; put organization entries in a group of their own, and
+put that group last.
 
 ## The selected organization (SMA-975)
 
