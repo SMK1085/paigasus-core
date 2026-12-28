@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: Apache-2.0
+'use client';
+
+// The state of the register form and of the edit form of an external agent (SMA-1041). The values stay
+// after each error, because nothing resets them. The server page passes the Server Action: a client
+// module never imports one (SMA-976).
+import { useEffect, useRef, useState, useTransition, type ReactElement } from 'react';
+import { useRouter } from 'next/navigation';
+import { useHydrated } from '@paigasus/ui';
+import type { registerExternalAgentAction, updateExternalAgentAction } from '../(console)/orgs/[org]/agents/external/actions';
+import type { ExternalAgentFields } from '../(console)/orgs/[org]/agents/external/external-state';
+import { changedFields, externalFocusTarget, submitOnce, type ExternalFormResult } from './external-agent-submit';
+import { ExternalAgentFormView, type ExternalAgentFormViewProps, type ExternalFormValues } from './external-agent-view';
+
+type Links = Pick<ExternalAgentFormViewProps, 'backHref' | 'returnTo'>;
+
+function ExternalAgentForm({
+  initial,
+  submit,
+  ...view
+}: Links & Pick<ExternalAgentFormViewProps, 'mode'> & { readonly initial: ExternalFormValues; readonly submit: (values: ExternalFormValues) => Promise<ExternalFormResult> }): ReactElement {
+  const router = useRouter();
+  const hydrated = useHydrated();
+  const [pending, startTransition] = useTransition();
+  const [values, setValues] = useState(initial);
+  const [outcome, setOutcome] = useState<ExternalFormResult | null>(null);
+  const lockRef = useRef(false);
+
+  useEffect(() => {
+    const id = externalFocusTarget(outcome);
+    if (id !== null) document.getElementById(id)?.focus();
+  }, [outcome]);
+
+  return (
+    <ExternalAgentFormView
+      {...view}
+      values={values}
+      outcome={outcome}
+      busy={pending || outcome?.kind === 'saved'}
+      hydrated={hydrated}
+      onChange={(change) => {
+        setValues((previous) => ({ ...previous, ...change }));
+        // A taken label is no longer the answer when the user changes the label.
+        if (change.label !== undefined) setOutcome((previous) => (previous?.kind === 'failure' && previous.failure === 'name-taken' ? null : previous));
+      }}
+      onSubmit={() => {
+        submitOnce<ExternalFormResult>(lockRef, () => submit(values), {
+          run: startTransition,
+          settle: (result) => {
+            setOutcome(result);
+            if (result.kind !== 'saved') return false;
+            router.push(result.path);
+            return true;
+          },
+        });
+      }}
+    />
+  );
+}
+
+const EMPTY: ExternalFormValues = { label: '', url: '', description: '', entryPaths: [], allowSystemMessages: false, healthPath: '' };
+
+export function RegisterExternalAgentForm({ action, orgId, ...links }: Links & { readonly action: typeof registerExternalAgentAction; readonly orgId: string }): ReactElement {
+  return (
+    <ExternalAgentForm
+      {...links}
+      mode="register"
+      initial={EMPTY}
+      submit={async (values) => {
+        const result = await action({ orgId, ...values });
+        return result.kind === 'registered' ? { kind: 'saved', path: `/orgs/${orgId}/agents/external/${result.agentId}` } : result;
+      }}
+    />
+  );
+}
+
+export type EditExternalAgentFormProps = Links & {
+  readonly action: typeof updateExternalAgentAction;
+  readonly orgId: string;
+  readonly agentId: string;
+  readonly agentPrn: string;
+  readonly version: string;
+  readonly initial: ExternalAgentFields;
+};
+
+export function EditExternalAgentForm({ action, orgId, agentId, agentPrn, version, initial, ...links }: EditExternalAgentFormProps): ReactElement {
+  const saved: ExternalFormResult = { kind: 'saved', path: `/orgs/${orgId}/agents/external/${agentId}` };
+  return (
+    <ExternalAgentForm
+      {...links}
+      mode="edit"
+      initial={{ label: '', ...initial }}
+      submit={async (values) => {
+        const changes = changedFields(initial, values);
+        // No change: no call.
+        if (Object.keys(changes).length === 0) return saved;
+        const result = await action({ agentPrn, version, changes });
+        return result.kind === 'done' ? saved : result;
+      }}
+    />
+  );
+}

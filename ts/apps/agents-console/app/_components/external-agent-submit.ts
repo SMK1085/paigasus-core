@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The rules of one submit of an external agent (SMA-1041), with no React, so a test runs them with stubs.
+// CLIENT-SAFE.
+//
+// One call at a time: a ref locks the form or the dialog at once, because the disabled button shows only
+// after the next render. After a success the lock stays, because the next page takes a moment to load.
+import type { ExternalAgentFields, ExternalField, ExternalRefusal } from '../(console)/orgs/[org]/agents/external/external-state';
+
+export const EXTERNAL_FIELD_IDS: Readonly<Record<ExternalField, string>> = {
+  label: 'external-agent-label',
+  description: 'external-agent-description',
+  url: 'external-agent-url',
+  entryPaths: 'external-agent-interactive',
+  healthPath: 'external-agent-health-path',
+};
+export const EXTERNAL_MESSAGE_ID = 'external-agent-message';
+
+/** `path` has no base path: the router of Next adds it. */
+export type ExternalFormResult = { readonly kind: 'saved'; readonly path: string } | ExternalRefusal;
+
+/** The result of a call whose answer the browser lost. The host may have done the write. */
+export const LOST: ExternalRefusal = { kind: 'failure', failure: 'unknown', presentation: 'degraded', correlationId: null };
+
+/** Runs `call` one time. `settle` gets the result, and it returns true when the lock must stay. */
+export function submitOnce<T>(
+  lock: { current: boolean },
+  call: () => Promise<T | ExternalRefusal>,
+  deps: { readonly run: (work: () => Promise<void>) => void; readonly settle: (result: T | ExternalRefusal) => boolean },
+): void {
+  if (lock.current) return;
+  lock.current = true;
+  deps.run(async () => {
+    let result: T | ExternalRefusal;
+    try {
+      result = await call();
+    } catch {
+      result = LOST;
+    }
+    if (!deps.settle(result)) lock.current = false;
+  });
+}
+
+/** Only the fields with a new value. So the host keeps each value that the user did not touch. */
+export function changedFields(initial: ExternalAgentFields, values: ExternalAgentFields): Partial<ExternalAgentFields> {
+  return {
+    ...(values.description.trim() === initial.description ? {} : { description: values.description }),
+    ...(values.url.trim() === initial.url ? {} : { url: values.url }),
+    ...(values.healthPath.trim() === initial.healthPath ? {} : { healthPath: values.healthPath }),
+    ...([...values.entryPaths].sort().join() === [...initial.entryPaths].sort().join() ? {} : { entryPaths: values.entryPaths }),
+    ...(values.allowSystemMessages === initial.allowSystemMessages ? {} : { allowSystemMessages: values.allowSystemMessages }),
+  };
+}
+
+/** The element that gets the focus after a refusal: the wrong field, else the message. */
+export function externalFocusTarget(result: ExternalFormResult | null): string | null {
+  if (result === null || result.kind === 'saved') return null;
+  if (result.kind === 'invalid' && result.field !== null) return EXTERNAL_FIELD_IDS[result.field];
+  if (result.kind === 'failure' && result.failure === 'name-taken') return EXTERNAL_FIELD_IDS.label;
+  return EXTERNAL_MESSAGE_ID;
+}

@@ -4,6 +4,7 @@
 // Each read has its own capability and its own error:
 //   - the attention rows: ListOperatedInboxes, with `agents.operations`.
 //   - the agents: ListAgents, with `agents.registry`.
+//   - the external agents of the Agents page: ListExternalAgents, with `agents.external` (SMA-1041).
 // A host with only `agents.registry` (the released host 0.6.0) gets no call to OperatorService. The host
 // answers PermissionDenied with the reason `forbidden` for a user with no ReadAgents, and
 // `invalid-cursor` for a page token that it refuses.
@@ -11,9 +12,10 @@ import 'server-only';
 import { organizationPrn } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors';
 import type { Agent } from '@paigasus/sdk/agents';
-import { agentClient, callAgents, operatorClient } from '../../../../lib/agents';
+import { agentClient, callAgents, externalAgentClient, operatorClient } from '../../../../lib/agents';
 import { agentsCapabilities, type AgentsCapabilities } from '../../../../lib/capabilities';
 import { mayI } from '../../../../lib/console';
+import { toExternalRow, type ExternalAgentRow } from '../../../../lib/external-view';
 import { PAGE_SIZE } from '../../../../lib/page-token';
 import { principalLabels } from '../../../../lib/principals';
 import { toAttentionRow, type AttentionRow } from '../../../../lib/operator-view';
@@ -41,6 +43,34 @@ export async function loadAgents(input: { orgId: string; includeArchived: boolea
   // The reason is the only sign of a bad token: other InvalidArgument answers, such as a bad page size, are errors.
   if (result.error.rawReason === 'invalid-cursor') return { kind: 'bad-token' };
   return { kind: 'error', error: result.error };
+}
+
+/** `absent`: the host has no `agents.external`, so the page has no section for external agents. */
+export type ExternalAgentList =
+  | { readonly kind: 'ok'; readonly agents: ExternalAgentRow[]; readonly nextPageToken: string }
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'bad-token' }
+  | { readonly kind: 'error'; readonly error: PaigasusError };
+
+export async function loadExternalAgents(input: { orgId: string; includeArchived: boolean; pageToken: string }, caps: AgentsCapabilities): Promise<ExternalAgentList> {
+  if (!caps.reachable || !caps.external) return { kind: 'absent' };
+  const client = await externalAgentClient();
+  const result = await callAgents('ListExternalAgents', () =>
+    client.listExternalAgents({ orgPrn: organizationPrn(input.orgId), includeArchived: input.includeArchived, pageSize: PAGE_SIZE, pageToken: input.pageToken }),
+  );
+  if (result.ok) return { kind: 'ok', agents: result.value.agents.flatMap((agent) => toExternalRow(input.orgId, agent) ?? []), nextPageToken: result.value.nextPageToken };
+  const { error } = result;
+  if (error.rawReason === 'invalid-cursor') return { kind: 'bad-token' };
+  // For example after a rollback of the host.
+  if (error.transport.kind === 'grpc' && error.transport.codeName === 'Unimplemented') return { kind: 'absent' };
+  return { kind: 'error', error };
+}
+
+/** The page offers Register external agent. Cosmetic only, for the reason of loadCanCreate. */
+export async function loadCanRegister(orgId: string, caps: AgentsCapabilities): Promise<boolean> {
+  if (!caps.reachable || !caps.external) return false;
+  const may = await mayI();
+  return may('ManageExternalAgents', organizationPrn(orgId));
 }
 
 /** The two filters of the inbox list: the inboxes that need attention, or all inboxes of the caller. */

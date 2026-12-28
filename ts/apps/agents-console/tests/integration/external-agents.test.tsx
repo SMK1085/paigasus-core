@@ -1,0 +1,407 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The external agents (SMA-1041): the section on the Agents page, the page and the edit page of one agent,
+// the register page and the four Server Actions, with the REAL session, discovery and clients, a fake
+// agent host with the rules of the registry, and a fake IAM.
+import { createElement, type ReactNode } from 'react';
+import { Code, ConnectError } from '@connectrpc/connect';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ZoneProvider } from '@paigasus/app-shell';
+import { organizationPrn, resetDiscoveryForTest } from '@paigasus/console-core';
+import { agentsError, createFakeExternalAgents, type FakeAgentsHandlers, type FakeExternalAgentsOptions } from '@paigasus/console-core/testing';
+import { agentPrn } from '../../lib/agent-prn';
+import { setRequestCookies } from '../support/next-headers';
+import { installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
+
+const { forbiddenMock, notFoundMock } = vi.hoisted(() => ({
+  forbiddenMock: vi.fn(() => {
+    throw new Error('called forbidden()');
+  }),
+  notFoundMock: vi.fn(() => {
+    throw new Error('called notFound()');
+  }),
+}));
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  forbidden: forbiddenMock,
+  notFound: notFoundMock,
+  usePathname: () => '/orgs',
+  useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
+}));
+vi.mock('next/link', () => ({ default: ({ href, children }: { href: string; children?: ReactNode }) => createElement('a', { href }, children) }));
+
+const actions = await import('../../app/(console)/orgs/[org]/agents/external/actions');
+const { default: AgentsPage } = await import('../../app/(console)/orgs/[org]/agents/page');
+const { default: NewPage } = await import('../../app/(console)/orgs/[org]/agents/external/new/page');
+const { default: DetailPage } = await import('../../app/(console)/orgs/[org]/agents/external/[agent]/page');
+const { default: EditPage } = await import('../../app/(console)/orgs/[org]/agents/external/[agent]/edit/page');
+
+const ORG = '0190a100-0000-7000-8000-000000000001';
+const OTHER_ORG = '0190a100-0000-7000-8000-000000000002';
+const AGENT = '0190a100-0000-7000-8000-0000000000b1';
+const DISABLED = '0190a100-0000-7000-8000-0000000000b2';
+const NEW = '0190a100-0000-7000-8000-0000000000b9';
+const CAPS = ['agents.registry', 'agents.external'];
+const AGENTS = `/agents/orgs/${ORG}/agents`;
+const PRN = agentPrn(ORG, AGENT);
+
+let env: IntegrationEnv;
+
+function world(options: Partial<FakeExternalAgentsOptions> = {}, over: FakeAgentsHandlers = {}): void {
+  env.agents.setHandlers({
+    listAgents: () => ({ agents: [{ agentPrn: agentPrn(ORG, '0190a100-0000-7000-8000-0000000000a1'), orgPrn: organizationPrn(ORG), name: 'support', model: 'claude-sonnet-5-5' }] }),
+    ...createFakeExternalAgents({
+      orgId: ORG,
+      hostedNames: () => ['support'],
+      newId: () => NEW,
+      seeds: [
+        { id: AGENT, label: 'planner', description: 'Plans a trip.', url: 'https://agent.example.com:8443/private-name/run', healthPath: '/ping' },
+        { id: DISABLED, label: 'old-one', url: 'http://old.example.com/', enabled: false, entryPaths: [] },
+      ],
+      ...options,
+    }),
+    ...over,
+  });
+}
+function allow(allowed: boolean): unknown[] {
+  const asked: unknown[] = [];
+  env.iam.setHandlers({
+    'authz.isAuthorized': (req) => {
+      asked.push([req.action, req.resourcePrn]);
+      return { allowed };
+    },
+  });
+  return asked;
+}
+
+beforeAll(async () => {
+  env = await startIntegrationEnv();
+});
+afterAll(async () => {
+  await stopIntegrationEnv(env);
+});
+beforeEach(async () => {
+  await installSession();
+  forbiddenMock.mockClear();
+  notFoundMock.mockClear();
+  env.agentsHttp.setReachable(true);
+  env.agentsHttp.setServiceInfo({ service: 'agents', version: '1', capabilities: CAPS });
+  env.agents.registryCalls.length = 0;
+  env.agents.externalCalls.length = 0;
+  allow(true);
+  world();
+});
+afterEach(() => {
+  resetDiscoveryForTest();
+});
+
+const markup = (node: ReactNode): string =>
+  renderToStaticMarkup(
+    <ZoneProvider zone="agents" zones={{ agents: '/agents' }}>
+      {node}
+    </ZoneProvider>,
+  );
+const list = async (query: Record<string, string> = {}): Promise<string> => markup(await AgentsPage({ params: Promise.resolve({ org: ORG }), searchParams: Promise.resolve(query) }));
+const detail = async (agent = AGENT, org = ORG): Promise<string> => markup(await DetailPage({ params: Promise.resolve({ org, agent }) }));
+const edit = async (agent = AGENT): Promise<string> => markup(await EditPage({ params: Promise.resolve({ org: ORG, agent }) }));
+const register = async (): Promise<string> => markup(await NewPage({ params: Promise.resolve({ org: ORG }) }));
+const methods = (): string[] => env.agents.externalCalls.map((call) => call.method);
+const lastRequest = (): unknown => env.agents.externalCalls.at(-1)?.request;
+/** The section only, so an assertion cannot match the hosted agents. */
+const section = (html: string): string => html.slice(html.indexOf('data-testid="external-agents-section"'));
+
+describe('the section "External agents"', () => {
+  it('shows each agent with no path of the address, below the hosted agents', async () => {
+    const html = await list();
+    const external = section(html);
+    expect(html.indexOf('support')).toBeLessThan(html.indexOf('data-testid="external-agents-section"'));
+    expect(external).toContain(`href="${AGENTS}/external/${AGENT}"`);
+    expect(external).toContain('https://agent.example.com:8443<');
+    expect(html).not.toContain('private-name');
+    expect(external).toContain('AG-UI');
+    expect(external).toContain('Enabled');
+    expect(external).toContain('Disabled');
+    expect(external.match(/>unknown</g)).toHaveLength(2);
+    expect(external.match(/Not checked/g)).toHaveLength(2);
+    // The hosted table has no external agent.
+    expect(html.slice(html.indexOf('data-testid="agent-table"'), html.indexOf('data-testid="external-agents-section"'))).not.toContain('planner');
+    // An address is never a link.
+    expect(html).not.toContain('href="http');
+  });
+
+  it('is absent, with no call and no error, on a host with no agents.external', async () => {
+    env.agentsHttp.setServiceInfo({ service: 'agents', version: '1', capabilities: ['agents.registry'] });
+    const html = await list();
+    expect(html).toContain('support');
+    expect(html).not.toContain('External agents');
+    expect(html).not.toContain('Register external agent');
+    expect(methods()).toEqual([]);
+  });
+
+  it('is absent when the host answers Unimplemented', async () => {
+    world(
+      {},
+      {
+        listExternalAgents: () => {
+          throw new ConnectError('no', Code.Unimplemented);
+        },
+      },
+    );
+    expect(await list()).not.toContain('External agents');
+  });
+
+  it('has its own page token, and each list keeps the token of the other list', async () => {
+    world({}, { listAgents: () => ({ agents: [], nextPageToken: 'h2' }), listExternalAgents: () => ({ agents: [], nextPageToken: 'e3' }) });
+    const html = await list({ pageToken: 'h1', externalPageToken: 'e2', archived: '1' });
+    expect(lastRequest()).toMatchObject({ orgPrn: organizationPrn(ORG), pageToken: 'e2', includeArchived: true, pageSize: 50 });
+    expect(env.agents.registryCalls.at(-1)?.request).toMatchObject({ pageToken: 'h1' });
+    expect(html).toContain(`href="${AGENTS}?archived=1&amp;externalPageToken=e2&amp;pageToken=h2"`);
+    expect(html).toContain(`href="${AGENTS}?archived=1&amp;pageToken=h1&amp;externalPageToken=e3"`);
+    expect(section(html)).toContain(`href="${AGENTS}?archived=1&amp;pageToken=h1"`);
+  });
+
+  it('offers the first page for a refused token, and shows an error in the section only', async () => {
+    expect(section(await list({ externalPageToken: 'stale' }))).toContain('This page link is not valid any more.');
+    world(
+      {},
+      {
+        listExternalAgents: () => {
+          throw new ConnectError('HOST-MESSAGE-4711', Code.Unavailable);
+        },
+      },
+    );
+    const html = await list();
+    expect(html).toContain('support');
+    expect(section(html)).toContain('data-testid="section-error"');
+    expect(html).not.toContain('HOST-MESSAGE-4711');
+  });
+
+  it('gives the 403 page to a caller with no ReadAgents', async () => {
+    env.agents.setHandlers({});
+    await expect(list()).rejects.toThrow('called forbidden()');
+  });
+
+  it('shows the register link only with ManageExternalAgents', async () => {
+    const asked = allow(true);
+    expect(await list()).toContain(`href="${AGENTS}/external/new"`);
+    expect(asked).toEqual([['ManageExternalAgents', organizationPrn(ORG)]]);
+    allow(false);
+    expect(await list()).not.toContain('Register external agent');
+  });
+
+  it('shows an archived agent only with the filter', async () => {
+    world({ seeds: [{ id: AGENT, label: 'gone', url: 'https://a.example.com/', archived: true }] });
+    expect(await list()).toContain('This organization has no external agents.');
+    expect(section(await list({ archived: '1' }))).toMatch(/gone[\s\S]*Archived/);
+  });
+});
+
+describe('the page of an external agent', () => {
+  it('shows the full address, the route and the controls to a caller who can manage', async () => {
+    const html = await detail();
+    expect(html).toMatch(/<h1[^>]*>planner<\/h1>/);
+    expect(html).toContain('https://agent.example.com:8443/private-name/run');
+    expect(html).toContain('/agents/planner/ag-ui');
+    expect(html).toContain('/ping');
+    expect(html).toContain('data-testid="external-agent-disable"');
+    expect(html).toContain('data-testid="external-agent-archive"');
+    expect(html).toContain(`href="${AGENTS}/external/${AGENT}/edit"`);
+    expect(html).not.toContain('Bind inbox');
+    expect(html).not.toContain('href="http');
+    expect(methods()).toEqual(['GetExternalAgent']);
+  });
+
+  it('shows no path and no control to a caller with only ReadAgents, also when mayI() would say yes', async () => {
+    world({ mayManage: false });
+    const html = await detail();
+    expect(html).toContain('https://agent.example.com:8443<');
+    expect(html).not.toContain('private-name');
+    expect(html).not.toContain('/ping');
+    expect(html).not.toContain('data-testid="external-agent-disable"');
+    expect(html).not.toContain('data-testid="external-agent-archive"');
+    expect(html).not.toContain('/edit"');
+  });
+
+  it('offers Enable for a disabled agent, and says that no call is permitted', async () => {
+    const html = await detail(DISABLED);
+    expect(html).toContain('data-testid="external-agent-enable"');
+    expect(html).toContain('None. The gateway permits no call.');
+  });
+
+  it('has no control for an archived agent', async () => {
+    world({ seeds: [{ id: AGENT, label: 'gone', url: 'https://a.example.com/', archived: true }] });
+    const html = await detail();
+    expect(html).toContain('Archived at');
+    expect(html).not.toMatch(/data-testid="external-agent-(enable|disable|archive)"/);
+    expect(html).not.toContain('/edit"');
+    expect(await edit()).toContain('This agent is archived. It cannot change.');
+  });
+
+  it('shows the text of an agent as text only', async () => {
+    world({ seeds: [{ id: AGENT, label: 'planner', description: '<img src=x> https://evil.example.com', url: 'https://a.example.com/' }] });
+    const html = await detail();
+    expect(html).not.toContain('<img');
+    expect(html).toContain('&lt;img src=x&gt;');
+    expect(html).not.toContain('href="https://evil');
+  });
+
+  it('gives the 403 page for an unknown id, and the 404 page for a bad segment and another organization', async () => {
+    await expect(detail(NEW)).rejects.toThrow('called forbidden()');
+    await expect(detail('external')).rejects.toThrow('called notFound()');
+    world({}, { getExternalAgent: () => ({ agent: { agentPrn: agentPrn(OTHER_ORG, AGENT), orgPrn: organizationPrn(OTHER_ORG), label: 'x', url: 'https://a.example.com/' } }) });
+    await expect(detail()).rejects.toThrow('called notFound()');
+  });
+
+  it('is not available, with no call, on a host with no agents.external', async () => {
+    env.agentsHttp.setServiceInfo({ service: 'agents', version: '1', capabilities: ['agents.registry'] });
+    expect(await detail()).toContain('Agents are not available');
+    expect(await edit()).toContain('Agents are not available');
+    expect(await register()).toContain('Agents are not available');
+    expect(methods()).toEqual([]);
+  });
+});
+
+describe('the edit page and the register page', () => {
+  it('fills the form with the values of the agent', async () => {
+    const html = await edit();
+    expect(html).toContain('value="https://agent.example.com:8443/private-name/run"');
+    expect(html).toContain('value="/ping"');
+    expect(html).not.toContain('id="external-agent-label"');
+  });
+
+  it('gives the 403 page, and never a form with a redacted address, to a caller with only ReadAgents', async () => {
+    world({ mayManage: false });
+    await expect(edit()).rejects.toThrow('called forbidden()');
+  });
+
+  it('gives the register form, and the 403 page to a caller without ManageExternalAgents', async () => {
+    expect(await register()).toContain('data-testid="external-agent-form"');
+    allow(false);
+    await expect(register()).rejects.toThrow('called forbidden()');
+  });
+});
+
+const INPUT = { orgId: ORG, label: ' helper ', description: '', url: ' https://helper.example.com/run ', entryPaths: ['interactive' as const], allowSystemMessages: false, healthPath: '' };
+const registerWith = (over: Record<string, unknown> = {}) => actions.registerExternalAgentAction({ ...INPUT, ...over });
+
+describe('registerExternalAgentAction', () => {
+  it('sends the trimmed values with the protocol AG-UI, and returns the id', async () => {
+    expect(await registerWith()).toEqual({ kind: 'registered', agentId: NEW });
+    expect(lastRequest()).toMatchObject({
+      orgPrn: organizationPrn(ORG),
+      label: 'helper',
+      url: 'https://helper.example.com/run',
+      protocol: 1,
+      protocolVersion: '',
+      entryPaths: [1],
+      allowSystemMessages: false,
+    });
+    // Absent: the host enables a new agent.
+    expect((lastRequest() as { enabled?: boolean }).enabled).toBeUndefined();
+  });
+
+  it.each([
+    ['label', { label: 'a b' }],
+    ['description', { description: 'a\u0007b' }],
+    ['url', { url: 'ftp://a.example.com' }],
+    ['url', { url: 'https://a.example.com/?token=x' }],
+    ['healthPath', { healthPath: 'ping' }],
+    [null, { orgId: 'x' }],
+    [null, { entryPaths: ['other'] }],
+  ])('refuses a wrong %s with no call: %j', async (field, over) => {
+    expect(await registerWith(over)).toEqual({ kind: 'invalid', field });
+    expect(methods()).toEqual([]);
+  });
+
+  it.each([
+    ['label', { label: 'MCP' }],
+    ['url', { url: 'https://user:pw@a.example.com/' }],
+    ['healthPath', { healthPath: '/a/../b' }],
+    ['entryPaths', { entryPaths: ['inbox'] }],
+  ])('names the field %s that the host refuses', async (field, over) => {
+    expect(await registerWith(over)).toEqual({ kind: 'invalid', field });
+    expect(methods()).toEqual(['RegisterExternalAgent']);
+  });
+
+  it('says that a hosted or an external agent holds the label', async () => {
+    expect(await registerWith({ label: 'support' })).toMatchObject({ kind: 'failure', failure: 'name-taken' });
+    expect(await registerWith({ label: 'Planner' })).toMatchObject({ kind: 'failure', failure: 'name-taken' });
+  });
+
+  it('says that the organization is at its limit', async () => {
+    world({ limit: 2 });
+    expect(await registerWith()).toMatchObject({ kind: 'failure', failure: 'limit-reached' });
+  });
+
+  it('gives no message of the host, and `unknown` for a lost answer', async () => {
+    world(
+      {},
+      {
+        registerExternalAgent: () => {
+          throw new ConnectError('HOST-MESSAGE-4711', Code.Unavailable);
+        },
+      },
+    );
+    const result = await registerWith();
+    expect(result).toMatchObject({ kind: 'failure', failure: 'unknown' });
+    expect(JSON.stringify(result)).not.toContain('4711');
+  });
+});
+
+describe('the changes of an agent', () => {
+  it('sends only the changed fields, with the version', async () => {
+    expect(await actions.updateExternalAgentAction({ agentPrn: PRN, version: '1', changes: { description: 'New' } })).toEqual({ kind: 'done' });
+    const sent = lastRequest() as Record<string, unknown>;
+    expect(sent).toMatchObject({ agentPrn: PRN, version: 1n, description: 'New' });
+    for (const absent of ['url', 'healthPath', 'entryPaths', 'allowSystemMessages', 'protocol']) expect(sent[absent]).toBeUndefined();
+    expect(await actions.updateExternalAgentAction({ agentPrn: PRN, version: '2', changes: { entryPaths: [], healthPath: '' } })).toEqual({ kind: 'done' });
+    expect(lastRequest()).toMatchObject({ entryPaths: { paths: [] }, healthPath: '' });
+  });
+
+  it('gives `version-mismatch` for an old version, and names a refused field', async () => {
+    expect(await actions.updateExternalAgentAction({ agentPrn: PRN, version: '7', changes: { description: 'x' } })).toMatchObject({ failure: 'version-mismatch' });
+    expect(await actions.updateExternalAgentAction({ agentPrn: PRN, version: '1', changes: { url: 'https://u@a.example.com/' } })).toEqual({ kind: 'invalid', field: 'url' });
+  });
+
+  it('disables with no version, enables with one, and archives', async () => {
+    expect(await actions.setExternalAgentEnabledAction({ agentPrn: PRN, enabled: false })).toEqual({ kind: 'done' });
+    expect((lastRequest() as { version?: bigint }).version).toBeUndefined();
+    expect(await actions.setExternalAgentEnabledAction({ agentPrn: PRN, enabled: true, version: '1' })).toMatchObject({ failure: 'version-mismatch' });
+    expect(await actions.setExternalAgentEnabledAction({ agentPrn: PRN, enabled: true, version: '2' })).toEqual({ kind: 'done' });
+    expect(await actions.archiveExternalAgentAction(PRN)).toEqual({ kind: 'done' });
+    expect(await actions.setExternalAgentEnabledAction({ agentPrn: PRN, enabled: true })).toMatchObject({ failure: 'archived' });
+  });
+
+  it('refuses input of another shape with no call', async () => {
+    const wrong = { kind: 'invalid', field: null };
+    expect(await actions.archiveExternalAgentAction('not-a-prn')).toEqual(wrong);
+    expect(await actions.setExternalAgentEnabledAction({ agentPrn: PRN, enabled: 'yes' } as never)).toEqual(wrong);
+    expect(await actions.updateExternalAgentAction({ agentPrn: PRN, version: '-1', changes: {} })).toEqual(wrong);
+    expect(await actions.updateExternalAgentAction(null as never)).toEqual(wrong);
+    expect(methods()).toEqual([]);
+  });
+
+  it('gives `forbidden` for a caller with only ReadAgents', async () => {
+    world({ mayManage: false });
+    expect(await actions.archiveExternalAgentAction(PRN)).toMatchObject({ kind: 'failure', failure: 'forbidden' });
+    expect(await registerWith()).toMatchObject({ kind: 'failure', failure: 'forbidden' });
+  });
+
+  it('gives `relogin`, with no call, when there is no session or the host refuses the token', async () => {
+    world(
+      {},
+      {
+        archiveExternalAgent: () => {
+          throw agentsError(Code.Unauthenticated, 'unauthenticated');
+        },
+      },
+    );
+    expect(await actions.archiveExternalAgentAction(PRN)).toEqual({ kind: 'relogin' });
+    env.agents.externalCalls.length = 0;
+    setRequestCookies({});
+    expect(await actions.archiveExternalAgentAction(PRN)).toEqual({ kind: 'relogin' });
+    expect(await registerWith()).toEqual({ kind: 'relogin' });
+    expect(methods()).toEqual([]);
+  });
+});

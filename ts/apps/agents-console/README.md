@@ -16,6 +16,7 @@ Today it has the sign-in, the console shell and these pages:
   Memory) and the page of one event.
 - The list of pending approvals of an organization.
 - The setup of an agent (see "Create an agent and bind an inbox").
+- The pages of an external agent (see "External agents").
 
 The side menu has **Home**. Under "Organization" it has **Overview**, **Agents**, **Inboxes** and
 **Approvals** for the selected organization. **Agents** needs `agents.registry`, **Inboxes** needs
@@ -33,7 +34,7 @@ An admin sees the row and never the prompt, and has no button. The text of a los
 known. Reload to see the state." It never says that nothing happened.
 
 A page needs the capability of its section: `agents.registry` for the agents, `agents.operations` for the inboxes,
-events and runs, `agents.approvals` for the approvals, `agents.memory` for the Memory tab, and `agents.timers` for the Timers tab. A host that does not answer is a different state from a
+events and runs, `agents.approvals` for the approvals, `agents.memory` for the Memory tab, `agents.timers` for the Timers tab, and `agents.external` for the external agents. A host that does not answer is a different state from a
 host that lacks a capability. A host with only `agents.registry` shows the agent pages, and no page
 calls `OperatorService` on it.
 
@@ -59,6 +60,36 @@ active service account of the organization, or a service account that you give b
 - You cannot undo a bind. You cannot remove or move an inbox. If you archive the agent, the inbox stops.
 
 The console hides the link and the button from a user with no `ManageAgents`. IAM and the host decide.
+
+## External agents
+
+An external agent is an agent that runs outside the platform and that the gateway can call. The agent host
+holds its registration (`ExternalAgentService`). The Agents page has the section **External agents** below the
+hosted agents. A host with no `agents.external` shows no section, no link and no error, and the console makes
+no call to that service.
+
+| Page                                              | What it does                                                |
+| ------------------------------------------------- | ----------------------------------------------------------- |
+| `/agents/orgs/<org>/agents`                       | The section with the table, and **Register external agent** |
+| `/agents/orgs/<org>/agents/external/new`          | The register form                                           |
+| `/agents/orgs/<org>/agents/external/<agent>`      | One agent, with Enable or Disable, Archive and **Edit**     |
+| `/agents/orgs/<org>/agents/external/<agent>/edit` | The edit form. The label cannot change                      |
+
+- The section has its own page token, `externalPageToken`. A link of one list keeps the token of the other
+  list. `?archived=1` applies to both lists, and it drops both tokens.
+- To change an external agent, you need `ManageExternalAgents` on the organization. The register link asks
+  `mayI()`. On the pages of one agent, the answer of the host decides: `address_redacted` is false only for a
+  caller with that permission.
+- The table never shows the path of an address. The agent page shows the full address only when the host sends it.
+- The edit page answers 403 for a redacted address. So the console never writes a redacted address back. An
+  update holds only the changed fields and the version that the page read.
+- A disable sends no version, so it works at once. An enable sends the version. Enable, disable and archive ask
+  for a confirmation. No call restores an archived agent.
+- A disable and an archive stop new calls. They do not stop a tool that runs in the agent.
+- The label, the description and the address are plain text. The console makes no link from an address.
+- The column "Framework" shows `unknown`, because the contract has no framework value yet. "Health" shows "Not
+  checked" until the gateway reports a probe.
+- An active hosted agent and an active external agent cannot have the same name.
 
 ## Rules that the code depends on
 
