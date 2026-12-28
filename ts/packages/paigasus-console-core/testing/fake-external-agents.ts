@@ -5,9 +5,9 @@
 // apart.
 //
 // WHAT IT KNOWS. The field rules, the label that is unique among the active agents, the limit of active
-// agents, the version check, the archive, and the redacted address for a caller with only ReadAgents.
-// WHAT IT DOES NOT KNOW. Paging: a list has one page. The change record. An error names the field and
-// never holds the value, as the host does.
+// agents, the version check, the archive, the pages of a list, and the two rights of a caller.
+// WHAT IT DOES NOT KNOW. The change record. An error names the field and never holds the value, as the
+// host does.
 //
 // It imports NO `server-only` module, for the reason fake-agents.ts gives.
 import { randomUUID } from 'node:crypto';
@@ -21,6 +21,10 @@ const DESCRIPTION_MAX_CHARS = 512;
 const URL_MAX_BYTES = 2048;
 const HEALTH_PATH_MAX_BYTES = 256;
 const DEFAULT_LIMIT = 50;
+const PAGE_SIZE_DEFAULT = 50;
+const PAGE_SIZE_MAX = 100;
+
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 type Timestamp = { readonly seconds: bigint; readonly nanos: number };
 type ExternalAgentInit = MessageInitShape<typeof ExternalAgentSchema>;
@@ -57,9 +61,11 @@ export type FakeExternalAgentSeed = {
 export type FakeExternalAgentsOptions = {
   readonly orgId: string;
   readonly seeds?: readonly FakeExternalAgentSeed[];
-  /** The caller has ManageExternalAgents. The default is true. With false, the caller has only ReadAgents. */
+  /** The caller has ManageExternalAgents: each write, and each read with the full address. The default is true. */
   readonly mayManage?: boolean;
-  /** The names of the active hosted agents: a label cannot be one of them. */
+  /** The caller has ReadAgents: each read, with a redacted address if `mayManage` is false. The default is true. */
+  readonly mayRead?: boolean;
+  /** The names of the active hosted agents: a label cannot be one of them, in the same case. */
   readonly hostedNames?: () => readonly string[];
   readonly limit?: number;
   readonly newId?: () => string;
@@ -112,6 +118,7 @@ export function createFakeExternalAgents(options: FakeExternalAgentsOptions): Fa
   const orgPrn = `prn:pgs:iam:::organization/${options.orgId}`;
   const prnOf = (id: string): string => `prn:pgs:agents::${options.orgId}:agent/${id}`;
   const mayManage = options.mayManage ?? true;
+  const mayRead = mayManage || (options.mayRead ?? true);
   const now = (): Timestamp => ({ seconds: options.now?.() ?? BigInt(Math.floor(Date.now() / 1000)), nanos: 0 });
   const start = now();
   const stored: Stored[] = (options.seeds ?? []).map((seed) => ({
@@ -158,6 +165,13 @@ export function createFakeExternalAgents(options: FakeExternalAgentsOptions): Fa
   const manage = (): void => {
     if (!mayManage) throw forbidden();
   };
+  const read = (): void => {
+    if (!mayRead) throw forbidden();
+  };
+  // As the host: the check of the number comes before the check of the right.
+  const validVersion = (version: bigint | undefined): void => {
+    if (version !== undefined && version < 0n) throw invalid('version');
+  };
   const checkVersion = (agent: Stored, version: bigint | undefined): void => {
     if (agent.archiveTime !== undefined) throw agentsError(Code.FailedPrecondition, 'agent-archived');
     if (version !== undefined && version !== agent.version) throw agentsError(Code.Aborted, 'agent-version-mismatch');
@@ -182,11 +196,11 @@ export function createFakeExternalAgents(options: FakeExternalAgentsOptions): Fa
       if (req.protocolVersion !== '') throw invalid('protocol_version');
       const fields = { description: checkedDescription(req.description), url: checkedUrl(req.url), entryPaths: checkedEntryPaths(req.entryPaths), healthPath: checkedHealthPath(req.healthPath) };
       const active = stored.filter((agent) => agent.archiveTime === undefined);
-      // With no regard to case, over both kinds of agent.
-      const taken = [...active.map((agent) => agent.label), ...(options.hostedNames?.() ?? [])].map((name) => name.toLowerCase());
-      if (taken.includes(req.label.toLowerCase())) throw agentsError(Code.AlreadyExists, 'agent-name-taken');
       const limit = options.limit ?? DEFAULT_LIMIT;
       if (active.length >= limit) throw agentsError(Code.FailedPrecondition, 'external-agent-limit-reached', 'the organization has the maximum number of external agents', { limit: String(limit) });
+      // With no regard to case among the external agents. Against a hosted agent, the case counts.
+      const taken = active.some((agent) => agent.label.toLowerCase() === req.label.toLowerCase()) || (options.hostedNames?.() ?? []).includes(req.label);
+      if (taken) throw agentsError(Code.AlreadyExists, 'agent-name-taken');
       const time = now();
       const agent: Stored = {
         id: (options.newId ?? randomUUID)(),
@@ -202,13 +216,25 @@ export function createFakeExternalAgents(options: FakeExternalAgentsOptions): Fa
       stored.push(agent);
       return { agent: view(agent) };
     },
-    getExternalAgent: (req) => ({ agent: view(find(req.agentPrn)) }),
+    getExternalAgent: (req) => {
+      read();
+      return { agent: view(find(req.agentPrn)) };
+    },
     listExternalAgents: (req) => {
+      read();
       if (req.orgPrn !== orgPrn) throw forbidden();
-      if (req.pageToken !== '') throw agentsError(Code.InvalidArgument, 'invalid-cursor');
-      return { agents: stored.filter((agent) => req.includeArchived || agent.archiveTime === undefined).map(view), nextPageToken: '' };
+      if (req.pageSize > PAGE_SIZE_MAX) throw agentsError(Code.InvalidArgument, 'invalid-pagination');
+      const size = req.pageSize === 0 ? PAGE_SIZE_DEFAULT : req.pageSize;
+      // As the host: the token names the list, the organization, the filter and the last id of the page.
+      const prefix = `external.v1.${options.orgId}.${req.includeArchived ? '1' : '0'}.`;
+      const after = req.pageToken.startsWith(prefix) ? req.pageToken.slice(prefix.length) : '';
+      if (req.pageToken !== '' && !UUID.test(after)) throw agentsError(Code.InvalidArgument, 'invalid-cursor');
+      const rows = stored.filter((agent) => (req.includeArchived || agent.archiveTime === undefined) && agent.id > after).sort((a, b) => (a.id < b.id ? -1 : 1));
+      const page = rows.slice(0, size);
+      return { agents: page.map(view), nextPageToken: rows.length > size ? `${prefix}${page.at(-1)?.id ?? ''}` : '' };
     },
     updateExternalAgent: (req) => {
+      validVersion(req.version);
       manage();
       const agent = find(req.agentPrn);
       if (req.protocolVersion !== undefined && req.protocolVersion !== '') throw invalid('protocol_version');
@@ -224,6 +250,7 @@ export function createFakeExternalAgents(options: FakeExternalAgentsOptions): Fa
       return { agent: view(agent) };
     },
     setExternalAgentEnabled: (req) => {
+      validVersion(req.version);
       manage();
       const agent = find(req.agentPrn);
       checkVersion(agent, req.version);
