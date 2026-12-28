@@ -5,8 +5,9 @@
 // configuration of a process keeps its first parse.
 import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
+import { resetDiscoveryForTest } from '@paigasus/console-core';
 import { createFakeExternalAgents } from '@paigasus/console-core/testing';
 import { installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
 
@@ -61,6 +62,9 @@ beforeEach(async () => {
   env.agentsHttp.setServiceInfo({ service: 'agents', version: '1', capabilities: ['agents.registry', 'agents.external'] });
   env.iam.setHandlers({ 'authz.isAuthorized': () => ({ allowed: true }) });
   world(true);
+});
+afterEach(() => {
+  resetDiscoveryForTest();
 });
 
 const markup = (node: ReactNode): string =>
