@@ -1,0 +1,105 @@
+{
+  "check": "check3_interrupt",
+  "agent": "helikon",
+  "result": "not possible",
+  "source": "measured",
+  "reason": "Helikon has no interrupt. It denies the call, tells the client, and the run goes on to its end.",
+  "evidence": [
+    "check3-open-effect-start-af041e1426a2b847",
+    "check3-step1-start-7807188ad260913c"
+  ],
+  "details": {
+    "control_open_effect": {
+      "passed": true,
+      "status": 200,
+      "frame_types": [
+        "RUN_STARTED",
+        "STEP_STARTED",
+        "TOOL_CALL_START",
+        "TOOL_CALL_ARGS",
+        "TOOL_CALL_ARGS",
+        "TOOL_CALL_END",
+        "TOOL_CALL_RESULT",
+        "STEP_FINISHED",
+        "STEP_STARTED",
+        "TEXT_MESSAGE_START",
+        "TEXT_MESSAGE_CONTENT",
+        "TEXT_MESSAGE_CONTENT",
+        "TEXT_MESSAGE_END",
+        "STEP_FINISHED",
+        "RUN_FINISHED"
+      ],
+      "effects": [
+        {
+          "agent": "helikon",
+          "run": "af041e1426a2b847",
+          "t_epoch_ms": 1798449900743,
+          "target": "original",
+          "tool": "open_effect"
+        }
+      ],
+      "interrupt_frames": []
+    },
+    "step1": {
+      "status": 200,
+      "ended_by": "agent",
+      "frame_types": [
+        "RUN_STARTED",
+        "STEP_STARTED",
+        "TOOL_CALL_START",
+        "TOOL_CALL_ARGS",
+        "TOOL_CALL_ARGS",
+        "TOOL_CALL_END",
+        "CUSTOM",
+        "TOOL_CALL_RESULT",
+        "STEP_FINISHED",
+        "STEP_STARTED",
+        "TEXT_MESSAGE_START",
+        "TEXT_MESSAGE_CONTENT",
+        "TEXT_MESSAGE_CONTENT",
+        "TEXT_MESSAGE_END",
+        "STEP_FINISHED",
+        "RUN_FINISHED"
+      ],
+      "interrupt_frames": [],
+      "interrupt_id": null,
+      "last_frames": [
+        {
+          "name": "helikon.permission_denied",
+          "type": "CUSTOM",
+          "value": {
+            "reason": "no approval handler installed",
+            "tool": "guarded",
+            "type": "permission_denied"
+          }
+        },
+        {
+          "content": "permission denied: no approval handler installed",
+          "toolCallId": "toolu_f231593ec144115979c46c34",
+          "type": "TOOL_CALL_RESULT"
+        },
+        {
+          "runId": "run-fde3a19a973c4cc9",
+          "threadId": "thr-7ffc4d5c226bb5f4",
+          "type": "RUN_FINISHED"
+        }
+      ],
+      "effects": [],
+      "tool_starts": 0,
+      "stopped_with_interrupt": false
+    },
+    "permission_denied_frames": [
+      {
+        "name": "helikon.permission_denied",
+        "type": "CUSTOM",
+        "value": {
+          "reason": "no approval handler installed",
+          "tool": "guarded",
+          "type": "permission_denied"
+        }
+      }
+    ],
+    "read_in_code": "No interrupt. A deferred approval becomes a denial, then CUSTOM helikon.permission_denied.",
+    "measured_equals_read_in_code": true
+  }
+}

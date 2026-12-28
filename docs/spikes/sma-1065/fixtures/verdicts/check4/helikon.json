@@ -1,0 +1,436 @@
+{
+  "check": "check4",
+  "agent": "helikon",
+  "result": "stops",
+  "source": "measured",
+  "reason": "M: model_loop stops/stops/stops, tool not applicable/not applicable/not applicable, model_stream stops/stops/stops; T-async: model_loop stops/stops/stops, tool stops/stops/stops, model_stream not applicable/not applicable/not applicable",
+  "evidence": [
+    "helikon/check4-ctl-steps-3cb5a307ce809e61",
+    "helikon/check4-ctl-long-step-async-1d70ad02adf18fbe",
+    "helikon/check4-M-38def2a1da2b1d69",
+    "helikon/check4-M-f060fcaaf0dd8c76",
+    "helikon/check4-M-b4eda638e9b3caac",
+    "helikon/check4-T-async-15f635d6e7c05bd7",
+    "helikon/check4-T-async-76e8e05a094a07cb",
+    "helikon/check4-T-async-e1b8212233296f10",
+    "helikon/check4-live-M-4fb2a4d4bf0df9f4",
+    "helikon/check4-live-M-286fcc4656385160",
+    "helikon/check4-live-M-7b850b518518b574",
+    "helikon/check4-live-T-async-5420099e742a7f68",
+    "helikon/check4-live-T-async-ac470f2de9e6d728",
+    "helikon/check4-live-T-async-0c15e34c42bda1bb"
+  ],
+  "details": {
+    "server": "axum 0.8.9",
+    "controls": [
+      {
+        "label": "helikon/check4-ctl-steps-3cb5a307ce809e61",
+        "scenario": "steps",
+        "status": 200,
+        "last_event": "RUN_FINISHED",
+        "model_requests": 9,
+        "tool_end_lines": 8,
+        "ended_by": "agent",
+        "duration_s": 17.864,
+        "exception": null,
+        "passed": true
+      },
+      {
+        "label": "helikon/check4-ctl-long-step-async-1d70ad02adf18fbe",
+        "scenario": "long-step-async",
+        "status": 200,
+        "last_event": "RUN_FINISHED",
+        "model_requests": 2,
+        "tool_end_lines": 1,
+        "ended_by": "agent",
+        "duration_s": 20.314,
+        "exception": null,
+        "passed": true
+      }
+    ],
+    "summary": {
+      "M": {
+        "model_loop": [
+          "stops",
+          "stops",
+          "stops"
+        ],
+        "tool": [
+          "not applicable",
+          "not applicable",
+          "not applicable"
+        ],
+        "model_stream": [
+          "stops",
+          "stops",
+          "stops"
+        ]
+      },
+      "T-async": {
+        "model_loop": [
+          "stops",
+          "stops",
+          "stops"
+        ],
+        "tool": [
+          "stops",
+          "stops",
+          "stops"
+        ],
+        "model_stream": [
+          "not applicable",
+          "not applicable",
+          "not applicable"
+        ]
+      }
+    },
+    "runs": {
+      "M": [
+        {
+          "label": "helikon/check4-M-38def2a1da2b1d69",
+          "variant": "M",
+          "exception": null,
+          "T0_after_request_start_s": 4.687,
+          "ended_by": "client",
+          "events_received": 32,
+          "model_requests": [
+            {
+              "tool_results": 0,
+              "start_s": -4.668,
+              "end_s": -3.467,
+              "aborted": false
+            },
+            {
+              "tool_results": 1,
+              "start_s": -2.461,
+              "end_s": -1.252,
+              "aborted": false
+            },
+            {
+              "tool_results": 2,
+              "start_s": -0.249,
+              "end_s": 0.0,
+              "aborted": true
+            }
+          ],
+          "progress": [
+            {
+              "tool": "step",
+              "phase": "start",
+              "t_s": -3.467
+            },
+            {
+              "tool": "step",
+              "phase": "end",
+              "t_s": -2.466
+            },
+            {
+              "tool": "step",
+              "phase": "start",
+              "t_s": -1.252
+            },
+            {
+              "tool": "step",
+              "phase": "end",
+              "t_s": -0.25
+            }
+          ],
+          "model_requests_after_T0": 0,
+          "later_request_start_s": [],
+          "model_requests_after_T0_plus_limit": 0,
+          "tool_end_lines_after_T0": 0,
+          "tool_starts_after_T0": 0,
+          "tools_running_at_T0": 0,
+          "aborted_of_request_at_T0": true,
+          "model_stream": "stops",
+          "tool": "not applicable",
+          "model_loop": "stops",
+          "T0_to_last_activity_s": 0.0,
+          "valid": true,
+          "problems": [],
+          "liveness": {
+            "label": "helikon/check4-live-M-4fb2a4d4bf0df9f4",
+            "last_event": "RUN_FINISHED",
+            "tool_end_line": true,
+            "exception": null,
+            "passed": true
+          }
+        },
+        {
+          "label": "helikon/check4-M-f060fcaaf0dd8c76",
+          "variant": "M",
+          "exception": null,
+          "T0_after_request_start_s": 4.679,
+          "ended_by": "client",
+          "events_received": 32,
+          "model_requests": [
+            {
+              "tool_results": 0,
+              "start_s": -4.674,
+              "end_s": -3.466,
+              "aborted": false
+            },
+            {
+              "tool_results": 1,
+              "start_s": -2.461,
+              "end_s": -1.251,
+              "aborted": false
+            },
+            {
+              "tool_results": 2,
+              "start_s": -0.248,
+              "end_s": 0.001,
+              "aborted": true
+            }
+          ],
+          "progress": [
+            {
+              "tool": "step",
+              "phase": "start",
+              "t_s": -3.465
+            },
+            {
+              "tool": "step",
+              "phase": "end",
+              "t_s": -2.464
+            },
+            {
+              "tool": "step",
+              "phase": "start",
+              "t_s": -1.251
+            },
+            {
+              "tool": "step",
+              "phase": "end",
+              "t_s": -0.25
+            }
+          ],
+          "model_requests_after_T0": 0,
+          "later_request_start_s": [],
+          "model_requests_after_T0_plus_limit": 0,
+          "tool_end_lines_after_T0": 0,
+          "tool_starts_after_T0": 0,
+          "tools_running_at_T0": 0,
+          "aborted_of_request_at_T0": true,
+          "model_stream": "stops",
+          "tool": "not applicable",
+          "model_loop": "stops",
+          "T0_to_last_activity_s": 0.001,
+          "valid": true,
+          "problems": [],
+          "liveness": {
+            "label": "helikon/check4-live-M-286fcc4656385160",
+            "last_event": "RUN_FINISHED",
+            "tool_end_line": true,
+            "exception": null,
+            "passed": true
+          }
+        },
+        {
+          "label": "helikon/check4-M-b4eda638e9b3caac",
+          "variant": "M",
+          "exception": null,
+          "T0_after_request_start_s": 4.689,
+          "ended_by": "client",
+          "events_received": 32,
+          "model_requests": [
+            {
+              "tool_results": 0,
+              "start_s": -4.671,
+              "end_s": -3.467,
+              "aborted": false
+            },
+            {
+              "tool_results": 1,
+              "start_s": -2.457,
+              "end_s": -1.251,
+              "aborted": false
+            },
+            {
+              "tool_results": 2,
+              "start_s": -0.248,
+              "end_s": 0.001,
+              "aborted": true
+            }
+          ],
+          "progress": [
+            {
+              "tool": "step",
+              "phase": "start",
+              "t_s": -3.466
+            },
+            {
+              "tool": "step",
+              "phase": "end",
+              "t_s": -2.465
+            },
+            {
+              "tool": "step",
+              "phase": "start",
+              "t_s": -1.251
+            },
+            {
+              "tool": "step",
+              "phase": "end",
+              "t_s": -0.249
+            }
+          ],
+          "model_requests_after_T0": 0,
+          "later_request_start_s": [],
+          "model_requests_after_T0_plus_limit": 0,
+          "tool_end_lines_after_T0": 0,
+          "tool_starts_after_T0": 0,
+          "tools_running_at_T0": 0,
+          "aborted_of_request_at_T0": true,
+          "model_stream": "stops",
+          "tool": "not applicable",
+          "model_loop": "stops",
+          "T0_to_last_activity_s": 0.001,
+          "valid": true,
+          "problems": [],
+          "liveness": {
+            "label": "helikon/check4-live-M-7b850b518518b574",
+            "last_event": "RUN_FINISHED",
+            "tool_end_line": true,
+            "exception": null,
+            "passed": true
+          }
+        }
+      ],
+      "T-async": [
+        {
+          "label": "helikon/check4-T-async-15f635d6e7c05bd7",
+          "variant": "T",
+          "exception": null,
+          "T0_after_request_start_s": 2.494,
+          "ended_by": "client",
+          "events_received": 6,
+          "model_requests": [
+            {
+              "tool_results": 0,
+              "start_s": -2.485,
+              "end_s": -2.331,
+              "aborted": false
+            }
+          ],
+          "progress": [
+            {
+              "tool": "long_step_async",
+              "phase": "start",
+              "t_s": -2.331
+            }
+          ],
+          "model_requests_after_T0": 0,
+          "later_request_start_s": [],
+          "model_requests_after_T0_plus_limit": 0,
+          "tool_end_lines_after_T0": 0,
+          "tool_starts_after_T0": 0,
+          "tools_running_at_T0": 1,
+          "T0_after_tool_start_s": 2.331,
+          "tool_end_s": null,
+          "model_stream": "not applicable",
+          "tool": "stops",
+          "model_loop": "stops",
+          "T0_to_last_activity_s": -2.331,
+          "valid": true,
+          "problems": [],
+          "liveness": {
+            "label": "helikon/check4-live-T-async-5420099e742a7f68",
+            "last_event": "RUN_FINISHED",
+            "tool_end_line": true,
+            "exception": null,
+            "passed": true
+          }
+        },
+        {
+          "label": "helikon/check4-T-async-76e8e05a094a07cb",
+          "variant": "T",
+          "exception": null,
+          "T0_after_request_start_s": 2.494,
+          "ended_by": "client",
+          "events_received": 6,
+          "model_requests": [
+            {
+              "tool_results": 0,
+              "start_s": -2.485,
+              "end_s": -2.332,
+              "aborted": false
+            }
+          ],
+          "progress": [
+            {
+              "tool": "long_step_async",
+              "phase": "start",
+              "t_s": -2.332
+            }
+          ],
+          "model_requests_after_T0": 0,
+          "later_request_start_s": [],
+          "model_requests_after_T0_plus_limit": 0,
+          "tool_end_lines_after_T0": 0,
+          "tool_starts_after_T0": 0,
+          "tools_running_at_T0": 1,
+          "T0_after_tool_start_s": 2.332,
+          "tool_end_s": null,
+          "model_stream": "not applicable",
+          "tool": "stops",
+          "model_loop": "stops",
+          "T0_to_last_activity_s": -2.332,
+          "valid": true,
+          "problems": [],
+          "liveness": {
+            "label": "helikon/check4-live-T-async-ac470f2de9e6d728",
+            "last_event": "RUN_FINISHED",
+            "tool_end_line": true,
+            "exception": null,
+            "passed": true
+          }
+        },
+        {
+          "label": "helikon/check4-T-async-e1b8212233296f10",
+          "variant": "T",
+          "exception": null,
+          "T0_after_request_start_s": 2.496,
+          "ended_by": "client",
+          "events_received": 6,
+          "model_requests": [
+            {
+              "tool_results": 0,
+              "start_s": -2.486,
+              "end_s": -2.333,
+              "aborted": false
+            }
+          ],
+          "progress": [
+            {
+              "tool": "long_step_async",
+              "phase": "start",
+              "t_s": -2.333
+            }
+          ],
+          "model_requests_after_T0": 0,
+          "later_request_start_s": [],
+          "model_requests_after_T0_plus_limit": 0,
+          "tool_end_lines_after_T0": 0,
+          "tool_starts_after_T0": 0,
+          "tools_running_at_T0": 1,
+          "T0_after_tool_start_s": 2.333,
+          "tool_end_s": null,
+          "model_stream": "not applicable",
+          "tool": "stops",
+          "model_loop": "stops",
+          "T0_to_last_activity_s": -2.333,
+          "valid": true,
+          "problems": [],
+          "liveness": {
+            "label": "helikon/check4-live-T-async-0c15e34c42bda1bb",
+            "last_event": "RUN_FINISHED",
+            "tool_end_line": true,
+            "exception": null,
+            "passed": true
+          }
+        }
+      ]
+    }
+  }
+}

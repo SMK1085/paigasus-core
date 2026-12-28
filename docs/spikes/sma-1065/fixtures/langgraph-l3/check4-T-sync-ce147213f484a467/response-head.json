@@ -1,0 +1,10 @@
+{
+  "status": 200,
+  "headers": {
+    "date": "<redacted>",
+    "server": "uvicorn",
+    "content-type": "text/event-stream; charset=utf-8",
+    "transfer-encoding": "chunked"
+  },
+  "t_ms": 8.414
+}

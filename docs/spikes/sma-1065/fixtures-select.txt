@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: Apache-2.0
+# The records that `scrub.py collect` copies into `fixtures/`. One pattern for each line,
+# matched against `<agent>/<label>`. All verdict files are always copied, and they hold the
+# exact frames and bodies. A record that no pattern selects is listed in `manifest.json` with
+# its size and one hash, and is not copied.
+# Reason: the full evidence of one run is about 80 MB. The limit of the spec is 2 MB.
+# The exact labels below are those of the capture run of 2026-12-28. For a new run, use
+# patterns, or use `--select ''` with `--out` to a directory outside the repository.
+
+# One record for each check and agent family
+helikon/addition2-P1b-hash-B-0d4ee197bbe529a1
+helikon/addition3-s1-b-hash-B-6745aa56572aa664
+helikon/c1-plain-fa3d416e4cfc5e6a
+helikon/check2-k3b-plain-B-7fa74ca2b1eb261b
+helikon/check3-step1-start-7807188ad260913c
+helikon/check4-T-async-15f635d6e7c05bd7
+helikon/check5-11695c818fd12136
+helikon/rec-model-error-0d081a038fd16950
+helikon/sig-approval-32b293e2d43847b0
+langgraph-l1/addition2-P1b-hash-B-aa61c88afda8f4ab
+langgraph-l1/addition4-main-start-572259408a884a4e
+langgraph-l1/check2-k2s3-plain-B-d611d6a6b35010f7
+langgraph-l1/check3-no-resume-new-message-9e8f749e92b98764
+langgraph-l1/check5-b83b0b1432105dc1
+langgraph-l2/addition3-s1-b-hash-B-7bcf239809b32506
+langgraph-l2/addition5-i1-cancelled-2-73cbf2e3373be1bd
+langgraph-l3/c1-plain-790413c1c3b92b2c
+langgraph-l3/check4-T-sync-ce147213f484a467
+langgraph-l3/rec-model-error-3092f955678094f2
+langgraph-l3/sig-approval-254b1fea9e6dd057
+strands-s1/addition3-s1-b-hash-B-a1dbaeac19d70578
+strands-s1/addition4-wrong-id-resume-018b7a7b7f7796f0
+strands-s1/c1-plain-0a3f0b2b638e2b7d
+strands-s1/check3-no-resume-new-message-0c9de43ee5c39e53
+strands-s1/check5-cc57bff522aea62e
+strands-s1/rec-model-error-75485f7349ef7b34
+strands-s1/sig-approval-6fca0516329926e7
+strands-s2/addition2-P1b-hash-B-85280f91affbc704
+strands-s2/addition5-i3-0-2-6c6e5528e8572a8e
+strands-s2/check2-k2s3-plain-B-e6f3756cb2d9cca5
+strands-s2/check4-T-async-6864c1704599d939
+stub-close/check5-90cf8955eda18577
+# The records that prove the main results
+strands-s2/addition4-main-messages-is-an-empty-list-*
+langgraph-l1/addition4-main-messages-is-an-empty-list-*
+langgraph-l2/addition4-wrong-id-resume-*
+langgraph-l2/addition5-i5-approve-approve-at-the-same-time-0-*
+langgraph-l2/addition5-i1-edit-to-other-tool-2-*
+langgraph-l2/addition5-i3-0-2-*
+langgraph-l2/addition5-i5-old-approval-for-a-new-interrupt-4-*
+strands-s1/addition5-fc-a-new-*
+strands-s1/addition5-fc-b-0-*
+strands-s1/check3-approve-resume-*
+langgraph-l2/check3-approve-resume-*
+strands-s1/check4-T-sync-*
+langgraph-l3/check4-T-async-*
+langgraph-l3/check4-M-*

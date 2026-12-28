@@ -1,0 +1,31 @@
+{
+  "headers": {
+    "host": "127.0.0.1:18101",
+    "accept-encoding": "gzip, deflate",
+    "connection": "keep-alive",
+    "user-agent": "python-httpx/0.29.0",
+    "content-type": "application/json",
+    "accept": "text/event-stream",
+    "x-spike-caller": "A",
+    "content-length": "321"
+  },
+  "body": {
+    "threadId": "thr-293f38f80cd8df9e",
+    "runId": "run-5acb6de34d08b7b3",
+    "messages": [],
+    "tools": [],
+    "context": [],
+    "state": {},
+    "forwardedProps": {},
+    "resume": [
+      {
+        "interruptId": "v1:before_tool_call:toolu_e0d730cbcc68e69c21590958:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+        "status": "resolved",
+        "payload": {
+          "approved": true
+        }
+      }
+    ]
+  },
+  "body_text": "{\"threadId\": \"thr-293f38f80cd8df9e\", \"runId\": \"run-5acb6de34d08b7b3\", \"messages\": [], \"tools\": [], \"context\": [], \"state\": {}, \"forwardedProps\": {}, \"resume\": [{\"interruptId\": \"v1:before_tool_call:toolu_e0d730cbcc68e69c21590958:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e\", \"status\": \"resolved\", \"payload\": {\"approved\": true}}]}"
+}

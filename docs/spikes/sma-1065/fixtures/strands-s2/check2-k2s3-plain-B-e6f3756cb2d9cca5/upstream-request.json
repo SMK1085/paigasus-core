@@ -1,0 +1,20 @@
+{
+  "headers": {
+    "host": "127.0.0.1:18121",
+    "content-type": "application/json",
+    "accept": "text/event-stream",
+    "content-length": "205"
+  },
+  "body": {
+    "runId": "run-f32fcdd9c951aeba",
+    "messages": [
+      {
+        "id": "msg-e4a354c3824e9076",
+        "role": "user",
+        "content": "[run:82ffa391e7dbe02f][scenario:text-tool] B without resume"
+      }
+    ],
+    "threadId": "thr-3b8449c554a54ad1"
+  },
+  "body_text": "{\"runId\": \"run-f32fcdd9c951aeba\", \"messages\": [{\"id\": \"msg-e4a354c3824e9076\", \"role\": \"user\", \"content\": \"[run:82ffa391e7dbe02f][scenario:text-tool] B without resume\"}], \"threadId\": \"thr-3b8449c554a54ad1\"}"
+}

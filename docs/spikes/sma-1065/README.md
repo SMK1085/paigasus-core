@@ -23,6 +23,9 @@ The results are in
 | `harness/stubs.py` | Stub agents |
 | `harness/client.py` | Client of the proxy, and readers of the records |
 | `harness/checks/` | Check scripts |
+| `harness/scrub.py` | Makes the fixtures from the records, and scans them for secrets and local paths |
+| `fixtures-select.txt` | The records that go into `fixtures/` |
+| `fixtures/` | Verdict files, selected records and `manifest.json` of the run of 2026-12-28 |
 | `agents/` | Helikon, Strands and LangGraph agents |
 | `pins-*.txt` | Pinned Python packages with hashes |
 
@@ -48,6 +51,10 @@ You can also run the steps one at a time:
 | `check <name>...` | Runs check scripts |
 | `collect` | Collects the evidence |
 | `down` | Stops the recorded processes |
+
+`collect` and `all` replace `fixtures/`. The labels in `fixtures-select.txt` are those of the
+capture run. For a new run, give `scrub.py collect` the option `--out` with a directory
+outside the repository.
 
 Set `SPIKE_CARGO_TARGET` to use a different Cargo target directory.
 Set `SPIKE_PORT_OFFSET` to add a number to each port. Two stacks can then run at the same time.

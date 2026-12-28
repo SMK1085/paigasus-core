@@ -1,0 +1,11 @@
+{
+  "check": "addition4_late_resume",
+  "agent": "helikon",
+  "result": "not possible",
+  "source": "read in code",
+  "reason": "Helikon has no interrupt and no stored state for a thread id. Check 3 has the measured denial.",
+  "evidence": [],
+  "details": {
+    "see": "check3_interrupt/helikon"
+  }
+}

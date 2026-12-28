@@ -1,0 +1,38 @@
+data: {"runId":"run-d9c332b0770d737c","threadId":"thr-eaa71bada07a39de","type":"RUN_STARTED"}
+
+data: {"stepName":"turn","type":"STEP_STARTED"}
+
+data: {"messageId":"msg-0","role":"assistant","type":"TEXT_MESSAGE_START"}
+
+data: {"delta":"Check","messageId":"msg-0","type":"TEXT_MESSAGE_CONTENT"}
+
+data: {"delta":"ing.","messageId":"msg-0","type":"TEXT_MESSAGE_CONTENT"}
+
+data: {"messageId":"msg-0","type":"TEXT_MESSAGE_END"}
+
+data: {"parentMessageId":"msg-0","toolCallId":"toolu_648c4d206f341640e079ead0","toolCallName":"lookup","type":"TOOL_CALL_START"}
+
+data: {"delta":"{\"run\": \"fa3d416e4cf","toolCallId":"toolu_648c4d206f341640e079ead0","type":"TOOL_CALL_ARGS"}
+
+data: {"delta":"c5e6a\", \"q\": \"spike\"}","toolCallId":"toolu_648c4d206f341640e079ead0","type":"TOOL_CALL_ARGS"}
+
+data: {"toolCallId":"toolu_648c4d206f341640e079ead0","type":"TOOL_CALL_END"}
+
+data: {"content":"{\"ok\":true}","toolCallId":"toolu_648c4d206f341640e079ead0","type":"TOOL_CALL_RESULT"}
+
+data: {"stepName":"turn","type":"STEP_FINISHED"}
+
+data: {"stepName":"turn","type":"STEP_STARTED"}
+
+data: {"messageId":"msg-1","role":"assistant","type":"TEXT_MESSAGE_START"}
+
+data: {"delta":"Do","messageId":"msg-1","type":"TEXT_MESSAGE_CONTENT"}
+
+data: {"delta":"ne.","messageId":"msg-1","type":"TEXT_MESSAGE_CONTENT"}
+
+data: {"messageId":"msg-1","type":"TEXT_MESSAGE_END"}
+
+data: {"stepName":"turn","type":"STEP_FINISHED"}
+
+data: {"runId":"run-d9c332b0770d737c","threadId":"thr-eaa71bada07a39de","type":"RUN_FINISHED"}
+

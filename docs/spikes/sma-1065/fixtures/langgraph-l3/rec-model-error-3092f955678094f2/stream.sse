@@ -1,0 +1,6 @@
+data: {"type":"RUN_STARTED","threadId":"thr-7523c2735fa99380","runId":"run-bd97b876282c46fe","protocolVersion":"1.0"}
+
+data: {"type":"STEP_STARTED","stepName":"model"}
+
+data: {"type":"RUN_ERROR","message":"500 Planned error of the scenario model-error. (path: /langgraph-l3/v1/messages, type: api_error)"}
+

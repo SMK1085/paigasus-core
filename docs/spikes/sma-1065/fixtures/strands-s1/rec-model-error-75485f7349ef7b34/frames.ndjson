@@ -1,0 +1,4 @@
+{"t_ms": 4.231, "kind": "event", "text": "data: {\"type\":\"RUN_STARTED\",\"threadId\":\"thr-ca3405815289fc85\",\"runId\":\"run-a3aa9d19b0ee813e\",\"protocolVersion\":\"1.0\"}"}
+{"t_ms": 4.382, "kind": "event", "text": "data: {\"type\":\"STATE_SNAPSHOT\",\"snapshot\":{}}"}
+{"t_ms": 4.52, "kind": "event", "text": "data: {\"type\":\"MESSAGES_SNAPSHOT\",\"messages\":[{\"id\":\"msg-754302adc16d8d22\",\"role\":\"user\",\"content\":\"[run:75485f7349ef7b34][scenario:model-error] Please do it.\"}]}"}
+{"t_ms": 1223.48, "kind": "event", "text": "data: {\"type\":\"RUN_ERROR\",\"message\":\"500 Planned error of the scenario model-error. (path: /strands-s1/v1/messages, type: api_error)\",\"code\":\"STRANDS_FORCE_STOP\"}"}

@@ -551,8 +551,8 @@ and must not have an idle limit on the agent side that is shorter than the longe
    so a keep-alive was not necessary on this path. Helikon sends a comment each 15 s, so the
    spike cannot say if Helikon needs it. The path had no idle limit. See section 8.
 5. **Fixtures in the repository, with versions and capture date.** `fixtures/manifest.json`
-   has them. The fixtures are a selected set, because one run gives about 80 MB (section 10,
-   item 12).
+   has them. The fixtures are all verdict files and a selected set of 59 records, because
+   one run gives about 94 MB (section 10, item 12).
 6. **Updates of SMA-1038, SMA-1040 and SMA-1043.** This spike did not edit them, by
    instruction. Section 11 has the proposed text.
 7. **No proxy code in a product crate.** All code is in `docs/spikes/sma-1065/`.
@@ -579,9 +579,14 @@ and must not have an idle limit on the agent side that is shorter than the longe
    model key.
 10. **AG-UI 1.0 permits `RUN_ERROR` as the first event.** The spec rule was more strict.
 11. **Helikon reasoning events** are `THINKING_TEXT_MESSAGE_*`, not `REASONING_*`.
-12. **The fixtures are larger than the limit of the spec** (2 MB). One run gives about 80 MB.
-    The repository holds all verdicts and a selected set of records. `manifest.json` lists
-    each record that is not copied, with a hash.
+12. **The fixtures are larger than the limit of the spec** (2 MB). One run gives 1599
+    records and about 94 MB (80 MB after the scrub). The repository holds all verdict files
+    (1.4 MB), 59 selected records (1.4 MB) and `manifest.json`: 3.1 MB in total. The selection
+    is in `docs/spikes/sma-1065/fixtures-select.txt`. `manifest.json` lists each record that
+    is not copied, with its size and a hash. `stream.sse` is copied only for check 1, the
+    error records and check 5, because `frames.ndjson` holds the same data. The scrub
+    replaced header values that are not on the allow list, `Authorization` values and local
+    paths with markers.
 
 ## 11. Proposed text for other issues
 
