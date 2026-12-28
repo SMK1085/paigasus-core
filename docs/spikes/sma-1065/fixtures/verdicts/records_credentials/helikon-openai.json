@@ -1,0 +1,15 @@
+{
+  "check": "records_credentials",
+  "agent": "helikon-openai",
+  "result": "isolated",
+  "source": "measured",
+  "reason": "No frame of 22 records (162 frames) holds the model key.",
+  "evidence": [],
+  "details": {
+    "control_passed": true,
+    "records_read": 22,
+    "frames_read": 162,
+    "records_with_the_key": [],
+    "limit": "The search finds only the mock key as plain text. The key is the same for each agent. The records are those of the checks that ran before this one."
+  }
+}

@@ -3,7 +3,7 @@
 # matched against `<agent>/<label>`. All verdict files are always copied, and they hold the
 # exact frames and bodies. A record that no pattern selects is listed in `manifest.json` with
 # its size and one hash, and is not copied.
-# Reason: the full evidence of one run is about 80 MB. The limit of the spec is 2 MB.
+# Reason: the full evidence of one run is about 94 MB. The limit of the spec is 2 MB.
 # The exact labels below are those of the capture run of 2026-12-28. For a new run, use
 # patterns, or use `--select ''` with `--out` to a directory outside the repository.
 
@@ -55,3 +55,4 @@ langgraph-l2/check3-approve-resume-*
 strands-s1/check4-T-sync-*
 langgraph-l3/check4-T-async-*
 langgraph-l3/check4-M-*
+# The frames that hold the model key are large. The verdict `records_credentials` has their paths.

@@ -27,6 +27,6 @@ tool result, and the run ends with `RUN_FINISHED`. The tool does not start.
 
 ## Other measured facts
 
-- A model transport error gives `RUN_ERROR` with code `AGENT_ERROR`. The message holds the full
-  model URL.
+- A model error gives `RUN_ERROR` with code `AGENT_ERROR`. In the capture run the message was
+  `model provider unavailable`, with no URL.
 - `messageId` is `msg-<n>`. The count starts at 0 in each stream.

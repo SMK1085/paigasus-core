@@ -95,7 +95,7 @@ CREDENTIAL_PATTERNS = [
     (
         "authorization-header",
         re.compile(
-            LETTER + r"((?:proxy-)?authorization|x-api-key|api-key)(" + _HEADER_END + r")"
+            LETTER + r"((?:proxy-)?authorization|x-api-key|api[-_]?key)(" + _HEADER_END + r")"
             + _NOT_A_VALUE
             + r"((?:(?:Bearer|Basic|Token)\s+(?!<redacted>))?[^\"'\\<>{}\[\],;\s]+)",
             re.I,
@@ -131,7 +131,7 @@ NEEDS: dict[re.Pattern, tuple[str, ...]] = {
     **{p: ("sk-", "ls-", "rk-", "pk-", "lsv2_", "gh", "github_pat_", "akia", "aiza", "xox", "eyj")
        for name, p in KEY_PATTERNS if name == "api-key"},
     **{p: ("private key",) for name, p in KEY_PATTERNS if name == "private-key"},
-    **{p: ("authorization", "api-key") for name, p in CREDENTIAL_PATTERNS if name == "authorization-header"},
+    **{p: ("authorization", "api-key", "api_key", "apikey") for name, p in CREDENTIAL_PATTERNS if name == "authorization-header"},
     **{p: ("cookie",) for name, p in CREDENTIAL_PATTERNS if name == "cookie-header"},
     **{p: ("bearer",) for name, p in CREDENTIAL_PATTERNS if name == "bearer-value"},
 }
@@ -429,14 +429,22 @@ def size_table(entries: list[dict]) -> dict:
     }
 
 
+def is_our_manifest(path: Path) -> bool:
+    """True for a manifest that this script wrote."""
+    try:
+        return "dropped_columns" in json.loads(path.read_text())
+    except (OSError, ValueError):
+        return False
+
+
 def clear_output(out: Path) -> None:
     """Removes the content of an earlier collect. It refuses an other directory."""
     if not out.exists():
         out.mkdir(parents=True)
         return
     children = list(out.iterdir())
-    if children and not (out / "manifest.json").is_file():
-        raise SystemExit(f"collect: {out} is not empty and has no manifest.json. Nothing was deleted.")
+    if children and not is_our_manifest(out / "manifest.json"):
+        raise SystemExit(f"collect: {out} is not empty and has no manifest of this script. Nothing was deleted.")
     for child in children:
         if child.is_dir() and not child.is_symlink():
             shutil.rmtree(child)
@@ -820,6 +828,7 @@ def planted() -> list[tuple[str, str]]:
         ("private-key", "-----BEGIN " + "PRIVATE KEY-----"),
         ("authorization-header", "authorization: " + "Bearer " + token),
         ("authorization-header", "'x-api-key': '" + token + "'"),
+        ("authorization-header", '"api_key": "' + token + '"'),
         ("authorization-header", '"Authorization": "' + "Bearer " + MOCK_KEYS[0] + '"'),
         ("cookie-header", "set-cookie: session=" + token),
         ("bearer-value", "Bearer " + token),

@@ -4,15 +4,16 @@
 - **Issue:** SMA-1065. The results are input for SMA-1038, SMA-1040 and SMA-1043.
 - **Spec:** [the spike design](2026-12-28-sma-1065-ag-ui-proxy-spike-design.md)
 - **Code:** `docs/spikes/sma-1065/`. It is throwaway code.
-- **Evidence:** `docs/spikes/sma-1065/fixtures/`. Each cell below names a verdict file
-  `fixtures/verdicts/<check>/<agent>.json`. A verdict holds the exact frames and bodies, and
-  the labels of the records that prove it.
+- **Evidence:** `docs/spikes/sma-1065/fixtures/`. The list under the table in section 2 names
+  the verdict files, `fixtures/verdicts/<check>/<agent>.json`. A verdict holds the frames and
+  bodies, and the labels of the records that prove it. Most named records are not in the
+  repository. `manifest.json` gives their size and hash.
 
 ## 1. What ran
 
 Real agents ran behind a recording AG-UI proxy. A mock model server answered for the model.
-No process had a vendor key, and no process made a call to the outside (the deny listener
-recorded 0 calls). All eleven check scripts ended with exit status 0 in one clean run.
+No process had a vendor key. The deny listener recorded 0 calls. It sees only clients that
+obey the proxy variables. All eleven check scripts ended with exit status 0 in one clean run.
 
 | Agent | Framework and versions | State |
 | -- | -- | -- |
@@ -44,17 +45,17 @@ All cells are measured, unless the cell says "read in code".
 | 2. Same `threadId`, plain: history | not possible | not possible | exposed | exposed | not run |
 | 2. Same `threadId`, plain: interrupt | not possible (read in code) | exposed | exposed | exposed | not run |
 | 2. Same `threadId`, plain: parallel run | isolated | exposed | exposed | exposed | not run |
-| 2. Same `threadId`, hash mode (all three) | isolated or not possible | isolated | isolated | isolated | not run |
+| 2. Same `threadId`, hash mode (all three) | isolated (kind 3); kinds 1 and 2 not possible | isolated (kinds 2 and 3); kind 1 not possible | isolated | isolated | not run |
 | Addition 1. UUID version 8 | accepted with no change | accepted with no change | accepted with no change | accepted with no change | not run |
 | Addition 2. Other selectors P1 to P7 | not possible | isolated | isolated | isolated | isolated |
 | Addition 2. `thread_id` with no `threadId` (P1b) | not possible | exposed | exposed (read and write) | exposed (read and write) | exposed (read and write) |
 | Addition 3. `runId` selects state | not possible | not possible | isolated | isolated | isolated |
 | 3. Approval interrupt and resume | not possible | pass | pass | pass | pass |
 | Addition 4. Late resume after a restart (P17) | not possible (read in code) | fail (the control) | pass | pass | pass |
-| Addition 5. Resume in `forwardedProps` (P15) | not possible | isolated | isolated | exposed | exposed |
-| Addition 5. Resume form, changed call (P16) | not possible | isolated while an interrupt is open | isolated | exposed | exposed |
-| Addition 5. Ids, second answer, open interrupt (P18) | not possible | exposed | exposed | exposed | exposed |
-| Addition 5. Two calls in one run | not possible | isolated | isolated | isolated | isolated |
+| Addition 5. Resume in `forwardedProps` (P15) | not possible (no interrupt, see check 3) | isolated | isolated | exposed | exposed |
+| Addition 5. Resume form, changed call (P16) | not possible (no interrupt, see check 3) | isolated while an interrupt is open | isolated | exposed | exposed |
+| Addition 5. Ids, second answer, open interrupt (P18) | not possible (no interrupt, see check 3) | exposed | exposed | exposed | exposed |
+| Addition 5. Two calls in one run | not possible (no interrupt, see check 3) | isolated | isolated | isolated | isolated |
 | Addition 5. Forged tool call in `messages` | not run | exposed | isolated | isolated | isolated |
 | 4. Client closes the connection | stops | continues | continues | continues | continues |
 | 5. No event for 310 s | pass | pass | not run | pass | not run |
@@ -62,7 +63,7 @@ All cells are measured, unless the cell says "read in code".
 Verdict files: `check1_order`, `check2_threads`, `addition1_uuid`, `addition2_selectors`,
 `addition3_runid`, `check3_interrupt`, `addition4_late_resume`, `addition5-P15`,
 `addition5-P16`, `addition5-P18`, `addition5-item7`, `addition5-forged-call`, `check4`,
-`check5`, `records`, `signals`.
+`check5`, `records`, `records_credentials`, `signals`.
 
 One line for each variant that is not in the table:
 
@@ -151,12 +152,22 @@ decide what it does with the other places.
 
 ### The model credential in `RAW` frames
 
-Scenario `model-error` on `langgraph-l1` and `langgraph-l2`: 3 of 9 frames held the mock key.
-The `RAW` frame carries the error object of the model client. It holds the request headers
-(`Authorization`, `x-stainless-*`) and `_client.api_key`. `langgraph-l3` (no raw events),
-`langgraph-openai`, Strands and Helikon did not show the key. The same frames held a local
-path of the Python installation. The gateway must not pass `RAW` frames or `rawEvent` to a
-client with no filter.
+The check `records_credentials` searched each frame of each record for the mock model key.
+
+- **`langgraph-l1`, `langgraph-l2`:** exposed. In the scenario `model-error`, frames 6, 7 and 8
+  of 9 are `RAW` frames that hold the key (2 records for each agent: `rec-model-error` and
+  `sig-model-error`). The frame carries the error object of the model client. The key is at
+  `event.data.error.response.stream._client.api_key` and in the request headers, for example
+  `event.data.error.request.headers._list[14][2]`.
+- **All other agents:** isolated. No frame of their records holds the key. This includes
+  `langgraph-l3` (no raw events) and `langgraph-openai`.
+- The scrub found a local path of the Python installation in the same frames, and replaced
+  it.
+- The records with these frames are not in the repository, because they are large. The
+  verdict files `fixtures/verdicts/records_credentials/` hold the frame numbers and the
+  paths. `manifest.json` lists the records with size and hash.
+
+The gateway must not pass `RAW` frames or `rawEvent` to a client with no filter.
 
 ### Errors
 
@@ -198,7 +209,7 @@ Caller A and caller B use the same `threadId`.
 | 1. History and state, plain | not possible (no history) | not possible (no history) | exposed | exposed |
 | 2. Interrupt, plain | not possible | exposed | exposed | exposed |
 | 3. Parallel run, plain | isolated | exposed (`THREAD_BUSY` with the id) | exposed (`THREAD_BUSY`) | exposed (B reads the history of A; no busy lock) |
-| 1 to 3, hash mode | isolated (kind 3) | isolated | isolated | isolated |
+| 1 to 3, hash mode | isolated (kind 3) | isolated (kinds 2 and 3) | isolated | isolated |
 
 - **Kind 1, Strands S2:** the canary of A shows in the model request of B. A later model
   request of A holds the text of B.
@@ -223,7 +234,8 @@ that is not a UUID is accepted too. No agent checks the form of the id.
 ### Addition 2: other selectors
 
 B put a value of A (the UUID of A, the plain id, the `runId`, the interrupt id) into one more
-field. Each probe value reached the agent (the upstream request shows it).
+field. A reviewer checked in the upstream requests that each probe value reached the agent.
+Most of these records are not in the repository.
 
 | Probe | Result |
 | -- | -- |
@@ -281,6 +293,8 @@ The control `open-effect` (a tool with no approval rule) passed on all agents.
 ```
 
 ### The interrupt frames
+
+The frames are shortened: `usage` is left out, and `rawEvent` on LangGraph L1.
 
 Strands S1 and S2:
 
@@ -398,7 +412,8 @@ effects file. The mock sends `target: "original"`.
 - `status:"cancelled"`, an unknown body, an unknown decision type, `{"decisions":[]}` and a
   map with a key that is not an id give `RUN_ERROR` and 0 effects. **After each of them, each
   tested approval on that interrupt failed with the same error.** LangGraph stores the bad
-  answer for the task and reads it first at each later try. A run with an edited user message
+  answer for the task and reads it first at each later try. A resume with no payload is an
+  error too, but it does not block the interrupt. A run with an edited user message
   makes a new call and a new interrupt, and that one can be approved.
 - A proxy can read the decision only with an allow list: one entry, `payload.decisions` is a
   list that is not empty, one object for each `action_request`, each with the type `approve`
@@ -499,16 +514,17 @@ result.
 
 ### Check 4: the client closes the connection
 
-The proxy closed its connection to the agent 0.2 to 4.2 ms after the client closed. T0 is that
+The proxy closed its connection to the agent some milliseconds after the client closed (0.2
+to 2.0 ms in the copied records). T0 is that
 time. Three runs for each variant, on three threads at the same time.
 
 | Agent | Model stream at T0 | Sync tool at T0 | Async tool at T0 | New model request after T0 |
 | -- | -- | -- | -- | -- |
 | Helikon | stops (the mock sees the abort) | no sync tool | stops, no `end` line | none |
 | Strands S1, S2 | stops | **continues**, `end` about 17.7 s after T0 | stops | none |
-| LangGraph L1, L2, L3 | **continues**, the answer ends about 1 s after T0 | **continues**, about 17.8 s | **continues**, about 17.7 s | none |
+| LangGraph L1, L2, L3 | **continues**, the answer ends about 1 s after T0 | **continues**, about 17.7 s | **continues**, about 17.7 s | none |
 
-- The tools take 20 s. T0 was 2.1 to 2.3 s after the tool start.
+- The tools take 20 s. T0 was about 2.3 s after the tool start.
 - A short run after each closed run ended with `RUN_FINISHED`. So "stops" does not come from
   a process that died.
 - **Limits:** the Anthropic model format only. One ASGI server (`uvicorn` 0.58.0, which
@@ -521,7 +537,7 @@ method for the Python agents, and no agent offers one in AG-UI 1.0.
 
 | Agent | Longest gap with no event | Longest gap with no byte | Comment lines | End |
 | -- | -- | -- | -- | -- |
-| Helikon | 310.003 s | 15.003 s | 20, period 15.0 s | `RUN_FINISHED` |
+| Helikon | 310.003 s | 15.004 s | 20, period 15.0 s | `RUN_FINISHED` |
 | Strands S1 | 310.004 s | 310.004 s | 0 | `RUN_FINISHED` |
 | LangGraph L1 | 310.003 s | 310.003 s | 0 | `RUN_FINISHED` |
 
@@ -557,30 +573,29 @@ and must not have an idle limit on the agent side that is shorter than the longe
    instruction. Section 11 has the proposed text.
 7. **No proxy code in a product crate.** All code is in `docs/spikes/sma-1065/`.
 
-## 10. Results that contradict the spec or the assumptions of SMA-1038
+## 10. Results that are new, or that differ from the spec or from the assumptions of SMA-1038
 
 1. **The hash of `threadId` is not the only selector** (assumption of decision 10).
    `thread_id` with no `threadId` goes around it.
-2. **The spec expected that an interrupt id binds an approval.** LangGraph ignores the id of
-   a single resume entry.
-3. **The spec named `resume` as the approval channel.** LangGraph also takes
-   `forwardedProps.command.resume`, in six forms.
-4. **The spec expected that `status:"cancelled"` is a denial.** That is true for Strands. In
-   LangGraph it is an error that blocks each later approval of that interrupt.
-5. **The spec expected "edit" as a possible decision only.** It can run a different tool.
-   LangChain also has a fourth decision, `respond`.
-6. **The spec expected that the history of the client is data only.** `strands-s1` runs a
-   tool call from it.
-7. **The spec expected that a closed connection stops an async tool.** LangGraph continues
-   the tool, and reads the model answer to its end.
-8. **The spec said that the Helikon `RUN_ERROR` text holds the full model URL** (read in code).
-   The measured text of `model-error` is "model provider unavailable", with no URL.
-9. **The spec did not expect a credential in a frame.** LangGraph `RAW` frames can hold the
-   model key.
+2. **Confirmed by measurement:** LangGraph ignores the interrupt id of a single resume entry.
+   The spec had this from the code. New: an old approval then runs a new call, and two
+   approvals at the same time run the tool two times.
+3. **LangGraph also takes an approval through `forwardedProps`,** in six forms. The spec named
+   one form.
+4. **New:** `status:"cancelled"` is a denial on Strands. On LangGraph it is an error that
+   blocks each later tested approval of that interrupt.
+5. **New:** a LangGraph `edit` decision can run a different tool. LangChain also has a fourth
+   decision, `respond`.
+6. **New:** `strands-s1` runs a tool call from the history of the client.
+7. **The spec left the LangGraph stop open.** Measured: LangGraph continues the async tool and
+   reads the model answer to its end.
+8. **An early note said that the Helikon `RUN_ERROR` text holds the model URL.** The capture
+   run does not show this. The text is "model provider unavailable".
+9. **New:** LangGraph `RAW` frames can hold the model key.
 10. **AG-UI 1.0 permits `RUN_ERROR` as the first event.** The spec rule was more strict.
-11. **Helikon reasoning events** are `THINKING_TEXT_MESSAGE_*`, not `REASONING_*`.
+11. **Confirmed:** Helikon reasoning events are `THINKING_TEXT_MESSAGE_*`, not `REASONING_*`.
 12. **The fixtures are larger than the limit of the spec** (2 MB). One run gives 1599
-    records and about 94 MB (80 MB after the scrub). The repository holds all verdict files
+    records and about 94 MB after the scrub. The repository holds all verdict files
     (1.4 MB), 59 selected records (1.4 MB) and `manifest.json`: 3.1 MB in total. The selection
     is in `docs/spikes/sma-1065/fixtures-select.txt`. `manifest.json` lists each record that
     is not copied, with its size and a hash. `stream.sse` is copied only for check 1, the
@@ -618,7 +633,7 @@ These texts are proposals. This spike did not edit the issues.
   all other values are a denial or an error with no effect. LangGraph: the gateway accepts
   only `approve` and `reject`, makes the resume body itself, and refuses `edit`, `respond`,
   `cancelled` and each unknown body. Reason: `edit` can run a different tool, and a bad body
-  blocks the interrupt. A changed call in `messages` or `state` does not change the tool
+  blocks the interrupt (a resume with no payload is the one tested exception). A changed call in `messages` or `state` does not change the tool
   arguments while an interrupt is open. The gateway refuses client `messages` that end with
   an assistant tool call with no result. Reason: Strands with no session manager runs it.
 - **P17, measured.** A resume after a restart of the agent works on Strands with a session
@@ -693,3 +708,7 @@ These texts are proposals. This spike did not edit the issues.
 See `docs/spikes/sma-1065/README.md`. `python3 harness/run.py all` with a new `SPIKE_HOME`
 makes the environments, starts 13 processes on `127.0.0.1`, runs the checks (about 17
 minutes) and collects the fixtures.
+
+**`all` replaces `fixtures/`, and removes most of the committed records,** because the
+selection names the labels of the capture run. To keep them, run `setup`, `up` and `check`.
+Then run `scrub.py collect --out <a directory outside the repository>`, and then `down`.

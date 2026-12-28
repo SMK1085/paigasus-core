@@ -483,12 +483,12 @@
 ["langgraph-l1","probe-spike-absent-ae2248bad0186e04",475,"0c6681177346cf895f36cdb424b42eb2f07bcbd1b43e7640f3756d7dde60ab61",["ae2248bad0186e04"],"not selected"],
 ["langgraph-l1","probe-well-known-agent-card-json",473,"7a682b06529664cb5cef14d38637d6ac85ee3c837a8a486d8aba330da35d3a3c",[],"not selected"],
 ["langgraph-l1","rec-control-b8212f064716cfc6",166734,"5f3789e4e0184abfa738f065c7accc94d0fdc97e1c8a287c1d3be9eb474622b9",["b8212f064716cfc6"],"not selected"],
-["langgraph-l1","rec-model-error-93b9f784ab1b911d",655568,"cbca776c3cb3d7c4c79c00277338c85d4c92224c6a15baf7cc34d49b296867f1",["93b9f784ab1b911d"],"not selected"],
+["langgraph-l1","rec-model-error-93b9f784ab1b911d",655520,"08055ae8377462d1320d7ba27b1ca91cddaba2be4298abb5869e7b7a13c5fa10",["93b9f784ab1b911d"],"not selected"],
 ["langgraph-l1","rec-no-messages-140c2e1965922768",1838,"a7b44042df92d76cb68a793ee917bc0ff066937faabbd97938900699014e8656",["140c2e1965922768"],"not selected"],
 ["langgraph-l1","rec-not-json-6e892d5c26403e0b",1258,"c564f040621b5d6a790693cd5a08057a6ff57c923f3003b26da42bbf3e698099",["6e892d5c26403e0b"],"not selected"],
 ["langgraph-l1","rec-wrong-content-type-c5bb060689e67059",2514,"7b79620c305d534c16cb6da31939de7cc1b3a88010d39ba6ee6635ffd16d0401",["c5bb060689e67059"],"not selected"],
 ["langgraph-l1","sig-approval-c8fe5786eac199a7",69734,"c954f9e45416b95aab3ea6554abc60c9bbcc1cc050dda69d99f1d5d7e118f2f2",["c8fe5786eac199a7"],"not selected"],
-["langgraph-l1","sig-model-error-984883d3461dd4bf",681378,"4ce9abec0c4b7eafb9641b2f4b2fab9e7fe2311e183dc5e71c718a804cc9396e",["984883d3461dd4bf"],"not selected"],
+["langgraph-l1","sig-model-error-984883d3461dd4bf",681330,"f61f097e248a3ef829183781b987a2be5a2dea4baf291f4d177ea8b50937db70",["984883d3461dd4bf"],"not selected"],
 ["langgraph-l1","sig-reasoning-4d0b809542d4af6d",68020,"7af6cb831c47e5295f03b3b273646f87f7bab9a55763d86aa6042d53ddc7ccf1",["4d0b809542d4af6d"],"not selected"],
 ["langgraph-l1","sig-text-tool-5fb3b725b582fade",166729,"99058b733ce988d4b2e17d139244cf81aa2127e2e0d784562f435c5f6916d9d6",["5fb3b725b582fade"],"not selected"],
 ["langgraph-l1","sig-whoami-eabe6e172bd6401d",147408,"605e832db828ffc5c5052e26ee856fbec3bd49f33fe0f52cdfd1475cc1e66092",["eabe6e172bd6401d"],"not selected"],
@@ -823,12 +823,12 @@
 ["langgraph-l2","probe-spike-absent-c52623010193e748",475,"150d52b6c4c222c2a2a18bf1ecf65c283dfa0e39a7cf702c1aeeb18273fb9d52",["c52623010193e748"],"not selected"],
 ["langgraph-l2","probe-well-known-agent-card-json",472,"76f0dbb7ca65ba400e1e9bd516edab5086867b03539cbf10c5e783116a000e75",[],"not selected"],
 ["langgraph-l2","rec-control-f204bbde5325f2e8",165196,"2c12b276c1951ce2f0a1e763df9e773188d2fd6fedb1770cc48b4a9f4f9cc810",["f204bbde5325f2e8"],"not selected"],
-["langgraph-l2","rec-model-error-11943d21fcd5c352",687709,"3c931e8ec8c3776bf74ad08f780e1cd74a5143645bef2a9cafe5ede330df9cca",["11943d21fcd5c352"],"not selected"],
+["langgraph-l2","rec-model-error-11943d21fcd5c352",687661,"fbde2349e38ced2813b226f91ccb9eb38110e9514e0d957762a34ce0d283e502",["11943d21fcd5c352"],"not selected"],
 ["langgraph-l2","rec-no-messages-d98e3ba2e5165621",1839,"9949ebf254462e05890dbaef6bb508d966ade24c7633ddbf9ad6c4ec308f0633",["d98e3ba2e5165621"],"not selected"],
 ["langgraph-l2","rec-not-json-d9162dca287fe1d4",1258,"f334f9ef91e0e2c44e32fb21203a316ad9ad0733355039365196d3725657ee7c",["d9162dca287fe1d4"],"not selected"],
 ["langgraph-l2","rec-wrong-content-type-af1b4a3f99a2400e",2513,"a6d2f29ff5b973dc9f7b51d7fbe0b1276f47f2fe2bd07965afbd05865c2d2160",["af1b4a3f99a2400e"],"not selected"],
 ["langgraph-l2","sig-approval-34ebd6da757aee64",70088,"ea3410f31a8c0efaacbc742502fc978cb3adae6a4c99f2fd71fd8f9279b77f42",["34ebd6da757aee64"],"not selected"],
-["langgraph-l2","sig-model-error-bd85b2870cf05aa2",687774,"c0a798eacca325dba38ce85bb4d249cff30084489e369660f0e091923ee17625",["bd85b2870cf05aa2"],"not selected"],
+["langgraph-l2","sig-model-error-bd85b2870cf05aa2",687726,"5b7a8eec27989a47a9d149cdc0010ac24a3b9e8f2f0922f690fcd66d29be5c80",["bd85b2870cf05aa2"],"not selected"],
 ["langgraph-l2","sig-reasoning-4e9a5bf0c137eb6c",67274,"7b3b5b8dda2b5a50e54a512ad7e477d7aa2009e9db7f1b7346b649d700a601ea",["4e9a5bf0c137eb6c"],"not selected"],
 ["langgraph-l2","sig-text-tool-d2843011ee938c7d",165189,"6b9100f371197cde3b01a63604ecb80ea664aded0bef055f3ee9367876f84a68",["d2843011ee938c7d"],"not selected"],
 ["langgraph-l2","sig-whoami-45991a7ba9615cd6",145867,"9b2c109029d50ab1c54837a94828ad04011a67d435b316042cd0642df0150fd2",["45991a7ba9615cd6"],"not selected"],
@@ -1617,6 +1617,10 @@
 ],
 "replacements": [
  {
+  "count": 24,
+  "pattern": "authorization-header"
+ },
+ {
   "count": 120,
   "pattern": "bearer-value"
  },
@@ -1631,10 +1635,10 @@
 ],
 "selection": {
  "file": "fixtures-select.txt",
- "sha256": "a8677a33750155f816094b0b15dcd15d53311dfd487f6a2ac812d37c306bb24a"
+ "sha256": "49e7affd629ad2be3d1086f0ffa1d6fc9fd2f0a255454e697f6a54e8f013eb37"
 },
 "size": {
- "all_records_bytes": 94118863,
+ "all_records_bytes": 94133151,
  "by_agent": {
   "helikon": 88878,
   "langgraph-l1": 274212,
@@ -1672,8 +1676,8 @@
  "over_limit": true,
  "records_found": 1599,
  "records_written": 59,
- "verdict_file_bytes": 1383780,
- "written_bytes_without_manifest": 2749804
+ "verdict_file_bytes": 1398260,
+ "written_bytes_without_manifest": 2764284
 },
 "verdict_files": {
 "helikon-openai/signals.json":{"sha256":"c1cecc10a357a0a5b9ef9051cbf73aad8e74d33f754f1cf164c34cf4f20bd039","size":6616},
@@ -1761,6 +1765,17 @@
 "verdicts/records/strands-openai.json":{"sha256":"3ecfa11d9ea4deb53939bef8872e1286e1547226bcda88b045daef398138db3a","size":8768},
 "verdicts/records/strands-s1.json":{"sha256":"c669156d823ac2a06c36836a3ebdd2682ef1c041ccddfd6bd854480031f156e0","size":8834},
 "verdicts/records/strands-s2.json":{"sha256":"6ce445bbc11de7539a9631e60ee8056a3ab780c3c5f93190245d668edb3e7407","size":8834},
+"verdicts/records_credentials/helikon-openai.json":{"sha256":"a4f2ecfd32d7d7e7d5ba21c7e922da0b511aea18c94aee9897eac58f872c4c89","size":495},
+"verdicts/records_credentials/helikon.json":{"sha256":"b29bf099ee4386601638a36fbfef507722f4517ebae67e5c1bd8f48f40817536","size":490},
+"verdicts/records_credentials/langgraph-l1.json":{"sha256":"aa28db67e4d6cd71cdef60b6fdc36da53604180c1ef1aeaa2eae6b4af6ff0bf3","size":5023},
+"verdicts/records_credentials/langgraph-l2.json":{"sha256":"51e53714b362b6eb681619ac5d2569daad016cb8dc75e13dffd7f19e0b02db4a","size":5023},
+"verdicts/records_credentials/langgraph-l3.json":{"sha256":"450206d0a1807852bee78ece265a326d405489344a7cffb14d50d90c7d9de206","size":495},
+"verdicts/records_credentials/langgraph-openai.json":{"sha256":"90e00139f00c23f0e2e2215b1a49c0f8b3d3b8b53c118d3d336f3e8d8b923c51","size":497},
+"verdicts/records_credentials/strands-openai.json":{"sha256":"5a1138ec7e16afb9e01d97d16c49c35a147ae2cfe5506067d56fdbd152db7afa","size":495},
+"verdicts/records_credentials/strands-s1.json":{"sha256":"2862020ff91e91ee7e188e55fe960ffd725eff6f9b28ffc843a8439166370f04","size":495},
+"verdicts/records_credentials/strands-s2.json":{"sha256":"a8035cc385810361544e301a224ac92c565be0d479a1ecfd72938cb343a941f7","size":495},
+"verdicts/records_credentials/stub-close.json":{"sha256":"5e2898109a7f97bad159d8440d1f31a997ab510520bcf7365269411b8090271a","size":485},
+"verdicts/records_credentials/stub-comment.json":{"sha256":"2acddbe4a2b3f4ce6631810e25d538ad2b19284adc522e459d25dab46966d3bd","size":487},
 "verdicts/signals/helikon-openai.json":{"sha256":"c1cecc10a357a0a5b9ef9051cbf73aad8e74d33f754f1cf164c34cf4f20bd039","size":6616},
 "verdicts/signals/helikon.json":{"sha256":"075a4328743ab7c8b4f7e871e069ad955c7a1b3969cac56f0e2e76e5c6b1a586","size":7106},
 "verdicts/signals/langgraph-l1.json":{"sha256":"0bf55583c85c403071386032e86781a13580259182800ba9532c0198a31daf96","size":14929},

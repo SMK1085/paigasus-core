@@ -1,0 +1,15 @@
+{
+  "check": "records_credentials",
+  "agent": "strands-s1",
+  "result": "isolated",
+  "source": "measured",
+  "reason": "No frame of 322 records (4192 frames) holds the model key.",
+  "evidence": [],
+  "details": {
+    "control_passed": true,
+    "records_read": 322,
+    "frames_read": 4192,
+    "records_with_the_key": [],
+    "limit": "The search finds only the mock key as plain text. The key is the same for each agent. The records are those of the checks that ran before this one."
+  }
+}

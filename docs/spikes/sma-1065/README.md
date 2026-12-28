@@ -35,10 +35,18 @@ You need Python 3.11 or later, `uv` and `cargo`. Run the commands from this dire
 `SPIKE_HOME` is a scratch directory outside the repository. It holds the virtual
 environments, the logs and the records.
 
+**`all` and `collect` replace `fixtures/`, and remove most of the committed records,** because
+`fixtures-select.txt` names the labels of the capture run. To keep them, run `setup`, `up`
+and `check`. Then run `python3 harness/scrub.py collect --out <a directory outside the
+repository>`, and then `down`.
+
 ```bash
 export SPIKE_HOME="$(mktemp -d)"
 python3 harness/run.py all
 ```
+
+`scrub.py scan` uses the same patterns as the scrub, with a second list for paths. It is
+not a fully independent check.
 
 You can also run the steps one at a time:
 
@@ -51,10 +59,6 @@ You can also run the steps one at a time:
 | `check <name>...` | Runs check scripts |
 | `collect` | Collects the evidence |
 | `down` | Stops the recorded processes |
-
-`collect` and `all` replace `fixtures/`. The labels in `fixtures-select.txt` are those of the
-capture run. For a new run, give `scrub.py collect` the option `--out` with a directory
-outside the repository.
 
 Set `SPIKE_CARGO_TARGET` to use a different Cargo target directory.
 Set `SPIKE_PORT_OFFSET` to add a number to each port. Two stacks can then run at the same time.
