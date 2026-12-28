@@ -9,12 +9,15 @@
 //!   away does not cancel it. Each waiter waits at most `load_timeout`.
 //! - When a load fails, the old entry is served while it is younger than `max_stale`. After that time,
 //!   and for an org with no entry, the lookup gives [`AgentRegistryUnavailable`]. There is no open mode.
+//! - After a failed load, the lookups do not wait: they get the old entry at once. The cache loads that org
+//!   again after `failure_pause` at the earliest. So an outage does not give one call for each lookup.
 //! - The age of an entry starts before the call, not after it. So the time that the call took does not
 //!   make the limits longer.
 //! - The cache reads a monotonic clock only. A wall clock can step back, and an entry would then stay in
 //!   use for longer than `max_stale`.
 //!
-//! A log line holds a code and the org id. It never holds a URL or a credential.
+//! A log line holds the org id and the cause as a gRPC code or a fixed text. It never holds a URL, an address,
+//! a credential or a text of the agent host.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -59,6 +62,8 @@ pub struct AgentRouteSettings {
     /// How long one lookup waits for a load, and how long one load waits for the agent host. For one
     /// load, the agent host calls IAM two times and reads its database.
     pub load_timeout: Duration,
+    /// How long the cache waits after a failed load of an org before it loads that org again.
+    pub failure_pause: Duration,
 }
 
 impl Default for AgentRouteSettings {
@@ -68,6 +73,7 @@ impl Default for AgentRouteSettings {
             max_stale: Duration::from_secs(300),
             idle_evict: Duration::from_secs(3600),
             load_timeout: Duration::from_millis(3000),
+            failure_pause: Duration::from_secs(5),
         }
     }
 }
@@ -88,6 +94,8 @@ struct Inner {
     entries: Mutex<HashMap<Uuid, Entry>>,
     /// The running load of each org.
     loads: Mutex<HashMap<Uuid, Load>>,
+    /// The orgs whose last load failed, with the end of the pause.
+    failed: Mutex<HashMap<Uuid, Instant>>,
     /// It is never closed.
     permits: Semaphore,
     /// The agent host answered `UNIMPLEMENTED`, and the log says so. The next good answer clears it.
@@ -157,29 +165,37 @@ impl Inner {
                 );
                 Ok(routes)
             }
-            Ok(Err(e)) => Err(match e {
-                AgentSourceError::Unavailable(_) => "unavailable",
-                AgentSourceError::Unresolved => "unresolved",
-                AgentSourceError::Decode(_) => "decode",
-                AgentSourceError::Unsupported => "unsupported",
-            }),
-            Err(_) => Err("timeout"),
+            Ok(Err(e)) => {
+                let kind = match e {
+                    AgentSourceError::Unavailable(_) => "unavailable",
+                    AgentSourceError::Unresolved => "unresolved",
+                    AgentSourceError::Decode(_) => "decode",
+                    AgentSourceError::Unsupported => "unsupported",
+                };
+                // The text of the error is a gRPC code or a fixed text of this crate.
+                Err((kind, e.to_string()))
+            }
+            Err(_) => Err(("timeout", "the agent host gave no answer in time".to_owned())),
         };
-        counter!(names::GATEWAY_AGENT_ROUTE_LOADS_TOTAL, "result" => result.as_ref().err().copied().unwrap_or("ok")).increment(1);
+        counter!(names::GATEWAY_AGENT_ROUTE_LOADS_TOTAL, "result" => result.as_ref().map_or_else(|(kind, _)| *kind, |_| "ok")).increment(1);
         match result {
             Ok(routes) => {
                 self.unsupported.store(false, Ordering::SeqCst);
+                lock(&self.failed).remove(&org);
                 Some(routes)
             }
-            Err("unsupported") => {
+            // The gateway made no call, so a pause protects nothing. The name lookup writes the log line.
+            Err(("unresolved", _)) => None,
+            Err((kind, cause)) => {
+                lock(&self.failed).insert(org, Instant::now() + self.settings.failure_pause);
+                if kind != "unsupported" {
+                    tracing::warn!(%org, kind, cause, "the agent routes could not be loaded");
+                    return None;
+                }
                 // One line for the state, not one for each load.
                 if !self.unsupported.swap(true, Ordering::SeqCst) {
                     tracing::warn!("the agent host does not serve AgentRouteService: it is older than this gateway. The agent registry is unavailable until the agent host is upgraded");
                 }
-                None
-            }
-            Err(kind) => {
-                tracing::warn!(%org, kind, "the agent routes could not be loaded");
                 None
             }
         }
@@ -190,7 +206,10 @@ impl Inner {
         let keep: Vec<Uuid> = {
             let mut entries = lock(&self.entries);
             entries.retain(|_, e| e.last_read.elapsed() < self.settings.idle_evict);
-            entries.keys().copied().collect()
+            let mut failed = lock(&self.failed);
+            let now = Instant::now();
+            failed.retain(|org, until| now < *until || entries.contains_key(org));
+            entries.keys().filter(|org| failed.get(org).is_none_or(|until| now >= *until)).copied().collect()
         };
         futures::stream::iter(keep)
             .for_each_concurrent(REFRESH_CONCURRENCY, |org| async move {
@@ -198,7 +217,8 @@ impl Inner {
                 let _ = self.load(org).await;
             })
             .await;
-        let oldest = lock(&self.entries).values().map(|e| e.loaded_at.elapsed()).filter(|a| *a < self.settings.max_stale).max();
+        // Also an entry that is too old to serve: in a long outage the age goes on.
+        let oldest = lock(&self.entries).values().map(|e| e.loaded_at.elapsed()).max();
         gauge!(names::GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS).set(oldest.unwrap_or_default().as_secs_f64());
     }
 }
@@ -213,6 +233,7 @@ impl AgentRouteCache {
                 settings,
                 entries: Mutex::default(),
                 loads: Mutex::default(),
+                failed: Mutex::default(),
                 permits: Semaphore::new(MAX_LOADS),
                 unsupported: AtomicBool::new(false),
             }),
@@ -230,10 +251,19 @@ impl AgentRouteCache {
         if let Some(routes) = self.cached(org, inner.settings.refresh) {
             return Ok(routes);
         }
-        if let Ok(Some(routes)) = tokio::time::timeout(inner.settings.load_timeout, inner.load(org)).await {
-            if let Some(e) = lock(&inner.entries).get_mut(&org) {
-                e.last_read = Instant::now();
+        let paused_until = lock(&inner.failed).get(&org).copied();
+        if let Some(until) = paused_until {
+            let old = self.cached(org, inner.settings.max_stale);
+            if Instant::now() < until {
+                return old.ok_or(AgentRegistryUnavailable);
             }
+            if let Some(routes) = old {
+                // The load runs in its own task. This lookup does not wait for it.
+                drop(inner.load(org));
+                return Ok(routes);
+            }
+        }
+        if let Ok(Some(routes)) = tokio::time::timeout(inner.settings.load_timeout, inner.load(org)).await {
             return Ok(routes);
         }
         self.cached(org, inner.settings.max_stale).ok_or(AgentRegistryUnavailable)
@@ -249,12 +279,13 @@ impl AgentRouteCache {
         Ok(self.org(org).await?.get(label).cloned())
     }
 
-    /// The entry of `org` when it is younger than `limit`. It counts as a read.
+    /// The entry of `org` when it is younger than `limit`. It counts as a read of the entry, also when the
+    /// entry is too old.
     fn cached(&self, org: Uuid, limit: Duration) -> Option<Arc<OrgAgentRoutes>> {
         let mut entries = lock(&self.inner.entries);
-        let entry = entries.get_mut(&org).filter(|e| e.loaded_at.elapsed() < limit)?;
+        let entry = entries.get_mut(&org)?;
         entry.last_read = Instant::now();
-        Some(Arc::clone(&entry.routes))
+        (entry.loaded_at.elapsed() < limit).then(|| Arc::clone(&entry.routes))
     }
 
     /// Load the entries again every `refresh` and drop the idle ones, until `shutdown` changes or its
@@ -409,6 +440,7 @@ mod tests {
             advance(1).await;
             assert_eq!(cache.route(ORG, "bot").await, Err(AgentRegistryUnavailable));
             source.set(Mode::Serve(vec!["bot"]));
+            advance(5).await;
             assert!(cache.route(ORG, "bot").await.expect("available again").is_some());
         }
     }
@@ -435,6 +467,7 @@ mod tests {
         ] {
             source.set(Mode::Fail(e));
             assert_eq!(cache.route(ORG, "bot").await, Err(AgentRegistryUnavailable));
+            advance(5).await;
         }
         source.set(Mode::Panic);
         assert_eq!(cache.route(ORG, "bot").await, Err(AgentRegistryUnavailable));
@@ -509,6 +542,81 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn after_a_failed_load_the_lookups_pause_the_loads_of_that_org() {
+        let (cache, source) = setup();
+        source.set(down());
+        for _ in 0..1000 {
+            assert!(cache.org(ORG).await.is_err());
+        }
+        assert_eq!(source.calls(), 1, "no entry");
+        assert!(cache.org(OTHER).await.is_err());
+        assert_eq!(source.calls(), 2, "the pause is for one org");
+        source.set(Mode::Serve(vec!["bot"]));
+        advance(5).await;
+        assert!(cache.route(ORG, "bot").await.expect("available after the pause").is_some());
+
+        source.set(down());
+        advance(30).await;
+        for _ in 0..1000 {
+            assert!(cache.route(ORG, "bot").await.expect("the old entry").is_some());
+        }
+        assert_eq!(source.calls(), 4, "with an entry");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn after_a_failed_load_a_lookup_gets_the_old_entry_with_no_wait() {
+        let (cache, source) = setup();
+        cache.org(ORG).await.expect("available");
+        source.set(Mode::Hang);
+        advance(30).await;
+        cache.org(ORG).await.expect("the old entry, after the wait of the first lookup");
+        let started = Instant::now();
+        // 80 s, so many pauses end in this loop.
+        for _ in 0..40 {
+            let lookup = Instant::now();
+            assert!(cache.route(ORG, "bot").await.expect("the old entry").is_some());
+            assert_eq!(lookup.elapsed(), Duration::ZERO);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        assert!((8..=12).contains(&source.calls()), "one load of 3 s and one pause of 5 s in turn: {}", source.calls());
+        // The limit of the entry holds.
+        tokio::time::sleep(Duration::from_secs(270).saturating_sub(started.elapsed())).await;
+        assert_eq!(cache.org(ORG).await, Err(AgentRegistryUnavailable));
+        // The agent host is back, and the agent is disabled: the lookups see it after the pause.
+        source.set(Mode::Serve(vec![]));
+        tokio::time::sleep(Duration::from_secs(9)).await;
+        assert!(cache.route(ORG, "bot").await.expect("available").is_none());
+    }
+
+    /// The gateway made no call, so there is nothing to protect. A lookup works when the name resolves.
+    #[tokio::test(start_paused = true)]
+    async fn an_unresolved_name_gives_no_pause_and_no_log_line_for_each_lookup() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs_at(tracing::Level::INFO);
+        let (cache, source) = setup();
+        source.set(Mode::Fail(AgentSourceError::Unresolved));
+        assert!(cache.org(ORG).await.is_err());
+        source.set(Mode::Serve(vec!["bot"]));
+        assert!(cache.org(ORG).await.is_ok());
+        assert_eq!(logs.text(), "", "the name lookup has a log line of its own");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_log_line_of_a_failed_load_holds_the_cause() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        let (cache, source) = setup();
+        source.set(Mode::Fail(AgentSourceError::Unavailable("agent host PermissionDenied".to_owned())));
+        assert!(cache.org(ORG).await.is_err());
+        source.set(Mode::Fail(AgentSourceError::Decode("a label occurs twice")));
+        assert!(cache.org(OTHER).await.is_err());
+        source.set(Mode::Hang);
+        assert!(cache.org(Uuid::from_u128(3)).await.is_err());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        for cause in ["PermissionDenied", "a label occurs twice", "timeout"] {
+            assert!(logs.text().contains(cause), "{cause}: {}", logs.text());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn an_old_agent_host_gives_one_log_line() {
         let (logs, _guard) = paigasus_logging::test_support::capture_logs();
         let (cache, source) = setup();
@@ -527,7 +635,7 @@ mod tests {
     }
 
     #[test]
-    fn the_metrics_count_each_load_and_show_the_oldest_served_age() {
+    fn the_metrics_count_each_load_and_show_the_oldest_age() {
         let recorder = DebuggingRecorder::new();
         let snapshotter = recorder.snapshotter();
         let loads = |result| counter_value(&snapshotter, names::GATEWAY_AGENT_ROUTE_LOADS_TOTAL, &[("result", result)]);
@@ -542,12 +650,20 @@ mod tests {
             rt.block_on(advance(60));
             rt.block_on(cache.inner.refresh_pass());
             assert_eq!(age(), Some(60.0));
+            rt.block_on(advance(5));
             // Each snapshot clears the counters, so this one shows only the next load.
             rt.block_on(cache.inner.refresh_pass());
             assert_eq!(loads("unavailable"), Some(1));
-            rt.block_on(advance(240));
+            rt.block_on(advance(235));
             rt.block_on(cache.inner.refresh_pass());
-            assert_eq!(age(), Some(0.0), "the gateway does not serve an entry of 300 s");
+            assert_eq!(age(), Some(300.0));
+            // An outage of some hours: a lookup that fails keeps the entry, so the gauge does not go back to 0.
+            for _ in 0..3 {
+                rt.block_on(advance(3000));
+                assert!(rt.block_on(cache.org(ORG)).is_err());
+                rt.block_on(cache.inner.refresh_pass());
+            }
+            assert_eq!(age(), Some(9300.0));
         });
     }
 }

@@ -115,8 +115,8 @@ pub const GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL: &str = "gateway_model_route_lookups
 /// Loads of the external agent routes of one org from the agent host (SMA-1063). `result` = `ok` | `unavailable` |
 /// `unresolved` | `unsupported` | `decode` | `timeout`. No label carries an org or an agent. Primed at 0 for all six.
 pub const GATEWAY_AGENT_ROUTE_LOADS_TOTAL: &str = "gateway_agent_route_loads_total";
-/// The age in seconds of the oldest agent route entry that the gateway still serves (SMA-1063), set after each
-/// refresh pass. 0 with no such entry.
+/// The age in seconds of the oldest agent route entry in the cache (SMA-1063), set after each refresh pass. The
+/// gateway serves an entry below 300 s only, but the age goes on in a longer outage. 0 with no entry.
 pub const GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS: &str = "gateway_agent_routes_oldest_entry_age_seconds";
 /// Tool-history store calls that failed or ran past the request budget (SMA-753 D13). `op` = `lookup` |
 /// `write` | `reserve` | `settle` | `append`; `kind` = `io` | `server` | `decode` | `deadline`. Primed at 0
