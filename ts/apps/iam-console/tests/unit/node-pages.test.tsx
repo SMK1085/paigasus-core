@@ -4,10 +4,10 @@
 // The page's own accessors are mocked at the lib/console boundary, and the test reads the element that the
 // page function returns. A later table row adds a page.
 import type { ReactElement } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { renderToReadableStream, renderToStaticMarkup } from 'react-dom/server';
 import { Code, ConnectError } from '@connectrpc/connect';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { organizationPrn, teamPrn } from '@paigasus/console-core';
+import { organizationPrn, projectPrn, teamPrn } from '@paigasus/console-core';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
 import type { NodeLevel } from '../../app/(console)/orgs/_members/roles';
 import type { NodeTabId } from '../../app/(console)/orgs/node-tabs';
@@ -69,6 +69,7 @@ const { NodeHeader } = await import('../../app/(console)/orgs/node-header');
 const { NodeTabs } = await import('../../app/(console)/orgs/node-tabs');
 const { MembersPage } = await import('../../app/(console)/orgs/_members/members-page');
 const { PageError } = await import('../../app/_components/page-error');
+const { Providers } = await import('../../app/providers');
 
 const ORG_ID = '0190a100-0000-7000-8000-00000000000a';
 const TEAM_ID = '0190a1b2-0000-7000-8000-0000000000a1';
@@ -182,5 +183,120 @@ describe('the node pages', () => {
 
     const active = renderToStaticMarkup(<NodeHeader name="Acme" slug="acme-slug" lifecycle={{ own: 'active', effective: 'active' }} />);
     expect(active).not.toContain('data-slot="page-header-badge"');
+  });
+});
+
+type ListPage = {
+  name: string;
+  row: string;
+  title: string;
+  button: string;
+  action: string;
+  pager: string;
+  list: 'listTeams' | 'listProjects';
+  fill: (count: number) => void;
+};
+
+const nodes = (count: number, prn: (id: string) => string) =>
+  Array.from({ length: count }, (_, index) => ({ prn: prn(`0190a1c3-0000-7000-8000-${String(index).padStart(12, '0')}`), slug: `n-${String(index)}`, name: `Node ${String(index)}` }));
+
+const LIST_PAGES: ListPage[] = [
+  {
+    name: 'the teams page',
+    row: 'organization teams',
+    title: 'Teams',
+    button: 'Create team',
+    action: 'CreateTeam',
+    pager: 'Team pages',
+    list: 'listTeams',
+    fill: (count) => mocks.listTeams.mockResolvedValue({ teams: nodes(count, (id) => teamPrn(ORG_ID, id)) }),
+  },
+  {
+    name: 'the projects page',
+    row: 'team projects',
+    title: 'Projects',
+    button: 'Create project',
+    action: 'CreateProject',
+    pager: 'Project pages',
+    list: 'listProjects',
+    fill: (count) => mocks.listProjects.mockResolvedValue({ projects: nodes(count, (id) => projectPrn(ORG_ID, id)) }),
+  },
+];
+
+async function framed(page: ListPage): Promise<ReactElement> {
+  const root = await visit(ROWS.find((row) => row.name === page.row) as Row);
+  return (
+    <Providers zone="iam" zones={{ iam: '/iam' }} session={null}>
+      {root}
+    </Providers>
+  );
+}
+
+const markup = async (page: ListPage) => renderToStaticMarkup(await framed(page));
+
+/** SectionError is an async component, which renderToStaticMarkup cannot wait for. */
+async function streamedMarkup(page: ListPage): Promise<string> {
+  const stream = await renderToReadableStream(await framed(page));
+  await stream.allReady;
+  return new Response(stream).text();
+}
+
+/** The titles of the elements with role="region". */
+function regionTitles(html: string): string[] {
+  return [...html.matchAll(/<[^>]*role="region"[^>]*>/g)].map(([tag]) => {
+    const id = /aria-labelledby="([^"]+)"/.exec(tag)?.[1] ?? '';
+    const after = html.slice(html.indexOf(`id="${id}"`));
+    return after.slice(after.indexOf('>') + 1, after.indexOf('<'));
+  });
+}
+
+const button = (label: string) => new RegExp(`<button[^>]*>${label}</button>`);
+
+describe.each(LIST_PAGES)('$name', (page) => {
+  it('has one h1, one list card with the create button, and no form', async () => {
+    page.fill(1);
+
+    const html = await markup(page);
+
+    expect(html.match(/<h1/g)).toHaveLength(1);
+    expect(regionTitles(html)).toEqual([page.title]);
+    expect(html).toContain('Node 0');
+    expect(html).toMatch(button(page.button));
+    expect(html).not.toContain('<form');
+  });
+
+  it('has no create button without the permission', async () => {
+    page.fill(1);
+    mocks.may.mockImplementation((action) => Promise.resolve(action !== page.action));
+
+    expect(await markup(page)).not.toMatch(button(page.button));
+  });
+
+  it('keeps the create button beside a failed list, with no footer', async () => {
+    mocks[page.list].mockRejectedValue(new ConnectError('denied', Code.PermissionDenied));
+
+    const html = await streamedMarkup(page);
+
+    expect(html).toContain('data-testid="section-error"');
+    expect(html).toMatch(button(page.button));
+    expect(html).not.toContain('data-slot="card-footer"');
+  });
+
+  it('has no card footer for a short list', async () => {
+    page.fill(1);
+
+    const html = await markup(page);
+
+    expect(html).not.toContain(`aria-label="${page.pager}"`);
+    expect(html).not.toContain('data-slot="card-footer"');
+  });
+
+  it('puts the pager into the card footer for a full list', async () => {
+    page.fill(50);
+
+    const html = await markup(page);
+
+    expect(html).toContain(`aria-label="${page.pager}"`);
+    expect(html).toContain('data-slot="card-footer"');
   });
 });

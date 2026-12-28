@@ -4,9 +4,10 @@
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage, ZoneLink } from '@paigasus/app-shell';
-import { EmptyState, Pager, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
-import { CreateForm } from '../../../../../../_components/create-form';
+import { EmptyState, SectionCard, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
+import { CreateDialog } from '../../../../../../_components/create-dialog';
 import { PageError } from '../../../../../../_components/page-error';
+import { pagerFooter } from '../../../../../../_components/pager-footer';
 import { SectionError } from '../../../../../../_components/section-error';
 import { discovery, iamClients, mayI, sessionToken } from '../../../../../../../lib/console';
 import { offsetPagerHrefs, parseOffset } from '../../../../../../../lib/paging';
@@ -24,35 +25,32 @@ type Props = {
 function ProjectTable({ base, list }: { readonly base: string; readonly list: ProjectList }): ReactElement {
   if (list.rows.length === 0 && list.offset === 0) return <EmptyState title="No projects yet" />;
   return (
-    <>
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead>Name</TableHead>
-            <TableHead>Slug</TableHead>
-            <TableHead>Status</TableHead>
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead>Name</TableHead>
+          <TableHead>Slug</TableHead>
+          <TableHead>Status</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {list.rows.map((row) => (
+          <TableRow key={row.prn}>
+            <TableCell>
+              {row.projectId === null ? (
+                row.name
+              ) : (
+                <ZoneLink href={`${base}/projects/${row.projectId}`} className="hover:underline">
+                  {row.name}
+                </ZoneLink>
+              )}
+            </TableCell>
+            <TableCell>{row.slug}</TableCell>
+            <TableCell>{statusColumnLabel(row.lifecycle)}</TableCell>
           </TableRow>
-        </TableHeader>
-        <TableBody>
-          {list.rows.map((row) => (
-            <TableRow key={row.prn}>
-              <TableCell>
-                {row.projectId === null ? (
-                  row.name
-                ) : (
-                  <ZoneLink href={`${base}/projects/${row.projectId}`} className="hover:underline">
-                    {row.name}
-                  </ZoneLink>
-                )}
-              </TableCell>
-              <TableCell>{row.slug}</TableCell>
-              <TableCell>{statusColumnLabel(row.lifecycle)}</TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-      <Pager label="Project pages" {...offsetPagerHrefs(`${base}/projects`, 'offset', list.offset, list.nextOffset)} />
-    </>
+        ))}
+      </TableBody>
+    </Table>
   );
 }
 
@@ -76,13 +74,13 @@ export default async function TeamProjectsPage({ params, searchParams }: Props):
       header={<NodeHeader name={node.name} slug={node.slug} lifecycle={node.lifecycle} />}
       tabs={<NodeTabs level="team" base={base} access={access} current="projects" />}
     >
-      <section aria-labelledby="projects-heading" className="flex flex-col gap-3">
-        <h2 id="projects-heading" className="text-lg font-semibold">
-          Projects
-        </h2>
+      <SectionCard
+        title="Projects"
+        actions={canCreateProject ? <CreateDialog label="Create project" testId="create-project" formTitle="Create project" action={createProjectAction} hidden={{ teamPrn: node.prn }} /> : undefined}
+        footer={projects.ok ? pagerFooter({ label: 'Project pages', ...offsetPagerHrefs(`${base}/projects`, 'offset', projects.value.offset, projects.value.nextOffset) }) : undefined}
+      >
         {projects.ok ? <ProjectTable base={base} list={projects.value} /> : <SectionError error={projects.error} />}
-        {canCreateProject ? <CreateForm testId="create-project" title="Create project" submitLabel="Create" action={createProjectAction} hidden={{ teamPrn: node.prn }} /> : null}
-      </section>
+      </SectionCard>
     </ConsolePage>
   );
 }
