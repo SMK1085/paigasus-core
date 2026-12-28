@@ -2,7 +2,7 @@
 
 - **Issue:** SMA-994, "BYOK: reseal command for a gateway key rotation"
 - **Date:** 2026-12-28
-- **Status:** draft with the adversarial challenge applied, not approved
+- **Status:** approved by Sven (Gate 1, 2026-12-28), adversarial challenge applied
 - **Follows:** SMA-986 (`2026-12-21-sma-986-byok-org-models-design.md`, § 5.4 and § 11)
 
 Labels in this document: **[Sven]** is a decision by Sven. **[Call]** is a decision by the author,
