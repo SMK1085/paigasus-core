@@ -10,7 +10,7 @@ import { NodeTabs } from '../../../../_components/node-tabs';
 import { PageError } from '../../../../_components/page-error';
 import { SettingsHeader } from '../../../../_components/settings-header';
 import { getPublicConfig } from '../../../../../lib/config';
-import { GATEWAY_BASE_PATH, iamManageHref } from '../../../../../lib/nav';
+import { iamManageHref, HOME_CRUMB } from '../../../../../lib/nav';
 import { nodePath } from '../../../../../lib/node-tabs';
 import { modelsBlock } from '../../../models/block';
 import { loadModels } from '../../../models/load';
@@ -37,7 +37,7 @@ export default async function OrganizationModelsPage({ params }: Props): Promise
   const manage = iamManageHref(getPublicConfig().zones, { kind: 'organization', orgId: head.orgId });
   return (
     <ConsolePage
-      crumbs={[{ label: 'Overview', href: `${GATEWAY_BASE_PATH}/overview` }, { label: head.organization.name, href: nodePath({ kind: 'organization', orgId: head.orgId }) }, { label: 'Models' }]}
+      crumbs={[HOME_CRUMB, { label: head.organization.name, href: nodePath({ kind: 'organization', orgId: head.orgId }) }, { label: 'Models' }]}
       data-testid="models-page"
     >
       <SettingsHeader name={head.organization.name} status={statusColumnLabel(head.organization.lifecycle)} slug={head.organization.slug} manage={manage} />

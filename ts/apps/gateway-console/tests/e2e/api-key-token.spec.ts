@@ -50,7 +50,7 @@ test('R16: an issued token is in exactly one response body, the action response,
   await waitForHydration(page);
   await expect(page.getByTestId('token-panel')).toHaveCount(0);
   const rsc = page.waitForResponse((response) => (response.headers()['content-type'] ?? '').startsWith('text/x-component') && response.request().method() === 'GET');
-  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Overview', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Home', exact: true }).click();
   await rsc;
   await page.waitForURL((url) => url.pathname === '/gateway/overview');
   await expect(page.getByTestId('zone-overview')).toBeVisible();

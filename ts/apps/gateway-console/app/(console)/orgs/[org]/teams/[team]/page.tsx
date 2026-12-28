@@ -2,7 +2,7 @@
 //
 // /gateway/orgs/[org]/teams/[team] — the Overview tab of a team (SMA-1019 spec § 5.1): the name,
 // slug and status of the team, the "Manage in IAM" link and its projects. The breadcrumbs are
-// Overview › <org> › <team>. A failed GetOrganization shows the UUID instead of the name. A denial
+// Home › <org> › <team>. A failed GetOrganization shows the UUID instead of the name. A denial
 // of GetTeam is the 403 view. A failed ListProjects is the Projects section's own error.
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
@@ -14,7 +14,7 @@ import { SectionError } from '../../../../../_components/section-error';
 import { SettingsHeader } from '../../../../../_components/settings-header';
 import { getPublicConfig } from '../../../../../../lib/config';
 import { iamClients } from '../../../../../../lib/console';
-import { GATEWAY_BASE_PATH, iamManageHref } from '../../../../../../lib/nav';
+import { iamManageHref, HOME_CRUMB } from '../../../../../../lib/nav';
 import { nodePath } from '../../../../../../lib/node-tabs';
 import { statusColumnLabel } from '../../../../node-status';
 import { ProjectList } from '../../projects-block';
@@ -35,7 +35,7 @@ export default async function TeamPage({ params }: Props): Promise<ReactElement>
   return (
     <ConsolePage
       crumbs={[
-        { label: 'Overview', href: `${GATEWAY_BASE_PATH}/overview` },
+        HOME_CRUMB,
         { label: head.organizationName ?? head.orgId, href: nodePath({ kind: 'organization', orgId: head.orgId }) },
         { label: head.team.name },
       ]}

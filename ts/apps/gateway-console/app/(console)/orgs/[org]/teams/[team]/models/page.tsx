@@ -11,7 +11,7 @@ import { NodeTabs } from '../../../../../../_components/node-tabs';
 import { PageError } from '../../../../../../_components/page-error';
 import { SettingsHeader } from '../../../../../../_components/settings-header';
 import { getPublicConfig } from '../../../../../../../lib/config';
-import { GATEWAY_BASE_PATH, iamManageHref } from '../../../../../../../lib/nav';
+import { iamManageHref, HOME_CRUMB } from '../../../../../../../lib/nav';
 import { nodePath } from '../../../../../../../lib/node-tabs';
 import { modelsBlock } from '../../../../../models/block';
 import { loadModels } from '../../../../../models/load';
@@ -37,7 +37,7 @@ export default async function TeamModelsPage({ params }: Props): Promise<ReactEl
   return (
     <ConsolePage
       crumbs={[
-        { label: 'Overview', href: `${GATEWAY_BASE_PATH}/overview` },
+        HOME_CRUMB,
         { label: head.organizationName ?? head.orgId, href: nodePath({ kind: 'organization', orgId: head.orgId }) },
         { label: head.team.name, href: nodePath({ kind: 'team', orgId: head.orgId, teamId: head.teamId }) },
         { label: 'Models' },

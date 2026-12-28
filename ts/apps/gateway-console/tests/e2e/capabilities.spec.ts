@@ -7,7 +7,7 @@ import { signIn } from './support/login';
 import { expect, test } from './support/harness';
 import { ORG_ID } from './support/world';
 
-test('R4: the gateway reported degraded, so the Overview nav entry is disabled with a reason (AC 4)', async ({ page, harness }) => {
+test('R4: the gateway reported degraded, so the Home nav entry is disabled with a reason (AC 4)', async ({ page, harness }) => {
   await signIn(page, harness, '/gateway/overview');
   harness.useWorld({ gatewayDescriptor: { status: 503 } });
 
@@ -17,7 +17,7 @@ test('R4: the gateway reported degraded, so the Overview nav entry is disabled w
   await expect(page.getByTestId('gateway-reason')).toBeVisible();
 
   const nav = page.getByRole('navigation', { name: 'Primary' });
-  const entry = nav.getByRole('link', { name: 'Overview', exact: true });
+  const entry = nav.getByRole('link', { name: 'Home', exact: true });
   await expect(entry).toHaveAttribute('aria-disabled', 'true');
   const reasonId = await entry.getAttribute('aria-describedby');
   expect(reasonId).toBeTruthy();
@@ -34,7 +34,7 @@ test('R4b: available but the streaming capability is off, so data-streaming is f
   await expect(page.getByTestId('gateway-state')).toHaveAttribute('data-state', 'available');
   await expect(page.getByTestId('gateway-streaming')).toHaveAttribute('data-streaming', 'false');
   const nav = page.getByRole('navigation', { name: 'Primary' });
-  await expect(nav.getByRole('link', { name: 'Overview', exact: true })).not.toHaveAttribute('aria-disabled', 'true');
+  await expect(nav.getByRole('link', { name: 'Home', exact: true })).not.toHaveAttribute('aria-disabled', 'true');
 });
 
 test('R29: the playground composer is disabled with a notice when the gateway does not advertise gateway.chat.stream (SMA-635 § 7.2)', async ({ page, harness }) => {

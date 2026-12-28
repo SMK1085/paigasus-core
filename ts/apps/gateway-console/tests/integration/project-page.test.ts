@@ -84,7 +84,8 @@ describe('the project settings page', () => {
     expect(nodeStatusText(html)).toBe('Active');
     expect(html).toContain('Team: Platform Team');
     expect(html).toContain(`<a href="/orgs/${IDS.orgA}">Acme Corp</a>`);
-    // SMA-1019: Overview › organization › team › project.
+    // SMA-1019: Home › organization › team › project.
+    expect(html).toContain('<a href="/overview">Home</a>');
     expect(html).toContain(`<a href="/orgs/${IDS.orgA}/teams/${IDS.teamA1}">Platform Team</a>`);
     expect(html.indexOf('>Acme Corp</a>')).toBeLessThan(html.indexOf('>Platform Team</a>'));
     expect(html).toContain('<nav aria-label="Sections"');

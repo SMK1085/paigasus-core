@@ -19,7 +19,7 @@ import { NodeTabs } from '../../../_components/node-tabs';
 import { PageError } from '../../../_components/page-error';
 import { SettingsHeader } from '../../../_components/settings-header';
 import { getPublicConfig } from '../../../../lib/config';
-import { GATEWAY_BASE_PATH, iamManageHref } from '../../../../lib/nav';
+import { GATEWAY_BASE_PATH, iamManageHref, HOME_CRUMB } from '../../../../lib/nav';
 import { parseOffset } from '../../../../lib/paging';
 import { statusColumnLabel } from '../../node-status';
 import { peopleModelAccessBlock } from '../../people-model-access/block';
@@ -48,7 +48,7 @@ export default async function OrganizationSettingsPage({ params, searchParams }:
   const path = `${GATEWAY_BASE_PATH}/orgs/${data.orgId}`;
   const manage = iamManageHref(getPublicConfig().zones, { kind: 'organization', orgId: data.orgId });
   return (
-    <ConsolePage crumbs={[{ label: 'Overview', href: `${GATEWAY_BASE_PATH}/overview` }, { label: data.organization.name }]} data-testid="org-settings">
+    <ConsolePage crumbs={[HOME_CRUMB, { label: data.organization.name }]} data-testid="org-settings">
       <SettingsHeader name={data.organization.name} status={statusColumnLabel(data.organization.lifecycle)} slug={data.organization.slug} manage={manage} />
       <NodeTabs node={{ kind: 'organization', orgId: data.orgId }} current="overview" />
       <GatewayStateLine view={gatewayView(gateway)} />

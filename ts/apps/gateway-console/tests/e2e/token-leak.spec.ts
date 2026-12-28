@@ -41,7 +41,7 @@ test('R5: no response body, header, RSC payload or action result contains a fake
 
   // A client-side navigation, so the RSC payload path is exercised, not only full documents.
   const rsc = page.waitForResponse((response) => (response.headers()['content-type'] ?? '').startsWith('text/x-component') && response.request().method() === 'GET');
-  await page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Overview', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Home', exact: true }).click();
   await rsc;
   await page.waitForURL((url) => url.pathname === '/gateway/overview');
 
