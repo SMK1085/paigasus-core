@@ -5,13 +5,13 @@
 //! real `resolve` of IAM for the scope of the request. It serves `GetRouteCredential` for the vendor
 //! key test (SMA-995), with its own record of calls. It always answers the old `GetModelRoutes` with
 //! `UNIMPLEMENTED`, so a use of that call fails a test. SMA-995 adds `ListModelCredentials`, with
-//! its own scripted answer and record of calls. Later tasks extend it with the other `ModelService`
-//! calls and with more scripted behaviour.
+//! its own scripted answer and record of calls. SMA-994 adds the two reseal calls: each has a script
+//! of answers and a record of its calls.
 //!
 //! A test binary uses only part of the interface, so the dead-code lint is off for the whole file.
 #![allow(dead_code)]
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use paigasus_proto::paigasus::iam::v1 as pb;
@@ -66,6 +66,51 @@ pub struct ListCredentialsCall {
     pub correlation_id: Option<String>,
 }
 
+/// One call that reached `ListResealCandidates`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResealListCall {
+    /// The `cursor` of the request.
+    pub cursor: String,
+    /// The `authorization` metadata of the request, if any.
+    pub authorization: Option<String>,
+}
+
+/// One call that reached `ResealModelCredential`. It has no `Debug`, because the request shows the
+/// blob there.
+#[derive(Clone)]
+pub struct ResealCall {
+    pub request: pb::ResealModelCredentialRequest,
+    /// The `authorization` metadata of the request, if any.
+    pub authorization: Option<String>,
+}
+
+/// One answer in the script of a reseal call.
+#[derive(Clone)]
+pub enum Scripted<T> {
+    Answer(T),
+    Fail(Status),
+    /// The call waits for ever, after it is recorded.
+    Hang,
+}
+
+/// The answers of one reseal call, in order. The last answer repeats.
+type Script<T> = Mutex<VecDeque<Scripted<T>>>;
+
+/// The next answer of `script`. A call with no script fails, as each other call that a test does
+/// not use.
+async fn play<T: Clone>(script: &Script<T>) -> Result<Response<T>, Status> {
+    let step = {
+        let mut script = script.lock().unwrap();
+        if script.len() > 1 { script.pop_front() } else { script.front().cloned() }
+    };
+    match step {
+        Some(Scripted::Answer(answer)) => Ok(Response::new(answer)),
+        Some(Scripted::Fail(status)) => Err(status),
+        Some(Scripted::Hang) => std::future::pending().await,
+        None => unimplemented(),
+    }
+}
+
 /// How the fake answers `GetScopeModelRoutes` and `GetRouteCredential`.
 #[derive(Clone, Debug)]
 enum Behavior {
@@ -92,6 +137,10 @@ struct State {
     /// The answer of `ListModelCredentials`: the rows, or the status that every call fails with.
     credentials: Mutex<Result<Vec<pb::ModelCredential>, Status>>,
     credential_calls: Mutex<Vec<ListCredentialsCall>>,
+    reseal_lists: Script<pb::ListResealCandidatesResponse>,
+    reseal_list_calls: Mutex<Vec<ResealListCall>>,
+    reseals: Script<pb::ResealModelCredentialResponse>,
+    reseal_calls: Mutex<Vec<ResealCall>>,
 }
 
 #[derive(Clone)]
@@ -107,12 +156,22 @@ impl ModelService for Fake {
         unimplemented()
     }
 
-    async fn list_reseal_candidates(&self, _: Request<pb::ListResealCandidatesRequest>) -> Result<Response<pb::ListResealCandidatesResponse>, Status> {
-        unimplemented()
+    async fn list_reseal_candidates(&self, request: Request<pb::ListResealCandidatesRequest>) -> Result<Response<pb::ListResealCandidatesResponse>, Status> {
+        let authorization = request.metadata().get("authorization").and_then(|v| v.to_str().ok()).map(str::to_owned);
+        self.0.reseal_list_calls.lock().unwrap().push(ResealListCall {
+            cursor: request.into_inner().cursor,
+            authorization,
+        });
+        play(&self.0.reseal_lists).await
     }
 
-    async fn reseal_model_credential(&self, _: Request<pb::ResealModelCredentialRequest>) -> Result<Response<pb::ResealModelCredentialResponse>, Status> {
-        unimplemented()
+    async fn reseal_model_credential(&self, request: Request<pb::ResealModelCredentialRequest>) -> Result<Response<pb::ResealModelCredentialResponse>, Status> {
+        let authorization = request.metadata().get("authorization").and_then(|v| v.to_str().ok()).map(str::to_owned);
+        self.0.reseal_calls.lock().unwrap().push(ResealCall {
+            request: request.into_inner(),
+            authorization,
+        });
+        play(&self.0.reseals).await
     }
 
     async fn get_route_credential(&self, request: Request<pb::GetRouteCredentialRequest>) -> Result<Response<pb::GetRouteCredentialResponse>, Status> {
@@ -225,6 +284,10 @@ impl FakeModelIam {
             credential_reads: Mutex::default(),
             credentials: Mutex::new(Ok(Vec::new())),
             credential_calls: Mutex::default(),
+            reseal_lists: Mutex::default(),
+            reseal_list_calls: Mutex::default(),
+            reseals: Mutex::default(),
+            reseal_calls: Mutex::default(),
         });
         let svc = ModelServiceServer::new(Fake(Arc::clone(&state)));
         tokio::spawn(async move {
@@ -281,6 +344,26 @@ impl FakeModelIam {
     /// The `ListModelCredentials` calls so far, oldest first.
     pub fn credential_calls(&self) -> Vec<ListCredentialsCall> {
         self.state.credential_calls.lock().unwrap().clone()
+    }
+
+    /// Set the answers of `ListResealCandidates`, in order. The last answer repeats.
+    pub fn script_reseal_lists(&self, answers: Vec<Scripted<pb::ListResealCandidatesResponse>>) {
+        *self.state.reseal_lists.lock().unwrap() = answers.into();
+    }
+
+    /// The `ListResealCandidates` calls so far, oldest first.
+    pub fn reseal_list_calls(&self) -> Vec<ResealListCall> {
+        self.state.reseal_list_calls.lock().unwrap().clone()
+    }
+
+    /// Set the answers of `ResealModelCredential`, in order. The last answer repeats.
+    pub fn script_reseals(&self, answers: Vec<Scripted<pb::ResealModelCredentialResponse>>) {
+        *self.state.reseals.lock().unwrap() = answers.into();
+    }
+
+    /// The `ResealModelCredential` calls so far, oldest first.
+    pub fn reseal_calls(&self) -> Vec<ResealCall> {
+        self.state.reseal_calls.lock().unwrap().clone()
     }
 
     /// Answer `GetRouteCredential` of the scope `scope_prn` with `answer` as it is, also when IAM

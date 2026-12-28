@@ -6,7 +6,8 @@
 //! writes the tool decision records to a Redis stream (SMA-755); `history` holds the session history
 //! store adapters (SMA-753); `judge` calls the judge model (SMA-857); `mcp` is the upstream MCP
 //! client with the address check (SMA-756). `vendor_probe` asks a vendor
-//! whether a stored key works (SMA-995).
+//! whether a stored key works (SMA-995). `model_reseal` is the operator command that seals the vendor
+//! keys to a new gateway key (SMA-994).
 
 pub mod anthropic;
 pub mod decision_log;
@@ -19,6 +20,7 @@ pub mod judge;
 pub mod key_scrub;
 pub mod limits;
 pub mod mcp;
+pub mod model_reseal;
 pub mod model_source;
 pub mod nats;
 pub mod openai;
