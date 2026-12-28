@@ -28,3 +28,8 @@ export function agentsCrumbs(orgId: string, orgName: string): Crumb[] {
 export function inboxesCrumbs(orgId: string, orgName: string): Crumb[] {
   return [...orgCrumbs(orgId, orgName), { label: 'Inboxes', href: inboxesPath(orgId) }];
 }
+
+/** The crumb of one inbox. U+2068 and U+2069 isolate the agent name, so its direction cannot change the principal. */
+export function inboxLabel(agentName: string, principal: string): string {
+  return `\u2068${agentName}\u2069 (${principal})`;
+}

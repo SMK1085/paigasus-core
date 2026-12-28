@@ -96,7 +96,15 @@ describe('the inbox page: the events tab', () => {
 
   it('shows the header, the dead events by default, and reads only the data of its tab', async () => {
     const html = await renderPage();
-    expect(html).toContain('data-testid="inbox-title"><bdi>support</bdi><');
+    expect(html).toMatch(/data-testid="inbox-title".*?<h1[^>]*>support<\/h1>/s);
+    // The trail ends at the inbox, and the facts stay above the tabs.
+    expect(html).toContain('<span aria-current="page">\u2068support\u2069 (owner@example.test)</span>');
+    expect(html).toContain(`href="/orgs/${ORG}/inboxes"`);
+    const facts = html.indexOf('data-testid="inbox-header"');
+    const tabs = html.indexOf('data-testid="inbox-tabs"');
+    expect(facts).toBeGreaterThan(-1);
+    expect(tabs).toBeGreaterThan(facts);
+    expect(html.indexOf('data-testid="inbox-tab-content"')).toBeGreaterThan(tabs);
     // The principal is the email from BatchGetUsers.
     expect(html).toContain('data-testid="inbox-principal">owner@example.test<');
     expect(html).toContain('data-testid="inbox-access">Owner<');
@@ -110,6 +118,13 @@ describe('the inbox page: the events tab', () => {
     expect(html).not.toMatch(/aria-current="page"[^>]*data-testid="tab-runs"/);
     expect(html.match(/<h1[ >]/g)).toHaveLength(1);
     expect(html).toContain('<caption');
+  });
+
+  it('puts the filter of the tab into the card', async () => {
+    const html = await renderPage();
+    const card = html.indexOf('data-testid="inbox-tab-content"');
+    expect(card).toBeGreaterThan(-1);
+    expect(html.indexOf('data-testid="event-filter"')).toBeGreaterThan(card);
   });
 
   it('shows "unknown" for a dead event with no reason, and no reason for an event that is not dead', async () => {
@@ -430,6 +445,7 @@ describe('the inbox page: the states of the host', () => {
     const html = await renderPage();
     expect(html).toContain('Inboxes are not configured on this host');
     expect(html).not.toContain('Agents are not available');
+    expect(html.match(/<h1[ >]/g)).toHaveLength(1);
     expect(env.agents.operatorCalls).toEqual([]);
   });
 

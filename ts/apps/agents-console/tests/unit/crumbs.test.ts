@@ -2,7 +2,7 @@
 //
 // lib/crumbs.ts: the trails of the pages of one organization, and the name of the organization.
 import { describe, expect, it } from 'vitest';
-import { agentsCrumbs, homeCrumb, inboxesCrumbs, orgCrumbs, orgNameOf } from '../../lib/crumbs';
+import { agentsCrumbs, homeCrumb, inboxLabel, inboxesCrumbs, orgCrumbs, orgNameOf } from '../../lib/crumbs';
 
 const ORG = '0190a100-0000-7000-8000-00000000000a';
 const OTHER = '0190a100-0000-7000-8000-00000000000b';
@@ -40,6 +40,16 @@ describe('the trail of the inbox list', () => {
       { label: 'Acme', href: `/agents/orgs/${ORG}` },
       { label: 'Inboxes', href: `/agents/orgs/${ORG}/inboxes` },
     ]);
+  });
+});
+
+describe('inboxLabel', () => {
+  it('isolates the agent name and adds the principal', () => {
+    expect(inboxLabel('support', 'owner@example.test')).toBe('\u2068support\u2069 (owner@example.test)');
+  });
+
+  it('keeps a direction override of the agent name inside the isolate', () => {
+    expect(inboxLabel('a\u202Eb', 'owner@example.test').endsWith('\u2069 (owner@example.test)')).toBe(true);
   });
 });
 
