@@ -152,7 +152,8 @@ fn grant_to_model(g: &RoleGrant) -> role_grant::ActiveModel {
 
 /// Reconstructs the domain `RoleGrant` from a stored row: `scope_kind = 'root'` rebuilds
 /// [`GrantScope::Root`] directly (there is no tenancy row for the synthetic Root sentinel);
-/// `scope_kind = 'agent'` parses `scope_node_prn` as an [`AgentId`] (SMA-1073); otherwise `scope_node_prn` — the node's own canonical PRN, already carrying its org
+/// `scope_kind = 'agent'` parses `scope_node_prn` as an [`AgentId`] (SMA-1073);
+/// otherwise `scope_node_prn` — the node's own canonical PRN, already carrying its org
 /// context — round-trips through `Prn::parse` + `TenancyNodeRef::from_prn`, so the
 /// `scope_*_id` FK columns (query/index-only) are never needed for this reconstruction.
 /// `principal_id` is a bare uuid with no stored PRN of its own — a principal's PRN shape is
