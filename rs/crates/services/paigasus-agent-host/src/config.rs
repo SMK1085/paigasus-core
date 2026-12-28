@@ -134,6 +134,24 @@ pub struct Config {
     /// The trace export (SMA-798 phase 2). No exporter means no trace layer.
     #[serde(default)]
     pub telemetry: TelemetryConfig,
+    /// The registry of external agents (SMA-1039).
+    #[serde(default)]
+    pub external_agents: ExternalAgentsConfig,
+}
+
+/// The `[external_agents]` section (SMA-1039).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ExternalAgentsConfig {
+    /// The most active external agents of one organization. Range 1 to 500. The list of routes for
+    /// the gateway has no pages, and 500 routes stay below the 4 MiB limit of a gRPC message.
+    pub max_per_org: u32,
+}
+
+impl Default for ExternalAgentsConfig {
+    fn default() -> Self {
+        Self { max_per_org: 50 }
+    }
 }
 
 /// The `[telemetry]` section. It holds only `[telemetry.traces]` today.
@@ -1327,6 +1345,8 @@ pub enum ConfigError {
     ThreadTtlOutOfRange(u64),
     #[error("ingress.max_body_bytes must be between 1024 and 4194304 (got {0})")]
     MaxBodyBytesOutOfRange(usize),
+    #[error("external_agents.max_per_org must be between 1 and 500 (got {0})")]
+    ExternalAgentsLimitOutOfRange(u32),
     #[error("iam.call_timeout_ms must be between 100 and 30000 (got {0})")]
     IamCallTimeoutOutOfRange(u64),
     #[error("iam.tls = \"loopback_insecure\" needs iam.grpc_addr to be a loopback host (127.0.0.0/8, localhost or ::1): the link carries raw credentials")]
@@ -1835,6 +1855,9 @@ impl Config {
         }
         if !(1024..=4_194_304).contains(&self.ingress.max_body_bytes) {
             return Err(ConfigError::MaxBodyBytesOutOfRange(self.ingress.max_body_bytes));
+        }
+        if !(1..=500).contains(&self.external_agents.max_per_org) {
+            return Err(ConfigError::ExternalAgentsLimitOutOfRange(self.external_agents.max_per_org));
         }
         if let Some(iam) = &self.iam {
             if !(100..=30_000).contains(&iam.call_timeout_ms) {
@@ -2868,6 +2891,13 @@ mod tests {
                 min: 1024,
                 max: 4_194_304,
                 err: |v| ConfigError::MaxBodyBytesOutOfRange(usize::try_from(v).unwrap()),
+            },
+            RangeRow {
+                key: "external_agents.max_per_org",
+                set: |c, v| c.external_agents.max_per_org = u32::try_from(v).unwrap(),
+                min: 1,
+                max: 500,
+                err: |v| ConfigError::ExternalAgentsLimitOutOfRange(u32::try_from(v).unwrap()),
             },
             RangeRow {
                 key: "iam.call_timeout_ms",

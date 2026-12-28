@@ -390,7 +390,7 @@ fn check_policy(fields: &AgentFields, limits: Option<ModelLimits>) -> Result<(),
 }
 
 /// Is a row of `row_org` the row that `key` names? A key with no org (REST) names every org.
-fn in_org(key: ResourceKey, row_org: Uuid) -> bool {
+pub(crate) fn in_org(key: ResourceKey, row_org: Uuid) -> bool {
     key.org.is_none_or(|org| org == row_org)
 }
 

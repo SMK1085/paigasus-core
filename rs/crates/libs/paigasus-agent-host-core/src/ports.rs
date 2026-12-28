@@ -14,6 +14,7 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::claim::{Claim, ClaimConfig};
+use crate::external_agent::{ChangeAuthor, ChangeRecord, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord};
 pub use crate::fault::FaultPoint;
 use crate::ids::{AgentId, EventId, InboxId, PrincipalId, ThreadId, TimerId};
 use crate::inbox::{Inbox, NewInboxEvent};
@@ -277,6 +278,35 @@ pub trait AgentRegistry: Send + Sync {
     async fn get_inbox(&self, id: Uuid) -> Result<Option<InboxRecord>, RegistryError>;
     /// List the inboxes of an agent, in order of id.
     async fn list_inboxes(&self, agent: &AgentId, page: PageRequest) -> Result<Page<InboxRecord>, RegistryError>;
+}
+
+/// The registry of external agents (SMA-1039). Owner: SMA-1039.
+/// Used outside a run, by the external agent administration service and by the route service.
+/// Provisional: the owner may change the methods, not the responsibility.
+///
+/// Every method sees external agents only. A hosted agent is [`RegistryError::NotFound`] or `None`.
+/// Each write that changes a value adds one row to the change record, in the transaction of the
+/// write. A write that changes no value writes nothing and returns the stored agent.
+#[async_trait]
+pub trait ExternalAgentRegistry: Send + Sync {
+    /// Store a new agent, its observation and its first change row. `max_active` is the most active
+    /// external agents of the organization. At the limit the answer is
+    /// [`RegistryError::ExternalAgentLimit`], also when two registrations run at the same time.
+    async fn register(&self, id: &AgentId, label: &str, fields: &ExternalAgentFields, max_active: u32, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError>;
+    /// Read an agent by id. It returns `None` when no external agent has the id.
+    async fn get(&self, id: Uuid) -> Result<Option<ExternalAgentRecord>, RegistryError>;
+    /// List the agents of an organization, in order of id.
+    async fn list(&self, org: Uuid, include_archived: bool, page: PageRequest) -> Result<Page<ExternalAgentRecord>, RegistryError>;
+    /// Apply `patch` to the stored values. `version` is the version that the caller read, or `None`
+    /// for no check. A new URL resets the observation. A patch of only `enabled` is an enable or a
+    /// disable in the change record.
+    async fn update(&self, id: &AgentId, version: Option<u64>, patch: &ExternalAgentPatch, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError>;
+    /// Archive an agent. A second archive changes nothing.
+    async fn archive(&self, id: &AgentId, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError>;
+    /// List the change record of an agent, newest first. The caller of the port checks the agent.
+    async fn changes(&self, id: &AgentId, page: PageRequest) -> Result<Page<ChangeRecord>, RegistryError>;
+    /// The active and enabled agents of an organization, in order of the label.
+    async fn routes(&self, org: Uuid) -> Result<Vec<ExternalAgentRecord>, RegistryError>;
 }
 
 /// What this host can run. The registry checks the model and the tools of an agent against it.

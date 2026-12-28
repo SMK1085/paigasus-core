@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The administration of external agents, and the routes that the gateway reads (SMA-1039 spec 6.1
+//! and 6.2). The gRPC services and the REST routes call this module. They do not call the port.
+//!
+//! **Rights.** A write needs `ManageExternalAgents`. A read needs that action or `ReadAgents`. A
+//! caller with only `ReadAgents` gets a [`Redacted`](Access::Redacted) view: the address without its
+//! path, no health path and no digest of an address. The path can say something about the deployment.
+//!
+//! An unknown id, the id of a hosted agent and the id of another org all give the probe answer of
+//! `AgentAdmin`, so the answer does not tell which ids exist.
+
+pub mod rules;
+
+use std::sync::Arc;
+
+use paigasus_agent_host_core::external_agent::{ChangeAuthor, ChangeCredential, ChangeRecord, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, UrlMark};
+use paigasus_agent_host_core::ids::AgentId;
+use paigasus_agent_host_core::ports::{ExternalAgentRegistry, IdSource};
+use paigasus_agent_host_core::registry::PageRequest;
+use uuid::Uuid;
+
+use crate::adapters::iam::Iam;
+use crate::application::agents::{AdminError, ResourceKey, in_org, page_size_of, page_token};
+use crate::application::auth::{
+    Caller, CallerKind, MANAGE_EXTERNAL_AGENTS_ACTION, READ_AGENT_ROUTES_ACTION, READ_AGENTS_ACTION, authorize_org, authorize_org_any, deny_unknown, deny_unknown_any, self_query,
+};
+
+/// The actions that permit a read. The first one counts more: it gives the full view.
+const READ_ACTIONS: [&str; 2] = [MANAGE_EXTERNAL_AGENTS_ACTION, READ_AGENTS_ACTION];
+
+/// What a caller may see of an external agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Full,
+    Redacted,
+}
+
+impl Access {
+    fn of(action: &str) -> Self {
+        if action == MANAGE_EXTERNAL_AGENTS_ACTION { Self::Full } else { Self::Redacted }
+    }
+}
+
+/// An external agent as a caller may see it. The fields are already reduced, so a transport cannot
+/// show too much.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalAgentView {
+    pub record: ExternalAgentRecord,
+    /// `true` when `record` holds the address without its path and no health path.
+    pub address_redacted: bool,
+}
+
+impl ExternalAgentView {
+    fn new(mut record: ExternalAgentRecord, access: Access) -> Self {
+        let address_redacted = access == Access::Redacted;
+        if address_redacted {
+            record.fields.url = rules::origin(&record.fields.url);
+            record.fields.health_path = None;
+        }
+        Self { record, address_redacted }
+    }
+}
+
+/// Remove the digests of a change. A digest lets a caller test a guess of the hidden path.
+fn redact_change(mut change: ChangeRecord) -> ChangeRecord {
+    let clear = |mark: &mut UrlMark| mark.sha256.clear();
+    if let Some(url) = &mut change.url {
+        clear(&mut url.new);
+        url.old.as_mut().map(clear);
+    }
+    change
+}
+
+/// The rules of the external agent registry over its port.
+pub struct ExternalAgentAdmin {
+    registry: Arc<dyn ExternalAgentRegistry>,
+    iam: Arc<dyn Iam>,
+    ids: Arc<dyn IdSource>,
+    /// The most active external agents of one org.
+    max_per_org: u32,
+}
+
+impl ExternalAgentAdmin {
+    #[must_use]
+    pub fn new(registry: Arc<dyn ExternalAgentRegistry>, iam: Arc<dyn Iam>, ids: Arc<dyn IdSource>, max_per_org: u32) -> Self {
+        Self { registry, iam, ids, max_per_org }
+    }
+
+    /// The IAM link. The transports authenticate the caller through it.
+    #[must_use]
+    pub fn iam(&self) -> &Arc<dyn Iam> {
+        &self.iam
+    }
+
+    /// Register an agent in `org`. The host checks the syntax of the URL and makes no call to it.
+    pub async fn register(&self, caller: &Caller, org: Uuid, label: &str, fields: ExternalAgentFields) -> Result<ExternalAgentView, AdminError> {
+        authorize_org(self.iam.as_ref(), caller, org, MANAGE_EXTERNAL_AGENTS_ACTION).await?;
+        rules::check_label(label)?;
+        let fields = rules::checked_fields(fields)?;
+        let id = AgentId::new(org, self.ids.new_uuid());
+        let record = self.registry.register(&id, label, &fields, self.max_per_org, &author(caller)).await?;
+        Ok(written("RegisterExternalAgent", caller, record))
+    }
+
+    /// Read an agent.
+    pub async fn get(&self, caller: &Caller, agent: ResourceKey) -> Result<ExternalAgentView, AdminError> {
+        let (record, access) = self.readable(caller, agent).await?;
+        Ok(ExternalAgentView::new(record, access))
+    }
+
+    /// List the agents of `org`, in order of id, with the next page token.
+    pub async fn list(&self, caller: &Caller, org: Uuid, include_archived: bool, page_size: u32, page_token: &str) -> Result<(Vec<ExternalAgentView>, Option<String>), AdminError> {
+        let access = Access::of(authorize_org_any(self.iam.as_ref(), caller, org, &READ_ACTIONS).await?);
+        let size = page_size_of(page_size)?;
+        let after = page_token::decode(page_token, org, include_archived)?;
+        let page = self.registry.list(org, include_archived, PageRequest { size, after }).await?;
+        let next = page.next_after.map(|last| page_token::encode(org, include_archived, last));
+        Ok((page.items.into_iter().map(|r| ExternalAgentView::new(r, access)).collect(), next))
+    }
+
+    /// Change an agent. `version` is the version that the caller read.
+    pub async fn update(&self, caller: &Caller, agent: ResourceKey, version: u64, patch: ExternalAgentPatch) -> Result<ExternalAgentView, AdminError> {
+        let id = self.writable(caller, agent).await?;
+        let patch = rules::checked_patch(patch)?;
+        let record = self.registry.update(&id, Some(version), &patch, &author(caller)).await?;
+        Ok(written("UpdateExternalAgent", caller, record))
+    }
+
+    /// Enable or disable an agent. With no `version` there is no version check, so a caller can
+    /// disable an agent at once.
+    pub async fn set_enabled(&self, caller: &Caller, agent: ResourceKey, enabled: bool, version: Option<u64>) -> Result<ExternalAgentView, AdminError> {
+        let id = self.writable(caller, agent).await?;
+        let patch = ExternalAgentPatch {
+            enabled: Some(enabled),
+            ..Default::default()
+        };
+        let record = self.registry.update(&id, version, &patch, &author(caller)).await?;
+        Ok(written("SetExternalAgentEnabled", caller, record))
+    }
+
+    /// Archive an agent. It frees the label.
+    pub async fn archive(&self, caller: &Caller, agent: ResourceKey) -> Result<ExternalAgentView, AdminError> {
+        let id = self.writable(caller, agent).await?;
+        let record = self.registry.archive(&id, &author(caller)).await?;
+        Ok(written("ArchiveExternalAgent", caller, record))
+    }
+
+    /// List the change record of an agent, newest first, with the next page token.
+    pub async fn changes(&self, caller: &Caller, agent: ResourceKey, page_size: u32, page_token: &str) -> Result<(Vec<ChangeRecord>, Option<String>), AdminError> {
+        let (record, access) = self.readable(caller, agent).await?;
+        let scope = record.id.uuid();
+        let size = page_size_of(page_size)?;
+        let after = page_token::decode(page_token, scope, false)?;
+        let page = self.registry.changes(&record.id, PageRequest { size, after }).await?;
+        let next = page.next_after.map(|last| page_token::encode(scope, false, last));
+        let items = match access {
+            Access::Full => page.items,
+            Access::Redacted => page.items.into_iter().map(redact_change).collect(),
+        };
+        Ok((items, next))
+    }
+
+    /// The row of an id, if it is an external agent of the org that the key names.
+    async fn row(&self, agent: ResourceKey) -> Result<Option<ExternalAgentRecord>, AdminError> {
+        Ok(self.registry.get(agent.id).await?.filter(|r| in_org(agent, r.id.org())))
+    }
+
+    async fn readable(&self, caller: &Caller, agent: ResourceKey) -> Result<(ExternalAgentRecord, Access), AdminError> {
+        let Some(row) = self.row(agent).await? else {
+            return Err(deny_unknown_any(self.iam.as_ref(), caller, &READ_ACTIONS).await.into());
+        };
+        let action = authorize_org_any(self.iam.as_ref(), caller, row.id.org(), &READ_ACTIONS).await?;
+        Ok((row, Access::of(action)))
+    }
+
+    async fn writable(&self, caller: &Caller, agent: ResourceKey) -> Result<AgentId, AdminError> {
+        let Some(row) = self.row(agent).await? else {
+            return Err(deny_unknown(self.iam.as_ref(), caller, MANAGE_EXTERNAL_AGENTS_ACTION).await.into());
+        };
+        authorize_org(self.iam.as_ref(), caller, row.id.org(), MANAGE_EXTERNAL_AGENTS_ACTION).await?;
+        Ok(row.id)
+    }
+}
+
+/// The routes of the external agents, for the gateway.
+pub struct AgentRoutes {
+    registry: Arc<dyn ExternalAgentRegistry>,
+    iam: Arc<dyn Iam>,
+}
+
+impl AgentRoutes {
+    #[must_use]
+    pub fn new(registry: Arc<dyn ExternalAgentRegistry>, iam: Arc<dyn Iam>) -> Self {
+        Self { registry, iam }
+    }
+
+    /// The IAM link. The transport authenticates the caller through it.
+    #[must_use]
+    pub fn iam(&self) -> &Arc<dyn Iam> {
+        &self.iam
+    }
+
+    /// The active and enabled agents of `org`, in order of the label.
+    ///
+    /// The scope of an API key is not a rule here (spec 6.2): only the IAM decision counts. An API
+    /// key cannot have the Root scope, so with the scope rule one gateway could read one org only.
+    /// The grant of `ReadAgentRoutes` at Root is the control. So this calls [`self_query`] and not
+    /// [`authorize_org`].
+    pub async fn list(&self, caller: &Caller, org: Uuid) -> Result<Vec<ExternalAgentRecord>, AdminError> {
+        self_query(self.iam.as_ref(), caller, org, READ_AGENT_ROUTES_ACTION).await?;
+        Ok(self.registry.routes(org).await?)
+    }
+}
+
+/// The caller as the change record holds it.
+fn author(caller: &Caller) -> ChangeAuthor {
+    ChangeAuthor {
+        principal: caller.principal.clone(),
+        credential: match &caller.kind {
+            CallerKind::ApiKey { key_id, .. } => ChangeCredential::ApiKey { key_id: key_id.clone() },
+            CallerKind::Oidc { .. } => ChangeCredential::Oidc,
+        },
+    }
+}
+
+/// The info log and the answer of a write. The log never holds the address.
+fn written(action: &'static str, caller: &Caller, record: ExternalAgentRecord) -> ExternalAgentView {
+    tracing::info!(
+        action,
+        principal = %caller.principal.as_prn().canonical(),
+        agent = %record.id.as_prn().canonical(),
+        version = record.version,
+        route_generation = record.route_generation,
+        "the registry of external agents answered a write"
+    );
+    ExternalAgentView::new(record, Access::Full)
+}

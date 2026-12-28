@@ -133,7 +133,7 @@ pub async fn authorize_write(iam: &dyn Iam, caller: &Caller, inbox: &Inbox) -> R
     let org = inbox.org();
 
     // 1. The key scope: Root, or exactly the org of the inbox.
-    if let CallerKind::ApiKey { scope_prn } = &caller.kind
+    if let CallerKind::ApiKey { scope_prn, .. } = &caller.kind
         && !key_scope_allows(scope_prn, org)
     {
         return Err(refusal_after_probe(iam, caller, org, WRITE_INBOX_EVENT_ACTION).await.into());
@@ -177,7 +177,10 @@ fn api_key_caller(token: &str, resp: IntrospectApiKeyResponse) -> Result<Caller,
     Ok(Caller {
         principal: parse_principal(&resp.principal_prn)?,
         credential: CallerCredential::ApiKey(token.to_owned()),
-        kind: CallerKind::ApiKey { scope_prn: resp.scope_prn },
+        kind: CallerKind::ApiKey {
+            scope_prn: resp.scope_prn,
+            key_id: resp.key_id,
+        },
     })
 }
 

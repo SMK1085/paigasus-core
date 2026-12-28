@@ -270,6 +270,7 @@ async fn archive_agent_abandons_the_deferred_rows() {
             inboxes: Arc::new(PgInboxRepository::new(s.db.clone())),
             ingress: None,
             agents: None,
+            external_agents: None,
             delivery: None,
             approvals: Some(desk),
             memory: MemoryCommit::InTransaction(PgMemoryStore::new(s.db.clone())),
