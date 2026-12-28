@@ -60,6 +60,14 @@ describe('OverviewPage', () => {
     expect(html).not.toContain('data-testid="agents-reason"');
   });
 
+  it('has the crumb Home, one h1, and two cards', async () => {
+    const html = await renderPage();
+    expect(html).toContain('<span aria-current="page">Home</span>');
+    expect(html.match(/<h1[ >]/g)).toHaveLength(1);
+    expect(html).toMatch(/<h1[^>]*>Agents<\/h1>/);
+    expect(html.match(/role="region"/g)).toHaveLength(2);
+  });
+
   it.each([
     ['answers an error status', () => env.agentsHttp.setServiceInfo({ status: 503 })],
     ['does not answer', () => env.agentsHttp.setReachable(false)],
