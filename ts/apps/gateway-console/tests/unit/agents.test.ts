@@ -152,3 +152,18 @@ describe('the CA of the IAM connection (SMA-972)', () => {
     }
   });
 });
+
+describe('the CA of the agent host connection (SMA-1064)', () => {
+  it('reaches the transport when PAIGASUS_AGENTS_GRPC_CA_PATH is set', async () => {
+    const createAgentsClient = vi.fn(() => ({}));
+    vi.doMock('@paigasus/sdk/agents', async (importOriginal) => ({ ...(await importOriginal<object>()), createAgentsClient }));
+    try {
+      const { certPath, cert } = testTls();
+      const { approvalClientForToken } = await load({ PAIGASUS_AGENTS_GRPC_URL: 'https://agent-host.internal:9096', PAIGASUS_AGENTS_GRPC_CA_PATH: certPath });
+      approvalClientForToken('token');
+      expect(createAgentsClient.mock.calls).toStrictEqual([[{ baseUrl: 'https://agent-host.internal:9096', caCertPem: cert }, { bearer: 'token' }]]);
+    } finally {
+      vi.doUnmock('@paigasus/sdk/agents');
+    }
+  });
+});
