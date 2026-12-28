@@ -120,9 +120,12 @@ describe('loadOrganizationStats', () => {
     expect(mayI.asked.map(([action]) => action)).toEqual(['ManageModels', 'RestoreOrganization']);
   });
 
+  const NO_MODELS: ServiceState = { ...IAM, capabilities: [] };
+  const DEGRADED: ServiceState = { state: 'degraded', service: 'iam', reason: 'timeout', descriptor: null, capabilities: ['iam.models'] };
+
   it.each([
-    ['without iam.models', { ...IAM, capabilities: [] }, null],
-    ['with an IAM that is not available', { ...IAM, state: 'degraded', reason: 'timeout' }, NOT_AVAILABLE],
+    ['without iam.models', NO_MODELS, null],
+    ['with an IAM that is not available', DEGRADED, NOT_AVAILABLE],
   ])('makes no ModelService call %s', async (_label, state, expected) => {
     const mayI = scriptedMayI({ ManageModels: true });
     iam.setHandlers(world());
