@@ -39,9 +39,6 @@ pub const DEFAULT_RESEAL_PAGE: u32 = 50;
 pub const MAX_RESEAL_PAGE: u32 = 100;
 
 /// One page of the credentials whose blob is not sealed to the current recipient key.
-///
-/// `Debug` must not show a blob; `CredentialRow` already hides it.
-#[derive(Debug)]
 pub struct ResealPage {
     /// The id of the current recipient key of IAM.
     pub recipient_key_id: KeyId,
@@ -49,6 +46,17 @@ pub struct ResealPage {
     pub candidates: Vec<CredentialRow>,
     /// The id of the last candidate. `None` when there is no next page.
     pub next_cursor: Option<Uuid>,
+}
+
+/// `Debug` shows the ids only. The rows hold secret hints and base URLs of all organizations.
+impl fmt::Debug for ResealPage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ResealPage")
+            .field("recipient_key_id", &self.recipient_key_id)
+            .field("candidates", &self.candidates.iter().map(|c| c.id).collect::<Vec<_>>())
+            .field("next_cursor", &self.next_cursor)
+            .finish()
+    }
 }
 
 /// One new blob for a stored credential.
@@ -680,5 +688,36 @@ mod tests {
         let text = format!("{input:?}");
         assert!(text.contains("<sealed 60 bytes>"), "{text}");
         assert!(!text.contains("171") && !text.contains("abab"), "{text}");
+    }
+
+    #[test]
+    fn debug_of_a_page_shows_the_ids_only() {
+        let row = CredentialRow {
+            id: Uuid::from_u128(7),
+            org: Uuid::from_u128(8),
+            owner: OwnerScope::Org,
+            name: "canary-name".to_owned(),
+            provider: ModelProvider::OpenAiCompatible,
+            base_url: Some("https://canary-url.example.com".to_owned()),
+            state: RecordState::Active,
+            source_kind: SourceKind::Sealed,
+            sealed: Some(vec![0xab; 60]),
+            secret_hint: Some("canary-hint".to_owned()),
+            generation: 1,
+            created_at: at(0),
+            updated_at: at(0),
+            created_by: "canary-actor".to_owned(),
+            updated_by: "canary-actor".to_owned(),
+        };
+        let page = ResealPage {
+            recipient_key_id: pk(OLD_PK).id(),
+            candidates: vec![row],
+            next_cursor: Some(Uuid::from_u128(9)),
+        };
+        let text = format!("{page:?}");
+        for shown in [pk(OLD_PK).id().to_hex(), Uuid::from_u128(7).to_string(), Uuid::from_u128(9).to_string()] {
+            assert!(text.contains(&shown), "{shown} is not in {text}");
+        }
+        assert!(!text.contains("canary") && !text.contains("sealed"), "{text}");
     }
 }
