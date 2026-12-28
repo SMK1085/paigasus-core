@@ -1,0 +1,6 @@
+{
+  "start_epoch_ms": 1798450115894,
+  "client_closed_ms": 2492.244,
+  "upstream_closed_ms": 2492.876,
+  "ended_by": "client"
+}

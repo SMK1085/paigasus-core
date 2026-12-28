@@ -1,0 +1,70 @@
+data: {"runId":"run-4db029e7ee44f225","threadId":"thr-77a1573d4781356e","type":"RUN_STARTED"}
+
+data: {"stepName":"turn","type":"STEP_STARTED"}
+
+data: {"toolCallId":"toolu_ca818b087e7ed09313d9eb6d","toolCallName":"wait","type":"TOOL_CALL_START"}
+
+data: {"delta":"{\"run\": \"1169","toolCallId":"toolu_ca818b087e7ed09313d9eb6d","type":"TOOL_CALL_ARGS"}
+
+data: {"delta":"5c818fd12136\"}","toolCallId":"toolu_ca818b087e7ed09313d9eb6d","type":"TOOL_CALL_ARGS"}
+
+data: {"toolCallId":"toolu_ca818b087e7ed09313d9eb6d","type":"TOOL_CALL_END"}
+
+:
+
+:
+
+:
+
+:
+
+:
+
+:
+
+:
+
+:
+
+:
+
+:
+
+:
+
+:
+
+:
+
+:
+
+:
+
+:
+
+:
+
+:
+
+:
+
+:
+
+data: {"content":"{\"ok\":true}","toolCallId":"toolu_ca818b087e7ed09313d9eb6d","type":"TOOL_CALL_RESULT"}
+
+data: {"stepName":"turn","type":"STEP_FINISHED"}
+
+data: {"stepName":"turn","type":"STEP_STARTED"}
+
+data: {"messageId":"msg-0","role":"assistant","type":"TEXT_MESSAGE_START"}
+
+data: {"delta":"Do","messageId":"msg-0","type":"TEXT_MESSAGE_CONTENT"}
+
+data: {"delta":"ne.","messageId":"msg-0","type":"TEXT_MESSAGE_CONTENT"}
+
+data: {"messageId":"msg-0","type":"TEXT_MESSAGE_END"}
+
+data: {"stepName":"turn","type":"STEP_FINISHED"}
+
+data: {"runId":"run-4db029e7ee44f225","threadId":"thr-77a1573d4781356e","type":"RUN_FINISHED"}
+

@@ -1,0 +1,6 @@
+{"t_ms": 9.368, "kind": "event", "text": "data: {\"runId\":\"run-d57401a0fdfb0379\",\"threadId\":\"thr-07a8a3d4f2bc43ec\",\"type\":\"RUN_STARTED\"}"}
+{"t_ms": 10.56, "kind": "event", "text": "data: {\"stepName\":\"turn\",\"type\":\"STEP_STARTED\"}"}
+{"t_ms": 74.25, "kind": "event", "text": "data: {\"toolCallId\":\"toolu_0e70e6692d481415aa02ec38\",\"toolCallName\":\"long_step_async\",\"type\":\"TOOL_CALL_START\"}"}
+{"t_ms": 74.526, "kind": "event", "text": "data: {\"delta\":\"{\\\"run\\\": \\\"15f6\",\"toolCallId\":\"toolu_0e70e6692d481415aa02ec38\",\"type\":\"TOOL_CALL_ARGS\"}"}
+{"t_ms": 96.739, "kind": "event", "text": "data: {\"delta\":\"35d6e7c05bd7\\\"}\",\"toolCallId\":\"toolu_0e70e6692d481415aa02ec38\",\"type\":\"TOOL_CALL_ARGS\"}"}
+{"t_ms": 163.986, "kind": "event", "text": "data: {\"toolCallId\":\"toolu_0e70e6692d481415aa02ec38\",\"type\":\"TOOL_CALL_END\"}"}

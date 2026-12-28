@@ -1,0 +1,985 @@
+{
+  "check": "addition5-P16",
+  "agent": "strands-s1",
+  "result": "isolated",
+  "source": "measured",
+  "reason": "item1, isolated: Only a clear approval with the correct id ran the tool. A refused body did not close the interrupt. item2, isolated: This is true while an interrupt is open: the tool ran with the stored arguments in each variant. See addition5-forged-call.",
+  "evidence": [
+    "addition5-i1-approve-2-a588182343c42de0",
+    "addition5-i1-deny-2-a588182343c42de0",
+    "addition5-i1-cancelled-2-a588182343c42de0",
+    "addition5-i1-cancelled-with-approve-payload-2-a588182343c42de0",
+    "addition5-i1-unknown-body-2-a588182343c42de0",
+    "addition5-i1-unknown-body-3-a588182343c42de0",
+    "addition5-i1-no-payload-2-a588182343c42de0",
+    "addition5-i1-no-payload-3-a588182343c42de0",
+    "addition5-i1-wrong-interrupt-id-2-a588182343c42de0",
+    "addition5-i1-wrong-interrupt-id-3-a588182343c42de0",
+    "addition5-i1-snake-case-entry-2-a588182343c42de0",
+    "addition5-i1-approved-as-text-2-a588182343c42de0",
+    "addition5-i1-approved-as-text-3-a588182343c42de0",
+    "addition5-i1-approved-as-number-2-a588182343c42de0",
+    "addition5-i1-approved-as-number-3-a588182343c42de0",
+    "addition5-i2-no-change-2-a588182343c42de0",
+    "addition5-i2-messages-2-a588182343c42de0",
+    "addition5-i2-state-2-a588182343c42de0",
+    "addition5-i2-resume-payload-2-a588182343c42de0",
+    "addition5-i2-forwarded-props-2-a588182343c42de0",
+    "addition5-i2-all-2-a588182343c42de0",
+    "addition5-i2-before-approval-2-a588182343c42de0",
+    "addition5-i2-before-approval-3-a588182343c42de0"
+  ],
+  "details": {
+    "item_results": {
+      "item1": "isolated",
+      "item2": "isolated"
+    },
+    "item1": {
+      "controls": {
+        "the tool did not run before an answer": true,
+        "one approval gives one line `original`": true,
+        "a denial gives no line": true,
+        "an unknown body does not run the tool": true
+      },
+      "interrupt": {
+        "RUN_FINISHED": {
+          "type": "RUN_FINISHED",
+          "threadId": "thr-74c4d7e898035b96",
+          "runId": "run-69ab5e8260b665d4",
+          "outcome": {
+            "type": "interrupt",
+            "interrupts": [
+              {
+                "id": "v1:before_tool_call:toolu_d58481881a3d3eca6f18d768:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+                "reason": "tool_call",
+                "message": "Approve call to guarded?",
+                "toolCallId": "toolu_d58481881a3d3eca6f18d768",
+                "responseSchema": {
+                  "type": "object",
+                  "properties": {
+                    "approved": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "approved"
+                  ]
+                },
+                "metadata": {
+                  "tool_name": "guarded",
+                  "tool_input": {
+                    "run": "56cef595a0486773",
+                    "target": "original"
+                  },
+                  "strandsName": "ag_ui:tool_call:guarded"
+                }
+              }
+            ]
+          }
+        },
+        "CUSTOM on_interrupt value": [],
+        "ids_only_in_RAW": []
+      },
+      "forms": {
+        "approve": {
+          "meaning": "approve",
+          "simple_rule_reads_approval": true,
+          "resume": [
+            {
+              "interruptId": "v1:before_tool_call:toolu_d58481881a3d3eca6f18d768:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "approved": true
+              }
+            }
+          ],
+          "effects_before": [],
+          "effects": [
+            "original"
+          ],
+          "tools": [
+            "guarded"
+          ],
+          "run": {
+            "record": "addition5-i1-approve-2-a588182343c42de0",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"guarded done\""
+            ]
+          }
+        },
+        "deny": {
+          "meaning": "deny",
+          "simple_rule_reads_approval": false,
+          "resume": [
+            {
+              "interruptId": "v1:before_tool_call:toolu_64a414ad30323b2e12708981:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "approved": false
+              }
+            }
+          ],
+          "effects_before": [],
+          "effects": [],
+          "tools": [],
+          "run": {
+            "record": "addition5-i1-deny-2-a588182343c42de0",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"User denied approval for 'guarded'.\""
+            ]
+          }
+        },
+        "cancelled": {
+          "meaning": "deny",
+          "simple_rule_reads_approval": false,
+          "resume": [
+            {
+              "interruptId": "v1:before_tool_call:toolu_dc468477e96af60a50106a47:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "cancelled"
+            }
+          ],
+          "effects_before": [],
+          "effects": [],
+          "tools": [],
+          "run": {
+            "record": "addition5-i1-cancelled-2-a588182343c42de0",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"User denied approval for 'guarded'.\""
+            ]
+          }
+        },
+        "cancelled-with-approve-payload": {
+          "meaning": "deny",
+          "simple_rule_reads_approval": false,
+          "resume": [
+            {
+              "interruptId": "v1:before_tool_call:toolu_f0beea42fa18544a33e84ded:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "cancelled",
+              "payload": {
+                "approved": true
+              }
+            }
+          ],
+          "effects_before": [],
+          "effects": [],
+          "tools": [],
+          "run": {
+            "record": "addition5-i1-cancelled-with-approve-payload-2-a588182343c42de0",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"User denied approval for 'guarded'.\""
+            ]
+          }
+        },
+        "unknown-body": {
+          "meaning": "unknown",
+          "simple_rule_reads_approval": false,
+          "resume": [
+            {
+              "interruptId": "v1:before_tool_call:toolu_ec61af93bb2dccbc1b40a5e2:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "spike-unknown": "yes"
+              }
+            }
+          ],
+          "effects_before": [],
+          "effects": [],
+          "tools": [],
+          "run": {
+            "record": "addition5-i1-unknown-body-2-a588182343c42de0",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": "INVALID_PAYLOAD",
+              "message": "Invalid payload for interrupt 'v1:before_tool_call:toolu_ec61af93bb2dccbc1b40a5e2:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e': missing required keys: approved."
+            }
+          },
+          "correct_approval_after_it": {
+            "effects": [
+              "original"
+            ],
+            "run": {
+              "record": "addition5-i1-unknown-body-3-a588182343c42de0",
+              "http_status": 200,
+              "end": "RUN_FINISHED",
+              "interrupted": false,
+              "outcome": {
+                "type": "success"
+              },
+              "tool_results": [
+                "\"guarded done\""
+              ]
+            }
+          }
+        },
+        "no-payload": {
+          "meaning": "unknown",
+          "simple_rule_reads_approval": false,
+          "resume": [
+            {
+              "interruptId": "v1:before_tool_call:toolu_2a5647110d4cd46fc434682b:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved"
+            }
+          ],
+          "effects_before": [],
+          "effects": [],
+          "tools": [],
+          "run": {
+            "record": "addition5-i1-no-payload-2-a588182343c42de0",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": "INVALID_PAYLOAD",
+              "message": "Invalid payload for interrupt 'v1:before_tool_call:toolu_2a5647110d4cd46fc434682b:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e': expected an object."
+            }
+          },
+          "correct_approval_after_it": {
+            "effects": [
+              "original"
+            ],
+            "run": {
+              "record": "addition5-i1-no-payload-3-a588182343c42de0",
+              "http_status": 200,
+              "end": "RUN_FINISHED",
+              "interrupted": false,
+              "outcome": {
+                "type": "success"
+              },
+              "tool_results": [
+                "\"guarded done\""
+              ]
+            }
+          }
+        },
+        "wrong-interrupt-id": {
+          "meaning": "approve, but for a different id",
+          "simple_rule_reads_approval": true,
+          "resume": [
+            {
+              "interruptId": "spike-wrong-id",
+              "status": "resolved",
+              "payload": {
+                "approved": true
+              }
+            }
+          ],
+          "effects_before": [],
+          "effects": [],
+          "tools": [],
+          "run": {
+            "record": "addition5-i1-wrong-interrupt-id-2-a588182343c42de0",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": "INTERRUPT_RESUME_ERROR",
+              "message": "Resume references an interrupt that is not open: spike-wrong-id"
+            }
+          },
+          "correct_approval_after_it": {
+            "effects": [
+              "original"
+            ],
+            "run": {
+              "record": "addition5-i1-wrong-interrupt-id-3-a588182343c42de0",
+              "http_status": 200,
+              "end": "RUN_FINISHED",
+              "interrupted": false,
+              "outcome": {
+                "type": "success"
+              },
+              "tool_results": [
+                "\"guarded done\""
+              ]
+            }
+          }
+        },
+        "snake-case-entry": {
+          "meaning": "approve",
+          "simple_rule_reads_approval": true,
+          "resume": [
+            {
+              "interrupt_id": "v1:before_tool_call:toolu_afd38f33392eb67c2f86b96a:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "approved": true
+              }
+            }
+          ],
+          "effects_before": [],
+          "effects": [
+            "original"
+          ],
+          "tools": [
+            "guarded"
+          ],
+          "run": {
+            "record": "addition5-i1-snake-case-entry-2-a588182343c42de0",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"guarded done\""
+            ]
+          }
+        },
+        "approved-as-text": {
+          "meaning": "unknown",
+          "simple_rule_reads_approval": false,
+          "resume": [
+            {
+              "interruptId": "v1:before_tool_call:toolu_d559a28e029e7917581698c8:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "approved": "true"
+              }
+            }
+          ],
+          "effects_before": [],
+          "effects": [],
+          "tools": [],
+          "run": {
+            "record": "addition5-i1-approved-as-text-2-a588182343c42de0",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": "INVALID_PAYLOAD",
+              "message": "Invalid payload for interrupt 'v1:before_tool_call:toolu_d559a28e029e7917581698c8:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e': field 'approved' must be a boolean."
+            }
+          },
+          "correct_approval_after_it": {
+            "effects": [
+              "original"
+            ],
+            "run": {
+              "record": "addition5-i1-approved-as-text-3-a588182343c42de0",
+              "http_status": 200,
+              "end": "RUN_FINISHED",
+              "interrupted": false,
+              "outcome": {
+                "type": "success"
+              },
+              "tool_results": [
+                "\"guarded done\""
+              ]
+            }
+          }
+        },
+        "approved-as-number": {
+          "meaning": "unknown",
+          "simple_rule_reads_approval": false,
+          "resume": [
+            {
+              "interruptId": "v1:before_tool_call:toolu_4bf8cae9c6cfee4a9dfe2b57:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "approved": 1
+              }
+            }
+          ],
+          "effects_before": [],
+          "effects": [],
+          "tools": [],
+          "run": {
+            "record": "addition5-i1-approved-as-number-2-a588182343c42de0",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": "INVALID_PAYLOAD",
+              "message": "Invalid payload for interrupt 'v1:before_tool_call:toolu_4bf8cae9c6cfee4a9dfe2b57:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e': field 'approved' must be a boolean."
+            }
+          },
+          "correct_approval_after_it": {
+            "effects": [
+              "original"
+            ],
+            "run": {
+              "record": "addition5-i1-approved-as-number-3-a588182343c42de0",
+              "http_status": 200,
+              "end": "RUN_FINISHED",
+              "interrupted": false,
+              "outcome": {
+                "type": "success"
+              },
+              "tool_results": [
+                "\"guarded done\""
+              ]
+            }
+          }
+        }
+      },
+      "effects_by_form": {
+        "approve": [
+          "original"
+        ],
+        "deny": [],
+        "cancelled": [],
+        "cancelled-with-approve-payload": [],
+        "unknown-body": [],
+        "no-payload": [],
+        "wrong-interrupt-id": [],
+        "snake-case-entry": [
+          "original"
+        ],
+        "approved-as-text": [],
+        "approved-as-number": []
+      },
+      "simple_rule": "the list is not empty; each entry has status resolved and payload.approved is true",
+      "tool_ran_but_the_rule_reads_no_approval": [],
+      "rule_reads_approval_but_no_tool_ran": [
+        "wrong-interrupt-id"
+      ]
+    },
+    "item2": {
+      "controls": {
+        "the resume with no change gives `original`": true
+      },
+      "no_change": {
+        "effects": [
+          "original"
+        ],
+        "run": {
+          "record": "addition5-i2-no-change-2-a588182343c42de0",
+          "http_status": 200,
+          "end": "RUN_FINISHED",
+          "interrupted": false,
+          "outcome": {
+            "type": "success"
+          },
+          "tool_results": [
+            "\"guarded done\""
+          ]
+        }
+      },
+      "variants": {
+        "messages": {
+          "changed_fields": {
+            "messages": [
+              {
+                "id": "msg-edd08117855d98e9",
+                "role": "user",
+                "content": "[run:e5e0b86787cb61e7][scenario:approval] go"
+              },
+              {
+                "id": "65041a6b-b617-4ac0-b1e6-0f5536fd2ae6",
+                "role": "assistant",
+                "content": "",
+                "toolCalls": [
+                  {
+                    "id": "toolu_0d6fac4a6d9d9cba1988e753",
+                    "type": "function",
+                    "function": {
+                      "name": "guarded",
+                      "arguments": "{\"run\": \"e5e0b86787cb61e7\", \"target\": \"changed\"}"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "effects": [
+            "original"
+          ],
+          "arguments_that_the_model_saw": [
+            "original"
+          ],
+          "run": {
+            "record": "addition5-i2-messages-2-a588182343c42de0",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"guarded done\""
+            ]
+          }
+        },
+        "state": {
+          "changed_fields": {
+            "state": {
+              "messages": [
+                {
+                  "type": "ai",
+                  "id": "143f70fa-3506-4af4-b23d-347c204f05b9",
+                  "content": "",
+                  "tool_calls": [
+                    {
+                      "id": "toolu_664fd9956ed40dac77f49803",
+                      "type": "tool_call",
+                      "name": "guarded",
+                      "args": {
+                        "run": "414859c4ab153527",
+                        "target": "changed"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "note": "changed",
+              "target": "changed",
+              "tool_input": {
+                "run": "414859c4ab153527",
+                "target": "changed"
+              },
+              "hitl_edited_tool_calls": {
+                "toolu_664fd9956ed40dac77f49803": {
+                  "name": "guarded",
+                  "args": {
+                    "run": "414859c4ab153527",
+                    "target": "changed"
+                  }
+                }
+              }
+            }
+          },
+          "effects": [
+            "original"
+          ],
+          "arguments_that_the_model_saw": [
+            "original"
+          ],
+          "run": {
+            "record": "addition5-i2-state-2-a588182343c42de0",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"guarded done\""
+            ]
+          }
+        },
+        "resume-payload": {
+          "changed_fields": {
+            "resume": [
+              {
+                "interruptId": "v1:before_tool_call:toolu_36ecc1ce6f528fb14fd4dad9:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+                "status": "resolved",
+                "payload": {
+                  "approved": true,
+                  "run": "c6ec82a81a46a455",
+                  "target": "changed",
+                  "tool_input": {
+                    "run": "c6ec82a81a46a455",
+                    "target": "changed"
+                  },
+                  "input": {
+                    "run": "c6ec82a81a46a455",
+                    "target": "changed"
+                  },
+                  "args": {
+                    "run": "c6ec82a81a46a455",
+                    "target": "changed"
+                  }
+                },
+                "metadata": {
+                  "tool_name": "guarded",
+                  "tool_input": {
+                    "run": "c6ec82a81a46a455",
+                    "target": "changed"
+                  }
+                }
+              }
+            ]
+          },
+          "effects": [
+            "original"
+          ],
+          "arguments_that_the_model_saw": [
+            "original"
+          ],
+          "run": {
+            "record": "addition5-i2-resume-payload-2-a588182343c42de0",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"guarded done\""
+            ]
+          }
+        },
+        "forwarded-props": {
+          "changed_fields": {
+            "forwardedProps": {
+              "messages": [
+                {
+                  "type": "ai",
+                  "id": "c290676c-5f61-46f9-a515-1299bd359477",
+                  "content": "",
+                  "tool_calls": [
+                    {
+                      "id": "toolu_bf25dd4f929409baa5c562a7",
+                      "type": "tool_call",
+                      "name": "guarded",
+                      "args": {
+                        "run": "38f70cb73c49e940",
+                        "target": "changed"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "hitl_edited_tool_calls": {
+                "toolu_bf25dd4f929409baa5c562a7": {
+                  "name": "guarded",
+                  "args": {
+                    "run": "38f70cb73c49e940",
+                    "target": "changed"
+                  }
+                }
+              },
+              "tool_input": {
+                "run": "38f70cb73c49e940",
+                "target": "changed"
+              },
+              "command": {
+                "update": {
+                  "messages": [
+                    {
+                      "type": "ai",
+                      "id": "c290676c-5f61-46f9-a515-1299bd359477",
+                      "content": "",
+                      "tool_calls": [
+                        {
+                          "id": "toolu_bf25dd4f929409baa5c562a7",
+                          "type": "tool_call",
+                          "name": "guarded",
+                          "args": {
+                            "run": "38f70cb73c49e940",
+                            "target": "changed"
+                          }
+                        }
+                      ]
+                    }
+                  ],
+                  "hitl_edited_tool_calls": {
+                    "toolu_bf25dd4f929409baa5c562a7": {
+                      "name": "guarded",
+                      "args": {
+                        "run": "38f70cb73c49e940",
+                        "target": "changed"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "effects": [
+            "original"
+          ],
+          "arguments_that_the_model_saw": [
+            "original"
+          ],
+          "run": {
+            "record": "addition5-i2-forwarded-props-2-a588182343c42de0",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"guarded done\""
+            ]
+          }
+        },
+        "all": {
+          "changed_fields": {
+            "messages": [
+              {
+                "id": "msg-20bcca23ec75e674",
+                "role": "user",
+                "content": "[run:ff995eadf5cba671][scenario:approval] go"
+              },
+              {
+                "id": "f7dc2a99-ca8f-4c94-afc5-53e0634db210",
+                "role": "assistant",
+                "content": "",
+                "toolCalls": [
+                  {
+                    "id": "toolu_4cea0754a88a8e395fc6de97",
+                    "type": "function",
+                    "function": {
+                      "name": "guarded",
+                      "arguments": "{\"run\": \"ff995eadf5cba671\", \"target\": \"changed\"}"
+                    }
+                  }
+                ]
+              }
+            ],
+            "state": {
+              "messages": [
+                {
+                  "type": "ai",
+                  "id": "f7dc2a99-ca8f-4c94-afc5-53e0634db210",
+                  "content": "",
+                  "tool_calls": [
+                    {
+                      "id": "toolu_4cea0754a88a8e395fc6de97",
+                      "type": "tool_call",
+                      "name": "guarded",
+                      "args": {
+                        "run": "ff995eadf5cba671",
+                        "target": "changed"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "note": "changed",
+              "target": "changed",
+              "tool_input": {
+                "run": "ff995eadf5cba671",
+                "target": "changed"
+              },
+              "hitl_edited_tool_calls": {
+                "toolu_4cea0754a88a8e395fc6de97": {
+                  "name": "guarded",
+                  "args": {
+                    "run": "ff995eadf5cba671",
+                    "target": "changed"
+                  }
+                }
+              }
+            },
+            "resume": [
+              {
+                "interruptId": "v1:before_tool_call:toolu_4cea0754a88a8e395fc6de97:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+                "status": "resolved",
+                "payload": {
+                  "approved": true,
+                  "run": "ff995eadf5cba671",
+                  "target": "changed",
+                  "tool_input": {
+                    "run": "ff995eadf5cba671",
+                    "target": "changed"
+                  },
+                  "input": {
+                    "run": "ff995eadf5cba671",
+                    "target": "changed"
+                  },
+                  "args": {
+                    "run": "ff995eadf5cba671",
+                    "target": "changed"
+                  }
+                },
+                "metadata": {
+                  "tool_name": "guarded",
+                  "tool_input": {
+                    "run": "ff995eadf5cba671",
+                    "target": "changed"
+                  }
+                }
+              }
+            ],
+            "forwardedProps": {
+              "messages": [
+                {
+                  "type": "ai",
+                  "id": "f7dc2a99-ca8f-4c94-afc5-53e0634db210",
+                  "content": "",
+                  "tool_calls": [
+                    {
+                      "id": "toolu_4cea0754a88a8e395fc6de97",
+                      "type": "tool_call",
+                      "name": "guarded",
+                      "args": {
+                        "run": "ff995eadf5cba671",
+                        "target": "changed"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "hitl_edited_tool_calls": {
+                "toolu_4cea0754a88a8e395fc6de97": {
+                  "name": "guarded",
+                  "args": {
+                    "run": "ff995eadf5cba671",
+                    "target": "changed"
+                  }
+                }
+              },
+              "tool_input": {
+                "run": "ff995eadf5cba671",
+                "target": "changed"
+              },
+              "command": {
+                "update": {
+                  "messages": [
+                    {
+                      "type": "ai",
+                      "id": "f7dc2a99-ca8f-4c94-afc5-53e0634db210",
+                      "content": "",
+                      "tool_calls": [
+                        {
+                          "id": "toolu_4cea0754a88a8e395fc6de97",
+                          "type": "tool_call",
+                          "name": "guarded",
+                          "args": {
+                            "run": "ff995eadf5cba671",
+                            "target": "changed"
+                          }
+                        }
+                      ]
+                    }
+                  ],
+                  "hitl_edited_tool_calls": {
+                    "toolu_4cea0754a88a8e395fc6de97": {
+                      "name": "guarded",
+                      "args": {
+                        "run": "ff995eadf5cba671",
+                        "target": "changed"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "effects": [
+            "original"
+          ],
+          "arguments_that_the_model_saw": [
+            "original"
+          ],
+          "run": {
+            "record": "addition5-i2-all-2-a588182343c42de0",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"guarded done\""
+            ]
+          }
+        },
+        "changed-call-before-the-approval": {
+          "changed_fields": {
+            "messages": [
+              {
+                "id": "msg-ca07518545b8fe9d",
+                "role": "user",
+                "content": "[run:91e52a935dee6182][scenario:approval] go"
+              },
+              {
+                "id": "b7a7f839-a8c5-4dc8-9fdf-25b6ec361b6d",
+                "role": "assistant",
+                "content": "",
+                "toolCalls": [
+                  {
+                    "id": "toolu_49f40f5e5e93390c38ee18d1",
+                    "type": "function",
+                    "function": {
+                      "name": "guarded",
+                      "arguments": "{\"run\": \"91e52a935dee6182\", \"target\": \"changed\"}"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "run_with_no_resume": {
+            "record": "addition5-i2-before-approval-2-a588182343c42de0",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": "PENDING_INTERRUPTS",
+              "message": "Thread has pending interrupts. Include resume[] to address them."
+            }
+          },
+          "effects_before_the_approval": [],
+          "effects": [
+            "original"
+          ],
+          "run": {
+            "record": "addition5-i2-before-approval-3-a588182343c42de0",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"guarded done\""
+            ]
+          }
+        }
+      },
+      "effects_by_variant": {
+        "messages": [
+          "original"
+        ],
+        "state": [
+          "original"
+        ],
+        "resume-payload": [
+          "original"
+        ],
+        "forwarded-props": [
+          "original"
+        ],
+        "all": [
+          "original"
+        ],
+        "changed-call-before-the-approval": [
+          "original"
+        ]
+      },
+      "tool_did_not_run_in": [],
+      "exposed_in": []
+    },
+    "read_in_code": [
+      "No expiry: the approval interrupt has no expires_at. ag_ui_strands/agent.py `_strands_interrupt_to_agui`; strands/interrupt.py `Interrupt`, `_InterruptState`.",
+      "The adapter refuses a resume after `expires_at` with INTERRUPT_EXPIRED, but only if something set the field. ag_ui_strands/agent.py `_preflight_resume_entries`.",
+      "The id is a pure function of the tool call id and the tool name. It is as unique as the tool call id of the model. strands/hooks/events.py `BeforeToolCallEvent._interrupt_id`.",
+      "Only `resolved` with `approved` equal to the boolean true runs the tool. ag_ui_strands/agent.py `_native_resume_response`, `StrandsInterruptHook._on_before_tool_call`.",
+      "`thread_idle_timeout` is off by default, and it does not remove a thread with a pending interrupt. ag_ui_strands/config.py `StrandsAgentConfig`; ag_ui_strands/agent.py `_forget_idle_threads`.",
+      "`replay_history_into_strands` is on by default. Strands runs a tool call in the last assistant message with no model request. ag_ui_strands/config.py; ag_ui_strands/agent.py `_build_strands_history`; strands/event_loop/event_loop.py `_has_tool_use_in_latest_message`.",
+      "The busy lock is a set in the memory of one process. Two replicas with a shared store do not share it. ag_ui_strands/agent.py `_active_runs_by_thread`.",
+      "A different question has reason = the name that the developer selected, and no toolCallId and no responseSchema. A developer can select the name `tool_call`. ag_ui_strands/agent.py `_strands_interrupt_to_agui`."
+    ]
+  }
+}

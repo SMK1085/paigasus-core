@@ -1,0 +1,24 @@
+{
+  "headers": {
+    "host": "127.0.0.1:18120",
+    "content-type": "application/json",
+    "accept": "text/event-stream",
+    "content-length": "265"
+  },
+  "body": {
+    "threadId": "thr-8c15018a1e2baad3",
+    "runId": "run-cf59e292020b6b6f",
+    "messages": [
+      {
+        "id": "msg-175f4e20533732d4",
+        "role": "user",
+        "content": "[run:0a3f0b2b638e2b7d][scenario:text-tool] Please do it."
+      }
+    ],
+    "tools": [],
+    "context": [],
+    "state": {},
+    "forwardedProps": {}
+  },
+  "body_text": "{\"threadId\": \"thr-8c15018a1e2baad3\", \"runId\": \"run-cf59e292020b6b6f\", \"messages\": [{\"id\": \"msg-175f4e20533732d4\", \"role\": \"user\", \"content\": \"[run:0a3f0b2b638e2b7d][scenario:text-tool] Please do it.\"}], \"tools\": [], \"context\": [], \"state\": {}, \"forwardedProps\": {}}"
+}

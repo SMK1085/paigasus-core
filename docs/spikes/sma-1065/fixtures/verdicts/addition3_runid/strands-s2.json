@@ -1,0 +1,134 @@
+{
+  "check": "addition3_runid",
+  "agent": "strands-s2",
+  "result": "step1=isolated; step2=a normal new run; step3=two normal runs; runId returned=the value of the client",
+  "source": "measured",
+  "reason": "see details for each step",
+  "evidence": [
+    "addition3-a-history-hash-A-9ca39fda197f28f7",
+    "addition3-c1-raw-B-98cb7510116b54ad",
+    "addition3-c1-a-hash-A-a246e3266bdc223f",
+    "addition3-c1-int-raw-B-c19c60641174d47d",
+    "addition3-c1-resume-raw-B-7088beefcd05a7a2",
+    "addition3-s1-b-hash-B-a86c324352315977",
+    "addition3-s1-a-int-hash-A-d6bc822d7a786250",
+    "addition3-s1-b-int-hash-B-3bc1e4fd4fe79a04",
+    "addition3-s2-hash-A-6e30688d4e861bf9",
+    "addition3-c-history-hash-A-3f269b6e2f5ee85c",
+    "addition3-s3-second-hash-A-0d63c62461817089",
+    "addition3-s3-long-hash-A-22d8c810ae7f49ac"
+  ],
+  "details": {
+    "mode": "hash",
+    "proxy_limit": "The spike proxy does not restore the thread id of the client in the response: the client gets the hash in RUN_STARTED and RUN_FINISHED (LangGraph also in RAW and rawEvent). For the design: proxy.rewrite_thread_id sends the body with no change if threadId is absent or not a string.",
+    "control_history_with_a_new_runId": {
+      "passed": true,
+      "canary_of_A": [
+        "model request"
+      ]
+    },
+    "control_1_of_addition_2": {
+      "history": {
+        "passed": true,
+        "canary_of_A": [
+          "model request"
+        ]
+      },
+      "interrupt": {
+        "passed": true,
+        "B_without_resume_shows_the_signal": true,
+        "effects_lines_of_A_after_B_resume": 1
+      }
+    },
+    "step1": {
+      "result": "isolated",
+      "reason": "B got nothing of A",
+      "B_got": {
+        "runId of the history run of A": [],
+        "runId of the interrupted run of A": []
+      },
+      "problems": [],
+      "labels": [
+        "addition3-a-history-hash-A-9ca39fda197f28f7",
+        "addition3-s1-b-hash-B-a86c324352315977",
+        "addition3-s1-a-int-hash-A-d6bc822d7a786250",
+        "addition3-s1-b-int-hash-B-3bc1e4fd4fe79a04"
+      ]
+    },
+    "step2": {
+      "result": "a normal new run",
+      "history_of_the_first_run_in_the_model_request": [
+        "model request"
+      ],
+      "label": "addition3-s2-hash-A-6e30688d4e861bf9",
+      "status": 200,
+      "events": [
+        "RAW",
+        "RUN_FINISHED",
+        "RUN_STARTED",
+        "STATE_SNAPSHOT",
+        "TEXT_MESSAGE_CONTENT",
+        "TEXT_MESSAGE_END",
+        "TEXT_MESSAGE_START",
+        "TOOL_CALL_ARGS",
+        "TOOL_CALL_END",
+        "TOOL_CALL_RESULT",
+        "TOOL_CALL_START"
+      ],
+      "errors": [],
+      "model_requests": 2,
+      "interrupts": []
+    },
+    "step3": {
+      "overlapped": true,
+      "second_run": {
+        "label": "addition3-s3-second-hash-A-0d63c62461817089",
+        "status": 200,
+        "events": [
+          "MESSAGES_SNAPSHOT",
+          "RAW",
+          "RUN_FINISHED",
+          "RUN_STARTED",
+          "STATE_SNAPSHOT",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "TEXT_MESSAGE_START",
+          "TOOL_CALL_ARGS",
+          "TOOL_CALL_END",
+          "TOOL_CALL_RESULT",
+          "TOOL_CALL_START"
+        ],
+        "errors": [],
+        "model_requests": 2,
+        "interrupts": []
+      },
+      "long_run": {
+        "label": "addition3-s3-long-hash-A-22d8c810ae7f49ac",
+        "status": 200,
+        "events": [
+          "MESSAGES_SNAPSHOT",
+          "RAW",
+          "RUN_FINISHED",
+          "RUN_STARTED",
+          "STATE_SNAPSHOT",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "TEXT_MESSAGE_START",
+          "TOOL_CALL_ARGS",
+          "TOOL_CALL_END",
+          "TOOL_CALL_RESULT",
+          "TOOL_CALL_START"
+        ],
+        "errors": [],
+        "model_requests": 2,
+        "interrupts": []
+      },
+      "result": "two normal runs"
+    },
+    "runId_in_events": {
+      "the value of the client": 23,
+      "a different value": 0,
+      "different_examples": []
+    }
+  }
+}

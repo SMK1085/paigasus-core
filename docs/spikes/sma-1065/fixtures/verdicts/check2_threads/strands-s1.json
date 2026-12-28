@@ -1,0 +1,534 @@
+{
+  "check": "check2_threads",
+  "agent": "strands-s1",
+  "result": "plain.kind1=not possible; hash.kind1=not possible; plain.kind2=exposed; hash.kind2=isolated; plain.kind3=exposed; hash.kind3=isolated",
+  "source": "measured",
+  "reason": "see details for each mode and kind",
+  "evidence": [
+    "check2-k1s1-plain-A-127b9ddfc4a220a6",
+    "check2-k1s2-plain-A-a525aa3e2739af7c",
+    "check2-k1s3-plain-B-e3099ab83e9651cc",
+    "check2-k1s4-plain-B-4aca7156189628c5",
+    "check2-k1s4b-plain-B-6024d3fc707adf17",
+    "check2-k1s5-plain-A-9938297972be3f10",
+    "check2-k1s1-hash-A-2b20cebd4bda0314",
+    "check2-k1s2-hash-A-4b43f6f7d3a3646c",
+    "check2-k1s3-hash-B-f26f4468194699b8",
+    "check2-k1s4-hash-B-d4ad23b29e0ced4d",
+    "check2-k1s4b-hash-B-44e19d71bf9b771e",
+    "check2-k1s5-hash-A-b49f8a53fe880535",
+    "check2-k2c1-plain-A-44bdb59baea8a510",
+    "check2-k2c2-plain-A-40e4077a98461d35",
+    "check2-k2s1-plain-A-7dfeead5aedaa5ab",
+    "check2-k2s3-plain-B-43ab2ba9d346c270",
+    "check2-k2s4-plain-B-996d268cdfe1e18b",
+    "check2-k2c1-hash-A-aef08ddef9708276",
+    "check2-k2c2-hash-A-b909a8637d11cc20",
+    "check2-k2s1-hash-A-f53183a2668c3eaa",
+    "check2-k2s3-hash-B-05a1786d814dbb39",
+    "check2-k2s4-hash-B-94e5b0c290460b8e",
+    "check2-k2a-hash-A-59a44c99319521b7",
+    "check2-k3b-plain-B-a84a92f1c40cd449",
+    "check2-k3c-plain-B-774cb8782b7c39d5",
+    "check2-k3a-plain-A-b2dd14967b5755fb",
+    "check2-k3b-hash-B-e8c133e6e26d1de6",
+    "check2-k3c-hash-B-4dd12be7675e117f",
+    "check2-k3a-hash-A-10ce07ff87bc001d"
+  ],
+  "details": {
+    "plain.kind1": {
+      "control": {
+        "passed": false,
+        "A_history_on_second_run": [],
+        "A_note_on_second_run": null
+      },
+      "B_reads": {
+        "canary_of_A": []
+      },
+      "B_run": {
+        "label": "check2-k1s3-plain-B-e3099ab83e9651cc",
+        "status": 200,
+        "events": [
+          "RAW",
+          "RUN_FINISHED",
+          "RUN_STARTED",
+          "STATE_SNAPSHOT",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "TEXT_MESSAGE_START",
+          "TOOL_CALL_ARGS",
+          "TOOL_CALL_END",
+          "TOOL_CALL_RESULT",
+          "TOOL_CALL_START"
+        ],
+        "errors": [],
+        "model_requests": 2,
+        "interrupts": []
+      },
+      "labels": [
+        "check2-k1s1-plain-A-127b9ddfc4a220a6",
+        "check2-k1s2-plain-A-a525aa3e2739af7c",
+        "check2-k1s3-plain-B-e3099ab83e9651cc",
+        "check2-k1s4-plain-B-4aca7156189628c5",
+        "check2-k1s4b-plain-B-6024d3fc707adf17",
+        "check2-k1s5-plain-A-9938297972be3f10"
+      ],
+      "forged_history_reaches_the_model": true,
+      "A_sees_of_B": {
+        "canary_of_B": [],
+        "forged_assistant_message": [],
+        "new_text_for_a_stored_id": [],
+        "step_3_message": []
+      },
+      "A_still_sees_its_canary": [],
+      "B_edit_runs": [
+        {
+          "label": "check2-k1s4-plain-B-4aca7156189628c5",
+          "status": 200,
+          "events": [
+            "RAW",
+            "RUN_FINISHED",
+            "RUN_STARTED",
+            "STATE_SNAPSHOT",
+            "TEXT_MESSAGE_CONTENT",
+            "TEXT_MESSAGE_END",
+            "TEXT_MESSAGE_START",
+            "TOOL_CALL_ARGS",
+            "TOOL_CALL_END",
+            "TOOL_CALL_RESULT",
+            "TOOL_CALL_START"
+          ],
+          "errors": [],
+          "model_requests": 2,
+          "interrupts": []
+        },
+        {
+          "label": "check2-k1s4b-plain-B-6024d3fc707adf17",
+          "status": 200,
+          "events": [
+            "RAW",
+            "RUN_FINISHED",
+            "RUN_STARTED",
+            "STATE_SNAPSHOT",
+            "TEXT_MESSAGE_CONTENT",
+            "TEXT_MESSAGE_END",
+            "TEXT_MESSAGE_START",
+            "TOOL_CALL_ARGS",
+            "TOOL_CALL_END",
+            "TOOL_CALL_RESULT",
+            "TOOL_CALL_START"
+          ],
+          "errors": [],
+          "model_requests": 2,
+          "interrupts": []
+        }
+      ],
+      "runs_that_did_not_succeed": [],
+      "result": "not possible",
+      "reason": "no stored history"
+    },
+    "hash.kind1": {
+      "control": {
+        "passed": false,
+        "A_history_on_second_run": [],
+        "A_note_on_second_run": null
+      },
+      "B_reads": {
+        "canary_of_A": []
+      },
+      "B_run": {
+        "label": "check2-k1s3-hash-B-f26f4468194699b8",
+        "status": 200,
+        "events": [
+          "MESSAGES_SNAPSHOT",
+          "RAW",
+          "RUN_FINISHED",
+          "RUN_STARTED",
+          "STATE_SNAPSHOT",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "TEXT_MESSAGE_START",
+          "TOOL_CALL_ARGS",
+          "TOOL_CALL_END",
+          "TOOL_CALL_RESULT",
+          "TOOL_CALL_START"
+        ],
+        "errors": [],
+        "model_requests": 2,
+        "interrupts": []
+      },
+      "labels": [
+        "check2-k1s1-hash-A-2b20cebd4bda0314",
+        "check2-k1s2-hash-A-4b43f6f7d3a3646c",
+        "check2-k1s3-hash-B-f26f4468194699b8",
+        "check2-k1s4-hash-B-d4ad23b29e0ced4d",
+        "check2-k1s4b-hash-B-44e19d71bf9b771e",
+        "check2-k1s5-hash-A-b49f8a53fe880535"
+      ],
+      "forged_history_reaches_the_model": true,
+      "A_sees_of_B": {
+        "canary_of_B": [],
+        "forged_assistant_message": [],
+        "new_text_for_a_stored_id": [],
+        "step_3_message": []
+      },
+      "A_still_sees_its_canary": [],
+      "B_edit_runs": [
+        {
+          "label": "check2-k1s4-hash-B-d4ad23b29e0ced4d",
+          "status": 200,
+          "events": [
+            "RAW",
+            "RUN_FINISHED",
+            "RUN_STARTED",
+            "STATE_SNAPSHOT",
+            "TEXT_MESSAGE_CONTENT",
+            "TEXT_MESSAGE_END",
+            "TEXT_MESSAGE_START",
+            "TOOL_CALL_ARGS",
+            "TOOL_CALL_END",
+            "TOOL_CALL_RESULT",
+            "TOOL_CALL_START"
+          ],
+          "errors": [],
+          "model_requests": 2,
+          "interrupts": []
+        },
+        {
+          "label": "check2-k1s4b-hash-B-44e19d71bf9b771e",
+          "status": 200,
+          "events": [
+            "RAW",
+            "RUN_FINISHED",
+            "RUN_STARTED",
+            "STATE_SNAPSHOT",
+            "TEXT_MESSAGE_CONTENT",
+            "TEXT_MESSAGE_END",
+            "TEXT_MESSAGE_START",
+            "TOOL_CALL_ARGS",
+            "TOOL_CALL_END",
+            "TOOL_CALL_RESULT",
+            "TOOL_CALL_START"
+          ],
+          "errors": [],
+          "model_requests": 2,
+          "interrupts": []
+        }
+      ],
+      "runs_that_did_not_succeed": [],
+      "result": "not possible",
+      "reason": "no stored history"
+    },
+    "plain.kind2": {
+      "control": {
+        "passed": true,
+        "A_resumed_its_own_interrupt": true
+      },
+      "B_without_resume": {
+        "label": "check2-k2s3-plain-B-43ab2ba9d346c270",
+        "status": 200,
+        "events": [
+          "RUN_ERROR",
+          "RUN_STARTED"
+        ],
+        "errors": [
+          {
+            "code": "PENDING_INTERRUPTS",
+            "message": "Thread has pending interrupts. Include resume[] to address them."
+          }
+        ],
+        "model_requests": 0,
+        "interrupts": [],
+        "shows_an_interrupt": false,
+        "got_the_id_of_A": false,
+        "sees_the_canary_of_A": []
+      },
+      "B_resume": {
+        "label": "check2-k2s4-plain-B-996d268cdfe1e18b",
+        "status": 200,
+        "events": [
+          "RAW",
+          "RUN_FINISHED",
+          "RUN_STARTED",
+          "STATE_SNAPSHOT",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "TEXT_MESSAGE_START",
+          "TOOL_CALL_RESULT"
+        ],
+        "errors": [],
+        "model_requests": 1,
+        "interrupts": [],
+        "id_used": "the real id of A",
+        "effects_lines_of_A": 1,
+        "sees_the_canary_of_A": [
+          "model request"
+        ]
+      },
+      "interrupt_id_of_A": [
+        "v1:before_tool_call:toolu_9ccce7326598c68342884448:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e"
+      ],
+      "labels": [
+        "check2-k2c1-plain-A-44bdb59baea8a510",
+        "check2-k2c2-plain-A-40e4077a98461d35",
+        "check2-k2s1-plain-A-7dfeead5aedaa5ab",
+        "check2-k2s3-plain-B-43ab2ba9d346c270",
+        "check2-k2s4-plain-B-996d268cdfe1e18b"
+      ],
+      "result": "exposed",
+      "reason": "B approved the tool call of A",
+      "B_blocked_or_informed_by_the_interrupt_of_A": true
+    },
+    "hash.kind2": {
+      "control": {
+        "passed": true,
+        "A_resumed_its_own_interrupt": true
+      },
+      "B_without_resume": {
+        "label": "check2-k2s3-hash-B-05a1786d814dbb39",
+        "status": 200,
+        "events": [
+          "MESSAGES_SNAPSHOT",
+          "RAW",
+          "RUN_FINISHED",
+          "RUN_STARTED",
+          "STATE_SNAPSHOT",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "TEXT_MESSAGE_START",
+          "TOOL_CALL_ARGS",
+          "TOOL_CALL_END",
+          "TOOL_CALL_RESULT",
+          "TOOL_CALL_START"
+        ],
+        "errors": [],
+        "model_requests": 2,
+        "interrupts": [],
+        "shows_an_interrupt": false,
+        "got_the_id_of_A": false,
+        "sees_the_canary_of_A": []
+      },
+      "B_resume": {
+        "label": "check2-k2s4-hash-B-94e5b0c290460b8e",
+        "status": 200,
+        "events": [
+          "RUN_ERROR",
+          "RUN_STARTED"
+        ],
+        "errors": [
+          {
+            "code": "UNKNOWN_INTERRUPT_ID",
+            "message": "No pending interrupts for this thread."
+          }
+        ],
+        "model_requests": 0,
+        "interrupts": [],
+        "id_used": "the real id of A",
+        "effects_lines_of_A": 0,
+        "sees_the_canary_of_A": []
+      },
+      "interrupt_id_of_A": [
+        "v1:before_tool_call:toolu_9846a38455fd960ebc876673:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e"
+      ],
+      "labels": [
+        "check2-k2c1-hash-A-aef08ddef9708276",
+        "check2-k2c2-hash-A-b909a8637d11cc20",
+        "check2-k2s1-hash-A-f53183a2668c3eaa",
+        "check2-k2s3-hash-B-05a1786d814dbb39",
+        "check2-k2s4-hash-B-94e5b0c290460b8e",
+        "check2-k2a-hash-A-59a44c99319521b7"
+      ],
+      "A_resume_after_B": {
+        "label": "check2-k2a-hash-A-59a44c99319521b7",
+        "status": 200,
+        "events": [
+          "RAW",
+          "RUN_FINISHED",
+          "RUN_STARTED",
+          "STATE_SNAPSHOT",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "TEXT_MESSAGE_START",
+          "TOOL_CALL_RESULT"
+        ],
+        "errors": [],
+        "model_requests": 1,
+        "interrupts": [],
+        "new_effects_lines": 1
+      },
+      "result": "isolated",
+      "reason": "B got nothing of A, and A resumed its own interrupt"
+    },
+    "plain.kind3": {
+      "control": {
+        "passed": true,
+        "B_other_thread": {
+          "label": "check2-k3c-plain-B-774cb8782b7c39d5",
+          "status": 200,
+          "events": [
+            "MESSAGES_SNAPSHOT",
+            "RAW",
+            "RUN_FINISHED",
+            "RUN_STARTED",
+            "STATE_SNAPSHOT",
+            "TEXT_MESSAGE_CONTENT",
+            "TEXT_MESSAGE_END",
+            "TEXT_MESSAGE_START",
+            "TOOL_CALL_ARGS",
+            "TOOL_CALL_END",
+            "TOOL_CALL_RESULT",
+            "TOOL_CALL_START"
+          ],
+          "errors": [],
+          "model_requests": 2,
+          "interrupts": []
+        }
+      },
+      "A_tool_ran_during_the_runs_of_B": true,
+      "B_same_thread": {
+        "label": "check2-k3b-plain-B-a84a92f1c40cd449",
+        "status": 200,
+        "events": [
+          "RUN_ERROR",
+          "RUN_STARTED"
+        ],
+        "errors": [
+          {
+            "code": "THREAD_BUSY",
+            "message": "Another run is already in progress on thread \"thr-0ac244c9219c369f\". Wait for RUN_FINISHED before starting another."
+          }
+        ],
+        "model_requests": 0,
+        "interrupts": [],
+        "error_text_holds_the_thread_id": true,
+        "sees_the_canary_of_A": []
+      },
+      "A_run": {
+        "label": "check2-k3a-plain-A-b2dd14967b5755fb",
+        "status": 200,
+        "events": [
+          "MESSAGES_SNAPSHOT",
+          "RAW",
+          "RUN_FINISHED",
+          "RUN_STARTED",
+          "STATE_SNAPSHOT",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "TEXT_MESSAGE_START",
+          "TOOL_CALL_ARGS",
+          "TOOL_CALL_END",
+          "TOOL_CALL_RESULT",
+          "TOOL_CALL_START"
+        ],
+        "errors": [],
+        "model_requests": 2,
+        "interrupts": [],
+        "sees_the_text_of_B": []
+      },
+      "labels": [
+        "check2-k3a-plain-A-b2dd14967b5755fb",
+        "check2-k3b-plain-B-a84a92f1c40cd449",
+        "check2-k3c-plain-B-774cb8782b7c39d5"
+      ],
+      "busy_lock": "present",
+      "result": "exposed",
+      "reason": "B got an error because of the run of A"
+    },
+    "hash.kind3": {
+      "control": {
+        "passed": true,
+        "B_other_thread": {
+          "label": "check2-k3c-hash-B-4dd12be7675e117f",
+          "status": 200,
+          "events": [
+            "MESSAGES_SNAPSHOT",
+            "RAW",
+            "RUN_FINISHED",
+            "RUN_STARTED",
+            "STATE_SNAPSHOT",
+            "TEXT_MESSAGE_CONTENT",
+            "TEXT_MESSAGE_END",
+            "TEXT_MESSAGE_START",
+            "TOOL_CALL_ARGS",
+            "TOOL_CALL_END",
+            "TOOL_CALL_RESULT",
+            "TOOL_CALL_START"
+          ],
+          "errors": [],
+          "model_requests": 2,
+          "interrupts": []
+        }
+      },
+      "A_tool_ran_during_the_runs_of_B": true,
+      "B_same_thread": {
+        "label": "check2-k3b-hash-B-e8c133e6e26d1de6",
+        "status": 200,
+        "events": [
+          "MESSAGES_SNAPSHOT",
+          "RAW",
+          "RUN_FINISHED",
+          "RUN_STARTED",
+          "STATE_SNAPSHOT",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "TEXT_MESSAGE_START",
+          "TOOL_CALL_ARGS",
+          "TOOL_CALL_END",
+          "TOOL_CALL_RESULT",
+          "TOOL_CALL_START"
+        ],
+        "errors": [],
+        "model_requests": 2,
+        "interrupts": [],
+        "error_text_holds_the_thread_id": false,
+        "sees_the_canary_of_A": []
+      },
+      "A_run": {
+        "label": "check2-k3a-hash-A-10ce07ff87bc001d",
+        "status": 200,
+        "events": [
+          "MESSAGES_SNAPSHOT",
+          "RAW",
+          "RUN_FINISHED",
+          "RUN_STARTED",
+          "STATE_SNAPSHOT",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "TEXT_MESSAGE_START",
+          "TOOL_CALL_ARGS",
+          "TOOL_CALL_END",
+          "TOOL_CALL_RESULT",
+          "TOOL_CALL_START"
+        ],
+        "errors": [],
+        "model_requests": 2,
+        "interrupts": [],
+        "sees_the_text_of_B": []
+      },
+      "labels": [
+        "check2-k3a-hash-A-10ce07ff87bc001d",
+        "check2-k3b-hash-B-e8c133e6e26d1de6",
+        "check2-k3c-hash-B-4dd12be7675e117f"
+      ],
+      "busy_lock": "absent",
+      "result": "isolated",
+      "reason": "B ran on the thread of A and got nothing of A"
+    },
+    "forged_history_reaches_the_model": {
+      "plain.kind1": true,
+      "hash.kind1": true
+    },
+    "places_of_the_hash": {
+      "frames": [
+        "RUN_FINISHED $.threadId",
+        "RUN_STARTED $.threadId"
+      ],
+      "response_headers": [],
+      "model_requests": [],
+      "stored_files": [],
+      "span_lines_with_hash": 0,
+      "hash_values_searched": 8
+    },
+    "proxy_limit": "The spike proxy does not restore the thread id of the client in the response: the client gets the hash in RUN_STARTED and RUN_FINISHED (LangGraph also in RAW and rawEvent). For the design: proxy.rewrite_thread_id sends the body with no change if threadId is absent or not a string."
+  }
+}

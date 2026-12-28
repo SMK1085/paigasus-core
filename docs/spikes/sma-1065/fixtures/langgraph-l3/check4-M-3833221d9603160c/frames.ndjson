@@ -1,0 +1,42 @@
+{"t_ms": 28.794, "kind": "event", "text": "data: {\"type\":\"RUN_STARTED\",\"threadId\":\"thr-41ad406bafb06e97\",\"runId\":\"run-aa35845b5f14f0a5\",\"protocolVersion\":\"1.0\"}"}
+{"t_ms": 36.253, "kind": "event", "text": "data: {\"type\":\"STEP_STARTED\",\"stepName\":\"model\"}"}
+{"t_ms": 285.728, "kind": "event", "text": "data: {\"type\":\"TEXT_MESSAGE_START\",\"messageId\":\"lc_run--01a2bbfa-31be-72f9-a789-91da72bb9aff\",\"role\":\"assistant\"}"}
+{"t_ms": 286.025, "kind": "event", "text": "data: {\"type\":\"TEXT_MESSAGE_CONTENT\",\"messageId\":\"lc_run--01a2bbfa-31be-72f9-a789-91da72bb9aff\",\"delta\":\"Turn 1: \"}"}
+{"t_ms": 488.481, "kind": "event", "text": "data: {\"type\":\"TEXT_MESSAGE_CONTENT\",\"messageId\":\"lc_run--01a2bbfa-31be-72f9-a789-91da72bb9aff\",\"delta\":\"I \"}"}
+{"t_ms": 690.196, "kind": "event", "text": "data: {\"type\":\"TEXT_MESSAGE_CONTENT\",\"messageId\":\"lc_run--01a2bbfa-31be-72f9-a789-91da72bb9aff\",\"delta\":\"do \"}"}
+{"t_ms": 893.644, "kind": "event", "text": "data: {\"type\":\"TEXT_MESSAGE_CONTENT\",\"messageId\":\"lc_run--01a2bbfa-31be-72f9-a789-91da72bb9aff\",\"delta\":\"one \"}"}
+{"t_ms": 1093.664, "kind": "event", "text": "data: {\"type\":\"TEXT_MESSAGE_CONTENT\",\"messageId\":\"lc_run--01a2bbfa-31be-72f9-a789-91da72bb9aff\",\"delta\":\"step. \"}"}
+{"t_ms": 1136.689, "kind": "event", "text": "data: {\"type\":\"TEXT_MESSAGE_END\",\"messageId\":\"lc_run--01a2bbfa-31be-72f9-a789-91da72bb9aff\"}"}
+{"t_ms": 1137.024, "kind": "event", "text": "data: {\"type\":\"TOOL_CALL_START\",\"toolCallId\":\"toolu_dca5c64f599465a8f4444e0c\",\"toolCallName\":\"step\",\"parentMessageId\":\"lc_run--01a2bbfa-31be-72f9-a789-91da72bb9aff\"}"}
+{"t_ms": 1156.771, "kind": "event", "text": "data: {\"type\":\"TOOL_CALL_ARGS\",\"toolCallId\":\"toolu_dca5c64f599465a8f4444e0c\",\"delta\":\"{\\\"run\\\": \\\"3833221d\"}"}
+{"t_ms": 1178.214, "kind": "event", "text": "data: {\"type\":\"TOOL_CALL_ARGS\",\"toolCallId\":\"toolu_dca5c64f599465a8f4444e0c\",\"delta\":\"9603160c\\\", \\\"n\\\": 1}\"}"}
+{"t_ms": 1245.021, "kind": "event", "text": "data: {\"type\":\"TOOL_CALL_END\",\"toolCallId\":\"toolu_dca5c64f599465a8f4444e0c\"}"}
+{"t_ms": 1249.886, "kind": "event", "text": "data: {\"type\":\"STEP_FINISHED\",\"stepName\":\"model\"}"}
+{"t_ms": 1250.081, "kind": "event", "text": "data: {\"type\":\"STEP_STARTED\",\"stepName\":\"HumanInTheLoopMiddleware.after_model\"}"}
+{"t_ms": 1252.29, "kind": "event", "text": "data: {\"type\":\"STEP_FINISHED\",\"stepName\":\"HumanInTheLoopMiddleware.after_model\"}"}
+{"t_ms": 1255.359, "kind": "event", "text": "data: {\"type\":\"STEP_STARTED\",\"stepName\":\"tools\"}"}
+{"t_ms": 2257.511, "kind": "event", "text": "data: {\"type\":\"TOOL_CALL_RESULT\",\"messageId\":\"lc_4383eb72-f314-4d1f-92bc-73e1981a1124\",\"toolCallId\":\"toolu_dca5c64f599465a8f4444e0c\",\"content\":\"step done\",\"role\":\"tool\"}"}
+{"t_ms": 2259.432, "kind": "event", "text": "data: {\"type\":\"STATE_SNAPSHOT\",\"snapshot\":{\"messages\":[{\"content\":\"step done\",\"additional_kwargs\":{},\"response_metadata\":{},\"type\":\"tool\",\"name\":\"step\",\"id\":\"lc_4383eb72-f314-4d1f-92bc-73e1981a1124\",\"tool_call_id\":\"toolu_dca5c64f599465a8f4444e0c\",\"artifact\":null,\"status\":\"success\"}],\"tools\":[]}}"}
+{"t_ms": 2263.003, "kind": "event", "text": "data: {\"type\":\"STEP_FINISHED\",\"stepName\":\"tools\"}"}
+{"t_ms": 2266.329, "kind": "event", "text": "data: {\"type\":\"STEP_STARTED\",\"stepName\":\"model\"}"}
+{"t_ms": 2516.388, "kind": "event", "text": "data: {\"type\":\"TEXT_MESSAGE_START\",\"messageId\":\"lc_run--01a2bbfa-3a70-715e-bdca-d92047ecb4af\",\"role\":\"assistant\"}"}
+{"t_ms": 2518.823, "kind": "event", "text": "data: {\"type\":\"TEXT_MESSAGE_CONTENT\",\"messageId\":\"lc_run--01a2bbfa-3a70-715e-bdca-d92047ecb4af\",\"delta\":\"Turn 2: \"}"}
+{"t_ms": 2719.372, "kind": "event", "text": "data: {\"type\":\"TEXT_MESSAGE_CONTENT\",\"messageId\":\"lc_run--01a2bbfa-3a70-715e-bdca-d92047ecb4af\",\"delta\":\"I \"}"}
+{"t_ms": 2921.99, "kind": "event", "text": "data: {\"type\":\"TEXT_MESSAGE_CONTENT\",\"messageId\":\"lc_run--01a2bbfa-3a70-715e-bdca-d92047ecb4af\",\"delta\":\"do \"}"}
+{"t_ms": 3123.701, "kind": "event", "text": "data: {\"type\":\"TEXT_MESSAGE_CONTENT\",\"messageId\":\"lc_run--01a2bbfa-3a70-715e-bdca-d92047ecb4af\",\"delta\":\"one \"}"}
+{"t_ms": 3322.179, "kind": "event", "text": "data: {\"type\":\"TEXT_MESSAGE_CONTENT\",\"messageId\":\"lc_run--01a2bbfa-3a70-715e-bdca-d92047ecb4af\",\"delta\":\"step. \"}"}
+{"t_ms": 3366.569, "kind": "event", "text": "data: {\"type\":\"TEXT_MESSAGE_END\",\"messageId\":\"lc_run--01a2bbfa-3a70-715e-bdca-d92047ecb4af\"}"}
+{"t_ms": 3367.333, "kind": "event", "text": "data: {\"type\":\"TOOL_CALL_START\",\"toolCallId\":\"toolu_2864f5edb61673dc0c2646fb\",\"toolCallName\":\"step\",\"parentMessageId\":\"lc_run--01a2bbfa-3a70-715e-bdca-d92047ecb4af\"}"}
+{"t_ms": 3388.233, "kind": "event", "text": "data: {\"type\":\"TOOL_CALL_ARGS\",\"toolCallId\":\"toolu_2864f5edb61673dc0c2646fb\",\"delta\":\"{\\\"run\\\": \\\"3833221d\"}"}
+{"t_ms": 3410.415, "kind": "event", "text": "data: {\"type\":\"TOOL_CALL_ARGS\",\"toolCallId\":\"toolu_2864f5edb61673dc0c2646fb\",\"delta\":\"9603160c\\\", \\\"n\\\": 2}\"}"}
+{"t_ms": 3477.128, "kind": "event", "text": "data: {\"type\":\"TOOL_CALL_END\",\"toolCallId\":\"toolu_2864f5edb61673dc0c2646fb\"}"}
+{"t_ms": 3479.452, "kind": "event", "text": "data: {\"type\":\"STEP_FINISHED\",\"stepName\":\"model\"}"}
+{"t_ms": 3480.269, "kind": "event", "text": "data: {\"type\":\"STEP_STARTED\",\"stepName\":\"HumanInTheLoopMiddleware.after_model\"}"}
+{"t_ms": 3480.994, "kind": "event", "text": "data: {\"type\":\"STEP_FINISHED\",\"stepName\":\"HumanInTheLoopMiddleware.after_model\"}"}
+{"t_ms": 3482.332, "kind": "event", "text": "data: {\"type\":\"STEP_STARTED\",\"stepName\":\"tools\"}"}
+{"t_ms": 4484.339, "kind": "event", "text": "data: {\"type\":\"TOOL_CALL_RESULT\",\"messageId\":\"lc_f9556d31-20bf-4678-b7c9-268a7262f89f\",\"toolCallId\":\"toolu_2864f5edb61673dc0c2646fb\",\"content\":\"step done\",\"role\":\"tool\"}"}
+{"t_ms": 4485.384, "kind": "event", "text": "data: {\"type\":\"STATE_SNAPSHOT\",\"snapshot\":{\"messages\":[{\"content\":\"step done\",\"additional_kwargs\":{},\"response_metadata\":{},\"type\":\"tool\",\"name\":\"step\",\"id\":\"lc_f9556d31-20bf-4678-b7c9-268a7262f89f\",\"tool_call_id\":\"toolu_2864f5edb61673dc0c2646fb\",\"artifact\":null,\"status\":\"success\"}],\"tools\":[]}}"}
+{"t_ms": 4486.658, "kind": "event", "text": "data: {\"type\":\"STEP_FINISHED\",\"stepName\":\"tools\"}"}
+{"t_ms": 4487.064, "kind": "event", "text": "data: {\"type\":\"STEP_STARTED\",\"stepName\":\"model\"}"}
+{"t_ms": 4735.049, "kind": "event", "text": "data: {\"type\":\"TEXT_MESSAGE_START\",\"messageId\":\"lc_run--01a2bbfa-431f-7117-9fb8-7f93417d6e39\",\"role\":\"assistant\"}"}
+{"t_ms": 4735.772, "kind": "event", "text": "data: {\"type\":\"TEXT_MESSAGE_CONTENT\",\"messageId\":\"lc_run--01a2bbfa-431f-7117-9fb8-7f93417d6e39\",\"delta\":\"Turn 3: \"}"}

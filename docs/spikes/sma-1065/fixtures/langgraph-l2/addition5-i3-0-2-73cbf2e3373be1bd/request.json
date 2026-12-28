@@ -1,0 +1,32 @@
+{
+  "headers": {
+    "host": "127.0.0.1:18101",
+    "accept-encoding": "gzip, deflate",
+    "connection": "keep-alive",
+    "user-agent": "python-httpx/0.29.0",
+    "content-type": "application/json",
+    "accept": "text/event-stream",
+    "x-spike-caller": "A",
+    "content-length": "207"
+  },
+  "body": {
+    "threadId": "thr-20845f49a90fd23c",
+    "runId": "run-4b9c7cd6fc913415",
+    "messages": [],
+    "tools": [],
+    "context": [],
+    "state": {},
+    "forwardedProps": {
+      "command": {
+        "resume": {
+          "decisions": [
+            {
+              "type": "approve"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "body_text": "{\"threadId\": \"thr-20845f49a90fd23c\", \"runId\": \"run-4b9c7cd6fc913415\", \"messages\": [], \"tools\": [], \"context\": [], \"state\": {}, \"forwardedProps\": {\"command\": {\"resume\": {\"decisions\": [{\"type\": \"approve\"}]}}}}"
+}

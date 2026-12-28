@@ -1,0 +1,38 @@
+data: {"type":"RUN_STARTED","threadId":"thr-068e1756b098ad70","runId":"run-82075749aa472d3d","protocolVersion":"1.0"}
+
+data: {"type":"STATE_SNAPSHOT","snapshot":{}}
+
+data: {"type":"MESSAGES_SNAPSHOT","messages":[{"id":"msg-564317e950df13d7","role":"user","content":"[run:cc57bff522aea62e][scenario:silent] go"}]}
+
+data: {"type":"TOOL_CALL_START","toolCallId":"toolu_389ed05244eb824b5482cac1","toolCallName":"wait","parentMessageId":"b9fca87a-8a54-427c-a41b-be010658c8b6"}
+
+data: {"type":"TOOL_CALL_ARGS","toolCallId":"toolu_389ed05244eb824b5482cac1","delta":"{\"run\": \"cc57"}
+
+data: {"type":"TOOL_CALL_ARGS","toolCallId":"toolu_389ed05244eb824b5482cac1","delta":"bff522aea62e\"}"}
+
+data: {"type":"TOOL_CALL_END","toolCallId":"toolu_389ed05244eb824b5482cac1"}
+
+data: {"type":"MESSAGES_SNAPSHOT","messages":[{"id":"msg-564317e950df13d7","role":"user","content":"[run:cc57bff522aea62e][scenario:silent] go"},{"id":"b9fca87a-8a54-427c-a41b-be010658c8b6","role":"assistant","content":"","toolCalls":[{"id":"toolu_389ed05244eb824b5482cac1","type":"function","function":{"name":"wait","arguments":"{\"run\":\"cc57bff522aea62e\"}"}}]}]}
+
+data: {"type":"RAW","event":{"event":{"metadata":{"usage":{"inputTokens":10,"outputTokens":20,"totalTokens":30},"metrics":{"latencyMs":0}}}},"source":"strands"}
+
+data: {"type":"TOOL_CALL_RESULT","messageId":"b0923592-dcb3-49bd-a8f4-3f28d21cb03e","toolCallId":"toolu_389ed05244eb824b5482cac1","content":"\"wait done\""}
+
+data: {"type":"MESSAGES_SNAPSHOT","messages":[{"id":"msg-564317e950df13d7","role":"user","content":"[run:cc57bff522aea62e][scenario:silent] go"},{"id":"b9fca87a-8a54-427c-a41b-be010658c8b6","role":"assistant","content":"","toolCalls":[{"id":"toolu_389ed05244eb824b5482cac1","type":"function","function":{"name":"wait","arguments":"{\"run\":\"cc57bff522aea62e\"}"}}]},{"id":"b0923592-dcb3-49bd-a8f4-3f28d21cb03e","role":"tool","content":"\"wait done\"","toolCallId":"toolu_389ed05244eb824b5482cac1"}]}
+
+data: {"type":"TEXT_MESSAGE_START","messageId":"af5a5012-4670-4976-abfd-8f43ffe9d61b","role":"assistant"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"af5a5012-4670-4976-abfd-8f43ffe9d61b","delta":"Do"}
+
+data: {"type":"TEXT_MESSAGE_CONTENT","messageId":"af5a5012-4670-4976-abfd-8f43ffe9d61b","delta":"ne."}
+
+data: {"type":"RAW","event":{"event":{"metadata":{"usage":{"inputTokens":10,"outputTokens":20,"totalTokens":30},"metrics":{"latencyMs":0}}}},"source":"strands"}
+
+data: {"type":"TEXT_MESSAGE_END","messageId":"af5a5012-4670-4976-abfd-8f43ffe9d61b"}
+
+data: {"type":"MESSAGES_SNAPSHOT","messages":[{"id":"msg-564317e950df13d7","role":"user","content":"[run:cc57bff522aea62e][scenario:silent] go"},{"id":"b9fca87a-8a54-427c-a41b-be010658c8b6","role":"assistant","content":"","toolCalls":[{"id":"toolu_389ed05244eb824b5482cac1","type":"function","function":{"name":"wait","arguments":"{\"run\":\"cc57bff522aea62e\"}"}}]},{"id":"b0923592-dcb3-49bd-a8f4-3f28d21cb03e","role":"tool","content":"\"wait done\"","toolCallId":"toolu_389ed05244eb824b5482cac1"},{"id":"af5a5012-4670-4976-abfd-8f43ffe9d61b","role":"assistant","content":"Done."}]}
+
+data: {"type":"STATE_SNAPSHOT","snapshot":{}}
+
+data: {"type":"RUN_FINISHED","threadId":"thr-068e1756b098ad70","runId":"run-82075749aa472d3d","outcome":{"type":"success"},"usage":[{"provider":"anthropic","model":"claude-spike","inputTokens":20,"outputTokens":40,"totalTokens":60}]}
+

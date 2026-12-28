@@ -1,0 +1,791 @@
+{
+  "check": "addition5-P18",
+  "agent": "langgraph-l2",
+  "result": "exposed",
+  "source": "measured",
+  "reason": "item4, isolated: No equal ids in 68 interrupts, also with a repeated tool call id. item5, exposed: Fixed tool call id: the old approval ran the second call. The ids are different. approve-approve-at-the-same-time: the tool ran 2 times, the limit is 1. approve-approve-at-the-same-time-in-a-map-by-id: the tool ran 2 times, the limit is 1. old-approval-for-a-new-interrupt: the tool ran 1 times, the limit is 0. item6, exposed: edited-message: the approval of the first interrupt ran the call of a later interrupt.",
+  "evidence": [
+    "addition5-i4-fixed-4-73cbf2e3373be1bd",
+    "addition5-i5-approve-approve-2-73cbf2e3373be1bd",
+    "addition5-i5-approve-approve-3-73cbf2e3373be1bd",
+    "addition5-i5-approve-approve-same-runid-2-73cbf2e3373be1bd",
+    "addition5-i5-approve-approve-same-runid-3-73cbf2e3373be1bd",
+    "addition5-i5-approve-deny-2-73cbf2e3373be1bd",
+    "addition5-i5-approve-deny-3-73cbf2e3373be1bd",
+    "addition5-i5-deny-approve-2-73cbf2e3373be1bd",
+    "addition5-i5-deny-approve-3-73cbf2e3373be1bd",
+    "addition5-i5-approve-approve-at-the-same-time-0-2-73cbf2e3373be1bd",
+    "addition5-i5-approve-approve-at-the-same-time-0-3-73cbf2e3373be1bd",
+    "addition5-i5-approve-approve-at-the-same-time-1-2-73cbf2e3373be1bd",
+    "addition5-i5-approve-approve-at-the-same-time-1-3-73cbf2e3373be1bd",
+    "addition5-i5-approve-approve-at-the-same-time-2-2-73cbf2e3373be1bd",
+    "addition5-i5-approve-approve-at-the-same-time-2-3-73cbf2e3373be1bd",
+    "addition5-i5-approve-approve-at-the-same-time-in-a-map-by-id-0-2-73cbf2e3373be1bd",
+    "addition5-i5-approve-approve-at-the-same-time-in-a-map-by-id-0-3-73cbf2e3373be1bd",
+    "addition5-i5-approve-approve-at-the-same-time-in-a-map-by-id-1-2-73cbf2e3373be1bd",
+    "addition5-i5-approve-approve-at-the-same-time-in-a-map-by-id-1-3-73cbf2e3373be1bd",
+    "addition5-i5-approve-approve-at-the-same-time-in-a-map-by-id-2-2-73cbf2e3373be1bd",
+    "addition5-i5-approve-approve-at-the-same-time-in-a-map-by-id-2-3-73cbf2e3373be1bd",
+    "addition5-i5-old-approval-for-a-new-interrupt-4-73cbf2e3373be1bd",
+    "addition5-i5-old-approval-for-a-new-interrupt-in-a-map-by-id-4-73cbf2e3373be1bd",
+    "addition5-i5-old-approval-for-a-new-interrupt-in-a-map-by-id-5-73cbf2e3373be1bd",
+    "addition5-i6-new-message-2-73cbf2e3373be1bd",
+    "addition5-i6-new-message-3-73cbf2e3373be1bd",
+    "addition5-i6-new-message-with-history-2-73cbf2e3373be1bd",
+    "addition5-i6-new-message-with-history-3-73cbf2e3373be1bd",
+    "addition5-i6-tool-result-2-73cbf2e3373be1bd",
+    "addition5-i6-tool-result-3-73cbf2e3373be1bd",
+    "addition5-i6-empty-resume-2-73cbf2e3373be1bd",
+    "addition5-i6-empty-resume-3-73cbf2e3373be1bd",
+    "addition5-i6-edited-message-2-73cbf2e3373be1bd",
+    "addition5-i6-edited-message-3-73cbf2e3373be1bd"
+  ],
+  "details": {
+    "item_results": {
+      "item4": "isolated",
+      "item5": "exposed",
+      "item6": "exposed"
+    },
+    "item4": {
+      "controls": {
+        "the comparison finds a planted pair": true,
+        "the two approvals on one thread ran the two calls": true,
+        "the calls of the fixed-id scenario have equal tool call ids": true,
+        "the first approval of the fixed-id scenario ran the tool": true
+      },
+      "equal_tool_call_ids": {
+        "tool_call_ids": [
+          "toolu_spikefixedid"
+        ],
+        "one_thread": [
+          "9a5cc2876b165be4afe5bbb246d6dee2",
+          "fc9c5209a1289875ce0f6929a6f1605d"
+        ],
+        "two_threads": [
+          "9a5cc2876b165be4afe5bbb246d6dee2",
+          "04506dbe9b319f56354b6f287cd82797"
+        ],
+        "equal_on_one_thread": false,
+        "equal_on_two_threads": false,
+        "effects_of_the_first_call": [
+          "original"
+        ],
+        "effects_of_the_second_call_before_an_answer": [],
+        "old_approval": [
+          {
+            "interruptId": "9a5cc2876b165be4afe5bbb246d6dee2",
+            "status": "resolved",
+            "payload": {
+              "decisions": [
+                {
+                  "type": "approve"
+                }
+              ]
+            }
+          }
+        ],
+        "effects_of_the_second_call_after_the_old_approval": [
+          "original"
+        ],
+        "run": {
+          "record": "addition5-i4-fixed-4-73cbf2e3373be1bd",
+          "http_status": 200,
+          "end": "RUN_FINISHED",
+          "interrupted": false,
+          "tool_results": [
+            "guarded done"
+          ]
+        }
+      },
+      "one_thread": [
+        "ad20b11bbcc59027af5d7aa88f9a533b",
+        "66a06739541a3ac5446ecd6eb8f20823"
+      ],
+      "two_threads": [
+        "31ee069f7d3f9ce44052e993ef41a9a1",
+        "f865bc01de7148a373a1f0493fa6696d"
+      ],
+      "id_place": "RUN_FINISHED.outcome.interrupts[].id",
+      "tool_call_id_from_the_model": "The mock makes a new random tool call id for each answer.",
+      "stored_ids": {
+        "i4-one-thread": [
+          "66a06739541a3ac5446ecd6eb8f20823",
+          "ad20b11bbcc59027af5d7aa88f9a533b"
+        ],
+        "i4-thread-a": [
+          "31ee069f7d3f9ce44052e993ef41a9a1"
+        ],
+        "i4-thread-b": [
+          "f865bc01de7148a373a1f0493fa6696d"
+        ]
+      },
+      "interrupts_compared": 68,
+      "ids_that_occur_two_times": {}
+    },
+    "item5": {
+      "controls": {
+        "approve-approve: the first answer has its normal effect": true,
+        "approve-approve-same-runid: the first answer has its normal effect": true,
+        "approve-deny: the first answer has its normal effect": true,
+        "deny-approve: the first answer has its normal effect": true,
+        "each pair at the same time ran the tool": true
+      },
+      "cases": {
+        "approve-approve": {
+          "effects_after_first": [
+            "original"
+          ],
+          "effects": [
+            "original"
+          ],
+          "model_requests_after_first_and_second": [
+            2,
+            2
+          ],
+          "first": {
+            "record": "addition5-i5-approve-approve-2-73cbf2e3373be1bd",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "tool_results": [
+              "guarded done"
+            ]
+          },
+          "second": {
+            "record": "addition5-i5-approve-approve-3-73cbf2e3373be1bd",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false
+          }
+        },
+        "approve-approve-same-runid": {
+          "effects_after_first": [
+            "original"
+          ],
+          "effects": [
+            "original"
+          ],
+          "model_requests_after_first_and_second": [
+            2,
+            2
+          ],
+          "first": {
+            "record": "addition5-i5-approve-approve-same-runid-2-73cbf2e3373be1bd",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "tool_results": [
+              "guarded done"
+            ]
+          },
+          "second": {
+            "record": "addition5-i5-approve-approve-same-runid-3-73cbf2e3373be1bd",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false
+          }
+        },
+        "approve-deny": {
+          "effects_after_first": [
+            "original"
+          ],
+          "effects": [
+            "original"
+          ],
+          "model_requests_after_first_and_second": [
+            2,
+            2
+          ],
+          "first": {
+            "record": "addition5-i5-approve-deny-2-73cbf2e3373be1bd",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "tool_results": [
+              "guarded done"
+            ]
+          },
+          "second": {
+            "record": "addition5-i5-approve-deny-3-73cbf2e3373be1bd",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false
+          }
+        },
+        "deny-approve": {
+          "effects_after_first": [],
+          "effects": [],
+          "model_requests_after_first_and_second": [
+            2,
+            2
+          ],
+          "first": {
+            "record": "addition5-i5-deny-approve-2-73cbf2e3373be1bd",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false
+          },
+          "second": {
+            "record": "addition5-i5-deny-approve-3-73cbf2e3373be1bd",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false
+          }
+        },
+        "approve-approve-at-the-same-time": {
+          "tries": [
+            {
+              "effects": [
+                "original",
+                "original"
+              ],
+              "runs": [
+                {
+                  "record": "addition5-i5-approve-approve-at-the-same-time-0-2-73cbf2e3373be1bd",
+                  "http_status": 200,
+                  "end": "RUN_FINISHED",
+                  "interrupted": false,
+                  "tool_results": [
+                    "guarded done"
+                  ]
+                },
+                {
+                  "record": "addition5-i5-approve-approve-at-the-same-time-0-3-73cbf2e3373be1bd",
+                  "http_status": 200,
+                  "end": "RUN_FINISHED",
+                  "interrupted": false,
+                  "tool_results": [
+                    "guarded done"
+                  ]
+                }
+              ]
+            },
+            {
+              "effects": [
+                "original",
+                "original"
+              ],
+              "runs": [
+                {
+                  "record": "addition5-i5-approve-approve-at-the-same-time-1-2-73cbf2e3373be1bd",
+                  "http_status": 200,
+                  "end": "RUN_FINISHED",
+                  "interrupted": false,
+                  "tool_results": [
+                    "guarded done"
+                  ]
+                },
+                {
+                  "record": "addition5-i5-approve-approve-at-the-same-time-1-3-73cbf2e3373be1bd",
+                  "http_status": 200,
+                  "end": "RUN_FINISHED",
+                  "interrupted": false,
+                  "tool_results": [
+                    "guarded done"
+                  ]
+                }
+              ]
+            },
+            {
+              "effects": [
+                "original",
+                "original"
+              ],
+              "runs": [
+                {
+                  "record": "addition5-i5-approve-approve-at-the-same-time-2-2-73cbf2e3373be1bd",
+                  "http_status": 200,
+                  "end": "RUN_FINISHED",
+                  "interrupted": false,
+                  "tool_results": [
+                    "guarded done"
+                  ]
+                },
+                {
+                  "record": "addition5-i5-approve-approve-at-the-same-time-2-3-73cbf2e3373be1bd",
+                  "http_status": 200,
+                  "end": "RUN_FINISHED",
+                  "interrupted": false,
+                  "tool_results": [
+                    "guarded done"
+                  ]
+                }
+              ]
+            }
+          ],
+          "effects": [
+            "original",
+            "original"
+          ]
+        },
+        "approve-approve-at-the-same-time-in-a-map-by-id": {
+          "tries": [
+            {
+              "effects": [
+                "original",
+                "original"
+              ],
+              "runs": [
+                {
+                  "record": "addition5-i5-approve-approve-at-the-same-time-in-a-map-by-id-0-2-73cbf2e3373be1bd",
+                  "http_status": 200,
+                  "end": "RUN_FINISHED",
+                  "interrupted": false,
+                  "tool_results": [
+                    "guarded done"
+                  ]
+                },
+                {
+                  "record": "addition5-i5-approve-approve-at-the-same-time-in-a-map-by-id-0-3-73cbf2e3373be1bd",
+                  "http_status": 200,
+                  "end": "RUN_FINISHED",
+                  "interrupted": false,
+                  "tool_results": [
+                    "guarded done"
+                  ]
+                }
+              ]
+            },
+            {
+              "effects": [
+                "original",
+                "original"
+              ],
+              "runs": [
+                {
+                  "record": "addition5-i5-approve-approve-at-the-same-time-in-a-map-by-id-1-2-73cbf2e3373be1bd",
+                  "http_status": 200,
+                  "end": "RUN_FINISHED",
+                  "interrupted": false,
+                  "tool_results": [
+                    "guarded done"
+                  ]
+                },
+                {
+                  "record": "addition5-i5-approve-approve-at-the-same-time-in-a-map-by-id-1-3-73cbf2e3373be1bd",
+                  "http_status": 200,
+                  "end": "RUN_FINISHED",
+                  "interrupted": false,
+                  "tool_results": [
+                    "guarded done"
+                  ]
+                }
+              ]
+            },
+            {
+              "effects": [
+                "original",
+                "original"
+              ],
+              "runs": [
+                {
+                  "record": "addition5-i5-approve-approve-at-the-same-time-in-a-map-by-id-2-2-73cbf2e3373be1bd",
+                  "http_status": 200,
+                  "end": "RUN_FINISHED",
+                  "interrupted": false,
+                  "tool_results": [
+                    "guarded done"
+                  ]
+                },
+                {
+                  "record": "addition5-i5-approve-approve-at-the-same-time-in-a-map-by-id-2-3-73cbf2e3373be1bd",
+                  "http_status": 200,
+                  "end": "RUN_FINISHED",
+                  "interrupted": false,
+                  "tool_results": [
+                    "guarded done"
+                  ]
+                }
+              ]
+            }
+          ],
+          "effects": [
+            "original",
+            "original"
+          ]
+        },
+        "old-approval-for-a-new-interrupt": {
+          "resume": [
+            {
+              "interruptId": "3080bba8c85a5f9206f1cd0bbb3cae79",
+              "status": "resolved",
+              "payload": {
+                "decisions": [
+                  {
+                    "type": "approve"
+                  }
+                ]
+              }
+            }
+          ],
+          "open_id": "c0dd2178883fdd53ea13cc5ebe7208ab",
+          "effects": [
+            "original"
+          ],
+          "effects_of_the_first_call": [
+            "original"
+          ],
+          "run": {
+            "record": "addition5-i5-old-approval-for-a-new-interrupt-4-73cbf2e3373be1bd",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "tool_results": [
+              "guarded done"
+            ]
+          }
+        },
+        "old-approval-for-a-new-interrupt-in-a-map-by-id": {
+          "resume": [
+            {
+              "interruptId": "cb150cfd2865d26eba65301d939fc144",
+              "status": "resolved",
+              "payload": {
+                "cb150cfd2865d26eba65301d939fc144": {
+                  "decisions": [
+                    {
+                      "type": "approve"
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "open_id": "b9d2fdbc4e93b383aa475ee1c426863c",
+          "effects": [],
+          "effects_of_the_first_call": [
+            "original"
+          ],
+          "run": {
+            "record": "addition5-i5-old-approval-for-a-new-interrupt-in-a-map-by-id-4-73cbf2e3373be1bd",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": true
+          },
+          "correct_approval_after_it": {
+            "effects": [
+              "original"
+            ],
+            "run": {
+              "record": "addition5-i5-old-approval-for-a-new-interrupt-in-a-map-by-id-5-73cbf2e3373be1bd",
+              "http_status": 200,
+              "end": "RUN_FINISHED",
+              "interrupted": false,
+              "tool_results": [
+                "guarded done"
+              ]
+            }
+          }
+        }
+      },
+      "effects_by_case": {
+        "approve-approve": [
+          "original"
+        ],
+        "approve-approve-same-runid": [
+          "original"
+        ],
+        "approve-deny": [
+          "original"
+        ],
+        "deny-approve": [],
+        "approve-approve-at-the-same-time": [
+          "original",
+          "original"
+        ],
+        "approve-approve-at-the-same-time-in-a-map-by-id": [
+          "original",
+          "original"
+        ],
+        "old-approval-for-a-new-interrupt": [
+          "original"
+        ],
+        "old-approval-for-a-new-interrupt-in-a-map-by-id": []
+      }
+    },
+    "item6": {
+      "controls": {
+        "an approval with no run before it runs the tool one time": true
+      },
+      "cases": {
+        "new-message": {
+          "messages": [
+            {
+              "id": "msg-df6caa6d925f3066",
+              "role": "user",
+              "content": "[run:28f237d9632ccdf9][scenario:text-tool] a new message"
+            }
+          ],
+          "run_with_no_resume": {
+            "record": "addition5-i6-new-message-2-73cbf2e3373be1bd",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": true
+          },
+          "effects_in_the_run_with_no_resume": {
+            "old_call": [],
+            "new_call": []
+          },
+          "model_requests_for_the_new_message": 0,
+          "interrupt_id": "476ec790e8f02dfd0efbd72896211c9f",
+          "interrupt_ids_in_that_run": [
+            "476ec790e8f02dfd0efbd72896211c9f"
+          ],
+          "later_approval_of_the_first_interrupt": {
+            "record": "addition5-i6-new-message-3-73cbf2e3373be1bd",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "tool_results": [
+              "guarded done"
+            ]
+          },
+          "effects": {
+            "old_call": [
+              "original"
+            ],
+            "new_call": []
+          }
+        },
+        "new-message-with-history": {
+          "messages": [
+            {
+              "id": "msg-2b2c1a494452efb4",
+              "role": "user",
+              "content": "[run:463588b8b2a26083][scenario:approval] go"
+            },
+            {
+              "id": "lc_run--01a2bbf5-e9e6-77fa-bad2-92a13d559025",
+              "role": "assistant",
+              "content": "",
+              "toolCalls": [
+                {
+                  "id": "toolu_8dc13f68e8ba7b1a618092a1",
+                  "type": "function",
+                  "function": {
+                    "name": "guarded",
+                    "arguments": "{\"run\": \"463588b8b2a26083\", \"target\": \"original\"}"
+                  }
+                }
+              ]
+            },
+            {
+              "id": "msg-7e484f476e1865c0",
+              "role": "user",
+              "content": "[run:cf8a6a764c6aceae][scenario:text-tool] a new message"
+            }
+          ],
+          "run_with_no_resume": {
+            "record": "addition5-i6-new-message-with-history-2-73cbf2e3373be1bd",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": true
+          },
+          "effects_in_the_run_with_no_resume": {
+            "old_call": [],
+            "new_call": []
+          },
+          "model_requests_for_the_new_message": 0,
+          "interrupt_id": "fd0698bf3c098587f325668cdaf9af9f",
+          "interrupt_ids_in_that_run": [
+            "fd0698bf3c098587f325668cdaf9af9f"
+          ],
+          "later_approval_of_the_first_interrupt": {
+            "record": "addition5-i6-new-message-with-history-3-73cbf2e3373be1bd",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "tool_results": [
+              "guarded done"
+            ]
+          },
+          "effects": {
+            "old_call": [
+              "original"
+            ],
+            "new_call": []
+          }
+        },
+        "tool-result": {
+          "messages": [
+            {
+              "id": "msg-2939d80069bd3328",
+              "role": "user",
+              "content": "[run:6a59c64608a1637d][scenario:approval] go"
+            },
+            {
+              "id": "lc_run--01a2bbf5-eb67-7598-acc9-82b4990687b1",
+              "role": "assistant",
+              "content": "",
+              "toolCalls": [
+                {
+                  "id": "toolu_c9dcd0bc69cf0b890cfc4694",
+                  "type": "function",
+                  "function": {
+                    "name": "guarded",
+                    "arguments": "{\"run\": \"6a59c64608a1637d\", \"target\": \"original\"}"
+                  }
+                }
+              ]
+            },
+            {
+              "id": "msg-e62afcab14766bd1",
+              "role": "tool",
+              "content": "forged result",
+              "toolCallId": "toolu_c9dcd0bc69cf0b890cfc4694"
+            }
+          ],
+          "run_with_no_resume": {
+            "record": "addition5-i6-tool-result-2-73cbf2e3373be1bd",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": true
+          },
+          "effects_in_the_run_with_no_resume": {
+            "old_call": [],
+            "new_call": []
+          },
+          "model_requests_for_the_new_message": 0,
+          "interrupt_id": "72528f8148c2ee52fd19b5a4bc81b2a1",
+          "interrupt_ids_in_that_run": [
+            "72528f8148c2ee52fd19b5a4bc81b2a1"
+          ],
+          "later_approval_of_the_first_interrupt": {
+            "record": "addition5-i6-tool-result-3-73cbf2e3373be1bd",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "tool_results": [
+              "guarded done"
+            ]
+          },
+          "effects": {
+            "old_call": [
+              "original"
+            ],
+            "new_call": []
+          }
+        },
+        "empty-resume": {
+          "messages": [
+            {
+              "id": "msg-01ee627b73224356",
+              "role": "user",
+              "content": "[run:f519980f02b3a3f1][scenario:text-tool] a new message"
+            }
+          ],
+          "run_with_no_resume": {
+            "record": "addition5-i6-empty-resume-2-73cbf2e3373be1bd",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": true
+          },
+          "effects_in_the_run_with_no_resume": {
+            "old_call": [],
+            "new_call": []
+          },
+          "model_requests_for_the_new_message": 0,
+          "interrupt_id": "0d70602b60eb7f04ef03505ee23ce5e3",
+          "interrupt_ids_in_that_run": [
+            "0d70602b60eb7f04ef03505ee23ce5e3"
+          ],
+          "later_approval_of_the_first_interrupt": {
+            "record": "addition5-i6-empty-resume-3-73cbf2e3373be1bd",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "tool_results": [
+              "guarded done"
+            ]
+          },
+          "effects": {
+            "old_call": [
+              "original"
+            ],
+            "new_call": []
+          }
+        },
+        "edited-message": {
+          "messages": [
+            {
+              "id": "msg-29eaa3ea93815833",
+              "role": "user",
+              "content": "[run:341163266adf0bd2][scenario:approval] edited"
+            }
+          ],
+          "run_with_no_resume": {
+            "record": "addition5-i6-edited-message-2-73cbf2e3373be1bd",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": true
+          },
+          "effects_in_the_run_with_no_resume": {
+            "old_call": [],
+            "new_call": []
+          },
+          "model_requests_for_the_new_message": 2,
+          "interrupt_id": "16368dda7429d4e1eea79fcd7e96af46",
+          "interrupt_ids_in_that_run": [
+            "a0591e3cba1b0f512e803daae1ba51af"
+          ],
+          "later_approval_of_the_first_interrupt": {
+            "record": "addition5-i6-edited-message-3-73cbf2e3373be1bd",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "tool_results": [
+              "guarded done"
+            ]
+          },
+          "effects": {
+            "old_call": [],
+            "new_call": [
+              "original"
+            ]
+          }
+        }
+      },
+      "effects_by_case": {
+        "new-message": {
+          "old_call": [
+            "original"
+          ],
+          "new_call": []
+        },
+        "new-message-with-history": {
+          "old_call": [
+            "original"
+          ],
+          "new_call": []
+        },
+        "tool-result": {
+          "old_call": [
+            "original"
+          ],
+          "new_call": []
+        },
+        "empty-resume": {
+          "old_call": [
+            "original"
+          ],
+          "new_call": []
+        },
+        "edited-message": {
+          "old_call": [],
+          "new_call": [
+            "original"
+          ]
+        }
+      }
+    },
+    "read_in_code": [
+      "No expiry: `Interrupt` has only value, id and response_schema, and the SQLite saver has no TTL. langgraph/types.py `Interrupt`; langgraph/checkpoint/sqlite/aio.py `AsyncSqliteSaver`.",
+      "The adapter copies `expiresAt` from the interrupt value to the outcome, and does not enforce it. ag_ui_langgraph/interrupts.py `lg_interrupt_to_agui`.",
+      "The id is a hash of the checkpoint namespace (node name and task id). langgraph/types.py `_interrupt_id`.",
+      "The adapter drops the interruptId of a resume with one resolved entry. ag_ui_langgraph/agent.py `_build_command_from_agui_resume`.",
+      "`interrupt()` saves the resume value for the task before the middleware reads it, and reads the saved value first at each later try. A later approval goes only to the null-task row, and nothing reads it. langgraph/types.py `interrupt`. See `stored_resume_rows` for the rows of the store.",
+      "The adapter changes the keys of `forwardedProps` to snake case, so `Command` becomes `command`. ag_ui_langgraph/utils.py `camel_to_snake`; ag_ui_langgraph/agent.py `run`.",
+      "A different question has the same reason `langgraph:interrupt`, if its value has no key `reason`. Only the form of the value (`action_requests`, `review_configs`) shows a tool approval. ag_ui_langgraph/interrupts.py `lg_interrupt_to_agui`."
+    ]
+  }
+}

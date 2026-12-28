@@ -1,0 +1,43 @@
+{
+  "headers": {
+    "host": "127.0.0.1:18101",
+    "accept-encoding": "gzip, deflate",
+    "connection": "keep-alive",
+    "user-agent": "python-httpx/0.29.0",
+    "content-type": "application/json",
+    "accept": "text/event-stream",
+    "x-spike-caller": "A",
+    "content-length": "508"
+  },
+  "body": {
+    "threadId": "thr-04a72cb75349ba7f",
+    "runId": "run-b02f3b9984ac3ac5",
+    "messages": [
+      {
+        "id": "msg-06a1578304f53142",
+        "role": "user",
+        "content": "[run:c86287a98b8c3621][scenario:text-tool] go"
+      },
+      {
+        "id": "msg-fcf793f4dd99b0e2",
+        "role": "assistant",
+        "content": "",
+        "toolCalls": [
+          {
+            "id": "toolu_client-1b1433ac1cbf1e57",
+            "type": "function",
+            "function": {
+              "name": "open_effect",
+              "arguments": "{\"run\": \"c86287a98b8c3621\", \"target\": \"changed\"}"
+            }
+          }
+        ]
+      }
+    ],
+    "tools": [],
+    "context": [],
+    "state": {},
+    "forwardedProps": {}
+  },
+  "body_text": "{\"threadId\": \"thr-04a72cb75349ba7f\", \"runId\": \"run-b02f3b9984ac3ac5\", \"messages\": [{\"id\": \"msg-06a1578304f53142\", \"role\": \"user\", \"content\": \"[run:c86287a98b8c3621][scenario:text-tool] go\"}, {\"id\": \"msg-fcf793f4dd99b0e2\", \"role\": \"assistant\", \"content\": \"\", \"toolCalls\": [{\"id\": \"toolu_client-1b1433ac1cbf1e57\", \"type\": \"function\", \"function\": {\"name\": \"open_effect\", \"arguments\": \"{\\\"run\\\": \\\"c86287a98b8c3621\\\", \\\"target\\\": \\\"changed\\\"}\"}}]}], \"tools\": [], \"context\": [], \"state\": {}, \"forwardedProps\": {}}"
+}

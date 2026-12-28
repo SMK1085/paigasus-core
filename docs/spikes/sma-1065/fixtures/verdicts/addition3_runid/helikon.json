@@ -1,0 +1,117 @@
+{
+  "check": "addition3_runid",
+  "agent": "helikon",
+  "result": "step1=not possible; step2=a normal new run; step3=two normal runs; runId returned=the value of the client",
+  "source": "measured",
+  "reason": "see details for each step",
+  "evidence": [
+    "addition3-a-history-hash-A-f20b21d2edbf46dc",
+    "addition3-c1-raw-B-8110e77f81a8b557",
+    "addition3-s1-b-hash-B-6745aa56572aa664",
+    "addition3-s2-hash-A-623475c2c5a94101",
+    "addition3-c-history-hash-A-948b032aed501bd1",
+    "addition3-s3-second-hash-A-f8b26228c5ae8c38",
+    "addition3-s3-long-hash-A-a6e053acafea5e05"
+  ],
+  "details": {
+    "mode": "hash",
+    "proxy_limit": "The spike proxy does not restore the thread id of the client in the response: the client gets the hash in RUN_STARTED and RUN_FINISHED (LangGraph also in RAW and rawEvent). For the design: proxy.rewrite_thread_id sends the body with no change if threadId is absent or not a string.",
+    "control_history_with_a_new_runId": {
+      "passed": false,
+      "canary_of_A": []
+    },
+    "control_1_of_addition_2": {
+      "history": {
+        "passed": false,
+        "canary_of_A": []
+      },
+      "interrupt": {
+        "passed": false,
+        "reason": "the agent has no interrupt"
+      }
+    },
+    "step1": {
+      "result": "not possible",
+      "reason": "no stored history, so no canary can show",
+      "B_got": {
+        "runId of the history run of A": []
+      },
+      "problems": [],
+      "labels": [
+        "addition3-a-history-hash-A-f20b21d2edbf46dc",
+        "addition3-s1-b-hash-B-6745aa56572aa664"
+      ]
+    },
+    "step2": {
+      "result": "a normal new run",
+      "history_of_the_first_run_in_the_model_request": [],
+      "label": "addition3-s2-hash-A-623475c2c5a94101",
+      "status": 200,
+      "events": [
+        "RUN_FINISHED",
+        "RUN_STARTED",
+        "STEP_FINISHED",
+        "STEP_STARTED",
+        "TEXT_MESSAGE_CONTENT",
+        "TEXT_MESSAGE_END",
+        "TEXT_MESSAGE_START",
+        "TOOL_CALL_ARGS",
+        "TOOL_CALL_END",
+        "TOOL_CALL_RESULT",
+        "TOOL_CALL_START"
+      ],
+      "errors": [],
+      "model_requests": 2,
+      "interrupts": []
+    },
+    "step3": {
+      "overlapped": true,
+      "second_run": {
+        "label": "addition3-s3-second-hash-A-f8b26228c5ae8c38",
+        "status": 200,
+        "events": [
+          "RUN_FINISHED",
+          "RUN_STARTED",
+          "STEP_FINISHED",
+          "STEP_STARTED",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "TEXT_MESSAGE_START",
+          "TOOL_CALL_ARGS",
+          "TOOL_CALL_END",
+          "TOOL_CALL_RESULT",
+          "TOOL_CALL_START"
+        ],
+        "errors": [],
+        "model_requests": 2,
+        "interrupts": []
+      },
+      "long_run": {
+        "label": "addition3-s3-long-hash-A-a6e053acafea5e05",
+        "status": 200,
+        "events": [
+          "RUN_FINISHED",
+          "RUN_STARTED",
+          "STEP_FINISHED",
+          "STEP_STARTED",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "TEXT_MESSAGE_START",
+          "TOOL_CALL_ARGS",
+          "TOOL_CALL_END",
+          "TOOL_CALL_RESULT",
+          "TOOL_CALL_START"
+        ],
+        "errors": [],
+        "model_requests": 2,
+        "interrupts": []
+      },
+      "result": "two normal runs"
+    },
+    "runId_in_events": {
+      "the value of the client": 14,
+      "a different value": 0,
+      "different_examples": []
+    }
+  }
+}

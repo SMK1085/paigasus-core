@@ -1,0 +1,23 @@
+{
+  "headers": {
+    "host": "127.0.0.1:18121",
+    "content-type": "application/json",
+    "accept": "text/event-stream",
+    "content-length": "258"
+  },
+  "body": {
+    "threadId": "thr-35c303081fc9b261",
+    "runId": "run-3b0ae464b3e530f8",
+    "messages": [],
+    "resume": [
+      {
+        "interruptId": "v1:before_tool_call:toolu_95b0f74cd3f079384767c066:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+        "status": "resolved",
+        "payload": {
+          "approved": true
+        }
+      }
+    ]
+  },
+  "body_text": "{\"threadId\": \"thr-35c303081fc9b261\", \"runId\": \"run-3b0ae464b3e530f8\", \"messages\": [], \"resume\": [{\"interruptId\": \"v1:before_tool_call:toolu_95b0f74cd3f079384767c066:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e\", \"status\": \"resolved\", \"payload\": {\"approved\": true}}]}"
+}

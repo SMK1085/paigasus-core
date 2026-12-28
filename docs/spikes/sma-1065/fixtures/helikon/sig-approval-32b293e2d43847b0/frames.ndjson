@@ -1,0 +1,16 @@
+{"t_ms": 6.208, "kind": "event", "text": "data: {\"runId\":\"run-f49b6d2b618304da\",\"threadId\":\"thr-9ebc092037d4a800\",\"type\":\"RUN_STARTED\"}"}
+{"t_ms": 6.371, "kind": "event", "text": "data: {\"stepName\":\"turn\",\"type\":\"STEP_STARTED\"}"}
+{"t_ms": 71.835, "kind": "event", "text": "data: {\"toolCallId\":\"toolu_68c9b53a4628ed13e12c2519\",\"toolCallName\":\"guarded\",\"type\":\"TOOL_CALL_START\"}"}
+{"t_ms": 71.942, "kind": "event", "text": "data: {\"delta\":\"{\\\"run\\\": \\\"32b293e2d43847b\",\"toolCallId\":\"toolu_68c9b53a4628ed13e12c2519\",\"type\":\"TOOL_CALL_ARGS\"}"}
+{"t_ms": 93.937, "kind": "event", "text": "data: {\"delta\":\"0\\\", \\\"target\\\": \\\"original\\\"}\",\"toolCallId\":\"toolu_68c9b53a4628ed13e12c2519\",\"type\":\"TOOL_CALL_ARGS\"}"}
+{"t_ms": 155.818, "kind": "event", "text": "data: {\"toolCallId\":\"toolu_68c9b53a4628ed13e12c2519\",\"type\":\"TOOL_CALL_END\"}"}
+{"t_ms": 155.988, "kind": "event", "text": "data: {\"name\":\"helikon.permission_denied\",\"type\":\"CUSTOM\",\"value\":{\"reason\":\"no approval handler installed\",\"tool\":\"guarded\",\"type\":\"permission_denied\"}}"}
+{"t_ms": 156.076, "kind": "event", "text": "data: {\"content\":\"permission denied: no approval handler installed\",\"toolCallId\":\"toolu_68c9b53a4628ed13e12c2519\",\"type\":\"TOOL_CALL_RESULT\"}"}
+{"t_ms": 156.161, "kind": "event", "text": "data: {\"stepName\":\"turn\",\"type\":\"STEP_FINISHED\"}"}
+{"t_ms": 156.237, "kind": "event", "text": "data: {\"stepName\":\"turn\",\"type\":\"STEP_STARTED\"}"}
+{"t_ms": 222.407, "kind": "event", "text": "data: {\"messageId\":\"msg-0\",\"role\":\"assistant\",\"type\":\"TEXT_MESSAGE_START\"}"}
+{"t_ms": 222.531, "kind": "event", "text": "data: {\"delta\":\"Do\",\"messageId\":\"msg-0\",\"type\":\"TEXT_MESSAGE_CONTENT\"}"}
+{"t_ms": 243.077, "kind": "event", "text": "data: {\"delta\":\"ne.\",\"messageId\":\"msg-0\",\"type\":\"TEXT_MESSAGE_CONTENT\"}"}
+{"t_ms": 308.092, "kind": "event", "text": "data: {\"messageId\":\"msg-0\",\"type\":\"TEXT_MESSAGE_END\"}"}
+{"t_ms": 308.258, "kind": "event", "text": "data: {\"stepName\":\"turn\",\"type\":\"STEP_FINISHED\"}"}
+{"t_ms": 308.388, "kind": "event", "text": "data: {\"runId\":\"run-f49b6d2b618304da\",\"threadId\":\"thr-9ebc092037d4a800\",\"type\":\"RUN_FINISHED\"}"}
