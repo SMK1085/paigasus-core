@@ -12,7 +12,7 @@ import { organizationPrn, projectPrn, resetDiscoveryForTest, teamPrn } from '@pa
 import { NodeStatus } from '@paigasus/sdk/iam/types';
 import { denial, type FakeIamHandlers } from '@paigasus/console-core/testing';
 import { PageError } from '../../app/_components/page-error';
-import { IDS, callsSince, clientsFor, installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
+import { IDS, callsSince, clientsFor, installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv, regionName } from './support';
 
 const { notFoundMock } = vi.hoisted(() => ({
   notFoundMock: vi.fn(() => {
@@ -154,14 +154,6 @@ describe('loadTeamProjects', () => {
     expect((await loadTeamProjects(tenancy(), TEAM_A1)).kind).toBe('error');
   });
 });
-
-/** The name of the region that carries `testId`: the text of the `h2` that labels it. */
-function regionName(html: string, testId: string): string | null {
-  const tag = new RegExp(`<div[^>]*data-testid="${testId}"[^>]*>`).exec(html)?.[0] ?? '';
-  const id = /aria-labelledby="([^"]*)"/.exec(tag)?.[1];
-  if (!tag.includes('role="region"') || id === undefined) return null;
-  return new RegExp(`<h2[^>]*id="${id}"[^>]*>([^<]*)</h2>`).exec(html)?.[1] ?? null;
-}
 
 describe('the team page', () => {
   it('shows the projects in a card that "Projects" names (SMA-1095)', async () => {

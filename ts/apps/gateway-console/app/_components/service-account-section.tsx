@@ -59,8 +59,10 @@ const CREATE_TITLE = 'Create service account';
  * The create form in a dialog (SMA-1095). The create result has no token, so it needs no place in
  * the dialog: a submit closes the dialog, and the one result region of the frame shows the result. An
  * open modal dialog would hide that region from a screen reader. The typed name belongs to the
- * caller, so it stays for the next open after a failure. The trigger is never disabled, because the
- * focus returns to it when the dialog closes.
+ * caller, so it stays for the next open after a failure. While an action of the section runs, the
+ * trigger does not open the dialog: a one-time token can appear then, and an open modal dialog hides
+ * it from a screen reader. The trigger gets `aria-disabled` and never `disabled`, because the focus
+ * returns to it when the dialog closes.
  */
 function CreateServiceAccountDialog({
   ownerPrn,
@@ -70,7 +72,7 @@ function CreateServiceAccountDialog({
   onSubmit,
 }: {
   readonly ownerPrn: string;
-  /** Disables "Create" while an action of the section runs. */
+  /** True while an action of the section runs. The dialog does not open then. */
   readonly disabled: boolean;
   readonly name: string;
   readonly onNameChange: (name: string) => void;
@@ -79,8 +81,15 @@ function CreateServiceAccountDialog({
   const id = useId();
   const [open, setOpen] = useState(false);
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger className={PRIMARY_BUTTON_CLASS}>{CREATE_TITLE}</DialogTrigger>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!(next && disabled)) setOpen(next);
+      }}
+    >
+      <DialogTrigger aria-disabled={disabled || undefined} className={`${PRIMARY_BUTTON_CLASS} aria-disabled:opacity-50`}>
+        {CREATE_TITLE}
+      </DialogTrigger>
       <DialogContent aria-describedby={undefined}>
         <DialogHeader>
           <DialogTitle>{CREATE_TITLE}</DialogTitle>
@@ -196,8 +205,10 @@ export function ServiceAccountSection({ ownerKind, path, view, actions }: Servic
               name={name}
               onNameChange={setName}
               onSubmit={(form) => {
+                const submitted = form.get('name');
                 runner.runCreate(actions.create, form, () => {
-                  setName('');
+                  // Keeps a name that the person typed after this submit.
+                  setName((current) => (current === submitted ? '' : current));
                 });
               }}
             />

@@ -14,7 +14,7 @@ deployment. It has the login and the console shell. It has these pages:
 
 The side menu has Home and the pages of the selected organization: Overview, Models, API keys,
 Playground and Decision trace. The Models entry shows only when IAM has the `iam.models`
-capability. An organization page has no tabs.
+capability. While IAM is degraded, the entry shows as disabled. An organization page has no tabs.
 
 `docs/ops/RUNBOOK-model-credentials.md` section 12 says how to use the Models pages. Design:
 `docs/superpowers/specs/2026-09-13-sma-512-gateway-console-design.md`,
@@ -155,7 +155,7 @@ instead of reporting green having proved nothing.
 - There is no "Stop model calls" control: `RevokeRole` needs a grant id, and the service-account panel does not read the account's grants. Archive the account or revoke its keys instead.
 - After an archive, IAM evicts the account's keys from its API-key cache. How fast every IAM replica stops accepting them depends on IAM's cache configuration, which the console does not check.
 - `FormError`, `node-status.ts`, `section-error.tsx` and the two-step confirm button are copies of iam-console's. Nothing gates a divergence.
-- The organization page makes one `ListProjects` call per shown team (at most 50, at most 8 in flight). The stat cards add one `ListServiceAccounts` call. With `iam.models` they also add one `ListModels` call and, for a person who can read the vendor keys, one `ListModelCredentials` call. Row R19 counts the calls of one render; nothing measures their latency against a real IAM.
+- The organization page makes one `ListProjects` call per shown team (at most 50, at most 8 in flight). The stat cards add one `ListServiceAccounts` call. With `iam.models` they also add one `ListModels` call and, for a person who can read the vendor keys, one `ListModelCredentials` call. To decide this, the Vendor keys card asks IAM the `ManageModels` question (on an archived organization, a "No" is followed by `RestoreOrganization`). Row R19 counts the calls of one render; nothing measures their latency against a real IAM.
 - The Service accounts card and the Teams card show at most 50. Then they show "50+". The Projects card counts at most 50 projects of each shown team. It adds "+" when more teams or projects exist.
 - The Teams card and the Projects card have no number when `ListTeams` fails or one `ListProjects` call fails. The card then shows "No access" or "Not available".
 - The side menu is the way to the Playground page and the Decision trace page. Both entries are disabled while the gateway is degraded.

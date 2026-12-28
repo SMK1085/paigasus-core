@@ -14,6 +14,7 @@ test('R1: the public page /gateway/ loads with no cookie, with its CSS and JS (s
   const response = await page.goto(harness.url('/gateway/'));
 
   expect(response?.status()).toBe(200);
+  await expect(page.getByTestId('public-home')).toContainText("Sign in to view the gateway's status.");
   // Next may normalise /gateway/ to /gateway (trailingSlash is off). Either way the proxy did not redirect to login.
   expect(new URL(page.url()).pathname).toMatch(/^\/gateway\/?$/);
   expect(assets.filter((asset) => asset.type === 'stylesheet').length).toBeGreaterThan(0);

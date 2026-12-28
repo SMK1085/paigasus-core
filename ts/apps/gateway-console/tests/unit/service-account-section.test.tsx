@@ -13,7 +13,7 @@ import { ZoneProvider } from '@paigasus/app-shell';
 import type { FormAction } from '@paigasus/console-core';
 import { ErrorReason, type PaigasusError, type Presentation } from '@paigasus/sdk/errors/types';
 import { FORM_REASON_COPY } from '../../app/_components/error-copy';
-import { ServiceAccountFrame } from '../../app/_components/service-account-frame';
+import { ServiceAccountFrame, type SectionRunner } from '../../app/_components/service-account-frame';
 import { ServiceAccountSection } from '../../app/_components/service-account-section';
 import type { ApiKeyRowView, IssueKeyState, SectionOk, SelectedView, ServiceAccountActions, ServiceAccountRowView } from '../../app/(console)/service-accounts/view';
 
@@ -22,8 +22,16 @@ vi.mock('next/link', () => ({
 }));
 vi.mock('next/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/navigation')>()), usePathname: () => '/orgs/0190a100-0000-7000-8000-00000000000a' }));
 
+// Null keeps the real runner of the frame. One case sets a double, to hold the callback of a create.
+const runnerDouble = vi.hoisted((): { current: unknown } => ({ current: null }));
+vi.mock('../../app/_components/service-account-frame', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../app/_components/service-account-frame')>();
+  return { ...real, useSectionRunner: () => (runnerDouble.current as SectionRunner | null) ?? real.useSectionRunner() };
+});
+
 afterEach(() => {
   cleanup();
+  runnerDouble.current = null;
 });
 
 const ORG_ID = '0190a100-0000-7000-8000-00000000000a';
@@ -112,8 +120,11 @@ const panel = (): HTMLElement => screen.getByTestId('sa-panel');
 
 const trigger = (): HTMLButtonElement => screen.getByRole<HTMLButtonElement>('button', { name: 'Create service account' });
 
-/** Opens the create dialog from its trigger. */
+/** Opens the create dialog from its trigger, after the section is idle. */
 async function openCreate(user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> {
+  await waitFor(() => {
+    expect(trigger().getAttribute('aria-disabled')).toBeNull();
+  });
   await user.click(trigger());
   return screen.getByRole('dialog');
 }
@@ -308,6 +319,32 @@ describe('the create dialog (SMA-1095)', () => {
     await within(region()).findByText('Key revoked.');
     expect(within(region()).queryByRole('link', { name: 'Select it' })).toBeNull();
     expect(nameField(await openCreate(user))).toBe('');
+  });
+
+  it('does not clear a name that changed after the submit', async () => {
+    const user = userEvent.setup();
+    let created: () => void = () => undefined;
+    // The double is never busy: with the real runner nobody can type while a create runs.
+    runnerDouble.current = {
+      busy: false,
+      tokenVisible: false,
+      run: () => undefined,
+      runIssue: () => undefined,
+      runCreate: (_action, _form, onCreated) => {
+        created = () => onCreated?.();
+      },
+    } satisfies SectionRunner;
+    render(section(NOT_SELECTED, actions()));
+
+    await createAccount(user);
+    const dialog = await openCreate(user);
+    await user.clear(within(dialog).getByLabelText('Name'));
+    await user.type(within(dialog).getByLabelText('Name'), 'deploy-bot');
+    act(() => {
+      created();
+    });
+
+    expect(nameField(dialog)).toBe('deploy-bot');
   });
 
   it('returns the focus to the trigger when it closes', async () => {
@@ -524,7 +561,7 @@ describe('the token (§ 5.4)', () => {
     });
   });
 
-  it('disables every other submit in the section while an issue is pending (rule 5), and not the dialog trigger', async () => {
+  it('disables every other submit in the section while an issue is pending (rule 5), and the dialog trigger does not open', async () => {
     const user = userEvent.setup();
     let finishIssue: (state: IssueKeyState) => void = () => undefined;
     const issue = (): Promise<IssueKeyState> =>
@@ -537,17 +574,20 @@ describe('the token (§ 5.4)', () => {
 
     await waitFor(() => {
       const enabled = screen.getAllByRole('button').filter((button) => !(button as HTMLButtonElement).disabled);
-      // The trigger is no submit: the focus returns to it, so it stays enabled (SMA-1095).
+      // The trigger is no submit: the focus returns to it, so it never gets `disabled` (SMA-1095).
       expect(enabled.map((button) => button.textContent)).toEqual(['Create service account']);
     });
-    const dialog = await openCreate(user);
-    expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Create' }).disabled).toBe(true);
+    // A token can appear now, and an open modal dialog would hide it from a screen reader.
+    expect(trigger().getAttribute('aria-disabled')).toBe('true');
+    await user.click(trigger());
+    expect(screen.queryByRole('dialog')).toBeNull();
     // Settle the issue. React 19 entangles pending async transitions, so an issue left pending
     // forever keeps `isPending` true in every LATER test of this file too.
     await act(async () => {
       finishIssue(null);
       await Promise.resolve();
     });
+    expect(await openCreate(user)).toBeDefined();
   });
 
   it('says what a forbidden issue needs (§ 5.4)', async () => {

@@ -14,7 +14,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
 import { organizationPrn, projectPrn, resetDiscoveryForTest, teamPrn } from '@paigasus/console-core';
-import { IDS, installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
+import { IDS, installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv, regionName } from './support';
 
 vi.mock('next/link', () => ({
   default: ({ href, children }: { href: string; children?: ReactNode }) => createElement('a', { href }, children),
@@ -47,14 +47,6 @@ afterEach(() => {
 
 function render(element: ReactElement): string {
   return renderToStaticMarkup(createElement(ZoneProvider, { zone: 'gateway', zones: { gateway: '/gateway' }, children: element }));
-}
-
-/** The name of the region that carries `testId`: the text of the `h2` that labels it. */
-function regionName(html: string, testId: string): string | null {
-  const tag = new RegExp(`<div[^>]*data-testid="${testId}"[^>]*>`).exec(html)?.[0] ?? '';
-  const id = /aria-labelledby="([^"]*)"/.exec(tag)?.[1];
-  if (!tag.includes('role="region"') || id === undefined) return null;
-  return new RegExp(`<h2[^>]*id="${id}"[^>]*>([^<]*)</h2>`).exec(html)?.[1] ?? null;
 }
 
 describe('OverviewPage', () => {

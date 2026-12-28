@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The service-accounts section of both settings pages (SMA-636 spec § 4.1, § 4.2, § 4.6). A plain
-// async FUNCTION, awaited by its page, not a JSX component: its error branch awaits SectionError,
-// and a page must return a fully resolved tree (the reason app/_components/error-tail.tsx records).
+// The service-accounts section of the API keys page and the project page (SMA-636 spec § 4.1,
+// § 4.2, § 4.6). A plain async FUNCTION, awaited by its page, not a JSX component: its error
+// branch awaits SectionError, and a page must return a fully resolved tree (the reason app/_components/error-tail.tsx records).
 //
 // A forbidden list shows only this section's denial; the page stays 200. It passes the same
 // Server Actions on both pages: no action takes its owner from the page (plan SPEC DEVIATION 5).
