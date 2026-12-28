@@ -51,7 +51,8 @@ def d4(agent: str) -> None:
             "model_saw_result": bool(dlib.tool_results_seen_by_model(run)),
         }
     closed, control = details["closed"], details["control"]
-    control_ok = control["model_requests"] == 2 and control["stub_calls"][0]["outcome"] == "answered"
+    control_ok = (control["model_requests"] == 2 and bool(control["stub_calls"])
+                  and control["stub_calls"][0]["outcome"] == "answered")
     kept = closed["stub_calls"] and closed["stub_calls"][0]["outcome"] == "answered"
     continued = closed["model_requests"] >= 2
     reason = (f"after the client closed at {CLOSE_S} s: A kept the MCP call open = {bool(kept)}, "

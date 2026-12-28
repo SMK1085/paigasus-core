@@ -230,6 +230,7 @@ python3 delegation/run_d.py up
 python3 delegation/run_d.py check d1_token d456
 python3 delegation/run_d.py check d3_hold     # about 7 minutes. It stops the MCP session of strands-d.
 python3 delegation/run_d.py down && python3 delegation/run_d.py up
+python3 delegation/run_d.py check d3b_keepalive   # about 6 minutes, on a fresh MCP session
 python3 delegation/run_d.py check d2_leak     # last: it searches the records of the other checks
 python3 delegation/run_d.py down
 ```

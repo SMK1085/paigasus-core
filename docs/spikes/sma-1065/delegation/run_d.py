@@ -66,6 +66,9 @@ def main() -> int:
     if command == "down":
         return run.down()
     if command == "check":
+        if not names:
+            print("usage: run_d.py check <check name> [...]", file=sys.stderr)
+            return 2
         result = 0
         for name in names:
             script = DIR / f"{name}.py"

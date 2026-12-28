@@ -204,8 +204,8 @@ PRN, the subject P, the thread id of the inbox, the event text and a run id.
 - **A request id is used one time.** Each request holds an id of its own and a deadline. A run and
   a later resume or deny resume of that run have different request ids. The gateway keeps each id in
   Redis until the deadline is past, and refuses a second request with that id and each request after
-  its deadline. With Redis down, the route refuses. The deadline is shorter than
-  `run.remote_hold_secs` (5.3), so a late send cannot overlap the next run of the thread.
+  its deadline. With Redis down, the route refuses. The deadline limits when a call starts, not
+  when it ends. So the wait of 5.3 counts from the deadline.
 - The thread id for B is the hash of part 1, 8.4 with the path tag `inbox`, the org, P, the agent id
   and the thread id of the inbox.
 - The body rules and the event rules of part 1, 8.3 apply. The worker sends one user message.
@@ -259,8 +259,10 @@ closed connection does not stop a tool, and it runs to its end **[Measured]**. H
   looks at threads **[Read]** (`lease_store/claim.rs:241-251`), and an operator can replay a dead
   event. So the claim ends marked runs of an inbox as `unknown`, with the message to P, before that
   step.
-- **After `unknown`, the thread waits.** The next event of that thread does not run for
-  `run.remote_hold_secs`, default 300, because the old tool can still run.
+- **After `unknown`, the thread waits.** The next event of that thread does not run before the
+  deadline of the last request of the old run plus `run.remote_hold_secs`, default 300. The row
+  holds that deadline with the mark. A stalled worker can send until the deadline, and the tool of
+  that call can then still run. The hold does not cover a tool that runs longer than the hold.
 - This is new behaviour. Today a crash leaves the run row in "running" and the events pending, and
   a new run takes them, up to 5 times **[Read]**. The status `unknown` and the end with no retry do
   not exist.
@@ -439,6 +441,10 @@ Rules:
 - **The lock ends when the agent ended the run.** After a closed client or a limit, the lock stays
   for `approvals.thread_hold_secs`, default 300, because a tool ran about 18 s after a closed
   connection **[Measured]**.
+- **A gateway replica that stops with a lock.** The lock is a row with an expiry time, not a
+  session lock. `BeginAgentRun` sets the expiry to the maximum stream time plus the hold time, and
+  the agent host frees an expired lock at the next `BeginAgentRun` of that thread. So a thread is
+  blocked for at most that time after a crash of a replica.
 - **Times.** `approvals.ttl_secs` (default 72 h **[Read]**) is the limit for the decision. No
   measured adapter has an expiry of its own (read in code).
 - **A change of the URL or of the format** sets each open group of the agent to "superseded". The
@@ -658,6 +664,11 @@ Hosted A:
   `root_run_id` of the first run, and the limit of calls for each root run (default 16) counts each
   call of the chain. Without it, A and B could call each other with no end, each time at depth 1.
 - A remote run of B that ends as `unknown` gives A a result event with that state.
+- **The path of B is `agent_call`, not `inbox`.** The event `agents.subagent.call` is the only
+  event that an inbox of an agent with no path `inbox` accepts. The inbox query of the worker, its
+  path check and the route `/agents/inbox-run` accept an external B with the path `agent_call` for a
+  run that this event starts, and with the path `inbox` for each other run. The request to the
+  gateway names the path, and the thread hash and the call record hold `agent_call`.
 - **The inbox (B, P) must exist.** An inbox is never made by an event **[Read]**. The agent host
   makes it at the first permitted call **[Call]**. This changes that rule of ADR-0028 for this case.
 - The timeout timer gives A the event `agents.subagent.timeout`. A late result still arrives, with

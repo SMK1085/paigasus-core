@@ -602,7 +602,7 @@ refused in an archived org. The table gives the class of each new action.
 | `ReadAgents` (exists) | Get and list of the two services, `ListAgentChanges` | as today | as today | `agent_admin`, `org_admin` (as today) |
 | `ManageAgents` (exists) | The writes of `AgentService`. No change. | as today | as today | `agent_admin` |
 | `ManageExternalAgents` (new) | Each write of `ExternalAgentService`, the credential RPCs, the declared framework. It also permits get, list and `ListAgentChanges` of external agents. | yes | yes, as `ManageMcpServers`: it selects where a call goes | `agent_admin`, and the new role `external_agent_registrar` (scope: org) |
-| `InvokeAgent` (new) | The routes below `/agents` of the gateway. The resource is the agent (6.4). The name has no "external" in it, because a later path can invoke a hosted agent. | yes, as `InvokeModel` and `InvokeMcpTool` | as `InvokeMcpTool` | The new role `agent_user` (scope: org, team, project, or one agent) |
+| `InvokeAgent` (new) | The routes below `/agents` of the gateway. The resource is the agent (6.4). The name has no "external" in it, because a later path can invoke a hosted agent. | yes, as `InvokeModel` and `InvokeMcpTool` | as `InvokeMcpTool` | The new role `agent_user` (scope: org, or one agent. A team or a project is not a parent of an agent in 6.4, so a grant there would permit no agent, and IAM refuses it.) |
 | `ReadAgentRoutes` (new) | `ListAgentRoutes`, `ListAgentModelPrincipals` | no | yes | The new role `agent_gateway` (scope: Root) |
 | `ReportAgentObservations` (new) | `ClaimAgentProbes`, `ReportAgentObservations` | yes | yes | `agent_gateway` |
 
@@ -756,13 +756,16 @@ change of an agent **[Read]**, and the NATS grant of the gateway covers only `ia
 |---|---|
 | A new call, agent host up | at most 30 s |
 | A new call, agent host down | at most 300 s |
-| A stream that is open | The gateway ends it at the next refresh that shows the change: at most 30 s, or 300 s. Without this rule, the limit would be the stream time of 3600 s. |
+| A stream that is open | The gateway ends it at the next refresh that shows the change: at most 30 s. While the agent host is down, it ends when the cache entry of its route is older than the maximum stale time: at most 300 s. Without these rules, the limit would be the stream time of 3600 s. |
 
 - The changes are: disable, archive, a new URL, a new credential, a removed credential, and each
   other change of `route_generation`.
 - **The gateway ends open streams of a changed route [Call].** When a refresh shows that a route is
   gone or has a new `route_generation`, the gateway ends each open stream of that route with a
-  `RUN_ERROR` event and the reason `agent-route-changed`. SMA-1043 builds it. The first slice does
+  `RUN_ERROR` event and the reason `agent-route-changed`. It also ends each open stream of a route
+  whose cache entry is older than the maximum stale time, with the reason
+  `agent-registry-unavailable`: during an outage of the agent host, no refresh can show a change.
+  SMA-1043 builds it. The first slice does
   not have it, so there the limit of an open stream is the total stream time.
 - **The end of a stream is not a stop of the agent [Measured].** After a disable, a Strands agent
   finishes a sync tool that runs, and a LangGraph agent finishes the model answer and the tool that
@@ -837,7 +840,7 @@ gets one line: delete the two pods at the same time, and the two become ready.
 
 Four parts change: IAM, the agent host, the gateway and the console.
 
-- **Order:** IAM (the new actions and roles, policy revision 17), then the agent host (`m0016`),
+- **Order:** IAM (the new actions and roles, policy revision 18), then the agent host (`m0016`),
   then the gateway with `[agents] enabled = false`, then the console, then `[agents] enabled = true`.
 - A new agent host with an old IAM asks for actions that IAM does not know. Each new RPC then
   answers "not permitted". Hosted agents are not affected.
