@@ -1,0 +1,14 @@
+{
+  "check": "d2_leak",
+  "agent": "strands-d-short",
+  "result": "pass",
+  "source": "measured",
+  "reason": "25 tokens, 6363 files searched: no token outside the expected places",
+  "evidence": [],
+  "details": {
+    "tokens": 25,
+    "files_searched": 6363,
+    "leaks": {},
+    "control": {}
+  }
+}

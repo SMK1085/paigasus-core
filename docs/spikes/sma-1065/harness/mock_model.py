@@ -116,6 +116,20 @@ def plan_turn(run: str | None, scenario: str | None, k: int) -> list[tuple] | No
         return done if k else [tool(name, **TOOL_ARGS.get(name, {}))]
     if scenario == "approval-fixed-id":
         return done if k else [(*tool("guarded", target="original"), FIXED_TOOL_ID)]
+    # Scenarios of the delegation check. `agent_b` is the MCP tool of the stub gateway.
+    if scenario == "agentb-mix":
+        if k == 0:
+            return [tool("agent_b", task=f"delay {n}") for n in (1, 2, 3)]
+        return [tool("agent_b", task=f"delay {k + 1}")] if k < 5 else done
+    if scenario == "agentb-one":
+        return done if k else [tool("agent_b", task="delay 1")]
+    if scenario == "agentb-pending":
+        return done if k else [tool("agent_b", task="pending")]
+    if scenario and scenario.startswith("agentb-hold-"):
+        seconds, mode = scenario.removeprefix("agentb-hold-").split("-")
+        return done if k else [tool("agent_b", task=f"hold:{seconds}:{mode}")]
+    if scenario == "client-tool":
+        return done if k else [tool("agent_b_client", task="client")]
     if scenario == "approval-two":
         return done if k else [tool("guarded", target="first"), tool("guarded", target="second")]
     return None
