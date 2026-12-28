@@ -6,7 +6,8 @@
 //
 // After a success the order is that of bind-inbox.tsx: the dialog closes, the message shows, the focus
 // goes to the message, then router.refresh() runs one time. The page mounts this component for an archived
-// agent too, with no button, so the message of an archive stays through the refresh.
+// agent too, with no button, so the message of an archive stays through the refresh. A refusal that says
+// that this page is old (staleText) goes the same way when the user closes the dialog.
 import { useRef, useState, useTransition, type ReactElement } from 'react';
 import { useRouter } from 'next/navigation';
 import { Dialog, DialogContent, SECONDARY_BUTTON_CLASS, useHydrated } from '@paigasus/ui';
@@ -15,7 +16,7 @@ import type { ChangeExternalResult } from '../(console)/orgs/[org]/agents/extern
 import { closeFocus } from './bind-inbox-submit';
 import { ExternalChangeStep } from './external-agent-change-view';
 import { submitOnce } from './external-agent-submit';
-import { EXTERNAL_CHANGE_COPY, type ExternalChange } from './external-copy';
+import { EXTERNAL_CHANGE_COPY, staleText, type ExternalChange } from './external-copy';
 
 export type ExternalAgentActionsProps = {
   readonly setEnabledAction: typeof setExternalAgentEnabledAction;
@@ -37,17 +38,24 @@ export function ExternalAgentActions(props: ExternalAgentActionsProps): ReactEle
   // It stays after a close, so the text does not change while the dialog goes away.
   const [change, setChange] = useState<ExternalChange>('disable');
   const [outcome, setOutcome] = useState<ChangeExternalResult | null>(null);
-  const [done, setDone] = useState<ExternalChange | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const messageRef = useRef<HTMLDivElement>(null);
   const lockRef = useRef(false);
-  const doneRef = useRef(false);
+  /** The page must refresh when the dialog is gone. */
+  const refreshRef = useRef(false);
 
   const call = (): Promise<ChangeExternalResult> => {
     if (change === 'archive') return props.archiveAction(props.agentPrn);
     // A disable has no version, so it works at once, also after a change of another admin.
     if (change === 'disable') return props.setEnabledAction({ agentPrn: props.agentPrn, enabled: false });
     return props.setEnabledAction({ agentPrn: props.agentPrn, enabled: true, version: props.version });
+  };
+
+  const close = (): void => {
+    if (pending) return;
+    setMessage(staleText(outcome));
+    setOpen(false);
   };
 
   const changes: readonly ExternalChange[] = props.archived ? [] : [props.enabled ? 'disable' : 'enable', 'archive'];
@@ -65,10 +73,10 @@ export function ExternalAgentActions(props: ExternalAgentActionsProps): ReactEle
             onClick={(event) => {
               triggerRef.current = event.currentTarget;
               lockRef.current = false;
-              doneRef.current = false;
+              refreshRef.current = false;
               setChange(name);
               setOutcome(null);
-              setDone(null);
+              setMessage(null);
               setOpen(true);
             }}
           >
@@ -80,14 +88,14 @@ export function ExternalAgentActions(props: ExternalAgentActionsProps): ReactEle
         open={open}
         onOpenChange={(next) => {
           // While a change runs, Escape, the close button and a click outside do nothing.
-          if (!next && !pending) setOpen(false);
+          if (!next) close();
         }}
       >
         <DialogContent
           closeDisabled={pending}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            closeFocus(doneRef, {
+            closeFocus(refreshRef, {
               focusMessage: () => messageRef.current?.focus(),
               focusTrigger: () => triggerRef.current?.focus(),
               refresh: () => {
@@ -103,7 +111,7 @@ export function ExternalAgentActions(props: ExternalAgentActionsProps): ReactEle
             busy={pending}
             returnTo={props.returnTo}
             onCancel={() => {
-              if (!pending) setOpen(false);
+              close();
             }}
             onConfirm={() => {
               submitOnce<ChangeExternalResult>(lockRef, call, {
@@ -111,10 +119,11 @@ export function ExternalAgentActions(props: ExternalAgentActionsProps): ReactEle
                 settle: (result) => {
                   if (result.kind !== 'done') {
                     setOutcome(result);
+                    refreshRef.current = staleText(result) !== null;
                     return false;
                   }
-                  doneRef.current = true;
-                  setDone(change);
+                  refreshRef.current = true;
+                  setMessage(EXTERNAL_CHANGE_COPY[change].done);
                   setOpen(false);
                   return true;
                 },
@@ -125,7 +134,7 @@ export function ExternalAgentActions(props: ExternalAgentActionsProps): ReactEle
       </Dialog>
       {/* Always mounted, so a screen reader announces the text, and the focus has a place to go. */}
       <div ref={messageRef} tabIndex={-1} role="status" data-testid="external-agent-change-message">
-        {done === null ? null : <p className="text-sm">{EXTERNAL_CHANGE_COPY[done].done}</p>}
+        {message === null ? null : <p className="text-sm">{message}</p>}
       </div>
     </div>
   );

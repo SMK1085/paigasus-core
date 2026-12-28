@@ -77,6 +77,9 @@ no call to that service.
 
 - The section has its own page token, `externalPageToken`. A link of one list keeps the token of the other
   list. `?archived=1` applies to both lists, and it drops both tokens.
+- The rights for the two lists are independent. The role `external_agent_registrar` has only
+  `ManageExternalAgents`: the page shows it a no-access text in place of the hosted agents, and the external
+  agents. The page is a 403 only when the host refuses both lists.
 - To change an external agent, you need `ManageExternalAgents` on the organization. The register link asks
   `mayI()`. On the pages of one agent, the answer of the host decides: `address_redacted` is false only for a
   caller with that permission.
@@ -89,7 +92,9 @@ no call to that service.
 - The label, the description and the address are plain text. The console makes no link from an address.
 - The column "Framework" shows `unknown`, because the contract has no framework value yet. "Health" shows "Not
   checked" until the gateway reports a probe.
-- An active hosted agent and an active external agent cannot have the same name.
+- An active hosted agent and an active external agent cannot have the same name. The case counts between the
+  two kinds. It does not count between two external agents.
+- When a change fails because the page is old, the page refreshes as soon as the user closes the dialog.
 
 ## Rules that the code depends on
 

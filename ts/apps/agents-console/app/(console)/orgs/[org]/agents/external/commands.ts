@@ -16,8 +16,9 @@ import type { ChangeExternalResult, EntryPathName, ExternalAgentFields, External
 
 const DESCRIPTION_MAX_CODE_POINTS = 512;
 const LABEL = /^[A-Za-z0-9_-]{1,64}$/;
-/** The largest int64 has 19 digits. */
-const VERSION = z.string().regex(/^[0-9]{1,19}$/);
+const INT64_MAX = 2n ** 63n - 1n;
+/** The version of the contract is an int64. */
+const VERSION = z.string().refine((value) => /^[0-9]{1,19}$/.test(value) && BigInt(value) <= INT64_MAX);
 const AGENT_PRN = z.string().refine((value) => parseAgentPrn(value) !== null);
 
 const fields = {

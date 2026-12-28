@@ -50,7 +50,12 @@ function ExternalAgentForm({
           settle: (result) => {
             setOutcome(result);
             if (result.kind !== 'saved') return false;
-            router.push(result.path);
+            // Back must not open the edit form again: it holds the old values and the old version. After a
+            // registration, Back opens an empty form.
+            if (view.mode === 'edit') router.replace(result.path);
+            else router.push(result.path);
+            // The browser keeps the pages of the history. So Back would show the list or the agent as it was.
+            router.refresh();
             return true;
           },
         });

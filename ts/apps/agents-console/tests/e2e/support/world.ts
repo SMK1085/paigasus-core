@@ -72,6 +72,13 @@ export type WorldOptions = {
   readonly longText?: boolean;
   /** The caller has only ReadAgents for external agents: no path of an address and no change. */
   readonly externalReadOnly?: boolean;
+  /**
+   * `registrar`: only ManageExternalAgents, the role `external_agent_registrar`. `none`: neither that right nor
+   * ReadAgents. Both get no hosted agent.
+   */
+  readonly rights?: 'registrar' | 'none';
+  /** The external agent of the world is archived. */
+  readonly externalArchived?: boolean;
   /** Replace single handlers of the agent host, for example with one that throws agentsError(). */
   readonly agents?: FakeAgentsHandlers;
   /** The operator side of the host: inboxes, events, runs and approvals (ops-world.ts). */
@@ -131,16 +138,17 @@ export function agentsHandlers(options: WorldOptions = {}, ops: Ops = createOps(
   };
   const external = createFakeExternalAgents({
     orgId: ORG_ID,
-    mayManage: options.externalReadOnly !== true,
+    mayManage: options.externalReadOnly !== true && options.rights !== 'none',
+    mayRead: options.rights === undefined,
     hostedNames: () => agents.map((agent) => agent.name),
     newId: () => NEW_EXTERNAL_AGENT_ID,
     now: () => CREATED.seconds,
-    seeds: [{ id: EXTERNAL_AGENT_ID, label: EXTERNAL_AGENT_LABEL, description: 'Plans a trip.', url: EXTERNAL_AGENT_URL, healthPath: '/ping' }],
+    seeds: [{ id: EXTERNAL_AGENT_ID, label: EXTERNAL_AGENT_LABEL, description: 'Plans a trip.', url: EXTERNAL_AGENT_URL, healthPath: '/ping', archived: options.externalArchived === true }],
   });
   return {
     ...external,
     listAgents: (req) => {
-      if (req.orgPrn !== ORG_PRN) throw forbidden();
+      if (req.orgPrn !== ORG_PRN || options.rights !== undefined) throw forbidden();
       if (req.pageToken !== '' && req.pageToken !== PAGE_2_TOKEN) throw agentsError(Code.InvalidArgument, 'invalid-cursor');
       const start = req.pageToken === '' ? 0 : PAGE_SIZE;
       const end = start + req.pageSize;
@@ -148,7 +156,7 @@ export function agentsHandlers(options: WorldOptions = {}, ops: Ops = createOps(
     },
     getAgent: (req) => {
       const agent = agents.find((candidate) => candidate.agentPrn === req.agentPrn);
-      if (agent === undefined) throw forbidden();
+      if (agent === undefined || options.rights !== undefined) throw forbidden();
       return { agent };
     },
     listInboxes: (req) => ({ inboxes: inboxesOf(req.agentPrn), nextPageToken: '' }),
