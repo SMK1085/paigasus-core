@@ -107,6 +107,14 @@ impl ModelService for Fake {
         unimplemented()
     }
 
+    async fn list_reseal_candidates(&self, _: Request<pb::ListResealCandidatesRequest>) -> Result<Response<pb::ListResealCandidatesResponse>, Status> {
+        unimplemented()
+    }
+
+    async fn reseal_model_credential(&self, _: Request<pb::ResealModelCredentialRequest>) -> Result<Response<pb::ResealModelCredentialResponse>, Status> {
+        unimplemented()
+    }
+
     async fn get_route_credential(&self, request: Request<pb::GetRouteCredentialRequest>) -> Result<Response<pb::GetRouteCredentialResponse>, Status> {
         let authorization = request.metadata().get("authorization").and_then(|v| v.to_str().ok()).map(str::to_owned);
         let pb::GetRouteCredentialRequest { scope_prn, credential_id } = request.into_inner();

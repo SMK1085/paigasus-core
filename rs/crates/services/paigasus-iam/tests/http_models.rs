@@ -20,6 +20,7 @@ use paigasus_kernel::Prn;
 use paigasus_proto::paigasus::iam::v1 as pb;
 use paigasus_proto::paigasus::iam::v1::model_service_client::ModelServiceClient;
 use serde_json::{Value, json};
+use support::model_reseal::{NEW_PK, NEW_SK, OLD_SK, Sealed, new_key_id, old_key_id, ring};
 use support::{MockIdp, send};
 use tempfile::TempDir;
 
@@ -288,6 +289,12 @@ async fn the_routes_answer_capability_disabled_without_the_key_file() {
         ("GET", format!("{base}/scope-model-routes"), None),
         ("GET", format!("{base}/route-credentials/00000000-0000-0000-0000-000000000005"), None),
         ("GET", format!("{base}/model-grants/given"), None),
+        ("GET", "/v1/model-credentials/reseal-candidates".to_owned(), None),
+        (
+            "PUT",
+            "/v1/model-credentials/00000000-0000-0000-0000-000000000005/sealed-secret".to_owned(),
+            Some(json!({"scope_prn": "", "expected_generation": 1, "expected_key_id": "", "sealed_blob": ""})),
+        ),
     ] {
         let (status, body) = env.call(method, &uri, body).await;
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{uri}: {body}");
@@ -750,4 +757,193 @@ async fn the_api_support_key_is_absent_for_anthropic() {
     for read in reads {
         assert!(!read.as_object().unwrap().contains_key("api_support"), "{read}");
     }
+}
+
+// --- the reseal routes (SMA-994) -----------------------------------------------------------------
+
+const CANDIDATES: &str = "/v1/model-credentials/reseal-candidates";
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+impl Env {
+    /// Puts credential `name` with a base URL at the organization. Returns its id.
+    async fn put_with_url(&self, name: &str) -> String {
+        let mut body = cred_body(Some(SECRET));
+        body["base_url"] = json!("https://llm.example.test/prefix");
+        let (status, put) = self.call("PUT", &format!("/v1/organizations/{}/model-credentials/{name}", self.org), Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{put}");
+        put["credential"]["id"].as_str().unwrap().to_owned()
+    }
+
+    /// Makes the new key the current recipient key of IAM.
+    fn rotate(&self) {
+        std::fs::write(self._dir.path().join("model.pub"), NEW_PK).unwrap();
+    }
+
+    /// The page of candidates, as the platform admin reads it.
+    async fn candidates(&self, query: &str) -> Value {
+        let (status, page) = self.call("GET", &format!("{CANDIDATES}{query}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        page
+    }
+}
+
+/// What the operator command reads from one candidate.
+fn sealed_of(candidate: &Value) -> Sealed {
+    Sealed {
+        scope_prn: candidate["scope_prn"].as_str().unwrap().to_owned(),
+        credential_id: candidate["credential_id"].as_str().unwrap().to_owned(),
+        provider: "anthropic",
+        base_url: candidate["base_url"].as_str().map(str::to_owned),
+        generation: candidate["generation"].as_i64().unwrap(),
+        blob: base64::engine::general_purpose::STANDARD.decode(candidate["sealed_blob"].as_str().unwrap()).expect("base64"),
+    }
+}
+
+/// The URI and the body of a correct reseal of `candidate`.
+fn reseal_request(candidate: &Value) -> (String, Value) {
+    let sealed = sealed_of(candidate);
+    let body = json!({
+        "scope_prn": sealed.scope_prn,
+        "expected_generation": sealed.generation,
+        "expected_key_id": hex(&old_key_id()),
+        "sealed_blob": base64::engine::general_purpose::STANDARD.encode(sealed.reseal()),
+    });
+    (format!("/v1/model-credentials/{}/sealed-secret", sealed.credential_id), body)
+}
+
+#[tokio::test]
+async fn a_list_and_a_reseal_round_trip() {
+    let Some(env) = setup(true).await else { return };
+    let mut ids = [env.put_with_url("one").await, env.put_with_url("two").await];
+    ids.sort_unstable();
+    env.rotate();
+
+    let first = env.candidates("?limit=1").await;
+    assert_eq!(keys(&first), ["candidates", "next_cursor", "recipient_key_id"]);
+    assert_eq!(first["recipient_key_id"], hex(&new_key_id()));
+    assert_eq!(first["next_cursor"], ids[0].as_str());
+    let last = env.candidates(&format!("?limit=1&cursor={}", ids[0])).await;
+    assert_eq!(last["next_cursor"], Value::Null, "{last}");
+    // An empty cursor is the first page.
+    let all = env.candidates("?cursor=").await;
+    assert_eq!(all["candidates"], json!([first["candidates"][0], last["candidates"][0]]));
+
+    let candidate = &all["candidates"][0];
+    assert_eq!(keys(candidate), ["base_url", "credential_id", "generation", "provider", "scope_prn", "sealed_blob"]);
+    let org_prn = paigasus_iam_core::OrganizationId::from_uuid(uuid::Uuid::parse_str(&env.org).unwrap()).canonical();
+    assert_eq!(
+        (
+            &candidate["credential_id"],
+            &candidate["scope_prn"],
+            &candidate["provider"],
+            &candidate["base_url"],
+            &candidate["generation"]
+        ),
+        (&json!(ids[0]), &json!(org_prn), &json!("anthropic"), &json!("https://llm.example.test/prefix"), &json!(1))
+    );
+    assert_eq!(sealed_of(candidate).open(&ring(&[OLD_SK])).as_deref(), Ok(SECRET));
+
+    let (uri, body) = reseal_request(candidate);
+    let (status, done) = env.call("PUT", &uri, Some(body)).await;
+    assert_eq!((status, &done), (StatusCode::OK, &json!({"generation": 2})));
+    let left = env.candidates("").await;
+    assert_eq!(left["candidates"], json!([last["candidates"][0]]), "the resealed credential is not a candidate");
+    let (_, stored) = env.call("GET", &format!("/v1/organizations/{}/route-credentials/{}", env.org, ids[0]), None).await;
+    let stored = &stored["credential"];
+    let resealed = Sealed {
+        generation: stored["generation"].as_i64().unwrap(),
+        blob: base64::engine::general_purpose::STANDARD.decode(stored["sealed"]["blob"].as_str().unwrap()).unwrap(),
+        ..sealed_of(candidate)
+    };
+    assert_eq!(resealed.generation, 2);
+    assert_eq!(resealed.open(&ring(&[NEW_SK])).as_deref(), Ok(SECRET), "the new key alone opens the stored blob");
+}
+
+#[tokio::test]
+async fn a_stale_reseal_is_a_conflict() {
+    let Some(env) = setup(true).await else { return };
+    env.put_with_url("one").await;
+    env.rotate();
+    let page = env.candidates("").await;
+    let (uri, good) = reseal_request(&page["candidates"][0]);
+    let mut stale = good.clone();
+    stale["expected_generation"] = json!(7);
+    let mut other_key = good.clone();
+    other_key["expected_key_id"] = json!(hex(&new_key_id()));
+    for bad in [stale, other_key] {
+        let (status, body) = env.call("PUT", &uri, Some(bad)).await;
+        assert_eq!((status, body["error"]["code"].as_str()), (StatusCode::CONFLICT, Some("model-credential-changed")), "{body}");
+    }
+    let (status, _) = env.call("PUT", &uri, Some(good.clone())).await;
+    assert_eq!(status, StatusCode::OK);
+    // The same request a second time.
+    let (status, body) = env.call("PUT", &uri, Some(good)).await;
+    assert_eq!((status, body["error"]["code"].as_str()), (StatusCode::CONFLICT, Some("model-credential-changed")), "{body}");
+}
+
+#[tokio::test]
+async fn a_bad_reseal_request_names_the_field() {
+    let Some(env) = setup(true).await else { return };
+    env.put_with_url("one").await;
+    env.rotate();
+    let page = env.candidates("").await;
+    let (uri, good) = reseal_request(&page["candidates"][0]);
+    let id = hex(&old_key_id());
+    for (field, value) in [
+        ("sealed_blob", "%%% not base64 %%%".to_owned()),
+        ("sealed_blob", String::new()),
+        ("expected_key_id", id[..15].to_owned()),
+        ("expected_key_id", format!("{id}0")),
+        ("expected_key_id", format!("g{}", &id[1..])),
+        ("expected_key_id", String::new()),
+    ] {
+        let mut bad = good.clone();
+        bad[field] = json!(value);
+        let (status, body) = env.call("PUT", &uri, Some(bad)).await;
+        // The REST error object has no `field` key. The message names the field.
+        let message = format!("the field {field} is not valid");
+        assert_eq!(
+            (status, body["error"]["code"].as_str(), body["error"]["message"].as_str()),
+            (StatusCode::BAD_REQUEST, Some("model-field-invalid"), Some(message.as_str())),
+            "{field} {value:?}: {body}"
+        );
+    }
+    let mut bad = good.clone();
+    bad["scope_prn"] = json!("not-a-prn");
+    let (status, body) = env.call("PUT", &uri, Some(bad)).await;
+    assert_eq!((status, body["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid-prn")), "{body}");
+    let (status, body) = env.call("PUT", "/v1/model-credentials/not-a-uuid/sealed-secret", Some(good.clone())).await;
+    assert_eq!((status, body["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid-uuid")), "{body}");
+    for (query, code) in [
+        ("?cursor=not-a-uuid", "invalid-uuid"),
+        ("?limit=abc", "invalid-query-parameter"),
+        ("?limit=-1", "invalid-query-parameter"),
+    ] {
+        let (status, body) = env.call("GET", &format!("{CANDIDATES}{query}"), None).await;
+        assert_eq!((status, body["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some(code)), "{query}: {body}");
+    }
+    // Nothing changed: the good request is still correct.
+    let (status, body) = env.call("PUT", &uri, Some(good)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn the_reseal_routes_refuse_an_org_admin() {
+    let Some(env) = setup(true).await else { return };
+    env.put_with_url("one").await;
+    env.rotate();
+    let page = env.candidates("").await;
+    let (uri, good) = reseal_request(&page["candidates"][0]);
+    let org_prn = paigasus_iam_core::OrganizationId::from_uuid(uuid::Uuid::parse_str(&env.org).unwrap()).canonical();
+    let org_admin = env.idp.bearer("model-org-admin", Some("model-org-admin@example.com"), "paigasus", 3600);
+    let org_admin_prn = support::provision(&env.state, &org_admin).await;
+    support::seed_org_role(&env.state, &org_admin_prn, &org_prn, "org_admin").await;
+    for (method, uri, body) in [("GET", CANDIDATES, None), ("PUT", uri.as_str(), Some(good))] {
+        let (status, body) = send(&env.app, method, uri, body, Some(&org_admin)).await;
+        assert_eq!((status, body["error"]["code"].as_str()), (StatusCode::FORBIDDEN, Some("forbidden")), "{uri}: {body}");
+    }
+    assert_eq!(env.candidates("").await, page, "nothing changed");
 }

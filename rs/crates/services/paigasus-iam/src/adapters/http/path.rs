@@ -90,7 +90,7 @@ path_field!(/// `{name}` on a tool route (SMA-774) — a tool name, not a uuid.
     ToolNameSegment => "tool_name");
 path_field!(/// `{model_id}` on a model grant route (SMA-986) — a model record uuid.
     ModelId => "model_id");
-path_field!(/// `{credential_id}` on the route credential route (SMA-1014) — a model credential uuid.
+path_field!(/// `{credential_id}` on the route credential route (SMA-1014) and the reseal route (SMA-994) — a model credential uuid.
     CredentialId => "credential_id");
 path_field!(/// `{name}` on a model credential route (SMA-986) — a credential name, not a uuid.
     ModelCredentialNameSegment => "model_credential_name");
