@@ -615,11 +615,11 @@ async fn a_boot_with_grpc_addr_serves_agent_service() {
 
 /// SMA-799: with `[iam]` and a gRPC listener but no `[approvals]`, the binary mounts the
 /// `OperatorService` and reports `agents.registry`, `agents.operations`, `agents.memory` (the
-/// default backend is Postgres), `agents.timers` and `agents.authoring`. It does not report `agents.approvals`. A mount that `main` forgets
+/// default backend is Postgres), `agents.timers`, `agents.authoring` and `agents.external`. It does not report `agents.approvals`. A mount that `main` forgets
 /// answers `UNIMPLEMENTED`, so this test reds. A memory call must get a verdict too: an unknown
 /// inbox gives `PERMISSION_DENIED`, not `UNIMPLEMENTED`.
 #[tokio::test]
-async fn a_boot_without_approvals_serves_the_operator_service_and_reports_five_capabilities() {
+async fn a_boot_without_approvals_serves_the_operator_service_and_reports_its_capabilities() {
     use paigasus_proto::paigasus::agents::v1::ListOperatedInboxesRequest;
     use paigasus_proto::paigasus::agents::v1::operator_service_client::OperatorServiceClient;
     use support::fake_iam::{FakeIam, serve_grpc};
@@ -669,7 +669,7 @@ async fn a_boot_without_approvals_serves_the_operator_service_and_reports_five_c
     let json: serde_json::Value = serde_json::from_str(&info).expect("service-info JSON");
     assert_eq!(
         json["capabilities"],
-        serde_json::json!(["agents.registry", "agents.operations", "agents.memory", "agents.timers", "agents.authoring"]),
+        serde_json::json!(["agents.registry", "agents.operations", "agents.memory", "agents.timers", "agents.authoring", "agents.external"]),
         "log:\n{}",
         child.tail()
     );
@@ -707,11 +707,11 @@ async fn service_info_capabilities(port: u16, token: &str) -> serde_json::Value 
     serde_json::from_str::<serde_json::Value>(&body).expect("service-info JSON")["capabilities"].clone()
 }
 
-/// SMA-799: with `[iam]`, `[approvals]` and a gRPC listener, the binary reports all five
-/// capabilities and mounts `ApprovalService`. A host that mounts it for the wrong value, or that
-/// reports it wrongly, answers `UNIMPLEMENTED` or reports four capabilities, so this test reds.
+/// SMA-799: with `[iam]`, `[approvals]` and a gRPC listener, the binary reports every
+/// capability and mounts `ApprovalService`. A host that mounts it for the wrong value, or that
+/// reports it wrongly, answers `UNIMPLEMENTED` or misses a capability, so this test reds.
 #[tokio::test]
-async fn a_boot_with_approvals_reports_five_capabilities_and_serves_the_queue() {
+async fn a_boot_with_approvals_reports_its_capabilities_and_serves_the_queue() {
     use paigasus_proto::paigasus::agents::v1::ListPendingApprovalsRequest;
     use paigasus_proto::paigasus::agents::v1::approval_service_client::ApprovalServiceClient;
     use support::fake_iam::{FakeIam, serve_grpc};
@@ -743,7 +743,15 @@ async fn a_boot_with_approvals_reports_five_capabilities_and_serves_the_queue() 
 
     assert_eq!(
         service_info_capabilities(port, TOKEN).await,
-        serde_json::json!(["agents.registry", "agents.operations", "agents.approvals", "agents.memory", "agents.timers", "agents.authoring"]),
+        serde_json::json!([
+            "agents.registry",
+            "agents.operations",
+            "agents.approvals",
+            "agents.memory",
+            "agents.timers",
+            "agents.authoring",
+            "agents.external"
+        ]),
         "log:\n{}",
         child.tail()
     );
@@ -1037,4 +1045,97 @@ async fn the_catalog_boot_path_serves_a_listed_model_of_the_host_org() {
         child.tail()
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// SMA-1039, criterion 11: a host with no worker answers the two services of the external agents.
+#[tokio::test]
+async fn a_host_with_no_worker_serves_the_external_agents() {
+    use paigasus_agent_host_core::ids::AgentId;
+    use paigasus_proto::paigasus::agents::v1::agent_route_service_client::AgentRouteServiceClient;
+    use paigasus_proto::paigasus::agents::v1::external_agent_service_client::ExternalAgentServiceClient;
+    use paigasus_proto::paigasus::agents::v1::{ListAgentRoutesRequest, ListExternalAgentsRequest};
+    use support::fake_iam::{FakeIam, serve_grpc};
+
+    let Some((_node, url, db)) = support::inbox::migrated_postgres().await else {
+        eprintln!("skipping boot test: Docker unavailable");
+        return;
+    };
+    let org = uuid::Uuid::from_u128(5);
+    for (n, org) in [org, uuid::Uuid::from_u128(0x600), uuid::Uuid::from_u128(0x601)].into_iter().enumerate() {
+        support::external::register(&db, &AgentId::new(org, uuid::Uuid::from_u128(0x700 + n as u128)), "ext").await;
+    }
+    const TOKEN: &str = "boot-external-token";
+    let fake = FakeIam::new("boot-external-key", uuid::Uuid::from_u128(4));
+    fake.add_oidc_user(TOKEN, uuid::Uuid::from_u128(6), &[org]);
+    let (iam, _server) = serve_grpc(fake).await;
+    let grpc_port = support::free_port();
+    let (mut child, port) = support::spawn_service_with(
+        &url,
+        &[
+            ("AGENT_HOST_IAM__GRPC_ADDR", format!("http://{iam}")),
+            ("AGENT_HOST_IAM__TLS__MODE", "loopback_insecure".to_owned()),
+            ("AGENT_HOST_GRPC_ADDR", format!("127.0.0.1:{grpc_port}")),
+            ("AGENT_HOST_WORKER__ENABLED", "false".to_owned()),
+        ],
+    );
+    support::wait_for_status(&mut child, port, "/readyz", 200, READY_BUDGET).await;
+
+    let org_prn = format!("prn:pgs:iam:::organization/{org}");
+    let auth = |request: &mut tonic::metadata::MetadataMap| {
+        request.insert("authorization", format!("Bearer {TOKEN}").parse().unwrap());
+    };
+    let addr = format!("http://127.0.0.1:{grpc_port}");
+    let mut client = ExternalAgentServiceClient::connect(addr.clone()).await.expect("connect to grpc_addr");
+    let mut request = tonic::Request::new(ListExternalAgentsRequest {
+        org_prn: org_prn.clone(),
+        ..Default::default()
+    });
+    auth(request.metadata_mut());
+    let agents = client
+        .list_external_agents(request)
+        .await
+        .unwrap_or_else(|e| panic!("{e:?}; log:\n{}", child.tail()))
+        .into_inner()
+        .agents;
+    assert_eq!(agents.len(), 1);
+    let mut client = AgentRouteServiceClient::connect(addr).await.expect("connect to grpc_addr");
+    let mut request = tonic::Request::new(ListAgentRoutesRequest { org_prn });
+    auth(request.metadata_mut());
+    let routes = client.list_agent_routes(request).await.unwrap_or_else(|e| panic!("{e:?}; log:\n{}", child.tail())).into_inner().routes;
+    assert_eq!(routes.len(), 1);
+}
+
+/// SMA-1039, criterion 9: with the worker on, the boot reads the models and the orgs of the active
+/// agents. External agents of the host org and of another org give no warning and no error there.
+#[tokio::test]
+async fn external_agents_of_other_orgs_give_no_message_at_the_start_of_a_worker() {
+    use paigasus_agent_host_core::ids::AgentId;
+
+    let Some((_node, url, db)) = support::inbox::migrated_postgres().await else {
+        eprintln!("skipping boot test: Docker unavailable");
+        return;
+    };
+    let external = [support::fake_iam::HOST_ORG, uuid::Uuid::from_u128(0x600)].map(|org| AgentId::new(org, uuid::Uuid::new_v4()));
+    for id in &external {
+        support::external::register(&db, id, "ext").await;
+    }
+    let Some(stack) = support::permissions::PermissionsStack::start("external_agents_of_other_orgs_give_no_message_at_the_start_of_a_worker", &db).await else {
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("agent-host-boot-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("create the config dir");
+    stack.write_config(&dir, true, "");
+    let (mut child, port) = support::spawn_service_in(&url, Some(&dir), &[worker_on(), ("RUST_LOG", "paigasus_agent_host=info,warn".to_string())]);
+    support::wait_for_status(&mut child, port, "/readyz", 200, READY_BUDGET).await;
+    wait_for_log(&child, "paigasus-agent-host started").await;
+    let log = child.tail();
+    assert!(log.contains("the worker pool started"), "the boot ran the checks of a worker; log:\n{log}");
+    // The hosted agent of the stack is the control: the two checks ran and name it.
+    assert!(
+        log.contains("an active agent is in another org") && log.contains("an active agent names a model"),
+        "the checks of the agents ran; log:\n{log}"
+    );
+    for id in &external {
+        assert!(!log.contains(&id.uuid().to_string()), "a message about an external agent; log:\n{log}");
+    }
 }

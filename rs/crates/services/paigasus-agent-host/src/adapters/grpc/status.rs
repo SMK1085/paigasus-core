@@ -31,6 +31,7 @@ fn code_of(reason: ErrorReason) -> Code {
         | ErrorReason::CapabilityDisabled
         | ErrorReason::DeliveryPreconditionFailed
         | ErrorReason::CredentialLimitReached
+        | ErrorReason::ExternalAgentLimitReached
         | ErrorReason::SandboxNotConfigured
         | ErrorReason::EventNotDead
         | ErrorReason::ReplayEndsApproval
@@ -108,6 +109,8 @@ mod tests {
             AdminError::StoreUnavailable,
             AdminError::Internal,
             AdminError::NameTaken,
+            AdminError::NameTakenByExternal,
+            AdminError::ExternalAgentLimit(50),
             AdminError::InboxExists(InboxId::new(Uuid::from_u128(1), Uuid::from_u128(2))),
             AdminError::VersionMismatch { current: 3 },
             AdminError::Archived,
@@ -164,6 +167,8 @@ mod tests {
             Code::Unavailable,
             Code::Internal,
             Code::AlreadyExists,
+            Code::AlreadyExists,
+            Code::FailedPrecondition,
             Code::AlreadyExists,
             Code::Aborted,
             Code::FailedPrecondition,

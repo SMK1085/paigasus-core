@@ -710,6 +710,7 @@ fn api_key(principal: Uuid, org: Uuid) -> Caller {
         credential: CallerCredential::ApiKey("key".to_owned()),
         kind: CallerKind::ApiKey {
             scope_prn: format!("prn:pgs:iam:::organization/{org}"),
+            key_id: "key-1".to_owned(),
         },
     }
 }

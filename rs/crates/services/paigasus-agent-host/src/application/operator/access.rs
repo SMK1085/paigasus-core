@@ -312,7 +312,10 @@ mod tests {
         Caller {
             principal: principal.clone(),
             credential: CallerCredential::ApiKey("key".to_owned()),
-            kind: CallerKind::ApiKey { scope_prn: org_prn(org()) },
+            kind: CallerKind::ApiKey {
+                scope_prn: org_prn(org()),
+                key_id: "key-1".to_owned(),
+            },
         }
     }
 

@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// /agents/orgs/[org]/agents: the agents of one organization. A user with no ReadAgents gets a 403.
+// /agents/orgs/[org]/agents: the agents of one organization.
+//
+// The rights for the two lists are independent. The role `external_agent_registrar` has ManageExternalAgents
+// and no ReadAgents: it gets a no-access text in place of the hosted agents, and the external agents. The
+// page is a 403 only when the hosted list is `forbidden` and the external list is `forbidden` or absent.
+// A host with no `agents.external` has one list, so its error is the error of the page.
 //
 // The external agents have a section of their own below the hosted agents (SMA-1041), with a page token of
 // their own. The link of one list keeps the token of the other list. A failure of that section does not
@@ -43,7 +48,12 @@ export default async function AgentsPage({ params, searchParams }: Props): Promi
   const path = agentsPath(orgId);
 
   const [{ agents, canCreate, external, canRegister }, scopes] = await Promise.all([loadAgentList({ orgId, includeArchived, pageToken, externalPageToken }), myScopes()]);
-  if (agents.kind === 'error') return await PageError({ error: agents.error });
+  // The page-level answers, in the order of the rules above.
+  const externalForbidden = external.kind === 'error' && external.error.presentation === 'forbidden';
+  if (agents.kind === 'error' && (external.kind === 'absent' || (externalForbidden && agents.error.presentation === 'forbidden'))) return await PageError({ error: agents.error });
+  // The session is gone for both answers: one sign-in link, not two.
+  if (agents.kind === 'error' && agents.error.presentation === 'relogin') return await PageError({ error: agents.error });
+  if (external.kind === 'error' && external.error.presentation === 'relogin') return await PageError({ error: external.error });
 
   const filter: Record<string, string> = includeArchived ? { archived: '1' } : {};
   // Each list keeps the token of the other list in its links.
@@ -80,7 +90,9 @@ export default async function AgentsPage({ params, searchParams }: Props): Promi
           }
           footer={agents.kind === 'ok' ? listPager({ label: 'Agents pages', firstHref: pageToken === '' ? null : first, nextHref: nextHref(path, agents.nextPageToken, keep) }) : undefined}
         >
-          {agents.kind === 'bad-token' ? (
+          {agents.kind === 'error' ? (
+            await SectionError({ error: agents.error })
+          ) : agents.kind === 'bad-token' ? (
             <BadToken first={first} />
           ) : agents.agents.length === 0 ? (
             <EmptyState title="This organization has no agents." headingLevel={3} />

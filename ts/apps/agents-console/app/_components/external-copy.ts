@@ -2,7 +2,7 @@
 //
 // The fixed texts of an external agent (SMA-1041). CLIENT-SAFE. No text repeats a message of the agent
 // host. An error that has no text here uses the copy of the zone (error-copy.ts).
-import type { ExternalFailure, ExternalField } from '../(console)/orgs/[org]/agents/external/external-state';
+import type { ChangeExternalResult, ExternalFailure, ExternalField } from '../(console)/orgs/[org]/agents/external/external-state';
 import { PRESENTATION_COPY } from './error-copy';
 
 /** The text at a field that the console or the host refuses. */
@@ -27,6 +27,17 @@ export function externalFailureText(outcome: ExternalFailure, unknownText: strin
   if (outcome.failure === 'unknown') return unknownText;
   if (outcome.failure === 'other') return `${PRESENTATION_COPY[outcome.presentation].title}. ${PRESENTATION_COPY[outcome.presentation].body}`;
   return EXTERNAL_FAILURE_COPY[outcome.failure];
+}
+
+/**
+ * The message of the page after an answer that says that the page is old. The page refreshes when the
+ * dialog closes. `null` for each other answer.
+ */
+export function staleText(outcome: ChangeExternalResult | null): string | null {
+  if (outcome?.kind !== 'failure') return null;
+  if (outcome.failure === 'archived') return EXTERNAL_FAILURE_COPY.archived;
+  if (outcome.failure === 'version-mismatch') return 'The agent changed after this page loaded. This page now shows its current state.';
+  return null;
 }
 
 export const EXTERNAL_FORM_COPY = {

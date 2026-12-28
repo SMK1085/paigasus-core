@@ -18,7 +18,7 @@ import {
 } from '../../app/_components/external-agent-submit';
 import { ExternalAgentFormView, type ExternalAgentFormViewProps } from '../../app/_components/external-agent-view';
 import { ExternalChangeOutcome } from '../../app/_components/external-agent-change-view';
-import { EXTERNAL_CHANGE_COPY, EXTERNAL_FAILURE_COPY, EXTERNAL_FIELD_COPY } from '../../app/_components/external-copy';
+import { EXTERNAL_CHANGE_COPY, EXTERNAL_FAILURE_COPY, EXTERNAL_FIELD_COPY, staleText } from '../../app/_components/external-copy';
 import type { ExternalAgentFields, ExternalFailure } from '../../app/(console)/orgs/[org]/agents/external/external-state';
 
 const VALUES = { label: 'planner', url: 'https://agent.example.com/run', description: '', entryPaths: [], allowSystemMessages: false, healthPath: '' } as const;
@@ -112,6 +112,14 @@ describe('the dialogs', () => {
     expect(markup(<ExternalChangeOutcome outcome={failure('version-mismatch')} returnTo="/x" />)).toContain(EXTERNAL_FAILURE_COPY['version-mismatch']);
     expect(markup(<ExternalChangeOutcome outcome={{ kind: 'relogin' }} returnTo="/x" />)).toContain('Sign in again');
     expect(markup(<ExternalChangeOutcome outcome={{ kind: 'done' }} returnTo="/x" />)).toBe('');
+  });
+});
+
+describe('staleText', () => {
+  it('has a text only for an answer that says that the page is old', () => {
+    expect(staleText(failure('archived'))).toBe(EXTERNAL_FAILURE_COPY.archived);
+    expect(staleText(failure('version-mismatch'))).toContain('This page now shows its current state.');
+    for (const other of [null, { kind: 'done' }, { kind: 'relogin' }, failure('forbidden'), failure('unknown')] as const) expect(staleText(other)).toBeNull();
   });
 });
 

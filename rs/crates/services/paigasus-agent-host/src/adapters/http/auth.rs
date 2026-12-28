@@ -36,6 +36,7 @@ use uuid::Uuid;
 use super::error::ApiError;
 use crate::adapters::iam::{CallerCredential, Iam, IamError};
 use crate::application::auth::{AuthError, IAM_SERVICE, ORGANIZATION, iam_reason, key_scope_allows, refusal_after_probe, self_query};
+use crate::application::external_agents::ReadSource;
 // The caller types and the agent actions live in the neutral module, so the application layer
 // does not import this transport module (SMA-852).
 pub use crate::application::auth::{Caller, CallerKind, MANAGE_AGENTS_ACTION, READ_AGENTS_ACTION};
@@ -87,6 +88,11 @@ pub fn refuses_marked_write(req: &axum::extract::Request) -> bool {
     paigasus_egress_core::is_marked(req.headers()) && !matches!(*req.method(), axum::http::Method::GET | axum::http::Method::HEAD)
 }
 
+/// The source of a read, from the agent marker of the request.
+pub fn read_source(headers: &HeaderMap) -> ReadSource {
+    if paigasus_egress_core::is_marked(headers) { ReadSource::AgentEgress } else { ReadSource::Direct }
+}
+
 /// Authenticate a write request: the key leg, then the token leg (§6.2).
 ///
 /// An inactive key or a key-leg refusal falls through to the token leg. An unprovisioned OIDC
@@ -133,7 +139,7 @@ pub async fn authorize_write(iam: &dyn Iam, caller: &Caller, inbox: &Inbox) -> R
     let org = inbox.org();
 
     // 1. The key scope: Root, or exactly the org of the inbox.
-    if let CallerKind::ApiKey { scope_prn } = &caller.kind
+    if let CallerKind::ApiKey { scope_prn, .. } = &caller.kind
         && !key_scope_allows(scope_prn, org)
     {
         return Err(refusal_after_probe(iam, caller, org, WRITE_INBOX_EVENT_ACTION).await.into());
@@ -177,7 +183,10 @@ fn api_key_caller(token: &str, resp: IntrospectApiKeyResponse) -> Result<Caller,
     Ok(Caller {
         principal: parse_principal(&resp.principal_prn)?,
         credential: CallerCredential::ApiKey(token.to_owned()),
-        kind: CallerKind::ApiKey { scope_prn: resp.scope_prn },
+        kind: CallerKind::ApiKey {
+            scope_prn: resp.scope_prn,
+            key_id: resp.key_id,
+        },
     })
 }
 

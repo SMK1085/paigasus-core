@@ -8,7 +8,7 @@ import type { Locator, Page } from '@playwright/test';
 import { expect, test, type Harness } from './support/harness';
 import { signIn } from './support/login';
 import { AGENTS_PATH } from './support/ops-page';
-import { agentPrn, EXTERNAL_AGENT_ID, EXTERNAL_AGENT_LABEL, EXTERNAL_AGENT_URL, NEW_EXTERNAL_AGENT_ID, ORG_PRN } from './support/world';
+import { agentPrn, EXTERNAL_AGENT_ID, EXTERNAL_AGENT_LABEL, EXTERNAL_AGENT_URL, NEW_EXTERNAL_AGENT_ID, ORG_NAME, ORG_PRN } from './support/world';
 
 const NEW_PATH = `${AGENTS_PATH}/external/new`;
 const AGENT_PATH = `${AGENTS_PATH}/external/${EXTERNAL_AGENT_ID}`;
@@ -127,6 +127,11 @@ test('an edit sends only the changed field, and an old version shows the reason'
   expect(sent?.['url']).toBeUndefined();
   expect(sent?.['healthPath']).toBeUndefined();
 
+  // Back does not open the form with the old values and the old version, and no page shows the old text.
+  await page.goBack();
+  await expect(page).toHaveURL(harness.url(AGENT_PATH));
+  await expect(page.getByTestId('external-agent-registration')).toContainText('Plans a long trip.');
+
   // A second admin changes the agent while this form is open. The new world starts again at version 1.
   await page.goto(harness.url(`${AGENT_PATH}/edit`));
   harness.useWorld();
@@ -146,4 +151,53 @@ test('a user with only ReadAgents sees no path of the address and no control', a
   await expect(page.getByRole('link', { name: 'Edit' })).toHaveCount(0);
   const edit = await page.goto(harness.url(`${AGENT_PATH}/edit`));
   expect(edit?.status()).toBe(403);
+});
+
+test('a user with only ManageExternalAgents finds the register form from the start page, and sees the new agent', async ({ page, harness }) => {
+  harness.useWorld({ rights: 'registrar' });
+  await signIn(page, harness, '/agents/overview');
+  await page.getByTestId('your-organizations').getByRole('link', { name: ORG_NAME }).click();
+  await expect(page.getByTestId('stat-agents')).toContainText('No access');
+  await page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Agents', exact: true }).click();
+  await page.waitForURL(harness.url(AGENTS_PATH));
+  await expect(page.getByTestId('agents-section')).toContainText('You do not have access');
+  await expect(table(page)).toContainText(EXTERNAL_AGENT_LABEL);
+
+  await page.getByRole('link', { name: 'Register external agent' }).click();
+  await page.waitForURL(harness.url(NEW_PATH));
+  await page.getByLabel('Label').fill('price-watch');
+  await page.getByLabel('URL').fill('https://prices.example.com/run');
+  await submit(page).click();
+  await page.waitForURL(harness.url(NEW_AGENT_PATH));
+  await expect(page.getByTestId('external-agent-url')).toContainText('https://prices.example.com/run');
+  await page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Agents', exact: true }).click();
+  await expect(table(page)).toContainText('price-watch');
+});
+
+test('after an answer that the page is old, the dialog closes to the current state of the agent', async ({ page, harness }) => {
+  await signIn(page, harness, AGENT_PATH);
+  await page.getByTestId('external-agent-disable').click();
+  await confirm(page).click();
+  await expect(page.getByTestId('external-agent-state')).toHaveText('Disabled');
+
+  // Another admin changes the agent: the new world has the enabled agent at another version.
+  harness.useWorld();
+  await page.getByTestId('external-agent-enable').click();
+  await confirm(page).click();
+  await expect(page.getByRole('dialog')).toContainText('The agent changed after this page loaded.');
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByTestId('external-agent-state')).toHaveText('Enabled');
+  await expect(page.getByTestId('external-agent-disable')).toBeVisible();
+  await expect(message(page)).toContainText('This page now shows its current state.');
+  await expect(message(page)).toBeFocused();
+
+  // Another admin archives the agent.
+  harness.useWorld({ externalArchived: true });
+  await page.getByTestId('external-agent-disable').click();
+  await confirm(page).click();
+  await expect(page.getByRole('dialog')).toContainText('This agent is archived.');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('external-agent-state')).toHaveText('Archived');
+  await expect(page.getByTestId('external-agent-archive')).toHaveCount(0);
+  await expect(message(page)).toHaveText('This agent is archived. It cannot change.');
 });
