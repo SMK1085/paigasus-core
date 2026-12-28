@@ -48,7 +48,10 @@ test('SMA-972: the agents console lists the agents of an organization, with IAM 
     expect(response?.status(), `the document ${path} (403: IAM refused ReadAgents to Root)`).toBe(200);
     expect(new URL(page.url()).pathname, 'the agents console must accept the session of the IAM console').toBe(path);
     await waitForHydration(page);
-    const unnamed = (await heading.count()) === 1 && (await heading.textContent()) === orgId;
+    // The loop accepts a render only with this heading, so the heading needs no later navigation: a new
+    // render can fail a probe again.
+    const title = (await heading.count()) === 1 ? ((await heading.textContent())?.trim() ?? '') : '';
+    const unnamed = title !== orgName;
     const list = await page.goto(agentsPath);
     expect(list?.status(), `the document ${agentsPath} (403: IAM refused ReadAgents to Root)`).toBe(200);
     await waitForHydration(page);
@@ -58,7 +61,7 @@ test('SMA-972: the agents console lists the agents of an organization, with IAM 
       const after = `after ${String(PROBE_DEADLINE_MS / 1000)} s`;
       if (unnamed) {
         throw new Error(
-          `the agents console still shows the UUID ${orgId} and not the name of the organization ${after}: the console itself cannot call IAM over gRPC, or its discovery probe of IAM fails (read the logs of the agents-console and iam-backend pods)`,
+          `the agents console still shows the heading "${title}" and not the name "${orgName}" of the organization ${after}: the console itself cannot call IAM over gRPC, or its discovery probe of IAM fails (read the logs of the agents-console and iam-backend pods)`,
         );
       }
       throw new Error(
@@ -74,6 +77,4 @@ test('SMA-972: the agents console lists the agents of an organization, with IAM 
   const agents = page.getByTestId('agents-section');
   await expect(agents, 'the Agents page has no agent section').toBeVisible();
   await expect(agents.getByText('This organization has no agents.', { exact: true })).toBeVisible();
-  await page.goto(path);
-  await expect(heading, 'the heading must be the name that IAM gives to the console').toHaveText(orgName);
 });
