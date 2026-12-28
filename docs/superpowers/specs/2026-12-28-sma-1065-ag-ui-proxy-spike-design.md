@@ -4,7 +4,7 @@ Status: approved at Gate 1 on 2026-12-28. The session that coordinates the work 
 the approval of the owner. Issue: SMA-1065. Parent: SMA-1037.
 Related: SMA-1038 (decisions 3 and 10, detection signals), SMA-1040, SMA-1043, SMA-1051, SMA-1052.
 Challenged on 2026-12-28 (verdict: approve with changes). Section 14 lists the changes.
-Section 7a holds four additions that came with the approval.
+Section 7a holds five additions that came with the approval and after it.
 
 This is the spec of a spike. The product of the spike is evidence: a report and captured
 fixtures. The code is a tool to get the evidence. It is not product code, and it gets no tests
@@ -540,6 +540,26 @@ For Strands S2 and LangGraph L1, which have durable state. Strands S1 runs too, 
 - The report gives, for each variant, the field of the interrupt that holds the tool name,
   the arguments, the tool call id and an expiry time, or "not present".
 - Helikon: not possible, because it has no interrupt.
+
+### Addition 5: interrupt facts for the approval design of SMA-1038
+
+For Strands (S1 and S2) and LangGraph (L1 and L2). The names P15 to P18 are the pending rows
+of SMA-1038. The tools `guarded` and `open_effect` get a second argument, `target`, and write
+it to the effects file. The mock sends `target: "original"`. So the effects file shows the
+arguments with which the tool ran.
+
+| Item | Row | What the check does | Control |
+| -- | -- | -- | -- |
+| 1. Resume form | P16 | It records the exact fields of the interrupt and of each resume body that works: approval, denial, and each other decision that the framework has (for example an edit of the arguments). It says if a proxy can read "approve" and "deny" from the body, and can tell a tool approval from a different question. | A resume with a body that the framework does not know. It must not run the tool. |
+| 2. Changed call | P16 | In the resume run with approval, the client also sends a changed copy of the stored tool call: the message with the stored id and `target: "changed"`, changed arguments in each field that can hold them, and a changed `state`. **Exposed:** the effects line says `changed`. | The resume with no change gives `original`. Where the framework has an edit decision, that decision must give `changed`. This proves that the effects file sees a change. |
+| 3. Resume through `forwardedProps` | P15 | A resume in `forwardedProps.command.resume`, with no top-level `resume`. Also `forwardedProps.resume`. Record if the tool runs. | The top-level `resume` of check 3. |
+| 4. Interrupt ids | P18 | It records the id of each interrupt of all runs: two interrupts one after the other on one thread, and the same scenario on two threads. It says if an id occurs two times. | The check finds a planted pair of equal ids in a hand-made list. |
+| 5. Second answer | P18 | The same approval two times. Then, on a new thread, a denial after an approval, and an approval after a denial. It counts the effects lines. | One approval gives exactly one line (check 3). |
+| 6. Open interrupt | P18 | After check 3, step 2 (a new run with no resume): is the interrupt still open, and does a later approval run the tool? Did the tool run in the run with no resume? | Check 3, step 3. |
+| 7. Several interrupts in one run | P18 | Scenario `approval-two`: one model answer with two `guarded` calls. It records the form, then answers only one of the two, then the two. | The effects file has one line for each approved call, with `first` and `second`. |
+
+The late resume of addition 4 is row P17. The spike cannot prove that an interrupt stays for
+hours. The report gives what the code says about an expiry, as "read in code".
 
 ### Records with no check of their own
 

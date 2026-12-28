@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "sma-1065-helikon-agent"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# The empty table keeps this crate out of all other workspaces.
+[workspace]
+
+[dependencies]
+paigasus-helikon-runtime-agentcore = { version = "=0.6.16", default-features = false, features = ["ag-ui"] }
+paigasus-helikon-core = "=0.9.13"
+paigasus-helikon-macros = "=0.2.8"
+paigasus-helikon-runtime-axum = "=0.5.13"
+paigasus-helikon-providers-anthropic = "=0.5.16"
+paigasus-helikon-providers-openai = "=0.6.17"
+anyhow = "1"
+async-trait = "0.1"
+axum = "0.8"
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
