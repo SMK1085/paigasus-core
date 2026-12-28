@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The client of the external agents (SMA-1040, spec SMA-1038 section 8.6).
+//!
+//! It is built with [`EgressGuard`], as the MCP client is: no proxy, no redirect, `https` to global
+//! addresses only, and private addresses only through `[[agents.private_target]]`. It refuses each address
+//! of the [`DenyList`], and it makes no call before that list is complete. It keeps no idle connection, so
+//! each call makes a new connection and the address check runs each time.
+//!
+//! The request holds only what [`AgentClients::start`] sets. No value of an answer header leaves this file.
+//! An error holds a class only: no address, no URL and no text of the agent.
+
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use futures::stream::BoxStream;
+use futures::{StreamExt, TryStreamExt};
+use paigasus_net_guard::{Lookup, literal_ip};
+use reqwest::header::{ACCEPT, CONTENT_TYPE, USER_AGENT};
+use reqwest::{StatusCode, Url};
+use uuid::Uuid;
+
+use crate::adapters::deny_list::DenyList;
+use crate::adapters::egress_guard::{EgressGuard, GuardedClients, refused_by_resolver};
+use crate::adapters::upstream::{ExtraCaError, build_extra_ca_client};
+use crate::config::AgentsConfig;
+
+/// The config key of the CA bundle, for the error text of a failed build.
+const CA_KEY: &str = "agents.extra_ca_bundle_path";
+/// The `user-agent` of a call.
+const GATEWAY_USER_AGENT: &str = "paigasus-gateway";
+const EVENT_STREAM: &str = "text/event-stream";
+
+/// Why a call to an agent gave no stream. The client of the gateway sees two reasons only:
+/// `agent-credential-refused` and `agent-unavailable`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentCallError {
+    /// The scheme or the address is not permitted for the org.
+    Address,
+    Connect,
+    /// No answer headers in `agents.first_byte_timeout_ms`.
+    Timeout,
+    Redirect,
+    /// 401 or 403.
+    Credential,
+    /// Each other status that is not 200.
+    Status,
+    /// 200 with a type that is not `text/event-stream`.
+    NotSse,
+}
+
+impl AgentCallError {
+    /// The value of the label `outcome` and of the log field.
+    #[must_use]
+    pub fn outcome(self) -> &'static str {
+        match self {
+            Self::Address => "address",
+            Self::Connect => "connect",
+            Self::Timeout => "timeout",
+            Self::Redirect => "redirect",
+            Self::Credential => "credential",
+            Self::Status => "status",
+            Self::NotSse => "not_sse",
+        }
+    }
+}
+
+/// The connection to the agent broke. It holds no detail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamBroken;
+
+/// The bytes of an answer. A drop closes the connection to the agent.
+pub type AgentStream = BoxStream<'static, Result<Bytes, StreamBroken>>;
+
+/// The clients of the external agents. Build one time at the start.
+pub struct AgentClients {
+    clients: GuardedClients,
+    denied: Arc<DenyList>,
+    first_byte: Duration,
+}
+
+impl AgentClients {
+    /// # Errors
+    /// [`ExtraCaError`] when `agents.extra_ca_bundle_path` cannot be used, or a build fails.
+    pub fn build(cfg: &AgentsConfig, denied: Arc<DenyList>, lookup: Arc<dyn Lookup>) -> Result<Self, ExtraCaError> {
+        let connect = Duration::from_millis(cfg.connect_timeout_ms);
+        let no_deps: Vec<IpAddr> = Vec::new();
+        let clients = EgressGuard::new(no_deps, lookup).with_deny_list(Some(Arc::clone(&denied))).build(&cfg.private_target, |guard| {
+            build_extra_ca_client(CA_KEY, cfg.extra_ca_bundle_path.as_deref(), connect, |b| guard(b).pool_max_idle_per_host(0))
+        })?;
+        Ok(Self {
+            clients,
+            denied,
+            first_byte: Duration::from_millis(cfg.first_byte_timeout_ms),
+        })
+    }
+
+    /// Send `body` to the agent at `url` and return its event stream.
+    ///
+    /// # Errors
+    /// The class of the failure.
+    pub async fn start(&self, org: Uuid, url: &str, body: Vec<u8>) -> Result<AgentStream, AgentCallError> {
+        let url = Url::parse(url).map_err(|_| AgentCallError::Address)?;
+        let (guarded, _) = self.clients.pick(org, url.scheme()).map_err(|_| AgentCallError::Address)?;
+        // The route checks this first. An incomplete list must refuse here too.
+        if !self.denied.ready() {
+            return Err(AgentCallError::Address);
+        }
+        // An IP literal does not reach the resolver.
+        if literal_ip(&url).is_some_and(|ip| !guarded.permits(ip)) {
+            return Err(AgentCallError::Address);
+        }
+        let request = guarded
+            .client
+            .post(url)
+            .header(CONTENT_TYPE, "application/json")
+            .header(ACCEPT, EVENT_STREAM)
+            .header(USER_AGENT, GATEWAY_USER_AGENT)
+            .body(body);
+        let answer = match tokio::time::timeout(self.first_byte, request.send()).await {
+            Err(_) => return Err(AgentCallError::Timeout),
+            Ok(Err(e)) if refused_by_resolver(&e) => return Err(AgentCallError::Address),
+            Ok(Err(e)) if e.is_timeout() => return Err(AgentCallError::Timeout),
+            Ok(Err(_)) => return Err(AgentCallError::Connect),
+            Ok(Ok(answer)) => answer,
+        };
+        match answer.status() {
+            StatusCode::OK => {}
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err(AgentCallError::Credential),
+            status if status.is_redirection() => return Err(AgentCallError::Redirect),
+            _ => return Err(AgentCallError::Status),
+        }
+        let is_sse = answer
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(';').next())
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case(EVENT_STREAM));
+        if !is_sse {
+            return Err(AgentCallError::NotSse);
+        }
+        Ok(answer.bytes_stream().map_err(|_| StreamBroken).boxed())
+    }
+}

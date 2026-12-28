@@ -42,6 +42,7 @@ use reqwest::{StatusCode, Url};
 use uuid::Uuid;
 
 use crate::adapters::anthropic::{AnthropicClient, Forward};
+use crate::adapters::deny_list::DenyList;
 use crate::adapters::egress_guard::{EgressGuard, GuardedClients, SchemeRefused};
 use crate::adapters::openai::OpenAiClient;
 use crate::adapters::upstream::{Provider, UpstreamError, build_client, build_configured_client};
@@ -197,6 +198,15 @@ impl ModelClients {
     /// [`UpstreamError`] when an extra CA bundle is unreadable or empty, a client does not build,
     /// or `upstream.anthropic.default_version` is not a header value.
     pub fn build(cfg: &GatewayConfig, deps: Vec<IpAddr>, lookup: Arc<dyn Lookup>) -> Result<Self, UpstreamError> {
+        Self::build_with(cfg, deps, None, lookup)
+    }
+
+    /// [`ModelClients::build`], and every guarded client also refuses the addresses of `denied`
+    /// (SMA-1040).
+    ///
+    /// # Errors
+    /// As [`ModelClients::build`].
+    pub fn build_with(cfg: &GatewayConfig, deps: Vec<IpAddr>, denied: Option<Arc<DenyList>>, lookup: Arc<dyn Lookup>) -> Result<Self, UpstreamError> {
         let anthropic = cfg.upstream.anthropic.as_ref().filter(|_| cfg.messages.enabled);
         Self::assemble(
             &cfg.upstream.openai,
@@ -204,8 +214,7 @@ impl ModelClients {
             cfg.messages.enabled,
             UpstreamTimeouts::of(cfg),
             &cfg.models.private_target,
-            deps,
-            lookup,
+            EgressGuard::new(deps, lookup).with_deny_list(denied),
         )
     }
 
@@ -231,7 +240,7 @@ impl ModelClients {
         deps: Vec<IpAddr>,
         lookup: Arc<dyn Lookup>,
     ) -> Result<Self, UpstreamError> {
-        Self::assemble(openai, anthropic, true, timeouts, private_targets, deps, lookup)
+        Self::assemble(openai, anthropic, true, timeouts, private_targets, EgressGuard::new(deps, lookup))
     }
 
     /// [`ModelClients::from_parts`], with the Anthropic clients only when `anthropic_on`.
@@ -241,8 +250,7 @@ impl ModelClients {
         anthropic_on: bool,
         timeouts: UpstreamTimeouts,
         private_targets: &[PrivateTarget],
-        deps: Vec<IpAddr>,
-        lookup: Arc<dyn Lookup>,
+        guard: EgressGuard,
     ) -> Result<Self, UpstreamError> {
         let anthropic_settings = AnthropicSettings {
             default_version: match anthropic {
@@ -267,7 +275,6 @@ impl ModelClients {
 
         // The guarded clients (shared with the MCP clients): the read timeout of the family, its CA
         // bundle, then the guard options.
-        let guard = EgressGuard::new(deps, lookup);
         let openai_set = guard.build(private_targets, |options| {
             build_configured_client(Provider::OpenAi, openai_ca, timeouts.connect, |b| options(b.read_timeout(openai_read)))
         })?;
@@ -329,7 +336,7 @@ impl ModelClients {
         let class = if private { AddressClass::PrivateTarget(org) } else { AddressClass::Global };
         // An IP literal does not reach the resolver: check it here, with the same policy.
         if let Some(ip) = literal_ip(&url)
-            && !guarded.policy.permits(ip)
+            && !guarded.permits(ip)
         {
             return Err(ClientRefused::Address);
         }
@@ -536,13 +543,13 @@ mod tests {
             first_byte: Duration::from_secs(1),
             stream_idle: Duration::from_secs(1),
         };
-        let off = ModelClients::assemble(&openai, Some(&anthropic), false, timeouts, &[], Vec::new(), Arc::new(NoLookup)).expect("clients build");
+        let off = ModelClients::assemble(&openai, Some(&anthropic), false, timeouts, &[], EgressGuard::new(Vec::new(), Arc::new(NoLookup))).expect("clients build");
         assert!(off.client_for(ORG_A, ModelProvider::OpenAi, None).is_ok());
         assert_eq!(off.client_for(ORG_A, ModelProvider::Anthropic, None).unwrap_err(), ClientRefused::ProviderOff);
         assert_eq!(off.client_for(ORG_A, ModelProvider::Anthropic, Some("https://llm.test")).unwrap_err(), ClientRefused::ProviderOff);
         assert_eq!(off.pooled(), 0, "a refusal adds nothing to the pool");
         // The control: with the family on, the same config reads the bundle and fails.
-        assert!(ModelClients::assemble(&openai, Some(&anthropic), true, timeouts, &[], Vec::new(), Arc::new(NoLookup)).is_err());
+        assert!(ModelClients::assemble(&openai, Some(&anthropic), true, timeouts, &[], EgressGuard::new(Vec::new(), Arc::new(NoLookup))).is_err());
     }
 
     #[test]

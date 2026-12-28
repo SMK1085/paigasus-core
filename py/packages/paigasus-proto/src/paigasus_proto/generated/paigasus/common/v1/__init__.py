@@ -1417,6 +1417,56 @@ class ErrorReason(betterproto2.Enum):
     agents. HTTP 409, gRPC FAILED_PRECONDITION. Metadata `limit`: the maximum. Not retryable.
     """
 
+    AGENT_NOT_FOUND = 941
+    """
+    In the shared range (900-999). Emitted by the gateway (SMA-1040).
+    "agent-not-found" — the agent does not exist, it is not active, or the caller cannot use it on
+    this route. One answer for each case. HTTP 404. Not retryable.
+    """
+
+    AGENT_REGISTRY_UNAVAILABLE = 942
+    """
+    In the shared range (900-999). Emitted by the gateway (SMA-1040).
+    "agent-registry-unavailable" — the gateway cannot read the registry of the external agents.
+    HTTP 503. Retryable.
+    """
+
+    AGENT_INPUT_REFUSED = 943
+    """
+    In the shared range (900-999). Emitted by the gateway (SMA-1040).
+    "agent-input-refused" — the run input breaks a rule of the gateway. The message names the rule.
+    HTTP 400. Not retryable.
+    """
+
+    AGENT_CREDENTIAL_REFUSED = 944
+    """
+    In the shared range (900-999). Emitted by the gateway (SMA-1040).
+    "agent-credential-refused" — the agent answered 401 or 403 to the gateway. HTTP 502. Not
+    retryable.
+    """
+
+    AGENT_UNAVAILABLE = 945
+    """
+    In the shared range (900-999). Emitted by the gateway (SMA-1040).
+    "agent-unavailable" — the agent gave no usable answer. One reason for each cause. HTTP 502. In a
+    run that started, it is the code of a RUN_ERROR event: the connection to the agent broke.
+    """
+
+    AGENT_STREAM_LIMIT = 946
+    """
+    In the shared range (900-999). Emitted by the gateway (SMA-1040), only as the code of a
+    RUN_ERROR event.
+    "agent-stream-limit" — the run reached the time limit of the gateway.
+    """
+
+    AGENT_EVENT_REFUSED = 947
+    """
+    In the shared range (900-999). Emitted by the gateway (SMA-1040), only as the code of a
+    RUN_ERROR event.
+    "agent-event-refused" — an event of the agent is too large, it is malformed, or it uses a name
+    that belongs to the platform.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -1599,6 +1649,13 @@ class ErrorReason(betterproto2.Enum):
             938: "ERROR_REASON_MODEL_PROVIDER_UNSUPPORTED",
             939: "ERROR_REASON_MODEL_API_UNSUPPORTED",
             940: "ERROR_REASON_EXTERNAL_AGENT_LIMIT_REACHED",
+            941: "ERROR_REASON_AGENT_NOT_FOUND",
+            942: "ERROR_REASON_AGENT_REGISTRY_UNAVAILABLE",
+            943: "ERROR_REASON_AGENT_INPUT_REFUSED",
+            944: "ERROR_REASON_AGENT_CREDENTIAL_REFUSED",
+            945: "ERROR_REASON_AGENT_UNAVAILABLE",
+            946: "ERROR_REASON_AGENT_STREAM_LIMIT",
+            947: "ERROR_REASON_AGENT_EVENT_REFUSED",
         }
 
     @classmethod
@@ -1783,6 +1840,13 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_MODEL_PROVIDER_UNSUPPORTED": 938,
             "ERROR_REASON_MODEL_API_UNSUPPORTED": 939,
             "ERROR_REASON_EXTERNAL_AGENT_LIMIT_REACHED": 940,
+            "ERROR_REASON_AGENT_NOT_FOUND": 941,
+            "ERROR_REASON_AGENT_REGISTRY_UNAVAILABLE": 942,
+            "ERROR_REASON_AGENT_INPUT_REFUSED": 943,
+            "ERROR_REASON_AGENT_CREDENTIAL_REFUSED": 944,
+            "ERROR_REASON_AGENT_UNAVAILABLE": 945,
+            "ERROR_REASON_AGENT_STREAM_LIMIT": 946,
+            "ERROR_REASON_AGENT_EVENT_REFUSED": 947,
         }
 
 

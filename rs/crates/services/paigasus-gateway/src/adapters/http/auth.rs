@@ -59,10 +59,12 @@ use tonic_types::StatusExt;
 
 use super::error::GatewayError;
 use crate::adapters::iam::client::CredentialSummary;
-use crate::adapters::iam::{CallerCredential, DpopContext, Iam, IamError};
+use crate::adapters::iam::{AgentAuthz, CallerCredential, DpopContext, Iam, IamError};
+use crate::application::agent_run::AgentCaller;
 use crate::application::credential_test::Person;
 use crate::application::decision_trace::ExportCaller;
-use crate::domain::{CallerContext, Credential, KeyScope, OrgHeader, key_scope_of, resolve_org};
+use crate::domain::agent_routes::EntryPath;
+use crate::domain::{CallerContext, Credential, KeyScope, OrgHeader, agent_org_prn, key_scope_of, org_of, resolve_org};
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
 
 /// The wire action string the gateway authorizes every chat request against. Hardcoded because the
@@ -208,23 +210,28 @@ async fn iam_auth(iam: &dyn Iam, action: &'static str, credentials: Option<Crede
             // proof goes to IAM on the token leg only.
             let proof = proof_value(proof)?;
             let context = dpop_context(&req, &proof);
-            let started = Instant::now();
-            let user = match iam.introspect_token(&token, Some(context)).await {
-                Ok(resp) if resp.status == "active" => {
-                    record_iam_call("introspect_token", "ok", started);
-                    resp
-                }
-                Ok(_) => {
-                    record_iam_call("introspect_token", "denied", started);
-                    return Err(GatewayError::InvalidCredential);
-                }
-                Err(err) => {
-                    record_iam_call("introspect_token", iam_result(&err), started);
-                    return Err(introspect_error(err));
-                }
-            };
+            let user = dpop_leg(iam, &token, context).await?;
             // IAM's IsAuthorized follow-up: the same token and the same proof bytes (§ 4.8).
             oidc_caller(iam, action, CallerCredential::Dpop { token, proof }, user, req, next).await
+        }
+    }
+}
+
+/// The token leg of the DPoP scheme, shared with the agent route.
+async fn dpop_leg(iam: &dyn Iam, token: &str, context: DpopContext) -> Result<IntrospectResponse, GatewayError> {
+    let started = Instant::now();
+    match iam.introspect_token(token, Some(context)).await {
+        Ok(resp) if resp.status == "active" => {
+            record_iam_call("introspect_token", "ok", started);
+            Ok(resp)
+        }
+        Ok(_) => {
+            record_iam_call("introspect_token", "denied", started);
+            Err(GatewayError::InvalidCredential)
+        }
+        Err(err) => {
+            record_iam_call("introspect_token", iam_result(&err), started);
+            Err(introspect_error(err))
         }
     }
 }
@@ -294,13 +301,121 @@ async fn oidc_leg(iam: &dyn Iam, token: &str, api_key_inconclusive: bool) -> Res
 /// membership node and every grant scope is evidence for inference; the header, when present, wins and
 /// IAM checks it in the authorization step. Returns the canonical org PRN.
 fn oidc_org_prn(headers: &HeaderMap, user: &IntrospectResponse) -> Result<String, GatewayError> {
-    let node_prns: Vec<&str> = user
-        .memberships
+    let node_prns = org_evidence(user);
+    Ok(org_header(headers).and_then(|header| resolve_org(header, &node_prns).map_err(GatewayError::from))?.canonical())
+}
+
+/// Every membership node and every grant scope of a person.
+fn org_evidence(user: &IntrospectResponse) -> Vec<&str> {
+    user.memberships
         .iter()
         .map(|m| m.node_prn.as_str())
         .chain(user.role_grants.iter().map(|g| g.scope_prn.as_str()))
-        .collect();
-    Ok(org_header(headers).and_then(|header| resolve_org(header, &node_prns).map_err(GatewayError::from))?.canonical())
+        .collect()
+}
+
+/// Authenticate the caller of an agent route (SMA-1040, spec SMA-1038 § 8.2 step 1). The credential legs of
+/// [`require_iam_auth`], but no authorization: the right is on the agent, and the gateway knows the agent
+/// only after the lookup of the label. The request carries an [`AgentCaller`] extension, with the credential
+/// for the later question.
+pub async fn require_agent_caller(State(auth): State<AuthState>, mut req: Request, next: Next) -> Response {
+    let credentials = credentials(req.headers(), auth.dpop_enabled, auth.accept_x_api_key);
+    let scheme = SchemeUsed::of(credentials.as_ref());
+    let credentials = match credentials {
+        None => Err(GatewayError::MissingBearer),
+        Some(Credentials::Bearer(token)) => Ok((token, None)),
+        Some(Credentials::Dpop { token, proof }) => proof_value(proof).map(|proof| {
+            let context = dpop_context(&req, &proof);
+            (token, Some((proof, context)))
+        }),
+    };
+    // A copy, because the request is not `Sync`.
+    let headers = req.headers().clone();
+    let caller = match credentials {
+        Ok((token, dpop)) => agent_caller(auth.iam.as_ref(), &headers, token, dpop).await,
+        Err(err) => Err(err),
+    };
+    match caller {
+        Ok(caller) => {
+            req.extensions_mut().insert(caller);
+            let mut response = next.run(req).await;
+            // The question of the handler can refuse the credential too, for example an old proof.
+            if let Some(super::error::RenderedError(err)) = response.extensions().get()
+                && let Some(challenge) = dpop_challenge(auth.dpop_enabled, scheme, err)
+            {
+                response.headers_mut().append(header::WWW_AUTHENTICATE, challenge);
+            }
+            response
+        }
+        Err(err) => reject(auth.dpop_enabled, scheme, err),
+    }
+}
+
+async fn agent_caller(iam: &dyn Iam, headers: &HeaderMap, token: String, dpop: Option<(String, DpopContext)>) -> Result<AgentCaller, GatewayError> {
+    let (user, credential) = match dpop {
+        Some((proof, context)) => (dpop_leg(iam, &token, context).await?, CallerCredential::Dpop { token, proof }),
+        None => {
+            let (key, api_key_inconclusive) = key_leg(iam, &token).await;
+            if let Some(resp) = key {
+                if resp.scope_prn.is_empty() {
+                    tracing::error!(principal_prn = %resp.principal_prn, key_id = %resp.key_id, "introspect returned an empty scope_prn — IAM plumbing bug (SMA-446 D11)");
+                    return Err(GatewayError::MissingScope);
+                }
+                if headers.contains_key(ORG_HEADER) {
+                    tracing::warn!(key_id = %resp.key_id, "paigasus-org ignored for an API key");
+                }
+                return Ok(AgentCaller {
+                    context: CallerContext {
+                        principal_prn: resp.principal_prn,
+                        scope_prn: resp.scope_prn,
+                        credential: Credential::ApiKey { key_id: resp.key_id },
+                    },
+                    credential: CallerCredential::ApiKey(token),
+                    org_known: true,
+                });
+            }
+            (oidc_leg(iam, &token, api_key_inconclusive).await?, CallerCredential::Bearer(token))
+        }
+    };
+    // A grant at one agent names its org too, on this route only: on the other routes such a grant gives
+    // no right, so it must not make the choice of the org ambiguous there.
+    let nodes = org_evidence(&user);
+    let agent_orgs: Vec<String> = user.role_grants.iter().filter_map(|g| agent_org_prn(&g.scope_prn)).collect();
+    let nodes: Vec<&str> = nodes.into_iter().chain(agent_orgs.iter().map(String::as_str)).collect();
+    let scope = resolve_org(org_header(headers)?, &nodes)?;
+    let org_known = nodes.iter().any(|n| org_of(n) == Some(scope.resource_id()));
+    Ok(AgentCaller {
+        context: CallerContext {
+            principal_prn: user.principal_prn,
+            scope_prn: scope.canonical(),
+            credential: Credential::Oidc,
+        },
+        credential,
+        org_known,
+    })
+}
+
+/// The question `InvokeAgent` on one agent, with the credential of the caller and the entry path as the
+/// context (spec SMA-1038 § 6.4). A refusal is `Ok(false)`: the route answers it as an unknown label.
+///
+/// # Errors
+///
+/// The [`GatewayError`] of a failed call, with the error map of [`authorize_self_for`].
+pub(crate) async fn authorize_agent_for(
+    authz: &dyn AgentAuthz,
+    caller: &CallerCredential,
+    principal_prn: &str,
+    agent_prn: &str,
+    entry_path: EntryPath,
+    key_id: Option<&str>,
+) -> Result<bool, GatewayError> {
+    let started = Instant::now();
+    let answer = authz.can_invoke_agent(caller, principal_prn, agent_prn, entry_path.as_str()).await;
+    match authorize_outcome(answer, started, principal_prn, key_id) {
+        Ok(()) => Ok(true),
+        Err(GatewayError::AuthzDenied) => Ok(false),
+        Err(err) => Err(err),
+    }
 }
 
 /// Authenticate the caller of the tenant export route (SMA-802 spec 5.7 step 1). The same credential
@@ -448,7 +563,13 @@ async fn api_key_caller(iam: &dyn Iam, action: &'static str, token: &str, resp: 
 /// the `InvokeModel` ask. The screen route (SMA-793) asks `ScreenToolCalls` with it.
 pub(crate) async fn authorize_self_for(iam: &dyn Iam, caller: &CallerCredential, principal_prn: &str, action: &str, scope_prn: &str, key_id: Option<&str>) -> Result<(), GatewayError> {
     let started = Instant::now();
-    match iam.is_authorized_self(caller, principal_prn, action, scope_prn).await {
+    let answer = iam.is_authorized_self(caller, principal_prn, action, scope_prn).await;
+    authorize_outcome(answer, started, principal_prn, key_id)
+}
+
+/// The metric, the error map and the error log of a self-query.
+fn authorize_outcome(answer: Result<bool, IamError>, started: Instant, principal_prn: &str, key_id: Option<&str>) -> Result<(), GatewayError> {
+    match answer {
         Ok(true) => {
             record_iam_call("authorize", "ok", started);
             Ok(())

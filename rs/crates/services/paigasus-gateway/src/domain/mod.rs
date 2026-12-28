@@ -38,6 +38,7 @@ pub struct CallerContext {
     pub credential: Credential,
 }
 
+use paigasus_iam_core::tenancy::AgentId;
 use paigasus_kernel::Prn;
 use uuid::Uuid;
 
@@ -123,6 +124,13 @@ pub(crate) fn org_of(raw: &str) -> Option<Uuid> {
         "team" | "project" => prn.org(),
         _ => None,
     }
+}
+
+/// The PRN of the org of an agent PRN (`prn:pgs:agents::<org>:agent/<id>`), or `None` for another PRN
+/// (SMA-1040).
+pub(crate) fn agent_org_prn(raw: &str) -> Option<String> {
+    let agent = AgentId::from_prn(Prn::parse(raw).ok()?).ok()?;
+    Some(org_prn(agent.org_uuid()).canonical())
 }
 
 /// What an API key's scope allows for the tenant export (SMA-802 spec 5.7).

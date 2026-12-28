@@ -120,6 +120,7 @@ async fn the_screen_route_answers_the_contract_request() {
         decision_trace: None,
         agent_export: None,
         mcp: None,
+        agents: None,
         model_routes: support::model_iam::test_routes(),
         secrets: support::model_iam::test_key("sk-real-openai-key"),
         credential_test: None,

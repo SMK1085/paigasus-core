@@ -317,6 +317,22 @@ pub enum GatewayError {
     /// The test of a vendor key got a DPoP-bound token → 401, same code as
     /// `CredentialTestCallerUnsupported`. Not retryable.
     CredentialTestDpopUnsupported,
+    // ---- external agents (SMA-1040) ----------------------------------------------------------
+    /// No agent for this caller on this route → 404. One answer for an unknown label, a disabled
+    /// agent, a different org, a different protocol, a missing entry path and a refused
+    /// `InvokeAgent`, so the caller cannot find out which labels exist. Not retryable.
+    AgentNotFound,
+    /// The gateway cannot read the agent registry, or the list of refused addresses is not
+    /// complete → 503. Retryable.
+    AgentRegistryUnavailable,
+    /// The run input breaks a rule → 400. The route gives the text of the rule
+    /// ([`GatewayError::into_response_with`]). Not retryable.
+    AgentInputRefused,
+    /// The agent answered 401 or 403 to the gateway → 502. Not retryable.
+    AgentCredentialRefused,
+    /// The agent gave no usable answer → 502. One reason for each cause, so the caller cannot use
+    /// the gateway to scan addresses. `Unknown`: the agent can have started the run.
+    AgentUnavailable,
 }
 
 /// Map a request-side tool-policy refusal (SMA-776 § 6.5). An unreadable turn and an unknown
@@ -661,6 +677,29 @@ impl GatewayError {
                 None,
                 "The vendor key test does not accept a DPoP-bound token. Use a Bearer token.",
             ),
+            GatewayError::AgentNotFound => (
+                StatusCode::NOT_FOUND,
+                "invalid_request_error",
+                Some("agent-not-found"),
+                None,
+                "The agent does not exist, or the caller cannot use it.",
+            ),
+            GatewayError::AgentRegistryUnavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "api_error",
+                Some("agent-registry-unavailable"),
+                None,
+                "The agent registry is temporarily unavailable. Try again later.",
+            ),
+            GatewayError::AgentInputRefused => (StatusCode::BAD_REQUEST, "invalid_request_error", Some("agent-input-refused"), None, "The run input is not valid."),
+            GatewayError::AgentCredentialRefused => (
+                StatusCode::BAD_GATEWAY,
+                "api_error",
+                Some("agent-credential-refused"),
+                None,
+                "The agent refused the credential of the gateway.",
+            ),
+            GatewayError::AgentUnavailable => (StatusCode::BAD_GATEWAY, "api_error", Some("agent-unavailable"), None, "The agent is unavailable. Try again later."),
         }
     }
 
@@ -708,12 +747,14 @@ impl GatewayError {
             | Self::RateLimited { .. }
             | Self::DecisionExportUnavailable
             | Self::McpRegistryUnavailable
-            | Self::ModelRegistryUnavailable => Retryable::Yes,
+            | Self::ModelRegistryUnavailable
+            | Self::AgentRegistryUnavailable => Retryable::Yes,
             Self::Internal | Self::MissingScope | Self::ToolInterceptionMalformedResponse | Self::ModelCredentialUnavailable => Retryable::Unknown,
             // A timed-out `tools/call` may already have run the tool upstream, so a retry is not
             // known to be safe. The reason has one value for every cause and method, so the
             // client cannot use the gateway to scan ports (spec section 5.2.5).
-            Self::McpUpstreamUnavailable => Retryable::Unknown,
+            // The same two reasons hold for a run of an external agent (SMA-1040).
+            Self::McpUpstreamUnavailable | Self::AgentUnavailable => Retryable::Unknown,
             Self::MissingBearer
             | Self::InvalidCredential
             | Self::InvalidDpopProof
@@ -744,7 +785,10 @@ impl GatewayError {
             | Self::ModelCredentialDisabled
             | Self::CredentialTestNotFound
             | Self::CredentialTestCallerUnsupported
-            | Self::CredentialTestDpopUnsupported => Retryable::No,
+            | Self::CredentialTestDpopUnsupported
+            | Self::AgentNotFound
+            | Self::AgentInputRefused
+            | Self::AgentCredentialRefused => Retryable::No,
         }
     }
 
@@ -757,10 +801,18 @@ impl GatewayError {
 
 impl IntoResponse for GatewayError {
     fn into_response(self) -> Response {
+        self.into_response_with(self.message())
+    }
+}
+
+impl GatewayError {
+    /// The answer with a text that the case does not know. `message` goes to the client: the caller
+    /// makes sure that it holds no secret and no text of an upstream.
+    pub(crate) fn into_response_with(self, message: String) -> Response {
         let (status, r#type, code, param, _) = self.parts();
         let envelope = ErrorEnvelope {
             error: ErrorBody {
-                message: self.message(),
+                message,
                 r#type: r#type.to_owned(),
                 param: param.map(str::to_owned),
                 code: code.map(str::to_owned),
@@ -1119,11 +1171,13 @@ mod tests {
                 | GatewayError::RateLimited { .. }
                 | GatewayError::DecisionExportUnavailable
                 | GatewayError::McpRegistryUnavailable
-                | GatewayError::ModelRegistryUnavailable => Retryable::Yes,
+                | GatewayError::ModelRegistryUnavailable
+                | GatewayError::AgentRegistryUnavailable => Retryable::Yes,
                 GatewayError::Internal
                 | GatewayError::MissingScope
                 | GatewayError::ToolInterceptionMalformedResponse
                 | GatewayError::McpUpstreamUnavailable
+                | GatewayError::AgentUnavailable
                 | GatewayError::ModelCredentialUnavailable => Retryable::Unknown,
                 GatewayError::BudgetExhausted { .. } | GatewayError::UpstreamResponseTooLarge | GatewayError::ModelApiUnsupported { .. } => Retryable::No,
                 _ => Retryable::No,
@@ -1140,10 +1194,16 @@ mod tests {
             (GatewayError::CredentialTestNotFound, 404, ErrorReason::ModelCredentialTestNotFound),
             (GatewayError::CredentialTestCallerUnsupported, 403, ErrorReason::ModelCredentialTestCallerUnsupported),
             (GatewayError::CredentialTestDpopUnsupported, 401, ErrorReason::ModelCredentialTestCallerUnsupported),
+            (GatewayError::AgentNotFound, 404, ErrorReason::AgentNotFound),
+            (GatewayError::AgentRegistryUnavailable, 503, ErrorReason::AgentRegistryUnavailable),
+            (GatewayError::AgentInputRefused, 400, ErrorReason::AgentInputRefused),
+            (GatewayError::AgentCredentialRefused, 502, ErrorReason::AgentCredentialRefused),
+            (GatewayError::AgentUnavailable, 502, ErrorReason::AgentUnavailable),
         ] {
             let resp = err.into_response();
             assert_eq!(resp.status().as_u16(), status, "{err:?}");
-            assert_eq!(resp.headers()["paigasus-retryable"], "false");
+            let retryable = if err == GatewayError::AgentRegistryUnavailable { "true" } else { "false" };
+            assert_eq!(resp.headers()["paigasus-retryable"], retryable, "{err:?}");
             let body = body_json(resp).await;
             assert_eq!(ErrorReason::from_wire_reason(body["error"]["code"].as_str().expect("a code")), Some(reason), "{err:?}");
         }

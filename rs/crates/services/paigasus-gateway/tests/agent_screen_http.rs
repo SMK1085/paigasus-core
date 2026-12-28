@@ -265,6 +265,7 @@ fn app_dpop(iam: Arc<dyn Iam>, screen: Option<Arc<AgentScreen>>, limits: Option<
         decision_trace: None,
         agent_export: None,
         mcp: None,
+        agents: None,
         model_routes: support::model_iam::test_routes(),
         secrets: support::model_iam::test_key("sk-real-openai-key"),
         credential_test: None,

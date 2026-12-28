@@ -8,10 +8,14 @@
 //! client with the address check (SMA-756). `vendor_probe` asks a vendor
 //! whether a stored key works (SMA-995). `model_reseal` is the operator command that seals the vendor
 //! keys to a new gateway key (SMA-994). `agent_host` reads the routes of the external agents (SMA-1063).
+//! `agent_client` calls an external agent, and `deny_list` holds the addresses that no agent URL can
+//! use (SMA-1040).
 
+pub mod agent_client;
 pub mod agent_host;
 pub mod anthropic;
 pub mod decision_log;
+pub mod deny_list;
 pub mod detectors;
 pub mod egress_guard;
 pub mod history;

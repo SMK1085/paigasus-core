@@ -148,6 +148,29 @@ pub trait Iam: Send + Sync {
     async fn health(&self) -> Result<IamHealth, IamError>;
 }
 
+/// The question `InvokeAgent` on one agent (SMA-1040). It is a port of its own, because only the agent
+/// routes ask it and only this question has a context.
+#[async_trait]
+pub trait AgentAuthz: Send + Sync {
+    /// The self-query of [`Iam::is_authorized_self`] for the action `InvokeAgent`, with the context
+    /// `entry_path`.
+    async fn can_invoke_agent(&self, caller: &CallerCredential, principal_prn: &str, agent_prn: &str, entry_path: &str) -> Result<bool, IamError>;
+}
+
+/// The wire action of the agent routes.
+const INVOKE_AGENT_ACTION: &str = "InvokeAgent";
+
+#[async_trait]
+impl AgentAuthz for IamClient {
+    async fn can_invoke_agent(&self, caller: &CallerCredential, principal_prn: &str, agent_prn: &str, entry_path: &str) -> Result<bool, IamError> {
+        let mut req = self_authorize_request(caller, principal_prn, INVOKE_AGENT_ACTION, agent_prn)?;
+        req.get_mut().context.insert("entry_path".to_owned(), entry_path.to_owned());
+        let mut authz = self.authz.clone();
+        let resp = bounded(self.call_timeout, Duration::ZERO, authz.is_authorized(req)).await?;
+        Ok(resp.into_inner().allowed)
+    }
+}
+
 /// The real IAM adapter: one lazily-connected `tonic` [`Channel`] shared by the generated
 /// service clients (cloning a `Channel` — and hence a generated client — is cheap; it shares the
 /// underlying connection pool).

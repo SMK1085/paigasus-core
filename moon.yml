@@ -56,6 +56,8 @@ tasks:
       # SMA-756 Task 17 (P-9) — the gateway's MCP interop npm lockfile; it is in ci/osv/run.sh's
       # LOCKFILES array too. This entry re-keys the gate when that lockfile moves.
       - 'rs/crates/services/paigasus-gateway/tests/mcp_interop/package-lock.json'
+      # SMA-1040 — the same for the gateway's AG-UI interop npm lockfile.
+      - 'rs/crates/services/paigasus-gateway/tests/ag_ui_interop/package-lock.json'
       - '.prototools'
       - '.proto/plugins/osv-scanner.toml'
 

@@ -130,6 +130,7 @@ fn app(base_url: &str, scope: &str, model_routes: Option<Arc<ModelRouteCache>>) 
         decision_trace: None,
         agent_export: None,
         mcp: None,
+        agents: None,
         model_routes,
         secrets: None,
         credential_test: None,
