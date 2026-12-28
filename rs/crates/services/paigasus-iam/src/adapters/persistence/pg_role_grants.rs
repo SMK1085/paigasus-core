@@ -30,16 +30,17 @@
 //! that actually existed bumps the generation (`revoke`) or is reported back to the caller
 //! (`revoke_in`'s `bool`).
 
-use super::entities::{organization, policy, project, role_grant, team};
+use super::entities::{organization, project, role_grant, team};
 use super::uow::{SeaOrmTransaction, recover_txn};
 use crate::adapters::authz::Generations;
 use async_trait::async_trait;
 use metrics::counter;
 use paigasus_iam_core::authz::engine::is_permit_template;
+use paigasus_iam_core::authz::model::PolicyKind;
 use paigasus_iam_core::authz::roles::is_admin_role_at;
 use paigasus_iam_core::{
-    AgentGrantRemover, AgentId, AuthzError, GrantScope, LastAdminGuard, OrganizationId, PrincipalId, RepositoryError, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantStore, TenancyNodeRef,
-    Transaction,
+    AgentGrantRemover, AgentId, AuthzError, GrantScope, LastAdminGuard, OrganizationId, PolicyDocument, PrincipalId, RepositoryError, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantStore,
+    TenancyNodeRef, Transaction,
 };
 use paigasus_kernel::Prn;
 use paigasus_observability::names;
@@ -191,48 +192,42 @@ fn model_to_grant(m: role_grant::Model) -> Result<RoleGrant, AuthzError> {
 /// The values of `scope_kind` that [`model_to_grant`] can read.
 const KNOWN_SCOPE_KINDS: [&str; 5] = ["root", "organization", "team", "project", "agent"];
 
-impl PgRoleGrantStore {
-    /// Decides if the policy load can go on without `unknown`, the grants with a `scope_kind` that
-    /// this binary does not know (SMA-1073). A later version wrote them. An error here would stop the
-    /// load for all tenants, and a revoke would then have no effect on this replica.
-    ///
-    /// A missing grant must not widen a right. A grant changes the policy set in one way only: it links
-    /// the template with the id `role_key` (`PolicyEngine::compile`). So this reads these templates. With
-    /// no template the grant links nothing. A `permit` that is not there gives less. Any other template
-    /// is an error, and the caller keeps its last snapshot. The catalog has only `permit` templates
-    /// (`every_role_template_is_a_permit`), but an operator can have a policy at an id that a later role
-    /// takes (`StarterPolicyOutcome::OperatorAuthored`).
-    ///
-    /// Only the policy load uses this. A read for one principal must fail: `KeyIssueGuard` decides from
-    /// it which rights a key gets, and a grant that it does not see is a grant that nobody checked.
-    async fn skip_unknown_kinds(&self, unknown: &[role_grant::Model]) -> Result<(), AuthzError> {
-        let mut role_keys: Vec<&str> = unknown.iter().map(|m| m.role_key.as_str()).collect();
-        role_keys.sort_unstable();
-        role_keys.dedup();
-        let templates = policy::Entity::find()
-            .filter(policy::Column::PolicyId.is_in(role_keys.iter().copied()))
-            .filter(policy::Column::Kind.eq("template"))
-            .all(&self.db)
-            .await
-            .map_err(map_err)?;
-        if let Some(t) = templates.iter().find(|t| !is_permit_template(&t.source)) {
-            return Err(backend_err(format!(
-                "a role grant with an unknown scope_kind links the policy template {:?}, which is not a permit; the grant cannot be skipped",
-                t.policy_id
-            )));
-        }
-        let mut scope_kinds: Vec<&str> = unknown.iter().map(|m| m.scope_kind.as_str()).collect();
-        scope_kinds.sort_unstable();
-        scope_kinds.dedup();
-        counter!(names::IAM_AUTHZ_ROLE_GRANTS_SKIPPED_TOTAL).increment(unknown.len() as u64);
-        tracing::warn!(
-            skipped = unknown.len(),
-            ?scope_kinds,
-            ?role_keys,
-            "pg_role_grants: skipped role grant(s) with a scope_kind that this version does not know; they give no right on this replica"
-        );
-        Ok(())
+/// Decides if the policy load can go on without `unknown`, the grants with a `scope_kind` that this
+/// binary does not know (SMA-1073). A later version wrote them. An error here would stop the load for
+/// all tenants, and a revoke would then have no effect on this replica.
+///
+/// A missing grant must not widen a right. A grant changes the policy set in one way only: it links the
+/// template with the id `role_key` (`PolicyEngine::compile`). With no template the grant links nothing.
+/// A `permit` that is not there gives less. Any other template is an error, and the caller keeps its
+/// last snapshot. The catalog has only `permit` templates (`every_role_template_is_a_permit`), but an
+/// operator can have a policy at an id that a later role takes (`StarterPolicyOutcome::OperatorAuthored`).
+///
+/// `policies` must be the documents that the caller compiles. A second read of the templates could see
+/// a `permit` where the caller compiles the `forbid` from before.
+fn skip_unknown_kinds(unknown: &[role_grant::Model], policies: &[PolicyDocument]) -> Result<(), AuthzError> {
+    let mut role_keys: Vec<&str> = unknown.iter().map(|m| m.role_key.as_str()).collect();
+    role_keys.sort_unstable();
+    role_keys.dedup();
+    if let Some(t) = policies
+        .iter()
+        .find(|p| p.kind == PolicyKind::Template && role_keys.contains(&p.policy_id.as_str()) && !is_permit_template(&p.source))
+    {
+        return Err(backend_err(format!(
+            "a role grant with an unknown scope_kind links the policy template {:?}, which is not a permit; the grant cannot be skipped",
+            t.policy_id
+        )));
     }
+    let mut scope_kinds: Vec<&str> = unknown.iter().map(|m| m.scope_kind.as_str()).collect();
+    scope_kinds.sort_unstable();
+    scope_kinds.dedup();
+    counter!(names::IAM_AUTHZ_ROLE_GRANTS_SKIPPED_TOTAL).increment(unknown.len() as u64);
+    tracing::warn!(
+        skipped = unknown.len(),
+        ?scope_kinds,
+        ?role_keys,
+        "pg_role_grants: skipped role grant(s) with a scope_kind that this version does not know; they give no right on this replica"
+    );
+    Ok(())
 }
 
 /// Maps a [`recover_txn`] failure (an opaque `&dyn Transaction` that isn't a
@@ -278,6 +273,9 @@ impl RoleGrantStore for PgRoleGrantStore {
 
     async fn grant_in(&self, tx: &dyn Transaction, g: &RoleGrant) -> Result<(), AuthzError> {
         let txn = recover_txn(tx).map_err(map_txn_err)?;
+        if let GrantScope::Agent(agent) = &g.scope {
+            lock_agent_grants(txn, agent.org_uuid(), g.principal.uuid()).await?;
+        }
         grant_to_model(g).insert(txn).await.map_err(|e| map_grant_err(e, &g.role_key))?;
         Ok(())
     }
@@ -290,9 +288,14 @@ impl RoleGrantStore for PgRoleGrantStore {
 
     async fn list_all(&self) -> Result<Vec<RoleGrant>, AuthzError> {
         let models = role_grant::Entity::find().all(&self.db).await.map_err(map_err)?;
+        models.into_iter().map(model_to_grant).collect()
+    }
+
+    async fn list_for_compile(&self, policies: &[PolicyDocument]) -> Result<Vec<RoleGrant>, AuthzError> {
+        let models = role_grant::Entity::find().all(&self.db).await.map_err(map_err)?;
         let (known, unknown): (Vec<_>, Vec<_>) = models.into_iter().partition(|m| KNOWN_SCOPE_KINDS.contains(&m.scope_kind.as_str()));
         if !unknown.is_empty() {
-            self.skip_unknown_kinds(&unknown).await?;
+            skip_unknown_kinds(&unknown, policies)?;
         }
         known.into_iter().map(model_to_grant).collect()
     }
@@ -310,6 +313,24 @@ impl RoleGrantStore for PgRoleGrantStore {
     }
 }
 
+/// Makes the agent grants of one principal in one organization run in series with the deletion of
+/// them, until the transaction ends (SMA-1073). Without it, the `DELETE` does not see a grant that is
+/// inserted but not committed, and that grant stays after the end of the membership. The `DELETE` is a
+/// new statement after the lock, so under READ COMMITTED it sees what the other transaction committed.
+///
+/// An advisory lock, not a lock on the row of the principal: only these two writers take it, so it
+/// blocks no other write that refers to the principal.
+async fn lock_agent_grants(txn: &impl ConnectionTrait, org: Uuid, principal: Uuid) -> Result<(), AuthzError> {
+    txn.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "SELECT pg_advisory_xact_lock(hashtextextended('agent_grants:' || $1::text || ':' || $2::text, 0))",
+        [org.to_string().into(), principal.to_string().into()],
+    ))
+    .await
+    .map_err(map_err)?;
+    Ok(())
+}
+
 /// The deletion at the end of an organization membership (SMA-1073). `ix_role_grant_agent_org` serves
 /// it. `RETURNING` names exactly the rows that this statement deleted, so a concurrent revoke of one
 /// of them gives one event, not two.
@@ -317,6 +338,7 @@ impl RoleGrantStore for PgRoleGrantStore {
 impl AgentGrantRemover for PgRoleGrantStore {
     async fn remove_agent_grants_in(&self, tx: &dyn Transaction, principal: &PrincipalId, org: &OrganizationId) -> Result<Vec<RoleGrant>, AuthzError> {
         let txn = recover_txn(tx).map_err(map_txn_err)?;
+        lock_agent_grants(txn, org.uuid(), principal.uuid()).await?;
         let sql = format!(r#"DELETE FROM "role_grant" g WHERE g.scope_agent_org_id = $1 AND g.principal_id = $2 RETURNING {GRANT_COLUMNS}"#);
         let stmt = Statement::from_sql_and_values(DbBackend::Postgres, sql, [org.uuid().into(), principal.uuid().into()]);
         let models = role_grant::Model::find_by_statement(stmt).all(txn).await.map_err(map_err)?;
