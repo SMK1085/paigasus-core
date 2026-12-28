@@ -114,7 +114,11 @@ The gRPC listener is plain text by default. Set `[grpc_tls]` to turn TLS on (SMA
 - The host reads both files again every 60 seconds. New connections get the new certificate with no
   restart. An open connection keeps the old one. When the host cannot use the new files, it keeps the old
   certificate and logs an error that names the file.
-- At start, a certificate that the host cannot use stops the start. The host never changes to plain text.
+- At start, a certificate that the host cannot use stops the start. A bad certificate never gives a
+  plain-text listener.
+- **A misspelt name gives plain text.** The host does not read `[grpc-tls]`, or
+  `AGENT_HOST_GRPC_TLS_CERT_PATH` with one underscore before `CERT`. It starts with a plain-text listener,
+  and it logs the warning `unknown configuration key` with the name. So check the start line below.
 - The start line `paigasus-agent-host gRPC listener started` has the field `grpc_tls` with `true` or `false`.
 - The three metrics are in `docs/ops/RUNBOOK-agent-host.md`, section 2.14.
 

@@ -71,6 +71,39 @@ impl Serialize for RedactedUrl {
     }
 }
 
+/// The top-level keys that [`Config`] reads. A test compares the list with the struct.
+const KNOWN_KEYS: &[&str] = &[
+    "http_addr",
+    "database_url",
+    "log_level",
+    "metrics",
+    "migration",
+    "worker",
+    "lease",
+    "claim",
+    "ingress",
+    "iam",
+    "mid_run",
+    "nats",
+    "memory",
+    "screen",
+    "timers",
+    "inbox_sampler",
+    "outbox",
+    "approvals",
+    "run",
+    "retry",
+    "grpc_addr",
+    "grpc_tls",
+    "agents",
+    "gateway",
+    "models",
+    "permissions",
+    "egress",
+    "sandbox",
+    "telemetry",
+];
+
 /// The service configuration.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Config {
@@ -1794,6 +1827,18 @@ impl Config {
             warnings.push("approvals.allow_plaintext_link is on: an approval link can use http; use it for local tests only");
         }
         warnings
+    }
+
+    /// The top-level keys of `figment` that no field of [`Config`] reads, for example a misspelt
+    /// `[grpc-tls]`, or `AGENT_HOST_GRPC_TLS_CERT_PATH` with one underscore. serde ignores them, so
+    /// `serve` logs each name. It is no error: Kubernetes adds variables such as
+    /// `AGENT_HOST_SERVICE_HOST` for a Service with the name `agent-host`.
+    #[must_use]
+    pub fn unknown_keys(figment: &Figment) -> Vec<String> {
+        let Ok(keys) = figment.extract::<figment::value::Dict>() else {
+            return Vec::new();
+        };
+        keys.into_keys().filter(|key| !KNOWN_KEYS.contains(&key.as_str())).collect()
     }
 
     /// Boot-time checks that serde does not make. Each range check runs before the rule that
@@ -3787,6 +3832,43 @@ mod tests {
                 Ok(())
             });
         }
+    }
+
+    /// A misspelt `[grpc_tls]` gives a plain-text listener, so the host must name each key that it
+    /// does not read. The message holds the name only, never the value.
+    #[test]
+    fn a_top_level_key_that_the_host_does_not_read_gives_a_warning() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            assert!(Config::unknown_keys(&Config::figment()).is_empty(), "the defaults");
+            jail.create_file(
+                "agent-host.toml",
+                "[grpc-tls]\ncert_path = \"/a-value.crt\"\n[grpcTls]\ncert_path = \"/x\"\n[nats]\nurl = \"nats://x\"\n",
+            )?;
+            // One underscore in place of two.
+            jail.set_env("AGENT_HOST_GRPC_TLS_CERT_PATH", "/tls.crt");
+            let keys = Config::unknown_keys(&Config::figment());
+            assert_eq!(keys, ["grpc-tls", "grpcTls", "grpc_tls_cert_path"]);
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn the_known_keys_are_the_fields_of_the_config() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.create_file("agent-host.toml", include_str!("../agent-host.toml.example"))?;
+            assert!(Config::unknown_keys(&Config::figment()).is_empty(), "each key of the example file is read");
+            // Each field of the struct is in the list, and the list has no other name. serde leaves out the
+            // two removed keys, which `validate` refuses.
+            let fields = serde_json::to_value(with_url()).expect("serialize the config");
+            let mut fields: Vec<&str> = fields.as_object().expect("a map").keys().map(String::as_str).chain(["agents", "models"]).collect();
+            let mut known = KNOWN_KEYS.to_vec();
+            fields.sort_unstable();
+            known.sort_unstable();
+            assert_eq!(fields, known);
+            Ok(())
+        });
     }
 
     #[test]
