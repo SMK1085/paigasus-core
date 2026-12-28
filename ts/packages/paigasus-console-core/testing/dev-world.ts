@@ -823,7 +823,7 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
       }
       // As the host: the name of an active agent is unique in the organization.
       const labels = external.listExternalAgents({ orgPrn: ORG_PRN, includeArchived: false, pageToken: '' } as never).agents ?? [];
-      if (agents.some((agent) => agent['name'] === req.name && agent['archiveTime'] === undefined) || labels.some((agent) => agent.label === req.name))
+      if (agents.some((agent) => agent['name'] === req.name && agent['archiveTime'] === undefined) || labels.some((agent) => agent.label?.toLowerCase() === req.name.toLowerCase()))
         throw agentsError(Code.AlreadyExists, 'agent-name-taken');
       const now = { seconds: BigInt(Math.floor(Date.now() / 1000)), nanos: 0 };
       const agent = agentFixture(randomUUID(), req.name, {

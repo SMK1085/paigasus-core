@@ -130,6 +130,8 @@ export function ExternalAgentFormView(props: ExternalAgentFormViewProps): ReactE
           <input
             id={EXTERNAL_FIELD_IDS.entryPaths}
             type="checkbox"
+            // Not `disabled`: the element must take the focus when the answer names this field.
+            aria-disabled={props.busy}
             checked={values.entryPaths.includes('interactive')}
             aria-describedby={entryError === undefined ? ENTRY_HINT_ID : `${ENTRY_HINT_ID} ${ENTRY_ERROR_ID}`}
             {...(entryError === undefined ? {} : { 'aria-invalid': true })}
@@ -153,6 +155,7 @@ export function ExternalAgentFormView(props: ExternalAgentFormViewProps): ReactE
       <label className="flex items-center gap-2 text-sm">
         <input
           type="checkbox"
+          aria-disabled={props.busy}
           checked={values.allowSystemMessages}
           onChange={(event) => {
             props.onChange({ allowSystemMessages: event.currentTarget.checked });

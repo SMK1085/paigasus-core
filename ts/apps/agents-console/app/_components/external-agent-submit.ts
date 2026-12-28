@@ -52,6 +52,13 @@ export function changedFields(initial: ExternalAgentFields, values: ExternalAgen
   };
 }
 
+/** The outcome after the user changes a field: an error of that field is no longer the answer. */
+export function outcomeAfterChange(outcome: ExternalFormResult | null, change: Partial<Record<ExternalField | 'allowSystemMessages', unknown>>): ExternalFormResult | null {
+  if (outcome?.kind === 'invalid' && outcome.field !== null && outcome.field in change) return null;
+  if (outcome?.kind === 'failure' && outcome.failure === 'name-taken' && 'label' in change) return null;
+  return outcome;
+}
+
 /** The element that gets the focus after a refusal: the wrong field, else the message. */
 export function externalFocusTarget(result: ExternalFormResult | null): string | null {
   if (result === null || result.kind === 'saved') return null;

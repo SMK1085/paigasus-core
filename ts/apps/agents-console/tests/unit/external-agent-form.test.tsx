@@ -6,7 +6,16 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
-import { changedFields, EXTERNAL_FIELD_IDS, EXTERNAL_MESSAGE_ID, externalFocusTarget, LOST, submitOnce, type ExternalFormResult } from '../../app/_components/external-agent-submit';
+import {
+  changedFields,
+  outcomeAfterChange,
+  EXTERNAL_FIELD_IDS,
+  EXTERNAL_MESSAGE_ID,
+  externalFocusTarget,
+  LOST,
+  submitOnce,
+  type ExternalFormResult,
+} from '../../app/_components/external-agent-submit';
 import { ExternalAgentFormView, type ExternalAgentFormViewProps } from '../../app/_components/external-agent-view';
 import { ExternalChangeOutcome } from '../../app/_components/external-agent-change-view';
 import { EXTERNAL_CHANGE_COPY, EXTERNAL_FAILURE_COPY, EXTERNAL_FIELD_COPY } from '../../app/_components/external-copy';
@@ -51,6 +60,14 @@ describe('ExternalAgentFormView', () => {
   it('puts no value into a form field with a name, and blocks a submit before hydration', () => {
     expect(render()).not.toMatch(/ name="/);
     expect(render({ hydrated: false })).toMatch(/<button type="submit"[^>]*disabled=""/);
+  });
+
+  it('locks each control while a submit runs, and keeps the checkboxes focusable', () => {
+    const html = render({ busy: true });
+    expect(html.match(/readOnly=""/g)).toHaveLength(4);
+    expect(html.match(/type="checkbox"[^>]*aria-disabled="true"/g)).toHaveLength(2);
+    expect(html).not.toMatch(/type="checkbox"[^>]* disabled=""/);
+    expect(render()).not.toContain('aria-disabled="true"');
   });
 
   it('has no label field in the edit form', () => {
@@ -136,6 +153,20 @@ describe('submitOnce', () => {
     });
     expect(lock.current).toBe(true);
   });
+});
+
+describe('outcomeAfterChange', () => {
+  it('clears the error of the field that changes', () => {
+    expect(outcomeAfterChange({ kind: 'invalid', field: 'url' }, { url: 'https://b.example.com' })).toBeNull();
+    expect(outcomeAfterChange(failure('name-taken'), { label: 'b' })).toBeNull();
+  });
+
+  it.each<[ExternalFormResult]>([[{ kind: 'invalid', field: 'url' }], [{ kind: 'invalid', field: null }], [failure('name-taken')], [failure('version-mismatch')]])(
+    'keeps %j when another field changes',
+    (outcome) => {
+      expect(outcomeAfterChange(outcome, { description: 'b' })).toBe(outcome);
+    },
+  );
 });
 
 describe('externalFocusTarget', () => {

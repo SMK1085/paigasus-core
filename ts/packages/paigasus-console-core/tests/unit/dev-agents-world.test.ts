@@ -58,6 +58,8 @@ describe('devAgentsWorld', () => {
     const listed = handlers.listExternalAgents?.(request as never) as { agents: { label: string }[] };
     expect(listed.agents.map((agent) => agent.label)).toEqual(['travel-planner', 'price-watch']);
     expect(() => handlers.createAgent?.({ orgPrn: ORG_PRN, name: 'price-watch', tools: [] } as never)).toThrow();
+    // With no regard to case.
+    expect(() => handlers.createAgent?.({ orgPrn: ORG_PRN, name: 'Price-Watch', tools: [] } as never)).toThrow('the fake agent host refused the call');
     expect(() =>
       handlers.registerExternalAgent?.({
         orgPrn: ORG_PRN,

@@ -9,7 +9,7 @@ import { useRouter } from 'next/navigation';
 import { useHydrated } from '@paigasus/ui';
 import type { registerExternalAgentAction, updateExternalAgentAction } from '../(console)/orgs/[org]/agents/external/actions';
 import type { ExternalAgentFields } from '../(console)/orgs/[org]/agents/external/external-state';
-import { changedFields, externalFocusTarget, submitOnce, type ExternalFormResult } from './external-agent-submit';
+import { changedFields, externalFocusTarget, outcomeAfterChange, submitOnce, type ExternalFormResult } from './external-agent-submit';
 import { ExternalAgentFormView, type ExternalAgentFormViewProps, type ExternalFormValues } from './external-agent-view';
 
 type Links = Pick<ExternalAgentFormViewProps, 'backHref' | 'returnTo'>;
@@ -39,9 +39,10 @@ function ExternalAgentForm({
       busy={pending || outcome?.kind === 'saved'}
       hydrated={hydrated}
       onChange={(change) => {
+        // The form shows the values that it sent. A checkbox has no `readOnly`, so the lock is here.
+        if (lockRef.current) return;
         setValues((previous) => ({ ...previous, ...change }));
-        // A taken label is no longer the answer when the user changes the label.
-        if (change.label !== undefined) setOutcome((previous) => (previous?.kind === 'failure' && previous.failure === 'name-taken' ? null : previous));
+        setOutcome((previous) => outcomeAfterChange(previous, change));
       }}
       onSubmit={() => {
         submitOnce<ExternalFormResult>(lockRef, () => submit(values), {
