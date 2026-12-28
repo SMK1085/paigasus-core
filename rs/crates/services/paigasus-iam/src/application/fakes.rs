@@ -3313,6 +3313,19 @@ impl ModelRegistryRepository for InMemoryModelRegistry {
         Ok(st.credentials.len() < before)
     }
 
+    async fn reseal_candidates(&self, header: &[u8; 9], after: Option<Uuid>, limit: u32) -> Result<Vec<CredentialRow>, RepositoryError> {
+        let state = self.state.lock().unwrap();
+        let mut rows: Vec<CredentialRow> = state
+            .credentials
+            .iter()
+            .filter(|c| c.sealed.as_ref().is_some_and(|b| !b.starts_with(header)) && after.is_none_or(|a| c.id > a))
+            .cloned()
+            .collect();
+        rows.sort_by_key(|c| c.id);
+        rows.truncate(limit as usize);
+        Ok(rows)
+    }
+
     async fn models_in(&self, _tx: &dyn Transaction, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelRow>, RepositoryError> {
         let mut rows: Vec<ModelRow> = self.state.lock().unwrap().models.iter().filter(|m| m.org == org && m.owner == owner).cloned().collect();
         rows.sort_by(|a, b| a.name.cmp(&b.name));

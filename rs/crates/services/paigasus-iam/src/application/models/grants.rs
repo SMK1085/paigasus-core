@@ -818,6 +818,9 @@ mod tests {
         async fn delete_credential_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<bool, RepositoryError> {
             self.inner.delete_credential_in(tx, id).await
         }
+        async fn reseal_candidates(&self, header: &[u8; 9], after: Option<Uuid>, limit: u32) -> Result<Vec<CredentialRow>, RepositoryError> {
+            self.inner.reseal_candidates(header, after, limit).await
+        }
         async fn models_in(&self, tx: &dyn Transaction, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelRow>, RepositoryError> {
             self.inner.models_in(tx, org, owner).await
         }
