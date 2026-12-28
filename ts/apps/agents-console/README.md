@@ -23,7 +23,7 @@ The side menu has **Home**. Under "Organization" it has **Overview**, **Agents**
 
 The Inboxes page has the query `?inboxes=attention|all`, and the default is `all`. The organization page reads
 no query. It always shows only the inboxes that need attention. A caller with no role sees their own inboxes
-on both pages, and the Agents card says "No access". The Agents page answers 403 for that caller.
+on the Inboxes page, and those that need attention on the organization page. The Agents card says "No access". The Agents page answers 403 for that caller.
 
 Two actions write on the operator pages. The owner or an admin replays a dead event on the event page. The replay asks for a
 confirmation. A second dialog follows when the replay ends an open approval, and only the owner can confirm it.

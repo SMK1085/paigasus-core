@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The organizations of the user, each one as a link to its agents. The rows come from
-// switcherOrgs(), the same rows that the organization switcher shows.
+// The organizations of the user, each one as a link to its organization
+// page. The rows come from switcherOrgs(), the same rows that the organization switcher shows.
 import type { ReactElement } from 'react';
 import { ZoneLink } from '@paigasus/app-shell';
 import { EmptyState } from '@paigasus/ui';

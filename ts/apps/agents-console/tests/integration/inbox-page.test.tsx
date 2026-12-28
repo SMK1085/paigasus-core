@@ -86,6 +86,18 @@ async function renderPage(query: Query = {}, org: string = ORG, inbox: string = 
 
 const lastRequest = <T,>(method: string): T => env.agents.operatorCalls.filter((call) => call.method === method).at(-1)?.request as T;
 
+/** The `div` that has `attribute`, with all of its content. This app has no DOM in its tests. */
+function divWith(html: string, attribute: string): string {
+  const start = html.lastIndexOf('<div', html.indexOf(attribute));
+  expect(html).toContain(attribute);
+  let depth = 0;
+  for (const tag of html.slice(start).matchAll(/<div[ >]|<\/div>/g)) {
+    depth += tag[0] === '</div>' ? -1 : 1;
+    if (depth === 0) return html.slice(start, start + tag.index + tag[0].length);
+  }
+  throw new Error(`no end of the div with ${attribute}`);
+}
+
 describe('the inbox page: the events tab', () => {
   beforeEach(() => {
     env.agents.setHandlers({
@@ -120,11 +132,14 @@ describe('the inbox page: the events tab', () => {
     expect(html).toContain('<caption');
   });
 
-  it('puts the filter of the tab into the card', async () => {
-    const html = await renderPage();
-    const card = html.indexOf('data-testid="inbox-tab-content"');
-    expect(card).toBeGreaterThan(-1);
-    expect(html.indexOf('data-testid="event-filter"')).toBeGreaterThan(card);
+  it('puts the filter into the actions of the card, and the pager into its footer', async () => {
+    env.agents.setHandlers({
+      getOperatedInbox: () => ({ inbox: operatedInbox() }),
+      listInboxEvents: () => ({ events: [eventSummary()], nextPageToken: 'next-1', access: InboxAccess.OWNER }),
+    });
+    const card = divWith(await renderPage(), 'data-testid="inbox-tab-content"');
+    expect(divWith(card, 'data-slot="section-card-actions"')).toContain('data-testid="event-filter"');
+    expect(divWith(card, 'data-slot="card-footer"')).toContain('aria-label="Events pages"');
   });
 
   it('shows "unknown" for a dead event with no reason, and no reason for an event that is not dead', async () => {

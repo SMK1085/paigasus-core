@@ -79,6 +79,8 @@ async function walk(page: Page, harness: Harness, options: OpsOptions): Promise<
   }
   // The approvals page of the organization by a client navigation too, for its Flight payload.
   await page.getByRole('link', { name: ORG_NAME }).first().click();
+  // The side menu is on each page. Without this wait, the next click can replace the navigation.
+  await expect(page.getByTestId('org-page')).toBeVisible();
   await openFromMenu(page, 'Inboxes');
   // The organization page has an attention table too, so the locator names the Inboxes page.
   await expect(page.getByTestId('inbox-list').getByTestId('attention-table')).toBeVisible();

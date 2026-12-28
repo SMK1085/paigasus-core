@@ -1399,8 +1399,9 @@ its readiness, so a new console can be Ready and show errors until IAM is up.
    name. Step 2 did. The second `9090` of `port-forward` is `grpcPort`. Without a `caBundle`, give the
    CA that the clients trust as `-CAfile`.
 3. Log in to the IAM console. It must show "Your organizations". Open the overview of the gateway
-   console and an organization in the agents console, when these zones are on.
-4. The agent host reports `agents.registry`, and the agents console shows the agents of an organization
+   console. In the agents console, open the **Agents** page of an organization. Do this when these
+   zones are on.
+4. The agent host reports `agents.registry`, and the **Agents** page shows the agents of the organization
    or "This organization has no agents." (`docs/ops/RUNBOOK-agent-host.md` section 6). An answer of
    `/v1/service-info` with `agents.registry` proves the HTTP route of the agent host and its link to
    IAM, because the host asks IAM about the token first. It does not prove the gRPC port of the host.
