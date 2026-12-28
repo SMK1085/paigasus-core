@@ -156,6 +156,15 @@ impl PolicyEngine {
     }
 }
 
+/// Whether `source` is a Cedar policy template with the effect `permit` (SMA-1073). A grant only links
+/// the template of its role. So a load can leave a grant out without a wider right only when this is
+/// `true`: a missing `permit` gives less, and a missing `forbid` gives more. A source that does not
+/// parse is `false`.
+#[must_use]
+pub fn is_permit_template(source: &str) -> bool {
+    Template::parse(None, source).is_ok_and(|t| t.effect() == cedar_policy::Effect::Permit)
+}
+
 /// Link `template_id` into a concrete `grant:<uuid>` policy for `grant`, binding
 /// `?principal` to the grantee (via [`to_cedar_uid`] on [`RoleGrant::principal`]) and
 /// `?resource` to the grant's [`GrantScope`] — both routed uniformly through

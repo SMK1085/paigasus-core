@@ -1736,6 +1736,17 @@ mod tests {
         }
     }
 
+    /// SMA-1073: a load of an older binary leaves out a grant that it cannot read, because a missing
+    /// `permit` gives less. A role with a `forbid` template would break this.
+    #[test]
+    fn every_role_template_is_a_permit() {
+        for doc in starter_policies().into_iter().filter(|d| d.kind == PolicyKind::Template) {
+            assert!(crate::authz::engine::is_permit_template(&doc.source), "{}", doc.policy_id);
+        }
+        assert!(!crate::authz::engine::is_permit_template("forbid(principal == ?principal, action, resource in ?resource);"));
+        assert!(!crate::authz::engine::is_permit_template("not a policy"));
+    }
+
     /// SMA-933 spec 6.2: BatchGetUsers and the scoped SearchUsers show grant-only principals to a
     /// holder of ListMemberships. That shows nothing new only while every such role also holds
     /// ListRoleGrants at the same node.

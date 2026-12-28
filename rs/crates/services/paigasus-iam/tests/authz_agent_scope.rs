@@ -17,7 +17,7 @@ use axum::http::StatusCode;
 use paigasus_iam::adapters::authz::{Generations, SliceCache};
 use paigasus_iam::adapters::http::AppState;
 use paigasus_iam::adapters::persistence::{Migrator, PgEntitySliceLoader};
-use paigasus_iam::config::{AuthzCacheBackend, AuthzCacheConfig};
+use paigasus_iam::config::{AuthzCacheBackend, AuthzCacheConfig, IamConfig};
 use paigasus_iam_core::authz::engine::DEFAULT_DENY_MARKER;
 use paigasus_iam_core::authz::model::ContextValue;
 use paigasus_iam_core::authz::roles::FORBID_ARCHIVED_WRITES_ID;
@@ -27,7 +27,7 @@ use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use sea_orm_migration::MigratorTrait;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use support::{app_with_config, app_with_state, provision, provision_platform_admin, seed_org_role, send};
+use support::{app_with_config, provision, provision_platform_admin, seed_org_role, send};
 use uuid::Uuid;
 
 /// The UUID of the agent that each organization of these tests has.
@@ -47,13 +47,22 @@ fn agent(org_prn: &str, id: Uuid) -> String {
     AgentId::from_parts(org_uuid(org_prn), id).canonical()
 }
 
-/// One IAM with a platform admin and one user `alice` that has no grant.
+/// The test configuration with the setting that permits a grant at one agent.
+fn agent_config(idp: &support::MockIdp) -> IamConfig {
+    let mut cfg = support::test_config(idp);
+    cfg.authz.agent_grants_enabled = true;
+    cfg
+}
+
+/// One IAM with a platform admin, one user `alice` that has no grant, and a token of `bob`, who is
+/// not in the database.
 struct World {
     app: Router,
     state: AppState,
     admin: String,
     alice: String,
     alice_prn: String,
+    bob: String,
 }
 
 impl World {
@@ -62,7 +71,15 @@ impl World {
         provision_platform_admin(&state, &admin).await;
         let alice = idp.bearer("alice", Some("alice@example.com"), "paigasus", 3600);
         let alice_prn = provision(&state, &alice).await;
-        World { app, state, admin, alice, alice_prn }
+        let bob = idp.bearer("bob", Some("bob@example.com"), "paigasus", 3600);
+        World {
+            app,
+            state,
+            admin,
+            alice,
+            alice_prn,
+            bob,
+        }
     }
 
     /// Makes an organization. Returns its PRN and the PRN of its default team.
@@ -117,7 +134,8 @@ impl World {
 
 async fn start_world() -> Option<(impl Sized, DatabaseConnection, World)> {
     let (node, db) = support::start_migrated_postgres().await?;
-    let (app, state, idp) = app_with_state(db.clone()).await;
+    let idp = support::start_mock_idp().await;
+    let (app, state) = app_with_config(db.clone(), &agent_config(&idp)).await;
     let world = World::new(app, state, &idp).await;
     Some(((node, idp), db, world))
 }
@@ -198,18 +216,7 @@ async fn the_slice_of_an_agent_survives_the_redis_cache() {
 /// snapshot. Each question is asked two times, so that the second answer comes from the cache.
 #[tokio::test]
 async fn the_decisions_are_correct_with_the_redis_backend() {
-    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
-    let Some((_redis, url)) = support::docker::start_redis_or_skip("authz_agent_scope").await else {
-        return;
-    };
-    let idp = support::start_mock_idp().await;
-    let mut cfg = support::test_config(&idp);
-    cfg.authz.cache = AuthzCacheConfig {
-        backend: AuthzCacheBackend::Redis,
-        redis_url: Some(url.into()),
-    };
-    let (app, state) = app_with_config(db, &cfg).await;
-    let w = World::new(app, state, &idp).await;
+    let Some((_keep, _db, w)) = start_redis_world().await else { return };
     let (org_x, _) = w.org("redis-x").await;
     let (org_y, _) = w.org("redis-y").await;
     let (a_x, a_y) = (agent(&org_x, AGENT_A), agent(&org_y, AGENT_A));
@@ -480,4 +487,312 @@ async fn the_migration_down_deletes_only_the_grants_at_an_agent() {
 
     Migrator::up(&db, None).await.expect("m0027 up again");
     assert_eq!(count_grants(&db, "organization").await, before);
+}
+
+// --- The end of a membership ------------------------------------------------------------------
+
+impl World {
+    async fn attach(&self, principal_prn: &str, node_prn: &str) -> String {
+        let body = json!({"principal_prn": principal_prn, "node_prn": node_prn});
+        let (status, body) = send(&self.app, "POST", "/v1/memberships", Some(body), Some(&self.admin)).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        body["id"].as_str().unwrap().to_string()
+    }
+
+    async fn detach(&self, membership_id: &str) {
+        let (status, body) = send(&self.app, "DELETE", &format!("/v1/memberships/{membership_id}"), None, Some(&self.admin)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    }
+
+    async fn list(&self, token: &str, query: &str) -> (StatusCode, Value) {
+        send(&self.app, "GET", &format!("/v1/authz/role-grants?{query}"), None, Some(token)).await
+    }
+
+    /// The sorted ids of a listing that must succeed.
+    async fn listed_ids(&self, token: &str, query: &str) -> Vec<String> {
+        let (status, body) = self.list(token, query).await;
+        assert_eq!(status, StatusCode::OK, "{query}: {body}");
+        let mut ids: Vec<String> = body.as_array().unwrap().iter().map(|g| g["id"].as_str().unwrap().to_string()).collect();
+        ids.sort();
+        ids
+    }
+}
+
+fn sorted(ids: &[&String]) -> Vec<String> {
+    let mut ids: Vec<String> = ids.iter().map(|s| (*s).clone()).collect();
+    ids.sort();
+    ids
+}
+
+async fn start_redis_world() -> Option<(impl Sized, DatabaseConnection, World)> {
+    let (pg, db) = support::start_migrated_postgres().await?;
+    let (redis, url) = support::docker::start_redis_or_skip("authz_agent_scope").await?;
+    let idp = support::start_mock_idp().await;
+    let mut cfg = agent_config(&idp);
+    cfg.authz.cache = AuthzCacheConfig {
+        backend: AuthzCacheBackend::Redis,
+        redis_url: Some(url.into()),
+    };
+    let (app, state) = app_with_config(db.clone(), &cfg).await;
+    let world = World::new(app, state, &idp).await;
+    Some(((pg, redis, idp), db, world))
+}
+
+/// The removal of the organization membership removes the agent grants of this principal in this
+/// organization, and nothing else.
+async fn removal_of_a_member_removes_the_agent_grants(db: DatabaseConnection, w: World) {
+    let (org_x, team_x) = w.org("off-x").await;
+    let (org_y, _) = w.org("off-y").await;
+    let membership = w.attach(&w.alice_prn, &org_x).await;
+    let team_membership = w.attach(&w.alice_prn, &team_x).await;
+    w.attach(&w.alice_prn, &org_y).await;
+    let (a_x, b_x, a_y) = (agent(&org_x, AGENT_A), agent(&org_x, AGENT_B), agent(&org_y, AGENT_A));
+    let gone = [w.grant("agent_user", &a_x).await, w.grant("agent_user", &b_x).await];
+    let other_org = w.grant("agent_user", &a_y).await;
+    let node_grant = w.grant("org_member", &org_x).await;
+    // Another principal with a grant at the same agent keeps it.
+    let admin_prn = provision(&w.state, &w.admin).await;
+    let body = json!({"principal_prn": admin_prn, "role_key": "agent_user", "scope_prn": a_x});
+    let (status, body) = send(&w.app, "POST", "/v1/authz/role-grants", Some(body), Some(&w.admin)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let other_principal = body["id"].as_str().unwrap().to_string();
+
+    // The end of a team membership removes no agent grant.
+    w.detach(&team_membership).await;
+    for prn in [&a_x, &b_x, &a_y] {
+        // Two times: the second answer comes from the decision cache.
+        assert!(w.can_invoke(prn).await);
+        assert!(w.can_invoke(prn).await);
+    }
+
+    w.detach(&membership).await;
+    for prn in [&a_x, &b_x] {
+        assert!(!w.can_invoke(prn).await, "{prn}: the member is removed");
+        assert!(!w.can_invoke(prn).await, "{prn}: the member is removed");
+    }
+    assert!(w.can_invoke(&a_y).await, "the other organization");
+    let left = w.listed_ids(&w.admin, &format!("principal_prn={}", w.alice_prn)).await;
+    assert_eq!(left, sorted(&[&other_org, &node_grant]), "a grant at a tenancy node is not removed, as before");
+    assert_eq!(w.listed_ids(&w.admin, &format!("scope_prn={a_x}")).await, [other_principal]);
+
+    // One event and one audit entry for each grant, in the correlation of the detach.
+    let stmt = Statement::from_string(
+        DbBackend::Postgres,
+        "SELECT e.aggregate_prn, e.actor_prn, e.payload::text AS payload, e.correlation_id FROM event_outbox e WHERE e.event_type = 'iam.role.revoked'",
+    );
+    let events = db.query_all_raw(stmt).await.unwrap();
+    let mut ids: Vec<String> = Vec::new();
+    for row in &events {
+        assert_eq!(row.try_get::<String>("", "aggregate_prn").unwrap(), w.alice_prn);
+        assert_eq!(row.try_get::<String>("", "actor_prn").unwrap(), admin_prn);
+        let payload: Value = serde_json::from_str(&row.try_get::<String>("", "payload").unwrap()).unwrap();
+        assert_eq!(payload.as_object().unwrap().len(), 3, "the payload of a normal revoke: {payload}");
+        assert_eq!(payload["role_key"], "agent_user");
+        ids.push(payload["grant_id"].as_str().unwrap().to_string());
+    }
+    ids.sort();
+    assert_eq!(ids, sorted(&[&gone[0], &gone[1]]));
+
+    let stmt = Statement::from_string(
+        DbBackend::Postgres,
+        "SELECT a.resource_prn, a.detail::text AS detail, a.correlation_id FROM audit_log a WHERE a.action = 'RevokeRole' AND a.outcome = 'committed'",
+    );
+    let audits = db.query_all_raw(stmt).await.unwrap();
+    assert_eq!(audits.len(), 2);
+    let correlation: Uuid = events[0].try_get("", "correlation_id").unwrap();
+    for row in audits {
+        assert_eq!(row.try_get::<Uuid>("", "correlation_id").unwrap(), correlation);
+        let detail: Value = serde_json::from_str(&row.try_get::<String>("", "detail").unwrap()).unwrap();
+        assert_eq!(detail["cascade_of"], json!(membership));
+        assert!([&a_x, &b_x].contains(&&row.try_get::<String>("", "resource_prn").unwrap()));
+    }
+    let stmt = Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "SELECT count(*) AS n FROM event_outbox WHERE event_type = 'iam.membership.detached' AND correlation_id = $1",
+        [correlation.into()],
+    );
+    let n: i64 = db.query_one_raw(stmt).await.unwrap().unwrap().try_get("", "n").unwrap();
+    assert_eq!(n, 1, "the detach has the same correlation");
+}
+
+#[tokio::test]
+async fn a_removed_member_loses_the_grants_at_the_agents_of_the_organization() {
+    let Some((_keep, db, w)) = start_world().await else { return };
+    removal_of_a_member_removes_the_agent_grants(db, w).await;
+}
+
+#[tokio::test]
+async fn a_removed_member_loses_the_agent_grants_with_the_redis_backend() {
+    let Some((_keep, db, w)) = start_redis_world().await else { return };
+    removal_of_a_member_removes_the_agent_grants(db, w).await;
+}
+
+/// The detach and the removal of the grants are one transaction. When the removal fails, the
+/// membership stays.
+#[tokio::test]
+async fn a_failed_removal_of_the_agent_grants_keeps_the_membership() {
+    let Some((_keep, db, w)) = start_world().await else { return };
+    let (org_x, _) = w.org("atomic-x").await;
+    let membership = w.attach(&w.alice_prn, &org_x).await;
+    let a_x = agent(&org_x, AGENT_A);
+    w.grant("agent_user", &a_x).await;
+    db.execute_unprepared(
+        "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
+         CREATE TRIGGER refuse BEFORE DELETE ON role_grant FOR EACH ROW EXECUTE FUNCTION refuse();",
+    )
+    .await
+    .unwrap();
+    let (status, body) = send(&w.app, "DELETE", &format!("/v1/memberships/{membership}"), None, Some(&w.admin)).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    let (status, body) = send(&w.app, "GET", &format!("/v1/memberships?node={org_x}"), None, Some(&w.admin)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.to_string().contains(&membership), "the membership stays: {body}");
+    assert!(w.can_invoke(&a_x).await);
+}
+
+// --- The list of the agent grants of an organization ------------------------------------------
+
+/// An org admin finds and revokes a grant that they cannot find by its scope: the principal is no
+/// member, and the agent does not exist.
+#[tokio::test]
+async fn an_org_admin_lists_and_revokes_the_agent_grants_of_the_organization() {
+    let Some((_keep, _db, w)) = start_world().await else { return };
+    let (org_x, team_x) = w.org("find-x").await;
+    let (org_y, _) = w.org("find-y").await;
+    let bob = w.bob.clone();
+    let bob_prn = provision(&w.state, &bob).await;
+    seed_org_role(&w.state, &bob_prn, &org_x, "org_admin").await;
+
+    let nowhere = agent(&org_x, Uuid::from_u128(0xbad));
+    let lost = w.grant("agent_user", &nowhere).await;
+    let second = w.grant("agent_user", &agent(&org_x, AGENT_A)).await;
+    let other_org = w.grant("agent_user", &agent(&org_y, AGENT_A)).await;
+    let org_wide = w.grant("agent_user", &org_x).await;
+
+    let all = format!("agent_org_prn={org_x}");
+    assert_eq!(w.listed_ids(&bob, &all).await, sorted(&[&lost, &second]), "no grant at the organization, none of organization Y");
+    assert_eq!(w.listed_ids(&w.admin, &format!("agent_org_prn={org_y}")).await, [other_org]);
+    // The other filters narrow it.
+    assert_eq!(w.listed_ids(&bob, &format!("{all}&principal_prn={}", w.alice_prn)).await.len(), 2);
+    assert_eq!(w.listed_ids(&bob, &format!("{all}&principal_prn={bob_prn}")).await, Vec::<String>::new());
+    assert_eq!(w.listed_ids(&bob, &format!("{all}&role_key=org_admin")).await, Vec::<String>::new());
+    assert_eq!(w.listed_ids(&bob, &format!("{all}&principal_kind=service_account")).await, Vec::<String>::new());
+    assert_eq!(w.listed_ids(&bob, &format!("{all}&limit=1")).await.len(), 1);
+
+    // Authorized at the organization.
+    for (token, org) in [(&w.alice, &org_x), (&bob, &org_y)] {
+        let (status, body) = w.list(token, &format!("agent_org_prn={org}")).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    }
+    let missing = Prn::build("iam", "", None, "organization", Uuid::from_u128(0xdead)).unwrap().canonical();
+    let (status, body) = w.list(&bob, &format!("agent_org_prn={missing}")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    // Only an organization, and not together with a scope.
+    for bad in [&team_x, &nowhere, &paigasus_iam_core::authz::model::root_prn().canonical()] {
+        let (status, body) = w.list(&w.admin, &format!("agent_org_prn={bad}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
+    }
+    let (status, body) = w.list(&w.admin, &format!("{all}&scope_prn={org_x}")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["code"], "mutually-exclusive-fields", "{body}");
+
+    // The grant at the organization also permits the agent, so it goes first. Then only the grant at
+    // the agent permits it.
+    for (id, still_permitted) in [(&org_wide, true), (&lost, false)] {
+        let (status, body) = send(&w.app, "DELETE", &format!("/v1/authz/role-grants/{id}"), None, Some(&bob)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        assert_eq!(w.can_invoke(&nowhere).await, still_permitted);
+    }
+    assert_eq!(w.listed_ids(&bob, &all).await, [second]);
+}
+
+// --- The switch -------------------------------------------------------------------------------
+
+/// With the default settings IAM refuses a grant at one agent. The rest of the role works, and a
+/// grant that exists can be listed, used and revoked.
+#[tokio::test]
+async fn a_grant_at_one_agent_is_refused_while_the_setting_is_off() {
+    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
+    let idp = support::start_mock_idp().await;
+    let on = {
+        let (app, state) = app_with_config(db.clone(), &agent_config(&idp)).await;
+        World::new(app, state, &idp).await
+    };
+    let (org_x, _) = on.org("off-switch").await;
+    let a_x = agent(&org_x, AGENT_A);
+    let existing = on.grant("agent_user", &a_x).await;
+
+    let cfg = support::test_config(&idp);
+    let (app, state) = app_with_config(db.clone(), &cfg).await;
+    let w = World { app, state, ..on };
+    for scope in [&agent(&org_x, AGENT_B), &a_x] {
+        let (status, body) = w.grant_as(&w.admin, "agent_user", scope).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["error"]["code"], "agent-grants-disabled", "{body}");
+    }
+    assert_eq!(count_grants(&db, "agent").await, 1, "no row is stored");
+    // A caller with no right at the agent learns nothing about the setting.
+    let (status, body) = w.grant_as(&w.alice, "agent_user", &a_x).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    assert!(w.can_invoke(&a_x).await);
+    assert_eq!(w.listed_ids(&w.admin, &format!("agent_org_prn={org_x}")).await, std::slice::from_ref(&existing));
+    let (status, body) = send(&w.app, "DELETE", &format!("/v1/authz/role-grants/{existing}"), None, Some(&w.admin)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert!(!w.can_invoke(&a_x).await);
+    w.grant("agent_user", &org_x).await;
+    assert!(w.can_invoke(&a_x).await, "a grant at the organization does not need the setting");
+}
+
+// --- A row from a later version ---------------------------------------------------------------
+
+/// Inserts a grant of alice with a scope kind that this binary does not know.
+async fn insert_unknown_kind(db: &DatabaseConnection, w: &World, role_key: &str) {
+    db.execute_unprepared("ALTER TABLE role_grant DROP CONSTRAINT IF EXISTS ck_role_grant_scope_kind, DROP CONSTRAINT IF EXISTS ck_role_grant_scope")
+        .await
+        .unwrap();
+    let id = Uuid::from_u128(0x77);
+    let stmt = Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "INSERT INTO role_grant (id, principal_id, role_key, scope_kind, scope_node_prn, linked_policy_id, created_at)
+         VALUES ($1, $2, $3, 'galaxy', 'prn:pgs:later:::galaxy/x', $4, now())",
+        [id.into(), Prn::parse(&w.alice_prn).unwrap().resource_id().into(), role_key.into(), format!("grant:{id}").into()],
+    );
+    db.execute_raw(stmt).await.unwrap();
+}
+
+/// A grant with a scope kind of a later version does not stop the policy load. A revoke after it
+/// takes effect. The strict reads still fail, because they decide what a key can do.
+#[tokio::test]
+async fn a_grant_with_an_unknown_scope_kind_does_not_stop_the_policy_load() {
+    let Some((_keep, db, w)) = start_world().await else { return };
+    let (org_x, _) = w.org("later-x").await;
+    let admin_grant = w.grant("org_admin", &org_x).await;
+    assert!(w.decide("GrantRole", &org_x, json!({})).await.0);
+    insert_unknown_kind(&db, &w, "agent_user").await;
+
+    let (status, body) = send(&w.app, "DELETE", &format!("/v1/authz/role-grants/{admin_grant}"), None, Some(&w.admin)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert!(!w.decide("GrantRole", &org_x, json!({})).await.0, "the revoke takes effect");
+    assert_eq!(w.state.role_grant_store.list_all().await.unwrap().iter().filter(|g| g.principal.canonical() == w.alice_prn).count(), 0);
+    let alice = PrincipalId::from_prn(Prn::parse(&w.alice_prn).unwrap());
+    assert!(w.state.role_grant_store.list_by_principal(&alice).await.is_err(), "a key must not get a grant that nobody checked");
+}
+
+/// A skipped grant must not widen a right. So the load fails when the grant links a template that
+/// is not a `permit`. An operator can have such a template at an id that a later role takes.
+#[tokio::test]
+async fn a_grant_with_an_unknown_scope_kind_that_links_a_forbid_stops_the_policy_load() {
+    let Some((_keep, db, w)) = start_world().await else { return };
+    insert_unknown_kind(&db, &w, "agent_user").await;
+    assert!(w.state.role_grant_store.list_all().await.is_ok(), "sanity: the template of the role is a permit");
+    for source in ["forbid(principal == ?principal, action, resource in ?resource);", "this is not a policy"] {
+        let stmt = Statement::from_sql_and_values(DbBackend::Postgres, "UPDATE policy SET source = $1 WHERE policy_id = 'agent_user'", [source.into()]);
+        db.execute_raw(stmt).await.unwrap();
+        assert!(w.state.role_grant_store.list_all().await.is_err(), "{source}");
+    }
+    db.execute_unprepared("UPDATE role SET template_id = 'org_member' WHERE key = 'agent_user'; DELETE FROM policy WHERE policy_id = 'agent_user'")
+        .await
+        .unwrap();
+    assert!(w.state.role_grant_store.list_all().await.is_ok(), "a grant with no template gives nothing");
 }

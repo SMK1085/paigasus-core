@@ -435,6 +435,9 @@ pub const IAM_GRPC_TLS_HANDSHAKE_FAILURES_TOTAL: &str = "iam_grpc_tls_handshake_
 // IAM authz / audit
 pub const IAM_AUTHZ_DECISIONS_TOTAL: &str = "iam_authz_decisions_total";
 pub const IAM_AUTHZ_POLICY_SNAPSHOT_RELOADS_TOTAL: &str = "iam_authz_policy_snapshot_reloads_total";
+/// Role grants that a policy load left out, because this binary does not know their scope kind
+/// (SMA-1073). One per grant and load. A later version wrote them.
+pub const IAM_AUTHZ_ROLE_GRANTS_SKIPPED_TOTAL: &str = "iam_authz_role_grants_skipped_total";
 /// Rewinds of a Redis authz generation counter (`iam:authz:policy_gen`/`iam:authz:entity_gen`),
 /// by `counter`, `outcome` (`repaired`/`repair_failed`/`ceiling`) and `reason`
 /// (`missing`/`lower`). Non-zero means a counter was observed to have **rewound** — read back
@@ -1129,6 +1132,7 @@ pub const ALL: &[&str] = &[
     IAM_GRPC_TLS_HANDSHAKE_FAILURES_TOTAL,
     IAM_AUTHZ_DECISIONS_TOTAL,
     IAM_AUTHZ_POLICY_SNAPSHOT_RELOADS_TOTAL,
+    IAM_AUTHZ_ROLE_GRANTS_SKIPPED_TOTAL,
     IAM_AUTHZ_GENERATION_REWINDS_TOTAL,
     IAM_REDIS_BREAKER_STATE,
     IAM_GRPC_HEALTH_SERVING,
