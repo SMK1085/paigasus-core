@@ -53,8 +53,8 @@ test('R21: the org overview links to Members, which shows names and roles, and A
   // Step 1: the tabs and the stat cards.
   const tabs = page.getByRole('navigation', { name: 'Organization sections' });
   await expect(tabs.getByRole('link')).toHaveText(['Overview', 'Members', 'Teams', 'Settings']);
-  await expect(page.getByTestId('stat-members')).toContainText('1');
-  await expect(page.getByTestId('stat-teams')).toContainText('1');
+  await expect(page.getByTestId('stat-members')).toHaveText('Members 1');
+  await expect(page.getByTestId('stat-teams')).toHaveText('Teams 1');
 
   // Step 2: the Members page shows the name, the email and the role.
   await tabs.getByRole('link', { name: 'Members', exact: true }).click();

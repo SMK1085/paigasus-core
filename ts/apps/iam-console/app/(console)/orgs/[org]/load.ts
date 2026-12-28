@@ -45,13 +45,14 @@ export async function loadOrganizationAccess(deps: { readonly mayI: MayI }, node
 
 /**
  * The member count of a node, for its stat card. It reads the same rows as the Members page. When the role
- * grants cannot be read, a member with a role grant and no membership is missing, so the count is "N+".
+ * grants are not read (the read failed, or IAM does not offer the grant API now), a member with a role grant
+ * and no membership is missing, so the count is "N+".
  */
 export async function loadMemberStat(deps: MemberRowsDeps, nodePrn: string): Promise<Stat> {
   const loaded = await loadMemberRows(deps, nodePrn);
   if (!loaded.ok) return failedStat(loaded.error);
-  const { rows, truncated, rolesKnown, grantApi } = loaded.value;
-  return countStat(memberCountValue(rows.length, truncated || (grantApi && !rolesKnown)));
+  const { rows, truncated, rolesKnown } = loaded.value;
+  return countStat(memberCountValue(rows.length, truncated || !rolesKnown));
 }
 
 async function loadTeamStat(tenancy: Pick<IamClients['tenancy'], 'listTeams'>, orgPrn: string, childList: NodeAccess['childList']): Promise<Stat | null> {

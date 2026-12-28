@@ -191,7 +191,8 @@ describe('loadTeamOverview', () => {
 
     const stats = await loadTeamOverview(overviewDeps(), TEAM_NODE, access({ members: true, ...LISTED }));
 
-    expect(stats).toEqual({ members: { value: '1', note: null }, childList: { value: '3', note: null } });
+    // NO_CEDAR: the role grants are not read, so the member count is a lower bound.
+    expect(stats).toEqual({ members: { value: '1+', note: null }, childList: { value: '3', note: null } });
     expect(calls('tenancy.listProjects')).toHaveLength(1);
     expect(calls('tenancy.listProjects')[0]?.request).toMatchObject({ teamPrn: TEAM_A1, limit: PAGE_SIZE, offset: 0n });
     expect(calls('users.batchGetUsers')).toHaveLength(0);
@@ -505,7 +506,7 @@ describe('loadProjectOverview', () => {
 
     const stats = await loadProjectOverview(overviewDeps(), PROJECT_NODE, access({ members: true }));
 
-    expect(stats).toEqual({ members: { value: '1', note: null }, childList: null });
+    expect(stats).toEqual({ members: { value: '1+', note: null }, childList: null });
     expect(calls('tenancy.listProjects')).toHaveLength(0);
   });
 

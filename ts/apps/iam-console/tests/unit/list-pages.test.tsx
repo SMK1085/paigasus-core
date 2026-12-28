@@ -4,8 +4,9 @@
 // The list pages (SMA-1097): each one has a page header with the only `h1`, and its lists are in cards.
 // The page's own accessors are mocked at the lib/console boundary.
 import type { ReactElement } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { renderToReadableStream, renderToStaticMarkup } from 'react-dom/server';
 import { within } from '@testing-library/react';
+import { Code, ConnectError } from '@connectrpc/connect';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ServiceState } from '@paigasus/discovery/types';
 
@@ -49,13 +50,25 @@ const DEGRADED: ServiceState = { state: 'degraded', service: 'iam', reason: 'tim
 
 type PageFunction = (props: { searchParams: Promise<Record<string, string | string[] | undefined>> }) => Promise<ReactElement>;
 
-async function mount(page: PageFunction) {
+async function framed(page: PageFunction) {
   const element = await page({ searchParams: Promise.resolve({}) });
-  document.body.innerHTML = renderToStaticMarkup(
+  return (
     <Providers zone="iam" zones={{ iam: '/iam' }} session={null}>
       {element}
-    </Providers>,
+    </Providers>
   );
+}
+
+async function mount(page: PageFunction) {
+  document.body.innerHTML = renderToStaticMarkup(await framed(page));
+  return within(document.body);
+}
+
+/** SectionError is an async component, which renderToStaticMarkup cannot wait for. */
+async function mountStreamed(page: PageFunction) {
+  const stream = await renderToReadableStream(await framed(page));
+  await stream.allReady;
+  document.body.innerHTML = await new Response(stream).text();
   return within(document.body);
 }
 
@@ -124,6 +137,16 @@ describe('/orgs', () => {
     expect(screen.getAllByRole('button', { name: 'Add organization' })).toHaveLength(1);
     const header = document.body.querySelector<HTMLElement>('[data-slot="page-header-actions"]') as HTMLElement;
     expect(within(header).getByRole('button', { name: 'Add organization' })).toBeTruthy();
+  });
+
+  it('keeps one create button, in the card header, and no footer when the list fails', async () => {
+    mocks.listOrganizations.mockRejectedValue(new ConnectError('nope', Code.Unavailable));
+    const screen = await mountStreamed(OrganizationsPage);
+    const all = screen.getByRole('region', { name: 'All organizations' });
+    expect(within(all).queryByRole('table')).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Add organization' })).toHaveLength(1);
+    expect(within(all.querySelector<HTMLElement>('[data-slot="card-header"]') as HTMLElement).getByRole('button', { name: 'Add organization' })).toBeTruthy();
+    expect(footerOf(all)).toBeNull();
   });
 
   it('puts the pager in the card footer', async () => {

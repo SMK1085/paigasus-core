@@ -6,7 +6,7 @@
 import { Code } from '@connectrpc/connect';
 import type { ServiceState } from '@paigasus/discovery/types';
 import { disposeTransports } from '@paigasus/sdk/iam';
-import { NodeStatus } from '@paigasus/sdk/iam/types';
+import { NodeStatus, PrincipalKind } from '@paigasus/sdk/iam/types';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { loadOrganization, loadOrganizationAccess, loadOrganizationGeneral, loadOrganizationOverview, loadTeamList, type OrganizationNode } from '../../app/(console)/orgs/[org]/load';
 import type { NodeAccess } from '../../app/(console)/orgs/node-tabs';
@@ -28,6 +28,7 @@ afterAll(async () => {
 });
 
 const ORG_A = organizationPrn(IDS.orgA);
+const GRANT_ONLY_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e7';
 
 type StatusPair = { readonly status?: NodeStatus; readonly effectiveStatus?: NodeStatus };
 const ACTIVE: StatusPair = { status: NodeStatus.ACTIVE, effectiveStatus: NodeStatus.ACTIVE };
@@ -53,6 +54,7 @@ function world(teamCount: number, organizationStatus: StatusPair = ACTIVE, teamS
 
 const NO_CEDAR: ServiceState = { state: 'available', service: 'iam', descriptor: { service: 'iam', version: '1.0.0', capabilities: [] }, capabilities: [] };
 const CEDAR: ServiceState = { state: 'available', service: 'iam', descriptor: { service: 'iam', version: '1.0.0', capabilities: ['iam.authz.cedar'] }, capabilities: ['iam.authz.cedar'] };
+const DEGRADED: ServiceState = { state: 'degraded', service: 'iam', reason: 'timeout', descriptor: { service: 'iam', version: '1.0.0', capabilities: [] }, capabilities: [] };
 const NODE: OrganizationNode = { orgId: IDS.orgA, prn: ORG_A, name: 'Acme', slug: 'acme', lifecycle: { own: 'active', effective: 'active' } };
 
 const deps = () => ({ tenancy: clientsFor(iam).tenancy });
@@ -150,8 +152,32 @@ describe('loadOrganizationOverview', () => {
 
     const stats = await loadOrganizationOverview(overviewDeps(), NODE, access({ members: true }));
 
-    expect(stats.members).toEqual({ value: '1', note: null });
+    // Without the grant API the grants are not read, so the count is a lower bound.
+    expect(stats.members).toEqual({ value: '1+', note: null });
     expect(calls('users.batchGetUsers')).toHaveLength(0);
+  });
+
+  it('says "N+" when IAM discovery is degraded, and reads no role grants', async () => {
+    iam.setHandlers(world(2));
+    const calls = callsSince(iam);
+
+    const stats = await loadOrganizationOverview({ ...overviewDeps(), iam: DEGRADED }, NODE, access({ members: true }));
+
+    expect(stats.members).toEqual({ value: '1+', note: null });
+    expect(calls('authz.listRoleGrants')).toHaveLength(0);
+  });
+
+  it('gives the exact number when the role grants are read, and counts a principal with only a grant', async () => {
+    iam.setHandlers({
+      ...world(2),
+      'authz.listRoleGrants': (req) => ({
+        grants: req.principalKind === PrincipalKind.SERVICE_ACCOUNT ? [] : [{ id: 'grant-only', principalPrn: GRANT_ONLY_PRN, roleKey: 'org_admin', scopePrn: ORG_A }],
+      }),
+    });
+
+    const stats = await loadOrganizationOverview({ ...overviewDeps(), iam: CEDAR }, NODE, access({ members: true }));
+
+    expect(stats.members).toEqual({ value: '2', note: null });
   });
 
   it.each([

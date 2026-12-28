@@ -158,6 +158,11 @@ describe('the list', () => {
 
     const hrefs = [...walk(tree)].map((element) => (element.props as { href?: unknown }).href).filter((href) => typeof href === 'string');
     expect(hrefs).toEqual(['/iam/dead-letters?eventType=orders', '/iam/dead-letters?eventType=orders&cursor=c2']);
+    // The pager is the footer of the card, not a part of its body.
+    const [card] = all(frame, SectionCard);
+    const footer = (card?.props as { footer?: ReactElement }).footer;
+    expect(footer?.type).toBe('nav');
+    expect((footer?.props as { 'aria-label'?: string } | undefined)?.['aria-label']).toBe('Dead-letter pages');
   });
 
   it('has the page header, and the table in the "Parked events" card inside the frame, below the bulk form', async () => {
@@ -205,6 +210,7 @@ describe('the list', () => {
     const [frame] = all(tree, DeadLettersFrame);
     const [section] = all(frame, SectionError);
     expect((section?.props as { error: PaigasusError }).error.presentation).toBe('degraded');
+    expect(all(tree, SectionCard)).toHaveLength(0);
   });
 });
 
@@ -267,6 +273,7 @@ describe('the parked-time filter (SMA-661 § 4.2–§ 4.5)', () => {
     expect(all(tree, DeadLettersFrame)).toHaveLength(1);
     expect(all(tree, DeadLetterTable)).toHaveLength(0);
     expect(all(tree, SectionError)).toHaveLength(0);
+    expect(all(tree, SectionCard)).toHaveLength(0);
 
     const inputs = all(tree, Input).map((element) => element.props as { name: string; defaultValue: string });
     expect(inputs.find((input) => input.name === 'eventType')?.defaultValue).toBe('orders');
