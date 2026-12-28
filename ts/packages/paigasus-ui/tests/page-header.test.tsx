@@ -9,7 +9,7 @@ const SLOTS = ['page-header-badge', 'page-header-meta', 'page-header-actions'];
 describe('PageHeader', () => {
   it('shows the title as the one h1 in a header element', () => {
     render(<PageHeader title="Acme" data-testid="header" className="extra" />);
-    expect(screen.getByRole('heading', { level: 1, name: 'Acme' })).toHaveClass('text-2xl', 'leading-tight', 'font-semibold');
+    expect(screen.getByRole('heading', { level: 1, name: 'Acme' })).toHaveClass('text-2xl', 'leading-tight', 'font-semibold', 'break-words');
     expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
     const header = screen.getByTestId('header');
     expect(header.tagName).toBe('HEADER');
@@ -27,6 +27,7 @@ describe('PageHeader', () => {
   it.each([
     ['omitted', {}],
     ['false or null', { badge: false, meta: null, actions: false }],
+    ['an empty string or an empty array', { badge: '', meta: '', actions: [] }],
   ])('renders no empty wrapper when the slots are %s', (_case, slots) => {
     const { container } = render(<PageHeader title="Acme" {...slots} />);
     for (const slot of SLOTS) expect(container.querySelector(`[data-slot="${slot}"]`)).toBeNull();

@@ -39,7 +39,8 @@ link work. It does not hold state.
 - `current` is the `id` of the current item. That link has
   `aria-current="page"`.
 - The links do not prefetch.
-- With no items, `TabNav` renders nothing.
+- An item whose `href` matches no configured zone is left out. With no item
+  left, `TabNav` renders nothing.
 
 ## Entries of the selected organization (SMA-1094)
 

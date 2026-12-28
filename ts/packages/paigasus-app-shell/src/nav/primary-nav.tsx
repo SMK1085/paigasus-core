@@ -50,6 +50,15 @@ function sectionsOf(rows: readonly NavRow[]): Section[] {
   return sections;
 }
 
+/** The heading of a group. A note section gives no id, because no list points to its heading. */
+function GroupHeading({ id, label }: { readonly id?: string; readonly label: string }): ReactElement {
+  return (
+    <span id={id} className="px-2 text-xs font-medium text-muted-foreground">
+      {label}
+    </span>
+  );
+}
+
 /**
  * The primary navigation of the CURRENT console, as a left sidebar (SMA-783). The entry rules are
  * navRows()'s (./rows), with rule 2a on: an entry for another configured zone throws, because
@@ -80,11 +89,7 @@ export function PrimaryNav({ entries, orgId }: PrimaryNavProps): ReactElement | 
           const headingId = `${baseId}-group-${String(sectionIndex)}`;
           return (
             <div key={section.label ?? `untitled-${String(sectionIndex)}`} className="flex flex-col gap-1">
-              {section.label === undefined ? null : (
-                <span id={headingId} className="px-2 text-xs font-medium text-muted-foreground">
-                  {section.label}
-                </span>
-              )}
+              {section.label === undefined ? null : <GroupHeading id={headingId} label={section.label} />}
               <ul className="flex flex-col gap-0.5" aria-labelledby={section.label === undefined ? undefined : headingId}>
                 {section.rows.map((row) => {
                   const key = `${row.entry.zone}:${row.entry.href}`;
@@ -126,7 +131,7 @@ export function PrimaryNav({ entries, orgId }: PrimaryNavProps): ReactElement | 
         })}
         {noteOnly.map((group, noteIndex) => (
           <div key={group ?? `untitled-note-${String(noteIndex)}`} className="flex flex-col gap-1">
-            {group === undefined ? null : <span className="px-2 text-xs font-medium text-muted-foreground">{group}</span>}
+            {group === undefined ? null : <GroupHeading label={group} />}
             <p className="px-2 text-xs text-muted-foreground">{SELECT_ORG_NOTE}</p>
           </div>
         ))}

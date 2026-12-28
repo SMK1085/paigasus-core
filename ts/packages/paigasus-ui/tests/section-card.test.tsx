@@ -56,6 +56,7 @@ describe('SectionCard', () => {
   it.each([
     ['omitted', {}],
     ['false or null', { description: null, actions: false, footer: false }],
+    ['an empty string or an empty array', { description: '', actions: [], footer: '' }],
   ])('renders no empty wrapper when the slots are %s', (_case, slots) => {
     const { container } = render(
       <SectionCard title="Members" {...slots}>
@@ -79,14 +80,17 @@ describe('SectionCard', () => {
     expect(root).toHaveClass('extra', 'bg-card');
   });
 
-  it('lets a wide table scroll inside the card', () => {
+  it('can shrink, and leaves the horizontal scroll to the table', () => {
     render(
       <SectionCard title="Members">
         <SampleTable />
       </SectionCard>,
     );
     const table = within(screen.getByRole('region', { name: 'Members' })).getByRole('table');
-    expect(table.closest('[data-slot="card-content"]')).toHaveClass('min-w-0', 'overflow-x-auto');
+    const content = table.closest('[data-slot="card-content"]');
+    expect(content).toHaveClass('min-w-0');
+    expect(content).not.toHaveClass('overflow-x-auto');
+    expect(screen.getByRole('region', { name: 'Members' })).toHaveClass('min-w-0');
   });
 
   it('has no axe violations', async () => {

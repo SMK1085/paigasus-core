@@ -1,7 +1,7 @@
 # @paigasus/ui
 
 Shared, hand-written React component library for Paigasus's console and future zone apps: a
-design-token layer (`src/styles/tokens.css`), seven components built on the unified `radix-ui`
+design-token layer (`src/styles/tokens.css`), components built on the unified `radix-ui`
 package plus `cmdk`, and a jsdom test tier with `axe-core` assertions. Source-only exports — a
 consumer resolves `@paigasus/ui` and `@paigasus/ui/styles.css` straight through
 `moduleResolution: bundler`; there is no build step yet.
@@ -36,8 +36,8 @@ title on a narrow screen. An empty slot renders no element.
 
 `title` is necessary. The card is a region, and the title is its accessible name.
 `description`, `actions`, and `footer` are optional. Put buttons in `actions`.
-Put a pager in `footer`. The content scrolls sideways when it is too wide, for
-example a `Table`.
+Put a pager in `footer`. The card can shrink in a grid or flex parent. The card
+adds no scroll area: a wide `Table` scrolls sideways in its own wrapper.
 
 ### `StatCard` and `StatGrid`
 

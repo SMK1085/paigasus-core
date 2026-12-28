@@ -54,6 +54,25 @@ describe('TabNav (SMA-1094)', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
+  it('renders nothing when no item has a configured zone', () => {
+    const items: readonly TabNavItem[] = [
+      { id: 'a', label: 'A', href: '/nowhere/a' },
+      { id: 'b', label: 'B', href: '/elsewhere/b' },
+    ];
+    const { container } = render(inZone(<TabNav label="Sections" items={items} current="a" data-testid="tabs" />));
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it('keeps aria-current and the test id on a cross-zone tab, which is a plain link', () => {
+    const items: readonly TabNavItem[] = [{ id: 'roles', label: 'Roles', href: '/gateway/orgs/x/roles', 'data-testid': 'tab-roles' }];
+    render(inZone(<TabNav label="Sections" items={items} current="roles" />));
+    const link = screen.getByRole('link', { name: 'Roles' });
+    // The next/link double sets data-prefetch, so its absence shows a plain <a>.
+    expect(link).not.toHaveAttribute('data-prefetch');
+    expect(link).toHaveAttribute('aria-current', 'page');
+    expect(link).toHaveAttribute('data-testid', 'tab-roles');
+  });
+
   it('puts an item test id on its link and the component test id on the nav', () => {
     render(inZone(<TabNav label="Sections" items={ITEMS} current="members" data-testid="tabs" />));
     expect(screen.getByTestId('tab-members')).toBe(screen.getByRole('link', { name: 'Members' }));

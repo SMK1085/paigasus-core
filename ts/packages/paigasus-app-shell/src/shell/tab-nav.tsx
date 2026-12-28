@@ -2,6 +2,8 @@
 'use client';
 
 import type { ReactElement } from 'react';
+import { useZone } from '../zone/context';
+import { resolveZone } from '../zone/resolve';
 import { ZoneLink } from '../zone/zone-link';
 
 export type TabNavItem = {
@@ -23,13 +25,18 @@ export type TabNavProps = {
 
 /**
  * The tabs of a page. They are links, so the back button and a shared link work. The current tab has
- * aria-current="page". Links do not prefetch (SMA-636 § 4.1). Without items it renders nothing.
+ * aria-current="page". Links do not prefetch (SMA-636 § 4.1).
+ *
+ * An item whose href matches no configured zone is left out. Like the other list components, it checks
+ * resolveZone itself instead of relying on ZoneLink's null. With no item left it renders nothing.
  */
 export function TabNav({ label, items, current, 'data-testid': testId }: TabNavProps): ReactElement | null {
-  if (items.length === 0) return null;
+  const { zones } = useZone();
+  const linked = items.filter((item) => resolveZone(item.href, zones) !== null);
+  if (linked.length === 0) return null;
   return (
     <nav aria-label={label} className="border-input flex flex-wrap gap-4 border-b text-sm" data-testid={testId}>
-      {items.map((item) => (
+      {linked.map((item) => (
         <ZoneLink
           key={item.id}
           prefetch={false}
