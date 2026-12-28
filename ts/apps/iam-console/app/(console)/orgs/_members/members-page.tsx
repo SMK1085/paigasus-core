@@ -17,7 +17,7 @@ export type MembersPageProps = {
   readonly searchParams: Readonly<Record<string, string | string[] | undefined>>;
   readonly breadcrumbs: readonly { readonly label: string; readonly href?: string }[];
   readonly header: ReactElement;
-  readonly tabs?: ReactElement;
+  readonly tabs: ReactElement;
 };
 
 export async function MembersPage({ node, searchParams, breadcrumbs, header, tabs }: MembersPageProps): Promise<ReactElement> {

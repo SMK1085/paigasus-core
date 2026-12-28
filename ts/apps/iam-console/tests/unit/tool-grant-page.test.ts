@@ -66,9 +66,10 @@ function* walk(node: ReactNode): Generator<ReactElement> {
 }
 
 const HEADER = null as unknown as ReactElement;
+const TABS = null as unknown as ReactElement;
 
 function page(view: ToolGrantView): ReactElement {
-  return ToolsPage({ view, noun: 'team', breadcrumbs: [{ label: 'Tools' }], header: HEADER });
+  return ToolsPage({ view, noun: 'team', breadcrumbs: [{ label: 'Tools' }], header: HEADER, tabs: TABS });
 }
 const text = (tree: ReactNode): string =>
   [...walk(tree)].flatMap((element) => (typeof (element.props as { children?: unknown }).children === 'string' ? [(element.props as { children: string }).children] : [])).join('|');

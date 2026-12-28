@@ -5,10 +5,11 @@
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { PageError } from '../../../../../../../../_components/page-error';
-import { iamClients } from '../../../../../../../../../lib/console';
+import { discovery, iamClients, mayI, sessionToken } from '../../../../../../../../../lib/console';
 import { MembersPage } from '../../../../../../_members/members-page';
 import { NodeHeader } from '../../../../../../node-header';
-import { loadProject } from '../load';
+import { NodeTabs } from '../../../../../../node-tabs';
+import { loadProject, loadProjectAccess } from '../load';
 
 type Props = {
   params: Promise<{ org: string; team: string; project: string }>;
@@ -17,11 +18,13 @@ type Props = {
 
 export default async function ProjectMembersPage({ params, searchParams }: Props): Promise<ReactElement> {
   const [{ org, team, project }, query] = await Promise.all([params, searchParams]);
-  const clients = await iamClients();
+  const [clients, may] = await Promise.all([iamClients(), mayI()]);
   const loaded = await loadProject({ tenancy: clients.tenancy }, { org, team, project });
   if (loaded.kind === 'not-found') notFound();
   if (loaded.kind === 'error') return <PageError error={loaded.error} />;
   const node = loaded.node;
+  const iam = await discovery().getServiceState('iam', await sessionToken());
+  const access = await loadProjectAccess({ mayI: may, iam }, node);
   const teamPath = `/iam/orgs/${node.orgId}/teams/${node.teamId}`;
   const base = `${teamPath}/projects/${node.projectId}`;
   return (
@@ -36,6 +39,7 @@ export default async function ProjectMembersPage({ params, searchParams }: Props
         { label: 'Members' },
       ]}
       header={<NodeHeader name={node.name} slug={node.slug} lifecycle={node.lifecycle} />}
+      tabs={<NodeTabs level="project" base={base} access={access} current="members" />}
     />
   );
 }

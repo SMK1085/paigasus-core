@@ -7,7 +7,7 @@ import type { ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Code, ConnectError } from '@connectrpc/connect';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { organizationPrn } from '@paigasus/console-core';
+import { organizationPrn, teamPrn } from '@paigasus/console-core';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
 import type { NodeLevel } from '../../app/(console)/orgs/_members/roles';
 import type { NodeTabId } from '../../app/(console)/orgs/node-tabs';
@@ -61,6 +61,10 @@ const { default: TeamGeneralPage } = await import('../../app/(console)/orgs/[org
 const { default: TeamMembersPage } = await import('../../app/(console)/orgs/[org]/teams/[team]/members/page');
 const { default: TeamProjectsPage } = await import('../../app/(console)/orgs/[org]/teams/[team]/projects/page');
 const { default: TeamToolsPage } = await import('../../app/(console)/orgs/[org]/teams/[team]/tools/page');
+const { default: ProjectPage } = await import('../../app/(console)/orgs/[org]/teams/[team]/projects/[project]/page');
+const { default: ProjectGeneralPage } = await import('../../app/(console)/orgs/[org]/teams/[team]/projects/[project]/general/page');
+const { default: ProjectMembersPage } = await import('../../app/(console)/orgs/[org]/teams/[team]/projects/[project]/members/page');
+const { default: ProjectToolsPage } = await import('../../app/(console)/orgs/[org]/teams/[team]/projects/[project]/tools/page');
 const { NodeHeader } = await import('../../app/(console)/orgs/node-header');
 const { NodeTabs } = await import('../../app/(console)/orgs/node-tabs');
 const { MembersPage } = await import('../../app/(console)/orgs/_members/members-page');
@@ -89,6 +93,14 @@ const ORGANIZATION = { params: { org: ORG_ID }, level: 'organization', base: `/i
 
 const TEAM = { params: { org: ORG_ID, team: TEAM_ID }, level: 'team', base: `/iam/orgs/${ORG_ID}/teams/${TEAM_ID}`, node: 'getTeam' } as const;
 
+const PROJECT_ID = '0190a1c3-0000-7000-8000-0000000000c1';
+const PROJECT = {
+  params: { org: ORG_ID, team: TEAM_ID, project: PROJECT_ID },
+  level: 'project',
+  base: `/iam/orgs/${ORG_ID}/teams/${TEAM_ID}/projects/${PROJECT_ID}`,
+  node: 'getProject',
+} as const;
+
 const ROWS: Row[] = [
   { name: 'organization overview', page: OrganizationPage, current: 'overview', lists: [], ...ORGANIZATION },
   { name: 'organization settings', page: OrganizationGeneralPage, current: 'settings', lists: [], ...ORGANIZATION },
@@ -99,6 +111,10 @@ const ROWS: Row[] = [
   { name: 'team members', page: TeamMembersPage, current: 'members', lists: [], ...TEAM },
   { name: 'team projects', page: TeamProjectsPage, current: 'projects', lists: ['listProjects'], ...TEAM },
   { name: 'team tools', page: TeamToolsPage, current: 'tools', lists: [], ...TEAM },
+  { name: 'project overview', page: ProjectPage, current: 'overview', lists: [], ...PROJECT },
+  { name: 'project settings', page: ProjectGeneralPage, current: 'settings', lists: [], ...PROJECT },
+  { name: 'project members', page: ProjectMembersPage, current: 'members', lists: [], ...PROJECT },
+  { name: 'project tools', page: ProjectToolsPage, current: 'tools', lists: [], ...PROJECT },
 ];
 
 function visit(row: Row): Promise<ReactElement> {
@@ -111,6 +127,9 @@ beforeEach(() => {
   mocks.may.mockResolvedValue(true);
   mocks.getOrganization.mockImplementation((request: { prn: string }) => Promise.resolve({ organization: { prn: request.prn, slug: 'acme', name: 'Acme', ...active } }));
   mocks.getTeam.mockImplementation((request: { prn: string }) => Promise.resolve({ team: { prn: request.prn, orgPrn: organizationPrn(ORG_ID), slug: 'core', name: 'Core', ...active } }));
+  mocks.getProject.mockImplementation((request: { prn: string }) =>
+    Promise.resolve({ project: { prn: request.prn, teamPrn: teamPrn(ORG_ID, TEAM_ID), orgPrn: organizationPrn(ORG_ID), slug: 'models', name: 'Models', ...active } }),
+  );
   // The Tools page reads the grant; a denied read is a view, not a failure of the page.
   mocks.getToolGrant.mockRejectedValue(new ConnectError('denied', Code.PermissionDenied));
   mocks.listTeams.mockResolvedValue({ teams: [] });
