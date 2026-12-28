@@ -60,7 +60,7 @@ async function renderPage(query: Query = {}, org: string = ORG): Promise<string>
 }
 
 describe('the approvals page', () => {
-  it('shows the request to the owner, with one h1 and the approvals under h2', async () => {
+  it('shows the request to the owner, with one h1 and the approvals under h3', async () => {
     env.agents.setHandlers({ listPendingApprovals: () => ({ approvals: [pending()] }) });
     const html = await renderPage();
     expect(operatorMethods(env)).toEqual(['ListPendingApprovals']);
@@ -68,7 +68,7 @@ describe('the approvals page', () => {
     expect(html).toContain(SECRET.prompt);
     expect(html).toContain(SECRET.args);
     expect(html.match(/<h1[ >]/g)).toHaveLength(1);
-    expect(html).toMatch(/<h2 class="text-lg font-semibold">Approval request<\/h2>/);
+    expect(html).toMatch(/<h3 class="text-lg font-semibold">Approval request<\/h3>/);
     // The expiry has the same text on the server and in the browser: it is a server-made time.
     expect(html).toContain('<time dateTime="2100-01-01T00:00:00Z">2100-01-01 00:00 UTC</time>');
     expect(html).toContain('<dd data-testid="approval-expires">2100-01-01T00:00:00Z</dd>');

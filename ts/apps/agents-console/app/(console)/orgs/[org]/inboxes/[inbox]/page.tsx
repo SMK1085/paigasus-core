@@ -165,7 +165,7 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
             {content.section.value.length === 0 ? (
               <EmptyState title="No approval waits for a decision." />
             ) : (
-              <PendingApprovals orgId={orgId} items={content.section.value} headingLevel={3} linkInbox={false} reloadHref={pageToken === '' ? first : (nextHref(path, pageToken, keep) ?? first)} />
+              <PendingApprovals orgId={orgId} items={content.section.value} linkInbox={false} reloadHref={pageToken === '' ? first : (nextHref(path, pageToken, keep) ?? first)} />
             )}
             <Pager label="Approvals pages" previousHref={pageToken === '' ? null : first} previousLabel="First page" nextHref={nextHref(path, content.section.nextPageToken, keep)} prefetch={false} />
           </>
