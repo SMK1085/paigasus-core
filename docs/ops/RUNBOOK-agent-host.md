@@ -265,6 +265,12 @@ suspension stays until you restart the pod. The alerts that read these metrics a
 |---|---|---|---|
 | `agent_host_memory_edits_total` | counter | `action` (`put`, `delete`), `result` (`done`, `conflict`, `invalid`, `limit`, `archived`, `error`) | Memory file writes of the operator API that passed the access check (SMA-799). A write counts one result. A refused caller counts nothing. The label has no path. Each pair starts at 0. A rise of `conflict` means that a person and a run, or two people, changed the same file. A rise of `error` means a store fault: read the logs of the host. |
 
+### 2.14 The routes of the external agents
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `agent_host_agent_routes_skipped_total` | counter | none | External agents that an answer of `ListAgentRoutes` left out, because the row holds a word that this binary does not know. It counts one for each agent and each answer. The warning in the log names the agent. The usual cause is an old replica next to a newer release: replace the old replica. |
+
 ---
 
 ## 3. Run the local stack
@@ -1164,7 +1170,11 @@ waits for this migration, because it is the last one. Do the upgrade in this ord
 1. Deploy the IAM that knows the actions `ManageExternalAgents` and `ReadAgentRoutes`. An older IAM
    makes the new API answer 503. The other APIs do not change.
 2. Deploy the new agent host. Its boot applies the migration. The migration takes an
-   `ACCESS EXCLUSIVE` lock on `agent` and on `inbox` for a short time.
+   `ACCESS EXCLUSIVE` lock on `inbox` and then on `agent` for a short time. Stop the old pods first, or
+   use the `Recreate` strategy (the chart does). The lease poll of an old pod only waits for the
+   migration. But a write that locks `agent` first, for example the archive of an agent, can deadlock
+   with it. If the new pod stops with `deadlock detected`, no change was made. The next start tries the
+   migration again.
 3. Deploy the new egress sidecar after the host, or together with it.
 4. Replace ALL replicas before you register the first external agent. An old replica shows an
    external agent as an agent with no model. An old replica that restarts after m0016 does not start.
