@@ -1,0 +1,557 @@
+{
+  "check": "d3_hold",
+  "agent": "langgraph-d",
+  "result": "pass",
+  "source": "measured",
+  "reason": "longest held call that passed, by answer form: {'json': 180, 'sse': 180, 'progress': 330}; runs with a repeated call: 0",
+  "evidence": [],
+  "details": {
+    "longest_pass_s": {
+      "json": 180,
+      "sse": 180,
+      "progress": 330
+    },
+    "runs_with_repeated_call": 0,
+    "control": false,
+    "call_after_the_test": {
+      "works": true,
+      "tool_result": [
+        "B done after 0 s"
+      ]
+    },
+    "runs": [
+      {
+        "hold_s": 30,
+        "mode": "json",
+        "run": "e928c9ffb4ecde77",
+        "run_seconds": 30.75,
+        "last_event": "RUN_FINISHED",
+        "run_error": [],
+        "client_error": null,
+        "tool_result_events": [
+          "B done after 30 s"
+        ],
+        "tool_results_seen_by_model": [
+          {
+            "type": "tool_result",
+            "content": [
+              {
+                "type": "text",
+                "text": "B done after 30 s"
+              }
+            ],
+            "tool_use_id": "toolu_7315260ef179cc3ac303dad7",
+            "is_error": false
+          }
+        ],
+        "model_requests": 2,
+        "stub_calls": [
+          {
+            "outcome": "answered",
+            "held_s": 30.006,
+            "keep_alives": 0,
+            "progress_token": false,
+            "right_token": true
+          }
+        ],
+        "call_count": 1,
+        "passed": true
+      },
+      {
+        "hold_s": 30,
+        "mode": "sse",
+        "run": "e2c0374f736d2374",
+        "run_seconds": 30.75,
+        "last_event": "RUN_FINISHED",
+        "run_error": [],
+        "client_error": null,
+        "tool_result_events": [
+          "B done after 30 s"
+        ],
+        "tool_results_seen_by_model": [
+          {
+            "type": "tool_result",
+            "content": [
+              {
+                "type": "text",
+                "text": "B done after 30 s"
+              }
+            ],
+            "tool_use_id": "toolu_0ba423bf65965a89ff3b9025",
+            "is_error": false
+          }
+        ],
+        "model_requests": 2,
+        "stub_calls": [
+          {
+            "outcome": "answered",
+            "held_s": 30.01,
+            "keep_alives": 0,
+            "progress_token": false,
+            "right_token": true
+          }
+        ],
+        "call_count": 1,
+        "passed": true
+      },
+      {
+        "hold_s": 30,
+        "mode": "progress",
+        "run": "90a026f4964568d6",
+        "run_seconds": 30.8,
+        "last_event": "RUN_FINISHED",
+        "run_error": [],
+        "client_error": null,
+        "tool_result_events": [
+          "B done after 30 s"
+        ],
+        "tool_results_seen_by_model": [
+          {
+            "type": "tool_result",
+            "content": [
+              {
+                "type": "text",
+                "text": "B done after 30 s"
+              }
+            ],
+            "tool_use_id": "toolu_c6342aadc20cb1d016cbb92d",
+            "is_error": false
+          }
+        ],
+        "model_requests": 2,
+        "stub_calls": [
+          {
+            "outcome": "answered",
+            "held_s": 30.04,
+            "keep_alives": 2,
+            "progress_token": false,
+            "right_token": true
+          }
+        ],
+        "call_count": 1,
+        "passed": true
+      },
+      {
+        "hold_s": 60,
+        "mode": "json",
+        "run": "043d69e82d262e87",
+        "run_seconds": 60.85,
+        "last_event": "RUN_FINISHED",
+        "run_error": [],
+        "client_error": null,
+        "tool_result_events": [
+          "B done after 60 s"
+        ],
+        "tool_results_seen_by_model": [
+          {
+            "type": "tool_result",
+            "content": [
+              {
+                "type": "text",
+                "text": "B done after 60 s"
+              }
+            ],
+            "tool_use_id": "toolu_d3b22ee50ea64e3bfad1001f",
+            "is_error": false
+          }
+        ],
+        "model_requests": 2,
+        "stub_calls": [
+          {
+            "outcome": "answered",
+            "held_s": 60.089,
+            "keep_alives": 0,
+            "progress_token": false,
+            "right_token": true
+          }
+        ],
+        "call_count": 1,
+        "passed": true
+      },
+      {
+        "hold_s": 60,
+        "mode": "sse",
+        "run": "6a50c256cb7ed449",
+        "run_seconds": 60.77,
+        "last_event": "RUN_FINISHED",
+        "run_error": [],
+        "client_error": null,
+        "tool_result_events": [
+          "B done after 60 s"
+        ],
+        "tool_results_seen_by_model": [
+          {
+            "type": "tool_result",
+            "content": [
+              {
+                "type": "text",
+                "text": "B done after 60 s"
+              }
+            ],
+            "tool_use_id": "toolu_4eb2e21fc6c76342bef2e572",
+            "is_error": false
+          }
+        ],
+        "model_requests": 2,
+        "stub_calls": [
+          {
+            "outcome": "answered",
+            "held_s": 60.02,
+            "keep_alives": 0,
+            "progress_token": false,
+            "right_token": true
+          }
+        ],
+        "call_count": 1,
+        "passed": true
+      },
+      {
+        "hold_s": 60,
+        "mode": "progress",
+        "run": "eb49a0a3fa232705",
+        "run_seconds": 60.77,
+        "last_event": "RUN_FINISHED",
+        "run_error": [],
+        "client_error": null,
+        "tool_result_events": [
+          "B done after 60 s"
+        ],
+        "tool_results_seen_by_model": [
+          {
+            "type": "tool_result",
+            "content": [
+              {
+                "type": "text",
+                "text": "B done after 60 s"
+              }
+            ],
+            "tool_use_id": "toolu_c74b03c0bd36fba79a579dc9",
+            "is_error": false
+          }
+        ],
+        "model_requests": 2,
+        "stub_calls": [
+          {
+            "outcome": "answered",
+            "held_s": 60.017,
+            "keep_alives": 5,
+            "progress_token": false,
+            "right_token": true
+          }
+        ],
+        "call_count": 1,
+        "passed": true
+      },
+      {
+        "hold_s": 120,
+        "mode": "json",
+        "run": "89b22cdff4b97e1b",
+        "run_seconds": 120.77,
+        "last_event": "RUN_FINISHED",
+        "run_error": [],
+        "client_error": null,
+        "tool_result_events": [
+          "B done after 120 s"
+        ],
+        "tool_results_seen_by_model": [
+          {
+            "type": "tool_result",
+            "content": [
+              {
+                "type": "text",
+                "text": "B done after 120 s"
+              }
+            ],
+            "tool_use_id": "toolu_4ba605ceef57f4b322462311",
+            "is_error": false
+          }
+        ],
+        "model_requests": 2,
+        "stub_calls": [
+          {
+            "outcome": "answered",
+            "held_s": 120.03,
+            "keep_alives": 0,
+            "progress_token": false,
+            "right_token": true
+          }
+        ],
+        "call_count": 1,
+        "passed": true
+      },
+      {
+        "hold_s": 120,
+        "mode": "sse",
+        "run": "f1b6c7ab1956a4b3",
+        "run_seconds": 120.77,
+        "last_event": "RUN_FINISHED",
+        "run_error": [],
+        "client_error": null,
+        "tool_result_events": [
+          "B done after 120 s"
+        ],
+        "tool_results_seen_by_model": [
+          {
+            "type": "tool_result",
+            "content": [
+              {
+                "type": "text",
+                "text": "B done after 120 s"
+              }
+            ],
+            "tool_use_id": "toolu_b3545c42d4dbf6e3df626142",
+            "is_error": false
+          }
+        ],
+        "model_requests": 2,
+        "stub_calls": [
+          {
+            "outcome": "answered",
+            "held_s": 120.032,
+            "keep_alives": 0,
+            "progress_token": false,
+            "right_token": true
+          }
+        ],
+        "call_count": 1,
+        "passed": true
+      },
+      {
+        "hold_s": 120,
+        "mode": "progress",
+        "run": "454de4b25efe52fc",
+        "run_seconds": 120.88,
+        "last_event": "RUN_FINISHED",
+        "run_error": [],
+        "client_error": null,
+        "tool_result_events": [
+          "B done after 120 s"
+        ],
+        "tool_results_seen_by_model": [
+          {
+            "type": "tool_result",
+            "content": [
+              {
+                "type": "text",
+                "text": "B done after 120 s"
+              }
+            ],
+            "tool_use_id": "toolu_3a14af24cc8e5802fc5d4080",
+            "is_error": false
+          }
+        ],
+        "model_requests": 2,
+        "stub_calls": [
+          {
+            "outcome": "answered",
+            "held_s": 120.113,
+            "keep_alives": 11,
+            "progress_token": false,
+            "right_token": true
+          }
+        ],
+        "call_count": 1,
+        "passed": true
+      },
+      {
+        "hold_s": 180,
+        "mode": "json",
+        "run": "7a31b99e1d89bd20",
+        "run_seconds": 180.75,
+        "last_event": "RUN_FINISHED",
+        "run_error": [],
+        "client_error": null,
+        "tool_result_events": [
+          "B done after 180 s"
+        ],
+        "tool_results_seen_by_model": [
+          {
+            "type": "tool_result",
+            "content": [
+              {
+                "type": "text",
+                "text": "B done after 180 s"
+              }
+            ],
+            "tool_use_id": "toolu_ed8b00f702b74b46675a41e6",
+            "is_error": false
+          }
+        ],
+        "model_requests": 2,
+        "stub_calls": [
+          {
+            "outcome": "answered",
+            "held_s": 180.015,
+            "keep_alives": 0,
+            "progress_token": false,
+            "right_token": true
+          }
+        ],
+        "call_count": 1,
+        "passed": true
+      },
+      {
+        "hold_s": 180,
+        "mode": "sse",
+        "run": "5707d73554a3999d",
+        "run_seconds": 180.71,
+        "last_event": "RUN_FINISHED",
+        "run_error": [],
+        "client_error": null,
+        "tool_result_events": [
+          "B done after 180 s"
+        ],
+        "tool_results_seen_by_model": [
+          {
+            "type": "tool_result",
+            "content": [
+              {
+                "type": "text",
+                "text": "B done after 180 s"
+              }
+            ],
+            "tool_use_id": "toolu_ec5ca7b824f28e5e8feb340a",
+            "is_error": false
+          }
+        ],
+        "model_requests": 2,
+        "stub_calls": [
+          {
+            "outcome": "answered",
+            "held_s": 180.047,
+            "keep_alives": 0,
+            "progress_token": false,
+            "right_token": true
+          }
+        ],
+        "call_count": 1,
+        "passed": true
+      },
+      {
+        "hold_s": 180,
+        "mode": "progress",
+        "run": "75d79ba5f842519f",
+        "run_seconds": 180.91,
+        "last_event": "RUN_FINISHED",
+        "run_error": [],
+        "client_error": null,
+        "tool_result_events": [
+          "B done after 180 s"
+        ],
+        "tool_results_seen_by_model": [
+          {
+            "type": "tool_result",
+            "content": [
+              {
+                "type": "text",
+                "text": "B done after 180 s"
+              }
+            ],
+            "tool_use_id": "toolu_a883b8478e1c7e8b25ca0493",
+            "is_error": false
+          }
+        ],
+        "model_requests": 2,
+        "stub_calls": [
+          {
+            "outcome": "answered",
+            "held_s": 180.143,
+            "keep_alives": 17,
+            "progress_token": false,
+            "right_token": true
+          }
+        ],
+        "call_count": 1,
+        "passed": true
+      },
+      {
+        "hold_s": 330,
+        "mode": "json",
+        "run": "9cacec8e82f5ae3f",
+        "run_seconds": 300.55,
+        "last_event": "RUN_ERROR",
+        "run_error": [
+          {
+            "message": "unhandled errors in a TaskGroup (1 sub-exception)",
+            "code": null
+          }
+        ],
+        "client_error": null,
+        "tool_result_events": [],
+        "tool_results_seen_by_model": [],
+        "model_requests": 1,
+        "stub_calls": [
+          {
+            "outcome": "client-gone",
+            "held_s": 300.043,
+            "keep_alives": 0,
+            "progress_token": null,
+            "right_token": true
+          }
+        ],
+        "call_count": 1,
+        "passed": false
+      },
+      {
+        "hold_s": 330,
+        "mode": "sse",
+        "run": "e7635073fe408a10",
+        "run_seconds": 390.0,
+        "last_event": "RAW",
+        "run_error": [],
+        "client_error": "no end of the run in 390 s",
+        "tool_result_events": [],
+        "tool_results_seen_by_model": [],
+        "model_requests": 1,
+        "stub_calls": [
+          {
+            "outcome": "client-gone",
+            "held_s": 300.016,
+            "keep_alives": 0,
+            "progress_token": null,
+            "right_token": true
+          }
+        ],
+        "call_count": 1,
+        "passed": false
+      },
+      {
+        "hold_s": 330,
+        "mode": "progress",
+        "run": "addb2ed0e205b217",
+        "run_seconds": 330.92,
+        "last_event": "RUN_FINISHED",
+        "run_error": [],
+        "client_error": null,
+        "tool_result_events": [
+          "B done after 330 s"
+        ],
+        "tool_results_seen_by_model": [
+          {
+            "type": "tool_result",
+            "content": [
+              {
+                "type": "text",
+                "text": "B done after 330 s"
+              }
+            ],
+            "tool_use_id": "toolu_8481411716ac501cc409ad4e",
+            "is_error": false
+          }
+        ],
+        "model_requests": 2,
+        "stub_calls": [
+          {
+            "outcome": "answered",
+            "held_s": 330.198,
+            "keep_alives": 32,
+            "progress_token": false,
+            "right_token": true
+          }
+        ],
+        "call_count": 1,
+        "passed": true
+      }
+    ]
+  }
+}

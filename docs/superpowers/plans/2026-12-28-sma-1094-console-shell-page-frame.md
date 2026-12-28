@@ -73,12 +73,14 @@ Testing Library and axe, Moon.
 - Produces, in `org-entries.ts` (internal, not exported from `index.ts`):
   ```ts
   export const SELECT_ORG_NOTE = 'Select an organization.';
-  export type OrgNav = {
-    readonly entries: readonly NavEntry[];
-    /** The `group` of each removed organization entry, once each, in first-seen order. */
+  export type OrgNav = { readonly entries: readonly NavEntry[]; readonly selected: boolean };
+  export function withOrganization(entries: readonly NavEntry[], orgId: string | null | undefined): OrgNav;
+  export type OrgNavRows = {
+    readonly rows: readonly NavRow[];
+    /** The `group` of each organization row that was dropped, once each, in first-seen order. */
     readonly noteGroups: readonly (string | undefined)[];
   };
-  export function withOrganization(entries: readonly NavEntry[], orgId: string | null | undefined): OrgNav;
+  export function orgNavRows(caller: string, entries: readonly NavEntry[], orgId: string | null | undefined, zones: ZoneMap, session: SessionView, onlyZone?: string): OrgNavRows;
   ```
 - Produces: `PrimaryNavProps.orgId?: string | null`, `AppShellProps.orgId?: string | null`.
 
@@ -87,21 +89,32 @@ Rules for `withOrganization`:
 - `orgId` counts as present only if it matches
   `/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i`. It is used as written, with no
   change of case.
-- Present: the entry keeps all fields and gets `href: \`${href}/${orgId}${orgSuffix}\``.
-- Not present: the entry is removed and its `group` goes into `noteGroups`.
+- Present: the entry keeps all fields and gets `href: \`${href}/${orgId}${orgSuffix}\``, and
+  `selected` is true.
+- Not present: the entry stays. Its path gets the placeholder id
+  `00000000-0000-0000-0000-000000000000` in the place of `orgId`, and `selected` is false. The
+  placeholder path is never rendered. It lets `navRows` apply each of its rules to the entry.
 - An `orgSuffix` that is not `""` and does not start with `/` throws `ZoneLinkError`. The message
   does not contain the href.
 
+Rules for `orgNavRows`:
+- It calls `withOrganization(entries, orgId)` and gives the completed entries to `navRows`. Thus the
+  state, `requires` and zone rules apply to an organization entry also with no organization.
+- `selected` true: it returns all rows, and `noteGroups` is empty.
+- `selected` false: it drops each row (link or degraded) of an entry with `orgSuffix`, and records
+  the `group` of that row in `noteGroups`. An entry that `navRows` hides gives no row and thus no
+  note.
+
 Rules for `PrimaryNav`:
-- It calls `withOrganization(entries, orgId)` and gives the result to `navRows`.
+- It calls `orgNavRows('PrimaryNav', entries, orgId, zones, session, currentZone)`.
 - It returns null only when there are no rows and `noteGroups` is empty.
 - For each group in `noteGroups` that has no row section, it renders a section with the same heading
   markup as a row section and `<p className="px-2 text-xs text-muted-foreground">` with
   `SELECT_ORG_NOTE`. A note section comes after the row sections.
 - A link row whose entry has `orgSuffix` gets `prefetch={false}`. Other rows do not get the prop.
 
-Rule for `AppShell`: `hasNav` is true when `navRows(...)` over `withOrganization(nav, orgId).entries`
-has a row, or `noteGroups` is not empty. It passes `orgId` to `PrimaryNav`.
+Rule for `AppShell`: it calls `orgNavRows` with the same arguments as `PrimaryNav`. `hasNav` is true
+when there is a row, or `noteGroups` is not empty. It passes `orgId` to `PrimaryNav`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -116,18 +129,34 @@ const ORG_HOME: NavEntry = { zone: 'gateway', href: '/gateway/orgs', orgSuffix: 
 it('completes the path of an organization entry', () => {
   const nav = withOrganization([HOME, ORG_HOME, MODELS], ORG);
   expect(nav.entries.map((e) => e.href)).toEqual(['/gateway/overview', `/gateway/orgs/${ORG}`, `/gateway/orgs/${ORG}/models`]);
-  expect(nav.noteGroups).toEqual([]);
+  expect(nav.selected).toBe(true);
 });
 it('keeps the id as written', () => {
   expect(withOrganization([MODELS], ORG.toUpperCase()).entries[0]?.href).toBe(`/gateway/orgs/${ORG.toUpperCase()}/models`);
 });
-it.each([null, undefined, '', 'not-a-uuid', '../x', `${ORG}/x`])('removes organization entries for %j', (orgId) => {
+it.each([null, undefined, '', 'not-a-uuid', '../x', `${ORG}/x`])('selects no organization for %j', (orgId) => {
   const nav = withOrganization([HOME, ORG_HOME, MODELS], orgId);
-  expect(nav.entries).toEqual([HOME]);
-  expect(nav.noteGroups).toEqual(['Organization']);
+  expect(nav.selected).toBe(false);
+  expect(nav.entries).toHaveLength(3);
+  if (typeof orgId === 'string' && orgId !== '') {
+    for (const entry of nav.entries) expect(entry.href).not.toContain(orgId);
+  }
 });
 it('throws for a suffix without a leading slash', () => {
   expect(() => withOrganization([{ ...MODELS, orgSuffix: 'models' }], ORG)).toThrow(ZoneLinkError);
+});
+
+const run = (entries: readonly NavEntry[], orgId: string | null = null) => orgNavRows('test', entries, orgId, ZONES, SESSION, 'gateway');
+it('drops the organization rows and records their group once with no organization', () => {
+  const nav = run([HOME, ORG_HOME, MODELS]);
+  expect(nav.rows.map((row) => row.entry)).toEqual([HOME]);
+  expect(nav.noteGroups).toEqual(['Organization']);
+});
+it('records no group when every organization entry is absent', () => {
+  expect(run([{ ...ORG_HOME, state: { state: 'absent' } }]).noteGroups).toEqual([]);
+});
+it('records no group for an entry that `requires` a grant the session lacks', () => {
+  expect(run([{ ...MODELS, requires: { scopePrn: 'prn:paigasus:iam::org/o1', roleKey: 'org.admin' } }]).noteGroups).toEqual([]);
 });
 ```
 
@@ -178,7 +207,7 @@ Add to `tests/shell/app-shell.test.tsx`: with `nav={[ORG_TEAMS]}` and no `orgId`
 Run: `cd ts && pnpm vitest run packages/paigasus-app-shell/tests/nav packages/paigasus-app-shell/tests/shell/app-shell.test.tsx`
 Expected: FAIL (`withOrganization` not found, `orgId` not a prop).
 
-- [ ] **Step 3: Implement** `withOrganization`, the `NavEntry` field, and the `PrimaryNav` and
+- [ ] **Step 3: Implement** `withOrganization`, `orgNavRows`, the `NavEntry` field, and the `PrimaryNav` and
   `AppShell` changes, by the rules above.
 
 - [ ] **Step 4: Run the same command. Expected: PASS.** Then run the whole package:
