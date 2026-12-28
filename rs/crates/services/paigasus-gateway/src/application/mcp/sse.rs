@@ -22,7 +22,12 @@
 //! the answer of the [`PendingCall`] for the [`Failure`] (the result decision gives the notice for
 //! an oversized event, and for a malformed message in enforce mode), else a JSON-RPC error with the
 //! reason `mcp-upstream-unavailable`. A stream slot
-//! ([`StreamGuard`]) in the context is held until the relay ends or the client goes away.
+//! ([`StreamGuard`]) in the context is held until the client body reaches its last event or the
+//! client goes away.
+//!
+//! These limits hold for the upstream also when the client does not read (SMA-1104). While the client
+//! takes no event, the relay does not read the upstream, so only `sse_max_stream_secs` runs. One
+//! event that passed the checks before the limit can still wait for the client.
 //!
 //! On a 2026-07-28 stream (`RelayCtx.era`, SMA-934 § 5.6, § 5.11, § 5.14) the relay parses with the
 //! modern key set and uses the modern server table: only `notifications/progress` reaches the
@@ -35,7 +40,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures::future::BoxFuture;
-use futures::{Stream, StreamExt};
+use futures::{Stream, StreamExt, stream};
 use paigasus_gateway_core::mcp::{Class, Direction, Era, JsonRpcError, Kind, Message, Route, classify_in, error_response, parse_message, parse_modern_message, ping_result};
 use paigasus_gateway_core::sse::{SseItem, SseSplitter, frame};
 use paigasus_net_guard::redact_url;
@@ -43,6 +48,7 @@ use reqwest::header::HeaderValue;
 use reqwest::{Method, Url};
 use secrecy::SecretString;
 use serde_json::Value;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 use uuid::Uuid;
 
@@ -152,8 +158,8 @@ pub(crate) struct RelayCtx {
     pub max_event_bytes: usize,
     /// The era of the request: it selects the parse and the server table (SMA-934 § 5.6, § 5.11).
     pub era: Era,
-    /// The open-stream slot of the stream. Never read: it is held, and dropped when the relay ends.
-    pub _guard: Option<StreamGuard>,
+    /// The open-stream slot of the stream. [`relay_stream`] moves it into the client body.
+    pub guard: Option<StreamGuard>,
 }
 
 /// One result of the reader.
@@ -330,20 +336,65 @@ async fn answer_server(ctx: &RelayCtx, answer: &Value, deadline: Instant) {
 /// The client body of an SSE answer. With a `call` (a `POST`), the stream ends after the response
 /// of the call, or with a `mcp-upstream-unavailable` error when the upstream ends first. Without a
 /// call (a `GET`), every response is dropped and the stream ends with the upstream.
-pub(crate) fn relay_stream<S>(upstream: S, call: Option<PendingCall>, ctx: RelayCtx) -> impl Stream<Item = Bytes> + Send + 'static
+///
+/// The relay runs in a task of its own (SMA-1104), because the server polls the body only while the
+/// client reads: a limit in the body does not hold for a client that does not read. The task ends
+/// with the upstream, at a limit, after the answer to the call, or when the body is dropped.
+pub(crate) fn relay_stream<S>(upstream: S, call: Option<PendingCall>, mut ctx: RelayCtx) -> impl Stream<Item = Bytes> + Send + 'static
 where
     S: Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static,
 {
+    // The body holds the slot, not the task. So a dropped body frees it at once, and a client that
+    // does not read keeps it, because its last events still use memory.
+    let guard = ctx.guard.take();
+    let lost = call.as_ref().map(|c| error_frame(&c.id));
     let relay = Relay::new(upstream, ctx, true);
-    futures::stream::unfold(Some((relay, call)), |state| async move {
-        let (mut relay, call) = state?;
-        let era = relay.ctx.era;
+    let (events, mut body) = mpsc::channel(1);
+    // The last event goes around the channel, so the task never waits for the client after the end.
+    let (last_tx, last) = oneshot::channel();
+    tokio::spawn(async move {
+        let last = tokio::select! {
+            last = run(relay, call, &events) => last,
+            () = events.closed() => return,
+        };
+        let _ = last_tx.send(last);
+    });
+    let last = async move {
+        // The body is still here, so an error means that the task panicked.
+        let last = last.await.unwrap_or(lost);
+        drop(guard);
+        last
+    };
+    stream::poll_fn(move |cx| body.poll_recv(cx)).chain(stream::once(last).flat_map(stream::iter))
+}
+
+/// Relay until the end of the stream. The result is the last event for the client: the answer to `call`.
+async fn run<S>(mut relay: Relay<S>, call: Option<PendingCall>, events: &mpsc::Sender<Bytes>) -> Option<Bytes>
+where
+    S: Stream<Item = Result<Bytes, reqwest::Error>> + Send,
+{
+    let era = relay.ctx.era;
+    loop {
+        // The place comes before the read. So the relay reads and counts at most one event ahead of
+        // the client. With no place at the deadline, `step` finds the stream time over and ends.
+        let place = match tokio::time::timeout_at(relay.deadline, events.reserve()).await {
+            Ok(Ok(place)) => Some(place),
+            // The client went away.
+            Ok(Err(_)) => return None,
+            Err(_) => None,
+        };
         match relay.step(call.as_ref().map(|c| &c.id)).await {
-            Step::Client(bytes) => Some((bytes, Some((relay, call)))),
+            Step::Client(bytes) => {
+                if let Some(place) = place {
+                    place.send(bytes);
+                }
+            }
             Step::Response(message, raw) => {
+                // The decision can wait past the deadline. The upstream is not needed for it.
+                drop(relay);
                 // `step` returns a response only for a call.
                 let call = call?;
-                let bytes = match (call.decide)(&message).await {
+                return Some(match (call.decide)(&message).await {
                     ResultDecision::Pass => {
                         count(era, Direction::ToClient, Class::Response.as_str(), "forwarded");
                         frame(None, &raw)
@@ -356,13 +407,9 @@ where
                         count(era, Direction::ToClient, Class::Response.as_str(), "dropped");
                         frame(None, value.to_string().as_bytes())
                     }
-                };
-                // The call is answered: the relay (with the upstream and the slot) ends here.
-                drop(relay);
-                Some((bytes, None))
+                });
             }
             Step::End(failure) => {
-                drop(relay);
                 let call = call?;
                 // Only a decided `tools/call` has a failure answer of its own (`with_failure`).
                 let decided = call.fail.is_some();
@@ -370,10 +417,15 @@ where
                 if decided && is_upstream_unavailable(&answer) {
                     count(era, Direction::ToClient, Class::ToolsCall.as_str(), UPSTREAM_UNAVAILABLE);
                 }
-                Some((frame(None, answer.to_string().as_bytes()), None))
+                return Some(frame(None, answer.to_string().as_bytes()));
             }
         }
-    })
+    }
+}
+
+/// The `mcp-upstream-unavailable` error for the call `id`, as an event.
+fn error_frame(id: &Value) -> Bytes {
+    frame(None, error_response(id, &JsonRpcError::UPSTREAM_UNAVAILABLE).to_string().as_bytes())
 }
 
 /// The response to `id` from an SSE answer, for an answer that the gateway re-serialises as JSON
@@ -399,7 +451,8 @@ where
 mod tests {
     use super::*;
     use crate::config::McpConfig;
-    use futures::stream;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::Poll;
 
     fn ctx(max_event_bytes: usize) -> RelayCtx {
         let clients = McpClients::build(&McpConfig::default(), Vec::new(), Arc::new(paigasus_net_guard::SystemLookup)).expect("clients");
@@ -415,7 +468,7 @@ mod tests {
             max_stream: Duration::from_secs(60),
             max_event_bytes,
             era: Era::Legacy,
-            _guard: None,
+            guard: None,
         }
     }
 
@@ -462,7 +515,7 @@ mod tests {
         let mut out = Box::pin(relay_stream(stream::iter([Ok(Bytes::from(text))]), Some(PendingCall::pass(Value::from(7))), short));
         assert_eq!(out.next().await, Some(frame(None, PROGRESS.as_bytes())));
         tokio::time::advance(Duration::from_millis(150)).await;
-        let unavailable = frame(None, error_response(&Value::from(7), &JsonRpcError::UPSTREAM_UNAVAILABLE).to_string().as_bytes());
+        let unavailable = error_frame(&Value::from(7));
         assert_eq!(out.next().await, Some(unavailable), "no event after the bound");
         assert_eq!(out.next().await, None);
     }
@@ -497,7 +550,7 @@ mod tests {
         let upstream = body("event: other\ndata: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}}\n\n");
         let got: Vec<Bytes> = relay_stream(upstream, Some(PendingCall::pass(Value::from(7))), ctx(4096)).collect().await;
         assert_eq!(got.len(), 1);
-        assert_eq!(got, vec![frame(None, error_response(&Value::from(7), &JsonRpcError::UPSTREAM_UNAVAILABLE).to_string().as_bytes())]);
+        assert_eq!(got, vec![error_frame(&Value::from(7))]);
     }
 
     #[tokio::test]
@@ -513,5 +566,74 @@ mod tests {
         let got = first_response(stream::iter([Ok(Bytes::from(text))]), Value::from(7), ctx(4096)).await;
         assert_eq!(got.as_deref(), Some(RESULT.as_bytes()));
         assert_eq!(first_response(body(""), Value::from(7), ctx(4096)).await, None);
+    }
+
+    /// An upstream that never ends. `polls` counts its reads, and `open` is alone when it was dropped.
+    fn upstream(item: Option<String>, polls: &Arc<AtomicUsize>, open: &Arc<()>) -> impl Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static {
+        let (polls, open) = (Arc::clone(polls), Arc::clone(open));
+        stream::poll_fn(move |_| {
+            let _open = &open;
+            polls.fetch_add(1, Ordering::SeqCst);
+            match &item {
+                Some(text) => Poll::Ready(Some(Ok(Bytes::from(text.clone())))),
+                None => Poll::Pending,
+            }
+        })
+    }
+
+    /// SMA-1104: nobody polls the client body, as for a client that does not read. The stream time
+    /// ends the upstream, the memory has a limit, and the client that reads again gets the error.
+    #[tokio::test(start_paused = true)]
+    async fn the_stream_time_ends_the_upstream_of_a_body_that_nobody_polls() {
+        let (polls, open) = (Arc::new(AtomicUsize::new(0)), Arc::new(()));
+        let relay = relay_stream(upstream(Some(format!("data: {PROGRESS}\n\n")), &polls, &open), Some(PendingCall::pass(Value::from(7))), ctx(4096));
+        tokio::time::sleep(Duration::from_secs(59)).await;
+        assert_eq!(Arc::strong_count(&open), 2, "before the limit the upstream is open");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(Arc::strong_count(&open), 1, "the limit dropped the upstream");
+        assert_eq!(polls.load(Ordering::SeqCst), 1, "no read ahead of the client");
+        let unavailable = error_frame(&Value::from(7));
+        assert_eq!(relay.collect::<Vec<_>>().await, vec![frame(None, PROGRESS.as_bytes()), unavailable]);
+    }
+
+    /// SMA-1104: the idle limit also holds with nobody at the client body.
+    #[tokio::test(start_paused = true)]
+    async fn the_idle_limit_ends_the_upstream_of_a_body_that_nobody_polls() {
+        let (polls, open) = (Arc::new(AtomicUsize::new(0)), Arc::new(()));
+        let _relay = relay_stream(upstream(None, &polls, &open), None, ctx(4096));
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        assert_eq!(Arc::strong_count(&open), 1, "the idle limit is 5 s");
+    }
+
+    /// The client goes away while the relay waits: for the server, for the client or for a decision.
+    #[tokio::test(start_paused = true)]
+    async fn a_dropped_body_ends_the_relay() {
+        // The owners of `open`: the test, the decision and the upstream, which ends before a decision.
+        for (item, owners) in [(None, 3), (Some(format!("data: {PROGRESS}\n\n")), 3), (Some(format!("data: {RESULT}\n\n")), 2)] {
+            let (polls, open) = (Arc::new(AtomicUsize::new(0)), Arc::new(()));
+            let held = Arc::clone(&open);
+            let decide = move |_: &Message| -> BoxFuture<'static, ResultDecision> {
+                Box::pin(async move {
+                    let _held = held;
+                    std::future::pending().await
+                })
+            };
+            let call = PendingCall::with_decider(Value::from(7), Box::new(decide));
+            let relay = relay_stream(upstream(item.clone(), &polls, &open), Some(call), ctx(4096));
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert_eq!(Arc::strong_count(&open), owners, "{item:?}");
+            drop(relay);
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            assert_eq!(Arc::strong_count(&open), 1, "{item:?}");
+        }
+    }
+
+    /// A decision that panics ends the call with an error answer, and not with an empty stream.
+    #[tokio::test]
+    async fn a_lost_relay_answers_the_call() {
+        let call = PendingCall::with_decider(Value::from(7), Box::new(|_| Box::pin(async { panic!("a test panic") })));
+        let upstream = stream::iter([Ok(Bytes::from(format!("data: {RESULT}\n\n")))]);
+        let got: Vec<Bytes> = relay_stream(upstream, Some(call), ctx(4096)).collect().await;
+        assert_eq!(got, vec![error_frame(&Value::from(7))]);
     }
 }

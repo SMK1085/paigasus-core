@@ -369,7 +369,7 @@ impl McpProxy {
                 max_stream: response.time_left(),
                 max_event_bytes: self.settings.max_event_bytes,
                 era,
-                _guard: None,
+                guard: None,
             };
             Ok(first_response(response.into_stream(), id.clone(), ctx).await.ok_or(GatewayError::McpUpstreamUnavailable)?)
         } else if is_json(content_type.as_ref()) {
