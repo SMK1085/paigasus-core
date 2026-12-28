@@ -50,14 +50,14 @@ test('R21: the org overview links to Members, which shows names and roles, and A
   await page.goto(harness.url(`/iam/orgs/${ORG_ID}`));
   await waitForHydration(page);
 
-  // Step 1: the overview rows.
-  const rows = page.getByRole('list', { name: 'Organization settings' });
-  await expect(rows.getByRole('link', { name: /General/ })).toBeVisible();
-  await expect(rows.getByRole('link', { name: /Members/ })).toContainText('1 member');
-  await expect(rows.getByRole('link', { name: /Teams/ })).toContainText('1 team');
+  // Step 1: the tabs and the stat cards.
+  const tabs = page.getByRole('navigation', { name: 'Organization sections' });
+  await expect(tabs.getByRole('link')).toHaveText(['Overview', 'Members', 'Teams', 'Settings']);
+  await expect(page.getByTestId('stat-members')).toContainText('1');
+  await expect(page.getByTestId('stat-teams')).toContainText('1');
 
   // Step 2: the Members page shows the name, the email and the role.
-  await rows.getByRole('link', { name: /Members/ }).click();
+  await tabs.getByRole('link', { name: 'Members', exact: true }).click();
   await page.waitForURL((url) => url.pathname === `/iam/orgs/${ORG_ID}/members`);
   await waitForHydration(page);
   const row = page.getByRole('row').filter({ hasText: 'E2E User' });

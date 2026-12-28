@@ -14,6 +14,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createProject, createProjectForm } from '../../app/(console)/orgs/[org]/teams/[team]/commands';
 import { loadProjectList, loadTeam, loadTeamAccess, loadTeamGeneral, loadTeamOverview, loadTeamTools, type TeamNode } from '../../app/(console)/orgs/[org]/teams/[team]/load';
 import { loadProject, loadProjectAccess, loadProjectGeneral, loadProjectOverview, loadProjectTools, type ProjectNode } from '../../app/(console)/orgs/[org]/teams/[team]/projects/[project]/load';
+import type { NodeAccess } from '../../app/(console)/orgs/node-tabs';
+import { NO_ACCESS } from '../../app/(console)/orgs/stat';
 import { PAGE_SIZE } from '../../lib/paging';
 import { organizationPrn, projectPrn, teamPrn } from '@paigasus/console-core';
 import { denial, startFakeIam, type FakeIam, type FakeIamHandlers } from '@paigasus/console-core/testing';
@@ -93,10 +95,18 @@ const PROJECT_NODE: ProjectNode = { ...TEAM_NODE, projectId: IDS.projectA1, prn:
 
 const deps = () => ({ tenancy: clientsFor(iam).tenancy });
 const listDeps = (allowed: Parameters<typeof scriptedMayI>[0] = {}) => ({ tenancy: clientsFor(iam).tenancy, mayI: scriptedMayI(allowed) });
-const overviewDeps = (allowed: Parameters<typeof scriptedMayI>[0] = {}, state: ServiceState = NO_CEDAR) => {
+const overviewDeps = () => {
   const clients = clientsFor(iam);
-  return { tenancy: clients.tenancy, authz: clients.authz, iam: state, mayI: scriptedMayI(allowed) };
+  return { tenancy: clients.tenancy, authz: clients.authz, iam: NO_CEDAR };
 };
+const access = (overrides: Partial<NodeAccess> = {}): NodeAccess => ({ settings: false, members: false, childList: { tab: false, list: false }, tools: false, ...overrides });
+const LISTED = { childList: { tab: true, list: true } };
+const failing = (method: 'tenancy.listMemberships' | 'tenancy.listProjects', code: Code): FakeIamHandlers => ({
+  ...world(),
+  [method]: () => {
+    throw denial({ code });
+  },
+});
 const toolDeps = (allowed: Parameters<typeof scriptedMayI>[0] = {}) => ({
   toolPolicies: clientsFor(iam).toolPolicies,
   users: clientsFor(iam).users,
@@ -175,110 +185,72 @@ describe('loadTeam', () => {
 });
 
 describe('loadTeamOverview', () => {
-  it('team_overview_counts_projects_and_members', async () => {
+  it('counts the projects and the members', async () => {
     iam.setHandlers(world({ projectCount: 3 }));
     const calls = callsSince(iam);
-    const d = overviewDeps({ ListMemberships: true, RenameTeam: true, ListProjects: true });
 
-    const data = await loadTeamOverview(d, TEAM_NODE);
+    const stats = await loadTeamOverview(overviewDeps(), TEAM_NODE, access({ members: true, ...LISTED }));
 
-    expect(data).toEqual({ general: true, members: { shown: true, count: '1 member' }, children: { shown: true, count: '3 projects' }, tools: false });
-    expect(d.mayI.asked).toEqual(
-      expect.arrayContaining([
-        ['RenameTeam', TEAM_A1],
-        ['ArchiveTeam', TEAM_A1],
-        ['RestoreTeam', TEAM_A1],
-        ['ListMemberships', TEAM_A1],
-      ]),
-    );
+    expect(stats).toEqual({ members: { value: '1', note: null }, childList: { value: '3', note: null } });
+    expect(calls('tenancy.listProjects')).toHaveLength(1);
     expect(calls('tenancy.listProjects')[0]?.request).toMatchObject({ teamPrn: TEAM_A1, limit: PAGE_SIZE, offset: 0n });
     expect(calls('users.batchGetUsers')).toHaveLength(0);
   });
 
-  it('hides Members without ListMemberships and reads no memberships', async () => {
+  it('gives no member stat without the Members tab, and reads no memberships', async () => {
     iam.setHandlers(world());
     const calls = callsSince(iam);
 
-    const data = await loadTeamOverview(overviewDeps({ ListProjects: true }), TEAM_NODE);
+    const stats = await loadTeamOverview(overviewDeps(), TEAM_NODE, access(LISTED));
 
-    expect(data).toEqual({ general: false, members: { shown: false, count: null }, children: { shown: true, count: '1 project' }, tools: false });
+    expect(stats).toEqual({ members: null, childList: { value: '1', note: null } });
     expect(calls('tenancy.listMemberships')).toHaveLength(0);
+    expect(calls('authz.listRoleGrants')).toHaveLength(0);
   });
 
-  it('hides the Projects row, and reads no project list, when the caller can neither list nor create projects', async () => {
+  it.each([
+    [Code.PermissionDenied, 'No access'],
+    [Code.Unavailable, 'Not available'],
+  ])('gives a note when the memberships read fails with %s', async (code, note) => {
+    iam.setHandlers(failing('tenancy.listMemberships', code));
+    expect((await loadTeamOverview(overviewDeps(), TEAM_NODE, access({ members: true }))).members).toEqual({ value: null, note });
+  });
+
+  it('gives no project stat, and reads no project list, without the Projects tab', async () => {
     iam.setHandlers(world());
     const calls = callsSince(iam);
-    const d = overviewDeps({ ListProjects: false, CreateProject: false });
 
-    const data = await loadTeamOverview(d, TEAM_NODE);
+    const stats = await loadTeamOverview(overviewDeps(), TEAM_NODE, access());
 
-    expect(data.children).toEqual({ shown: false, count: null });
-    expect(d.mayI.asked).toEqual(
-      expect.arrayContaining([
-        ['ListProjects', TEAM_A1],
-        ['CreateProject', TEAM_A1],
-      ]),
-    );
+    expect(stats.childList).toBeNull();
     expect(calls('tenancy.listProjects')).toHaveLength(0);
   });
 
-  it('shows the Projects row when only CreateProject is allowed', async () => {
+  it('says No access, and reads no project list, when the caller can create projects but not list them', async () => {
     iam.setHandlers(world());
-    expect((await loadTeamOverview(overviewDeps({ CreateProject: true }), TEAM_NODE)).children.shown).toBe(true);
+    const calls = callsSince(iam);
+
+    const stats = await loadTeamOverview(overviewDeps(), TEAM_NODE, access({ childList: { tab: true, list: false } }));
+
+    expect(stats.childList).toEqual(NO_ACCESS);
+    expect(calls('tenancy.listProjects')).toHaveLength(0);
   });
 
-  it('shows the Projects row when only ListProjects is allowed', async () => {
-    iam.setHandlers(world());
-    expect((await loadTeamOverview(overviewDeps({ ListProjects: true }), TEAM_NODE)).children).toEqual({ shown: true, count: '1 project' });
-  });
-
-  it('says 50+ projects for a full page, and shows no count when the list is denied', async () => {
+  it('says 50+ projects for a full page', async () => {
     iam.setHandlers(world({ projectCount: PAGE_SIZE }));
-    expect((await loadTeamOverview(overviewDeps({ ListProjects: true }), TEAM_NODE)).children).toEqual({ shown: true, count: '50+ projects' });
-
-    iam.setHandlers({
-      ...world(),
-      'tenancy.listProjects': () => {
-        throw denial({ code: Code.PermissionDenied });
-      },
-    });
-    expect((await loadTeamOverview(overviewDeps({ ListProjects: true }), TEAM_NODE)).children).toEqual({ shown: true, count: null });
+    expect((await loadTeamOverview(overviewDeps(), TEAM_NODE, access(LISTED))).childList).toEqual({ value: '50+', note: null });
   });
 
-  it('shows General when any one lifecycle action is allowed', async () => {
-    iam.setHandlers(world());
-    for (const action of ['RenameTeam', 'ArchiveTeam', 'RestoreTeam'] as const) {
-      expect((await loadTeamOverview(overviewDeps({ [action]: true }), TEAM_NODE)).general).toBe(true);
-    }
+  it.each([
+    [Code.PermissionDenied, 'No access'],
+    [Code.Unavailable, 'Not available'],
+  ])('gives a note when the project list fails with %s', async (code, note) => {
+    iam.setHandlers(failing('tenancy.listProjects', code));
+    expect((await loadTeamOverview(overviewDeps(), TEAM_NODE, access(LISTED))).childList).toEqual({ value: null, note });
   });
 });
 
-describe('the Tools tab and row', () => {
-  it('team_overview_shows_tools_with_read_tool_grants_and_the_capability', async () => {
-    iam.setHandlers(world());
-    const d = overviewDeps({ ReadToolGrants: true }, WITH_TOOLS);
-
-    expect((await loadTeamOverview(d, TEAM_NODE)).tools).toBe(true);
-    expect(d.mayI.asked).toEqual(expect.arrayContaining([['ReadToolGrants', TEAM_A1]]));
-  });
-
-  it('team_overview_hides_tools_without_the_capability_and_asks_nothing', async () => {
-    iam.setHandlers(world());
-    const d = overviewDeps({ ReadToolGrants: true });
-
-    expect((await loadTeamOverview(d, TEAM_NODE)).tools).toBe(false);
-    expect(d.mayI.asked.filter(([action]) => action === 'ReadToolGrants')).toEqual([]);
-  });
-
-  it('project_overview_asks_read_tool_grants_at_the_project', async () => {
-    iam.setHandlers(world());
-    const d = overviewDeps({ ReadToolGrants: true }, WITH_TOOLS);
-
-    expect((await loadProjectOverview(d, PROJECT_NODE)).tools).toBe(true);
-    expect(d.mayI.asked).toEqual(expect.arrayContaining([['ReadToolGrants', PROJECT_A1]]));
-    expect(d.mayI.asked.filter(([action]) => action === 'ReadToolGrants')).toEqual([['ReadToolGrants', PROJECT_A1]]);
-  });
-
+describe('the Tools tab', () => {
   it('team_tools_checks_manage_at_the_org', async () => {
     iam.setHandlers({ 'toolPolicies.getToolGrant': GRANT });
     const d = toolDeps({ ManageToolGrants: true });
@@ -527,30 +499,21 @@ describe('loadProject', () => {
 });
 
 describe('loadProjectOverview', () => {
-  it('project_overview_has_no_children_row', async () => {
+  it('counts the members, gives no child stat and reads no project list', async () => {
     iam.setHandlers(world());
     const calls = callsSince(iam);
-    const d = overviewDeps({ ListMemberships: true, ArchiveProject: true });
 
-    const data = await loadProjectOverview(d, PROJECT_NODE);
+    const stats = await loadProjectOverview(overviewDeps(), PROJECT_NODE, access({ members: true }));
 
-    expect(data).toEqual({ general: true, members: { shown: true, count: '1 member' }, children: { shown: false, count: null }, tools: false });
+    expect(stats).toEqual({ members: { value: '1', note: null }, childList: null });
     expect(calls('tenancy.listProjects')).toHaveLength(0);
-    expect(d.mayI.asked).toEqual(
-      expect.arrayContaining([
-        ['RenameProject', PROJECT_A1],
-        ['ArchiveProject', PROJECT_A1],
-        ['RestoreProject', PROJECT_A1],
-        ['ListMemberships', PROJECT_A1],
-      ]),
-    );
   });
 
-  it('hides General and Members when nothing is allowed, and reads no memberships', async () => {
+  it('gives no member stat without the Members tab, and reads no memberships', async () => {
     iam.setHandlers(world());
     const calls = callsSince(iam);
 
-    expect(await loadProjectOverview(overviewDeps({}), PROJECT_NODE)).toEqual({ general: false, members: { shown: false, count: null }, children: { shown: false, count: null }, tools: false });
+    expect(await loadProjectOverview(overviewDeps(), PROJECT_NODE, access())).toEqual({ members: null, childList: null });
     expect(calls('tenancy.listMemberships')).toHaveLength(0);
   });
 });

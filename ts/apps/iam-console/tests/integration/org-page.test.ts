@@ -9,6 +9,8 @@ import { disposeTransports } from '@paigasus/sdk/iam';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { loadOrganization, loadOrganizationAccess, loadOrganizationGeneral, loadOrganizationOverview, loadTeamList, type OrganizationNode } from '../../app/(console)/orgs/[org]/load';
+import type { NodeAccess } from '../../app/(console)/orgs/node-tabs';
+import { NO_ACCESS } from '../../app/(console)/orgs/stat';
 import { PAGE_SIZE } from '../../lib/paging';
 import { organizationPrn, teamPrn } from '@paigasus/console-core';
 import { denial, startFakeIam, type FakeIam, type FakeIamHandlers } from '@paigasus/console-core/testing';
@@ -53,10 +55,18 @@ const NO_CEDAR: ServiceState = { state: 'available', service: 'iam', descriptor:
 const NODE: OrganizationNode = { orgId: IDS.orgA, prn: ORG_A, name: 'Acme', slug: 'acme', lifecycle: { own: 'active', effective: 'active' } };
 
 const deps = () => ({ tenancy: clientsFor(iam).tenancy });
-const overviewDeps = (allowed: Parameters<typeof scriptedMayI>[0] = {}) => {
+const overviewDeps = () => {
   const clients = clientsFor(iam);
-  return { tenancy: clients.tenancy, authz: clients.authz, iam: NO_CEDAR, mayI: scriptedMayI(allowed) };
+  return { tenancy: clients.tenancy, authz: clients.authz, iam: NO_CEDAR };
 };
+const access = (overrides: Partial<NodeAccess> = {}): NodeAccess => ({ settings: false, members: false, childList: { tab: false, list: false }, tools: false, ...overrides });
+const LISTED = { childList: { tab: true, list: true } };
+const failing = (method: 'tenancy.listMemberships' | 'tenancy.listTeams', code: Code, teamCount = 2): FakeIamHandlers => ({
+  ...world(teamCount),
+  [method]: () => {
+    throw denial({ code });
+  },
+});
 
 describe('loadOrganization', () => {
   it('answers not-found for a segment that is not a UUID, and calls IAM not at all', async () => {
@@ -122,99 +132,80 @@ describe('loadOrganization', () => {
 });
 
 describe('loadOrganizationOverview', () => {
-  it('overview_hides_members_without_ListMemberships_and_makes_no_membership_call', async () => {
+  it('gives no member stat without the Members tab, and makes no membership call', async () => {
     iam.setHandlers(world(2));
     const calls = callsSince(iam);
 
-    const data = await loadOrganizationOverview(overviewDeps({ ListMemberships: false }), NODE);
+    const stats = await loadOrganizationOverview(overviewDeps(), NODE, access());
 
-    expect(data.members).toEqual({ shown: false, count: null });
+    expect(stats.members).toBeNull();
     expect(calls('tenancy.listMemberships')).toHaveLength(0);
     expect(calls('authz.listRoleGrants')).toHaveLength(0);
   });
 
-  it('overview_counts_members_from_rows_without_batch_get', async () => {
+  it('counts the members from the rows without batch get', async () => {
     iam.setHandlers(world(2));
     const calls = callsSince(iam);
 
-    const data = await loadOrganizationOverview(overviewDeps({ ListMemberships: true }), NODE);
+    const stats = await loadOrganizationOverview(overviewDeps(), NODE, access({ members: true }));
 
-    expect(data.members).toEqual({ shown: true, count: '1 member' });
+    expect(stats.members).toEqual({ value: '1', note: null });
     expect(calls('users.batchGetUsers')).toHaveLength(0);
   });
 
-  it('shows no member count when the memberships read fails', async () => {
-    iam.setHandlers({
-      ...world(2),
-      'tenancy.listMemberships': () => {
-        throw denial({ code: Code.PermissionDenied });
-      },
-    });
+  it.each([
+    [Code.PermissionDenied, 'No access'],
+    [Code.Unavailable, 'Not available'],
+  ])('gives a note when the memberships read fails with %s', async (code, note) => {
+    iam.setHandlers(failing('tenancy.listMemberships', code));
 
-    const data = await loadOrganizationOverview(overviewDeps({ ListMemberships: true }), NODE);
+    const stats = await loadOrganizationOverview(overviewDeps(), NODE, access({ members: true }));
 
-    expect(data.members).toEqual({ shown: true, count: null });
+    expect(stats.members).toEqual({ value: null, note });
   });
 
-  it('overview_says_50_plus_teams_for_a_full_page', async () => {
+  it('says 50+ teams for a full page, with one list call', async () => {
     iam.setHandlers(world(PAGE_SIZE));
     const calls = callsSince(iam);
 
-    const data = await loadOrganizationOverview(overviewDeps({ ListTeams: true }), NODE);
+    const stats = await loadOrganizationOverview(overviewDeps(), NODE, access(LISTED));
 
-    expect(data.children).toEqual({ shown: true, count: '50+ teams' });
+    expect(stats.childList).toEqual({ value: '50+', note: null });
+    expect(calls('tenancy.listTeams')).toHaveLength(1);
     expect(calls('tenancy.listTeams')[0]?.request).toMatchObject({ orgPrn: ORG_A, limit: PAGE_SIZE, offset: 0n });
   });
 
-  it('counts a short page of teams, and shows no count when the read fails', async () => {
-    iam.setHandlers(world(1));
-    expect((await loadOrganizationOverview(overviewDeps({ ListTeams: true }), NODE)).children).toEqual({ shown: true, count: '1 team' });
-    iam.setHandlers(world(3));
-    expect((await loadOrganizationOverview(overviewDeps({ ListTeams: true }), NODE)).children).toEqual({ shown: true, count: '3 teams' });
-    iam.setHandlers({
-      ...world(3),
-      'tenancy.listTeams': () => {
-        throw denial({ code: Code.PermissionDenied });
-      },
-    });
-    expect((await loadOrganizationOverview(overviewDeps({ ListTeams: true }), NODE)).children).toEqual({ shown: true, count: null });
+  it.each([1, 3])('counts a short page of %i teams', async (count) => {
+    iam.setHandlers(world(count));
+    expect((await loadOrganizationOverview(overviewDeps(), NODE, access(LISTED))).childList).toEqual({ value: String(count), note: null });
   });
 
-  it('hides the Teams row, and reads no team list, when the caller can neither list nor create teams', async () => {
+  it.each([
+    [Code.PermissionDenied, 'No access'],
+    [Code.Unavailable, 'Not available'],
+  ])('gives a note when the team list fails with %s', async (code, note) => {
+    iam.setHandlers(failing('tenancy.listTeams', code));
+    expect((await loadOrganizationOverview(overviewDeps(), NODE, access(LISTED))).childList).toEqual({ value: null, note });
+  });
+
+  it('says No access, and reads no team list, when the caller can create teams but not list them', async () => {
     iam.setHandlers(world(2));
     const calls = callsSince(iam);
-    const d = overviewDeps({ ListTeams: false, CreateTeam: false });
 
-    const data = await loadOrganizationOverview(d, NODE);
+    const stats = await loadOrganizationOverview(overviewDeps(), NODE, access({ childList: { tab: true, list: false } }));
 
-    expect(data.children).toEqual({ shown: false, count: null });
-    expect(d.mayI.asked).toEqual(
-      expect.arrayContaining([
-        ['ListTeams', ORG_A],
-        ['CreateTeam', ORG_A],
-      ]),
-    );
+    expect(stats.childList).toEqual(NO_ACCESS);
     expect(calls('tenancy.listTeams')).toHaveLength(0);
   });
 
-  it('shows the Teams row when only CreateTeam is allowed', async () => {
+  it('gives no team stat, and reads no team list, without the Teams tab', async () => {
     iam.setHandlers(world(2));
-    expect((await loadOrganizationOverview(overviewDeps({ CreateTeam: true }), NODE)).children.shown).toBe(true);
-  });
+    const calls = callsSince(iam);
 
-  it('shows the Teams row when only ListTeams is allowed', async () => {
-    iam.setHandlers(world(2));
-    expect((await loadOrganizationOverview(overviewDeps({ ListTeams: true }), NODE)).children).toEqual({ shown: true, count: '2 teams' });
-  });
+    const stats = await loadOrganizationOverview(overviewDeps(), NODE, access());
 
-  it('overview_hides_general_when_no_lifecycle_action_is_allowed', async () => {
-    iam.setHandlers(world(1));
-    expect((await loadOrganizationOverview(overviewDeps({}), NODE)).general).toBe(false);
-    for (const action of ['RenameOrganization', 'ArchiveOrganization', 'RestoreOrganization'] as const) {
-      const d = overviewDeps({ [action]: true });
-      expect((await loadOrganizationOverview(d, NODE)).general).toBe(true);
-      expect(d.mayI.asked).toEqual(expect.arrayContaining([[action, ORG_A]]));
-    }
+    expect(stats.childList).toBeNull();
+    expect(calls('tenancy.listTeams')).toHaveLength(0);
   });
 });
 
