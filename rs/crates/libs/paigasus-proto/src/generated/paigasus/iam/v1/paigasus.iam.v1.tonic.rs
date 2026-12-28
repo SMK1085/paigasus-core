@@ -9504,6 +9504,64 @@ pub mod model_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        pub async fn list_reseal_candidates(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ListResealCandidatesRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListResealCandidatesResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.iam.v1.ModelService/ListResealCandidates",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "paigasus.iam.v1.ModelService",
+                        "ListResealCandidates",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        pub async fn reseal_model_credential(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ResealModelCredentialRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ResealModelCredentialResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.iam.v1.ModelService/ResealModelCredential",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "paigasus.iam.v1.ModelService",
+                        "ResealModelCredential",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
     }
 }
 /// Generated server implementations.
@@ -9615,6 +9673,20 @@ pub mod model_service_server {
             request: tonic::Request<super::GetRouteCredentialRequest>,
         ) -> std::result::Result<
             tonic::Response<super::GetRouteCredentialResponse>,
+            tonic::Status,
+        >;
+        async fn list_reseal_candidates(
+            &self,
+            request: tonic::Request<super::ListResealCandidatesRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListResealCandidatesResponse>,
+            tonic::Status,
+        >;
+        async fn reseal_model_credential(
+            &self,
+            request: tonic::Request<super::ResealModelCredentialRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ResealModelCredentialResponse>,
             tonic::Status,
         >;
     }
@@ -10327,6 +10399,101 @@ pub mod model_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = GetRouteCredentialSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.iam.v1.ModelService/ListResealCandidates" => {
+                    #[allow(non_camel_case_types)]
+                    struct ListResealCandidatesSvc<T: ModelService>(pub Arc<T>);
+                    impl<
+                        T: ModelService,
+                    > tonic::server::UnaryService<super::ListResealCandidatesRequest>
+                    for ListResealCandidatesSvc<T> {
+                        type Response = super::ListResealCandidatesResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::ListResealCandidatesRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as ModelService>::list_reseal_candidates(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ListResealCandidatesSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.iam.v1.ModelService/ResealModelCredential" => {
+                    #[allow(non_camel_case_types)]
+                    struct ResealModelCredentialSvc<T: ModelService>(pub Arc<T>);
+                    impl<
+                        T: ModelService,
+                    > tonic::server::UnaryService<super::ResealModelCredentialRequest>
+                    for ResealModelCredentialSvc<T> {
+                        type Response = super::ResealModelCredentialResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::ResealModelCredentialRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as ModelService>::reseal_model_credential(
+                                        &inner,
+                                        request,
+                                    )
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ResealModelCredentialSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

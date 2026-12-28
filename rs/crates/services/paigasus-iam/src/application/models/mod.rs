@@ -14,10 +14,15 @@
 //! and one `iam.policy.models.changed` event, commit. The event and the audit entry share one
 //! correlation id.
 //!
+//! **A reseal is different** ([`reseal`], SMA-994). It authorizes at Root, and it writes the audit
+//! entry but sends no event. The vendor key does not change, and a gateway opens the old blob until
+//! it loads the new one. One event for each credential would empty the route caches of all gateways.
+//!
 //! **No row of another organization.** The repository methods that take only an id
 //! (`upsert_credential_in`, `delete_credential_in`) have no org guard. So a write takes the row
 //! from `credentials_in(org, owner)` of the stored owner scope, and checks its org and owner again
-//! before it changes or deletes it (A2).
+//! before it changes or deletes it (A2). A reseal reads the row by id and organization, and checks
+//! its owner.
 //!
 //! **The clear key** (A1). It arrives in a `Zeroizing` buffer ([`SecretInput::Value`]), goes to
 //! the sealer as `&str`, and drops at the end of the handler. No log line, error, audit entry,
@@ -28,6 +33,7 @@ mod events;
 pub mod grants;
 #[expect(clippy::module_inception, reason = "the plan names this file models/models.rs")]
 pub mod models;
+pub mod reseal;
 pub mod routes;
 pub mod sealer;
 
@@ -185,6 +191,13 @@ impl<I: IdGenerator, C: Clock> ModelRegistryService<I, C> {
     async fn record_model_write(&self, tx: &dyn Transaction, actor: &Prn, scope: &Prn, org: Uuid, action: &str, detail: serde_json::Value, corr: Uuid, now: DateTime<Utc>) -> Result<(), TenancyError> {
         let org_id = OrganizationId::from_uuid(org);
         self.outbox.enqueue(tx, &events::models_changed(&*self.ids, corr, actor, org_id.prn(), org, now)).await?;
+        self.record_model_audit(tx, actor, scope, action, detail, corr, now).await
+    }
+
+    /// The audit entry of one registry write, with no event. Only a reseal calls it directly. The
+    /// `detail` never holds a secret, a secret hint or a sealed blob.
+    #[expect(clippy::too_many_arguments, reason = "the fields of one audit entry")]
+    async fn record_model_audit(&self, tx: &dyn Transaction, actor: &Prn, scope: &Prn, action: &str, detail: serde_json::Value, corr: Uuid, now: DateTime<Utc>) -> Result<(), TenancyError> {
         let entry = AuditEntry {
             id: self.ids.new_audit_id(),
             occurred_at: now,

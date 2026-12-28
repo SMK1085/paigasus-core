@@ -168,6 +168,8 @@ __all__ = (
     "ListPoliciesResponse",
     "ListProjectsRequest",
     "ListProjectsResponse",
+    "ListResealCandidatesRequest",
+    "ListResealCandidatesResponse",
     "ListRoleGrantsRequest",
     "ListRoleGrantsResponse",
     "ListServiceAccountsRequest",
@@ -238,6 +240,9 @@ __all__ = (
     "ReplaceModelCredentialSecretResponse",
     "ReplayDeadLetterRequest",
     "ReplayDeadLetterResponse",
+    "ResealCandidate",
+    "ResealModelCredentialRequest",
+    "ResealModelCredentialResponse",
     "RestoreOrganizationRequest",
     "RestoreOrganizationResponse",
     "RestoreProjectRequest",
@@ -3982,6 +3987,46 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class ListResealCandidatesRequest(betterproto2.Message):
+    cursor: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    """
+    The `next_cursor` of the last page. Empty for the first page.
+    """
+
+    limit: "int" = betterproto2.field(2, betterproto2.TYPE_UINT32)
+    """
+    0 means 50. IAM uses 100 for a larger value.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "ListResealCandidatesRequest", ListResealCandidatesRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class ListResealCandidatesResponse(betterproto2.Message):
+    recipient_key_id: "bytes" = betterproto2.field(1, betterproto2.TYPE_BYTES)
+    """
+    The first 8 bytes of the SHA-256 of the recipient public key that IAM seals to now.
+    """
+
+    candidates: "list[ResealCandidate]" = betterproto2.field(
+        2, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+
+    next_cursor: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+    """
+    Empty on the last page.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "ListResealCandidatesResponse", ListResealCandidatesResponse
+)
+
+
+@dataclass(eq=False, repr=False)
 class ListRoleGrantsRequest(betterproto2.Message):
     principal_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
     """
@@ -5200,6 +5245,69 @@ class ReplayDeadLetterResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.iam.v1", "ReplayDeadLetterResponse", ReplayDeadLetterResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class ResealCandidate(betterproto2.Message):
+    credential_id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    scope_prn: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    provider: "ModelProvider" = betterproto2.field(
+        3, betterproto2.TYPE_ENUM, default_factory=lambda: ModelProvider(0)
+    )
+
+    base_url: "str | None" = betterproto2.field(
+        4, betterproto2.TYPE_STRING, optional=True
+    )
+
+    generation: "int" = betterproto2.field(5, betterproto2.TYPE_INT64)
+
+    sealed: "SealedSource | None" = betterproto2.field(
+        6, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "ResealCandidate", ResealCandidate
+)
+
+
+@dataclass(eq=False, repr=False)
+class ResealModelCredentialRequest(betterproto2.Message):
+    scope_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    credential_id: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    expected_generation: "int" = betterproto2.field(3, betterproto2.TYPE_INT64)
+    """
+    The generation of the candidate. The new blob is sealed with this value plus 1.
+    """
+
+    expected_key_id: "bytes" = betterproto2.field(4, betterproto2.TYPE_BYTES)
+    """
+    The key id in the blob of the candidate (8 bytes).
+    """
+
+    sealed_blob: "bytes" = betterproto2.field(5, betterproto2.TYPE_BYTES)
+    """
+    The new blob. It must be sealed to the current recipient key of IAM.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "ResealModelCredentialRequest", ResealModelCredentialRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class ResealModelCredentialResponse(betterproto2.Message):
+    generation: "int" = betterproto2.field(1, betterproto2.TYPE_INT64)
+
+
+default_message_pool.register_message(
+    "paigasus.iam.v1", "ResealModelCredentialResponse", ResealModelCredentialResponse
 )
 
 
@@ -6662,9 +6770,11 @@ class ModelServiceStub(betterproto2_grpclib.ServiceStub):
 
     `ModelService` stores vendor keys, models and model grants for an owner scope. A secret is
     sealed before it is stored. No response carries a secret or a sealed blob, except
-    `GetScopeModelRoutes`, `GetRouteCredential` and the deprecated `GetModelRoutes`. The gateway
-    reads them. They need `ReadModelRoutes`: the role `tool_policy_reader` and `platform_admin` have
-    it.
+    `GetScopeModelRoutes`, `GetRouteCredential`, the deprecated `GetModelRoutes` and
+    `ListResealCandidates`. The gateway reads the first three. They need `ReadModelRoutes`: the role
+    `tool_policy_reader` and `platform_admin` have it. `ListResealCandidates` and
+    `ResealModelCredential` need `ResealModelCredentials` at Root: the role
+    `model_credential_resealer` and `platform_admin` have it.
     """
 
     async def put_model_credential(
@@ -6926,6 +7036,49 @@ class ModelServiceStub(betterproto2_grpclib.ServiceStub):
             "/paigasus.iam.v1.ModelService/GetRouteCredential",
             message,
             GetRouteCredentialResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def list_reseal_candidates(
+        self,
+        message: "ListResealCandidatesRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "ListResealCandidatesResponse":
+        """
+        The credentials of all organizations whose blob is not sealed to the current recipient key.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.iam.v1.ModelService/ListResealCandidates",
+            message,
+            ListResealCandidatesResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def reseal_model_credential(
+        self,
+        message: "ResealModelCredentialRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "ResealModelCredentialResponse":
+        """
+        Stores a new blob of the same vendor key. ABORTED with `model-credential-changed` if the stored
+        credential is not the expected one.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.iam.v1.ModelService/ResealModelCredential",
+            message,
+            ResealModelCredentialResponse,
             timeout=timeout,
             deadline=deadline,
             metadata=metadata,

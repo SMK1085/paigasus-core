@@ -72,6 +72,9 @@ pub mod docker;
 /// `docker` above: the test binaries reach it as `support::race::*` (SMA-660).
 pub mod race;
 
+/// The key pairs and the client side of a reseal — see `support/model_reseal.rs` (SMA-994).
+pub mod model_reseal;
+
 use paigasus_test_docker::postgres::{Suite, postgres_image, start_container, url_of_port};
 #[allow(unused_imports)]
 pub use paigasus_test_docker::postgres::{TestPostgres, connect_when_ready};
