@@ -32,3 +32,4 @@
 - [x] **Task 5: `agui/events.rs`.** `EventFilter` with `push` and `finish`.
 - [x] **Task 6: tests over the fixtures of SMA-1065** (`tests/agui_fixtures.rs`) and property tests (`tests/agui_properties.rs`). The Moon task `test` gets the fixtures as an input.
 - [x] **Task 7: the fixes of the independent review.** The call and its result stay together, `SUBAGENT_ERROR`, comments with no text, the lists for error events, the Python names, one reserved interrupt, the depth limit, the `input` of `RUN_STARTED`, and `activity` messages.
+- [x] **Task 8: the second review.** A result gets the `subagentRunId` of its call and is not refused. The limits of the tool call rule in the spec.

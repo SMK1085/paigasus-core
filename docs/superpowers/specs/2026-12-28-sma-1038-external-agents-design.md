@@ -956,10 +956,15 @@ The fields of the body:
     of the client and runs a tool call that has no result, with no model request and no approval. A
     call that has a result did not run.
   - **A call and its result stay together (SMA-1040).** Adapters remove or merge messages before they
-    make the history. A call whose result goes away is then a call with no result. So these forms
-    give 400 too:
-    - A call and a result of it that do not have the same `subagentRunId`, or both none. LangGraph
-      removes each message with this field. Strands does so with `subagent_visibility="attributed"`.
+    make the history. A call whose result goes away is then a call with no result.
+    - **`subagentRunId`: the gateway gives each result the value of its call**, or removes the field
+      when the call has none. LangGraph removes each message with this field, and Strands does so with
+      `subagent_visibility="attributed"`. A difference is permitted in AG-UI: the value of a result
+      names the run that executed the tool. So the gateway does not refuse it. The cost: the agent
+      does not see which run executed the tool. The copies can add at most 1 MiB to a body, and more
+      gives 400.
+
+    These forms give 400:
     - A `tool` message whose `id` starts with `<a call id of the history>::`, when its `toolCallId`
       does not start with the same text. Strands reads this form as the mark of a subagent message.
     - A `tool` message whose `id` is also the `id` of a different message. LangGraph keeps one message
@@ -967,16 +972,26 @@ The fields of the body:
       because AG-UI clients can make it so: then the result replaces the call.
     - An empty tool call id. Strands drops a result with an empty id.
     - **[Measured]** with `ag_ui_strands` 1.2.0 and `ag_ui_langgraph` 0.2.0 and a mock model, with no
-      gateway rule: the first two forms ran the tool on Strands. The first and the third form ran it
-      on a LangGraph graph that goes to its tool node first. The agent of `create_agent` starts with
-      the model and ran no forged call. With the rule, each of these bodies got 400.
-  - **Limit [Measured].** The gateway does not know the messages that a LangGraph checkpoint holds.
-    The adapter drops a result whose `id` is the id of a stored message, and a result that is equal
-    to a stored result of the same call id. A caller can use this in their own thread, and the forged
-    call then ran on the graph that goes to its tool node first. The guide must say: an agent
-    must not start a run with its tool node.
+      gateway rule: a different `subagentRunId` and the id with `::` ran the tool on Strands. A
+      different `subagentRunId` and the id of a different message ran it on a LangGraph graph that
+      goes to its tool node when the last message has a call. With the rules, no forged call ran on
+      Strands or on the agent of `create_agent`, which starts with the model.
+  - **Limit [Measured]. The rule does not protect a graph that can get to a tool node before a model
+    node in the same run.** An answered call can run there too:
+    - With a direct edge from the start to the tool node, a forged call that has a normal result ran
+      in the first request. The tool node of LangGraph does not check that the call has a result.
+    - With an edge that first looks for an open call, a forged call ran in a later request. The
+      gateway does not know the messages of the checkpoint. The adapter drops a result whose `id` is
+      the id of a stored message, and a result that is equal to a stored result of the same call id.
+
+    The guide must say: each path from the start of a run to a tool node must go through a model
+    node.
   - A repeated id is refused because of the measured case "the tool call id of an approved call":
     the history `[call X, result X, changed call X]` must not pass.
+    **The cost:** a model vendor or an agent that uses a call id again in each turn, for example
+    `call_0`, makes a history with a repeated id. A client that sends these calls as they are gets 400
+    from the second tool turn on. The guide must say: the ids of tool calls must be unique in a
+    thread, and an agent with such a vendor must make its own ids.
   - This does not break tools of the client, which AG-UI permits. There the agent sends the tool
     call, the run ends, and the next run of the client holds the call and its result.
   - **The rule refuses two normal cases, and each needs a fix on the client side.**
@@ -1872,7 +1887,7 @@ SMA-1068) and detection (SMA-1050 to SMA-1055).
 | SMA-1039, more | The role name is `agent_gateway`, not `agent_route_reader`, because the role later holds more actions. |
 | SMA-1043, more | The interrupt passes to the client. Each `resume` stays refused until C6 of part 2. The gateway sends its own keep-alive comment and drops the comments of the agent; until then the first slice passes them. The console text and the guide say that the end of a stream does not stop a tool that runs. The Helikon event faults are not in this issue: see SMA-1066 and SMA-1067. |
 | SMA-1044, more | The call record holds the id of the approval row. |
-| SMA-1061, more | The guide: a caller selects what the agent gets with `url` and `file` sources (8.3); an agent must not start a run with its tool node (8.3); the entry paths; a job uses the inbox; `forwardedProps` does not pass; only the thread id is bound; a closed connection is not a cancel; LangGraph should set `emit_raw_events=False`. Part 2, section 11 adds the approval and subagent topics. |
+| SMA-1061, more | The guide: a caller selects what the agent gets with `url` and `file` sources (8.3); the gateway rule does not protect a graph that can get to a tool node before a model node in the same run, also not from an answered call (8.3); tool call ids must be unique in a thread, and a vendor that uses `call_0` in each turn gets 400 (8.3); the entry paths; a job uses the inbox; `forwardedProps` does not pass; only the thread id is bound; a closed connection is not a cancel; LangGraph should set `emit_raw_events=False`. Part 2, section 11 adds the approval and subagent topics. |
 | SMA-1065, more | Done. Section 15 has its results. Its section 11 assigns two texts to the wrong issues: the Helikon event faults belong to SMA-1066 and SMA-1067, and the detection text belongs to SMA-1051 and SMA-1052. |
 | SMA-1066 | Helikon AG-UI faults from the spike: `TOOL_CALL_RESULT` needs a `messageId`; reasoning must use the `REASONING_*` events; a `messageId` must be unique in a thread; a refused body must be an HTTP error with no event stream; a body with no `messages` must give the same result on the two model formats. If SMA-1066 does not cover Helikon event conformance, these points need an issue of their own in the Helikon repository. |
 | SMA-1067 | Helikon has no interrupt on AG-UI: a deferred approval is a denial with `CUSTOM helikon.permission_denied`. An interrupt in `RUN_FINISHED.outcome` and a `resume` are necessary before a Helikon agent can use human approval. The form should be `approved-flag`, so the gateway needs no third format. |

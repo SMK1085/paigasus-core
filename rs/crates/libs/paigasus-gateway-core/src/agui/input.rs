@@ -5,6 +5,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::rc::Rc;
 
 use serde::de::{self, DeserializeOwned, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -20,6 +21,8 @@ pub const DROPPED_FIELDS_HEADER: &str = "paigasus-agent-dropped-fields";
 const MAX_ID_BYTES: usize = 256;
 /// The most bytes of the names in [`DroppedFields`], with their separators.
 const MAX_DROPPED_BYTES: usize = 1024;
+/// The most bytes that the copies of `subagentRunId` add to a body.
+const MAX_COPIED_BYTES: usize = 1024 * 1024;
 
 /// The settings of the run input rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,8 +73,6 @@ pub enum InputError {
     RepeatedToolCall { id: String },
     #[error("a tool call id is empty")]
     EmptyToolCallId,
-    #[error("the tool call `{id}` and its result do not have the same `subagentRunId`")]
-    SubagentMismatch { id: String },
     /// Some adapters read `<call id>::` as the mark of a subagent message, and drop the message.
     #[error("the id of a tool message starts with the tool call id `{id}` and `::`, and its `toolCallId` does not")]
     SubagentMessageId { id: String },
@@ -196,11 +197,12 @@ pub fn parse_run_input(body: &[u8], rules: &InputRules) -> Result<RunInput, Inpu
 
     let thread_id = id(thread_id, "threadId")?;
     let run_id = id(run_id, "runId")?;
-    let messages = items(messages.ok_or(InputError::Missing("messages"))?, "messages")?
+    let mut messages = items(messages.ok_or(InputError::Missing("messages"))?, "messages")?
         .into_iter()
         .filter_map(|m| message(m, rules).transpose())
         .collect::<Result<Vec<_>, _>>()?;
     check_tool_calls(&messages)?;
+    align_subagents(&mut messages)?;
 
     let body = Body {
         run_id: &run_id,
@@ -381,10 +383,10 @@ impl Message {
         }
     }
 
-    fn tool_calls(&self) -> (&[ToolCall], Option<&str>) {
+    fn tool_calls(&self) -> &[ToolCall] {
         match self {
-            Self::Assistant(m) => (m.tool_calls.as_ref().map_or(&[], |l| &l.0), m.subagent_run_id.as_deref()),
-            _ => (&[], None),
+            Self::Assistant(m) => m.tool_calls.as_ref().map_or(&[], |l| &l.0),
+            _ => &[],
         }
     }
 }
@@ -396,17 +398,16 @@ const SUBAGENT_ID_SEPARATOR: &str = "::";
 /// that has no result, with no approval. Adapters also remove or merge messages before they make the
 /// history, so the rule refuses each form in which a result can go away while its call stays.
 fn check_tool_calls(messages: &[Message]) -> Result<(), InputError> {
-    // The place of the message of each call, and its subagent.
-    let mut calls: HashMap<&str, (usize, Option<&str>)> = HashMap::new();
+    // The place of the message of each call.
+    let mut calls: HashMap<&str, usize> = HashMap::new();
     let mut id_uses: HashMap<&str, usize> = HashMap::new();
     for (at, message) in messages.iter().enumerate() {
         *id_uses.entry(message.id()).or_default() += 1;
-        let (tool_calls, subagent) = message.tool_calls();
-        for call in tool_calls {
+        for call in message.tool_calls() {
             if call.id.is_empty() {
                 return Err(InputError::EmptyToolCallId);
             }
-            if calls.insert(&call.id, (at, subagent)).is_some() {
+            if calls.insert(&call.id, at).is_some() {
                 return Err(InputError::RepeatedToolCall { id: sanitize_name(&call.id) });
             }
         }
@@ -420,13 +421,9 @@ fn check_tool_calls(messages: &[Message]) -> Result<(), InputError> {
             return Err(InputError::EmptyToolCallId);
         }
         let call = calls.get(call_id);
-        if let Some((call_at, subagent)) = call {
+        if let Some(call_at) = call {
             if at < *call_at {
                 return Err(InputError::ToolResultBeforeCall { id: sanitize_name(call_id) });
-            }
-            // Strands (`subagent_visibility = "attributed"`) and LangGraph drop the messages of a subagent.
-            if m.subagent_run_id.as_deref() != *subagent {
-                return Err(InputError::SubagentMismatch { id: sanitize_name(call_id) });
             }
             answered.insert(call_id);
         }
@@ -439,17 +436,51 @@ fn check_tool_calls(messages: &[Message]) -> Result<(), InputError> {
         }
         // LangGraph keeps one message for each id. Only the message of the call can have the id too:
         // then the result replaces the call.
-        let shared_with_call = call.is_some_and(|(call_at, _)| messages[*call_at].id() == m.id);
+        let shared_with_call = call.is_some_and(|call_at| messages[*call_at].id() == m.id);
         if id_uses[m.id.as_str()] > 1 + usize::from(shared_with_call) {
             return Err(InputError::RepeatedToolMessage { id: sanitize_name(&m.id) });
         }
     }
 
-    let mut all = messages.iter().flat_map(|m| m.tool_calls().0);
+    let mut all = messages.iter().flat_map(Message::tool_calls);
     match all.find(|call| !answered.contains(call.id.as_str())) {
         Some(call) => Err(InputError::ToolCallWithoutResult { id: sanitize_name(&call.id) }),
         None => Ok(()),
     }
+}
+
+/// Gives each result the `subagentRunId` of its call. A result can name the run that executed the
+/// tool, so a difference is permitted. But Strands (`subagent_visibility = "attributed"`) and LangGraph
+/// drop each message with this field, and a call must not stay without its result.
+fn align_subagents(messages: &mut [Message]) -> Result<(), InputError> {
+    let mut subagents: HashMap<String, Option<Rc<str>>> = HashMap::new();
+    let mut copied = 0;
+    for message in messages {
+        match message {
+            Message::Assistant(m) => {
+                // One copy for all calls of the message.
+                let subagent: Option<Rc<str>> = m.subagent_run_id.as_deref().map(Rc::from);
+                for call in m.tool_calls.iter().flat_map(|l| &l.0) {
+                    subagents.insert(call.id.clone(), subagent.clone());
+                }
+            }
+            Message::Tool(m) => {
+                let Some(of_call) = subagents.get(&m.tool_call_id).filter(|s| s.as_deref() != m.subagent_run_id.as_deref()) else {
+                    continue;
+                };
+                if let Some(value) = of_call {
+                    let json = serde_json::to_string(&**value).map_err(|_| InputError::Invalid("subagentRunId"))?;
+                    copied += json.len() + r#","subagentRunId":"#.len();
+                    if copied > MAX_COPIED_BYTES {
+                        return Err(InputError::Invalid("subagentRunId"));
+                    }
+                }
+                m.subagent_run_id = of_call.as_deref().map(str::to_owned);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn id(raw: Option<&RawValue>, name: &'static str) -> Result<String, InputError> {
@@ -879,21 +910,37 @@ mod tests {
 
     /// Adapters drop the messages of a subagent. The call and its result must go or stay together.
     #[test]
-    fn a_call_and_its_result_have_the_same_subagent() {
+    fn a_result_gets_the_subagent_of_its_call() {
         let sub = |m, s| with(m, "subagentRunId", s);
-        let want = InputError::SubagentMismatch { id: "X".into() };
-        for messages in [
-            vec![call("X"), sub(result("X"), "s")],
-            vec![call("X"), sub(result("X"), "")],
-            vec![sub(call("X"), "s"), result("X")],
-            vec![sub(call("X"), "s"), sub(result("X"), "t")],
-            vec![call("X"), result("X"), sub(result("X"), "s")],
-            vec![call("X"), sub(result("X"), "s"), result("X")],
+        for (messages, want) in [
+            (vec![call("X"), sub(result("X"), "s")], None),
+            (vec![call("X"), sub(result("X"), "")], None),
+            (vec![sub(call("X"), "s"), result("X")], Some("s")),
+            (vec![sub(call("X"), "s"), sub(result("X"), "t")], Some("s")),
+            (vec![sub(call("X"), ""), result("X")], Some("")),
+            (vec![sub(call("X"), "s"), sub(result("X"), "s")], Some("s")),
+            (vec![call("X"), result("X"), sub(result("X"), "s")], None),
         ] {
-            assert_eq!(error(&history(&messages)), want, "{messages:?}");
+            let got = sent(&history(&messages));
+            for m in got["messages"].as_array().unwrap() {
+                assert_eq!(m.get("subagentRunId").and_then(Value::as_str), want, "{messages:?}");
+            }
         }
-        for messages in [vec![sub(call("X"), "s"), sub(result("X"), "s")], vec![sub(result("X"), "s")]] {
-            assert!(parse(&history(&messages).to_string()).is_ok(), "{messages:?}");
+        // A result with no call in the history keeps its value.
+        assert_eq!(sent(&history(&[sub(result("X"), "s")]))["messages"][0]["subagentRunId"], "s");
+    }
+
+    /// One long value and many results of one call must not make a body of any size.
+    #[test]
+    fn the_copies_of_a_subagent_run_id_have_a_limit() {
+        let body = |tag: &str, results: usize| {
+            let mut messages = vec![with(call("X"), "subagentRunId", tag)];
+            messages.extend((0..results).map(|_| result("X")));
+            history(&messages)
+        };
+        assert!(parse(&body(&"s".repeat(36), 1000).to_string()).is_ok());
+        for (tag, results) in [("s".repeat(100_000), 20), ("\u{1}".repeat(20_000), 20)] {
+            assert_eq!(error(&body(&tag, results)), InputError::Invalid("subagentRunId"));
         }
     }
 
