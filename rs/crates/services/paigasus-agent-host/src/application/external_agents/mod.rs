@@ -29,6 +29,26 @@ use crate::application::auth::{
 /// The actions that permit a read. The first one counts more: it gives the full view.
 const READ_ACTIONS: [&str; 2] = [MANAGE_EXTERNAL_AGENTS_ACTION, READ_AGENTS_ACTION];
 
+/// The prefix of a page token of the list of external agents. A hosted list has the same scope and
+/// the same flag, so the prefix keeps the tokens of the two lists apart.
+const AGENTS: &str = "external.";
+/// The prefix of a page token of a change record.
+const CHANGES: &str = "changes.";
+
+fn encode_token(list: &str, scope: Uuid, include_archived: bool, last: Uuid) -> String {
+    format!("{list}{}", page_token::encode(scope, include_archived, last))
+}
+
+/// Read a page token of `list`. An empty token is the first page. A token of a different list is
+/// refused.
+fn decode_token(list: &str, token: &str, scope: Uuid, include_archived: bool) -> Result<Option<Uuid>, AdminError> {
+    if token.is_empty() {
+        return Ok(None);
+    }
+    let token = token.strip_prefix(list).filter(|t| !t.is_empty()).ok_or(AdminError::InvalidPageToken)?;
+    page_token::decode(token, scope, include_archived)
+}
+
 /// What a caller may see of an external agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Access {
@@ -113,9 +133,9 @@ impl ExternalAgentAdmin {
     pub async fn list(&self, caller: &Caller, org: Uuid, include_archived: bool, page_size: u32, page_token: &str) -> Result<(Vec<ExternalAgentView>, Option<String>), AdminError> {
         let access = Access::of(authorize_org_any(self.iam.as_ref(), caller, org, &READ_ACTIONS).await?);
         let size = page_size_of(page_size)?;
-        let after = page_token::decode(page_token, org, include_archived)?;
+        let after = decode_token(AGENTS, page_token, org, include_archived)?;
         let page = self.registry.list(org, include_archived, PageRequest { size, after }).await?;
-        let next = page.next_after.map(|last| page_token::encode(org, include_archived, last));
+        let next = page.next_after.map(|last| encode_token(AGENTS, org, include_archived, last));
         Ok((page.items.into_iter().map(|r| ExternalAgentView::new(r, access)).collect(), next))
     }
 
@@ -151,9 +171,9 @@ impl ExternalAgentAdmin {
         let (record, access) = self.readable(caller, agent).await?;
         let scope = record.id.uuid();
         let size = page_size_of(page_size)?;
-        let after = page_token::decode(page_token, scope, false)?;
+        let after = decode_token(CHANGES, page_token, scope, false)?;
         let page = self.registry.changes(&record.id, PageRequest { size, after }).await?;
-        let next = page.next_after.map(|last| page_token::encode(scope, false, last));
+        let next = page.next_after.map(|last| encode_token(CHANGES, scope, false, last));
         let items = match access {
             Access::Full => page.items,
             Access::Redacted => page.items.into_iter().map(redact_change).collect(),
@@ -235,4 +255,28 @@ fn written(action: &'static str, caller: &Caller, record: ExternalAgentRecord) -
         "the registry of external agents answered a write"
     );
     ExternalAgentView::new(record, Access::Full)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_token_is_valid_only_for_its_own_list() {
+        let (scope, last) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        for list in [AGENTS, CHANGES] {
+            assert_eq!(decode_token(list, "", scope, false), Ok(None));
+            assert_eq!(decode_token(list, &encode_token(list, scope, false, last), scope, false), Ok(Some(last)));
+            // A token of a hosted list, a token of the other list, and a prefix with no token.
+            let other = if list == AGENTS { CHANGES } else { AGENTS };
+            for bad in [page_token::encode(scope, false, last), encode_token(other, scope, false, last), list.to_owned()] {
+                assert_eq!(decode_token(list, &bad, scope, false), Err(AdminError::InvalidPageToken), "{bad}");
+            }
+            assert_eq!(
+                page_token::decode(&encode_token(list, scope, false, last), scope, false),
+                Err(AdminError::InvalidPageToken),
+                "a hosted list"
+            );
+        }
+    }
 }

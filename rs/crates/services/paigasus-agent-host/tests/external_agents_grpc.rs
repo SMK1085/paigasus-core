@@ -322,6 +322,46 @@ async fn an_unknown_and_a_hosted_id_give_the_answer_of_a_refusal() {
     }
 }
 
+/// The two lists follow their own page tokens. The list of agents refuses a token of a hosted list.
+#[tokio::test]
+async fn the_lists_follow_their_page_tokens() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let mut c = serve(&db, key(MANAGE)).await;
+    let made = [registered(&mut c, "a").await, registered(&mut c, "b").await];
+    let list = |page_token: String| pb::ListExternalAgentsRequest {
+        org_prn: org_prn(org()),
+        page_size: 1,
+        page_token,
+        ..Default::default()
+    };
+    let first = c.admin.list_external_agents(req(list(String::new()))).await.unwrap().into_inner();
+    let second = c.admin.list_external_agents(req(list(first.next_page_token.clone()))).await.unwrap().into_inner();
+    assert_eq!((first.agents.len(), second.agents.len(), second.next_page_token.as_str()), (1, 1, ""));
+    assert_ne!(first.agents[0].agent_prn, second.agents[0].agent_prn);
+
+    let hosted = paigasus_agent_host::application::agents::page_token::encode(org(), false, u(1));
+    let status = c.admin.list_external_agents(req(list(hosted))).await.unwrap_err();
+    assert_eq!((status.code(), info(&status, "").0), (Code::InvalidArgument, reason(ErrorReason::InvalidCursor)));
+
+    let agent_prn = made[0].agent_prn.clone();
+    c.admin
+        .set_external_agent_enabled(req(pb::SetExternalAgentEnabledRequest {
+            agent_prn: agent_prn.clone(),
+            enabled: false,
+            version: None,
+        }))
+        .await
+        .unwrap();
+    let changes = |page_token: String| pb::ListAgentChangesRequest {
+        agent_prn: agent_prn.clone(),
+        page_size: 1,
+        page_token,
+    };
+    let first = c.admin.list_agent_changes(req(changes(String::new()))).await.unwrap().into_inner();
+    let second = c.admin.list_agent_changes(req(changes(first.next_page_token))).await.unwrap().into_inner();
+    assert_eq!((first.changes[0].version, second.changes[0].version, second.next_page_token.as_str()), (2, 1, ""));
+}
+
 /// Spec 6.1: a caller with only `ReadAgents` sees the address without its path.
 #[tokio::test]
 async fn a_read_only_caller_sees_no_path() {
