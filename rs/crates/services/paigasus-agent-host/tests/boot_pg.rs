@@ -584,7 +584,8 @@ async fn a_boot_with_grpc_tls_serves_agent_service_over_tls() {
     };
     let plain = Endpoint::from_shared(format!("http://127.0.0.1:{grpc_port}")).expect("an endpoint").connect_lazy();
     let refused = AgentServiceClient::new(plain).list_agents(request()).await.expect_err("a plain-text client must be refused");
-    assert_eq!(refused.code(), tonic::Code::Unavailable, "{refused:?}");
+    // Only a transport failure has a source. The code depends on what the client reads first.
+    assert!(std::error::Error::source(&refused).is_some(), "the service answered: {refused:?}");
 
     let channel = Endpoint::from_shared(format!("https://localhost:{grpc_port}"))
         .expect("an endpoint")
@@ -606,15 +607,18 @@ async fn a_boot_with_grpc_tls_serves_agent_service_over_tls() {
 
     let killed = std::process::Command::new("kill").arg("-TERM").arg(child.child.id().to_string()).status().expect("run kill(1)");
     assert!(killed.success());
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let started = std::time::Instant::now();
     let exit = loop {
         if let Some(exit) = child.child.try_wait().expect("try_wait") {
             break exit;
         }
-        assert!(std::time::Instant::now() < deadline, "the process did not end; log:\n{}", child.tail());
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        // Below `DRAIN_TIMEOUT` (10 s): a TLS task that ignores the shutdown is aborted then, and the
+        // process still exits 0.
+        assert!(started.elapsed() < Duration::from_secs(9), "the drain must end the TLS tasks; log:\n{}", child.tail());
+        tokio::time::sleep(Duration::from_millis(50)).await;
     };
     assert!(exit.success(), "exit {exit:?}; log:\n{}", child.tail());
+    assert!(!child.tail().contains("drain timed out"), "the drain must not time out; log:\n{}", child.tail());
 }
 
 /// SMA-1064: a certificate that cannot be read stops the boot before the database connection, so the

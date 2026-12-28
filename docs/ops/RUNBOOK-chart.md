@@ -1766,7 +1766,8 @@ the images first, and turn TLS on in a second change.
 ### Roll back
 
 Set `agentHost.grpcTls.existingSecret` to `""` and the CA source to `""`, and upgrade the release. The chart
-refuses a CA source without a certificate.
+refuses a CA source without a certificate. Change each client outside the chart back to `http://` at the same
+time: a client that uses `https://` cannot connect to the plain-text port.
 
 ### If a check fails
 

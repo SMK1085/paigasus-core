@@ -866,8 +866,9 @@ agent_host_grpc_tls_certificate_expiry_timestamp_seconds - time()
 ```
 
 **First check.** Look at `AgentHostGrpcCertificateReloadFailing`. If it also fires, the renewal is
-there and the host cannot load it: use that section. If it does not fire, the files did not change.
-Then look at the tool that renews the certificate, for example the `Certificate` of cert-manager.
+there and the host cannot load it: use that section. That alert fires only after 15 minutes. So also
+look for the host error `the gRPC certificate was not replaced`, and at
+`agent_host_grpc_tls_reload_failures_total`. When both show no failure, the files did not change. Then look at the tool that renews the certificate, for example the `Certificate` of cert-manager.
 
 **Remediation.** Renew the certificate. The host serves it at most 60 s after the kubelet updates the
 files. A certificate that lives 24 hours or less needs another threshold in the rules file.
