@@ -10,8 +10,8 @@
 - **Part 2:** `2026-12-28-sma-1038-entry-paths-inbox-subagents-approvals-design.md` has the entry
   paths, external agents on the inbox, subagent calls and approvals. "Part 2, 6.4" means section 6.4
   of that document.
-- **ADR:** ADR-0034 (the number was free on 2026-12-28). The draft text is in
-  `2026-12-28-sma-1038-adr-0034-draft.md`. The page in Notion does not exist yet.
+- **ADR:** ADR-0034, https://app.notion.com/p/444830e8fbaa810e85fffd704bd8b3ed . The text as it was at Gate 1 is in
+  `2026-12-28-sma-1038-adr-0034-draft.md`.
 - **Follows:** SMA-852 (agent registry), SMA-799 and SMA-1001 (agents console), SMA-756 (MCP route),
   SMA-986 (sealed model credentials), SMA-972 and SMA-1036 (TLS to IAM)
 - **Code base:** paigasus-core at `9b61d7e2`. The branch is now on `c311532d` (SMA-994), which
@@ -1591,8 +1591,7 @@ Part 2, section 9 has the threats of the inbox path, of subagent calls and of ap
 SMA-1065 ran Helikon (`runtime-agentcore` 0.6.16), Strands (`strands-agents` 1.71.0, `ag_ui_strands`
 1.2.0, with and without a file session manager) and LangGraph (`langgraph` 1.3.6, `ag-ui-langgraph`
 0.2.0, SQLite store, three adapter settings) behind a recording proxy, with a mock model. The source
-is `docs/superpowers/specs/2026-12-28-sma-1065-spike-findings.md` of the branch
-`feature/sma-1065-ag-ui-proxy-spike` (pull request #747, not merged when this text was written), read at commit `1e953d09` and its changes to `17cf8852`. One run
+is `docs/superpowers/specs/2026-12-28-sma-1065-spike-findings.md`. One run
 gives about 94 MB of records, and the repository holds the verdict files and 59 selected records. The author of this document read the report, and not the
 verdict files, which come with a later commit.
 

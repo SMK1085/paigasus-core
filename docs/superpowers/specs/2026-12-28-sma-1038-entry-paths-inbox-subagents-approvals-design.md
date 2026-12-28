@@ -10,7 +10,8 @@
 - **Part 1:** `2026-12-28-sma-1038-external-agents-design.md` has the registry, the gateway route
   for live calls and the first slice. This document builds on it and does not repeat it. "Part 1,
   8.3" means section 8.3 of that document.
-- **ADR:** ADR-0034. `2026-12-28-sma-1038-adr-0034-draft.md` has the text as it was at Gate 1.
+- **ADR:** ADR-0034, https://app.notion.com/p/444830e8fbaa810e85fffd704bd8b3ed . `2026-12-28-sma-1038-adr-0034-draft.md` has the text as it was
+  at Gate 1.
 - **Code base:** paigasus-core at `9b61d7e2`, paigasus-helikon at `6ced66e5`
 
 Labels:
@@ -20,8 +21,9 @@ Labels:
 - **[Approved]** is a [Call] that Sven approved at Gate 1 on 2026-12-28. The reason in the text is
   the reason of the author, not of the owner.
 - **[Read]** is a fact read in the source on 2026-12-28. Nobody ran the code.
-- **[Measured]** is a result of a run in SMA-1065: the spike findings (commit `17cf8852`) or the
-  delegation check (commit `f8bb485f`). "Read in code" in such a line means that no run shows it.
+- **[Measured]** is a result of a run in SMA-1065: the spike findings
+  (`2026-12-28-sma-1065-spike-findings.md`) or the delegation check
+  (`2026-12-28-sma-1065-delegation-check-findings.md`). "Read in code" in such a line means that no run shows it.
 
 Paths: `H` = `rs/crates/services/paigasus-agent-host/src`, `I` =
 `rs/crates/services/paigasus-iam/src`, `IC` = `rs/crates/libs/paigasus-iam-core/src`.
@@ -860,8 +862,8 @@ of a person. An org that cannot accept this must use the fallback of 7.5 or not 
 ## 10. What was measured, and its limits
 
 The findings are in `2026-12-28-sma-1065-delegation-check-findings.md`, and the code and the
-verdict files are below `docs/spikes/sma-1065/delegation/`. The code needs the harness of the spike
-(pull request #747) with the changes of `harness-changes.patch` in that folder.
+verdict files are below `docs/spikes/sma-1065/delegation/`. The code uses the harness of the spike
+in `docs/spikes/sma-1065/harness/`.
 
 The delegation check ran a real Strands agent and a real LangGraph agent as A, with a mock model, a
 stub tool server and a recording proxy, on one machine. Versions: `strands-agents` 1.71.0 with `mcp`
@@ -917,7 +919,8 @@ After the first slice (part 1, section 17):
 
 Changed issues: SMA-1072 comes after C6 and uses 6.5. SMA-1067 (Helikon interrupt) must use the
 form `approved-flag`. SMA-1061 (the guide) gets 7.4, 6.3 and the conformance kit. The issues N1 to
-N6 and N9 of the earlier draft are replaced by C1 to C6. N5 (A2A approval) stays, after C6.
+N6 and N9 of the earlier draft are replaced by C1 to C6. An approval on A2A has no design and no
+issue yet. It comes after C6.
 
 ## 12. Tests that these issues must have
 
