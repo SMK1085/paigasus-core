@@ -12,8 +12,9 @@ import { iamClients, mayI } from '../../../../../lib/console';
 import { offsetPagerHrefs, parseOffset } from '../../../../../lib/paging';
 import { statusColumnLabel } from '../../../node-status';
 import { NodeHeader } from '../../node-header';
+import { NodeTabs } from '../../node-tabs';
 import { createTeamAction } from '../actions';
-import { loadOrganization, loadTeamList, type TeamList } from '../load';
+import { loadOrganization, loadOrganizationAccess, loadTeamList, type TeamList } from '../load';
 
 type Props = {
   params: Promise<{ org: string }>;
@@ -62,11 +63,14 @@ export default async function OrganizationTeamsPage({ params, searchParams }: Pr
   if (loaded.kind === 'not-found') notFound();
   if (loaded.kind === 'error') return <PageError error={loaded.error} />;
   const node = loaded.node;
-  const { teams, canCreateTeam } = await loadTeamList({ tenancy: clients.tenancy, mayI: may }, node, parseOffset(query.offset));
+  const [access, { teams, canCreateTeam }] = await Promise.all([loadOrganizationAccess({ mayI: may }, node), loadTeamList({ tenancy: clients.tenancy, mayI: may }, node, parseOffset(query.offset))]);
 
   return (
-    <ConsolePage crumbs={[{ label: 'Organizations', href: '/iam/orgs' }, { label: node.name, href: `/iam/orgs/${node.orgId}` }, { label: 'Teams' }]}>
-      <NodeHeader name={node.name} slug={node.slug} lifecycle={node.lifecycle} />
+    <ConsolePage
+      crumbs={[{ label: 'Organizations', href: '/iam/orgs' }, { label: node.name, href: `/iam/orgs/${node.orgId}` }, { label: 'Teams' }]}
+      header={<NodeHeader name={node.name} slug={node.slug} lifecycle={node.lifecycle} />}
+      tabs={<NodeTabs level="organization" base={`/iam/orgs/${node.orgId}`} access={access} current="teams" />}
+    >
       <section aria-labelledby="teams-heading" className="flex flex-col gap-3">
         <h2 id="teams-heading" className="text-lg font-semibold">
           Teams

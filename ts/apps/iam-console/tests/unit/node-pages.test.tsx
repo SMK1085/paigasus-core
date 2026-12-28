@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The node pages and their sub-pages (SMA-1097): each one gives its header and its tabs to the page frame.
+// The page's own accessors are mocked at the lib/console boundary, and the test reads the element that the
+// page function returns. A later table row adds a page.
+import type { ReactElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { Code, ConnectError } from '@connectrpc/connect';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { NodeStatus } from '@paigasus/sdk/iam/types';
+import type { NodeLevel } from '../../app/(console)/orgs/_members/roles';
+import type { NodeTabId } from '../../app/(console)/orgs/node-tabs';
+
+type May = (action: string, resourcePrn: string) => Promise<boolean>;
+
+const mocks = vi.hoisted(() => ({
+  getOrganization: vi.fn(),
+  getTeam: vi.fn(),
+  getProject: vi.fn(),
+  listTeams: vi.fn(),
+  listProjects: vi.fn(),
+  listMemberships: vi.fn(),
+  listRoleGrants: vi.fn(),
+  getToolGrant: vi.fn(),
+  may: vi.fn<May>(),
+}));
+
+vi.mock('../../lib/console', () => ({
+  iamClients: () =>
+    Promise.resolve({
+      tenancy: {
+        getOrganization: mocks.getOrganization,
+        getTeam: mocks.getTeam,
+        getProject: mocks.getProject,
+        listTeams: mocks.listTeams,
+        listProjects: mocks.listProjects,
+        listMemberships: mocks.listMemberships,
+      },
+      authz: { listRoleGrants: mocks.listRoleGrants },
+      toolPolicies: { getToolGrant: mocks.getToolGrant },
+      users: {},
+      invitations: {},
+    }),
+  iamClientsForAction: vi.fn(),
+  mayI: () => Promise.resolve(mocks.may),
+  sessionToken: () => Promise.resolve('tok-page'),
+  currentPrincipal: () => Promise.resolve({ ok: false }),
+  discovery: () => ({
+    getServiceState: () =>
+      Promise.resolve({ state: 'available', service: 'iam', descriptor: { service: 'iam', version: '1.0.0', capabilities: ['iam.tool.policies'] }, capabilities: ['iam.tool.policies'] }),
+  }),
+}));
+
+const { default: OrganizationPage } = await import('../../app/(console)/orgs/[org]/page');
+const { default: OrganizationGeneralPage } = await import('../../app/(console)/orgs/[org]/general/page');
+const { default: OrganizationMembersPage } = await import('../../app/(console)/orgs/[org]/members/page');
+const { default: OrganizationTeamsPage } = await import('../../app/(console)/orgs/[org]/teams/page');
+const { NodeHeader } = await import('../../app/(console)/orgs/node-header');
+const { NodeTabs } = await import('../../app/(console)/orgs/node-tabs');
+const { MembersPage } = await import('../../app/(console)/orgs/_members/members-page');
+const { PageError } = await import('../../app/_components/page-error');
+
+const ORG_ID = '0190a100-0000-7000-8000-00000000000a';
+
+type PageProps = { params: Promise<never>; searchParams: Promise<Record<string, string | string[] | undefined>> };
+type PageFunction = (props: PageProps) => Promise<ReactElement>;
+type FrameProps = { readonly header: ReactElement; readonly tabs: ReactElement };
+
+type Row = {
+  name: string;
+  page: PageFunction;
+  params: Record<string, string>;
+  level: NodeLevel;
+  base: string;
+  current: NodeTabId;
+  node: 'getOrganization' | 'getTeam' | 'getProject';
+  /** The list calls that the page function itself makes. Members loads its rows inside MembersPage. */
+  lists: string[];
+};
+
+const ORGANIZATION = { params: { org: ORG_ID }, level: 'organization', base: `/iam/orgs/${ORG_ID}`, node: 'getOrganization' } as const;
+
+const ROWS: Row[] = [
+  { name: 'organization overview', page: OrganizationPage, current: 'overview', lists: [], ...ORGANIZATION },
+  { name: 'organization settings', page: OrganizationGeneralPage, current: 'settings', lists: [], ...ORGANIZATION },
+  { name: 'organization members', page: OrganizationMembersPage, current: 'members', lists: [], ...ORGANIZATION },
+  { name: 'organization teams', page: OrganizationTeamsPage, current: 'teams', lists: ['listTeams'], ...ORGANIZATION },
+];
+
+function visit(row: Row): Promise<ReactElement> {
+  return row.page({ params: Promise.resolve(row.params as never), searchParams: Promise.resolve({}) });
+}
+
+beforeEach(() => {
+  const active = { status: NodeStatus.ACTIVE, effectiveStatus: NodeStatus.ACTIVE };
+  for (const mock of Object.values(mocks)) mock.mockReset();
+  mocks.may.mockResolvedValue(true);
+  mocks.getOrganization.mockImplementation((request: { prn: string }) => Promise.resolve({ organization: { prn: request.prn, slug: 'acme', name: 'Acme', ...active } }));
+  mocks.listTeams.mockResolvedValue({ teams: [] });
+  mocks.listProjects.mockResolvedValue({ projects: [] });
+  mocks.listMemberships.mockResolvedValue({ memberships: [] });
+  mocks.listRoleGrants.mockResolvedValue({ grants: [] });
+});
+
+describe('the node pages', () => {
+  it.each(ROWS)('$name gives the header and its tab to the frame', async (row) => {
+    const root = await visit(row);
+    const { header, tabs } = root.props as FrameProps;
+
+    expect(header.type).toBe(NodeHeader);
+    expect(tabs.type).toBe(NodeTabs);
+    expect(tabs.props).toMatchObject({ level: row.level, base: row.base, current: row.current });
+  });
+
+  it.each(ROWS.filter((row) => row.current !== 'overview'))('$name loads no count', async (row) => {
+    await visit(row);
+
+    const lists = (['listTeams', 'listProjects', 'listMemberships', 'listRoleGrants'] as const).filter((method) => mocks[method].mock.calls.length > 0);
+    expect(lists).toEqual(row.lists);
+  });
+
+  it.each(ROWS)('$name asks no permission question for a denied node', async (row) => {
+    mocks[row.node].mockRejectedValue(new ConnectError('denied', Code.PermissionDenied));
+
+    const root = await visit(row);
+
+    expect(root.type).toBe(PageError);
+    expect((root.props as { error: { presentation: string } }).error.presentation).toBe('forbidden');
+    expect(mocks.may).not.toHaveBeenCalled();
+  });
+
+  it('still opens the Members page when mayI says no', async () => {
+    mocks.may.mockResolvedValue(false);
+
+    const root = await visit(ROWS.find((row) => row.current === 'members') as Row);
+
+    expect(root.type).toBe(MembersPage);
+  });
+
+  it('NodeHeader renders one h1, the badge and the slug', () => {
+    const archived = renderToStaticMarkup(<NodeHeader name="Acme" slug="acme-slug" lifecycle={{ own: 'archived', effective: 'archived' }} />);
+    expect(archived.match(/<h1/g)).toHaveLength(1);
+    expect(archived).toContain('Acme');
+    expect(archived).toContain('Archived');
+    expect(archived).toContain('acme-slug');
+
+    const active = renderToStaticMarkup(<NodeHeader name="Acme" slug="acme-slug" lifecycle={{ own: 'active', effective: 'active' }} />);
+    expect(active).not.toContain('data-slot="page-header-badge"');
+  });
+});
