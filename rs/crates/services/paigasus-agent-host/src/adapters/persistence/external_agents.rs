@@ -83,7 +83,7 @@ pub const BUMP_VERSION_SQL: &str = "UPDATE agent SET version = version + 1, upda
 const UPDATE_EXTERNAL_SQL: &str = "UPDATE agent_external SET description = $3, url = $4, protocol = $5, protocol_version = $6, enabled = $7, entry_paths = $8, allow_system_messages = $9, health_path = $10, \
      route_generation = route_generation + $11 WHERE org_id = $1 AND agent_id = $2";
 
-/// A new URL is a new place, so the old probe says nothing about it.
+/// A new URL or a new health path is a new place, so the old probe says nothing about it.
 const RESET_OBSERVATION_SQL: &str =
     "UPDATE agent_observation SET reachability = 'not_checked', reachability_reason = '', last_check_at = NULL, last_success_at = NULL WHERE org_id = $1 AND agent_id = $2";
 
@@ -117,17 +117,40 @@ fn counter(row: &QueryResult, column: &'static str) -> Result<u64, RegistryError
     u64::try_from(value).map_err(|_| RegistryError::Store(format!("{column} out of range: {value}")))
 }
 
-/// A stored word that the binary does not know is a store error. It never reads as another value.
-fn word<T>(row: &QueryResult, column: &'static str, parse: impl Fn(&str) -> Option<T>) -> Result<T, RegistryError> {
+/// Why a row gives no record.
+enum RowError {
+    /// The row holds a word that this binary does not know. A newer release can store one.
+    UnknownWord(String),
+    Registry(RegistryError),
+}
+
+impl From<RegistryError> for RowError {
+    fn from(e: RegistryError) -> Self {
+        Self::Registry(e)
+    }
+}
+
+/// An unknown word is a store error for each caller but `routes`.
+impl From<RowError> for RegistryError {
+    fn from(e: RowError) -> Self {
+        match e {
+            RowError::UnknownWord(what) => Self::Store(what),
+            RowError::Registry(e) => e,
+        }
+    }
+}
+
+/// A stored word that the binary does not know is an error. It never reads as another value.
+fn word<T>(row: &QueryResult, column: &'static str, parse: impl Fn(&str) -> Option<T>) -> Result<T, RowError> {
     let raw: String = row.try_get("", column).map_err(store)?;
-    parse(&raw).ok_or_else(|| RegistryError::Store(format!("unknown {column}: {raw}")))
+    parse(&raw).ok_or_else(|| RowError::UnknownWord(format!("unknown {column}: {raw}")))
 }
 
 fn time(row: &QueryResult, column: &'static str) -> Result<Timestamp, RegistryError> {
     from_micros(row.try_get("", column).map_err(store)?).map_err(store)
 }
 
-fn row_to_record(row: &QueryResult) -> Result<ExternalAgentRecord, RegistryError> {
+fn row_to_record(row: &QueryResult) -> Result<ExternalAgentRecord, RowError> {
     let id: Uuid = row.try_get("", "id").map_err(store)?;
     let org: Uuid = row.try_get("", "org_id").map_err(store)?;
     let paths: Vec<String> = row.try_get("", "entry_paths").map_err(store)?;
@@ -142,7 +165,7 @@ fn row_to_record(row: &QueryResult) -> Result<ExternalAgentRecord, RegistryError
             enabled: row.try_get("", "enabled").map_err(store)?,
             entry_paths: paths
                 .iter()
-                .map(|p| EntryPath::parse(p).ok_or_else(|| RegistryError::Store(format!("unknown entry path: {p}"))))
+                .map(|p| EntryPath::parse(p).ok_or_else(|| RowError::UnknownWord(format!("unknown entry path: {p}"))))
                 .collect::<Result<_, _>>()?,
             allow_system_messages: row.try_get("", "allow_system_messages").map_err(store)?,
             health_path: row.try_get("", "health_path").map_err(store)?,
@@ -190,7 +213,7 @@ fn row_to_change(row: &QueryResult) -> Result<ChangeRecord, RegistryError> {
 /// Read one agent. In a transaction that holds the row lock, the read sees every earlier write.
 async fn read(db: &impl ConnectionTrait, id: Uuid) -> Result<Option<ExternalAgentRecord>, RegistryError> {
     let row = db.query_one_raw(stmt(GET_SQL, vec![id.into()])).await.map_err(store)?;
-    row.as_ref().map(row_to_record).transpose()
+    Ok(row.as_ref().map(row_to_record).transpose()?)
 }
 
 /// Read an agent that the transaction wrote or locked.
@@ -340,7 +363,7 @@ impl ExternalAgentRegistry for PgExternalAgentRegistry {
             old: Some(url_mark(&current.fields.url)),
             new: url_mark(&new.url),
         });
-        if url.is_some() {
+        if url.is_some() || new.health_path != current.fields.health_path {
             tx.execute_raw(stmt(RESET_OBSERVATION_SQL, key())).await.map_err(store)?;
         }
         let record = read_locked(&tx, id).await?;
@@ -377,6 +400,19 @@ impl ExternalAgentRegistry for PgExternalAgentRegistry {
 
     async fn routes(&self, org: Uuid) -> Result<Vec<ExternalAgentRecord>, RegistryError> {
         let rows = self.db.query_all_raw(stmt(ROUTES_SQL, vec![org.into()])).await.map_err(store)?;
-        rows.iter().map(row_to_record).collect()
+        let mut routes = Vec::with_capacity(rows.len());
+        for row in &rows {
+            match row_to_record(row) {
+                Ok(record) => routes.push(record),
+                // One such row must not stop the routes of the whole org.
+                Err(RowError::UnknownWord(what)) => {
+                    let agent: Uuid = row.try_get("", "id").map_err(store)?;
+                    tracing::warn!(%org, %agent, what, "the routes leave out an external agent, because this binary does not know a stored word");
+                    metrics::counter!(paigasus_observability::names::AGENT_HOST_AGENT_ROUTES_SKIPPED_TOTAL).increment(1);
+                }
+                Err(RowError::Registry(e)) => return Err(e),
+            }
+        }
+        Ok(routes)
     }
 }

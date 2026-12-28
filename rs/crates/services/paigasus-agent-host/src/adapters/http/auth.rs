@@ -36,6 +36,7 @@ use uuid::Uuid;
 use super::error::ApiError;
 use crate::adapters::iam::{CallerCredential, Iam, IamError};
 use crate::application::auth::{AuthError, IAM_SERVICE, ORGANIZATION, iam_reason, key_scope_allows, refusal_after_probe, self_query};
+use crate::application::external_agents::ReadSource;
 // The caller types and the agent actions live in the neutral module, so the application layer
 // does not import this transport module (SMA-852).
 pub use crate::application::auth::{Caller, CallerKind, MANAGE_AGENTS_ACTION, READ_AGENTS_ACTION};
@@ -85,6 +86,11 @@ pub async fn authenticate_request(iam: &dyn Iam, mut req: axum::extract::Request
 /// than GET or HEAD, an unknown one included, is not a read.
 pub fn refuses_marked_write(req: &axum::extract::Request) -> bool {
     paigasus_egress_core::is_marked(req.headers()) && !matches!(*req.method(), axum::http::Method::GET | axum::http::Method::HEAD)
+}
+
+/// The source of a read, from the agent marker of the request.
+pub fn read_source(headers: &HeaderMap) -> ReadSource {
+    if paigasus_egress_core::is_marked(headers) { ReadSource::AgentEgress } else { ReadSource::Direct }
 }
 
 /// Authenticate a write request: the key leg, then the token leg (§6.2).

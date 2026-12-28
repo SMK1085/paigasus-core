@@ -402,6 +402,46 @@ async fn a_read_only_caller_sees_no_path() {
     assert_eq!((url.new_origin.as_str(), url.new_url_sha256.as_str()), ("https://agent.example.com:8443", ""));
 }
 
+/// A request with the marker of the agent egress sidecar.
+fn marked<T>(message: T) -> Request<T> {
+    let mut request = req(message);
+    request.metadata_mut().insert("paigasus-agent-egress", MetadataValue::from_static("1"));
+    request
+}
+
+/// Spec 6.3 refuses `ManageExternalAgents` for agent egress. So a marked read counts only
+/// `ReadAgents`, and its view is the reduced one, also for a key that holds the two actions.
+#[tokio::test]
+async fn a_marked_read_uses_only_read_agents() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let mut c = serve(&db, key(&["ManageExternalAgents", "ReadAgents"])).await;
+    let made = registered(&mut c, "support").await;
+    let get = || pb::GetExternalAgentRequest { agent_prn: made.agent_prn.clone() };
+    let list = || pb::ListExternalAgentsRequest {
+        org_prn: org_prn(org()),
+        ..Default::default()
+    };
+    let changes = || pb::ListAgentChangesRequest {
+        agent_prn: made.agent_prn.clone(),
+        ..Default::default()
+    };
+    let full = c.admin.get_external_agent(req(get())).await.unwrap().into_inner().agent.unwrap();
+    assert_eq!((full.url.as_str(), full.address_redacted), (URL, false), "with no marker");
+
+    let read = c.admin.get_external_agent(marked(get())).await.unwrap().into_inner().agent.unwrap();
+    assert_eq!((read.url.as_str(), read.health_path.as_str(), read.address_redacted), ("https://agent.example.com:8443", "", true));
+    let listed = c.admin.list_external_agents(marked(list())).await.unwrap().into_inner().agents;
+    assert_eq!(listed, [read]);
+    let change = c.admin.list_agent_changes(marked(changes())).await.unwrap().into_inner().changes.remove(0);
+    let url = change.url_change.expect("the mark");
+    assert_eq!((url.new_origin.as_str(), url.new_url_sha256.as_str()), ("https://agent.example.com:8443", ""));
+
+    let mut c = serve(&db, key(MANAGE)).await;
+    assert_eq!(c.admin.get_external_agent(marked(get())).await.unwrap_err().code(), Code::PermissionDenied);
+    assert_eq!(c.admin.list_external_agents(marked(list())).await.unwrap_err().code(), Code::PermissionDenied);
+    assert_eq!(c.admin.list_agent_changes(marked(changes())).await.unwrap_err().code(), Code::PermissionDenied);
+}
+
 /// Criterion 2 and spec 16: each refused value names its field, and nothing is stored.
 #[tokio::test]
 async fn a_registration_refuses_a_bad_value() {

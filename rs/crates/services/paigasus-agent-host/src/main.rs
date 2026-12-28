@@ -1262,6 +1262,10 @@ fn describe_agent_host_metrics() {
     );
     describe_counter!(names::AGENT_HOST_TIMER_FAILED_TOTAL, "Timer rows set to failed, labeled by kind and origin.");
     describe_counter!(names::AGENT_HOST_TIMER_CANCEL_NOT_ACTIVE_TOTAL, "Buffered timer cancels that found the timer not live.");
+    describe_counter!(
+        names::AGENT_HOST_AGENT_ROUTES_SKIPPED_TOTAL,
+        "External agents that a route answer left out, because the row holds a word that this binary does not know."
+    );
     describe_histogram!(names::AGENT_HOST_SCHEDULER_PASS_DURATION_SECONDS, "Duration of one scheduler pass in seconds.");
     describe_gauge!(
         names::AGENT_HOST_SCHEDULER_LAG_SECONDS,

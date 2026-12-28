@@ -4,6 +4,7 @@
 
 mod support;
 
+use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 use paigasus_agent_host::adapters::persistence::agent_registry::PgAgentRegistry;
 use paigasus_agent_host::adapters::persistence::external_agents::PgExternalAgentRegistry;
 use paigasus_agent_host_core::context::{ContextPolicy, ContextPolicyPatch};
@@ -211,6 +212,24 @@ async fn a_change_of_the_url_has_a_mark_and_resets_the_observation() {
     assert_eq!(URL, "https://agent.example.com/run", "the digest above is of this URL");
 }
 
+/// A new health path is a new probe, so the result of the old path goes. The path is no route value,
+/// so the generation stays (spec 5.2).
+#[tokio::test]
+async fn a_change_of_only_the_health_path_resets_the_observation_and_keeps_the_generation() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let made = register(&db, &agent(1), "a").await;
+    db.execute_unprepared("UPDATE agent_observation SET reachability = 'not_reachable', reachability_reason = 'status-404', last_check_at = now(), last_success_at = now()")
+        .await
+        .expect("a probe");
+    let registry = PgExternalAgentRegistry::new(db.clone());
+    let changed = registry
+        .update(&agent(1), Some(1), &patch(|p| p.health_path = Some(Some("/new".to_owned()))), &key_author())
+        .await
+        .expect("update");
+    assert_eq!((changed.version, changed.route_generation), (2, made.route_generation));
+    assert_eq!(changed.observation, made.observation, "as after the registration");
+}
+
 #[tokio::test]
 async fn the_limit_counts_active_agents_of_one_org() {
     let Some((_node, _url, db)) = migrated_postgres().await else { return };
@@ -289,6 +308,37 @@ async fn the_routes_hold_only_enabled_and_active_agents() {
     registry.archive(&agent(4), &key_author()).await.expect("archive");
     let labels: Vec<_> = registry.routes(org()).await.expect("routes").into_iter().map(|a| a.label).collect();
     assert_eq!(labels, ["A", "b"]);
+}
+
+/// A newer release can store a word that this binary does not know. The routes leave out that agent
+/// and count it. The other agents of the org keep their routes. A read of the agent is still an error.
+#[tokio::test]
+async fn the_routes_leave_out_an_agent_with_an_unknown_word() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    register(&db, &agent(1), "new").await;
+    register(&db, &agent(2), "known").await;
+    db.execute_unprepared("ALTER TABLE agent_external DROP CONSTRAINT agent_external_protocol_words")
+        .await
+        .expect("drop the check");
+    db.execute_unprepared(&format!("UPDATE agent_external SET protocol = 'future' WHERE agent_id = '{}'", u(1)))
+        .await
+        .expect("a word of a newer release");
+    let registry = PgExternalAgentRegistry::new(db);
+
+    let recorder = DebuggingRecorder::new();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let labels: Vec<_> = registry.routes(org()).await.expect("routes").into_iter().map(|a| a.label).collect();
+    assert_eq!(labels, ["known"]);
+    let skipped: Vec<_> = recorder
+        .snapshotter()
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .filter(|(key, ..)| key.key().name() == paigasus_observability::names::AGENT_HOST_AGENT_ROUTES_SKIPPED_TOTAL)
+        .map(|(.., value)| value)
+        .collect();
+    assert_eq!(skipped, [DebugValue::Counter(1)]);
+    assert!(matches!(registry.get(u(1)).await, Err(RegistryError::Store(_))));
 }
 
 /// A hosted agent of the org has no effect on the external registry.

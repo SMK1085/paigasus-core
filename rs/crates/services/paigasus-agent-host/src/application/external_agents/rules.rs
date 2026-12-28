@@ -68,17 +68,21 @@ fn checked_description(description: String) -> Result<String, AdminError> {
 /// returns the parsed form.
 ///
 /// The checks on the raw text close gaps of the parser. The parser drops an empty query and an empty
-/// fragment, removes tabs and newlines, trims spaces, and reads a host from `https:///x` and
-/// `http:h/x`.
+/// fragment, removes tabs and newlines, trims spaces, and reads a host from `https:///x`,
+/// `http:h/x` and `http:h://x`. So the raw text must start with `https://` or `http://`, in any case.
 fn checked_url(raw: &str) -> Result<String, AdminError> {
     const INVALID: AdminError = AdminError::InvalidField("url");
     if raw.len() > URL_MAX_BYTES || raw.contains(['?', '#']) || raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(INVALID);
     }
+    let (scheme, rest) = raw.split_once("://").ok_or(INVALID)?;
+    if !["https", "http"].iter().any(|s| scheme.eq_ignore_ascii_case(s)) {
+        return Err(INVALID);
+    }
     let url = Url::parse(raw).map_err(|_| INVALID)?;
-    let authority = raw.split_once("://").map_or("", |(_, rest)| rest.split('/').next().unwrap_or(""));
+    let authority = rest.split('/').next().unwrap_or("");
     let user_info = !url.username().is_empty() || url.password().is_some() || authority.contains('@');
-    if !matches!(url.scheme(), "https" | "http") || authority.is_empty() || url.host().is_none() || user_info || url.as_str().len() > URL_MAX_BYTES {
+    if authority.is_empty() || url.host().is_none() || user_info || url.as_str().len() > URL_MAX_BYTES {
         return Err(INVALID);
     }
     Ok(url.into())
@@ -190,6 +194,10 @@ mod tests {
             "file:///etc",
             "https:///run",
             "http:agent/run",
+            // `://` is not at the end of the scheme here. The parser reads the host `a` or `b`.
+            "http:a://b/x",
+            "http:@a://b/x",
+            "https:/a://b/x",
             "https://",
             " https://agent.example.com/",
             "https://agent.example.com/a\tb",
