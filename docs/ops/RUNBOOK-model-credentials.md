@@ -766,9 +766,14 @@ candidates for each old key id:
 step 1. **Stop if they are different.** With the old key id and an IAM that still has the old public
 key, the command also finds nothing and exits with 0.
 
-**Also stop if this first dry run shows `remaining: 0` and your organizations have vendor keys.** Do
-the IAM key check of step 2 again. `remaining: 0` is correct only when an earlier write run already
-resealed all credentials to this same key.
+**If this first dry run shows `remaining: 0` and your organizations have vendor keys, do not continue
+at once.** This is not usual. Compare `target key:` with the id in your notes of step 1 again, and do
+the IAM key check of step 2 again:
+
+- Both show `<new key id>`: the result is correct. No stored blob names an old key. This occurs after
+  an earlier write run, or when the admins replaced or deleted all old credentials after step 2.
+  Continue with step 6.
+- One of them shows a different id: **stop**. The result is for the wrong key.
 
 Then run the same command without `--dry-run`:
 
