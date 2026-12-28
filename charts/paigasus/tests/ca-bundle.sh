@@ -351,12 +351,14 @@ fi
 AG_ROWS=0
 AG_ROWS_WANT=10
 AG=agentHost.grpcTls
+# R12 refuses TLS with the default tag 0.10.1. The rows H1 to H5 use a later one.
+AG_TAG=(--set-string agentHost.image.tag=0.11.0)
 
 # check_agent_tls <label> <CA source: secret, configMap or none> <CA key> <helm args...>
 check_agent_tls() {
   local label="$1" source="$2" key="$3" out; shift 3
   AG_ROWS=$((AG_ROWS + 1))
-  render "$label" "${TLS_BASE[@]}" --set "$AG.existingSecret=agent-host-grpc-tls" "$@" || return 0
+  render "$label" "${TLS_BASE[@]}" "${AG_TAG[@]}" --set "$AG.existingSecret=agent-host-grpc-tls" "$@" || return 0
   if ! out="$(SOURCE="$source" KEY="$key" python3 -c '
 import json, os, sys, yaml
 source, key = os.environ["SOURCE"], os.environ["KEY"]
@@ -426,7 +428,7 @@ check_agent_tls "H4 all-cas" secret ca.crt --set "$AG.caBundle.existingSecret=ag
   --set "$GT.existingSecret=iam-grpc-tls" --set "$GT.caBundle.existingConfigMap=iam-grpc-ca-bundle"
 
 AG_ROWS=$((AG_ROWS + 1))
-AG_CA=(--set "$AG.existingSecret=agent-host-grpc-tls" --set "$AG.caBundle.existingSecret=agent-host-grpc-tls")
+AG_CA=("${AG_TAG[@]}" --set "$AG.existingSecret=agent-host-grpc-tls" --set "$AG.caBundle.existingSecret=agent-host-grpc-tls")
 if render "H5-1" "${TLS_BASE[@]}" "${AG_CA[@]}" --set "$AG.caBundle.version=1" \
   && render "H5-2" "${TLS_BASE[@]}" "${AG_CA[@]}" --set "$AG.caBundle.version=2"; then
   if ! out="$(python3 -c '

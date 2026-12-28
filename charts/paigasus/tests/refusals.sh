@@ -755,7 +755,8 @@ done
 AT=agentHost.grpcTls
 AHG=(--set agentHost.enabled=true --set agentHost.database.existingSecret=ah-db --set agentHost.grpcPort=9096
   --set-json 'agentHost.configToml="grpc_addr = \"0.0.0.0:9096\"\n"')
-ATLS=("${AHG[@]}" --set "$AT.existingSecret=ah-tls")
+# The tag: the chart refuses TLS with an agent host that has no TLS listener (0.10.1 and earlier).
+ATLS=("${AHG[@]}" --set "$AT.existingSecret=ah-tls" --set-string agentHost.image.tag=0.11.0)
 expect_render "agentHost R12 a certificate" "${ATLS[@]}"
 expect_render "agentHost R12 a certificate and a CA" "${ATLS[@]}" --set "$AT.caBundle.existingConfigMap=ah-ca"
 expect_render "agentHost R12 null" "${AHG[@]}" --set "$AT=null"
@@ -789,6 +790,28 @@ expect_fail "agentHost R12 without grpcPort" "$AT.existingSecret is set, and age
 AT_CFG=(--set-json 'agentHost.configToml="grpc_addr = \"0.0.0.0:9096\"\n[grpc_tls]\ncert_path = \"/s3cr3t.crt\"\nkey_path = \"/x.key\"\n"')
 expect_fail "agentHost R12 grpc_tls in configToml" "agentHost.configToml has [grpc_tls]" "${AHG[@]}" "${AT_CFG[@]}"
 expect_fail "agentHost R12 grpc_tls in configToml and the value" "agentHost.configToml has [grpc_tls]" "${ATLS[@]}" "${AT_CFG[@]}"
+# A near name of grpc_tls: the agent host ignores an unknown section, and serves plain text.
+for near in grpc-tls grpcTls GRPC_TLS grpc_tsl grcp_tls tls_grpc grpc_ssl grpc_tl grpc; do
+  expect_fail "agentHost R12 near name $near" "agentHost.configToml has the top-level key \"$near\"" "${AHG[@]}" \
+    --set-json "agentHost.configToml=\"grpc_addr = \\\"0.0.0.0:9096\\\"\n[$near]\ncert_path = \\\"/x.crt\\\"\n\""
+done
+expect_fail "agentHost R12 near name grpc_tls_cert_path" "agentHost.configToml has the top-level key \"grpc_tls_cert_path\"" "${AHG[@]}" \
+  --set-json 'agentHost.configToml="grpc_addr = \"0.0.0.0:9096\"\ngrpc_tls_cert_path = \"/x.crt\"\n"'
+# Not near: another unknown key is not the business of R12.
+expect_render "agentHost R12 another key" "${AHG[@]}" \
+  --set-json 'agentHost.configToml="grpc_addr = \"0.0.0.0:9096\"\n[tools]\nx = 1\n[screen]\nadapter = \"allow_all\"\n"'
+# An agent host that has no TLS listener ignores the two variables, and serves plain text.
+OLD_TAG="has no TLS on its gRPC port"
+expect_fail "agentHost R12 the default tag" "$OLD_TAG" "${AHG[@]}" --set "$AT.existingSecret=ah-tls"
+for tag in 0.10.1 v0.10.1 0.10.0 0.9.12 0.10.1-rc.1 0.0.0; do
+  expect_fail "agentHost R12 tag $tag" "agentHost.grpcTls.existingSecret is set, and the agent host image tag $tag $OLD_TAG" \
+    "${ATLS[@]}" --set-string "agentHost.image.tag=$tag"
+done
+expect_fail "agentHost R12 an empty tag is the appVersion" "$OLD_TAG" "${ATLS[@]}" --set-string agentHost.image.tag=
+for tag in 0.10.2 v0.11.0 0.10.10 1.0.0 0.11.0-rc.1 dev 0.10 latest sha-0a1b2c3 0.10.1@sha256:0123; do
+  expect_render "agentHost R12 tag $tag" "${ATLS[@]}" --set-string "agentHost.image.tag=$tag"
+done
+expect_render "agentHost R12 an old tag without TLS" "${AHG[@]}" --set-string agentHost.image.tag=0.10.1
 expect_render "agentHost R12 does not run when disabled" --set "$AT.existingSecret=ah-tls"
 
 expect_render "iam only" --set zones.gateway.enabled=false
