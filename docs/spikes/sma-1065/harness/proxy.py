@@ -205,7 +205,9 @@ async def run(request: Request):
     body = raw
     if mode == "hash":
         body = rewrite_thread_id(raw, request.headers.get(common.CALLER_HEADER, ""), spec.name)
-    headers = {name: request.headers[name] for name in ("content-type", "accept") if name in request.headers}
+    # The delegation check: the client has the role of the gateway and sends the token.
+    passed = ("content-type", "accept", common.DELEGATION_HEADER)
+    headers = {name: request.headers[name] for name in passed if name in request.headers}
     if common.SESSION_HEADER_IN in request.headers:
         headers[common.SESSION_HEADER_OUT] = request.headers[common.SESSION_HEADER_IN]
 
