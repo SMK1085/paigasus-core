@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The loader of /agents/orgs/[org]. The page has two sections, and each has its own capability and its
-// own error:
-//   - "Needs attention": ListOperatedInboxes, with `agents.operations`.
-//   - "Agents": ListAgents, with `agents.registry`.
-// A host with only `agents.registry` (the released host 0.6.0) gets no call to OperatorService, and the
-// page has no attention section. The host answers PermissionDenied with the reason `forbidden` for a
-// user with no ReadAgents, and `invalid-cursor` for a page token that it refuses.
+// The loader of /agents/orgs/[org], and the two list reads that the Agents and Inboxes pages use too.
+// Each read has its own capability and its own error:
+//   - the attention rows: ListOperatedInboxes, with `agents.operations`.
+//   - the agents: ListAgents, with `agents.registry`.
+// A host with only `agents.registry` (the released host 0.6.0) gets no call to OperatorService. The host
+// answers PermissionDenied with the reason `forbidden` for a user with no ReadAgents, and
+// `invalid-cursor` for a page token that it refuses.
 import 'server-only';
 import { organizationPrn } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors';
@@ -24,7 +24,7 @@ export type AgentList =
   | { readonly kind: 'bad-token' }
   | { readonly kind: 'error'; readonly error: PaigasusError };
 
-/** `absent`: the host has no `agents.operations`, so the page has no attention section. */
+/** `absent`: the host has no `agents.operations`, so a page has no inbox data. */
 export type AttentionList =
   | { readonly kind: 'ok'; readonly rows: AttentionRow[]; readonly labels: ReadonlyMap<string, string>; readonly nextPageToken: string }
   | { readonly kind: 'absent' }
@@ -43,7 +43,7 @@ export async function loadAgents(input: { orgId: string; includeArchived: boolea
   return { kind: 'error', error: result.error };
 }
 
-/** The two filters of the inbox section: the inboxes that need attention, or all inboxes of the caller. */
+/** The two filters of the inbox list: the inboxes that need attention, or all inboxes of the caller. */
 export type InboxFilter = 'attention' | 'all';
 
 /** The filter that the query names, or `null` for an absent or unknown value. */
@@ -85,29 +85,11 @@ export type OrgData = {
   readonly caps: AgentsCapabilities;
   readonly agents: AgentList;
   readonly attention: AttentionList;
-  readonly filter: InboxFilter;
-  readonly canCreate: boolean;
 };
 
-/**
- * `filter` is the filter that the query names, or `null`. A caller with no ReadAgents (ListAgents answers
- * `forbidden`) may own a healthy inbox. The default filter for that caller is `all`, so the caller finds
- * each own inbox. The default filter for every other caller is `attention`. With no filter in the query,
- * the inbox list waits for the answer of ListAgents. With a filter, both calls run together.
- */
-export async function loadOrg(input: { orgId: string; includeArchived: boolean; pageToken: string; inboxPageToken: string; filter: InboxFilter | null }): Promise<OrgData> {
+/** The organization page: the first page of the agents, and of the inboxes that need attention. Both calls run together. */
+export async function loadOrg(orgId: string): Promise<OrgData> {
   const caps = await agentsCapabilities();
-  if (input.filter !== null) {
-    const filter = input.filter;
-    const [agents, attention, canCreate] = await Promise.all([
-      loadAgents(input, caps),
-      loadAttention({ orgId: input.orgId, pageToken: input.inboxPageToken, filter }, caps),
-      loadCanCreate(input.orgId, caps),
-    ]);
-    return { caps, agents, attention, filter, canCreate };
-  }
-  const [agents, canCreate] = await Promise.all([loadAgents(input, caps), loadCanCreate(input.orgId, caps)]);
-  const filter: InboxFilter = agents.kind === 'error' && agents.error.presentation === 'forbidden' ? 'all' : 'attention';
-  const attention = await loadAttention({ orgId: input.orgId, pageToken: input.inboxPageToken, filter }, caps);
-  return { caps, agents, attention, filter, canCreate };
+  const [agents, attention] = await Promise.all([loadAgents({ orgId, includeArchived: false, pageToken: '' }, caps), loadAttention({ orgId, pageToken: '', filter: 'attention' }, caps)]);
+  return { caps, agents, attention };
 }

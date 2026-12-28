@@ -54,7 +54,7 @@ export default async function InboxListPage({ params, searchParams }: Props): Pr
         <SectionCard
           title={filter === 'all' ? 'All inboxes' : 'Needs attention'}
           data-testid="inboxes-section"
-          actions={<InboxFilter path={path} filter={filter} keep={{}} />}
+          actions={<InboxFilter path={path} filter={filter} />}
           footer={
             list.kind === 'ok' ? listPager({ label: 'Inboxes pages', firstHref: pageToken === '' ? null : first, nextHref: nextHref(path, list.nextPageToken, keep, 'inboxPageToken') }) : undefined
           }
