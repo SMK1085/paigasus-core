@@ -9,6 +9,24 @@ import type { ReactElement, ReactNode } from 'react';
 import { ZoneLink } from '@paigasus/app-shell';
 import { PageHeader } from '@paigasus/ui';
 
+/** The status badge of a node's page header. */
+export function NodeStatusBadge({ status }: { readonly status: string }): ReactElement {
+  return (
+    <span data-testid="node-status" className="border-input text-muted-foreground rounded-pgs border px-2 py-0.5 text-xs font-medium">
+      {status}
+    </span>
+  );
+}
+
+/** The "Manage in IAM" action of a page header. null: the zone map has no page for it. */
+export function manageInIam(manage: string | null): ReactElement | null {
+  return manage === null ? null : (
+    <ZoneLink href={manage} data-testid="manage-in-iam" className="text-sm underline">
+      Manage in IAM
+    </ZoneLink>
+  );
+}
+
 export type NodeHeaderProps = {
   readonly name: string;
   readonly status: string;
@@ -22,24 +40,14 @@ export function NodeHeader({ name, status, slug, extra, manage }: NodeHeaderProp
   return (
     <PageHeader
       title={name}
-      badge={
-        <span data-testid="node-status" className="border-input text-muted-foreground rounded-pgs border px-2 py-0.5 text-xs font-medium">
-          {status}
-        </span>
-      }
+      badge={<NodeStatusBadge status={status} />}
       meta={
         <>
           <p>{slug}</p>
           {extra}
         </>
       }
-      actions={
-        manage === null ? null : (
-          <ZoneLink href={manage} data-testid="manage-in-iam" className="text-sm underline">
-            Manage in IAM
-          </ZoneLink>
-        )
-      }
+      actions={manageInIam(manage)}
     />
   );
 }

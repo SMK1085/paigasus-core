@@ -23,6 +23,13 @@ const { notFoundMock } = vi.hoisted(() => ({
   }),
 }));
 vi.mock('next/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/navigation')>()), notFound: notFoundMock, usePathname: () => '/orgs' }));
+// The single-zone map of this tier. One case adds an IAM zone. `beforeEach` sets it.
+const zones = vi.hoisted((): { current: Record<string, string> } => ({ current: {} }));
+// A second zone in PAIGASUS_ZONES needs a Redis session store, so only the public config is replaced.
+vi.mock('../../lib/config', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lib/config')>()),
+  getPublicConfig: () => ({ zones: zones.current }),
+}));
 vi.mock('next/link', () => ({
   default: ({ href, children, 'aria-current': current }: { href: string; children?: ReactNode; 'aria-current'?: 'page' }) => createElement('a', { href, 'aria-current': current }, children),
 }));
@@ -44,6 +51,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await installSession();
   notFoundMock.mockClear();
+  zones.current = { gateway: '/gateway' };
 });
 
 afterEach(() => {
@@ -542,7 +550,7 @@ function pageWorld(lifecycle = ACTIVE, overrides: FakeIamHandlers = {}): FakeIam
 }
 
 function render(element: ReactElement): string {
-  return renderToStaticMarkup(createElement(ZoneProvider, { zone: 'gateway', zones: { gateway: '/gateway' }, children: element }));
+  return renderToStaticMarkup(createElement(ZoneProvider, { zone: 'gateway', zones: zones.current, children: element }));
 }
 
 const PAGES = {
@@ -590,6 +598,20 @@ describe('the Models pages', () => {
     expect(html).toMatch(/<h1[^>]*>Models<\/h1>/);
     expect(html).not.toContain('aria-label="Sections"');
     expectModelLists(html, 'organization');
+  });
+
+  it('keeps the status badge and "Manage in IAM" in the header of the organization page', async () => {
+    zones.current = { gateway: '/gateway', iam: '/iam' };
+    iamWithModels();
+    env.iam.setHandlers(pageWorld());
+
+    const html = render(await PAGES.organization());
+
+    const badge = /<div data-slot="page-header-badge"[^>]*>([\s\S]*?)<\/div>/.exec(html)?.[1] ?? '';
+    expect(badge).toMatch(/<span data-testid="node-status"[^>]*>Active<\/span>/);
+    const actions = /<div data-slot="page-header-actions"[^>]*>([\s\S]*?)<\/div>/.exec(html)?.[1] ?? '';
+    expect(actions).toContain(`href="/iam/orgs/${IDS.orgA}"`);
+    expect(actions).toContain('data-testid="manage-in-iam"');
   });
 
   it('shows the breadcrumbs of a project with its organization and team', async () => {
