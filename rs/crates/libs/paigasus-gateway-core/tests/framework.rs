@@ -231,15 +231,59 @@ fn two_frameworks_with_one_confidence_give_unknown_with_both_in_the_evidence() {
     assert_eq!(frameworks, [Framework::Strands, Framework::LangChain]);
 }
 
-/// The spec rule "two frameworks with equal confidence give unknown" applies to LangChain and
-/// LangGraph too, also when the two signals come from one LangGraph agent.
+/// The owner's rule: LangChain and LangGraph evidence with no other framework is LangGraph. A
+/// LangGraph agent sends the LangChain token on a model call.
 #[test]
-fn a_langgraph_path_and_a_langchain_user_agent_give_unknown() {
+fn a_langgraph_path_and_a_langchain_user_agent_give_langgraph() {
     let mut fixture = matching("langgraph.paths.health-openapi-docs").1;
     fixture["signals"]["user_agents"] = json!(["langchain-anthropic/1.9.3"]);
     let c = run(&fixture);
-    assert_eq!(c.detected, None);
+    // The version of the LangChain token is not a LangGraph version.
+    assert_eq!(detected(&c), Some((Framework::LangGraph, Confidence::Medium, None)));
+    assert_eq!(rule_ids(&c), ["langgraph.paths.health-openapi-docs", "langchain.user-agent.anthropic"]);
     assert!(c.evidence.iter().any(|e| e.framework == Framework::LangChain && e.note.contains("LangGraph is possible")));
+}
+
+#[test]
+fn the_confidence_and_the_version_come_from_the_langgraph_evidence() {
+    let c = run_signals(json!({
+        "answers": { "info": { "status": 200, "body": { "langgraph_py_version": "1.3.6" } } },
+        "user_agents": ["langchain-anthropic/1.9.3"]
+    }));
+    assert_eq!(detected(&c), Some((Framework::LangGraph, Confidence::High, Some("1.3.6"))));
+    assert_eq!(c.evidence.len(), 2);
+}
+
+#[test]
+fn a_third_framework_keeps_langchain_and_langgraph_unknown() {
+    let third = [
+        // The same confidence.
+        json!({ "user_agents": ["langchain-anthropic/1.9.3", "strands-agents/1.71.0"], "events": [{ "type": "CUSTOM", "name": "on_interrupt" }] }),
+        // A lower confidence.
+        json!({ "user_agents": ["langchain-anthropic/1.9.3"], "events": [{ "type": "CUSTOM", "name": "on_interrupt" }, { "type": "RUN_ERROR", "code": "AGENT_ERROR" }] }),
+    ];
+    for signals in third {
+        let c = run_signals(signals.clone());
+        assert_eq!(c.detected, None, "{signals}");
+        assert_eq!(c.evidence.len(), 3, "{signals}");
+    }
+}
+
+#[test]
+fn langchain_alone_stays_langchain_with_the_note() {
+    let c = run_signals(json!({ "user_agents": ["langchain-anthropic/1.9.3"] }));
+    assert_eq!(detected(&c), Some((Framework::LangChain, Confidence::Medium, Some("1.9.3"))));
+    assert!(c.evidence[0].note.contains("LangGraph is possible"));
+}
+
+#[test]
+fn the_order_of_the_signals_does_not_change_the_result() {
+    let interrupt = json!({ "type": "CUSTOM", "name": "on_interrupt" });
+    let other = json!({ "type": "RUN_STARTED" });
+    let first = run_signals(json!({ "user_agents": ["langchain-anthropic/1.9.3", "x/1"], "events": [interrupt, other] }));
+    let second = run_signals(json!({ "user_agents": ["x/1", "langchain-anthropic/1.9.3"], "events": [other, interrupt] }));
+    assert_eq!(detected(&first), Some((Framework::LangGraph, Confidence::Medium, None)));
+    assert_eq!(first, second);
 }
 
 #[test]

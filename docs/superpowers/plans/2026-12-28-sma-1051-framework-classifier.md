@@ -28,6 +28,7 @@ No new dependency. No I/O and no clock.
 
 **Choices:**
 
+- LangGraph and LangChain evidence with no other framework gives `langgraph` (owner decision, 2026-12-29).
 - A path "answers" with a 2xx status. It is absent with 404. Each other status matches no rule.
 - The path rules read only the status, because the probe does not keep these bodies (spec 10.3).
 - An input over its size limit is ignored.

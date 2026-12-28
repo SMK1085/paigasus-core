@@ -192,7 +192,8 @@ pub struct Classification {
 /// Applies the rule table to the signals.
 ///
 /// The highest confidence of the matched rules decides. When rules of that confidence name more
-/// than one framework, the result is `unknown`.
+/// than one framework, the result is `unknown`. One exception: when the evidence names only
+/// LangGraph and LangChain, the result is LangGraph.
 pub fn classify(signals: &Signals<'_>) -> Classification {
     let parsed = Parsed::new(signals);
     let mut evidence: Vec<Evidence> = RULES
@@ -212,13 +213,10 @@ pub fn classify(signals: &Signals<'_>) -> Classification {
     // A stable sort: the order of the table stays inside one confidence.
     evidence.sort_by_key(|e| std::cmp::Reverse(e.confidence));
 
-    let detected = evidence.first().and_then(|first| {
-        let one_framework = evidence.iter().take_while(|e| e.confidence == first.confidence).all(|e| e.framework == first.framework);
-        one_framework.then(|| Detected {
-            framework: first.framework,
-            version: evidence.iter().filter(|e| e.framework == first.framework).find_map(|e| e.version.clone()),
-            confidence: first.confidence,
-        })
+    let detected = winner(&evidence).map(|winner| Detected {
+        framework: winner.framework,
+        version: evidence.iter().filter(|e| e.framework == winner.framework).find_map(|e| e.version.clone()),
+        confidence: winner.confidence,
     });
 
     let mut forms = RULES.iter().filter_map(|r| match r.matcher {
@@ -235,6 +233,24 @@ pub fn classify(signals: &Signals<'_>) -> Classification {
         evidence,
         approval_format_hint,
     }
+}
+
+/// The evidence that gives the framework and the confidence. `evidence` is sorted, the highest
+/// confidence first.
+fn winner(evidence: &[Evidence]) -> Option<&Evidence> {
+    // A LangGraph agent sends LangChain signals too. With no signal of another framework, the
+    // LangGraph evidence decides, and the LangChain evidence adds no confidence.
+    if evidence.iter().all(|e| matches!(e.framework, Framework::LangGraph | Framework::LangChain))
+        && let Some(langgraph) = evidence.iter().find(|e| e.framework == Framework::LangGraph)
+    {
+        return Some(langgraph);
+    }
+    let first = evidence.first()?;
+    evidence
+        .iter()
+        .take_while(|e| e.confidence == first.confidence)
+        .all(|e| e.framework == first.framework)
+        .then_some(first)
 }
 
 /// The JSON of the inputs, parsed one time.

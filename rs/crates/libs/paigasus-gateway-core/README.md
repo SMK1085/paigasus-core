@@ -20,7 +20,11 @@ entity, a policy input, a grant, a limit, a routing decision or a route answer.
 
 - The highest confidence of the matched rules decides.
 - Two frameworks with that confidence give `unknown`. The evidence holds both.
-- This also applies to LangChain and LangGraph.
+- One exception: when the evidence names LangGraph and LangChain, and no other framework, the
+  result is `langgraph`. A LangGraph agent sends LangChain signals too. The confidence and the
+  version come from the LangGraph evidence. The evidence holds all matched rules.
+- With a third framework, the exception does not apply.
+- LangChain evidence alone gives `langchain`, with a note that LangGraph is possible.
 - A token of a vendor SDK alone, such as `OpenAI/Python`, matches no rule.
 - A value that an admin sets has priority. The caller does this, not the classifier.
 
