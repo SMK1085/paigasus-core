@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """A proxy that refuses each request and records its target.
 
-The harness sets HTTP_PROXY and HTTPS_PROXY to this listener. An empty record shows
-that no process called an outside host.
+The harness sets HTTP_PROXY and HTTPS_PROXY to this listener. It records only the
+requests that reach it. A process that ignores these variables and connects directly to
+an outside host is not seen. So an empty record does not prove that no process did that.
 """
 
 from __future__ import annotations

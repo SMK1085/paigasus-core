@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Searches the frames of all records for the model credential.
 
-This script starts no run. It reads the records that the other checks made, so it runs
-after them (`run.py all` sorts by name, and this name sorts after `records`).
+This script starts no run. It reads the records that the other checks made, so it must run
+after all of them. `run.py all` and `run.py check` with no name run it last.
 
 Each agent has a mock key. A frame that holds it went to the AG-UI client. The verdict gives,
 for each record that has such a frame, the frame number, the event type and the JSON paths.
@@ -37,13 +37,14 @@ def frames_with_key(lines: list[dict]) -> tuple[int, list[dict]]:
     count, found = 0, []
     for line in lines:
         text = line.get("text", "")
-        if line.get("kind") != "event" or not text.startswith("data:"):
+        if line.get("kind") != "event":
             continue
         count += 1
         if MOCK_KEY not in text:
             continue
+        data = "\n".join(part[5:] for part in text.split("\n") if part.startswith("data:"))
         try:
-            event = json.loads(text[5:])
+            event = json.loads(data)
         except ValueError:
             found.append({"frame": count, "type": None, "paths": ["not JSON"]})
             continue
@@ -75,9 +76,9 @@ def main() -> int:
                 family = LABEL_TOKEN.sub("", record.name)
                 families[family] = families.get(family, 0) + 1
                 hits.append({"label": record.name, "frames": count, "frames_with_the_key": found})
-        if not control_passed or not records:
+        if not control_passed or not frames_total:
             result = "not conclusive"
-            reason = "The control failed." if not control_passed else "The agent has no records."
+            reason = "The control failed." if not control_passed else "The agent has no recorded frames."
         elif hits:
             result = "exposed"
             reason = (
@@ -99,7 +100,8 @@ def main() -> int:
                 "frames_read": frames_total,
                 "records_with_the_key": hits[:20],
                 "limit": "The search finds only the mock key as plain text. The key is the same "
-                "for each agent. The records are those of the checks that ran before this one.",
+                "for each agent. The records are those of the checks that ran before this one. "
+                "The search reads only event frames, not a body that is no event stream.",
             },
         )
         print(f"{CHECK} {agent}: {result}")

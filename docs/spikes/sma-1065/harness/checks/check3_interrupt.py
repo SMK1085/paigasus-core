@@ -170,6 +170,26 @@ def ran_once_after(answer: dict) -> bool:
     )
 
 
+def recognised_answer(agent: str, result: client.RunResult, first_id: str | None) -> str | None:
+    """The answer to the run with no resume, if it shows that the agent processed the request.
+
+    A transport failure or an unrelated error also runs no tool, so it proves nothing.
+    """
+    if result.status != 200 or result.ended_by != "agent" or result.transport_error:
+        return None
+    types = types_of(result.frames)
+    errors = [frame.get("code") for frame in result.frames if frame.get("type") == "RUN_ERROR"]
+    if agent.startswith("strands") and types[-1:] == ["RUN_ERROR"] and errors == ["PENDING_INTERRUPTS"]:
+        return "refused: pending interrupt"
+    if errors or types[-1:] != ["RUN_FINISHED"]:
+        return None
+    if not interrupt_frames(result.frames):
+        return "completed answer"
+    if agent.startswith("langgraph") and interrupt_id(result.frames) == first_id:
+        return "the interrupt is shown again"
+    return None
+
+
 def control(agent: str, labels: list[str]) -> dict:
     """`open-effect`: a tool with no approval rule runs and writes its line, with no stop."""
     part = Part(agent, "open-effect", labels)
@@ -203,6 +223,7 @@ def no_resume(agent: str, labels: list[str]) -> dict:
         "frame_types": types_of(result.frames),
         "last_frames": tail(result.frames),
         "interrupt_id_in_answer": interrupt_id(result.frames),
+        "recognised_answer": recognised_answer(agent, result, first["interrupt_id"]),
         "effects": {"old_token": old_lines["effects"], "new_token": new_lines["effects"]},
         "tool_starts": {"old_token": old_lines["tool_starts"], "new_token": new_lines["tool_starts"]},
         "new_model_requests": {
@@ -243,6 +264,9 @@ def check_agent(agent: str) -> str:
     details["steps_as_written"] = steps
     if not checked["passed"]:
         result, reason = "not conclusive", "The control open-effect did not pass."
+    elif all(steps.values()) and not details["step2"]["recognised_answer"]:
+        result = "not conclusive"
+        reason = "The run with no resume got no completed answer and no pending-interrupt refusal."
     elif all(steps.values()):
         result = "pass"
         reason = (

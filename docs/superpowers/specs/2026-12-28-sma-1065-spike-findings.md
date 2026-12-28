@@ -13,7 +13,13 @@
 
 Real agents ran behind a recording AG-UI proxy. A mock model server answered for the model.
 No process had a vendor key. The deny listener recorded 0 calls. It sees only clients that
-obey the proxy variables. All eleven check scripts ended with exit status 0 in one clean run.
+obey the proxy variables. All eleven check scripts ended with exit status 0 in one clean run. A twelfth
+script, `records_credentials`, read the records of that run after it.
+
+The verdict files are those of that run. After the run, two code reviews changed error
+branches of the check scripts, so that a failed request gives "not conclusive". A second
+run of the changed checks (`check2_threads`, `check3_interrupt`, `addition2_selectors`,
+`addition4_late_resume`) gave the same result for each agent (24 of 24 verdicts).
 
 | Agent | Framework and versions | State |
 | -- | -- | -- |
@@ -235,7 +241,8 @@ that is not a UUID is accepted too. No agent checks the form of the id.
 
 B put a value of A (the UUID of A, the plain id, the `runId`, the interrupt id) into one more
 field. A reviewer checked in the upstream requests that each probe value reached the agent.
-Most of these records are not in the repository.
+Most of these records are not in the repository, so a reader cannot repeat that check from
+the fixtures.
 
 | Probe | Result |
 | -- | -- |

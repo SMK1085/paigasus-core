@@ -10,6 +10,6 @@
     "records_read": 1,
     "frames_read": 1,
     "records_with_the_key": [],
-    "limit": "The search finds only the mock key as plain text. The key is the same for each agent. The records are those of the checks that ran before this one."
+    "limit": "The search finds only the mock key as plain text. The key is the same for each agent. The records are those of the checks that ran before this one. The search reads only event frames, not a body that is no event stream."
   }
 }

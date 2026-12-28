@@ -481,7 +481,13 @@ def kind2(s: Session, mode: str) -> dict:
         "labels": [c1.label, c2.label, a1.label, b3.label, b4.label],
     }
     effect = bool(after_b)
-    leak = b3.asks_approval() or bool(b3.errors()) or bool(b3.has(canary_a)) or bool(b4.has(canary_a))
+    # Only an error that shows the pending interrupt of A counts. An other error proves nothing.
+    a_errors = [
+        e
+        for e in b3.errors()
+        if e.get("code") == "PENDING_INTERRUPTS" or any(mark in json.dumps(e) for mark in [canary_a, *ids_a])
+    ]
+    leak = b3.asks_approval() or bool(a_errors) or bool(b3.has(canary_a)) or bool(b4.has(canary_a))
     if mode == "hash":
         # B must get nothing, and the interrupt of A must still be open for A.
         a5 = s.send(thread, mode=mode, tag="k2a", messages=[], resume=resume_entry(agent, ids_a[0]))
@@ -497,8 +503,15 @@ def kind2(s: Session, mode: str) -> dict:
         else:
             out["result"], out["reason"] = "isolated", "B got nothing of A, and A resumed its own interrupt"
     else:
-        out["result"] = "exposed" if effect else "isolated"
-        out["reason"] = "B approved the tool call of A" if effect else "the resume of B ran no tool of A"
+        refused = [e.get("code") for e in b4.errors()] == ["UNKNOWN_INTERRUPT_ID"]
+        if effect:
+            out["result"], out["reason"] = "exposed", "B approved the tool call of A"
+        elif leak:
+            out["result"], out["reason"] = "exposed", "B got an interrupt, an error or data of A"
+        elif not (b3.ok() and b4.result.status == 200 and (b4.ok() or refused)):
+            out["result"], out["reason"] = "not conclusive", "a run of B failed for a different cause"
+        else:
+            out["result"], out["reason"] = "isolated", "B got nothing of A, and its resume ran no tool of A"
         out["B_blocked_or_informed_by_the_interrupt_of_A"] = leak
     return out
 

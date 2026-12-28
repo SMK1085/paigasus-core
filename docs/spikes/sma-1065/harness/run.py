@@ -378,14 +378,25 @@ def collect() -> int:
     return run_script(HARNESS_DIR / "scrub.py", "collect")
 
 
+# These files are no check, or must run after the other checks.
+NO_CHECK = {"resume_client"}
+LAST_CHECKS = ("records_credentials",)
+
+
+def all_checks() -> list[str]:
+    """Each check by name. A check that reads the records of the others runs last."""
+    names = sorted(p.stem for p in CHECKS_DIR.glob("*.py") if not p.name.startswith("_"))
+    names = [name for name in names if name not in NO_CHECK]
+    return sorted(names, key=lambda name: (name in LAST_CHECKS, name))
+
+
 def run_all() -> int:
     setup()
     result = up()
     if result:
         return result
     try:
-        names = sorted(p.stem for p in CHECKS_DIR.glob("*.py") if not p.name.startswith("_"))
-        result = check(names)
+        result = check(all_checks())
         collected = collect()
         result = result or collected
     finally:
@@ -408,7 +419,7 @@ def main() -> int:
         commands.add_parser(name)
     commands.add_parser("up").add_argument("--only", type=agent_list, help="agent names, with commas")
     commands.add_parser("restart").add_argument("agent", choices=AGENT_NAMES)
-    commands.add_parser("check").add_argument("names", nargs="+")
+    commands.add_parser("check").add_argument("names", nargs="*", help="no name: all checks")
     args = parser.parse_args()
 
     if args.command == "up":
@@ -416,7 +427,7 @@ def main() -> int:
     if args.command == "restart":
         return restart(args.agent)
     if args.command == "check":
-        return check(args.names)
+        return check(args.names or all_checks())
     plain = {"setup": setup, "down": down, "status": status, "collect": collect, "all": run_all}
     try:
         return plain[args.command]()

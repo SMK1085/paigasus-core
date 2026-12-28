@@ -27,8 +27,7 @@
               "$.event.data.error.response.stream._body._stream._httpcore_stream._pool_request.request.headers[14][1]",
               "$.event.data.error.response.stream._request.headers._list[14][2]",
               "$.event.data.error.response.stream._client.api_key"
-            ],
-            "as_authorization_header": false
+            ]
           },
           {
             "frame": 7,
@@ -40,8 +39,7 @@
               "$.event.data.error.response.stream._body._stream._httpcore_stream._pool_request.request.headers[14][1]",
               "$.event.data.error.response.stream._request.headers._list[14][2]",
               "$.event.data.error.response.stream._client.api_key"
-            ],
-            "as_authorization_header": false
+            ]
           },
           {
             "frame": 8,
@@ -53,8 +51,7 @@
               "$.event.data.error.response.stream._body._stream._httpcore_stream._pool_request.request.headers[14][1]",
               "$.event.data.error.response.stream._request.headers._list[14][2]",
               "$.event.data.error.response.stream._client.api_key"
-            ],
-            "as_authorization_header": false
+            ]
           }
         ]
       },
@@ -72,8 +69,7 @@
               "$.event.data.error.response.stream._body._stream._httpcore_stream._pool_request.request.headers[14][1]",
               "$.event.data.error.response.stream._request.headers._list[14][2]",
               "$.event.data.error.response.stream._client.api_key"
-            ],
-            "as_authorization_header": false
+            ]
           },
           {
             "frame": 7,
@@ -85,8 +81,7 @@
               "$.event.data.error.response.stream._body._stream._httpcore_stream._pool_request.request.headers[14][1]",
               "$.event.data.error.response.stream._request.headers._list[14][2]",
               "$.event.data.error.response.stream._client.api_key"
-            ],
-            "as_authorization_header": false
+            ]
           },
           {
             "frame": 8,
@@ -98,12 +93,11 @@
               "$.event.data.error.response.stream._body._stream._httpcore_stream._pool_request.request.headers[14][1]",
               "$.event.data.error.response.stream._request.headers._list[14][2]",
               "$.event.data.error.response.stream._client.api_key"
-            ],
-            "as_authorization_header": false
+            ]
           }
         ]
       }
     ],
-    "limit": "The search finds only the mock key as plain text. The key is the same for each agent. The records are those of the checks that ran before this one."
+    "limit": "The search finds only the mock key as plain text. The key is the same for each agent. The records are those of the checks that ran before this one. The search reads only event frames, not a body that is no event stream."
   }
 }

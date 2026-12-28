@@ -67,6 +67,8 @@ def measure(info: dict) -> dict:
         if frame["kind"] == "comment":
             comments.append(frame)
             continue
+        if frame.get("partial"):
+            continue  # an incomplete last event. An SSE client discards it.
         event = client.parse_frame(frame["text"].splitlines())
         events.append((frame["t_ms"], (event or {}).get("type"), frame))
     start = [head["t_ms"]] if "t_ms" in head else []

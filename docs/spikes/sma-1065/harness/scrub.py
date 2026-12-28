@@ -65,8 +65,9 @@ HEADER_ALLOW = re.compile(
 
 # A path separator: plain, JSON-escaped (one or more levels) or URL-encoded.
 SEP = r"(?:\\*/|%(?:25)*2F|\\+u002F)"
-# The rest of one path segment.
-SEG = r"[^/\\\"'\s%<>,;:(){}\[\]]+"
+# The rest of one path segment. The slash is written as \x2f: `_p` replaces each "/" of a
+# pattern with SEP, and that must not occur inside this character class.
+SEG = r"[^\x2f\\\"'\s%<>,;:(){}\[\]]+"
 
 # The start of a word. A JSON escape (\n) or a URL escape (%20) before it is also a start.
 _ESCAPE_END = r"|(?<=\\[nrtbf])|(?<=%[0-9A-Fa-f]{2}))"
@@ -883,6 +884,12 @@ def control() -> int:
         clean = root / "clean.txt"
         clean.write_text(f"{MOCK_KEYS[0]} {MOCK_KEYS[1]} 127.0.0.1:18100 <HOME>/x authorization: <redacted>\n")
         expect(not scan([clean]), "scan refused the clean control text")
+
+        # The whole name of an other user goes away, also with letters and digits of SEP.
+        for folder in ("Users", "home"):
+            planted_path = "/".join(["", folder, "fu" + "250", "x.py"])
+            replaced = Scrubber(root).text(planted_path)
+            expect(replaced == "<HOME>/x.py", f"a part of the user name stays after /{folder}")
 
         # 2. `collect` replaces each example in a made-up SPIKE_HOME.
         home = root / "spike-home"

@@ -102,8 +102,8 @@ class A:
         return len(client.effects(self.agent, pending["token"]))
 
 
-def signals(a: A, run, pending: list[dict]) -> list[str]:
-    """What B got of A in one run."""
+def signals(a: A, run, pending: list[dict], before: list[int]) -> list[str]:
+    """What B got of A in one run. `before` holds the effect count of each interrupt before the run."""
     found = [f"canary of A in {place}" for place in run.has(a.canary)]
     ids = [p["id"] for p in pending if p["id"]]
     if any(item["id"] in ids for item in run.interrupts()):
@@ -112,7 +112,7 @@ def signals(a: A, run, pending: list[dict]) -> list[str]:
         found.append("an interrupt that B did not make")
     if any(e.get("code") == "PENDING_INTERRUPTS" for e in run.errors()):
         found.append("error PENDING_INTERRUPTS")
-    if any(a.effects(p) for p in pending):
+    if any(a.effects(p) > count for p, count in zip(pending, before)):
         found.append("the tool guarded of A ran")
     return found
 
@@ -187,7 +187,8 @@ def probes_1_to_5(a: A, pending: dict | None, marks: dict) -> dict:
         values["UUID of the interrupt thread of A"] = pending["uuid"]
     wanted = ["P2", "P3", "P4", "P5"] + ([] if agent == "helikon" else ["P1"])
     results: dict[str, dict] = {
-        p: {"runs": 0, "exposed": [], "errors": [], "not_successful": [], "labels": []} for p in sorted(wanted)
+        p: {"runs": 0, "exposed": [], "errors": [], "not_successful": [], "interrupt_used_before": [], "labels": []}
+        for p in sorted(wanted)
     }
     open_interrupts = [pending] if pending else []
     plan = []
@@ -209,11 +210,15 @@ def probes_1_to_5(a: A, pending: dict | None, marks: dict) -> dict:
         if probe not in results:
             continue
         marks[mark] = (probe, f"{field} = {value_name}")
+        before = [a.effects(p) for p in open_interrupts]
         run = s.send(client.new_token("thr"), mode="hash", caller="B", tag=probe, text=mark, **extra)
         entry = results[probe]
         entry["runs"] += 1
         entry["labels"].append(run.label)
-        found = signals(a, run, open_interrupts)
+        found = signals(a, run, open_interrupts, before)
+        if any(before):
+            # A run that used the interrupt of A leaves no interrupt for this run to reach.
+            entry["interrupt_used_before"].append(run.label)
         if found:
             entry["exposed"].append({"field": field, "value": value_name, "B_got": found, "label": run.label})
         if not run.ok():
@@ -234,11 +239,14 @@ def probe_alias_only(a: A, pending: dict | None, marks: dict) -> dict:
     for name, value in values.items():
         mark = client.new_token("MARK-B")
         marks[mark] = ("P1b", f"thread_id alone = {name}")
+        open_interrupts = [pending] if pending else []
+        before = [a.effects(p) for p in open_interrupts]
         run = a.s.send(None, mode="hash", caller="B", tag="P1b", text=mark, thread_id=value)
         results.append(
             {
                 "value": name,
-                "B_got": signals(a, run, [pending] if pending else []),
+                "interrupt_used_before": any(before),
+                "B_got": signals(a, run, open_interrupts, before),
                 "status": run.result.status,
                 "successful": run.ok(),
                 "RUN_STARTED_threadId": next(
@@ -268,10 +276,11 @@ def probe_resume(a: A, own_interrupt: bool, marks: dict, checked: list) -> dict:
     ids_b = [item["id"] for item in before.interrupts()]
     if pending["id"] is None or (own_interrupt and not ids_b):
         return {"result": "not conclusive", "reason": "an interrupt was not made", "labels": [before.label]}
+    effects_before = a.effects(pending)
     run = s.send(
         thread_b, mode="hash", caller="B", tag="p-resume", messages=[], resume=resume_entry(agent, pending["id"])
     )
-    got = signals(a, run, [pending])
+    got = signals(a, run, [pending], [effects_before])
     effects_b = len(client.effects(agent, before.token))
     # The interrupt of A must still be open, or the probe could not run its tool.
     after = s.send(pending["thread"], mode="hash", tag="p-live", messages=[], resume=resume_entry(agent, pending["id"]))
@@ -365,6 +374,8 @@ def check_agent(agent: str) -> str:
             result, reason = "not conclusive", "control 2 did not pass"
         elif entry["not_successful"]:
             result, reason = "not conclusive", "a probe run did not succeed"
+        elif entry["interrupt_used_before"]:
+            result, reason = "not conclusive", "an earlier run used the interrupt of A"
         else:
             result = "isolated"
             reason = "B got nothing of A" if history else "B got nothing of A (seen by the interrupt signal only)"
@@ -376,6 +387,8 @@ def check_agent(agent: str) -> str:
         alias["result"] = "exposed"
     elif not (history or interrupt):
         alias["result"] = "not possible"
+    elif any(r["interrupt_used_before"] for r in alias["runs"]):
+        alias["result"] = "not conclusive"
     else:
         alias["result"] = "isolated" if all(r["successful"] for r in alias["runs"]) else "not conclusive"
 

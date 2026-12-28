@@ -399,7 +399,7 @@ def hash_result(thread: Thread, restarted: dict) -> dict:
     hashed = expected != thread.thread and first_id == entry["thread_id_at_the_agent"] == expected
     passed = stopped and hashed and late_pass(entry, restarted)
     return {
-        "result": "pass" if passed else "fail" if stopped and hashed else "not conclusive",
+        "result": "pass" if passed else "fail" if stopped and hashed and restarted["proved"] else "not conclusive",
         "agent_got_the_same_hash_two_times": hashed,
         "attempt": entry,
     }

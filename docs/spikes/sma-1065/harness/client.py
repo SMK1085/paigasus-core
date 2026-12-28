@@ -33,6 +33,7 @@ class RunResult:
     ended_by: str | None = None  # from close.json: "agent", "client" or "error"
     error: str | None = None  # why the connection from the proxy to the agent failed
     transport_error: str | None = None  # the answer of the proxy broke off
+    partial_tail: str | None = None  # the lines of a last event with no blank line after it
 
 
 class RecordExistsError(RuntimeError):
@@ -119,10 +120,10 @@ def run_agent(
                         if close_when and close_when(event):
                             result.closed_by_client = True
                             return
-                    if (event := parse_frame(lines)) is not None:
-                        result.frames.append(event)
                 except (httpx.RemoteProtocolError, httpx.ReadError) as error:
                     result.transport_error = f"{type(error).__name__}: {error}"
+                # An SSE client discards an incomplete event, so it is not in `frames`.
+                result.partial_tail = "\n".join(lines) or None
 
     async def main() -> None:
         task = asyncio.create_task(read())

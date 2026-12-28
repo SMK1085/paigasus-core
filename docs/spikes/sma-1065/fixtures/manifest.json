@@ -1638,7 +1638,7 @@
  "sha256": "49e7affd629ad2be3d1086f0ffa1d6fc9fd2f0a255454e697f6a54e8f013eb37"
 },
 "size": {
- "all_records_bytes": 94133151,
+ "all_records_bytes": 94133391,
  "by_agent": {
   "helikon": 88878,
   "langgraph-l1": 274212,
@@ -1676,8 +1676,8 @@
  "over_limit": true,
  "records_found": 1599,
  "records_written": 59,
- "verdict_file_bytes": 1398260,
- "written_bytes_without_manifest": 2764284
+ "verdict_file_bytes": 1398500,
+ "written_bytes_without_manifest": 2764524
 },
 "verdict_files": {
 "helikon-openai/signals.json":{"sha256":"c1cecc10a357a0a5b9ef9051cbf73aad8e74d33f754f1cf164c34cf4f20bd039","size":6616},
@@ -1765,17 +1765,17 @@
 "verdicts/records/strands-openai.json":{"sha256":"3ecfa11d9ea4deb53939bef8872e1286e1547226bcda88b045daef398138db3a","size":8768},
 "verdicts/records/strands-s1.json":{"sha256":"c669156d823ac2a06c36836a3ebdd2682ef1c041ccddfd6bd854480031f156e0","size":8834},
 "verdicts/records/strands-s2.json":{"sha256":"6ce445bbc11de7539a9631e60ee8056a3ab780c3c5f93190245d668edb3e7407","size":8834},
-"verdicts/records_credentials/helikon-openai.json":{"sha256":"a4f2ecfd32d7d7e7d5ba21c7e922da0b511aea18c94aee9897eac58f872c4c89","size":495},
-"verdicts/records_credentials/helikon.json":{"sha256":"b29bf099ee4386601638a36fbfef507722f4517ebae67e5c1bd8f48f40817536","size":490},
-"verdicts/records_credentials/langgraph-l1.json":{"sha256":"aa28db67e4d6cd71cdef60b6fdc36da53604180c1ef1aeaa2eae6b4af6ff0bf3","size":5023},
-"verdicts/records_credentials/langgraph-l2.json":{"sha256":"51e53714b362b6eb681619ac5d2569daad016cb8dc75e13dffd7f19e0b02db4a","size":5023},
-"verdicts/records_credentials/langgraph-l3.json":{"sha256":"450206d0a1807852bee78ece265a326d405489344a7cffb14d50d90c7d9de206","size":495},
-"verdicts/records_credentials/langgraph-openai.json":{"sha256":"90e00139f00c23f0e2e2215b1a49c0f8b3d3b8b53c118d3d336f3e8d8b923c51","size":497},
-"verdicts/records_credentials/strands-openai.json":{"sha256":"5a1138ec7e16afb9e01d97d16c49c35a147ae2cfe5506067d56fdbd152db7afa","size":495},
-"verdicts/records_credentials/strands-s1.json":{"sha256":"2862020ff91e91ee7e188e55fe960ffd725eff6f9b28ffc843a8439166370f04","size":495},
-"verdicts/records_credentials/strands-s2.json":{"sha256":"a8035cc385810361544e301a224ac92c565be0d479a1ecfd72938cb343a941f7","size":495},
-"verdicts/records_credentials/stub-close.json":{"sha256":"5e2898109a7f97bad159d8440d1f31a997ab510520bcf7365269411b8090271a","size":485},
-"verdicts/records_credentials/stub-comment.json":{"sha256":"2acddbe4a2b3f4ce6631810e25d538ad2b19284adc522e459d25dab46966d3bd","size":487},
+"verdicts/records_credentials/helikon-openai.json":{"sha256":"47623ad992f4d7fecf64e61a22b8c0b103b8dc0ea73176b17ffe5a2934ffe3f4","size":567},
+"verdicts/records_credentials/helikon.json":{"sha256":"5f538e4ec6fbcf14c653840a4322a8a2562c0ab169d448f086177ddc5dc8cf07","size":562},
+"verdicts/records_credentials/langgraph-l1.json":{"sha256":"ce94200de88660a6b0213b0ef4fde35925782b7fa474b44786a81550d17fc1c1","size":4819},
+"verdicts/records_credentials/langgraph-l2.json":{"sha256":"db32cb94587bc342406f52cf1eaa2058429322f0a86a86ea6b42756b270b25d5","size":4819},
+"verdicts/records_credentials/langgraph-l3.json":{"sha256":"73b68114f74b446fa23619305f0966cc5a77b5a89a13d5d77095afae32cd9ce8","size":567},
+"verdicts/records_credentials/langgraph-openai.json":{"sha256":"842cc82affb03c4a002508128b23e5fb8ee2c67f29d79bd2e935984a0d3bc86c","size":569},
+"verdicts/records_credentials/strands-openai.json":{"sha256":"5ee3aec79f4d193ec70293188ea6bb3454f97e71809948e27dfdf9cee592e15d","size":567},
+"verdicts/records_credentials/strands-s1.json":{"sha256":"c67f8b1ec47f3a6eaa7c99c39f972759f2716d355984d5b636f4784cc246d8dd","size":567},
+"verdicts/records_credentials/strands-s2.json":{"sha256":"f250cc15ed866446c5f6223756e3e47e7a9a7cf7b1073f2151d8bc262ed87c8b","size":567},
+"verdicts/records_credentials/stub-close.json":{"sha256":"8f0de3e8de4eed9328389f085144284a2d96b2fe66bc1e13520def9f7f54b0b9","size":557},
+"verdicts/records_credentials/stub-comment.json":{"sha256":"30a4840a10596b65d2cc233b914c620bd4e6d517119770c3cb4beee155b05d56","size":559},
 "verdicts/signals/helikon-openai.json":{"sha256":"c1cecc10a357a0a5b9ef9051cbf73aad8e74d33f754f1cf164c34cf4f20bd039","size":6616},
 "verdicts/signals/helikon.json":{"sha256":"075a4328743ab7c8b4f7e871e069ad955c7a1b3969cac56f0e2e76e5c6b1a586","size":7106},
 "verdicts/signals/langgraph-l1.json":{"sha256":"0bf55583c85c403071386032e86781a13580259182800ba9532c0198a31daf96","size":14929},
