@@ -13,7 +13,7 @@ import { Code, ConnectError } from '@connectrpc/connect';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ServiceState } from '@paigasus/discovery/types';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
-import { Field, Input } from '@paigasus/ui';
+import { Field, Input, PageHeader, SectionCard } from '@paigasus/ui';
 import { MAX_BULK_REPLAY_ROWS, ROOT_PRN } from '@paigasus/console-core';
 
 type May = (action: string, resourcePrn: string) => Promise<boolean>;
@@ -62,6 +62,9 @@ const entry = {
   lastError: '',
 };
 
+/** The element props that hold nodes, in the order of the screen. */
+const SLOTS = ['header', 'tabs', 'actions', 'children', 'footer'] as const;
+
 /** Every element in the returned tree, depth first. Components are NOT rendered, only walked. */
 function* walk(node: ReactNode): Generator<ReactElement> {
   if (Array.isArray(node)) {
@@ -70,7 +73,8 @@ function* walk(node: ReactNode): Generator<ReactElement> {
   }
   if (!isValidElement(node)) return;
   yield node;
-  yield* walk((node.props as { children?: ReactNode }).children);
+  const props = node.props as Partial<Record<(typeof SLOTS)[number], ReactNode>>;
+  for (const slot of SLOTS) yield* walk(props[slot]);
 }
 
 const all = (tree: ReactNode, type: unknown): ReactElement[] => [...walk(tree)].filter((element) => element.type === type);
@@ -154,6 +158,20 @@ describe('the list', () => {
 
     const hrefs = [...walk(tree)].map((element) => (element.props as { href?: unknown }).href).filter((href) => typeof href === 'string');
     expect(hrefs).toEqual(['/iam/dead-letters?eventType=orders', '/iam/dead-letters?eventType=orders&cursor=c2']);
+  });
+
+  it('has the page header, and the table in the "Parked events" card inside the frame, below the bulk form', async () => {
+    mocks.listDeadLetters.mockResolvedValue({ entries: [entry], nextCursor: '' });
+
+    const tree = await visit({});
+
+    expect(all(tree, PageHeader).map((element) => (element.props as { title: string }).title)).toEqual(['Dead letters']);
+    const [frame] = all(tree, DeadLettersFrame);
+    const [card] = all(frame, SectionCard);
+    expect((card?.props as { title: string }).title).toBe('Parked events');
+    expect(all(card, DeadLetterTable)).toHaveLength(1);
+    expect(all(frame, BulkReplayForm)).toHaveLength(1);
+    expect(all(card, BulkReplayForm)).toHaveLength(0);
   });
 
   it('shows the empty state and no paging links on an empty first page, and keys the frame "|||"', async () => {

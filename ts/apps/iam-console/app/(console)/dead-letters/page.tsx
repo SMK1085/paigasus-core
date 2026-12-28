@@ -21,7 +21,7 @@ import type { ReactElement, ReactNode } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage, ZoneLink } from '@paigasus/app-shell';
 import { MAX_BULK_REPLAY_ROWS, ROOT_PRN } from '@paigasus/console-core';
-import { EmptyState, ErrorState, Field, Input, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
+import { EmptyState, ErrorState, Field, Input, PageHeader, SECONDARY_BUTTON_CLASS, SectionCard } from '@paigasus/ui';
 import { PRESENTATION_COPY } from '../../_components/error-copy';
 import { PageError } from '../../_components/page-error';
 import { SectionError } from '../../_components/section-error';
@@ -45,11 +45,10 @@ const PARKED_DESCRIPTION = 'Both bounds are included. Use a zone, for example 20
 /** The three filter values: the event type, and each parked bound as parsed (typed value, canonical value or error). */
 type Filter = { readonly eventType: string; readonly parkedFrom: ParsedParkedBound; readonly parkedTo: ParsedParkedBound };
 
-/** The breadcrumbs, the heading and the frame around one view. A plain function, not a component. */
+/** The breadcrumbs, the page header and the frame around one view. A plain function, not a component. */
 function shell(frameKey: string, body: ReactNode): ReactElement {
   return (
-    <ConsolePage crumbs={[{ label: 'Dead letters' }]} className="gap-6">
-      <h1 className="text-2xl font-semibold">Dead letters</h1>
+    <ConsolePage crumbs={[{ label: 'Dead letters' }]} className="gap-6" header={<PageHeader title="Dead letters" />}>
       <DeadLettersFrame key={frameKey} actions={{ replay: replayDeadLetterAction, discard: discardDeadLetterAction, bulkReplay: bulkReplayDeadLettersAction }}>
         {body}
       </DeadLettersFrame>
@@ -145,13 +144,9 @@ export default async function DeadLettersPage({ searchParams }: Props): Promise<
   const { rows, nextCursor } = data.value;
   // The paging links carry the CANONICAL filter (SMA-661 spec § 4.5). listHref leaves out an empty value.
   const kept = { eventType: eventType.value, parkedFrom: parkedFrom.iso, parkedTo: parkedTo.iso };
-  return shell(
-    frameKey,
-    <>
-      {filterForm(filter)}
-      {/* SMA-661 § 6.2: under the filter that defines it, and also over an empty list. */}
-      {canReplay ? <BulkReplayForm scope={kept} ceiling={MAX_BULK_REPLAY_ROWS} /> : null}
-      {rows.length === 0 ? <EmptyState title="No dead letters" /> : <DeadLetterTable canReplay={canReplay} rows={rows} />}
+  // No link, no footer: the card then has no empty part.
+  const pages =
+    cursor.cursor === '' && nextCursor === null ? undefined : (
       <nav aria-label="Dead-letter pages" className="flex gap-4 text-sm">
         {cursor.cursor === '' ? null : (
           <ZoneLink href={listHref(PATH, kept)} className="hover:underline">
@@ -164,6 +159,16 @@ export default async function DeadLettersPage({ searchParams }: Props): Promise<
           </ZoneLink>
         )}
       </nav>
+    );
+  return shell(
+    frameKey,
+    <>
+      {filterForm(filter)}
+      {/* SMA-661 § 6.2: under the filter that defines it, and also over an empty list. */}
+      {canReplay ? <BulkReplayForm scope={kept} ceiling={MAX_BULK_REPLAY_ROWS} /> : null}
+      <SectionCard title="Parked events" footer={pages}>
+        {rows.length === 0 ? <EmptyState title="No dead letters" /> : <DeadLetterTable canReplay={canReplay} rows={rows} />}
+      </SectionCard>
     </>,
   );
 }

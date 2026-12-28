@@ -4,8 +4,9 @@
 // hides it; a typed URL is a user action, and IAM answers it. Hrefs are full paths, as for /iam/audit.
 import type { ReactElement } from 'react';
 import { ConsolePage } from '@paigasus/app-shell';
-import { EmptyState, Pager, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
+import { EmptyState, PageHeader, SectionCard, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
 import { PageError } from '../../_components/page-error';
+import { pagerFooter } from '../../_components/pager-footer';
 import { iamClients } from '../../../lib/console';
 import { listHref, MAX_SEARCH_TEXT, parseCursor, parseSearchText } from '../../../lib/paging';
 import { loadUsersPage } from './load';
@@ -27,47 +28,59 @@ export default async function UsersPage({ searchParams }: Props): Promise<ReactE
   if (!data.ok) return <PageError error={data.error} />;
   const { users, nextCursor } = data.value;
 
+  const footer = pagerFooter({
+    label: 'User pages',
+    previousHref: cursor.cursor === '' ? null : listHref(PATH, { q: text.text }),
+    previousLabel: 'First page',
+    nextHref: nextCursor === null ? null : listHref(PATH, { q: text.text, cursor: nextCursor }),
+  });
+
   return (
-    <ConsolePage crumbs={[{ label: 'Users' }]} className="gap-6">
-      <h1 className="text-2xl font-semibold">Users</h1>
-      <form method="get" action={PATH} role="search" className="flex gap-2">
-        <input name="q" type="search" defaultValue={text.text} maxLength={MAX_SEARCH_TEXT} aria-label="Search users" placeholder="Name or email" className="w-80 rounded border px-2 py-1 text-sm" />
-        <button type="submit" className="rounded border px-3 py-1 text-sm">
-          Search
-        </button>
-      </form>
-      {users.length === 0 ? (
-        <EmptyState title="No users found" />
-      ) : (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Name</TableHead>
-              <TableHead>Email</TableHead>
-              <TableHead>Status</TableHead>
-              <TableHead>PRN</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {users.map((user) => (
-              <TableRow key={user.prn}>
-                <TableCell>{user.displayName}</TableCell>
-                <TableCell>{user.email}</TableCell>
-                <TableCell>{user.status}</TableCell>
-                <TableCell>
-                  <code className="text-xs">{user.prn}</code>
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      )}
-      <Pager
-        label="User pages"
-        previousHref={cursor.cursor === '' ? null : listHref(PATH, { q: text.text })}
-        previousLabel="First page"
-        nextHref={nextCursor === null ? null : listHref(PATH, { q: text.text, cursor: nextCursor })}
-      />
+    <ConsolePage crumbs={[{ label: 'Users' }]} className="gap-6" header={<PageHeader title="Users" />}>
+      <SectionCard title="User directory" footer={footer}>
+        <div className="flex flex-col gap-3">
+          <form method="get" action={PATH} role="search" className="flex gap-2">
+            <input
+              name="q"
+              type="search"
+              defaultValue={text.text}
+              maxLength={MAX_SEARCH_TEXT}
+              aria-label="Search users"
+              placeholder="Name or email"
+              className="w-80 rounded border px-2 py-1 text-sm"
+            />
+            <button type="submit" className="rounded border px-3 py-1 text-sm">
+              Search
+            </button>
+          </form>
+          {users.length === 0 ? (
+            <EmptyState title="No users found" />
+          ) : (
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Name</TableHead>
+                  <TableHead>Email</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>PRN</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {users.map((user) => (
+                  <TableRow key={user.prn}>
+                    <TableCell>{user.displayName}</TableCell>
+                    <TableCell>{user.email}</TableCell>
+                    <TableCell>{user.status}</TableCell>
+                    <TableCell>
+                      <code className="text-xs">{user.prn}</code>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </div>
+      </SectionCard>
     </ConsolePage>
   );
 }
