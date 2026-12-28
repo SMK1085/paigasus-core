@@ -441,13 +441,14 @@
 # max_request_bytes      = 4194304   # cap of one run input; a larger body gives 400
 # connect_timeout_ms     = 5000
 # first_byte_timeout_ms  = 30000     # until the answer headers of the agent
-# sse_max_stream_secs    = 3600      # the longest time of one run
+# sse_max_stream_secs    = 3600      # the longest time of one run; 604800 at most
 # max_event_bytes        = 4194304   # cap of one event of an agent
 
 # The gRPC link to the agent host. Required with enabled = true. The rules of [iam] apply: the mode
 # "tls" (the default) needs https://, and "loopback_insecure" needs a loopback host.
 # The MCP clients and the model clients refuse the address of the agent host when its name resolved. They
-# do not wait for it. So keep it out of each [[mcp.private_target]] and [[models.private_target]] too.
+# do not wait for it, and an open connection is not checked again. So keep the address out of each
+# [[mcp.private_target]] and [[models.private_target]] too.
 # [agents.host]
 # grpc_addr               = "https://agent-host.example.com:9096"
 # An IAM API key of a service account that holds only the role agent_gateway, at Root. It must not be

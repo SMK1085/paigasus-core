@@ -60,9 +60,11 @@ fn refused(sent: &Sent, status: u16, code: &str) {
     assert_eq!((sent.status.as_u16(), sent.json()["error"]["code"].as_str()), (status, Some(code)), "{}", sent.text());
 }
 
-/// The events of a stream.
+/// The events of a stream. A client does not read an event with no blank line after it.
 fn events(text: &str) -> Vec<Value> {
-    text.replace("\r\n", "\n").split("\n\n").filter_map(|e| serde_json::from_str(e.strip_prefix("data: ")?).ok()).collect()
+    let text = text.replace("\r\n", "\n");
+    assert!(text.is_empty() || text.ends_with("\n\n"), "{text}");
+    text.split("\n\n").filter_map(|e| e.strip_prefix("data: ")).map(|e| serde_json::from_str(e).unwrap()).collect()
 }
 
 /// An agent that starts and finishes a run with the ids of its input.
@@ -315,11 +317,16 @@ async fn an_org_with_no_relation_to_the_caller_does_not_reach_the_route_cache() 
         assert_eq!(sent.body, own_404.body);
     }
     assert_eq!(gateway.host.calls().len(), loads);
-    // A grant above the org is a relation that only IAM can see.
+    // A grant at Root, and a right that only a policy of the operator gives.
     gateway.iam.caller("admin", Who::User(41, vec![ROOT.to_owned()]));
-    gateway.iam.grant(41, ROOT);
-    let sent = send(&gateway, request("POST", RUN, "admin", &[("paigasus-org", &ORG.to_string())], input("t").to_string())).await;
-    assert_eq!(sent.status, StatusCode::OK, "{}", sent.text());
+    gateway.iam.caller("by-policy", Who::User(42, Vec::new()));
+    for (token, id, questions) in [("admin", 41, 1), ("by-policy", 42, 2)] {
+        gateway.iam.grant(id, ROOT);
+        let asked = gateway.iam.asked().len();
+        let sent = send(&gateway, request("POST", RUN, token, &[("paigasus-org", &ORG.to_string())], input("t").to_string())).await;
+        assert_eq!(sent.status, StatusCode::OK, "{token}: {}", sent.text());
+        assert_eq!(gateway.iam.asked().len(), asked + questions, "{token}");
+    }
 }
 
 #[tokio::test]
@@ -340,6 +347,12 @@ async fn a_dpop_caller_works_and_a_refusal_has_the_challenge() {
     let sent = send(&gateway, call("DPoP nobody")).await;
     assert_eq!(sent.status, StatusCode::UNAUTHORIZED);
     assert!(sent.headers.contains_key("www-authenticate"));
+    // A grant at Root is visible in the introspection, so one question is sufficient.
+    gateway.iam.caller("admin", Who::User(41, vec![ROOT.to_owned()]));
+    gateway.iam.grant(41, ROOT);
+    let headers = [("dpop", "the-proof"), ("paigasus-org", "0190a100-0000-7000-8000-0000000000a1")];
+    let sent = send(&gateway, request("POST", RUN, "DPoP admin", &headers, input("t").to_string())).await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.text());
     // The later question refuses the credential.
     *gateway.iam.fail.lock().unwrap() = Some(tonic::Status::unauthenticated("old proof"));
     let sent = send(&gateway, call("DPoP jwt")).await;
@@ -791,6 +804,12 @@ async fn a_run_that_the_gateway_stops_ends_with_a_run_error() {
     assert_eq!((got.len(), outcome.as_str()), (2, "event_refused"));
     assert_eq!(got[1]["code"], "agent-event-refused");
 
+    // The agent closes the stream before the end of the run.
+    let short = TestAgent::start(|_| sse(text_event("first"))).await;
+    let (got, outcome) = finished(&short, "").await;
+    assert_eq!((got.len(), outcome.as_str()), (2, "broken"));
+    assert_eq!((&got[1]["type"], &got[1]["code"]), (&json!("RUN_ERROR"), &json!("agent-unavailable")));
+
     let broken = TestAgent::start(|_| {
         let parts = [Ok(text_event("first")), Err(std::io::Error::other(SECRET))];
         sse(Body::from_stream(futures::stream::iter(parts).then(|p| async move {
@@ -831,7 +850,7 @@ async fn the_recorded_streams_of_the_real_adapters_pass_the_route() {
     // The agent sends the thread id that it got.
     let agent = TestAgent::start(move |seen| sse(script.lock().unwrap().replace("@THREAD@", seen.json()["threadId"].as_str().unwrap()))).await;
     let gateway = TestGateway::with_agent(Setup::default(), &agent).await;
-    let mut count = 0;
+    let (mut count, mut cut) = (0, 0);
     let agents = std::fs::read_dir(root).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_dir());
     for record in agents.flat_map(|a| std::fs::read_dir(a).unwrap()).map(|e| e.unwrap().path()) {
         let Ok(frames) = std::fs::read_to_string(record.join("frames.ndjson")) else { continue };
@@ -843,10 +862,16 @@ async fn the_recorded_streams_of_the_real_adapters_pass_the_route() {
         let sent = run(&gateway, "key-a", &input("client-thread")).await;
         assert_eq!(sent.status, StatusCode::OK, "{record:?}: {}", sent.text());
         let got = events(&sent.text());
-        let want: Vec<&Value> = recorded.iter().map(|e| &e["type"]).filter(|t| *t != "RAW").collect();
+        let run_error = json!("RUN_ERROR");
+        let mut want: Vec<&Value> = recorded.iter().map(|e| &e["type"]).filter(|t| *t != "RAW").collect();
+        // In some records, the client of the spike or its stub closed the stream in the middle of a run.
+        if want.last().is_none_or(|t| *t != "RUN_FINISHED" && *t != "RUN_ERROR") {
+            want.push(&run_error);
+            cut += 1;
+        }
         assert_eq!(got.iter().map(|e| &e["type"]).collect::<Vec<_>>(), want, "{record:?}");
         assert!(got.iter().filter_map(|e| e.get("threadId")).all(|t| t == "client-thread"), "{record:?}");
         count += 1;
     }
-    assert!(count > 50, "only {count} streams");
+    assert!(count > 50 && cut < 15, "{count} streams, and {cut} of them are not complete");
 }

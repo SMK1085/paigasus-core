@@ -39,7 +39,7 @@ ids must be values that nobody can guess.
 | 400 `agent-input-refused` | The run input breaks a rule, or it is too large. The text names the rule. |
 | 502 `agent-credential-refused` | The agent answered 401 or 403. |
 | 502 `agent-unavailable` | Each other failure of the agent. The field `outcome` of the log line `agent run ended` has the class. `address` means that the address is not permitted. |
-| An event `RUN_ERROR` with `agent-stream-limit`, `agent-event-refused` or `agent-unavailable` | The gateway ended the stream: the time limit, an event that is too large or not valid, or a broken connection. |
+| An event `RUN_ERROR` with `agent-stream-limit`, `agent-event-refused` or `agent-unavailable` | The gateway ended the stream: the time limit, an event that is too large or not valid, a broken connection, or a stream that ended before the end of the run. |
 
 ## 4. Know these points
 
@@ -51,5 +51,7 @@ ids must be values that nobody can guess.
   open stream runs to its end or to `sse_max_stream_secs`.
 - When a client goes away, the gateway closes the connection to the agent. A tool that runs in the agent can
   run to its end.
+- The MCP and model clients refuse the address of the agent host too, but only for a new connection. They keep
+  open connections. So do not put the agent host in a private target of these clients.
 - When the address of a platform service changes, the old address stays refused for 600 s. The new address is
   refused after the next lookup, 30 s at most.

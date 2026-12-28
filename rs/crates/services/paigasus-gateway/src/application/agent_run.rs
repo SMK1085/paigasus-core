@@ -70,7 +70,7 @@ pub struct AgentCaller {
     pub context: CallerContext,
     /// The credential of the caller, for the `InvokeAgent` question.
     pub credential: CallerCredential,
-    /// The caller has a membership or a grant in the org, or a key of it. A person can also name an org
+    /// The caller has a membership or a grant in the org or at Root, or a key of the org. A person can also name an org
     /// that they have no relation to: IAM then refuses, but only after the rate check.
     pub org_known: bool,
 }
@@ -136,8 +136,9 @@ impl AgentProxy {
             return Err(GatewayError::AgentRegistryUnavailable);
         }
         // The cache keeps an entry for each org that it is asked for, and a person can name each UUID in the
-        // header. A person with no relation to the org can have a right only through a grant above the org,
-        // and that grant also permits an agent that does not exist. So this question comes before the cache.
+        // header. A person with no relation to the org can have a right only through a policy of the operator,
+        // which also permits an agent that does not exist. So this question comes before the cache. IAM takes a
+        // DPoP proof for one question only, so such a person needs a grant when they use DPoP.
         if !caller.org_known && !self.ask(caller, org, self.absent_agent(org, label)).await? {
             tracing::info!(reason = "org", principal = %caller.context.principal_prn, "agent call refused");
             return Err(GatewayError::AgentNotFound);
@@ -334,8 +335,8 @@ impl Relay {
                 Some(None) => {
                     let items = self.filter.finish();
                     self.accept(items);
-                    if self.upstream.take().is_some() {
-                        self.record.outcome = COMPLETED;
+                    if self.upstream.is_some() {
+                        self.fail(BROKEN, &AGENT_UNAVAILABLE, "The agent ended the stream before the end of the run.");
                     }
                 }
             }

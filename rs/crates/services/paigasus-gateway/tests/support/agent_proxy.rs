@@ -105,6 +105,8 @@ pub struct TestIam {
     pub grants: Mutex<Vec<(String, String)>>,
     pub asked: Mutex<Vec<Asked>>,
     pub fail: Mutex<Option<Status>>,
+    /// The proof of the last introspection. As the real IAM, it is good for one question.
+    proof: Mutex<Option<String>>,
 }
 
 impl TestIam {
@@ -140,7 +142,8 @@ impl Iam for TestIam {
         }
     }
 
-    async fn introspect_token(&self, token: &str, _: Option<DpopContext>) -> Result<IntrospectResponse, IamError> {
+    async fn introspect_token(&self, token: &str, dpop: Option<DpopContext>) -> Result<IntrospectResponse, IamError> {
+        *self.proof.lock().unwrap() = dpop.map(|d| d.proof);
         match self.callers.lock().unwrap().get(token) {
             Some(Who::User(id, grants)) => Ok(IntrospectResponse {
                 principal_prn: principal(*id),
@@ -182,6 +185,11 @@ impl AgentAuthz for TestIam {
         });
         if let Some(status) = self.fail.lock().unwrap().clone() {
             return Err(IamError::Rpc(status));
+        }
+        if let CallerCredential::Dpop { proof, .. } = caller
+            && self.proof.lock().unwrap().take().as_ref() != Some(proof)
+        {
+            return Err(IamError::Rpc(Status::unauthenticated("a used proof")));
         }
         let org = agent_prn.strip_prefix("prn:pgs:agents::").and_then(|r| r.split(':').next()).unwrap().to_owned();
         let scopes = [agent_prn.to_owned(), org_prn(org.parse().unwrap()), ROOT.to_owned()];

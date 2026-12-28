@@ -133,6 +133,11 @@ pub(crate) fn agent_org_prn(raw: &str) -> Option<String> {
     Some(org_prn(agent.org_uuid()).canonical())
 }
 
+/// True for the PRN of the Root node: a grant there holds for each org (SMA-1040).
+pub(crate) fn is_root(raw: &str) -> bool {
+    Prn::parse(raw).is_ok_and(|prn| prn.service() == IAM_SERVICE && prn.resource_type() == "root")
+}
+
 /// What an API key's scope allows for the tenant export (SMA-802 spec 5.7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyScope {

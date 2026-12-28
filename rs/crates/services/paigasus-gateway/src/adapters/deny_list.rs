@@ -14,6 +14,9 @@
 //!   DNS answer can hold only a part of the addresses of a name. A failed lookup removes nothing.
 //! - One loopback address in the list refuses the whole loopback range, as in the egress guard.
 //!
+//! - The list applies to a new connection. A client that keeps idle connections, as the MCP and model
+//!   clients do, can use a connection that it opened before the address came into the list.
+//!
 //! No log line shows a host: it names the config key.
 
 use std::collections::HashMap;

@@ -64,7 +64,7 @@ use crate::application::agent_run::AgentCaller;
 use crate::application::credential_test::Person;
 use crate::application::decision_trace::ExportCaller;
 use crate::domain::agent_routes::EntryPath;
-use crate::domain::{CallerContext, Credential, KeyScope, OrgHeader, agent_org_prn, key_scope_of, org_of, resolve_org};
+use crate::domain::{CallerContext, Credential, KeyScope, OrgHeader, agent_org_prn, is_root, key_scope_of, org_of, resolve_org};
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
 
 /// The wire action string the gateway authorizes every chat request against. Hardcoded because the
@@ -383,7 +383,7 @@ async fn agent_caller(iam: &dyn Iam, headers: &HeaderMap, token: String, dpop: O
     let agent_orgs: Vec<String> = user.role_grants.iter().filter_map(|g| agent_org_prn(&g.scope_prn)).collect();
     let nodes: Vec<&str> = nodes.into_iter().chain(agent_orgs.iter().map(String::as_str)).collect();
     let scope = resolve_org(org_header(headers)?, &nodes)?;
-    let org_known = nodes.iter().any(|n| org_of(n) == Some(scope.resource_id()));
+    let org_known = nodes.iter().any(|n| is_root(n) || org_of(n) == Some(scope.resource_id()));
     Ok(AgentCaller {
         context: CallerContext {
             principal_prn: user.principal_prn,

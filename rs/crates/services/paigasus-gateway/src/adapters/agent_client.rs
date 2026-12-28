@@ -93,7 +93,8 @@ impl AgentClients {
         Ok(Self {
             clients,
             denied,
-            first_byte: Duration::from_millis(cfg.first_byte_timeout_ms),
+            // The limit of the run counts from the start of the call too.
+            first_byte: Duration::from_millis(cfg.first_byte_timeout_ms).min(Duration::from_secs(cfg.sse_max_stream_secs)),
         })
     }
 

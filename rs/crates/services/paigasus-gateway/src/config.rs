@@ -1348,6 +1348,9 @@ impl McpConfig {
     }
 }
 
+/// The upper limit of `agents.sse_max_stream_secs`: 7 days.
+const MAX_AGENT_STREAM_SECS: u64 = 604_800;
+
 /// `[agents]` (SMA-1063, ADR-0034): the external agents. Off by default. A misspelt key fails extraction.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -1497,6 +1500,10 @@ impl AgentsConfig {
             if value == 0 {
                 return Err(format!("{key} must be greater than 0"));
             }
+        }
+        // The gateway adds the value to a clock, so it needs an upper limit.
+        if self.sse_max_stream_secs > MAX_AGENT_STREAM_SECS {
+            return Err(format!("agents.sse_max_stream_secs must be {MAX_AGENT_STREAM_SECS} at most"));
         }
         if let Some(entry) = self.denied_targets.iter().find(|e| !is_denied_target(e)) {
             return Err(format!("agents.denied_targets: {entry:?} is not a CIDR range, an address or a host name"));
@@ -3200,6 +3207,7 @@ mod tests {
             (agents("[agents]\nfirst_byte_timeout_ms = 0\n"), "agents.first_byte_timeout_ms"),
             (agents("[agents]\nsse_max_stream_secs = 0\n"), "agents.sse_max_stream_secs"),
             (agents("[agents]\nmax_event_bytes = 0\n"), "agents.max_event_bytes"),
+            (agents("[agents]\nsse_max_stream_secs = 604801\n"), "agents.sse_max_stream_secs"),
             (agents("[agents]\nextra_ca_bundle_path = \" \"\n"), "agents.extra_ca_bundle_path"),
             (
                 agents("[[agents.private_target]]\norg = \"0190a100-0000-7000-8000-0000000000a1\"\ncidrs = [\"10.0.0.1/8\"]\n"),
