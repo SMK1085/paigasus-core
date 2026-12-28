@@ -1078,8 +1078,8 @@ tags. Upgrade with your values file and without `--reuse-values`, or use
 
 1. Log in at `https://<ingress.host>/agents/overview`. The page must show "The agent host is
    available."
-2. Open an organization from that page. It must show the agents, or "This organization has no
-   agents."
+2. Open an organization from that page. Then select "Agents" in the side menu. The page must show
+   the agents, or "This organization has no agents."
 3. Open the console switcher in the IAM console. It must show "Agents".
 
 **If a check fails.**
@@ -1089,7 +1089,7 @@ tags. Upgrade with your values file and without `--reuse-values`, or use
   zone" in `charts/paigasus/README.md`.
 - "Agents are not available": the agent host does not report `agents.registry`, or it is not
   available. See `docs/ops/RUNBOOK-agent-host.md` section 6 ("The agents console").
-- A 403 page for an organization: the user has no permission to read its agents. The IAM roles
+- A 403 on the Agents page: the user has no permission to read the agents of the organization. The IAM roles
   `agent_admin` and `org_admin` hold the action `ReadAgents`. An unknown agent id gives the same
   403 page, so the page does not tell a user that an agent exists.
 - A login that stops at the identity provider: the redirect URI of step 5 is absent.

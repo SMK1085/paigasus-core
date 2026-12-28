@@ -19,7 +19,7 @@ import { signIn, waitForHydration } from './support/login';
 import { QUIESCE_TIMEOUT_MS, scanned, startResponseScan, type Seen } from '@paigasus/console-core/testing/playwright';
 import { expect, test, type Harness } from './support/harness';
 import { INBOX_A_AGENT_NAME } from './support/ops-world';
-import { APPROVALS_TAB_PATH, EVENT_PATH, INBOX_A_PATH, MEMORY_TAB_PATH, ORG_APPROVALS_PATH, TIMERS_TAB_PATH } from './support/ops-page';
+import { AGENTS_PATH, APPROVALS_TAB_PATH, EVENT_PATH, INBOX_A_PATH, INBOXES_PATH, MEMORY_TAB_PATH, openFromMenu, ORG_APPROVALS_PATH, TIMERS_TAB_PATH } from './support/ops-page';
 import { AGENT_COUNT, agentId, agentName, NEW_AGENT_ID, ORG_ID, ORG_NAME, UNKNOWN_AGENT_ID } from './support/world';
 
 const ORG_PATH = `/agents/orgs/${ORG_ID}`;
@@ -57,16 +57,18 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   // Client navigations: each one is a Flight payload.
   await page.getByTestId('your-organizations').getByRole('link', { name: ORG_NAME }).click();
   await page.waitForURL(harness.url(ORG_PATH));
+  await openFromMenu(page, 'Agents');
+  await page.waitForURL(harness.url(AGENTS_PATH));
   await page.getByRole('navigation', { name: 'Agents pages' }).getByRole('link', { name: 'Next' }).click();
   await page.waitForURL((url) => url.searchParams.has('pageToken'));
-  // The agent table only: the attention table above it links an inbox by the name of its agent too.
+  // The agent table only, so the click cannot take another link with the name of the agent.
   await page
     .getByTestId('agent-table')
     .getByRole('link', { name: agentName(AGENT_COUNT) })
     .click();
   await page.waitForURL(harness.url(AGENT_PATH));
   await expect(page.getByTestId('agent-instructions')).toBeVisible();
-  // The operator pages by client navigation: org -> inbox -> event -> inbox -> approvals tab -> org -> approvals.
+  // The operator pages by client navigation: org -> inbox -> event -> inbox -> approvals tab -> org -> inboxes -> approvals.
   await settled();
   await page.goto(harness.url(ORG_PATH));
   await waitForHydration(page);
@@ -86,7 +88,10 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   await page.getByTestId('memory-open').first().click();
   await expect(page.getByTestId('memory-textarea')).toBeVisible();
   await page.getByRole('link', { name: ORG_NAME }).first().click();
-  await page.getByRole('link', { name: 'Pending approvals' }).click();
+  await openFromMenu(page, 'Inboxes');
+  // The organization page has an attention table too, so the locator names the Inboxes page.
+  await expect(page.getByTestId('inbox-list').getByTestId('attention-table')).toBeVisible();
+  await openFromMenu(page, 'Approvals');
   await expect(page.getByTestId('approvals-page')).toBeVisible();
   // Three Server Actions, for their answers: a decision, a replay and the asks of the progress.
   await page.getByRole('button', { name: 'Approve' }).first().click();
@@ -104,7 +109,7 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   // The setup of an agent: the create page by client navigation, the create action, then the list and the
   // bind actions of the dialog on the new agent.
   await settled();
-  await page.goto(harness.url(ORG_PATH));
+  await page.goto(harness.url(AGENTS_PATH));
   await waitForHydration(page);
   await page.getByRole('link', { name: 'Create agent' }).click();
   await page.waitForURL(harness.url(NEW_PATH));
@@ -120,7 +125,20 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   expect(harness.agents.registryCalls.filter((call) => call.method === 'CreateAgent' || call.method === 'CreateInbox').map((call) => call.method)).toEqual(['CreateAgent', 'CreateInbox']);
   await settled();
   // Document navigations: the same pages as HTML, and the 403 view.
-  for (const path of [ORG_PATH, AGENT_PATH, NEW_PATH, `${ORG_PATH}/agents/${UNKNOWN_AGENT_ID}`, INBOX_A_PATH, APPROVALS_TAB_PATH, TIMERS_TAB_PATH, MEMORY_TAB_PATH, EVENT_PATH, ORG_APPROVALS_PATH]) {
+  for (const path of [
+    ORG_PATH,
+    AGENTS_PATH,
+    INBOXES_PATH,
+    AGENT_PATH,
+    NEW_PATH,
+    `${ORG_PATH}/agents/${UNKNOWN_AGENT_ID}`,
+    INBOX_A_PATH,
+    APPROVALS_TAB_PATH,
+    TIMERS_TAB_PATH,
+    MEMORY_TAB_PATH,
+    EVENT_PATH,
+    ORG_APPROVALS_PATH,
+  ]) {
     await page.goto(harness.url(path));
     await waitForHydration(page);
   }
@@ -143,7 +161,7 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
     seen.some((response) => isHtml(response) && scanned(response)),
     'the scan read no HTML document with a body',
   ).toBe(true);
-  for (const path of [ORG_PATH, AGENT_PATH, NEW_PATH, INBOX_A_PATH, EVENT_PATH, ORG_APPROVALS_PATH]) {
+  for (const path of [ORG_PATH, AGENTS_PATH, INBOXES_PATH, AGENT_PATH, NEW_PATH, INBOX_A_PATH, EVENT_PATH, ORG_APPROVALS_PATH]) {
     const flight = seen.filter((response) => isFlight(response) && new URL(response.url).pathname === path);
     expect(
       flight.some((response) => response.buffered && scanned(response)),
