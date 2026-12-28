@@ -38,6 +38,7 @@ type Stored = {
   entryPaths: AgentEntryPath[];
   allowSystemMessages: boolean;
   healthPath: string;
+  reachability: AgentReachability;
   version: bigint;
   routeGeneration: bigint;
   readonly createTime: Timestamp;
@@ -55,6 +56,8 @@ export type FakeExternalAgentSeed = {
   readonly entryPaths?: readonly AgentEntryPath[];
   readonly allowSystemMessages?: boolean;
   readonly healthPath?: string;
+  /** The result of the last probe. The default is "not checked". */
+  readonly reachability?: AgentReachability;
   readonly archived?: boolean;
 };
 
@@ -95,9 +98,11 @@ function checkedDescription(text: string): string {
 
 function checkedUrl(raw: string): string {
   if (bytes(raw) > URL_MAX_BYTES || /[?#\s]/.test(raw) || hasControl(raw) || !URL.canParse(raw)) throw invalid('url');
+  // The parser also reads a host from `http:a://b/x`, so the text must start with the scheme and `://`.
+  if (!/^https?:\/\//i.test(raw)) throw invalid('url');
   const authority = (raw.split('://')[1] ?? '').split('/')[0] ?? '';
   const url = new URL(raw);
-  if (!['http:', 'https:'].includes(url.protocol) || authority === '' || authority.includes('@') || bytes(url.href) > URL_MAX_BYTES) throw invalid('url');
+  if (authority === '' || authority.includes('@') || bytes(url.href) > URL_MAX_BYTES) throw invalid('url');
   return url.href;
 }
 
@@ -130,6 +135,7 @@ export function createFakeExternalAgents(options: FakeExternalAgentsOptions): Fa
     entryPaths: [...(seed.entryPaths ?? [AgentEntryPath.INTERACTIVE])],
     allowSystemMessages: seed.allowSystemMessages ?? false,
     healthPath: seed.healthPath ?? '',
+    reachability: seed.reachability ?? AgentReachability.NOT_CHECKED,
     version: 1n,
     routeGeneration: 1n,
     createTime: start,
@@ -155,7 +161,7 @@ export function createFakeExternalAgents(options: FakeExternalAgentsOptions): Fa
     createTime: agent.createTime,
     updateTime: agent.updateTime,
     ...(agent.archiveTime === undefined ? {} : { archiveTime: agent.archiveTime }),
-    observation: { reachability: AgentReachability.NOT_CHECKED, reachabilityReason: '' },
+    observation: { reachability: agent.reachability, reachabilityReason: '' },
   });
   const find = (agentPrn: string): Stored => {
     const agent = stored.find((candidate) => prnOf(candidate.id) === agentPrn);
@@ -184,6 +190,8 @@ export function createFakeExternalAgents(options: FakeExternalAgentsOptions): Fa
     Object.assign(agent, change);
     agent.version += 1n;
     if (changed.some(([name]) => name !== 'description' && name !== 'healthPath')) agent.routeGeneration += 1n;
+    // A new URL or a new health path is a new place, so the old probe says nothing about it.
+    if (changed.some(([name]) => name === 'url' || name === 'healthPath')) agent.reachability = AgentReachability.NOT_CHECKED;
     agent.updateTime = now();
   };
 
@@ -208,6 +216,7 @@ export function createFakeExternalAgents(options: FakeExternalAgentsOptions): Fa
         ...fields,
         enabled: req.enabled ?? true,
         allowSystemMessages: req.allowSystemMessages,
+        reachability: AgentReachability.NOT_CHECKED,
         version: 1n,
         routeGeneration: 1n,
         createTime: time,
