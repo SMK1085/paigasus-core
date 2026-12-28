@@ -2,12 +2,25 @@
 
 The AI Gateway zone of the Paigasus console. It is a Next.js 16 app, mounted at `/gateway`, that
 runs as a standalone server, beside `@paigasus/iam-console` (mounted at `/iam`) in a multi-zone
-deployment. It has the login, the console shell, the zone overview, the organization and project
-settings pages (SMA-636), and the team page. Each organization, team and project also has a Models
-tab for vendor keys, models and grants (SMA-1019). `docs/ops/RUNBOOK-model-credentials.md` section
-12 says how to use it. Design: `docs/superpowers/specs/2026-09-13-sma-512-gateway-console-design.md`,
-`docs/superpowers/specs/2026-09-18-sma-636-gateway-org-project-settings-design.md` and
-`docs/superpowers/specs/2026-12-22-sma-1019-models-page-design.md`.
+deployment. It has the login and the console shell. It has these pages:
+
+- **Home** (`/gateway/overview`): the state of the gateway, and "Your projects".
+- **Overview** of an organization: the stat cards, "Model access for people" and the Projects list.
+- **Models**: the vendor keys, models and grants of an organization (SMA-1019). A team and a
+  project have the same page as their Models tab.
+- **API keys**: the service accounts of an organization and their keys.
+- **Playground** and **Decision trace** of an organization.
+- The team page and the project page. Each one has an Overview tab and a Models tab.
+
+The side menu has Home and the pages of the selected organization: Overview, Models, API keys,
+Playground and Decision trace. The Models entry shows only when IAM has the `iam.models`
+capability. An organization page has no tabs.
+
+`docs/ops/RUNBOOK-model-credentials.md` section 12 says how to use the Models pages. Design:
+`docs/superpowers/specs/2026-09-13-sma-512-gateway-console-design.md`,
+`docs/superpowers/specs/2026-09-18-sma-636-gateway-org-project-settings-design.md`,
+`docs/superpowers/specs/2026-12-22-sma-1019-models-page-design.md` and
+`docs/superpowers/specs/2026-12-28-sma-1093-console-nav-frame-cards-design.md`.
 
 ## Run it locally
 
@@ -124,25 +137,28 @@ instead of reporting green having proved nothing.
 
 - **Unit and integration** (`tests/unit`, `tests/integration`, vitest). The integration tests talk real gRPC to an in-process fake IAM and a fake gateway and a fake `ApprovalService` (`@paigasus/console-core`'s `testing/fake-iam.ts`, `testing/fake-gateway.ts` and `startFakeAgents` from `@paigasus/console-core/testing`).
 - **Browser** (`tests/e2e`, Playwright). `gateway-console-ts:test-e2e` runs three Playwright projects, selected by file name:
-  - **`single-zone`** — a production build runs through the standalone server behind an in-process TLS terminator, with the fake IAM, a fake gateway and a fake HTTPS IdP. The session store is `memory`, so the zone map holds one zone. It covers rows R1 through R7, plus R4b, a second capability case that pairs with R4, and rows R13 through R20 for the settings pages of SMA-636, row R29 (the streaming-off composer), and R31 for the key tool grant of SMA-917. `models.spec.ts` covers the Models tab without the real gateway, in rows R32 through R34 (SMA-1019).
+  - **`single-zone`** — a production build runs through the standalone server behind an in-process TLS terminator, with the fake IAM, a fake gateway and a fake HTTPS IdP. The session store is `memory`, so the zone map holds one zone. It covers rows R1 through R7, plus R4b, a second capability case that pairs with R4, and rows R13 through R20 for the settings pages of SMA-636, row R29 (the streaming-off composer), and R31 for the key tool grant of SMA-917. It also covers rows R40 through R43 (SMA-1095): the API keys page answers 403 (R40) or 404 (R41), each organization entry of the side menu opens its page (R42), and an old `?sa=` link ends on the API keys page (R43). `models.spec.ts` covers the Models tab without the real gateway, in rows R32 through R34 (SMA-1019).
   - **`two-zone`** (SMA-512 pull request 4) — a worker fixture starts a `redis:8-alpine` container (the first container this repository starts this way), both apps' standalone servers (`iam-console` and `gateway-console`), and one TLS terminator that path-routes to both. The session store is `redis`, so a session set on one zone is visible on the other. It covers rows R8 through R12, and row R21 for the settings pages of SMA-636. Together they prove the cross-zone session, the gateway zone's isolation from an IAM-only session, and that the two apps' static chunks do not collide under one origin.
   - **`playground`** (SMA-635) — the REAL `paigasus-gateway` binary, built from the commit under test by `paigasus-gateway-rs:e2e-bin` (never cached), configured only through `GATEWAY_*` variables, with its own fake IAM and a mock OpenAI server that the test controls step by step. No container. It covers rows R22 through R28: chunk-by-chunk streaming with the gateway's own `auth=oidc` log line, Stop, the `insufficient-permissions` deny, the self-query wiring, the 401 without a session, a failure inside a record, and the token-leak scan of the chat route, and row R30 for the model-access grant of SMA-676. `playground-models.spec.ts` covers the Models tab with the key test, and the leak scan of the vendor key, in rows R35 through R39 (SMA-1019). The fake IAM is not Cedar: the rows prove the wiring, not the decision.
 
-  Each row is one test. `tests/unit/e2e-rows.test.ts` holds the full row list (R1–R7, plus R4b and R7's 403 control, then R8–R12, then R13–R21 for the settings pages of SMA-636, then R22–R29 for the playground of SMA-635 (R29, the streaming-off composer, is in the single-zone project), then R30 for the model-access grant of SMA-676, in the playground project, then R31 for the key tool grant of SMA-917, in the single-zone project, then R32–R39 for the Models tab of SMA-1019). It fails when a row is missing, duplicated, or renamed.
+  Each row is one test. `tests/unit/e2e-rows.test.ts` holds the full row list (R1–R7, plus R4b and R7's 403 control, then R8–R12, then R13–R21 for the settings pages of SMA-636, then R22–R29 for the playground of SMA-635 (R29, the streaming-off composer, is in the single-zone project), then R30 for the model-access grant of SMA-676, in the playground project, then R31 for the key tool grant of SMA-917, in the single-zone project, then R32–R39 for the Models tab of SMA-1019, then R40–R43 for the pages and the side menu of SMA-1095, in the single-zone project). It fails when a row is missing, duplicated, or renamed.
 
 ## Known limits
 
 - Acceptance criteria 1 and 2 (the two-zone properties) are now proved by the `two-zone` Playwright project above (SMA-512 pull request 4). Row R8 proves AC 1: a session from the IAM zone carries into the gateway zone with no second authorization. Row R10 proves AC 2: a cold login at the gateway zone works with zero connections to `iam-console`.
-- Acceptance criterion 3 is delivered by SMA-635: the organization page links to `/gateway/orgs/<org>/playground`, which streams a chat completion through `POST /gateway/api/chat` with the user's own bearer. A person needs the `gateway_user` role on the organization. An organization admin grants and revokes it for a person in the "Model access for people" section of the organization page (SMA-676). The playground shows "You need the gateway_user role on this organization" until then. `org_admin` alone does not hold `InvokeModel`.
+- Acceptance criterion 3 is delivered by SMA-635: the side menu links to `/gateway/orgs/<org>/playground`, which streams a chat completion through `POST /gateway/api/chat` with the user's own bearer. A person needs the `gateway_user` role on the organization. An organization admin grants and revokes it for a person in the "Model access for people" section of the organization page (SMA-676). The playground shows "You need the gateway_user role on this organization" until then. `org_admin` alone does not hold `InvokeModel`.
 - A grant or a revoke of `gateway_user` is not immediate on every IAM replica (SMA-676 spec §9). A replica with the memory cache can keep the old decision for about 31 s. A person just revoked can still call models for up to about 31 s, and a person just granted access can still see "You need the gateway_user role on this organization" in the playground for the same span.
 - The gateway has no rate limit and no spend budget. The playground opens model spend to every person who holds `gateway_user` (SMA-635 spec §9).
-- The settings pages list the service accounts that the organization or the project owns, and their API keys (SMA-636). An account that a team owns is not visible in this zone, so an organization admin has no complete list of live keys here.
+- The API keys page lists the service accounts that the organization owns, and their API keys. The project page does the same for a project (SMA-636). An account that a team owns is not visible in this zone, so an organization admin has no complete list of live keys here.
 - Creating a service account makes two IAM calls, not one atomic call. A failed `gateway_user` grant leaves an account that cannot call models until someone uses "Allow model calls".
 - An account that got `gateway_user` outside the console, at an ancestor scope, shows "Can call models: Yes". The console cannot show where the grant comes from.
 - There is no "Stop model calls" control: `RevokeRole` needs a grant id, and the service-account panel does not read the account's grants. Archive the account or revoke its keys instead.
 - After an archive, IAM evicts the account's keys from its API-key cache. How fast every IAM replica stops accepting them depends on IAM's cache configuration, which the console does not check.
 - `FormError`, `node-status.ts`, `section-error.tsx` and the two-step confirm button are copies of iam-console's. Nothing gates a divergence.
-- The organization page makes one `ListProjects` call per shown team (at most 50, at most 8 in flight). Row R19 counts the calls of one render; nothing measures their latency against a real IAM.
+- The organization page makes one `ListProjects` call per shown team (at most 50, at most 8 in flight). The stat cards add one `ListServiceAccounts` call. With `iam.models` they also add one `ListModels` call and, for a person who can read the vendor keys, one `ListModelCredentials` call. Row R19 counts the calls of one render; nothing measures their latency against a real IAM.
+- The Service accounts card and the Teams card show at most 50. Then they show "50+". The Projects card counts at most 50 projects of each shown team. It adds "+" when more teams or projects exist.
+- The Teams card and the Projects card have no number when `ListTeams` fails or one `ListProjects` call fails. The card then shows "No access" or "Not available".
+- The side menu is the way to the Playground page and the Decision trace page. Both entries are disabled while the gateway is degraded.
 - With JavaScript off, the settings pages are read-only: every mutation control renders after hydration.
 - The organization switcher runs `myScopes()` on every console page render — one `WhoAmI` (SMA-632), one `ListRoleGrants` walk and up to 50 tenancy reads. The cost is not measured, and this zone pays it independently of `iam-console`, which pays the same cost.
 - A lost `cache()` memoization inside `lib/console.ts` (there must be exactly one `createConsoleRuntime()` call) is observable only in the browser tier, and this app ships that rule today with no automated control behind it.
@@ -153,5 +169,5 @@ instead of reporting green having proved nothing.
 - About 250 lines of server composition and view code are byte-identical with `iam-console`, and nothing in the repository gates a divergence between the two copies. See spec § 13 for the full list of files and why this is recorded rather than extracted.
 - This app loads `@paigasus/kernel` through its WASM binding, on the server too (SMA-634, ADR-0022). The napi binding cannot load in a Next build: pnpm installs a `file:` target once, at install time, by the package's `files` allowlist, and Turbopack refuses a `link:` symlink whose target is outside its root. So the kernel's `.` export is the wasm entry under every condition, and `@paigasus/kernel/napi` stays reachable for the kernel's own tests alone. `rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.wasm` and its four glue files are COMMITTED, written only by `moon run paigasus-kernel-ts:generate-wasm`, and held to the Rust source by a four-check drift gate. A wasm that cannot load 500s EVERY `(console)` page, not only the PRN pages.
 - Row R16's token-exposure scan cannot read two classes of response, and both are excluded from the row's residue check on purpose: a prefetch response the router issues but the interceptor could not buffer (an unbuffered prefetch), and a 3xx redirect, whose body Playwright's `Response.body()` refuses to read. Every response header, a redirect's included, is still scanned. This is the honest limit of spec § 7.2 row 4, not a gap the row hides.
-- A successful key issue revalidates the page (plan SPEC DEVIATION 8). The token panel survives a revalidated section that turns into an error or a denial, but not a page-level error: if `GetOrganization` or `GetProject` fails on that render, the whole page is replaced and the token is lost.
-- The project page's breadcrumb link to its organization page uses the default prefetch, because `@paigasus/app-shell`'s `Breadcrumbs` takes no `prefetch` option. For a `project_admin` with no access to the organization, every project page view prefetches a 403 render of the organization page.
+- A successful key issue revalidates the API keys page or the project page (plan SPEC DEVIATION 8). The token panel survives a revalidated section that turns into an error or a denial, but not a page-level error: if `GetOrganization` or `GetProject` fails on that render, the whole page is replaced and the token is lost.
+- Breadcrumb links use the default prefetch, because `@paigasus/app-shell`'s `Breadcrumbs` takes no `prefetch` option. For a `project_admin` with no access to the organization, every project page view prefetches a 403 render of the organization page.
