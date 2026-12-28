@@ -117,4 +117,27 @@ describe('CreateDialog', () => {
       expect(screen.queryByRole('dialog')).toBeNull();
     });
   });
+
+  it('has an empty status element before a success', () => {
+    view(stubAction({ ok: true }));
+    expect(screen.getByRole('status').textContent).toBe('');
+  });
+
+  it('shows "Created." outside the dialog after a success, and clears it on the next open', async () => {
+    const user = userEvent.setup();
+    view(stubAction({ ok: true }));
+    const status = screen.getByRole('status');
+
+    await openAndSubmit(user);
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+    // The same element, so the live region announces the change.
+    expect(screen.getByRole('status')).toBe(status);
+    expect(status.textContent).toBe('Created.');
+
+    await user.click(screen.getByRole('button', { name: 'Create team' }));
+    expect(status.textContent).toBe('');
+  });
 });
