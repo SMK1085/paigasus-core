@@ -1,0 +1,21 @@
+{
+  "check": "d1_token",
+  "agent": "strands-d-sub",
+  "result": "pass",
+  "source": "measured",
+  "reason": "each of 500 calls of 100 runs had the token of its run",
+  "evidence": [],
+  "details": {
+    "runs": 100,
+    "calls_expected": 500,
+    "wrong_calls": 0,
+    "wrong_from_same_thread": 0,
+    "token_place": [
+      "meta"
+    ],
+    "wrong_examples": [],
+    "missing": [],
+    "not_finished": [],
+    "control": false
+  }
+}

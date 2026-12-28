@@ -28,6 +28,10 @@ PROXY_PORT = 18101 + PORT_OFFSET
 DENY_PORT = 18102 + PORT_OFFSET
 MOCK_URL = f"http://{HOST}:{MOCK_PORT}"
 PROXY_URL = f"http://{HOST}:{PROXY_PORT}"
+STUB_MCP_PORT = 18140 + PORT_OFFSET
+STUB_MCP_URL = f"http://{HOST}:{STUB_MCP_PORT}/mcp"
+DELEGATION_HEADER = "paigasus-delegation"
+DELEGATION_META = "io.paigasus/delegation"
 
 SESSION_HEADER_IN = "x-spike-session"
 SESSION_HEADER_OUT = "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id"
@@ -63,6 +67,14 @@ AGENTS: dict[str, AgentSpec] = {
         AgentSpec("langgraph-openai", 18133, "/", "openai", "langgraph", "l1"),
         AgentSpec("stub-close", 18103, "/", None, "stub"),
         AgentSpec("stub-comment", 18104, "/", None, "stub"),
+        # The agents of the delegation check. `delegation/run_d.py` starts them.
+        AgentSpec("strands-d", 18141, "/", "anthropic", "delegation", "function"),
+        AgentSpec("strands-d-sub", 18142, "/", "anthropic", "delegation", "subclass"),
+        AgentSpec("strands-d-shared", 18143, "/", "anthropic", "delegation", "shared"),
+        AgentSpec("langgraph-d", 18144, "/", "anthropic", "delegation", "contextvar"),
+        AgentSpec("langgraph-d-shared", 18145, "/", "anthropic", "delegation", "shared"),
+        AgentSpec("strands-d-short", 18146, "/", "anthropic", "delegation", "function"),
+        AgentSpec("langgraph-d-short", 18147, "/", "anthropic", "delegation", "contextvar"),
     )
 }
 
