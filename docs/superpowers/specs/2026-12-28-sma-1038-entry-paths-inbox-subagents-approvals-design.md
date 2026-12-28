@@ -670,7 +670,10 @@ Hosted A:
 - **The path of B is `agent_call`, not `inbox`.** An inbox of an agent with no path `inbox`
   accepts only the event `agents.subagent.call`, and the events that belong to a run that it
   started: `agents.approval.decision` for an approval row with the path `agent_call`, and the expiry
-  timer of such a row. So B can ask for an approval and resume. The inbox query of the worker, its
+  timer of such a row. So B can ask for an approval and resume. A run of B that a subagent call
+  started cannot call an agent (depth 1, 7.1): the host refuses `call_agent` in it, and the tool
+  server refuses its token. So no result event and no timeout event of a call comes to such an
+  inbox. The inbox query of the worker, its
   path check and the route `/agents/inbox-run` accept an external B with the path `agent_call` for a
   run that this event starts, and with the path `inbox` for each other run. The request to the
   gateway names the path, and the thread hash and the call record hold `agent_call`.
@@ -678,7 +681,20 @@ Hosted A:
   makes it at the first permitted call **[Call]**, in the commit of A, not through the RPC
   `CreateInbox`. The check there is: B has the path `agent_call`, and P passed the checks of step 2.
   `CreateInbox` still needs the path `inbox`. An inbox that was made this way accepts only the
-  events above until B gets the path `inbox`. This changes that rule of ADR-0028 for this case.
+  events above until B gets the path `inbox`.
+- **The bind rule for this inbox.** `CreateInbox` asks IAM with `CheckPrincipalBind` and the
+  credential of the caller **[Read]**. Its purpose is that a caller cannot bind a principal that it
+  does not control. Here no caller selects P, and the commit has no credential of a caller. The
+  conditions are:
+  - P is the principal of the inbox of A that runs. That inbox passed `CheckPrincipalBind` when an
+    admin made it.
+  - B is in the org of A. A call to an agent of a different org is refused.
+  - IAM permits `InvokeAgent` for P on B, asked by the agent host with `CheckAgentInvoke` (4.2).
+    An admin gave that right.
+  - B is in `callable_agents` of A, or the action `CallAgentAsAgent` permits A. An admin set that.
+  - `CheckAgentPrincipal` runs at each run of B, as for each inbox: P is in the org and active.
+  The inbox row keeps "made by a subagent call" and the id of A. A person does not own such an
+  inbox through this rule: P gets no right that it did not have. This changes that rule of ADR-0028 for this case.
 - The timeout timer gives A the event `agents.subagent.timeout`. A late result still arrives, with
   a mark.
 

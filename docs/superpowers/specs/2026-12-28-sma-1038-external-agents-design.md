@@ -1277,7 +1277,10 @@ call to a tenant URL.
   - The credential result of the last call: not known, accepted, refused. Only a real call writes
     it. When the agent answers 401 or 403 to a call, the gateway reports "refused". When a call
     gets a 200 answer and the last report for that agent was not "accepted" (the state is "not
-    known" or "refused"), the gateway reports "accepted". The gateway sends at
+    known" or "refused"), the gateway reports "accepted". The gateway keeps its last report in
+    memory, for each agent and `route_generation`. A new `route_generation` (each URL change and
+    each credential change makes one) and a restart of the gateway clear it, so the next call
+    reports again. A report that repeats the stored value changes nothing. The gateway sends at
     most one such report for an agent in 60 s.
   - A GET to a POST endpoint does not show reliably if a credential is correct. So a probe cannot
     write the second field, and with one field a probe would overwrite "refused" each 60 s.
