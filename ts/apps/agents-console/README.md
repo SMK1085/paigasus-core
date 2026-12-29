@@ -134,6 +134,7 @@ The server reads these variables at the first request. If one value is not valid
 | IAM        | `PAIGASUS_IAM_GRPC_URL`: the gRPC address of IAM. It is an absolute `http:` or `https:` URL with no credentials, no query and no fragment.                            |
 | IAM CA     | Optional `PAIGASUS_IAM_GRPC_CA_PATH`: an absolute path to a PEM file with the CA of IAM's gRPC certificate. Read the section below.                                   |
 | Agent host | `PAIGASUS_AGENTS_GRPC_URL`: the gRPC address of the agent host. The same rules apply. It is required.                                                                 |
+| Agents CA  | Optional `PAIGASUS_AGENTS_GRPC_CA_PATH`: an absolute path to a PEM file with the CA of the agent host's gRPC certificate. Read the section below.                     |
 
 ### `PAIGASUS_IAM_GRPC_CA_PATH`
 
@@ -152,6 +153,10 @@ When the parse fails, the console is not ready, and the readiness probe logs onl
 - The file holds no certificate, or it holds a certificate that cannot be read or is cut.
 - The file holds a PEM block with a label other than `CERTIFICATE`, for example `TRUSTED CERTIFICATE`.
 - The file holds the text `PRIVATE KEY`, also in a comment.
+
+### `PAIGASUS_AGENTS_GRPC_CA_PATH`
+
+Set it when the agent host serves gRPC over TLS with a certificate of a private CA (`[grpc_tls]` of the agent host). It follows each rule of `PAIGASUS_IAM_GRPC_CA_PATH` above, for the connection to `PAIGASUS_AGENTS_GRPC_URL` only. The CA of IAM does not apply to the agent host, and this CA does not apply to IAM. If one CA signs both certificates, set both variables.
 
 The app needs a real OIDC provider, an IAM and an agent host. For local work, the dev stack
 (`pnpm --dir ts dev:stack`, Docker required) starts fakes of all three and serves this zone at
