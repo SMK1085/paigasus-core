@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The certificate of the gRPC listener, read again without a restart (SMA-972).
+//! The certificate of a gRPC listener, read again without a restart (SMA-972).
 //!
 //! A task reads both files every [`RELOAD_INTERVAL`]. A pair that cannot be read or used, or whose
 //! leaf is not valid now, leaves the old certificate in place. No log line holds file content: it
@@ -8,12 +8,12 @@
 
 use super::accept::HandshakeFailure;
 use super::load::{LoadedCertificate, TlsLoadError, load};
-use crate::config::GrpcTlsConfig;
+use super::{GrpcTlsConfig, ListenerMetrics};
 use chrono::Utc;
-use paigasus_observability::names;
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use std::fmt;
+use std::marker::PhantomData;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -32,26 +32,27 @@ enum ReloadOutcome {
     Kept,
 }
 
-/// The certificate that new handshakes get.
-pub struct ReloadingCertificate {
+/// The certificate that new handshakes get. `M` names the metrics of the service.
+pub struct ReloadingCertificate<M> {
     cfg: GrpcTlsConfig,
     current: RwLock<Arc<LoadedCertificate>>,
+    metrics: PhantomData<fn() -> M>,
 }
 
 // Written by hand: the certificate holds the key.
-impl fmt::Debug for ReloadingCertificate {
+impl<M> fmt::Debug for ReloadingCertificate<M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ReloadingCertificate").finish_non_exhaustive()
     }
 }
 
-impl ResolvesServerCert for ReloadingCertificate {
+impl<M: ListenerMetrics> ResolvesServerCert for ReloadingCertificate<M> {
     fn resolve(&self, _hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         Some(self.current().key.clone())
     }
 }
 
-impl ReloadingCertificate {
+impl<M: ListenerMetrics> ReloadingCertificate<M> {
     /// Loads the files of `cfg` for the first time. Call it after the metrics recorder is
     /// installed: it sets the expiry gauge and makes each counter series at zero.
     ///
@@ -65,19 +66,20 @@ impl ReloadingCertificate {
         if !loaded.is_valid_at(Utc::now()) {
             tracing::error!(path = %cfg.cert_path.display(), not_after = %loaded.not_after.to_rfc3339(), "the gRPC certificate is not valid now; clients will refuse it");
         }
-        set_expiry(&loaded);
-        metrics::counter!(names::IAM_GRPC_TLS_RELOAD_FAILURES_TOTAL).increment(0);
+        set_expiry::<M>(&loaded);
+        metrics::counter!(M::RELOAD_FAILURES).increment(0);
         for reason in HandshakeFailure::ALL {
-            reason.count(0);
+            reason.count::<M>(0);
         }
         Ok(Arc::new(Self {
             cfg,
             current: RwLock::new(Arc::new(loaded)),
+            metrics: PhantomData,
         }))
     }
 
     /// Reads the files every `interval`. It returns only on `shutdown`, a dropped sender included:
-    /// IAM stops when any of its server tasks ends.
+    /// a service stops when any of its server tasks ends.
     pub async fn run(self: Arc<Self>, interval: Duration, mut shutdown: watch::Receiver<()>) {
         let reloads = async {
             loop {
@@ -104,7 +106,7 @@ impl ReloadingCertificate {
         // The load reads files, so it does not run on a worker thread. A panic in it comes back
         // as a `JoinError`.
         // The load has no time limit. A read that hangs stops the reloads and counts no failure.
-        // The alert `IamGrpcCertificateExpiringSoon` covers that case.
+        // The expiry alert of the service covers that case.
         let loaded = match tokio::task::spawn_blocking(move || load(&cfg)).await {
             Ok(Ok(loaded)) => loaded,
             Ok(Err(e)) => return self.kept(&e),
@@ -119,13 +121,13 @@ impl ReloadingCertificate {
             return self.kept(&error);
         }
         tracing::info!(path = %self.cfg.cert_path.display(), not_after = %loaded.not_after.to_rfc3339(), "loaded a new gRPC certificate");
-        set_expiry(&loaded);
+        set_expiry::<M>(&loaded);
         *self.current.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(loaded);
         ReloadOutcome::Replaced
     }
 
     fn kept(&self, error: &dyn fmt::Display) -> ReloadOutcome {
-        metrics::counter!(names::IAM_GRPC_TLS_RELOAD_FAILURES_TOTAL).increment(1);
+        metrics::counter!(M::RELOAD_FAILURES).increment(1);
         tracing::error!(%error, "the gRPC certificate was not replaced");
         ReloadOutcome::Kept
     }
@@ -136,13 +138,14 @@ impl ReloadingCertificate {
 }
 
 #[allow(clippy::cast_precision_loss)] // A Unix time in seconds is exact in an `f64`.
-fn set_expiry(loaded: &LoadedCertificate) {
-    metrics::gauge!(names::IAM_GRPC_TLS_CERTIFICATE_EXPIRY_TIMESTAMP_SECONDS).set(loaded.not_after.timestamp() as f64);
+fn set_expiry<M: ListenerMetrics>(loaded: &LoadedCertificate) {
+    metrics::gauge!(M::CERTIFICATE_EXPIRY).set(loaded.not_after.timestamp() as f64);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::listener::test_metrics::TestMetrics;
     use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
     use paigasus_logging::test_support::capture_logs;
     use rcgen::{CertificateParams, KeyPair, date_time_ymd};
@@ -187,20 +190,20 @@ mod tests {
         (dir, cfg)
     }
 
-    fn boot(cfg: &GrpcTlsConfig) -> Arc<ReloadingCertificate> {
+    fn boot(cfg: &GrpcTlsConfig) -> Arc<ReloadingCertificate<TestMetrics>> {
         ReloadingCertificate::boot(cfg.clone()).unwrap_or_else(|e| panic!("the boot must pass: {e}"))
     }
 
     /// The leaf that a client gets in a real handshake, so this goes through `resolve`.
-    fn served(resolver: &Arc<ReloadingCertificate>, trusted: &CertificateDer<'static>) -> CertificateDer<'static> {
-        let server_config = rustls::ServerConfig::builder_with_provider(paigasus_tls::provider())
+    fn served(resolver: &Arc<ReloadingCertificate<TestMetrics>>, trusted: &CertificateDer<'static>) -> CertificateDer<'static> {
+        let server_config = rustls::ServerConfig::builder_with_provider(crate::provider())
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_no_client_auth()
             .with_cert_resolver(resolver.clone());
         let mut roots = rustls::RootCertStore::empty();
         roots.add(trusted.clone()).unwrap();
-        let client_config = rustls::ClientConfig::builder_with_provider(paigasus_tls::provider())
+        let client_config = rustls::ClientConfig::builder_with_provider(crate::provider())
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_root_certificates(roots)
@@ -248,7 +251,7 @@ mod tests {
 
     /// The reload failures since the last snapshot.
     fn new_failures(snapshotter: &Snapshotter) -> u64 {
-        match value(&snapshot(snapshotter), names::IAM_GRPC_TLS_RELOAD_FAILURES_TOTAL, None) {
+        match value(&snapshot(snapshotter), TestMetrics::RELOAD_FAILURES, None) {
             Some(DebugValue::Counter(n)) => *n,
             other => panic!("no reload failure counter: {other:?}"),
         }
@@ -256,7 +259,7 @@ mod tests {
 
     /// The expiry gauge if it was set since the last snapshot, else 0.
     fn new_expiry(snapshotter: &Snapshotter) -> f64 {
-        match value(&snapshot(snapshotter), names::IAM_GRPC_TLS_CERTIFICATE_EXPIRY_TIMESTAMP_SECONDS, None) {
+        match value(&snapshot(snapshotter), TestMetrics::CERTIFICATE_EXPIRY, None) {
             Some(DebugValue::Gauge(v)) => v.into_inner(),
             other => panic!("no expiry gauge: {other:?}"),
         }
@@ -276,9 +279,9 @@ mod tests {
 
         let series = snapshot(&snapshotter);
         let zero = Some(&DebugValue::Counter(0));
-        assert_eq!(value(&series, names::IAM_GRPC_TLS_RELOAD_FAILURES_TOTAL, None), zero);
+        assert_eq!(value(&series, TestMetrics::RELOAD_FAILURES, None), zero);
         for reason in ["failed", "timeout", "evicted"] {
-            assert_eq!(value(&series, names::IAM_GRPC_TLS_HANDSHAKE_FAILURES_TOTAL, Some(reason)), zero, "{reason}");
+            assert_eq!(value(&series, TestMetrics::HANDSHAKE_FAILURES, Some(reason)), zero, "{reason}");
         }
     }
 
@@ -287,7 +290,7 @@ mod tests {
         let good = pair();
         let (_dir, cfg) = files(&good);
         write(&cfg, "garbage", &good.key);
-        assert!(ReloadingCertificate::boot(cfg).is_err());
+        assert!(ReloadingCertificate::<TestMetrics>::boot(cfg).is_err());
     }
 
     #[test]
