@@ -26,6 +26,20 @@ ignore = [
   # (paigasus-nats-creds); it verifies an ed25519 signature only in a test.
   # Remove this entry when nkeys moves to ed25519-dalek 3 and the lockfile has no curve25519-dalek 4.x.
   { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 via nkeys has no fix; AVX-512 backend needs nightly, all builds use stable" },
+  # RUSTSEC-2026-0733: eventsource-stream 0.2.3 panics when a stream starts with a UTF-8 byte
+  # order mark. No release has the fix (upstream pull request 10). The workspace gets the crate
+  # only through paigasus-helikon-providers-anthropic and paigasus-helikon-providers-openai, in
+  # the agent host. No workspace crate calls the parser. The async-openai parser path is not used.
+  # This IS reachable. A worker task panics and starts again, and the process stays up. Runs on
+  # that model fail while the upstream sends the mark. These parties can cause it: the model
+  # vendor, a proxy that can change the body, and an administrator who points a model credential
+  # `base_url` at a server of their own.
+  # A Helikon release that guards the parser (Helikon pull request 560) removes the exposure, but
+  # not the crate: async-openai keeps eventsource-stream in rs/Cargo.lock. So after the new Helikon
+  # pins, change the reason of this entry, and keep the entry.
+  # Remove this entry when rs/Cargo.lock has an eventsource-stream release with the fix, or no
+  # longer has the crate (SMA-1115).
+  { id = "RUSTSEC-2026-0733", reason = "eventsource-stream 0.2.3 has no fixed release; a byte order mark panics an agent-host worker (SMA-1115)" },
 ]
 
 [licenses]

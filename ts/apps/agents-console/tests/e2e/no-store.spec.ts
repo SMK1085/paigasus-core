@@ -10,6 +10,7 @@ import { signIn } from './support/login';
 import { expect, test } from './support/harness';
 import { EVENT_PATH, MEMORY_TAB_PATH, openFromMenu, ORG_APPROVALS_PATH, ORG_PATH, TIMERS_TAB_PATH } from './support/ops-page';
 import { TIMER_SCHEDULE_ID } from './support/ops-world';
+import { EXTERNAL_AGENT_ID } from './support/world';
 
 const NO_STORE = 'no-store';
 
@@ -79,6 +80,20 @@ test('each dynamic response has Cache-Control: no-store, and the probes and stat
   expect(createPage?.status()).toBe(200);
   await expect(page.getByTestId('create-agent-form')).toBeVisible();
   expectNoStore(createPage?.headers()['cache-control'], 'the create page');
+
+  // An external agent (SMA-1041): the register page, the agent page, the edit page and one action.
+  const externalPath = `${ORG_PATH}/agents/external/${EXTERNAL_AGENT_ID}`;
+  for (const path of [`${ORG_PATH}/agents/external/new`, `${externalPath}/edit`, externalPath]) {
+    const response = await page.goto(harness.url(path));
+    expect(response?.status(), path).toBe(200);
+    expectNoStore(response?.headers()['cache-control'], path);
+  }
+  await waitForHydration(page);
+  await page.getByTestId('external-agent-disable').click();
+  const externalAction = page.waitForResponse((response) => response.request().method() === 'POST' && response.request().headers()['next-action'] !== undefined);
+  await page.getByTestId('external-agent-confirm-button').click();
+  expectNoStore((await externalAction).headers()['cache-control'], 'the external agent Server Action POST');
+  await expect(page.getByTestId('external-agent-change-message')).toHaveText('The agent is disabled.');
 
   // The 403 (an unknown agent) and the 404 (a path that is no UUID).
   const forbidden = await page.goto(harness.url(`${ORG_PATH}/agents/0190a1f0-0000-7000-8000-00000000ffff`));

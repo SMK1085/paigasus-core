@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The rules for a Server Action. The actions of the inbox (SMA-799) and of the agent setup (SMA-1001) are in EXPECTED. The negative
+// The rules for a Server Action. The actions of the inbox (SMA-799), of the agent setup (SMA-1001) and of an external agent (SMA-1041) are in EXPECTED. The negative
 // cases at the bottom prove that the checker can fail.
 //
 //   - Every exported action gets its client through agentClientsForAction() (or iamClientsForAction()), so
 //     a session read runs for EVERY action. The (console) layout does not guard an action: an action is a POST to the URL of
 //     the page, and Next does not render the layout for it.
 //   - No action uses an accessor that redirects to login (iamClients, agentClient, operatorClient,
-//     approvalClient). The redirect of an action has no basePath, so the browser leaves the /agents zone.
+//     approvalClient, externalAgentClient). The redirect of an action has no basePath, so the browser leaves the /agents zone.
 //   - No action names mayI: a hidden button is cosmetic, and the service decides.
 //
 // EXPECTED is a strict-equality list. A new action is a review point: add it here. An action that needs
@@ -22,6 +22,7 @@ const APP_DIR = fileURLToPath(new URL('../../app', import.meta.url));
 
 const EXPECTED: Readonly<Record<string, readonly string[]>> = {
   '(console)/orgs/[org]/agents/actions.ts': ['bindInboxAction', 'createAgentAction', 'listBindableServiceAccountsAction'],
+  '(console)/orgs/[org]/agents/external/actions.ts': ['archiveExternalAgentAction', 'registerExternalAgentAction', 'setExternalAgentEnabledAction', 'updateExternalAgentAction'],
   '(console)/orgs/[org]/inboxes/[inbox]/actions.ts': [
     'changeTimerAction',
     'decidePendingApprovalAction',
@@ -129,9 +130,10 @@ function checkActionsSource(file: string, text: string): { names: string[]; viol
     else if (!callsActionClients(value.body)) violations.push(`${file}: export ${value.name} does not call an action client accessor`);
   }
   // createIamClients? covers both @paigasus/console-core's iam-clients.ts' createIamClients and the SDK's createIamClient.
-  if (/\b(?:iamClientsForToken|createIamClients?|createAgentServiceClient|createOperatorServiceClient|createAgentsClient)\b/.test(text)) violations.push(`${file}: builds a client without a session`);
+  if (/\b(?:iamClientsForToken|createIamClients?|createAgentServiceClient|createOperatorServiceClient|createAgentsClient|createExternalAgentServiceClient)\b/.test(text))
+    violations.push(`${file}: builds a client without a session`);
   // The PAGE accessors. Each one redirects, and the redirect of an action leaves the zone.
-  for (const accessor of ['iamClients', 'agentClient', 'operatorClient', 'approvalClient']) {
+  for (const accessor of ['iamClients', 'agentClient', 'operatorClient', 'approvalClient', 'externalAgentClient']) {
     if (namesIdentifier(source, accessor)) violations.push(`${file}: uses the redirecting ${accessor}()`);
   }
   if (namesIdentifier(source, 'mayI')) violations.push(`${file}: consults mayI()`);
@@ -201,6 +203,16 @@ describe('every Server Action gets its client through iamClientsForAction()', ()
       [
         'a session-less client of the approval service',
         `${header}export async function a() { await iamClientsForAction(); createAgentsClient({ baseUrl: 'x' }, { bearer: 't' }); }`,
+        'without a session',
+      ],
+      [
+        'the redirecting page accessor of the external agents',
+        `${header}import { externalAgentClient } from '../lib/agents';\nexport async function a() { await iamClientsForAction(); await externalAgentClient(); }`,
+        'redirecting externalAgentClient()',
+      ],
+      [
+        'a session-less client of the external agents',
+        `${header}export async function a() { await iamClientsForAction(); createExternalAgentServiceClient({ baseUrl: 'x' }, { bearer: 't' }); }`,
         'without a session',
       ],
       [

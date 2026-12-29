@@ -3,19 +3,23 @@ import './server-guard';
 
 import { createClient } from '@connectrpc/connect';
 import type { Client } from '@connectrpc/connect';
-import { AgentService, ApprovalService, OperatorService } from '@paigasus/proto/agents';
+import { AgentService, ApprovalService, ExternalAgentService, OperatorService } from '@paigasus/proto/agents';
 
 import { bindAuth } from './iam';
 import { getTransport } from './transport';
 import type { Auth, TransportOptions } from './transport';
 
 export {
+  AgentEntryPath,
+  AgentReachability,
   AgentService,
   ApprovalDecisionKind,
   ApprovalService,
   ApprovalState,
   Compaction,
   EventDeadReason,
+  ExternalAgentProtocol,
+  ExternalAgentService,
   InboxAccess,
   InboxEventStatus,
   OperatorService,
@@ -29,6 +33,7 @@ export type {
   Agent,
   Approval,
   ContextPolicy,
+  ExternalAgent,
   GetAgentOptionsResponse,
   GetMemoryFileResponse,
   Inbox,
@@ -48,6 +53,7 @@ export type { Auth, TransportOptions } from './transport';
 export type ApprovalClient = Client<typeof ApprovalService>;
 export type AgentServiceClient = Client<typeof AgentService>;
 export type OperatorServiceClient = Client<typeof OperatorService>;
+export type ExternalAgentServiceClient = Client<typeof ExternalAgentService>;
 
 /**
  * Build a request-scoped client for the agent host `ApprovalService` (SMA-795).
@@ -78,4 +84,14 @@ export function createAgentServiceClient(options: TransportOptions, auth: Auth):
  */
 export function createOperatorServiceClient(options: TransportOptions, auth: Auth): OperatorServiceClient {
   return bindAuth(createClient(OperatorService, getTransport(options)), auth);
+}
+
+/**
+ * Build a request-scoped client for the agent host `ExternalAgentService` (SMA-1041).
+ *
+ * The rules of `createAgentsClient` hold. `auth` is required. The transport is cached and shared.
+ * The client holds a bearer, so its lifetime is one request.
+ */
+export function createExternalAgentServiceClient(options: TransportOptions, auth: Auth): ExternalAgentServiceClient {
+  return bindAuth(createClient(ExternalAgentService, getTransport(options)), auth);
 }

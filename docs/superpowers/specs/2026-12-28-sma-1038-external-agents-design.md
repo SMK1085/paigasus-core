@@ -918,6 +918,7 @@ The fields of the body:
 | `threadId` | Necessary. Text with 1 to 256 bytes. The gateway sends the bound value (8.4). A body with no `threadId` gives 400. |
 | `runId` | Necessary. Text with 1 to 256 bytes. It passes. The adapters answer 422 with no `runId` **[Measured]**. |
 | `messages` | Necessary, can be empty. The adapters answer 422 with no `messages` **[Measured]**. The role rule and the tool call rule below apply. |
+| `protocolVersion` | The gateway sends its own version, the constant `"1.0"`, when the client declares a 1.x version **[Approved]** (2026-12-29). It never passes the text of the client. No value, or `null`: the gateway sends none. The rules for each other value are below the field table. |
 | `parentRunId`, `tools`, `state`, `context` | They pass, as parsed values. They did not select stored state on the measured agents **[Measured]**. |
 | `resume` | Refused in the first slice, for each caller. Part 2, 6.5 says when a resume passes. |
 | `forwardedProps` | Dropped **[Approved]** (point S5). With a later issue (F2 of section 17), an agent can have a list `forwarded_props_keys`: the gateway then sends an object with only these top-level keys. The names `command` and `resume`, in each case form, can never be in the list. A value that is not an object is dropped. |
@@ -1018,8 +1019,8 @@ value: the gateway keeps its text and does not look inside, except for duplicate
 
 | Object | Fields that pass | Source |
 |---|---|---|
-| The body | `threadId`\* (the bound value), `runId`\*, `parentRunId`: text. `messages`\*: list. `tools`, `context`: lists. `state`: opaque. | `RunAgentInput` |
-| The body, not passed | `protocolVersion`, `forwardedProps`: dropped. `resume`: refused. | `RunAgentInput` |
+| The body | `threadId`\* (the bound value), `runId`\*, `parentRunId`: text. `protocolVersion`: text (the constant `1.0`). `messages`\*: list. `tools`, `context`: lists. `state`: opaque. | `RunAgentInput` |
+| The body, not passed | `forwardedProps`: dropped. `resume`: refused. | `RunAgentInput` |
 | Message `user` | `id`\*, `role`\*, `content`\* (text or a list of content parts), `name`, `encryptedValue`, `metadata`, `subagentRunId` | `UserMessage`, `BaseMessage`, `Attributable` |
 | Message `assistant` | `id`\*, `role`\*, `content` (text), `toolCalls` (list), `name`, `encryptedValue`, `metadata`, `subagentRunId` | `AssistantMessage`, `BaseMessage`, `Attributable` |
 | Message `system`, `developer` (only with `allow_system_messages`) | `id`\*, `role`\*, `content`\* (text), `name`, `encryptedValue`, `metadata`, `subagentRunId` | `SystemMessage`, `DeveloperMessage`, `BaseMessage`, `Attributable` |
@@ -1064,14 +1065,26 @@ Rules for the table:
   message. A value that passes with its text must not have two readings either.
 - A number over the range of a 64-bit float, for example `1e400`, and a nesting of more than 127
   levels give 400.
-- The schema has the top-level field `protocolVersion`, and a 1.0 client must send it. The body
-  table above does not have it, so the gateway drops it. An agent then treats the caller as a client
-  from before 1.0. This is an open point for the owner.
+- **`protocolVersion`.** AG-UI 1.0 says that a proxy that changes the content declares what it emits
+  itself. The gateway makes the body new with its own types for 1.0, so it declares `1.0`.
+  - A declared version with a different major number, for example `2.0` or `0.9`, gives 400
+    `agent-input-refused`. AG-UI 1.0 permits a refusal only in this case.
+  - A text that is not `MAJOR.MINOR`, for example `latest`, does not stop the run, as AG-UI 1.0 says.
+    The gateway sends `1.0`.
+  - A value that is not a text gives 400, as for each other known field.
+  - **[Measured]** on 2026-12-29: Helikon, Strands and LangGraph (`helikon`, `strands-s1` and
+    `langgraph-l1` of the spike) accept `"1.0"` and give the same event types as with no version. The
+    official TypeScript SDK 1.0.5 accepts it too.
+  - The standard says that a producer should warn about a newer version. The gateway gives no warning.
 
 **The events of the answer.**
 
 - The gateway does not check the order of events, and it passes event types that it does not know,
   with these exceptions.
+- **One answer holds one run.** After `RUN_FINISHED` or `RUN_ERROR`, the gateway sends no other event of
+  the agent, and it adds no error of its own. It does not read these events. The connection stays open until
+  the agent closes it or the time limit ends it. AG-UI 1.0 also permits several runs on one stream: the
+  gateway does not support this form.
 - An event that the gateway cannot read ends the stream: no JSON object, no `type`, a duplicate key
   at a level that the rules read, or a nesting of more than 127 levels, as for the input.
 - **The gateway drops each `RAW` event, and removes the field `rawEvent` from each event [Call].** It

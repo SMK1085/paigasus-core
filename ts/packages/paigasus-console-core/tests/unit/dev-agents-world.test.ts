@@ -53,6 +53,27 @@ describe('devAgentsWorld', () => {
     expect(all.agents.map((agent) => agent.name)).toEqual(['sample-active', 'sample-archived', 'sample-inbox']);
   });
 
+  it('lists two external agents, and no kind of agent takes a name of the other kind', () => {
+    const handlers = devAgentsWorld();
+    const listed = handlers.listExternalAgents?.(request as never) as { agents: { label: string }[] };
+    expect(listed.agents.map((agent) => agent.label)).toEqual(['travel-planner', 'price-watch']);
+    expect(() => handlers.createAgent?.({ orgPrn: ORG_PRN, name: 'price-watch', tools: [] } as never)).toThrow();
+    // As the host: between the two kinds, the case counts.
+    expect(() => handlers.createAgent?.({ orgPrn: ORG_PRN, name: 'Price-Watch', tools: [] } as never)).not.toThrow();
+    expect(() =>
+      handlers.registerExternalAgent?.({
+        orgPrn: ORG_PRN,
+        label: 'sample-active',
+        protocol: 1,
+        protocolVersion: '',
+        description: '',
+        url: 'https://a.example.com',
+        entryPaths: [],
+        healthPath: '',
+      } as never),
+    ).toThrow('the fake agent host refused the call');
+  });
+
   it('lists nothing for another organization', () => {
     const none = devAgentsWorld().listAgents?.({ ...request, orgPrn: 'prn:pgs:iam:::organization/0190a100-0000-7000-8000-00000000ffff' } as never) as { agents: unknown[] };
     expect(none.agents).toEqual([]);
@@ -87,11 +108,11 @@ describe('devAgentsWorld', () => {
     expect(ConnectError.from(thrown).details).toMatchObject([{ value: { reason: 'forbidden', domain: 'agents.paigasus.io' } }]);
   });
 
-  it('reports the six capabilities', () => {
+  it('reports the seven capabilities', () => {
     expect(DEV_AGENTS_DESCRIPTOR).toEqual({
       service: 'agents',
       version: '0.0.0-dev',
-      capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory', 'agents.timers', 'agents.authoring'],
+      capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory', 'agents.timers', 'agents.authoring', 'agents.external'],
     });
   });
 

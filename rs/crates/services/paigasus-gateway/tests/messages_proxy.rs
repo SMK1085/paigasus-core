@@ -154,6 +154,7 @@ fn app(base_url: &str, o: Opts) -> Router {
         decision_trace: None,
         agent_export: None,
         mcp: None,
+        agents: None,
         model_routes: support::model_iam::test_routes(),
         secrets: support::model_iam::test_key(OPERATOR_KEY),
         credential_test: None,
