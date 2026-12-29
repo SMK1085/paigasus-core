@@ -589,14 +589,17 @@ impl AppState {
         // SMA-606 Task 8: `memberships` is the last tenancy service converted to the
         // deps-struct + UoW-reference-pattern shape — sharing the SAME `tenancy_uow`/
         // `tenancy_outbox`/`audit_log` instances `orgs`/`teams`/`projects` above do. Unlike
-        // those three, there is deliberately no `gen_bumper` field at all: memberships never
-        // feed the entity slice, so a membership change invalidates nothing (D7).
+        // those three, there is deliberately no `EntityGenBumper`: memberships never feed the
+        // entity slice (D7). `policy_gen` bumps the counter of `gens` that the snapshot reads, for
+        // the agent grants that a detach deletes (SMA-1073).
         let memberships = MembershipService::new(MembershipServiceDeps {
             repo: PgMembershipRepository::new(db.clone()),
             listing: Arc::new(PgMembershipRepository::new(db.clone())),
             uow: tenancy_uow.clone(),
             outbox: tenancy_outbox.clone(),
             audit: audit_log.clone(),
+            agent_grants: Arc::new(PgRoleGrantStore::new(db.clone(), gens.clone())),
+            policy_gen: Arc::new(GenerationsPolicyGenBumper::new(gens.clone())),
             ids: KernelIdGenerator,
             clock: SystemClock,
         });
@@ -718,6 +721,7 @@ impl AppState {
             // SMA-932: the guard works on the transaction of `revoke`, so a separate store value
             // over the same `db` and `gens` is enough (see `query` above).
             last_admin: Arc::new(PgRoleGrantStore::new(db.clone(), gens.clone())),
+            agent_grants_enabled: authz_cfg.agent_grants_enabled,
             ids: KernelIdGenerator,
             clock: SystemClock,
         });

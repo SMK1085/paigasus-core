@@ -1,0 +1,23 @@
+{
+  "rule": "strands.card.defaults",
+  "provenance": "synthetic",
+  "source": [
+    "strands-agents 1.71.0 source: multiagent/a2a/server.py (version) and agent/agent.py (name). A2A was not in the spike."
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "signals": {
+    "answers": {
+      "agent_card_legacy": {
+        "status": 200,
+        "body": {
+          "name": "Strands Agents",
+          "version": "0.0.1",
+          "capabilities": {
+            "streaming": true
+          }
+        }
+      }
+    }
+  }
+}

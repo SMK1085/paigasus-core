@@ -30,6 +30,12 @@ export type NavEntry = {
    * "/gateway/orgs" (SMA-975). useOrgSelection() uses it. An entry without it keeps its href.
    */
   readonly orgsPath?: string;
+  /**
+   * PrimaryNav only: this entry opens a page of the selected organization. `href` is then the
+   * path of the organization list, for example "/gateway/orgs", and the link is
+   * `${href}/${orgId}${orgSuffix}`. `orgSuffix` is "" or starts with "/".
+   */
+  readonly orgSuffix?: string;
 };
 
 export type NavRow =

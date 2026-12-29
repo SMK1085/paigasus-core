@@ -218,6 +218,9 @@ pub const AGENT_HOST_TIMER_FIRE_ERRORS_TOTAL: &str = "agent_host_timer_fire_erro
 pub const AGENT_HOST_TIMER_FAILED_TOTAL: &str = "agent_host_timer_failed_total";
 /// Buffered timer cancels that found the timer not live.
 pub const AGENT_HOST_TIMER_CANCEL_NOT_ACTIVE_TOTAL: &str = "agent_host_timer_cancel_not_active_total";
+/// External agents that a route answer left out, because the row holds a word that this binary does
+/// not know (SMA-1039). It counts one for each agent and each answer. No label.
+pub const AGENT_HOST_AGENT_ROUTES_SKIPPED_TOTAL: &str = "agent_host_agent_routes_skipped_total";
 /// The duration of one scheduler pass, in seconds.
 pub const AGENT_HOST_SCHEDULER_PASS_DURATION_SECONDS: &str = "agent_host_scheduler_pass_duration_seconds";
 /// The age of the oldest due active timer after a pass, in seconds. It is 0 when nothing is due.
@@ -418,6 +421,13 @@ pub const AGENT_HOST_EGRESS_LAST_REFRESH_FAILURE_TIMESTAMP_SECONDS: &str = "agen
 /// 1 when the sandbox of the Bash tool passed the boot probe, 0 when it failed. Exported only with
 /// `[sandbox]`. A gauge. No label.
 pub const AGENT_HOST_SANDBOX_AVAILABLE: &str = "agent_host_sandbox_available";
+// Agent host gRPC TLS (SMA-1064). Only a replica with `[grpc_tls]` set has these series.
+/// The `notAfter` of the leaf that new handshakes get, in Unix seconds.
+pub const AGENT_HOST_GRPC_TLS_CERTIFICATE_EXPIRY_TIMESTAMP_SECONDS: &str = "agent_host_grpc_tls_certificate_expiry_timestamp_seconds";
+/// Reload attempts that kept the old certificate.
+pub const AGENT_HOST_GRPC_TLS_RELOAD_FAILURES_TOTAL: &str = "agent_host_grpc_tls_reload_failures_total";
+/// Handshakes that did not complete, by `reason` (`failed`, `timeout`, `evicted`).
+pub const AGENT_HOST_GRPC_TLS_HANDSHAKE_FAILURES_TOTAL: &str = "agent_host_grpc_tls_handshake_failures_total";
 // IAM HTTP
 pub const IAM_HTTP_REQUESTS_TOTAL: &str = "iam_http_requests_total";
 pub const IAM_HTTP_REQUEST_DURATION_SECONDS: &str = "iam_http_request_duration_seconds";
@@ -435,6 +445,9 @@ pub const IAM_GRPC_TLS_HANDSHAKE_FAILURES_TOTAL: &str = "iam_grpc_tls_handshake_
 // IAM authz / audit
 pub const IAM_AUTHZ_DECISIONS_TOTAL: &str = "iam_authz_decisions_total";
 pub const IAM_AUTHZ_POLICY_SNAPSHOT_RELOADS_TOTAL: &str = "iam_authz_policy_snapshot_reloads_total";
+/// Role grants that a policy load left out, because this binary does not know their scope kind
+/// (SMA-1073). One per grant and load. A later version wrote them.
+pub const IAM_AUTHZ_ROLE_GRANTS_SKIPPED_TOTAL: &str = "iam_authz_role_grants_skipped_total";
 /// Rewinds of a Redis authz generation counter (`iam:authz:policy_gen`/`iam:authz:entity_gen`),
 /// by `counter`, `outcome` (`repaired`/`repair_failed`/`ceiling`) and `reason`
 /// (`missing`/`lower`). Non-zero means a counter was observed to have **rewound** — read back
@@ -1056,7 +1069,11 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_EGRESS_SUSPENDED,
     AGENT_HOST_EGRESS_LAST_REGISTRATION_FAILURE_TIMESTAMP_SECONDS,
     AGENT_HOST_EGRESS_LAST_REFRESH_FAILURE_TIMESTAMP_SECONDS,
+    AGENT_HOST_AGENT_ROUTES_SKIPPED_TOTAL,
     AGENT_HOST_SANDBOX_AVAILABLE,
+    AGENT_HOST_GRPC_TLS_CERTIFICATE_EXPIRY_TIMESTAMP_SECONDS,
+    AGENT_HOST_GRPC_TLS_RELOAD_FAILURES_TOTAL,
+    AGENT_HOST_GRPC_TLS_HANDSHAKE_FAILURES_TOTAL,
     GATEWAY_HTTP_REQUESTS_TOTAL,
     GATEWAY_HTTP_REQUEST_DURATION_SECONDS,
     GATEWAY_HTTP_INFLIGHT_REQUESTS,
@@ -1129,6 +1146,7 @@ pub const ALL: &[&str] = &[
     IAM_GRPC_TLS_HANDSHAKE_FAILURES_TOTAL,
     IAM_AUTHZ_DECISIONS_TOTAL,
     IAM_AUTHZ_POLICY_SNAPSHOT_RELOADS_TOTAL,
+    IAM_AUTHZ_ROLE_GRANTS_SKIPPED_TOTAL,
     IAM_AUTHZ_GENERATION_REWINDS_TOTAL,
     IAM_REDIS_BREAKER_STATE,
     IAM_GRPC_HEALTH_SERVING,
@@ -1242,6 +1260,11 @@ mod tests {
     fn the_agent_host_sandbox_family_is_registered() {
         assert_eq!(AGENT_HOST_SANDBOX_AVAILABLE, "agent_host_sandbox_available");
         assert!(ALL.contains(&AGENT_HOST_SANDBOX_AVAILABLE), "the sandbox gauge is missing from ALL");
+    }
+
+    #[test]
+    fn the_agent_host_agent_routes_family_is_registered() {
+        assert!(ALL.contains(&AGENT_HOST_AGENT_ROUTES_SKIPPED_TOTAL), "the counter is missing from ALL");
     }
 
     #[test]
@@ -1425,6 +1448,18 @@ mod tests {
     #[test]
     fn the_iam_grpc_health_family_is_registered() {
         assert!(ALL.contains(&IAM_GRPC_HEALTH_SERVING), "{IAM_GRPC_HEALTH_SERVING} is missing from ALL");
+    }
+
+    #[test]
+    fn the_agent_host_grpc_tls_families_are_registered() {
+        for (name, text) in [
+            (AGENT_HOST_GRPC_TLS_CERTIFICATE_EXPIRY_TIMESTAMP_SECONDS, "agent_host_grpc_tls_certificate_expiry_timestamp_seconds"),
+            (AGENT_HOST_GRPC_TLS_RELOAD_FAILURES_TOTAL, "agent_host_grpc_tls_reload_failures_total"),
+            (AGENT_HOST_GRPC_TLS_HANDSHAKE_FAILURES_TOTAL, "agent_host_grpc_tls_handshake_failures_total"),
+        ] {
+            assert_eq!(name, text);
+            assert!(ALL.contains(&name), "{name} is missing from ALL");
+        }
     }
 
     #[test]

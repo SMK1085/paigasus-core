@@ -19,6 +19,8 @@ const NON_DOCKER: &[&str] = &[
     "main_init_first",
     // The gRPC routes run on a loopback port with an in-memory registry and a stub IAM.
     "agents_grpc",
+    // The TLS listener runs on a loopback port with an in-memory registry and a stub IAM.
+    "grpc_tls",
     // The REST routes run in process with an in-memory registry and a stub IAM.
     "agents_http",
     // The approval routes run in process with an in-memory approval store and a fake gRPC IAM

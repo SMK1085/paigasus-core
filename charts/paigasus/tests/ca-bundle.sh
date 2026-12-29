@@ -16,6 +16,7 @@
 #                   a version change restarts all three pods (every spec.template differs), and a
 #                   NUMERIC version (an int64 from --set) still renders (Review Focus 1).
 # The T rows, below the oidc.caBundle rows, check zones.iam.backend.grpcTls (SMA-972).
+# The H rows, below the T rows, check agentHost.grpcTls (SMA-1064).
 # Every row runs after a failure. python3 must have PyYAML, as for env.sh; repo:helm-render puts
 # its venv first on PATH. Use only DOUBLE quotes inside the python3 blocks.
 set -euo pipefail
@@ -334,6 +335,136 @@ CHART="$TMP/chart-no-tls" check_tls "T16 reuse-values-nil-key" configMap ca.crt 
 
 if [ "$TLS_ROWS" -lt "$TLS_ROWS_WANT" ]; then
   echo "FAIL [tls rows]: $TLS_ROWS gRPC TLS row(s) ran, want $TLS_ROWS_WANT"; ec=1
+fi
+
+# agentHost.grpcTls (SMA-1064). The same base: every zone and the agent host are on. Only
+# gateway-console and agents-console call the agent host.
+#   H1 same-secret  One Secret holds the certificate and the CA. The agent host mounts exactly tls.crt
+#                   and tls.key. The two consoles mount exactly the one CA key. iam-console and
+#                   iam-backend get nothing, and no console pod template names tls.key.
+#   H2 config-map   The CA comes from a ConfigMap, under a custom key.
+#   H3 public-ca    No caBundle: an https address, and no console gets a mount or an env entry.
+#   H4 all-cas      oidc.caBundle and the CA of IAM together with this one.
+#   H5 version      A version change alters the two consoles only.
+#   H6 to H10       Not set, in five forms, renders byte for byte the plain-text render. H8 to H10 use a
+#                   copy of the chart without the grpcTls key, as --reuse-values gives.
+AG_ROWS=0
+AG_ROWS_WANT=10
+AG=agentHost.grpcTls
+
+# check_agent_tls <label> <CA source: secret, configMap or none> <CA key> <helm args...>
+check_agent_tls() {
+  local label="$1" source="$2" key="$3" out; shift 3
+  AG_ROWS=$((AG_ROWS + 1))
+  render "$label" "${TLS_BASE[@]}" --set "$AG.existingSecret=agent-host-grpc-tls" "$@" || return 0
+  if ! out="$(SOURCE="$source" KEY="$key" python3 -c '
+import json, os, sys, yaml
+source, key = os.environ["SOURCE"], os.environ["KEY"]
+with open(sys.argv[1]) as fh:
+    docs = [d for d in yaml.safe_load_all(fh) if d]
+deps = {d["spec"]["template"]["metadata"]["labels"]["app.kubernetes.io/name"]: d["spec"]["template"] for d in docs if d.get("kind") == "Deployment"}
+problems = []
+def want(what, got, expected):
+    if got != expected:
+        problems.append(what + " is " + repr(got) + ", want " + repr(expected))
+want("the Deployments", sorted(deps), ["agent-host", "agents-console", "gateway-console", "iam-backend", "iam-console"])
+def parts(name):
+    pod = deps[name]["spec"]
+    c = pod["containers"][0]
+    return ([v for v in pod.get("volumes") or [] if v["name"].startswith("agent-host-grpc")],
+            [m for m in c.get("volumeMounts") or [] if m["name"].startswith("agent-host-grpc")],
+            {e["name"]: e.get("value") for e in c.get("env") or []})
+if not problems:
+    vols, mounts, env = parts("agent-host")
+    want("agent-host volumes", vols, [{"name": "agent-host-grpc-tls", "secret": {"secretName": "agent-host-grpc-tls", "defaultMode": 0o440, "items": [{"key": "tls.crt", "path": "tls.crt"}, {"key": "tls.key", "path": "tls.key"}]}}])
+    want("agent-host mounts", mounts, [{"name": "agent-host-grpc-tls", "mountPath": "/etc/paigasus/agent-host-grpc-tls", "readOnly": True}])
+    want("agent-host fsGroup", deps["agent-host"]["spec"]["securityContext"].get("fsGroup"), 65532)
+    want("AGENT_HOST_GRPC_TLS__CERT_PATH", env.get("AGENT_HOST_GRPC_TLS__CERT_PATH"), "/etc/paigasus/agent-host-grpc-tls/tls.crt")
+    want("AGENT_HOST_GRPC_TLS__KEY_PATH", env.get("AGENT_HOST_GRPC_TLS__KEY_PATH"), "/etc/paigasus/agent-host-grpc-tls/tls.key")
+    urls = [d["data"]["PAIGASUS_AGENTS_GRPC_URL"] for d in docs if d.get("kind") == "ConfigMap" and "PAIGASUS_AGENTS_GRPC_URL" in d["data"]]
+    want("PAIGASUS_AGENTS_GRPC_URL", urls, ["https://paigasus-paigasus-agent-host:9096"])
+    for name in ["agents-console", "gateway-console", "iam-console", "iam-backend"]:
+        vols, mounts, env = parts(name)
+        items = [{"key": key, "path": key}]
+        want_vols = []
+        if name in ("agents-console", "gateway-console"):
+            if source == "secret":
+                want_vols = [{"name": "agent-host-grpc-ca", "secret": {"secretName": "agent-host-grpc-tls", "items": items}}]
+            elif source == "configMap":
+                want_vols = [{"name": "agent-host-grpc-ca", "configMap": {"name": "agent-host-grpc-ca-bundle", "items": items}}]
+        want(name + " volumes", vols, want_vols)
+        want(name + " mounts", mounts, [{"name": "agent-host-grpc-ca", "mountPath": "/etc/paigasus/agent-host-grpc-ca", "readOnly": True}] if want_vols else [])
+        want(name + " PAIGASUS_AGENTS_GRPC_CA_PATH", env.get("PAIGASUS_AGENTS_GRPC_CA_PATH"), "/etc/paigasus/agent-host-grpc-ca/" + key if want_vols else None)
+        if name.endswith("-console") and "tls.key" in json.dumps(deps[name]):
+            problems.append(name + ": the pod template names tls.key")
+        if "checksum/agent-host-grpc-ca" in deps[name]["metadata"]["annotations"]:
+            problems.append(name + ": checksum/agent-host-grpc-ca renders, but caBundle.version is unset")
+print("|".join(problems) if problems else "OK")' "$TMP/$label.yaml" 2>&1)"; then
+    echo "FAIL [$label]: the checker failed"; printf '%s\n' "$out"; ec=1; return 0
+  fi
+  if [ "$out" = "OK" ]; then echo "  ok [$label]"; else echo "FAIL [$label]: $out"; ec=1; fi
+}
+
+# check_agent_tls_unset <label> <chart> [helm args...]: the render equals the plain-text render.
+check_agent_tls_unset() {
+  local label="$1" chart="$2"; shift 2
+  AG_ROWS=$((AG_ROWS + 1))
+  CHART="$chart" render "$label" "${TLS_BASE[@]}" "$@" || return 0
+  if cmp "$TMP/$label.yaml" "$TMP/tls-plain.yaml"; then
+    echo "  ok [$label]"
+  else
+    echo "FAIL [$label]: the render is not the plain-text render"; ec=1
+  fi
+}
+
+check_agent_tls "H1 same-secret" secret ca.crt --set "$AG.caBundle.existingSecret=agent-host-grpc-tls"
+check_agent_tls "H2 config-map" configMap agents-root.pem \
+  --set "$AG.caBundle.existingConfigMap=agent-host-grpc-ca-bundle" --set "$AG.caBundle.key=agents-root.pem"
+check_agent_tls "H3 public-ca" none -
+check_agent_tls "H4 all-cas" secret ca.crt --set "$AG.caBundle.existingSecret=agent-host-grpc-tls" \
+  --set oidc.caBundle.existingConfigMap=paigasus-idp-ca \
+  --set "$GT.existingSecret=iam-grpc-tls" --set "$GT.caBundle.existingConfigMap=iam-grpc-ca-bundle"
+
+AG_ROWS=$((AG_ROWS + 1))
+AG_CA=(--set "$AG.existingSecret=agent-host-grpc-tls" --set "$AG.caBundle.existingSecret=agent-host-grpc-tls")
+if render "H5-1" "${TLS_BASE[@]}" "${AG_CA[@]}" --set "$AG.caBundle.version=1" \
+  && render "H5-2" "${TLS_BASE[@]}" "${AG_CA[@]}" --set "$AG.caBundle.version=2"; then
+  if ! out="$(python3 -c '
+import sys, yaml
+def templates(path):
+    with open(path) as fh:
+        docs = [d for d in yaml.safe_load_all(fh) if d]
+    return {d["spec"]["template"]["metadata"]["labels"]["app.kubernetes.io/name"]: d["spec"]["template"] for d in docs if d.get("kind") == "Deployment"}
+a, b = templates(sys.argv[1]), templates(sys.argv[2])
+got = sorted(n for n in a if a[n] != b.get(n))
+want = ["agents-console", "gateway-console"]
+print("OK" if got == want and "agent-host" in a else "the changed pod templates are " + repr(got) + ", want " + repr(want))' "$TMP/H5-1.yaml" "$TMP/H5-2.yaml" 2>&1)"; then
+    echo "FAIL [H5 version]: the checker failed"; printf '%s\n' "$out"; ec=1
+  elif [ "$out" = "OK" ]; then echo "  ok [H5 version]"; else echo "FAIL [H5 version]: $out"; ec=1; fi
+fi
+
+if grep -n 'agent-host-grpc-tls\|agent-host-grpc-ca\|AGENT_HOST_GRPC_TLS\|AGENTS_GRPC_CA' "$TMP/tls-plain.yaml"; then
+  echo "FAIL [agent-plain]: the render holds the lines above with agentHost.grpcTls unset"; ec=1
+fi
+if ! grep -q 'PAIGASUS_AGENTS_GRPC_URL: "http://' "$TMP/tls-plain.yaml"; then
+  echo "FAIL [agent-plain]: PAIGASUS_AGENTS_GRPC_URL is not http"; ec=1
+fi
+cp -R "$CHART" "$TMP/chart-no-agent-tls"
+python3 -c '
+import sys, yaml
+with open(sys.argv[1]) as fh:
+    values = yaml.safe_load(fh)
+del values["agentHost"]["grpcTls"]
+with open(sys.argv[1], "w") as fh:
+    yaml.safe_dump(values, fh)' "$TMP/chart-no-agent-tls/values.yaml" || { echo "FAIL [chart-no-agent-tls]: cannot remove grpcTls from values.yaml"; ec=1; }
+check_agent_tls_unset "H6 null-tls" "$CHART" --set "$AG=null"
+check_agent_tls_unset "H7 null-ca" "$CHART" --set "$AG.caBundle=null"
+check_agent_tls_unset "H8 reuse-values-no-key" "$TMP/chart-no-agent-tls"
+check_agent_tls_unset "H9 reuse-values-nil-tls" "$TMP/chart-no-agent-tls" --set "$AG=null"
+check_agent_tls_unset "H10 reuse-values-nil-ca" "$TMP/chart-no-agent-tls" --set "$AG.existingSecret=null" --set "$AG.caBundle=null"
+
+if [ "$AG_ROWS" -lt "$AG_ROWS_WANT" ]; then
+  echo "FAIL [agent tls rows]: $AG_ROWS agent-host gRPC TLS row(s) ran, want $AG_ROWS_WANT"; ec=1
 fi
 
 if [ "$ec" -eq 0 ]; then echo "== chart ca-bundle OK =="; fi

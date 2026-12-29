@@ -548,6 +548,7 @@ async fn an_api_key_is_refused_before_any_store_read_or_iam_call() {
         credential: CallerCredential::ApiKey("key".to_owned()),
         kind: CallerKind::ApiKey {
             scope_prn: format!("prn:pgs:iam:::organization/{}", u(ORG)),
+            key_id: "key-1".to_owned(),
         },
     };
     let err = admin.replay(&key, &inbox_id(), u(0x101), true).await.expect_err("refused");

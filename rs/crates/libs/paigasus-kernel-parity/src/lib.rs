@@ -308,7 +308,7 @@ pub fn build_prn_parse_corpus() -> Vec<PrnParseCase> {
 /// Deterministic PRN → Cedar corpus across services, types, and multi-dash types.
 #[must_use]
 pub fn build_prn_cedar_corpus() -> Vec<PrnCedarCase> {
-    const PRNS: [&str; 7] = [
+    const PRNS: [&str; 8] = [
         "prn:pgs:iam:::organization/0190a1e5-0000-7000-8000-000000000000",
         "prn:pgs:iam::0190a100-0000-7000-8000-0000000000aa:team/0190a1b2-0000-7000-8000-000000000001",
         "prn:pgs:iam::0190a100-0000-7000-8000-0000000000aa:project/0190a1c3-0000-7000-8000-000000000002",
@@ -316,6 +316,7 @@ pub fn build_prn_cedar_corpus() -> Vec<PrnCedarCase> {
         "prn:pgs:iam:::user/0190a1e5-0000-7000-8000-000000000004",
         "prn:pgs:gateway::0190a100-0000-7000-8000-0000000000aa:api-key/0190a1f6-0000-7000-8000-000000000005",
         "prn:pgs:gateway::0190a100-0000-7000-8000-0000000000aa:oauth2-client/0190a1f7-0000-7000-8000-000000000006",
+        "prn:pgs:agents::0190a100-0000-7000-8000-0000000000aa:agent/0190a1f8-0000-7000-8000-000000000007",
     ];
     PRNS.iter()
         .map(|s| {

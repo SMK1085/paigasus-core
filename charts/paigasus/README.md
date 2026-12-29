@@ -74,9 +74,10 @@ with its own message, rather than letting a bad values file produce broken Kuber
   character outside printable ASCII, a space, `"`, `$` and `\`. It checks the entries also while DPoP is
   off.
 
-- **A bad `grpcTls` block (SMA-972).** `paigasus.validateIamGrpcTls` in
-  `templates/_iam-grpc-tls.tpl` refuses values that cannot work, and an unknown key. See "TLS on the IAM
-  gRPC port" below. The list is in `docs/ops/RUNBOOK-chart.md` § 2.
+- **A bad `grpcTls` block (SMA-972).** `paigasus.validateGrpcTls` in
+  `templates/_grpc-tls.tpl` refuses values that cannot work, and an unknown key. See "TLS on the IAM
+  gRPC port" below. The list is in `docs/ops/RUNBOOK-chart.md` § 2. The same rules apply to
+  `agentHost.grpcTls` (R12, SMA-1064).
 
 - **A bad `httpRoute` block (SMA-694).** `paigasus.validateHttpRoute` in
   `templates/_httproute.tpl` refuses:
@@ -224,7 +225,8 @@ IAM can serve TLS on its gRPC port (SMA-972). The operator steps are in `docs/op
 - **The CA in the certificate Secret is only for a CA that does not change.** cert-manager replaces
   `ca.crt` together with the certificate, and the running clients still trust only the old CA.
 
-The helpers and the refusals are in `templates/_iam-grpc-tls.tpl`. Rule R11 below checks the agent host.
+The helpers are in `templates/_iam-grpc-tls.tpl`. The rules that this block shares with
+`agentHost.grpcTls`, the refusals included, are in `templates/_grpc-tls.tpl`. Rule R11 below checks the agent host.
 `tests/ca-bundle.sh` holds the rows T1 to T16, and `tests/refusals.sh` one row for each refusal. Check 4
 of `repo:helm-render` compares the scheme of `PAIGASUS_IAM_GRPC_URL` with the setting of the IAM
 container. `tests/golden/iam-grpc-tls.yaml` pins the projection.
@@ -410,6 +412,23 @@ counter. Row `B6 reserved` turns the value on, so the reserved env list includes
 `tests/refusals.sh` holds one row for each refusal and two valid renders.
 `tests/golden/iam-history-conditions.yaml` pins the projection.
 
+## Role grants at one agent (`zones.iam.backend.agentGrants.enabled`)
+
+IAM can store a grant of `agent_user` at one agent (SMA-1073). The chart renders the value into
+`IAM_AUTHZ__AGENT_GRANTS_ENABLED` in `templates/backend-deployment.yaml`, only when it is `true`.
+
+- **Off (the default).** The chart adds nothing, and IAM refuses a grant at one agent. Under
+  `helm upgrade --reuse-values` from an older release, the key is absent, and the setting stays off.
+- **On.** One entry renders, `IAM_AUTHZ__AGENT_GRANTS_ENABLED: "true"`, with a YAML comment above it.
+- **Order of change.** Upgrade IAM first. Turn the setting on in a later change, when no old IAM pod
+  runs. See `docs/ops/RUNBOOK-agent-permissions.md`.
+- **Refusals.** `paigasus.validateIamAgentGrants` refuses an `agentGrants` that is not a map and an
+  `enabled` that is not a boolean. `extraEnv` with the name `IAM_AUTHZ__AGENT_GRANTS_ENABLED` is
+  refused.
+
+`tests/env.sh` holds the rows `G1 default`, `G2 on` and `G3 reuse-values-no-key`, with a row counter.
+Row `B6 reserved` turns the value on. `tests/golden/iam-agent-grants.yaml` pins the projection.
+
 ## The console authorization request (`oidc.scopes`, `oidc.authorizationAudience`)
 
 Two values change what every console requests from the IdP (SMA-692). Both values are empty by
@@ -529,12 +548,31 @@ catalog and credential write routes. The `CHANGELOG.md` of `paigasus-iam` lists 
 `agentHost.grpcPort` (SMA-795) is optional and off by default. It opens the gRPC listener of the
 agent host, for `ApprovalService` and the approval page of gateway-console. The chart then adds the
 container port `grpc` and the Service port `grpc` (`targetPort: grpc`). It also adds
-`PAIGASUS_AGENTS_GRPC_URL: http://<agent-host Service>:<port>` to the console env ConfigMap, but only
+`PAIGASUS_AGENTS_GRPC_URL: http://<agent-host Service>:<port>` (`https://` with `grpcTls`) to the console env ConfigMap, but only
 when `agentHost.enabled` is true. The value is server-only: the console reads it on the server and
 never sends it to the browser. The chart does not set the listener address. Put `grpc_addr` in
 `agentHost.configToml` with the same port, for example `grpc_addr = "0.0.0.0:9096"`. Write it above
 the first table header, and add the `[iam]` section that the listener needs. R10 refuses a
 different port. Without `grpcPort` the render does not change.
+
+`agentHost.grpcTls` (SMA-1064) is optional and off by default. It turns on TLS on that port. The
+operator steps are in `docs/ops/RUNBOOK-chart.md` § 14.
+
+- **Off (the default).** The render is byte-identical to a chart without the value. The same is true for
+  an absent block and for a nil at any level, as `--reuse-values` gives.
+- **On (`existingSecret`).** It needs `grpcPort`. The agent-host pod mounts exactly `tls.crt` and
+  `tls.key` of the Secret at `/etc/paigasus/agent-host-grpc-tls`, with mode `0440` and no `subPath`. It
+  gets `AGENT_HOST_GRPC_TLS__CERT_PATH` and `AGENT_HOST_GRPC_TLS__KEY_PATH`.
+  `PAIGASUS_AGENTS_GRPC_URL` changes to `https://`, so every console restarts. No annotation restarts the
+  agent host for a new certificate, because it reads the files every 60 s.
+- **The CA (`caBundle`).** Only gateway-console and agents-console call the agent host. They mount the one
+  named key at `/etc/paigasus/agent-host-grpc-ca/<key>` and get `PAIGASUS_AGENTS_GRPC_CA_PATH`. So a
+  console pod never gets `tls.key`. `caBundle.version` feeds `checksum/agent-host-grpc-ca` on these pods.
+- The probes, the ServiceMonitor and `PAIGASUS_SERVICES.agents` use the HTTP port 8086. That port has no
+  TLS, and this value does not change it.
+
+The helpers are in `templates/_agent-host-grpc-tls.tpl`. `tests/ca-bundle.sh` holds the rows H1 to H10,
+and `tests/golden/agent-host-grpc-tls.yaml` pins the projection.
 
 Rules for the templates:
 
@@ -581,8 +619,12 @@ The agent-host refusals live in `paigasus.validateAgentHost`. `tests/refusals.sh
   `zones.iam.backend.grpcPort`; `mode = "loopback_insecure"`; and no `ca_cert_path` while
   `grpcTls.caBundle` names a source. For every address, it fails for an `iam.tls.ca_cert_path` under
   `/etc/paigasus/iam-grpc-ca` that is not the mounted file, or while `caBundle` names no source.
+- R12. `agentHost.grpcTls` cannot work (SMA-1064): a wrong type, an unknown key, a CA source with no
+  `existingSecret`, two CA sources, an empty `caBundle.key`, a key that is not a legal name or is
+  `tls.key`, or `existingSecret` without `grpcPort`. The render also fails for `[grpc_tls]` in
+  `configToml`, also without the value: the host would then serve TLS, and the consoles would use `http://`.
 
-R1 to R11 apply only when `agentHost.enabled` is true.
+R1 to R12 apply only when `agentHost.enabled` is true.
 
 ## The agents zone (`zones.agents`)
 
@@ -665,6 +707,8 @@ its gRPC port (SMA-799).
 `tests/golden/iam-grpc-tls.yaml` pins TLS on the IAM gRPC port (SMA-972), with every zone and the
 agent host on. It uses the config `tests/agent-host/agent-host-iam-tls.toml`. The crate test of
 `paigasus-agent-host` parses that config too.
+`tests/golden/agent-host-grpc-tls.yaml` pins TLS on the agent-host gRPC port (SMA-1064), with every zone
+on. It uses the config `tests/agent-host/agent-host-grpc.toml`.
 
 `tests/render.sh --update` re-baselines all the files from the current chart. This is a deliberate
 act, done by a human reviewing the resulting diff, never a mechanical step to clear a red. A

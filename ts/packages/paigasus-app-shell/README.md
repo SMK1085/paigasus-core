@@ -15,6 +15,7 @@ zone must be a hard navigation (ADR-0017). `ZoneLink` makes it one.
 | `PublicShell`                         | `ZoneProvider` only. It never calls `useSession()`.                                                                                          |
 | `PrimaryNav`                          | `ZoneProvider` and `SessionProvider`.                                                                                                        |
 | `ZoneLink`, `Switcher`, `Breadcrumbs` | `ZoneProvider`.                                                                                                                              |
+| `ConsolePage`, `TabNav`               | `ZoneProvider`.                                                                                                                              |
 
 ## The page frame (SMA-975)
 
@@ -22,6 +23,48 @@ A page with a trail renders `ConsolePage`, not `Breadcrumbs` and a `div` of its
 own. `ConsolePage` owns the page padding and the space around the trail, so the
 trail is equally compact in each console. `crumbs` is the trail. `className`
 replaces the default `gap-8` between the sections.
+
+Two more props are optional (SMA-1094). `header` is the head of the page, for
+example a `PageHeader` from `@paigasus/ui`. `tabs` holds the tabs of the page,
+for example a `TabNav`. The order is: trail, header, tabs, content.
+
+## The tabs of a page (SMA-1094)
+
+`TabNav` renders the tabs of a page as links. Thus the back button and a shared
+link work. It does not hold state.
+
+- `label` is the accessible name of the `nav` element.
+- `items` is the list of tabs. Each item has an `id`, a `label`, and an `href`.
+  The `href` follows the href contract below, and it can hold a query.
+- `current` is the `id` of the current item. That link has
+  `aria-current="page"`.
+- The links do not prefetch.
+- An item whose `href` matches no configured zone is left out. With no item
+  left, `TabNav` renders nothing.
+
+## Entries of the selected organization (SMA-1094)
+
+A `NavEntry` with `orgSuffix` opens a page of the selected organization. For such
+an entry, `href` is the path of the organization list, for example
+`/gateway/orgs`. The link is `${href}/${orgId}${orgSuffix}`. `orgSuffix` is `""`
+or starts with `/`. Other values throw `ZoneLinkError`.
+
+Pass the organization as the optional `orgId` prop of `AppShell` or
+`PrimaryNav`. Only a value in the UUID form counts as an organization. Only the
+Primary nav reads `orgSuffix`.
+
+Pass the `[org]` route segment as written when the page has one. Pass
+`useOrgSelection().currentId` only when it has none. `currentId` alone is wrong:
+it is `null` for an organization that is not in the user's list.
+
+With no organization, the nav drops each organization entry that would be
+visible. A group that then has no entry shows its heading and the text "Select an
+organization.". A group that still has another entry shows no note. An entry that
+is `absent`, or that `requires` hides, leaves no note.
+
+A group that holds organization entries and other entries shows no note when no
+organization is selected; put organization entries in a group of their own, and
+put that group last.
 
 ## The selected organization (SMA-975)
 

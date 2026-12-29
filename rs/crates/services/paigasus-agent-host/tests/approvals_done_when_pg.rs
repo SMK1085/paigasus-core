@@ -239,6 +239,7 @@ async fn rig() -> Option<Rig> {
             inboxes: Arc::new(PgInboxRepository::new(db.clone())),
             ingress: None,
             agents: None,
+            external_agents: None,
             delivery: None,
             approvals: Some(desk),
             memory: MemoryCommit::InTransaction(PgMemoryStore::new(db.clone())),

@@ -231,6 +231,13 @@ pub enum RegistryError {
     NotFound,
     #[error("agent name taken")]
     NameTaken,
+    /// An active external agent has the name of a hosted agent (SMA-1039). `ListAgents` does not
+    /// show it, so the answer must say it.
+    #[error("agent name taken by an external agent")]
+    NameTakenByExternal,
+    /// The organization has the maximum number of active external agents. The value is the limit.
+    #[error("external agent limit")]
+    ExternalAgentLimit(u32),
     #[error("inbox exists")]
     InboxExists(InboxId),
     #[error("version mismatch")]

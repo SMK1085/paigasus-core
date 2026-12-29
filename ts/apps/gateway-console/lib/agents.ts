@@ -36,7 +36,10 @@ export function agentsGrpcUrl(): string | null {
 /** A client bound to `bearer`, or null when no agent host is configured. FOR A SERVER COMPONENT ONLY. */
 export function approvalClientForToken(bearer: string): ApprovalClient | null {
   const baseUrl = agentsGrpcUrl();
-  return baseUrl === null ? null : createAgentsClient({ baseUrl }, { bearer });
+  if (baseUrl === null) return null;
+  // The CA of the agent host, when the deployment sets one (SMA-1064).
+  const ca = getRuntimeConfig().PAIGASUS_AGENTS_GRPC_CA_PATH;
+  return createAgentsClient({ baseUrl, ...(ca === undefined ? {} : { caCertPem: ca.pem }) }, { bearer });
 }
 
 export type ApprovalClientForAction = { readonly kind: 'ready'; readonly client: ApprovalClient } | { readonly kind: 'not-configured' } | { readonly kind: 'relogin' };

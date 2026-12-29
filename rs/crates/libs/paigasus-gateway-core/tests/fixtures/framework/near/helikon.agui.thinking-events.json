@@ -1,0 +1,19 @@
+{
+  "rule": "helikon.agui.thinking-events",
+  "provenance": "synthetic",
+  "source": [
+    "hand-written near miss"
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "note": "The REASONING events of the standard.",
+  "signals": {
+    "events": [
+      {
+        "type": "REASONING_MESSAGE_START",
+        "messageId": "m",
+        "role": "assistant"
+      }
+    ]
+  }
+}
