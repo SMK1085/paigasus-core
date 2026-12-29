@@ -5,6 +5,9 @@ This runbook is for the platform operator. It explains the group `[agents]` of t
 `docs/superpowers/specs/2026-12-28-sma-1038-external-agents-design.md`. The permissions are in
 `RUNBOOK-agent-permissions.md`. Each setting is in `gateway.toml.example`.
 
+The two routes, and the limits of section 5, are in images later than gateway 0.11.0. Gateway 0.11.0 reads the
+registry only, and it has no route to call an agent.
+
 ## 1. Before you set `enabled = true`
 
 1. Make the thread key: exactly 32 random bytes in a file. Each replica needs the same key.
