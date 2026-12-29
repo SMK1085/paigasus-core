@@ -176,8 +176,8 @@ describe('the team page', () => {
     expect(sections.match(/<a /g)).toHaveLength(2);
     expect(html).toContain(`<a href="/orgs/${IDS.orgA}/teams/${IDS.teamA1}" aria-current="page">Overview</a>`);
     expect(html).toContain(`<a href="/orgs/${IDS.orgA}/teams/${IDS.teamA1}/models">Models</a>`);
-    expect(html).toContain('<a href="/overview">Home</a>');
-    expect(html).toContain(`<a href="/orgs/${IDS.orgA}">Acme Corp</a>`);
+    expect(html).toContain('<a href="/overview"><bdi>Home</bdi></a>');
+    expect(html).toContain(`<a href="/orgs/${IDS.orgA}"><bdi>Acme Corp</bdi></a>`);
     expect(html).toContain(`<a href="/orgs/${IDS.orgA}/projects/${projectId(0)}">Project 0</a>`);
     expect(html).not.toContain('data-testid="more-projects"');
   });
@@ -195,7 +195,7 @@ describe('the team page', () => {
 
   it('shows the organization UUID in the breadcrumbs when GetOrganization is denied', async () => {
     env.iam.setHandlers(world({ 'tenancy.getOrganization': fail(denial()) }));
-    expect(render(await page())).toContain(`<a href="/orgs/${IDS.orgA}">${IDS.orgA}</a>`);
+    expect(render(await page())).toContain(`<a href="/orgs/${IDS.orgA}"><bdi>${IDS.orgA}</bdi></a>`);
   });
 
   it('returns the page error for a denied team, and lists no projects', async () => {

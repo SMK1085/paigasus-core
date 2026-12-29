@@ -205,7 +205,8 @@ applies rule 2a:
    cosmetic only, and `can()` fails open when grants are not available.
 5. The state is `degraded`: a disabled entry with a visible reason.
 6. The state is `available`: a `ZoneLink`. Only the longest matching entry gets
-   `aria-current="page"`.
+   the active style. It gets `aria-current="page"` only when its path is the
+   pathname. On a child page it keeps the style and has no `aria-current`.
 
 The degraded entry has no `href` and no `<a>`. It is `role="link"`,
 `aria-disabled="true"` and focusable. Its reason text is visible and is also its

@@ -21,6 +21,10 @@ export type BreadcrumbsProps = { readonly items: readonly Crumb[] };
  * A crumb into another zone is a ZoneLink, so it is a hard navigation. A crumb whose href matches
  * no zone is plain text, and the trail keeps its length. Like the other list components, it checks
  * resolveZone itself instead of relying on ZoneLink's null.
+ *
+ * No crumb link prefetches: the pages of a trail list many rows or call the agent host, and each
+ * prefetch is a server render. A label can be a name that a user typed, so each label is in a
+ * <bdi>: its text direction cannot reorder the text around it (SMA-1109).
  */
 export function Breadcrumbs({ items }: BreadcrumbsProps): ReactElement | null {
   const { zones } = useZone();
@@ -32,20 +36,21 @@ export function Breadcrumbs({ items }: BreadcrumbsProps): ReactElement | null {
         {items.map((item, index) => {
           const last = index === items.length - 1;
           const key = `${item.label}|${item.href ?? ''}`;
+          const label = <bdi>{item.label}</bdi>;
           let content: ReactElement;
           if (last) {
             // The last crumb never links, but a malformed href must still throw like every other
             // href in the package (F8). The result is not used: only the validation matters here.
             if (item.href !== undefined) resolveZone(item.href, zones);
-            content = <span aria-current="page">{item.label}</span>;
+            content = <span aria-current="page">{label}</span>;
           } else if (item.href !== undefined && resolveZone(item.href, zones) !== null) {
             content = (
-              <ZoneLink href={item.href} className="hover:underline">
-                {item.label}
+              <ZoneLink href={item.href} prefetch={false} className="hover:underline">
+                {label}
               </ZoneLink>
             );
           } else {
-            content = <span>{item.label}</span>;
+            content = <span>{label}</span>;
           }
           return (
             // `min-w-0` and `overflow-wrap: anywhere` let a long name with no space wrap. Without them the item keeps its

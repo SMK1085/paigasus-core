@@ -122,7 +122,7 @@ describe('the organization settings page', () => {
     const html = render(await page(IDS.orgA));
 
     expect(html).toContain('data-testid="org-settings"');
-    expect(html).toContain('<a href="/overview">Home</a>');
+    expect(html).toContain('<a href="/overview"><bdi>Home</bdi></a>');
     expect(html).toContain('Acme Corp');
     // F17a: the header shows the node status for every lifecycle, "Active" included.
     expect(nodeStatusText(html)).toBe('Active');

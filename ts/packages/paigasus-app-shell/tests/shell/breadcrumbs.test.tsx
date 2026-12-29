@@ -29,7 +29,7 @@ describe('Breadcrumbs (spec § 8.4)', () => {
 
   it('the last item is aria-current="page" and is NOT a link, even though it has an href', () => {
     render(inZone(<Breadcrumbs items={TRAIL} />));
-    expect(screen.getByText('Ada')).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByText('Ada').closest('[aria-current]')).toHaveAttribute('aria-current', 'page');
     expect(screen.queryByRole('link', { name: 'Ada' })).not.toBeInTheDocument();
   });
 
@@ -67,7 +67,7 @@ describe('Breadcrumbs (spec § 8.4)', () => {
   it('a crumb with no href before the last one is plain text', () => {
     render(inZone(<Breadcrumbs items={[{ label: 'Settings' }, { label: 'Keys' }]} />));
     expect(screen.queryByRole('link')).not.toBeInTheDocument();
-    expect(screen.getByText('Settings')).not.toHaveAttribute('aria-current');
+    expect(screen.getByText('Settings').closest('[aria-current]')).toBeNull();
   });
 
   it('the separators are aria-hidden, one between each pair of crumbs', () => {
@@ -75,6 +75,21 @@ describe('Breadcrumbs (spec § 8.4)', () => {
     const separators = container.querySelectorAll('[aria-hidden="true"]');
     expect(separators).toHaveLength(2);
     for (const separator of separators) expect(separator).toHaveTextContent('/');
+  });
+
+  it('turns prefetch off on each crumb link: a prefetch starts a server render (SMA-1109)', () => {
+    render(inZone(<Breadcrumbs items={TRAIL} />));
+    expect(screen.getByRole('link', { name: 'Users' })).toHaveAttribute('data-prefetch', 'false');
+  });
+
+  it('isolates the direction of each label, so a name cannot reorder the text around it (SMA-1109)', () => {
+    const name = '\u05d0\u05d1\u05d2 1';
+    const { container } = render(inZone(<Breadcrumbs items={[{ label: name, href: '/iam/users' }, { label: name }, { label: name }]} />));
+    // A link, a plain crumb and the last crumb.
+    const isolated = [...container.querySelectorAll('bdi')];
+    expect(isolated.map((element) => element.textContent)).toEqual([name, name, name]);
+    expect(isolated[0]?.parentElement?.tagName).toBe('A');
+    expect(isolated[2]?.parentElement).toHaveAttribute('aria-current', 'page');
   });
 
   it('is as small as a sidebar group heading, but not muted (SMA-975)', () => {

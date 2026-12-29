@@ -55,6 +55,6 @@ describe.each([
     expect(html.match(/<h1/g)).toHaveLength(1);
     expect(html).toMatch(new RegExp(`<header data-slot="page-header"[^>]*>[\\s\\S]*?<h1[^>]*>${title}</h1>`));
     const crumbs = /<nav aria-label="Breadcrumb"[^>]*>([\s\S]*?)<\/nav>/.exec(html)?.[1] ?? '';
-    expect(/<a [^>]*>[^<]*<\/a>/.exec(crumbs)?.[0]).toBe('<a href="/overview">Home</a>');
+    expect(/<a [^>]*>.*?<\/a>/.exec(crumbs)?.[0]).toBe('<a href="/overview"><bdi>Home</bdi></a>');
   });
 });
