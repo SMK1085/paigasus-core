@@ -53,7 +53,7 @@ export type ServiceAccountRowView = {
   readonly id: string | null;
   readonly name: string;
   /** YYYY-MM-DD, or null. */
-  readonly created: string | null;
+  readonly created: number | null;
   readonly active: boolean;
 };
 
@@ -61,11 +61,12 @@ export type ApiKeyRowView = {
   readonly id: string;
   readonly prefix: string;
   readonly status: KeyStatus;
-  readonly created: string | null;
+  /** Epoch milliseconds, as each date of this view. The cells format it (SMA-1107 spec § 6). */
+  readonly created: number | null;
   /** Null: the key never expires. */
-  readonly expires: string | null;
+  readonly expires: number | null;
   /** Null: never used. */
-  readonly lastUsed: string | null;
+  readonly lastUsed: number | null;
   /** The key's scope when it is NOT the owner node (a key made outside the console), else null. */
   readonly otherScope: string | null;
   /** The key's own scope PRN. The Tools panel asks its questions there. */
