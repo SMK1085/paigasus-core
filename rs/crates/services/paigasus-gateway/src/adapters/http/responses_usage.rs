@@ -1179,7 +1179,7 @@ mod tests {
         let mut usage = StreamUsage::Responses(ResponsesUsageScanner::new());
         usage.feed(delta("a").as_bytes());
         usage.feed(terminal("response.completed", 11, 0).trim_end_matches('\n').as_bytes());
-        usage.finish();
+        usage.finish(crate::adapters::http::usage::StreamEnd::Clean);
         assert_eq!((usage.completion_records(), usage.reported_total()), (1, Some(11)));
     }
 

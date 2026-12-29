@@ -117,6 +117,15 @@ pub fn non_stream_cache(body: &[u8]) -> CacheTokens {
     CacheTokens { read, write: None }
 }
 
+/// How the upstream stream ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamEnd {
+    /// The upstream closed the stream.
+    Clean,
+    /// The read of the stream failed.
+    Broken,
+}
+
 /// The stream reader for one endpoint (SMA-769).
 #[derive(Debug)]
 pub enum StreamUsage {
@@ -136,11 +145,23 @@ impl StreamUsage {
         }
     }
 
-    pub fn finish(&mut self) {
+    /// The upstream stream ended (`end`). It closes the last record. After a clean end, the last
+    /// usage seen is the final usage.
+    pub fn finish(&mut self, end: StreamEnd) {
+        let clean = end == StreamEnd::Clean;
         match self {
-            StreamUsage::Chat(s) => s.finish(),
+            StreamUsage::Chat(s) => {
+                s.finish();
+                s.complete |= clean;
+            }
+            // Only a terminal event holds usage, so the end of the stream says nothing more.
             StreamUsage::Responses(s) => s.finish(),
-            StreamUsage::Anthropic(s) => s.finish(),
+            StreamUsage::Anthropic(s) => {
+                s.finish();
+                if clean {
+                    s.mark_complete();
+                }
+            }
         }
     }
 
@@ -169,11 +190,12 @@ impl StreamUsage {
         }
     }
 
-    /// The numbers of [`token_counts`](Self::token_counts) are the final usage of the vendor. An
-    /// OpenAI reader has them only from a final usage record.
+    /// The numbers of [`token_counts`](Self::token_counts) are the final usage of the vendor. A
+    /// vendor can send a cumulative usage in each record, so usage alone does not make it final.
     pub fn is_final(&self) -> bool {
         match self {
-            StreamUsage::Chat(s) => s.token_counts().is_some(),
+            StreamUsage::Chat(s) => s.is_final(),
+            // Only a terminal event gives these numbers.
             StreamUsage::Responses(s) => s.token_counts().is_some(),
             StreamUsage::Anthropic(s) => s.is_final(),
         }
@@ -213,6 +235,8 @@ pub struct UsageScanner {
     cache_read: Option<u64>,
     /// The token split of the last usage record with a total (SMA-1122). Numbers only.
     tokens: Option<TokenCounts>,
+    /// `[DONE]` arrived, or the stream ended cleanly: no later usage record can follow.
+    complete: bool,
 }
 
 /// SMA-760: shows the lengths and the counters, never `line` or `data` (the buffered stream bytes).
@@ -230,6 +254,7 @@ impl std::fmt::Debug for UsageScanner {
             reported,
             cache_read: _,
             tokens: _,
+            complete: _,
         } = self;
         f.debug_struct("UsageScanner")
             .field("line_len", line_len)
@@ -297,9 +322,14 @@ impl UsageScanner {
         CacheTokens { read: self.cache_read, write: None }
     }
 
-    /// The token split of the last usage record, or `None` when no final usage arrived.
+    /// The token split of the last usage record so far, or `None` when no usage arrived.
     pub fn token_counts(&self) -> Option<TokenCounts> {
         self.tokens
+    }
+
+    /// The split is that of the last usage record of the whole stream.
+    fn is_final(&self) -> bool {
+        self.complete && self.tokens.is_some()
     }
 
     fn end_line(&mut self) {
@@ -336,6 +366,7 @@ impl UsageScanner {
 
     fn dispatch(&mut self) {
         if self.data.as_slice() == b"[DONE]" {
+            self.complete = true;
             return;
         }
         if has_usage_object(&self.data)

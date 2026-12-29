@@ -89,6 +89,9 @@ pub struct AnthropicUsageScanner {
     counts: Counts,
     started: bool,
     delta_seen: bool,
+    /// A `message_delta` with a stop reason or a `message_stop` arrived, or the stream ended
+    /// cleanly. The numbers of a `message_delta` are cumulative, so an earlier one is not final.
+    complete: bool,
     /// Complete data records after `message_start`.
     records: u64,
 }
@@ -109,6 +112,7 @@ impl std::fmt::Debug for AnthropicUsageScanner {
             counts,
             started,
             delta_seen,
+            complete: _,
             records,
         } = self;
         f.debug_struct("AnthropicUsageScanner")
@@ -202,9 +206,14 @@ impl AnthropicUsageScanner {
         self.started.then(|| self.counts.tokens())
     }
 
-    /// The usage of a `message_delta` arrived, so the numbers are final.
+    /// The usage of the last `message_delta` arrived, so the numbers are final.
     pub fn is_final(&self) -> bool {
-        self.started && self.delta_seen
+        self.started && self.delta_seen && self.complete
+    }
+
+    /// The upstream closed the stream: no later usage can follow.
+    pub(super) fn mark_complete(&mut self) {
+        self.complete = true;
     }
 
     fn end_line(&mut self) {
@@ -258,6 +267,7 @@ impl AnthropicUsageScanner {
                     self.counts.replace_from(usage);
                     self.started = true;
                     self.delta_seen = false;
+                    self.complete = false;
                     self.records = 0;
                 }
             }
@@ -266,6 +276,11 @@ impl AnthropicUsageScanner {
                     self.counts.replace_from(usage);
                     self.delta_seen = true;
                 }
+                self.complete |= value.as_ref().and_then(|v| v.pointer("/delta/stop_reason")).is_some_and(|r| !r.is_null());
+            }
+            Some("message_stop") => {
+                self.complete = true;
+                self.count_record();
             }
             _ => self.count_record(),
         }
@@ -612,7 +627,7 @@ mod tests {
         let mut s = AnthropicUsageScanner::new();
         s.feed(b"data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,\"cache_creation_input_tokens\":30,\"cache_read_input_tokens\":60,\"output_tokens\":1}}}\n\n");
         if delta {
-            s.feed(b"data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":25}}\n\n");
+            s.feed(b"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":25}}\n\n");
         }
         s
     }

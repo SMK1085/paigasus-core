@@ -19,7 +19,7 @@ use std::convert::Infallible;
 use axum::body::Bytes;
 use futures::{Stream, StreamExt};
 
-use crate::adapters::http::usage::StreamUsage;
+use crate::adapters::http::usage::{StreamEnd, StreamUsage};
 use crate::adapters::upstream::UpstreamByteStream;
 use crate::application::request_meter::RequestMeter;
 use crate::domain::usage::UsageOutcome;
@@ -56,9 +56,9 @@ pub(crate) fn feed_scan(scan: &mut StreamUsage, meter: &mut RequestMeter, chunk:
 /// SMA-730: the upstream ended or failed. A last record with no blank line after it still
 /// counts. With an inactive meter the scanner reads nothing, as in the chunk arm. Shared with the
 /// intercepting relay (SMA-749 D24).
-pub(crate) fn finish_scan(scan: &mut StreamUsage, meter: &mut RequestMeter) {
+pub(crate) fn finish_scan(scan: &mut StreamUsage, meter: &mut RequestMeter, end: StreamEnd) {
     if meter.is_active() {
-        scan.finish();
+        scan.finish(end);
         meter.set_stream_progress(scan);
     }
 }
@@ -103,7 +103,7 @@ pub(crate) fn terminal_sse_error_stream(inner: UpstreamByteStream, meter: Reques
                 // First upstream error: count the last record (the frame's leading blank line
                 // closes it for the client too), emit the terminal event, then end.
                 Some(Err(_)) => {
-                    finish_scan(&mut scan, &mut meter);
+                    finish_scan(&mut scan, &mut meter, StreamEnd::Broken);
                     if let Some(usage) = meter.usage.as_mut() {
                         usage.finish(UsageOutcome::UpstreamError, None);
                     }
@@ -118,7 +118,7 @@ pub(crate) fn terminal_sse_error_stream(inner: UpstreamByteStream, meter: Reques
                 }
                 // Clean upstream end: count the last record, then drop the relay and the meter.
                 None => {
-                    finish_scan(&mut scan, &mut meter);
+                    finish_scan(&mut scan, &mut meter, StreamEnd::Clean);
                     if let Some(usage) = meter.usage.as_mut() {
                         usage.finish(UsageOutcome::Succeeded, None);
                     }
@@ -224,12 +224,82 @@ mod tests {
         assert_eq!((r.outcome, r.usage_source, r.tokens.output), (UsageOutcome::Cancelled, UsageSource::Estimated, Some(1)));
     }
 
+    /// A vendor that sends a cumulative `usage` object in each chunk.
+    const CUMULATIVE: &[u8] = b"data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":3,\"total_tokens\":13}}\n\n";
+    const DONE: &[u8] = b"data: [DONE]\n\n";
+
+    /// Usage before the end of the stream is not the final usage. A client that leaves then gets a
+    /// `cancelled` record with an estimate, and a broken stream gives an estimate too.
+    #[tokio::test]
+    async fn a_cumulative_usage_is_not_final_before_the_end() {
+        let sink = Arc::new(MemorySink::default());
+        let inner = futures::stream::iter(vec![Ok(Bytes::from_static(CUMULATIVE))]).chain(futures::stream::pending()).boxed();
+        let mut relay = Box::pin(chat_relay(inner, usage_meter(&sink)));
+        relay.next().await.expect("one chunk").expect("infallible");
+        drop(relay);
+        let r = sink.only();
+        assert_eq!((r.outcome, r.usage_source), (UsageOutcome::Cancelled, UsageSource::Estimated));
+        assert_eq!((r.tokens.input, r.tokens.output), (Some(10), Some(3)), "the estimate uses the numbers of the vendor");
+
+        let sink = Arc::new(MemorySink::default());
+        let inner = futures::stream::iter(vec![Ok(Bytes::from_static(CUMULATIVE))])
+            .chain(futures::stream::once(async { Err(make_reqwest_error().await.into()) }))
+            .boxed();
+        let _out: Vec<Bytes> = chat_relay(inner, usage_meter(&sink)).map(|r| r.expect("infallible")).collect().await;
+        let r = sink.only();
+        assert_eq!((r.outcome, r.usage_source), (UsageOutcome::UpstreamError, UsageSource::Estimated));
+    }
+
+    /// `[DONE]` makes the usage final, also when the client leaves before the end. So does a clean
+    /// end with no `[DONE]`.
+    #[tokio::test]
+    async fn done_or_a_clean_end_makes_the_usage_final() {
+        let sink = Arc::new(MemorySink::default());
+        let chunks = vec![Ok(Bytes::from_static(CUMULATIVE)), Ok(Bytes::from_static(DONE))];
+        let mut relay = Box::pin(chat_relay(futures::stream::iter(chunks).chain(futures::stream::pending()).boxed(), usage_meter(&sink)));
+        for _ in 0..2 {
+            relay.next().await.expect("a chunk").expect("infallible");
+        }
+        drop(relay);
+        let r = sink.only();
+        assert_eq!((r.outcome, r.usage_source), (UsageOutcome::Succeeded, UsageSource::Reported));
+
+        let sink = Arc::new(MemorySink::default());
+        let inner = futures::stream::iter(vec![Ok(Bytes::from_static(CUMULATIVE))]).boxed();
+        let _out: Vec<Bytes> = chat_relay(inner, usage_meter(&sink)).map(|r| r.expect("infallible")).collect().await;
+        let r = sink.only();
+        assert_eq!((r.outcome, r.usage_source), (UsageOutcome::Succeeded, UsageSource::Reported));
+    }
+
+    /// The same rule for an Anthropic stream: a `message_delta` with no stop reason is not the last.
+    #[tokio::test]
+    async fn an_anthropic_delta_with_no_stop_reason_is_not_final() {
+        use crate::adapters::http::anthropic_usage::AnthropicUsageScanner;
+        use crate::adapters::http::messages::MESSAGES_TERMINAL_SSE_ERROR;
+
+        const START: &str = "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5,\"output_tokens\":1}}}\n\n";
+        for (stop, outcome, source) in [
+            ("null", UsageOutcome::Cancelled, UsageSource::Estimated),
+            ("\"end_turn\"", UsageOutcome::Succeeded, UsageSource::Reported),
+        ] {
+            let sink = Arc::new(MemorySink::default());
+            let chunk = format!("{START}data: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":{stop}}},\"usage\":{{\"output_tokens\":3}}}}\n\n");
+            let inner = futures::stream::iter(vec![Ok(Bytes::from(chunk))]).chain(futures::stream::pending()).boxed();
+            let scan = StreamUsage::Anthropic(AnthropicUsageScanner::new());
+            let mut relay = Box::pin(terminal_sse_error_stream(inner, usage_meter(&sink), scan, MESSAGES_TERMINAL_SSE_ERROR));
+            relay.next().await.expect("one chunk").expect("infallible");
+            drop(relay);
+            let r = sink.only();
+            assert_eq!((r.outcome, r.usage_source, r.tokens.output), (outcome, source, Some(3)), "{stop}");
+        }
+    }
+
     #[test]
     fn no_meter_reads_nothing() {
         let mut scan = StreamUsage::Chat(UsageScanner::new());
         let mut meter = RequestMeter { guard: None, usage: None };
         feed_scan(&mut scan, &mut meter, USAGE_STREAM);
-        finish_scan(&mut scan, &mut meter);
+        finish_scan(&mut scan, &mut meter, StreamEnd::Clean);
         assert_eq!((scan.completion_records(), scan.reported_total(), scan.token_counts()), (0, None, None));
     }
 

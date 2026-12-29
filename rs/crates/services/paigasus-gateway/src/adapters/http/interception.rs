@@ -35,7 +35,7 @@ use paigasus_gateway_core::{
 use paigasus_observability::names;
 
 use crate::adapters::http::relay::{feed_scan, finish_scan};
-use crate::adapters::http::usage::StreamUsage;
+use crate::adapters::http::usage::{StreamEnd, StreamUsage};
 use crate::adapters::upstream::{StreamReadError, UpstreamByteStream};
 use crate::application::decision_log::DecisionRecorder;
 use crate::application::request_meter::RequestMeter;
@@ -365,12 +365,18 @@ impl Relay {
     /// there is nothing to read, and the upstream is dropped at once.
     async fn drain_for_billing(&mut self) {
         let Some(mut inner) = self.inner.take() else { return };
+        // With an inactive meter `finish_scan` reads nothing, so `end` has no effect then.
+        let mut end = StreamEnd::Clean;
         if self.meter.is_active() {
-            while let Some(Ok(chunk)) = inner.next().await {
+            while let Some(chunk) = inner.next().await {
+                let Ok(chunk) = chunk else {
+                    end = StreamEnd::Broken;
+                    break;
+                };
                 feed_scan(&mut self.scan, &mut self.meter, &chunk);
             }
         }
-        finish_scan(&mut self.scan, &mut self.meter);
+        finish_scan(&mut self.scan, &mut self.meter, end);
     }
 }
 
@@ -472,13 +478,13 @@ fn relay(
                     st.icpt.push(&chunk, Instant::now())
                 }
                 Event::Upstream(Some(Err(_))) => {
-                    finish_scan(&mut st.scan, &mut st.meter);
+                    finish_scan(&mut st.scan, &mut st.meter, StreamEnd::Broken);
                     st.inner = None;
                     st.finish_usage(UsageOutcome::UpstreamError);
                     st.icpt.abort()
                 }
                 Event::Upstream(None) => {
-                    finish_scan(&mut st.scan, &mut st.meter);
+                    finish_scan(&mut st.scan, &mut st.meter, StreamEnd::Clean);
                     st.inner = None;
                     st.icpt.finish(Instant::now())
                 }
@@ -828,7 +834,15 @@ mod tests {
 
     /// The Anthropic relay with a meter of a draft only, and `prelude` comments before it.
     fn usage_relay(upstream: UpstreamByteStream, sink: &Arc<crate::test_support::MemorySink>, prelude: Vec<Chunk>) -> impl Stream<Item = Result<Bytes, Infallible>> + Send + 'static {
-        let ti = allow_all(Limits::defaults());
+        usage_relay_with(allow_all(Limits::defaults()), upstream, sink, prelude)
+    }
+
+    fn usage_relay_with(
+        ti: Arc<ToolInterception>,
+        upstream: UpstreamByteStream,
+        sink: &Arc<crate::test_support::MemorySink>,
+        prelude: Vec<Chunk>,
+    ) -> impl Stream<Item = Result<Bytes, Infallible>> + Send + 'static {
         intercepted_stream(
             Format::AnthropicMessages,
             ti.limits,
