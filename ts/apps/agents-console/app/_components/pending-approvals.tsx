@@ -25,17 +25,15 @@ const HIDDEN_TEXT: Readonly<Record<ApprovalHidden, string>> = {
   unknown: APPROVAL_UNKNOWN_TEXT,
 };
 
-/** `headingLevel` is the level of the heading of each approval: 2 on a page of its own, 3 under a section heading. */
+/** Each caller shows the list below a section heading, so the heading of each approval is an h3. */
 export function PendingApprovals({
   orgId,
   items,
-  headingLevel,
   linkInbox,
   reloadHref,
 }: {
   readonly orgId: string;
   readonly items: readonly PendingApprovalView[];
-  readonly headingLevel: 2 | 3;
   readonly linkInbox: boolean;
   /** The link to this very page, with its page token: where Sign in again and Reload of a decision lead. */
   readonly reloadHref: string;
@@ -68,7 +66,7 @@ export function PendingApprovals({
           ) : (
             <>
               {/* A request that a form can decide shows no state: the page would keep "open" after the decision. */}
-              <ApprovalDetails approval={item.approval} headingLevel={headingLevel} showState={!item.decidable} />
+              <ApprovalDetails approval={item.approval} headingLevel={3} showState={!item.decidable} />
               {item.decidable ? (
                 <ApprovalDecision
                   decideAction={decidePendingApprovalAction}

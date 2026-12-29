@@ -18,6 +18,13 @@ export const MEMORY_TAB_PATH = `${INBOX_A_PATH}?tab=memory`;
 export const TIMERS_TAB_PATH = `${INBOX_A_PATH}?tab=timers`;
 export const FAILED_TIMERS_PATH = `${INBOX_A_PATH}?tab=timers&timers=failed`;
 export const ORG_APPROVALS_PATH = `${ORG_PATH}/approvals`;
+export const AGENTS_PATH = `${ORG_PATH}/agents`;
+export const INBOXES_PATH = `${ORG_PATH}/inboxes`;
+
+/** Clicks an entry of the side menu. `exact`, because the "Agents" stat card is a link too. */
+export async function openFromMenu(page: Page, label: string): Promise<void> {
+  await page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: label, exact: true }).click();
+}
 
 /** The requests of one method that the fake host got, newest last. */
 export function hostCalls(harness: Harness, method: string): readonly { readonly request: unknown; readonly authorization: string | null }[] {

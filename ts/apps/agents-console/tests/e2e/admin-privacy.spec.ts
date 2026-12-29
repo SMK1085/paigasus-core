@@ -15,7 +15,7 @@ import { expectNothingSkipped, holding, holdingBy, holdingInlineFlight } from '.
 import { signIn, waitForHydration } from './support/login';
 import { QUIESCE_TIMEOUT_MS, scanned, startResponseScan, type Seen } from '@paigasus/console-core/testing/playwright';
 import { expect, test, type Harness } from './support/harness';
-import { EVENT_PATH, FAILED_TIMERS_PATH, INBOX_A_PATH, MEMORY_TAB_PATH, ORG_APPROVALS_PATH, ORG_PATH, TIMERS_TAB_PATH } from './support/ops-page';
+import { AGENTS_PATH, EVENT_PATH, FAILED_TIMERS_PATH, INBOX_A_PATH, INBOXES_PATH, MEMORY_TAB_PATH, openFromMenu, ORG_APPROVALS_PATH, ORG_PATH, TIMERS_TAB_PATH } from './support/ops-page';
 import { INBOX_A_AGENT_NAME, MEMORY_SECRET, SECRETS, type OpsOptions } from './support/ops-world';
 import { ORG_NAME } from './support/world';
 
@@ -79,11 +79,18 @@ async function walk(page: Page, harness: Harness, options: OpsOptions): Promise<
   }
   // The approvals page of the organization by a client navigation too, for its Flight payload.
   await page.getByRole('link', { name: ORG_NAME }).first().click();
-  await page.getByRole('link', { name: 'Pending approvals' }).click();
+  // The side menu is on each page. Without this wait, the next click can replace the navigation.
+  await expect(page.getByTestId('org-page')).toBeVisible();
+  await openFromMenu(page, 'Inboxes');
+  // The organization page has an attention table too, so the locator names the Inboxes page.
+  await expect(page.getByTestId('inbox-list').getByTestId('attention-table')).toBeVisible();
+  await openFromMenu(page, 'Approvals');
   await expect(page.getByTestId('approvals-page')).toBeVisible();
   // Document loads: each page as HTML.
   for (const path of [
     ORG_PATH,
+    AGENTS_PATH,
+    INBOXES_PATH,
     `${INBOX_A_PATH}?tab=events&status=done`,
     `${INBOX_A_PATH}?tab=runs`,
     `${INBOX_A_PATH}?tab=approvals`,

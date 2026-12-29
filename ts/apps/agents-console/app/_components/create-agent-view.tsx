@@ -28,8 +28,8 @@ export type CreateAgentValues = {
 };
 
 export type CreateAgentViewProps = {
-  /** The organization page, as the ingress sees it. */
-  readonly orgHref: string;
+  /** The Agents list of the organization, as the ingress sees it. */
+  readonly agentsHref: string;
   /** This page, for the sign-in link. */
   readonly returnTo: string;
   readonly models: readonly string[];
@@ -48,7 +48,7 @@ const CONTROL_CLASS = 'border-input bg-background text-foreground focus-visible:
 const TOOLS_ERROR_ID = 'create-agent-tools-error';
 const TOOLS_HINT_ID = 'create-agent-tools-hint';
 
-function Message({ outcome, orgHref, returnTo }: Pick<CreateAgentViewProps, 'outcome' | 'orgHref' | 'returnTo'>): ReactElement | null {
+function Message({ outcome, agentsHref, returnTo }: Pick<CreateAgentViewProps, 'outcome' | 'agentsHref' | 'returnTo'>): ReactElement | null {
   if (outcome === null || outcome.kind === 'created') return null;
   if (outcome.kind === 'invalid') {
     if (outcome.field !== null) return <p className="sr-only">{CREATE_FIELD_COPY[outcome.field]}</p>;
@@ -75,7 +75,7 @@ function Message({ outcome, orgHref, returnTo }: Pick<CreateAgentViewProps, 'out
       {/* A taken name and a refused model show at their field, so here they are only for a screen reader. */}
       <p {...(failure === 'name-taken' || failure === 'model-api-unsupported' ? { className: 'sr-only' } : {})}>{text}</p>
       {failure === 'unknown' ? (
-        <Link prefetch={false} href={orgHref} className="underline">
+        <Link prefetch={false} href={agentsHref} className="underline">
           {CHECK_LIST_LINK}
         </Link>
       ) : null}
@@ -195,10 +195,10 @@ export function CreateAgentView(props: CreateAgentViewProps): ReactElement {
       )}
       {/* Always mounted, so a screen reader announces the text that comes into it. */}
       <div id={MESSAGE_ID} tabIndex={-1} role="alert">
-        <Message outcome={outcome} orgHref={props.orgHref} returnTo={props.returnTo} />
+        <Message outcome={outcome} agentsHref={props.agentsHref} returnTo={props.returnTo} />
       </div>
       <div className="flex items-center gap-2">
-        <Link prefetch={false} href={props.orgHref} className={`${SECONDARY_BUTTON_CLASS} inline-block`}>
+        <Link prefetch={false} href={props.agentsHref} className={`${SECONDARY_BUTTON_CLASS} inline-block`}>
           Cancel
         </Link>
         <button type="submit" className={PRIMARY_BUTTON_CLASS} disabled={!props.hydrated || props.busy}>

@@ -86,6 +86,18 @@ async function renderPage(query: Query = {}, org: string = ORG, inbox: string = 
 
 const lastRequest = <T,>(method: string): T => env.agents.operatorCalls.filter((call) => call.method === method).at(-1)?.request as T;
 
+/** The `div` that has `attribute`, with all of its content. This app has no DOM in its tests. */
+function divWith(html: string, attribute: string): string {
+  const start = html.lastIndexOf('<div', html.indexOf(attribute));
+  expect(html).toContain(attribute);
+  let depth = 0;
+  for (const tag of html.slice(start).matchAll(/<div[ >]|<\/div>/g)) {
+    depth += tag[0] === '</div>' ? -1 : 1;
+    if (depth === 0) return html.slice(start, start + tag.index + tag[0].length);
+  }
+  throw new Error(`no end of the div with ${attribute}`);
+}
+
 describe('the inbox page: the events tab', () => {
   beforeEach(() => {
     env.agents.setHandlers({
@@ -96,7 +108,15 @@ describe('the inbox page: the events tab', () => {
 
   it('shows the header, the dead events by default, and reads only the data of its tab', async () => {
     const html = await renderPage();
-    expect(html).toContain('data-testid="inbox-title"><bdi>support</bdi><');
+    expect(html).toMatch(/data-testid="inbox-title".*?<h1[^>]*>support<\/h1>/s);
+    // The trail ends at the inbox, and the facts stay above the tabs.
+    expect(html).toContain('<span aria-current="page">\u2068support\u2069 (owner@example.test)</span>');
+    expect(html).toContain(`href="/orgs/${ORG}/inboxes"`);
+    const facts = html.indexOf('data-testid="inbox-header"');
+    const tabs = html.indexOf('data-testid="inbox-tabs"');
+    expect(facts).toBeGreaterThan(-1);
+    expect(tabs).toBeGreaterThan(facts);
+    expect(html.indexOf('data-testid="inbox-tab-content"')).toBeGreaterThan(tabs);
     // The principal is the email from BatchGetUsers.
     expect(html).toContain('data-testid="inbox-principal">owner@example.test<');
     expect(html).toContain('data-testid="inbox-access">Owner<');
@@ -110,6 +130,16 @@ describe('the inbox page: the events tab', () => {
     expect(html).not.toMatch(/aria-current="page"[^>]*data-testid="tab-runs"/);
     expect(html.match(/<h1[ >]/g)).toHaveLength(1);
     expect(html).toContain('<caption');
+  });
+
+  it('puts the filter into the actions of the card, and the pager into its footer', async () => {
+    env.agents.setHandlers({
+      getOperatedInbox: () => ({ inbox: operatedInbox() }),
+      listInboxEvents: () => ({ events: [eventSummary()], nextPageToken: 'next-1', access: InboxAccess.OWNER }),
+    });
+    const card = divWith(await renderPage(), 'data-testid="inbox-tab-content"');
+    expect(divWith(card, 'data-slot="section-card-actions"')).toContain('data-testid="event-filter"');
+    expect(divWith(card, 'data-slot="card-footer"')).toContain('aria-label="Events pages"');
   });
 
   it('shows "unknown" for a dead event with no reason, and no reason for an event that is not dead', async () => {
@@ -207,7 +237,7 @@ describe('the inbox page: the events tab', () => {
 
   it('shows an empty state for an inbox with no event of that status', async () => {
     env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listInboxEvents: () => ({ events: [] }) });
-    expect(await renderPage()).toContain('No event has this status.');
+    expect(await renderPage()).toMatch(/<h3[^>]*>No event has this status\.<\/h3>/);
   });
 
   it('shows the replay count with the person who replayed, named by BatchGetUsers or by PRN', async () => {
@@ -430,6 +460,7 @@ describe('the inbox page: the states of the host', () => {
     const html = await renderPage();
     expect(html).toContain('Inboxes are not configured on this host');
     expect(html).not.toContain('Agents are not available');
+    expect(html.match(/<h1[ >]/g)).toHaveLength(1);
     expect(env.agents.operatorCalls).toEqual([]);
   });
 
