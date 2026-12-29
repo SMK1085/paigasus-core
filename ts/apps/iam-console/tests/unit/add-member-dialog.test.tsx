@@ -190,7 +190,7 @@ describe('AddMemberDialog', () => {
     await user.click(submit());
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(action).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId('toast-region').textContent).toContain('Member added.');
+    expect(screen.getByTestId('toast-region').textContent).toContain('Member added: prn:pgs:iam:::principal/x.');
   });
 
   it('without_the_capability_the_0_9_0_dialog_stays', async () => {
@@ -213,5 +213,49 @@ describe('AddMemberDialog', () => {
     expect(await screen.findByText(/No user in this organization has this email, or this organization/)).toBeTruthy();
     expect(screen.queryByRole('radio')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Invite' })).toBeNull();
+  });
+
+  it('cannot_close_while_the_add_runs_and_shows_the_refusal_inside', async () => {
+    const user = userEvent.setup();
+    let finish: (state: ActionState) => void = () => undefined;
+    const action = vi.fn<(previous: ActionState, form: FormData) => Promise<ActionState>>(() => new Promise<ActionState>((resolve) => (finish = resolve)));
+    mount(action);
+    await open(user);
+    await typePrn(user);
+    await user.click(submit());
+    await waitFor(() => expect(action).toHaveBeenCalledTimes(1));
+    const dialog = screen.getByRole('dialog', { name: 'Add a member' });
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBe(dialog);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Close' }).disabled).toBe(true);
+    for (const control of [screen.getByLabelText('User'), screen.getByRole('button', { name: 'Search for a user' }), screen.getByLabelText('Role'), submit()])
+      expect(control.matches(':disabled')).toBe(true);
+
+    finish({ ok: false, error: consoleError('role-not-given') });
+    const error = await screen.findByTestId('form-error');
+    expect(dialog.contains(error)).toBe(true);
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('names_the_chosen_person_in_the_success_toast', async () => {
+    const user = userEvent.setup();
+    const anna: PickerUser = { prn: 'prn:pgs:iam:::principal/anna', displayName: 'Anna Smith', email: 'anna@example.com' };
+    const search = (): Promise<IamResult<readonly PickerUser[]>> => Promise.resolve({ ok: true, value: [anna] });
+    render(
+      <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
+        <ToastProvider>
+          <AddMemberDialog nodePrn={TEAM_PRN} level="team" withRole canSearchAll={false} action={stubAction({ ok: true })} search={search} lookup={NEVER} />
+        </ToastProvider>
+      </ZoneProvider>,
+    );
+    await open(user);
+    await user.click(screen.getByLabelText('User'));
+    await user.type(screen.getByLabelText('User'), 'ann');
+    await user.click(await screen.findByRole('option', { name: 'Anna Smith <anna@example.com>' }));
+    await user.click(submit());
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByTestId('toast-region').textContent).toContain('Member added: Anna Smith <anna@example.com>.');
   });
 });
