@@ -117,7 +117,8 @@ export function PrimaryNav({ entries, orgId }: PrimaryNavProps): ReactElement | 
                         href={row.entry.href}
                         // An organization link changes with the selection; do not render each target early.
                         {...(row.entry.orgSuffix !== undefined ? { prefetch: false } : {})}
-                        aria-current={current ? 'page' : undefined}
+                        // On a child page the entry stays active, but it is not the current page (SMA-1109).
+                        aria-current={current && pathname === pathOf(row.target.rest) ? 'page' : undefined}
                         className={cn('flex rounded-pgs px-2 py-1.5 text-sm text-muted-foreground hover:bg-muted hover:text-foreground', current && 'bg-muted font-medium text-foreground')}
                       >
                         {row.entry.label}
