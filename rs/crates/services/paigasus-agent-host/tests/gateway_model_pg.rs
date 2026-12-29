@@ -946,6 +946,7 @@ fn agent_api(rig: &Rig) -> axum::Router {
             inboxes: Arc::new(support::fake_inbox::FakeInbox::empty()),
             ingress: None,
             agents: Some(Arc::new(admin)),
+            external_agents: None,
             delivery: None,
             approvals: None,
             memory: MemoryCommit::InTransaction(PgMemoryStore::new(rig.db.clone())),

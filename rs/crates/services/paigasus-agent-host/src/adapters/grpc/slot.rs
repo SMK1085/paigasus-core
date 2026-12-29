@@ -3,7 +3,7 @@
 //! The one gRPC slot of the agent host services. It holds the admin of a service once boot
 //! installs it, and it owns the common path of an RPC: the slot, the agent marker check, the
 //! authentication, then the handler. `AgentService`, `DeliverySettingsService`,
-//! `CredentialService`, `OperatorService` and `ListPendingApprovals` of `ApprovalService` share
+//! `CredentialService`, `OperatorService`, `ExternalAgentService`, `AgentRouteService` and `ListPendingApprovals` of `ApprovalService` share
 //! this one path, so these checks cannot differ between them. An RPC that does not use
 //! `GrpcSlot::call`, as `GetApproval`, `DecideApproval` and `DecidePendingApproval`, must check the
 //! marker itself.
@@ -23,7 +23,7 @@ use crate::application::auth::Caller;
 
 /// The RPCs that a request with the agent marker may make (SMA-954 spec §6.9). Every one is a
 /// read. A marked call of any other method is refused, so a future write is refused by default.
-const AGENT_EGRESS_ALLOWED_METHODS: [&str; 8] = [
+const AGENT_EGRESS_ALLOWED_METHODS: [&str; 11] = [
     "GetAgent",
     "ListAgents",
     "GetInbox",
@@ -32,6 +32,9 @@ const AGENT_EGRESS_ALLOWED_METHODS: [&str; 8] = [
     "ListCredentials",
     "GetDeliverySettings",
     "ListDeadDeliveries",
+    "GetExternalAgent",
+    "ListExternalAgents",
+    "ListAgentChanges",
 ];
 
 /// An application service that a gRPC service serves. It names the metric label of the service

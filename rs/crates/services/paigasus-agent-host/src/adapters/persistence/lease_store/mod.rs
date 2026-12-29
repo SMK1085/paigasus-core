@@ -52,6 +52,8 @@ pub const CANDIDATE_LIMIT: u64 = 8;
 /// The join reads `agent` and takes no lock on it: the `FOR NO KEY UPDATE OF i` clause of
 /// `CANDIDATES_SQL` names the inbox alias only. An archived agent, or an agent whose model is not
 /// in the list, leaves its inboxes out, and their events wait.
+/// The kind is explicit only (SMA-1039): the foreign key `inbox_hosted_agent_fk` already refuses an
+/// inbox of an external agent. That key is temporary, and this filter is the second line.
 macro_rules! active_agent_join {
     ($alias:literal, $models:literal, $org:literal) => {
         concat!(
@@ -59,7 +61,7 @@ macro_rules! active_agent_join {
             $alias,
             ".org_id AND a.id = ",
             $alias,
-            ".agent_id AND a.archived_at IS NULL AND a.model = ANY(",
+            ".agent_id AND a.kind = 'hosted' AND a.archived_at IS NULL AND a.model = ANY(",
             $models,
             "::text[])",
             " AND (",

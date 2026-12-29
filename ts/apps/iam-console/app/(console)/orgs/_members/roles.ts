@@ -28,6 +28,7 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
   agent_admin: 'Agent admin',
   agent_host: 'Agent host',
   agent_gateway: 'Agent gateway',
+  agent_user: 'Agent user',
   external_agent_registrar: 'External agent registrar',
   mcp_user: 'MCP user',
   model_credential_resealer: 'Model credential resealer',

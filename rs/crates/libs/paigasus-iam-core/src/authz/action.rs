@@ -77,6 +77,11 @@ pub enum Action {
     /// Claim the due probes of the external agents and report the results (SMA-1039). A claim and a
     /// report change rows, so this is a non-restore write. Held by `agent_gateway`, a Root role.
     ReportAgentObservations,
+    /// Call one agent through the gateway (SMA-1073). The resource is the agent, not its
+    /// organization. A non-restore write, as `InvokeModel` and `InvokeMcpTool` are, so an agent of an
+    /// archived organization is not callable. Held by the dedicated `agent_user` role; `org_admin`,
+    /// `gateway_user` and `mcp_user` never hold it.
+    InvokeAgent,
     /// Call an MCP tool through the gateway (the MCP gateway). A non-restore write. Held by the
     /// dedicated `mcp_user` role; `gateway_user` and `org_admin` never hold it.
     InvokeMcpTool,
@@ -204,6 +209,7 @@ impl Action {
         Action::ManageExternalAgents,
         Action::ReadAgentRoutes,
         Action::ReportAgentObservations,
+        Action::InvokeAgent,
         Action::InvokeMcpTool,
         Action::ManageMcpServers,
         Action::ReadMcpServers,
@@ -315,6 +321,7 @@ impl Action {
             Action::ManageExternalAgents => "ManageExternalAgents",
             Action::ReadAgentRoutes => "ReadAgentRoutes",
             Action::ReportAgentObservations => "ReportAgentObservations",
+            Action::InvokeAgent => "InvokeAgent",
             Action::InvokeMcpTool => "InvokeMcpTool",
             Action::ManageMcpServers => "ManageMcpServers",
             Action::ReadMcpServers => "ReadMcpServers",
@@ -433,6 +440,7 @@ impl Action {
             | Action::ManageAgents
             | Action::ManageExternalAgents
             | Action::ReportAgentObservations
+            | Action::InvokeAgent
             | Action::InvokeMcpTool
             | Action::ManageMcpServers
             | Action::CreateUser
@@ -512,6 +520,7 @@ impl Action {
             | Action::WriteInboxEvent
             | Action::ManageAgents
             | Action::ReadAgents
+            | Action::InvokeAgent
             | Action::InvokeMcpTool
             | Action::ReadMcpServers
             | Action::CreateUser
@@ -671,6 +680,7 @@ mod tests {
                 | Action::ManageExternalAgents
                 | Action::ReadAgentRoutes
                 | Action::ReportAgentObservations
+                | Action::InvokeAgent
                 | Action::InvokeMcpTool
                 | Action::ManageMcpServers
                 | Action::ReadMcpServers
@@ -693,8 +703,8 @@ mod tests {
         }
         assert_eq!(
             Action::ALL.len(),
-            76,
-            "2 SMA-793 agent permissions + 27 pre-existing + 7 M4 + 1 audit + 1 invoke-model + 3 outbox dead-letter + 1 SMA-481 RetireSystemPolicy + 1 SMA-584 CreateUser + 4 SMA-712 user identity + 6 SMA-774 tool policies + 2 SMA-775 tool policy settings + 1 SMA-781 tool policy re-compile + 1 SMA-787 WriteInboxEvent + 2 SMA-852 agent registry + 1 SMA-802 ExportToolDecisions + 3 MCP gateway + 2 SMA-794 credentials + 1 SearchUsers + 2 SMA-917 tool grants + 4 BYOK models + 1 SMA-994 reseal + 3 SMA-1039 external agents"
+            77,
+            "2 SMA-793 agent permissions + 27 pre-existing + 7 M4 + 1 audit + 1 invoke-model + 3 outbox dead-letter + 1 SMA-481 RetireSystemPolicy + 1 SMA-584 CreateUser + 4 SMA-712 user identity + 6 SMA-774 tool policies + 2 SMA-775 tool policy settings + 1 SMA-781 tool policy re-compile + 1 SMA-787 WriteInboxEvent + 2 SMA-852 agent registry + 1 SMA-802 ExportToolDecisions + 3 MCP gateway + 2 SMA-794 credentials + 1 SearchUsers + 2 SMA-917 tool grants + 4 BYOK models + 1 SMA-994 reseal + 3 SMA-1039 external agents + 1 SMA-1073 InvokeAgent"
         );
     }
     /// SMA-793: the two agent permission actions are reads (spec 5.14) and round-trip.
@@ -732,6 +742,16 @@ mod tests {
             assert!(!a.is_restore(), "{wire} is not a restore");
             assert!(a.refused_for_agent_egress(), "{wire}");
         }
+    }
+    /// SMA-1073: the class of `InvokeAgent` is the class of `InvokeMcpTool` (spec part 1, 6.3).
+    #[test]
+    fn invoke_agent_is_a_non_restore_write_that_agent_egress_can_use() {
+        let a = Action::InvokeAgent;
+        assert_eq!(a.as_wire(), "InvokeAgent");
+        assert_eq!(Action::parse("InvokeAgent"), Some(a));
+        assert!(Action::ALL.contains(&a));
+        assert!(a.is_write() && !a.is_restore());
+        assert_eq!(a.refused_for_agent_egress(), Action::InvokeMcpTool.refused_for_agent_egress());
     }
     #[test]
     fn write_inbox_event_is_a_write_action() {

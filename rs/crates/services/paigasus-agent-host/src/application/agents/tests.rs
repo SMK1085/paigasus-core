@@ -486,7 +486,10 @@ fn key_of(scope_prn: String) -> Caller {
     Caller {
         principal: PrincipalId::from_uuid(caller_id()),
         credential: CallerCredential::ApiKey(TOKEN.to_owned()),
-        kind: CallerKind::ApiKey { scope_prn },
+        kind: CallerKind::ApiKey {
+            scope_prn,
+            key_id: "key-1".to_owned(),
+        },
     }
 }
 

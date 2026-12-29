@@ -6,7 +6,7 @@
 
 use super::action::Action;
 use crate::principal::PrincipalKind;
-use crate::tenancy::TenancyNodeRef;
+use crate::tenancy::{AgentId, OrganizationId, TenancyNodeRef};
 use crate::value::PrincipalId;
 use chrono::{DateTime, Utc};
 use paigasus_kernel::Prn;
@@ -85,21 +85,27 @@ pub struct AccessRequest {
 }
 
 /// The kind of node a [`GrantScope`] or [`Role`] targets. `Root` is the synthetic
-/// platform-wide scope (D4); the rest mirror [`TenancyNodeRef`]'s variants.
+/// platform-wide scope (D4); `Agent` is one agent of the agent host (SMA-1073); the rest mirror
+/// [`TenancyNodeRef`]'s variants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NodeKind {
     Root,
     Organization,
     Team,
     Project,
+    Agent,
 }
 
-/// Where a [`RoleGrant`] applies: the synthetic platform [`Root`](GrantScope::Root), or a
-/// concrete tenancy node.
+/// Where a [`RoleGrant`] applies: the synthetic platform [`Root`](GrantScope::Root), a concrete
+/// tenancy node, or one agent.
+///
+/// `Agent` is a variant of its own and not a [`TenancyNodeRef`], because IAM stores no agent
+/// (SMA-1073). Only the organization in its PRN is a node of IAM.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GrantScope {
     Root,
     Node(TenancyNodeRef),
+    Agent(AgentId),
 }
 
 impl GrantScope {
@@ -111,6 +117,20 @@ impl GrantScope {
         match self {
             GrantScope::Root => root_prn().canonical(),
             GrantScope::Node(node) => node.canonical(),
+            GrantScope::Agent(id) => id.canonical(),
+        }
+    }
+
+    /// The scope as an authorization resource: [`root_prn`], the PRN of the node, or the PRN of the
+    /// agent.
+    #[must_use]
+    pub fn prn(&self) -> Prn {
+        match self {
+            GrantScope::Root => root_prn(),
+            GrantScope::Node(TenancyNodeRef::Organization(id)) => id.prn().clone(),
+            GrantScope::Node(TenancyNodeRef::Team(id)) => id.prn().clone(),
+            GrantScope::Node(TenancyNodeRef::Project(id)) => id.prn().clone(),
+            GrantScope::Agent(id) => id.prn().clone(),
         }
     }
 
@@ -122,6 +142,7 @@ impl GrantScope {
             GrantScope::Node(TenancyNodeRef::Organization(_)) => NodeKind::Organization,
             GrantScope::Node(TenancyNodeRef::Team(_)) => NodeKind::Team,
             GrantScope::Node(TenancyNodeRef::Project(_)) => NodeKind::Project,
+            GrantScope::Agent(_) => NodeKind::Agent,
         }
     }
 }
@@ -152,11 +173,13 @@ pub struct RoleGrant {
 
 /// The AND-ed filter of a role-grant listing (SMA-676 D2). A filter always names a principal or
 /// a scope, or both: [`RoleGrantFilter::new`] refuses a filter with neither (D3), so no caller
-/// can list the grants of every tenant by leaving both out.
+/// can list the grants of every tenant by leaving both out. The third form,
+/// [`RoleGrantFilter::at_agents_of`], names an organization and has no scope (SMA-1073).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoleGrantFilter {
     principal: Option<PrincipalId>,
     scope: Option<GrantScope>,
+    agent_org: Option<OrganizationId>,
     role_key: Option<String>,
     principal_kind: Option<PrincipalKind>,
 }
@@ -171,9 +194,24 @@ impl RoleGrantFilter {
         Some(Self {
             principal,
             scope,
+            agent_org: None,
             role_key,
             principal_kind,
         })
+    }
+
+    /// Every grant at an agent of `org` (SMA-1073). It does not match a grant at the organization or
+    /// at a node below it. A scope filter is an exact match, so this is the only way to find a grant
+    /// at an agent whose id the caller does not know.
+    #[must_use]
+    pub fn at_agents_of(org: OrganizationId, principal: Option<PrincipalId>, role_key: Option<String>, principal_kind: Option<PrincipalKind>) -> Self {
+        Self {
+            principal,
+            scope: None,
+            agent_org: Some(org),
+            role_key,
+            principal_kind,
+        }
     }
 
     #[must_use]
@@ -184,6 +222,12 @@ impl RoleGrantFilter {
     #[must_use]
     pub fn scope(&self) -> Option<&GrantScope> {
         self.scope.as_ref()
+    }
+
+    /// The organization of [`RoleGrantFilter::at_agents_of`].
+    #[must_use]
+    pub fn agent_org(&self) -> Option<&OrganizationId> {
+        self.agent_org.as_ref()
     }
 
     #[must_use]
@@ -200,7 +244,7 @@ impl RoleGrantFilter {
     /// SMA-676. That path keeps its old behaviour — every row, no paging (D6).
     #[must_use]
     pub fn principal_only(&self) -> Option<&PrincipalId> {
-        if self.scope.is_none() && self.role_key.is_none() && self.principal_kind.is_none() {
+        if self.scope.is_none() && self.agent_org.is_none() && self.role_key.is_none() && self.principal_kind.is_none() {
             self.principal.as_ref()
         } else {
             None
@@ -215,6 +259,7 @@ impl RoleGrantFilter {
     pub fn matches(&self, grant: &RoleGrant, grantee_kind: Option<PrincipalKind>) -> bool {
         self.principal.as_ref().is_none_or(|p| *p == grant.principal)
             && self.scope.as_ref().is_none_or(|s| s.canonical_prn() == grant.scope.canonical_prn())
+            && self.agent_org.as_ref().is_none_or(|o| matches!(&grant.scope, GrantScope::Agent(a) if a.org_uuid() == o.uuid()))
             && self.role_key.as_deref().is_none_or(|r| r == grant.role_key)
             && self.principal_kind.is_none_or(|k| grantee_kind == Some(k))
     }
@@ -482,6 +527,23 @@ mod tests {
         let by_principal = RoleGrantFilter::new(Some(pid(1)), None, None, None).unwrap();
         assert!(by_principal.matches(&g, None));
         assert!(!by_principal.matches(&a_grant(2, "gateway_user", org_scope(5)), None));
+    }
+
+    /// SMA-1073: the organization filter matches the grants at the agents of that organization only,
+    /// and it is never the "principal only" request.
+    #[test]
+    fn at_agents_of_matches_only_the_agents_of_the_organization() {
+        let org = |n| crate::tenancy::OrganizationId::from_uuid(u(n));
+        let at_agent = |n| a_grant(1, "agent_user", GrantScope::Agent(AgentId::from_parts(u(n), u(50))));
+        let f = RoleGrantFilter::at_agents_of(org(5), None, None, None);
+        assert!(f.matches(&at_agent(5), None));
+        assert!(!f.matches(&at_agent(6), None));
+        assert!(!f.matches(&a_grant(1, "agent_user", org_scope(5)), None));
+        assert!(!f.matches(&a_grant(1, "platform_admin", GrantScope::Root), None));
+        let of_other = RoleGrantFilter::at_agents_of(org(5), Some(pid(2)), None, None);
+        assert!(!of_other.matches(&at_agent(5), None));
+        assert_eq!(of_other.principal_only(), None);
+        assert_eq!(of_other.agent_org(), Some(&org(5)));
     }
 
     #[test]

@@ -1,0 +1,15 @@
+{
+  "rule": "langchain.user-agent.openai-js",
+  "provenance": "synthetic",
+  "source": [
+    "hand-written near miss"
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "note": "The vendor SDK alone.",
+  "signals": {
+    "user_agents": [
+      "OpenAI/JS 6.1.0"
+    ]
+  }
+}

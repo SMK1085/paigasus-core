@@ -1,0 +1,22 @@
+{
+  "rule": "helikon.agui.permission-denied",
+  "provenance": "captured",
+  "source": [
+    "docs/spikes/sma-1065/fixtures/helikon/sig-approval-32b293e2d43847b0/frames.ndjson"
+  ],
+  "framework_version": "paigasus-helikon-runtime-agentcore 0.6.16",
+  "capture_date": "2026-12-28",
+  "signals": {
+    "events": [
+      {
+        "name": "helikon.permission_denied",
+        "type": "CUSTOM",
+        "value": {
+          "reason": "no approval handler installed",
+          "tool": "guarded",
+          "type": "permission_denied"
+        }
+      }
+    ]
+  }
+}
