@@ -157,6 +157,9 @@ a small view of the trend. It has no zoom.
   also unique.
 - `null` is not zero. The table shows "No value" for `null`, and "0" for zero. A negative or
   non-finite value counts as `null`.
+- In the drawing, a bucket with a `null` value has a short dash below the base line. Its `<title>`
+  says "No value". The legend then has an entry for the dash, also for one series. A zero draws
+  nothing. In a stacked bucket, one `null` series is sufficient for the dash.
 - A page with no data shows an `EmptyState`. The chart has no empty text.
 - A disclosure below the chart shows a table with each number. Its default name is "Show data"
   (prop `dataLabel`). It is a native `<details>` element, so it needs no client code.

@@ -72,6 +72,12 @@ const FONT_SIZE = 12;
 /** The width of one character of an axis label. A digit of a common font is at most 0.64 em. */
 const CHARACTER = FONT_SIZE * 0.65;
 const MAX_X_LABELS = 8;
+/*
+ * The mark of a bucket with no value is a short dash below the base line. A bar goes up from that
+ * line, so the mark cannot look like a small value.
+ */
+const MARK_Y = BOTTOM + 3;
+const MARK_HEIGHT = 3;
 
 // Ten fraction digits keep a small cost visible and remove the error of binary floating point.
 const NUMBER = new Intl.NumberFormat('en-US', { maximumFractionDigits: 10 });
@@ -102,13 +108,16 @@ export function BarChart({ title, series, points, xLabel, yLabel, formatValue = 
   const left = Math.max(MIN_LEFT, ...ticks.map((tick) => tick.text.length * CHARACTER + 12));
   const slot = (WIDTH - left - RIGHT) / Math.max(rows.length, 1);
   const barWidth = slot * 0.8;
+  const someMissing = rows.some((row) => row.values.includes(null));
+  const missingText = series.length === 1 ? 'No value' : 'No value in one or more series';
 
   return (
     // `relative` holds the hidden table block in the figure, so it cannot make the page scroll.
     <figure data-testid={testId} className={cn('text-foreground relative flex flex-col gap-2', className)}>
-      {series.length === 1 ? null : (
+      {series.length === 1 && !someMissing ? null : (
         <ul className="flex flex-wrap gap-4 text-sm">
-          {series.map((entry) => (
+          {/* One series needs no legend entry. Its name is in the title of the chart. */}
+          {(series.length === 1 ? [] : series).map((entry) => (
             <li key={entry.label} className="flex items-center gap-2">
               <svg aria-hidden="true" focusable="false" viewBox="0 0 1 1" className={SWATCH_BOX}>
                 <rect width="1" height="1" className={FILL[entry.tone]} />
@@ -116,6 +125,14 @@ export function BarChart({ title, series, points, xLabel, yLabel, formatValue = 
               {entry.label}
             </li>
           ))}
+          {someMissing ? (
+            <li className="flex items-center gap-2">
+              <svg aria-hidden="true" focusable="false" viewBox="0 0 4 4" className={SWATCH_BOX}>
+                <rect y="1.5" width="4" height="1" className="fill-muted-foreground" />
+              </svg>
+              {missingText}
+            </li>
+          ) : null}
         </ul>
       )}
       <svg aria-hidden="true" focusable="false" viewBox={`0 0 ${String(WIDTH)} ${String(HEIGHT)}`} fontSize={FONT_SIZE} className="h-auto w-full">
@@ -132,8 +149,17 @@ export function BarChart({ title, series, points, xLabel, yLabel, formatValue = 
         ))}
         {rows.map((row, pointIndex) => {
           let base = BOTTOM;
+          const x = left + slot * pointIndex + (slot - barWidth) / 2;
+          const missing = series.filter((_, index) => row.values[index] === null).map((entry) => entry.label);
+          // The title names the series only if a different series of the bucket has a value.
+          const missingTitle = missing.length === series.length ? row.label : `${missing.join(', ')}, ${row.label}`;
           return (
             <g key={row.label}>
+              {missing.length === 0 ? null : (
+                <rect data-slot="no-value" x={x} y={MARK_Y} width={barWidth} height={MARK_HEIGHT} className="fill-muted-foreground">
+                  <title>{`${missingTitle}: No value`}</title>
+                </rect>
+              )}
               {series.map((entry, index) => {
                 const value = row.values[index] ?? 0;
                 if (value === 0) return null;
@@ -141,7 +167,7 @@ export function BarChart({ title, series, points, xLabel, yLabel, formatValue = 
                 const height = Math.max((value / top) * (BOTTOM - TOP), 1);
                 base -= height;
                 return (
-                  <rect key={entry.label} data-series={index} x={left + slot * pointIndex + (slot - barWidth) / 2} y={base} width={barWidth} height={height} className={FILL[entry.tone]}>
+                  <rect key={entry.label} data-series={index} x={x} y={base} width={barWidth} height={height} className={FILL[entry.tone]}>
                     <title>{`${entry.label}, ${row.label}: ${formatValue(value)}`}</title>
                   </rect>
                 );

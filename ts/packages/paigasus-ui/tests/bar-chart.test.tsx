@@ -69,6 +69,44 @@ describe('BarChart', () => {
     expect(low!.h / high!.h).toBeCloseTo(2);
   });
 
+  describe('a bucket with no value', () => {
+    const one = [{ label: 'Cost', tone: 'primary' }] as const;
+    const bucket = (values: (number | null)[]) => [{ label: 'a', shortLabel: 'a', values }];
+    const marks = (container: HTMLElement) => [...container.querySelectorAll('[data-slot="no-value"]')];
+
+    it('has a mark below the base line, with a title', () => {
+      const { container } = render(<BarChart title="t" series={one} points={bucket([null])} xLabel="x" yLabel="y" />);
+      const [mark] = marks(container);
+      expect(marks(container)).toHaveLength(1);
+      expect(mark!.querySelector('title')).toHaveTextContent('a: No value');
+      // A bar goes up from the base line (200). The mark is below it, so it is not a small value.
+      expect(Number(mark!.getAttribute('y'))).toBeGreaterThan(200);
+      expect(mark).toHaveClass('fill-muted-foreground');
+      expect(container.querySelectorAll('rect[data-series]')).toHaveLength(0);
+      expect(screen.getByRole('listitem')).toHaveTextContent('No value');
+    });
+
+    it('is different from zero, which draws nothing', () => {
+      const { container } = render(<BarChart title="t" series={one} points={bucket([0])} xLabel="x" yLabel="y" />);
+      expect(marks(container)).toHaveLength(0);
+      expect(container.querySelectorAll('rect[data-series]')).toHaveLength(0);
+      expect(screen.queryByRole('list')).toBeNull();
+    });
+
+    it('has a mark and a bar when one series of the stack has no value', () => {
+      const { container } = render(<BarChart title="t" series={series} points={bucket([null, 5])} xLabel="x" yLabel="y" />);
+      expect(container.querySelectorAll('rect[data-series]')).toHaveLength(1);
+      expect(marks(container)).toHaveLength(1);
+      expect(marks(container)[0]!.querySelector('title')!.textContent).toBe('Succeeded, a: No value');
+      expect(within(screen.getByRole('list')).getByText('No value in one or more series')).toBeInTheDocument();
+    });
+
+    it('has one title for the bucket when no series has a value', () => {
+      const { container } = render(<BarChart title="t" series={series} points={bucket([null, null])} xLabel="x" yLabel="y" />);
+      expect(marks(container).map((m) => m.textContent)).toEqual(['a: No value']);
+    });
+  });
+
   it('makes a small value visible', () => {
     const { container } = render(
       <BarChart
@@ -104,7 +142,7 @@ describe('BarChart', () => {
       </>,
     );
     const drawings = [...container.querySelectorAll('svg')];
-    expect(drawings).toHaveLength(3); // the chart and the two squares of the legend
+    expect(drawings).toHaveLength(4); // the chart and the three marks of the legend
     for (const svg of drawings) {
       expect(svg).toHaveAttribute('aria-hidden', 'true');
       expect(svg).toHaveAttribute('focusable', 'false');
@@ -156,7 +194,7 @@ describe('BarChart', () => {
       within(screen.getByRole('list'))
         .getAllByRole('listitem')
         .map((i) => i.textContent),
-    ).toEqual(['Succeeded', 'Failed or refused']);
+    ).toEqual(['Succeeded', 'Failed or refused', 'No value in one or more series']);
   });
 
   it('shows no legend for one series', () => {
