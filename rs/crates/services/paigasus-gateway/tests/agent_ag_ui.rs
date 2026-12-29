@@ -525,6 +525,21 @@ async fn a_body_that_breaks_a_rule_gives_400_and_no_call() {
         refused(&sent, 400, "agent-input-refused");
         assert!(sent.text().contains(want), "{want}: {}", sent.text());
     }
+    // `resume` is refused for a person too, also when the list is empty (spec section 8.5).
+    gateway.iam.caller("person", Who::User(20, vec![agent_prn(ORG, 1)]));
+    gateway.iam.grant(20, &agent_prn(ORG, 1));
+    for token in ["key-a", "person"] {
+        for resume in [json!([]), json!({}), json!("yes"), json!([{"interruptId": "i", "status": "resolved", "payload": true}])] {
+            let sent = run(&gateway, token, &{
+                let mut body = input("t");
+                body["resume"] = resume.clone();
+                body
+            })
+            .await;
+            refused(&sent, 400, "agent-input-refused");
+            assert!(sent.text().contains("`resume`"), "{token} {resume}: {}", sent.text());
+        }
+    }
     // A body with no `content-length`: the limit is on the bytes that arrive.
     let read = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&read);
@@ -851,13 +866,183 @@ async fn a_run_that_the_gateway_stops_ends_with_a_run_error() {
     assert_eq!(got[1]["code"], "agent-unavailable");
 }
 
-/// A client that opens a real connection, sends a run and reads nothing.
-async fn silent_client(gateway: &TestGateway) -> tokio::net::TcpStream {
-    use tokio::io::AsyncWriteExt;
+/// An event type of a later AG-UI version and an interrupt go to the client with no change.
+#[tokio::test]
+async fn an_unknown_event_and_an_interrupt_pass_with_no_change() {
+    let unknown = r#"{"type":"A_LATER_TYPE","n":1.50,"nested":{"b":[1,{"a":null}]},"text":"\u00e4"}"#;
+    let interrupt = r#"{"type":"RUN_FINISHED","runId":"r","outcome":{"type":"interrupt","interrupts":[{"id":"i-1","reason":"tool_call","toolCallId":"c","message":"Delete?","expiresAt":"2027-01-01T00:00:00Z","responseSchema":{"type":"object"},"metadata":{"args":{"n":1.0}}}]}}"#;
+    let stream = format!("data: {unknown}\n\ndata: {interrupt}\n\n");
+    let answer = stream.clone();
+    let agent = TestAgent::start(move |_| sse(answer.clone())).await;
+    let gateway = TestGateway::with_agent(Setup::default(), &agent).await;
+    let sent = run(&gateway, "key-a", &input("t")).await;
+    assert_eq!(sent.text(), stream);
+}
+
+/// The settings reach the relay: the comments of the gateway, and the end of a silent agent.
+#[tokio::test]
+async fn a_silent_agent_gives_comments_and_then_one_run_error() {
+    let (silent, dropped) = holding([Bytes::from_static(b": agent comment\n\n"), text_event("first")].concat().into()).await;
+    let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+    let setup = Setup {
+        agents: "sse_idle_timeout_ms = 2500\nkeepalive_secs = 1".to_owned(),
+        ..Setup::default()
+    };
+    let gateway = TestGateway::with_agent(setup, &silent).await;
+    let sent = tokio::time::timeout(Duration::from_secs(20), run(&gateway, "key-a", &input("t"))).await.expect("the stream ends");
+    let text = sent.text();
+    let comments = text.split("\n\n").filter(|f| *f == ":").count();
+    // Two on a computer that is not busy. The tests of the relay with a paused clock check the exact number.
+    assert!((1..=2).contains(&comments), "{text}");
+    assert!(!text.contains("agent comment"), "{text}");
+    let got = events(&text);
+    assert_eq!((got.len(), &got[1]["type"], &got[1]["code"]), (2, &json!("RUN_ERROR"), &json!("agent-stream-limit")));
+    wait_for(&dropped).await;
+    assert_eq!(field(run_lines(&logs.text())[0], "outcome"), "idle_limit");
+}
+
+/// An agent that sends `RUN_FINISHED` and holds the connection does not hold the slot of the caller.
+#[tokio::test]
+async fn a_finished_run_frees_its_slot_when_the_agent_holds_the_connection() {
+    let (agent, dropped) = holding(Bytes::from_static(b"data: {\"type\":\"RUN_FINISHED\",\"runId\":\"r\"}\n\n")).await;
+    let setup = Setup {
+        agents: "keepalive_secs = 1\nmax_streams_per_principal = 1".to_owned(),
+        ..Setup::default()
+    };
+    let gateway = TestGateway::with_agent(setup, &agent).await;
+    for _ in 0..2 {
+        let sent = tokio::time::timeout(Duration::from_secs(30), run(&gateway, "key-a", &input("t"))).await.expect("the stream ends");
+        assert_eq!(sent.text(), "data: {\"type\":\"RUN_FINISHED\",\"runId\":\"r\"}\n\n");
+    }
+    wait_for(&dropped).await;
+}
+
+/// The router on a real port.
+async fn serve(gateway: &TestGateway) -> std::net::SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let app = gateway.app.clone();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    addr
+}
+
+/// Acceptance criterion 4: a closed client connection closes the connection to the agent in less than 1 s.
+/// A server does not read a connection with a second request that waits, so it does not see the close. The
+/// comments of the gateway find it.
+#[tokio::test]
+async fn a_closed_client_connection_closes_the_connection_to_the_agent() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let body = input("t").to_string();
+    let request = format!("POST {RUN} HTTP/1.1\r\nhost: gateway\r\nauthorization: Bearer key-a\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+    for (sent, keepalive, limit) in [(request.clone(), 55, 1), (request.clone() + &request, 1, 5)] {
+        // A raw agent: it sees the end of its connection.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let closed = tokio::spawn(async move {
+            let (mut agent, _) = listener.accept().await.unwrap();
+            let mut buffer = vec![0; 65_536];
+            let _ = agent.read(&mut buffer).await.unwrap();
+            let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n";
+            agent.write_all(head.as_bytes()).await.unwrap();
+            while agent.read(&mut buffer).await.is_ok_and(|n| n > 0) {}
+            Instant::now()
+        });
+        let setup = Setup {
+            agents: format!("keepalive_secs = {keepalive}"),
+            ..Setup::default()
+        };
+        let gateway = TestGateway::with_agent(setup, &TestAgent::start(echo).await).await;
+        gateway.host.serve(vec![route_to(ORG, "bot", 1, &format!("http://{AGENT_NAME}:{port}/run"))]);
+        let mut client = tokio::net::TcpStream::connect(serve(&gateway).await).await.unwrap();
+        client.write_all(sent.as_bytes()).await.unwrap();
+        let mut head = [0; 12];
+        client.read_exact(&mut head).await.unwrap();
+        assert_eq!(&head, b"HTTP/1.1 200");
+        let start = Instant::now();
+        drop(client);
+        let end = tokio::time::timeout(Duration::from_secs(20), closed).await.expect("the agent sees the close").unwrap();
+        assert!(end - start < Duration::from_secs(limit), "{:?} with a comment each {keepalive} s", end - start);
+    }
+}
+
+/// The caps count the runs, not the requests. The refusal comes before the call to the agent.
+#[tokio::test]
+async fn a_caller_or_an_org_with_too_many_open_streams_gets_429() {
+    let (agent, dropped) = holding(text_event("first")).await;
+    let setup = Setup {
+        agents: "max_streams_per_principal = 2\nmax_streams_per_org = 3".to_owned(),
+        ..Setup::default()
+    };
+    let gateway = TestGateway::with_agent(setup, &agent).await;
+    // A second key of the same service account, and a second service account.
+    gateway.iam.caller("key-a2", Who::Key(10, "key-id-a2", org_prn(ORG)));
+    for (token, id) in [("key-b", 11), ("key-c", 12)] {
+        gateway.iam.caller(token, Who::Key(id, "key-id", org_prn(ORG)));
+        gateway.iam.grant(id, &org_prn(ORG));
+    }
+    let open = async |token: &str| gateway.app.clone().oneshot(request("POST", RUN, token, &[], input("t").to_string())).await.unwrap();
+    let limited = async |token: &str| {
+        let calls = agent.seen().len();
+        let sent = tokio::time::timeout(Duration::from_secs(10), run(&gateway, token, &input("t"))).await.expect("a refusal, not a stream");
+        refused(&sent, 429, "rate-limited");
+        assert_eq!(sent.header("retry-after"), "1");
+        assert_eq!(agent.seen().len(), calls, "the agent gets no call");
+    };
+    let first = open("key-a").await;
+    let second = open("key-a2").await;
+    assert_eq!((first.status(), second.status()), (StatusCode::OK, StatusCode::OK));
+    limited("key-a").await;
+    // The descriptor takes no slot, and a bad body gets its own answer.
+    assert_eq!(send(&gateway, request("GET", "/agents/bot", "key-a", &[], "")).await.status, StatusCode::OK);
+    refused(&run(&gateway, "key-a", &json!({})).await, 400, "agent-input-refused");
+    let third = open("key-b").await;
+    assert_eq!(third.status(), StatusCode::OK);
+    limited("key-c").await;
+    // A client that goes away gives its slot back.
+    drop(first);
+    wait_for(&dropped).await;
+    let fourth = open("key-c").await;
+    assert_eq!(fourth.status(), StatusCode::OK);
+    // A call that the agent refuses holds no slot.
+    drop((second, third, fourth));
+    let down = TestAgent::start(|_| Response::builder().status(500).body(Body::empty()).unwrap()).await;
+    let setup = Setup {
+        agents: "max_streams_per_principal = 1".to_owned(),
+        ..Setup::default()
+    };
+    let gateway = TestGateway::with_agent(setup, &down).await;
+    for _ in 0..3 {
+        refused(&run(&gateway, "key-a", &input("t")).await, 502, "agent-unavailable");
+    }
+}
+
+/// Spec section 7.3: a disabled agent, over HTTP. The refresh runs each 30 s.
+#[tokio::test]
+async fn a_disabled_agent_ends_its_open_stream() {
+    let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+    let (agent, dropped) = holding(text_event("first")).await;
+    let gateway = TestGateway::with_agent(Setup::default(), &agent).await;
+    let answer = gateway.app.clone().oneshot(request("POST", RUN, "key-a", &[], input("t").to_string())).await.unwrap();
+    let mut body = answer.into_body().into_data_stream();
+    let first = body.next().await.unwrap().unwrap();
+    assert_eq!(events(std::str::from_utf8(&first).unwrap())[0]["delta"], "first");
+    gateway.host.serve(vec![]);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::time::resume();
+    let rest = tokio::time::timeout(Duration::from_secs(10), body.map(|f| f.unwrap()).collect::<Vec<_>>())
+        .await
+        .expect("the stream ends");
+    let got = events(std::str::from_utf8(&rest.concat()).unwrap());
+    assert_eq!((got.len(), &got[0]["type"], &got[0]["code"]), (1, &json!("RUN_ERROR"), &json!("agent-route-changed")));
+    wait_for(&dropped).await;
+    assert_eq!(field(run_lines(&logs.text())[0], "outcome"), "route_changed");
+}
+
+/// A client that opens a real connection, sends a run and reads nothing.
+async fn silent_client(gateway: &TestGateway) -> tokio::net::TcpStream {
+    use tokio::io::AsyncWriteExt;
+    let addr = serve(gateway).await;
     let body = input("t").to_string();
     let head = format!(
         "POST {RUN} HTTP/1.1\r\nhost: gateway\r\nauthorization: Bearer key-a\r\nconnection: close\r\ncontent-length: {}\r\n\r\n",
@@ -912,6 +1097,29 @@ async fn the_time_limit_holds_for_a_client_that_does_not_read() {
     assert_eq!(answer.matches("RUN_ERROR").count(), 1);
     let last = answer.rfind("data: ").unwrap();
     assert!(answer[last..].contains("agent-stream-limit"), "{}", &answer[last..]);
+}
+
+/// The gateway holds the last frames for a client that does not read. So this client keeps its slot after the end of
+/// the run, and the number of such clients has a limit.
+#[tokio::test]
+async fn a_client_that_does_not_read_keeps_its_slot_until_it_goes_away() {
+    let (agent, dropped, _) = flooding().await;
+    let setup = Setup {
+        agents: "sse_max_stream_secs = 1\nmax_streams_per_principal = 1".to_owned(),
+        ..Setup::default()
+    };
+    let gateway = TestGateway::with_agent(setup, &agent).await;
+    let client = silent_client(&gateway).await;
+    wait_for(&dropped).await;
+    refused(&run(&gateway, "key-a", &input("t")).await, 429, "rate-limited");
+    drop(client);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while run(&gateway, "key-a", &input("t")).await.status != StatusCode::OK {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the slot is free");
 }
 
 #[tokio::test]
