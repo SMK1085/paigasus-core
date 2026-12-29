@@ -134,6 +134,40 @@ cuts. A sort of one part of the data gives a wrong picture.
   visible.
 - The filter does not change the URL. A reload removes it.
 
+## `BarChart` (SMA-1123)
+
+`BarChart` shows numbers over time as vertical bars in SVG. It has one series, or two stacked series.
+The first series is at the bottom. It renders on the server and has no client code. Use it for a small
+view of the trend. It has no tooltip and no zoom.
+
+```tsx
+<BarChart
+  title="Requests for each hour"
+  series={[
+    { label: 'Succeeded', tone: 'primary' },
+    { label: 'Failed or refused', tone: 'destructive' },
+  ]}
+  points={[{ label: '28 Dec 2026, 14:00 UTC', shortLabel: '14:00', values: [600, 300] }]}
+  xLabel="Hour (UTC)"
+  yLabel="Requests"
+/>
+```
+
+- Each `label` of a point is unique in the chart. It names the time zone. The labels of the series are
+  also unique.
+- `null` is not zero. The table shows "No value" for `null`, and "0" for zero. A negative or
+  non-finite value counts as `null`.
+- A page with no data shows an `EmptyState`. The chart has no empty text.
+- A screen reader does not read the drawing. It reads the legend, the unit (`yLabel`) and a table with
+  each number. `title` is the name of the table.
+- The chart has no interactive element, so it has no tab stop.
+- The server and the client must give the same text, so a `formatValue` does not use the local
+  settings of the browser.
+- The drawing scales with the width of its container, and the text scales with it. In a narrow
+  container the axis text is small.
+- axe does not check contrast here. `tests/bar-chart-contrast.test.ts` calculates the contrast of the
+  chart colours from the tokens. Look at the chart in light and in dark before the merge.
+
 ## The approval view (`src/approval/`)
 
 `ApprovalDetails`, `DecisionForm` and the texts in `APPROVAL_COPY` are shared by the gateway console and

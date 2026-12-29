@@ -38,3 +38,4 @@ export { ToastProvider, useToast, useToastAction, type ToastProviderProps } from
 export { SortableTableHead, type SortableTableHeadProps, type SortDirection } from './components/sortable-table-head';
 export { FILTER_MIN_ROWS, TableFilter, type TableFilterProps } from './components/table-filter';
 export { useTableView, type SortValue, type TableView, type TableViewOptions } from './lib/use-table-view';
+export { BarChart, type BarChartProps, type BarChartPoint, type BarChartSeries, type BarChartTone } from './components/bar-chart';

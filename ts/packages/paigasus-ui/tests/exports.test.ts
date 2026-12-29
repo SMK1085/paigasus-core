@@ -19,6 +19,7 @@ describe('the public surface', () => {
     'useTableView',
     'PRIMARY_BUTTON_CLASS',
     'SECONDARY_BUTTON_CLASS',
+    'BarChart',
   ])('exports %s', (name) => {
     expect(ui).toHaveProperty(name);
   });
