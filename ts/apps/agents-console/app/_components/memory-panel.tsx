@@ -12,8 +12,9 @@
 // link, no history entry, no storage and no query.
 //
 // A click on another tab of the page is a client navigation: it loses the draft, and the note under the
-// editor says so. `beforeunload` protects a document load (a reload, a close, an organization switch).
-// Opening another file and closing the editor ask first.
+// editor says so. `beforeunload` protects a document load (a reload, a close, an organization switch); it
+// is the only dialog of the browser. Opening another file and closing the editor ask first, in a dialog of
+// the console. A delete asks in a dialog too, and that dialog stays until the answer is there.
 //
 // A call that throws is an unknown result for a write and `unavailable` for a read (memory-calls.ts).
 //
@@ -23,10 +24,12 @@
 // counts, unless the user has loaded the file since. Each write has a number, so the late answer of an
 // old write never changes the state of a newer one.
 import { useCallback, useEffect, useReducer, useRef, useState, type ReactElement } from 'react';
-import { SECONDARY_BUTTON_CLASS, useHydrated } from '@paigasus/ui';
+import { Button, ConfirmDialog, useHydrated, useToast } from '@paigasus/ui';
 import type { MemoryListView } from '../../lib/operator-view';
+import { CorrelationReference, SignInAgain } from './error-reference';
 import { memoryCalls, type MemoryActions } from './memory-calls';
-import { MEMORY_COPY } from './memory-copy';
+import { MEMORY_COPY, needsSignIn, problemText } from './memory-copy';
+import { MemoryDeleteDialog } from './memory-delete';
 import { MemoryRegions } from './memory-conflict';
 import { MemoryEditor } from './memory-editor';
 import { MemoryFiles } from './memory-files';
@@ -86,6 +89,13 @@ export function MemoryPanel({ actions, inboxPrn, initial, error, archived, retur
   const hadCompareRef = useRef(false);
   const wasDeletingRef = useRef(false);
   const wasReadingRef = useRef(false);
+  const toast = useToast();
+  // The question before a draft is left. `next` is what the user asked for.
+  const [leaving, setLeaving] = useState(false);
+  const leaveRef = useRef<{ next: () => void; discard: boolean } | null>(null);
+  // The delete dialog. The path stays while the dialog closes, so its text does not change.
+  const [removing, setRemoving] = useState<{ readonly open: boolean; readonly path: string; readonly sent: boolean }>({ open: false, path: '', sent: false });
+  const deletedRef = useRef(false);
   useEffect(() => {
     clickedRef.current = false;
   });
@@ -225,7 +235,31 @@ export function MemoryPanel({ actions, inboxPrn, initial, error, archived, retur
 
   const request = saveRequest(state, inboxPrn, view.maxFileBytes);
   const removal = deleteRequest(state, inboxPrn);
-  const mayLeave = (): boolean => !isDirty(state) || window.confirm(MEMORY_COPY.confirmDiscard);
+  const leave = (next: () => void): void => {
+    if (!isDirty(state)) {
+      next();
+      return;
+    }
+    leaveRef.current = { next, discard: false };
+    setLeaving(true);
+  };
+  // `next` runs when the dialog is gone, so its focus trap cannot take the focus back from the panel.
+  const leaveClosed = (event: Event): void => {
+    const asked = leaveRef.current;
+    leaveRef.current = null;
+    // "Keep editing": the dialog gives the focus back to the control that asked.
+    if (asked === null || !asked.discard) return;
+    event.preventDefault();
+    asked.next();
+  };
+  const deleteClosed = (event: Event): void => {
+    event.preventDefault();
+    const byId = (id: string): HTMLElement | null => rootRef.current?.querySelector<HTMLElement>(id) ?? null;
+    const target = deletedRef.current
+      ? (byId('#memory-list') ?? newButtonRef.current)
+      : (byId('#memory-load') ?? byId('[data-testid="memory-delete"]') ?? byId('#memory-text') ?? byId('#memory-editor-title'));
+    target?.focus();
+  };
 
   const settled = (result: { readonly kind: string }): boolean => result.kind === 'saved' || result.kind === 'deleted' || result.kind === 'conflict' || result.kind === 'unknown-result';
 
@@ -247,13 +281,31 @@ export function MemoryPanel({ actions, inboxPrn, initial, error, archived, retur
     const writeNumber = ++writeSeqRef.current;
     const sentNumber = state.openNumber;
     dispatch({ type: 'delete-sent', openNumber: sentNumber, writeNumber });
+    setRemoving((previous) => ({ ...previous, sent: true }));
     void deleteCall(removal).then((result) => {
       dispatch({ type: 'answered', openNumber: sentNumber, answer: { kind: 'delete', writeNumber, result } });
+      // The toast is called here, where the answer arrives, and not in an effect.
+      if (result.kind === 'deleted') {
+        deletedRef.current = true;
+        toast(MEMORY_COPY.deleted);
+      }
+      // A conflict closes the dialog: the panel shows what to do next, and a second confirm must not go out.
+      if (result.kind === 'deleted' || result.kind === 'conflict') setRemoving((previous) => ({ ...previous, open: false }));
       if (settled(result)) void refresh();
     });
   };
 
   const busy = phase === 'saving' || phase === 'deleting';
+  // A refusal of the delete of the open dialog. It shows in the dialog, which stays.
+  const problem = removing.sent && phase === 'idle' && state.problem?.op === 'delete' ? state.problem : null;
+  const refusal =
+    problem === null ? null : (
+      <div role="alert" className="text-sm" data-testid="memory-delete-refused">
+        <p>{problemText(problem)}</p>
+        {needsSignIn(problem) ? <SignInAgain returnTo={returnTo} newTab /> : null}
+        <CorrelationReference id={problem.correlationId} />
+      </div>
+    );
   // The archive and the access can change when the page renders again. An open draft then stays visible as
   // plain text with no Save and no Delete, so the user can copy it.
   const lock = archived ? 'archived' : view.canEdit ? null : 'owner-only';
@@ -261,18 +313,18 @@ export function MemoryPanel({ actions, inboxPrn, initial, error, archived, retur
     <div ref={rootRef} tabIndex={-1} className="flex flex-col gap-4 outline-none" data-testid="memory-panel">
       {lock === null ? (
         <div>
-          <button
+          <Button
             ref={newButtonRef}
-            type="button"
-            className={SECONDARY_BUTTON_CLASS}
             disabled={!hydrated || busy}
             data-testid="memory-new"
             onClick={() => {
-              if (mayLeave()) dispatch({ type: 'opened', target: { kind: 'new' } });
+              leave(() => {
+                dispatch({ type: 'opened', target: { kind: 'new' } });
+              });
             }}
           >
             {MEMORY_COPY.newFile}
-          </button>
+          </Button>
         </div>
       ) : null}
       {lock === 'archived' && state.kind === 'closed' ? (
@@ -299,7 +351,9 @@ export function MemoryPanel({ actions, inboxPrn, initial, error, archived, retur
           }}
           onSave={save}
           onClose={() => {
-            if (mayLeave()) dispatch({ type: 'closed' });
+            leave(() => {
+              dispatch({ type: 'closed' });
+            });
           }}
           onLoad={() => {
             dispatch({ type: 'load-started', openNumber: state.openNumber });
@@ -310,7 +364,10 @@ export function MemoryPanel({ actions, inboxPrn, initial, error, archived, retur
           onUse={() => {
             dispatch({ type: 'used' });
           }}
-          onDelete={remove}
+          onDelete={() => {
+            deletedRef.current = false;
+            setRemoving({ open: true, path: state.path, sent: false });
+          }}
         />
       )}
       <MemoryRegions state={state} listFailed={listFailed} />
@@ -325,13 +382,42 @@ export function MemoryPanel({ actions, inboxPrn, initial, error, archived, retur
                   enabled: hydrated && !busy,
                   current: state.kind === 'file' ? state.path : null,
                   onOpen: (next: string) => {
-                    if (mayLeave()) dispatch({ type: 'opened', target: { kind: 'file', path: next } });
+                    leave(() => {
+                      dispatch({ type: 'opened', target: { kind: 'file', path: next } });
+                    });
                   },
                 },
               }
             : {})}
         />
       )}
+      <ConfirmDialog
+        data-testid="memory-leave-dialog"
+        open={leaving}
+        onOpenChange={setLeaving}
+        title={MEMORY_COPY.leaveTitle}
+        description={MEMORY_COPY.confirmDiscard}
+        confirmLabel={MEMORY_COPY.discard}
+        cancelLabel={MEMORY_COPY.keepEditing}
+        onConfirm={() => {
+          if (leaveRef.current !== null) leaveRef.current.discard = true;
+          setLeaving(false);
+        }}
+        onCloseAutoFocus={leaveClosed}
+      />
+      <MemoryDeleteDialog
+        open={removing.open}
+        onOpenChange={(open) => {
+          setRemoving((previous) => ({ ...previous, open }));
+        }}
+        path={removing.path}
+        runActive={view.runActive || state.runActive}
+        dirty={isDirty(state)}
+        pending={phase === 'deleting'}
+        error={refusal}
+        onConfirm={remove}
+        onCloseAutoFocus={deleteClosed}
+      />
     </div>
   );
 }

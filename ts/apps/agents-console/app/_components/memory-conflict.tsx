@@ -8,7 +8,7 @@
 //  - The newer text shows next to the draft as plain text, with two choices. Neither one writes.
 //  - A session end has a link to sign in again, in a new tab. The link holds no path and no text.
 import type { ReactElement } from 'react';
-import { SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
+import { Button } from '@paigasus/ui';
 import { CorrelationReference, SignInAgain } from './error-reference';
 import { MEMORY_COPY, needsSignIn, problemText } from './memory-copy';
 import { viewOnlyReason, waitsForWrite, type EditorNotice, type EditorState } from './memory-model';
@@ -46,17 +46,9 @@ export function MemoryConflict(props: MemoryConflictProps): ReactElement | null 
       {showLoad ? (
         <div>
           {/* aria-disabled, not disabled: the focused button keeps the focus while the read runs. */}
-          <button
-            type="button"
-            id="memory-load"
-            className={`${SECONDARY_BUTTON_CLASS} aria-disabled:opacity-50`}
-            disabled={!props.hydrated}
-            aria-disabled={props.hydrated && (!props.canLoad || state.reading) ? true : undefined}
-            onClick={props.onLoad}
-            data-testid="memory-load"
-          >
+          <Button id="memory-load" disabled={!props.hydrated} aria-disabled={props.hydrated && (!props.canLoad || state.reading) ? true : undefined} onClick={props.onLoad} data-testid="memory-load">
             {loadLabel}
-          </button>
+          </Button>
         </div>
       ) : null}
       {showSignIn ? <SignInAgain returnTo={props.returnTo} newTab /> : null}
@@ -96,14 +88,14 @@ export function MemoryConflict(props: MemoryConflictProps): ReactElement | null 
           </p>
           <div className="flex gap-2">
             {canKeep ? (
-              <button type="button" className={SECONDARY_BUTTON_CLASS} disabled={!props.hydrated} onClick={props.onKeep} data-testid="memory-keep">
+              <Button disabled={!props.hydrated} onClick={props.onKeep} data-testid="memory-keep">
                 {MEMORY_COPY.keepMine}
-              </button>
+              </Button>
             ) : null}
             {newer === null ? null : (
-              <button type="button" className={SECONDARY_BUTTON_CLASS} disabled={!props.hydrated} onClick={props.onUse} data-testid="memory-use">
+              <Button disabled={!props.hydrated} onClick={props.onUse} data-testid="memory-use">
                 {MEMORY_COPY.useNewer}
-              </button>
+              </Button>
             )}
           </div>
         </section>
@@ -112,6 +104,7 @@ export function MemoryConflict(props: MemoryConflictProps): ReactElement | null 
   );
 }
 
+// A delete that worked has no line here: it shows a toast.
 const POLITE: Partial<Record<NonNullable<EditorNotice>, string>> = {
   saved: MEMORY_COPY.saved,
   'saved-unopened': MEMORY_COPY.savedUnopened,
@@ -119,7 +112,6 @@ const POLITE: Partial<Record<NonNullable<EditorNotice>, string>> = {
   'deleted-text-kept': MEMORY_COPY.deletedTextKept,
   'saved-equal': MEMORY_COPY.savedEqual,
   unchanged: MEMORY_COPY.unchanged,
-  deleted: MEMORY_COPY.deleted,
   'delete-not-done': MEMORY_COPY.deleteNotDone,
 };
 const ASSERTIVE: Partial<Record<NonNullable<EditorNotice>, string>> = {

@@ -37,6 +37,12 @@ async function endOfTextKey(page: Page): Promise<string> {
   return mac ? 'Meta+ArrowDown' : 'Control+End';
 }
 
+async function confirmDelete(page: Page): Promise<void> {
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete the file' }).click();
+}
+
+const toasts = (page: Page): Locator => page.getByTestId('toast-region');
+
 /** Puts the caret at the end of the text field and types there, as a user does. */
 async function typeAtEnd(page: Page, field: Locator, text: string): Promise<void> {
   await field.evaluate((element) => {
@@ -70,8 +76,8 @@ test('the owner creates, edits and deletes a file, each call with the bearer of 
 
   const latest = versionOf(ops, '/plans/week.md');
   await page.getByTestId('memory-delete').click();
-  await page.getByTestId('memory-delete-confirm').click();
-  await expect(status(page)).toContainText('The file is deleted.');
+  await confirmDelete(page);
+  await expect(toasts(page)).toContainText('The file is deleted.');
   expect(memoryDeletes(harness)).toEqual([{ path: '/plans/week.md', version: latest, authorization: bearer }]);
   expect(ops.memory.files().map((file) => file.path)).toEqual([TODO, PROFILE]);
   await expect(page.getByTestId('memory-file')).toHaveCount(2);
@@ -144,10 +150,16 @@ test('text typed during a delete stays in the text field: the focus and the next
   await openFile(page, PROFILE);
 
   const gate = ops.hold('memory');
+  await page.clock.install();
   await page.getByTestId('memory-delete').click();
-  await page.getByTestId('memory-delete-confirm').click();
+  await confirmDelete(page);
   await gate.arrived;
   await expect(page.getByTestId('memory-editor')).toHaveAttribute('data-phase', 'deleting');
+  // The dialog stays open while the delete runs. After 20 s the page says that the result is not known.
+  await page.clock.fastForward(21_000);
+  await expect(page.getByTestId('memory-delete-refused')).toContainText('The result is not known.');
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
   // The user clicks into the text and types with the keyboard only. The answer must not move the focus.
   await textarea(page).click();
   await page.keyboard.press(await endOfTextKey(page));
@@ -261,7 +273,7 @@ test('a delete asks first: Cancel writes nothing, Delete the file sends the load
 
   await page.getByTestId('memory-delete').click();
   await expect(page.getByTestId('memory-delete-file')).toContainText(TODO);
-  await page.getByTestId('memory-delete-cancel').click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
   await expect(page.getByTestId('memory-delete-text')).toHaveCount(0);
   await expect(page.getByTestId('memory-delete')).toBeFocused();
   expect(hostCalls(harness, 'DeleteMemoryFile')).toHaveLength(0);
@@ -269,7 +281,7 @@ test('a delete asks first: Cancel writes nothing, Delete the file sends the load
   // A run writes the file. The confirm still sends the version that the page loaded, so the host refuses it.
   ops.runEdit(TODO, 'written by a run\n');
   await page.getByTestId('memory-delete').click();
-  await page.getByTestId('memory-delete-confirm').click();
+  await confirmDelete(page);
   await expect(problem(page)).toHaveAttribute('data-op', 'delete');
   await expect(problem(page)).toHaveText('The file changed or does not exist any more. The file was not deleted by this action.');
   expect(memoryDeletes(harness).map((call) => call.version)).toEqual([loaded]);
@@ -295,8 +307,8 @@ test('the focus follows the user: open, new file, save, close and delete', async
   await expect(page.getByTestId('memory-save')).toBeFocused();
 
   await page.getByTestId('memory-delete').click();
-  await page.getByTestId('memory-delete-confirm').click();
-  await expect(status(page)).toContainText('The file is deleted.');
+  await confirmDelete(page);
+  await expect(toasts(page)).toContainText('The file is deleted.');
   await expect(page.locator('#memory-list')).toBeFocused();
 });
 
@@ -381,32 +393,36 @@ test('beforeunload protects a draft, and not a file that is saved or unchanged',
 test('opening another file, a new file or closing asks first while text is not saved, and never without it', async ({ page, harness }) => {
   harness.useWorld();
   await signInAt(page, harness, MEMORY_TAB_PATH);
-  const asked: { type: string; message: string }[] = [];
-  let answer: 'accept' | 'dismiss' = 'dismiss';
+  // The browser shows no dialog of its own.
+  const native: string[] = [];
   page.on('dialog', (dialog) => {
-    asked.push({ type: dialog.type(), message: dialog.message() });
-    void (answer === 'accept' ? dialog.accept() : dialog.dismiss());
+    native.push(dialog.type());
+    void dialog.dismiss();
   });
-  const QUESTION = { type: 'confirm', message: 'Your text is not saved. Do you want to leave it?' };
+  const question = page.getByRole('alertdialog', { name: 'Leave without saving?' });
 
   // No draft: no question.
   await openFile(page, TODO);
   await openFile(page, PROFILE);
-  expect(asked).toEqual([]);
+  await expect(question).toHaveCount(0);
 
   await typeAtEnd(page, textarea(page), ' draft');
-  await openButton(page, TODO).click();
-  await page.getByTestId('memory-new').click();
-  await page.getByTestId('memory-close').click();
-  await expect.poll(() => asked.length).toBe(3);
-  expect(asked).toEqual([QUESTION, QUESTION, QUESTION]);
+  for (const control of [openButton(page, TODO), page.getByTestId('memory-new'), page.getByTestId('memory-close')]) {
+    await control.click();
+    await expect(question).toContainText('Your text is not saved. Do you want to leave it?');
+    await question.getByRole('button', { name: 'Keep editing' }).click();
+    await expect(question).toHaveCount(0);
+    // The focus goes back to the control that asked.
+    await expect(control).toBeFocused();
+  }
   await expect(textarea(page)).toHaveValue('The customer prefers email.\n draft');
   expect(hostCalls(harness, 'GetMemoryFile')).toHaveLength(2);
 
-  answer = 'accept';
   await openButton(page, TODO).click();
+  await question.getByRole('button', { name: 'Discard text' }).click();
   await expect(textarea(page)).toHaveValue(/Check the open tickets\./);
-  expect(asked).toHaveLength(4);
+  await expect(textarea(page)).toBeFocused();
+  expect(native).toEqual([]);
 });
 
 test('a section error on a new render keeps the open draft', async ({ page, harness }) => {
@@ -461,8 +477,8 @@ test('no path and no content is in a URL, a referrer, the history, the storage o
   await openFile(page, path);
   mark();
   await page.getByTestId('memory-delete').click();
-  await page.getByTestId('memory-delete-confirm').click();
-  await expect(status(page)).toContainText('The file is deleted.');
+  await confirmDelete(page);
+  await expect(toasts(page)).toContainText('The file is deleted.');
   mark();
   expect(ops.memory.files().some((file) => file.path === path)).toBe(false);
 
