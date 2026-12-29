@@ -47,7 +47,7 @@ pub fn anthropic_type(err: GatewayError) -> &'static str {
             "permission_error"
         }
         GatewayError::RequestTooLarge | GatewayError::DecisionExportTooLarge { .. } => "request_too_large",
-        GatewayError::McpServerNotFound | GatewayError::ModelNotConfigured { .. } | GatewayError::CredentialTestNotFound => "not_found_error",
+        GatewayError::McpServerNotFound | GatewayError::ModelNotConfigured { .. } | GatewayError::CredentialTestNotFound | GatewayError::AgentNotFound => "not_found_error",
         GatewayError::RateLimited { .. } => "rate_limit_error",
         GatewayError::BudgetExhausted { .. } => "billing_error",
         GatewayError::UpstreamTimeout => "timeout_error",
@@ -59,6 +59,9 @@ pub fn anthropic_type(err: GatewayError) -> &'static str {
         | GatewayError::McpUpstreamUnauthorized
         | GatewayError::ModelRegistryUnavailable
         | GatewayError::ModelCredentialUnavailable
+        | GatewayError::AgentRegistryUnavailable
+        | GatewayError::AgentCredentialRefused
+        | GatewayError::AgentUnavailable
         | GatewayError::Internal
         | GatewayError::UpstreamUnavailable
         | GatewayError::UpstreamRedirected
@@ -72,6 +75,7 @@ pub fn anthropic_type(err: GatewayError) -> &'static str {
         | GatewayError::ResponsesStatefulNotSupported { .. }
         | GatewayError::ToolResultUnreplaceable
         | GatewayError::DecisionRangeInvalid { .. }
+        | GatewayError::AgentInputRefused
         | GatewayError::DecisionExportRootKey
         | GatewayError::McpProtocolUnsupported
         | GatewayError::ModelProtocolMismatch

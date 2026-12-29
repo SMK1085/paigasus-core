@@ -21,6 +21,7 @@ import { InvitationFailure, InvitationState, ModelProvider, NodeStatus, Principa
 import { ApprovalDecisionKind, ApprovalState, EventDeadReason, InboxAccess, InboxEventStatus, PendingApprovalHidden, TimerListFilter } from '@paigasus/proto/agents';
 import { agentsError, type FakeAgentsHandlers } from './fake-agents';
 import type { GatewayDescriptorBody } from './fake-gateway';
+import { createFakeExternalAgents } from './fake-external-agents';
 import { createFakeMemory } from './fake-memory';
 import { createFakeTimers, timerFor, type FakeTimers } from './fake-timers';
 import { denial, type FakeIamHandlers, type ServiceDescriptorBody } from './fake-iam';
@@ -74,12 +75,12 @@ export const DEV_GATEWAY_DESCRIPTOR: GatewayDescriptorBody = { service: 'gateway
  * What the dev stack's agent host reports at `/v1/service-info`. `agents.registry` turns on the agent
  * list and the agent page of the agents console. `agents.operations` turns on the inbox, event and run
  * pages. `agents.approvals` turns on the approval list. `agents.memory` turns on the Memory tab. `agents.timers` turns on the Timers tab.
- * `agents.authoring` turns on the Create agent page.
+ * `agents.authoring` turns on the Create agent page. `agents.external` turns on the external agents.
  */
 export const DEV_AGENTS_DESCRIPTOR: GatewayDescriptorBody = {
   service: 'agents',
   version: '0.0.0-dev',
-  capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory', 'agents.timers', 'agents.authoring'],
+  capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory', 'agents.timers', 'agents.authoring', 'agents.external'],
 };
 
 /** A parked outbox event, as IAM's DeadLetterEntry carries it. `''` means "none" (iam.proto:619-624). */
@@ -649,7 +650,7 @@ export type DevAgentsHandlers = {
 
 /**
  * The agent host the DEV STACK talks to. One world keeps these things in memory for the life of one dev
- * session: the agents and the inboxes that a person creates (with no field checks), the event, run and
+ * session: the agents and the inboxes that a person creates (with no field checks), the external agents, the event, run and
  * approval state of the sample inbox, and the memory files of each inbox.
  *
  * The dev user owns the sample inbox, which has one dead event, one run and one open approval. A new inbox
@@ -787,7 +788,18 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
     if (options.archived === true && inboxPrn === INBOX_PRN) throw agentsError(Code.FailedPrecondition, 'agent-archived');
   };
   const timersOf = (inboxPrn: string): FakeTimers => (inboxPrn === INBOX_PRN ? timers : createFakeTimers([], clock));
+  // Two external agents (SMA-1041): one enabled, one disabled. Nothing answers at these addresses.
+  const external = createFakeExternalAgents({
+    orgId: ORG_ID,
+    mayManage: owner,
+    hostedNames: () => agents.filter((agent) => agent['archiveTime'] === undefined).map((agent) => agent['name'] as string),
+    seeds: [
+      { id: '0190a1f0-0000-7000-8000-00000000e101', label: 'travel-planner', description: 'Plans a trip.', url: 'https://travel.example.com/agent', healthPath: '/ping' },
+      { id: '0190a1f0-0000-7000-8000-00000000e102', label: 'price-watch', url: 'http://prices.example.com:8080/ag-ui', enabled: false, entryPaths: [] },
+    ],
+  });
   return {
+    ...external,
     listAgents: (req) => ({ agents: req.orgPrn === ORG_PRN ? agents.filter((agent) => req.includeArchived || agent['archiveTime'] === undefined) : [] }),
     getAgent: (req) => {
       const agent = find(req.agentPrn);
@@ -809,8 +821,10 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
       if (makesTimers && !(req.tools.includes('list_timers') && req.tools.includes('cancel_timer'))) {
         throw agentsError(Code.InvalidArgument, 'invalid-agent-field', 'a field of the agent is not valid', { field: 'tools' });
       }
-      // As the host: the name of an active agent is unique in the organization.
-      if (agents.some((agent) => agent['name'] === req.name && agent['archiveTime'] === undefined)) throw agentsError(Code.AlreadyExists, 'agent-name-taken');
+      // As the host: the name of an active agent is unique in the organization, and the case counts.
+      const labels = external.listExternalAgents({ orgPrn: ORG_PRN, includeArchived: false, pageSize: 100, pageToken: '' } as never).agents ?? [];
+      if (agents.some((agent) => agent['name'] === req.name && agent['archiveTime'] === undefined) || labels.some((agent) => agent.label === req.name))
+        throw agentsError(Code.AlreadyExists, 'agent-name-taken');
       const now = { seconds: BigInt(Math.floor(Date.now() / 1000)), nanos: 0 };
       const agent = agentFixture(randomUUID(), req.name, {
         model: req.model,

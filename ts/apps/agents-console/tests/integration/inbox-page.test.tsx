@@ -110,7 +110,7 @@ describe('the inbox page: the events tab', () => {
     const html = await renderPage();
     expect(html).toMatch(/data-testid="inbox-title".*?<h1[^>]*>support<\/h1>/s);
     // The trail ends at the inbox, and the facts stay above the tabs.
-    expect(html).toContain('<span aria-current="page">\u2068support\u2069 (owner@example.test)</span>');
+    expect(html).toContain('<span aria-current="page"><span class="[unicode-bidi:isolate]">\u2068support\u2069 (owner@example.test)</span></span>');
     expect(html).toContain(`href="/orgs/${ORG}/inboxes"`);
     const facts = html.indexOf('data-testid="inbox-header"');
     const tabs = html.indexOf('data-testid="inbox-tabs"');

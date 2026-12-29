@@ -248,6 +248,15 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.MODEL_CREDENTIAL_UNAVAILABLE]: 'from-transport',
   [ErrorReason.MODEL_CREDENTIAL_TEST_NOT_FOUND]: 'from-transport',
   [ErrorReason.MODEL_CREDENTIAL_TEST_CALLER_UNSUPPORTED]: 'from-transport',
+  // SMA-1040. The reasons of the agent route (404, 503, 400, 502). Each status has a row in the
+  // transport status table. The last two occur only as the code of a `RUN_ERROR` event.
+  [ErrorReason.AGENT_NOT_FOUND]: 'from-transport',
+  [ErrorReason.AGENT_REGISTRY_UNAVAILABLE]: 'from-transport',
+  [ErrorReason.AGENT_INPUT_REFUSED]: 'from-transport',
+  [ErrorReason.AGENT_CREDENTIAL_REFUSED]: 'from-transport',
+  [ErrorReason.AGENT_UNAVAILABLE]: 'from-transport',
+  [ErrorReason.AGENT_STREAM_LIMIT]: 'from-transport',
+  [ErrorReason.AGENT_EVENT_REFUSED]: 'from-transport',
 };
 
 /**

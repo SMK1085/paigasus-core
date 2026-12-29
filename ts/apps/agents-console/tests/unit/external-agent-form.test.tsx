@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The forms and the dialogs of an external agent (SMA-1041) as static markup, and the rules of a submit
+// with stubs. The mounted wiring is in tests/e2e/external-agents.spec.ts.
+import type { ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+import { ZoneProvider } from '@paigasus/app-shell';
+import {
+  changedFields,
+  outcomeAfterChange,
+  EXTERNAL_FIELD_IDS,
+  EXTERNAL_MESSAGE_ID,
+  externalFocusTarget,
+  LOST,
+  submitOnce,
+  type ExternalFormResult,
+} from '../../app/_components/external-agent-submit';
+import { ExternalAgentFormView, type ExternalAgentFormViewProps } from '../../app/_components/external-agent-view';
+import { ExternalChangeOutcome } from '../../app/_components/external-agent-change-view';
+import { EXTERNAL_CHANGE_COPY, EXTERNAL_FAILURE_COPY, EXTERNAL_FIELD_COPY, staleText } from '../../app/_components/external-copy';
+import type { ExternalAgentFields, ExternalFailure } from '../../app/(console)/orgs/[org]/agents/external/external-state';
+
+const VALUES = { label: 'planner', url: 'https://agent.example.com/run', description: '', entryPaths: [], allowSystemMessages: false, healthPath: '' } as const;
+const failure = (name: ExternalFailure['failure']): ExternalFailure => ({ kind: 'failure', failure: name, presentation: 'conflict', correlationId: 'corr-1' });
+
+const markup = (node: ReactNode): string =>
+  renderToStaticMarkup(
+    <ZoneProvider zone="agents" zones={{ agents: '/agents' }}>
+      {node}
+    </ZoneProvider>,
+  );
+
+function render(over: Partial<ExternalAgentFormViewProps> = {}): string {
+  return markup(
+    <ExternalAgentFormView
+      mode="register"
+      backHref="/agents/orgs/o/agents"
+      returnTo="/agents/orgs/o/agents/external/new"
+      values={{ ...VALUES, entryPaths: [] }}
+      outcome={null}
+      busy={false}
+      hydrated
+      onChange={vi.fn()}
+      onSubmit={vi.fn()}
+      {...over}
+    />,
+  );
+}
+
+describe('ExternalAgentFormView', () => {
+  it('has no default entry path, and says what that means', () => {
+    const html = render();
+    expect(html).toContain('With no entry path, the gateway permits no call to this agent.');
+    expect(html).not.toContain('checked=""');
+    // The first version offers only `interactive`.
+    expect(html.match(/type="checkbox"/g)).toHaveLength(2);
+  });
+
+  it('puts no value into a form field with a name, and blocks a submit before hydration', () => {
+    expect(render()).not.toMatch(/ name="/);
+    expect(render({ hydrated: false })).toMatch(/<button type="submit"[^>]*disabled=""/);
+  });
+
+  it('locks each control while a submit runs, and keeps the checkboxes focusable', () => {
+    const html = render({ busy: true });
+    expect(html.match(/readOnly=""/g)).toHaveLength(4);
+    expect(html.match(/type="checkbox"[^>]*aria-disabled="true"/g)).toHaveLength(2);
+    expect(html).not.toMatch(/type="checkbox"[^>]* disabled=""/);
+    expect(render()).not.toContain('aria-disabled="true"');
+  });
+
+  it('has no label field in the edit form', () => {
+    const html = render({ mode: 'edit' });
+    expect(html).not.toContain(`id="${EXTERNAL_FIELD_IDS.label}"`);
+    expect(html).toContain('Save changes');
+  });
+
+  it.each(['label', 'url', 'description', 'entryPaths', 'healthPath'] as const)('shows the error of the field %s at the field', (field) => {
+    const html = render({ outcome: { kind: 'invalid', field } });
+    expect(html).toMatch(/aria-invalid="true"/);
+    // At the field, and in the live region for a screen reader.
+    expect(html.split(EXTERNAL_FIELD_COPY[field])).toHaveLength(3);
+  });
+
+  it('shows a taken label at the label field', () => {
+    const html = render({ outcome: failure('name-taken') });
+    expect(html).toContain(`id="${EXTERNAL_FIELD_IDS.label}-error"`);
+    expect(html).toContain('hosted or external, has this name.');
+  });
+
+  it.each(['limit-reached', 'version-mismatch', 'archived', 'forbidden'] as const)('shows the text and the reference of %s', (name) => {
+    const html = render({ outcome: failure(name) });
+    expect(html).toContain(EXTERNAL_FAILURE_COPY[name]);
+    expect(html).toContain('corr-1');
+  });
+
+  it('links to the list after a lost answer, and to a new tab for a sign-in', () => {
+    expect(render({ outcome: failure('unknown') })).toMatch(/href="\/agents\/orgs\/o\/agents"[^>]*>Show the agents</);
+    expect(render({ outcome: { kind: 'relogin' } })).toContain('target="_blank"');
+  });
+});
+
+describe('the dialogs', () => {
+  it('say that a disable and an archive do not stop a tool that runs', () => {
+    expect(EXTERNAL_CHANGE_COPY.disable.body).toContain('It does not stop a tool that runs now.');
+    expect(EXTERNAL_CHANGE_COPY.archive.body).toContain('It does not stop a tool that runs now.');
+    expect(EXTERNAL_CHANGE_COPY.archive.body).toContain('You cannot restore an archived agent.');
+  });
+
+  it('show each refusal', () => {
+    expect(markup(<ExternalChangeOutcome outcome={failure('version-mismatch')} returnTo="/x" />)).toContain(EXTERNAL_FAILURE_COPY['version-mismatch']);
+    expect(markup(<ExternalChangeOutcome outcome={{ kind: 'relogin' }} returnTo="/x" />)).toContain('Sign in again');
+    expect(markup(<ExternalChangeOutcome outcome={{ kind: 'done' }} returnTo="/x" />)).toBe('');
+  });
+});
+
+describe('staleText', () => {
+  it('has a text only for an answer that says that the page is old', () => {
+    expect(staleText(failure('archived'))).toBe(EXTERNAL_FAILURE_COPY.archived);
+    expect(staleText(failure('version-mismatch'))).toContain('This page now shows its current state.');
+    for (const other of [null, { kind: 'done' }, { kind: 'relogin' }, failure('forbidden'), failure('unknown')] as const) expect(staleText(other)).toBeNull();
+  });
+});
+
+describe('changedFields', () => {
+  const initial: ExternalAgentFields = { description: 'a', url: 'https://a.example.com/run', entryPaths: ['interactive'], allowSystemMessages: false, healthPath: '/ping' };
+
+  it('gives nothing for the same values, also with spaces around them', () => {
+    expect(changedFields(initial, { ...initial, url: ' https://a.example.com/run ' })).toEqual({});
+  });
+
+  it('gives only the changed fields, and an empty value for a cleared one', () => {
+    expect(changedFields(initial, { ...initial, healthPath: '', entryPaths: [] })).toEqual({ healthPath: '', entryPaths: [] });
+    expect(changedFields(initial, { ...initial, allowSystemMessages: true, description: 'b' })).toEqual({ allowSystemMessages: true, description: 'b' });
+  });
+});
+
+describe('submitOnce', () => {
+  const run = (work: () => Promise<void>): void => void work();
+
+  it('makes one call for two submits, and unlocks after a refusal', async () => {
+    const lock = { current: false };
+    const call = vi.fn((): Promise<ExternalFormResult> => Promise.resolve({ kind: 'invalid', field: 'url' }));
+    const settle = vi.fn(() => false);
+    submitOnce(lock, call, { run, settle });
+    submitOnce(lock, call, { run, settle });
+    await vi.waitFor(() => {
+      expect(settle).toHaveBeenCalledTimes(1);
+    });
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(lock.current).toBe(false);
+  });
+
+  it('keeps the lock when settle says so, and gives a lost answer as `unknown`', async () => {
+    const lock = { current: false };
+    const settle = vi.fn(() => true);
+    submitOnce<ExternalFormResult>(lock, () => Promise.reject(new Error('network')), { run, settle });
+    await vi.waitFor(() => {
+      expect(settle).toHaveBeenCalledWith(LOST);
+    });
+    expect(lock.current).toBe(true);
+  });
+});
+
+describe('outcomeAfterChange', () => {
+  it('clears the error of the field that changes', () => {
+    expect(outcomeAfterChange({ kind: 'invalid', field: 'url' }, { url: 'https://b.example.com' })).toBeNull();
+    expect(outcomeAfterChange(failure('name-taken'), { label: 'b' })).toBeNull();
+  });
+
+  it.each<[ExternalFormResult]>([[{ kind: 'invalid', field: 'url' }], [{ kind: 'invalid', field: null }], [failure('name-taken')], [failure('version-mismatch')]])(
+    'keeps %j when another field changes',
+    (outcome) => {
+      expect(outcomeAfterChange(outcome, { description: 'b' })).toBe(outcome);
+    },
+  );
+});
+
+describe('externalFocusTarget', () => {
+  it.each<[ExternalFormResult | null, string | null]>([
+    [null, null],
+    [{ kind: 'saved', path: '/x' }, null],
+    [{ kind: 'invalid', field: 'url' }, EXTERNAL_FIELD_IDS.url],
+    [{ kind: 'invalid', field: null }, EXTERNAL_MESSAGE_ID],
+    [failure('name-taken'), EXTERNAL_FIELD_IDS.label],
+    [failure('forbidden'), EXTERNAL_MESSAGE_ID],
+  ])('%j -> %s', (result, expected) => {
+    expect(externalFocusTarget(result)).toBe(expected);
+  });
+});

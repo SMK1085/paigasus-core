@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The events of the answer (spec 8.3 and 8.4). The filter does not check the order of the events,
-//! and an event type that it does not know passes.
+//! and an event type that it does not know passes. After the end of the run, no event passes.
 
 use bytes::Bytes;
 use serde_json::value::RawValue;
@@ -35,6 +35,8 @@ pub enum DroppedEvent {
     Raw,
     /// A `CUSTOM` event with a name of the platform.
     ReservedCustom,
+    /// An event after the `RUN_FINISHED` or `RUN_ERROR` event of the run. The filter does not read it.
+    AfterEnd,
 }
 
 /// Why the stream must end. The filter gives no frame after it.
@@ -65,6 +67,15 @@ pub enum FilterItem {
     Failed(StreamFailure),
 }
 
+/// How the agent ended the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RunEnd {
+    /// `RUN_FINISHED`, also with an interrupt.
+    Finished,
+    /// `RUN_ERROR`.
+    Error,
+}
+
 /// Reads the answer of the agent and gives the frames for the client.
 pub struct EventFilter {
     splitter: SseSplitter,
@@ -72,6 +83,7 @@ pub struct EventFilter {
     /// The `threadId` of the client as JSON text.
     thread_id: Box<RawValue>,
     failed: bool,
+    ended: Option<RunEnd>,
 }
 
 impl EventFilter {
@@ -83,7 +95,15 @@ impl EventFilter {
             bound: bound.to_string(),
             thread_id: json_text(thread_id),
             failed: false,
+            ended: None,
         }
+    }
+
+    /// The end of the run, after a frame with `RUN_FINISHED` or `RUN_ERROR`. One answer holds one run, so no event of the
+    /// agent passes after it. A [`FilterItem::Failed`] after it does not change the result of the run.
+    #[must_use]
+    pub fn run_end(&self) -> Option<RunEnd> {
+        self.ended
     }
 
     /// Reads the next bytes of the answer. The bytes can end at each place.
@@ -112,6 +132,10 @@ impl EventFilter {
                     out.push(FilterItem::Comment(Bytes::from_static(COMMENT)));
                     continue;
                 }
+                SseItem::Record(_) if self.ended.is_some() => {
+                    out.push(FilterItem::Dropped(DroppedEvent::AfterEnd));
+                    continue;
+                }
                 SseItem::Oversized => Some(StreamFailure::EventTooLarge),
                 SseItem::Record(record) => self.event(&record.data, &mut out).err(),
             };
@@ -124,7 +148,7 @@ impl EventFilter {
         out
     }
 
-    fn event(&self, data: &[u8], out: &mut Vec<FilterItem>) -> Result<(), StreamFailure> {
+    fn event(&mut self, data: &[u8], out: &mut Vec<FilterItem>) -> Result<(), StreamFailure> {
         let data = std::str::from_utf8(data).map_err(|_| StreamFailure::MalformedEvent)?;
         let Members(members) = serde_json::from_str(data).map_err(|_| StreamFailure::MalformedEvent)?;
         if depth(data) > MAX_DEPTH {
@@ -142,6 +166,7 @@ impl EventFilter {
             }
             "RUN_ERROR" | "SUBAGENT_ERROR" => {
                 out.push(FilterItem::Frame(data_frame(&error_event(&kind, &members)?)));
+                self.ended = (kind == "RUN_ERROR").then_some(RunEnd::Error);
                 return Ok(());
             }
             "RUN_FINISHED" => {
@@ -168,6 +193,7 @@ impl EventFilter {
             }
         }
         out.push(FilterItem::Frame(if changed { data_frame(&object(&event)) } else { data_frame(data) }));
+        self.ended = (kind == "RUN_FINISHED").then_some(RunEnd::Finished);
         Ok(())
     }
 }
@@ -553,6 +579,23 @@ mod tests {
         assert!(first[1] == FilterItem::Failed(StreamFailure::EventTooLarge));
         assert!(filter.push(b"data: {\"type\":\"C\"}\n\n").is_empty());
         assert!(filter.finish().is_empty());
+    }
+
+    #[test]
+    fn no_event_passes_after_the_end_of_the_run() {
+        for (event, end) in [("{\"type\":\"RUN_FINISHED\",\ndata: \"runId\":\"r\"}", RunEnd::Finished), (r#"{"type":"RUN_ERROR"}"#, RunEnd::Error)] {
+            let mut filter = EventFilter::new(4096, &bound(), THREAD);
+            assert!(filter.push(b"data: {\"type\":\"X\",\"v\":\"RUN_FINISHED\"}\n\n").len() == 1 && filter.run_end().is_none());
+            assert!(matches!(filter.push(format!("data: {event}\n\n").as_bytes())[..], [FilterItem::Frame(_)]));
+            assert_eq!(filter.run_end(), Some(end));
+            // The filter does not read a late event, so a late event cannot fail the run.
+            let late = filter.push(b"data: {\"type\":\"RUN_STARTED\"}\n\ndata: nope\n\n: ping\n\n");
+            let dropped = || FilterItem::Dropped(DroppedEvent::AfterEnd);
+            assert!(late == [dropped(), dropped(), FilterItem::Comment(Bytes::from_static(COMMENT))]);
+        }
+        let mut filter = EventFilter::new(4096, &bound(), THREAD);
+        filter.push(b"data: {\"type\":\"RUN_FINISHED\",\"outcome\":{\"interrupts\":[{\"reason\":\"paigasus:x\"}]}}\n\n");
+        assert!(filter.run_end().is_none(), "an event that does not pass ends no run");
     }
 
     #[test]

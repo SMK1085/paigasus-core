@@ -12,7 +12,20 @@ vi.mock('@paigasus/app-shell', async (importOriginal) => {
   return { ...actual, navStateOf };
 });
 
-const { AGENTS_BASE_PATH, agentsPath, approvalsPath, buildConsoleEntries, buildNavEntries, eventPath, inboxesPath, inboxPath, orgPath } = await import('../../lib/nav');
+const {
+  AGENTS_BASE_PATH,
+  agentsPath,
+  approvalsPath,
+  buildConsoleEntries,
+  buildNavEntries,
+  editExternalAgentPath,
+  eventPath,
+  externalAgentPath,
+  inboxesPath,
+  inboxPath,
+  newExternalAgentPath,
+  orgPath,
+} = await import('../../lib/nav');
 
 const { APPROVALS_CAPABILITY, OPERATIONS_CAPABILITY, REGISTRY_CAPABILITY } = await import('../../lib/capabilities');
 
@@ -105,5 +118,13 @@ describe('the paths of the operator pages', () => {
     expect(agentsPath('o')).toBe('/agents/orgs/o/agents');
     expect(inboxesPath('o')).toBe('/agents/orgs/o/inboxes');
     expect(approvalsPath('o')).toBe('/agents/orgs/o/approvals');
+  });
+});
+
+describe('the paths of an external agent (SMA-1041)', () => {
+  it('are below the Agents page, so its menu entry stays active', () => {
+    expect(newExternalAgentPath('o')).toBe('/agents/orgs/o/agents/external/new');
+    expect(externalAgentPath('o', 'a')).toBe('/agents/orgs/o/agents/external/a');
+    expect(editExternalAgentPath('o', 'a')).toBe('/agents/orgs/o/agents/external/a/edit');
   });
 });

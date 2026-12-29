@@ -8,12 +8,21 @@
 import 'server-only';
 import { ConnectError } from '@connectrpc/connect';
 import { logger, requestCorrelationId } from '@paigasus/console-core';
-import { createAgentServiceClient, createAgentsClient, createOperatorServiceClient, type AgentServiceClient, type ApprovalClient, type OperatorServiceClient } from '@paigasus/sdk/agents';
+import {
+  createAgentServiceClient,
+  createAgentsClient,
+  createExternalAgentServiceClient,
+  createOperatorServiceClient,
+  type AgentServiceClient,
+  type ApprovalClient,
+  type ExternalAgentServiceClient,
+  type OperatorServiceClient,
+} from '@paigasus/sdk/agents';
 import { mapError, type PaigasusError } from '@paigasus/sdk/errors';
 import { getRuntimeConfig } from './config';
 import { currentSession, optionalSession } from './console';
 
-/** The RPCs of AgentService, OperatorService and ApprovalService that this app calls. The name goes into the log line. */
+/** The RPCs of AgentService, OperatorService, ApprovalService and ExternalAgentService that this app calls. The name goes into the log line. */
 export type AgentsMethod =
   | 'ListAgents'
   | 'GetAgent'
@@ -36,7 +45,13 @@ export type AgentsMethod =
   | 'ListTimers'
   | 'PauseTimer'
   | 'ResumeTimer'
-  | 'CancelTimer';
+  | 'CancelTimer'
+  | 'RegisterExternalAgent'
+  | 'GetExternalAgent'
+  | 'ListExternalAgents'
+  | 'UpdateExternalAgent'
+  | 'SetExternalAgentEnabled'
+  | 'ArchiveExternalAgent';
 
 export type AgentsResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: PaigasusError };
 
@@ -67,8 +82,21 @@ export async function approvalClient(): Promise<ApprovalClient> {
   return createAgentsClient(agentsTransport(), { bearer: session.accessToken });
 }
 
+/** The client of ExternalAgentService, with the access token of this request. FOR A PAGE RENDER ONLY, for the reason of agentClient. */
+export async function externalAgentClient(): Promise<ExternalAgentServiceClient> {
+  const session = await currentSession();
+  return createExternalAgentServiceClient(agentsTransport(), { bearer: session.accessToken });
+}
+
 export type AgentsClientsForAction =
-  { readonly kind: 'ready'; readonly agent: AgentServiceClient; readonly operator: OperatorServiceClient; readonly approval: ApprovalClient } | { readonly kind: 'relogin' };
+  | {
+      readonly kind: 'ready';
+      readonly agent: AgentServiceClient;
+      readonly operator: OperatorServiceClient;
+      readonly approval: ApprovalClient;
+      readonly external: ExternalAgentServiceClient;
+    }
+  | { readonly kind: 'relogin' };
 
 /**
  * The clients for a Server Action. It NEVER redirects: the redirect of an action has no base path and
@@ -80,7 +108,13 @@ export async function agentClientsForAction(): Promise<AgentsClientsForAction> {
   if (session === null) return { kind: 'relogin' };
   const options = agentsTransport();
   const auth = { bearer: session.accessToken };
-  return { kind: 'ready', agent: createAgentServiceClient(options, auth), operator: createOperatorServiceClient(options, auth), approval: createAgentsClient(options, auth) };
+  return {
+    kind: 'ready',
+    agent: createAgentServiceClient(options, auth),
+    operator: createOperatorServiceClient(options, auth),
+    approval: createAgentsClient(options, auth),
+    external: createExternalAgentServiceClient(options, auth),
+  };
 }
 
 /**

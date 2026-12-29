@@ -160,7 +160,7 @@ test('two clicks on Create agent before the next render send one CreateAgent', a
   await held.arrived;
   held.release();
 
-  await expect(page.locator('#create-agent-message')).toContainText('An active agent of this organization has this name.');
+  await expect(page.locator('#create-agent-message')).toContainText('An active agent of this organization, hosted or external, has this name.');
   // The button is enabled again only when no action of the form runs any more, so no second call can follow.
   await expect(createButton(page)).toBeEnabled();
   expect(creates(harness)).toHaveLength(1);
@@ -187,10 +187,10 @@ test('after an error the focus goes to the wrong field or to the message, and th
 
   await page.getByLabel('Name').fill('Taken');
   await createButton(page).click();
-  await expect(page.locator('#create-agent-message')).toContainText('An active agent of this organization has this name.');
+  await expect(page.locator('#create-agent-message')).toContainText('An active agent of this organization, hosted or external, has this name.');
   await expect(page.getByLabel('Name')).toBeFocused();
   await expect(page.getByLabel('Name')).toHaveAttribute('aria-invalid', 'true');
-  await expect(page.getByLabel('Name')).toHaveAccessibleDescription('An active agent of this organization has this name.');
+  await expect(page.getByLabel('Name')).toHaveAccessibleDescription('An active agent of this organization, hosted or external, has this name.');
   await expect(page.getByLabel('Name')).toHaveValue('Taken');
   await expect(page.getByLabel('Model')).toHaveValue('claude-opus-5-5');
   await expect(page.getByLabel('Instructions')).toHaveValue('First line.\nSecond line.');

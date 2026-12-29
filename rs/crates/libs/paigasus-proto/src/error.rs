@@ -316,6 +316,14 @@ mod tests {
         // Gateway vendor key test
         "model-credential-test-not-found",
         "model-credential-test-caller-unsupported",
+        // Gateway agent route (SMA-1040)
+        "agent-not-found",
+        "agent-registry-unavailable",
+        "agent-input-refused",
+        "agent-credential-refused",
+        "agent-unavailable",
+        "agent-stream-limit",
+        "agent-event-refused",
         // Shared
         "internal",
         "invalid-request-body",
@@ -369,7 +377,7 @@ mod tests {
         let unexpected: Vec<_> = actual.difference(&expected).collect();
         assert!(missing.is_empty(), "declared in the test but not in the registry: {missing:?}");
         assert!(unexpected.is_empty(), "in the registry but not declared in the test: {unexpected:?}");
-        assert_eq!(actual.len(), 179, "the registry should hold 179 reasons");
+        assert_eq!(actual.len(), 186, "the registry should hold 186 reasons");
     }
 
     #[test]

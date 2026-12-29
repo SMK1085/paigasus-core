@@ -24,6 +24,10 @@ own. `ConsolePage` owns the page padding and the space around the trail, so the
 trail is equally compact in each console. `crumbs` is the trail. `className`
 replaces the default `gap-8` between the sections.
 
+Each breadcrumb label has `unicode-bidi: isolate` and no `dir` attribute. A name
+in a label cannot reorder the text around it, and it does not set the direction
+of the label (SMA-1109).
+
 Two more props are optional (SMA-1094). `header` is the head of the page, for
 example a `PageHeader` from `@paigasus/ui`. `tabs` holds the tabs of the page,
 for example a `TabNav`. The order is: trail, header, tabs, content.
@@ -205,7 +209,8 @@ applies rule 2a:
    cosmetic only, and `can()` fails open when grants are not available.
 5. The state is `degraded`: a disabled entry with a visible reason.
 6. The state is `available`: a `ZoneLink`. Only the longest matching entry gets
-   `aria-current="page"`.
+   the active style. It gets `aria-current="page"` only when its path is the
+   pathname. On a child page it keeps the style and has no `aria-current`.
 
 The degraded entry has no `href` and no `<a>`. It is `role="link"`,
 `aria-disabled="true"` and focusable. Its reason text is visible and is also its
