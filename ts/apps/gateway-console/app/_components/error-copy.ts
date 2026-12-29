@@ -63,6 +63,7 @@ export const FORM_REASON_COPY: Partial<Record<ErrorReason, string>> = {
   [ErrorReason.MODEL_GRANT_LIMIT_EXCEEDED]: 'This organization already has the maximum number of grants.',
   [ErrorReason.MODEL_CREDENTIAL_SCOPE_MISMATCH]: 'This key belongs to another level. Select a key of this level.',
   [ErrorReason.MODEL_FIELD_INVALID]: 'This value is not valid.',
+  [ErrorReason.MODEL_CREDENTIAL_CHANGED]: 'This key changed at the same time. Load the page again.',
 };
 
 /** The one sentence a form shows for an error. */

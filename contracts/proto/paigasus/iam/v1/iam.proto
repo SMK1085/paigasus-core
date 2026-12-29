@@ -421,10 +421,10 @@ message RevokeRoleRequest {
 }
 message RevokeRoleResponse {}
 message ListRoleGrantsRequest {
-  // Optional when scope_prn is set. A request must set principal_prn or
-  // scope_prn, or both (SMA-676 D3).
+  // Optional when scope_prn or agent_org_prn is set. A request must set
+  // principal_prn, scope_prn or agent_org_prn (SMA-676 D3, SMA-1073).
   string principal_prn = 1;
-  // Honoured when scope_prn, role_key or principal_kind is set. A request
+  // Honoured when any filter other than principal_prn is set. A request
   // with only principal_prn returns every grant and ignores both (D6).
   uint32 limit = 2;
   uint64 offset = 3;
@@ -433,6 +433,10 @@ message ListRoleGrantsRequest {
   string role_key = 5;
   // UNSPECIFIED = any kind (D7).
   PrincipalKind principal_kind = 6;
+  // The PRN of an organization: every grant at an agent of it, also at an agent
+  // that does not exist. No grant at the organization itself. The caller needs
+  // ListRoleGrants at the organization. Not together with scope_prn (SMA-1073).
+  string agent_org_prn = 7;
 }
 message ListRoleGrantsResponse {
   repeated RoleGrant grants = 1;

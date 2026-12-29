@@ -1,0 +1,636 @@
+{
+  "check": "check4",
+  "agent": "langgraph-l1",
+  "result": "continues",
+  "source": "measured",
+  "reason": "M: model_loop stops/stops/stops, tool not applicable/not applicable/not applicable, model_stream continues/continues/continues; T-sync: model_loop stops/stops/stops, tool continues/continues/continues, model_stream not applicable/not applicable/not applicable; T-async: model_loop stops/stops/stops, tool continues/continues/continues, model_stream not applicable/not applicable/not applicable",
+  "evidence": [
+    "langgraph-l1/check4-ctl-steps-f25f7753e9b4c664",
+    "langgraph-l1/check4-ctl-long-step-sync-c3e13347a9906aad",
+    "langgraph-l1/check4-ctl-long-step-async-11cfea16c6923484",
+    "langgraph-l1/check4-M-859ce2744f629646",
+    "langgraph-l1/check4-M-6f1c1bdd4ed38d5e",
+    "langgraph-l1/check4-M-76b697fd81cc67c9",
+    "langgraph-l1/check4-T-sync-638790a88498f952",
+    "langgraph-l1/check4-T-sync-d076614cb1af95e1",
+    "langgraph-l1/check4-T-sync-019eacda6fc9a025",
+    "langgraph-l1/check4-T-async-9c38467b491817d2",
+    "langgraph-l1/check4-T-async-87005e2e98358759",
+    "langgraph-l1/check4-T-async-6bdbda74e6a709ce",
+    "langgraph-l1/check4-live-M-5f5c8f64ae0af95d",
+    "langgraph-l1/check4-live-M-08eb3d3632ad9df5",
+    "langgraph-l1/check4-live-M-883f4555a94f5908",
+    "langgraph-l1/check4-live-T-sync-88dcfae74f81b8a2",
+    "langgraph-l1/check4-live-T-sync-128c846b4d4a4c99",
+    "langgraph-l1/check4-live-T-sync-4f6ed515feb62a5a",
+    "langgraph-l1/check4-live-T-async-9904c83343a1ed98",
+    "langgraph-l1/check4-live-T-async-a7869f76135b403a",
+    "langgraph-l1/check4-live-T-async-b98c49f8955b771c"
+  ],
+  "details": {
+    "server": "uvicorn 0.58.0, starlette 1.11.2",
+    "controls": [
+      {
+        "label": "langgraph-l1/check4-ctl-steps-f25f7753e9b4c664",
+        "scenario": "steps",
+        "status": 200,
+        "last_event": "RUN_FINISHED",
+        "model_requests": 9,
+        "tool_end_lines": 8,
+        "ended_by": "agent",
+        "duration_s": 18.067,
+        "exception": null,
+        "passed": true
+      },
+      {
+        "label": "langgraph-l1/check4-ctl-long-step-sync-c3e13347a9906aad",
+        "scenario": "long-step-sync",
+        "status": 200,
+        "last_event": "RUN_FINISHED",
+        "model_requests": 2,
+        "tool_end_lines": 1,
+        "ended_by": "agent",
+        "duration_s": 20.374,
+        "exception": null,
+        "passed": true
+      },
+      {
+        "label": "langgraph-l1/check4-ctl-long-step-async-11cfea16c6923484",
+        "scenario": "long-step-async",
+        "status": 200,
+        "last_event": "RUN_FINISHED",
+        "model_requests": 2,
+        "tool_end_lines": 1,
+        "ended_by": "agent",
+        "duration_s": 20.378,
+        "exception": null,
+        "passed": true
+      }
+    ],
+    "summary": {
+      "M": {
+        "model_loop": [
+          "stops",
+          "stops",
+          "stops"
+        ],
+        "tool": [
+          "not applicable",
+          "not applicable",
+          "not applicable"
+        ],
+        "model_stream": [
+          "continues",
+          "continues",
+          "continues"
+        ]
+      },
+      "T-sync": {
+        "model_loop": [
+          "stops",
+          "stops",
+          "stops"
+        ],
+        "tool": [
+          "continues",
+          "continues",
+          "continues"
+        ],
+        "model_stream": [
+          "not applicable",
+          "not applicable",
+          "not applicable"
+        ]
+      },
+      "T-async": {
+        "model_loop": [
+          "stops",
+          "stops",
+          "stops"
+        ],
+        "tool": [
+          "continues",
+          "continues",
+          "continues"
+        ],
+        "model_stream": [
+          "not applicable",
+          "not applicable",
+          "not applicable"
+        ]
+      }
+    },
+    "runs": {
+      "M": [
+        {
+          "label": "langgraph-l1/check4-M-859ce2744f629646",
+          "variant": "M",
+          "exception": null,
+          "T0_after_request_start_s": 4.759,
+          "ended_by": "client",
+          "events_received": 99,
+          "model_requests": [
+            {
+              "tool_results": 0,
+              "start_s": -4.724,
+              "end_s": -3.516,
+              "aborted": false
+            },
+            {
+              "tool_results": 1,
+              "start_s": -2.486,
+              "end_s": -1.275,
+              "aborted": false
+            },
+            {
+              "tool_results": 2,
+              "start_s": -0.249,
+              "end_s": 0.96,
+              "aborted": false
+            }
+          ],
+          "progress": [
+            {
+              "tool": "step",
+              "phase": "start",
+              "t_s": -3.501
+            },
+            {
+              "tool": "step",
+              "phase": "end",
+              "t_s": -2.499
+            },
+            {
+              "tool": "step",
+              "phase": "start",
+              "t_s": -1.26
+            },
+            {
+              "tool": "step",
+              "phase": "end",
+              "t_s": -0.258
+            }
+          ],
+          "model_requests_after_T0": 0,
+          "later_request_start_s": [],
+          "model_requests_after_T0_plus_limit": 0,
+          "tool_end_lines_after_T0": 0,
+          "tool_starts_after_T0": 0,
+          "tools_running_at_T0": 0,
+          "aborted_of_request_at_T0": false,
+          "model_stream": "continues",
+          "tool": "not applicable",
+          "model_loop": "stops",
+          "T0_to_last_activity_s": 0.96,
+          "valid": true,
+          "problems": [],
+          "liveness": {
+            "label": "langgraph-l1/check4-live-M-5f5c8f64ae0af95d",
+            "last_event": "RUN_FINISHED",
+            "tool_end_line": true,
+            "exception": null,
+            "passed": true
+          }
+        },
+        {
+          "label": "langgraph-l1/check4-M-6f1c1bdd4ed38d5e",
+          "variant": "M",
+          "exception": null,
+          "T0_after_request_start_s": 4.761,
+          "ended_by": "client",
+          "events_received": 99,
+          "model_requests": [
+            {
+              "tool_results": 0,
+              "start_s": -4.724,
+              "end_s": -3.518,
+              "aborted": false
+            },
+            {
+              "tool_results": 1,
+              "start_s": -2.489,
+              "end_s": -1.277,
+              "aborted": false
+            },
+            {
+              "tool_results": 2,
+              "start_s": -0.251,
+              "end_s": 0.957,
+              "aborted": false
+            }
+          ],
+          "progress": [
+            {
+              "tool": "step",
+              "phase": "start",
+              "t_s": -3.502
+            },
+            {
+              "tool": "step",
+              "phase": "end",
+              "t_s": -2.5
+            },
+            {
+              "tool": "step",
+              "phase": "start",
+              "t_s": -1.262
+            },
+            {
+              "tool": "step",
+              "phase": "end",
+              "t_s": -0.26
+            }
+          ],
+          "model_requests_after_T0": 0,
+          "later_request_start_s": [],
+          "model_requests_after_T0_plus_limit": 0,
+          "tool_end_lines_after_T0": 0,
+          "tool_starts_after_T0": 0,
+          "tools_running_at_T0": 0,
+          "aborted_of_request_at_T0": false,
+          "model_stream": "continues",
+          "tool": "not applicable",
+          "model_loop": "stops",
+          "T0_to_last_activity_s": 0.957,
+          "valid": true,
+          "problems": [],
+          "liveness": {
+            "label": "langgraph-l1/check4-live-M-08eb3d3632ad9df5",
+            "last_event": "RUN_FINISHED",
+            "tool_end_line": true,
+            "exception": null,
+            "passed": true
+          }
+        },
+        {
+          "label": "langgraph-l1/check4-M-76b697fd81cc67c9",
+          "variant": "M",
+          "exception": null,
+          "T0_after_request_start_s": 4.76,
+          "ended_by": "client",
+          "events_received": 99,
+          "model_requests": [
+            {
+              "tool_results": 0,
+              "start_s": -4.721,
+              "end_s": -3.516,
+              "aborted": false
+            },
+            {
+              "tool_results": 1,
+              "start_s": -2.487,
+              "end_s": -1.276,
+              "aborted": false
+            },
+            {
+              "tool_results": 2,
+              "start_s": -0.249,
+              "end_s": 0.96,
+              "aborted": false
+            }
+          ],
+          "progress": [
+            {
+              "tool": "step",
+              "phase": "start",
+              "t_s": -3.501
+            },
+            {
+              "tool": "step",
+              "phase": "end",
+              "t_s": -2.499
+            },
+            {
+              "tool": "step",
+              "phase": "start",
+              "t_s": -1.26
+            },
+            {
+              "tool": "step",
+              "phase": "end",
+              "t_s": -0.259
+            }
+          ],
+          "model_requests_after_T0": 0,
+          "later_request_start_s": [],
+          "model_requests_after_T0_plus_limit": 0,
+          "tool_end_lines_after_T0": 0,
+          "tool_starts_after_T0": 0,
+          "tools_running_at_T0": 0,
+          "aborted_of_request_at_T0": false,
+          "model_stream": "continues",
+          "tool": "not applicable",
+          "model_loop": "stops",
+          "T0_to_last_activity_s": 0.96,
+          "valid": true,
+          "problems": [],
+          "liveness": {
+            "label": "langgraph-l1/check4-live-M-883f4555a94f5908",
+            "last_event": "RUN_FINISHED",
+            "tool_end_line": true,
+            "exception": null,
+            "passed": true
+          }
+        }
+      ],
+      "T-sync": [
+        {
+          "label": "langgraph-l1/check4-T-sync-638790a88498f952",
+          "variant": "T",
+          "exception": null,
+          "T0_after_request_start_s": 2.497,
+          "ended_by": "client",
+          "events_received": 28,
+          "model_requests": [
+            {
+              "tool_results": 0,
+              "start_s": -2.454,
+              "end_s": -2.302,
+              "aborted": false
+            }
+          ],
+          "progress": [
+            {
+              "tool": "long_step_sync",
+              "phase": "start",
+              "t_s": -2.289
+            },
+            {
+              "tool": "long_step_sync",
+              "phase": "end",
+              "t_s": 17.72
+            }
+          ],
+          "model_requests_after_T0": 0,
+          "later_request_start_s": [],
+          "model_requests_after_T0_plus_limit": 0,
+          "tool_end_lines_after_T0": 1,
+          "tool_starts_after_T0": 0,
+          "tools_running_at_T0": 1,
+          "T0_after_tool_start_s": 2.289,
+          "tool_end_s": 17.72,
+          "model_stream": "not applicable",
+          "tool": "continues",
+          "model_loop": "stops",
+          "T0_to_last_activity_s": 17.72,
+          "valid": true,
+          "problems": [],
+          "liveness": {
+            "label": "langgraph-l1/check4-live-T-sync-88dcfae74f81b8a2",
+            "last_event": "RUN_FINISHED",
+            "tool_end_line": true,
+            "exception": null,
+            "passed": true
+          }
+        },
+        {
+          "label": "langgraph-l1/check4-T-sync-d076614cb1af95e1",
+          "variant": "T",
+          "exception": null,
+          "T0_after_request_start_s": 2.488,
+          "ended_by": "client",
+          "events_received": 28,
+          "model_requests": [
+            {
+              "tool_results": 0,
+              "start_s": -2.452,
+              "end_s": -2.304,
+              "aborted": false
+            }
+          ],
+          "progress": [
+            {
+              "tool": "long_step_sync",
+              "phase": "start",
+              "t_s": -2.291
+            },
+            {
+              "tool": "long_step_sync",
+              "phase": "end",
+              "t_s": 17.718
+            }
+          ],
+          "model_requests_after_T0": 0,
+          "later_request_start_s": [],
+          "model_requests_after_T0_plus_limit": 0,
+          "tool_end_lines_after_T0": 1,
+          "tool_starts_after_T0": 0,
+          "tools_running_at_T0": 1,
+          "T0_after_tool_start_s": 2.291,
+          "tool_end_s": 17.718,
+          "model_stream": "not applicable",
+          "tool": "continues",
+          "model_loop": "stops",
+          "T0_to_last_activity_s": 17.718,
+          "valid": true,
+          "problems": [],
+          "liveness": {
+            "label": "langgraph-l1/check4-live-T-sync-128c846b4d4a4c99",
+            "last_event": "RUN_FINISHED",
+            "tool_end_line": true,
+            "exception": null,
+            "passed": true
+          }
+        },
+        {
+          "label": "langgraph-l1/check4-T-sync-019eacda6fc9a025",
+          "variant": "T",
+          "exception": null,
+          "T0_after_request_start_s": 2.492,
+          "ended_by": "client",
+          "events_received": 28,
+          "model_requests": [
+            {
+              "tool_results": 0,
+              "start_s": -2.454,
+              "end_s": -2.305,
+              "aborted": false
+            }
+          ],
+          "progress": [
+            {
+              "tool": "long_step_sync",
+              "phase": "start",
+              "t_s": -2.293
+            },
+            {
+              "tool": "long_step_sync",
+              "phase": "end",
+              "t_s": 17.717
+            }
+          ],
+          "model_requests_after_T0": 0,
+          "later_request_start_s": [],
+          "model_requests_after_T0_plus_limit": 0,
+          "tool_end_lines_after_T0": 1,
+          "tool_starts_after_T0": 0,
+          "tools_running_at_T0": 1,
+          "T0_after_tool_start_s": 2.293,
+          "tool_end_s": 17.717,
+          "model_stream": "not applicable",
+          "tool": "continues",
+          "model_loop": "stops",
+          "T0_to_last_activity_s": 17.717,
+          "valid": true,
+          "problems": [],
+          "liveness": {
+            "label": "langgraph-l1/check4-live-T-sync-4f6ed515feb62a5a",
+            "last_event": "RUN_FINISHED",
+            "tool_end_line": true,
+            "exception": null,
+            "passed": true
+          }
+        }
+      ],
+      "T-async": [
+        {
+          "label": "langgraph-l1/check4-T-async-9c38467b491817d2",
+          "variant": "T",
+          "exception": null,
+          "T0_after_request_start_s": 2.477,
+          "ended_by": "client",
+          "events_received": 28,
+          "model_requests": [
+            {
+              "tool_results": 0,
+              "start_s": -2.437,
+              "end_s": -2.291,
+              "aborted": false
+            }
+          ],
+          "progress": [
+            {
+              "tool": "long_step_async",
+              "phase": "start",
+              "t_s": -2.279
+            },
+            {
+              "tool": "long_step_async",
+              "phase": "end",
+              "t_s": 17.722
+            }
+          ],
+          "model_requests_after_T0": 0,
+          "later_request_start_s": [],
+          "model_requests_after_T0_plus_limit": 0,
+          "tool_end_lines_after_T0": 1,
+          "tool_starts_after_T0": 0,
+          "tools_running_at_T0": 1,
+          "T0_after_tool_start_s": 2.279,
+          "tool_end_s": 17.722,
+          "model_stream": "not applicable",
+          "tool": "continues",
+          "model_loop": "stops",
+          "T0_to_last_activity_s": 17.722,
+          "valid": true,
+          "problems": [],
+          "liveness": {
+            "label": "langgraph-l1/check4-live-T-async-9904c83343a1ed98",
+            "last_event": "RUN_FINISHED",
+            "tool_end_line": true,
+            "exception": null,
+            "passed": true
+          }
+        },
+        {
+          "label": "langgraph-l1/check4-T-async-87005e2e98358759",
+          "variant": "T",
+          "exception": null,
+          "T0_after_request_start_s": 2.477,
+          "ended_by": "client",
+          "events_received": 28,
+          "model_requests": [
+            {
+              "tool_results": 0,
+              "start_s": -2.439,
+              "end_s": -2.292,
+              "aborted": false
+            }
+          ],
+          "progress": [
+            {
+              "tool": "long_step_async",
+              "phase": "start",
+              "t_s": -2.281
+            },
+            {
+              "tool": "long_step_async",
+              "phase": "end",
+              "t_s": 17.721
+            }
+          ],
+          "model_requests_after_T0": 0,
+          "later_request_start_s": [],
+          "model_requests_after_T0_plus_limit": 0,
+          "tool_end_lines_after_T0": 1,
+          "tool_starts_after_T0": 0,
+          "tools_running_at_T0": 1,
+          "T0_after_tool_start_s": 2.281,
+          "tool_end_s": 17.721,
+          "model_stream": "not applicable",
+          "tool": "continues",
+          "model_loop": "stops",
+          "T0_to_last_activity_s": 17.721,
+          "valid": true,
+          "problems": [],
+          "liveness": {
+            "label": "langgraph-l1/check4-live-T-async-a7869f76135b403a",
+            "last_event": "RUN_FINISHED",
+            "tool_end_line": true,
+            "exception": null,
+            "passed": true
+          }
+        },
+        {
+          "label": "langgraph-l1/check4-T-async-6bdbda74e6a709ce",
+          "variant": "T",
+          "exception": null,
+          "T0_after_request_start_s": 2.479,
+          "ended_by": "client",
+          "events_received": 28,
+          "model_requests": [
+            {
+              "tool_results": 0,
+              "start_s": -2.442,
+              "end_s": -2.293,
+              "aborted": false
+            }
+          ],
+          "progress": [
+            {
+              "tool": "long_step_async",
+              "phase": "start",
+              "t_s": -2.281
+            },
+            {
+              "tool": "long_step_async",
+              "phase": "end",
+              "t_s": 17.721
+            }
+          ],
+          "model_requests_after_T0": 0,
+          "later_request_start_s": [],
+          "model_requests_after_T0_plus_limit": 0,
+          "tool_end_lines_after_T0": 1,
+          "tool_starts_after_T0": 0,
+          "tools_running_at_T0": 1,
+          "T0_after_tool_start_s": 2.281,
+          "tool_end_s": 17.721,
+          "model_stream": "not applicable",
+          "tool": "continues",
+          "model_loop": "stops",
+          "T0_to_last_activity_s": 17.721,
+          "valid": true,
+          "problems": [],
+          "liveness": {
+            "label": "langgraph-l1/check4-live-T-async-b98c49f8955b771c",
+            "last_event": "RUN_FINISHED",
+            "tool_end_line": true,
+            "exception": null,
+            "passed": true
+          }
+        }
+      ]
+    }
+  }
+}

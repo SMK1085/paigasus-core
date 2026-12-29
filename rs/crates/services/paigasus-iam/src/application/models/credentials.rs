@@ -113,7 +113,7 @@ fn aad_of(row: &CredentialRow) -> CredentialAad<'_> {
 
 /// The audit detail of a credential: never a secret, a hint or a blob. The base URL is reduced to
 /// `scheme://host[:port]`.
-fn audit_detail(row: &CredentialRow) -> serde_json::Value {
+pub(super) fn audit_detail(row: &CredentialRow) -> serde_json::Value {
     let base_url = row.base_url.as_deref().and_then(|u| url::Url::parse(u).ok()).map(|u| audit_url(&u));
     json!({
         "name": row.name,

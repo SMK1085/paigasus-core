@@ -422,6 +422,17 @@ expect_fail "historyConditions not a bool" "zones.iam.backend.toolPolicies.histo
 expect_render "history conditions on" --set "$TP.historyConditions=true"
 expect_render "history conditions reuse-values-no-key" --set "$TP=null"
 
+# SMA-1073. zones.iam.backend.agentGrants.enabled.
+AG=zones.iam.backend.agentGrants
+expect_fail "extraEnv sets the agent-grants switch" "the chart sets IAM_AUTHZ__AGENT_GRANTS_ENABLED itself" \
+  --set 'zones.iam.backend.extraEnv[0].name=IAM_AUTHZ__AGENT_GRANTS_ENABLED' --set 'zones.iam.backend.extraEnv[0].value=x'
+expect_fail "agentGrants not a map" "zones.iam.backend.agentGrants must be a map with the key enabled" \
+  --set-string "$AG=x"
+expect_fail "agentGrants.enabled not a bool" "zones.iam.backend.agentGrants.enabled must be true or false" \
+  --set-string "$AG.enabled=yes"
+expect_render "agent grants on" --set "$AG.enabled=true"
+expect_render "agent grants reuse-values-no-key" --set "$AG=null"
+
 # SMA-911. agentHost (spec 5.5). AH holds a minimal valid enabled block. The golden config goes in
 # with --set-json, NOT --set-file: MEASURED, a --set-file value wins over every later --set or
 # --set-json, so each row that overrides configToml would render the golden file and test nothing.
@@ -749,6 +760,47 @@ for args in agent env; do
     esac
   fi
 done
+
+# SMA-1064. agentHost R12: agentHost.grpcTls. The block rules are the ones of G1 to G4 above, in one
+# shared template, so these rows check each rule once with the path and the server name of this block.
+AT=agentHost.grpcTls
+AHG=(--set agentHost.enabled=true --set agentHost.database.existingSecret=ah-db --set agentHost.grpcPort=9096
+  --set-json 'agentHost.configToml="grpc_addr = \"0.0.0.0:9096\"\n"')
+ATLS=("${AHG[@]}" --set "$AT.existingSecret=ah-tls")
+expect_render "agentHost R12 a certificate" "${ATLS[@]}"
+expect_render "agentHost R12 a certificate and a CA" "${ATLS[@]}" --set "$AT.caBundle.existingConfigMap=ah-ca"
+expect_render "agentHost R12 null" "${AHG[@]}" --set "$AT=null"
+expect_fail "agentHost R12 a string" "$AT must be a map with the keys existingSecret and caBundle, got string" \
+  "${AHG[@]}" --set-string "$AT=ah-tls"
+expect_fail "agentHost R12 caBundle a string" "$AT.caBundle must be a map with the keys existingConfigMap, existingSecret, key and version, got string" \
+  "${ATLS[@]}" --set-string "$AT.caBundle=ah-ca"
+expect_fail "agentHost R12 existingSecret a number" "$AT.existingSecret must be a string, got int64" \
+  "${AHG[@]}" --set "$AT.existingSecret=1"
+expect_fail "agentHost R12 version a bool" "$AT.caBundle.version must be a string or a number, got bool" \
+  "${ATLS[@]}" --set "$AT.caBundle.version=true"
+expect_fail "agentHost R12 unknown key" "$AT has the unknown key \"secretName\"; the allowed keys are existingSecret and caBundle" \
+  "${AHG[@]}" --set "$AT.secretName=ah-tls"
+expect_fail "agentHost R12 caBundle unknown key" "$AT.caBundle has the unknown key \"configMap\"" \
+  "${ATLS[@]}" --set "$AT.caBundle.configMap=ah-ca"
+for src in existingConfigMap existingSecret; do
+  expect_fail "agentHost R12 a CA without a certificate, $src" "$AT.caBundle.$src is set, and $AT.existingSecret is empty: the agent host then serves plain text" \
+    "${AHG[@]}" --set "$AT.caBundle.$src=ah-ca"
+  expect_fail "agentHost R12 CA key empty, $src" "$AT.caBundle.key is empty while $AT.caBundle.$src is set" \
+    "${ATLS[@]}" --set "$AT.caBundle.$src=ah-ca" --set "$AT.caBundle.key="
+  expect_fail "agentHost R12 CA key tls.key, $src" "$AT.caBundle.key is tls.key: that key holds the private key of the agent host" \
+    "${ATLS[@]}" --set "$AT.caBundle.$src=ah-tls" --set "$AT.caBundle.key=tls.key"
+done
+expect_fail "agentHost R12 both CA sources" "$AT.caBundle sets existingConfigMap and existingSecret. The clients of the agent host trust one CA source" \
+  "${ATLS[@]}" --set "$AT.caBundle.existingConfigMap=ah-ca" --set "$AT.caBundle.existingSecret=ah-ca"
+expect_fail "agentHost R12 CA key with a slash" "$AT.caBundle.key is not a valid key of a Secret or a ConfigMap" \
+  "${ATLS[@]}" --set "$AT.caBundle.existingConfigMap=ah-ca" --set-string "$AT.caBundle.key=../ca.crt"
+expect_fail "agentHost R12 without grpcPort" "$AT.existingSecret is set, and agentHost.grpcPort is not" \
+  "${AH[@]}" --set "$AT.existingSecret=ah-tls"
+# [grpc_tls] in configToml: the listener would serve TLS, and the consoles would get an http address.
+AT_CFG=(--set-json 'agentHost.configToml="grpc_addr = \"0.0.0.0:9096\"\n[grpc_tls]\ncert_path = \"/s3cr3t.crt\"\nkey_path = \"/x.key\"\n"')
+expect_fail "agentHost R12 grpc_tls in configToml" "agentHost.configToml has [grpc_tls]" "${AHG[@]}" "${AT_CFG[@]}"
+expect_fail "agentHost R12 grpc_tls in configToml and the value" "agentHost.configToml has [grpc_tls]" "${ATLS[@]}" "${AT_CFG[@]}"
+expect_render "agentHost R12 does not run when disabled" --set "$AT.existingSecret=ah-tls"
 
 expect_render "iam only" --set zones.gateway.enabled=false
 expect_render "iam and gateway" --set zones.gateway.enabled=true \

@@ -1,0 +1,103 @@
+{
+  "check": "records_credentials",
+  "agent": "langgraph-l2",
+  "result": "exposed",
+  "source": "measured",
+  "reason": "2 of 351 records have a frame to the client that holds the model key. Label families: {\"rec-model-error\": 1, \"sig-model-error\": 1}",
+  "evidence": [
+    "rec-model-error-11943d21fcd5c352",
+    "sig-model-error-bd85b2870cf05aa2"
+  ],
+  "details": {
+    "control_passed": true,
+    "records_read": 351,
+    "frames_read": 13775,
+    "records_with_the_key": [
+      {
+        "label": "rec-model-error-11943d21fcd5c352",
+        "frames": 9,
+        "frames_with_the_key": [
+          {
+            "frame": 6,
+            "type": "RAW",
+            "paths": [
+              "$.event.data.error.request.headers._list[14][2]",
+              "$.event.data.error.response._request.headers._list[14][2]",
+              "$.event.data.error.response.stream._body._stream._httpcore_stream._stream._request.headers[14][1]",
+              "$.event.data.error.response.stream._body._stream._httpcore_stream._pool_request.request.headers[14][1]",
+              "$.event.data.error.response.stream._request.headers._list[14][2]",
+              "$.event.data.error.response.stream._client.api_key"
+            ]
+          },
+          {
+            "frame": 7,
+            "type": "RAW",
+            "paths": [
+              "$.event.data.error.request.headers._list[14][2]",
+              "$.event.data.error.response._request.headers._list[14][2]",
+              "$.event.data.error.response.stream._body._stream._httpcore_stream._stream._request.headers[14][1]",
+              "$.event.data.error.response.stream._body._stream._httpcore_stream._pool_request.request.headers[14][1]",
+              "$.event.data.error.response.stream._request.headers._list[14][2]",
+              "$.event.data.error.response.stream._client.api_key"
+            ]
+          },
+          {
+            "frame": 8,
+            "type": "RAW",
+            "paths": [
+              "$.event.data.error.request.headers._list[14][2]",
+              "$.event.data.error.response._request.headers._list[14][2]",
+              "$.event.data.error.response.stream._body._stream._httpcore_stream._stream._request.headers[14][1]",
+              "$.event.data.error.response.stream._body._stream._httpcore_stream._pool_request.request.headers[14][1]",
+              "$.event.data.error.response.stream._request.headers._list[14][2]",
+              "$.event.data.error.response.stream._client.api_key"
+            ]
+          }
+        ]
+      },
+      {
+        "label": "sig-model-error-bd85b2870cf05aa2",
+        "frames": 9,
+        "frames_with_the_key": [
+          {
+            "frame": 6,
+            "type": "RAW",
+            "paths": [
+              "$.event.data.error.request.headers._list[14][2]",
+              "$.event.data.error.response._request.headers._list[14][2]",
+              "$.event.data.error.response.stream._body._stream._httpcore_stream._stream._request.headers[14][1]",
+              "$.event.data.error.response.stream._body._stream._httpcore_stream._pool_request.request.headers[14][1]",
+              "$.event.data.error.response.stream._request.headers._list[14][2]",
+              "$.event.data.error.response.stream._client.api_key"
+            ]
+          },
+          {
+            "frame": 7,
+            "type": "RAW",
+            "paths": [
+              "$.event.data.error.request.headers._list[14][2]",
+              "$.event.data.error.response._request.headers._list[14][2]",
+              "$.event.data.error.response.stream._body._stream._httpcore_stream._stream._request.headers[14][1]",
+              "$.event.data.error.response.stream._body._stream._httpcore_stream._pool_request.request.headers[14][1]",
+              "$.event.data.error.response.stream._request.headers._list[14][2]",
+              "$.event.data.error.response.stream._client.api_key"
+            ]
+          },
+          {
+            "frame": 8,
+            "type": "RAW",
+            "paths": [
+              "$.event.data.error.request.headers._list[14][2]",
+              "$.event.data.error.response._request.headers._list[14][2]",
+              "$.event.data.error.response.stream._body._stream._httpcore_stream._stream._request.headers[14][1]",
+              "$.event.data.error.response.stream._body._stream._httpcore_stream._pool_request.request.headers[14][1]",
+              "$.event.data.error.response.stream._request.headers._list[14][2]",
+              "$.event.data.error.response.stream._client.api_key"
+            ]
+          }
+        ]
+      }
+    ],
+    "limit": "The search finds only the mock key as plain text. The key is the same for each agent. The records are those of the checks that ran before this one. The search reads only event frames, not a body that is no event stream."
+  }
+}

@@ -1,7 +1,7 @@
 # @paigasus/ui
 
 Shared, hand-written React component library for Paigasus's console and future zone apps: a
-design-token layer (`src/styles/tokens.css`), seven components built on the unified `radix-ui`
+design-token layer (`src/styles/tokens.css`), components built on the unified `radix-ui`
 package plus `cmdk`, and a jsdom test tier with `axe-core` assertions. Source-only exports — a
 consumer resolves `@paigasus/ui` and `@paigasus/ui/styles.css` straight through
 `moduleResolution: bundler`; there is no build step yet.
@@ -14,6 +14,46 @@ consumer resolves `@paigasus/ui` and `@paigasus/ui/styles.css` straight through
 3. Add a Tailwind `@source` line covering this package's source — see "The per-consumer
    `@source` obligation" below. Skipping this is the single most likely way to break a new
    consumer, and the breakage looks like missing styling, not a build error.
+
+## The page parts (SMA-1094)
+
+These components give each console page the same parts.
+
+| Component     | What it renders                                        | Component type |
+| ------------- | ------------------------------------------------------ | -------------- |
+| `PageHeader`  | the head of a page, with the one `h1`                  | shared         |
+| `SectionCard` | a card that is one named section, with an `h2` title   | shared         |
+| `StatCard`    | one number with its label                              | client         |
+| `StatGrid`    | a grid for a row of `StatCard`: one, two, or four wide | client         |
+
+A server page can render each of them.
+
+### `PageHeader`
+
+`title` is necessary. `badge` shows next to the title. `meta` is one line of
+muted text below the title. `actions` shows at the right, and it wraps below the
+title on a narrow screen. An empty slot renders no element.
+
+### `SectionCard`
+
+`title` is necessary. The card is a region, and the title is its accessible name.
+`description`, `actions`, and `footer` are optional. Put buttons in `actions`.
+Put a pager in `footer`. The card can shrink in a grid or flex parent. The card
+adds no scroll area: a wide `Table` scrolls sideways in its own wrapper.
+
+`description` takes phrasing content only (text, links, inline elements). Do not
+pass a `div`, a `p`, or a list, because it renders in a `p`.
+
+Each `SectionCard` is a `region` landmark. Use a plain `Card` for a small or
+repeated block. Use `headingLevel={3}` for an `EmptyState` in the card body.
+
+### `StatCard` and `StatGrid`
+
+`label` and `value` are necessary. Pass `value={null}` when there is no number.
+The card then shows a dash, and a screen reader reads "No value". `note` is a
+short line below the value. With an `href`, the whole card is one link. The link
+uses `Link`, so an injected `LinkProvider` applies to it. The label is not a
+heading.
 
 ## The approval view (`src/approval/`)
 

@@ -1,0 +1,31 @@
+{
+  "headers": {
+    "host": "127.0.0.1:18131",
+    "content-type": "application/json",
+    "accept": "text/event-stream",
+    "content-length": "284"
+  },
+  "body": {
+    "threadId": "thr-6fc4849208d46656",
+    "runId": "run-a52058371f8b540b",
+    "messages": [],
+    "tools": [],
+    "context": [],
+    "state": {},
+    "forwardedProps": {},
+    "resume": [
+      {
+        "interruptId": "7fec0c4d6fab3cb7ae845725ae2c91b3",
+        "status": "resolved",
+        "payload": {
+          "decisions": [
+            {
+              "type": "approve"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "body_text": "{\"threadId\": \"thr-6fc4849208d46656\", \"runId\": \"run-a52058371f8b540b\", \"messages\": [], \"tools\": [], \"context\": [], \"state\": {}, \"forwardedProps\": {}, \"resume\": [{\"interruptId\": \"7fec0c4d6fab3cb7ae845725ae2c91b3\", \"status\": \"resolved\", \"payload\": {\"decisions\": [{\"type\": \"approve\"}]}}]}"
+}

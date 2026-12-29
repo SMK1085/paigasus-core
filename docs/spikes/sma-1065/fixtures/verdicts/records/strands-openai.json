@@ -1,0 +1,153 @@
+{
+  "check": "records",
+  "agent": "strands-openai",
+  "result": "recorded",
+  "source": "measured",
+  "reason": "not-json: 422 no event, 0 model requests; no-messages: 422 no event, 0 model requests; wrong-content-type: 415 no event, 0 model requests; model-error: 200 stream RUN_STARTED..RUN_ERROR code=STRANDS_FORCE_STOP, 3 model requests",
+  "evidence": [
+    "rec-control-7fa3652a34306257",
+    "rec-not-json-a3eb272af499ed88",
+    "rec-no-messages-ad7adc7a9f9d7fb6",
+    "rec-wrong-content-type-4c31b766d1dcbeb6",
+    "rec-model-error-0e4cee8074458258"
+  ],
+  "details": {
+    "model_request_count_all_note": "Counts the model requests of the agent from the start of the request, with or without a run token. It filters by agent and time. It is valid only when no other script uses the agent.",
+    "control": {
+      "label": "rec-control-7fa3652a34306257",
+      "proxy_error": null,
+      "status": 200,
+      "content_type": "text/event-stream; charset=utf-8",
+      "body": "data: {\"type\":\"RUN_STARTED\",\"threadId\":\"thr-62503ea16decb862\",\"runId\":\"run-fdb1400221353d63\",\"protocolVersion\":\"1.0\"}\n\ndata: {\"type\":\"STATE_SNAPSHOT\",\"snapshot\":{}}\n\ndata: {\"type\":\"MESSAGES_SNAPSHOT\",\"messages\":[{\"id\":\"msg-d8b1b1760cdff458\",\"role\":\"user\",\"content\":\"[run:7fa3652a34306257][scenario:text-tool] Please do it.\"}]}\n\ndata: {\"type\":\"TEXT_MESSAGE_START\",\"messageId\":\"26da0e8e-3e59-4b15-bbe7-ba30dc6b4f6b\",\"role\":\"assistant\"}\n\ndata: {\"type\":\"TEXT_MESSAGE_CONTENT\",\"messageId\":\"26da0e8e-3e59-4b15-bbe7-ba30dc6b4f6b\",\"delta\":\"Check\"}\n\ndata: {\"type\":\"TEXT_MESSAGE_CONTENT\",\"messageId\":\"26da0e8e-3e59-4b15-bbe7-ba30dc6b4f6b\",\"delta\":\"ing.\"}\n\ndata: {\"type\":\"TEXT_MESSAGE_END\",\"messageId\":\"26da0e8e-3e59-4b15-bbe7-ba30dc6b4f6b\"}\n\ndata: {\"type\":\"MESSAGES_SNAPSHOT\",\"messages\":[{\"id\":\"msg-d8b1b1760cdff458\",\"role\":\"user\",\"content\":\"[run:7fa3652a34306257][scenario:text-tool] Please do it.\"},{\"id\":\"26da0e8e-3e59-4b15-bbe7-ba30dc6b4f6b\",\"role\":\"assistant\",\"content\":\"Checking.\"}]}\n\ndata: {\"type\":\"TOOL_CALL_START\",\"toolCallId\":\"call_a33e10f51f126acbbdfab5fb\",\"toolCallName\":\"lookup\",\"parentMessageId\":\"eac2e682-dea9-4084-afce-bca5a5f7bda2\"}\n\ndata: {\"type\":\"TOOL_CALL_ARGS\",\"toolCallId\":\"call_a33e10f51f126acbbdfab5fb\",\"delta\":\"{\\\"run\\\": \\\"7fa3652a343\"}\n\ndata: {\"type\":\"TOOL_CALL_ARGS\",\"toolCallId\":\"call_a33e10f51f126acbbdfab5fb\",\"delta\":\"06257\\\", \\\"q\\\": \\\"spike\\\"}\"}\n\ndata: {\"type\":\"TOOL_CALL_END\",\"toolCallId\":\"call_a33e10f51f126acbbdfab5fb\"}\n\ndata: {\"type\":\"MESSAGES_SNAPSHOT\",\"messages\":[{\"id\":\"msg-d8b1b1760cdff458\",\"role\":\"user\",\"content\":\"[run:7fa3652a34306257][scenario:text-tool] Please do it.\"},{\"id\":\"26da0e8e-3e59-4b15-bbe7-ba30dc6b4f6b\",\"role\":\"assistant\",\"content\":\"Checking.\"},{\"id\":\"eac2e682-dea9-4084-afce-bca5a5f7bda2\",\"role\":\"assistant\",\"content\":\"\",\"toolCalls\":[{\"id\":\"call_a33e10f51f126acbbdfab5fb\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"run\\\":\\\"7fa3652a34306257\\\",\\\"q\\\":\\\"spike\\\"}\"}}]}]}\n\ndata: {\"type\":\"RAW\",\"event\":{\"event\":{\"metadata\":{\"usage\":{\"inputTo",
+      "body_bytes": 4399,
+      "body_holds_thread_id": true,
+      "event_types": [
+        "RUN_STARTED",
+        "STATE_SNAPSHOT",
+        "MESSAGES_SNAPSHOT",
+        "TEXT_MESSAGE_START",
+        "TEXT_MESSAGE_CONTENT",
+        "TEXT_MESSAGE_CONTENT",
+        "TEXT_MESSAGE_END",
+        "MESSAGES_SNAPSHOT",
+        "TOOL_CALL_START",
+        "TOOL_CALL_ARGS",
+        "TOOL_CALL_ARGS",
+        "TOOL_CALL_END",
+        "MESSAGES_SNAPSHOT",
+        "RAW",
+        "TOOL_CALL_RESULT",
+        "MESSAGES_SNAPSHOT",
+        "TEXT_MESSAGE_START",
+        "TEXT_MESSAGE_CONTENT",
+        "TEXT_MESSAGE_CONTENT",
+        "RAW",
+        "TEXT_MESSAGE_END",
+        "MESSAGES_SNAPSHOT",
+        "STATE_SNAPSHOT",
+        "RUN_FINISHED"
+      ],
+      "run_errors": [],
+      "ended_by": "agent",
+      "model_request_count": 2,
+      "model_request_count_all": 2,
+      "seconds": 0.34,
+      "sent": {
+        "content_type": "application/json",
+        "body": "{\"threadId\": \"thr-62503ea16decb862\", \"runId\": \"run-fdb1400221353d63\", \"messages\": [{\"id\": \"msg-d8b1b1760cdff458\", \"role\": \"user\", \"content\": \"[run:7fa3652a34306257][scenario:text-tool] Please do it.\"}], \"tools\": [], \"context\": [], \"state\": {}, \"forwardedProps\": {}}"
+      }
+    },
+    "control_passed": true,
+    "malformed": {
+      "not-json": {
+        "label": "rec-not-json-a3eb272af499ed88",
+        "proxy_error": null,
+        "status": 422,
+        "content_type": "application/json",
+        "body": "{\"detail\":[{\"type\":\"json_invalid\",\"loc\":[\"body\",0],\"msg\":\"JSON decode error\",\"input\":{},\"ctx\":{\"error\":\"Expecting value\"}}]}",
+        "body_bytes": 124,
+        "body_holds_thread_id": false,
+        "event_types": [],
+        "run_errors": [],
+        "ended_by": "agent",
+        "model_request_count": 0,
+        "model_request_count_all": 0,
+        "seconds": 0.05,
+        "sent": {
+          "content_type": "application/json",
+          "body": "this is not JSON [run:a3eb272af499ed88][scenario:text-tool] thr-84bdb1c1f7e62296"
+        }
+      },
+      "no-messages": {
+        "label": "rec-no-messages-ad7adc7a9f9d7fb6",
+        "proxy_error": null,
+        "status": 422,
+        "content_type": "application/json",
+        "body": "{\"detail\":[{\"type\":\"missing\",\"loc\":[\"body\",\"messages\"],\"msg\":\"Field required\",\"input\":{\"threadId\":\"thr-dbf93c42296fb533\",\"runId\":\"run-b92752e00f707511\",\"tools\":[],\"context\":[],\"state\":{},\"forwardedProps\":{\"marker\":\"[run:ad7adc7a9f9d7fb6]\"}},\"url\":\"https://errors.pydantic.dev/2.14/v/missing\"}]}",
+        "body_bytes": 294,
+        "body_holds_thread_id": true,
+        "event_types": [],
+        "run_errors": [],
+        "ended_by": "agent",
+        "model_request_count": 0,
+        "model_request_count_all": 0,
+        "seconds": 0.05,
+        "sent": {
+          "content_type": "application/json",
+          "body": "{\"threadId\": \"thr-dbf93c42296fb533\", \"runId\": \"run-b92752e00f707511\", \"tools\": [], \"context\": [], \"state\": {}, \"forwardedProps\": {\"marker\": \"[run:ad7adc7a9f9d7fb6]\"}}"
+        }
+      },
+      "wrong-content-type": {
+        "label": "rec-wrong-content-type-4c31b766d1dcbeb6",
+        "proxy_error": null,
+        "status": 415,
+        "content_type": "application/json",
+        "body": "{\"detail\":\"Content-Type must be application/json or application/*+json\"}",
+        "body_bytes": 72,
+        "body_holds_thread_id": false,
+        "event_types": [],
+        "run_errors": [],
+        "ended_by": "agent",
+        "model_request_count": 0,
+        "model_request_count_all": 0,
+        "seconds": 0.05,
+        "sent": {
+          "content_type": "text/plain",
+          "body": "{\"threadId\": \"thr-fc387a78a1b26e52\", \"runId\": \"run-674c3626f2f6cd55\", \"messages\": [{\"id\": \"msg-327df563e9b9aa86\", \"role\": \"user\", \"content\": \"[run:4c31b766d1dcbeb6][scenario:text-tool] Please do it.\"}], \"tools\": [], \"context\": [], \"state\": {}, \"forwardedProps\": {}}"
+        }
+      }
+    },
+    "model_error": {
+      "label": "rec-model-error-0e4cee8074458258",
+      "proxy_error": null,
+      "status": 200,
+      "content_type": "text/event-stream; charset=utf-8",
+      "body": "data: {\"type\":\"RUN_STARTED\",\"threadId\":\"thr-a72d56f1b112d9ad\",\"runId\":\"run-cfb290b9403ccc67\",\"protocolVersion\":\"1.0\"}\n\ndata: {\"type\":\"STATE_SNAPSHOT\",\"snapshot\":{}}\n\ndata: {\"type\":\"MESSAGES_SNAPSHOT\",\"messages\":[{\"id\":\"msg-8a2cb19abe7d9365\",\"role\":\"user\",\"content\":\"[run:0e4cee8074458258][scenario:model-error] Please do it.\"}]}\n\ndata: {\"type\":\"RUN_ERROR\",\"message\":\"Error code: 500 - Planned error of the scenario model-error.\",\"code\":\"STRANDS_FORCE_STOP\"}\n\n",
+      "body_bytes": 459,
+      "body_holds_thread_id": true,
+      "event_types": [
+        "RUN_STARTED",
+        "STATE_SNAPSHOT",
+        "MESSAGES_SNAPSHOT",
+        "RUN_ERROR"
+      ],
+      "run_errors": [
+        {
+          "type": "RUN_ERROR",
+          "message": "Error code: 500 - Planned error of the scenario model-error.",
+          "code": "STRANDS_FORCE_STOP"
+        }
+      ],
+      "ended_by": "agent",
+      "model_request_count": 3,
+      "model_request_count_all": 3,
+      "seconds": 1.39,
+      "error": null,
+      "run_error_holds_thread_id": false,
+      "run_error_holds_model_url": false,
+      "frames_that_hold_thread_id": [
+        "RUN_STARTED"
+      ]
+    }
+  }
+}

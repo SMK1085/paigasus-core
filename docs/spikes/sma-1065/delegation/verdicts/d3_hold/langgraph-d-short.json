@@ -1,0 +1,173 @@
+{
+  "check": "d3_hold",
+  "agent": "langgraph-d-short",
+  "result": "pass",
+  "source": "measured",
+  "reason": "control with a client timeout of 10 s: held calls that passed = 0; runs with a repeated call: 0",
+  "evidence": [],
+  "details": {
+    "longest_pass_s": {
+      "json": 0,
+      "sse": 0,
+      "progress": 0
+    },
+    "runs_with_repeated_call": 0,
+    "control": true,
+    "call_after_the_test": {
+      "works": true,
+      "tool_result": [
+        "B done after 0 s"
+      ]
+    },
+    "runs": [
+      {
+        "hold_s": 30,
+        "mode": "json",
+        "run": "e819c3ed0db36da8",
+        "run_seconds": 10.46,
+        "last_event": "RUN_ERROR",
+        "run_error": [
+          {
+            "message": "unhandled errors in a TaskGroup (1 sub-exception)",
+            "code": null
+          }
+        ],
+        "client_error": null,
+        "tool_result_events": [],
+        "tool_results_seen_by_model": [],
+        "model_requests": 1,
+        "stub_calls": [
+          {
+            "outcome": "client-gone",
+            "held_s": 10.064,
+            "keep_alives": 0,
+            "progress_token": null,
+            "right_token": true
+          }
+        ],
+        "call_count": 1,
+        "passed": false
+      },
+      {
+        "hold_s": 30,
+        "mode": "sse",
+        "run": "959945f2d2580668",
+        "run_seconds": 90.0,
+        "last_event": "RAW",
+        "run_error": [],
+        "client_error": "no end of the run in 90 s",
+        "tool_result_events": [],
+        "tool_results_seen_by_model": [],
+        "model_requests": 1,
+        "stub_calls": [
+          {
+            "outcome": "client-gone",
+            "held_s": 10.061,
+            "keep_alives": 0,
+            "progress_token": null,
+            "right_token": true
+          }
+        ],
+        "call_count": 1,
+        "passed": false
+      },
+      {
+        "hold_s": 30,
+        "mode": "progress",
+        "run": "88216350631ab083",
+        "run_seconds": 90.0,
+        "last_event": "RAW",
+        "run_error": [],
+        "client_error": "no end of the run in 90 s",
+        "tool_result_events": [],
+        "tool_results_seen_by_model": [],
+        "model_requests": 1,
+        "stub_calls": [
+          {
+            "outcome": "client-gone",
+            "held_s": 10.061,
+            "keep_alives": 0,
+            "progress_token": null,
+            "right_token": true
+          }
+        ],
+        "call_count": 1,
+        "passed": false
+      },
+      {
+        "hold_s": 60,
+        "mode": "json",
+        "run": "c1333fe02978edbd",
+        "run_seconds": 10.47,
+        "last_event": "RUN_ERROR",
+        "run_error": [
+          {
+            "message": "unhandled errors in a TaskGroup (1 sub-exception)",
+            "code": null
+          }
+        ],
+        "client_error": null,
+        "tool_result_events": [],
+        "tool_results_seen_by_model": [],
+        "model_requests": 1,
+        "stub_calls": [
+          {
+            "outcome": "client-gone",
+            "held_s": 10.061,
+            "keep_alives": 0,
+            "progress_token": null,
+            "right_token": true
+          }
+        ],
+        "call_count": 1,
+        "passed": false
+      },
+      {
+        "hold_s": 60,
+        "mode": "sse",
+        "run": "c76a9119d946be06",
+        "run_seconds": 120.0,
+        "last_event": "RAW",
+        "run_error": [],
+        "client_error": "no end of the run in 120 s",
+        "tool_result_events": [],
+        "tool_results_seen_by_model": [],
+        "model_requests": 1,
+        "stub_calls": [
+          {
+            "outcome": "client-gone",
+            "held_s": 10.054,
+            "keep_alives": 0,
+            "progress_token": null,
+            "right_token": true
+          }
+        ],
+        "call_count": 1,
+        "passed": false
+      },
+      {
+        "hold_s": 60,
+        "mode": "progress",
+        "run": "fe2f8b011501ad11",
+        "run_seconds": 120.0,
+        "last_event": "RAW",
+        "run_error": [],
+        "client_error": "no end of the run in 120 s",
+        "tool_result_events": [],
+        "tool_results_seen_by_model": [],
+        "model_requests": 1,
+        "stub_calls": [
+          {
+            "outcome": "client-gone",
+            "held_s": 10.061,
+            "keep_alives": 0,
+            "progress_token": null,
+            "right_token": true
+          }
+        ],
+        "call_count": 1,
+        "passed": false
+      }
+    ]
+  }
+}

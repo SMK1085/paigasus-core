@@ -72,6 +72,7 @@ fn router_with(repo: &Arc<FakeInbox>, iam: &Arc<StubIam>, capabilities: Vec<Capa
                 capabilities,
             })),
             agents: None,
+            external_agents: None,
             delivery: None,
             approvals: None,
             memory: MemoryCommit::InTransaction(PgMemoryStore::new(DatabaseConnection::default())),
@@ -453,19 +454,37 @@ async fn service_info_reports_each_combination_of_served() {
         (false, true, false, json!([])),
         (false, false, true, json!([])),
         (false, true, true, json!([])),
-        (true, false, false, json!(["agents.registry", "agents.operations", "agents.timers", "agents.authoring"])),
+        (
+            true,
+            false,
+            false,
+            json!(["agents.registry", "agents.operations", "agents.timers", "agents.authoring", "agents.external"]),
+        ),
         (
             true,
             true,
             false,
-            json!(["agents.registry", "agents.operations", "agents.approvals", "agents.timers", "agents.authoring"]),
+            json!(["agents.registry", "agents.operations", "agents.approvals", "agents.timers", "agents.authoring", "agents.external"]),
         ),
-        (true, false, true, json!(["agents.registry", "agents.operations", "agents.memory", "agents.timers", "agents.authoring"])),
+        (
+            true,
+            false,
+            true,
+            json!(["agents.registry", "agents.operations", "agents.memory", "agents.timers", "agents.authoring", "agents.external"]),
+        ),
         (
             true,
             true,
             true,
-            json!(["agents.registry", "agents.operations", "agents.approvals", "agents.memory", "agents.timers", "agents.authoring"]),
+            json!([
+                "agents.registry",
+                "agents.operations",
+                "agents.approvals",
+                "agents.memory",
+                "agents.timers",
+                "agents.authoring",
+                "agents.external"
+            ]),
         ),
     ];
     for (grpc, approvals, memory, want) in cases {
@@ -489,6 +508,7 @@ async fn without_iam_the_ingress_routes_are_404() {
             inboxes: repo,
             ingress: None,
             agents: None,
+            external_agents: None,
             delivery: None,
             approvals: None,
             memory: MemoryCommit::InTransaction(PgMemoryStore::new(DatabaseConnection::default())),

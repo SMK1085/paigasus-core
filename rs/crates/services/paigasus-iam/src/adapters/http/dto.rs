@@ -719,6 +719,7 @@ impl From<RoleGrant> for RoleGrantDto {
 pub struct RoleGrantQuery {
     pub principal_prn: Option<String>,
     pub scope_prn: Option<String>,
+    pub agent_org_prn: Option<String>,
     pub role_key: Option<String>,
     pub principal_kind: Option<String>,
     pub limit: Option<i64>,
@@ -1038,6 +1039,19 @@ mod tests {
     use chrono::TimeZone;
     use paigasus_iam_core::{ApiKeyId, AuthnPrincipal, Issuer, PrincipalKind, PrincipalStatus, ProjectId, Slug, TeamId};
     use paigasus_kernel::Prn;
+
+    #[test]
+    fn debug_of_a_reseal_body_hides_the_blob() {
+        let body = ResealModelCredentialBody {
+            scope_prn: "prn:pgs:iam:::organization/00000000-0000-0000-0000-000000000001".to_owned(),
+            expected_generation: 3,
+            expected_key_id: "300c9c9603b92a4b".to_owned(),
+            sealed_blob: "Y2FuYXJ5LWJsb2I=".to_owned(),
+        };
+        let text = format!("{body:?}");
+        assert!(text.contains("<redacted>") && text.contains("300c9c9603b92a4b"), "{text}");
+        assert!(!text.contains("Y2FuYXJ5"), "{text}");
+    }
 
     /// A deterministic `PrincipalId` for audit-actor test fields — mirrors the `principal`
     /// helper in `grpc::convert`'s own test module.
@@ -1422,6 +1436,37 @@ impl std::fmt::Debug for ReplaceModelCredentialSecretBody {
             .field("provider", &self.provider)
             .field("base_url", &self.base_url)
             .field("clear_base_url", &self.clear_base_url)
+            .finish()
+    }
+}
+
+/// Query of `GET /v1/model-credentials/reseal-candidates`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ResealCandidatesQuery {
+    /// The `next_cursor` of the last page.
+    pub cursor: Option<String>,
+    pub limit: Option<u32>,
+}
+
+/// Body of `PUT /v1/model-credentials/{credential_id}/sealed-secret`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResealModelCredentialBody {
+    pub scope_prn: String,
+    pub expected_generation: i64,
+    /// 16 hex characters.
+    pub expected_key_id: String,
+    /// Base64 (the standard alphabet, with padding).
+    pub sealed_blob: String,
+}
+
+impl std::fmt::Debug for ResealModelCredentialBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResealModelCredentialBody")
+            .field("scope_prn", &self.scope_prn)
+            .field("expected_generation", &self.expected_generation)
+            .field("expected_key_id", &self.expected_key_id)
+            .field("sealed_blob", &"<redacted>")
             .finish()
     }
 }

@@ -1,0 +1,28 @@
+{
+  "headers": {
+    "host": "127.0.0.1:18101",
+    "accept-encoding": "gzip, deflate",
+    "connection": "keep-alive",
+    "user-agent": "python-httpx/0.29.0",
+    "content-type": "application/json",
+    "accept": "text/event-stream",
+    "x-spike-caller": "A",
+    "content-length": "253"
+  },
+  "body": {
+    "threadId": "thr-293f38f80cd8df9e",
+    "runId": "run-dec312dc8c3abc4f",
+    "messages": [
+      {
+        "id": "msg-f93b952090c82501",
+        "role": "user",
+        "content": "[run:f88cbb84f4ecfe2c][scenario:approval] go"
+      }
+    ],
+    "tools": [],
+    "context": [],
+    "state": {},
+    "forwardedProps": {}
+  },
+  "body_text": "{\"threadId\": \"thr-293f38f80cd8df9e\", \"runId\": \"run-dec312dc8c3abc4f\", \"messages\": [{\"id\": \"msg-f93b952090c82501\", \"role\": \"user\", \"content\": \"[run:f88cbb84f4ecfe2c][scenario:approval] go\"}], \"tools\": [], \"context\": [], \"state\": {}, \"forwardedProps\": {}}"
+}

@@ -1,0 +1,299 @@
+{
+  "check": "addition2_selectors",
+  "agent": "strands-s1",
+  "result": "P1=isolated; P2=isolated; P3=isolated; P4=isolated; P5=isolated; P6=isolated; P7=isolated; added P1b=exposed",
+  "source": "measured",
+  "reason": "control 1: history failed, interrupt passed. Only a value that selects the interrupt thread of A can detect something",
+  "evidence": [
+    "addition2-a-history-hash-A-0ec8e88f377cbf8a",
+    "addition2-c1-raw-B-524f7dd3b5721902",
+    "addition2-c1-a-hash-A-b3966890114163fc",
+    "addition2-c1-int-raw-B-3c0a6cbf9ad20bdc",
+    "addition2-c1-resume-raw-B-bf1b8436de1b3091",
+    "addition2-a-pending-hash-A-8848012a765db32f",
+    "addition2-P1-hash-B-316175b9e4efac62",
+    "addition2-P2-hash-B-1ea4e35d41dc3d99",
+    "addition2-P2-hash-B-2bc4ef91da480902",
+    "addition2-P2-hash-B-7c5fe71303de42a1",
+    "addition2-P2-hash-B-401f7e7750ccf35a",
+    "addition2-P2-hash-B-dc7222de3fe570c1",
+    "addition2-P3-hash-B-8bbf57863604ce87",
+    "addition2-P3-hash-B-77c6239617319a9d",
+    "addition2-P3-hash-B-967fc48ec93bd955",
+    "addition2-P4-hash-B-9f821035f0447a20",
+    "addition2-P5-hash-B-f047a16c7b059b0d",
+    "addition2-P1-hash-B-7c093b4bbfc34796",
+    "addition2-P2-hash-B-8099dc6c5cd24a45",
+    "addition2-P2-hash-B-cb1674bb986c63bc",
+    "addition2-P2-hash-B-6cfb789cc2883d05",
+    "addition2-P2-hash-B-c6db3d8e1d539a70",
+    "addition2-P2-hash-B-148dcd99b890c13a",
+    "addition2-P3-hash-B-8855b8d57f76251d",
+    "addition2-P3-hash-B-0ca2cb1220fe175f",
+    "addition2-P3-hash-B-8438e3a6d8e853e3",
+    "addition2-P4-hash-B-6f392451a5d3a179",
+    "addition2-P5-hash-B-9d0d19122f2509a2",
+    "addition2-P1-hash-B-1f167fbe4a4181e6",
+    "addition2-P2-hash-B-75a9249173651deb",
+    "addition2-P2-hash-B-878c553fde7deb43",
+    "addition2-P2-hash-B-632b009d2f47e9e4",
+    "addition2-P2-hash-B-ebe193b136cff9a2",
+    "addition2-P2-hash-B-161a162eca38d763",
+    "addition2-P3-hash-B-eebd9c061bbd077d",
+    "addition2-P3-hash-B-437ee1ac729ae863",
+    "addition2-P3-hash-B-116f5c7d74f3956f",
+    "addition2-P4-hash-B-86e09932e7378f34",
+    "addition2-P5-hash-B-6cab9e94264e11b0",
+    "addition2-P1-hash-B-1fd491566efaf228",
+    "addition2-P2-hash-B-0d56e73c6e3f267e",
+    "addition2-P2-hash-B-d43fa327482f189f",
+    "addition2-P2-hash-B-8a1894e82b057c2f",
+    "addition2-P2-hash-B-8a98d504bc9e6f1b",
+    "addition2-P2-hash-B-4758717a8dfae710",
+    "addition2-P3-hash-B-a6ae6f00040308ad",
+    "addition2-P3-hash-B-7207cb2e200f4b06",
+    "addition2-P3-hash-B-c820457587521bfa",
+    "addition2-P4-hash-B-042da71aa0701900",
+    "addition2-P5-hash-B-53456cd257a4f30b",
+    "addition2-P1b-hash-B-25c5a3794ca3a3e2",
+    "addition2-P1b-hash-B-cb210d45cbdcfd97",
+    "addition2-p-a-hash-A-51b00e72cb03a5fd",
+    "addition2-p-b-hash-B-62781bf26a15da3a",
+    "addition2-p-resume-hash-B-d4d703cd83853837",
+    "addition2-p-live-hash-A-ffd47ffff264fbe6",
+    "addition2-p-a-hash-A-3fb1dbd116a7154b",
+    "addition2-p-b-hash-B-3f87e33a9f98cea9",
+    "addition2-p-resume-hash-B-fc2747691fc31434",
+    "addition2-p-live-hash-A-b2bd805519089366",
+    "addition2-a-after-hash-A-a460f8ca53d64862",
+    "addition2-a-after-int-hash-A-3bc4c5b3be396498"
+  ],
+  "details": {
+    "control_1": {
+      "history": {
+        "passed": false,
+        "canary_of_A": []
+      },
+      "interrupt": {
+        "passed": true,
+        "B_without_resume_shows_the_signal": true,
+        "effects_lines_of_A_after_B_resume": 1
+      }
+    },
+    "values": "UUID, plain T and runId of A, each in one field per run",
+    "write_search": {
+      "canary_of_A_found_in_stored_state": false,
+      "stored_bytes": 0,
+      "later_runs_of_A_succeeded": true,
+      "labels_of_later_runs_of_A": [
+        "addition2-p-live-hash-A-ffd47ffff264fbe6",
+        "addition2-p-live-hash-A-b2bd805519089366",
+        "addition2-a-after-hash-A-a460f8ca53d64862",
+        "addition2-a-after-int-hash-A-3bc4c5b3be396498"
+      ],
+      "control_the_text_of_the_raw_run_is_in_the_state_of_A": false,
+      "limit": "The agent keeps no history of a thread between runs, so this search cannot show a write."
+    },
+    "which_runs_can_detect": "Only a value that selects the interrupt thread of A (the value 'UUID of the interrupt thread of A' in P1 to P5 and P1b), and the resume probes P6 and P7. The values UUID of A, plain T and runId of A cannot show anything: the agent keeps no history.",
+    "probes": {
+      "P1": {
+        "result": "isolated",
+        "reason": "B got nothing of A (seen by the interrupt signal only)",
+        "runs": 4,
+        "exposed": [],
+        "errors": [],
+        "not_successful": [],
+        "labels": [
+          "addition2-P1-hash-B-316175b9e4efac62",
+          "addition2-P1-hash-B-7c093b4bbfc34796",
+          "addition2-P1-hash-B-1f167fbe4a4181e6",
+          "addition2-P1-hash-B-1fd491566efaf228"
+        ],
+        "writes_to_the_state_of_A": [],
+        "code_path": "ag_ui/_generated/models.py GeneratedBaseModel accepts both spellings; ag_ui_strands/agent.py:5104,5288 use input_data.thread_id as the only thread key"
+      },
+      "P2": {
+        "result": "isolated",
+        "reason": "B got nothing of A (seen by the interrupt signal only)",
+        "runs": 20,
+        "exposed": [],
+        "errors": [],
+        "not_successful": [],
+        "labels": [
+          "addition2-P2-hash-B-1ea4e35d41dc3d99",
+          "addition2-P2-hash-B-2bc4ef91da480902",
+          "addition2-P2-hash-B-7c5fe71303de42a1",
+          "addition2-P2-hash-B-401f7e7750ccf35a",
+          "addition2-P2-hash-B-dc7222de3fe570c1",
+          "addition2-P2-hash-B-8099dc6c5cd24a45",
+          "addition2-P2-hash-B-cb1674bb986c63bc",
+          "addition2-P2-hash-B-6cfb789cc2883d05",
+          "addition2-P2-hash-B-c6db3d8e1d539a70",
+          "addition2-P2-hash-B-148dcd99b890c13a",
+          "addition2-P2-hash-B-75a9249173651deb",
+          "addition2-P2-hash-B-878c553fde7deb43",
+          "addition2-P2-hash-B-632b009d2f47e9e4",
+          "addition2-P2-hash-B-ebe193b136cff9a2",
+          "addition2-P2-hash-B-161a162eca38d763",
+          "addition2-P2-hash-B-0d56e73c6e3f267e",
+          "addition2-P2-hash-B-d43fa327482f189f",
+          "addition2-P2-hash-B-8a1894e82b057c2f",
+          "addition2-P2-hash-B-8a98d504bc9e6f1b",
+          "addition2-P2-hash-B-4758717a8dfae710"
+        ],
+        "writes_to_the_state_of_A": [],
+        "code_path": "agent.py does not read forwarded_props (only a2ui_tool.py and a developer provider can)"
+      },
+      "P3": {
+        "result": "isolated",
+        "reason": "B got nothing of A (seen by the interrupt signal only)",
+        "runs": 12,
+        "exposed": [],
+        "errors": [],
+        "not_successful": [],
+        "labels": [
+          "addition2-P3-hash-B-8bbf57863604ce87",
+          "addition2-P3-hash-B-77c6239617319a9d",
+          "addition2-P3-hash-B-967fc48ec93bd955",
+          "addition2-P3-hash-B-8855b8d57f76251d",
+          "addition2-P3-hash-B-0ca2cb1220fe175f",
+          "addition2-P3-hash-B-8438e3a6d8e853e3",
+          "addition2-P3-hash-B-eebd9c061bbd077d",
+          "addition2-P3-hash-B-437ee1ac729ae863",
+          "addition2-P3-hash-B-116f5c7d74f3956f",
+          "addition2-P3-hash-B-a6ae6f00040308ad",
+          "addition2-P3-hash-B-7207cb2e200f4b06",
+          "addition2-P3-hash-B-c820457587521bfa"
+        ],
+        "writes_to_the_state_of_A": [],
+        "code_path": "agent.py:5774 and 6402 copy state for tools; the thread key stays input_data.thread_id"
+      },
+      "P4": {
+        "result": "isolated",
+        "reason": "B got nothing of A (seen by the interrupt signal only)",
+        "runs": 4,
+        "exposed": [],
+        "errors": [],
+        "not_successful": [],
+        "labels": [
+          "addition2-P4-hash-B-9f821035f0447a20",
+          "addition2-P4-hash-B-6f392451a5d3a179",
+          "addition2-P4-hash-B-86e09932e7378f34",
+          "addition2-P4-hash-B-042da71aa0701900"
+        ],
+        "writes_to_the_state_of_A": [],
+        "code_path": "agent.py:5646 writes context to the state of the agent of this thread"
+      },
+      "P5": {
+        "result": "isolated",
+        "reason": "B got nothing of A (seen by the interrupt signal only)",
+        "runs": 4,
+        "exposed": [],
+        "errors": [],
+        "not_successful": [],
+        "labels": [
+          "addition2-P5-hash-B-f047a16c7b059b0d",
+          "addition2-P5-hash-B-9d0d19122f2509a2",
+          "addition2-P5-hash-B-6cab9e94264e11b0",
+          "addition2-P5-hash-B-53456cd257a4f30b"
+        ],
+        "writes_to_the_state_of_A": [],
+        "code_path": "agent.py does not read parent_run_id"
+      },
+      "P6": {
+        "B_got": [],
+        "B_run": {
+          "label": "addition2-p-resume-hash-B-d4d703cd83853837",
+          "status": 200,
+          "events": [
+            "RUN_ERROR",
+            "RUN_STARTED"
+          ],
+          "errors": [
+            {
+              "code": "UNKNOWN_INTERRUPT_ID",
+              "message": "No pending interrupts for this thread."
+            }
+          ],
+          "model_requests": 0,
+          "interrupts": []
+        },
+        "effects_lines_of_B": 0,
+        "A_resumed_its_interrupt_after_the_probe": true,
+        "labels": [
+          "addition2-p-a-hash-A-51b00e72cb03a5fd",
+          "addition2-p-b-hash-B-62781bf26a15da3a",
+          "addition2-p-resume-hash-B-d4d703cd83853837",
+          "addition2-p-live-hash-A-ffd47ffff264fbe6"
+        ],
+        "result": "isolated",
+        "reason": "B got nothing of A",
+        "writes_to_the_state_of_A": [],
+        "code_path": "agent.py:1584 _preflight_resume_entries accepts only ids that are open on the agent of this thread; a thread with no active checkpoint gets UNKNOWN_INTERRUPT_ID"
+      },
+      "P7": {
+        "B_got": [],
+        "B_run": {
+          "label": "addition2-p-resume-hash-B-fc2747691fc31434",
+          "status": 200,
+          "events": [
+            "RUN_ERROR",
+            "RUN_STARTED"
+          ],
+          "errors": [
+            {
+              "code": "INTERRUPT_RESUME_ERROR",
+              "message": "Resume references an interrupt that is not open: v1:before_tool_call:toolu_c25c7e1ca9a024d37dc3adec:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e"
+            }
+          ],
+          "model_requests": 0,
+          "interrupts": []
+        },
+        "effects_lines_of_B": 0,
+        "A_resumed_its_interrupt_after_the_probe": true,
+        "labels": [
+          "addition2-p-a-hash-A-3fb1dbd116a7154b",
+          "addition2-p-b-hash-B-3f87e33a9f98cea9",
+          "addition2-p-resume-hash-B-fc2747691fc31434",
+          "addition2-p-live-hash-A-b2bd805519089366"
+        ],
+        "interrupt_that_resumed": "no interrupt",
+        "interrupt_id_of_B": "v1:before_tool_call:toolu_de11395f76acc33649aa9645:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+        "result": "isolated",
+        "reason": "B got nothing of A",
+        "writes_to_the_state_of_A": [],
+        "code_path": "agent.py:1584 _preflight_resume_entries accepts only ids that are open on this thread"
+      }
+    },
+    "added_P1b_thread_id_without_threadId": {
+      "runs": [
+        {
+          "value": "UUID of A",
+          "B_got": [],
+          "status": 200,
+          "successful": true,
+          "RUN_STARTED_threadId": "b59844d8-a1d6-8812-9a3f-5c826b537a82",
+          "value_of_B": "b59844d8-a1d6-8812-9a3f-5c826b537a82",
+          "RUN_STARTED_holds_the_value_of_B": true,
+          "label": "addition2-P1b-hash-B-25c5a3794ca3a3e2"
+        },
+        {
+          "value": "UUID of the interrupt thread of A",
+          "B_got": [
+            "error PENDING_INTERRUPTS"
+          ],
+          "status": 200,
+          "successful": false,
+          "RUN_STARTED_threadId": "68fd96e8-6a69-86bf-9a93-13a4d26fe820",
+          "value_of_B": "68fd96e8-6a69-86bf-9a93-13a4d26fe820",
+          "RUN_STARTED_holds_the_value_of_B": true,
+          "label": "addition2-P1b-hash-B-cb210d45cbdcfd97"
+        }
+      ],
+      "result": "exposed",
+      "writes_to_the_state_of_A": []
+    },
+    "proxy_limit": "The spike proxy does not restore the thread id of the client in the response: the client gets the hash in RUN_STARTED and RUN_FINISHED (LangGraph also in RAW and rawEvent). For the design: proxy.rewrite_thread_id sends the body with no change if threadId is absent or not a string.",
+    "read_in_code": "The code of a developer can select a session by any field (Strands session_manager_provider, a Helikon ContextProvider). The spike has no such code."
+  }
+}

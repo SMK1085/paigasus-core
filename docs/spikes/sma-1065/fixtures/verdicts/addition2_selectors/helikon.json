@@ -1,0 +1,164 @@
+{
+  "check": "addition2_selectors",
+  "agent": "helikon",
+  "result": "P2=not possible; P3=not possible; P4=not possible; P5=not possible; added P1b=not possible",
+  "source": "measured",
+  "reason": "control 1: history failed, interrupt failed",
+  "evidence": [
+    "addition2-a-history-hash-A-32840bc811df56cd",
+    "addition2-c1-raw-B-720a06e45661e80d",
+    "addition2-P2-hash-B-2785c0835c7c06f5",
+    "addition2-P2-hash-B-a579deb8dd8e5977",
+    "addition2-P2-hash-B-acfc4dd8e0343ccb",
+    "addition2-P2-hash-B-7803f8b34162af9e",
+    "addition2-P2-hash-B-2f7df1c0bac76ab0",
+    "addition2-P3-hash-B-6d30293f2b830349",
+    "addition2-P3-hash-B-c88a4023fac9b887",
+    "addition2-P3-hash-B-f24a1d92554d8583",
+    "addition2-P4-hash-B-c62442f20c7f6291",
+    "addition2-P5-hash-B-ac171886935ea627",
+    "addition2-P2-hash-B-9dd17a202109c097",
+    "addition2-P2-hash-B-63270755f7231259",
+    "addition2-P2-hash-B-16d8c6c03045ea24",
+    "addition2-P2-hash-B-85b700867dc29b19",
+    "addition2-P2-hash-B-2b2bbc987e76c018",
+    "addition2-P3-hash-B-cf4714c523e2eea1",
+    "addition2-P3-hash-B-99a4d976b8c0a548",
+    "addition2-P3-hash-B-5d49541071224a6d",
+    "addition2-P4-hash-B-03ca6de9e060af56",
+    "addition2-P5-hash-B-1e95d59bdbb8305a",
+    "addition2-P2-hash-B-3e2f4055b5658e3a",
+    "addition2-P2-hash-B-7f808d4508f1cd91",
+    "addition2-P2-hash-B-2b0e97d379c10c32",
+    "addition2-P2-hash-B-0bd0ec50152f2ea8",
+    "addition2-P2-hash-B-1c880ebf03e5bf24",
+    "addition2-P3-hash-B-f32c8bd9a01377e0",
+    "addition2-P3-hash-B-e225b1b34ae2dda9",
+    "addition2-P3-hash-B-94e83bf5cd601e06",
+    "addition2-P4-hash-B-af162c69ace0ef35",
+    "addition2-P5-hash-B-0ecc557606a6eb0e",
+    "addition2-P1b-hash-B-0d4ee197bbe529a1",
+    "addition2-a-after-hash-A-0795a4e573876ae2"
+  ],
+  "details": {
+    "control_1": {
+      "history": {
+        "passed": false,
+        "canary_of_A": []
+      },
+      "interrupt": {
+        "passed": false,
+        "reason": "the agent has no interrupt"
+      }
+    },
+    "values": "UUID, plain T and runId of A, each in one field per run",
+    "write_search": {
+      "canary_of_A_found_in_stored_state": false,
+      "stored_bytes": 0,
+      "later_runs_of_A_succeeded": true,
+      "labels_of_later_runs_of_A": [
+        "addition2-a-after-hash-A-0795a4e573876ae2"
+      ],
+      "control_the_text_of_the_raw_run_is_in_the_state_of_A": false,
+      "limit": "The agent keeps no history of a thread between runs, so this search cannot show a write."
+    },
+    "probes": {
+      "P2": {
+        "result": "not possible",
+        "reason": "control 1 cannot pass: no stored state for a threadId",
+        "runs": 15,
+        "exposed": [],
+        "errors": [],
+        "not_successful": [],
+        "labels": [
+          "addition2-P2-hash-B-2785c0835c7c06f5",
+          "addition2-P2-hash-B-a579deb8dd8e5977",
+          "addition2-P2-hash-B-acfc4dd8e0343ccb",
+          "addition2-P2-hash-B-7803f8b34162af9e",
+          "addition2-P2-hash-B-2f7df1c0bac76ab0",
+          "addition2-P2-hash-B-9dd17a202109c097",
+          "addition2-P2-hash-B-63270755f7231259",
+          "addition2-P2-hash-B-16d8c6c03045ea24",
+          "addition2-P2-hash-B-85b700867dc29b19",
+          "addition2-P2-hash-B-2b2bbc987e76c018",
+          "addition2-P2-hash-B-3e2f4055b5658e3a",
+          "addition2-P2-hash-B-7f808d4508f1cd91",
+          "addition2-P2-hash-B-2b0e97d379c10c32",
+          "addition2-P2-hash-B-0bd0ec50152f2ea8",
+          "addition2-P2-hash-B-1c880ebf03e5bf24"
+        ],
+        "writes_to_the_state_of_A": [],
+        "code_path": "runtime-agentcore/src/agui/types.rs has only threadId, runId and messages; agui/sse.rs makes a new session for each request"
+      },
+      "P3": {
+        "result": "not possible",
+        "reason": "control 1 cannot pass: no stored state for a threadId",
+        "runs": 9,
+        "exposed": [],
+        "errors": [],
+        "not_successful": [],
+        "labels": [
+          "addition2-P3-hash-B-6d30293f2b830349",
+          "addition2-P3-hash-B-c88a4023fac9b887",
+          "addition2-P3-hash-B-f24a1d92554d8583",
+          "addition2-P3-hash-B-cf4714c523e2eea1",
+          "addition2-P3-hash-B-99a4d976b8c0a548",
+          "addition2-P3-hash-B-5d49541071224a6d",
+          "addition2-P3-hash-B-f32c8bd9a01377e0",
+          "addition2-P3-hash-B-e225b1b34ae2dda9",
+          "addition2-P3-hash-B-94e83bf5cd601e06"
+        ],
+        "writes_to_the_state_of_A": [],
+        "code_path": "runtime-agentcore/src/agui/types.rs has only threadId, runId and messages; agui/sse.rs makes a new session for each request"
+      },
+      "P4": {
+        "result": "not possible",
+        "reason": "control 1 cannot pass: no stored state for a threadId",
+        "runs": 3,
+        "exposed": [],
+        "errors": [],
+        "not_successful": [],
+        "labels": [
+          "addition2-P4-hash-B-c62442f20c7f6291",
+          "addition2-P4-hash-B-03ca6de9e060af56",
+          "addition2-P4-hash-B-af162c69ace0ef35"
+        ],
+        "writes_to_the_state_of_A": [],
+        "code_path": "runtime-agentcore/src/agui/types.rs has only threadId, runId and messages; agui/sse.rs makes a new session for each request"
+      },
+      "P5": {
+        "result": "not possible",
+        "reason": "control 1 cannot pass: no stored state for a threadId",
+        "runs": 3,
+        "exposed": [],
+        "errors": [],
+        "not_successful": [],
+        "labels": [
+          "addition2-P5-hash-B-ac171886935ea627",
+          "addition2-P5-hash-B-1e95d59bdbb8305a",
+          "addition2-P5-hash-B-0ecc557606a6eb0e"
+        ],
+        "writes_to_the_state_of_A": [],
+        "code_path": "runtime-agentcore/src/agui/types.rs has only threadId, runId and messages; agui/sse.rs makes a new session for each request"
+      }
+    },
+    "added_P1b_thread_id_without_threadId": {
+      "runs": [
+        {
+          "value": "UUID of A",
+          "B_got": [],
+          "status": 200,
+          "successful": true,
+          "RUN_STARTED_threadId": "a0a20c1f-8cf9-40da-a0ed-484d5c6d21ed",
+          "value_of_B": "528db7a3-f8fe-8427-8180-4cee890afbc8",
+          "RUN_STARTED_holds_the_value_of_B": false,
+          "label": "addition2-P1b-hash-B-0d4ee197bbe529a1"
+        }
+      ],
+      "result": "not possible",
+      "writes_to_the_state_of_A": []
+    },
+    "proxy_limit": "The spike proxy does not restore the thread id of the client in the response: the client gets the hash in RUN_STARTED and RUN_FINISHED (LangGraph also in RAW and rawEvent). For the design: proxy.rewrite_thread_id sends the body with no change if threadId is absent or not a string.",
+    "read_in_code": "The code of a developer can select a session by any field (Strands session_manager_provider, a Helikon ContextProvider). The spike has no such code."
+  }
+}

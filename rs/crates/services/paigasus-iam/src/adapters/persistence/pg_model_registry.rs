@@ -21,7 +21,7 @@ use paigasus_iam_core::model_registry::{
     RouteCredential, RouteGrant, RouteModel, RouteSet, SealedBlobs, SourceKind, parse_price,
 };
 use paigasus_iam_core::{RepositoryError, Transaction};
-use sea_orm::sea_query::OnConflict;
+use sea_orm::sea_query::{Expr, OnConflict};
 use sea_orm::{
     AccessMode, ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseConnection, DatabaseTransaction, DbBackend, EntityTrait, IsolationLevel, PaginatorTrait, QueryFilter, QueryOrder, QueryResult,
     QuerySelect, Statement, TransactionTrait, Value,
@@ -464,6 +464,18 @@ impl ModelRegistryRepository for PgModelRegistryRepository {
         let txn = recover_txn(tx)?;
         let res = cred::Entity::delete_by_id(id).exec(txn).await.map_err(map_err)?;
         Ok(res.rows_affected > 0)
+    }
+
+    async fn reseal_candidates(&self, header: &[u8; 9], after: Option<Uuid>, limit: u32) -> Result<Vec<CredentialRow>, RepositoryError> {
+        // `substring` gives a short blob whole, so a short blob is never equal to the header.
+        let mut query = cred::Entity::find()
+            .filter(cred::Column::SealedSecret.is_not_null())
+            .filter(Expr::cust_with_values("substring(sealed_secret from 1 for 9) <> $1", [header.to_vec()]));
+        if let Some(after) = after {
+            query = query.filter(cred::Column::Id.gt(after));
+        }
+        let found = query.order_by_asc(cred::Column::Id).limit(u64::from(limit)).all(&self.db).await.map_err(map_err)?;
+        found.into_iter().map(to_credential).collect()
     }
 
     async fn models_in(&self, tx: &dyn Transaction, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelRow>, RepositoryError> {

@@ -1,0 +1,2 @@
+{"t_ms": 4.783, "kind": "event", "text": "data: {\"type\":\"RUN_STARTED\",\"threadId\":\"thr-346fe9fc3bc21918\",\"runId\":\"run-ab13f4d826b107a3\",\"protocolVersion\":\"1.0\"}"}
+{"t_ms": 4.969, "kind": "event", "text": "data: {\"type\":\"RUN_ERROR\",\"message\":\"No pending interrupts for this thread.\",\"code\":\"UNKNOWN_INTERRUPT_ID\"}"}

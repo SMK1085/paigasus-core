@@ -1,0 +1,38 @@
+{
+  "check": "d5_pending",
+  "agent": "langgraph-d",
+  "result": "pass",
+  "source": "measured",
+  "reason": "the model got the pending text, the run ended, and the next run on the thread sent the new token",
+  "evidence": [],
+  "details": {
+    "run1_last_event": [
+      "RUN_FINISHED"
+    ],
+    "run1_text": "Done.",
+    "run1_tool_result_seen_by_model": [
+      {
+        "type": "tool_result",
+        "content": [
+          {
+            "type": "text",
+            "text": "Agent B waits for an approval of the user. Approval id apr-ec9adf51a9e4. Call this tool again when the user decided."
+          }
+        ],
+        "tool_use_id": "toolu_6dafc13de09f0b12219ebc89",
+        "is_error": false
+      }
+    ],
+    "run1_tool_result_events": [
+      "Agent B waits for an approval of the user. Approval id apr-ec9adf51a9e4. Call this tool again when the user decided."
+    ],
+    "run1_model_requests": 2,
+    "run2_last_event": [
+      "RUN_FINISHED"
+    ],
+    "run2_calls": 1,
+    "run2_token_is_new": true,
+    "run2_token_is_old": false,
+    "model_decides_to_call_again": "not measured: the mock model follows a script"
+  }
+}

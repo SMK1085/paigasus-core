@@ -78,6 +78,11 @@ concurrency:
   # carry no such value, so superseded ones are cancelled (mirrors ci.yml).
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
+env:
+  # The moon and proto plugin packages moved to ghcr.io/titon. See ci.yml.
+  MOON_BUILTIN_REGISTRY_NAMESPACE: titon
+  PROTO_BUILTIN_REGISTRY_NAMESPACE: titon
+
 jobs:
   build:
     name: build ${{ matrix.platform }}${{ matrix.extra_platform && format(' + {0}', matrix.extra_platform) || '' }}

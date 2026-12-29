@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use paigasus_model_seal::{BLOB_VERSION, CredentialAad, KeyFileError, KeyRing, KeyRingError, KeyRingLoadError, OpenError, RecipientPublicKey, ScopeRef, blob_key_id, open, seal};
+use paigasus_model_seal::{BLOB_OVERHEAD, BLOB_VERSION, CredentialAad, KeyFileError, KeyRing, KeyRingError, KeyRingLoadError, OpenError, RecipientPublicKey, ScopeRef, blob_key_id, open, seal};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -196,6 +196,18 @@ fn the_key_id_selects_the_key_from_a_ring_of_two() {
     assert_eq!(open(&ring, &aad(), &b1).expect("open 1").as_str(), "first");
     assert_eq!(blob_key_id(&b1), Some(pk1().id()));
     assert_eq!(blob_key_id(&b2), Some(pk2().id()));
+}
+
+#[test]
+fn a_ring_can_seal_to_its_own_public_key() {
+    let raw_ring = |bytes: &[u8]| KeyRing::new(bytes.iter().map(|b| Zeroizing::new([*b; 32])).collect()).expect("ring");
+    let both = raw_ring(&[1, 2]);
+    let ids = both.ids();
+    let pk = both.public_key(&ids[1]).expect("in the ring");
+    let blob = seal(pk, &aad(), "canary").expect("seal");
+    assert_eq!(blob.len(), BLOB_OVERHEAD + 6);
+    assert_eq!(open(&raw_ring(&[2]), &aad(), &blob).expect("open").as_str(), "canary");
+    assert_eq!(open(&raw_ring(&[1]), &aad(), &blob).err(), Some(OpenError::UnknownKeyId));
 }
 
 #[test]

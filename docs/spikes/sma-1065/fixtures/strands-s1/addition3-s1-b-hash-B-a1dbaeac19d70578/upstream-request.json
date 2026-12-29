@@ -1,0 +1,20 @@
+{
+  "headers": {
+    "host": "127.0.0.1:18120",
+    "content-type": "application/json",
+    "accept": "text/event-stream",
+    "content-length": "207"
+  },
+  "body": {
+    "runId": "run-455c34584827e68c",
+    "messages": [
+      {
+        "id": "msg-a21633e2e669e036",
+        "role": "user",
+        "content": "[run:dcd8c9d000fbee52][scenario:text-tool] B same runId"
+      }
+    ],
+    "threadId": "2fde5118-1407-8c3f-91a7-157415498d16"
+  },
+  "body_text": "{\"runId\":\"run-455c34584827e68c\",\"messages\":[{\"id\":\"msg-a21633e2e669e036\",\"role\":\"user\",\"content\":\"[run:dcd8c9d000fbee52][scenario:text-tool] B same runId\"}],\"threadId\":\"2fde5118-1407-8c3f-91a7-157415498d16\"}"
+}

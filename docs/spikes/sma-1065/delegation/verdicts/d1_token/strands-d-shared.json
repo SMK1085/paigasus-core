@@ -1,0 +1,62 @@
+{
+  "check": "d1_token",
+  "agent": "strands-d-shared",
+  "result": "pass",
+  "source": "measured",
+  "reason": "control: 325 calls had the token of a different run, so the check can fail",
+  "evidence": [],
+  "details": {
+    "runs": 100,
+    "calls_expected": 500,
+    "wrong_calls": 325,
+    "wrong_from_same_thread": 0,
+    "token_place": [
+      "meta"
+    ],
+    "wrong_examples": [
+      {
+        "run": "3d060049dd7aa059",
+        "task": "delay 1",
+        "thread": "thr-96f23e10163cd652",
+        "sent_token_of_run": "7eeee98f7b31de97",
+        "same_thread": false,
+        "no_token": false
+      },
+      {
+        "run": "3d060049dd7aa059",
+        "task": "delay 2",
+        "thread": "thr-96f23e10163cd652",
+        "sent_token_of_run": "7eeee98f7b31de97",
+        "same_thread": false,
+        "no_token": false
+      },
+      {
+        "run": "3d060049dd7aa059",
+        "task": "delay 3",
+        "thread": "thr-96f23e10163cd652",
+        "sent_token_of_run": "7eeee98f7b31de97",
+        "same_thread": false,
+        "no_token": false
+      },
+      {
+        "run": "3d060049dd7aa059",
+        "task": "delay 4",
+        "thread": "thr-96f23e10163cd652",
+        "sent_token_of_run": "7eeee98f7b31de97",
+        "same_thread": false,
+        "no_token": false
+      },
+      {
+        "run": "3d060049dd7aa059",
+        "task": "delay 5",
+        "thread": "thr-96f23e10163cd652",
+        "sent_token_of_run": "7eeee98f7b31de97",
+        "same_thread": false,
+        "no_token": false
+      }
+    ],
+    "missing": [],
+    "not_finished": [],
+    "control": true
+  }
+}

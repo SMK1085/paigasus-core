@@ -1,0 +1,171 @@
+{
+  "check": "check5",
+  "agent": "helikon",
+  "result": "pass",
+  "source": "measured",
+  "reason": "RUN_FINISHED after a gap of 310.003 s; the connection stayed open",
+  "evidence": [
+    "helikon/check5-11695c818fd12136"
+  ],
+  "details": {
+    "measured": {
+      "label": "helikon/check5-11695c818fd12136",
+      "status": 200,
+      "events": 15,
+      "event_types_without_raw": [
+        "RUN_STARTED",
+        "STEP_STARTED",
+        "TOOL_CALL_START",
+        "TOOL_CALL_ARGS",
+        "TOOL_CALL_ARGS",
+        "TOOL_CALL_END",
+        "TOOL_CALL_RESULT",
+        "STEP_FINISHED",
+        "STEP_STARTED",
+        "TEXT_MESSAGE_START",
+        "TEXT_MESSAGE_CONTENT",
+        "TEXT_MESSAGE_CONTENT",
+        "TEXT_MESSAGE_END",
+        "STEP_FINISHED",
+        "RUN_FINISHED"
+      ],
+      "last_event": "RUN_FINISHED",
+      "run_finished": true,
+      "run_error": null,
+      "longest_gap_between_two_events_s": 310.003,
+      "longest_time_with_no_event_s": 310.003,
+      "longest_time_with_no_byte_s": 15.004,
+      "comments": 20,
+      "comment_texts": [
+        ":"
+      ],
+      "comment_times_s": [
+        15.166,
+        30.167,
+        45.169,
+        60.171,
+        75.174,
+        90.177,
+        105.18,
+        120.182,
+        135.183,
+        150.185,
+        165.188,
+        180.191,
+        195.193,
+        210.195,
+        225.197,
+        240.2,
+        255.203,
+        270.206,
+        285.208,
+        300.209
+      ],
+      "comment_period_s": {
+        "min": 15.0,
+        "median": 15.003,
+        "max": 15.003
+      },
+      "ended_by": "agent",
+      "closed_at_s": 310.318,
+      "transport_error": null,
+      "proxy_error": null,
+      "exception": null,
+      "progress": [
+        {
+          "agent": "helikon",
+          "phase": "start",
+          "run": "11695c818fd12136",
+          "t_epoch_ms": 1798450164301,
+          "tool": "wait"
+        },
+        {
+          "agent": "helikon",
+          "phase": "end",
+          "run": "11695c818fd12136",
+          "t_epoch_ms": 1798450474308,
+          "tool": "wait"
+        }
+      ]
+    },
+    "keep_alive": "not measurable: the comments cannot be turned off",
+    "controls": {
+      "stub-close": {
+        "verdict": [
+          "fail",
+          "closed by the agent at 3.008 s with no final event"
+        ],
+        "measured": {
+          "label": "stub-close/check5-90cf8955eda18577",
+          "status": 200,
+          "events": 1,
+          "event_types_without_raw": [
+            "RUN_STARTED"
+          ],
+          "last_event": "RUN_STARTED",
+          "run_finished": false,
+          "run_error": null,
+          "longest_gap_between_two_events_s": null,
+          "longest_time_with_no_event_s": 3.002,
+          "longest_time_with_no_byte_s": 3.002,
+          "comments": 0,
+          "comment_texts": [],
+          "comment_times_s": [],
+          "comment_period_s": null,
+          "ended_by": "agent",
+          "closed_at_s": 3.008,
+          "transport_error": null,
+          "proxy_error": null,
+          "exception": null,
+          "progress": []
+        },
+        "passed": true
+      },
+      "stub-comment": {
+        "verdict": [
+          "pass",
+          "RUN_FINISHED after a gap of 5.008 s; the connection stayed open"
+        ],
+        "measured": {
+          "label": "stub-comment/check5-4e73bd429850cbc0",
+          "status": 200,
+          "events": 2,
+          "event_types_without_raw": [
+            "RUN_STARTED",
+            "RUN_FINISHED"
+          ],
+          "last_event": "RUN_FINISHED",
+          "run_finished": true,
+          "run_error": null,
+          "longest_gap_between_two_events_s": 5.008,
+          "longest_time_with_no_event_s": 5.008,
+          "longest_time_with_no_byte_s": 1.002,
+          "comments": 5,
+          "comment_texts": [
+            ": keep-alive"
+          ],
+          "comment_times_s": [
+            1.008,
+            2.01,
+            3.01,
+            4.012,
+            5.014
+          ],
+          "comment_period_s": {
+            "min": 1.0,
+            "median": 1.002,
+            "max": 1.002
+          },
+          "ended_by": "agent",
+          "closed_at_s": 5.015,
+          "transport_error": null,
+          "proxy_error": null,
+          "exception": null,
+          "progress": []
+        },
+        "passed": true
+      }
+    },
+    "limit": "the proxy has no idle limit; this is true only for this path. 'No byte' uses the times of complete frames, not of raw chunks."
+  }
+}

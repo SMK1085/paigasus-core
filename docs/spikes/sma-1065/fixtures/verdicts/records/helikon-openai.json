@@ -1,0 +1,184 @@
+{
+  "check": "records",
+  "agent": "helikon-openai",
+  "result": "recorded",
+  "source": "measured",
+  "reason": "not-json: 400 stream RUN_ERROR..RUN_ERROR code=VALIDATION_ERROR, 0 model requests; no-messages: 200 stream RUN_STARTED..RUN_FINISHED, 1 model requests; wrong-content-type: 200 stream RUN_STARTED..RUN_FINISHED, 2 model requests; model-error: 200 stream RUN_STARTED..RUN_ERROR code=AGENT_ERROR, 1 model requests",
+  "evidence": [
+    "rec-control-81e21e01c89a4e4a",
+    "rec-not-json-5914d158d78a35da",
+    "rec-no-messages-088962a4da72e458",
+    "rec-wrong-content-type-0730ed5bf1e45721",
+    "rec-model-error-3577ea1ab4b19128"
+  ],
+  "details": {
+    "model_request_count_all_note": "Counts the model requests of the agent from the start of the request, with or without a run token. It filters by agent and time. It is valid only when no other script uses the agent.",
+    "control": {
+      "label": "rec-control-81e21e01c89a4e4a",
+      "proxy_error": null,
+      "status": 200,
+      "content_type": "text/event-stream",
+      "body": "data: {\"runId\":\"run-cfb06d9af3caa481\",\"threadId\":\"thr-9d68b836e8123030\",\"type\":\"RUN_STARTED\"}\n\ndata: {\"stepName\":\"turn\",\"type\":\"STEP_STARTED\"}\n\ndata: {\"messageId\":\"msg-0\",\"role\":\"assistant\",\"type\":\"TEXT_MESSAGE_START\"}\n\ndata: {\"delta\":\"Check\",\"messageId\":\"msg-0\",\"type\":\"TEXT_MESSAGE_CONTENT\"}\n\ndata: {\"delta\":\"ing.\",\"messageId\":\"msg-0\",\"type\":\"TEXT_MESSAGE_CONTENT\"}\n\ndata: {\"messageId\":\"msg-0\",\"type\":\"TEXT_MESSAGE_END\"}\n\ndata: {\"parentMessageId\":\"msg-0\",\"toolCallId\":\"call_56bd71d76fad2498c873e1ae\",\"toolCallName\":\"lookup\",\"type\":\"TOOL_CALL_START\"}\n\ndata: {\"delta\":\"{\\\"run\\\": \\\"81e21e01c89\",\"toolCallId\":\"call_56bd71d76fad2498c873e1ae\",\"type\":\"TOOL_CALL_ARGS\"}\n\ndata: {\"delta\":\"a4e4a\\\", \\\"q\\\": \\\"spike\\\"}\",\"toolCallId\":\"call_56bd71d76fad2498c873e1ae\",\"type\":\"TOOL_CALL_ARGS\"}\n\ndata: {\"toolCallId\":\"call_56bd71d76fad2498c873e1ae\",\"type\":\"TOOL_CALL_END\"}\n\ndata: {\"content\":\"{\\\"ok\\\":true}\",\"toolCallId\":\"call_56bd71d76fad2498c873e1ae\",\"type\":\"TOOL_CALL_RESULT\"}\n\ndata: {\"stepName\":\"turn\",\"type\":\"STEP_FINISHED\"}\n\ndata: {\"stepName\":\"turn\",\"type\":\"STEP_STARTED\"}\n\ndata: {\"messageId\":\"msg-1\",\"role\":\"assistant\",\"type\":\"TEXT_MESSAGE_START\"}\n\ndata: {\"delta\":\"Do\",\"messageId\":\"msg-1\",\"type\":\"TEXT_MESSAGE_CONTENT\"}\n\ndata: {\"delta\":\"ne.\",\"messageId\":\"msg-1\",\"type\":\"TEXT_MESSAGE_CONTENT\"}\n\ndata: {\"messageId\":\"msg-1\",\"type\":\"TEXT_MESSAGE_END\"}\n\ndata: {\"stepName\":\"turn\",\"type\":\"STEP_FINISHED\"}\n\ndata: {\"runId\":\"run-cfb06d9af3caa481\",\"threadId\":\"thr-9d68b836e8123030\",\"type\":\"RUN_FINISHED\"}\n\n",
+      "body_bytes": 1484,
+      "body_holds_thread_id": true,
+      "event_types": [
+        "RUN_STARTED",
+        "STEP_STARTED",
+        "TEXT_MESSAGE_START",
+        "TEXT_MESSAGE_CONTENT",
+        "TEXT_MESSAGE_CONTENT",
+        "TEXT_MESSAGE_END",
+        "TOOL_CALL_START",
+        "TOOL_CALL_ARGS",
+        "TOOL_CALL_ARGS",
+        "TOOL_CALL_END",
+        "TOOL_CALL_RESULT",
+        "STEP_FINISHED",
+        "STEP_STARTED",
+        "TEXT_MESSAGE_START",
+        "TEXT_MESSAGE_CONTENT",
+        "TEXT_MESSAGE_CONTENT",
+        "TEXT_MESSAGE_END",
+        "STEP_FINISHED",
+        "RUN_FINISHED"
+      ],
+      "run_errors": [],
+      "ended_by": "agent",
+      "model_request_count": 2,
+      "model_request_count_all": 2,
+      "seconds": 0.35,
+      "sent": {
+        "content_type": "application/json",
+        "body": "{\"threadId\": \"thr-9d68b836e8123030\", \"runId\": \"run-cfb06d9af3caa481\", \"messages\": [{\"id\": \"msg-6daea3ed0fe7ed1e\", \"role\": \"user\", \"content\": \"[run:81e21e01c89a4e4a][scenario:text-tool] Please do it.\"}], \"tools\": [], \"context\": [], \"state\": {}, \"forwardedProps\": {}}"
+      }
+    },
+    "control_passed": true,
+    "malformed": {
+      "not-json": {
+        "label": "rec-not-json-5914d158d78a35da",
+        "proxy_error": null,
+        "status": 400,
+        "content_type": "text/event-stream",
+        "body": "data: {\"code\":\"VALIDATION_ERROR\",\"message\":\"invalid RunAgentInput body: expected ident at line 1 column 2\",\"type\":\"RUN_ERROR\"}\n\n",
+        "body_bytes": 128,
+        "body_holds_thread_id": false,
+        "event_types": [
+          "RUN_ERROR"
+        ],
+        "run_errors": [
+          {
+            "code": "VALIDATION_ERROR",
+            "message": "invalid RunAgentInput body: expected ident at line 1 column 2",
+            "type": "RUN_ERROR"
+          }
+        ],
+        "ended_by": "agent",
+        "model_request_count": 0,
+        "model_request_count_all": 0,
+        "seconds": 0.01,
+        "sent": {
+          "content_type": "application/json",
+          "body": "this is not JSON [run:5914d158d78a35da][scenario:text-tool] thr-f38a28d6702dc2c6"
+        }
+      },
+      "no-messages": {
+        "label": "rec-no-messages-088962a4da72e458",
+        "proxy_error": null,
+        "status": 200,
+        "content_type": "text/event-stream",
+        "body": "data: {\"runId\":\"run-5bfa548db74b29c8\",\"threadId\":\"thr-09cb1faa90de9f34\",\"type\":\"RUN_STARTED\"}\n\ndata: {\"stepName\":\"turn\",\"type\":\"STEP_STARTED\"}\n\ndata: {\"messageId\":\"msg-0\",\"role\":\"assistant\",\"type\":\"TEXT_MESSAGE_START\"}\n\ndata: {\"delta\":\"ok\",\"messageId\":\"msg-0\",\"type\":\"TEXT_MESSAGE_CONTENT\"}\n\ndata: {\"messageId\":\"msg-0\",\"type\":\"TEXT_MESSAGE_END\"}\n\ndata: {\"stepName\":\"turn\",\"type\":\"STEP_FINISHED\"}\n\ndata: {\"runId\":\"run-5bfa548db74b29c8\",\"threadId\":\"thr-09cb1faa90de9f34\",\"type\":\"RUN_FINISHED\"}\n\n",
+        "body_bytes": 493,
+        "body_holds_thread_id": true,
+        "event_types": [
+          "RUN_STARTED",
+          "STEP_STARTED",
+          "TEXT_MESSAGE_START",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "STEP_FINISHED",
+          "RUN_FINISHED"
+        ],
+        "run_errors": [],
+        "ended_by": "agent",
+        "model_request_count": 0,
+        "model_request_count_all": 1,
+        "seconds": 0.16,
+        "sent": {
+          "content_type": "application/json",
+          "body": "{\"threadId\": \"thr-09cb1faa90de9f34\", \"runId\": \"run-5bfa548db74b29c8\", \"tools\": [], \"context\": [], \"state\": {}, \"forwardedProps\": {\"marker\": \"[run:088962a4da72e458]\"}}"
+        }
+      },
+      "wrong-content-type": {
+        "label": "rec-wrong-content-type-0730ed5bf1e45721",
+        "proxy_error": null,
+        "status": 200,
+        "content_type": "text/event-stream",
+        "body": "data: {\"runId\":\"run-9fbe701471a45216\",\"threadId\":\"thr-ebfda988708fd5c6\",\"type\":\"RUN_STARTED\"}\n\ndata: {\"stepName\":\"turn\",\"type\":\"STEP_STARTED\"}\n\ndata: {\"messageId\":\"msg-0\",\"role\":\"assistant\",\"type\":\"TEXT_MESSAGE_START\"}\n\ndata: {\"delta\":\"Check\",\"messageId\":\"msg-0\",\"type\":\"TEXT_MESSAGE_CONTENT\"}\n\ndata: {\"delta\":\"ing.\",\"messageId\":\"msg-0\",\"type\":\"TEXT_MESSAGE_CONTENT\"}\n\ndata: {\"messageId\":\"msg-0\",\"type\":\"TEXT_MESSAGE_END\"}\n\ndata: {\"parentMessageId\":\"msg-0\",\"toolCallId\":\"call_36ce43d2638397f3c9bbbbcd\",\"toolCallName\":\"lookup\",\"type\":\"TOOL_CALL_START\"}\n\ndata: {\"delta\":\"{\\\"run\\\": \\\"0730ed5bf1e\",\"toolCallId\":\"call_36ce43d2638397f3c9bbbbcd\",\"type\":\"TOOL_CALL_ARGS\"}\n\ndata: {\"delta\":\"45721\\\", \\\"q\\\": \\\"spike\\\"}\",\"toolCallId\":\"call_36ce43d2638397f3c9bbbbcd\",\"type\":\"TOOL_CALL_ARGS\"}\n\ndata: {\"toolCallId\":\"call_36ce43d2638397f3c9bbbbcd\",\"type\":\"TOOL_CALL_END\"}\n\ndata: {\"content\":\"{\\\"ok\\\":true}\",\"toolCallId\":\"call_36ce43d2638397f3c9bbbbcd\",\"type\":\"TOOL_CALL_RESULT\"}\n\ndata: {\"stepName\":\"turn\",\"type\":\"STEP_FINISHED\"}\n\ndata: {\"stepName\":\"turn\",\"type\":\"STEP_STARTED\"}\n\ndata: {\"messageId\":\"msg-1\",\"role\":\"assistant\",\"type\":\"TEXT_MESSAGE_START\"}\n\ndata: {\"delta\":\"Do\",\"messageId\":\"msg-1\",\"type\":\"TEXT_MESSAGE_CONTENT\"}\n\ndata: {\"delta\":\"ne.\",\"messageId\":\"msg-1\",\"type\":\"TEXT_MESSAGE_CONTENT\"}\n\ndata: {\"messageId\":\"msg-1\",\"type\":\"TEXT_MESSAGE_END\"}\n\ndata: {\"stepName\":\"turn\",\"type\":\"STEP_FINISHED\"}\n\ndata: {\"runId\":\"run-9fbe701471a45216\",\"threadId\":\"thr-ebfda988708fd5c6\",\"type\":\"RUN_FINISHED\"}\n\n",
+        "body_bytes": 1484,
+        "body_holds_thread_id": true,
+        "event_types": [
+          "RUN_STARTED",
+          "STEP_STARTED",
+          "TEXT_MESSAGE_START",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "TOOL_CALL_START",
+          "TOOL_CALL_ARGS",
+          "TOOL_CALL_ARGS",
+          "TOOL_CALL_END",
+          "TOOL_CALL_RESULT",
+          "STEP_FINISHED",
+          "STEP_STARTED",
+          "TEXT_MESSAGE_START",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "STEP_FINISHED",
+          "RUN_FINISHED"
+        ],
+        "run_errors": [],
+        "ended_by": "agent",
+        "model_request_count": 2,
+        "model_request_count_all": 2,
+        "seconds": 0.31,
+        "sent": {
+          "content_type": "text/plain",
+          "body": "{\"threadId\": \"thr-ebfda988708fd5c6\", \"runId\": \"run-9fbe701471a45216\", \"messages\": [{\"id\": \"msg-205ff3d2f1b090a6\", \"role\": \"user\", \"content\": \"[run:0730ed5bf1e45721][scenario:text-tool] Please do it.\"}], \"tools\": [], \"context\": [], \"state\": {}, \"forwardedProps\": {}}"
+        }
+      }
+    },
+    "model_error": {
+      "label": "rec-model-error-3577ea1ab4b19128",
+      "proxy_error": null,
+      "status": 200,
+      "content_type": "text/event-stream",
+      "body": "data: {\"runId\":\"run-0241562398a1f127\",\"threadId\":\"thr-3efc7bc01bd6d6a1\",\"type\":\"RUN_STARTED\"}\n\ndata: {\"stepName\":\"turn\",\"type\":\"STEP_STARTED\"}\n\ndata: {\"stepName\":\"turn\",\"type\":\"STEP_FINISHED\"}\n\ndata: {\"code\":\"AGENT_ERROR\",\"message\":\"model provider unavailable\",\"type\":\"RUN_ERROR\"}\n\n",
+      "body_bytes": 282,
+      "body_holds_thread_id": true,
+      "event_types": [
+        "RUN_STARTED",
+        "STEP_STARTED",
+        "STEP_FINISHED",
+        "RUN_ERROR"
+      ],
+      "run_errors": [
+        {
+          "code": "AGENT_ERROR",
+          "message": "model provider unavailable",
+          "type": "RUN_ERROR"
+        }
+      ],
+      "ended_by": "agent",
+      "model_request_count": 1,
+      "model_request_count_all": 1,
+      "seconds": 0.04,
+      "error": null,
+      "run_error_holds_thread_id": false,
+      "run_error_holds_model_url": false,
+      "frames_that_hold_thread_id": [
+        "RUN_STARTED"
+      ]
+    }
+  }
+}
