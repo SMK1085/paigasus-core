@@ -1,26 +1,17 @@
 $schema: 'https://moonrepo.dev/schemas/toolchains.json'
 
-# Each toolchain below names its plugin, because the maker of moon moved the packages from
-# ghcr.io/moonrepo to ghcr.io/titon on 2026-12-29. moon 2.6.10 and earlier have the old address
-# built in, and it refuses anonymous access (HTTP 403), so `moon setup` fails on a clean runner.
-# The versions are the ones that moon 2.6.6 and 2.6.10 have built in. Remove the `plugin` lines
-# when the pinned moon uses the new address: they stop a moon bump from moving the plugins.
-
 # Moon 2.x splits the old monolithic `node` block: `node` and `pnpm` are separate
 # version-pinned toolchains. The Moon 1.x form (`node.packageManager` + nested
 # `node.pnpm.version`) is silently ignored by 2.2.5, so pnpm never installs.
 node:
-  plugin: 'registry://ghcr.io/titon/node_toolchain:1.0.5'
   # Node 26 ("Lithium") is the Active LTS; 24 ("Krypton") moved to Maintenance LTS.
   # Keep @types/node (ts catalog) on the matching major; bump both together at the
   # next LTS line.
   version: '26.13.1'
 pnpm:
-  plugin: 'registry://ghcr.io/titon/node_depman_toolchain:1.1.1'
   version: '12.23.0'
 
 rust:
-  plugin: 'registry://ghcr.io/titon/rust_toolchain:1.0.12'
   version: '1.100.0'
   components:
     - 'rustfmt'
@@ -40,9 +31,7 @@ rust:
 # the separate `unstable_uv` (the unprefixed `python` / package-manager keys are NOT built-in
 # in 2.2.5). The package manager VERSION pins under `unstable_uv`.
 unstable_python:
-  plugin: 'registry://ghcr.io/titon/python_toolchain:0.3.2'
   version: '3.12.16'
   packageManager: 'uv'
 unstable_uv:
-  plugin: 'registry://ghcr.io/titon/python_uv_toolchain:0.1.6'
   version: '0.13.10'

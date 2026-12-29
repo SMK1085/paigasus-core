@@ -17,6 +17,14 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # The maker of moon and proto moved the plugin packages from ghcr.io/moonrepo to ghcr.io/titon
+  # on 2026-12-29. moon 2.6.10 has the old address built in, and it refuses anonymous access.
+  # Keep these two lines in each workflow that uses setup-toolchain. Remove them when the
+  # newest moon 2.x release uses the new address.
+  MOON_BUILTIN_REGISTRY_NAMESPACE: titon
+  PROTO_BUILTIN_REGISTRY_NAMESPACE: titon
+
 jobs:
   shard:
     name: moon ci (${{ matrix.shard }})
