@@ -10,6 +10,7 @@ pub mod compaction;
 pub mod context;
 pub mod deferral;
 pub mod error;
+pub mod external_agent;
 pub mod fault;
 pub mod ids;
 pub mod inbox;
@@ -52,6 +53,7 @@ mod port_tests {
         assert_port::<dyn crate::outbox::DeliveryStore>();
         assert_port::<dyn AgentResolver>();
         assert_port::<dyn AgentRegistry>();
+        assert_port::<dyn ExternalAgentRegistry>();
         assert_port::<dyn RunCapabilities>();
         assert_port::<dyn RunCommitter>();
         assert_port::<dyn EventScreen>();

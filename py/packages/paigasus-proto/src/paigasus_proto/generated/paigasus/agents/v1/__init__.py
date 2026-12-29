@@ -5,7 +5,16 @@
 
 __all__ = (
     "Agent",
+    "AgentChange",
+    "AgentChangeAction",
+    "AgentChangeCredentialType",
+    "AgentEntryPath",
+    "AgentEntryPaths",
+    "AgentReachability",
+    "AgentRoute",
+    "AgentRouteServiceStub",
     "AgentServiceStub",
+    "AgentUrlChange",
     "Approval",
     "ApprovalDecision",
     "ApprovalDecisionKind",
@@ -14,6 +23,8 @@ __all__ = (
     "ApprovalState",
     "ArchiveAgentRequest",
     "ArchiveAgentResponse",
+    "ArchiveExternalAgentRequest",
+    "ArchiveExternalAgentResponse",
     "BasicKind",
     "CancelTimerRequest",
     "CancelTimerResponse",
@@ -49,6 +60,10 @@ __all__ = (
     "DeliverySettingsServiceStub",
     "EgressDomains",
     "EventDeadReason",
+    "ExternalAgent",
+    "ExternalAgentObservation",
+    "ExternalAgentProtocol",
+    "ExternalAgentServiceStub",
     "GetAgentOptionsRequest",
     "GetAgentOptionsResponse",
     "GetAgentRequest",
@@ -59,6 +74,8 @@ __all__ = (
     "GetCredentialResponse",
     "GetDeliverySettingsRequest",
     "GetDeliverySettingsResponse",
+    "GetExternalAgentRequest",
+    "GetExternalAgentResponse",
     "GetInboxEventRequest",
     "GetInboxEventResponse",
     "GetInboxRequest",
@@ -74,12 +91,18 @@ __all__ = (
     "InboxEventContent",
     "InboxEventStatus",
     "InboxEventSummary",
+    "ListAgentChangesRequest",
+    "ListAgentChangesResponse",
+    "ListAgentRoutesRequest",
+    "ListAgentRoutesResponse",
     "ListAgentsRequest",
     "ListAgentsResponse",
     "ListCredentialsRequest",
     "ListCredentialsResponse",
     "ListDeadDeliveriesRequest",
     "ListDeadDeliveriesResponse",
+    "ListExternalAgentsRequest",
+    "ListExternalAgentsResponse",
     "ListInboxEventsRequest",
     "ListInboxEventsResponse",
     "ListInboxesRequest",
@@ -117,6 +140,8 @@ __all__ = (
     "QuietHours",
     "RedriveDeliveryRequest",
     "RedriveDeliveryResponse",
+    "RegisterExternalAgentRequest",
+    "RegisterExternalAgentResponse",
     "ReplaceCredentialSecretRequest",
     "ReplaceCredentialSecretResponse",
     "ReplayInboxEventRequest",
@@ -125,6 +150,8 @@ __all__ = (
     "ResumeTimerResponse",
     "RotateWebhookSecretRequest",
     "RotateWebhookSecretResponse",
+    "SetExternalAgentEnabledRequest",
+    "SetExternalAgentEnabledResponse",
     "StaticHeaderKind",
     "TimerFired",
     "TimerKind",
@@ -135,6 +162,8 @@ __all__ = (
     "UpdateAgentResponse",
     "UpdateCredentialRequest",
     "UpdateCredentialResponse",
+    "UpdateExternalAgentRequest",
+    "UpdateExternalAgentResponse",
 )
 
 import datetime
@@ -152,6 +181,146 @@ if TYPE_CHECKING:
 
 _COMPILER_VERSION = "0.10.1"
 betterproto2.check_compiler_version(_COMPILER_VERSION)
+
+
+class AgentChangeAction(betterproto2.Enum):
+    UNSPECIFIED = 0
+
+    REGISTER = 1
+
+    UPDATE = 2
+
+    ENABLE = 3
+
+    DISABLE = 4
+
+    ARCHIVE = 5
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "AGENT_CHANGE_ACTION_UNSPECIFIED",
+            1: "AGENT_CHANGE_ACTION_REGISTER",
+            2: "AGENT_CHANGE_ACTION_UPDATE",
+            3: "AGENT_CHANGE_ACTION_ENABLE",
+            4: "AGENT_CHANGE_ACTION_DISABLE",
+            5: "AGENT_CHANGE_ACTION_ARCHIVE",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "AGENT_CHANGE_ACTION_UNSPECIFIED": 0,
+            "AGENT_CHANGE_ACTION_REGISTER": 1,
+            "AGENT_CHANGE_ACTION_UPDATE": 2,
+            "AGENT_CHANGE_ACTION_ENABLE": 3,
+            "AGENT_CHANGE_ACTION_DISABLE": 4,
+            "AGENT_CHANGE_ACTION_ARCHIVE": 5,
+        }
+
+
+class AgentChangeCredentialType(betterproto2.Enum):
+    """
+    The type of the credential that made a change.
+    """
+
+    UNSPECIFIED = 0
+
+    API_KEY = 1
+
+    OIDC = 2
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "AGENT_CHANGE_CREDENTIAL_TYPE_UNSPECIFIED",
+            1: "AGENT_CHANGE_CREDENTIAL_TYPE_API_KEY",
+            2: "AGENT_CHANGE_CREDENTIAL_TYPE_OIDC",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "AGENT_CHANGE_CREDENTIAL_TYPE_UNSPECIFIED": 0,
+            "AGENT_CHANGE_CREDENTIAL_TYPE_API_KEY": 1,
+            "AGENT_CHANGE_CREDENTIAL_TYPE_OIDC": 2,
+        }
+
+
+class AgentEntryPath(betterproto2.Enum):
+    """
+    How a run of an agent starts.
+    """
+
+    UNSPECIFIED = 0
+
+    INTERACTIVE = 1
+    """
+    A live call through the gateway.
+    """
+
+    AGENT_CALL = 2
+    """
+    A call of a different agent. The registry refuses this value in the first version.
+    """
+
+    INBOX = 3
+    """
+    An event of an inbox. The registry refuses this value in the first version.
+    """
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "AGENT_ENTRY_PATH_UNSPECIFIED",
+            1: "AGENT_ENTRY_PATH_INTERACTIVE",
+            2: "AGENT_ENTRY_PATH_AGENT_CALL",
+            3: "AGENT_ENTRY_PATH_INBOX",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "AGENT_ENTRY_PATH_UNSPECIFIED": 0,
+            "AGENT_ENTRY_PATH_INTERACTIVE": 1,
+            "AGENT_ENTRY_PATH_AGENT_CALL": 2,
+            "AGENT_ENTRY_PATH_INBOX": 3,
+        }
+
+
+class AgentReachability(betterproto2.Enum):
+    """
+    The result of the last health probe of the gateway.
+    """
+
+    UNSPECIFIED = 0
+
+    NOT_CHECKED = 1
+    """
+    No probe ran since the registration or since the last change of the URL.
+    """
+
+    REACHABLE = 2
+
+    NOT_REACHABLE = 3
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "AGENT_REACHABILITY_UNSPECIFIED",
+            1: "AGENT_REACHABILITY_NOT_CHECKED",
+            2: "AGENT_REACHABILITY_REACHABLE",
+            3: "AGENT_REACHABILITY_NOT_REACHABLE",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "AGENT_REACHABILITY_UNSPECIFIED": 0,
+            "AGENT_REACHABILITY_NOT_CHECKED": 1,
+            "AGENT_REACHABILITY_REACHABLE": 2,
+            "AGENT_REACHABILITY_NOT_REACHABLE": 3,
+        }
 
 
 class ApprovalDecisionKind(betterproto2.Enum):
@@ -359,6 +528,34 @@ class EventDeadReason(betterproto2.Enum):
             "EVENT_DEAD_REASON_UNSPECIFIED": 0,
             "EVENT_DEAD_REASON_MAX_ATTEMPTS": 1,
             "EVENT_DEAD_REASON_SCREENED": 2,
+        }
+
+
+class ExternalAgentProtocol(betterproto2.Enum):
+    """
+    The protocol that an external agent serves at its URL. A reader must accept a value that it does
+    not know, and must not call such an agent.
+    """
+
+    UNSPECIFIED = 0
+
+    AG_UI = 1
+    """
+    AG-UI. `protocol_version` is empty.
+    """
+
+    @classmethod
+    def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
+        return {
+            0: "EXTERNAL_AGENT_PROTOCOL_UNSPECIFIED",
+            1: "EXTERNAL_AGENT_PROTOCOL_AG_UI",
+        }
+
+    @classmethod
+    def betterproto_renamed_proto_names_to_value(cls) -> dict[str, int]:
+        return {
+            "EXTERNAL_AGENT_PROTOCOL_UNSPECIFIED": 0,
+            "EXTERNAL_AGENT_PROTOCOL_AG_UI": 1,
         }
 
 
@@ -752,6 +949,155 @@ default_message_pool.register_message("paigasus.agents.v1", "Agent", Agent)
 
 
 @dataclass(eq=False, repr=False)
+class AgentChange(betterproto2.Message):
+    """
+    One change of an external agent.
+    """
+
+    change_id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    agent_prn: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    create_time: "datetime.datetime | None" = betterproto2.field(
+        3,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+    action: "AgentChangeAction" = betterproto2.field(
+        4, betterproto2.TYPE_ENUM, default_factory=lambda: AgentChangeAction(0)
+    )
+
+    caller_prn: "str" = betterproto2.field(5, betterproto2.TYPE_STRING)
+    """
+    The PRN of the principal that made the change.
+    """
+
+    credential_type: "AgentChangeCredentialType" = betterproto2.field(
+        6, betterproto2.TYPE_ENUM, default_factory=lambda: AgentChangeCredentialType(0)
+    )
+
+    api_key_id: "str" = betterproto2.field(7, betterproto2.TYPE_STRING)
+    """
+    The id of the API key. Empty for OIDC.
+    """
+
+    version: "int" = betterproto2.field(8, betterproto2.TYPE_INT64)
+    """
+    The version of the agent after the change.
+    """
+
+    changed_fields: "list[str]" = betterproto2.field(
+        9, betterproto2.TYPE_STRING, repeated=True
+    )
+    """
+    The names of the changed fields of `ExternalAgent`, sorted. Empty for a registration and for an
+    archive.
+    """
+
+    url_change: "AgentUrlChange | None" = betterproto2.field(
+        10, betterproto2.TYPE_MESSAGE, optional=True
+    )
+    """
+    Set for a registration and for a change of the URL.
+    """
+
+
+default_message_pool.register_message("paigasus.agents.v1", "AgentChange", AgentChange)
+
+
+@dataclass(eq=False, repr=False)
+class AgentEntryPaths(betterproto2.Message):
+    """
+    A set of entry paths. A message (not a repeated field) lets a request tell an absent value from
+    an empty set.
+    """
+
+    paths: "list[AgentEntryPath]" = betterproto2.field(
+        1, betterproto2.TYPE_ENUM, repeated=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "AgentEntryPaths", AgentEntryPaths
+)
+
+
+@dataclass(eq=False, repr=False)
+class AgentRoute(betterproto2.Message):
+    """
+    The route of one external agent. It holds no instructions, no model, no health state and no
+    framework.
+    """
+
+    agent_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    label: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    description: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+
+    url: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+    """
+    The full endpoint of the protocol.
+    """
+
+    protocol: "ExternalAgentProtocol" = betterproto2.field(
+        5, betterproto2.TYPE_ENUM, default_factory=lambda: ExternalAgentProtocol(0)
+    )
+    """
+    A gateway that does not know the value must not call the agent.
+    """
+
+    protocol_version: "str" = betterproto2.field(6, betterproto2.TYPE_STRING)
+
+    route_generation: "int" = betterproto2.field(7, betterproto2.TYPE_INT64)
+    """
+    It increases with each change of the route. See `ExternalAgent.route_generation`.
+    """
+
+    entry_paths: "list[AgentEntryPath]" = betterproto2.field(
+        8, betterproto2.TYPE_ENUM, repeated=True
+    )
+    """
+    The permitted entry paths. An empty list permits no call.
+    """
+
+    allow_system_messages: "bool" = betterproto2.field(9, betterproto2.TYPE_BOOL)
+
+
+default_message_pool.register_message("paigasus.agents.v1", "AgentRoute", AgentRoute)
+
+
+@dataclass(eq=False, repr=False)
+class AgentUrlChange(betterproto2.Message):
+    """
+    The old and the new address of a URL change. It never holds a path. A registration has only the
+    new values.
+    """
+
+    old_origin: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    """
+    The scheme, the host and the port.
+    """
+
+    new_origin: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    old_url_sha256: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+    """
+    SHA-256 of the full URL, 64 lowercase hex characters. A change of only the path shows as two
+    different values. Empty for a caller with no `ManageExternalAgents`.
+    """
+
+    new_url_sha256: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "AgentUrlChange", AgentUrlChange
+)
+
+
+@dataclass(eq=False, repr=False)
 class Approval(betterproto2.Message):
     """
     An approval of a deferred tool call. It never holds the token or the raw args.
@@ -900,6 +1246,28 @@ class ArchiveAgentResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "ArchiveAgentResponse", ArchiveAgentResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class ArchiveExternalAgentRequest(betterproto2.Message):
+    agent_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ArchiveExternalAgentRequest", ArchiveExternalAgentRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class ArchiveExternalAgentResponse(betterproto2.Message):
+    agent: "ExternalAgent | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ArchiveExternalAgentResponse", ArchiveExternalAgentResponse
 )
 
 
@@ -1521,6 +1889,154 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class ExternalAgent(betterproto2.Message):
+    """
+    An external agent.
+    """
+
+    agent_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    org_prn: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+    label: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+    """
+    The name in the path of the gateway: 1 to 64 characters of `[A-Za-z0-9_-]`. It is unique in the
+    organization with no regard to case, and it never changes.
+    """
+
+    description: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+    """
+    Text for a person. At most 512 characters. It can be empty.
+    """
+
+    url: "str" = betterproto2.field(5, betterproto2.TYPE_STRING)
+    """
+    The full endpoint of the protocol. When `address_redacted` is true, it holds only the scheme,
+    the host and the port.
+    """
+
+    address_redacted: "bool" = betterproto2.field(6, betterproto2.TYPE_BOOL)
+    """
+    True when the caller holds `ReadAgents` but not `ManageExternalAgents`. Then `url` has no path
+    and `health_path` is empty.
+    """
+
+    protocol: "ExternalAgentProtocol" = betterproto2.field(
+        7, betterproto2.TYPE_ENUM, default_factory=lambda: ExternalAgentProtocol(0)
+    )
+
+    protocol_version: "str" = betterproto2.field(8, betterproto2.TYPE_STRING)
+    """
+    The version of the protocol. Empty for AG-UI.
+    """
+
+    enabled: "bool" = betterproto2.field(9, betterproto2.TYPE_BOOL)
+
+    entry_paths: "list[AgentEntryPath]" = betterproto2.field(
+        10, betterproto2.TYPE_ENUM, repeated=True
+    )
+    """
+    The permitted entry paths, in the order of the enum. An empty list permits no call.
+    """
+
+    allow_system_messages: "bool" = betterproto2.field(11, betterproto2.TYPE_BOOL)
+    """
+    True when a caller may send messages with the role `system` or `developer`.
+    """
+
+    health_path: "str" = betterproto2.field(12, betterproto2.TYPE_STRING)
+    """
+    The path of the health probe on the origin of `url`. Empty when there is none.
+    """
+
+    version: "int" = betterproto2.field(13, betterproto2.TYPE_INT64)
+    """
+    It increases with each change of an admin. An archive does not increase it.
+    """
+
+    route_generation: "int" = betterproto2.field(14, betterproto2.TYPE_INT64)
+    """
+    It increases with each change of a value that has an effect on the route: the URL, the protocol,
+    the protocol version, `enabled`, the entry paths and `allow_system_messages`.
+    """
+
+    create_time: "datetime.datetime | None" = betterproto2.field(
+        15,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+    update_time: "datetime.datetime | None" = betterproto2.field(
+        16,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+
+    archive_time: "datetime.datetime | None" = betterproto2.field(
+        17,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+    """
+    Not set while the agent is active.
+    """
+
+    observation: "ExternalAgentObservation | None" = betterproto2.field(
+        18, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ExternalAgent", ExternalAgent
+)
+
+
+@dataclass(eq=False, repr=False)
+class ExternalAgentObservation(betterproto2.Message):
+    """
+    What the gateway observed. No admin writes it. A change of it does not change `version`,
+    `update_time` or `route_generation`.
+    """
+
+    reachability: "AgentReachability" = betterproto2.field(
+        1, betterproto2.TYPE_ENUM, default_factory=lambda: AgentReachability(0)
+    )
+
+    reachability_reason: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+    """
+    A code, for example `address-refused`. Empty when there is none.
+    """
+
+    last_check_time: "datetime.datetime | None" = betterproto2.field(
+        3,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+    """
+    Not set before the first probe.
+    """
+
+    last_success_time: "datetime.datetime | None" = betterproto2.field(
+        4,
+        betterproto2.TYPE_MESSAGE,
+        unwrap=lambda: ___google__protobuf__.Timestamp,
+        optional=True,
+    )
+    """
+    Not set before the first probe that reached the agent.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ExternalAgentObservation", ExternalAgentObservation
+)
+
+
+@dataclass(eq=False, repr=False)
 class GetAgentOptionsRequest(betterproto2.Message):
     org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
     """
@@ -1664,6 +2180,28 @@ class GetDeliverySettingsResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "GetDeliverySettingsResponse", GetDeliverySettingsResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetExternalAgentRequest(betterproto2.Message):
+    agent_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "GetExternalAgentRequest", GetExternalAgentRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class GetExternalAgentResponse(betterproto2.Message):
+    agent: "ExternalAgent | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "GetExternalAgentResponse", GetExternalAgentResponse
 )
 
 
@@ -1955,6 +2493,59 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class ListAgentChangesRequest(betterproto2.Message):
+    agent_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    page_size: "int" = betterproto2.field(2, betterproto2.TYPE_UINT32)
+
+    page_token: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ListAgentChangesRequest", ListAgentChangesRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class ListAgentChangesResponse(betterproto2.Message):
+    changes: "list[AgentChange]" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+
+    next_page_token: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ListAgentChangesResponse", ListAgentChangesResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class ListAgentRoutesRequest(betterproto2.Message):
+    org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ListAgentRoutesRequest", ListAgentRoutesRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class ListAgentRoutesResponse(betterproto2.Message):
+    routes: "list[AgentRoute]" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+    """
+    In the order of the labels.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ListAgentRoutesResponse", ListAgentRoutesResponse
+)
+
+
+@dataclass(eq=False, repr=False)
 class ListAgentsRequest(betterproto2.Message):
     org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
 
@@ -2043,6 +2634,36 @@ class ListDeadDeliveriesResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "ListDeadDeliveriesResponse", ListDeadDeliveriesResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class ListExternalAgentsRequest(betterproto2.Message):
+    org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    include_archived: "bool" = betterproto2.field(2, betterproto2.TYPE_BOOL)
+
+    page_size: "int" = betterproto2.field(3, betterproto2.TYPE_UINT32)
+
+    page_token: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ListExternalAgentsRequest", ListExternalAgentsRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class ListExternalAgentsResponse(betterproto2.Message):
+    agents: "list[ExternalAgent]" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+
+    next_page_token: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "ListExternalAgentsResponse", ListExternalAgentsResponse
 )
 
 
@@ -2993,6 +3614,75 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class RegisterExternalAgentRequest(betterproto2.Message):
+    org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    label: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+    """
+    `mcp`, `inbox-run` and `approvals` are reserved in each case and are refused.
+    """
+
+    description: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+
+    url: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+    """
+    The scheme is `https` or `http`. User info, a query and a fragment are refused. At most 2048
+    bytes. It must not hold a secret. The host stores the parsed form, and the response holds it.
+    """
+
+    protocol: "ExternalAgentProtocol" = betterproto2.field(
+        5, betterproto2.TYPE_ENUM, default_factory=lambda: ExternalAgentProtocol(0)
+    )
+    """
+    Necessary.
+    """
+
+    protocol_version: "str" = betterproto2.field(6, betterproto2.TYPE_STRING)
+    """
+    It must be empty for AG-UI.
+    """
+
+    enabled: "bool | None" = betterproto2.field(
+        7, betterproto2.TYPE_BOOL, optional=True
+    )
+    """
+    An absent value means true.
+    """
+
+    entry_paths: "list[AgentEntryPath]" = betterproto2.field(
+        8, betterproto2.TYPE_ENUM, repeated=True
+    )
+    """
+    The first version accepts only INTERACTIVE. An empty list permits no call.
+    """
+
+    allow_system_messages: "bool" = betterproto2.field(9, betterproto2.TYPE_BOOL)
+
+    health_path: "str" = betterproto2.field(10, betterproto2.TYPE_STRING)
+    """
+    Empty, or a path that starts with one `/`, of at most 256 bytes, with no `\\`, `?`, `#`, control
+    character or dot segment.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "RegisterExternalAgentRequest", RegisterExternalAgentRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class RegisterExternalAgentResponse(betterproto2.Message):
+    agent: "ExternalAgent | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "RegisterExternalAgentResponse", RegisterExternalAgentResponse
+)
+
+
+@dataclass(eq=False, repr=False)
 class ReplaceCredentialSecretRequest(betterproto2.Message):
     credential_id: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
 
@@ -3143,6 +3833,42 @@ class RotateWebhookSecretResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "RotateWebhookSecretResponse", RotateWebhookSecretResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class SetExternalAgentEnabledRequest(betterproto2.Message):
+    agent_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    enabled: "bool" = betterproto2.field(2, betterproto2.TYPE_BOOL)
+
+    version: "int | None" = betterproto2.field(
+        3, betterproto2.TYPE_INT64, optional=True
+    )
+    """
+    The version that the caller read. An absent value means no version check, so a caller can
+    disable an agent at once.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1",
+    "SetExternalAgentEnabledRequest",
+    SetExternalAgentEnabledRequest,
+)
+
+
+@dataclass(eq=False, repr=False)
+class SetExternalAgentEnabledResponse(betterproto2.Message):
+    agent: "ExternalAgent | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1",
+    "SetExternalAgentEnabledResponse",
+    SetExternalAgentEnabledResponse,
 )
 
 
@@ -3298,6 +4024,101 @@ class UpdateCredentialResponse(betterproto2.Message):
 default_message_pool.register_message(
     "paigasus.agents.v1", "UpdateCredentialResponse", UpdateCredentialResponse
 )
+
+
+@dataclass(eq=False, repr=False)
+class UpdateExternalAgentRequest(betterproto2.Message):
+    """
+    An absent field keeps the stored value. A request that changes no value is accepted and does not
+    increase `version`.
+    """
+
+    agent_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    version: "int" = betterproto2.field(2, betterproto2.TYPE_INT64)
+    """
+    The version that the caller read. A different current version fails the update.
+    """
+
+    description: "str | None" = betterproto2.field(
+        3, betterproto2.TYPE_STRING, optional=True
+    )
+
+    url: "str | None" = betterproto2.field(4, betterproto2.TYPE_STRING, optional=True)
+
+    protocol: "ExternalAgentProtocol | None" = betterproto2.field(
+        5, betterproto2.TYPE_ENUM, optional=True
+    )
+
+    protocol_version: "str | None" = betterproto2.field(
+        6, betterproto2.TYPE_STRING, optional=True
+    )
+
+    entry_paths: "AgentEntryPaths | None" = betterproto2.field(
+        7, betterproto2.TYPE_MESSAGE, optional=True
+    )
+    """
+    A present message with no paths clears the set.
+    """
+
+    allow_system_messages: "bool | None" = betterproto2.field(
+        8, betterproto2.TYPE_BOOL, optional=True
+    )
+
+    health_path: "str | None" = betterproto2.field(
+        9, betterproto2.TYPE_STRING, optional=True
+    )
+    """
+    An empty value clears the path.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "UpdateExternalAgentRequest", UpdateExternalAgentRequest
+)
+
+
+@dataclass(eq=False, repr=False)
+class UpdateExternalAgentResponse(betterproto2.Message):
+    agent: "ExternalAgent | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "UpdateExternalAgentResponse", UpdateExternalAgentResponse
+)
+
+
+class AgentRouteServiceStub(betterproto2_grpclib.ServiceStub):
+    """
+    The routes of the external agents, for the gateway only (SMA-1039, ADR-0034). The scope of an API
+    key is not a rule here: only the IAM decision counts. So one gateway key with a grant at Root reads
+    the routes of each organization.
+    """
+
+    async def list_agent_routes(
+        self,
+        message: "ListAgentRoutesRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "ListAgentRoutesResponse":
+        """
+        The active and enabled external agents of one organization. The caller needs the IAM action
+        `ReadAgentRoutes` on the organization. The answer has no pages: the limit of external agents
+        for each organization keeps it small.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.AgentRouteService/ListAgentRoutes",
+            message,
+            ListAgentRoutesResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
 
 
 class AgentServiceStub(betterproto2_grpclib.ServiceStub):
@@ -3817,6 +4638,165 @@ class DeliverySettingsServiceStub(betterproto2_grpclib.ServiceStub):
             "/paigasus.agents.v1.DeliverySettingsService/RedriveDelivery",
             message,
             RedriveDeliveryResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+
+class ExternalAgentServiceStub(betterproto2_grpclib.ServiceStub):
+    """
+    The registry of external agents (SMA-1039, ADR-0034). An external agent runs outside the agent
+    host. The agent host stores its label and its address. It never calls the address.
+
+    A write needs the IAM action `ManageExternalAgents` on the organization. A read needs
+    `ReadAgents` or `ManageExternalAgents`. An id with no external agent, also the id of a hosted
+    agent, and an agent that the caller may not see give the same answer: PERMISSION_DENIED with the
+    reason `forbidden`, as `AgentService` does.
+    """
+
+    async def register_external_agent(
+        self,
+        message: "RegisterExternalAgentRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "RegisterExternalAgentResponse":
+        """
+        Errors: `invalid-agent-field` (the metadata `field` names the field), `agent-name-taken` (the
+        label is taken by an active agent of either kind) and `external-agent-limit-reached`.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.ExternalAgentService/RegisterExternalAgent",
+            message,
+            RegisterExternalAgentResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def get_external_agent(
+        self,
+        message: "GetExternalAgentRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "GetExternalAgentResponse":
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.ExternalAgentService/GetExternalAgent",
+            message,
+            GetExternalAgentResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def list_external_agents(
+        self,
+        message: "ListExternalAgentsRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "ListExternalAgentsResponse":
+        """
+        The external agents of one organization, in the order of their ids.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.ExternalAgentService/ListExternalAgents",
+            message,
+            ListExternalAgentsResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def update_external_agent(
+        self,
+        message: "UpdateExternalAgentRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "UpdateExternalAgentResponse":
+        """
+        Changes the fields that the request holds. The label cannot change. Errors:
+        `invalid-agent-field`, `agent-version-mismatch` and `agent-archived`.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.ExternalAgentService/UpdateExternalAgent",
+            message,
+            UpdateExternalAgentResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def set_external_agent_enabled(
+        self,
+        message: "SetExternalAgentEnabledRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "SetExternalAgentEnabledResponse":
+        """
+        Errors: `agent-version-mismatch` and `agent-archived`.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.ExternalAgentService/SetExternalAgentEnabled",
+            message,
+            SetExternalAgentEnabledResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def archive_external_agent(
+        self,
+        message: "ArchiveExternalAgentRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "ArchiveExternalAgentResponse":
+        """
+        Archives the agent and frees its label. A second archive changes nothing. No call restores an
+        archived agent.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.ExternalAgentService/ArchiveExternalAgent",
+            message,
+            ArchiveExternalAgentResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def list_agent_changes(
+        self,
+        message: "ListAgentChangesRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "ListAgentChangesResponse":
+        """
+        The change record of one external agent, newest first.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.ExternalAgentService/ListAgentChanges",
+            message,
+            ListAgentChangesResponse,
             timeout=timeout,
             deadline=deadline,
             metadata=metadata,
