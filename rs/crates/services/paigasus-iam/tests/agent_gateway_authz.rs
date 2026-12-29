@@ -5,8 +5,8 @@
 //! agent host asks IAM with a self-query, and it does not check the scope of the key. So the answer
 //! of `IsAuthorized` must not depend on that scope. The design of the agent routes depends on it.
 //!
-//! The file also covers the right to reseal agent credentials (SMA-1045). Only the role
-//! `agent_credential_resealer` at Root gives it.
+//! The file also covers the right to reseal agent credentials (SMA-1045). The role
+//! `agent_credential_resealer` at Root gives it. `platform_admin` also has it.
 
 mod support;
 
@@ -145,7 +145,7 @@ async fn a_key_of_one_org_with_agent_gateway_at_root_reads_the_routes_of_a_secon
 }
 
 #[tokio::test]
-async fn only_the_reseal_role_at_root_gives_the_right_to_reseal_agent_credentials() {
+async fn the_reseal_role_at_root_gives_the_right_to_reseal_agent_credentials() {
     let Some(w) = world().await else {
         return;
     };
@@ -158,6 +158,7 @@ async fn only_the_reseal_role_at_root_gives_the_right_to_reseal_agent_credential
 
     w.state.roles.grant(&w.admin, &w.sa_prn, "org_admin", &w.key_scope).await.expect("grant org_admin");
     assert!(allowed(&w.ch, &w.key, &w.sa_prn, "ManageModels", &w.key_scope).await, "the control: the grant is active");
+    assert!(!allowed(&w.ch, &w.key, &w.sa_prn, RESEAL, &w.key_scope).await, "an org_admin in its own org");
     assert!(!allowed(&w.ch, &w.key, &w.sa_prn, RESEAL, &root).await, "an org_admin");
 
     let refused = w.state.roles.grant(&w.admin, &w.sa_prn, "agent_credential_resealer", &w.key_scope).await;
@@ -166,6 +167,7 @@ async fn only_the_reseal_role_at_root_gives_the_right_to_reseal_agent_credential
     w.state.roles.grant(&w.admin, &w.sa_prn, "agent_credential_resealer", &root).await.expect("grant at Root");
     assert!(allowed(&w.ch, &w.key, &w.sa_prn, RESEAL, &root).await, "a key with the scope of one org");
     assert!(!allowed(&w.ch, &w.key, &w.sa_prn, "ResealModelCredentials", &root).await, "not the vendor keys");
+    assert!(allowed(&w.ch, &w.key, &w.sa_prn, RESEAL, &second).await, "the control: an active org permits");
 
     w.state.orgs.archive(second_id, &PrincipalId::from_prn(w.admin.clone())).await.expect("archive the second org");
     assert!(allowed(&w.ch, &w.key, &w.sa_prn, RESEAL, &root).await, "Root is never archived");
