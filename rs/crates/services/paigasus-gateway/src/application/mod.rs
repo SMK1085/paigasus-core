@@ -21,4 +21,5 @@ pub mod model_reseal;
 pub mod model_routes;
 pub mod tool_history;
 pub mod tool_policy;
+pub mod usage_fanout;
 pub(crate) mod warn_limit;

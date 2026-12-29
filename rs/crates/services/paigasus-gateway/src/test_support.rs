@@ -10,6 +10,8 @@ use metrics_util::debugging::{DebugValue, Snapshotter};
 use uuid::Uuid;
 
 use crate::domain::limits::{Clock, LimitDecision, LimitPolicy, LimitStore, LimitStoreError, LimitTicket, PeriodKey};
+use crate::domain::usage::{TokenCounts, UsageKind, UsageOutcome, UsageRecord, UsageSource};
+use crate::domain::usage_cost::CostStatus;
 use crate::domain::{CallerContext, Credential};
 
 pub(crate) const ORG_A: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000a1);
@@ -109,6 +111,46 @@ impl LimitStore for ScriptedStore {
 
     fn charge(&self, ticket: LimitTicket, tokens: u64, _now: SystemTime) {
         self.charged.lock().expect("not poisoned").push((ticket.org, ticket.period, tokens));
+    }
+}
+
+/// A usage record of `org` with no tokens and no route.
+pub(crate) fn usage_record(org: Uuid) -> UsageRecord {
+    UsageRecord {
+        id: Uuid::from_u128(1),
+        occurred_at: std::time::UNIX_EPOCH,
+        kind: UsageKind::Model,
+        parent_id: None,
+        org_id: org,
+        team_id: None,
+        project_id: None,
+        principal_prn: None,
+        api_key_id: None,
+        endpoint: "chat_completions",
+        stream: false,
+        model_name: "fast".to_owned(),
+        model_id: None,
+        model_credential_id: None,
+        credential_generation: None,
+        provider: None,
+        vendor_model: None,
+        outcome: UsageOutcome::Succeeded,
+        http_status: Some(200),
+        error_code: None,
+        usage_source: UsageSource::None,
+        usage_asked: false,
+        tokens: TokenCounts::default(),
+        prices: Default::default(),
+        cost_usd: None,
+        cost_status: CostStatus::NoTokens,
+        duration_ms: 0,
+        first_byte_ms: None,
+        request_id: None,
+        correlation_id: None,
+        team_name: None,
+        project_name: None,
+        principal_name: None,
+        key_prefix: None,
     }
 }
 
