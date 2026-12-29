@@ -9,6 +9,7 @@ import { StrictMode, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
+import { ToastProvider } from '@paigasus/ui';
 import { ErrorReason, type PaigasusError, type Presentation } from '@paigasus/sdk/errors/types';
 import { FORM_REASON_COPY } from '../../app/_components/error-copy';
 import { KeyForm } from '../../app/_components/key-form';
@@ -63,9 +64,13 @@ function actions(over: Partial<KeyActions> = {}): KeyActions {
   return { add: saved, replace: saved, setState: () => Promise.resolve({ ok: true }), remove: () => Promise.resolve({ ok: true }), ...over };
 }
 
+/** A button of the open confirm dialog. */
+const inDialog = (name: string): HTMLElement => within(screen.getByRole('alertdialog')).getByRole('button', { name });
+const toasts = (): HTMLElement => screen.getByTestId('toast-region');
+
 const zoned = (node: ReactNode) => (
   <ZoneProvider zone="gateway" zones={{ gateway: '/gateway' }}>
-    {node}
+    <ToastProvider>{node}</ToastProvider>
   </ZoneProvider>
 );
 
@@ -100,7 +105,11 @@ describe('the server render', () => {
   });
 
   it('has no control in the panel', () => {
-    const html = renderToStaticMarkup(<KeyPanel scopePrn={SCOPE} rows={[ROW]} showUsedBy testable actions={actions()} />);
+    const html = renderToStaticMarkup(
+      <ToastProvider>
+        <KeyPanel scopePrn={SCOPE} rows={[ROW]} showUsedBy testable actions={actions()} />
+      </ToastProvider>,
+    );
     expect(html).toContain('local');
     // The only buttons are the sort headers of the table.
     expect(html.replace(/<th[\s\S]*?<\/th>/g, '')).not.toContain('<button');
@@ -288,12 +297,13 @@ describe('the row controls', () => {
     panel({ remove });
     await user.click(screen.getByRole('button', { name: 'Delete local' }));
     expect(remove).not.toHaveBeenCalled();
-    await user.click(screen.getByRole('button', { name: 'Confirm delete' }));
-    const result = screen.getByTestId('key-result');
+    await user.click(inDialog('Delete'));
+    const dialog = screen.getByRole('alertdialog');
     await waitFor(() => {
-      expect(within(result).getByText(FORM_REASON_COPY[ErrorReason.MODEL_CREDENTIAL_IN_USE]!)).toBeTruthy();
+      expect(within(dialog).getByText(FORM_REASON_COPY[ErrorReason.MODEL_CREDENTIAL_IN_USE]!)).toBeTruthy();
     });
-    expect(result.textContent).toContain('Models: claude-main, gpt-main');
+    expect(dialog.textContent).toContain('Models: claude-main, gpt-main');
+    expect(toasts().textContent).toBe('');
   });
 });
 
@@ -770,17 +780,76 @@ describe('the focus', () => {
     expect(focusedElement()).toBe(testButton(0));
   });
 
-  it.each([
-    ['a delete', () => Promise.resolve({ ok: true as const })],
-    ['a refused delete', () => Promise.resolve({ ok: false as const, error: errorWith('conflict', ErrorReason.MODEL_CREDENTIAL_IN_USE, { models: 'claude-main' }) })],
-  ])('goes to the result message after %s', async (_label, remove) => {
+  it('goes to the result region after a delete', async () => {
     const user = userEvent.setup();
-    panel({ remove });
+    panel();
     await user.click(button('Delete local'));
-    await user.click(button('Confirm delete'));
+    await user.click(inDialog('Delete'));
     await waitFor(() => {
       expect(focusedElement()).toBe(screen.getByTestId('key-result'));
     });
+  });
+
+  it('stays in the dialog after a refused delete, and goes back to "Delete" on "Cancel"', async () => {
+    const user = userEvent.setup();
+    panel({ remove: () => Promise.resolve({ ok: false, error: errorWith('conflict', ErrorReason.MODEL_CREDENTIAL_IN_USE, { models: 'claude-main' }) }) });
+    await user.click(button('Delete local'));
+    await user.click(inDialog('Delete'));
+    await within(screen.getByRole('alertdialog')).findByRole('alert');
+    expect(screen.getByRole('alertdialog').contains(focusedElement())).toBe(true);
+    await user.click(inDialog('Cancel'));
+    await waitFor(() => {
+      expect(focusedElement()).toBe(button('Delete local'));
+    });
+  });
+});
+
+describe('the delete question', () => {
+  it('names the key, calls nothing before the answer, and shows a toast on success', async () => {
+    const user = userEvent.setup();
+    const remove = vi.fn<KeyActions['remove']>(() => Promise.resolve({ ok: true }));
+    panel({ remove });
+    await user.click(button('Delete local'));
+    expect(remove).not.toHaveBeenCalled();
+    expect(screen.getByRole('alertdialog').textContent).toContain('Delete the key "local"?');
+    await user.click(inDialog('Delete'));
+    expect(remove).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+    });
+    expect(toasts().textContent).toContain('Key deleted.');
+  });
+
+  it('clears the old refusal when it opens again', async () => {
+    const user = userEvent.setup();
+    panel({ remove: () => Promise.resolve({ ok: false, error: errorWith('degraded') }) });
+    await user.click(button('Delete local'));
+    await user.click(inDialog('Delete'));
+    await within(screen.getByRole('alertdialog')).findByRole('alert');
+    await user.click(inDialog('Cancel'));
+    await user.click(button('Delete local'));
+    expect(within(screen.getByRole('alertdialog')).queryByRole('alert')).toBeNull();
+  });
+});
+
+describe('a key test after a sort', () => {
+  it('stays on the row of its key', async () => {
+    const user = userEvent.setup();
+    const { release } = held();
+    panel(
+      {},
+      [
+        { ...ROW, name: 'zulu' },
+        { ...SECOND, name: 'alpha' },
+      ],
+      true,
+    );
+    await user.click(button('Test zulu'));
+    await release(0, ran('accepted'));
+    await user.click(button('Name'));
+    expect(within(rowOf(1)).getByRole('rowheader').textContent).toBe('zulu');
+    expect(within(rowOf(1)).getByRole('status').textContent).toBe('Test: The vendor accepted the key.');
+    expect(within(rowOf(0)).queryByRole('status')).toBeNull();
   });
 });
 
@@ -804,8 +873,8 @@ describe('the refusal to delete a used key', () => {
     const user = userEvent.setup();
     panel({ remove: () => Promise.resolve({ ok: false, error: errorWith('conflict', ErrorReason.MODEL_CREDENTIAL_IN_USE, { models: 'claude-main,gpt-main' }) }) });
     await user.click(button('Delete local'));
-    await user.click(button('Confirm delete'));
-    const alert = await within(screen.getByTestId('key-result')).findByRole('alert');
+    await user.click(inDialog('Delete'));
+    const alert = await within(screen.getByRole('alertdialog')).findByRole('alert');
     expect(alert.textContent).toContain('The key "local" is in use. Models: claude-main, gpt-main');
   });
 });

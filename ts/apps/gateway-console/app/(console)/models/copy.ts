@@ -31,7 +31,8 @@ export const MODELS_COPY = {
   disableKey: 'Disable',
   enableKey: 'Enable',
   deleteKey: 'Delete',
-  confirmDeleteKey: 'Confirm delete',
+  deleteKeyTitle: 'Delete key',
+  confirmDeleteKey: 'Delete',
   deleteKeyQuestion: (name: string): string => `Delete the key "${name}"? You cannot undo this.`,
   save: 'Save',
   cancel: 'Cancel',
@@ -59,7 +60,8 @@ export const MODELS_COPY = {
   disableModel: 'Disable',
   enableModel: 'Enable',
   deleteModel: 'Delete',
-  confirmDeleteModel: 'Confirm delete',
+  deleteModelTitle: 'Delete model',
+  confirmDeleteModel: 'Delete',
   /** `grants` is null when the count is not known, and 'none' for a model that cannot have grants. */
   deleteModelQuestion: (name: string, grants: number | null | 'none'): string => {
     const removed = grants === 'none' || grants === 0 ? '' : grants === null ? ' This also removes its grants.' : ` This also removes ${String(grants)} grant${grants === 1 ? '' : 's'}.`;
@@ -117,7 +119,8 @@ export const MODELS_COPY = {
   noGranteeOrPrn: 'Select a team or a project, or enter a PRN.',
   addGrant: 'Grant',
   revokeGrant: 'Revoke',
-  confirmRevokeGrant: 'Confirm revoke',
+  revokeGrantTitle: 'Remove grant',
+  confirmRevokeGrant: 'Revoke',
   revokeGrantQuestion: (grantee: string): string => `Remove the grant to "${grantee}"?`,
   grantAdded: 'Grant added.',
   grantRemoved: 'Grant removed.',

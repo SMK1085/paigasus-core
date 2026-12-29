@@ -15,7 +15,7 @@
 'use client';
 
 import { useId, useState, type ReactElement } from 'react';
-import { Field, Input, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS, useHydrated } from '@paigasus/ui';
+import { Button, Field, Input, SubmitButton, useHydrated } from '@paigasus/ui';
 import { MODELS_COPY } from '../(console)/models/copy';
 import { PROVIDER_LABEL, type KeyFailure, type KeyRow, type ProviderName } from '../(console)/models/view';
 import { formMessage } from './error-copy';
@@ -32,6 +32,8 @@ export type KeyFormProps = {
   /** The key to replace, or null for a new key. */
   readonly target: KeyRow | null;
   readonly busy: boolean;
+  /** True while the save of this form runs. */
+  readonly saving?: boolean;
   readonly failure: KeyFailure | null;
   readonly onSubmit: (form: FormData) => void;
   /** A try to save, also one that a field check of the browser then stops. */
@@ -39,7 +41,7 @@ export type KeyFormProps = {
   readonly onCancel: () => void;
 };
 
-export function KeyForm({ scopePrn, target, busy, failure, onSubmit, onTrySave, onCancel }: KeyFormProps): ReactElement {
+export function KeyForm({ scopePrn, target, busy, saving = false, failure, onSubmit, onTrySave, onCancel }: KeyFormProps): ReactElement {
   const id = useId();
   const hydrated = useHydrated();
   const [provider, setProvider] = useState<string>(target === null ? 'anthropic' : target.provider === 'unknown' ? '' : target.provider);
@@ -109,13 +111,13 @@ export function KeyForm({ scopePrn, target, busy, failure, onSubmit, onTrySave, 
       ) : null}
       <div className="flex flex-wrap gap-2">
         {hydrated ? (
-          <button type="submit" disabled={busy} className={PRIMARY_BUTTON_CLASS} onClick={onTrySave}>
+          <SubmitButton disabled={busy} pending={saving} onClick={onTrySave}>
             {MODELS_COPY.save}
-          </button>
+          </SubmitButton>
         ) : null}
-        <button type="button" disabled={busy} className={SECONDARY_BUTTON_CLASS} onClick={onCancel}>
+        <Button disabled={busy} onClick={onCancel}>
           {MODELS_COPY.cancel}
-        </button>
+        </Button>
       </div>
       {failure === null || fieldWithInput !== undefined ? null : (
         <div tabIndex={-1} data-form-message>
