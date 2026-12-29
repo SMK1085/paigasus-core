@@ -117,6 +117,17 @@ const region = (): HTMLElement => screen.getByTestId('dead-letters-result');
 const controlsOf = (id: string): HTMLElement => screen.getByTestId(`dead-letter-controls-${id}`);
 const rowButtons = (): HTMLButtonElement[] => screen.getAllByRole<HTMLButtonElement>('button', { name: /^(Replay|Discard)$/ });
 
+describe('dates of a row (SMA-1112)', () => {
+  it('shows the parked time and the occurred time in the shared format', () => {
+    const { container } = render(frame(<DeadLetterTable rows={[row(A, { parkedAt: '2026-09-19T00:00:00.000Z', occurredAt: '2026-09-19T00:00:00.000Z' })]} />, actions()));
+    const times = [...container.querySelectorAll('time')];
+    expect(times.map((time) => [time.getAttribute('dateTime'), time.textContent])).toEqual([
+      ['2026-09-19T00:00:00Z', '19 Sep 2026, 00:00 UTC'],
+      ['2026-09-19T00:00:00Z', '19 Sep 2026, 00:00 UTC'],
+    ]);
+  });
+});
+
 describe('one result region: a result survives every refresh (§ 6.4)', () => {
   it('keeps "Replayed event A." after the row goes, the list empties, and the table becomes an error', async () => {
     const user = userEvent.setup();

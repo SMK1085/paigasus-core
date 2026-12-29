@@ -8,7 +8,7 @@
 // (Review Focus 5). Accept is off until hydration: a native POST before it sends `Origin: null` under the
 // no-referrer policy, and Next aborts that action. A refusal of the invite shows its text and no Accept: a retry cannot change it.
 import { useActionState, useEffect, type ReactElement } from 'react';
-import { PRIMARY_BUTTON_CLASS, useHydrated } from '@paigasus/ui';
+import { SubmitButton, useHydrated } from '@paigasus/ui';
 import { browserLocation } from './browser';
 import { failureText, INVITE_COPY } from './copy';
 import type { AcceptState } from './actions';
@@ -48,9 +48,7 @@ export function AcceptForm({
           {INVITE_COPY.generic}
         </p>
       ) : null}
-      <button type="submit" className={PRIMARY_BUTTON_CLASS} disabled={!hydrated || pending || state?.ok === true || (state !== null && !state.ok && state.reason === 'relogin')}>
-        {INVITE_COPY.accept}
-      </button>
+      <SubmitButton disabled={!hydrated || pending || state?.ok === true || (state !== null && !state.ok && state.reason === 'relogin')}>{INVITE_COPY.accept}</SubmitButton>
     </form>
   );
 }

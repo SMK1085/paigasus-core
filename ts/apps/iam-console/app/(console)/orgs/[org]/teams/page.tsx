@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // /iam/orgs/[org]/teams (SMA-931 spec § 7.1): the team list and "Create team".
+import type { Metadata } from 'next';
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage, ZoneLink } from '@paigasus/app-shell';
@@ -16,6 +17,8 @@ import { NodeHeader } from '../../node-header';
 import { NodeTabs } from '../../node-tabs';
 import { createTeamAction } from '../actions';
 import { loadOrganization, loadOrganizationAccess, loadTeamList, type TeamList } from '../load';
+
+export const metadata: Metadata = { title: 'Teams · Organization' };
 
 type Props = {
   params: Promise<{ org: string }>;
