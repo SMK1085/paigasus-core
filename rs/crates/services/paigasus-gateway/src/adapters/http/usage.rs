@@ -11,6 +11,7 @@ use serde_json::Value;
 use super::anthropic_usage::AnthropicUsageScanner;
 use super::responses_usage::ResponsesUsageScanner;
 use crate::application::charge_guard::CacheTokens;
+use crate::domain::usage::TokenCounts;
 
 /// § 4.6: the bound on one partial SSE record. A larger record is skipped, not buffered, and
 /// still counts as one record. The same bound as the console parser (`chat-stream.ts`).
@@ -79,6 +80,19 @@ pub fn non_stream_usage(body: &[u8]) -> BodyUsage {
         }
     }
     BodyUsage::Completion(bytes_to_tokens(bytes))
+}
+
+/// The four numbers of a chat usage object, when it holds `total_tokens`: the same test that makes
+/// [`non_stream_usage`] say `Reported` (SMA-1122).
+fn chat_tokens(value: &Value) -> Option<TokenCounts> {
+    value.pointer("/usage/total_tokens").and_then(Value::as_u64)?;
+    let number = |pointer| value.pointer(pointer).and_then(Value::as_u64);
+    Some(TokenCounts::from_openai(number("/usage/prompt_tokens"), number("/usage/completion_tokens"), chat_cache_read(value)))
+}
+
+/// The token split of a non-stream chat `2xx` body, or `None` when it holds no final usage.
+pub fn non_stream_tokens(body: &[u8]) -> Option<TokenCounts> {
+    chat_tokens(&serde_json::from_slice::<Value>(body).ok()?)
 }
 
 /// Every `(route, kind)` of `gateway_cache_tokens_total`. The OpenAI routes report only `read`.
@@ -178,6 +192,8 @@ pub struct UsageScanner {
     reported: Option<u64>,
     /// `usage.prompt_tokens_details.cached_tokens` of the last usage record that has it.
     cache_read: Option<u64>,
+    /// The token split of the last usage record with a total (SMA-1122). Numbers only.
+    tokens: Option<TokenCounts>,
 }
 
 /// SMA-760: shows the lengths and the counters, never `line` or `data` (the buffered stream bytes).
@@ -194,6 +210,7 @@ impl std::fmt::Debug for UsageScanner {
             records,
             reported,
             cache_read: _,
+            tokens: _,
         } = self;
         f.debug_struct("UsageScanner")
             .field("line_len", line_len)
@@ -261,6 +278,11 @@ impl UsageScanner {
         CacheTokens { read: self.cache_read, write: None }
     }
 
+    /// The token split of the last usage record, or `None` when no final usage arrived.
+    pub fn token_counts(&self) -> Option<TokenCounts> {
+        self.tokens
+    }
+
     fn end_line(&mut self) {
         if self.line_len == 0 {
             self.end_record();
@@ -306,6 +328,7 @@ impl UsageScanner {
             }
             if let Some(total) = value.pointer("/usage/total_tokens").and_then(Value::as_u64) {
                 self.reported = Some(total);
+                self.tokens = chat_tokens(&value);
                 return;
             }
         }
@@ -650,5 +673,51 @@ mod tests {
             format!("{:?}", UsageScanner::new()),
             "UsageScanner { line_len: 0, after_cr: false, data_len: 0, has_data: false, record_bytes: 0, oversized: false, records: 0, reported: None, .. }"
         );
+    }
+
+    fn sum(t: &TokenCounts) -> u64 {
+        [t.input, t.output, t.cache_read, t.cache_write].into_iter().flatten().sum()
+    }
+
+    const CACHED_USAGE: &str = r#""usage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120,"prompt_tokens_details":{"cached_tokens":60}}"#;
+
+    fn expected_split() -> TokenCounts {
+        TokenCounts {
+            input: Some(40),
+            output: Some(20),
+            cache_read: Some(60),
+            cache_write: None,
+        }
+    }
+
+    #[test]
+    fn the_chat_body_splits_into_numbers_that_do_not_overlap() {
+        let body = format!("{{{CACHED_USAGE}}}");
+        let t = non_stream_tokens(body.as_bytes()).unwrap();
+        assert_eq!(t, expected_split());
+        assert_eq!(BodyUsage::Reported(sum(&t)), non_stream_usage(body.as_bytes()));
+    }
+
+    #[test]
+    fn an_absent_cache_number_is_not_zero() {
+        let t = non_stream_tokens(br#"{"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}"#).unwrap();
+        assert_eq!((t.input, t.cache_read), (Some(3), None));
+    }
+
+    #[test]
+    fn a_body_without_usage_has_no_split() {
+        assert_eq!(non_stream_tokens(br#"{"choices":[]}"#), None);
+        assert_eq!(non_stream_tokens(b"not json"), None);
+    }
+
+    #[test]
+    fn the_chat_stream_splits_its_last_usage_record() {
+        let stream = format!("{}data: {{\"choices\":[],{CACHED_USAGE}}}\n\ndata: [DONE]\n\n", chunk("a", true));
+        let mut scanner = UsageScanner::new();
+        for byte in stream.as_bytes() {
+            scanner.feed(std::slice::from_ref(byte));
+        }
+        assert_eq!(scanner.token_counts(), Some(expected_split()));
+        assert_eq!(scan(&[&chunk("a", true)]).token_counts(), None);
     }
 }
