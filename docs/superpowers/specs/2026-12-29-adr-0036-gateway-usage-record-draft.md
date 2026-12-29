@@ -3,9 +3,10 @@
 - **Status:** Proposed (draft for Notion). Points marked **(Sven)** are decided by the owner
 - **Date:** 2026-12-29
 - **Decider:** Sven Maschek
-- **Linear:** SMA-988
-- **Replaces:** the storage direction in SMA-988 and in the SMA-986 design (Parquet files on S3,
-  queries with DuckDB). No accepted ADR is replaced.
+- **Linear:** the header of the design names the parent issue. The sub-issues of the first group are
+  SMA-1121, SMA-1122, SMA-1123 and SMA-1124
+- **Replaces:** the storage direction in the old issue text and in the SMA-986 design (Parquet files on
+  S3, queries with DuckDB). No accepted ADR is replaced.
 - **Changes:** the rule of SMA-677 A5, "the gateway does not change the bytes", gets one exception
 - **Related:** SMA-986 (sealed vendor keys), ADR-0013 (Cedar), ADR-0018 (Connect-ES), ADR-0020
   (capability discovery), ADR-0025 (limits and token budget), ADR-0029 (aws-lc-rs), ADR-0030 (OTLP
@@ -24,7 +25,7 @@ The facts that shape the decision:
 - Metrics cannot answer the question. The repository forbids an organization, a key or a model as a
   metric label.
 - IAM stores the model prices and keeps no price history.
-- SMA-988 planned Parquet files on S3 with DuckDB queries. No service exists that runs such queries.
+- The old issue text planned Parquet files on S3 with DuckDB queries. No service exists that runs such queries.
 - The owner wants other backends to be possible. Langfuse is the first, with one target for each
   organization.
 - The record is for analysis. It is not an invoice.
@@ -41,8 +42,9 @@ The facts that shape the decision:
 3. **Each organization has its own Langfuse target (Sven).** An organization administrator sets it.
    IAM stores the key sealed to the gateway, as a vendor key. The endpoint gets the address rules of
    a model base URL. One worker pool serves all targets, with a limit for each organization. The adapter is
-   the last step of the delivery **(Sven)**. There is no export of the whole platform (a call of the
-   author, open for the owner).
+   the last step of the delivery **(Sven)**. There is no export of the whole platform
+   **(Sven)**. The export sends the PRN of the person who made the call, and no name and no e-mail
+   address **(Sven)**.
 
 4. **The request path never waits (Sven).** The store and the exports have separate bounded queues. An
    overflow or a crash loses records. The gateway counts the losses that it can see, and the console
@@ -58,7 +60,7 @@ The facts that shape the decision:
    off by default. A server that refuses the option gives a visible error, with no automatic retry.
 
 7. **Calls of the tool policy judge are records of the kind "system" (Sven).** They belong to the
-   organization whose tool call caused them, and they have no principal and no price. The pages show
+   organization whose tool call caused them, and they have no principal. They have no price now **(Sven)**. The pages show
    user calls by default and say what they include. MCP and external agent calls get no record.
 
 8. **A record holds no content.** No prompt, answer, tool argument, vendor error text, key or e-mail
@@ -67,7 +69,8 @@ The facts that shape the decision:
 9. **The gateway serves the read API over gRPC.** Administrators read their scope with `ReadUsage`.
    Each member reads the records of their own calls with `ReadOwnUsage` **(Sven)**. The gateway
    forces the principal filter. No request field selects it. Calls of an API key are not own calls,
-   because a service account belongs to a node and not to a person.
+   because a service account belongs to a node and not to a person. A member also gets the Spend page, for
+   the cost of their own calls **(Sven)**.
 
 ## Consequences
 

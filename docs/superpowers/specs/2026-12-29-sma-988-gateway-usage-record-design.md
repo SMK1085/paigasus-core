@@ -1,14 +1,17 @@
-# SMA-988: a usage record in the gateway, and the screens Usage, Spend and Logs
+# A usage record in the gateway, and the screens Usage, Spend and Logs
 
 - **Date:** 2026-12-29
 - **Base:** `main` at `fd334ae6`
-- **Status:** design for review. It holds the seven decisions of the owner of 2026-12-29. The ADR
+- **Status:** all decisions of the owner are made (2026-12-29). Nothing is open for the owner. The ADR
   draft is `2026-12-29-adr-0036-gateway-usage-record-draft.md`.
+- **Parent issue:** SMA-988. Linear closes a parent issue on the first pull request that names it. So
+  no pull request title, no pull request body and no commit message may name it. Each pull request uses
+  only the key of its own sub-issue (see "Delivery").
 - This is project 3 of the console work (see "Non-goals" of
   `2026-12-28-sma-1093-console-nav-frame-cards-design.md`).
 
 **(Sven)** marks a decision of the owner. All other decisions are calls of the author, and Sven can
-change them. The section "Open decisions for the owner" lists the calls that need an answer from Sven.
+change them.
 
 Path short forms: `GW/` = `rs/crates/services/paigasus-gateway/src/`, `IAM/` =
 `rs/crates/services/paigasus-iam/src/`, `GC/` = `ts/apps/gateway-console/`.
@@ -24,6 +27,12 @@ Path short forms: `GW/` = `rs/crates/services/paigasus-gateway/src/`, `IAM/` =
 | 5 | Chat streams with no usage numbers | Estimate by default. A setting for each model asks the server for usage | 3a |
 | 6 | Calls of the tool policy judge | They get rows, marked as system calls | 3b |
 | 7 | A model with only some prices | The whole call shows "No price" and is not in the sum. The pages show how many calls have no price | 4 |
+| 8 | An export of the whole platform to one target | Removed. There is only one target for each organization | 9.7 |
+| 9 | The id of a person in the Langfuse export | The export sends the PRN of the person. The settings page says so | 9.5, 9.6 |
+| 10 | A price for judge calls | No price now | 3b |
+| 11 | The Spend page for a member | Yes, for the cost of their own calls | 10 |
+
+Decisions 8 to 11 were recommendations of the author. The owner accepted each one as recommended.
 
 ## Why
 
@@ -39,8 +48,8 @@ An organization cannot see which models it uses, which key uses them, or what th
 ## Goals
 
 1. The gateway makes one usage record for each model request, with tokens, prices, cost and result.
-2. The store is a Postgres database of the gateway **(Sven)**. It replaces the direction of SMA-988
-   (Parquet on S3 with DuckDB).
+2. The store is a Postgres database of the gateway **(Sven)**. It replaces the direction of the old
+   issue text (Parquet on S3 with DuckDB).
 3. The backend is pluggable **(Sven)**. Another backend is one adapter. Langfuse is the first one,
    with one target for each organization **(Sven)**.
 4. A backend never delays and never fails a model request **(Sven)**.
@@ -55,7 +64,7 @@ An organization cannot see which models it uses, which key uses them, or what th
 - Prompt and answer text. A setting that stores them is not part of this design.
 - An export to CSV, alerts for each organization, end-user ids and tags.
 - A store for each organization. The store is a setting of the operator.
-- An export of all organizations to one target. Section 9 gives the reason.
+- An export of all organizations to one target **(Sven)**. Section 9.7 gives the reason.
 - An export target for a team or a project.
 - A gateway deployment in the Helm chart. The chart does not deploy the gateway backend today
   (`charts/paigasus/values.yaml`, `zones.gateway.backend.deploy: false`).
@@ -121,7 +130,7 @@ The work fails if one of these is true, also when all tests pass.
 | B. Events on NATS, a consumer stores them | The producer chain exists for tool decisions | No consumer for gateway data exists. It needs Redis, NATS **and** a database. More parts for the same result |
 | C. The gateway reports to IAM | The console can read IAM now | Usage load shares the database with authorization. The chart pins IAM to one replica. ADR-0025 keeps spend logic in the gateway |
 | D. Prometheus or Tempo | No new store | No key, model or organization in the labels, and the rule forbids them. No single rows. The console would have to do the tenant isolation |
-| E. Parquet on S3 with DuckDB (the old text of SMA-988) | Cheap storage for a long time | No service runs the queries. Paging and filters over single rows are hard. Small files need a compaction job with one owner. DuckDB is a new C++ dependency |
+| E. Parquet on S3 with DuckDB (the old issue text) | Cheap storage for a long time | No service runs the queries. Paging and filters over single rows are hard. Small files need a compaction job with one owner. DuckDB is a new C++ dependency |
 
 Option A is the only one that gives the Logs page with parts that exist. E stays possible later as an
 adapter, because the backend is pluggable.
@@ -244,6 +253,7 @@ has the setting that asks for the real numbers.
 | Judge calls | yes, as system calls **(Sven)** | Section 3b |
 | External agent run (`/agents/{label}/ag-ui`) | no | See below |
 | Vendor key test, model list | no | They use no model tokens |
+| A caller scope that names no organization (403 of the model route) | no | `org_id` is required, and no organization administrator could read the row |
 
 **External agent calls get no row.** The route is on `main` since SMA-1040. Three reasons:
 
@@ -270,7 +280,8 @@ give them, with no new call on the request path:
   asked. This gives the team of a project key. IAM reads the parent of a project to resolve the
   routes. The gateway caches the answer.
 
-An older IAM sends none of them. The record then has null in these places. For a signed-in user the
+An older IAM sends none of them. The record then has null in these places. The scope of a team key or
+of a project key still gives its own id. For a signed-in user the
 scope is only the organization, so team and project are null. The record holds the user's PRN, and
 never a name or an e-mail address.
 
@@ -388,7 +399,7 @@ turn it off in Models." There is no automatic retry without the option:
   organization and the key of the agent host are known. Team, project and `parent_id` are null. The
   authentication of this route drops the key id today, so it must keep it.
 - The MCP path does not run the judge.
-- **A judge call has no price.** The operator pays the vendor with the key in `judge.api_key_env`,
+- **A judge call has no price (Sven).** The operator pays the vendor with the key in `judge.api_key_env`,
   and IAM has no such model. So `cost_status` is `no_price`, or
   `no_tokens` when no tokens are known. The billing mode does not change this.
   With `billing = "tenant"`, only the token budget is charged.
@@ -657,7 +668,9 @@ org = "<org uuid>"
 cidrs = ["10.20.0.0/16"]
 ```
 
-`enabled = true` with no store stops the boot. An unknown `kind` stops the boot. The queue size, the
+`enabled = true` with no store stops the boot. An unknown `kind` stops the boot. The key `enabled`
+arrives with the capture (sub-issue 2). The store arrives later (sub-issue 5). Until then, `true` always
+stops the boot, so nobody can turn on a capture that writes nowhere. The queue size, the
 batch size and the flush time of the store have the defaults of section 6. No Langfuse endpoint and no
 Langfuse key is in this file.
 
@@ -792,7 +805,9 @@ An organization administrator types the endpoint. So it gets the rules of a mode
 - **Who:** `org_admin` and the platform administrator. Each other person gets the 403 view.
 - **Form:** endpoint, project id, secret key (write only, with the hint), on or off. The page says
   what leaves the platform: "The gateway sends the ids of teams, projects, keys and people, model
-  names, tokens, cost and times. It sends no prompt, no answer, no name and no e-mail address."
+  names, tokens, cost and times. It sends no prompt, no answer, no name and no e-mail address." The id
+  of a person is the PRN, an opaque id. The readers of the Langfuse project can follow one person with
+  it. The owner accepted this **(Sven)**. There is no switch that leaves it out.
 - **Remove** uses `ConfirmDialog`. The text says that the records in Langfuse stay there.
 - **Status:** last success, last error class with its time, and the lost records of the last 24
   hours. It comes from `UsageService.GetUsageExportStatus`, which reads the store. So each replica
@@ -826,7 +841,7 @@ An organization administrator types the endpoint. So it gets the rules of a mode
 | `langfuse.observation.usage_details` | JSON: `input`, `output`, `cache_read_input_tokens`, `cache_creation_input_tokens`. Langfuse needs separate buckets, and ours are |
 | `langfuse.observation.cost_details` | JSON with `total`. Only for `priced` |
 | `langfuse.observation.level` | `ERROR` for the two errors, `WARNING` for `refused` and `cancelled`. The status message is `error_code` |
-| `langfuse.user.id` | `principal_prn`. Not set for a judge call |
+| `langfuse.user.id` | `principal_prn` **(Sven)**. Not set for a judge call |
 | `langfuse.session.id` | not set. The gateway knows no session |
 | `langfuse.trace.metadata.*` | team, project and key ids, `kind`, `parent_id`, model name, credential id, `usage_source`, `cost_status`, request and correlation id |
 | input, output | never set |
@@ -845,7 +860,8 @@ against a server.
 
 #### 9.7 No export of the whole platform
 
-The first version of this design had one target of the operator for all organizations. It is removed:
+The first version of this design had one target of the operator for all organizations. It stays removed
+**(Sven)**:
 
 - The decision is one target for each organization. A second target with all records would put the
   records of all organizations into one project, and an organization would not know it.
@@ -873,7 +889,7 @@ not ask IAM which view applies.
 
 - One line below the page head: "You see your own calls. Calls of API keys are not included."
 - **Usage:** the cards, the charts and *By model*. No table by key, team, project or user.
-- **Spend:** yes, with the cards, the chart and *By model*. The cost hides nothing new: `org_member`
+- **Spend:** yes **(Sven)**, with the cards, the chart and *By model*. The cost hides nothing new: `org_member`
   holds `ReadModels`, and `ListModels` gives the prices.
 - **Logs:** the same table without the column Caller. The filters for team, project, key and system
   calls are absent. The record page works for own records.
@@ -1039,27 +1055,31 @@ library such as Recharts adds D3 packages and client code for three simple chart
 
 ## Delivery
 
-Thirteen sub-issues, one pull request each. Before the first one, Sven accepts the ADR.
+Thirteen sub-issues, one pull request each. Before the first one, Sven accepts the ADR. The first
+group has Linear keys. The other sub-issues have no key yet.
 
-| # | Pull request | Needs | Testable alone by |
-|---|---|---|---|
-| 1 | **Contracts and IAM rights:** `usage.proto`, capability `gateway.usage`, `ReadUsage` and `ReadOwnUsage` with their roles, the additive attribution fields (team of a project key, key prefix) | ADR | IAM tests, `buf breaking` |
-| 2 | **Capture:** record, split readers, cost, meter, `UsageSink` port, fan-out with worker. No configuration switch yet, so nothing runs in production | – | A memory sink |
-| 3 | **`BarChart`** in `@paigasus/ui` | – | Unit and axe tests |
-| 4 | **"Ask for usage" in IAM:** proto field, column, validation | – | IAM tests, `buf breaking` |
-| 5 | **Postgres store:** `[usage]` configuration (off by default), migrations, writer, rollup, losses, maintainer, metrics, alerts, the deny list entry, runbook | 2 | Docker tests |
-| 6 | **Judge rows:** the draft in the judge adapter, usage in the error, attribution, the shed rule | 2 | A memory sink and a fake judge server |
-| 7 | **"Ask for usage" in the gateway and the model form:** request edit, answer filter, `usage_asked`, checkbox | 2, 4 | A fake vendor server, console tests |
-| 8 | **Usage and Spend pages:** SDK client, configuration, menu, filter bar with "Calls", the view of a member, the team and project tab, the chart values | 1, 3 | Fake `UsageService` |
-| 9 | **Export targets in IAM:** `UsageExportService`, table, seal, rights, audit, event, reseal command, the proto of status and test, capability `gateway.usage.export` | 1, 4 | IAM tests |
-| 10 | **Read API:** `UsageReader`, `UsageService`, gRPC listener with TLS, the two views, the capability | 1, 5 | Docker tests, fake IAM |
-| 11 | **Logs page** and record page | 8 | Fake `UsageService` |
-| 12 | **Export settings page** | 8, 9 | Fake IAM and `UsageService` |
-| 13 | **Langfuse export in the gateway:** target cache, router, address rules, adapter, status, test action, the capability | 5, 9, 10 | Local OTLP receivers |
+| # | Key | Pull request | Needs | Testable alone by |
+|---|---|---|---|---|
+| 1 | SMA-1121 | **Contracts and IAM rights:** `usage.proto`, capability `gateway.usage`, `ReadUsage` and `ReadOwnUsage` with their roles, the additive attribution fields (team of a project key, names, key prefix) | ADR | IAM tests, `buf breaking` |
+| 2 | SMA-1122 | **Capture:** record, split readers, cost, meter, `UsageSink` port, fan-out with worker, its metrics, `[usage] enabled` (off by default; `true` stops the boot, because no store exists) | the attribution fields of 1, for its last step only | A memory backend |
+| 3 | SMA-1123 | **`BarChart`** in `@paigasus/ui` | – | Unit and axe tests |
+| 4 | SMA-1124 | **"Ask for usage" in IAM:** proto field, column, validation, the field in the routes that the gateway loads | 1 | IAM tests, `buf breaking` |
+| 5 | – | **Postgres store:** `[usage.store]` configuration, migrations, writer, rollup, losses, maintainer, the store metric, alerts, the deny list entry, runbook | 2 | Docker tests |
+| 6 | – | **Judge rows:** the draft in the judge adapter, usage in the error, attribution, the shed rule | 2 | A memory sink and a fake judge server |
+| 7 | – | **"Ask for usage" in the gateway and the model form:** request edit, answer filter, `usage_asked`, checkbox | 2, 4 | A fake vendor server, console tests |
+| 8 | – | **Usage and Spend pages:** SDK client, configuration, menu, filter bar with "Calls", the view of a member, the team and project tab, the chart values | 1, 3 | Fake `UsageService` |
+| 9 | – | **Export targets in IAM:** `UsageExportService`, table, seal, rights, audit, event, reseal command, the proto of status and test, capability `gateway.usage.export` | 1, 4 | IAM tests |
+| 10 | – | **Read API:** `UsageReader`, `UsageService`, gRPC listener with TLS, the two views, the capability | 1, 5 | Docker tests, fake IAM |
+| 11 | – | **Logs page** and record page | 8 | Fake `UsageService` |
+| 12 | – | **Export settings page** | 8, 9 | Fake IAM and `UsageService` |
+| 13 | – | **Langfuse export in the gateway:** target cache, router, address rules, adapter, status, test action, the capability | 5, 9, 10 | Local OTLP receivers |
 
 **Order and parallel groups**
 
-- First: 1, 2, 3 and 4 at the same time.
+- First: 1, 2 and 3 at the same time, then 4 after 1. Numbers 1 and 4 change the same proto file, the
+  same generated files and the same IAM mapping. Number 4 can be built at the same time, but it merges
+  second, and it generates the files again after the rebase. The last step of 2 (names and team from
+  IAM) also waits for 1.
 - Then: 5, 6, 7, 8 and 9.
 - Then: 10, 11 and 12.
 - Last: 13 **(Sven)**.
@@ -1075,25 +1095,9 @@ export (9, 12, 13) are separate additions. Each one can move later without a cha
 Roll out IAM first, then the gateway, then the console. An older IAM refuses the new actions as
 unknown, so the pages show an error and no data. An older gateway ignores `ask_stream_usage`.
 
-SMA-988 must not be in the title, the body or the commits of pull requests 1 to 12, because Linear
-closes an issue on the first pull request that names it. Each pull request uses its own key.
-
 ## Open decisions for the owner
 
-The seven decisions of 2026-12-29 are closed. These points come from them:
-
-1. **Export of the whole platform.** This design removes it (section 9.7). Recommendation: keep it
-   removed. The alternative is a second target of the operator for all organizations.
-2. **The id of a person in the Langfuse export.** The export sends the PRN of the person as the
-   Langfuse user. It is an opaque id, with no name and no e-mail address. But it lets the readers of
-   the Langfuse project follow one person. Recommendation: send it, and say so on the settings page.
-   The alternative is a switch in the settings that leaves it out.
-3. **A price for judge calls.** Judge calls show "No price", because the operator pays and IAM has
-   no price. Recommendation: no price now. The alternative is a price in the `judge` configuration.
-   Then the pages could show the cost of system calls, still outside the spend of the organization.
-4. **Spend for a member.** Recommendation: yes, the cost of their own calls, because a member can read
-   the prices today. The alternative is no Spend entry for members. Then the menu needs one more
-   permission question on each page.
+Nothing is open. The owner closed the last four points on 2026-12-29 (decisions 8 to 11).
 
 ## Left to the builder
 
