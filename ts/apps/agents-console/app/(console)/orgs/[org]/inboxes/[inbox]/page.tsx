@@ -12,23 +12,25 @@
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
-import { isUuid, switcherOrgs } from '@paigasus/console-core';
-import { EmptyState, Link, Pager } from '@paigasus/ui';
+import { isUuid } from '@paigasus/console-core';
+import { Badge, EmptyState, Link, PageHeader, SectionCard } from '@paigasus/ui';
 import { AgentsUnavailable } from '../../../../../_components/agents-unavailable';
+import { BadToken } from '../../../../../_components/bad-token';
 import { EventTable } from '../../../../../_components/event-table';
 import { MemoryPanel } from '../../../../../_components/memory-panel';
 import { EventStatusFilter, InboxTabs, TimerFilterNav } from '../../../../../_components/inbox-tabs';
+import { listPager } from '../../../../../_components/list-pager';
 import { PageError } from '../../../../../_components/page-error';
 import { APPROVALS_NOT_CONFIGURED, PendingApprovals } from '../../../../../_components/pending-approvals';
 import { RunTable } from '../../../../../_components/run-table';
 import { TIMER_COPY } from '../../../../../_components/timer-copy';
 import { TimerPanel } from '../../../../../_components/timer-panel';
 import { Untrusted } from '../../../../../_components/untrusted';
-import { Badge } from '@paigasus/ui';
 import { SectionError } from '../../../../../_components/section-error';
 import { OperationsNotConfigured } from '../../../../../_components/operations-not-configured';
-import { AGENTS_BASE_PATH, inboxPath, orgPath } from '../../../../../../lib/nav';
+import { inboxPath, orgPath } from '../../../../../../lib/nav';
 import { myScopes } from '../../../../../../lib/console';
+import { inboxesCrumbs, inboxLabel, orgNameOf } from '../../../../../../lib/crumbs';
 import { inboxPrn } from '../../../../../../lib/inbox-prn';
 import { nextHref, parsePageToken, pathWith, singleParam } from '../../../../../../lib/page-token';
 import { changeTimerAction, deleteMemoryFileAction, getMemoryFileAction, listMemoryFilesAction, listTimersAction, putMemoryFileAction } from './actions';
@@ -45,21 +47,10 @@ type Props = {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 };
 
-function BadToken({ first }: { readonly first: string }): ReactElement {
-  return (
-    <div data-testid="bad-token">
-      <EmptyState title="This page link is not valid any more." />
-      <Link prefetch={false} href={first} className="text-sm hover:underline">
-        First page
-      </Link>
-    </div>
-  );
-}
-
 /** The part of a tab that is not a list: an error, a refused token, or "not configured". `null` for a list. */
 async function sectionProblem(section: Section<unknown>, first: string): Promise<ReactElement | null> {
   if (section.kind === 'bad-token') return <BadToken first={first} />;
-  if (section.kind === 'not-configured') return <EmptyState title={APPROVALS_NOT_CONFIGURED} />;
+  if (section.kind === 'not-configured') return <EmptyState title={APPROVALS_NOT_CONFIGURED} headingLevel={3} />;
   if (section.kind === 'error') return await SectionError({ error: section.error });
   return null;
 }
@@ -78,11 +69,10 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
   const [data, scopes] = await Promise.all([loadInbox({ orgId, inboxId, tab, filter, timerFilter, pageToken }), myScopes()]);
   if (data.kind === 'error') return await PageError({ error: data.error });
   if (data.kind === 'not-found') notFound();
-  const orgName = switcherOrgs(scopes).find((entry) => entry.orgId.toLowerCase() === orgId)?.label ?? orgId;
-  const crumbs = [{ label: 'Overview', href: `${AGENTS_BASE_PATH}/overview` }, { label: orgName, href: orgPath(orgId) }, { label: 'Inbox' }];
+  const crumbs = inboxesCrumbs(orgId, orgNameOf(scopes, orgId));
   if (data.kind === 'unavailable' || data.kind === 'no-operations') {
     return (
-      <ConsolePage crumbs={crumbs} className="gap-4" data-testid="inbox-page">
+      <ConsolePage crumbs={[...crumbs, { label: 'Inbox' }]} className="gap-4" data-testid="inbox-page" header={<PageHeader title="Inbox" />}>
         {data.kind === 'unavailable' ? <AgentsUnavailable /> : <OperationsNotConfigured />}
       </ConsolePage>
     );
@@ -94,19 +84,30 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
   const first = pathWith(path, keep);
   const principal = labels.get(header.principalPrn) ?? header.principalPrn;
   const problem = await sectionProblem(content.section, first);
-  return (
-    <ConsolePage crumbs={[...crumbs.slice(0, 2), { label: header.agentName }]} className="gap-6" data-testid="inbox-page">
-      <h1 className="break-words text-2xl font-semibold" data-testid="inbox-title">
-        <Untrusted>{header.agentName}</Untrusted>
-        {header.agentArchived ? (
-          <>
-            {' '}
+  // The timers tab has its pager in TimerPanel, and the memory tab has none.
+  const footer =
+    content.tab !== 'timers' && content.tab !== 'memory' && content.section.kind === 'ok'
+      ? listPager({
+          label: content.tab === 'events' ? 'Events pages' : content.tab === 'runs' ? 'Runs pages' : 'Approvals pages',
+          firstHref: pageToken === '' ? null : first,
+          nextHref: nextHref(path, content.section.nextPageToken, keep),
+        })
+      : undefined;
+  const actions = content.tab === 'events' ? <EventStatusFilter path={path} filter={content.filter} /> : content.tab === 'timers' ? <TimerFilterNav path={path} filter={content.filter} /> : undefined;
+  const pageHeader = (
+    <div className="flex flex-col gap-4">
+      <PageHeader
+        title={header.agentName}
+        data-testid="inbox-title"
+        className="wrap-anywhere"
+        badge={
+          header.agentArchived ? (
             <span data-testid="inbox-archived">
               <Badge tone="muted">Archived</Badge>
             </span>
-          </>
-        ) : null}
-      </h1>
+          ) : undefined
+        }
+      />
       <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 text-sm" data-testid="inbox-header">
         <dt className="font-medium">Agent</dt>
         <dd className="min-w-0 break-words" data-testid="inbox-agent">
@@ -129,46 +130,51 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
         <dt className="font-medium">Open approvals</dt>
         <dd>{header.openApprovals}</dd>
       </dl>
-      <InboxTabs path={path} tab={content.tab} memory={data.memory} timers={data.timers} />
-      {content.tab === 'events' ? <EventStatusFilter path={path} filter={content.filter} /> : null}
-      {content.tab === 'timers' ? <TimerFilterNav path={path} filter={content.filter} /> : null}
-      <section aria-labelledby="tab-title" className="flex flex-col gap-4" data-testid="inbox-tab-content" data-tab={content.tab}>
-        <h2 id="tab-title" className="text-lg font-semibold">
-          {content.tab === 'events' ? 'Events' : content.tab === 'runs' ? 'Runs' : content.tab === 'memory' ? 'Memory' : content.tab === 'timers' ? TIMER_COPY.title : 'Approvals'}
-        </h2>
+    </div>
+  );
+  return (
+    <ConsolePage
+      crumbs={[...crumbs, { label: inboxLabel(header.agentName, principal) }]}
+      className="gap-6"
+      data-testid="inbox-page"
+      header={pageHeader}
+      tabs={<InboxTabs path={path} tab={content.tab} memory={data.memory} timers={data.timers} />}
+    >
+      <SectionCard
+        title={content.tab === 'events' ? 'Events' : content.tab === 'runs' ? 'Runs' : content.tab === 'memory' ? 'Memory' : content.tab === 'timers' ? TIMER_COPY.title : 'Approvals'}
+        data-testid="inbox-tab-content"
+        data-tab={content.tab}
+        actions={actions}
+        footer={footer}
+      >
         {content.tab === 'memory' ? null : problem}
         {content.tab === 'events' && content.section.kind === 'ok' ? (
-          <>
-            {content.section.value.length === 0 ? (
-              <EmptyState title="No event has this status." />
-            ) : (
-              <EventTable
-                orgId={orgId}
-                inboxId={inboxId}
-                events={content.section.value}
-                labels={labels}
-                reloadHref={pageToken === '' ? first : (nextHref(path, pageToken, keep) ?? first)}
-                replay={{ inboxPrn: inboxPrn(orgId, inboxId), owner: header.access.owner, archived: header.agentArchived, canApprove: header.canApprove }}
-              />
-            )}
-            <Pager label="Events pages" previousHref={pageToken === '' ? null : first} previousLabel="First page" nextHref={nextHref(path, content.section.nextPageToken, keep)} prefetch={false} />
-          </>
+          content.section.value.length === 0 ? (
+            <EmptyState title="No event has this status." headingLevel={3} />
+          ) : (
+            <EventTable
+              orgId={orgId}
+              inboxId={inboxId}
+              events={content.section.value}
+              labels={labels}
+              reloadHref={pageToken === '' ? first : (nextHref(path, pageToken, keep) ?? first)}
+              replay={{ inboxPrn: inboxPrn(orgId, inboxId), owner: header.access.owner, archived: header.agentArchived, canApprove: header.canApprove }}
+            />
+          )
         ) : null}
         {content.tab === 'runs' && content.section.kind === 'ok' ? (
-          <>
-            {content.section.value.length === 0 ? <EmptyState title="This inbox has no runs." /> : <RunTable runs={content.section.value} />}
-            <Pager label="Runs pages" previousHref={pageToken === '' ? null : first} previousLabel="First page" nextHref={nextHref(path, content.section.nextPageToken, keep)} prefetch={false} />
-          </>
+          content.section.value.length === 0 ? (
+            <EmptyState title="This inbox has no runs." headingLevel={3} />
+          ) : (
+            <RunTable runs={content.section.value} />
+          )
         ) : null}
         {content.tab === 'approvals' && content.section.kind === 'ok' ? (
-          <>
-            {content.section.value.length === 0 ? (
-              <EmptyState title="No approval waits for a decision." />
-            ) : (
-              <PendingApprovals orgId={orgId} items={content.section.value} headingLevel={3} linkInbox={false} reloadHref={pageToken === '' ? first : (nextHref(path, pageToken, keep) ?? first)} />
-            )}
-            <Pager label="Approvals pages" previousHref={pageToken === '' ? null : first} previousLabel="First page" nextHref={nextHref(path, content.section.nextPageToken, keep)} prefetch={false} />
-          </>
+          content.section.value.length === 0 ? (
+            <EmptyState title="No approval waits for a decision." headingLevel={3} />
+          ) : (
+            <PendingApprovals orgId={orgId} items={content.section.value} linkInbox={false} reloadHref={pageToken === '' ? first : (nextHref(path, pageToken, keep) ?? first)} />
+          )
         ) : null}
         {content.tab === 'timers' && content.section.kind === 'ok' ? (
           <>
@@ -207,7 +213,7 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
             returnTo={first}
           />
         ) : null}
-      </section>
+      </SectionCard>
     </ConsolePage>
   );
 }

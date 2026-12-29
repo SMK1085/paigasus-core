@@ -5,7 +5,7 @@
 // The instructions keep their line breaks with `whitespace-pre-wrap`, and a long word breaks with
 // `break-words`. No other element holds agent text.
 import type { ReactElement, ReactNode } from 'react';
-import { Badge } from '@paigasus/ui';
+import { Badge, SectionCard } from '@paigasus/ui';
 import { Compaction, PromptCache, type Agent, type ContextPolicy } from '@paigasus/sdk/agents';
 import { timeOf } from '../../lib/time';
 
@@ -78,52 +78,51 @@ export function AgentDefinition({ agent }: { readonly agent: Agent }): ReactElem
   // `context` is unset in the message: every field then shows the default.
   const context: Partial<ContextPolicy> = agent.context ?? {};
   return (
-    <section aria-labelledby="agent-definition-title" className="flex flex-col gap-4" data-testid="agent-definition">
-      <h2 id="agent-definition-title" className="text-lg font-semibold">
-        Definition
-      </h2>
-      <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 text-sm">
-        <Row label="Name">
-          {agent.name}
-          {agent.archiveTime === undefined ? null : (
-            <>
-              {' '}
-              <Badge tone="muted">Archived</Badge>
-            </>
-          )}
-        </Row>
-        <Row label="Model">{agent.model}</Row>
-        <Row label="Version">{String(agent.version)}</Row>
-        <Row label="Created">
-          <Time value={agent.createTime} />
-        </Row>
-        <Row label="Updated">
-          <Time value={agent.updateTime} />
-        </Row>
-        {agent.archiveTime === undefined ? null : (
-          <Row label="Archived at">
-            <Time value={agent.archiveTime} />
+    <SectionCard title="Definition" data-testid="agent-definition">
+      <div className="flex flex-col gap-4">
+        <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 text-sm">
+          <Row label="Name">
+            {agent.name}
+            {agent.archiveTime === undefined ? null : (
+              <>
+                {' '}
+                <Badge tone="muted">Archived</Badge>
+              </>
+            )}
           </Row>
-        )}
-        <Row label="Instructions" testId="agent-instructions">
-          <div className="whitespace-pre-wrap break-words">{agent.instructions}</div>
-        </Row>
-        <Row label="Tools">
-          <List items={agent.tools} empty="No tools" />
-        </Row>
-        <Row label="Egress domains">
-          <List items={agent.egressDomains} empty="No domains" />
-        </Row>
-      </dl>
-      <h3 className="text-base font-semibold">Context policy</h3>
-      <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 text-sm" data-testid="agent-context">
-        <Row label="Prompt cache">{promptCacheText(context.promptCache)}</Row>
-        <Row label="Overhead budget (tokens)">{numberText(context.overheadBudgetTokens)}</Row>
-        <Row label="Compaction">{compactionText(context.compaction)}</Row>
-        <Row label="Compact at (tokens)">{numberText(context.compactAtTokens)}</Row>
-        <Row label="Verbatim runs">{numberText(context.verbatimRuns)}</Row>
-        <Row label="Summary maximum (tokens)">{numberText(context.summaryMaxTokens)}</Row>
-      </dl>
-    </section>
+          <Row label="Model">{agent.model}</Row>
+          <Row label="Version">{String(agent.version)}</Row>
+          <Row label="Created">
+            <Time value={agent.createTime} />
+          </Row>
+          <Row label="Updated">
+            <Time value={agent.updateTime} />
+          </Row>
+          {agent.archiveTime === undefined ? null : (
+            <Row label="Archived at">
+              <Time value={agent.archiveTime} />
+            </Row>
+          )}
+          <Row label="Instructions" testId="agent-instructions">
+            <div className="whitespace-pre-wrap break-words">{agent.instructions}</div>
+          </Row>
+          <Row label="Tools">
+            <List items={agent.tools} empty="No tools" />
+          </Row>
+          <Row label="Egress domains">
+            <List items={agent.egressDomains} empty="No domains" />
+          </Row>
+        </dl>
+        <h3 className="text-base font-semibold">Context policy</h3>
+        <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 text-sm" data-testid="agent-context">
+          <Row label="Prompt cache">{promptCacheText(context.promptCache)}</Row>
+          <Row label="Overhead budget (tokens)">{numberText(context.overheadBudgetTokens)}</Row>
+          <Row label="Compaction">{compactionText(context.compaction)}</Row>
+          <Row label="Compact at (tokens)">{numberText(context.compactAtTokens)}</Row>
+          <Row label="Verbatim runs">{numberText(context.verbatimRuns)}</Row>
+          <Row label="Summary maximum (tokens)">{numberText(context.summaryMaxTokens)}</Row>
+        </dl>
+      </div>
+    </SectionCard>
   );
 }

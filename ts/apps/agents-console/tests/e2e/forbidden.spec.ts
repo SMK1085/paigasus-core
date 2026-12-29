@@ -8,8 +8,9 @@ import type { Page } from '@playwright/test';
 import { agentsError } from '@paigasus/console-core/testing';
 import { forbiddenViewCorrelation } from './support/correlation';
 import { signIn } from './support/login';
+import { AGENTS_PATH, INBOXES_PATH } from './support/ops-page';
 import { expect, test, type Harness } from './support/harness';
-import { INBOX_B_AGENT_NAME } from './support/ops-world';
+import { INBOX_A_AGENT_NAME, INBOX_B_AGENT_NAME } from './support/ops-world';
 import { AGENTS_DESCRIPTOR, ORG_ID, UNKNOWN_AGENT_ID } from './support/world';
 
 type CallFailed = { readonly event?: string; readonly fields?: { readonly method?: string; readonly request_correlation_id?: string } };
@@ -43,9 +44,10 @@ async function expectForbidden(page: Page, harness: Harness, path: string, metho
 }
 
 // SMA-799 changed the rule. A caller who may not list the agents of an organization (no role) can still own
-// an inbox, so the organization page shows their own inboxes. The page is a 403 only when the host has no
-// `agents.operations` and the agent list is denied, or when both answers are denied.
-test('a user with no role gets the page with their own inboxes, and not a 403', async ({ page, harness }) => {
+// an inbox, so the organization page and the Inboxes page show their own inboxes. The organization page is a
+// 403 only when the host has no `agents.operations` and the agent list is denied, or when both answers are
+// denied.
+test('a user with no role gets the organization page and their own inboxes, and not a 403', async ({ page, harness }) => {
   await signIn(page, harness, '/agents/overview');
   harness.useWorld({
     agents: {
@@ -58,10 +60,51 @@ test('a user with no role gets the page with their own inboxes, and not a 403', 
   const response = await page.goto(harness.url(`/agents/orgs/${ORG_ID}`));
   expect(response?.status()).toBe(200);
   await expect(page.getByTestId('forbidden-view')).toHaveCount(0);
-  await expect(page.getByRole('heading', { level: 2, name: 'Your inboxes' })).toBeVisible();
-  // The default filter for this caller is `all`: a healthy inbox shows too. The agent section is hidden.
+  await expect(page.getByRole('heading', { level: 2, name: 'Needs attention' })).toBeVisible();
+  await expect(page.getByTestId('stat-agents')).toContainText('No access');
+  // The organization page shows only the inboxes that need attention. Inbox B is healthy.
+  await expect(page.getByTestId('attention-table').getByRole('link', { name: INBOX_A_AGENT_NAME })).toBeVisible();
+  await expect(page.getByTestId('attention-table').getByRole('link', { name: INBOX_B_AGENT_NAME })).toHaveCount(0);
+
+  // The Inboxes page shows all inboxes of the caller, so the healthy inbox shows there.
+  const inboxes = await page.goto(harness.url(INBOXES_PATH));
+  expect(inboxes?.status()).toBe(200);
   await expect(page.getByTestId('attention-table').getByRole('link', { name: INBOX_B_AGENT_NAME })).toBeVisible();
-  await expect(page.getByTestId('agents-section')).toHaveCount(0);
+});
+
+test('the Agents page gives a real HTTP 403 for a denied ListAgents', async ({ page, harness }) => {
+  await signIn(page, harness, '/agents/overview');
+  harness.useWorld({
+    agents: {
+      listAgents: () => {
+        throw agentsError(Code.PermissionDenied, 'forbidden');
+      },
+    },
+  });
+
+  await expectForbidden(page, harness, AGENTS_PATH, 'ListAgents');
+});
+
+test('the Inboxes page gives a real HTTP 403 for a denied inbox list', async ({ page, harness }) => {
+  await signIn(page, harness, '/agents/overview');
+  harness.useWorld({
+    agents: {
+      listOperatedInboxes: () => {
+        throw agentsError(Code.PermissionDenied, 'forbidden');
+      },
+    },
+  });
+
+  await expectForbidden(page, harness, INBOXES_PATH, 'ListOperatedInboxes');
+});
+
+test('each list page gives a real HTTP 404 for an organization that is not a UUID', async ({ page, harness }) => {
+  await signIn(page, harness, '/agents/overview');
+
+  for (const path of ['/agents/orgs/not-a-uuid/agents', '/agents/orgs/not-a-uuid/inboxes']) {
+    const response = await page.goto(harness.url(path));
+    expect(response?.status(), path).toBe(404);
+  }
 });
 
 test('a host without agents.operations gives a real HTTP 403 for a denied ListAgents, with the forbidden view inside the console shell', async ({ page, harness }) => {

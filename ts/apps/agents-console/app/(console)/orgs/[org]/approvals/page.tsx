@@ -10,13 +10,16 @@
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
-import { isUuid, switcherOrgs } from '@paigasus/console-core';
-import { EmptyState, Link, Pager } from '@paigasus/ui';
+import { isUuid } from '@paigasus/console-core';
+import { EmptyState, PageHeader, SectionCard } from '@paigasus/ui';
 import { AgentsUnavailable } from '../../../../_components/agents-unavailable';
+import { BadToken } from '../../../../_components/bad-token';
+import { listPager } from '../../../../_components/list-pager';
 import { PageError } from '../../../../_components/page-error';
 import { APPROVALS_NOT_CONFIGURED, PendingApprovals } from '../../../../_components/pending-approvals';
-import { AGENTS_BASE_PATH, approvalsPath, orgPath } from '../../../../../lib/nav';
+import { approvalsPath } from '../../../../../lib/nav';
 import { myScopes } from '../../../../../lib/console';
+import { orgCrumbs, orgNameOf } from '../../../../../lib/crumbs';
 import { nextHref, parsePageToken } from '../../../../../lib/page-token';
 import { loadApprovals } from './load';
 
@@ -34,29 +37,23 @@ export default async function ApprovalsPage({ params, searchParams }: Props): Pr
 
   const [data, scopes] = await Promise.all([loadApprovals({ orgId, pageToken }), myScopes()]);
   if (data.kind === 'error') return await PageError({ error: data.error });
-  const name = switcherOrgs(scopes).find((entry) => entry.orgId.toLowerCase() === orgId)?.label ?? orgId;
   return (
-    <ConsolePage crumbs={[{ label: 'Overview', href: `${AGENTS_BASE_PATH}/overview` }, { label: name, href: orgPath(orgId) }, { label: 'Approvals' }]} className="gap-4" data-testid="approvals-page">
-      <h1 className="text-2xl font-semibold">Approvals</h1>
+    <ConsolePage crumbs={[...orgCrumbs(orgId, orgNameOf(scopes, orgId)), { label: 'Approvals' }]} className="gap-4" data-testid="approvals-page" header={<PageHeader title="Approvals" />}>
       {data.kind === 'unavailable' ? <AgentsUnavailable /> : null}
       {data.kind === 'not-configured' ? <EmptyState title={APPROVALS_NOT_CONFIGURED} /> : null}
-      {data.kind === 'bad-token' ? (
-        <div data-testid="bad-token">
-          <EmptyState title="This page link is not valid any more." />
-          <Link prefetch={false} href={path} className="text-sm hover:underline">
-            First page
-          </Link>
-        </div>
-      ) : null}
-      {data.kind === 'ok' ? (
-        <>
-          {data.items.length === 0 ? (
-            <EmptyState title="No approval waits for a decision." />
+      {data.kind === 'bad-token' || data.kind === 'ok' ? (
+        <SectionCard
+          title="Waiting for a decision"
+          footer={data.kind === 'ok' ? listPager({ label: 'Approvals pages', firstHref: pageToken === '' ? null : path, nextHref: nextHref(path, data.nextPageToken) }) : undefined}
+        >
+          {data.kind === 'bad-token' ? (
+            <BadToken first={path} />
+          ) : data.items.length === 0 ? (
+            <EmptyState title="No approval waits for a decision." headingLevel={3} />
           ) : (
-            <PendingApprovals orgId={orgId} items={data.items} headingLevel={2} linkInbox={data.operations} reloadHref={nextHref(path, pageToken) ?? path} />
+            <PendingApprovals orgId={orgId} items={data.items} linkInbox={data.operations} reloadHref={nextHref(path, pageToken) ?? path} />
           )}
-          <Pager label="Approvals pages" previousHref={pageToken === '' ? null : path} previousLabel="First page" nextHref={nextHref(path, data.nextPageToken)} prefetch={false} />
-        </>
+        </SectionCard>
       ) : null}
     </ConsolePage>
   );

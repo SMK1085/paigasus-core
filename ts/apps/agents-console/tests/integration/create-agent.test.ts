@@ -240,6 +240,7 @@ describe('the create page', () => {
   it('shows the models in a select and the tools as checkboxes, with none checked', async () => {
     const html = await renderPage();
     expect(html).toContain('<h1');
+    expect(html).toContain(`href="/agents/orgs/${ORG}/agents"`);
     expect(html).toContain('<select');
     expect(html).toContain('>claude-sonnet</option>');
     expect(html).toContain('>claude-haiku</option>');

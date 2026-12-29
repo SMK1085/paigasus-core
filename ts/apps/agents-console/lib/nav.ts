@@ -6,7 +6,7 @@
 // An href is a FULL path, as the ingress sees it.
 import 'server-only';
 import { navStateOf, type NavEntry, type ZoneMap } from '@paigasus/app-shell';
-import type { ServiceState } from '@paigasus/discovery/types';
+import type { CapabilityKey, ServiceState } from '@paigasus/discovery/types';
 
 /**
  * The prefix of this zone. The image IS the agents zone (`basePath: '/agents'` in next.config.ts), so
@@ -19,14 +19,41 @@ export const AGENTS_BASE_PATH = '/agents';
 export const orgPath = (orgId: string): string => `${AGENTS_BASE_PATH}/orgs/${orgId}`;
 export const inboxPath = (orgId: string, inboxId: string): string => `${orgPath(orgId)}/inboxes/${inboxId}`;
 export const eventPath = (orgId: string, inboxId: string, eventId: string): string => `${inboxPath(orgId, inboxId)}/events/${eventId}`;
+export const agentsPath = (orgId: string): string => `${orgPath(orgId)}/agents`;
+export const inboxesPath = (orgId: string): string => `${orgPath(orgId)}/inboxes`;
 export const approvalsPath = (orgId: string): string => `${orgPath(orgId)}/approvals`;
 export const newAgentPath = (orgId: string): string => `${orgPath(orgId)}/agents/new`;
 
-const overviewEntry = (label: string, agents: ServiceState): NavEntry => ({ zone: 'agents', href: `${AGENTS_BASE_PATH}/overview`, label, state: navStateOf(agents) });
+const startEntry = (label: string, agents: ServiceState): NavEntry => ({ zone: 'agents', href: `${AGENTS_BASE_PATH}/overview`, label, state: navStateOf(agents) });
 
-/** The primary nav lists the pages of this console only. */
+/**
+ * The capability keys of the host that the menu reads. They are literals here: lib/capabilities.ts
+ * loads the console runtime, and the public page imports this file. tests/unit/nav.test.ts compares
+ * them with the constants of that file.
+ */
+const REGISTRY = 'agents.registry';
+const OPERATIONS = 'agents.operations';
+const APPROVALS = 'agents.approvals';
+
+/** A page of the selected organization. AppShell completes `href` with the organization and `orgSuffix`. */
+const orgEntry = (label: string, orgSuffix: string, agents: ServiceState, need?: CapabilityKey): NavEntry => ({
+  zone: 'agents',
+  href: `${AGENTS_BASE_PATH}/orgs`,
+  orgSuffix,
+  label,
+  group: 'Organization',
+  state: navStateOf(agents, need),
+});
+
+/** The primary nav lists the pages of this console only: the start page, then those of one organization. */
 export function buildNavEntries(input: { agents: ServiceState }): NavEntry[] {
-  return [overviewEntry('Overview', input.agents)];
+  return [
+    startEntry('Home', input.agents),
+    orgEntry('Overview', '', input.agents),
+    orgEntry('Agents', '/agents', input.agents, REGISTRY),
+    orgEntry('Inboxes', '/inboxes', input.agents, OPERATIONS),
+    orgEntry('Approvals', '/approvals', input.agents, APPROVALS),
+  ];
 }
 
 /**
@@ -43,6 +70,6 @@ export function buildConsoleEntries(input: { iam: ServiceState; gateway: Service
   if (gatewayBase !== undefined) {
     entries.push({ zone: 'gateway', href: `${gatewayBase}/overview`, label: 'AI Gateway', state: navStateOf(input.gateway), orgsPath: `${gatewayBase}/orgs` });
   }
-  entries.push({ ...overviewEntry('Agents', input.agents), orgsPath: `${AGENTS_BASE_PATH}/orgs` });
+  entries.push({ ...startEntry('Agents', input.agents), orgsPath: `${AGENTS_BASE_PATH}/orgs` });
   return entries;
 }

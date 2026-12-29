@@ -11,7 +11,7 @@ import type { CreateAgentResult } from '../(console)/orgs/[org]/agents/setup-sta
 import { focusTarget, outcomeAfterChange, submitCreate } from './create-agent-submit';
 import { CreateAgentView, type CreateAgentValues, type CreateAgentViewProps } from './create-agent-view';
 
-export type CreateAgentFormProps = Pick<CreateAgentViewProps, 'orgHref' | 'returnTo' | 'models' | 'tools' | 'egressAllowDomains'> & {
+export type CreateAgentFormProps = Pick<CreateAgentViewProps, 'agentsHref' | 'returnTo' | 'models' | 'tools' | 'egressAllowDomains'> & {
   readonly action: typeof createAgentAction;
   readonly orgId: string;
 };

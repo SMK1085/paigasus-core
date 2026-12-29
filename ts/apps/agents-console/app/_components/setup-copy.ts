@@ -20,7 +20,7 @@ export const CREATE_FAILURE_COPY = {
   unknown: 'The agent may exist. Check the list before you try again.',
 } as const;
 
-/** The link to the organization page, after a lost answer. */
+/** The link to the Agents list, after a lost answer. */
 export const CHECK_LIST_LINK = 'Show the agents';
 
 /** The text at a field that the console or the host refuses. */

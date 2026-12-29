@@ -12,7 +12,7 @@ import type { Locator, Page, Request } from '@playwright/test';
 import { agentsError } from '@paigasus/console-core/testing';
 import { expect, test, type Harness } from './support/harness';
 import { signIn, waitForHydration } from './support/login';
-import { open, ORG_PATH } from './support/ops-page';
+import { AGENTS_PATH, open, ORG_PATH } from './support/ops-page';
 import { AGENT_OPTIONS, agentId, agentPrn, BUILD_BOT_PRN, iamHandlers, NEW_AGENT_ID, newInboxId, ORG_PRN, PRINCIPAL_PRN } from './support/world';
 
 const NEW_PATH = `${ORG_PATH}/agents/new`;
@@ -87,8 +87,8 @@ async function expectSecondStep(page: Page, principal: string): Promise<void> {
   await expect(confirmButton(page)).toBeEnabled();
 }
 
-test('a user creates an agent from the organization page, then binds an inbox to "Me" and to a service account', async ({ page, harness }) => {
-  await signIn(page, harness, ORG_PATH);
+test('a user creates an agent from the Agents page, then binds an inbox to "Me" and to a service account', async ({ page, harness }) => {
+  await signIn(page, harness, AGENTS_PATH);
   await page.getByRole('link', { name: 'Create agent' }).click();
   await page.waitForURL(harness.url(NEW_PATH));
 
@@ -459,14 +459,14 @@ test('after a bind the focus is on the message, one refresh runs, and the messag
 });
 
 test('a user with no ManageAgents gets no Create agent link and no Bind inbox button', async ({ page, harness }) => {
-  await signIn(page, harness, ORG_PATH);
+  await signIn(page, harness, AGENTS_PATH);
   // The positive control: with the default answer, both controls are here.
   await expect(page.getByRole('link', { name: 'Create agent' })).toBeVisible();
   await open(page, harness, AGENT_PATH);
   await expect(bindButton(page)).toBeVisible();
 
   harness.iam.setHandlers({ ...iamHandlers(), 'authz.isAuthorized': (req) => ({ allowed: req.action !== 'ManageAgents', determiningPolicies: [], reason: '' }) });
-  await open(page, harness, ORG_PATH);
+  await open(page, harness, AGENTS_PATH);
   await expect(page.getByTestId('agent-table')).toBeVisible();
   await expect(page.getByRole('link', { name: 'Create agent' })).toHaveCount(0);
   await open(page, harness, AGENT_PATH);
