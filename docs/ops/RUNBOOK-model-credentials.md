@@ -405,13 +405,13 @@ vendor keys do not change, and model calls continue to work during the run.
 > key and an old copy of the IAM database can still read the vendor keys. In that case, the
 > admins must also replace each vendor key at the vendor.
 
-**To stop.** You can stop before step 8 at any time. If you made the account of step 3, do
-step 7 before you stop. That account must not stay. Each gateway must keep all its private keys until
-step 8.
+**To stop.** You can stop before step 8 at any time. If you made the account of step 3, do step 7
+before you stop. That account must not stay. Always delete the token of the administrator with
+`rm -f admin-header`. Each gateway must keep all its private keys until step 8.
 
-**To continue later.** Keep the new key id of step 1, and continue with the same new key. If you
-stopped, step 7 deleted `admin-header`. So first go into the working directory and make that file
-again. Then start the port forward, and set the shell variables again.
+**To continue later.** Keep the new key id of step 1, and continue with the same new key. First go
+into the working directory. If it has no file `admin-header`, make that file again. Then start the
+port forward, and set the shell variables again.
 
 - If you did not complete step 2, continue at the first item that you did not complete.
 - If step 2 is complete, do the IAM key check of step 2 again. Then start at step 3 with a new
@@ -468,13 +468,14 @@ do not work. Find and change the chart values in the place where your tool keeps
   first change the Secret, look at the Secret in the cluster, and then change the Deployment. Step 8
   has the opposite order: first the Deployment, then the Secret.
 - **Sealed Secrets.** The controller owns the Secret, so `kubectl patch` and `kubectl apply` do not
-  stay. Use these changes in place of the `kubectl` commands. `<file>` is the SealedSecret in Git:
+  stay. Use these changes in place of the `kubectl` commands. `<file>` is the absolute path of the
+  SealedSecret in Git. In Git, stage only this file:
 
   | Step | Change |
   |---|---|
   | Step 1, item 5: add the new private key | The commands below, with the entry `model-key-<new key id>`. |
   | Step 2, item 2: replace the public key | The commands below, with `SECRET="paigasus-model-recipient"` and `ENTRY="public-key"`. |
-  | Step 8, item 5: remove the old private key | Delete the line `<old entry>` below `spec.encryptedData`. |
+  | Step 8, item 5: remove the old private key | Delete the line `<old entry>` below `spec.encryptedData`. The Git diff must remove only this line, and the line `model-key-<new key id>` must stay. |
 
   ```bash
   SECRET="paigasus-gateway-model-key"
@@ -486,11 +487,14 @@ do not work. Find and change the chart values in the place where your tool keeps
     kubeseal --format yaml --merge-into <file>
   ```
 
-  Run `kubeseal` with the same controller or certificate options that you usually use. The clear
-  value goes through the pipe only. `--merge-into` keeps the other entries. **It writes over an
-  entry with the same name and gives no warning.** So for step 1, first make sure that the file does
-  not have the name. It also removes the comments of the file. Look at the Git diff before you
-  commit: it must change only the entry that you want. Put the comments back.
+  Run `kubeseal` with the same controller or certificate options that you usually use. Use the same
+  scope, name and namespace as the file. With a different one, `kubeseal` gives no error, but the
+  controller cannot open the entry. If the Secret in the cluster does not change, read the status of
+  the SealedSecret. The clear value goes through the pipe only. `--merge-into` keeps the other
+  entries. **It writes over an entry with the same name and gives no warning.** So for step 1, first
+  make sure that the file does not have the name. It also removes the comments of the file. Look at
+  the Git diff before you commit: it must change only the entry that you want. Put the comments
+  back.
 
 **More than one gateway Deployment.** First make a list of all gateway Deployments and of the Secret
 that each one mounts. Two Deployments can use one Secret.
@@ -500,12 +504,13 @@ that each one mounts. Two Deployments can use one Secret.
 - Change, restart and check each Deployment (step 1, items 6 to 8).
 - Step 8 has its own order for this case.
 
-**The working directory.** Make an empty directory that only you can read, and go into it. Run all
-commands of this section there, in one terminal. In a new terminal, go into the same directory and
-set the variables again. The directory holds secrets during the rotation.
+**The working directory.** Make an empty directory that only you can read, and go into it. **Make it
+outside each Git repository**, so that no commit can contain a key or a token. Run all commands of
+this section there, in one terminal. In a new terminal, go into the same directory and set the
+variables again. The directory holds secrets during the rotation.
 
 ```bash
-mkdir -m 700 reseal-work && cd reseal-work
+mkdir -m 700 "$HOME/reseal-work" && cd "$HOME/reseal-work"
 ```
 
 **The administrator token.** The commands read the bearer token of a platform administrator from the
@@ -735,11 +740,11 @@ These calls are the same as in
 [section 1 of the tool policies runbook](RUNBOOK-tool-policies.md#1-provision-the-gateway-identity).
 Only the account and the role are different. The commands use `IAM_URL` of step 2 and `admin-header`.
 
-1. Get the PRN of the operator-owned organization, for example `paigasus-platform`. An admin of the
-   organization can issue an API key for the account, and that key has the rights of the account at
-   Root. **So only platform administrators can be admins of this organization, and no tenant uses
-   it.** The organization that owns the gateway account is not always such an organization. If you
-   are not sure, make a new one.
+1. Get the PRN of the operator-owned organization, for example `paigasus-platform`. Before the grant
+   of item 4, an admin of the organization can issue an API key for the account. After the grant,
+   that key also has the rights of the account at Root. **So only platform administrators can be
+   admins of this organization, and no tenant uses it.** The organization that owns the gateway
+   account is not always such an organization. If you are not sure, make a new one.
 
    ```bash
    curl -sS "$IAM_URL/v1/organizations" -H @admin-header
@@ -785,14 +790,7 @@ Only the account and the role are different. The commands use `IAM_URL` of step 
    If the file has an `api_key`, IAM made the key. Revoke that key with the first call of step 7, and
    then do this item again.
 
-4. Make sure that the account has no other key. The list must have exactly one entry with the
-   `status` `active`. Its `id` must be the key id of item 3:
-
-   ```bash
-   curl -sS "$IAM_URL/v1/service-accounts/$SA_ID/api-keys" -H @admin-header
-   ```
-
-5. Grant the role at Root. Write down the `id` of the response for step 7.
+4. Grant the role at Root. Write down the `id` of the response for step 7.
 
    ```bash
    ROOT_PRN="prn:pgs:iam:::root/00000000-0000-0000-0000-000000000000"
@@ -802,6 +800,17 @@ Only the account and the role are different. The commands use `IAM_URL` of step 
               \"role_key\": \"model_credential_resealer\",
               \"scope_prn\": \"$ROOT_PRN\"}"
    ```
+
+5. Make sure that the account has no other key. Do this item **after** the grant: IAM then refuses a
+   new key from a person who cannot grant the role at Root. The list must have exactly one entry
+   with the `status` `active`. Its `id` must be the key id of item 3:
+
+   ```bash
+   curl -sS "$IAM_URL/v1/service-accounts/$SA_ID/api-keys" -H @admin-header
+   ```
+
+   If the list has a different active key, do not start step 4. Do step 7 now, and find out who made
+   the key. Then do step 3 again with a new account.
 
 ### Step 4. Run the command
 
@@ -910,7 +919,7 @@ For the key ring message, check `<new key id>` and step 1.
 
 | Message contains | Cause | What you do |
 |---|---|---|
-| `Unauthenticated` | The token is wrong, expired or revoked. | Revoke the old API key: the first call of step 7. Then do only items 3 and 4 of step 3 again, for the **same** account. Do not make a second account. |
+| `Unauthenticated` | The token is wrong, expired or revoked. | Revoke the old API key: the first call of step 7. Then do only items 3 and 5 of step 3 again, for the **same** account. Do not make a second account. |
 | `PermissionDenied` | The account does not have the role at Root. | Check the grant of step 3. |
 | `Unavailable` or `DeadlineExceeded`, `after 3 tries` | IAM did not answer. | Check IAM and the `[iam]` settings of the gateway. Run again. |
 | `Unimplemented`, `the capability iam.models is off in IAM` | IAM has no public key setting. | See section 3.1. |
@@ -1048,10 +1057,14 @@ section 11.
    ```
 
 4. Do one of these:
-   - You continue with step 8 now: keep `admin-header`. Do the IAM key check of step 2 again. **The
-     output must be `<new key id>`.** If it is not, do not do step 8. Delete `admin-header`, and
-     stop.
-   - You stop here, or step 8 must wait: delete the token with `rm -f admin-header`.
+   - You continue with step 8 now: do the IAM key check of step 2 again. **The output must be
+     `<new key id>`.** If it is not, do not do step 8.
+   - You stop here, or step 8 must wait: do no check now.
+5. In each case, delete the token of the administrator now. Step 8 does not use it:
+
+   ```bash
+   rm -f admin-header
+   ```
 
 ### Step 8. Remove the old private key from the gateways
 
@@ -1086,8 +1099,9 @@ start the next item.
      wc -c "$OLD_COPY"
    ```
 
-   No output means that the file `$OLD_COPY` exists already. Move that file to its safe place first,
-   and do the command again. The command must not write over a good copy.
+   No output means that the file `$OLD_COPY` exists already. The command must not write over a good
+   copy. Do the two checks below with that file. If they are correct, use that file as the copy. If
+   not, delete the file, and do the command again.
 
    **`wc -c` must show 32. If it does not, stop.** The copy is not good, and item 5 deletes the
    original. Also calculate the key id of the copy (step 5, "To add an old private key again", item
@@ -1129,12 +1143,17 @@ start the next item.
    kubectl -n <namespace> describe secret "$GATEWAY_SECRET"
    ```
 
+   The list must not show `<old entry>`. If it does, the change is not in the cluster yet: this item
+   is not complete. With Sealed Secrets, the Git history keeps the encrypted old key. A person with
+   the private key of the controller can still open it.
+
    The list must still show `model-key-<new key id>` with `32 bytes`. **If it does not, do not
    restart a gateway.** The running gateways have the new key in memory only, and no other copy
-   exists. Model calls work until the next restart. To repair this, do steps 1 and 2 with another new
-   key. Then the admins must enter each vendor key again.
-6. Delete the token of the administrator: `rm -f admin-header`. If you made a local copy of a
-   private key, make sure that it is gone too.
+   exists. Model calls work until the next restart. With Sealed Secrets, an earlier Git commit still
+   has the encrypted entry: revert the change, and wait until the list shows the entry. If you
+   cannot get the entry back, do steps 1 and 2 with another new key. Then the admins must enter each
+   vendor key again.
+6. Make sure that the working directory has no private key and no token. Then delete the directory.
 
 A blob that still names the old key does not open. The call fails with 503
 `model-credential-unavailable`, and the counter

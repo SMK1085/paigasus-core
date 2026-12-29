@@ -605,6 +605,7 @@ async fn an_unknown_subcommand_prints_the_usage() {
 #[tokio::test]
 async fn help_prints_the_usage_and_exits_0() {
     let env = Env::new().await;
+    env.file("gateway.toml", "not a configuration");
     for args in [&["model-credentials", "--help"][..], &["model-credentials", "reseal", "--help"]] {
         let out = env.command(args, "").await;
         assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{args:?}");
