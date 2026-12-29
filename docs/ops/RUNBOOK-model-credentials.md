@@ -1150,9 +1150,13 @@ start the next item.
    The list must still show `model-key-<new key id>` with `32 bytes`. **If it does not, do not
    restart a gateway.** The running gateways have the new key in memory only, and no other copy
    exists. Model calls work until the next restart. With Sealed Secrets, an earlier Git commit still
-   has the encrypted entry: revert the change, and wait until the list shows the entry. If you
-   cannot get the entry back, do steps 1 and 2 with another new key. Then the admins must enter each
+   has the encrypted entry: revert the change, and wait until the list shows the entry.
+
+   If you cannot get the entry back, do steps 1 and 2 with another new key. In step 1, item 6,
+   **replace** the path of the missing file, and its entry in a volume, with the new one. Do not keep
+   that path: a gateway does not start without a file of its list. Then the admins must enter each
    vendor key again.
+
 6. Make sure that the working directory has no private key and no token. Then delete the directory.
 
 A blob that still names the old key does not open. The call fails with 503
