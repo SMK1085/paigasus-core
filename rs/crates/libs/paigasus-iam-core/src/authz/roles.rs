@@ -346,10 +346,10 @@ const AGENT_USER_ACTIONS: &[Action] = &[Action::InvokeAgent];
 /// A dedicated role, so `org_admin` never gains the right to screen tool calls.
 const AGENT_HOST_ACTIONS: &[Action] = &[Action::CheckAgentPrincipals, Action::ScreenToolCalls, Action::ReadCompiledToolPolicies];
 
-/// Whether `role_key` is the admin role of a node of `kind`: `org_admin` at an organization,
-/// `team_admin` at a team, `project_admin` at a project. The store accepts an admin role at
-/// Root too, so the kind matters. Only these grants are guarded against the removal of the last
-/// admin (SMA-932).
+/// Whether `role_key` is the admin role of a node of `kind`: `platform_admin` at Root, `org_admin`
+/// at an organization, `team_admin` at a team, `project_admin` at a project. The store accepts an
+/// admin role of a node at Root too, so the kind matters. Only these grants are guarded against the
+/// removal of the last admin (SMA-932, and SMA-1120 for Root).
 #[must_use]
 pub fn is_admin_role_at(role_key: &str, kind: NodeKind) -> bool {
     // A release that removes one of these roles from the catalog must also remove it here.
@@ -357,7 +357,7 @@ pub fn is_admin_role_at(role_key: &str, kind: NodeKind) -> bool {
     // (RUNBOOK-observability.md, "Retiring an orphaned system-owned row").
     matches!(
         (role_key, kind),
-        ("org_admin", NodeKind::Organization) | ("team_admin", NodeKind::Team) | ("project_admin", NodeKind::Project)
+        ("platform_admin", NodeKind::Root) | ("org_admin", NodeKind::Organization) | ("team_admin", NodeKind::Team) | ("project_admin", NodeKind::Project)
     )
 }
 
@@ -615,7 +615,12 @@ mod tests {
     #[test]
     fn each_admin_role_is_an_admin_role_at_its_own_node_kind_only() {
         let kinds = [NodeKind::Root, NodeKind::Organization, NodeKind::Team, NodeKind::Project];
-        let admin_pairs = [("org_admin", NodeKind::Organization), ("team_admin", NodeKind::Team), ("project_admin", NodeKind::Project)];
+        let admin_pairs = [
+            ("platform_admin", NodeKind::Root),
+            ("org_admin", NodeKind::Organization),
+            ("team_admin", NodeKind::Team),
+            ("project_admin", NodeKind::Project),
+        ];
         for role in system_roles() {
             for kind in kinds {
                 let expected = admin_pairs.contains(&(role.key.as_str(), kind));

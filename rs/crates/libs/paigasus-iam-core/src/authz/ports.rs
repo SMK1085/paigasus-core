@@ -111,12 +111,29 @@ pub trait RoleGrantStore: Send + Sync {
     async fn find(&self, id: Uuid) -> Result<Option<RoleGrant>, AuthzError>;
 }
 
-/// Reports if a revoke removes the last admin of a node (SMA-932). The caller refuses. A separate port, not a
-/// [`RoleGrantStore`] method: that trait has many implementations, most of them test fakes.
+/// Reports if a revoke removes the last admin of a node (SMA-932), or the last platform administrator
+/// (SMA-1120). The caller refuses. A separate port, not a [`RoleGrantStore`] method: that trait has many
+/// implementations, most of them test fakes.
+///
+/// # Root
+///
+/// For `platform_admin` at Root, a principal counts when it is an active user and has a linked external
+/// identity, so that a person can sign in with it. A service account does not count. The answer is `true`
+/// when the holder of the grant is active and no OTHER principal counts.
+///
+/// A future call that disables, archives or deletes a user must ask this guard, because it can remove the
+/// last platform administrator. No such call exists today.
+///
+/// Accepted limits:
+/// - The count does not evaluate custom policies. A `forbid` can take the rights of an administrator who
+///   counts.
+/// - The unlink of an external identity does not ask this guard, because it is the way to contain a
+///   compromised account.
 #[async_trait]
 pub trait LastAdminGuard: Send + Sync {
-    /// Locks the node of `grant` until `tx` ends. Then reports if the revoke of `grant` removes
-    /// the last active holder of its role at that node.
+    /// Locks the node of `grant` until `tx` ends, or takes the platform access lock at Root (the lock of
+    /// [`PlatformAccessGuard`]). Then reports if the revoke of `grant` removes the last active holder of
+    /// its role at that node, or the last platform administrator.
     ///
     /// The lock lasts until `tx` commits or ends. The caller must delete the grant on the same
     /// `tx`, so a second revoke waits for the first one and then counts again.
@@ -124,7 +141,6 @@ pub trait LastAdminGuard: Send + Sync {
     /// Returns `false` for:
     /// - a role that is not the admin role of the node kind of the grant (see
     ///   `authz::roles::is_admin_role_at`),
-    /// - a Root scope,
     /// - a grant or a node that no longer exists,
     /// - a holder that is not active, because its grant does not remove an active admin.
     ///

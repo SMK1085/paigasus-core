@@ -302,6 +302,10 @@ pub enum TenancyError {
     /// SMA-932. The revoke would remove the last active admin of a node.
     #[error("this grant is the last admin of the node; grant the role to another principal first")]
     LastAdmin,
+    /// SMA-1120. The same for `platform_admin` at Root. It has the code of `LastAdmin`, because a client
+    /// acts on it in the same way, and its own text, because at Root not every holder counts.
+    #[error("no other active user with a linked identity holds platform_admin; grant it to one first")]
+    LastPlatformAdmin,
     /// SMA-1120. The policy change takes away `PutPolicy` or `DeletePolicy` at Root from its caller.
     #[error("this change takes away your own right to put or delete policies; change it, or ask another platform administrator")]
     PolicySelfLockout,
@@ -414,7 +418,7 @@ impl TenancyError {
             Self::ModelFieldInvalid { .. } => "model-field-invalid",
             Self::ModelCredentialChanged => "model-credential-changed",
             Self::AgentGrantsDisabled => "agent-grants-disabled",
-            Self::LastAdmin => "last-admin",
+            Self::LastAdmin | Self::LastPlatformAdmin => "last-admin",
             Self::PolicySelfLockout => "policy-self-lockout",
             Self::UserAlreadyExists => "user-already-exists",
             Self::InvitationAlreadyExists => "invitation-already-exists",
@@ -497,6 +501,7 @@ impl TenancyError {
             | Self::ModelGrantLimitExceeded
             | Self::AgentGrantsDisabled
             | Self::LastAdmin
+            | Self::LastPlatformAdmin
             | Self::PolicySelfLockout
             | Self::InvitationsUnavailable
             | Self::InvitationNodeArchived => ErrorClass::Precondition,
@@ -599,6 +604,7 @@ impl TenancyError {
             | Self::ModelCredentialChanged
             | Self::AgentGrantsDisabled
             | Self::LastAdmin
+            | Self::LastPlatformAdmin
             | Self::PolicySelfLockout
             | Self::UserAlreadyExists
             | Self::InvitationAlreadyExists
@@ -848,6 +854,17 @@ mod tests {
         assert_eq!(err.class(), ErrorClass::Precondition);
         assert_eq!(err.field(), None);
         assert_eq!(err.to_string(), "this grant is the last admin of the node; grant the role to another principal first");
+    }
+
+    /// SMA-1120: one code for a node and for Root, because a client acts on it in the same way. The text
+    /// says who counts at Root.
+    #[test]
+    fn the_last_platform_admin_error_has_the_code_of_last_admin_and_its_own_text() {
+        let err = TenancyError::LastPlatformAdmin;
+        assert_eq!(err.code(), TenancyError::LastAdmin.code());
+        assert_eq!(err.class(), ErrorClass::Precondition);
+        assert_eq!(err.field(), None);
+        assert_eq!(err.to_string(), "no other active user with a linked identity holds platform_admin; grant it to one first");
     }
 
     #[test]

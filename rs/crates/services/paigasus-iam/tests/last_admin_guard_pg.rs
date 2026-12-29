@@ -7,6 +7,9 @@
 //! The later tests call `RoleService::revoke` and `grant` of a real `AppState`, with the real
 //! authorizer. They prove the refusal, and they race two transactions at one node.
 //!
+//! The last tests are the same at Root, for `platform_admin` (SMA-1120). Root has no row, so the lock is
+//! the platform access lock, and only an active user with a linked identity counts.
+//!
 //! Runs against an ephemeral Postgres in Docker; the shared `support` module owns the Docker
 //! policy (a missing daemon skips locally and fails in CI).
 
@@ -15,11 +18,14 @@ mod support;
 use chrono::Utc;
 use paigasus_iam::adapters::authz::Generations;
 use paigasus_iam::adapters::http::AppState;
-use paigasus_iam::adapters::persistence::entities::{audit_log, event_outbox, role_grant};
+use paigasus_iam::adapters::persistence::entities::{audit_log, event_outbox, policy, role_grant};
 use paigasus_iam::adapters::persistence::uow::recover_txn;
-use paigasus_iam::adapters::persistence::{PgRoleGrantStore, SeaOrmUnitOfWork};
+use paigasus_iam::adapters::persistence::{PgPlatformAccessGuard, PgRoleGrantStore, SeaOrmUnitOfWork};
 use paigasus_iam::application::error::TenancyError;
-use paigasus_iam_core::{EventType, GrantScope, LastAdminGuard, OrganizationId, PrincipalId, ProjectId, RoleGrant, RoleGrantStore, TeamId, TenancyNodeRef, Transaction, UnitOfWork};
+use paigasus_iam_core::authz::model::PolicyKind;
+use paigasus_iam_core::{
+    EventType, GrantScope, LastAdminGuard, OrganizationId, PlatformAccessGuard, PolicyDocument, PrincipalId, ProjectId, RoleGrant, RoleGrantStore, TeamId, TenancyNodeRef, Transaction, UnitOfWork,
+};
 use paigasus_kernel::Prn;
 use sea_orm::{ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, PaginatorTrait, QueryFilter, Statement};
 use uuid::Uuid;
@@ -441,4 +447,214 @@ async fn a_grant_waits_for_an_uncommitted_revoke_and_then_succeeds() {
 
     b.await.unwrap().unwrap();
     assert_eq!(org_admins(&f.db).await, [u(2), u(3)]);
+}
+
+/// Links one external identity to `principal`, so the user can sign in.
+async fn seed_identity(db: &DatabaseConnection, principal: Uuid) {
+    db.execute_raw(Statement::from_string(
+        DbBackend::Postgres,
+        format!(
+            r#"INSERT INTO "external_identity" (id, principal_id, issuer, subject, created_at, updated_at)
+               VALUES ('{principal}', '{principal}', 'https://idp.example', 'subject-{principal}', now(), now())"#
+        ),
+    ))
+    .await
+    .unwrap();
+}
+
+/// One principal of the table below. `role` is its role at Root, or `org_admin` at [`ORG`].
+struct Holder {
+    kind: &'static str,
+    status: &'static str,
+    identity: bool,
+    role: &'static str,
+}
+
+const fn holder(kind: &'static str, status: &'static str, identity: bool, role: &'static str) -> Holder {
+    Holder { kind, status, identity, role }
+}
+
+/// Every row uses a new database. The first principal holds the grant that the guard is asked about.
+#[tokio::test]
+async fn who_counts_as_another_platform_administrator() {
+    const ADMIN: &str = "platform_admin";
+    let user = || holder("user", "active", true, ADMIN);
+    let user_without_identity = || holder("user", "active", false, ADMIN);
+    let account = || holder("service_account", "active", false, ADMIN);
+    let table = [
+        ("nobody else", user(), None, true),
+        ("a second user", user(), Some(user()), false),
+        ("a second user with no identity", user(), Some(user_without_identity()), true),
+        ("a disabled second user", user(), Some(holder("user", "disabled", true, ADMIN)), true),
+        ("a service account", user(), Some(account()), true),
+        ("an org_admin", user(), Some(holder("user", "active", true, "org_admin")), true),
+        ("the holder has no identity, nobody else", user_without_identity(), None, true),
+        ("the holder is disabled", holder("user", "disabled", true, ADMIN), None, false),
+        ("the holder is a service account, nobody else", account(), None, true),
+        ("the holder is a service account, and a user is there", account(), Some(user()), false),
+        ("a different role at Root", user(), Some(holder("user", "active", true, "tool_policy_reader")), true),
+        ("the revoke of a different role at Root", holder("user", "active", true, "tool_policy_reader"), None, false),
+    ];
+    for (name, first, other, expected) in table {
+        let Some((_pg, db, store)) = fixture().await else { return };
+        seed_org(&db, ORG).await;
+        let mut grants = Vec::new();
+        for (n, h) in [Some(first), other].into_iter().flatten().enumerate() {
+            let id = u(n as u128 + 1);
+            seed_principal(&db, id, h.kind, h.status).await;
+            if h.identity {
+                seed_identity(&db, id).await;
+            }
+            let scope = if h.role == "org_admin" { org_scope(ORG) } else { GrantScope::Root };
+            grants.push(insert_grant(&store, 0xa1 + n as u128, id, h.role, scope).await);
+        }
+        assert_eq!(guard(&db, &store, &grants[0]).await, expected, "{name}");
+    }
+}
+
+/// A grant that a different revoke already removed is not the last one.
+#[tokio::test]
+async fn a_platform_admin_grant_that_is_gone_is_never_the_last_one() {
+    let Some((_pg, db, store)) = fixture().await else { return };
+    seed_principal(&db, u(1), "user", "active").await;
+    let only = insert_grant(&store, 0xa1, u(1), "platform_admin", GrantScope::Root).await;
+    assert!(guard(&db, &store, &only).await, "before the delete");
+    store.revoke(only.id).await.unwrap();
+    assert!(!guard(&db, &store, &only).await, "after the delete");
+}
+
+/// The holders of `platform_admin` at Root, in id order.
+async fn platform_admins(db: &DatabaseConnection) -> Vec<Uuid> {
+    let rows = role_grant::Entity::find().filter(role_grant::Column::RoleKey.eq("platform_admin")).all(db).await.unwrap();
+    let mut holders: Vec<Uuid> = rows.into_iter().map(|row| row.principal_id).collect();
+    holders.sort();
+    holders
+}
+
+/// The `platform_admin` grant of the actor of `f`.
+async fn grant_of_actor<P>(f: &ServiceFixture<P>) -> RoleGrant {
+    f.store.list_by_principal(&pid(u(9))).await.unwrap().pop().unwrap()
+}
+
+/// The last administrator revokes its own grant. A refusal leaves no trace. After a grant to a second user
+/// with an identity, the same revoke succeeds.
+#[tokio::test]
+async fn the_last_platform_admin_can_only_leave_after_a_replacement() {
+    let Some(f) = service_fixture().await else { return };
+    seed_identity(&f.db, u(9)).await;
+    seed_identity(&f.db, u(2)).await;
+    let own = grant_of_actor(&f).await;
+    let outbox_before = event_outbox::Entity::find().count(&f.db).await.unwrap();
+
+    assert_eq!(f.state.roles.revoke(&f.actor, own.id).await, Err(TenancyError::LastPlatformAdmin));
+    assert_eq!(platform_admins(&f.db).await, [u(9)]);
+    assert_eq!(event_outbox::Entity::find().count(&f.db).await.unwrap(), outbox_before);
+    assert_eq!(revoke_audit_rows(&f.db).await, 0);
+
+    // User 1 has no identity, so it does not count. User 2 has one.
+    f.state
+        .roles
+        .grant(&f.actor, &pid(u(1)).canonical(), "platform_admin", &GrantScope::Root.canonical_prn())
+        .await
+        .unwrap();
+    assert_eq!(f.state.roles.revoke(&f.actor, own.id).await, Err(TenancyError::LastPlatformAdmin));
+    f.state
+        .roles
+        .grant(&f.actor, &pid(u(2)).canonical(), "platform_admin", &GrantScope::Root.canonical_prn())
+        .await
+        .unwrap();
+    f.state.roles.revoke(&f.actor, own.id).await.unwrap();
+    assert_eq!(platform_admins(&f.db).await, [u(1), u(2)]);
+    assert_eq!(revoke_events(&f.db).await, 1);
+    assert_eq!(revoke_audit_rows(&f.db).await, 1);
+}
+
+/// A caller with no right learns nothing about the administrators.
+#[tokio::test]
+async fn a_caller_with_no_right_gets_forbidden_for_the_last_platform_admin() {
+    let Some(f) = service_fixture().await else { return };
+    let own = grant_of_actor(&f).await;
+    assert_eq!(f.state.roles.revoke(pid(u(1)).prn(), own.id).await, Err(TenancyError::Forbidden));
+    assert_eq!(platform_admins(&f.db).await, [u(9)]);
+}
+
+/// The race of `two_admins_cannot_revoke_each_other_at_the_same_time`, at Root.
+///
+/// The same two mutations were run for the Root case of `removes_last_admin_in`, and this test failed for
+/// both:
+/// - The lock removed: `the racer finished before it blocked`, and B returned `Ok(())`.
+/// - The lock and the count in one statement: B blocked, and then returned `Ok(())` in place of
+///   `Err(LastPlatformAdmin)`.
+#[tokio::test]
+async fn two_platform_admins_cannot_revoke_each_other_at_the_same_time() {
+    let Some(f) = service_fixture().await else { return };
+    seed_identity(&f.db, u(9)).await;
+    seed_identity(&f.db, u(2)).await;
+    let first = insert_grant(&f.store, 0xa2, u(2), "platform_admin", GrantScope::Root).await;
+    let second = grant_of_actor(&f).await;
+
+    let a = begin(&f.db).await;
+    let pid_a = pid_of(&*a).await;
+    assert!(!f.store.removes_last_admin_in(&*a, &first).await.unwrap());
+    assert!(f.store.revoke_in(&*a, first.id).await.unwrap());
+
+    let mut b = spawn_revoke(&f, &second);
+    support::race::expect_racer_blocked(&f.db, pid_a, &mut b, "select pg_advisory_xact_lock%", |r| format!("{r:?}")).await;
+    a.commit().await.unwrap();
+
+    assert_eq!(b.await.unwrap(), Err(TenancyError::LastPlatformAdmin));
+    assert_eq!(platform_admins(&f.db).await, [u(9)]);
+}
+
+/// A policy change that already passed the permission check waits for the revoke of its caller. Then it
+/// reads the grants again, and its caller has no right.
+#[tokio::test]
+async fn a_policy_change_waits_for_the_revoke_of_its_caller_and_is_then_forbidden() {
+    let Some(f) = service_fixture().await else { return };
+    seed_identity(&f.db, u(2)).await;
+    insert_grant(&f.store, 0xa2, u(2), "platform_admin", GrantScope::Root).await;
+    let own = grant_of_actor(&f).await;
+
+    let a = begin(&f.db).await;
+    let pid_a = pid_of(&*a).await;
+    assert!(!f.store.removes_last_admin_in(&*a, &own).await.unwrap());
+    assert!(f.store.revoke_in(&*a, own.id).await.unwrap());
+
+    let now = Utc::now();
+    let doc = PolicyDocument {
+        policy_id: "late".to_string(),
+        kind: PolicyKind::Static,
+        source: r#"permit(principal, action == Pgs::Iam::Action::"GetTeam", resource);"#.to_string(),
+        description: String::new(),
+        system: false,
+        created_at: now,
+        updated_at: now,
+    };
+    let (policies, actor) = (f.state.policies.clone(), f.actor.clone());
+    let mut b = tokio::spawn(async move { policies.put(&actor, doc).await });
+    support::race::expect_racer_blocked(&f.db, pid_a, &mut b, "select pg_advisory_xact_lock%", |r| format!("{r:?}")).await;
+    a.commit().await.unwrap();
+
+    assert_eq!(b.await.unwrap(), Err(TenancyError::Forbidden));
+    assert!(policy::Entity::find_by_id("late").one(&f.db).await.unwrap().is_none());
+}
+
+/// The opposite order: the revoke waits for a policy change. Both use one key, so there is no deadlock.
+#[tokio::test]
+async fn a_revoke_of_a_platform_admin_waits_for_a_policy_change() {
+    let Some(f) = service_fixture().await else { return };
+    seed_identity(&f.db, u(2)).await;
+    insert_grant(&f.store, 0xa2, u(2), "platform_admin", GrantScope::Root).await;
+    let own = grant_of_actor(&f).await;
+
+    let a = begin(&f.db).await;
+    let pid_a = pid_of(&*a).await;
+    PgPlatformAccessGuard.lock_and_load_in(&*a, &pid(u(9))).await.unwrap();
+
+    let mut b = spawn_revoke(&f, &own);
+    support::race::expect_racer_blocked(&f.db, pid_a, &mut b, "select pg_advisory_xact_lock%", |r| format!("{r:?}")).await;
+    a.commit().await.unwrap();
+
+    assert_eq!(b.await.unwrap(), Ok(()));
+    assert_eq!(platform_admins(&f.db).await, [u(2)]);
 }
