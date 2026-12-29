@@ -1733,7 +1733,9 @@ emails. Also know these facts:
   must not hold `platform_admin`.
 - `UnlinkExternalIdentity` alone can lock out any user. An unlink of the last identity of a user
   locks that user out until a new link exists. A repeated unlink gives `404`. An unlinked user
-  still counts as an admin of its nodes. See
+  still counts as an admin of its nodes. This is not true at Root: an unlinked user does not count
+  as a platform administrator there. IAM permits the unlink of the last platform administrator.
+  Then nobody can sign in as `platform_admin`, except through a `bootstrapAdmins` key. See
   [Replace or contain the last admin of a node](#replace-or-contain-the-last-admin-of-a-node-sma-932).
 - An unlink of a `bootstrapAdmins` key does not revoke the `platform_admin` grant that the key
   seeded. A new link of that key gives a second user the grant.
@@ -1825,6 +1827,12 @@ belongs to the last active admin of a node. The rule covers `org_admin` at an or
 `platform_admin`. A disabled holder, such as an archived service account, does not count. An
 admin of a higher node does not count.
 
+**At Root (SMA-1120).** The rule also covers `platform_admin` at Root, with the same code. The text of
+the error is "no other active user with a linked identity holds platform_admin; grant it to one
+first". The count is stricter there. Another holder counts only when it is a **user**, is active, and
+has a linked identity. A service account does not count, also when it holds `platform_admin`. The count
+does not read custom policies: a `forbid` policy can take the rights of a holder who counts.
+
 The first direct `team_admin` or `project_admin` can be replaced, not removed. While that holder
 is active, IAM refuses the revoke until another active principal holds the role.
 
@@ -1833,7 +1841,8 @@ is active, IAM refuses the revoke until another active principal holds the role.
 
 **Replace an admin:**
 1. List the admins of the node. Note the `id` of the old grant. For a team use `team_admin`, and
-   for a project use `project_admin`, here and in step 2.
+   for a project use `project_admin`, here and in step 2. For Root use `platform_admin`, and use the
+   Root PRN `prn:pgs:iam:::root/00000000-0000-0000-0000-000000000000` as `<node-prn>`.
 
    ```bash
    curl -sS -G "$IAM/v1/authz/role-grants" -H "Authorization: Bearer $TOKEN" \
@@ -1847,9 +1856,10 @@ is active, IAM refuses the revoke until another active principal holds the role.
      -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
      --data '{"principal_prn": "<new-admin-prn>", "role_key": "org_admin", "scope_prn": "<node-prn>"}'
    ```
-3. Make sure that the new admin can sign in. IAM does not check this. A user with no linked
-   identity still counts as an admin. A service account with no valid API key also counts. So IAM
-   can permit the revoke of the last admin who can sign in.
+3. Make sure that the new admin can sign in. At Root, IAM checks only that a linked identity exists.
+   At a node, IAM does not check this. A user with no linked identity still counts as an admin there. A
+   service account with no valid API key also counts there. So IAM can permit the revoke of the last
+   admin who can sign in.
 4. Revoke the old grant (`RevokeRole`).
 
    ```bash
@@ -1858,6 +1868,13 @@ is active, IAM refuses the revoke until another active principal holds the role.
    ```
 
    Make sure that the status is `204`. Any other status means that the grant can still exist.
+
+**Contain a compromised platform administrator.** The steps below also apply at Root. Do them in this
+order: remove the `bootstrapAdmins` key of the user and restart IAM, unlink its identities, grant
+`platform_admin` to another user with a linked identity, then revoke the old grant. IAM refuses the
+revoke until the other user holds the role. If the compromised user is the only platform administrator,
+do not unlink before a second person can act: after the unlink, nobody can grant the role, and only a
+`bootstrapAdmins` key gives it again.
 
 **Contain a compromised last admin.** Stop the access **before** you grant the role to another
 principal. Otherwise the compromised admin can revoke the new grant first. Your revoke then gives
@@ -1907,6 +1924,51 @@ principal. Otherwise the compromised admin can revoke the new grant first. Your 
 4. Remove the other grants and the memberships of the compromised user in the organization. An
    unlinked user stays active. While it has a membership or a grant there, an agent run for that
    user still passes the principal check at its start.
+
+### A policy that IAM refuses (SMA-1120)
+
+IAM compiles all stored policies together. So `PutPolicy` and `DeletePolicy` refuse a change that would
+stop IAM, or that would take away the control from its caller. A refusal changes nothing.
+
+| Code | HTTP and gRPC | Meaning | What to do |
+|---|---|---|---|
+| `policy-invalid` | `400`, `INVALID_ARGUMENT` | The policy load cannot compile the text. Examples: two statements in one policy, an empty text, a syntax error, or an id of the form `grant:<uuid>`, which IAM keeps for role grants. | Send one statement in each policy. Use a different id. |
+| `policy-self-lockout` | `409`, `FAILED_PRECONDITION` | After the change, **you** could not call `PutPolicy` or `DeletePolicy` at Root. Examples: a `forbid` that covers you, or the delete of the only `permit` that gives you the right. | Make the `forbid` narrower, or ask another platform administrator to make the change. |
+| `system-immutable` | `409`, `FAILED_PRECONDITION` | The policy is a system policy. | Do not change it. |
+
+The check protects only the caller. A policy can still lock out all **other** platform administrators.
+Then the author of the policy is the only one who can delete it.
+
+If two callers create one policy id at the same time, the second call is an update. Before SMA-1120 it
+gave `policy-conflict` when the text was different.
+
+**Recover when a `forbid` stops everyone.** A policy of an older version, or a row written with SQL, can
+do this. No API call can then delete it.
+
+1. Find the policy. `system = false` leaves out the policies that IAM owns:
+
+   ```sql
+   SELECT policy_id, source, updated_at FROM policy WHERE system = false ORDER BY updated_at DESC;
+   ```
+2. Save the row. Then delete exactly this one: `DELETE FROM policy WHERE policy_id = '<policy-id>';`.
+3. Restart IAM. The change with SQL does not tell a running IAM to load the policies again.
+
+#### Before the upgrade to the version with these guards
+
+The new version does not repair a stored row that does not compile. Look for such a row first:
+
+- The log line `policy_snapshot: reload failed; keeping the last-good snapshot` shows one. It can also
+  show a database fault, so read its error.
+- An IAM process that started with the current rows has no such row, because a failed first load stops
+  the start.
+- An id of the reserved form is one of the causes:
+
+  ```sql
+  SELECT policy_id FROM policy WHERE policy_id LIKE 'grant:%';
+  ```
+
+A `platform_admin` can delete such a row with `DeletePolicy` while IAM still runs with its last-good
+snapshot. A second bad row does not stop the delete. After a failed start, delete the row with SQL.
 
 ### `IamRedisBreakerOpen` — Redis circuit breaker is not closed (warning)
 
