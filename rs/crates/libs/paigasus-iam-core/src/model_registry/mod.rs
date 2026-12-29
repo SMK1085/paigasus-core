@@ -182,6 +182,14 @@ pub struct RouteGrant {
     pub grantee: Grantee,
 }
 
+/// The team and the display names of a caller scope. Each value is `None` when it does not apply.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct ScopeNames {
+    pub team_id: Option<Uuid>,
+    pub team_name: Option<String>,
+    pub project_name: Option<String>,
+}
+
 /// All records of one organization that the resolver needs.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct RouteSet {
@@ -191,4 +199,7 @@ pub struct RouteSet {
     pub grants: Vec<RouteGrant>,
     /// The team of each project.
     pub project_teams: HashMap<Uuid, Uuid>,
+    /// The team and the names of the caller scope. Only a scope read sets it. The full set of an
+    /// organization and a scope that is not live keep the default.
+    pub scope_names: ScopeNames,
 }

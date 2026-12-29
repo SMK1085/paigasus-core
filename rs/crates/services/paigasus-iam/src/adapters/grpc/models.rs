@@ -307,13 +307,19 @@ fn route_model_to_pb(org: Uuid, m: &RouteModel, api_support: Option<ApiSupport>)
 /// The answer of `GetScopeModelRoutes`. A credential carries its sealed blob when it has one: only
 /// an active credential has one in `blobs`.
 pub(crate) fn scope_routes_to_pb(routes: ScopeModelRoutes) -> pb::GetScopeModelRoutesResponse {
-    let ScopeModelRoutes { org, models, credentials, mut blobs } = routes;
+    let ScopeModelRoutes {
+        org,
+        models,
+        credentials,
+        mut blobs,
+        scope_names,
+    } = routes;
     pb::GetScopeModelRoutesResponse {
         models: route_models_to_pb(org, &models, &credentials),
         credentials: credentials.iter().map(|c| route_credential_to_pb(org, c, blobs.remove(&c.id))).collect(),
-        team_id: String::new(),
-        team_name: String::new(),
-        project_name: String::new(),
+        team_id: scope_names.team_id.map(|id| id.to_string()).unwrap_or_default(),
+        team_name: scope_names.team_name.unwrap_or_default(),
+        project_name: scope_names.project_name.unwrap_or_default(),
     }
 }
 
@@ -684,7 +690,8 @@ impl ModelService for ModelGrpc {
 mod tests {
     use chrono::{DateTime, Utc};
     use paigasus_iam_core::model_registry::validate::{MAX_CONTEXT_WINDOW_TOKENS, MAX_OUTPUT_TOKENS};
-    use paigasus_iam_core::model_registry::{RouteCredential, RouteGrant, RouteModel, parse_price, validate_model_name, validate_vendor_model};
+    use paigasus_iam_core::model_registry::{RouteCredential, RouteGrant, RouteModel, ScopeNames, parse_price, validate_model_name, validate_vendor_model};
+    use paigasus_iam_core::tenancy::NAME_MAX_CHARS;
     use paigasus_model_seal::{CredentialAad, KeyId, RecipientPublicKey, ScopeRef, seal};
     use prost::Message as _;
 
@@ -826,6 +833,7 @@ mod tests {
             models,
             grants,
             project_teams,
+            scope_names: Default::default(),
         };
         routes_to_pb(&set, blobs)
     }
@@ -870,7 +878,20 @@ mod tests {
                 });
             }
         }
-        scope_routes_to_pb(ScopeModelRoutes { org, models, credentials, blobs })
+        // Two names at the longest size: each character has 4 bytes.
+        let longest = "\u{10000}".repeat(NAME_MAX_CHARS);
+        let scope_names = ScopeNames {
+            team_id: Some(team),
+            team_name: Some(longest.clone()),
+            project_name: Some(longest),
+        };
+        scope_routes_to_pb(ScopeModelRoutes {
+            org,
+            models,
+            credentials,
+            blobs,
+            scope_names,
+        })
     }
 
     /// The largest answer that one caller can get must decode in the gateway, with a margin.
@@ -1002,6 +1023,7 @@ mod tests {
                 compatible,
             ],
             blobs: [0xc1_u8, 0xc2, 0xc4].into_iter().map(|n| (Uuid::from_u128(n.into()), vec![1, 2, 3, n])).collect(),
+            scope_names: Default::default(),
         }
     }
 

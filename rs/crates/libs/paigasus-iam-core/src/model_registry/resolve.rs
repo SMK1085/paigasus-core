@@ -110,6 +110,7 @@ mod tests {
                 models: vec![],
                 grants: vec![],
                 project_teams: HashMap::from([(p, t), (p2, t2)]),
+                scope_names: Default::default(),
             },
         }
     }

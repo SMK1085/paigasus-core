@@ -483,6 +483,7 @@ impl StaticRoutes {
             models,
             grants: Vec::new(),
             project_teams: HashMap::new(),
+            scope_names: Default::default(),
         }
     }
 }
@@ -755,6 +756,7 @@ impl RoutesBuilder {
                 models: Vec::new(),
                 grants: Vec::new(),
                 project_teams: HashMap::new(),
+                scope_names: Default::default(),
             },
             blobs: HashMap::new(),
             next: 1,
