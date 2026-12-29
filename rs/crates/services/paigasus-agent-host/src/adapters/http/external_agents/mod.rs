@@ -12,7 +12,7 @@ pub mod dto;
 use std::sync::Arc;
 
 use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -22,7 +22,7 @@ use serde_json::Value;
 use self::dto::{EnabledBody, RegisterBody, UpdateBody, agent_json, change_json};
 use super::agents::dto::{JsonBody, ListQuery, PageQuery, include_archived, page_json, page_size, parse_org_prn};
 use super::agents::error::AgentApiError;
-use super::auth::{authenticate_request, refuses_marked_write};
+use super::auth::{authenticate_request, read_source, refuses_marked_write};
 use super::path::{AgentIdField, UuidPath};
 use super::query::EnvelopeQuery;
 use crate::application::agents::{AdminError, ResourceKey};
@@ -67,16 +67,19 @@ async fn register(State(admin): Admin, Extension(caller): Extension<Caller>, Jso
     Ok((StatusCode::CREATED, Json(agent_json(&view))))
 }
 
-async fn list(State(admin): Admin, Extension(caller): Extension<Caller>, EnvelopeQuery(q): EnvelopeQuery<ListQuery>) -> Answer {
+async fn list(State(admin): Admin, Extension(caller): Extension<Caller>, headers: HeaderMap, EnvelopeQuery(q): EnvelopeQuery<ListQuery>) -> Answer {
     let org = parse_org_prn(q.org.as_deref().unwrap_or_default())?;
     let archived = include_archived(q.include_archived.as_deref())?;
     let size = page_size(q.page_size.as_deref())?;
-    let (items, next) = admin.list(&caller, org, archived, size, q.page_token.as_deref().unwrap_or_default()).await.map_err(AgentApiError)?;
+    let (items, next) = admin
+        .list(&caller, read_source(&headers), org, archived, size, q.page_token.as_deref().unwrap_or_default())
+        .await
+        .map_err(AgentApiError)?;
     Ok((StatusCode::OK, Json(page_json(items.iter().map(agent_json).collect(), next))))
 }
 
-async fn get_agent(State(admin): Admin, Extension(caller): Extension<Caller>, UuidPath { id, .. }: UuidPath<AgentIdField>) -> Answer {
-    let view = admin.get(&caller, key(id)).await.map_err(AgentApiError)?;
+async fn get_agent(State(admin): Admin, Extension(caller): Extension<Caller>, headers: HeaderMap, UuidPath { id, .. }: UuidPath<AgentIdField>) -> Answer {
+    let view = admin.get(&caller, read_source(&headers), key(id)).await.map_err(AgentApiError)?;
     Ok((StatusCode::OK, Json(agent_json(&view))))
 }
 
@@ -95,8 +98,11 @@ async fn archive(State(admin): Admin, Extension(caller): Extension<Caller>, Uuid
     Ok((StatusCode::OK, Json(agent_json(&view))))
 }
 
-async fn changes(State(admin): Admin, Extension(caller): Extension<Caller>, UuidPath { id, .. }: UuidPath<AgentIdField>, EnvelopeQuery(q): EnvelopeQuery<PageQuery>) -> Answer {
+async fn changes(State(admin): Admin, Extension(caller): Extension<Caller>, headers: HeaderMap, UuidPath { id, .. }: UuidPath<AgentIdField>, EnvelopeQuery(q): EnvelopeQuery<PageQuery>) -> Answer {
     let size = page_size(q.page_size.as_deref())?;
-    let (items, next) = admin.changes(&caller, key(id), size, q.page_token.as_deref().unwrap_or_default()).await.map_err(AgentApiError)?;
+    let (items, next) = admin
+        .changes(&caller, read_source(&headers), key(id), size, q.page_token.as_deref().unwrap_or_default())
+        .await
+        .map_err(AgentApiError)?;
     Ok((StatusCode::OK, Json(page_json(items.iter().map(change_json).collect(), next))))
 }

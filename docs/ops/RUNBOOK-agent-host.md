@@ -265,6 +265,22 @@ suspension stays until you restart the pod. The alerts that read these metrics a
 |---|---|---|---|
 | `agent_host_memory_edits_total` | counter | `action` (`put`, `delete`), `result` (`done`, `conflict`, `invalid`, `limit`, `archived`, `error`) | Memory file writes of the operator API that passed the access check (SMA-799). A write counts one result. A refused caller counts nothing. The label has no path. Each pair starts at 0. A rise of `conflict` means that a person and a run, or two people, changed the same file. A rise of `error` means a store fault: read the logs of the host. |
 
+### 2.14 TLS of the gRPC listener
+
+These families exist only when `[grpc_tls]` is set (SMA-1064). Each replica reports its own values.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `agent_host_grpc_tls_certificate_expiry_timestamp_seconds` | gauge | none | The end date of the certificate that new gRPC connections get, in Unix seconds. |
+| `agent_host_grpc_tls_reload_failures_total` | counter | none | Reload attempts that kept the old certificate. The host reads the two files every 60 s. A file that cannot be used counts on each attempt. It starts at 0. |
+| `agent_host_grpc_tls_handshake_failures_total` | counter | `reason` (`failed`, `timeout`, `evicted`) | TLS handshakes that did not complete: a TLS error (for example a plain-text client), no end in 5 s, or closed because 512 handshakes were open. Each `reason` starts at 0. |
+
+### 2.15 The routes of the external agents
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `agent_host_agent_routes_skipped_total` | counter | none | External agents that an answer of `ListAgentRoutes` left out, because the row holds a word that this binary does not know. It counts one for each agent and each answer. The warning in the log names the agent. The usual cause is an old replica next to a newer release: replace the old replica. |
+
 ---
 
 ## 3. Run the local stack
@@ -352,6 +368,8 @@ the rule test. The thresholds live only in that file.
 | `AgentHostEgressCredentialsNeedAttention` | a credential in `needs_reauthorization` or `unreadable` | 15m | warning |
 | `AgentHostEgressSuspended` | the egress proxy answers 503 to every run | 2m | critical |
 | `AgentHostSandboxUnavailable` | `agent_host_sandbox_available == 0` | 5m | warning |
+| `AgentHostGrpcCertificateReloadFailing` | failed reloads of the gRPC certificate in 3m | 15m | warning |
+| `AgentHostGrpcCertificateExpiringSoon` | the gRPC certificate expires in less than 24 hours | 5m | warning |
 
 **The host is not scraped.** If Prometheus does not scrape the host at all, the alerts are
 silent, because no series exists. `TargetDown` (`targets.rules.yml`) covers this case once the
@@ -827,6 +845,42 @@ step has an entry named `Probe step: <step>`, with the cause and the fix. Most f
 the seccomp profile, the AppArmor profile or the node settings. Restart the pod after the fix,
 because the host runs the probe once at boot.
 
+### AgentHostGrpcCertificateReloadFailing
+
+**Meaning.** `increase(agent_host_grpc_tls_reload_failures_total[3m]) > 0` for 15 minutes on one
+replica. The host reads the two files of `[grpc_tls]` every 60 s, and each attempt kept the old
+certificate. New connections get the old certificate until it expires. The metric exists only when
+`[grpc_tls]` is set.
+
+**First check.** Read the `error` line of the host log. It names the file and the cause. It never
+holds the content of a file.
+
+**Remediation.** Fix the Secret that `agentHost.grpcTls.existingSecret` names. The key must match the
+certificate, both files must be PEM, and the key must not be encrypted. The kubelet updates the files
+in the pod, and the host loads them at the next read. A restart is not necessary. Do not restart the
+pod before the files are good: a boot with a bad certificate fails.
+
+### AgentHostGrpcCertificateExpiringSoon
+
+**Meaning.** The certificate that one replica gives to new gRPC connections expires in less than 24
+hours. After that, every client refuses it, and the consoles show no agent page and no approval page.
+
+**Confirm:**
+
+```promql
+agent_host_grpc_tls_certificate_expiry_timestamp_seconds - time()
+```
+
+**First check.** Look at `AgentHostGrpcCertificateReloadFailing`. If it also fires, the renewal is
+there and the host cannot load it: use that section. That alert fires only after 15 minutes. So also
+look for the host error `the gRPC certificate was not replaced`, and at
+`agent_host_grpc_tls_reload_failures_total`. When both show no failure, the
+host serves the certificate of its files. Compare its expiry with the expiry in the Secret. If they are
+the same, there is no renewal yet, or the new certificate is also too short. Then look at the tool that renews the certificate, for example the `Certificate` of cert-manager.
+
+**Remediation.** Renew the certificate. The host serves it at most 60 s after the kubelet updates the
+files. A certificate that lives 24 hours or less needs another threshold in the rules file.
+
 ---
 
 ## 5. Traces
@@ -1085,7 +1139,8 @@ values. `agentHost.grpcPort` opens the port `grpc` on the Pod and the Service, a
 `PAIGASUS_AGENTS_GRPC_URL` in the console env. `grpc_addr` in `agentHost.configToml` must use the
 same port, for example `grpc_addr = "0.0.0.0:9096"`, and the host needs its `[iam]` section. The
 chart refuses a render where the two ports differ. If you use your own NetworkPolicy, allow
-gateway-console to reach the agent-host port `grpc`. The agents console uses the same port for
+gateway-console to reach the agent-host port `grpc`. For TLS on this port, set `agentHost.grpcTls`
+(`docs/ops/RUNBOOK-chart.md` § 14). The address in the console env then starts with `https://`. The agents console uses the same port for
 `AgentService` (section 6, "The agents console").
 
 #### Upgrade order for migration m0014 (SMA-799)
@@ -1164,7 +1219,11 @@ waits for this migration, because it is the last one. Do the upgrade in this ord
 1. Deploy the IAM that knows the actions `ManageExternalAgents` and `ReadAgentRoutes`. An older IAM
    makes the new API answer 503. The other APIs do not change.
 2. Deploy the new agent host. Its boot applies the migration. The migration takes an
-   `ACCESS EXCLUSIVE` lock on `agent` and on `inbox` for a short time.
+   `ACCESS EXCLUSIVE` lock on `inbox` and then on `agent` for a short time. Stop the old pods first, or
+   use the `Recreate` strategy (the chart does). The lease poll of an old pod only waits for the
+   migration. But a write that locks `agent` first, for example the archive of an agent, can deadlock
+   with it. If the new pod stops with `deadlock detected`, no change was made. The next start tries the
+   migration again.
 3. Deploy the new egress sidecar after the host, or together with it.
 4. Replace ALL replicas before you register the first external agent. An old replica shows an
    external agent as an agent with no model. An old replica that restarts after m0016 does not start.
@@ -1186,7 +1245,7 @@ external agents and their change record. Run the m0016 block before the m0015 bl
    `ApprovalService` only when `[approvals]` is on. First check the console env. It must hold
    `PAIGASUS_AGENTS_GRPC_URL`, and the value must point at the agent host gRPC Service. The chart
    renders `http://<release>-<chart>-agent-host:<grpcPort>`, for example
-   `http://paigasus-paigasus-agent-host:9096`. Run
+   `http://paigasus-paigasus-agent-host:9096`. With `agentHost.grpcTls` it starts with `https://`. Run
    `kubectl exec <console pod> -- printenv PAIGASUS_AGENTS_GRPC_URL`. Compare the value with the
    agent host Service name from `kubectl get svc` and with `agentHost.grpcPort`. Until
    `[approvals]` is on, open the page with a well-formed test token: `/gateway/approvals/v1.`

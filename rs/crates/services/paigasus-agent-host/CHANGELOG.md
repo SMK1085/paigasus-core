@@ -31,6 +31,8 @@ Before this version, deploy an IAM that knows the actions `ManageExternalAgents`
 
 - **There is a migration, m0016.** It adds a column to `agent` and to `inbox` and three tables. Hosted
   agents keep each value. The new version of the egress sidecar waits for this migration.
+- Stop the old pods before the new pod applies m0016, or use the `Recreate` strategy (the chart does).
+  A write of an old pod can deadlock with the migration. The README, `#### m0016`, gives the details.
 - Replace all replicas before you register the first external agent. An old replica shows an external
   agent as an agent with no model.
 - A rollback to 0.10.1 needs the SQL block of the README, section "Rollback", `#### m0016`. The block

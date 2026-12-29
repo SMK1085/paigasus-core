@@ -7,7 +7,7 @@ mod support;
 
 use paigasus_agent_host::adapters::persistence::Migrator;
 use paigasus_agent_host_core::deferral::{Decision, PendingToolCallState, ResolutionOutcome};
-use sea_orm::{ConnectionTrait, DatabaseConnection, SqlErr};
+use sea_orm::{ConnectionTrait, DatabaseConnection, SqlErr, TransactionTrait};
 use sea_orm_migration::MigratorTrait;
 use support::inbox::{insert_inbox, migrated_postgres};
 use uuid::Uuid;
@@ -1525,6 +1525,37 @@ async fn m0016_keeps_each_value_of_a_hosted_agent_and_of_its_inbox() {
     }
     assert_eq!(support::scalar_i64(&db, "SELECT count(*) AS n FROM agent").await, 2, "the external agent is gone");
     Migrator::up(&db, None).await.expect("up of m0016 again");
+}
+
+/// The lease poll of an old replica reads `inbox`, then `agent`, in one statement. The test does the
+/// same in one open transaction: the migration waits behind the read of `inbox`, and then the old
+/// replica reads `agent`. If the migration held `agent` at that time, Postgres would find a deadlock
+/// and stop one of the two.
+#[tokio::test]
+async fn m0016_does_not_deadlock_with_the_lease_poll_of_an_old_replica() {
+    let Some((_node, url)) = support::empty_postgres().await else {
+        eprintln!("skipping schema test: Docker unavailable");
+        return;
+    };
+    let db = support::connect(&url).await;
+    Migrator::up(&db, Some(15)).await.expect("up to m0015");
+    let old = db.begin().await.expect("the transaction of the old replica");
+    old.execute_unprepared("SELECT id FROM inbox").await.expect("the old replica reads inbox");
+    let migration = tokio::spawn({
+        let db = support::connect(&url).await;
+        async move { Migrator::up(&db, None).await }
+    });
+    let waits = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND relation = 'inbox'::regclass) AS v";
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while !support::scalar_bool(&db, waits).await {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the migration waits for inbox");
+    old.execute_unprepared("SELECT id FROM agent").await.expect("the old replica reads agent");
+    old.commit().await.expect("the old replica ends its transaction");
+    migration.await.expect("the task").expect("the migration");
 }
 
 /// SMA-1039: an external agent has no value that only a hosted agent has, and the kind is one of two words.
