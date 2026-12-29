@@ -48,7 +48,7 @@ the stored credential result (SMA-1047), the OBO token (part 2).
 | D7 | Header | `Authorization: Bearer`. The OBO token uses `paigasus-delegation`, so the two never meet. | [ADR], part 2, 7.2 |
 | D8 | Reseal command | The existing command `model-credentials reseal` also does the agent blobs. Exit 0 needs the two lists to be empty, or the explicit option `--no-agent-host`. | [Call], 8.1 |
 | D9 | Right to reseal | A new action `ResealAgentCredentials` at Root, a new role `agent_credential_resealer`, and a token of its own | [Call], 8.2 |
-| D10 | Capability | A new `agents.external-credential`, only when the public key file is set | [Call], 5.5 |
+| D10 | Capability | A new `agents.external.credential`, only when the public key file is set | [Call], 5.5 |
 | D11 | Open in the gateway | On each call, with no cache of the clear value | [Call], 7.2 |
 | D12 | Echo by the agent | The gateway does not search the event stream for the credential | [Call], 7.5 |
 | D13 | Delivery | Four PRs | [Call], 12 |
@@ -122,7 +122,8 @@ message ClearExternalAgentCredentialRequest {
 
 - **`accepts_sealed_credentials`.** When it is false, the host leaves out each agent that has a blob
   and counts it in the existing metric for skipped routes. So an old gateway answers 404 for this
-  agent. It never calls the agent with no credential. A new gateway always sends true.
+  agent. It never calls the agent with no credential. The gateway sends true from PR 3 on. In PR 2 it
+  sends false, because it cannot send a credential yet.
 - `AgentCredentialSecret`, `SealedAgentCredential` and the reseal messages get a `Debug` that shows no
   value and no blob, as `CredentialSecret` has.
 - `credential_set` is visible to each reader of the agent. It is not a secret.
@@ -202,7 +203,7 @@ a stream, and it must not make the open form of an admin stale.
 
 ### 5.5 Capability and errors
 
-- `CAPABILITY_AGENTS_EXTERNAL_CREDENTIAL = 22` (20 and 21 belong to SMA-1121 and SMA-1120), wire name `agents.external-credential`. The host
+- `CAPABILITY_AGENTS_EXTERNAL_CREDENTIAL = 22` (20 and 21 belong to SMA-1121 and SMA-1120), wire name `agents.external.credential`. The host
   reports it when the setting is present. Without it, a new console with an old agent host would send
   a credential in a field that the host ignores, and the agent would be registered with no credential
   and no error.
@@ -227,7 +228,9 @@ The numbers come after the ones of #768. Clear needs no key, so it works with no
 ### 5.7 The proof that the host cannot open a blob
 
 - The write tests of the crate hold a public key only.
-- A source test fails when `src/` of the agent host names `KeyRing` or calls `open` of the library.
+- A source test fails when `src/` of the agent host uses `KeyRing` or an open function of
+  `paigasus_model_seal`. The credential vault has a different type with the name `KeyRing`, which is
+  permitted.
   A cargo feature cannot give this proof: a workspace build unites the features of all crates. The
   test compares text, so an alias can go around it. The real protection is that the agent host never
   gets a private key.
@@ -465,7 +468,20 @@ is then not reachable, but it is never called without the credential.
 - The time of one open operation (7.2) is not measured.
 - #768 and #783 can still change before they are merged.
 
-## 14. Left to the builder
+## 14. Corrections after the approval
+
+The planning found these points. They do not change the design.
+
+- The capability name has no hyphen, because the code of the registry permits none.
+- The gateway in PR 2 sends `accepts_sealed_credentials = false`, and PR 3 sets it to true.
+- The source test of 5.7 looks only at names of `paigasus_model_seal`.
+- **PR 3 must raise the decode limit of the gateway client.** By calculation, 500 routes with the
+  longest values and blobs need more than the 4 MiB of the default.
+- The Root check with a real IAM is in PR 1. The test "a reseal does not end an open stream" is in
+  PR 3, because it needs #768.
+- The reseal RPCs ask at the Root node only. IAM refuses the same question at an archived org.
+
+## 15. Left to the builder
 
 The names of private types, the SQL, the layout of the console section, the exact texts, and the
 numbers of the error reasons.
