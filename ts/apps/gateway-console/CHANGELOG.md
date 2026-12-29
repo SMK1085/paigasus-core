@@ -8,6 +8,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [0.9.0] - 2026-12-29
+
+### Added
+
+- A side menu for the selected organization: Overview, Models, API keys, Playground and Decision trace
+  (SMA-1095, #753).
+- The page `/orgs/[org]/keys` for the service accounts and API keys of an organization. An old address with `?sa=`
+  on the organization page redirects there.
+- The optional variable `PAIGASUS_AGENTS_GRPC_CA_PATH` (SMA-1064, #758): an absolute path to a PEM file with the CA
+  of the agent host gRPC certificate. The console trusts only this CA for the connection to the agent host. Without
+  the variable, nothing changes. A console that cannot use the file stays NotReady. See
+  `docs/ops/RUNBOOK-chart.md` section 14.
+
+### Changed
+
+- The organization page is an overview with count cards. It has no tabs. "Create service account" opens in a dialog.
+
 ## [0.8.0] - 2026-12-27
 
 ### Added

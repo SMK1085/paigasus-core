@@ -8,19 +8,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false`.
 
-## [Unreleased]
+## [0.11.0] - 2026-12-29
 
-Before this version, deploy an IAM that knows the actions `ManageExternalAgents` and `ReadAgentRoutes`.
+Before this version, deploy IAM 0.13.0. It knows the actions `ManageExternalAgents` and `ReadAgentRoutes`.
+With an older IAM, the API of the external agents answers 503. The other APIs do not change.
 
 ### Added
 
-- The registry of external agents (SMA-1039): `ExternalAgentService`, the REST routes below
+- The registry of external agents (SMA-1039, #759): `ExternalAgentService`, the REST routes below
   `/v1/external-agents` and a change record. An external agent runs on a different server. The host
   does not run it and does not call its address. See the README, "External agents".
 - `AgentRouteService.ListAgentRoutes` for the gateway. It returns the enabled external agents of an
   organization.
 - The capability `agents.external` (19). The host reports it when `grpc_addr` is set.
 - The setting `external_agents.max_per_org` (default 50, range 1 to 500).
+- TLS for the gRPC port (SMA-1064, #758). The new section `[grpc_tls]` has the keys `cert_path` and `key_path`.
+  With it, the gRPC port serves only TLS 1.3. Without it, the port stays plain text. The host reads the files
+  again every 60 s. A certificate that the host cannot use stops the start. **All clients must change together
+  with this setting.** Private CAs need gateway-console 0.9.0 and agents-console 0.10.0. See
+  `docs/ops/RUNBOOK-chart.md` section 14.
+- The metrics `agent_host_grpc_tls_certificate_expiry_timestamp_seconds`,
+  `agent_host_grpc_tls_reload_failures_total` and `agent_host_grpc_tls_handshake_failures_total`, only with
+  `[grpc_tls]`. The metric `agent_host_agent_routes_skipped_total`.
+- The warning `unknown configuration key` at the start, for each top-level key that the host does not read
+  (SMA-1064, #763). A misspelt `[grpc_tls]` gives a plain-text port and this warning.
 
 ### Changed
 
