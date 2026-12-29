@@ -8,7 +8,8 @@ import { PageError } from '../../../../../../../../_components/page-error';
 import { currentPrincipal, discovery, iamClients, mayI, sessionToken } from '../../../../../../../../../lib/console';
 import { NodeHeader } from '../../../../../../node-header';
 import { ToolsPage } from '../../../../../../_tools/tools-page';
-import { loadProject, loadProjectTools } from '../load';
+import { NodeTabs } from '../../../../../../node-tabs';
+import { loadProject, loadProjectAccess, loadProjectTools } from '../load';
 
 type Props = { params: Promise<{ org: string; team: string; project: string }> };
 
@@ -20,7 +21,10 @@ export default async function ProjectToolsPage({ params }: Props): Promise<React
   if (loaded.kind === 'error') return <PageError error={loaded.error} />;
   const node = loaded.node;
   const iam = await discovery().getServiceState('iam', await sessionToken());
-  const view = await loadProjectTools({ toolPolicies: clients.toolPolicies, users: clients.users, callerPrn: principal.ok ? principal.value.prn : null, mayI: may, iam }, node);
+  const [access, view] = await Promise.all([
+    loadProjectAccess({ mayI: may, iam }, node),
+    loadProjectTools({ toolPolicies: clients.toolPolicies, users: clients.users, callerPrn: principal.ok ? principal.value.prn : null, mayI: may, iam }, node),
+  ]);
   const teamPath = `/iam/orgs/${node.orgId}/teams/${node.teamId}`;
   const base = `${teamPath}/projects/${node.projectId}`;
   return (
@@ -35,6 +39,7 @@ export default async function ProjectToolsPage({ params }: Props): Promise<React
         { label: 'Tools' },
       ]}
       header={<NodeHeader name={node.name} slug={node.slug} lifecycle={node.lifecycle} />}
+      tabs={<NodeTabs level="project" base={base} access={access} current="tools" />}
     />
   );
 }

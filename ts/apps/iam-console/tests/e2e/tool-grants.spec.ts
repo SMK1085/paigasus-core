@@ -18,8 +18,8 @@ test('R22: restrict the tools of a team, then inherit all (SMA-917)', async ({ p
   await page.goto(harness.url(`/iam/orgs/${ORG_ID}/teams/${TEAM_ID}`));
   await waitForHydration(page);
 
-  // Step 1: the Tools row of the team overview.
-  await page.getByRole('link', { name: /^Tools/ }).click();
+  // Step 1: the Tools tab of the team overview.
+  await page.getByRole('navigation', { name: 'Team sections' }).getByRole('link', { name: 'Tools', exact: true }).click();
   await page.waitForURL((url) => url.pathname === `/iam/orgs/${ORG_ID}/teams/${TEAM_ID}/tools`);
   await waitForHydration(page);
   await expect(page.getByText(TOOLS_COPY.apiKeysOnly)).toBeVisible();

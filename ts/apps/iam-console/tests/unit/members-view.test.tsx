@@ -174,10 +174,10 @@ describe('MembersView', () => {
 
   it('shows_no_members_and_no_member_matches', () => {
     mount(page({ rows: [], total: 0 }));
-    expect(screen.getByRole('heading', { name: 'No members' })).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 3, name: 'No members' })).toBeTruthy();
     cleanup();
     mount(page({ rows: [], total: 4, query: { q: 'zzz', role: { kind: 'all' }, offset: 0 } }));
-    expect(screen.getByRole('heading', { name: 'No member matches' })).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 3, name: 'No member matches' })).toBeTruthy();
   });
 
   it('pager_links_keep_q_and_role', () => {
@@ -195,6 +195,20 @@ describe('MembersView', () => {
     cleanup();
     mount(page({ add: { allowed: false, withRole: false, invite: false, orgPicker: false } }));
     expect(screen.queryByRole('button', { name: 'Add a member' })).toBeNull();
+  });
+
+  it('puts_the_add_button_in_the_card_header', () => {
+    mount(page());
+    const card = screen.getByRole('region', { name: 'Members' });
+    const header = card.querySelector<HTMLElement>('[data-slot="card-header"]') as HTMLElement;
+    expect(within(header).getByRole('button', { name: 'Add a member' })).toBeTruthy();
+    expect(within(header).queryByRole('search')).toBeNull();
+    expect(within(card).getByRole('search')).toBeTruthy();
+    expect(card.querySelector('[data-slot="card-footer"]')).toBeNull();
+    cleanup();
+    mount(page({ nextOffset: 50 }));
+    const footer = screen.getByRole('region', { name: 'Members' }).querySelector<HTMLElement>('[data-slot="card-footer"]') as HTMLElement;
+    expect(within(footer).getByRole('link', { name: 'Next' })).toBeTruthy();
   });
 
   // SMA-974 D10: with the capability the page shows the invite dialog in place of the add dialog.
