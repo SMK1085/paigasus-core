@@ -7,18 +7,9 @@
 'use client';
 
 import type { ReactElement } from 'react';
-import { ErrorState } from '@paigasus/ui';
+import { ConsoleErrorView } from '@paigasus/app-shell';
 import { PRESENTATION_COPY } from '../_components/error-copy';
 
 export default function ConsoleError({ error, reset }: { error: Error & { digest?: string }; reset: () => void }): ReactElement {
-  return (
-    <section className="p-8" data-testid="console-error">
-      <ErrorState title={PRESENTATION_COPY.generic.title} description={PRESENTATION_COPY.generic.body} retry={reset} />
-      {error.digest === undefined ? null : (
-        <p className="text-muted-foreground mt-2 text-xs">
-          Reference: <code>{error.digest}</code>
-        </p>
-      )}
-    </section>
-  );
+  return <ConsoleErrorView title={PRESENTATION_COPY.generic.title} body={PRESENTATION_COPY.generic.body} digest={error.digest} retry={reset} />;
 }

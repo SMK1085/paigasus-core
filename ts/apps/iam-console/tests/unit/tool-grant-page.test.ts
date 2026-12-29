@@ -19,7 +19,7 @@ vi.mock('../../lib/console', () => ({
 
 const { ToolsPage } = await import('../../app/(console)/orgs/_tools/tools-page');
 const { ToolGrantPanel } = await import('../../app/(console)/orgs/_tools/tool-grant-panel');
-const { TOOLS_COPY } = await import('../../app/(console)/orgs/_tools/copy');
+const { TOOLS_COPY } = await import('@paigasus/app-shell');
 const { SectionError } = await import('../../app/_components/section-error');
 
 const TEAM_PRN = 'prn:pgs:iam:::team/0190a100-0000-7000-8000-00000000000a/0190a1b2-0000-7000-8000-0000000000a1';
@@ -69,7 +69,7 @@ const HEADER = null as unknown as ReactElement;
 const TABS = null as unknown as ReactElement;
 
 function page(view: ToolGrantView): ReactElement {
-  return ToolsPage({ view, noun: 'team', breadcrumbs: [{ label: 'Tools' }], header: HEADER, tabs: TABS });
+  return ToolsPage({ view, noun: 'team', name: 'Platform', breadcrumbs: [{ label: 'Tools' }], header: HEADER, tabs: TABS });
 }
 const text = (tree: ReactNode): string =>
   [...walk(tree)].flatMap((element) => (typeof (element.props as { children?: unknown }).children === 'string' ? [(element.props as { children: string }).children] : [])).join('|');
@@ -79,7 +79,7 @@ describe('ToolsPage', () => {
     const header = createElement('header');
     const tabs = createElement('nav');
 
-    const root = ToolsPage({ view: ok('1'), noun: 'team', breadcrumbs: [{ label: 'Tools' }], header, tabs });
+    const root = ToolsPage({ view: ok('1'), noun: 'team', name: 'Platform', breadcrumbs: [{ label: 'Tools' }], header, tabs });
 
     const props = root.props as { header?: ReactElement; tabs?: ReactElement; children?: ReactNode };
     expect(props.header).toBe(header);
@@ -95,7 +95,7 @@ describe('ToolsPage', () => {
     const panels = [...walk(tree)].filter((element) => element.type === ToolGrantPanel);
     expect(panels).toHaveLength(1);
     expect(panels[0]?.key).toBe(TEAM_PRN);
-    expect(panels[0]?.props).toMatchObject({ noun: 'team' });
+    expect(panels[0]?.props).toMatchObject({ noun: 'team', subjectName: 'Platform' });
   });
 
   it('the_panel_key_does_not_change_with_the_revision', () => {

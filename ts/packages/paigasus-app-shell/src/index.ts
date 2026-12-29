@@ -26,3 +26,22 @@ export { ConsolePage, type ConsolePageProps } from './shell/console-page';
 export { TabNav, type TabNavItem, type TabNavProps } from './shell/tab-nav';
 export { AppShell, type AppShellProps, type Brand } from './shell/app-shell';
 export { PublicShell, type PublicShellProps } from './shell/public-shell';
+export { OrgSwitcherShell, type OrgSwitcherOrg, type OrgSwitcherShellProps } from './shell/org-switcher-shell';
+export { CorrelationReference, SignInAgain, type SignInAgainProps } from './errors/error-reference';
+export {
+  ConsoleErrorView,
+  ForbiddenView,
+  FormErrorView,
+  NotFoundView,
+  PageErrorView,
+  SectionErrorView,
+  type BackLink,
+  type ConsoleErrorViewProps,
+  type ErrorViewProps,
+  type ForbiddenViewProps,
+  type FormErrorViewProps,
+  type SectionErrorViewProps,
+} from './errors/error-views';
+export { RootErrorView, RootNotFoundView, type RootErrorViewProps } from './errors/root-views';
+export { TOOLS_COPY, type ToolGrantNoun } from './tool-grants/copy';
+export { ToolGrantPanel, type ToolGrantFormAction, type ToolGrantPanelActions, type ToolGrantPanelProps, type ToolGrantPanelView, type ToolGrantResult } from './tool-grants/tool-grant-panel';

@@ -243,5 +243,5 @@ No task needs Docker or a live service. `test-e2e` needs the Chromium of Playwri
 - Each list pages with an opaque token. The Inboxes page uses `inboxPageToken`.
 - The Agents page pages with an opaque `pageToken`. It has a Next link and a First page link, and no previous link.
 - The organization list comes from `myScopes()`, which reads at most 50 scopes. An archived organization is not in the list.
-- `lib/auth.ts`, `lib/console.ts`, `proxy.ts` and the error views are per-app copies. Nothing compares them with the copies of the other zones.
+- `lib/auth.ts`, `lib/console.ts`, `proxy.ts` and the adapters of the error views are per-app copies. Nothing compares them with the copies of the other zones. The markup of the error views is in `@paigasus/app-shell`.
 - The state `absent` of the agent host does not occur in a deployment: `lib/config.ts` refuses a service map with no `agents` entry.

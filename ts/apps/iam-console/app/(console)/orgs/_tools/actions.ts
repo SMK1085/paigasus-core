@@ -2,12 +2,11 @@
 'use server';
 
 // The two Tools panel actions (SMA-917). Each one gets its client through iamClientsForAction()
-// and never consults mayI(): IAM decides (spec § 6.3). The refresh rule is in revalidation.ts.
+// and never consults mayI(): IAM decides (spec § 6.3). The refresh rule is in @paigasus/console-core.
 import { revalidatePath } from 'next/cache';
-import { deleteToolGrant, deleteToolGrantForm, invalidFormInput, putToolGrant, putToolGrantForm, toolGrantFormInput, type ActionState } from '@paigasus/console-core';
+import { deleteToolGrant, deleteToolGrantForm, invalidFormInput, putToolGrant, putToolGrantForm, refreshesAfterToolGrant, toolGrantFormInput, type ActionState } from '@paigasus/console-core';
 import { iamClientsForAction } from '../../../../lib/console';
 import { TENANCY_PATH } from '../../../../lib/tenancy-path';
-import { refreshesAfterToolGrant } from './revalidation';
 
 export async function saveToolGrantAction(_previous: ActionState, form: FormData): Promise<ActionState> {
   const clients = await iamClientsForAction();

@@ -13,8 +13,8 @@
 // Next commit a 200 before the throw, and the 403 status would be lost.
 import type { ReactElement } from 'react';
 import { forbidden, notFound } from 'next/navigation';
+import { PageErrorView } from '@paigasus/app-shell';
 import type { PaigasusError } from '@paigasus/sdk/errors';
-import { EmptyState, ErrorState } from '@paigasus/ui';
 import { errorTail } from './error-tail';
 import { PRESENTATION_COPY } from './error-copy';
 
@@ -23,16 +23,7 @@ export async function PageError({ error }: { error: PaigasusError }): Promise<Re
   if (error.presentation === 'not-found') notFound();
   const copy = PRESENTATION_COPY[error.presentation];
   if (error.presentation === 'disabled') {
-    return (
-      <section className="p-8" data-testid="page-error" data-presentation={error.presentation}>
-        <EmptyState title={copy.title} description={copy.body} />
-      </section>
-    );
+    return <PageErrorView presentation={error.presentation} tone="empty" title={copy.title} body={copy.body} />;
   }
-  return (
-    <section className="p-8" data-testid="page-error" data-presentation={error.presentation}>
-      <ErrorState title={copy.title} description={copy.body} />
-      {await errorTail(error)}
-    </section>
-  );
+  return <PageErrorView presentation={error.presentation} title={copy.title} body={copy.body} tail={await errorTail(error)} />;
 }

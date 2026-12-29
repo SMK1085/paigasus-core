@@ -8,17 +8,30 @@ vi.mock('next/navigation', () => import('../support/next-navigation-double'));
 describe('the public surface (spec § 2)', () => {
   it('exports exactly these runtime names from the one entry', () => {
     // A strict list: a new export, or a lost one, is a deliberate change to this test.
-    // assertZoneMap, pathOf, SkipLink and MAIN_ID stay internal.
+    // assertZoneMap, pathOf, SkipLink, MAIN_ID and orgSwitcherItems stay internal.
     expect(Object.keys(surface).sort()).toEqual([
       'AppShell',
       'Breadcrumbs',
+      'ConsoleErrorView',
       'ConsolePage',
+      'CorrelationReference',
+      'ForbiddenView',
+      'FormErrorView',
+      'NotFoundView',
       'ORG_COOKIE',
+      'OrgSwitcherShell',
       'OrganizationIcon',
+      'PageErrorView',
       'PrimaryNav',
       'PublicShell',
+      'RootErrorView',
+      'RootNotFoundView',
+      'SectionErrorView',
+      'SignInAgain',
       'Switcher',
+      'TOOLS_COPY',
       'TabNav',
+      'ToolGrantPanel',
       'UserMenu',
       'ZoneConfigError',
       'ZoneLink',
