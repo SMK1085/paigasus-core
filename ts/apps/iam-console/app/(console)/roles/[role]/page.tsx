@@ -2,7 +2,8 @@
 //
 // /iam/roles/[role] (SMA-1117). The description, the scope kinds, the actions and, for a role that
 // exists only at Root, the holders. A failed ListPolicies replaces the page. A failed holders read
-// does not.
+// does not. A known role whose template is not in a cut ListPolicies read has no description and no
+// action list, but it is not a 404.
 import type { ReactElement } from 'react';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
@@ -14,7 +15,7 @@ import { AccessDegraded } from '../../_access/degraded';
 import { accessGate, readPolicies } from '../../_access/load';
 import { roleLabel } from '../../orgs/_members/roles';
 import { toRoles, type RoleView } from '../model';
-import { isKnownRole, isRootOnly } from '../role-catalog';
+import { isKnownRole, isRootOnly, scopeText } from '../role-catalog';
 import { HoldersSection, type HoldersView } from './holders-section';
 import { loadRoleHolders } from './load';
 
@@ -24,6 +25,15 @@ type Props = { params: Promise<{ role: string }> };
 
 /** The form of a role key. Another segment is a 404 with no IAM call. */
 const ROLE_KEY = /^[a-z][a-z0-9_]{0,63}$/;
+
+/** For a known role whose template is not in a cut policy list (readPolicies stops at 1000 rows). */
+function CutActionsCard(): ReactElement {
+  return (
+    <SectionCard title="Actions">
+      <p className="text-muted-foreground text-sm">IAM has more than 1000 policies. The console cannot show the actions of this role.</p>
+    </SectionCard>
+  );
+}
 
 function ActionsCard({ role }: { readonly role: RoleView }): ReactElement {
   const { actions } = role;
@@ -68,7 +78,8 @@ export default async function RolePage({ params }: Props): Promise<ReactElement>
   const data = await readPolicies({ authz: clients.authz });
   if (!data.ok) return <PageError error={data.error} />;
   const role = toRoles(data.value.policies).find((candidate) => candidate.key === key);
-  if (role === undefined) notFound();
+  // A missing template shows that the role does not exist only when the read is complete.
+  if (role === undefined && !(data.value.truncated && isKnownRole(key))) notFound();
 
   let holders: HoldersView;
   if (!isKnownRole(key)) holders = { kind: 'unknown-scope' };
@@ -76,16 +87,20 @@ export default async function RolePage({ params }: Props): Promise<ReactElement>
   else holders = { kind: 'root', data: await loadRoleHolders({ authz: clients.authz, users: clients.users }, key) };
 
   return (
-    <ConsolePage crumbs={crumbs} className="gap-6" header={<PageHeader title={role.label} badge={<code className="text-muted-foreground text-sm">{role.key}</code>} />}>
+    <ConsolePage crumbs={crumbs} className="gap-6" header={<PageHeader title={roleLabel(key)} badge={<code className="text-muted-foreground text-sm">{key}</code>} />}>
       <SectionCard title="Details">
         <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
-          <dt className="text-muted-foreground">Description</dt>
-          <dd>{role.description}</dd>
+          {role === undefined ? null : (
+            <>
+              <dt className="text-muted-foreground">Description</dt>
+              <dd>{role.description}</dd>
+            </>
+          )}
           <dt className="text-muted-foreground">Can be granted on</dt>
-          <dd>{role.scope}</dd>
+          <dd>{scopeText(key)}</dd>
         </dl>
       </SectionCard>
-      <ActionsCard role={role} />
+      {role === undefined ? <CutActionsCard /> : <ActionsCard role={role} />}
       <HoldersSection view={holders} />
     </ConsolePage>
   );

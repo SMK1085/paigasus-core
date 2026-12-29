@@ -107,6 +107,13 @@ describe('/roles', () => {
     expect(view.getByText('IAM has more than 1000 policies. A role can be missing here.')).toBeTruthy();
   });
 
+  it('does not say "No roles" when the list is cut before each role', async () => {
+    cutPolicies();
+    const view = await mountStreamed(RolesPage());
+    expect(view.getByText('IAM has more than 1000 policies. A role can be missing here.')).toBeTruthy();
+    expect(view.queryByRole('heading', { name: 'No roles' })).toBeNull();
+  });
+
   it('is a 404 without the capability and makes no IAM call', async () => {
     mocks.state.current = { state: 'available', service: 'iam', descriptor: { service: 'iam', version: '1', capabilities: ['iam.audit'] }, capabilities: ['iam.audit'] };
     await expect(RolesPage()).rejects.toMatchObject({ digest: 'NEXT_HTTP_ERROR_FALLBACK;404' });
@@ -126,6 +133,14 @@ describe('/roles', () => {
     await expect(mountStreamed(RolesPage())).rejects.toMatchObject({ digest: 'NEXT_HTTP_ERROR_FALLBACK;403' });
   });
 });
+
+/** IAM with more policies than the console reads: each page is full, and `first` is in the first page. */
+function cutPolicies(first: readonly ReturnType<typeof template>[] = []): void {
+  mocks.listPolicies.mockImplementation(({ limit, offset }: { limit: number; offset: bigint }) => {
+    const custom = Array.from({ length: limit }, (_, i) => ({ policyId: `custom-${String(offset)}-${String(i)}`, kind: 'static', source: 'x', description: '', system: false }));
+    return Promise.resolve({ policies: offset === 0n ? [...first, ...custom.slice(first.length)] : custom });
+  });
+}
 
 const USER = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000f1';
 const ACCOUNT = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000f2';
@@ -217,6 +232,36 @@ describe('/roles/[role]', () => {
     expect(headings()).toEqual(['zz_new']);
     expect(region(view, 'Who has this role').getByText('The console does not know where this role can be granted.')).toBeTruthy();
     expect(mocks.listRoleGrants).not.toHaveBeenCalled();
+  });
+
+  it('shows a known role whose template is not in a cut list, with no action list', async () => {
+    cutPolicies();
+    const view = await mountStreamed(role('tool_policy_reader'));
+    expect(headings()).toEqual(['Tool policy reader']);
+    const details = region(view, 'Details');
+    expect(details.getByText('Platform')).toBeTruthy();
+    expect(details.queryByText('Description')).toBeNull();
+    const actions = region(view, 'Actions');
+    expect(actions.getByText('IAM has more than 1000 policies. The console cannot show the actions of this role.')).toBeTruthy();
+    expect(actions.queryByRole('list')).toBeNull();
+    expect(region(view, 'Who has this role').getByRole('heading', { level: 3, name: 'Nobody has this role' })).toBeTruthy();
+    expect(mocks.listRoleGrants).toHaveBeenCalledTimes(1);
+    await expectNoAxeViolations();
+  });
+
+  it('shows the actions of a known role that is in a cut list', async () => {
+    cutPolicies([template('org_admin', actionList(['GetOrganization']), 'Manage an organization.')]);
+    const view = await mountStreamed(role('org_admin'));
+    expect(region(view, 'Actions (1)').getByText('GetOrganization')).toBeTruthy();
+  });
+
+  it('is a 404 for a name that is not a known role, also when the list is cut', async () => {
+    cutPolicies();
+    await expect(role('nobody')).rejects.toMatchObject({ digest: 'NEXT_HTTP_ERROR_FALLBACK;404' });
+  });
+
+  it('is a 404 for a known role that a complete list does not have', async () => {
+    await expect(role('tool_policy_reader')).rejects.toMatchObject({ digest: 'NEXT_HTTP_ERROR_FALLBACK;404' });
   });
 
   it.each(['nobody', 'Org%20Admin', 'forbid-archived-writes'])('is a 404 for /roles/%s', async (key) => {

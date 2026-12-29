@@ -34,7 +34,8 @@ export default async function RolesPage(): Promise<ReactElement> {
       <SectionCard title="System roles" description="Paigasus defines these roles. You cannot change them.">
         <div className="flex flex-col gap-3">
           {data.value.truncated ? <p className="text-muted-foreground text-sm">IAM has more than 1000 policies. A role can be missing here.</p> : null}
-          {roles.length === 0 ? <EmptyState headingLevel={3} title="No roles" /> : <RolesTable roles={roles} />}
+          {/* A cut list with no role does not show that IAM has no role. The notice above is sufficient. */}
+          {roles.length > 0 ? <RolesTable roles={roles} /> : data.value.truncated ? null : <EmptyState headingLevel={3} title="No roles" />}
         </div>
       </SectionCard>
     </ConsolePage>
