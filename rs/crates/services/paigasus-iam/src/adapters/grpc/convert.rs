@@ -668,11 +668,17 @@ pub fn to_introspect_api_key_response(ctx: &PrincipalContext) -> IntrospectApiKe
     // API-key introspection always resolves via `AuthenticateApiKey::introspect`, which only
     // ever produces a `Credential::ApiKey` — mirrors `to_introspect_response`'s own (opposite)
     // unreachable-arm debug_assert.
-    let (key_id, expires_at, scope_prn) = match &ctx.principal.credential {
-        Credential::ApiKey { key_id, expires_at, scope_prn } => (key_id.to_string(), *expires_at, scope_prn.clone()),
+    let (key_id, expires_at, scope_prn, key_prefix, principal_name) = match &ctx.principal.credential {
+        Credential::ApiKey {
+            key_id,
+            expires_at,
+            scope_prn,
+            key_prefix,
+            principal_name,
+        } => (key_id.to_string(), *expires_at, scope_prn.clone(), key_prefix.clone(), principal_name.clone()),
         Credential::Oidc { .. } => {
             debug_assert!(false, "api-key introspection resolved an Oidc credential; only ApiKey is reachable here");
-            (String::new(), None, String::new())
+            (String::new(), None, String::new(), String::new(), String::new())
         }
     };
     IntrospectApiKeyResponse {
@@ -683,8 +689,8 @@ pub fn to_introspect_api_key_response(ctx: &PrincipalContext) -> IntrospectApiKe
         memberships: ctx.memberships.iter().map(to_proto_membership).collect(),
         role_grants: ctx.role_grants.iter().map(to_proto_role_grant_ref).collect(),
         scope_prn,
-        principal_name: String::new(),
-        key_prefix: String::new(),
+        principal_name,
+        key_prefix,
     }
 }
 
@@ -1121,6 +1127,8 @@ mod tests {
                     key_id: ApiKeyId::from_uuid(Uuid::from_u128(7)),
                     expires_at: None,
                     scope_prn: scope_prn.clone(),
+                    key_prefix: "pgs_sk_0190a1b2".to_string(),
+                    principal_name: "ci-runner".to_string(),
                 },
             },
             memberships: Vec::new(),
@@ -1128,6 +1136,7 @@ mod tests {
         };
 
         let resp = to_introspect_api_key_response(&ctx);
+        assert_eq!((resp.principal_name.as_str(), resp.key_prefix.as_str()), ("ci-runner", "pgs_sk_0190a1b2"));
         assert_eq!(resp.scope_prn, scope_prn, "the gRPC introspect response must carry the key's scope_prn (SMA-446, D11)");
     }
 
@@ -1764,6 +1773,8 @@ mod tests {
                     key_id: ApiKeyId::from_uuid(Uuid::from_u128(50)),
                     expires_at,
                     scope_prn: "prn:pgs:iam:::organization/0192f1c0-0000-7000-8000-000000000050".to_string(),
+                    key_prefix: String::new(),
+                    principal_name: String::new(),
                 },
             },
             memberships: Vec::new(),

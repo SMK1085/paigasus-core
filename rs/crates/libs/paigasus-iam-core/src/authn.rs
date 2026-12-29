@@ -170,6 +170,12 @@ pub enum Credential {
         /// subtree. Carried through introspection so the gateway can authorize against it; a
         /// non-secret string (safe to serialize/log), unlike the key's secret/hash.
         scope_prn: String,
+        /// The display prefix of the key, never the token (SMA-1121). Empty for a cached entry
+        /// that an older version wrote.
+        key_prefix: String,
+        /// The name of the service account (SMA-1121). Empty when IAM could not read it. Do not
+        /// write it to a log or an audit row.
+        principal_name: String,
     },
 }
 
@@ -391,6 +397,8 @@ mod tests {
                 key_id: ApiKeyId::from_uuid(Uuid::from_u128(1)),
                 expires_at: None,
                 scope_prn: "prn:pgs:iam:::organization/0192f1c0-0000-7000-8000-000000000500".to_string(),
+                key_prefix: "pgs_sk_0190a1b2".to_string(),
+                principal_name: "ci-runner".to_string(),
             },
         };
         assert!(p.issuer().is_none());

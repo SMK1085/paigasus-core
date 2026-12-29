@@ -868,6 +868,10 @@ pub struct IntrospectApiKeyResponseDto {
     pub memberships: Vec<MembershipDto>,
     pub role_grants: Vec<RoleGrantRefDto>,
     pub scope_prn: String,
+    /// The name of the service account. Empty when IAM cannot read it (SMA-1121).
+    pub principal_name: String,
+    /// The display prefix of the key, never the token (SMA-1121).
+    pub key_prefix: String,
 }
 
 impl From<PrincipalContext> for IntrospectApiKeyResponseDto {
@@ -876,11 +880,17 @@ impl From<PrincipalContext> for IntrospectApiKeyResponseDto {
         // API-key introspection always resolves via `AuthenticateApiKey::introspect`, which
         // only ever produces a `Credential::ApiKey` — mirrors `IntrospectResponseDto`'s own
         // debug_assert for its (opposite) unreachable arm.
-        let (key_id, expires_at, scope_prn) = match principal.credential {
-            Credential::ApiKey { key_id, expires_at, scope_prn } => (key_id.to_string(), expires_at, scope_prn),
+        let (key_id, expires_at, scope_prn, key_prefix, principal_name) = match principal.credential {
+            Credential::ApiKey {
+                key_id,
+                expires_at,
+                scope_prn,
+                key_prefix,
+                principal_name,
+            } => (key_id.to_string(), expires_at, scope_prn, key_prefix, principal_name),
             Credential::Oidc { .. } => {
                 debug_assert!(false, "api-key introspection resolved an Oidc credential; only ApiKey is reachable here");
-                (String::new(), None, String::new())
+                (String::new(), None, String::new(), String::new(), String::new())
             }
         };
         IntrospectApiKeyResponseDto {
@@ -891,6 +901,8 @@ impl From<PrincipalContext> for IntrospectApiKeyResponseDto {
             memberships: ctx.memberships.into_iter().map(MembershipDto::from).collect(),
             role_grants: ctx.role_grants.into_iter().map(RoleGrantRefDto::from).collect(),
             scope_prn,
+            principal_name,
+            key_prefix,
         }
     }
 }
@@ -1158,6 +1170,8 @@ mod tests {
                     key_id: ApiKeyId::from_uuid(Uuid::from_u128(7)),
                     expires_at: None,
                     scope_prn: scope_prn.clone(),
+                    key_prefix: "pgs_sk_0190a1b2".to_string(),
+                    principal_name: "ci-runner".to_string(),
                 },
             },
             memberships: Vec::new(),
@@ -1165,6 +1179,7 @@ mod tests {
         };
 
         let dto = IntrospectApiKeyResponseDto::from(ctx);
+        assert_eq!((dto.principal_name.as_str(), dto.key_prefix.as_str()), ("ci-runner", "pgs_sk_0190a1b2"));
         assert_eq!(dto.scope_prn, scope_prn, "the HTTP introspect DTO must carry the key's scope_prn (SMA-446, D11)");
     }
 
@@ -1183,6 +1198,8 @@ mod tests {
                     key_id: ApiKeyId::from_uuid(Uuid::from_u128(50)),
                     expires_at,
                     scope_prn: "prn:pgs:iam:::organization/0192f1c0-0000-7000-8000-000000000050".to_string(),
+                    key_prefix: String::new(),
+                    principal_name: String::new(),
                 },
             },
             memberships: Vec::new(),

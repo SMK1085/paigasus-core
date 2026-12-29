@@ -236,6 +236,8 @@ mod tests {
                 key_id: ApiKeyId::from_uuid(Uuid::from_u128(7)),
                 expires_at: None,
                 scope_prn: scope.canonical(),
+                key_prefix: String::new(),
+                principal_name: String::new(),
             }
         }
     }
