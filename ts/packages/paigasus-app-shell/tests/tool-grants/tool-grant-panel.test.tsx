@@ -457,6 +457,69 @@ describe('ToolGrantPanel', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
+  // The refreshed page can give the same revision and manage permission after a removal, for
+  // example from a stale read. The closed question must not come back.
+  async function removeGrant(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+    await user.click(screen.getByRole('button', { name: TOOLS_COPY.inheritAll }));
+    await user.click(screen.getByRole('button', { name: TOOLS_COPY.inheritConfirmLabel }));
+    await screen.findByText(TOOLS_COPY.inherited);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  }
+
+  it('does_not_open_the_dialog_again_on_an_edit_after_a_removal', async () => {
+    const user = userEvent.setup();
+    const s = stubs();
+    const { rerender } = render(panel(restrictedView(), s.actions));
+    await removeGrant(user);
+    await refresh(rerender, panel(restrictedView(), s.actions));
+    await user.click(checkbox('files.read'));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(checkbox('files.read').checked).toBe(false);
+  });
+
+  it('does_not_open_the_dialog_again_on_a_save_after_a_removal', async () => {
+    const user = userEvent.setup();
+    const s = stubs();
+    let release: (state: State) => void = () => undefined;
+    s.save.mockImplementation(
+      () =>
+        new Promise<State>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const { rerender } = render(panel(restrictedView(), s.actions));
+    await removeGrant(user);
+    await refresh(rerender, panel(restrictedView(), s.actions));
+    await user.click(screen.getByRole('button', { name: TOOLS_COPY.save }));
+    await waitFor(() => {
+      expect(s.save).toHaveBeenCalledTimes(1);
+    });
+    const whilePending = screen.queryByRole('alertdialog');
+    // React keeps async transitions together, so an action that never ends blocks the later tests.
+    await act(async () => {
+      release({ ok: true });
+      await Promise.resolve();
+    });
+    expect(whilePending).toBeNull();
+    await screen.findByText(TOOLS_COPY.saved);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('asks_again_when_the_user_clicks_inherit_all_after_a_removal', async () => {
+    const user = userEvent.setup();
+    const s = stubs();
+    render(panel(restrictedView(), s.actions));
+    await removeGrant(user);
+    await user.click(screen.getByRole('button', { name: TOOLS_COPY.inheritAll }));
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: TOOLS_COPY.inheritConfirmLabel }));
+    await waitFor(() => {
+      expect(s.inherit).toHaveBeenCalledTimes(2);
+    });
+    await screen.findByText(TOOLS_COPY.inherited);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
   it('names_the_object_in_the_confirm_dialog', async () => {
     const user = userEvent.setup();
     render(panel(restrictedView(), stubs().actions, 'key', 'Tools of key pk_12'));

@@ -105,8 +105,11 @@ export function ToolGrantPanel<E>({ view, noun, heading, subjectName, actions, r
     setAskedFor(null);
     setClosedByRefresh(true);
   }
-  const inherited = shown !== null && shown.control === 'inherit' && shown.result !== 'unreached' && shown.result.ok;
-  const asking = askedFor === editorKey && !inherited;
+  // A success closes the question. Radix does not call onOpenChange for this close, so clear the
+  // question here. A new question dismisses the old success, so this does not clear it.
+  const inherited = state !== dismissed && state !== null && state.control === 'inherit' && state.result !== 'unreached' && state.result.ok;
+  if (askedFor !== null && inherited) setAskedFor(null);
+  const asking = askedFor === editorKey;
   // The result of an inherit shows in the dialog while the dialog is open, else in the panel.
   const inDialog = asking && shown?.control === 'inherit';
 
