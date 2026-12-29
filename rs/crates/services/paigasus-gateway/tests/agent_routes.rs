@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! SMA-1063: the gateway reads the routes of the external agents from the agent host. The agent host here
-//! is a fake over real gRPC. T1 and T2 are the start tests of spec section 7.5. The gateway has no agent
-//! route before SMA-1040, so the lookup part of T1 and T2 reads the cache that the composition root makes,
-//! and the process part proves the start, `/readyz` and a model call.
+//! is a fake over real gRPC. T1 and T2 are the start tests of spec section 7.5. The lookup part reads the
+//! cache that the composition root makes, and the process part proves the start, `/readyz`, a model call and
+//! the 503 of the agent route. `tests/agent_ag_ui.rs` has the route itself.
 
 mod support;
 
@@ -447,6 +447,11 @@ async fn t1_t2_the_gateway_starts_and_serves_models_without_the_agent_host() {
         let mut gateway = Gateway::spawn(true, &agent_host, &iam, &upstream.base_url).await;
         gateway.wait_ready().await;
         assert_eq!(gateway.chat().await, StatusCode::OK, "{agent_host}: {}", gateway.log());
+        for request in [gateway.http.get(format!("{}/agents/bot", gateway.url)), gateway.http.post(format!("{}/agents/bot/ag-ui", gateway.url))] {
+            let answer = request.header("authorization", "Bearer caller-key").send().await.expect("an answer");
+            assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE, "{agent_host}: {}", gateway.log());
+            assert!(answer.text().await.unwrap().contains("agent-registry-unavailable"));
+        }
         let metrics = gateway.http.get(format!("{}/metrics", gateway.url)).send().await.unwrap().text().await.unwrap();
         assert!(metrics.contains("gateway_agent_route_loads_total"), "the agents are on: {metrics}");
         if agent_host.contains(".invalid") {

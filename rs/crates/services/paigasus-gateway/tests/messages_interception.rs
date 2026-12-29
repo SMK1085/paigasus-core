@@ -96,6 +96,7 @@ fn app(base_url: &str, ti: Option<Arc<ToolInterception>>, tp: Option<Arc<Request
         decision_trace: None,
         agent_export: None,
         mcp: None,
+        agents: None,
         model_routes: support::model_iam::test_routes(),
         secrets: support::model_iam::test_key("operator-anthropic-test-key"),
         credential_test: None,

@@ -148,6 +148,29 @@ pub trait Iam: Send + Sync {
     async fn health(&self) -> Result<IamHealth, IamError>;
 }
 
+/// The question `InvokeAgent` on one agent (SMA-1040). It is a port of its own, because only the agent
+/// routes ask it and only this question has a context.
+#[async_trait]
+pub trait AgentAuthz: Send + Sync {
+    /// The self-query of [`Iam::is_authorized_self`] for the action `InvokeAgent`, with the context
+    /// `entry_path`.
+    async fn can_invoke_agent(&self, caller: &CallerCredential, principal_prn: &str, agent_prn: &str, entry_path: &str) -> Result<bool, IamError>;
+}
+
+/// The wire action of the agent routes.
+const INVOKE_AGENT_ACTION: &str = "InvokeAgent";
+
+#[async_trait]
+impl AgentAuthz for IamClient {
+    async fn can_invoke_agent(&self, caller: &CallerCredential, principal_prn: &str, agent_prn: &str, entry_path: &str) -> Result<bool, IamError> {
+        let mut req = self_authorize_request(caller, principal_prn, INVOKE_AGENT_ACTION, agent_prn)?;
+        req.get_mut().context.insert("entry_path".to_owned(), entry_path.to_owned());
+        let mut authz = self.authz.clone();
+        let resp = bounded(self.call_timeout, Duration::ZERO, authz.is_authorized(req)).await?;
+        Ok(resp.into_inner().allowed)
+    }
+}
+
 /// The real IAM adapter: one lazily-connected `tonic` [`Channel`] shared by the generated
 /// service clients (cloning a `Channel` — and hence a generated client — is cheap; it shares the
 /// underlying connection pool).
@@ -1038,6 +1061,41 @@ mod tests {
         let client = IamClient::connect(&loopback(addr)).await.expect("lazy connect");
         let caller = CallerCredential::ApiKey("k".into());
         expect_deadline("is_authorized_self", tokio::time::timeout(BUDGET, client.is_authorized_self(&caller, "p", "a", "r")).await);
+    }
+
+    /// SMA-1040: the question of the agent route on the wire.
+    #[tokio::test]
+    async fn can_invoke_agent_sends_the_action_the_agent_and_the_entry_path() {
+        use prost::Message as _;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let app = axum::Router::new().fallback(move |request: axum::extract::Request| {
+            let tx = tx.clone();
+            async move {
+                let token = request.headers()["authorization"].clone();
+                let body = axum::body::to_bytes(request.into_body(), 10_000).await.expect("a body");
+                // A gRPC frame: 5 bytes and the message.
+                tx.send((token, paigasus_proto::paigasus::iam::v1::IsAuthorizedRequest::decode(&body[5..]).expect("a request")))
+                    .expect("send");
+                axum::http::Response::builder()
+                    .header("content-type", "application/grpc")
+                    .header("grpc-status", "0")
+                    .body(axum::body::Body::from(vec![0u8; 5]))
+                    .expect("a response")
+            }
+        });
+        tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+        let client = IamClient::connect(&loopback(addr)).await.expect("lazy connect");
+        let _ = client.can_invoke_agent(&CallerCredential::ApiKey("key".into()), "the-principal", "the-agent", "interactive").await;
+        let (token, asked) = rx.recv().await.expect("one call");
+        assert_eq!(token, "Bearer key");
+        assert_eq!(
+            (asked.principal_prn.as_str(), asked.action.as_str(), asked.resource_prn.as_str()),
+            ("the-principal", "InvokeAgent", "the-agent")
+        );
+        assert_eq!(asked.context, std::collections::HashMap::from([("entry_path".to_owned(), "interactive".to_owned())]));
     }
 
     /// The text of an audited call names the real limit that applied: the key, its value and the allowance.

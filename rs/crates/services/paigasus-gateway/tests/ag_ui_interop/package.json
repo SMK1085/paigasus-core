@@ -1,0 +1,13 @@
+{
+  "name": "paigasus-gateway-ag-ui-interop",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "SMA-1040: the official AG-UI SDK, as the agent and as the client, for the gateway interop test.",
+  "dependencies": {
+    "@ag-ui/client": "1.0.5",
+    "@ag-ui/core": "1.0.5",
+    "@ag-ui/encoder": "1.0.5",
+    "zod": "4.6.7"
+  }
+}
