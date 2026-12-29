@@ -303,6 +303,7 @@ mod tests {
             decision_trace: None,
             agent_export: None,
             mcp: None,
+            agents: None,
             model_routes: None,
             secrets: None,
             credential_test: None,

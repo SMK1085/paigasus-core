@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The fixed texts of an external agent (SMA-1041). CLIENT-SAFE. No text repeats a message of the agent
+// host. An error that has no text here uses the copy of the zone (error-copy.ts).
+import type { ChangeExternalResult, ExternalFailure, ExternalField } from '../(console)/orgs/[org]/agents/external/external-state';
+import { PRESENTATION_COPY } from './error-copy';
+
+/** The text at a field that the console or the host refuses. */
+export const EXTERNAL_FIELD_COPY: Readonly<Record<ExternalField, string>> = {
+  label: 'Enter 1 to 64 letters, digits, underscores or hyphens. The labels mcp, inbox-run and approvals are reserved.',
+  description: 'Enter at most 512 characters on one line.',
+  url: 'Enter an http or https address of at most 2,048 bytes, with no user name, password, query or fragment.',
+  entryPaths: 'The host does not accept this entry path.',
+  healthPath: 'Enter a path that starts with one / and has at most 256 bytes. A query, a fragment, a backslash and a dot segment are not permitted.',
+};
+
+export const EXTERNAL_FAILURE_COPY = {
+  'name-taken': 'An active agent of this organization, hosted or external, has this name.',
+  'limit-reached': 'The organization has the maximum number of active external agents. Archive an agent, or ask an operator to change the limit.',
+  'version-mismatch': 'The agent changed after this page loaded. Reload the page, then make your change again.',
+  archived: 'This agent is archived. It cannot change.',
+  forbidden: 'You need the permission to manage external agents in this organization. Ask an administrator.',
+} as const;
+
+/** The text of a failure. The caller gives the text for a lost answer, because it names what may have happened. */
+export function externalFailureText(outcome: ExternalFailure, unknownText: string): string {
+  if (outcome.failure === 'unknown') return unknownText;
+  if (outcome.failure === 'other') return `${PRESENTATION_COPY[outcome.presentation].title}. ${PRESENTATION_COPY[outcome.presentation].body}`;
+  return EXTERNAL_FAILURE_COPY[outcome.failure];
+}
+
+/**
+ * The message of the page after an answer that says that the page is old. The page refreshes when the
+ * dialog closes. `null` for each other answer.
+ */
+export function staleText(outcome: ChangeExternalResult | null): string | null {
+  if (outcome?.kind !== 'failure') return null;
+  if (outcome.failure === 'archived') return EXTERNAL_FAILURE_COPY.archived;
+  if (outcome.failure === 'version-mismatch') return 'The agent changed after this page loaded. This page now shows its current state.';
+  return null;
+}
+
+export const EXTERNAL_FORM_COPY = {
+  labelHint: 'The label is a part of the path at the gateway. It cannot change later.',
+  urlHint: 'The full address of the AG-UI endpoint. Do not put a secret in it.',
+  healthHint: 'A path on the same host, for example /ping.',
+  entryLegend: 'Entry paths',
+  interactive: 'Interactive: a live call through the gateway',
+  entryHint: 'With no entry path, the gateway permits no call to this agent.',
+  systemMessages: 'Permit messages with the role system or developer from a caller',
+  registerUnknown: 'The agent may exist. Check the list before you try again.',
+  registerCheck: 'Show the agents',
+  editUnknown: 'The change may be saved. Check the agent before you try again.',
+  editCheck: 'Show the agent',
+} as const;
+
+export type ExternalChange = 'enable' | 'disable' | 'archive';
+
+/** The dialogs of the three changes. A disable and an archive stop new calls only (spec section 7.3). */
+export const EXTERNAL_CHANGE_COPY: Readonly<Record<ExternalChange, { readonly button: string; readonly title: string; readonly body: string; readonly done: string }>> = {
+  enable: { button: 'Enable', title: 'Enable this agent?', body: 'The gateway can send new calls to this agent again.', done: 'The agent is enabled.' },
+  disable: {
+    button: 'Disable',
+    title: 'Disable this agent?',
+    body: 'The gateway stops new calls to this agent. It does not stop a tool that runs now. You can enable the agent again.',
+    done: 'The agent is disabled.',
+  },
+  archive: {
+    button: 'Archive',
+    title: 'Archive this agent?',
+    body: 'You cannot restore an archived agent. The gateway stops new calls to it. It does not stop a tool that runs now. A new agent can use the label.',
+    done: 'The agent is archived.',
+  },
+};
+export const EXTERNAL_CHANGE_UNKNOWN = 'The change may be complete. Reload the page to see the state of the agent.';

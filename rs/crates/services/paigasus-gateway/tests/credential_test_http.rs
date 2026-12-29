@@ -181,6 +181,7 @@ impl Gateway {
             decision_trace: None,
             agent_export: None,
             mcp: None,
+            agents: None,
             model_routes: Some(cache),
             secrets: Some(secrets),
             agent_screen: None,

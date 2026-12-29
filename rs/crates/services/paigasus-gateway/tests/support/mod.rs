@@ -12,6 +12,7 @@
 #![allow(dead_code)]
 
 pub mod agent_host;
+pub mod agent_proxy;
 pub mod history_contract;
 pub mod judge_mock;
 pub mod limits;

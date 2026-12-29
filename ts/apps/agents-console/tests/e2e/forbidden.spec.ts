@@ -23,7 +23,7 @@ function callFailedLines(output: string): CallFailed[] {
     .map((line) => JSON.parse(line) as CallFailed);
 }
 
-async function expectForbidden(page: Page, harness: Harness, path: string, method: string): Promise<void> {
+async function expectForbidden(page: Page, harness: Harness, path: string, ...methods: string[]): Promise<void> {
   const outputBefore = harness.serverOutput().length;
 
   const response = await page.goto(harness.url(path));
@@ -33,10 +33,11 @@ async function expectForbidden(page: Page, harness: Harness, path: string, metho
   // The boundary renders INSIDE (console)/layout.tsx, so the shell stays.
   await expect(page.getByRole('navigation', { name: 'Primary' })).toBeVisible();
 
-  // One log line, with the id that proxy.ts made for this request. The view shows the same id.
-  await expect.poll(() => callFailedLines(harness.serverOutput().slice(outputBefore)).length).toBe(1);
-  const [line] = callFailedLines(harness.serverOutput().slice(outputBefore));
-  expect(line?.fields?.method).toBe(method);
+  // One log line for each denied call, with the id that proxy.ts made for this request. The view shows the same id.
+  await expect.poll(() => callFailedLines(harness.serverOutput().slice(outputBefore)).length).toBe(methods.length);
+  const lines = callFailedLines(harness.serverOutput().slice(outputBefore));
+  expect(lines.map((line) => line.fields?.method).sort()).toEqual([...methods].sort());
+  const [line] = lines;
   const correlationId = line?.fields?.request_correlation_id ?? '';
   expect(correlationId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
   if (forbiddenViewCorrelation() === 'header') await expect(page.getByTestId('correlation-id')).toHaveText(correlationId);
@@ -72,17 +73,11 @@ test('a user with no role gets the organization page and their own inboxes, and 
   await expect(page.getByTestId('attention-table').getByRole('link', { name: INBOX_B_AGENT_NAME })).toBeVisible();
 });
 
-test('the Agents page gives a real HTTP 403 for a denied ListAgents', async ({ page, harness }) => {
+test('the Agents page gives a real HTTP 403 when both lists of agents are denied', async ({ page, harness }) => {
   await signIn(page, harness, '/agents/overview');
-  harness.useWorld({
-    agents: {
-      listAgents: () => {
-        throw agentsError(Code.PermissionDenied, 'forbidden');
-      },
-    },
-  });
+  harness.useWorld({ rights: 'none' });
 
-  await expectForbidden(page, harness, AGENTS_PATH, 'ListAgents');
+  await expectForbidden(page, harness, AGENTS_PATH, 'ListAgents', 'ListExternalAgents');
 });
 
 test('the Inboxes page gives a real HTTP 403 for a denied inbox list', async ({ page, harness }) => {

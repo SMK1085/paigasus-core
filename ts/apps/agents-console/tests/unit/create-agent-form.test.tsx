@@ -72,7 +72,7 @@ describe('CreateAgentView', () => {
   });
 
   it.each([
-    ['name-taken', 'An active agent of this organization has this name.'],
+    ['name-taken', 'An active agent of this organization, hosted or external, has this name.'],
     ['options-changed', 'The options of the host changed. Reload the page.'],
     ['model-api-unsupported', 'This agent host does not support models that support only the Responses API. Choose another model, or ask an admin to update the agent host.'],
     ['gateway-org-taken', 'Another organization already uses the models of this host.'],
@@ -117,7 +117,7 @@ describe('CreateAgentView', () => {
     const html = view({ outcome: failure('name-taken') });
     expect(html).toMatch(new RegExp(`id="${FIELD_IDS.name}"[^>]*aria-invalid="true"`));
     expect(html).toContain(`aria-describedby="${FIELD_IDS.name}-error"`);
-    expect(html).toMatch(/role="alert"[^>]*><p class="sr-only">An active agent of this organization has this name\./);
+    expect(html).toMatch(/role="alert"[^>]*><p class="sr-only">An active agent of this organization, hosted or external, has this name\./);
     expectTypedValues(html);
   });
 
