@@ -110,3 +110,37 @@ describe('the CA of the IAM connection (SMA-972)', () => {
     expect(factory.mock.calls).toStrictEqual(Array.from({ length: 8 }, () => call));
   });
 });
+
+describe('the CA of the agent host connection (SMA-1064)', () => {
+  afterEach(() => {
+    vi.doUnmock('@paigasus/sdk/agents');
+    vi.doUnmock('../../lib/console');
+    vi.unstubAllEnvs();
+  });
+
+  it('reaches every transport when PAIGASUS_AGENTS_GRPC_CA_PATH is set', async () => {
+    const factory = vi.fn(() => ({}));
+    vi.resetModules();
+    vi.doMock('@paigasus/sdk/agents', async (importOriginal) => ({
+      ...(await importOriginal<object>()),
+      createAgentServiceClient: factory,
+      createAgentsClient: factory,
+      createExternalAgentServiceClient: factory,
+      createOperatorServiceClient: factory,
+    }));
+    const session = { accessToken: 'token' };
+    vi.doMock('../../lib/console', () => ({ currentSession: () => Promise.resolve(session), optionalSession: () => Promise.resolve(session) }));
+    const { certPath, cert } = testTls();
+    stubConsoleEnv({ PAIGASUS_AGENTS_GRPC_URL: 'https://agent-host.internal:9096', PAIGASUS_AGENTS_GRPC_CA_PATH: certPath });
+
+    const agents = await import('../../lib/agents');
+    await agents.agentClient();
+    await agents.operatorClient();
+    await agents.approvalClient();
+    await agents.externalAgentClient();
+    await agents.agentClientsForAction();
+
+    const call = [{ baseUrl: 'https://agent-host.internal:9096', caCertPem: cert }, { bearer: 'token' }];
+    expect(factory.mock.calls).toStrictEqual(Array.from({ length: 8 }, () => call));
+  });
+});

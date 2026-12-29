@@ -210,6 +210,11 @@ jobs:
     concurrency:
       group: release-pr
       cancel-in-progress: false
+    env:
+      # The moon and proto plugin packages moved to ghcr.io/titon. See ci.yml. V18 in
+      # ci/actionlint/release_guard.py permits only these two names here, with this exact value.
+      MOON_BUILTIN_REGISTRY_NAMESPACE: titon
+      PROTO_BUILTIN_REGISTRY_NAMESPACE: titon
     steps:
       # The App credentials may not exist yet (a human must create them — see the workflow's
       # own doc). A job-level `if:` cannot see whether a secret is set: per GitHub's own
@@ -264,7 +269,7 @@ jobs:
       - name: Mint the App installation token
         id: app_token
         if: steps.preflight.outputs.configured == 'true'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e  # v3.5.0
         with:
           # `client-id`, not the deprecated `app-id` (v3.2.0 warns on the latter).
           # PAIGASUS_BOT_APP_ID holds the App's CLIENT ID, not the numeric App ID — the secret
@@ -454,6 +459,11 @@ jobs:
       version_gateway-console: ${{ steps.decide.outputs.version_gateway-console }}
       version_agent-host: ${{ steps.decide.outputs.version_agent-host }}
       version_agents-console: ${{ steps.decide.outputs.version_agents-console }}
+    env:
+      # The moon and proto plugin packages moved to ghcr.io/titon. See ci.yml. The guard of the
+      # `release` and `release-pr` jobs does not permit `env:` for the whole workflow.
+      MOON_BUILTIN_REGISTRY_NAMESPACE: titon
+      PROTO_BUILTIN_REGISTRY_NAMESPACE: titon
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -532,6 +542,11 @@ jobs:
     if: needs.plan.outputs.nothing_to_release != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      # The moon and proto plugin packages moved to ghcr.io/titon. See ci.yml. The guard of the
+      # `release` and `release-pr` jobs does not permit `env:` for the whole workflow.
+      MOON_BUILTIN_REGISTRY_NAMESPACE: titon
+      PROTO_BUILTIN_REGISTRY_NAMESPACE: titon
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -650,7 +665,7 @@ jobs:
       # Same App as the release-pr job above: the EXISTING Paigasus bot GitHub App.
       - name: Mint the App installation token
         id: app_token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e  # v3.5.0
         with:
           client-id: ${{ secrets.PAIGASUS_BOT_APP_ID }}
           private-key: ${{ secrets.PAIGASUS_BOT_PRIVATE_KEY }}
@@ -912,6 +927,11 @@ jobs:
       # `id-token: write` for exactly this reason.
       contents: read
       id-token: write    # npm provenance
+    env:
+      # The moon and proto plugin packages moved to ghcr.io/titon. See ci.yml. The guard of the
+      # `release` and `release-pr` jobs does not permit `env:` for the whole workflow.
+      MOON_BUILTIN_REGISTRY_NAMESPACE: titon
+      PROTO_BUILTIN_REGISTRY_NAMESPACE: titon
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -1264,6 +1284,10 @@ jobs:
     # the only source that cannot be crossed (spec Section 4.2's "job output" wording is corrected
     # here; see the self-review record).
     env:
+      # The moon and proto plugin packages moved to ghcr.io/titon. See ci.yml. The guard of the
+      # `release` and `release-pr` jobs does not permit `env:` for the whole workflow.
+      MOON_BUILTIN_REGISTRY_NAMESPACE: titon
+      PROTO_BUILTIN_REGISTRY_NAMESPACE: titon
       SERVICE: iam
       ARCH: ${{ matrix.arch }}
       PROTO_REPORTER: text
@@ -1382,6 +1406,10 @@ jobs:
       digest: ${{ steps.publish.outputs.index }}
       revision: ${{ steps.publish.outputs.revision }}
     env:
+      # The moon and proto plugin packages moved to ghcr.io/titon. See ci.yml. The guard of the
+      # `release` and `release-pr` jobs does not permit `env:` for the whole workflow.
+      MOON_BUILTIN_REGISTRY_NAMESPACE: titon
+      PROTO_BUILTIN_REGISTRY_NAMESPACE: titon
       SERVICE: iam
       VERSION: ${{ needs.plan.outputs.version_iam }}
       GHCR_IMAGE: ghcr.io/smk1085/paigasus-iam
@@ -1808,7 +1836,7 @@ jobs:
     steps: &image-tag-steps
       - name: Mint the App installation token
         id: app_token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e  # v3.5.0
         with:
           client-id: ${{ secrets.PAIGASUS_BOT_APP_ID }}
           private-key: ${{ secrets.PAIGASUS_BOT_PRIVATE_KEY }}

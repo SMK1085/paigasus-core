@@ -1,0 +1,220 @@
+{"k":"run","run":"run-d9cd952dda777212","t":320515.807,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":0,"scenario":"approval"}
+{"k":"run","run":"run-0b73c4b56fa2d52a","t":320516.542,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":0,"scenario":"approval"}
+{"k":"run","run":"run-3e59dc642bb5777c","t":320521.517,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":0,"scenario":"approval"}
+{"k":"run","run":"run-a1d4d7e71cbf32e0","t":320521.805,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":0,"scenario":"approval"}
+{"k":"run","run":"run-552f0d2b2602c7ff","t":320521.96,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":0,"scenario":"approval"}
+{"k":"run","run":"run-9fb2cae46c160a65","t":320522.092,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":0,"scenario":"approval"}
+{"k":"event","run":"run-d9cd952dda777212","t":320675.099,"type":"TOOL_CALL_START","toolCallId":"toolu_34a734127c01ca62955163b5","toolCallName":"agent_c"}
+{"k":"event","run":"run-0b73c4b56fa2d52a","t":320676.101,"type":"TOOL_CALL_START","toolCallId":"toolu_923cf6d1abb04eaa06e6f11f","toolCallName":"agent_c"}
+{"k":"event","run":"run-3e59dc642bb5777c","t":320677.207,"type":"TOOL_CALL_START","toolCallId":"toolu_394ff55a253515a9b03537dc","toolCallName":"agent_c"}
+{"k":"event","run":"run-a1d4d7e71cbf32e0","t":320681.532,"type":"TOOL_CALL_START","toolCallId":"toolu_c21c8fd3036c6f91d25def22","toolCallName":"agent_c"}
+{"k":"event","run":"run-552f0d2b2602c7ff","t":320686.211,"type":"TOOL_CALL_START","toolCallId":"toolu_c18a90f498ee670b8fd7916f","toolCallName":"agent_c"}
+{"k":"event","run":"run-d9cd952dda777212","t":320686.648,"type":"TOOL_CALL_ARGS","toolCallId":"toolu_34a734127c01ca62955163b5","delta":"{\"task\": \"run-d9cd952dda777212 needs approval\"}"}
+{"k":"event","run":"run-9fb2cae46c160a65","t":320688.691,"type":"TOOL_CALL_START","toolCallId":"toolu_4d07e95990244f814c223228","toolCallName":"agent_c"}
+{"k":"event","run":"run-0b73c4b56fa2d52a","t":320689.18,"type":"TOOL_CALL_ARGS","toolCallId":"toolu_923cf6d1abb04eaa06e6f11f","delta":"{\"task\": \"run-0b73c4b56fa2d52a needs approval\"}"}
+{"k":"event","run":"run-3e59dc642bb5777c","t":320719.623,"type":"TOOL_CALL_ARGS","toolCallId":"toolu_394ff55a253515a9b03537dc","delta":"{\"task\": \"run-3e59dc642bb5777c needs approval\"}"}
+{"k":"event","run":"run-a1d4d7e71cbf32e0","t":320720.369,"type":"TOOL_CALL_ARGS","toolCallId":"toolu_c21c8fd3036c6f91d25def22","delta":"{\"task\": \"run-a1d4d7e71cbf32e0 needs approval\"}"}
+{"k":"event","run":"run-552f0d2b2602c7ff","t":320720.893,"type":"TOOL_CALL_ARGS","toolCallId":"toolu_c18a90f498ee670b8fd7916f","delta":"{\"task\": \"run-552f0d2b2602c7ff needs approval\"}"}
+{"k":"event","run":"run-d9cd952dda777212","t":320721.231,"type":"TOOL_CALL_END","toolCallId":"toolu_34a734127c01ca62955163b5"}
+{"k":"event","run":"run-9fb2cae46c160a65","t":320721.614,"type":"TOOL_CALL_ARGS","toolCallId":"toolu_4d07e95990244f814c223228","delta":"{\"task\": \"run-9fb2cae46c160a65 needs approval\"}"}
+{"k":"event","run":"run-0b73c4b56fa2d52a","t":320721.902,"type":"TOOL_CALL_END","toolCallId":"toolu_923cf6d1abb04eaa06e6f11f"}
+{"k":"snapshot","run":"run-d9cd952dda777212","t":320722.263,"type":"MESSAGES_SNAPSHOT","ids":["toolu_34a734127c01ca62955163b5"]}
+{"k":"snapshot","run":"run-0b73c4b56fa2d52a","t":320722.726,"type":"MESSAGES_SNAPSHOT","ids":["toolu_923cf6d1abb04eaa06e6f11f"]}
+{"k":"event","run":"run-3e59dc642bb5777c","t":320731.885,"type":"TOOL_CALL_END","toolCallId":"toolu_394ff55a253515a9b03537dc"}
+{"k":"event","run":"run-a1d4d7e71cbf32e0","t":320732.589,"type":"TOOL_CALL_END","toolCallId":"toolu_c21c8fd3036c6f91d25def22"}
+{"k":"event","run":"run-552f0d2b2602c7ff","t":320732.892,"type":"TOOL_CALL_END","toolCallId":"toolu_c18a90f498ee670b8fd7916f"}
+{"k":"snapshot","run":"run-3e59dc642bb5777c","t":320733.166,"type":"MESSAGES_SNAPSHOT","ids":["toolu_394ff55a253515a9b03537dc"]}
+{"k":"snapshot","run":"run-a1d4d7e71cbf32e0","t":320733.703,"type":"MESSAGES_SNAPSHOT","ids":["toolu_c21c8fd3036c6f91d25def22"]}
+{"k":"snapshot","run":"run-552f0d2b2602c7ff","t":320734.06,"type":"MESSAGES_SNAPSHOT","ids":["toolu_c18a90f498ee670b8fd7916f"]}
+{"k":"event","run":"run-9fb2cae46c160a65","t":320734.214,"type":"TOOL_CALL_END","toolCallId":"toolu_4d07e95990244f814c223228"}
+{"k":"snapshot","run":"run-9fb2cae46c160a65","t":320734.475,"type":"MESSAGES_SNAPSHOT","ids":["toolu_4d07e95990244f814c223228"]}
+{"k":"event","run":"run-0b73c4b56fa2d52a","t":320766.202,"type":"RUN_FINISHED","outcome":{"type":"interrupt","interrupts":[{"id":"v1:before_tool_call:toolu_923cf6d1abb04eaa06e6f11f:da48ccdd-b021-51da-a4a5-4e3d072d5ae0","reason":"tool_call","message":"Approve call to agent_c?","toolCallId":"toolu_923cf6d1abb04eaa06e6f11f","responseSchema":{"type":"object","properties":{"approved":{"type":"boolean"}},"required":["approved"]},"metadata":{"tool_name":"agent_c","tool_input":{"task":"run-0b73c4b56fa2d52a needs approval"},"strandsName":"ag_ui:tool_call:agent_c"}}]}}
+{"k":"event","run":"run-d9cd952dda777212","t":320767.793,"type":"RUN_FINISHED","outcome":{"type":"interrupt","interrupts":[{"id":"v1:before_tool_call:toolu_34a734127c01ca62955163b5:da48ccdd-b021-51da-a4a5-4e3d072d5ae0","reason":"tool_call","message":"Approve call to agent_c?","toolCallId":"toolu_34a734127c01ca62955163b5","responseSchema":{"type":"object","properties":{"approved":{"type":"boolean"}},"required":["approved"]},"metadata":{"tool_name":"agent_c","tool_input":{"task":"run-d9cd952dda777212 needs approval"},"strandsName":"ag_ui:tool_call:agent_c"}}]}}
+{"k":"closed","run":"run-0b73c4b56fa2d52a","t":320769.546}
+{"k":"closed","run":"run-d9cd952dda777212","t":320770.066}
+{"k":"run","run":"run-60ad650dc56db67c","t":320791.499,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":1,"scenario":"approval-resume","carry_from":"run-0b73c4b56fa2d52a"}
+{"k":"run","run":"run-289e3fb5cfa1bb4d","t":320797.392,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":1,"scenario":"approval-resume","carry_from":"run-d9cd952dda777212"}
+{"k":"event","run":"run-3e59dc642bb5777c","t":320812.198,"type":"RUN_FINISHED","outcome":{"type":"interrupt","interrupts":[{"id":"v1:before_tool_call:toolu_394ff55a253515a9b03537dc:da48ccdd-b021-51da-a4a5-4e3d072d5ae0","reason":"tool_call","message":"Approve call to agent_c?","toolCallId":"toolu_394ff55a253515a9b03537dc","responseSchema":{"type":"object","properties":{"approved":{"type":"boolean"}},"required":["approved"]},"metadata":{"tool_name":"agent_c","tool_input":{"task":"run-3e59dc642bb5777c needs approval"},"strandsName":"ag_ui:tool_call:agent_c"}}]}}
+{"k":"event","run":"run-a1d4d7e71cbf32e0","t":320813.022,"type":"RUN_FINISHED","outcome":{"type":"interrupt","interrupts":[{"id":"v1:before_tool_call:toolu_c21c8fd3036c6f91d25def22:da48ccdd-b021-51da-a4a5-4e3d072d5ae0","reason":"tool_call","message":"Approve call to agent_c?","toolCallId":"toolu_c21c8fd3036c6f91d25def22","responseSchema":{"type":"object","properties":{"approved":{"type":"boolean"}},"required":["approved"]},"metadata":{"tool_name":"agent_c","tool_input":{"task":"run-a1d4d7e71cbf32e0 needs approval"},"strandsName":"ag_ui:tool_call:agent_c"}}]}}
+{"k":"event","run":"run-552f0d2b2602c7ff","t":320813.749,"type":"RUN_FINISHED","outcome":{"type":"interrupt","interrupts":[{"id":"v1:before_tool_call:toolu_c18a90f498ee670b8fd7916f:da48ccdd-b021-51da-a4a5-4e3d072d5ae0","reason":"tool_call","message":"Approve call to agent_c?","toolCallId":"toolu_c18a90f498ee670b8fd7916f","responseSchema":{"type":"object","properties":{"approved":{"type":"boolean"}},"required":["approved"]},"metadata":{"tool_name":"agent_c","tool_input":{"task":"run-552f0d2b2602c7ff needs approval"},"strandsName":"ag_ui:tool_call:agent_c"}}]}}
+{"k":"event","run":"run-9fb2cae46c160a65","t":320814.627,"type":"RUN_FINISHED","outcome":{"type":"interrupt","interrupts":[{"id":"v1:before_tool_call:toolu_4d07e95990244f814c223228:da48ccdd-b021-51da-a4a5-4e3d072d5ae0","reason":"tool_call","message":"Approve call to agent_c?","toolCallId":"toolu_4d07e95990244f814c223228","responseSchema":{"type":"object","properties":{"approved":{"type":"boolean"}},"required":["approved"]},"metadata":{"tool_name":"agent_c","tool_input":{"task":"run-9fb2cae46c160a65 needs approval"},"strandsName":"ag_ui:tool_call:agent_c"}}]}}
+{"k":"closed","run":"run-3e59dc642bb5777c","t":320816.003}
+{"k":"closed","run":"run-a1d4d7e71cbf32e0","t":320816.354}
+{"k":"closed","run":"run-552f0d2b2602c7ff","t":320816.566}
+{"k":"closed","run":"run-9fb2cae46c160a65","t":320816.833}
+{"k":"call","n":"154950d7","t":320827.827,"token_run":"run-60ad650dc56db67c","token_run_open":true,"true_run":"run-60ad650dc56db67c","tool_started":320834.826,"tool":"agent_c","args":{"task":"run-0b73c4b56fa2d52a needs approval"},"call_id":"toolu_923cf6d1abb04eaa06e6f11f","answered":320827.871,"outcome":"answered","matched_id":"toolu_923cf6d1abb04eaa06e6f11f"}
+{"k":"call","n":"4a9af42c","t":320828.974,"token_run":"run-289e3fb5cfa1bb4d","token_run_open":true,"true_run":"run-289e3fb5cfa1bb4d","tool_started":320836.802,"tool":"agent_c","args":{"task":"run-d9cd952dda777212 needs approval"},"call_id":"toolu_34a734127c01ca62955163b5","answered":320829.024,"outcome":"answered","matched_id":"toolu_34a734127c01ca62955163b5"}
+{"k":"run","run":"run-0cf14a1e865891b6","t":320842.596,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":1,"scenario":"approval-resume","carry_from":"run-3e59dc642bb5777c"}
+{"k":"run","run":"run-89be91341d9323c2","t":320847.996,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":1,"scenario":"approval-resume","carry_from":"run-a1d4d7e71cbf32e0"}
+{"k":"run","run":"run-b348cad34bcfdc45","t":320848.273,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":1,"scenario":"approval-resume","carry_from":"run-552f0d2b2602c7ff"}
+{"k":"run","run":"run-9344913aeae28f14","t":320849.038,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":1,"scenario":"approval-resume","carry_from":"run-9fb2cae46c160a65"}
+{"k":"call","n":"0ecc77be","t":320878.102,"token_run":"run-0cf14a1e865891b6","token_run_open":true,"true_run":"run-0cf14a1e865891b6","tool_started":320886.824,"tool":"agent_c","args":{"task":"run-3e59dc642bb5777c needs approval"},"call_id":"toolu_394ff55a253515a9b03537dc","answered":320878.14,"outcome":"answered","matched_id":"toolu_394ff55a253515a9b03537dc"}
+{"k":"call","n":"ddfcf124","t":320888.743,"token_run":"run-89be91341d9323c2","token_run_open":true,"true_run":"run-89be91341d9323c2","tool_started":320894.815,"tool":"agent_c","args":{"task":"run-a1d4d7e71cbf32e0 needs approval"},"call_id":"toolu_c21c8fd3036c6f91d25def22","answered":320888.811,"outcome":"answered","matched_id":"toolu_c21c8fd3036c6f91d25def22"}
+{"k":"call","n":"7c59be95","t":320889.87,"token_run":"run-b348cad34bcfdc45","token_run_open":true,"true_run":"run-b348cad34bcfdc45","tool_started":320895.374,"tool":"agent_c","args":{"task":"run-552f0d2b2602c7ff needs approval"},"call_id":"toolu_c18a90f498ee670b8fd7916f","answered":320889.955,"outcome":"answered","matched_id":"toolu_c18a90f498ee670b8fd7916f"}
+{"k":"call","n":"9a38edee","t":320896.013,"token_run":"run-9344913aeae28f14","token_run_open":true,"true_run":"run-9344913aeae28f14","tool_started":320900.644,"tool":"agent_c","args":{"task":"run-9fb2cae46c160a65 needs approval"},"call_id":"toolu_4d07e95990244f814c223228","answered":320896.069,"outcome":"answered","matched_id":"toolu_4d07e95990244f814c223228"}
+{"k":"event","run":"run-60ad650dc56db67c","t":321059.911,"type":"RUN_FINISHED","outcome":{"type":"success"}}
+{"k":"event","run":"run-289e3fb5cfa1bb4d","t":321060.497,"type":"RUN_FINISHED","outcome":{"type":"success"}}
+{"k":"closed","run":"run-60ad650dc56db67c","t":321061.872}
+{"k":"closed","run":"run-289e3fb5cfa1bb4d","t":321062.258}
+{"k":"run","run":"run-2af0dfed6e37bc6d","t":321094.299,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":0,"scenario":"approval"}
+{"k":"event","run":"run-0cf14a1e865891b6","t":321100.256,"type":"RUN_FINISHED","outcome":{"type":"success"}}
+{"k":"run","run":"run-904d62b8036d87d5","t":321104.791,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":0,"scenario":"approval"}
+{"k":"closed","run":"run-0cf14a1e865891b6","t":321106.46}
+{"k":"run","run":"run-a5630b7cfd023e70","t":321115.642,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":0,"scenario":"approval"}
+{"k":"event","run":"run-89be91341d9323c2","t":321125.15,"type":"RUN_FINISHED","outcome":{"type":"success"}}
+{"k":"event","run":"run-b348cad34bcfdc45","t":321126.175,"type":"RUN_FINISHED","outcome":{"type":"success"}}
+{"k":"event","run":"run-9344913aeae28f14","t":321126.707,"type":"RUN_FINISHED","outcome":{"type":"success"}}
+{"k":"closed","run":"run-89be91341d9323c2","t":321128.103}
+{"k":"closed","run":"run-b348cad34bcfdc45","t":321131.927}
+{"k":"closed","run":"run-9344913aeae28f14","t":321133.116}
+{"k":"run","run":"run-8e4f291f26660044","t":321165.813,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":0,"scenario":"approval"}
+{"k":"run","run":"run-c2129b3abf0c4392","t":321174.996,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":0,"scenario":"approval"}
+{"k":"run","run":"run-793c20890e23807e","t":321175.493,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":0,"scenario":"approval"}
+{"k":"event","run":"run-2af0dfed6e37bc6d","t":321216.645,"type":"TOOL_CALL_START","toolCallId":"toolu_45850b4f3392efc950f87298","toolCallName":"agent_c"}
+{"k":"event","run":"run-904d62b8036d87d5","t":321217.498,"type":"TOOL_CALL_START","toolCallId":"toolu_fb379c02e42530ceda817bcc","toolCallName":"agent_c"}
+{"k":"event","run":"run-a5630b7cfd023e70","t":321224.57,"type":"TOOL_CALL_START","toolCallId":"toolu_d9cc8efb7dd12b2b0a21b32c","toolCallName":"agent_c"}
+{"k":"event","run":"run-2af0dfed6e37bc6d","t":321225.291,"type":"TOOL_CALL_ARGS","toolCallId":"toolu_45850b4f3392efc950f87298","delta":"{\"task\": \"run-2af0dfed6e37bc6d needs approval\"}"}
+{"k":"event","run":"run-904d62b8036d87d5","t":321248.907,"type":"TOOL_CALL_ARGS","toolCallId":"toolu_fb379c02e42530ceda817bcc","delta":"{\"task\": \"run-904d62b8036d87d5 needs approval\"}"}
+{"k":"event","run":"run-a5630b7cfd023e70","t":321251.778,"type":"TOOL_CALL_ARGS","toolCallId":"toolu_d9cc8efb7dd12b2b0a21b32c","delta":"{\"task\": \"run-a5630b7cfd023e70 needs approval\"}"}
+{"k":"event","run":"run-2af0dfed6e37bc6d","t":321252.224,"type":"TOOL_CALL_END","toolCallId":"toolu_45850b4f3392efc950f87298"}
+{"k":"snapshot","run":"run-2af0dfed6e37bc6d","t":321255.841,"type":"MESSAGES_SNAPSHOT","ids":["toolu_45850b4f3392efc950f87298"]}
+{"k":"event","run":"run-8e4f291f26660044","t":321266.515,"type":"TOOL_CALL_START","toolCallId":"toolu_6bf07df6353bad5224ecf661","toolCallName":"agent_c"}
+{"k":"event","run":"run-904d62b8036d87d5","t":321267.244,"type":"TOOL_CALL_END","toolCallId":"toolu_fb379c02e42530ceda817bcc"}
+{"k":"snapshot","run":"run-904d62b8036d87d5","t":321268.616,"type":"MESSAGES_SNAPSHOT","ids":["toolu_fb379c02e42530ceda817bcc"]}
+{"k":"event","run":"run-a5630b7cfd023e70","t":321272.758,"type":"TOOL_CALL_END","toolCallId":"toolu_d9cc8efb7dd12b2b0a21b32c"}
+{"k":"snapshot","run":"run-a5630b7cfd023e70","t":321275.199,"type":"MESSAGES_SNAPSHOT","ids":["toolu_d9cc8efb7dd12b2b0a21b32c"]}
+{"k":"event","run":"run-8e4f291f26660044","t":321286.978,"type":"TOOL_CALL_ARGS","toolCallId":"toolu_6bf07df6353bad5224ecf661","delta":"{\"task\": \"run-8e4f291f26660044 needs approval\"}"}
+{"k":"event","run":"run-c2129b3abf0c4392","t":321287.724,"type":"TOOL_CALL_START","toolCallId":"toolu_efe1f4ef779842db095fe9dc","toolCallName":"agent_c"}
+{"k":"event","run":"run-793c20890e23807e","t":321288.361,"type":"TOOL_CALL_START","toolCallId":"toolu_9d91c97a7f5f14c4331ccc1c","toolCallName":"agent_c"}
+{"k":"event","run":"run-2af0dfed6e37bc6d","t":321299.7,"type":"RUN_FINISHED","outcome":{"type":"interrupt","interrupts":[{"id":"v1:before_tool_call:toolu_45850b4f3392efc950f87298:da48ccdd-b021-51da-a4a5-4e3d072d5ae0","reason":"tool_call","message":"Approve call to agent_c?","toolCallId":"toolu_45850b4f3392efc950f87298","responseSchema":{"type":"object","properties":{"approved":{"type":"boolean"}},"required":["approved"]},"metadata":{"tool_name":"agent_c","tool_input":{"task":"run-2af0dfed6e37bc6d needs approval"},"strandsName":"ag_ui:tool_call:agent_c"}}]}}
+{"k":"closed","run":"run-2af0dfed6e37bc6d","t":321301.943}
+{"k":"event","run":"run-8e4f291f26660044","t":321309.073,"type":"TOOL_CALL_END","toolCallId":"toolu_6bf07df6353bad5224ecf661"}
+{"k":"event","run":"run-c2129b3abf0c4392","t":321309.377,"type":"TOOL_CALL_ARGS","toolCallId":"toolu_efe1f4ef779842db095fe9dc","delta":"{\"task\": \"run-c2129b3abf0c4392 needs approval\"}"}
+{"k":"event","run":"run-793c20890e23807e","t":321309.522,"type":"TOOL_CALL_ARGS","toolCallId":"toolu_9d91c97a7f5f14c4331ccc1c","delta":"{\"task\": \"run-793c20890e23807e needs approval\"}"}
+{"k":"snapshot","run":"run-8e4f291f26660044","t":321317.848,"type":"MESSAGES_SNAPSHOT","ids":["toolu_6bf07df6353bad5224ecf661"]}
+{"k":"run","run":"run-4976d5cb3dd4f247","t":321320.978,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":1,"scenario":"approval-resume","carry_from":"run-2af0dfed6e37bc6d"}
+{"k":"event","run":"run-904d62b8036d87d5","t":321327.901,"type":"RUN_FINISHED","outcome":{"type":"interrupt","interrupts":[{"id":"v1:before_tool_call:toolu_fb379c02e42530ceda817bcc:da48ccdd-b021-51da-a4a5-4e3d072d5ae0","reason":"tool_call","message":"Approve call to agent_c?","toolCallId":"toolu_fb379c02e42530ceda817bcc","responseSchema":{"type":"object","properties":{"approved":{"type":"boolean"}},"required":["approved"]},"metadata":{"tool_name":"agent_c","tool_input":{"task":"run-904d62b8036d87d5 needs approval"},"strandsName":"ag_ui:tool_call:agent_c"}}]}}
+{"k":"event","run":"run-a5630b7cfd023e70","t":321329.841,"type":"RUN_FINISHED","outcome":{"type":"interrupt","interrupts":[{"id":"v1:before_tool_call:toolu_d9cc8efb7dd12b2b0a21b32c:da48ccdd-b021-51da-a4a5-4e3d072d5ae0","reason":"tool_call","message":"Approve call to agent_c?","toolCallId":"toolu_d9cc8efb7dd12b2b0a21b32c","responseSchema":{"type":"object","properties":{"approved":{"type":"boolean"}},"required":["approved"]},"metadata":{"tool_name":"agent_c","tool_input":{"task":"run-a5630b7cfd023e70 needs approval"},"strandsName":"ag_ui:tool_call:agent_c"}}]}}
+{"k":"closed","run":"run-904d62b8036d87d5","t":321330.963}
+{"k":"closed","run":"run-a5630b7cfd023e70","t":321331.291}
+{"k":"event","run":"run-c2129b3abf0c4392","t":321331.461,"type":"TOOL_CALL_END","toolCallId":"toolu_efe1f4ef779842db095fe9dc"}
+{"k":"snapshot","run":"run-c2129b3abf0c4392","t":321331.577,"type":"MESSAGES_SNAPSHOT","ids":["toolu_efe1f4ef779842db095fe9dc"]}
+{"k":"event","run":"run-793c20890e23807e","t":321331.762,"type":"TOOL_CALL_END","toolCallId":"toolu_9d91c97a7f5f14c4331ccc1c"}
+{"k":"snapshot","run":"run-793c20890e23807e","t":321331.937,"type":"MESSAGES_SNAPSHOT","ids":["toolu_9d91c97a7f5f14c4331ccc1c"]}
+{"k":"call","n":"d1165682","t":321336.55,"token_run":"run-4976d5cb3dd4f247","token_run_open":true,"true_run":"run-4976d5cb3dd4f247","tool_started":321345.911,"tool":"agent_c","args":{"task":"run-2af0dfed6e37bc6d needs approval"},"call_id":"toolu_45850b4f3392efc950f87298","answered":321336.597,"outcome":"answered","matched_id":"toolu_45850b4f3392efc950f87298"}
+{"k":"run","run":"run-5ef046ba000a3d49","t":321359.607,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":1,"scenario":"approval-resume","carry_from":"run-904d62b8036d87d5"}
+{"k":"run","run":"run-6490b414a64a0037","t":321366.693,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":1,"scenario":"approval-resume","carry_from":"run-a5630b7cfd023e70"}
+{"k":"event","run":"run-8e4f291f26660044","t":321373.306,"type":"RUN_FINISHED","outcome":{"type":"interrupt","interrupts":[{"id":"v1:before_tool_call:toolu_6bf07df6353bad5224ecf661:da48ccdd-b021-51da-a4a5-4e3d072d5ae0","reason":"tool_call","message":"Approve call to agent_c?","toolCallId":"toolu_6bf07df6353bad5224ecf661","responseSchema":{"type":"object","properties":{"approved":{"type":"boolean"}},"required":["approved"]},"metadata":{"tool_name":"agent_c","tool_input":{"task":"run-8e4f291f26660044 needs approval"},"strandsName":"ag_ui:tool_call:agent_c"}}]}}
+{"k":"closed","run":"run-8e4f291f26660044","t":321375.053}
+{"k":"event","run":"run-c2129b3abf0c4392","t":321398.11,"type":"RUN_FINISHED","outcome":{"type":"interrupt","interrupts":[{"id":"v1:before_tool_call:toolu_efe1f4ef779842db095fe9dc:da48ccdd-b021-51da-a4a5-4e3d072d5ae0","reason":"tool_call","message":"Approve call to agent_c?","toolCallId":"toolu_efe1f4ef779842db095fe9dc","responseSchema":{"type":"object","properties":{"approved":{"type":"boolean"}},"required":["approved"]},"metadata":{"tool_name":"agent_c","tool_input":{"task":"run-c2129b3abf0c4392 needs approval"},"strandsName":"ag_ui:tool_call:agent_c"}}]}}
+{"k":"event","run":"run-793c20890e23807e","t":321399.438,"type":"RUN_FINISHED","outcome":{"type":"interrupt","interrupts":[{"id":"v1:before_tool_call:toolu_9d91c97a7f5f14c4331ccc1c:da48ccdd-b021-51da-a4a5-4e3d072d5ae0","reason":"tool_call","message":"Approve call to agent_c?","toolCallId":"toolu_9d91c97a7f5f14c4331ccc1c","responseSchema":{"type":"object","properties":{"approved":{"type":"boolean"}},"required":["approved"]},"metadata":{"tool_name":"agent_c","tool_input":{"task":"run-793c20890e23807e needs approval"},"strandsName":"ag_ui:tool_call:agent_c"}}]}}
+{"k":"closed","run":"run-c2129b3abf0c4392","t":321402.207}
+{"k":"closed","run":"run-793c20890e23807e","t":321404.859}
+{"k":"call","n":"5a4e7a5c","t":321405.285,"token_run":"run-5ef046ba000a3d49","token_run_open":true,"true_run":"run-5ef046ba000a3d49","tool_started":321409.953,"tool":"agent_c","args":{"task":"run-904d62b8036d87d5 needs approval"},"call_id":"toolu_fb379c02e42530ceda817bcc","answered":321405.333,"outcome":"answered","matched_id":"toolu_fb379c02e42530ceda817bcc"}
+{"k":"call","n":"466b5fcb","t":321406.062,"token_run":"run-6490b414a64a0037","token_run_open":true,"true_run":"run-6490b414a64a0037","tool_started":321410.439,"tool":"agent_c","args":{"task":"run-a5630b7cfd023e70 needs approval"},"call_id":"toolu_d9cc8efb7dd12b2b0a21b32c","answered":321406.105,"outcome":"answered","matched_id":"toolu_d9cc8efb7dd12b2b0a21b32c"}
+{"k":"run","run":"run-e600c095852bc38a","t":321445.483,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":1,"scenario":"approval-resume","carry_from":"run-8e4f291f26660044"}
+{"k":"run","run":"run-b201b6dcbc5b7f35","t":321455.481,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":1,"scenario":"approval-resume","carry_from":"run-c2129b3abf0c4392"}
+{"k":"run","run":"run-e9b2566d4880e5de","t":321456.677,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":1,"scenario":"approval-resume","carry_from":"run-793c20890e23807e"}
+{"k":"call","n":"25faddf9","t":321549.562,"token_run":"run-e600c095852bc38a","token_run_open":true,"true_run":"run-e600c095852bc38a","tool_started":321557.224,"tool":"agent_c","args":{"task":"run-8e4f291f26660044 needs approval"},"call_id":"toolu_6bf07df6353bad5224ecf661","answered":321549.603,"outcome":"answered","matched_id":"toolu_6bf07df6353bad5224ecf661"}
+{"k":"call","n":"8f9bfbc8","t":321550.957,"token_run":"run-b201b6dcbc5b7f35","token_run_open":true,"true_run":"run-b201b6dcbc5b7f35","tool_started":321557.501,"tool":"agent_c","args":{"task":"run-c2129b3abf0c4392 needs approval"},"call_id":"toolu_efe1f4ef779842db095fe9dc","answered":321551.395,"outcome":"answered","matched_id":"toolu_efe1f4ef779842db095fe9dc"}
+{"k":"call","n":"33610cbb","t":321552.351,"token_run":"run-e9b2566d4880e5de","token_run_open":true,"true_run":"run-e9b2566d4880e5de","tool_started":321557.686,"tool":"agent_c","args":{"task":"run-793c20890e23807e needs approval"},"call_id":"toolu_9d91c97a7f5f14c4331ccc1c","answered":321552.403,"outcome":"answered","matched_id":"toolu_9d91c97a7f5f14c4331ccc1c"}
+{"k":"event","run":"run-4976d5cb3dd4f247","t":321581.511,"type":"RUN_FINISHED","outcome":{"type":"success"}}
+{"k":"closed","run":"run-4976d5cb3dd4f247","t":321582.415}
+{"k":"run","run":"run-82b43d1303009df5","t":321590.858,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":0,"scenario":"approval"}
+{"k":"event","run":"run-5ef046ba000a3d49","t":321596.715,"type":"RUN_FINISHED","outcome":{"type":"success"}}
+{"k":"closed","run":"run-5ef046ba000a3d49","t":321597.532}
+{"k":"run","run":"run-9088f027237f99b4","t":321606.177,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":0,"scenario":"approval"}
+{"k":"event","run":"run-6490b414a64a0037","t":321615.42,"type":"RUN_FINISHED","outcome":{"type":"success"}}
+{"k":"closed","run":"run-6490b414a64a0037","t":321619.104}
+{"k":"run","run":"run-1e65713c9d5e33ae","t":321628.29,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":0,"scenario":"approval"}
+{"k":"event","run":"run-82b43d1303009df5","t":321694.399,"type":"TOOL_CALL_START","toolCallId":"toolu_20379cd8ddf1bd1bbd97b813","toolCallName":"agent_c"}
+{"k":"event","run":"run-9088f027237f99b4","t":321711.371,"type":"TOOL_CALL_START","toolCallId":"toolu_2b7bea9018ddb550ddea783f","toolCallName":"agent_c"}
+{"k":"event","run":"run-82b43d1303009df5","t":321712.721,"type":"TOOL_CALL_ARGS","toolCallId":"toolu_20379cd8ddf1bd1bbd97b813","delta":"{\"task\": \"run-82b43d1303009df5 needs approval\"}"}
+{"k":"event","run":"run-9088f027237f99b4","t":321721.28,"type":"TOOL_CALL_ARGS","toolCallId":"toolu_2b7bea9018ddb550ddea783f","delta":"{\"task\": \"run-9088f027237f99b4 needs approval\"}"}
+{"k":"event","run":"run-1e65713c9d5e33ae","t":321721.532,"type":"TOOL_CALL_START","toolCallId":"toolu_3931de4a0cd3c134481b4006","toolCallName":"agent_c"}
+{"k":"event","run":"run-82b43d1303009df5","t":321721.67,"type":"TOOL_CALL_END","toolCallId":"toolu_20379cd8ddf1bd1bbd97b813"}
+{"k":"snapshot","run":"run-82b43d1303009df5","t":321722.74,"type":"MESSAGES_SNAPSHOT","ids":["toolu_20379cd8ddf1bd1bbd97b813"]}
+{"k":"event","run":"run-9088f027237f99b4","t":321741.65,"type":"TOOL_CALL_END","toolCallId":"toolu_2b7bea9018ddb550ddea783f"}
+{"k":"event","run":"run-1e65713c9d5e33ae","t":321741.967,"type":"TOOL_CALL_ARGS","toolCallId":"toolu_3931de4a0cd3c134481b4006","delta":"{\"task\": \"run-1e65713c9d5e33ae needs approval\"}"}
+{"k":"snapshot","run":"run-9088f027237f99b4","t":321742.389,"type":"MESSAGES_SNAPSHOT","ids":["toolu_2b7bea9018ddb550ddea783f"]}
+{"k":"event","run":"run-e600c095852bc38a","t":321759.157,"type":"RUN_FINISHED","outcome":{"type":"success"}}
+{"k":"event","run":"run-b201b6dcbc5b7f35","t":321760.345,"type":"RUN_FINISHED","outcome":{"type":"success"}}
+{"k":"event","run":"run-e9b2566d4880e5de","t":321761.088,"type":"RUN_FINISHED","outcome":{"type":"success"}}
+{"k":"closed","run":"run-e9b2566d4880e5de","t":321762.964}
+{"k":"closed","run":"run-e600c095852bc38a","t":321763.453}
+{"k":"closed","run":"run-b201b6dcbc5b7f35","t":321763.649}
+{"k":"event","run":"run-1e65713c9d5e33ae","t":321763.806,"type":"TOOL_CALL_END","toolCallId":"toolu_3931de4a0cd3c134481b4006"}
+{"k":"snapshot","run":"run-1e65713c9d5e33ae","t":321763.929,"type":"MESSAGES_SNAPSHOT","ids":["toolu_3931de4a0cd3c134481b4006"]}
+{"k":"event","run":"run-82b43d1303009df5","t":321769.246,"type":"RUN_FINISHED","outcome":{"type":"interrupt","interrupts":[{"id":"v1:before_tool_call:toolu_20379cd8ddf1bd1bbd97b813:da48ccdd-b021-51da-a4a5-4e3d072d5ae0","reason":"tool_call","message":"Approve call to agent_c?","toolCallId":"toolu_20379cd8ddf1bd1bbd97b813","responseSchema":{"type":"object","properties":{"approved":{"type":"boolean"}},"required":["approved"]},"metadata":{"tool_name":"agent_c","tool_input":{"task":"run-82b43d1303009df5 needs approval"},"strandsName":"ag_ui:tool_call:agent_c"}}]}}
+{"k":"closed","run":"run-82b43d1303009df5","t":321770.204}
+{"k":"event","run":"run-9088f027237f99b4","t":321793.672,"type":"RUN_FINISHED","outcome":{"type":"interrupt","interrupts":[{"id":"v1:before_tool_call:toolu_2b7bea9018ddb550ddea783f:da48ccdd-b021-51da-a4a5-4e3d072d5ae0","reason":"tool_call","message":"Approve call to agent_c?","toolCallId":"toolu_2b7bea9018ddb550ddea783f","responseSchema":{"type":"object","properties":{"approved":{"type":"boolean"}},"required":["approved"]},"metadata":{"tool_name":"agent_c","tool_input":{"task":"run-9088f027237f99b4 needs approval"},"strandsName":"ag_ui:tool_call:agent_c"}}]}}
+{"k":"closed","run":"run-9088f027237f99b4","t":321794.264}
+{"k":"run","run":"run-038e2dea4182f10f","t":321812.302,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":0,"scenario":"approval"}
+{"k":"run","run":"run-742bda4cf3373de5","t":321823.972,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":0,"scenario":"approval"}
+{"k":"run","run":"run-ca0ba491fca45fd0","t":321825.535,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":0,"scenario":"approval"}
+{"k":"run","run":"run-b3310c902640849f","t":321825.806,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":1,"scenario":"approval-resume","carry_from":"run-82b43d1303009df5"}
+{"k":"run","run":"run-a642503b528379c7","t":321826.419,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":1,"scenario":"approval-resume","carry_from":"run-9088f027237f99b4"}
+{"k":"event","run":"run-1e65713c9d5e33ae","t":321852.543,"type":"RUN_FINISHED","outcome":{"type":"interrupt","interrupts":[{"id":"v1:before_tool_call:toolu_3931de4a0cd3c134481b4006:da48ccdd-b021-51da-a4a5-4e3d072d5ae0","reason":"tool_call","message":"Approve call to agent_c?","toolCallId":"toolu_3931de4a0cd3c134481b4006","responseSchema":{"type":"object","properties":{"approved":{"type":"boolean"}},"required":["approved"]},"metadata":{"tool_name":"agent_c","tool_input":{"task":"run-1e65713c9d5e33ae needs approval"},"strandsName":"ag_ui:tool_call:agent_c"}}]}}
+{"k":"closed","run":"run-1e65713c9d5e33ae","t":321853.862}
+{"k":"run","run":"run-f1b892bf0a696a40","t":321864.853,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":1,"scenario":"approval-resume","carry_from":"run-1e65713c9d5e33ae"}
+{"k":"call","n":"05c6695c","t":321879.707,"token_run":"run-b3310c902640849f","token_run_open":true,"true_run":"run-b3310c902640849f","tool_started":321884.546,"tool":"agent_c","args":{"task":"run-82b43d1303009df5 needs approval"},"call_id":"toolu_20379cd8ddf1bd1bbd97b813","answered":321879.746,"outcome":"answered","matched_id":"toolu_20379cd8ddf1bd1bbd97b813"}
+{"k":"call","n":"97ddad0a","t":321881.813,"token_run":"run-a642503b528379c7","token_run_open":true,"true_run":"run-a642503b528379c7","tool_started":321884.83,"tool":"agent_c","args":{"task":"run-9088f027237f99b4 needs approval"},"call_id":"toolu_2b7bea9018ddb550ddea783f","answered":321881.856,"outcome":"answered","matched_id":"toolu_2b7bea9018ddb550ddea783f"}
+{"k":"call","n":"847fed84","t":321899.189,"token_run":"run-f1b892bf0a696a40","token_run_open":true,"true_run":"run-f1b892bf0a696a40","tool_started":321905.757,"tool":"agent_c","args":{"task":"run-1e65713c9d5e33ae needs approval"},"call_id":"toolu_3931de4a0cd3c134481b4006","answered":321899.248,"outcome":"answered","matched_id":"toolu_3931de4a0cd3c134481b4006"}
+{"k":"event","run":"run-038e2dea4182f10f","t":321943.823,"type":"TOOL_CALL_START","toolCallId":"toolu_0c216c9012ac5cf0d7edcffb","toolCallName":"agent_c"}
+{"k":"event","run":"run-742bda4cf3373de5","t":321960.359,"type":"TOOL_CALL_START","toolCallId":"toolu_0d3e8093ff02c4171acd3510","toolCallName":"agent_c"}
+{"k":"event","run":"run-ca0ba491fca45fd0","t":321960.917,"type":"TOOL_CALL_START","toolCallId":"toolu_5a7ed4195224d5c3fc07396b","toolCallName":"agent_c"}
+{"k":"event","run":"run-038e2dea4182f10f","t":321962.98,"type":"TOOL_CALL_ARGS","toolCallId":"toolu_0c216c9012ac5cf0d7edcffb","delta":"{\"task\": \"run-038e2dea4182f10f needs approval\"}"}
+{"k":"event","run":"run-742bda4cf3373de5","t":321979.158,"type":"TOOL_CALL_ARGS","toolCallId":"toolu_0d3e8093ff02c4171acd3510","delta":"{\"task\": \"run-742bda4cf3373de5 needs approval\"}"}
+{"k":"event","run":"run-ca0ba491fca45fd0","t":321979.95,"type":"TOOL_CALL_ARGS","toolCallId":"toolu_5a7ed4195224d5c3fc07396b","delta":"{\"task\": \"run-ca0ba491fca45fd0 needs approval\"}"}
+{"k":"event","run":"run-038e2dea4182f10f","t":321984.197,"type":"TOOL_CALL_END","toolCallId":"toolu_0c216c9012ac5cf0d7edcffb"}
+{"k":"snapshot","run":"run-038e2dea4182f10f","t":321984.977,"type":"MESSAGES_SNAPSHOT","ids":["toolu_0c216c9012ac5cf0d7edcffb"]}
+{"k":"event","run":"run-742bda4cf3373de5","t":321997.682,"type":"TOOL_CALL_END","toolCallId":"toolu_0d3e8093ff02c4171acd3510"}
+{"k":"event","run":"run-ca0ba491fca45fd0","t":321998.145,"type":"TOOL_CALL_END","toolCallId":"toolu_5a7ed4195224d5c3fc07396b"}
+{"k":"snapshot","run":"run-742bda4cf3373de5","t":321998.517,"type":"MESSAGES_SNAPSHOT","ids":["toolu_0d3e8093ff02c4171acd3510"]}
+{"k":"snapshot","run":"run-ca0ba491fca45fd0","t":321999.056,"type":"MESSAGES_SNAPSHOT","ids":["toolu_5a7ed4195224d5c3fc07396b"]}
+{"k":"event","run":"run-038e2dea4182f10f","t":322048.092,"type":"RUN_FINISHED","outcome":{"type":"interrupt","interrupts":[{"id":"v1:before_tool_call:toolu_0c216c9012ac5cf0d7edcffb:da48ccdd-b021-51da-a4a5-4e3d072d5ae0","reason":"tool_call","message":"Approve call to agent_c?","toolCallId":"toolu_0c216c9012ac5cf0d7edcffb","responseSchema":{"type":"object","properties":{"approved":{"type":"boolean"}},"required":["approved"]},"metadata":{"tool_name":"agent_c","tool_input":{"task":"run-038e2dea4182f10f needs approval"},"strandsName":"ag_ui:tool_call:agent_c"}}]}}
+{"k":"closed","run":"run-038e2dea4182f10f","t":322049.401}
+{"k":"run","run":"run-694f02c1262ce0b5","t":322058.985,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":1,"scenario":"approval-resume","carry_from":"run-038e2dea4182f10f"}
+{"k":"event","run":"run-ca0ba491fca45fd0","t":322067.378,"type":"RUN_FINISHED","outcome":{"type":"interrupt","interrupts":[{"id":"v1:before_tool_call:toolu_5a7ed4195224d5c3fc07396b:da48ccdd-b021-51da-a4a5-4e3d072d5ae0","reason":"tool_call","message":"Approve call to agent_c?","toolCallId":"toolu_5a7ed4195224d5c3fc07396b","responseSchema":{"type":"object","properties":{"approved":{"type":"boolean"}},"required":["approved"]},"metadata":{"tool_name":"agent_c","tool_input":{"task":"run-ca0ba491fca45fd0 needs approval"},"strandsName":"ag_ui:tool_call:agent_c"}}]}}
+{"k":"event","run":"run-742bda4cf3373de5","t":322067.884,"type":"RUN_FINISHED","outcome":{"type":"interrupt","interrupts":[{"id":"v1:before_tool_call:toolu_0d3e8093ff02c4171acd3510:da48ccdd-b021-51da-a4a5-4e3d072d5ae0","reason":"tool_call","message":"Approve call to agent_c?","toolCallId":"toolu_0d3e8093ff02c4171acd3510","responseSchema":{"type":"object","properties":{"approved":{"type":"boolean"}},"required":["approved"]},"metadata":{"tool_name":"agent_c","tool_input":{"task":"run-742bda4cf3373de5 needs approval"},"strandsName":"ag_ui:tool_call:agent_c"}}]}}
+{"k":"closed","run":"run-ca0ba491fca45fd0","t":322069.594}
+{"k":"closed","run":"run-742bda4cf3373de5","t":322069.821}
+{"k":"event","run":"run-b3310c902640849f","t":322070.655,"type":"RUN_FINISHED","outcome":{"type":"success"}}
+{"k":"event","run":"run-a642503b528379c7","t":322070.941,"type":"RUN_FINISHED","outcome":{"type":"success"}}
+{"k":"closed","run":"run-b3310c902640849f","t":322072.203}
+{"k":"closed","run":"run-a642503b528379c7","t":322072.505}
+{"k":"call","n":"494734a4","t":322074.623,"token_run":"run-694f02c1262ce0b5","token_run_open":true,"true_run":"run-694f02c1262ce0b5","tool_started":322083.537,"tool":"agent_c","args":{"task":"run-038e2dea4182f10f needs approval"},"call_id":"toolu_0c216c9012ac5cf0d7edcffb","answered":322074.677,"outcome":"answered","matched_id":"toolu_0c216c9012ac5cf0d7edcffb"}
+{"k":"event","run":"run-f1b892bf0a696a40","t":322087.511,"type":"RUN_FINISHED","outcome":{"type":"success"}}
+{"k":"closed","run":"run-f1b892bf0a696a40","t":322088.538}
+{"k":"run","run":"run-db9e8af78e20cb1a","t":322096.84,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":1,"scenario":"approval-resume","carry_from":"run-ca0ba491fca45fd0"}
+{"k":"run","run":"run-64c157ac9bb6687f","t":322102.769,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":1,"scenario":"approval-resume","carry_from":"run-742bda4cf3373de5"}
+{"k":"run","run":"run-a665428d89996c94","t":322108.97,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":0,"scenario":"approval"}
+{"k":"run","run":"run-d0c0ccefa8f39b7d","t":322109.28,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":0,"scenario":"approval"}
+{"k":"call","n":"dadf17da","t":322125.315,"token_run":"run-db9e8af78e20cb1a","token_run_open":true,"true_run":"run-db9e8af78e20cb1a","tool_started":322133.023,"tool":"agent_c","args":{"task":"run-ca0ba491fca45fd0 needs approval"},"call_id":"toolu_5a7ed4195224d5c3fc07396b","answered":322125.426,"outcome":"answered","matched_id":"toolu_5a7ed4195224d5c3fc07396b"}
+{"k":"call","n":"b67d539c","t":322138.257,"token_run":"run-64c157ac9bb6687f","token_run_open":true,"true_run":"run-64c157ac9bb6687f","tool_started":322145.479,"tool":"agent_c","args":{"task":"run-742bda4cf3373de5 needs approval"},"call_id":"toolu_0d3e8093ff02c4171acd3510","answered":322138.312,"outcome":"answered","matched_id":"toolu_0d3e8093ff02c4171acd3510"}
+{"k":"event","run":"run-d0c0ccefa8f39b7d","t":322265.899,"type":"TOOL_CALL_START","toolCallId":"toolu_d4384c05485fc630933e506e","toolCallName":"agent_c"}
+{"k":"event","run":"run-a665428d89996c94","t":322266.455,"type":"TOOL_CALL_START","toolCallId":"toolu_604d8a98c10750c3a4f6dd7b","toolCallName":"agent_c"}
+{"k":"event","run":"run-d0c0ccefa8f39b7d","t":322291.488,"type":"TOOL_CALL_ARGS","toolCallId":"toolu_d4384c05485fc630933e506e","delta":"{\"task\": \"run-d0c0ccefa8f39b7d needs approval\"}"}
+{"k":"event","run":"run-a665428d89996c94","t":322291.827,"type":"TOOL_CALL_ARGS","toolCallId":"toolu_604d8a98c10750c3a4f6dd7b","delta":"{\"task\": \"run-a665428d89996c94 needs approval\"}"}
+{"k":"event","run":"run-d0c0ccefa8f39b7d","t":322304.5,"type":"TOOL_CALL_END","toolCallId":"toolu_d4384c05485fc630933e506e"}
+{"k":"event","run":"run-a665428d89996c94","t":322304.854,"type":"TOOL_CALL_END","toolCallId":"toolu_604d8a98c10750c3a4f6dd7b"}
+{"k":"snapshot","run":"run-d0c0ccefa8f39b7d","t":322306.691,"type":"MESSAGES_SNAPSHOT","ids":["toolu_d4384c05485fc630933e506e"]}
+{"k":"snapshot","run":"run-a665428d89996c94","t":322307.078,"type":"MESSAGES_SNAPSHOT","ids":["toolu_604d8a98c10750c3a4f6dd7b"]}
+{"k":"event","run":"run-694f02c1262ce0b5","t":322307.606,"type":"RUN_FINISHED","outcome":{"type":"success"}}
+{"k":"closed","run":"run-694f02c1262ce0b5","t":322309.01}
+{"k":"event","run":"run-db9e8af78e20cb1a","t":322368.069,"type":"RUN_FINISHED","outcome":{"type":"success"}}
+{"k":"event","run":"run-64c157ac9bb6687f","t":322371.179,"type":"RUN_FINISHED","outcome":{"type":"success"}}
+{"k":"event","run":"run-d0c0ccefa8f39b7d","t":322372.306,"type":"RUN_FINISHED","outcome":{"type":"interrupt","interrupts":[{"id":"v1:before_tool_call:toolu_d4384c05485fc630933e506e:da48ccdd-b021-51da-a4a5-4e3d072d5ae0","reason":"tool_call","message":"Approve call to agent_c?","toolCallId":"toolu_d4384c05485fc630933e506e","responseSchema":{"type":"object","properties":{"approved":{"type":"boolean"}},"required":["approved"]},"metadata":{"tool_name":"agent_c","tool_input":{"task":"run-d0c0ccefa8f39b7d needs approval"},"strandsName":"ag_ui:tool_call:agent_c"}}]}}
+{"k":"closed","run":"run-db9e8af78e20cb1a","t":322372.894}
+{"k":"event","run":"run-a665428d89996c94","t":322373.234,"type":"RUN_FINISHED","outcome":{"type":"interrupt","interrupts":[{"id":"v1:before_tool_call:toolu_604d8a98c10750c3a4f6dd7b:da48ccdd-b021-51da-a4a5-4e3d072d5ae0","reason":"tool_call","message":"Approve call to agent_c?","toolCallId":"toolu_604d8a98c10750c3a4f6dd7b","responseSchema":{"type":"object","properties":{"approved":{"type":"boolean"}},"required":["approved"]},"metadata":{"tool_name":"agent_c","tool_input":{"task":"run-a665428d89996c94 needs approval"},"strandsName":"ag_ui:tool_call:agent_c"}}]}}
+{"k":"closed","run":"run-a665428d89996c94","t":322374.555}
+{"k":"closed","run":"run-64c157ac9bb6687f","t":322375.037}
+{"k":"closed","run":"run-d0c0ccefa8f39b7d","t":322375.293}
+{"k":"run","run":"run-0c9a58116626ef65","t":322391.597,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":1,"scenario":"approval-resume","carry_from":"run-a665428d89996c94"}
+{"k":"run","run":"run-8ae346fd9ec1bf7a","t":322397.34,"agent":"strands","mode":"enforce","rule":"fields","wait_ms":2000.0,"delay_s":0.0,"blind":false,"carried":1,"scenario":"approval-resume","carry_from":"run-d0c0ccefa8f39b7d"}
+{"k":"call","n":"1536c4ca","t":322412.301,"token_run":"run-0c9a58116626ef65","token_run_open":true,"true_run":"run-0c9a58116626ef65","tool_started":322418.644,"tool":"agent_c","args":{"task":"run-a665428d89996c94 needs approval"},"call_id":"toolu_604d8a98c10750c3a4f6dd7b","answered":322412.373,"outcome":"answered","matched_id":"toolu_604d8a98c10750c3a4f6dd7b"}
+{"k":"call","n":"7b6217be","t":322414.13,"token_run":"run-8ae346fd9ec1bf7a","token_run_open":true,"true_run":"run-8ae346fd9ec1bf7a","tool_started":322419.92,"tool":"agent_c","args":{"task":"run-d0c0ccefa8f39b7d needs approval"},"call_id":"toolu_d4384c05485fc630933e506e","answered":322414.176,"outcome":"answered","matched_id":"toolu_d4384c05485fc630933e506e"}
+{"k":"event","run":"run-0c9a58116626ef65","t":322629.212,"type":"RUN_FINISHED","outcome":{"type":"success"}}
+{"k":"event","run":"run-8ae346fd9ec1bf7a","t":322629.907,"type":"RUN_FINISHED","outcome":{"type":"success"}}
+{"k":"closed","run":"run-0c9a58116626ef65","t":322631.926}
+{"k":"closed","run":"run-8ae346fd9ec1bf7a","t":322632.311}

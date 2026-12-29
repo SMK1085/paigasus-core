@@ -16,6 +16,8 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 |---|---|---|---|
 | `http_addr` | `AGENT_HOST_HTTP_ADDR` | `0.0.0.0:8086` | Address of the HTTP listener. |
 | `grpc_addr` | `AGENT_HOST_GRPC_ADDR` | none | Address of the gRPC listener of the agent API. It needs `[iam]`. Its port must differ from the ports of `http_addr` and `metrics.addr`. |
+| `grpc_tls.cert_path` | `AGENT_HOST_GRPC_TLS__CERT_PATH` | none | Certificate of the gRPC listener: a PEM file with the leaf first, then the intermediates. An absolute path. Required when you set `[grpc_tls]`. See "TLS on the gRPC listener". |
+| `grpc_tls.key_path` | `AGENT_HOST_GRPC_TLS__KEY_PATH` | none | Private key of that certificate: a PEM file that is not encrypted. An absolute path. Required when you set `[grpc_tls]`. |
 | `database_url` | `AGENT_HOST_DATABASE_URL` | none (required) | Postgres connection string. |
 | `log_level` | `AGENT_HOST_LOG_LEVEL` | `info` | Log filter. |
 | `metrics.enabled` | `AGENT_HOST_METRICS__ENABLED` | `true` | Serve `/metrics`. |
@@ -103,6 +105,34 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 | `approvals.display_args_max_bytes` | `AGENT_HOST_APPROVALS__DISPLAY_ARGS_MAX_BYTES` | `4096` | The cut length of the argument copy that the approver reads. Range 256 to 16384. |
 | `approvals.max_open_per_inbox` | `AGENT_HOST_APPROVALS__MAX_OPEN_PER_INBOX` | `20` | The most open approval requests of one inbox. A new deferral over the limit is a deny. Range 1 to 500. |
 | `approvals.allow_plaintext_link` | `AGENT_HOST_APPROVALS__ALLOW_PLAINTEXT_LINK` | `false` | Allow an `http` link base. For local tests and development only. The host logs a warning when it is on. |
+
+### TLS on the gRPC listener
+
+The gRPC listener is plain text by default. Set `[grpc_tls]` to turn TLS on (SMA-1064). It needs `grpc_addr`.
+
+- The listener takes TLS 1.3 only and offers only the protocol `h2`. It asks for no client certificate. A
+  plain-text client gets no answer. The listener has no second, plain-text port.
+- The host reads both files again every 60 seconds. New connections get the new certificate with no
+  restart. An open connection keeps the old one. When the host cannot use the new files, it keeps the old
+  certificate and logs an error that names the file.
+- At start, a certificate that the host cannot use stops the start. A bad certificate never gives a
+  plain-text listener.
+- **A misspelt name gives plain text.** The host does not read `[grpc-tls]`, or
+  `AGENT_HOST_GRPC_TLS_CERT_PATH` with one underscore before `CERT`. It starts with a plain-text listener,
+  and it logs the warning `unknown configuration key` with the name. So check the start line below.
+- The start line `paigasus-agent-host gRPC listener started` has the field `grpc_tls` with `true` or `false`.
+- The three metrics are in `docs/ops/RUNBOOK-agent-host.md`, section 2.14.
+
+Every client of the port must change at the same time as the host: gateway-console and agents-console, and
+each client of your own. The clients use an `https://` address. When a private CA signed the certificate,
+the consoles also need `PAIGASUS_AGENTS_GRPC_CA_PATH`. The HTTP listener has no TLS, and this section does
+not change it. The health probes and the metrics use HTTP.
+
+**The egress sidecar.** The sidecar connects only to `https` upstreams. So it cannot reach a plain-text
+gRPC listener. With `[grpc_tls]`, an agent can reach the listener through the sidecar when its egress
+rules allow the address and the sidecar trusts the certificate. The sidecar marks each such request with
+the header `paigasus-agent-egress`. The host answers a marked request only on a fixed list of read RPCs and
+refuses it on every other RPC, with TLS and without it. Do not put the address of the agent host into the egress rules.
 
 ### Event screen
 

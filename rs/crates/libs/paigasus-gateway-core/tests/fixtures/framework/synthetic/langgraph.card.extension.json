@@ -1,0 +1,29 @@
+{
+  "rule": "langgraph.card.extension",
+  "provenance": "synthetic",
+  "source": [
+    "langgraph-api 0.20.7 source (PyPI wheel), api/a2a.py, HISTORY_SCOPE_EXTENSION_URI. A2A was not in the spike."
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "note": "A2A 0.3 card shape.",
+  "signals": {
+    "answers": {
+      "agent_card": {
+        "status": 200,
+        "body": {
+          "protocolVersion": "0.3.0",
+          "name": "a",
+          "url": "https://agent.example/a2a/1",
+          "capabilities": {
+            "extensions": [
+              {
+                "uri": "https://langchain.com/a2a/extensions/history-scope/v1"
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

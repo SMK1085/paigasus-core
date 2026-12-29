@@ -32,6 +32,7 @@ use paigasus_agent_host::adapters::egress::{ControlClient, SidecarRunRegistrar, 
 use paigasus_agent_host::adapters::grpc::approval_service::mount_approval_service;
 use paigasus_agent_host::adapters::grpc::credential_service::mount_credential_service;
 use paigasus_agent_host::adapters::grpc::operator_service::mount_operator_service;
+use paigasus_agent_host::adapters::grpc::tls::AgentGrpcTls;
 use paigasus_agent_host::adapters::grpc::{AgentGrpcSlot, AgentRouteGrpcSlot, ApprovalGrpcSlot, CredentialGrpcSlot, DeliveryGrpcSlot, ExternalAgentGrpcSlot, OperatorGrpcSlot};
 use paigasus_agent_host::adapters::helikon::capabilities::HelikonCapabilities;
 use paigasus_agent_host::adapters::helikon::context_metrics::prime_context_metrics;
@@ -114,6 +115,7 @@ use paigasus_proto::paigasus::agents::v1::delivery_settings_service_server::Deli
 use paigasus_proto::paigasus::agents::v1::external_agent_service_server::ExternalAgentServiceServer;
 use sea_orm::{ConnectOptions, Database, DatabaseConnection};
 use tokio::task::JoinSet;
+use tokio_util::either::Either;
 
 /// How long the drain waits for the server tasks after the shutdown broadcast. With the outbox
 /// dispatcher on, the drain waits at least for its sends in flight ([`drain_timeout`]).
@@ -225,6 +227,9 @@ async fn run(config: Config) -> anyhow::Result<()> {
     for warning in config.startup_warnings() {
         tracing::warn!("{warning}");
     }
+    for key in Config::unknown_keys(&Config::figment()) {
+        tracing::warn!(key, "unknown configuration key: the host does not read it");
+    }
 
     // SMA-852: the agents live in the database. The pool starts whenever the worker is on, and it
     // takes the inboxes of the agents that exist, also those that are created later.
@@ -249,6 +254,10 @@ async fn run(config: Config) -> anyhow::Result<()> {
         prime_approval_metrics();
         prime_trace_metrics(&config.telemetry.traces.exporter_names());
     }
+
+    // SMA-1064: before the database, so a wrong certificate stops the boot at once, and after the
+    // recorder, because the boot of the certificate sets a gauge and makes the counters.
+    let grpc_tls = config.grpc_tls.clone().map(AgentGrpcTls::boot).transpose()?;
 
     // SMA-925 spec §5.7: the probe of the Bash tool sandbox. It runs whenever `[sandbox]` is set,
     // after the recorder exists and before the worker pool starts. The lock lives as long as `run`.
@@ -316,11 +325,15 @@ async fn run(config: Config) -> anyhow::Result<()> {
         let credential_service = mount_credential_service(config.egress.as_ref(), &credential_slot);
         let approval_service = mount_approval_service(served.approvals, &approval_slot);
         let operator_service = mount_operator_service(served, &operator_slot);
+        let connections = match grpc_tls {
+            Some(tls) => Either::Left(tls.incoming(listener, &rx, &mut servers)),
+            None => Either::Right(tokio_stream::wrappers::TcpListenerStream::new(listener)),
+        };
         let external_service = ExternalAgentServiceServer::new(external_slot.clone());
         let route_service = AgentRouteServiceServer::new(route_slot.clone());
         servers.spawn(async move {
-            tracing::info!(%grpc_addr, "paigasus-agent-host gRPC listener started");
-            tonic::transport::Server::builder()
+            tracing::info!(%grpc_addr, grpc_tls = matches!(connections, Either::Left(_)), "paigasus-agent-host gRPC listener started");
+            let router = tonic::transport::Server::builder()
                 .layer(paigasus_observability::CorrelationLayer)
                 .add_service(service)
                 .add_service(delivery_service)
@@ -328,12 +341,15 @@ async fn run(config: Config) -> anyhow::Result<()> {
                 .add_service(route_service)
                 .add_optional_service(credential_service)
                 .add_optional_service(approval_service)
-                .add_optional_service(operator_service)
-                .serve_with_incoming_shutdown(tokio_stream::wrappers::TcpListenerStream::new(listener), async move {
-                    let _ = rx.changed().await;
-                })
-                .await
-                .map_err(anyhow::Error::from)
+                .add_optional_service(operator_service);
+            let stop = async move {
+                let _ = rx.changed().await;
+            };
+            match connections {
+                Either::Left(tls) => router.serve_with_incoming_shutdown(tls, stop).await,
+                Either::Right(plain) => router.serve_with_incoming_shutdown(plain, stop).await,
+            }
+            .map_err(anyhow::Error::from)
         });
     }
     if let (Some((listener, metrics_addr)), Some(handle)) = (metrics_listener, metrics_handle.clone()) {
@@ -1215,6 +1231,19 @@ fn describe_agent_host_metrics() {
     describe_gauge!(
         names::AGENT_HOST_SANDBOX_AVAILABLE,
         "1 when the Bash tool sandbox passed the boot probe, 0 when it failed. Exported only with [sandbox]."
+    );
+    // SMA-1064. `AgentGrpcTls::boot` makes these series, so only a host with `[grpc_tls]` has them.
+    describe_gauge!(
+        names::AGENT_HOST_GRPC_TLS_CERTIFICATE_EXPIRY_TIMESTAMP_SECONDS,
+        "The notAfter of the leaf certificate that new gRPC connections get, in Unix seconds. Per-replica."
+    );
+    describe_counter!(
+        names::AGENT_HOST_GRPC_TLS_RELOAD_FAILURES_TOTAL,
+        "Reload attempts of the gRPC certificate that kept the old certificate. A flat zero is the healthy state."
+    );
+    describe_counter!(
+        names::AGENT_HOST_GRPC_TLS_HANDSHAKE_FAILURES_TOTAL,
+        "TLS handshakes on the gRPC listener that did not complete, labeled by reason (failed/timeout/evicted)."
     );
     describe_gauge!(names::AGENT_HOST_HTTP_INFLIGHT_REQUESTS, "Requests currently being handled on the agent host HTTP router.");
     describe_counter!(names::AGENT_HOST_INBOX_EVENTS_INSERTED_TOTAL, "Events stored as new inbox rows, labeled by channel.");

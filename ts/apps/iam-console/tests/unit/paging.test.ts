@@ -7,6 +7,7 @@ import {
   PAGE_SIZE,
   PARKED_BOUND_PATTERN,
   canonicalParkedBound,
+  childCountValue,
   listHref,
   nextOffset,
   offsetPagerHrefs,
@@ -116,6 +117,17 @@ describe('offsetPagerHrefs', () => {
       previousHref: '/iam/orgs/x?offset=50&moffset=50',
       nextHref: '/iam/orgs/x?offset=50&moffset=150',
     });
+  });
+});
+
+describe('childCountValue', () => {
+  it.each<[number, string]>([
+    [0, '0'],
+    [1, '1'],
+    [2, '2'],
+    [50, '50+'],
+  ])('gives %i as %s', (count, value) => {
+    expect(childCountValue(count)).toBe(value);
   });
 });
 

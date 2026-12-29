@@ -15,7 +15,7 @@ list equal to the IAM env entries in backend-deployment.yaml. So IAM_GRPC_TLS, w
 does not set, is not in the list: paigasus.validateIamBackend refuses it with its own check.
 */}}
 {{- define "paigasus.iamReservedEnv" -}}
-IAM_HTTP_ADDR IAM_GRPC_ADDR IAM_MIGRATION__LOCK_WAIT_SECS IAM_DATABASE_URL IAM_AUTHN__ISSUERS IAM_API_KEYS__PEPPER IAM_AUTHN__EXTRA_CA_BUNDLE_PATH IAM_AUTHZ__BOOTSTRAP_ADMINS IAM_AUTHN__DPOP__ENABLED IAM_AUTHN__DPOP__FORWARDED_BASE_URLS IAM_TOOL_POLICIES__HISTORY_CONDITIONS IAM_GRPC_TLS__CERT_PATH IAM_GRPC_TLS__KEY_PATH
+IAM_HTTP_ADDR IAM_GRPC_ADDR IAM_MIGRATION__LOCK_WAIT_SECS IAM_DATABASE_URL IAM_AUTHN__ISSUERS IAM_API_KEYS__PEPPER IAM_AUTHN__EXTRA_CA_BUNDLE_PATH IAM_AUTHZ__BOOTSTRAP_ADMINS IAM_AUTHN__DPOP__ENABLED IAM_AUTHN__DPOP__FORWARDED_BASE_URLS IAM_TOOL_POLICIES__HISTORY_CONDITIONS IAM_AUTHZ__AGENT_GRANTS_ENABLED IAM_GRPC_TLS__CERT_PATH IAM_GRPC_TLS__KEY_PATH
 {{- end -}}
 
 {{/*
@@ -43,7 +43,8 @@ paigasus.validateIamBackend: the refusals for the two values, for oidc.idTokenMa
 oidc.accessTokenRequiredClaims (SMA-703, SMA-731: paigasus.validateClaimNameList and
 paigasus.validateClaimListOverlap below), and for zones.iam.backend.dpop (SMA-700,
 paigasus.validateIamDpop below), and for zones.iam.backend.toolPolicies (SMA-753,
-paigasus.validateIamToolPolicies below). paigasus.validate calls it.
+paigasus.validateIamToolPolicies below), and for zones.iam.backend.agentGrants (SMA-1073,
+paigasus.validateIamAgentGrants below). paigasus.validate calls it.
 
 bootstrapAdmins mirrors IamConfig::validate (config.rs, the bootstrap_admins loop): an https
 issuer and a subject that is not empty. It adds one rule that IAM does not have: the issuer must
@@ -118,6 +119,7 @@ Issuer::parse trims.
 {{- include "paigasus.validateIamAssumeEmailVerified" . -}}
 {{- include "paigasus.validateIamDpop" . -}}
 {{- include "paigasus.validateIamToolPolicies" . -}}
+{{- include "paigasus.validateIamAgentGrants" . -}}
 {{- end -}}
 
 {{/*
@@ -404,5 +406,39 @@ A value that is not a map, and a historyConditions that is not a bool. A nil val
 {{- end -}}
 {{- if not (kindIs "bool" $hc) -}}
 {{- fail "zones.iam.backend.toolPolicies.historyConditions must be true or false" -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+paigasus.iamAgentGrants: "true" when zones.iam.backend.agentGrants.enabled is true, else ""
+(SMA-1073). The key can be absent or nil under `helm upgrade --reuse-values` from a release made
+before it; then the setting is off. paigasus.validateIamAgentGrants has already refused a value that
+is not a map or a bool.
+*/}}
+{{- define "paigasus.iamAgentGrants" -}}
+{{- $ag := dig "agentGrants" dict .Values.zones.iam.backend -}}
+{{- if and (kindIs "map" $ag) (eq (toString (dig "enabled" false $ag)) "true") -}}
+true
+{{- end -}}
+{{- end -}}
+
+{{/*
+paigasus.validateIamAgentGrants: the refusals for zones.iam.backend.agentGrants (SMA-1073). A value
+that is not a map, and an enabled that is not a bool. A nil value counts as absent.
+*/}}
+{{- define "paigasus.validateIamAgentGrants" -}}
+{{- $ag := dig "agentGrants" dict .Values.zones.iam.backend -}}
+{{- if kindIs "invalid" $ag -}}
+{{- $ag = dict -}}
+{{- end -}}
+{{- if not (kindIs "map" $ag) -}}
+{{- fail "zones.iam.backend.agentGrants must be a map with the key enabled" -}}
+{{- end -}}
+{{- $on := dig "enabled" false $ag -}}
+{{- if kindIs "invalid" $on -}}
+{{- $on = false -}}
+{{- end -}}
+{{- if not (kindIs "bool" $on) -}}
+{{- fail "zones.iam.backend.agentGrants.enabled must be true or false" -}}
 {{- end -}}
 {{- end -}}

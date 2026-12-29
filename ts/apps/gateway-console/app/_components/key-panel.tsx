@@ -21,7 +21,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type ReactElement } from 'react';
-import { PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS, useHydrated } from '@paigasus/ui';
+import { PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS, SectionCard, useHydrated } from '@paigasus/ui';
 import { MODELS_COPY } from '../(console)/models/copy';
 import { KEY_TEST_COPY, keyTestErrorMessage, type KeyTestState } from '../(console)/models/key-test';
 import { requestKeyTest } from '../(console)/models/key-test-request';
@@ -232,13 +232,15 @@ export function KeyPanel({
     </div>
   );
 
+  const add =
+    hydrated && open === null ? (
+      <button ref={addButtonRef} type="button" disabled={busy} className={PRIMARY_BUTTON_CLASS} onClick={() => show(null, null)}>
+        {MODELS_COPY.addKey}
+      </button>
+    ) : null;
+
   return (
-    <div className="flex flex-col gap-3">
-      {hydrated && open === null ? (
-        <button ref={addButtonRef} type="button" disabled={busy} className={`${PRIMARY_BUTTON_CLASS} self-start`} onClick={() => show(null, null)}>
-          {MODELS_COPY.addKey}
-        </button>
-      ) : null}
+    <SectionCard title={MODELS_COPY.keysTitle} data-testid="model-keys" actions={add}>
       {open === null ? null : (
         <div ref={formRef}>
           <KeyForm
@@ -264,6 +266,6 @@ export function KeyPanel({
         <ResultMessage result={result} />
       </div>
       <KeysSection rows={rows} showUsedBy={showUsedBy} {...(hydrated && { controls })} />
-    </div>
+    </SectionCard>
   );
 }

@@ -1,0 +1,18 @@
+{
+  "rule": "strands.agui.error.pending-interrupts",
+  "provenance": "captured",
+  "source": [
+    "docs/spikes/sma-1065/fixtures/strands-s1/check3-no-resume-new-message-0c9de43ee5c39e53/frames.ndjson"
+  ],
+  "framework_version": "strands-agents 1.71.0, ag_ui_strands 1.2.0",
+  "capture_date": "2026-12-28",
+  "signals": {
+    "events": [
+      {
+        "type": "RUN_ERROR",
+        "message": "Thread has pending interrupts. Include resume[] to address them.",
+        "code": "PENDING_INTERRUPTS"
+      }
+    ]
+  }
+}

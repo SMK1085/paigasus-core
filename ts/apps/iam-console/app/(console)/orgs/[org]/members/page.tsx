@@ -5,10 +5,11 @@
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { PageError } from '../../../../_components/page-error';
-import { iamClients } from '../../../../../lib/console';
+import { iamClients, mayI } from '../../../../../lib/console';
 import { MembersPage } from '../../_members/members-page';
 import { NodeHeader } from '../../node-header';
-import { loadOrganization } from '../load';
+import { NodeTabs } from '../../node-tabs';
+import { loadOrganization, loadOrganizationAccess } from '../load';
 
 type Props = {
   params: Promise<{ org: string }>;
@@ -17,11 +18,12 @@ type Props = {
 
 export default async function OrganizationMembersPage({ params, searchParams }: Props): Promise<ReactElement> {
   const [{ org }, query] = await Promise.all([params, searchParams]);
-  const clients = await iamClients();
+  const [clients, may] = await Promise.all([iamClients(), mayI()]);
   const loaded = await loadOrganization({ tenancy: clients.tenancy }, { org });
   if (loaded.kind === 'not-found') notFound();
   if (loaded.kind === 'error') return <PageError error={loaded.error} />;
   const node = loaded.node;
+  const access = await loadOrganizationAccess({ mayI: may }, node);
   const path = `/iam/orgs/${node.orgId}/members`;
   return (
     <MembersPage
@@ -29,6 +31,7 @@ export default async function OrganizationMembersPage({ params, searchParams }: 
       searchParams={query}
       breadcrumbs={[{ label: 'Organizations', href: '/iam/orgs' }, { label: node.name, href: `/iam/orgs/${node.orgId}` }, { label: 'Members' }]}
       header={<NodeHeader name={node.name} slug={node.slug} lifecycle={node.lifecycle} />}
+      tabs={<NodeTabs level="organization" base={`/iam/orgs/${node.orgId}`} access={access} current="members" />}
     />
   );
 }

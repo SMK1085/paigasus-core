@@ -691,6 +691,14 @@ actions and the tools in the spec's section 4.1 can read the key; V18 removes th
 install, not that trust. The splitter knows no heredoc, no `$(( ))` and no brace group, so a
 heredoc body is read as command lines.
 
+V18 permits one job-level `env:`: `MOON_BUILTIN_REGISTRY_NAMESPACE` and
+`PROTO_BUILTIN_REGISTRY_NAMESPACE`, each only with the exact value `titon`. `moon setup` needs them,
+because moon 2.6.10 has the old registry address `ghcr.io/moonrepo` built in, and that address
+refuses anonymous access since 2026-12-29. The names select the plugins that moon and proto load,
+so another value reds. V18 still refuses them in a step `env:` and in a workflow-level `env:`. V19
+and V20 permit no job-level `env:`. Remove the two names from `UNGATED_JOB_ENV_VALUES` and from
+`release.yml` when the newest moon 2.x release uses the new address.
+
 The other residuals, by name (controller ruling T7-R3). (a) Git subcommands and options that
 run code are allowed, because `git` is an allowed word: `git -c alias.x='!…'`,
 `git -c core.hooksPath=…`, `git config core.sshCommand …` and `git submodule update`. (b) An

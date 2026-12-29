@@ -2,13 +2,13 @@
 //
 // A fake agent host: ApprovalService (SMA-795), AgentService reads and setup calls (SMA-799, SMA-1001),
 // OperatorService reads (SMA-799) and ExternalAgentService (SMA-1041). HTTP/2 cleartext with connectNodeAdapter, like the
-// gRPC half of fake-iam.ts. A test scripts an answer per method; a handler throws a ConnectError
+// gRPC half of fake-iam.ts, or HTTP/2 over TLS with `tls` (SMA-1064). A test scripts an answer per method; a handler throws a ConnectError
 // (see `agentsError`) for an error answer. A method with no handler answers `approval-not-found`
 // (`forbidden` for the AgentService and ExternalAgentService calls).
 //
 // It imports NO `server-only` module, for the reason fake-iam.ts gives. The service descriptor
 // comes from @paigasus/proto.
-import { createServer, type ServerHttp2Session } from 'node:http2';
+import { createSecureServer, createServer, type ServerHttp2Session } from 'node:http2';
 import type { MessageInitShape } from '@bufbuild/protobuf';
 import { Code, ConnectError, type HandlerContext } from '@connectrpc/connect';
 import { connectNodeAdapter } from '@connectrpc/connect-node';
@@ -80,6 +80,7 @@ import {
   type ArchiveExternalAgentRequest,
   type ArchiveExternalAgentResponseSchema,
 } from '@paigasus/proto/agents';
+import type { TlsMaterial } from './tls';
 
 const AGENTS_ERROR_DOMAIN = 'agents.paigasus.io';
 
@@ -194,7 +195,7 @@ export function agentsError(code: Code, reason: string, message = 'the fake agen
   return new ConnectError(message, code, undefined, [{ desc: ErrorInfoSchema, value: { reason, domain: AGENTS_ERROR_DOMAIN, metadata: { retryable: 'false', ...metadata } } }]);
 }
 
-export async function startFakeAgents(opts: { handlers?: FakeAgentsHandlers } = {}): Promise<FakeAgents> {
+export async function startFakeAgents(opts: { handlers?: FakeAgentsHandlers; tls?: Pick<TlsMaterial, 'cert' | 'key'> } = {}): Promise<FakeAgents> {
   let handlers: FakeAgentsHandlers = opts.handlers ?? {};
   const calls: FakeAgentsCall[] = [];
   const registryCalls: FakeAgentsRegistryCall[] = [];
@@ -206,171 +207,172 @@ export async function startFakeAgents(opts: { handlers?: FakeAgentsHandlers } = 
   // caller cannot probe for ids (`deny_unknown`). The fake gives the same answer.
   const registryForbidden = (): ConnectError => agentsError(Code.PermissionDenied, 'forbidden');
 
-  const server = createServer(
-    connectNodeAdapter({
-      routes(router) {
-        // Only the RPCs below have a handler. Any other AgentService RPC answers Unimplemented.
-        router.service(AgentService, {
-          listAgents(req: ListAgentsRequest, ctx: HandlerContext) {
-            registryCalls.push({ method: 'ListAgents', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.listAgents === undefined) throw registryForbidden();
-            return handlers.listAgents(req);
-          },
-          getAgent(req: GetAgentRequest, ctx: HandlerContext) {
-            registryCalls.push({ method: 'GetAgent', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.getAgent === undefined) throw registryForbidden();
-            return handlers.getAgent(req);
-          },
-          listInboxes(req: ListInboxesRequest, ctx: HandlerContext) {
-            registryCalls.push({ method: 'ListInboxes', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.listInboxes === undefined) throw registryForbidden();
-            return handlers.listInboxes(req);
-          },
-          getAgentOptions(req: GetAgentOptionsRequest, ctx: HandlerContext) {
-            registryCalls.push({ method: 'GetAgentOptions', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.getAgentOptions === undefined) throw registryForbidden();
-            return handlers.getAgentOptions(req);
-          },
-          createAgent(req: CreateAgentRequest, ctx: HandlerContext) {
-            registryCalls.push({ method: 'CreateAgent', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.createAgent === undefined) throw registryForbidden();
-            return handlers.createAgent(req);
-          },
-          createInbox(req: CreateInboxRequest, ctx: HandlerContext) {
-            registryCalls.push({ method: 'CreateInbox', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.createInbox === undefined) throw registryForbidden();
-            return handlers.createInbox(req);
-          },
-        });
-        router.service(OperatorService, {
-          listOperatedInboxes(req: ListOperatedInboxesRequest, ctx: HandlerContext) {
-            operatorCalls.push({ method: 'ListOperatedInboxes', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.listOperatedInboxes === undefined) throw registryForbidden();
-            return handlers.listOperatedInboxes(req);
-          },
-          getOperatedInbox(req: GetOperatedInboxRequest, ctx: HandlerContext) {
-            operatorCalls.push({ method: 'GetOperatedInbox', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.getOperatedInbox === undefined) throw registryForbidden();
-            return handlers.getOperatedInbox(req);
-          },
-          listInboxEvents(req: ListInboxEventsRequest, ctx: HandlerContext) {
-            operatorCalls.push({ method: 'ListInboxEvents', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.listInboxEvents === undefined) throw registryForbidden();
-            return handlers.listInboxEvents(req);
-          },
-          getInboxEvent(req: GetInboxEventRequest, ctx: HandlerContext) {
-            operatorCalls.push({ method: 'GetInboxEvent', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.getInboxEvent === undefined) throw registryForbidden();
-            return handlers.getInboxEvent(req);
-          },
-          listRuns(req: ListRunsRequest, ctx: HandlerContext) {
-            operatorCalls.push({ method: 'ListRuns', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.listRuns === undefined) throw registryForbidden();
-            return handlers.listRuns(req);
-          },
-          replayInboxEvent(req: ReplayInboxEventRequest, ctx: HandlerContext) {
-            operatorCalls.push({ method: 'ReplayInboxEvent', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.replayInboxEvent === undefined) throw registryForbidden();
-            return handlers.replayInboxEvent(req);
-          },
-          listMemoryFiles(req: ListMemoryFilesRequest, ctx: HandlerContext) {
-            operatorCalls.push({ method: 'ListMemoryFiles', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.listMemoryFiles === undefined) throw registryForbidden();
-            return handlers.listMemoryFiles(req);
-          },
-          getMemoryFile(req: GetMemoryFileRequest, ctx: HandlerContext) {
-            operatorCalls.push({ method: 'GetMemoryFile', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.getMemoryFile === undefined) throw registryForbidden();
-            return handlers.getMemoryFile(req);
-          },
-          putMemoryFile(req: PutMemoryFileRequest, ctx: HandlerContext) {
-            operatorCalls.push({ method: 'PutMemoryFile', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.putMemoryFile === undefined) throw registryForbidden();
-            return handlers.putMemoryFile(req);
-          },
-          deleteMemoryFile(req: DeleteMemoryFileRequest, ctx: HandlerContext) {
-            operatorCalls.push({ method: 'DeleteMemoryFile', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.deleteMemoryFile === undefined) throw registryForbidden();
-            return handlers.deleteMemoryFile(req);
-          },
-          listTimers(req: ListTimersRequest, ctx: HandlerContext) {
-            operatorCalls.push({ method: 'ListTimers', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.listTimers === undefined) throw registryForbidden();
-            return handlers.listTimers(req);
-          },
-          pauseTimer(req: PauseTimerRequest, ctx: HandlerContext) {
-            operatorCalls.push({ method: 'PauseTimer', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.pauseTimer === undefined) throw registryForbidden();
-            return handlers.pauseTimer(req);
-          },
-          resumeTimer(req: ResumeTimerRequest, ctx: HandlerContext) {
-            operatorCalls.push({ method: 'ResumeTimer', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.resumeTimer === undefined) throw registryForbidden();
-            return handlers.resumeTimer(req);
-          },
-          cancelTimer(req: CancelTimerRequest, ctx: HandlerContext) {
-            operatorCalls.push({ method: 'CancelTimer', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.cancelTimer === undefined) throw registryForbidden();
-            return handlers.cancelTimer(req);
-          },
-        });
-        router.service(ExternalAgentService, {
-          registerExternalAgent(req: RegisterExternalAgentRequest, ctx: HandlerContext) {
-            externalCalls.push({ method: 'RegisterExternalAgent', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.registerExternalAgent === undefined) throw registryForbidden();
-            return handlers.registerExternalAgent(req);
-          },
-          getExternalAgent(req: GetExternalAgentRequest, ctx: HandlerContext) {
-            externalCalls.push({ method: 'GetExternalAgent', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.getExternalAgent === undefined) throw registryForbidden();
-            return handlers.getExternalAgent(req);
-          },
-          listExternalAgents(req: ListExternalAgentsRequest, ctx: HandlerContext) {
-            externalCalls.push({ method: 'ListExternalAgents', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.listExternalAgents === undefined) throw registryForbidden();
-            return handlers.listExternalAgents(req);
-          },
-          updateExternalAgent(req: UpdateExternalAgentRequest, ctx: HandlerContext) {
-            externalCalls.push({ method: 'UpdateExternalAgent', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.updateExternalAgent === undefined) throw registryForbidden();
-            return handlers.updateExternalAgent(req);
-          },
-          setExternalAgentEnabled(req: SetExternalAgentEnabledRequest, ctx: HandlerContext) {
-            externalCalls.push({ method: 'SetExternalAgentEnabled', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.setExternalAgentEnabled === undefined) throw registryForbidden();
-            return handlers.setExternalAgentEnabled(req);
-          },
-          archiveExternalAgent(req: ArchiveExternalAgentRequest, ctx: HandlerContext) {
-            externalCalls.push({ method: 'ArchiveExternalAgent', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.archiveExternalAgent === undefined) throw registryForbidden();
-            return handlers.archiveExternalAgent(req);
-          },
-        });
-        router.service(ApprovalService, {
-          listPendingApprovals(req: ListPendingApprovalsRequest, ctx: HandlerContext) {
-            operatorCalls.push({ method: 'ListPendingApprovals', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.listPendingApprovals === undefined) throw registryForbidden();
-            return handlers.listPendingApprovals(req);
-          },
-          decidePendingApproval(req: DecidePendingApprovalRequest, ctx: HandlerContext) {
-            operatorCalls.push({ method: 'DecidePendingApproval', authorization: ctx.requestHeader.get('authorization'), request: req });
-            if (handlers.decidePendingApproval === undefined) throw registryForbidden();
-            return handlers.decidePendingApproval(req);
-          },
-          getApproval(req: GetApprovalRequest, ctx: HandlerContext) {
-            calls.push({ method: 'GetApproval', authorization: ctx.requestHeader.get('authorization'), token: req.token, decision: null });
-            if (handlers.getApproval === undefined) throw notFound();
-            return handlers.getApproval(req);
-          },
-          decideApproval(req: DecideApprovalRequest, ctx: HandlerContext) {
-            calls.push({ method: 'DecideApproval', authorization: ctx.requestHeader.get('authorization'), token: req.token, decision: req.decision });
-            if (handlers.decideApproval === undefined) throw notFound();
-            return handlers.decideApproval(req);
-          },
-        });
-      },
-    }),
-  );
+  const { tls } = opts;
+  const handler = connectNodeAdapter({
+    routes(router) {
+      // Only the RPCs below have a handler. Any other AgentService RPC answers Unimplemented.
+      router.service(AgentService, {
+        listAgents(req: ListAgentsRequest, ctx: HandlerContext) {
+          registryCalls.push({ method: 'ListAgents', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.listAgents === undefined) throw registryForbidden();
+          return handlers.listAgents(req);
+        },
+        getAgent(req: GetAgentRequest, ctx: HandlerContext) {
+          registryCalls.push({ method: 'GetAgent', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.getAgent === undefined) throw registryForbidden();
+          return handlers.getAgent(req);
+        },
+        listInboxes(req: ListInboxesRequest, ctx: HandlerContext) {
+          registryCalls.push({ method: 'ListInboxes', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.listInboxes === undefined) throw registryForbidden();
+          return handlers.listInboxes(req);
+        },
+        getAgentOptions(req: GetAgentOptionsRequest, ctx: HandlerContext) {
+          registryCalls.push({ method: 'GetAgentOptions', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.getAgentOptions === undefined) throw registryForbidden();
+          return handlers.getAgentOptions(req);
+        },
+        createAgent(req: CreateAgentRequest, ctx: HandlerContext) {
+          registryCalls.push({ method: 'CreateAgent', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.createAgent === undefined) throw registryForbidden();
+          return handlers.createAgent(req);
+        },
+        createInbox(req: CreateInboxRequest, ctx: HandlerContext) {
+          registryCalls.push({ method: 'CreateInbox', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.createInbox === undefined) throw registryForbidden();
+          return handlers.createInbox(req);
+        },
+      });
+      router.service(OperatorService, {
+        listOperatedInboxes(req: ListOperatedInboxesRequest, ctx: HandlerContext) {
+          operatorCalls.push({ method: 'ListOperatedInboxes', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.listOperatedInboxes === undefined) throw registryForbidden();
+          return handlers.listOperatedInboxes(req);
+        },
+        getOperatedInbox(req: GetOperatedInboxRequest, ctx: HandlerContext) {
+          operatorCalls.push({ method: 'GetOperatedInbox', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.getOperatedInbox === undefined) throw registryForbidden();
+          return handlers.getOperatedInbox(req);
+        },
+        listInboxEvents(req: ListInboxEventsRequest, ctx: HandlerContext) {
+          operatorCalls.push({ method: 'ListInboxEvents', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.listInboxEvents === undefined) throw registryForbidden();
+          return handlers.listInboxEvents(req);
+        },
+        getInboxEvent(req: GetInboxEventRequest, ctx: HandlerContext) {
+          operatorCalls.push({ method: 'GetInboxEvent', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.getInboxEvent === undefined) throw registryForbidden();
+          return handlers.getInboxEvent(req);
+        },
+        listRuns(req: ListRunsRequest, ctx: HandlerContext) {
+          operatorCalls.push({ method: 'ListRuns', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.listRuns === undefined) throw registryForbidden();
+          return handlers.listRuns(req);
+        },
+        replayInboxEvent(req: ReplayInboxEventRequest, ctx: HandlerContext) {
+          operatorCalls.push({ method: 'ReplayInboxEvent', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.replayInboxEvent === undefined) throw registryForbidden();
+          return handlers.replayInboxEvent(req);
+        },
+        listMemoryFiles(req: ListMemoryFilesRequest, ctx: HandlerContext) {
+          operatorCalls.push({ method: 'ListMemoryFiles', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.listMemoryFiles === undefined) throw registryForbidden();
+          return handlers.listMemoryFiles(req);
+        },
+        getMemoryFile(req: GetMemoryFileRequest, ctx: HandlerContext) {
+          operatorCalls.push({ method: 'GetMemoryFile', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.getMemoryFile === undefined) throw registryForbidden();
+          return handlers.getMemoryFile(req);
+        },
+        putMemoryFile(req: PutMemoryFileRequest, ctx: HandlerContext) {
+          operatorCalls.push({ method: 'PutMemoryFile', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.putMemoryFile === undefined) throw registryForbidden();
+          return handlers.putMemoryFile(req);
+        },
+        deleteMemoryFile(req: DeleteMemoryFileRequest, ctx: HandlerContext) {
+          operatorCalls.push({ method: 'DeleteMemoryFile', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.deleteMemoryFile === undefined) throw registryForbidden();
+          return handlers.deleteMemoryFile(req);
+        },
+        listTimers(req: ListTimersRequest, ctx: HandlerContext) {
+          operatorCalls.push({ method: 'ListTimers', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.listTimers === undefined) throw registryForbidden();
+          return handlers.listTimers(req);
+        },
+        pauseTimer(req: PauseTimerRequest, ctx: HandlerContext) {
+          operatorCalls.push({ method: 'PauseTimer', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.pauseTimer === undefined) throw registryForbidden();
+          return handlers.pauseTimer(req);
+        },
+        resumeTimer(req: ResumeTimerRequest, ctx: HandlerContext) {
+          operatorCalls.push({ method: 'ResumeTimer', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.resumeTimer === undefined) throw registryForbidden();
+          return handlers.resumeTimer(req);
+        },
+        cancelTimer(req: CancelTimerRequest, ctx: HandlerContext) {
+          operatorCalls.push({ method: 'CancelTimer', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.cancelTimer === undefined) throw registryForbidden();
+          return handlers.cancelTimer(req);
+        },
+      });
+      router.service(ExternalAgentService, {
+        registerExternalAgent(req: RegisterExternalAgentRequest, ctx: HandlerContext) {
+          externalCalls.push({ method: 'RegisterExternalAgent', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.registerExternalAgent === undefined) throw registryForbidden();
+          return handlers.registerExternalAgent(req);
+        },
+        getExternalAgent(req: GetExternalAgentRequest, ctx: HandlerContext) {
+          externalCalls.push({ method: 'GetExternalAgent', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.getExternalAgent === undefined) throw registryForbidden();
+          return handlers.getExternalAgent(req);
+        },
+        listExternalAgents(req: ListExternalAgentsRequest, ctx: HandlerContext) {
+          externalCalls.push({ method: 'ListExternalAgents', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.listExternalAgents === undefined) throw registryForbidden();
+          return handlers.listExternalAgents(req);
+        },
+        updateExternalAgent(req: UpdateExternalAgentRequest, ctx: HandlerContext) {
+          externalCalls.push({ method: 'UpdateExternalAgent', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.updateExternalAgent === undefined) throw registryForbidden();
+          return handlers.updateExternalAgent(req);
+        },
+        setExternalAgentEnabled(req: SetExternalAgentEnabledRequest, ctx: HandlerContext) {
+          externalCalls.push({ method: 'SetExternalAgentEnabled', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.setExternalAgentEnabled === undefined) throw registryForbidden();
+          return handlers.setExternalAgentEnabled(req);
+        },
+        archiveExternalAgent(req: ArchiveExternalAgentRequest, ctx: HandlerContext) {
+          externalCalls.push({ method: 'ArchiveExternalAgent', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.archiveExternalAgent === undefined) throw registryForbidden();
+          return handlers.archiveExternalAgent(req);
+        },
+      });
+      router.service(ApprovalService, {
+        listPendingApprovals(req: ListPendingApprovalsRequest, ctx: HandlerContext) {
+          operatorCalls.push({ method: 'ListPendingApprovals', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.listPendingApprovals === undefined) throw registryForbidden();
+          return handlers.listPendingApprovals(req);
+        },
+        decidePendingApproval(req: DecidePendingApprovalRequest, ctx: HandlerContext) {
+          operatorCalls.push({ method: 'DecidePendingApproval', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.decidePendingApproval === undefined) throw registryForbidden();
+          return handlers.decidePendingApproval(req);
+        },
+        getApproval(req: GetApprovalRequest, ctx: HandlerContext) {
+          calls.push({ method: 'GetApproval', authorization: ctx.requestHeader.get('authorization'), token: req.token, decision: null });
+          if (handlers.getApproval === undefined) throw notFound();
+          return handlers.getApproval(req);
+        },
+        decideApproval(req: DecideApprovalRequest, ctx: HandlerContext) {
+          calls.push({ method: 'DecideApproval', authorization: ctx.requestHeader.get('authorization'), token: req.token, decision: req.decision });
+          if (handlers.decideApproval === undefined) throw notFound();
+          return handlers.decideApproval(req);
+        },
+      });
+    },
+  });
+  // The real listener takes TLS 1.3 only, so the fake does too.
+  const server = tls === undefined ? createServer(handler) : createSecureServer({ cert: tls.cert, key: tls.key, minVersion: 'TLSv1.3' }, handler);
   const sessions = new Set<ServerHttp2Session>();
   server.on('session', (session) => {
     sessions.add(session);
@@ -384,7 +386,7 @@ export async function startFakeAgents(opts: { handlers?: FakeAgentsHandlers } = 
         reject(new Error('fake agents: could not read the listening port'));
         return;
       }
-      resolve(`http://127.0.0.1:${String(address.port)}`);
+      resolve(`${tls === undefined ? 'http' : 'https'}://127.0.0.1:${String(address.port)}`);
     });
   });
 

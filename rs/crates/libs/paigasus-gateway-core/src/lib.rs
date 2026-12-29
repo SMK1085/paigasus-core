@@ -4,12 +4,14 @@
 //! A synchronous state machine with no I/O and no async runtime (spec D1). The gateway feeds it
 //! upstream bytes, decisions and instants, and performs the [`Action`]s it returns.
 
+pub mod agui;
 mod anthropic;
 mod body;
 #[cfg(test)]
 mod debug_guard;
 mod decider;
 pub mod decision_log;
+pub mod framework;
 mod interceptor;
 mod json;
 mod limits;

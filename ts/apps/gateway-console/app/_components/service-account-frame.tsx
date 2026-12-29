@@ -136,7 +136,8 @@ export type SectionRunner = {
    * copy, revoke the old key) still works (rule 6). It never carries the token itself.
    */
   readonly tokenVisible: boolean;
-  runCreate(action: CreateAction, form: FormData): void;
+  /** `onCreated` runs when IAM made the account (`created` or `partial`), also when a newer action replaced the result. */
+  runCreate(action: CreateAction, form: FormData, onCreated?: () => void): void;
   run(control: SuccessControl, action: FormAction, form: FormData): void;
   runIssue(action: IssueKeyAction, form: FormData): void;
 };
@@ -181,11 +182,12 @@ export function ServiceAccountFrame({ path, saOffset, children }: ServiceAccount
   const runner: SectionRunner = {
     busy: working || issuing,
     tokenVisible,
-    runCreate(action, form) {
+    runCreate(action, form, onCreated) {
       const mine = next();
       startWork(async () => {
         try {
           const state = await action(null, form);
+          if (state !== null && state.kind !== 'failed') onCreated?.();
           if (state !== null && generationRef.current === mine) setResult({ control: 'create', state });
         } catch {
           if (generationRef.current === mine) setResult({ control: 'unreached', error: unreachedError() });

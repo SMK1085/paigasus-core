@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// buildNavEntries (spec § 10.2): every zone-map and service-state combination for the gateway's
-// two entries — Overview (always present, self zone) and IAM (present only when the zone map
-// names an `iam` zone). Every entry's state went through navStateOf().
+// buildNavEntries (SMA-1095): Home and the five entries of the selected organization, with the
+// state of the service that each page needs. buildConsoleEntries: the console switcher's entries,
+// IAM present only when the zone map names an `iam` zone. Every state went through navStateOf().
 import { describe, expect, it, vi } from 'vitest';
 import type { ServiceState } from '@paigasus/discovery/types';
 
@@ -24,29 +24,68 @@ const absent = (service: string): ServiceState => ({ state: 'absent', service })
 const byLabel = (entries: ReturnType<typeof buildNavEntries>) => Object.fromEntries(entries.map((entry) => [entry.label, entry]));
 
 describe('buildNavEntries', () => {
+  const GATEWAY_UP = available('gateway');
+  const iamWith = (capabilities: string[]) => available('iam', capabilities);
+  const statesOf = (entries: ReturnType<typeof buildNavEntries>) => Object.fromEntries(entries.map((entry) => [entry.label, entry.state.state]));
+
   it('is /gateway', () => {
     expect(GATEWAY_BASE_PATH).toBe('/gateway');
   });
 
-  it.each([
-    ['available', available('gateway')],
-    ['degraded', degraded('gateway')],
-    ['absent', absent('gateway')],
-  ])("always lists Overview, tracking the gateway's own %s state", (_label, gateway) => {
-    const entries = buildNavEntries({ gateway });
-    const overview = byLabel(entries)['Overview'];
-    expect(overview).toBeDefined();
-    expect(overview?.state).toEqual(navStateOf(gateway));
+  it('lists Home and the five organization entries in order', () => {
+    const entries = buildNavEntries({ iam: iamWith(['iam.models']), gateway: GATEWAY_UP });
+    expect(entries.map((e) => [e.label, e.group, e.href, e.orgSuffix])).toEqual([
+      ['Home', undefined, '/gateway/overview', undefined],
+      ['Overview', 'Organization', '/gateway/orgs', ''],
+      ['Models', 'Organization', '/gateway/orgs', '/models'],
+      ['API keys', 'Organization', '/gateway/orgs', '/keys'],
+      ['Playground', 'Organization', '/gateway/orgs', '/playground'],
+      ['Decision trace', 'Organization', '/gateway/orgs', '/decision-trace'],
+    ]);
   });
 
-  it("Overview's href is /gateway/overview, and the nav holds no other console (SMA-783)", () => {
-    const entries = buildNavEntries({ gateway: available('gateway') });
-    expect(entries.map((e) => [e.label, e.zone, e.href])).toEqual([['Overview', 'gateway', '/gateway/overview']]);
+  it('gives each entry the zone "gateway", and the nav holds no other console (SMA-783)', () => {
+    const entries = buildNavEntries({ iam: iamWith(['iam.models']), gateway: GATEWAY_UP });
+    expect(entries.map((e) => e.zone)).toEqual(Array<string>(6).fill('gateway'));
+  });
+
+  it('hides only "Models" for an IAM without iam.models', () => {
+    expect(statesOf(buildNavEntries({ iam: iamWith([]), gateway: GATEWAY_UP }))).toEqual({
+      Home: 'available',
+      Overview: 'available',
+      Models: 'absent',
+      'API keys': 'available',
+      Playground: 'available',
+      'Decision trace': 'available',
+    });
+  });
+
+  it('shows the IAM entries as degraded for a degraded IAM', () => {
+    expect(statesOf(buildNavEntries({ iam: degraded('iam'), gateway: GATEWAY_UP }))).toEqual({
+      Home: 'available',
+      Overview: 'degraded',
+      Models: 'degraded',
+      'API keys': 'degraded',
+      Playground: 'available',
+      'Decision trace': 'available',
+    });
+  });
+
+  it('shows the gateway entries as degraded for a degraded gateway', () => {
+    expect(statesOf(buildNavEntries({ iam: iamWith(['iam.models']), gateway: degraded('gateway') }))).toEqual({
+      Home: 'degraded',
+      Overview: 'available',
+      Models: 'available',
+      'API keys': 'available',
+      Playground: 'degraded',
+      'Decision trace': 'degraded',
+    });
   });
 
   it('takes EVERY entry’s state from navStateOf()', () => {
     navStateOf.mockClear();
-    const entries = buildNavEntries({ gateway: available('gateway') });
+    const entries = buildNavEntries({ iam: iamWith(['iam.models']), gateway: GATEWAY_UP });
+    expect(entries).toHaveLength(6);
     expect(navStateOf).toHaveBeenCalledTimes(entries.length);
     expect(navStateOf.mock.results.map((r) => r.value as unknown)).toEqual(entries.map((e) => e.state));
   });

@@ -5,7 +5,7 @@
 //
 //   browser --https--> TLS terminator --http--> standalone server.js --h2c--> fake IAM (gRPC)
 //                                                    |  \--http--> fake IAM (GET /v1/service-info)
-//                                                    |  \--h2c---> fake agent host (gRPC)
+//                                                    |  \--h2/TLS-> fake agent host (gRPC, SMA-1064)
 //                                                    |  \--http--> fake agent host (GET /v1/service-info)
 //                                                    |  \--http--> fake gateway (POST /agents/{label}/ag-ui)
 //                                                    \--https--> fake IdP (NODE_EXTRA_CA_CERTS)
@@ -15,6 +15,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { test as base } from '@playwright/test';
 import {
@@ -42,6 +43,8 @@ const READY_TIMEOUT_MS = isCI ? 120_000 : 60_000;
 const PROBE_TIMEOUT_MS = 2_000;
 const STOP_TIMEOUT_MS = 5_000;
 const MAX_START_ATTEMPTS = 3;
+/** Not the default root of testTls(), so the agent host has another certificate than the other fakes. */
+const AGENTS_TLS_ROOT = path.join(os.tmpdir(), 'paigasus-agents-console-agent-host-tls');
 
 export type Harness = {
   readonly origin: string;
@@ -156,7 +159,10 @@ async function startStack(): Promise<{ harness: Harness; close: () => Promise<vo
     const iam = await startFakeIam({ handlers: iamHandlers() });
     started.unshift(() => iam.close());
     iam.setServiceInfo(IAM_DESCRIPTOR);
-    const agents = await startFakeAgents({ handlers: agentsHandlers() });
+    // TLS with a certificate of its OWN: NODE_EXTRA_CA_CERTS below does not trust it, so every page of
+    // every spec proves PAIGASUS_AGENTS_GRPC_CA_PATH (SMA-1064). The integration tier covers h2c.
+    const agentsTls = testTls({ root: AGENTS_TLS_ROOT });
+    const agents = await startFakeAgents({ handlers: agentsHandlers(), tls: agentsTls });
     started.unshift(() => agents.close());
     // The fake gateway is a plain service-info server, so it also plays the HTTP side of the agent host.
     const agentsHttp = await startFakeGateway({ descriptor: AGENTS_DESCRIPTOR });
@@ -191,6 +197,7 @@ async function startStack(): Promise<{ harness: Harness; close: () => Promise<vo
           PAIGASUS_SERVICES: JSON.stringify({ iam: iam.httpUrl, agents: agentsHttp.url, gateway: gateway.url }),
           PAIGASUS_IAM_GRPC_URL: iam.grpcUrl,
           PAIGASUS_AGENTS_GRPC_URL: agents.grpcUrl,
+          PAIGASUS_AGENTS_GRPC_CA_PATH: agentsTls.certPath,
           // Each render probes again, so no test reads a descriptor of an earlier test.
           PAIGASUS_DISCOVERY_NEGATIVE_MS: '1',
           PAIGASUS_DISCOVERY_FRESH_MS: '2',

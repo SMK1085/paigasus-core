@@ -28,20 +28,25 @@ test('R5: no response body, header, RSC payload or action result contains a fake
   await page.goto(harness.url(`/gateway/orgs/${ORG_ID}`));
   await waitForHydration(page);
 
-  // One Server Action (SMA-636 § 7.4): create a service account through the form.
-  const create = page.getByTestId('service-accounts').getByRole('form', { name: 'Create service account' });
+  // One Server Action (SMA-636 § 7.4): create a service account through the form, on the API keys
+  // page (SMA-1095). The organization page above stays in the scan.
+  await page.goto(harness.url(`/gateway/orgs/${ORG_ID}/keys`));
+  await waitForHydration(page);
+  // The create form is in a dialog (SMA-1095), and the dialog is in a portal.
+  await page.getByTestId('service-accounts').getByRole('button', { name: 'Create service account' }).click();
+  const create = page.getByRole('dialog').getByRole('form', { name: 'Create service account' });
   await create.getByLabel('Name').fill('leak-check');
   await create.getByRole('button', { name: 'Create' }).click();
   await expect(page.getByTestId('sa-result').getByRole('status')).toContainText('Service account created.');
 
   // SMA-917: a page with an open Tools panel is in the scan too.
-  await page.goto(harness.url(`/gateway/orgs/${ORG_ID}?sa=${SEEDED_SA_ID}&tools=${SEEDED_KEY_ID}`));
+  await page.goto(harness.url(`/gateway/orgs/${ORG_ID}/keys?sa=${SEEDED_SA_ID}&tools=${SEEDED_KEY_ID}`));
   await waitForHydration(page);
   await expect(page.getByTestId('tool-grant-panel')).toBeVisible();
 
   // A client-side navigation, so the RSC payload path is exercised, not only full documents.
   const rsc = page.waitForResponse((response) => (response.headers()['content-type'] ?? '').startsWith('text/x-component') && response.request().method() === 'GET');
-  await page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Overview', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Home', exact: true }).click();
   await rsc;
   await page.waitForURL((url) => url.pathname === '/gateway/overview');
 

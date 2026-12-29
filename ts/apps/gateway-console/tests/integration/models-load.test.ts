@@ -23,6 +23,13 @@ const { notFoundMock } = vi.hoisted(() => ({
   }),
 }));
 vi.mock('next/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/navigation')>()), notFound: notFoundMock, usePathname: () => '/orgs' }));
+// The single-zone map of this tier. One case adds an IAM zone. `beforeEach` sets it.
+const zones = vi.hoisted((): { current: Record<string, string> } => ({ current: {} }));
+// A second zone in PAIGASUS_ZONES needs a Redis session store, so only the public config is replaced.
+vi.mock('../../lib/config', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lib/config')>()),
+  getPublicConfig: () => ({ zones: zones.current }),
+}));
 vi.mock('next/link', () => ({
   default: ({ href, children, 'aria-current': current }: { href: string; children?: ReactNode; 'aria-current'?: 'page' }) => createElement('a', { href, 'aria-current': current }, children),
 }));
@@ -44,6 +51,7 @@ afterAll(async () => {
 beforeEach(async () => {
   await installSession();
   notFoundMock.mockClear();
+  zones.current = { gateway: '/gateway' };
 });
 
 afterEach(() => {
@@ -542,7 +550,7 @@ function pageWorld(lifecycle = ACTIVE, overrides: FakeIamHandlers = {}): FakeIam
 }
 
 function render(element: ReactElement): string {
-  return renderToStaticMarkup(createElement(ZoneProvider, { zone: 'gateway', zones: { gateway: '/gateway' }, children: element }));
+  return renderToStaticMarkup(createElement(ZoneProvider, { zone: 'gateway', zones: zones.current, children: element }));
 }
 
 const PAGES = {
@@ -560,7 +568,15 @@ const PATHS = {
 describe('the Models pages', () => {
   const iamWithModels = () => env.iam.setServiceInfo({ service: 'iam', version: '0.0.0-fake', capabilities: ['iam.authz.cedar', 'iam.models'] });
 
-  it.each(['organization', 'team', 'project'] as const)('shows the %s page with the Models tab current', async (level) => {
+  const expectModelLists = (html: string, level: keyof typeof PATHS): void => {
+    expect(html).toContain('data-testid="models-page"');
+    expect(html).toContain('data-testid="model-keys"');
+    expect(html).toContain('data-testid="models-available"');
+    expect(html.includes('data-testid="models-granted"')).toBe(level !== 'organization');
+    expect(html).not.toContain('IAM refuses changes to its models.');
+  };
+
+  it.each(['team', 'project'] as const)('shows the %s page with the Models tab current', async (level) => {
     iamWithModels();
     env.iam.setHandlers(pageWorld());
 
@@ -568,17 +584,61 @@ describe('the Models pages', () => {
 
     expect(html).toContain(`<a href="${PATHS[level]}/models" aria-current="page">Models</a>`);
     expect(html).toContain(`<a href="${PATHS[level]}">Overview</a>`);
-    expect(html).toContain('data-testid="models-page"');
-    expect(html).toContain('data-testid="model-keys"');
-    expect(html).toContain('data-testid="models-available"');
-    expect(html.includes('data-testid="models-granted"')).toBe(level !== 'organization');
-    expect(html).not.toContain('IAM refuses changes to its models.');
+    expect(html.match(/<h1/g)).toHaveLength(1);
+    expectModelLists(html, level);
+  });
+
+  it('shows the organization page with the title "Models" and no tabs (SMA-1095)', async () => {
+    iamWithModels();
+    env.iam.setHandlers(pageWorld());
+
+    const html = render(await PAGES.organization());
+
+    expect(html.match(/<h1/g)).toHaveLength(1);
+    expect(html).toMatch(/<h1[^>]*>Models<\/h1>/);
+    expect(html).not.toContain('aria-label="Sections"');
+    expectModelLists(html, 'organization');
+  });
+
+  it('keeps the status badge and "Manage in IAM" in the header of the organization page', async () => {
+    zones.current = { gateway: '/gateway', iam: '/iam' };
+    iamWithModels();
+    env.iam.setHandlers(pageWorld());
+
+    const html = render(await PAGES.organization());
+
+    const badge = /<div data-slot="page-header-badge"[^>]*>([\s\S]*?)<\/div>/.exec(html)?.[1] ?? '';
+    expect(badge).toMatch(/<span data-testid="node-status"[^>]*>Active<\/span>/);
+    const actions = /<div data-slot="page-header-actions"[^>]*>([\s\S]*?)<\/div>/.exec(html)?.[1] ?? '';
+    expect(actions).toContain(`href="/iam/orgs/${IDS.orgA}"`);
+    expect(actions).toContain('data-testid="manage-in-iam"');
+  });
+
+  it('shows the organization slug below the title of the organization page', async () => {
+    iamWithModels();
+    env.iam.setHandlers(pageWorld());
+
+    const html = render(await PAGES.organization());
+
+    const meta = /<div data-slot="page-header-meta"[^>]*>([\s\S]*?)<\/div>/.exec(html)?.[1] ?? '';
+    expect(meta).toBe('<p>acme</p>');
+  });
+
+  it('shows the "Team: X" line in the header of the project page', async () => {
+    iamWithModels();
+    env.iam.setHandlers(pageWorld());
+
+    const html = render(await PAGES.project());
+
+    const meta = /<div data-slot="page-header-meta"[^>]*>([\s\S]*?)<\/div>/.exec(html)?.[1] ?? '';
+    expect(meta).toMatch(/<p data-testid="project-team"[^>]*>Team: Search team<\/p>/);
   });
 
   it('shows the breadcrumbs of a project with its organization and team', async () => {
     iamWithModels();
     env.iam.setHandlers(pageWorld());
     const html = render(await PAGES.project());
+    expect(html).toContain('<a href="/overview">Home</a>');
     expect(html).toContain(`<a href="/orgs/${IDS.orgA}">Acme</a>`);
     expect(html).toContain(`<a href="/orgs/${IDS.orgA}/teams/${IDS.teamA1}">Search team</a>`);
   });

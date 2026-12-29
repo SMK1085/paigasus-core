@@ -80,6 +80,9 @@ render_one "iam-dpop" --set zones.gateway.enabled=false \
 # SMA-753. A byte pin of the history-conditions projection: the env entry and its comment.
 render_one "iam-history-conditions" --set zones.gateway.enabled=false \
   --set zones.iam.backend.toolPolicies.historyConditions=true
+# SMA-1073. A byte pin of the agent-grants projection: the env entry and its comment.
+render_one "iam-agent-grants" --set zones.gateway.enabled=false \
+  --set zones.iam.backend.agentGrants.enabled=true
 # SMA-911. A byte pin of the agent host. A values FILE, not --set only: a values file gives
 # float64 numbers and --set gives int64 (spec 5.6). configToml is the file that the crate test
 # the_chart_golden_config_boots parses.
@@ -101,6 +104,16 @@ render_one "iam-grpc-tls" -f "$HERE/agent-host/values.yaml" --set zones.gateway.
   --set zones.iam.backend.grpcTls.caBundle.existingSecret=iam-grpc-tls \
   --set zones.iam.backend.grpcTls.caBundle.version=ca-1 \
   --set-file "agentHost.configToml=$HERE/agent-host/agent-host-iam-tls.toml"
+# SMA-1064. A byte pin of agent-host gRPC TLS with every zone on: PAIGASUS_AGENTS_GRPC_URL has
+# https://, gateway-console and agents-console get the CA, and iam-console gets none. The tag is a later one
+# than the default, which R12 refuses with TLS on.
+render_one "agent-host-grpc-tls" -f "$HERE/agent-host/values.yaml" --set zones.gateway.enabled=true \
+  --set zones.agents.enabled=true --set agentHost.grpcPort=9096 \
+  --set-string agentHost.image.tag=0.11.0 \
+  --set agentHost.grpcTls.existingSecret=agent-host-grpc-tls \
+  --set agentHost.grpcTls.caBundle.existingSecret=agent-host-grpc-tls \
+  --set agentHost.grpcTls.caBundle.version=ca-1 \
+  --set-file "agentHost.configToml=$HERE/agent-host/agent-host-grpc.toml"
 
 if [ "$ec" -eq 0 ]; then echo "== chart render OK =="; fi
 exit "$ec"

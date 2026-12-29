@@ -19,7 +19,7 @@ export default async function PublicHome(): Promise<ReactElement> {
     <PublicShell brand={{ label: 'AI Gateway', href: '/gateway' }}>
       <section className="p-8" data-testid="public-home">
         <h1 className="mb-2 text-2xl font-semibold">Paigasus AI Gateway</h1>
-        <p className="text-muted-foreground text-sm">Sign in to view the gateway's status and usage.</p>
+        <p className="text-muted-foreground text-sm">Sign in to view the gateway's status.</p>
       </section>
     </PublicShell>
   );

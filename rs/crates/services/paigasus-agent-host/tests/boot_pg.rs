@@ -542,6 +542,137 @@ async fn a_denied_inbox_principal_ends_the_run_in_the_real_binary() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// SMA-1064: the binary with `[grpc_tls]` answers a client that has the CA, refuses a plain-text
+/// client, and ends on SIGTERM with exit code 0.
+#[tokio::test]
+async fn a_boot_with_grpc_tls_serves_agent_service_over_tls() {
+    use paigasus_proto::paigasus::agents::v1::ListAgentsRequest;
+    use paigasus_proto::paigasus::agents::v1::agent_service_client::AgentServiceClient;
+    use support::fake_iam::{FakeIam, serve_grpc};
+    use tonic::transport::{Certificate, ClientTlsConfig, Endpoint};
+
+    let Some((_node, url)) = support::empty_postgres().await else {
+        eprintln!("skipping boot test: Docker unavailable");
+        return;
+    };
+    const TOKEN: &str = "boot-grpc-tls-token";
+    let (iam, _server) = serve_grpc(FakeIam::new(TOKEN, uuid::Uuid::from_u128(4))).await;
+    let pair = support::tls_files::Pair::new();
+    let dir = tempfile::tempdir().expect("a directory for the certificate");
+    support::tls_files::write(dir.path(), &pair);
+    let grpc_port = support::free_port();
+    let (mut child, port) = support::spawn_service_with(
+        &url,
+        &[
+            ("AGENT_HOST_IAM__GRPC_ADDR", format!("http://{iam}")),
+            ("AGENT_HOST_IAM__TLS__MODE", "loopback_insecure".to_owned()),
+            ("AGENT_HOST_GRPC_ADDR", format!("127.0.0.1:{grpc_port}")),
+            ("AGENT_HOST_GRPC_TLS__CERT_PATH", dir.path().join("tls.crt").display().to_string()),
+            ("AGENT_HOST_GRPC_TLS__KEY_PATH", dir.path().join("tls.key").display().to_string()),
+            ("AGENT_HOST_WORKER__ENABLED", "false".to_owned()),
+        ],
+    );
+    support::wait_for_status(&mut child, port, "/readyz", 200, READY_BUDGET).await;
+
+    let request = || {
+        let mut request = tonic::Request::new(ListAgentsRequest {
+            org_prn: format!("prn:pgs:iam:::organization/{}", uuid::Uuid::from_u128(5)),
+            ..Default::default()
+        });
+        request.metadata_mut().insert("authorization", format!("Bearer {TOKEN}").parse().unwrap());
+        request
+    };
+    let plain = Endpoint::from_shared(format!("http://127.0.0.1:{grpc_port}")).expect("an endpoint").connect_lazy();
+    let refused = AgentServiceClient::new(plain).list_agents(request()).await.expect_err("a plain-text client must be refused");
+    // Only a transport failure has a source. The code depends on what the client reads first.
+    assert!(std::error::Error::source(&refused).is_some(), "the service answered: {refused:?}");
+
+    let channel = Endpoint::from_shared(format!("https://localhost:{grpc_port}"))
+        .expect("an endpoint")
+        .tls_config(ClientTlsConfig::new().ca_certificate(Certificate::from_pem(&pair.cert)))
+        .expect("a TLS client")
+        .connect()
+        .await
+        .unwrap_or_else(|e| panic!("connect with TLS: {e:?}; log:\n{}", child.tail()));
+    let answer = AgentServiceClient::new(channel)
+        .list_agents(request())
+        .await
+        .unwrap_or_else(|e| panic!("ListAgents must get a verdict, not {e:?}; log:\n{}", child.tail()));
+    assert!(answer.into_inner().agents.is_empty());
+
+    let (_, metrics) = support::http_status(port, "/metrics").await.expect("/metrics");
+    for name in ["agent_host_grpc_tls_certificate_expiry_timestamp_seconds", "agent_host_grpc_tls_reload_failures_total"] {
+        assert!(metrics.lines().any(|l| l.starts_with(name)), "/metrics has no {name}");
+    }
+
+    let killed = std::process::Command::new("kill").arg("-TERM").arg(child.child.id().to_string()).status().expect("run kill(1)");
+    assert!(killed.success());
+    let started = std::time::Instant::now();
+    let exit = loop {
+        if let Some(exit) = child.child.try_wait().expect("try_wait") {
+            break exit;
+        }
+        // Below `DRAIN_TIMEOUT` (10 s): a TLS task that ignores the shutdown is aborted then, and the
+        // process still exits 0.
+        assert!(started.elapsed() < Duration::from_secs(9), "the drain must end the TLS tasks; log:\n{}", child.tail());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(exit.success(), "exit {exit:?}; log:\n{}", child.tail());
+    assert!(!child.tail().contains("drain timed out"), "the drain must not time out; log:\n{}", child.tail());
+}
+
+/// SMA-1064: a certificate that cannot be read stops the boot before the database connection, so the
+/// test needs no Docker. The listener must never fall back to plain text.
+#[tokio::test]
+async fn a_boot_with_a_missing_certificate_file_fails() {
+    let dir = tempfile::tempdir().expect("an empty directory");
+    let (mut child, _port) = support::spawn_service_with(
+        "postgres://u:p@127.0.0.1:1/none",
+        &[
+            ("AGENT_HOST_IAM__GRPC_ADDR", "http://127.0.0.1:1".to_owned()),
+            ("AGENT_HOST_IAM__TLS__MODE", "loopback_insecure".to_owned()),
+            ("AGENT_HOST_GRPC_ADDR", format!("127.0.0.1:{}", support::free_port())),
+            ("AGENT_HOST_GRPC_TLS__CERT_PATH", dir.path().join("tls.crt").display().to_string()),
+            ("AGENT_HOST_GRPC_TLS__KEY_PATH", dir.path().join("tls.key").display().to_string()),
+            ("AGENT_HOST_WORKER__ENABLED", "false".to_owned()),
+        ],
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let exit = loop {
+        if let Some(exit) = child.child.try_wait().expect("try_wait") {
+            break exit;
+        }
+        assert!(std::time::Instant::now() < deadline, "the process did not end; log:\n{}", child.tail());
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
+    assert!(!exit.success());
+    // The reader threads of the child can lag behind its exit.
+    let log_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !child.tail().contains("tls.crt") && std::time::Instant::now() < log_deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(child.tail().contains("tls.crt"), "the error names the file; log:\n{}", child.tail());
+}
+
+/// SMA-1064: a misspelt TLS variable gives a plain-text listener. The log must name it, and must not
+/// hold its value. The database does not exist, so the test needs no Docker.
+#[tokio::test]
+async fn a_boot_with_a_misspelt_tls_variable_logs_its_name() {
+    let (mut child, _port) = support::spawn_service_with(
+        "postgres://u:p@127.0.0.1:1/none",
+        &[("AGENT_HOST_GRPC_TLS_CERT_PATH", "/the-value.crt".to_owned()), ("AGENT_HOST_WORKER__ENABLED", "false".to_owned())],
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !child.tail().contains("grpc_tls_cert_path") {
+        assert!(std::time::Instant::now() < deadline, "no warning; log:\n{}", child.tail());
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let log = child.tail();
+    assert!(log.contains("unknown configuration key"), "log:\n{log}");
+    assert!(!log.contains("the-value.crt"), "log:\n{log}");
+    let _ = child.child.kill();
+}
+
 /// SMA-852: the binary binds `grpc_addr`, serves `AgentService` after the boot, and drains the
 /// listener on SIGTERM within the drain timeout.
 #[tokio::test]

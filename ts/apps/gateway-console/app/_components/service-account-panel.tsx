@@ -8,7 +8,7 @@
 
 import { ZoneLink } from '@paigasus/app-shell';
 import { useId, type FormEvent, type ReactElement } from 'react';
-import { EmptyState, PRIMARY_BUTTON_CLASS, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
+import { EmptyState, PRIMARY_BUTTON_CLASS, SectionCard, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
 import { EXPIRY_CHOICES, EXPIRY_LABEL, KEY_STATUS_LABEL, type KeysView, type KeyToolsView, type ModelCallState, type SelectedView } from '../(console)/service-accounts/view';
 import { ConfirmButton } from './confirm-button';
 import { FormError } from './form-error';
@@ -142,9 +142,9 @@ function KeysList({ keys, saPrn, path, saOffset, sa, revoke, disabled, onRevoke 
   const showTools = keys.rows.some((row) => row.tools);
   return (
     <div data-testid="api-keys" className="flex flex-col gap-2">
-      <h4 className="text-sm font-medium">API keys</h4>
+      <h3 className="text-sm font-medium">API keys</h3>
       {keys.rows.length === 0 && keys.page.offset === 0 ? (
-        <EmptyState title="No API keys yet" />
+        <EmptyState headingLevel={3} title="No API keys yet" />
       ) : (
         <Table>
           <TableHeader>
@@ -257,15 +257,17 @@ export function ServiceAccountPanel(props: ServiceAccountPanelProps): ReactEleme
   }
   const { account, modelCalls, keys, controls } = selected;
   return (
-    <section aria-label={`Service account ${account.name}`} data-testid="sa-panel" className="flex flex-col gap-3 border-t pt-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <h3 className="text-base font-semibold">{account.name}</h3>
-        {account.active ? null : (
+    <SectionCard
+      title={`Service account ${account.name}`}
+      data-testid="sa-panel"
+      description={
+        account.active ? null : (
           <span data-testid="sa-panel-archived" className="border-input text-muted-foreground rounded-pgs border px-2 py-0.5 text-xs font-medium">
             Archived
           </span>
-        )}
-      </div>
+        )
+      }
+    >
       <p data-testid="model-calls" data-state={modelCalls} className="text-sm">
         {`Can call models: ${MODEL_CALLS_TEXT[modelCalls]}`}
       </p>
@@ -283,6 +285,6 @@ export function ServiceAccountPanel(props: ServiceAccountPanelProps): ReactEleme
       <KeysList keys={keys} saPrn={account.prn} path={props.path} saOffset={props.saOffset} sa={props.sa} revoke={controls.revoke} disabled={props.disabled} onRevoke={props.onRevoke} />
       <KeyToolsSection tools={selected.tools} actions={props.tools} />
       {controls.archive ? <ArchiveServiceAccountButton saPrn={account.prn} disabled={props.disabled} onConfirm={props.onArchive} /> : null}
-    </section>
+    </SectionCard>
   );
 }

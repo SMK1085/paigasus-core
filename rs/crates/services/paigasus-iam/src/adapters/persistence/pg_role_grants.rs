@@ -34,9 +34,16 @@ use super::entities::{organization, project, role_grant, team};
 use super::uow::{SeaOrmTransaction, recover_txn};
 use crate::adapters::authz::Generations;
 use async_trait::async_trait;
+use metrics::counter;
+use paigasus_iam_core::authz::engine::is_permit_template;
+use paigasus_iam_core::authz::model::PolicyKind;
 use paigasus_iam_core::authz::roles::is_admin_role_at;
-use paigasus_iam_core::{AuthzError, GrantScope, LastAdminGuard, PrincipalId, RepositoryError, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantStore, TenancyNodeRef, Transaction};
+use paigasus_iam_core::{
+    AgentGrantRemover, AgentId, AuthzError, GrantScope, LastAdminGuard, OrganizationId, PolicyDocument, PrincipalId, RepositoryError, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantStore,
+    TenancyNodeRef, Transaction,
+};
 use paigasus_kernel::Prn;
+use paigasus_observability::names;
 use sea_orm::{ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, DbErr, EntityTrait, FromQueryResult, QueryFilter, QuerySelect, Set, SqlErr, Statement, TransactionTrait};
 use uuid::Uuid;
 
@@ -78,13 +85,14 @@ fn map_err(e: DbErr) -> AuthzError {
 
 /// `grant_in`'s error mapping. The private [`map_err`] above collapses every `DbErr` into
 /// `Backend`, which is right for the reads and deletes around it but wrong for exactly one of
-/// `role_grant`'s five foreign keys: a violation of `fk_role_grant_role` specifically means the
+/// `role_grant`'s six foreign keys: a violation of `fk_role_grant_role` specifically means the
 /// `role` row this grant names does not exist, which is exactly what `RoleService::grant`
-/// reports as `UnknownRole` before it ever reaches the database. The other four —
-/// `fk_role_grant_principal`/`fk_role_grant_org`/`fk_role_grant_team`/`fk_role_grant_project` —
+/// reports as `UnknownRole` before it ever reaches the database. The other five —
+/// `fk_role_grant_principal`/`fk_role_grant_org`/`fk_role_grant_team`/`fk_role_grant_project`/
+/// `fk_role_grant_agent_org` —
 /// mean something else entirely (a missing principal or tenancy node) and must stay `Backend`;
 /// matching on `SqlErr::ForeignKeyConstraintViolation` alone, without checking WHICH constraint
-/// fired, would confidently mislabel all five as "the role is gone" even when the role is fine.
+/// fired, would confidently mislabel all six as "the role is gone" even when the role is fine.
 /// So this checks the constraint name embedded in the error text — mirroring `conflict_kind`'s
 /// (`persistence/mod.rs`) own name-based attribution for unique violations, not the raw
 /// message — before drawing the `UnknownRole` conclusion.
@@ -117,15 +125,17 @@ fn backend_err(msg: impl std::fmt::Display) -> AuthzError {
 }
 
 /// Splits a [`GrantScope`] into the row's `scope_kind` string and its (at most one non-null)
-/// `scope_org_id`/`scope_team_id`/`scope_project_id` columns — the inverse of
-/// [`model_to_grant`]'s scope reconstruction. `GrantScope::Root` maps to all three NULL
-/// (`ck_role_grant_scope`'s `root` arm).
-fn scope_columns(scope: &GrantScope) -> (&'static str, Option<Uuid>, Option<Uuid>, Option<Uuid>) {
+/// `scope_org_id`/`scope_team_id`/`scope_project_id`/`scope_agent_org_id` columns — the inverse of
+/// [`model_to_grant`]'s scope reconstruction. `GrantScope::Root` maps to all four NULL. An agent has
+/// no row in IAM. Its organization is in `scope_agent_org_id`, and must not be in `scope_org_id` (see
+/// m0027).
+fn scope_columns(scope: &GrantScope) -> (&'static str, Option<Uuid>, Option<Uuid>, Option<Uuid>, Option<Uuid>) {
     match scope {
-        GrantScope::Root => ("root", None, None, None),
-        GrantScope::Node(TenancyNodeRef::Organization(id)) => ("organization", Some(id.uuid()), None, None),
-        GrantScope::Node(TenancyNodeRef::Team(id)) => ("team", None, Some(id.uuid()), None),
-        GrantScope::Node(TenancyNodeRef::Project(id)) => ("project", None, None, Some(id.uuid())),
+        GrantScope::Root => ("root", None, None, None, None),
+        GrantScope::Node(TenancyNodeRef::Organization(id)) => ("organization", Some(id.uuid()), None, None, None),
+        GrantScope::Node(TenancyNodeRef::Team(id)) => ("team", None, Some(id.uuid()), None, None),
+        GrantScope::Node(TenancyNodeRef::Project(id)) => ("project", None, None, Some(id.uuid()), None),
+        GrantScope::Agent(id) => ("agent", None, None, None, Some(id.org_uuid())),
     }
 }
 
@@ -133,7 +143,7 @@ fn scope_columns(scope: &GrantScope) -> (&'static str, Option<Uuid>, Option<Uuid
 /// as-is from the caller (the store never recomputes `linked_policy_id`; the use-case layer
 /// sets it to `format!("grant:{}", g.id)`, mirroring `authz::engine::link_grant`).
 fn grant_to_model(g: &RoleGrant) -> role_grant::ActiveModel {
-    let (scope_kind, scope_org_id, scope_team_id, scope_project_id) = scope_columns(&g.scope);
+    let (scope_kind, scope_org_id, scope_team_id, scope_project_id, scope_agent_org_id) = scope_columns(&g.scope);
     role_grant::ActiveModel {
         id: Set(g.id),
         principal_id: Set(g.principal.uuid()),
@@ -143,6 +153,7 @@ fn grant_to_model(g: &RoleGrant) -> role_grant::ActiveModel {
         scope_org_id: Set(scope_org_id),
         scope_team_id: Set(scope_team_id),
         scope_project_id: Set(scope_project_id),
+        scope_agent_org_id: Set(scope_agent_org_id),
         linked_policy_id: Set(g.linked_policy_id.clone()),
         created_at: Set(g.created_at),
     }
@@ -150,20 +161,22 @@ fn grant_to_model(g: &RoleGrant) -> role_grant::ActiveModel {
 
 /// Reconstructs the domain `RoleGrant` from a stored row: `scope_kind = 'root'` rebuilds
 /// [`GrantScope::Root`] directly (there is no tenancy row for the synthetic Root sentinel);
-/// otherwise `scope_node_prn` — the node's own canonical PRN, already carrying its org
+/// `scope_kind = 'agent'` parses `scope_node_prn` as an [`AgentId`] (SMA-1073);
+/// for a tenancy node kind `scope_node_prn` — the node's own canonical PRN, already carrying its org
 /// context — round-trips through `Prn::parse` + `TenancyNodeRef::from_prn`, so the
 /// `scope_*_id` FK columns (query/index-only) are never needed for this reconstruction.
 /// `principal_id` is a bare uuid with no stored PRN of its own — a principal's PRN shape is
 /// fully deterministic (`iam`, no org, `principal`, the uuid), so it's synthesized directly
 /// rather than joining back to the `principal` table (mirrors
-/// `application/memberships.rs`'s/`authenticate_token.rs`'s precedent).
+/// `application/memberships.rs`'s/`authenticate_token.rs`'s precedent). A `scope_kind` that is not in
+/// [`KNOWN_SCOPE_KINDS`] is an error, also when its PRN is the PRN of a tenancy node.
 fn model_to_grant(m: role_grant::Model) -> Result<RoleGrant, AuthzError> {
-    let scope = if m.scope_kind == "root" {
-        GrantScope::Root
-    } else {
-        let prn = Prn::parse(&m.scope_node_prn).map_err(backend_err)?;
-        let node = TenancyNodeRef::from_prn(prn).map_err(backend_err)?;
-        GrantScope::Node(node)
+    let prn = || Prn::parse(&m.scope_node_prn).map_err(backend_err);
+    let scope = match m.scope_kind.as_str() {
+        "root" => GrantScope::Root,
+        "agent" => GrantScope::Agent(AgentId::from_prn(prn()?).map_err(backend_err)?),
+        "organization" | "team" | "project" => GrantScope::Node(TenancyNodeRef::from_prn(prn()?).map_err(backend_err)?),
+        other => return Err(backend_err(format!("role grant {}: unknown scope_kind {other:?}", m.id))),
     };
     let principal_prn = Prn::build("iam", "", None, "principal", m.principal_id).map_err(backend_err)?;
     Ok(RoleGrant {
@@ -174,6 +187,47 @@ fn model_to_grant(m: role_grant::Model) -> Result<RoleGrant, AuthzError> {
         linked_policy_id: m.linked_policy_id,
         created_at: m.created_at,
     })
+}
+
+/// The values of `scope_kind` that [`model_to_grant`] can read.
+const KNOWN_SCOPE_KINDS: [&str; 5] = ["root", "organization", "team", "project", "agent"];
+
+/// Decides if the policy load can go on without `unknown`, the grants with a `scope_kind` that this
+/// binary does not know (SMA-1073). A later version wrote them. An error here would stop the load for
+/// all tenants, and a revoke would then have no effect on this replica.
+///
+/// A missing grant must not widen a right. A grant changes the policy set in one way only: it links the
+/// template with the id `role_key` (`PolicyEngine::compile`). With no template the grant links nothing.
+/// A `permit` that is not there gives less. Any other template is an error, and the caller keeps its
+/// last snapshot. The catalog has only `permit` templates (`every_role_template_is_a_permit`), but an
+/// operator can have a policy at an id that a later role takes (`StarterPolicyOutcome::OperatorAuthored`).
+///
+/// `policies` must be the documents that the caller compiles. A second read of the templates could see
+/// a `permit` where the caller compiles the `forbid` from before.
+fn skip_unknown_kinds(unknown: &[role_grant::Model], policies: &[PolicyDocument]) -> Result<(), AuthzError> {
+    let mut role_keys: Vec<&str> = unknown.iter().map(|m| m.role_key.as_str()).collect();
+    role_keys.sort_unstable();
+    role_keys.dedup();
+    if let Some(t) = policies
+        .iter()
+        .find(|p| p.kind == PolicyKind::Template && role_keys.contains(&p.policy_id.as_str()) && !is_permit_template(&p.source))
+    {
+        return Err(backend_err(format!(
+            "a role grant with an unknown scope_kind links the policy template {:?}, which is not a permit; the grant cannot be skipped",
+            t.policy_id
+        )));
+    }
+    let mut scope_kinds: Vec<&str> = unknown.iter().map(|m| m.scope_kind.as_str()).collect();
+    scope_kinds.sort_unstable();
+    scope_kinds.dedup();
+    counter!(names::IAM_AUTHZ_ROLE_GRANTS_SKIPPED_TOTAL).increment(unknown.len() as u64);
+    tracing::warn!(
+        skipped = unknown.len(),
+        ?scope_kinds,
+        ?role_keys,
+        "pg_role_grants: skipped role grant(s) with a scope_kind that this version does not know; they give no right on this replica"
+    );
+    Ok(())
 }
 
 /// Maps a [`recover_txn`] failure (an opaque `&dyn Transaction` that isn't a
@@ -219,6 +273,9 @@ impl RoleGrantStore for PgRoleGrantStore {
 
     async fn grant_in(&self, tx: &dyn Transaction, g: &RoleGrant) -> Result<(), AuthzError> {
         let txn = recover_txn(tx).map_err(map_txn_err)?;
+        if let GrantScope::Agent(agent) = &g.scope {
+            lock_agent_grants(txn, agent.org_uuid(), g.principal.uuid()).await?;
+        }
         grant_to_model(g).insert(txn).await.map_err(|e| map_grant_err(e, &g.role_key))?;
         Ok(())
     }
@@ -234,6 +291,15 @@ impl RoleGrantStore for PgRoleGrantStore {
         models.into_iter().map(model_to_grant).collect()
     }
 
+    async fn list_for_compile(&self, policies: &[PolicyDocument]) -> Result<Vec<RoleGrant>, AuthzError> {
+        let models = role_grant::Entity::find().all(&self.db).await.map_err(map_err)?;
+        let (known, unknown): (Vec<_>, Vec<_>) = models.into_iter().partition(|m| KNOWN_SCOPE_KINDS.contains(&m.scope_kind.as_str()));
+        if !unknown.is_empty() {
+            skip_unknown_kinds(&unknown, policies)?;
+        }
+        known.into_iter().map(model_to_grant).collect()
+    }
+
     async fn list_by_principal(&self, p: &PrincipalId) -> Result<Vec<RoleGrant>, AuthzError> {
         let models = role_grant::Entity::find().filter(role_grant::Column::PrincipalId.eq(p.uuid())).all(&self.db).await.map_err(map_err)?;
         models.into_iter().map(model_to_grant).collect()
@@ -244,6 +310,39 @@ impl RoleGrantStore for PgRoleGrantStore {
             return Ok(None);
         };
         Ok(Some(model_to_grant(model)?))
+    }
+}
+
+/// Makes the agent grants of one principal in one organization run in series with the deletion of
+/// them, until the transaction ends (SMA-1073). Without it, the `DELETE` does not see a grant that is
+/// inserted but not committed, and that grant stays after the end of the membership. The `DELETE` is a
+/// new statement after the lock, so under READ COMMITTED it sees what the other transaction committed.
+///
+/// An advisory lock, not a lock on the row of the principal: only these two writers take it, so it
+/// blocks no other write that refers to the principal.
+async fn lock_agent_grants(txn: &impl ConnectionTrait, org: Uuid, principal: Uuid) -> Result<(), AuthzError> {
+    txn.execute_raw(Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "SELECT pg_advisory_xact_lock(hashtextextended('agent_grants:' || $1::text || ':' || $2::text, 0))",
+        [org.to_string().into(), principal.to_string().into()],
+    ))
+    .await
+    .map_err(map_err)?;
+    Ok(())
+}
+
+/// The deletion at the end of an organization membership (SMA-1073). `ix_role_grant_agent_org` serves
+/// it. `RETURNING` names exactly the rows that this statement deleted, so a concurrent revoke of one
+/// of them gives one event, not two.
+#[async_trait]
+impl AgentGrantRemover for PgRoleGrantStore {
+    async fn remove_agent_grants_in(&self, tx: &dyn Transaction, principal: &PrincipalId, org: &OrganizationId) -> Result<Vec<RoleGrant>, AuthzError> {
+        let txn = recover_txn(tx).map_err(map_txn_err)?;
+        lock_agent_grants(txn, org.uuid(), principal.uuid()).await?;
+        let sql = format!(r#"DELETE FROM "role_grant" g WHERE g.scope_agent_org_id = $1 AND g.principal_id = $2 RETURNING {GRANT_COLUMNS}"#);
+        let stmt = Statement::from_sql_and_values(DbBackend::Postgres, sql, [org.uuid().into(), principal.uuid().into()]);
+        let models = role_grant::Model::find_by_statement(stmt).all(txn).await.map_err(map_err)?;
+        models.into_iter().map(model_to_grant).collect()
     }
 }
 
@@ -289,13 +388,13 @@ impl LastAdminGuard for PgRoleGrantStore {
 
 /// The fixed head of `RoleGrantQuery::find`'s statement (SMA-676). The inner join on
 /// `principal` supplies the kind (every grant has a principal row, `fk_role_grant_principal`,
-/// so the join drops nothing unless a kind filter asks it to). The selected columns are exactly
-/// `role_grant`'s own, in `role_grant::Model`'s field order, so
+/// so the join drops nothing unless a kind filter asks it to).
+const FIND_FROM: &str = r#"FROM "role_grant" g JOIN "principal" pr ON pr.id = g.principal_id"#;
+
+/// Exactly `role_grant`'s own columns, in `role_grant::Model`'s field order, so
 /// `role_grant::Model::find_by_statement` maps the row directly.
-const FIND_SELECT: &str = r#"
-SELECT g.id, g.principal_id, g.role_key, g.scope_kind, g.scope_node_prn, g.scope_org_id,
-       g.scope_team_id, g.scope_project_id, g.linked_policy_id, g.created_at
-  FROM "role_grant" g JOIN "principal" pr ON pr.id = g.principal_id"#;
+const GRANT_COLUMNS: &str =
+    "g.id, g.principal_id, g.role_key, g.scope_kind, g.scope_node_prn, g.scope_org_id, g.scope_team_id, g.scope_project_id, g.scope_agent_org_id, g.linked_policy_id, g.created_at";
 
 /// The predicates and bound values of one `find` statement (SMA-699). Each set filter adds one
 /// plain `col = $n` predicate. There is no `($n IS NULL OR col = $n)` form: under a generic plan
@@ -328,13 +427,13 @@ impl FindSql {
         let limit_n = self.values.len();
         self.values.push(offset.into());
         let offset_n = self.values.len();
-        let sql = format!("{FIND_SELECT}\n WHERE {predicates}\n ORDER BY g.principal_id, g.id\n LIMIT ${limit_n} OFFSET ${offset_n}");
+        let sql = format!("SELECT {GRANT_COLUMNS}\n  {FIND_FROM}\n WHERE {predicates}\n ORDER BY g.principal_id, g.id\n LIMIT ${limit_n} OFFSET ${offset_n}");
         Statement::from_sql_and_values(DbBackend::Postgres, sql, self.values)
     }
 }
 
 /// `RoleGrantQuery::find`'s statement (SMA-676, SMA-699). One predicate per set filter, in a
-/// fixed order: principal, scope, role, kind. D5: a node scope matches its stored canonical PRN
+/// fixed order: principal, scope, organization of the agent, role, kind. D5: a node or an agent scope matches its stored canonical PRN
 /// exactly (`ix_role_grant_scope_node_prn_principal_id`, m0012, serves it); the Root sentinel
 /// matches `scope_kind = 'root'` and binds nothing (spec E3: no stored-PRN invariant for Root).
 ///
@@ -350,7 +449,10 @@ pub fn find_statement(f: &RoleGrantFilter, limit: u64, offset: u64) -> Statement
     match f.scope() {
         None => {}
         Some(GrantScope::Root) => q.literal("g.scope_kind = 'root'"),
-        Some(scope @ GrantScope::Node(_)) => q.bind("g.scope_node_prn", "text", scope.canonical_prn().into()),
+        Some(scope @ (GrantScope::Node(_) | GrantScope::Agent(_))) => q.bind("g.scope_node_prn", "text", scope.canonical_prn().into()),
+    }
+    if let Some(org) = f.agent_org() {
+        q.bind("g.scope_agent_org_id", "uuid", org.uuid().into());
     }
     if let Some(role_key) = f.role_key() {
         q.bind("g.role_key", "text", role_key.to_owned().into());
@@ -372,7 +474,7 @@ impl RoleGrantQuery for PgRoleGrantStore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use paigasus_iam_core::{OrganizationId, PrincipalKind};
+    use paigasus_iam_core::PrincipalKind;
     use sea_orm::Value;
 
     fn principal() -> PrincipalId {
@@ -411,7 +513,8 @@ mod tests {
     }
 
     /// Every filter shape `RoleGrantFilter::new` accepts: principal x scope {none, node, Root}
-    /// x role x kind, minus the 4 shapes with no principal and no scope (D3). 20 shapes.
+    /// x role x kind, minus the 4 shapes with no principal and no scope (D3): 20 shapes. Then
+    /// `RoleGrantFilter::at_agents_of`: principal x role x kind, 8 shapes.
     fn all_shapes() -> Vec<RoleGrantFilter> {
         let mut out = Vec::new();
         for principal in [None, Some(principal())] {
@@ -426,6 +529,15 @@ mod tests {
             }
         }
         assert_eq!(out.len(), 20);
+        let org = || OrganizationId::from_uuid(Uuid::from_u128(9));
+        for principal in [None, Some(principal())] {
+            for role in [None, Some("agent_user".to_string())] {
+                for kind in [None, Some(PrincipalKind::User)] {
+                    out.push(RoleGrantFilter::at_agents_of(org(), principal.clone(), role.clone(), kind));
+                }
+            }
+        }
+        assert_eq!(out.len(), 28);
         out
     }
 
@@ -496,6 +608,14 @@ mod tests {
     }
 
     #[test]
+    fn the_agents_of_an_organization_filter_on_their_own_column() {
+        let f = RoleGrantFilter::at_agents_of(OrganizationId::from_uuid(Uuid::from_u128(9)), None, None, None);
+        let stmt = find_statement(&f, 200, 0);
+        assert!(stmt.sql.contains("WHERE g.scope_agent_org_id = $1::uuid\n"), "{}", stmt.sql);
+        assert_eq!(values(&stmt), vec![Value::from(Uuid::from_u128(9)), Value::from(200u64), Value::from(0u64)]);
+    }
+
+    #[test]
     fn root_filters_on_scope_kind_and_binds_no_scope_value() {
         let f = RoleGrantFilter::new(None, Some(GrantScope::Root), None, None).unwrap();
         let stmt = find_statement(&f, 200, 0);
@@ -508,8 +628,8 @@ mod tests {
     fn the_select_list_and_the_join_do_not_change() {
         let f = RoleGrantFilter::new(Some(principal()), None, None, None).unwrap();
         let stmt = find_statement(&f, 1, 0);
-        assert!(stmt.sql.contains(
-            "SELECT g.id, g.principal_id, g.role_key, g.scope_kind, g.scope_node_prn, g.scope_org_id,\n       g.scope_team_id, g.scope_project_id, g.linked_policy_id, g.created_at\n  FROM \"role_grant\" g JOIN \"principal\" pr ON pr.id = g.principal_id"
+        assert!(stmt.sql.starts_with(
+            "SELECT g.id, g.principal_id, g.role_key, g.scope_kind, g.scope_node_prn, g.scope_org_id, g.scope_team_id, g.scope_project_id, g.scope_agent_org_id, g.linked_policy_id, g.created_at\n  FROM \"role_grant\" g JOIN \"principal\" pr ON pr.id = g.principal_id\n WHERE "
         ));
     }
 

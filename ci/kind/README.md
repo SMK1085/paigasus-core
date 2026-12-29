@@ -10,9 +10,9 @@ Spec: `docs/superpowers/specs/2026-09-23-sma-513-pr3-kind-chart-job-design.md`.
 
 | Command | Does |
 | -- | -- |
-| `bash ci/kind/run.sh up` | kind v0.31.0 with a Kubernetes 1.31.14 node; Traefik 3.7.13 (chart 41.6.0, SHA-256 checked); a throwaway CA and two leaves; a second CA and the leaf of the IAM gRPC port (SMA-972); the CoreDNS `hosts` block; Postgres with the databases `iam` and `agent_host`, Redis and Keycloak; the five chart Secrets; the discovery preflight |
+| `bash ci/kind/run.sh up` | kind v0.31.0 with a Kubernetes 1.31.14 node; Traefik 3.7.13 (chart 41.6.0, SHA-256 checked); a throwaway CA and two leaves; a second CA and the leaf of the IAM gRPC port (SMA-972); a third CA and the leaf of the agent-host gRPC port (SMA-1064); the CoreDNS `hosts` block; Postgres with the databases `iam` and `agent_host`, Redis and Keycloak; the seven chart Secrets; the discovery preflight |
 | `bash ci/kind/run.sh images` | `ci/images/run.sh build iam`, `build agent-host`, `build-console iam`, `build-console gateway` and `build-console agents`, then `kind load` the five images: `paigasus-iam:dev`, `paigasus-agent-host:dev`, `iam-console:dev`, `gateway-console:dev`, `agents-console:dev` |
-| `bash ci/kind/run.sh install a` | `helm install` with `values/a.yaml` (three zones, the agent host, the CA bundle of the IdP, TLS on the IAM gRPC port), then the IAM settle (SMA-701), the IAM TLS check (SMA-972), the agent host rollout and the NOTES check (SMA-691) |
+| `bash ci/kind/run.sh install a` | `helm install` with `values/a.yaml` (three zones, the agent host, the CA bundle of the IdP, TLS on the gRPC ports of IAM and of the agent host), then the IAM settle (SMA-701), the IAM TLS check (SMA-972), the agent host rollout and the NOTES check (SMA-691) |
 | `bash ci/kind/run.sh specs a` | Playwright project `phase-a` (tests R1, R1-control, R2, R3-control, the user search, the invite link, and the agents and gateway consoles over TLS) |
 | `bash ci/kind/run.sh stub up` | scale the gateway stub to 1 replica, wait for it, and GET `/v1/service-info` from inside the cluster (`manifests/stub-check.yaml`, `stub-check.mjs`). Any failure is rc 2 |
 | `bash ci/kind/run.sh specs journeys` | Playwright project `journeys` (SMA-514: J1 auth round trip, J2 cross-zone round trip, J3 agent marker). Before the run: the skip scan, the step-title check and the checkers' own unit tests. After `--list`: exactly 3 tests. After the run: the JSON report check (`journeys-report.mjs`) |
@@ -52,6 +52,14 @@ Phases A and B run with TLS on the IAM gRPC port. Phase C turns off only TLS, so
 - **The agent host** has no `[gateway]` section and no worker, so it has no model. Its log shows no IAM connect error in any case: the host connects at the first call. So `install a` checks only that the pod is Ready.
 - **The proof of the agent host link** is `tests/cluster/phase-a/agents-over-tls.spec.ts`. The Agents page shows "This organization has no agents." only when the host reports `agents.registry` and `ListAgents` succeeded, and the host asks IAM for both.
 - **The proof of each console link.** The probes of `settle_iam_service` and of discovery use HTTP, so they prove nothing about gRPC. IAM console: the heading "Your organizations" shows only after a successful `WhoAmI`. Agents console: the heading of the organization page is the name from IAM, and the UUID when a call fails. Gateway console: "Your projects" on the overview shows a list or "No team or project scopes", and "could not be loaded" when `WhoAmI` fails (`phase-a/gateway-over-tls.spec.ts`).
+
+## TLS on the agent-host gRPC port (SMA-1064)
+
+Phase A runs with `agentHost.grpcTls`. The agent host is off in phases B and C.
+
+- **A third CA**, `agent-host-ca`, signs the leaf of the agent host. `up` fails when one of the other two CAs verifies that leaf. So the agents console reaches the agent host only with `agentHost.grpcTls.caBundle`.
+- **The proof** is `tests/cluster/phase-a/agents-over-tls.spec.ts` too: the console calls `ListAgents` at an `https://` address.
+- The job does not test the approval page of gateway-console with TLS, and it does not test the rollback of this value.
 
 ## The journeys checks
 

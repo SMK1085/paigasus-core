@@ -98,6 +98,9 @@ pub struct GatewayConfig {
     /// `[tool_policy.nats]` table. Read it through [`GatewayConfig::iam_events_nats`].
     #[serde(default)]
     pub iam_events: IamEventsConfig,
+    /// SMA-1063: the external agents. Off by default. The `Defaults` layer has no entry on purpose.
+    #[serde(default)]
+    pub agents: AgentsConfig,
 }
 
 /// `[model_credentials]` (SMA-986): where the gateway finds its HPKE private keys.
@@ -866,6 +869,25 @@ fn is_loopback_host(grpc_addr: &str) -> bool {
     host == "localhost" || host.parse::<Ipv4Addr>().map(|ip| ip.is_loopback()).unwrap_or(false) || host.parse::<Ipv6Addr>().map(|ip| ip.is_loopback()).unwrap_or(false)
 }
 
+/// The address rule of a gRPC link that carries a credential: the mode `loopback_insecure` needs a
+/// loopback host, and the mode `tls` needs `https://`. `table` is the config table of the link, `peer` is
+/// its service, and `secret` is what the link carries.
+fn validate_grpc_link(table: &str, peer: &str, secret: &str, grpc_addr: &str, tls: &IamTlsConfig) -> Result<(), String> {
+    match tls {
+        IamTlsConfig::LoopbackInsecure if !is_loopback_host(grpc_addr) => Err(format!(
+            "{table}.tls = \"loopback_insecure\" requires {table}.grpc_addr to be a loopback host (127.0.0.0/8, localhost, or ::1) — the link otherwise carries {secret} in the clear (D8)"
+        )),
+        // tonic takes the transport from the URI scheme. For `http` it ignores the TLS config
+        // without an error, so the link is plain text (SMA-1036). `get` cannot panic on a short or
+        // non-ASCII value.
+        IamTlsConfig::Tls { .. } if !grpc_addr.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) => Err(format!(
+            "{table}.tls mode = \"tls\" requires {table}.grpc_addr to start with https:// — an http:// link is plain text and carries {secret} in the clear (D8). Use an https:// address, or set {table}.tls mode = \"loopback_insecure\" when {peer} is on a loopback host"
+        )),
+        // No error shows the address, because an address can hold userinfo.
+        _ => Ok(()),
+    }
+}
+
 impl GatewayConfig {
     // `.split("__")` maps a DOUBLE-underscore in a `GATEWAY_*` env var to struct nesting:
     // `GATEWAY_LIMITS__REDIS_URL` -> `limits.redis_url` (mirrors
@@ -941,20 +963,7 @@ impl GatewayConfig {
             }
         }
 
-        if matches!(self.iam.tls, IamTlsConfig::LoopbackInsecure) && !is_loopback_host(&self.iam.grpc_addr) {
-            return Err(format!(
-                "iam.tls = \"loopback_insecure\" requires iam.grpc_addr to be a loopback host (127.0.0.0/8, localhost, or ::1) — the introspect link otherwise carries raw API keys in the clear (D8); got {:?}",
-                self.iam.grpc_addr
-            ));
-        }
-
-        // tonic takes the transport from the URI scheme. For `http` it ignores the TLS config
-        // without an error, so the link is plain text (SMA-1036). The error does not show the
-        // address, because an address can hold userinfo. `get` cannot panic on a short or
-        // non-ASCII value.
-        if matches!(self.iam.tls, IamTlsConfig::Tls { .. }) && !self.iam.grpc_addr.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
-            return Err("iam.tls mode = \"tls\" requires iam.grpc_addr to start with https:// — an http:// link is plain text and carries raw API keys in the clear (D8). Use an https:// address, or set iam.tls mode = \"loopback_insecure\" when IAM is on a loopback host".to_string());
-        }
+        validate_grpc_link("iam", "IAM", "raw API keys", &self.iam.grpc_addr, &self.iam.tls)?;
 
         // A same-PORT check, not exact-address-equality: an unequal-but-same-port pair (e.g.
         // `0.0.0.0:8088` metrics vs `127.0.0.1:8088` http) passes exact equality yet both
@@ -1018,6 +1027,7 @@ impl GatewayConfig {
         }
         // SMA-756: the MCP table is validated even when it is off (a typo in a CIDR must not wait for the switch).
         self.mcp.validate(&self.tool_policy)?;
+        self.agents.validate(self.iam.service_credential_file.as_deref())?;
         Ok(warnings)
     }
 
@@ -1032,6 +1042,10 @@ impl GatewayConfig {
     /// detector URLs are tenant egress and stay out. The MCP client refuses the addresses that these hosts resolve to,
     /// also when a `[[mcp.private_target]]` covers them. The list is sorted and holds no duplicate. A host is lower
     /// case, and an IPv6 literal has no brackets.
+    ///
+    /// SMA-1063: `agents.host.grpc_addr` is not in the list. A host of this list that does not resolve stops the boot,
+    /// and the agent host must not stop the model and MCP routes (spec SMA-1038 § 7.5). So the MCP and model clients do
+    /// not refuse its address. Keep it out of each `[[mcp.private_target]]` and `[[models.private_target]]`.
     ///
     /// I4: every value is one URL, NATS included, because a comma is legal in a path, a query and a password. The
     /// gateway gives one `&str` to `async_nats::connect`, and async-nats 0.53 reads that as one server address. An
@@ -1252,7 +1266,7 @@ pub struct PrivateTarget {
 
 fn deserialize_org_uuid<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Uuid, D::Error> {
     let s = String::deserialize(d)?;
-    parse_org_uuid(&s).ok_or_else(|| serde::de::Error::custom("mcp.private_target.org must be a UUID in the 36-character hyphenated form"))
+    parse_org_uuid(&s).ok_or_else(|| serde::de::Error::custom("private_target.org must be a UUID in the 36-character hyphenated form"))
 }
 
 fn serialize_org_uuid<S: serde::Serializer>(org: &Uuid, s: S) -> Result<S::Ok, S::Error> {
@@ -1318,6 +1332,116 @@ impl McpConfig {
             return Err("mcp.enabled = true requires tool_policy.enabled = true with tool_policy.source kind = \"iam\" (the MCP server registry comes from IAM)".to_string());
         }
         Ok(())
+    }
+}
+
+/// `[agents]` (SMA-1063, ADR-0034): the external agents. Off by default. A misspelt key fails extraction.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentsConfig {
+    /// With `false`, the gateway opens no connection to the agent host.
+    pub enabled: bool,
+    /// The agent host, which holds the registry. Required with `enabled = true`.
+    pub host: Option<AgentHostConfig>,
+    /// Host names, addresses and CIDR ranges that no agent URL can use. Put the real addresses of the
+    /// platform services here.
+    pub denied_targets: Vec<String>,
+    /// A PEM bundle that is ADDED to the platform trust store, for `https` agents with a private CA.
+    pub extra_ca_bundle_path: Option<String>,
+    /// The key of the thread id binding: a file with exactly 32 raw bytes. Required with `enabled = true`.
+    /// Each replica needs the same key.
+    pub thread_key_file: Option<PathBuf>,
+    /// TOML only. The private address ranges that the agent URLs of one org can use.
+    pub private_target: Vec<PrivateTarget>,
+}
+
+/// `[agents.host]`: the gRPC link to the agent host. Its keys and rules are those of `[iam]`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentHostConfig {
+    pub grpc_addr: String,
+    #[serde(default)]
+    pub tls: IamTlsConfig,
+    /// The time limit of one call, in milliseconds. Range 100 to 30000. The default is the load timeout
+    /// of the route cache, because one load needs two IAM calls and a database read in the agent host.
+    #[serde(default = "default_agent_host_call_timeout_ms")]
+    pub call_timeout_ms: u64,
+    /// The file with the credential for this link: an IAM API key of a service account that holds only the
+    /// role `agent_gateway`, at Root. It is not `iam.service_credential_file`: the agent host sees this
+    /// key, and the IAM key of the gateway can read the policies and the model routes of each org. The
+    /// file is read for each call, so a rotation needs no restart.
+    pub service_credential_file: String,
+}
+
+fn default_agent_host_call_timeout_ms() -> u64 {
+    3000
+}
+
+impl AgentHostConfig {
+    /// The host and the port of `grpc_addr`, for the name lookup.
+    #[must_use]
+    pub fn host_port(&self) -> Option<(String, u16)> {
+        url_host_port(&self.grpc_addr, None)
+    }
+
+    fn validate(&self, iam_credential_file: Option<&str>) -> Result<(), String> {
+        validate_grpc_link("agents.host", "the agent host", "the service credential", &self.grpc_addr, &self.tls)?;
+        // The error does not show the address. `Uri` is the parser of the channel.
+        let has_userinfo = |u: &axum::http::Uri| u.authority().is_some_and(|a| a.as_str().contains('@'));
+        if !self.grpc_addr.parse::<axum::http::Uri>().is_ok_and(|u| u.scheme().is_some() && !has_userinfo(&u)) || self.host_port().is_none() {
+            return Err("agents.host.grpc_addr must be a URL with a host and with no user info, for example https://agent-host.example:9096".to_string());
+        }
+        if !IAM_CALL_TIMEOUT_MS_RANGE.contains(&self.call_timeout_ms) {
+            return Err(format!("agents.host.call_timeout_ms must be between 100 and 30000 (got {})", self.call_timeout_ms));
+        }
+        let file = self.service_credential_file.as_str();
+        if file.trim().is_empty() || file != file.trim() {
+            return Err("agents.host.service_credential_file must not be empty and must have no leading or trailing whitespace".to_string());
+        }
+        if iam_credential_file == Some(file) {
+            return Err("agents.host.service_credential_file must not be iam.service_credential_file: the agent host needs a credential of its own (role agent_gateway)".to_string());
+        }
+        Ok(())
+    }
+}
+
+/// An entry of `agents.denied_targets`: a CIDR range, an address, or a host name with no scheme and no port.
+fn is_denied_target(entry: &str) -> bool {
+    if entry.contains('/') {
+        return entry.parse::<paigasus_net_guard::Cidr>().is_ok();
+    }
+    entry.parse::<std::net::IpAddr>().is_ok()
+        || (entry.len() <= 253
+            && entry
+                .trim_end_matches('.')
+                .split('.')
+                .all(|l| (1..=63).contains(&l.len()) && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')))
+}
+
+impl AgentsConfig {
+    /// The rules of the values hold also with `enabled = false`. `host` and `thread_key_file` are required
+    /// only with `enabled = true`. The files are read at the start, not here.
+    ///
+    /// # Errors
+    /// A message that names the key of the first wrong value.
+    pub fn validate(&self, iam_credential_file: Option<&str>) -> Result<(), String> {
+        if let Some(host) = &self.host {
+            host.validate(iam_credential_file)?;
+        } else if self.enabled {
+            return Err("agents.enabled = true requires [agents.host]".to_string());
+        }
+        match &self.thread_key_file {
+            None if self.enabled => return Err("agents.enabled = true requires agents.thread_key_file".to_string()),
+            Some(path) if !path.is_absolute() => return Err(format!("agents.thread_key_file: {} is not an absolute path", path.display())),
+            _ => {}
+        }
+        if let Some(entry) = self.denied_targets.iter().find(|e| !is_denied_target(e)) {
+            return Err(format!("agents.denied_targets: {entry:?} is not a CIDR range, an address or a host name"));
+        }
+        if self.extra_ca_bundle_path.as_deref().is_some_and(|p| p.trim().is_empty() || p != p.trim()) {
+            return Err("agents.extra_ca_bundle_path must not be empty and must have no leading or trailing whitespace".to_string());
+        }
+        validate_private_targets(&self.private_target, "agents.private_target")
     }
 }
 
@@ -2930,6 +3054,109 @@ mod tests {
             assert!(cfg.validate().is_ok(), "expected loopback_insecure with localhost to pass validation");
             Ok(())
         });
+    }
+
+    // --- SMA-1063: `[agents]` -----------------------------------------------------------------
+
+    /// The result of `validate` for a complete config with these `[agents]` tables. A config that does not
+    /// load is an error too.
+    fn agents(tables: &str) -> Result<AgentsConfig, String> {
+        let mut result = Err(String::new());
+        figment::Jail::expect_with(|jail| {
+            jail.create_file("gateway.toml", &format!("{}\n{tables}", valid_toml()))?;
+            result = GatewayConfig::figment()
+                .extract::<GatewayConfig>()
+                .map_err(|e| e.to_string())
+                .and_then(|cfg| cfg.validate().map(|_| cfg.agents));
+            Ok(())
+        });
+        result
+    }
+
+    const AGENTS_ON: &str = "[agents]\nenabled = true\nthread_key_file = \"/thread-key\"\n";
+
+    fn agents_host(lines: &str) -> Result<AgentsConfig, String> {
+        agents(&format!("{AGENTS_ON}[agents.host]\n{lines}"))
+    }
+
+    #[test]
+    fn the_agents_are_off_by_default_and_a_complete_table_is_accepted() {
+        assert!(!agents("").expect("a config with no table").enabled);
+        let cfg = agents(
+            "[agents]\nenabled = true\nthread_key_file = \"/thread-key\"\nextra_ca_bundle_path = \"/ca.pem\"\n\
+             denied_targets = [\"iam.example.test\", \"10.0.0.7\", \"fd00::1\", \"10.1.0.0/16\"]\n\
+             [agents.host]\ngrpc_addr = \"https://agent-host.example.test:9096\"\nservice_credential_file = \"/agent-key\"\n\
+             [[agents.private_target]]\norg = \"0190a100-0000-7000-8000-0000000000a1\"\ncidrs = [\"10.20.0.0/16\"]\n",
+        )
+        .expect("a complete table");
+        let host = cfg.host.expect("the host");
+        assert_eq!(host.call_timeout_ms, 3000);
+        assert!(matches!(host.tls, IamTlsConfig::Tls { .. }), "TLS is the default");
+        assert_eq!(host.host_port(), Some(("agent-host.example.test".to_owned(), 9096)));
+    }
+
+    #[test]
+    fn the_agent_host_address_is_https_or_loopback() {
+        let link = |addr: &str, tls: &str| agents_host(&format!("grpc_addr = \"{addr}\"\nservice_credential_file = \"/agent-key\"\n{tls}"));
+        let insecure = "[agents.host.tls]\nmode = \"loopback_insecure\"\n";
+        for addr in [
+            "http://agent-host.example.test:9096",
+            "http://user:s3cret@agent-host.example.test:9096",
+            "http://127.0.0.1:9096",
+            "agent-host:9096",
+            "",
+        ] {
+            let err = link(addr, "").expect_err(addr);
+            assert!(err.contains("agents.host.grpc_addr to start with https://"), "{addr}: {err}");
+            assert!(!err.contains("s3cret"), "{err}");
+        }
+        for addr in ["http://agent-host.example.test:9096", "http://127.0.0.1.example.test:9096", "http://127.0.0.1@192.0.2.10:9096"] {
+            let err = link(addr, insecure).expect_err(addr);
+            assert!(err.contains("requires agents.host.grpc_addr to be a loopback host"), "{addr}: {err}");
+        }
+        for addr in ["https://user:s3cret@agent-host.example.test:9096", "https://", "https:///x"] {
+            let err = link(addr, "").expect_err(addr);
+            assert!(err.contains("agents.host.grpc_addr must be a URL"), "{addr}: {err}");
+            assert!(!err.contains("s3cret"), "{err}");
+        }
+        for (addr, tls) in [("http://127.0.0.1:9096", insecure), ("http://[::1]:9096", insecure), ("HTTPS://agent-host.example.test", "")] {
+            link(addr, tls).expect(addr);
+        }
+    }
+
+    #[test]
+    fn a_wrong_agents_value_names_its_key() {
+        let host = "grpc_addr = \"https://h.example.test:9096\"\nservice_credential_file = ";
+        for (result, key) in [
+            (agents("[agents]\nenabled = true\n"), "[agents.host]"),
+            (agents(&format!("[agents]\nenabled = true\n[agents.host]\n{host}\"/agent-key\"\n")), "agents.thread_key_file"),
+            (agents("[agents]\nthread_key_file = \"key\"\n"), "agents.thread_key_file"),
+            (agents("[agents]\nenable = true\n"), "enable"),
+            (agents("[agents]\nextra_ca_bundle_path = \" \"\n"), "agents.extra_ca_bundle_path"),
+            (
+                agents("[[agents.private_target]]\norg = \"0190a100-0000-7000-8000-0000000000a1\"\ncidrs = [\"10.0.0.1/8\"]\n"),
+                "agents.private_target",
+            ),
+            (agents_host(&format!("{host}\" \"\n")), "agents.host.service_credential_file"),
+            (agents_host(&format!("{host}\"/agent-key\"\ncall_timeout_ms = 99\n")), "agents.host.call_timeout_ms"),
+            (agents_host("grpc_addr = \"https://h.example.test:9096\"\n"), "service_credential_file"),
+        ] {
+            let err = result.expect_err(key);
+            assert!(err.contains(key), "{key}: {err}");
+        }
+        for entry in ["", " iam", "10.0.0.1/8", "https://iam.example.test", "iam:9090", "a..b"] {
+            let err = agents(&format!("[agents]\ndenied_targets = [\"{entry}\"]\n")).expect_err(entry);
+            assert!(err.contains("agents.denied_targets"), "{entry}: {err}");
+        }
+    }
+
+    #[test]
+    fn the_agent_host_needs_a_credential_of_its_own() {
+        let mut cfg = agents_host("grpc_addr = \"https://h.example.test:9096\"\nservice_credential_file = \"/agent-key\"\n").expect("a config");
+        cfg.validate(Some("/iam-key")).expect("two files");
+        cfg.enabled = false;
+        let err = cfg.validate(Some("/agent-key")).expect_err("one file for two links");
+        assert!(err.contains("agents.host.service_credential_file must not be iam.service_credential_file"), "{err}");
     }
 
     // --- SMA-1036: the mode `tls` needs an `https://` address ---------------------------------
