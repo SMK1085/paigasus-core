@@ -119,7 +119,8 @@ the root layout failed, and it must not depend on a shared package.
 key. The app gives the two actions and `renderError`. A server page cannot pass
 a function to a client component, so each app keeps a client wrapper. The parent
 gives the panel a `key` that is the subject, not the revision. `TOOLS_COPY`
-holds the words of the panel.
+holds the words of the panel. The confirm dialog names the object: it shows
+`heading`, or `subjectName` when the page shows no panel heading.
 
 ## The toast (SMA-1111)
 
