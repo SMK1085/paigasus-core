@@ -580,7 +580,7 @@ HTTP tests in `external_agents_http.rs`:
 
 - [ ] **Step 2: Run**
 
-Run: `cd rs && cargo nextest run -p paigasus-agent-host --lib external_agents --test external_agents_grpc --test external_agents_http`
+Run: `cd rs && cargo nextest run -p paigasus-agent-host --lib --test external_agents_grpc --test external_agents_http`
 Expected: FAIL to compile, `ExternalAgentAdmin::new` takes 4 arguments.
 
 - [ ] **Step 3: Implement**
