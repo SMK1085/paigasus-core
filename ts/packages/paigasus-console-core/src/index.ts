@@ -53,4 +53,5 @@ export {
   type ToolGrantSubjectRef,
   type ToolGrantView,
 } from './tool-grants';
+export { refreshesAfterToolGrant } from './tool-grant-refresh';
 export { approvalFailureOf, toApprovalView, type ApprovalFailure, type ApprovalViewData } from './approval-view';

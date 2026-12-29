@@ -1,28 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// COPY of ts/apps/iam-console/app/_components/section-error.tsx (SMA-636 spec § 9; nothing gates a
-// divergence). A SECTION read failed: the service accounts or the Projects list of a settings page.
+// A SECTION read failed: the service accounts or the Projects list of a settings page (SMA-636).
 // SERVER component. It NEVER throws: the rest of the page still renders. Its callers AWAIT it as a
-// function (see error-tail.tsx), so a page returns a fully resolved tree.
+// function (see error-tail.tsx), so a page returns a fully resolved tree. The markup is in
+// @paigasus/app-shell (SMA-1111). The default heading level is 3, below the h2 of a SectionCard.
 import type { ReactElement } from 'react';
+import { SectionErrorView } from '@paigasus/app-shell';
 import type { PaigasusError } from '@paigasus/sdk/errors';
-import { EmptyState, ErrorState } from '@paigasus/ui';
 import { errorTail } from './error-tail';
 import { PRESENTATION_COPY } from './error-copy';
 
-export async function SectionError({ error }: { error: PaigasusError }): Promise<ReactElement> {
+export async function SectionError({ error, headingLevel = 3 }: { error: PaigasusError; headingLevel?: 2 | 3 }): Promise<ReactElement> {
   const copy = PRESENTATION_COPY[error.presentation];
   if (error.presentation === 'disabled' || error.presentation === 'not-found') {
-    return (
-      <div data-testid="section-error" data-presentation={error.presentation}>
-        <EmptyState headingLevel={3} title={copy.title} description={copy.body} />
-      </div>
-    );
+    return <SectionErrorView presentation={error.presentation} tone="empty" headingLevel={headingLevel} title={copy.title} body={copy.body} />;
   }
-  return (
-    <div data-testid="section-error" data-presentation={error.presentation}>
-      <ErrorState title={copy.title} description={copy.body} />
-      {await errorTail(error)}
-    </div>
-  );
+  return <SectionErrorView presentation={error.presentation} headingLevel={headingLevel} title={copy.title} body={copy.body} tail={await errorTail(error)} />;
 }

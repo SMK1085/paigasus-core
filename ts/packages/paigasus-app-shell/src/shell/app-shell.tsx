@@ -3,7 +3,7 @@
 
 import { useEffect, useId, useRef, type ReactElement, type ReactNode } from 'react';
 import { useSession } from '@paigasus/auth/client';
-import { cn } from '@paigasus/ui';
+import { cn, ToastProvider } from '@paigasus/ui';
 import { orgNavRows } from '../nav/org-entries';
 import { PrimaryNav, type NavEntry } from '../nav/primary-nav';
 import { useZone } from '../zone/context';
@@ -109,8 +109,10 @@ export function AppShell({ brand, nav, consoles, switchers, orgId, children }: A
     };
   }, [wide, close]);
 
+  // The provider is in the shell, so a toast stays when a navigation or a revalidation removes the
+  // page that sent it (SMA-1111).
   return (
-    <>
+    <ToastProvider>
       <SkipLink />
       <div className="flex h-dvh flex-col overflow-hidden print:h-auto print:overflow-visible">
         <header className={cn(SOURCE_PROBE, 'flex flex-wrap items-center gap-4 border-b border-border bg-background px-4 py-2')}>
@@ -163,6 +165,6 @@ export function AppShell({ brand, nav, consoles, switchers, orgId, children }: A
           </main>
         </div>
       </div>
-    </>
+    </ToastProvider>
   );
 }
