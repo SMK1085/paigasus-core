@@ -22,6 +22,11 @@ describe('EmptyState', () => {
     expect(screen.queryByRole('heading', { level: 2 })).toBeNull();
   });
 
+  it.each([1, 2, 3] as const)('renders a heading of level %i', (level) => {
+    render(<EmptyState title="Could not load" headingLevel={level} />);
+    expect(screen.getByRole('heading', { level, name: 'Could not load' })).toHaveClass('text-foreground', 'text-sm', 'font-medium');
+  });
+
   it('renders the optional description', () => {
     render(<EmptyState title="No API keys yet" description="Create one to get started." />);
     expect(screen.getByText('Create one to get started.')).toBeInTheDocument();

@@ -17,6 +17,11 @@ describe('PageHeader', () => {
     expect(header).toHaveClass('extra');
   });
 
+  it('takes the direction of the title from its text', () => {
+    render(<PageHeader title="שלום" />);
+    expect(screen.getByRole('heading', { level: 1 })).toHaveAttribute('dir', 'auto');
+  });
+
   it('lets a long unbroken title shrink and break', () => {
     render(<PageHeader title="Acme" data-testid="header" />);
     const title = screen.getByRole('heading', { level: 1, name: 'Acme' });
