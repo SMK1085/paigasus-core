@@ -767,7 +767,8 @@ change of an agent **[Read]**, and the NATS grant of the gateway covers only `ia
   whose cache entry is older than the maximum stale time, with the reason
   `agent-registry-unavailable`: during an outage of the agent host, no refresh can show a change.
   Before that, it loads the entry one more time, because a refresh of many slow orgs can come too
-  late to a healthy org. This adds the load timeout at most.
+  late to a healthy org. This adds the load timeout at most. The load can also wait too long for its
+  place, so the reason does not always mean an outage.
   SMA-1043 builds it. The first slice does
   not have it, so there the limit of an open stream is the total stream time.
 - **The end of a stream is not a stop of the agent [Measured].** After a disable, a Strands agent
@@ -1477,6 +1478,9 @@ Rules for all signals:
 - The result has a framework, a version when one is known, a confidence (high, medium, low), the
   evidence and a time. `unknown` is a normal result.
 - Two frameworks with equal confidence give `unknown`. A token of a vendor SDK alone gives `unknown`.
+- One exception **[Approved]**: when the evidence names LangGraph and LangChain, and no other
+  framework, the result is langgraph. The confidence and the version come from the LangGraph
+  evidence only. The evidence keeps the LangChain entries.
 - A value that an admin sets has priority over a detected value.
 - **A detected value and a declared value never go into a Cedar entity, a policy input, a grant, a
   limit, a routing decision or the route answer.** `AgentRouteService` does not return them, so the

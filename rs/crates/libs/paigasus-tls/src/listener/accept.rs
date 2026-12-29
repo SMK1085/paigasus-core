@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The TLS accept loop of the gRPC listener (SMA-972).
+//! The TLS accept loop of a gRPC listener (SMA-972).
 //!
 //! A driver task takes each TCP connection, runs its handshake in a task of its own and gives the
 //! finished connection to the gRPC server. So a slow client does not block the others.
 
+use super::ListenerMetrics;
 use super::reload::ReloadingCertificate;
 use anyhow::Context as _;
-use paigasus_observability::names;
 use rustls::ServerConfig;
 use rustls::server::NoServerSessionStorage;
 use std::collections::VecDeque;
@@ -25,7 +25,7 @@ use tokio_stream::{Stream, StreamExt as _};
 use tonic::transport::server::TcpIncoming;
 
 /// Why a TLS handshake did not complete: the `reason` label of
-/// `iam_grpc_tls_handshake_failures_total`.
+/// [`ListenerMetrics::HANDSHAKE_FAILURES`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum HandshakeFailure {
     /// A TLS error.
@@ -48,8 +48,8 @@ impl HandshakeFailure {
     }
 
     /// Adds `n` to the series of this reason. `0` makes the series.
-    pub(super) fn count(self, n: u64) {
-        metrics::counter!(names::IAM_GRPC_TLS_HANDSHAKE_FAILURES_TOTAL, "reason" => self.as_str()).increment(n);
+    pub(super) fn count<M: ListenerMetrics>(self, n: u64) {
+        metrics::counter!(M::HANDSHAKE_FAILURES, "reason" => self.as_str()).increment(n);
     }
 }
 
@@ -83,8 +83,8 @@ impl Default for AcceptLimits {
 ///
 /// # Errors
 /// When the provider cannot do TLS 1.3.
-pub fn server_config(cert: Arc<ReloadingCertificate>) -> anyhow::Result<Arc<ServerConfig>> {
-    let mut config = ServerConfig::builder_with_provider(paigasus_tls::provider())
+pub fn server_config<M: ListenerMetrics>(cert: Arc<ReloadingCertificate<M>>) -> anyhow::Result<Arc<ServerConfig>> {
+    let mut config = ServerConfig::builder_with_provider(crate::provider())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .context("the TLS provider has no TLS 1.3")?
         .with_no_client_auth()
@@ -100,8 +100,8 @@ pub fn server_config(cert: Arc<ReloadingCertificate>) -> anyhow::Result<Arc<Serv
 ///
 /// The driver ends on `shutdown`, a dropped sender included, and then drops the handshakes that are
 /// not finished. It also ends when the stream is dropped. An accept error does not go to the stream,
-/// so the stream never holds an `Err`: tonic only wants the type.
-pub fn tls_incoming(
+/// so the stream never holds an `Err`: tonic only wants the type. `M` names the metrics.
+pub fn tls_incoming<M: ListenerMetrics>(
     incoming: TcpIncoming,
     config: Arc<ServerConfig>,
     limits: AcceptLimits,
@@ -109,13 +109,14 @@ pub fn tls_incoming(
 ) -> (impl Stream<Item = io::Result<TlsStream<TcpStream>>> + Send + 'static, impl Future<Output = ()> + Send + 'static) {
     // Unbounded, so that the driver never waits for the server. The server takes each item at once.
     let (ready, stream) = mpsc::unbounded_channel();
-    let driver = drive(incoming, TlsAcceptor::from(config), limits, shutdown, ready);
+    let driver = drive::<M, _>(incoming, TlsAcceptor::from(config), limits, shutdown, ready);
     (UnboundedReceiverStream::new(stream).map(Ok), driver)
 }
 
 /// The driver of [`tls_incoming`]. It takes any stream, so that a test can give it an accept error.
-async fn drive<I>(mut incoming: I, acceptor: TlsAcceptor, limits: AcceptLimits, mut shutdown: watch::Receiver<()>, ready: mpsc::UnboundedSender<TlsStream<TcpStream>>)
+async fn drive<M, I>(mut incoming: I, acceptor: TlsAcceptor, limits: AcceptLimits, mut shutdown: watch::Receiver<()>, ready: mpsc::UnboundedSender<TlsStream<TcpStream>>)
 where
+    M: ListenerMetrics,
     I: Stream<Item = io::Result<TcpStream>> + Unpin,
 {
     let mut pending: JoinSet<Result<TlsStream<TcpStream>, HandshakeFailure>> = JoinSet::new();
@@ -138,12 +139,12 @@ where
                 match ended {
                     // The send fails only when the server is gone. The next turn sees that.
                     Ok((_, Ok(stream))) => drop(ready.send(stream)),
-                    Ok((_, Err(reason))) => reason.count(1),
+                    Ok((_, Err(reason))) => reason.count::<M>(1),
                     // Counted here and not at the abort: a handshake can finish just before it.
-                    Err(e) if e.is_cancelled() => HandshakeFailure::Evicted.count(1),
+                    Err(e) if e.is_cancelled() => HandshakeFailure::Evicted.count::<M>(1),
                     Err(_) => {
                         tracing::debug!("a gRPC TLS handshake task panicked");
-                        HandshakeFailure::Failed.count(1);
+                        HandshakeFailure::Failed.count::<M>(1);
                     }
                 }
             }
@@ -194,7 +195,8 @@ async fn handshake(acceptor: TlsAcceptor, tcp: TcpStream, limit: Duration) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::GrpcTlsConfig;
+    use crate::listener::GrpcTlsConfig;
+    use crate::listener::test_metrics::TestMetrics;
     use rcgen::{CertificateParams, KeyPair};
     use rustls::pki_types::{CertificateDer, ServerName};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -212,7 +214,7 @@ mod tests {
         let cert = CertificateParams::new(vec!["localhost".to_owned()]).unwrap().self_signed(&key).unwrap();
         std::fs::write(&cfg.cert_path, cert.pem()).unwrap();
         std::fs::write(&cfg.key_path, key.serialize_pem()).unwrap();
-        let config = server_config(ReloadingCertificate::boot(cfg).unwrap()).unwrap();
+        let config = server_config(ReloadingCertificate::<TestMetrics>::boot(cfg).unwrap()).unwrap();
         (TlsAcceptor::from(config), cert.der().clone())
     }
 
@@ -254,7 +256,7 @@ mod tests {
         let (incoming, taken) = errors(1000, |_| no_free_file());
         let (_shutdown, rx) = watch::channel(());
         let (ready, mut server) = mpsc::unbounded_channel();
-        let driver = drive(incoming, acceptor().0, AcceptLimits::default(), rx, ready);
+        let driver = drive::<TestMetrics, _>(incoming, acceptor().0, AcceptLimits::default(), rx, ready);
         assert!(tokio::time::timeout(Duration::from_millis(950), driver).await.is_err(), "the driver must go on");
         // One at the start and one after each pause of 100 ms.
         assert_eq!(taken.load(Ordering::SeqCst), 10);
@@ -270,11 +272,11 @@ mod tests {
         let (acceptor, cert) = acceptor();
         let (_shutdown, rx) = watch::channel(());
         let (ready, mut server) = mpsc::unbounded_channel();
-        let _driver = tokio::spawn(drive(incoming, acceptor, AcceptLimits::default(), rx, ready));
+        let _driver = tokio::spawn(drive::<TestMetrics, _>(incoming, acceptor, AcceptLimits::default(), rx, ready));
 
         let mut roots = rustls::RootCertStore::empty();
         roots.add(cert).unwrap();
-        let config = rustls::ClientConfig::builder_with_provider(paigasus_tls::provider())
+        let config = rustls::ClientConfig::builder_with_provider(crate::provider())
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_root_certificates(roots)
@@ -293,7 +295,7 @@ mod tests {
         let (incoming, taken) = errors(1000, |_| no_free_file());
         let (shutdown, rx) = watch::channel(());
         let (ready, _server) = mpsc::unbounded_channel();
-        let driver = tokio::spawn(drive(incoming, acceptor().0, AcceptLimits::default(), rx, ready));
+        let driver = tokio::spawn(drive::<TestMetrics, _>(incoming, acceptor().0, AcceptLimits::default(), rx, ready));
         wait_until_taken(&taken, 1).await;
 
         let start = Instant::now();
@@ -310,7 +312,7 @@ mod tests {
         let (_shutdown, rx) = watch::channel(());
         let (ready, mut server) = mpsc::unbounded_channel();
         let start = Instant::now();
-        let driver = tokio::spawn(drive(incoming, acceptor().0, AcceptLimits::default(), rx, ready));
+        let driver = tokio::spawn(drive::<TestMetrics, _>(incoming, acceptor().0, AcceptLimits::default(), rx, ready));
         wait_until_taken(&taken, 300).await;
         assert_eq!(start.elapsed(), Duration::ZERO);
         assert!(!driver.is_finished());

@@ -1,0 +1,30 @@
+{
+  "rule": "strands.agui.interrupt.approved-flag",
+  "provenance": "synthetic",
+  "source": [
+    "hand-written near miss"
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "note": "The reason is not `tool_call`.",
+  "signals": {
+    "events": [
+      {
+        "type": "RUN_FINISHED",
+        "outcome": {
+          "type": "interrupt",
+          "interrupts": [
+            {
+              "id": "1",
+              "reason": "input_required",
+              "toolCallId": "t",
+              "metadata": {
+                "tool_name": "guarded"
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

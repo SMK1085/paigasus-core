@@ -8,21 +8,9 @@
 
 ## The base of this branch
 
-The base is `feature/sma-1063-gateway-agent-routes` (#760). Two other branches are merged into this branch. When their pull requests are on `main`, rebase this branch and drop these commits:
+The base is `feature/sma-1063-gateway-agent-routes` (#760). #756, #757 and #759 are in `main`. The branch got them with merges of `main` and of #760, with no rebase.
 
-| Merge | Pull request | Commits that go away |
-|---|---|---|
-| `c975f76b` | #756, AG-UI run rules | `a6a2252a`, `1b4f023e`, `8ceff776` |
-| `eaba6f57` | #757, IAM agent permissions | `773c2d46`, `c8a1de39` |
-| `3d21a841` | #757, a later state | `af7e1615`, `6c818936` |
-| `56fd1b09` | #756, a later state | `a6a93860` |
-| `fa0bbc15` | #759, a later state | `98d7c442`, `f601c270`, `533cd60e` |
-| `46f97727` | #760, a later state (the base) | `b2549b73`, `997f74b1` |
-| none (the base) | #759 and #760 | `6ffbade9`, `f386e980`, `17a7ad35`, `cb4f0a48`, `6181c31a`, `2c5e0700` |
-
-Later merges of the same branches go away too.
-
-Two counts depend on the order of the merges: the number of error reasons in `rs/crates/libs/paigasus-proto/src/error.rs` and in `ts/packages/paigasus-sdk/tests/presentation.test.ts`. #757 and #759 each add one reason to 177, and this branch adds seven: 186.
+The number of error reasons is in three tests: `rs/crates/libs/paigasus-proto/src/error.rs`, `ts/packages/paigasus-sdk/tests/presentation.test.ts` and `ts/packages/paigasus-proto/src/error.test.ts`. `main` has 179, and this branch adds seven: 186.
 
 ## Global Constraints
 

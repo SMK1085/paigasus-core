@@ -16,12 +16,12 @@ use axum::Router;
 use axum::http::StatusCode;
 use paigasus_iam::adapters::authz::{Generations, SliceCache};
 use paigasus_iam::adapters::http::AppState;
-use paigasus_iam::adapters::persistence::{Migrator, PgEntitySliceLoader};
+use paigasus_iam::adapters::persistence::{Migrator, PgEntitySliceLoader, PgPolicyStore, SeaOrmUnitOfWork};
 use paigasus_iam::config::{AuthzCacheBackend, AuthzCacheConfig, IamConfig};
 use paigasus_iam_core::authz::engine::DEFAULT_DENY_MARKER;
 use paigasus_iam_core::authz::model::ContextValue;
 use paigasus_iam_core::authz::roles::FORBID_ARCHIVED_WRITES_ID;
-use paigasus_iam_core::{AgentId, AuthzError, EntitySliceLoader, GrantScope, PrincipalId, RoleGrant};
+use paigasus_iam_core::{AgentId, AuthzError, EntitySliceLoader, GrantScope, PolicyStore, PrincipalId, RoleGrant, UnitOfWork};
 use paigasus_kernel::{Prn, to_cedar_uid};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use sea_orm_migration::MigratorTrait;
@@ -650,6 +650,44 @@ async fn a_failed_removal_of_the_agent_grants_keeps_the_membership() {
     assert!(w.can_invoke(&a_x).await);
 }
 
+/// A grant that is not committed yet when the detach starts. The detach waits for it and then deletes
+/// it, so no grant that commits before the end of the membership stays.
+#[tokio::test]
+async fn a_detach_waits_for_a_concurrent_agent_grant_and_removes_it() {
+    let Some((_keep, db, w)) = start_world().await else { return };
+    let (org_x, _) = w.org("race-x").await;
+    let membership = w.attach(&w.alice_prn, &org_x).await;
+    let a_x = agent(&org_x, AGENT_A);
+    let id = Uuid::from_u128(0x5ace);
+    let grant = RoleGrant {
+        id,
+        principal: PrincipalId::from_prn(Prn::parse(&w.alice_prn).unwrap()),
+        role_key: "agent_user".to_string(),
+        scope: GrantScope::Agent(AgentId::from_prn(Prn::parse(&a_x).unwrap()).unwrap()),
+        linked_policy_id: format!("grant:{id}"),
+        created_at: chrono::Utc::now(),
+    };
+    let tx = SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap();
+    w.state.role_grant_store.grant_in(&*tx, &grant).await.unwrap();
+
+    let (app, admin) = (w.app.clone(), w.admin.clone());
+    let detach = tokio::spawn(async move { send(&app, "DELETE", &format!("/v1/memberships/{membership}"), None, Some(&admin)).await });
+    // Not a fixed sleep: a slow request would look like a wait.
+    let waiting = Statement::from_string(
+        DbBackend::Postgres,
+        "SELECT 1 FROM pg_locks WHERE NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+    );
+    while db.query_one_raw(waiting.clone()).await.unwrap().is_none() {
+        assert!(!detach.is_finished(), "the detach did not wait for the open grant");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    tx.commit().await.unwrap();
+    let (status, body) = detach.await.unwrap();
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(w.listed_ids(&w.admin, &format!("agent_org_prn={org_x}")).await, Vec::<String>::new());
+    assert!(!w.can_invoke(&a_x).await);
+}
+
 // --- The list of the agent grants of an organization ------------------------------------------
 
 /// An org admin finds and revokes a grant that they cannot find by its scope: the principal is no
@@ -774,7 +812,7 @@ async fn a_grant_with_an_unknown_scope_kind_does_not_stop_the_policy_load() {
     let (status, body) = send(&w.app, "DELETE", &format!("/v1/authz/role-grants/{admin_grant}"), None, Some(&w.admin)).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     assert!(!w.decide("GrantRole", &org_x, json!({})).await.0, "the revoke takes effect");
-    assert_eq!(w.state.role_grant_store.list_all().await.unwrap().iter().filter(|g| g.principal.canonical() == w.alice_prn).count(), 0);
+    assert!(w.state.role_grant_store.list_all().await.is_err(), "only the policy load can skip a grant");
     let alice = PrincipalId::from_prn(Prn::parse(&w.alice_prn).unwrap());
     assert!(w.state.role_grant_store.list_by_principal(&alice).await.is_err(), "a key must not get a grant that nobody checked");
 }
@@ -785,14 +823,28 @@ async fn a_grant_with_an_unknown_scope_kind_does_not_stop_the_policy_load() {
 async fn a_grant_with_an_unknown_scope_kind_that_links_a_forbid_stops_the_policy_load() {
     let Some((_keep, db, w)) = start_world().await else { return };
     insert_unknown_kind(&db, &w, "agent_user").await;
-    assert!(w.state.role_grant_store.list_all().await.is_ok(), "sanity: the template of the role is a permit");
+    let policies = PgPolicyStore::new(db.clone(), Generations::memory());
+    let grants = &w.state.role_grant_store;
+    let permit = policies.list_all().await.unwrap();
+    assert!(grants.list_for_compile(&permit).await.is_ok(), "sanity: the template of the role is a permit");
+    let mut changed = permit.clone();
+    let i = changed.iter().position(|p| p.policy_id == "agent_user").unwrap();
+    // The stored template stays a `permit`. The documents that the load compiles decide, so a change
+    // of the template during a load cannot hide a `forbid`.
     for source in ["forbid(principal == ?principal, action, resource in ?resource);", "this is not a policy"] {
-        let stmt = Statement::from_sql_and_values(DbBackend::Postgres, "UPDATE policy SET source = $1 WHERE policy_id = 'agent_user'", [source.into()]);
-        db.execute_raw(stmt).await.unwrap();
-        assert!(w.state.role_grant_store.list_all().await.is_err(), "{source}");
+        changed[i].source = source.to_string();
+        assert!(grants.list_for_compile(&changed).await.is_err(), "{source}");
     }
-    db.execute_unprepared("UPDATE role SET template_id = 'org_member' WHERE key = 'agent_user'; DELETE FROM policy WHERE policy_id = 'agent_user'")
-        .await
-        .unwrap();
-    assert!(w.state.role_grant_store.list_all().await.is_ok(), "a grant with no template gives nothing");
+    changed.remove(i);
+    assert!(grants.list_for_compile(&changed).await.is_ok(), "a grant with no template gives nothing");
+
+    // The same with a stored `forbid`.
+    let stmt = Statement::from_sql_and_values(
+        DbBackend::Postgres,
+        "UPDATE policy SET source = $1 WHERE policy_id = 'agent_user'",
+        ["forbid(principal == ?principal, action, resource in ?resource);".into()],
+    );
+    db.execute_raw(stmt).await.unwrap();
+    let docs = policies.list_all().await.unwrap();
+    assert!(grants.list_for_compile(&docs).await.is_err());
 }

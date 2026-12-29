@@ -47,16 +47,7 @@ pub struct IamConfig {
 
 /// `[grpc_tls]` (SMA-972). An unknown key, a missing key or an empty section stops IAM. A misspelt
 /// section name is ignored, as for every section of IAM, and the listener is then plain text.
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct GrpcTlsConfig {
-    /// PEM, the leaf first, then the intermediates. An absolute path (env
-    /// `IAM_GRPC_TLS__CERT_PATH`).
-    pub cert_path: PathBuf,
-    /// PEM: PKCS#8, PKCS#1 or SEC1, not encrypted. An absolute path (env
-    /// `IAM_GRPC_TLS__KEY_PATH`).
-    pub key_path: PathBuf,
-}
+pub use paigasus_tls::listener::GrpcTlsConfig;
 
 /// A connection URL that may embed credentials (`postgres://user:pass@host/db`,
 /// `redis://user:pass@host:6379/0`, `nats://user:pass@host`) — the redacting newtype worn by

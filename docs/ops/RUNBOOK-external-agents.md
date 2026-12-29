@@ -81,7 +81,10 @@ text, and the `https://` address then gives no connection.
    gives the `prn`. The caller needs `GetUser` at Root, which a `platform_admin` has. IAM makes the user at
    the first login. Before that, the answer is a 404, unless an administrator made the user.
 5. **Permit the call.** Grant `agent_user` to the person or to the service account, at the organization or at
-   the agent. A grant at one agent needs a setting: see `RUNBOOK-agent-permissions.md` section 2.
+   the agent. A grant at one agent needs the setting `authz.agent_grants_enabled` of IAM, which is off by
+   default. When it is off, IAM answers 409 `agent-grants-disabled`. See `RUNBOOK-agent-permissions.md`
+   section 2. The filter `agent_org_prn` of `GET /v1/authz/role-grants` lists the grants at the agents of an
+   organization.
 6. **Check the result** with the token of the caller. An API key gives the organization itself. A person with
    more than one organization must add the header `paigasus-org` with the UUID of the organization, not its
    PRN. `GET /agents/{label}` must answer 200. Then send one run:
@@ -96,9 +99,10 @@ text, and the `https://` address then gives no connection.
    The stream must end with `RUN_FINISHED`. A new agent or a change of an agent can take 30 s to reach the
    gateway.
 
-**Do not register an agent that waits for an approval in a run** before SMA-1083 is done. The gateway passes
-the interrupt to the client, but it refuses each body with `resume`, for each caller. So nobody can answer the
-question of the agent, and the tool does not run.
+**Do not register an agent that waits for an approval in a run** before SMA-1083 and SMA-1072 are done. The
+gateway passes the interrupt to the client, but it refuses each body with `resume`, for each caller, until
+SMA-1083. So nobody can answer the question of the agent. The tool does not run, and the open approval blocks the
+thread.
 
 ## 3. The thread key
 
@@ -131,7 +135,7 @@ reason, and the field `outcome` of the log line `agent run ended` is more exact:
 | `agent-event-refused` | `event_refused` | An event is too large, is not valid, or uses a name of the platform. |
 | `agent-unavailable` | `broken` | The connection broke, or the agent closed the stream before the end of the run. |
 | `agent-route-changed` | `route_changed` | The agent was disabled, archived or changed. |
-| `agent-registry-unavailable` | `registry_unavailable` | The agent host does not answer, the routes in memory are 300 s old, and one more load failed. |
+| `agent-registry-unavailable` | `registry_unavailable` | The agent host does not answer, the routes in memory are 300 s old, and one more load failed. Or that load waited more than 3 s for its place (section 6). |
 
 A client gets one final event: `RUN_FINISHED` or `RUN_ERROR` of the agent, or one of these. After the final event of
 the agent, the gateway sends nothing more. It waits 5 s at most for the agent to close the stream, and then it ends the
@@ -161,6 +165,8 @@ run. This time is fixed.
 - A run takes its place in the count before the call to the agent. It gives the place back when the stream of the
   client ends. A client that does not read keeps its place, also after the gateway ended the run, until it closes the
   connection. The gauge `gateway_agent_streams_open` counts these places.
+- After the final event, a run keeps its place for 5 s at most while the agent holds the connection. This matters only
+  when the limit is very small.
 - **A few callers can fill the places of an organization.** With the defaults, ten callers with 10 open runs each hold
   all 100 places of the organization in a replica. Clients that do not read hold their places too. Then each other
   caller of the organization gets the 429. Decrease `max_streams_per_principal` or increase `max_streams_per_org` when
@@ -193,10 +199,16 @@ run. This time is fixed.
   such a change when no important run is open.
 - **An outage of the agent host of about 5 minutes ends each open run.** The gateway cannot see then if an agent was
   disabled.
+- **`agent-registry-unavailable` does not always mean that the agent host is down.** It can also come when a load of
+  the routes waited more than 3 s for its place. A replica does 8 loads at the same time.
+- **Known limit (SMA-1106).** With about 1000 or more organizations with open runs in one replica and a slow agent host,
+  the loads for the open runs can use all 8 places. Then a call for an organization whose routes are not in memory
+  gets the 503 `agent-registry-unavailable` for a time.
 - A revoke of `agent_user` stops the next call when IAM has one replica, or when its replicas share the Redis
   of `[authz.cache]`. Several replicas with the cache in memory, or a Redis that is down, can need
   `authz.policy_cache_ttl_secs` + `authz.refresh_interval_secs`: 31 s with the defaults. An open stream does
-  not stop.
+  not stop. These times need a reload that works. While PostgreSQL is down, or when a reload takes longer
+  than 2 s, IAM decides on the old policies.
 - When the agent host is down, the calls work for about 5 minutes with the routes in memory. After that,
   each call gives the 503 `agent-registry-unavailable`, also for a label that does not exist.
 - After a stream that stopped in a tool call, the history of the client has a call with no result. The next

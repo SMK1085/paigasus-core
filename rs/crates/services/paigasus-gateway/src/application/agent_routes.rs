@@ -6,7 +6,8 @@
 //! - The first lookup of an org loads its entry. An entry is fresh for `refresh`. A lookup of an older
 //!   entry loads it again, so a disabled agent goes away after `refresh` at most.
 //! - All waiters of one org share one load. The load runs in a task of its own, so a waiter that goes
-//!   away does not cancel it. Each waiter waits at most `load_timeout`.
+//!   away does not cancel it. Each waiter waits at most `load_timeout`. This time includes the wait for one of the
+//!   [`MAX_LOADS`] places, so a lookup can also fail while the agent host answers.
 //! - When a load fails, the old entry is served while it is younger than `max_stale`. After that time,
 //!   and for an org with no entry, the lookup gives [`AgentRegistryUnavailable`]. There is no open mode.
 //! - After a failed load, the lookups do not wait: they get the old entry at once. The cache loads that org
@@ -35,7 +36,8 @@ use uuid::Uuid;
 
 use crate::domain::agent_routes::{AgentRoute, AgentRouteSource, AgentSourceError, OrgAgentRoutes};
 
-/// How many loads run at the same time, for the refresh pass and the lookups together.
+/// How many loads run at the same time, for the refresh pass, the lookups and the open streams together. With
+/// very many orgs with open streams and a slow agent host, a lookup of a new org can wait too long (SMA-1106).
 const MAX_LOADS: usize = 8;
 
 /// The most organizations in the cache. A caller with a role at Root can name each org. At the maximum, a new
@@ -60,8 +62,8 @@ pub struct AgentRegistryUnavailable;
 pub enum RouteEnd {
     /// The agent is gone, disabled, or has a new `route_generation`.
     Changed,
-    /// The entry is older than `max_stale`, and one more load failed. During an outage of the agent host, no load
-    /// can show a change.
+    /// The entry is older than `max_stale`, and one more load failed or gave no answer in `load_timeout`. The agent
+    /// host does not answer, or the load waited too long for its place behind other loads.
     Unavailable,
 }
 
@@ -316,7 +318,7 @@ impl AgentRouteCache {
     ///
     /// The refresh task loads the entry, so the wait normally costs no call to the agent host. A refresh over many
     /// slow orgs can come too late. So the stream loads an entry that is too old itself, one time, before it ends. All
-    /// streams of the org share that load, and it takes `load_timeout` at most. The wait counts as a read of the
+    /// streams of the org share that load. The stream waits `load_timeout` at most, with the wait for a place. The wait counts as a read of the
     /// entry, so an org with an open stream does not become idle.
     pub async fn ended(&self, org: Uuid, route: &AgentRoute) -> RouteEnd {
         let inner = &self.inner;

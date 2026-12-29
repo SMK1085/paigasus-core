@@ -35,7 +35,12 @@ membership in `cascade_of`.
   console revokes the grants at the organization before it deletes the membership.
 - The end of a team or project membership deletes no grant.
 - A grant that you make after the end of the membership is active. IAM does not ask for a membership.
-  Look at the list by `agent_org_prn` after you remove a person.
+  Look at the list by `agent_org_prn` after the call that removes the person has returned, not before.
+  A grant that waits for the removal is active after it.
+- IAM writes one event and one audit entry for each deleted grant. So the removal of a person with very
+  many grants is slow. In one test, 50,000 grants took 18 seconds.
+- You cannot remove a member of an archived organization. IAM answers 403. After the restore, the
+  membership and the grants at the agents are active again. Remove the member then.
 
 Know these points:
 
@@ -49,6 +54,9 @@ Know these points:
 - **An agent of an archived organization cannot be called.** The grants stay. You cannot revoke a grant at
   an agent of an archived organization, also not as a platform admin. The grant is active again after the
   restore of the organization. Restore the organization, and revoke the grant immediately.
+- **`IsAuthorized` for another principal does not check that this principal is active.** No system policy
+  uses the status of the principal. So the answer for an archived service account can be `allowed: true`.
+  IAM refuses the API key of this service account, so it cannot use the right.
 
 ## 2. Upgrade
 
@@ -83,6 +91,12 @@ exists. You can list it, revoke it and use it.
 3. Wait until no old IAM pod runs.
 4. Turn the setting on. This is a second change, not a part of the upgrade.
 5. Then grant `agent_user` at an agent.
+
+**The migration can stop with `deadlock detected`.** `m0027` locks `role_grant` and also `organization`. An
+old pod can have an open transaction that writes `organization` and then `role_grant`, for example when it
+makes an organization. PostgreSQL then stops one of the two. No data is lost. If it stops the migration,
+start IAM again. The Helm chart runs one IAM pod, and ends the old pod before it makes the new one. So this
+is possible only while the old pod completes its last requests.
 
 **A later version.** From this version on, IAM does not stop its policy load when it finds a grant with a
 scope kind that it does not know. It skips the grant, writes a warning, and adds to

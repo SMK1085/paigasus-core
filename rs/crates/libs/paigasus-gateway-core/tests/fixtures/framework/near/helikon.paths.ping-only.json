@@ -1,0 +1,26 @@
+{
+  "rule": "helikon.paths.ping-only",
+  "provenance": "synthetic",
+  "source": [
+    "hand-written near miss"
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "note": "A 401 does not show that the path is absent.",
+  "signals": {
+    "answers": {
+      "ping": {
+        "status": 200
+      },
+      "openapi": {
+        "status": 401
+      },
+      "docs": {
+        "status": 404
+      },
+      "health": {
+        "status": 404
+      }
+    }
+  }
+}
