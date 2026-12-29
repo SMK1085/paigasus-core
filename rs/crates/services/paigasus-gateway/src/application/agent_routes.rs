@@ -60,7 +60,8 @@ pub struct AgentRegistryUnavailable;
 pub enum RouteEnd {
     /// The agent is gone, disabled, or has a new `route_generation`.
     Changed,
-    /// The entry is older than `max_stale`. During an outage of the agent host, no load can show a change.
+    /// The entry is older than `max_stale`, and one more load failed. During an outage of the agent host, no load
+    /// can show a change.
     Unavailable,
 }
 
@@ -313,7 +314,9 @@ impl AgentRouteCache {
 
     /// Wait until an open stream of `route` must end. `route` is the value that [`AgentRouteCache::route`] gave.
     ///
-    /// The wait costs no call to the agent host: the refresh task loads the entry. It counts as a read of the
+    /// The refresh task loads the entry, so the wait normally costs no call to the agent host. A refresh over many
+    /// slow orgs can come too late. So the stream loads an entry that is too old itself, one time, before it ends. All
+    /// streams of the org share that load, and it takes `load_timeout` at most. The wait counts as a read of the
     /// entry, so an org with an open stream does not become idle.
     pub async fn ended(&self, org: Uuid, route: &AgentRoute) -> RouteEnd {
         let inner = &self.inner;
@@ -328,15 +331,15 @@ impl AgentRouteCache {
             });
             match entry {
                 Some((false, _)) => return RouteEnd::Changed,
-                Some((true, expires)) if Instant::now() >= expires => return RouteEnd::Unavailable,
-                Some((true, expires)) => {
+                Some((true, expires)) if Instant::now() < expires => {
                     tokio::select! {
                         _ = changes.changed() => {}
                         () = tokio::time::sleep_until(expires) => {}
                     }
                 }
-                // The cache was full and dropped the entry. Without an entry, no refresh shows a change.
-                None => {
+                // The entry is too old, or the cache was full and dropped it. Without an entry, no refresh shows a
+                // change. The next turn of the loop looks at the new entry.
+                Some((true, _)) | None => {
                     if self.org(org).await.is_err() {
                         return RouteEnd::Unavailable;
                     }
@@ -520,6 +523,45 @@ mod tests {
         source.set(Mode::Serve(vec!["second"]));
         assert_eq!(cache.ended(ORG, &route).await, RouteEnd::Changed);
         assert!(started.elapsed() <= Duration::from_secs(9150), "{:?}", started.elapsed());
+    }
+
+    /// A refresh pass over many slow orgs comes too late to this org. The stream loads the org itself, one time.
+    #[tokio::test(start_paused = true)]
+    async fn an_entry_that_the_refresh_left_too_old_is_loaded_before_the_stream_ends() {
+        // No refresh task runs here. That is a pass that never comes to the org.
+        let (cache, source) = setup();
+        let route = cache.route(ORG, "bot").await.expect("available").expect("a route");
+        let streams = futures::future::join_all((0..20).map(|_| cache.ended(ORG, &route)));
+        assert!(tokio::time::timeout(Duration::from_secs(1000), streams).await.is_err(), "the agent host is up");
+        assert_eq!(source.calls(), 1 + 3, "the streams of an org share one load in each 300 s");
+
+        for (mode, end, millis) in [
+            (Mode::Serve(vec![]), RouteEnd::Changed, 300_000),
+            (down(), RouteEnd::Unavailable, 300_000),
+            // The load timeout is the longest extra time.
+            (Mode::Hang, RouteEnd::Unavailable, 303_000),
+        ] {
+            let (cache, source) = setup();
+            let route = cache.route(ORG, "bot").await.expect("available").expect("a route");
+            let started = Instant::now();
+            source.set(mode);
+            assert_eq!(cache.ended(ORG, &route).await, end);
+            assert_eq!((started.elapsed().as_millis() / 10, source.calls()), (millis / 10, 2));
+        }
+    }
+
+    /// In the pause after a failed load, the stream makes no call.
+    #[tokio::test(start_paused = true)]
+    async fn an_old_entry_in_the_pause_after_a_failure_ends_the_stream_with_no_call() {
+        let (cache, source) = setup();
+        let route = cache.route(ORG, "bot").await.expect("available").expect("a route");
+        source.set(down());
+        advance(298).await;
+        cache.org(ORG).await.expect("served stale");
+        assert_eq!(source.calls(), 2);
+        source.set(Mode::Serve(vec!["bot"]));
+        assert_eq!(cache.ended(ORG, &route).await, RouteEnd::Unavailable);
+        assert_eq!(source.calls(), 2);
     }
 
     /// The cache is full and drops the org of an open stream. The stream loads it again.
