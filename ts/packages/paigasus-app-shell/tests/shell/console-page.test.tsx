@@ -39,6 +39,21 @@ describe('ConsolePage (SMA-975)', () => {
     expect(content).not.toHaveClass('gap-8');
   });
 
+  it('renders the header and the tabs between the trail and the content', () => {
+    render(
+      inZone(
+        <ConsolePage crumbs={CRUMBS} data-testid="page" header={<h1>Ada</h1>} tabs={<nav aria-label="Sections" />}>
+          <p>Body</p>
+        </ConsolePage>,
+      ),
+    );
+    const page = screen.getByTestId('page');
+    expect(page.children).toHaveLength(4);
+    expect(page.children[1]).toContainElement(screen.getByRole('heading', { level: 1, name: 'Ada' }));
+    expect(page.children[2]).toContainElement(screen.getByRole('navigation', { name: 'Sections' }));
+    expect(page.children[3]).toContainElement(screen.getByText('Body'));
+  });
+
   it('has no axe violations', async () => {
     render(
       inZone(

@@ -3,7 +3,8 @@
 //! The proof of the agent host alerts at the host level (SMA-910 spec §6). Four faults run against
 //! a real Postgres, and the test reads the rendered Prometheus text after each one: a stuck inbox,
 //! a dead inbox event, a late scheduler and a dead outbox delivery. Then a failed sandbox probe and
-//! a paused model set their gauges through the real code, with no database. Last, it reads
+//! a paused model set their gauges through the real code, with no database, and so does the
+//! certificate of the gRPC listener. Last, it reads
 //! `agent-host.rules.yml` and checks that every metric name and every equality label matcher of
 //! each alert expression is in the rendered text.
 //!
@@ -21,6 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
+use paigasus_agent_host::adapters::grpc::tls::AgentGrpcTls;
 use paigasus_agent_host::adapters::persistence::delivery_queue::{PgDeliveryQueue, QueueSettings};
 use paigasus_agent_host::adapters::persistence::lease_store::{PgInboxSampler, PgLeaseStore, prime_inbox_metrics};
 use paigasus_agent_host::adapters::persistence::scheduler::{AfterInsertHook, PgScheduler, SchedulerSettings};
@@ -35,6 +37,7 @@ use paigasus_agent_host_core::outbox::{Channel, ChannelKind, ClaimedSend, Sealed
 use paigasus_agent_host_core::ports::{InsertOutcome, LeaseRepository, Scheduler};
 use paigasus_agent_host_core::timer::{BundledTzResolver, WALK_BOUND};
 use paigasus_observability::promql::{label_matchers, metric_idents, strip_series_suffix};
+use paigasus_tls::listener::GrpcTlsConfig;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction};
 use support::inbox::{insert_inbox, migrated_postgres};
 use support::lease::{insert_pending_event, insert_run, insert_thread};
@@ -229,7 +232,7 @@ const SIDECAR_ALERTS: [&str; 4] = [
 fn rule_misses(rules_text: &str, render: &str) -> Vec<String> {
     let doc: serde_norway::Value = serde_norway::from_str(rules_text).expect("parse agent-host.rules.yml");
     let alerts = alert_exprs(&doc);
-    assert_eq!(alerts.len(), 11, "agent-host.rules.yml gave {} alerts, expected 7 agent host and 4 sidecar: {alerts:?}", alerts.len());
+    assert_eq!(alerts.len(), 13, "agent-host.rules.yml gave {} alerts, expected 9 agent host and 4 sidecar: {alerts:?}", alerts.len());
     let mut egress_only: Vec<&str> = alerts
         .iter()
         .filter(|(_, expr)| {
@@ -388,6 +391,18 @@ async fn the_four_faults_render_every_series_that_the_alerts_read() {
     }
     assert!(breaker.model_pause_left("scripted", now).is_some(), "the model pauses");
     assert_eq!(must(&handle.render(), "agent_host_worker_models_paused", &[]), 1.0, "one paused model renders 1");
+
+    // 7. The certificate of the gRPC listener: a boot with `[grpc_tls]` sets the expiry gauge and
+    // makes the reload counter at 0. Both TLS alerts read them.
+    let certificate = tempfile::tempdir().expect("a directory for the certificate");
+    support::tls_files::write(certificate.path(), &support::tls_files::Pair::new());
+    let tls = GrpcTlsConfig {
+        cert_path: certificate.path().join("tls.crt"),
+        key_path: certificate.path().join("tls.key"),
+    };
+    let _tls = AgentGrpcTls::boot(tls).expect("a good certificate");
+    assert_eq!(must(&handle.render(), "agent_host_grpc_tls_reload_failures_total", &[]), 0.0, "the boot renders a 0");
+    assert!(must(&handle.render(), "agent_host_grpc_tls_certificate_expiry_timestamp_seconds", &[]) > now_unix_secs());
 
     // Last: the alert expressions read series that the render holds. Render, run the upkeep and
     // render again, so a series that the exporter drops between two scrapes cannot pass.

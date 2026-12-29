@@ -877,6 +877,27 @@ spec:
             summary: "The Bash tool sandbox is not available"
             description: "The sandbox of the Bash tool failed its boot probe on at least one agent host. Every run on that host gets the refused Bash tool. See RUNBOOK-agent-host.md, section AgentHostSandboxUnavailable."
             runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostsandboxunavailable"
+        # SMA-1064. The metrics exist only when `[grpc_tls]` is set. The host reads the files once every
+        # 60 s, so `[3m]` holds about 3 attempts. One failed read, for example between the two files
+        # of an update, stays in the window for about 3 minutes and never reaches the 15m hold.
+        - alert: AgentHostGrpcCertificateReloadFailing
+          expr: sum by (job, instance) (increase(agent_host_grpc_tls_reload_failures_total[3m])) > 0
+          for: 15m
+          labels: { severity: warning }
+          annotations:
+            summary: "The agent host cannot reload its gRPC certificate"
+            description: "A reload of the gRPC certificate kept the old certificate again and again for 15 minutes on {{ $labels.job }}/{{ $labels.instance }}. New connections get the old certificate until it expires. See RUNBOOK-agent-host.md, section AgentHostGrpcCertificateReloadFailing."
+            runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostgrpccertificatereloadfailing"
+        # SMA-1064. 24 hours is low on purpose, so a short-lived certificate does not fire this all the
+        # time. A certificate that lives 24 hours or less needs another threshold.
+        - alert: AgentHostGrpcCertificateExpiringSoon
+          expr: min by (job, instance) (agent_host_grpc_tls_certificate_expiry_timestamp_seconds) - time() < 86400
+          for: 5m
+          labels: { severity: warning }
+          annotations:
+            summary: "The agent host gRPC certificate expires in less than 24 hours"
+            description: "The certificate that {{ $labels.job }}/{{ $labels.instance }} gives to new gRPC connections expires in less than 24 hours. After that, every client refuses it. See RUNBOOK-agent-host.md, section AgentHostGrpcCertificateExpiringSoon."
+            runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostgrpccertificateexpiringsoon"
 
 ---
 # Source: paigasus/templates/agent-host-servicemonitor.yaml
