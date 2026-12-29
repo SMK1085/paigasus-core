@@ -4,6 +4,8 @@
 // the fake host. This app has no jsdom, so these tests are the only proof of the mounted wiring: the
 // locks, the focus, the dialogs and the one refresh after a change. agent-setup.spec.ts explains
 // `clickTwice`.
+import { Code } from '@connectrpc/connect';
+import { agentsError } from '@paigasus/console-core/testing';
 import type { Locator, Page } from '@playwright/test';
 import { expect, test, type Harness } from './support/harness';
 import { signIn } from './support/login';
@@ -200,4 +202,38 @@ test('after an answer that the page is old, the dialog closes to the current sta
   await expect(page.getByTestId('external-agent-state')).toHaveText('Archived');
   await expect(page.getByTestId('external-agent-archive')).toHaveCount(0);
   await expect(message(page)).toHaveText('This agent is archived. It cannot change.');
+});
+
+test('a later refusal of another kind does not cancel the refresh of an old page', async ({ page, harness }) => {
+  const refuse = (): never => {
+    throw agentsError(Code.PermissionDenied, 'forbidden');
+  };
+  const dialog = page.getByRole('dialog');
+  await signIn(page, harness, AGENT_PATH);
+  await page.getByTestId('external-agent-disable').click();
+  await confirm(page).click();
+  await expect(page.getByTestId('external-agent-state')).toHaveText('Disabled');
+
+  // Another admin changes the agent. The first answer says that the page is old, the second one does not.
+  harness.useWorld();
+  await page.getByTestId('external-agent-enable').click();
+  await confirm(page).click();
+  await expect(dialog).toContainText('The agent changed after this page loaded.');
+  harness.useWorld({ agents: { setExternalAgentEnabled: refuse } });
+  await confirm(page).click();
+  await expect(dialog).not.toContainText('The agent changed after this page loaded.');
+  await expect(confirm(page)).toBeEnabled();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByTestId('external-agent-state')).toHaveText('Enabled');
+  await expect(message(page)).toContainText('This page now shows its current state.');
+  await expect(message(page)).toBeFocused();
+
+  // The next dialog starts again: a refusal alone gives no message, and the focus goes back to the button.
+  await page.getByTestId('external-agent-disable').click();
+  await confirm(page).click();
+  await expect(dialog.getByRole('alert')).not.toBeEmpty();
+  await expect(confirm(page)).toBeEnabled();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByTestId('external-agent-disable')).toBeFocused();
+  await expect(message(page)).toBeEmpty();
 });
