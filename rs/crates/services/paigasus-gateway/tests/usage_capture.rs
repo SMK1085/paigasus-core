@@ -23,7 +23,7 @@ use paigasus_gateway::application::tool_policy::{CacheSettings, PolicyCache, Req
 use paigasus_gateway::config::{AnthropicConfig, ToolPolicySettings};
 use paigasus_gateway::domain::usage::{TokenCounts, UsageKind, UsageOutcome, UsageRecord, UsageSource};
 use paigasus_gateway::service_info::Capabilities;
-use paigasus_gateway_core::{AllowAll, Limits as CoreLimits, OnUnavailable, TenantMode, ToolCallDecider};
+use paigasus_gateway_core::{AllowAll, DecideFuture, DecisionContext, Limits as CoreLimits, OnUnavailable, TenantMode, ToolCall, ToolCallDecider, ToolTurn};
 use paigasus_iam_core::model_registry::ModelProvider;
 use paigasus_logging::test_support::capture_logs;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
@@ -598,6 +598,69 @@ fn interception(decider: Arc<dyn ToolCallDecider>) -> Arc<ToolInterception> {
         recorder: None,
         history: None,
     })
+}
+
+/// Tells the test that a decision started, and never answers.
+struct NeverDecides(Arc<tokio::sync::Notify>);
+
+impl ToolCallDecider for NeverDecides {
+    fn decide(&self, _ctx: Arc<DecisionContext>, _turn: Arc<ToolTurn>, _calls: Vec<ToolCall>) -> DecideFuture {
+        self.0.notify_one();
+        Box::pin(std::future::pending())
+    }
+}
+
+/// A chat stream with one tool call and its final usage: input 7, cache read 3, output 5.
+fn tool_call_stream() -> Vec<String> {
+    [
+        r#"{"id":"c","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":"a"},"finish_reason":null}]}"#,
+        r#"{"id":"c","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"t","type":"function","function":{"name":"f","arguments":"{}"}}]},"finish_reason":null}]}"#,
+        r#"{"id":"c","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}"#,
+        r#"{"id":"c","object":"chat.completion.chunk","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15,"prompt_tokens_details":{"cached_tokens":3}}}"#,
+        "[DONE]",
+    ]
+    .map(|data| format!("data: {data}\n\n"))
+    .to_vec()
+}
+
+#[tokio::test]
+async fn a_clean_intercepted_stream_gives_one_succeeded_record() {
+    let mock = MockOpenAi::spawn_raw_sse(tool_call_stream()).await;
+    for limits in [false, true] {
+        let case = Case { ep: Ep::Chat, stream: true, limits };
+        let (mut world, sink) = case.world(&mock.base_url);
+        world.tool_interception = Some(interception(Arc::new(AllowAll)));
+        let (status, out) = send(&world.app(), Ep::Chat.path(), &Ep::Chat.body(true)).await;
+        let out = String::from_utf8(out).expect("utf-8");
+        assert!(status.is_success() && out.contains(": paigasus-decision") && out.contains("[DONE]"), "the interceptor ran: {out}");
+        let r = only(&sink);
+        assert_eq!((r.outcome, r.usage_source, r.http_status), (UsageOutcome::Succeeded, UsageSource::Reported, Some(200)), "{case:?}");
+        assert_eq!((r.tokens.input, r.tokens.output, r.tokens.cache_read), (Some(7), Some(5), Some(3)), "{case:?}");
+        assert!(r.first_byte_ms.is_some(), "{case:?}");
+    }
+}
+
+/// The gateway has the whole vendor answer, with its final usage, but it still holds the tool call.
+/// The client that leaves then did not get the answer.
+#[tokio::test]
+async fn a_client_that_leaves_during_a_tool_hold_is_a_cancelled_record() {
+    // One chunk, so that the relay has read the usage when the decision starts.
+    let mock = MockOpenAi::spawn_raw_sse(vec![tool_call_stream().concat()]).await;
+    let deciding = Arc::new(tokio::sync::Notify::new());
+    let (mut world, sink) = World::new(&mock.base_url);
+    world.tool_interception = Some(interception(Arc::new(NeverDecides(deciding.clone()))));
+    let resp = world.app().oneshot(request(Ep::Chat.path(), &Ep::Chat.body(true))).await.expect("answers");
+    let mut body = resp.into_body().into_data_stream();
+    let read = async { while body.next().await.is_some() {} };
+    tokio::select! {
+        () = read => panic!("the stream ended during the hold"),
+        started = tokio::time::timeout(Duration::from_secs(20), deciding.notified()) => started.expect("a decision starts"),
+    }
+    assert!(sink.records().is_empty(), "no record while the stream is open");
+    drop(body);
+    let r = only(&sink);
+    assert_eq!((r.outcome, r.usage_source, r.http_status), (UsageOutcome::Cancelled, UsageSource::Reported, Some(200)));
+    assert_eq!((r.tokens.input, r.tokens.output), (Some(7), Some(5)), "the vendor bills the answer");
 }
 
 /// With usage off, the vendor gets the same bytes, the client gets the same bytes, and the limits
