@@ -1115,8 +1115,9 @@ The chart does not require the gateway zone for it.
   `[agents]` (`docs/ops/RUNBOOK-external-agents.md`). Gateway 0.11.0 has the group `[agents]`, but not the
   route. Without the route, a call gives the text "The gateway has no route for external agents."
 - The person needs the role `agent_user` on the organization or on the agent.
-- Until the gateway sends keep-alive comments (SMA-1043), a tool that is silent for more than 300 s ends the answer
-  with "The answer ended before it was complete." The console stops to wait then. The tool can run to its end.
+- The gateway sends a keep-alive comment while the agent is silent, so the console keeps a quiet answer open. The
+  answer ends at a limit of the gateway (`docs/ops/RUNBOOK-external-agents.md`) or at the timeout of the route
+  for `/agents` (`zones.agents.console.httpRouteTimeouts.request`, 10 minutes). The tool can run to its end.
 - If you keep your own route (§ 11), its timeout for `/agents` must be longer than an answer of an agent.
 
 **Turn it off.** Set `zones.agents.enabled: false` and upgrade. Do this before you roll back the IAM
