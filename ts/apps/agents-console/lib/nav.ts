@@ -23,6 +23,10 @@ export const agentsPath = (orgId: string): string => `${orgPath(orgId)}/agents`;
 export const inboxesPath = (orgId: string): string => `${orgPath(orgId)}/inboxes`;
 export const approvalsPath = (orgId: string): string => `${orgPath(orgId)}/approvals`;
 export const newAgentPath = (orgId: string): string => `${orgPath(orgId)}/agents/new`;
+/** The pages of an external agent (SMA-1041). `external` is not a UUID, so it hides no hosted agent. */
+export const newExternalAgentPath = (orgId: string): string => `${agentsPath(orgId)}/external/new`;
+export const externalAgentPath = (orgId: string, agentId: string): string => `${agentsPath(orgId)}/external/${agentId}`;
+export const editExternalAgentPath = (orgId: string, agentId: string): string => `${externalAgentPath(orgId, agentId)}/edit`;
 
 const startEntry = (label: string, agents: ServiceState): NavEntry => ({ zone: 'agents', href: `${AGENTS_BASE_PATH}/overview`, label, state: navStateOf(agents) });
 

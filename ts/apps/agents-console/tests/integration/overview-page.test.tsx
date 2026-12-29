@@ -62,7 +62,7 @@ describe('OverviewPage', () => {
 
   it('has the crumb Home, one h1, and two cards', async () => {
     const html = await renderPage();
-    expect(html).toContain('<span aria-current="page">Home</span>');
+    expect(html).toContain('<span aria-current="page"><span class="[unicode-bidi:isolate]">Home</span></span>');
     expect(html.match(/<h1[ >]/g)).toHaveLength(1);
     expect(html).toMatch(/<h1[^>]*>Agents<\/h1>/);
     expect(html.match(/role="region"/g)).toHaveLength(2);

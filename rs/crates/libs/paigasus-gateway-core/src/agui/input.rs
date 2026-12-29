@@ -17,6 +17,9 @@ use crate::report::sanitize_name;
 /// The answer header that names the dropped top-level keys.
 pub const DROPPED_FIELDS_HEADER: &str = "paigasus-agent-dropped-fields";
 
+/// The version of AG-UI that these types speak.
+const PROTOCOL_VERSION: &str = "1.0";
+
 /// The most bytes of `threadId` and of `runId`.
 const MAX_ID_BYTES: usize = 256;
 /// The most bytes of the names in [`DroppedFields`], with their separators.
@@ -63,6 +66,8 @@ pub enum InputError {
     /// The value does not have the form of AG-UI 1.0.
     #[error("`{0}` is not valid")]
     Invalid(&'static str),
+    #[error("the major version of `protocolVersion` is not supported: the gateway speaks {PROTOCOL_VERSION}")]
+    ProtocolVersion,
     #[error("a message with the role `{role}` is not permitted")]
     Role { role: String },
     #[error("the tool call `{id}` has no result after it")]
@@ -177,7 +182,7 @@ pub fn parse_run_input(body: &[u8], rules: &InputRules) -> Result<RunInput, Inpu
     let members: Members<'_> = serde_json::from_slice(body).map_err(|_| InputError::NotAnObject)?;
 
     let mut dropped = DroppedFields::default();
-    let (mut thread_id, mut run_id, mut parent_run_id) = (None, None, None);
+    let (mut thread_id, mut run_id, mut parent_run_id, mut version) = (None, None, None, None);
     let (mut messages, mut tools, mut state, mut context) = (None, None, None, None);
     for (key, value) in members.0 {
         // `null` in an optional field is the form of clients from before AG-UI 1.0 for "absent".
@@ -186,6 +191,7 @@ pub fn parse_run_input(body: &[u8], rules: &InputRules) -> Result<RunInput, Inpu
             "threadId" => thread_id = present,
             "runId" => run_id = present,
             "parentRunId" => parent_run_id = present,
+            "protocolVersion" => version = present,
             "messages" => messages = present,
             "tools" => tools = present,
             "state" => state = present,
@@ -206,6 +212,7 @@ pub fn parse_run_input(body: &[u8], rules: &InputRules) -> Result<RunInput, Inpu
 
     let body = Body {
         run_id: &run_id,
+        protocol_version: version.map(protocol_version).transpose()?,
         parent_run_id: parent_run_id.map(|v| text(v, "parentRunId")).transpose()?,
         state,
         messages,
@@ -217,11 +224,25 @@ pub fn parse_run_input(body: &[u8], rules: &InputRules) -> Result<RunInput, Inpu
     Ok(RunInput { thread_id, run_id, members, dropped })
 }
 
+/// The version for the agent. The gateway makes the body new, so it declares its own version. AG-UI 1.0
+/// permits a refusal only for a different major version, and says that a value that is not `MAJOR.MINOR` must
+/// not stop the run.
+fn protocol_version(raw: &RawValue) -> Result<&'static str, InputError> {
+    let declared = text(raw, "protocolVersion")?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    match declared.split_once('.') {
+        Some((major, minor)) if digits(major) && digits(minor) && major.trim_start_matches('0') != "1" => Err(InputError::ProtocolVersion),
+        _ => Ok(PROTOCOL_VERSION),
+    }
+}
+
 /// The body for the agent without `threadId`.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Body<'a> {
     run_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    protocol_version: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     parent_run_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -723,12 +744,50 @@ mod tests {
     #[test]
     fn the_selectors_of_the_adapters_do_not_pass() {
         let body = json!({
-            "threadId": "t", "runId": "r", "messages": [], "thread_id": "victim", "protocolVersion": "1.0",
+            "threadId": "t", "runId": "r", "messages": [], "thread_id": "victim", "protocol_version": "1.0",
             "forwardedProps": {"command": {"resume": true}}, "forwarded_props": {"command": {"resume": true}}, "ThreadId": "victim",
         });
         assert_eq!(sent(&body), json!({"threadId": bound().to_string(), "runId": "r", "messages": []}));
         let input = parse(&body.to_string()).ok().unwrap();
-        assert_eq!(input.dropped().header_value().unwrap(), "thread_id,protocolVersion,forwardedProps,forwarded_props,ThreadId");
+        assert_eq!(input.dropped().header_value().unwrap(), "thread_id,protocol_version,forwardedProps,forwarded_props,ThreadId");
+    }
+
+    /// The agent gets the version of the gateway, and never the text of the client.
+    #[test]
+    fn the_agent_gets_the_version_that_the_gateway_speaks() {
+        let with = |version: Value| {
+            let mut body = with_messages(json!([]));
+            body["protocolVersion"] = version;
+            body
+        };
+        assert!(sent(&with_messages(json!([]))).get("protocolVersion").is_none());
+        assert!(sent(&with(json!(null))).get("protocolVersion").is_none());
+        // AG-UI 1.0: a value that is not `MAJOR.MINOR` does not stop the run.
+        for version in [
+            "1.0",
+            "1.1",
+            "1.10",
+            "01.0",
+            "1.99999999999999999999",
+            "",
+            "1",
+            "latest",
+            "1.0.0",
+            "1.x",
+            " 1.0",
+            "2.",
+            "1.0\", \"resume\": [\"",
+        ] {
+            let body = with(json!(version));
+            assert_eq!(sent(&body)["protocolVersion"], "1.0", "{version}");
+            assert!(parse(&body.to_string()).ok().unwrap().dropped().is_empty());
+        }
+        for version in ["0.9", "2.0", "10.0", "11.1", "99999999999999999999.0"] {
+            assert_eq!(error(&with(json!(version))), InputError::ProtocolVersion, "{version}");
+        }
+        for wrong in [json!(1.0), json!(["1.0"]), json!({"v": "1.0"}), json!(true)] {
+            assert_eq!(error(&with(wrong)), InputError::Invalid("protocolVersion"));
+        }
     }
 
     #[test]

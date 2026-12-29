@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The approval view model, shared part (SMA-795, SMA-799): the types, the fixed copy and the phase.
-// This file holds no value import and no 'use client' directive, so a server component and a client
-// component can both import it. Both consoles show these texts and never a message from the agent
-// host. Page-specific types stay in the console that owns the page.
+// This file has no 'use client' directive, and its only value import is the pure date format, so a
+// server component and a client component can both import it. Both consoles show these texts and
+// never a message from the agent host. Page-specific types stay in the console that owns the page.
+import { formatDateTime } from '../lib/date-time';
 
 export type ApprovalStateName = 'open' | 'decided' | 'expired' | 'superseded' | 'executing' | 'resolved' | 'unknown';
 
@@ -103,6 +104,7 @@ export function failureCopy(kind: FailureKind): string {
  */
 export function storedDecisionText(approval: ApprovalView): string {
   if (approval.decision === null) return APPROVAL_COPY.closed;
-  if (approval.decision === 'approve') return approval.decidedAt === null ? APPROVAL_COPY.approvedNoTime : APPROVAL_COPY.approvedAt(approval.decidedAt);
-  return approval.decidedAt === null ? APPROVAL_COPY.deniedNoTime : APPROVAL_COPY.deniedAt(approval.decidedAt);
+  const decidedAt = approval.decidedAt === null ? null : formatDateTime(approval.decidedAt);
+  if (approval.decision === 'approve') return decidedAt === null ? APPROVAL_COPY.approvedNoTime : APPROVAL_COPY.approvedAt(decidedAt);
+  return decidedAt === null ? APPROVAL_COPY.deniedNoTime : APPROVAL_COPY.deniedAt(decidedAt);
 }

@@ -110,7 +110,7 @@ describe('the inbox page: the events tab', () => {
     const html = await renderPage();
     expect(html).toMatch(/data-testid="inbox-title".*?<h1[^>]*>support<\/h1>/s);
     // The trail ends at the inbox, and the facts stay above the tabs.
-    expect(html).toContain('<span aria-current="page">\u2068support\u2069 (owner@example.test)</span>');
+    expect(html).toContain('<span aria-current="page"><span class="[unicode-bidi:isolate]">\u2068support\u2069 (owner@example.test)</span></span>');
     expect(html).toContain(`href="/orgs/${ORG}/inboxes"`);
     const facts = html.indexOf('data-testid="inbox-header"');
     const tabs = html.indexOf('data-testid="inbox-tabs"');
@@ -386,7 +386,7 @@ describe('the inbox page: the approvals tab', () => {
     expect(html.match(/<h1[ >]/g)).toHaveLength(1);
     expect(html).toMatch(/<h3 class="text-lg font-semibold">Approval request<\/h3>/);
     // The expiry is a server-formatted time.
-    expect(html).toContain('<dd data-testid="approval-expires">2100-01-01T00:00:00Z</dd>');
+    expect(html).toContain('<dd data-testid="approval-expires"><time dateTime="2100-01-01T00:00:00Z" title="2100-01-01T00:00:00Z">1 Jan 2100, 00:00 UTC</time></dd>');
   });
 
   it('says that approvals are not configured, with no call, when the host has no agents.approvals; the other tabs work', async () => {

@@ -55,6 +55,85 @@ short line below the value. With an `href`, the whole card is one link. The link
 uses `Link`, so an injected `LinkProvider` applies to it. The label is not a
 heading.
 
+## Buttons, dialogs, dates, toasts and table tools (SMA-1110)
+
+| Export                                             | Use                                              | Component type |
+| -------------------------------------------------- | ------------------------------------------------ | -------------- |
+| `Button`                                           | each button that looks like a button             | shared         |
+| `SubmitButton`                                     | the submit button of a form                      | client         |
+| `ConfirmDialog`                                    | the question before a destructive action         | client         |
+| `formatDateTime`, `formatDate`, `DateTime`         | each visible date and time                       | shared         |
+| `ToastProvider`, `useToast`, `useToastAction`      | a success message when the form goes away        | client         |
+| `SortableTableHead`, `TableFilter`, `useTableView` | sort and filter of a table that loads completely | client         |
+
+`PRIMARY_BUTTON_CLASS` and `SECONDARY_BUTTON_CLASS` are old. A later cleanup removes them. Do not use
+them in new code. Use `Button`.
+
+### `Button` and `SubmitButton`
+
+Use `Button` for an action. The default variant is `secondary`, and the default type is `button`. Use
+`danger` only for the button that does the destructive action in a `ConfirmDialog`. The button that
+opens the dialog is `secondary`. With `DialogTrigger` or `DialogClose`, set `asChild` and pass a
+`Button`.
+
+Use `SubmitButton` to submit a form. Below a `<form action>` it is pending while the action runs. A
+form with `onSubmit` must pass `pending`. All submit buttons of one form become pending together. The
+name of a button does not change while it is pending.
+
+### `ConfirmDialog`
+
+Use it for each destructive action. Do not use `window.confirm` or a two-step button.
+
+- The first focus is on Cancel. Escape and Cancel close the dialog. A click outside does not.
+- While `pending` is true, both buttons are disabled, and Escape does not close the dialog.
+- `onConfirm` does not close the dialog. The caller closes it after a success and shows the toast.
+  After a refusal the dialog stays open and shows `error`. The caller clears `error` when it opens the
+  dialog again.
+- A list has **one** `ConfirmDialog`, in the parent of the rows, with the row in state. A dialog inside
+  a row unmounts when the row goes away. The caller keeps the row in state while the dialog closes.
+- With no `trigger`, `onCloseAutoFocus` must call `preventDefault` and move the focus. If the row went
+  away, move it to the heading of the section.
+- Each trigger in a list has an accessible name with the object, for example "Delete key prod".
+
+### Dates
+
+Use `<DateTime>` for a date that is an element. Use `formatDateTime` or `formatDate` for a date inside
+a sentence. The text is always UTC, for example `29 Dec 2026, 15:24 UTC` or `29 Dec 2026`. Seconds are
+cut. The title of `<time>` holds the exact ISO time.
+
+- The input is an ISO text with a zone, an ISO date, a `Date` or epoch milliseconds. A date and time
+  with no zone gives `null`, and `<DateTime>` then shows `fallback`.
+- A text that repeats an input value of the user stays ISO, so the user can compare it with the input.
+
+### Toasts
+
+Use a toast when the form or the dialog goes away after a success. A toast is one plain sentence with
+no link. Keep the text inline for an error, for a result in a form that stays, and for a result that
+holds a link, a token or a list of partial failures. Do not put a secret in a toast.
+
+- `useToast` and `useToastAction` need a `ToastProvider` above them. They throw without one. The
+  console shell will mount the provider (SMA-1111). The public, invite and approval pages have none.
+- Call the toast in the client code that calls the action, when the promise resolves.
+  `useToastAction` does this for `useActionState`. Do not call the toast in an effect that reads the
+  state. A successful action can remove the component in the same commit, and the effect then never
+  runs.
+- Do not show a toast before a hard navigation (another zone, sign-in, sign-out). The navigation loses
+  it.
+
+### Sort and filter
+
+Use these only for a list that loads completely. Do not add them to a list that the server pages or
+cuts. A sort of one part of the data gives a wrong picture.
+
+- The first render keeps the order of the server. The first click on a column sorts ascending. The
+  next click sorts descending. `null` is last in both directions.
+- A date column sorts by its ISO text or its number, never by the visible text.
+- `TableFilter` renders nothing while the table has `FILTER_MIN_ROWS` rows or fewer and the value is
+  empty. After it showed the input, it keeps the input, so the focus does not move.
+- When no row matches, show `EmptyState` with "Nothing matches this filter." and keep the filter
+  visible.
+- The filter does not change the URL. A reload removes it.
+
 ## The approval view (`src/approval/`)
 
 `ApprovalDetails`, `DecisionForm` and the texts in `APPROVAL_COPY` are shared by the gateway console and

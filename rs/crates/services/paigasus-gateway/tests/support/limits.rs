@@ -263,6 +263,7 @@ fn build(
         decision_trace: None,
         agent_export: None,
         mcp: None,
+        agents: None,
         credential_test: None,
         agent_screen: None,
         iam,

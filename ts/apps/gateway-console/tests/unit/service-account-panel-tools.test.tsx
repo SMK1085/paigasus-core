@@ -8,10 +8,9 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
-import { ZoneProvider } from '@paigasus/app-shell';
+import { TOOLS_COPY, ZoneProvider } from '@paigasus/app-shell';
 import type { ActionState, FormAction, ToolGrantOk, ToolGrantView } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
-import { TOOLS_COPY } from '../../app/(console)/tool-grants/copy';
 import { ServiceAccountFrame } from '../../app/_components/service-account-frame';
 import { ServiceAccountSection } from '../../app/_components/service-account-section';
 import type { ApiKeyRowView, KeyToolsView, SectionOk, ServiceAccountActions, ServiceAccountRowView } from '../../app/(console)/service-accounts/view';

@@ -8,6 +8,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
+## [Unreleased]
+
+### Added
+
+- `paigasus-gateway model-credentials reseal --help` prints the usage with exit code 0. Use it to check that a
+  deployed gateway has the command. `--help` with other arguments is an error with exit code 1.
+
+### Changed
+
+- The summary of `model-credentials reseal` has the label `candidates at the start, for each old key id:`. The old
+  label was `candidates for each old key id:`. A write run shows this list also when `remaining` is 0. Change a
+  script that reads the old label.
+
+## [0.11.0] - 2026-12-29
+
+### Added
+
+- The group `[agents]` for external agents (SMA-1063, #760). It is off by default, and the gateway then opens no
+  connection to the agent host. With it on, the gateway reads the routes of the external agents from the agent host
+  and keeps them in a cache. **There is no route to call an agent yet.** With it on, the gateway needs agent host
+  0.11.0, IAM 0.13.0, `[agents.host]`, `agents.thread_key_file` and a credential of its own with the role
+  `agent_gateway`. See `gateway.toml.example`.
+- The metrics `gateway_agent_route_loads_total` and `gateway_agent_routes_oldest_entry_age_seconds`.
+
+### Fixed
+
+- The MCP proxy keeps `mcp.sse_max_stream_secs` and `mcp.sse_idle_timeout_ms` when the client does not read
+  (SMA-1104, #766). Before this version, such a client kept the connection to the MCP server open. The idle time
+  does not run while the gateway waits for a slow client. A client that does not read keeps its stream slot until it
+  reads the rest or closes the connection. See `docs/ops/RUNBOOK-tool-policies.md`.
+
 ## [0.10.0] - 2026-12-28
 
 ### Added

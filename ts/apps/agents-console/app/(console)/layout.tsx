@@ -13,13 +13,12 @@
 import type { ReactElement, ReactNode } from 'react';
 import { cookies } from 'next/headers';
 import { connection } from 'next/server';
-import { ORG_COOKIE, parseOrgCookie } from '@paigasus/app-shell';
+import { ORG_COOKIE, OrgSwitcherShell, parseOrgCookie } from '@paigasus/app-shell';
 import { toSessionView } from '@paigasus/auth/server';
 import { switcherOrgs } from '@paigasus/console-core';
 import { getPublicConfig } from '../../lib/config';
 import { currentSession, discovery, myScopes } from '../../lib/console';
 import { AGENTS_BASE_PATH, buildConsoleEntries, buildNavEntries } from '../../lib/nav';
-import { OrgSwitcherShell } from '../_components/org-switcher';
 import { Providers } from '../providers';
 
 export default async function ConsoleLayout({ children }: { children: ReactNode }): Promise<ReactElement> {

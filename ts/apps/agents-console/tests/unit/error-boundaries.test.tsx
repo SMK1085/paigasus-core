@@ -21,4 +21,19 @@ describe('the error boundaries', () => {
     expect(html).toContain('digest-123');
     expect(html).not.toContain('db password');
   });
+
+  it.each([
+    ['(console)/error.tsx', () => renderToStaticMarkup(<ConsoleError error={error} reset={reset} />), 'console-error'],
+    ['app/error.tsx', () => renderToStaticMarkup(<RootError error={error} reset={reset} />), 'root-error'],
+  ])('%s has one h1, the fixed words and a retry button', (_name, render, testId) => {
+    const html = render();
+    expect(html).toContain(`data-testid="${testId}"`);
+    expect(html.match(/<h1/g)).toHaveLength(1);
+    expect(html).toContain('Something went wrong');
+    expect(html).toContain('Try again');
+  });
+
+  it('app/error.tsx keeps the link to the start page', () => {
+    expect(renderToStaticMarkup(<RootError error={error} reset={reset} />)).toContain('href="/agents/"');
+  });
 });

@@ -2,20 +2,24 @@
 
 The shared chrome of every Paigasus console zone: the header, the console
 switcher, the primary navigation sidebar, the org and team switcher, the user
-menu, and breadcrumbs.
+menu, and breadcrumbs. It also holds the error views, the 404 views, and the
+Tools panel of the consoles.
 
 The package is also the one place that knows the zone map. A link to another
 zone must be a hard navigation (ADR-0017). `ZoneLink` makes it one.
 
 ## Providers
 
-| Component                             | Needs                                                                                                                                        |
-| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `AppShell`                            | `ZoneProvider` and `SessionProvider` (from `@paigasus/auth/client`). Without a `SessionProvider` it throws `UseSessionOutsideProviderError`. |
-| `PublicShell`                         | `ZoneProvider` only. It never calls `useSession()`.                                                                                          |
-| `PrimaryNav`                          | `ZoneProvider` and `SessionProvider`.                                                                                                        |
-| `ZoneLink`, `Switcher`, `Breadcrumbs` | `ZoneProvider`.                                                                                                                              |
-| `ConsolePage`, `TabNav`               | `ZoneProvider`.                                                                                                                              |
+| Component                                                       | Needs                                                                                                                                        |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `AppShell`                                                      | `ZoneProvider` and `SessionProvider` (from `@paigasus/auth/client`). Without a `SessionProvider` it throws `UseSessionOutsideProviderError`. |
+| `PublicShell`                                                   | `ZoneProvider` only. It never calls `useSession()`.                                                                                          |
+| `PrimaryNav`                                                    | `ZoneProvider` and `SessionProvider`.                                                                                                        |
+| `ZoneLink`, `Switcher`, `Breadcrumbs`                           | `ZoneProvider`.                                                                                                                              |
+| `ConsolePage`, `TabNav`                                         | `ZoneProvider`.                                                                                                                              |
+| `OrgSwitcherShell`                                              | The same as `AppShell`.                                                                                                                      |
+| `SignInAgain`, `FormErrorView`, `ForbiddenView`, `NotFoundView` | `ZoneProvider`.                                                                                                                              |
+| `RootErrorView`, `RootNotFoundView`                             | Nothing.                                                                                                                                     |
 
 ## The page frame (SMA-975)
 
@@ -23,6 +27,10 @@ A page with a trail renders `ConsolePage`, not `Breadcrumbs` and a `div` of its
 own. `ConsolePage` owns the page padding and the space around the trail, so the
 trail is equally compact in each console. `crumbs` is the trail. `className`
 replaces the default `gap-8` between the sections.
+
+Each breadcrumb label has `unicode-bidi: isolate` and no `dir` attribute. A name
+in a label cannot reorder the text around it, and it does not set the direction
+of the label (SMA-1109).
 
 Two more props are optional (SMA-1094). `header` is the head of the page, for
 example a `PageHeader` from `@paigasus/ui`. `tabs` holds the tabs of the page,
@@ -65,6 +73,59 @@ is `absent`, or that `requires` hides, leaves no note.
 A group that holds organization entries and other entries shows no note when no
 organization is selected; put organization entries in a group of their own, and
 put that group last.
+
+## The error views and the 404 views (SMA-1111)
+
+The views take plain props. Select a view by what failed.
+
+| What failed                              | View               |
+| ---------------------------------------- | ------------------ |
+| The whole page                           | `PageErrorView`    |
+| One section, and the page stays          | `SectionErrorView` |
+| A Server Action of a form or a dialog    | `FormErrorView`    |
+| The page answers 403                     | `ForbiddenView`    |
+| `notFound()` in a page, inside the shell | `NotFoundView`     |
+| An unknown URL (`app/not-found.tsx`)     | `RootNotFoundView` |
+| An error boundary inside the shell       | `ConsoleErrorView` |
+| The root error boundary                  | `RootErrorView`    |
+
+- `PageErrorView`, `ForbiddenView`, `NotFoundView`, `ConsoleErrorView`,
+  `RootErrorView` and `RootNotFoundView` render the `h1` of the page. Do not add
+  a second `h1`.
+- `SectionErrorView` has an `h3`. Set `headingLevel={2}` when necessary.
+- `PageErrorView` and `SectionErrorView` take `tail`: `CorrelationReference` or
+  `SignInAgain`. `tone="empty"` is for a state that is not a fault.
+- `FormErrorView` has `role="alert"`. With the presentation `relogin` it shows
+  `SignInAgain` in place of the reference.
+- The two root views have no `ZoneProvider` above them. Thus they use a plain
+  `<a>`, and you give them `homeHref`.
+
+### Why each app keeps adapters
+
+This package does not import `@paigasus/sdk` or `@paigasus/console-core`, also
+not as a type. Thus a view cannot read a `PaigasusError` or a request header.
+Each app keeps short adapters that read them and give plain props to the view.
+An adapter of a page error calls `forbidden()` and `notFound()` before it
+renders `PageErrorView`. Thus the status stays 403 or 404. The words of the
+errors stay in the app. `global-error.tsx` also stays in the app: it runs when
+the root layout failed, and it must not depend on a shared package.
+
+## The organization switcher and the Tools panel (SMA-1111)
+
+`OrgSwitcherShell` is `AppShell` with one "Organization" switcher. It takes
+`orgs` and `rememberedOrg` in place of `switchers` and `orgId`.
+
+`ToolGrantPanel` shows and changes the tool grant of a team, a project or an API
+key. The app gives the two actions and `renderError`. A server page cannot pass
+a function to a client component, so each app keeps a client wrapper. The parent
+gives the panel a `key` that is the subject, not the revision. `TOOLS_COPY`
+holds the words of the panel. The confirm dialog names the object: it shows
+`heading`, or `subjectName` when the page shows no panel heading.
+
+## The toast (SMA-1111)
+
+`AppShell` mounts `ToastProvider` from `@paigasus/ui`. A component below
+`AppShell` can use `useToast()`. Do not mount a second provider.
 
 ## The selected organization (SMA-975)
 
@@ -205,7 +266,8 @@ applies rule 2a:
    cosmetic only, and `can()` fails open when grants are not available.
 5. The state is `degraded`: a disabled entry with a visible reason.
 6. The state is `available`: a `ZoneLink`. Only the longest matching entry gets
-   `aria-current="page"`.
+   the active style. It gets `aria-current="page"` only when its path is the
+   pathname. On a child page it keeps the style and has no `aria-current`.
 
 The degraded entry has no `href` and no `<a>`. It is `role="link"`,
 `aria-disabled="true"` and focusable. Its reason text is visible and is also its

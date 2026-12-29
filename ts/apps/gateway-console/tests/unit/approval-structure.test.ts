@@ -3,9 +3,10 @@
 // Structure of app/(approval)/ (SMA-795, plan D3). The approval path holds the token, so nothing
 // here may call the IAM runtime (callIam logs the path), read the request path, or log. SMA-799
 // moved the approval view out of this directory into two packages. The same ban reads the moved
-// files too, so a move cannot hide a call. A negative control proves each check can fail on an
+// files too, and each file that they reach through relative imports, so a move cannot hide a call.
+// A negative control proves each check can fail on an
 // inline source string.
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -14,8 +15,10 @@ import { describe, expect, it } from 'vitest';
 const GROUP_DIR = fileURLToPath(new URL('../../app/(approval)', import.meta.url));
 // The files that left this directory (SMA-799). The list is exact, so a new shared file must be named
 // here before it escapes the ban.
-const MOVED_UI_DIR = fileURLToPath(new URL('../../../../packages/paigasus-ui/src/approval', import.meta.url));
-const MOVED_CORE_FILE = fileURLToPath(new URL('../../../../packages/paigasus-console-core/src/approval-view.ts', import.meta.url));
+const UI_SRC_DIR = fileURLToPath(new URL('../../../../packages/paigasus-ui/src', import.meta.url));
+const MOVED_UI_DIR = path.join(UI_SRC_DIR, 'approval');
+const CORE_SRC_DIR = fileURLToPath(new URL('../../../../packages/paigasus-console-core/src', import.meta.url));
+const MOVED_CORE_FILE = path.join(CORE_SRC_DIR, 'approval-view.ts');
 const BANNED = ['callIam', 'requestPath', 'iamClients', 'myScopes', 'discovery', 'mayI', 'logger', 'requestCorrelationId'] as const;
 
 function sourceFiles(dir: string): string[] {
@@ -26,6 +29,30 @@ function sourceFiles(dir: string): string[] {
     else if (/\.tsx?$/.test(entry.name)) found.push(full);
   }
   return found.sort();
+}
+
+/**
+ * The given files and each file that they reach through relative imports. A new import is thus in the
+ * scan too. It throws on a relative import that it cannot resolve or that leaves the package source.
+ */
+function withRelativeImports(files: readonly string[], packageSrc: string): string[] {
+  const found = new Set(files);
+  // A Set iterator also visits the entries that the loop adds.
+  for (const file of found) {
+    for (const { fileName: spec } of ts.preProcessFile(readFileSync(file, 'utf8'), true, true).importedFiles) {
+      if (!spec.startsWith('.')) continue;
+      const base = path.resolve(path.dirname(file), spec);
+      const target = [base, `${base}.ts`, `${base}.tsx`, path.join(base, 'index.ts'), path.join(base, 'index.tsx')].find((c) => /\.tsx?$/.test(c) && existsSync(c));
+      if (target === undefined || !target.startsWith(packageSrc + path.sep)) throw new Error(`${file}: cannot scan the import ${spec}`);
+      found.add(target);
+    }
+  }
+  return [...found].sort();
+}
+
+// The moved files and their relative imports, each in its own package.
+function movedFiles(): string[] {
+  return [...withRelativeImports(sourceFiles(MOVED_UI_DIR), UI_SRC_DIR), ...withRelativeImports([MOVED_CORE_FILE], CORE_SRC_DIR)];
 }
 
 function violationsOf(file: string, text: string): string[] {
@@ -95,10 +122,13 @@ describe('app/(approval) structure', () => {
     expect(readFileSync(MOVED_CORE_FILE, 'utf8').length).toBeGreaterThan(0);
   });
 
-  it('the moved files name no IAM runtime identifier and call no console method', () => {
-    const files = [...sourceFiles(MOVED_UI_DIR), MOVED_CORE_FILE];
-    expect(files).toHaveLength(4);
-    const violations = files.flatMap((file) => violationsOf(path.basename(file), readFileSync(file, 'utf8')));
+  it('scans the files that the moved files import', () => {
+    const scanned = movedFiles().map((file) => path.relative(UI_SRC_DIR, file));
+    expect(scanned).toEqual(expect.arrayContaining(['components/button.tsx', 'components/date-time.tsx', 'lib/date-time.ts', 'lib/cn.ts']));
+  });
+
+  it('the moved files and their imports name no IAM runtime identifier and call no console method', () => {
+    const violations = movedFiles().flatMap((file) => violationsOf(path.basename(file), readFileSync(file, 'utf8')));
     expect(violations).toEqual([]);
   });
 
