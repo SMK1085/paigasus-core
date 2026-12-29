@@ -91,13 +91,19 @@ export function ConfirmDialog({
     if (busy) contentRef.current?.focus();
   }, [busy]);
 
+  // The content stays for the close animation and the buttons are disabled. Keep the focus in it.
+  useLayoutEffect(() => {
+    if (!open && contentRef.current?.contains(document.activeElement)) contentRef.current.focus();
+  }, [open]);
+
   function settle(): void {
     inFlightRef.current = false;
     setRunning(false);
   }
 
   function confirm(): void {
-    if (inFlightRef.current) return;
+    // A closed dialog can stay on the screen for its close animation.
+    if (!open || inFlightRef.current) return;
     inFlightRef.current = true;
     let result: unknown;
     try {
@@ -160,11 +166,12 @@ export function ConfirmDialog({
           {error}
           <DialogFooter>
             <AlertDialog.Cancel asChild>
-              <Button disabled={busy}>{cancelLabel}</Button>
+              <Button disabled={busy || !open}>{cancelLabel}</Button>
             </AlertDialog.Cancel>
             <Button
               variant={tone}
               pending={busy}
+              disabled={!open}
               onClick={(event) => {
                 // detail counts the clicks of a mouse multiple click. A key press gives 0.
                 if (event.detail > 1) return;

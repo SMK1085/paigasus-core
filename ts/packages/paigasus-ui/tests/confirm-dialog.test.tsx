@@ -2,7 +2,7 @@
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { StrictMode, useRef, useState, type ReactElement } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { expectNoAxeViolations } from './axe';
 import { Button } from '../src/components/button';
 import { ConfirmDialog, type ConfirmDialogProps } from '../src/components/confirm-dialog';
@@ -144,7 +144,45 @@ async function open(): Promise<void> {
   await userEvent.click(screen.getByRole('button', { name: 'Delete' }));
 }
 
+/**
+ * jsdom has no CSS animation. Radix keeps the content mounted after a close when its animation-name
+ * changes. This gives the dialog content such a change, so it stays until an `animationend` event.
+ */
+function simulateCloseAnimation(): void {
+  const computed = window.getComputedStyle.bind(window);
+  vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => {
+    const style = computed(element, pseudo);
+    if (element.getAttribute('role') === 'alertdialog') {
+      Object.defineProperty(style, 'animationName', { get: () => (element.getAttribute('data-state') === 'open' ? 'enter' : 'exit') });
+    }
+    return style;
+  });
+}
+
+/** The caller closes the dialog after the action succeeds. */
+function CloseOnSuccessHarness({ onDelete }: { readonly onDelete: () => Promise<void> }): ReactElement {
+  const [open, setOpen] = useState(false);
+  return (
+    <ConfirmDialog
+      open={open}
+      onOpenChange={setOpen}
+      trigger={<Button>Delete</Button>}
+      title="Delete key prod?"
+      description="Models that use it stop."
+      confirmLabel="Delete key"
+      onConfirm={async () => {
+        await onDelete();
+        setOpen(false);
+      }}
+    />
+  );
+}
+
 describe('ConfirmDialog', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('opens with the focus on Cancel and has a name and a description', async () => {
     render(<Harness />);
     await open();
@@ -409,5 +447,24 @@ describe('ConfirmDialog', () => {
     });
     expect(onConfirm).toHaveBeenCalledTimes(2);
     expect(confirm).toBeEnabled();
+  });
+
+  it('refuses a confirm while the close animation runs', async () => {
+    simulateCloseAnimation();
+    const action = deferred();
+    const onDelete = vi.fn(() => action.promise);
+    render(<CloseOnSuccessHarness onDelete={onDelete} />);
+    await open();
+    const confirm = screen.getByRole('button', { name: 'Delete key' });
+    await userEvent.click(confirm);
+    await act(() => Promise.resolve(action.resolve()));
+
+    const dialog = screen.getByRole('alertdialog');
+    expect(dialog).toHaveAttribute('data-state', 'closed');
+    await userEvent.click(confirm);
+    expect(onDelete).toHaveBeenCalledTimes(1);
+    expect(confirm).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    expect(dialog).toHaveFocus();
   });
 });
