@@ -64,8 +64,13 @@ const TOP = 24;
 const BOTTOM = 200;
 const RIGHT = 8;
 const MIN_LEFT = 40;
-/** The largest width of one character of an axis label at the font size of 12. */
-const CHARACTER = 7;
+/*
+ * The font size of the drawing, in units of the viewBox. A rem size does not scale with the viewBox,
+ * so a large default font size of the browser cuts the labels at the left edge.
+ */
+const FONT_SIZE = 12;
+/** The width of one character of an axis label. A digit of a common font is at most 0.64 em. */
+const CHARACTER = FONT_SIZE * 0.65;
 const MAX_X_LABELS = 8;
 
 // Ten fraction digits keep a small cost visible and remove the error of binary floating point.
@@ -113,7 +118,7 @@ export function BarChart({ title, series, points, xLabel, yLabel, formatValue = 
           ))}
         </ul>
       )}
-      <svg aria-hidden="true" focusable="false" viewBox={`0 0 ${String(WIDTH)} ${String(HEIGHT)}`} className="h-auto w-full text-xs">
+      <svg aria-hidden="true" focusable="false" viewBox={`0 0 ${String(WIDTH)} ${String(HEIGHT)}`} fontSize={FONT_SIZE} className="h-auto w-full">
         <text x={0} y={12} className="fill-muted-foreground">
           {yLabel}
         </text>

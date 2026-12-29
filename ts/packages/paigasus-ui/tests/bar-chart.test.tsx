@@ -193,6 +193,21 @@ describe('BarChart', () => {
     expect(Number(tick.getAttribute('x'))).toBeGreaterThanOrEqual(format(100_000_000).length * 7);
   });
 
+  it('sizes the axis text in viewBox units, so the left margin holds the widest label', () => {
+    const format = (v: number): string => `${new Intl.NumberFormat('en-US').format(v)}.000000`;
+    const { container } = render(<BarChart title="t" series={series} points={[{ label: 'a', shortLabel: 'a', values: [90_000_000, 0] }]} xLabel="x" yLabel="y" formatValue={format} />);
+    const drawing = container.querySelector('svg[viewBox="0 0 640 240"]')!;
+    const fontSize = Number(drawing.getAttribute('font-size'));
+    expect(fontSize).toBe(12);
+    // A rem size does not scale with the viewBox. A large default font size of the browser then cuts
+    // the labels.
+    for (const node of [drawing, ...drawing.querySelectorAll('*')]) expect(node.getAttribute('class') ?? '').not.toMatch(/\btext-(xs|sm|base|lg|\d*xl|\[)/);
+    const ticks = [...drawing.querySelectorAll('[data-slot="y-tick"]')];
+    const widest = Math.max(...ticks.map((t) => t.textContent!.length));
+    // A digit of a common sans-serif font is at most 0.64 of the font size.
+    for (const tick of ticks) expect(Number(tick.getAttribute('x'))).toBeGreaterThanOrEqual(widest * fontSize * 0.64);
+  });
+
   it.each([
     ['no points', []],
     ['zeros', [{ label: 'a', shortLabel: 'a', values: [0, 0] }]],

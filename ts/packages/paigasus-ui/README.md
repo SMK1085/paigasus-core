@@ -170,7 +170,8 @@ a small view of the trend. It has no zoom.
 - The server and the client must give the same text, so a `formatValue` does not use the local
   settings of the browser.
 - The drawing scales with the width of its container, and the text scales with it. In a narrow
-  container the axis text is small.
+  container the axis text is small. The font size is 12 units of the viewBox, so the default
+  font size of the browser does not change the axis text.
 - axe does not check contrast here. `tests/bar-chart-contrast.test.ts` calculates the contrast of the
   chart colours from the tokens. Look at the chart in light and in dark before the merge.
 
