@@ -17,7 +17,10 @@
 //! private-target CIDR that does not parse is left out (the config validation refuses it at boot),
 //! so a bad block only narrows what the org may reach.
 //!
-//! An IP-literal host does not reach a resolver. The caller checks it with [`Guarded::policy`].
+//! An IP-literal host does not reach a resolver. The caller checks it with [`Guarded::permits`].
+//!
+//! SMA-1040: a guard can also have a [`DenyList`]: addresses that resolve while the gateway runs. Each
+//! lookup and each check of an IP literal reads the list as it is then.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -28,6 +31,7 @@ use reqwest::ClientBuilder;
 use reqwest::redirect::Policy;
 use uuid::Uuid;
 
+use crate::adapters::deny_list::{DenyList, DenyLookup};
 use crate::config::PrivateTarget;
 
 const LOOPBACK_V4: &str = "127.0.0.0/8";
@@ -37,6 +41,14 @@ const LOOPBACK_V6: &str = "::1/128";
 pub(crate) struct Guarded {
     pub(crate) client: reqwest::Client,
     pub(crate) policy: AddressPolicy,
+    denied: Option<Arc<DenyList>>,
+}
+
+impl Guarded {
+    /// The rules of the resolver of this client, for the address of an IP-literal host.
+    pub(crate) fn permits(&self, ip: IpAddr) -> bool {
+        self.policy.permits(ip) && !self.denied.as_ref().is_some_and(|d| d.denies(ip))
+    }
 }
 
 /// The two clients of an org with a private target.
@@ -85,6 +97,7 @@ pub(crate) struct EgressGuard {
     deps: Vec<IpAddr>,
     denied_nets: Vec<Cidr>,
     lookup: Arc<dyn Lookup>,
+    denied: Option<Arc<DenyList>>,
 }
 
 impl EgressGuard {
@@ -95,7 +108,18 @@ impl EgressGuard {
         } else {
             Vec::new()
         };
-        EgressGuard { deps, denied_nets, lookup }
+        EgressGuard {
+            deps,
+            denied_nets,
+            lookup,
+            denied: None,
+        }
+    }
+
+    /// Every client also refuses the addresses of `denied`, as the list is at the time of the call.
+    pub(crate) fn with_deny_list(mut self, denied: Option<Arc<DenyList>>) -> Self {
+        self.denied = denied;
+        self
     }
 
     fn policy(&self, allow_global: bool, allowed: Vec<Cidr>) -> AddressPolicy {
@@ -114,11 +138,22 @@ impl EgressGuard {
     /// # Errors
     /// The first error of `build`.
     pub(crate) fn build<E>(&self, targets: &[PrivateTarget], build: impl Fn(&dyn Fn(ClientBuilder) -> ClientBuilder) -> Result<reqwest::Client, E>) -> Result<GuardedClients, E> {
+        let lookup: Arc<dyn Lookup> = match &self.denied {
+            Some(denied) => Arc::new(DenyLookup {
+                inner: Arc::clone(&self.lookup),
+                denied: Arc::clone(denied),
+            }),
+            None => Arc::clone(&self.lookup),
+        };
         let make = |policy: AddressPolicy, https_only: bool| -> Result<Guarded, E> {
-            let resolver = Arc::new(FilteringResolver::new(Arc::clone(&self.lookup), policy.clone()));
+            let resolver = Arc::new(FilteringResolver::new(Arc::clone(&lookup), policy.clone()));
             let configure = move |b: ClientBuilder| b.no_proxy().redirect(Policy::none()).https_only(https_only).dns_resolver(Arc::clone(&resolver));
             let client = build(&configure)?;
-            Ok(Guarded { client, policy })
+            Ok(Guarded {
+                client,
+                policy,
+                denied: self.denied.clone(),
+            })
         };
         let global = make(self.policy(true, Vec::new()), true)?;
         let mut orgs = HashMap::new();

@@ -30,6 +30,18 @@ pub enum EntryPath {
     Inbox,
 }
 
+impl EntryPath {
+    /// The value of the context key `entry_path` in IAM (spec SMA-1038 § 6.4).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Interactive => "interactive",
+            Self::AgentCall => "agent_call",
+            Self::Inbox => "inbox",
+        }
+    }
+}
+
 /// The route of one external agent. Its `Debug` output does not show the URL, because the path of a
 /// URL can say something about the deployment of the tenant.
 #[derive(Clone, PartialEq, Eq)]

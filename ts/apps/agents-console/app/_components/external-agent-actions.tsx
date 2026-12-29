@@ -39,6 +39,8 @@ export function ExternalAgentActions(props: ExternalAgentActionsProps): ReactEle
   const [change, setChange] = useState<ExternalChange>('disable');
   const [outcome, setOutcome] = useState<ChangeExternalResult | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  /** The message of an answer that says that this page is old. A later answer of another kind keeps it. */
+  const [stale, setStale] = useState<string | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const messageRef = useRef<HTMLDivElement>(null);
   const lockRef = useRef(false);
@@ -54,7 +56,7 @@ export function ExternalAgentActions(props: ExternalAgentActionsProps): ReactEle
 
   const close = (): void => {
     if (pending) return;
-    setMessage(staleText(outcome));
+    setMessage(stale);
     setOpen(false);
   };
 
@@ -77,6 +79,7 @@ export function ExternalAgentActions(props: ExternalAgentActionsProps): ReactEle
               setChange(name);
               setOutcome(null);
               setMessage(null);
+              setStale(null);
               setOpen(true);
             }}
           >
@@ -119,7 +122,11 @@ export function ExternalAgentActions(props: ExternalAgentActionsProps): ReactEle
                 settle: (result) => {
                   if (result.kind !== 'done') {
                     setOutcome(result);
-                    refreshRef.current = staleText(result) !== null;
+                    const text = staleText(result);
+                    if (text !== null) {
+                      setStale(text);
+                      refreshRef.current = true;
+                    }
                     return false;
                   }
                   refreshRef.current = true;

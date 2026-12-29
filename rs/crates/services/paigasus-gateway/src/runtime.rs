@@ -24,12 +24,15 @@ use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::task::TaskTracker;
 
+use crate::adapters::agent_client::AgentClients;
 use crate::adapters::agent_host::{AgentHostAddress, GrpcAgentRouteSource, LinkCredential, LookupRules, ThreadKey};
 use crate::adapters::decision_log::jetstream;
 use crate::adapters::decision_log::{RedisDecisionLog, RedisSlot, RelaySettings, WriterSettings, connect_loop, prime_decision_log_metrics, run_relay, run_writer};
+use crate::adapters::deny_list::{DenyList, DenyName, DenyRules};
 use crate::adapters::detectors::{BuiltInDetector, NonceSource, OsNonce, WebhookDetector, prime_webhook_failure_metrics};
 use crate::adapters::history::HmacHistoryDigester;
 use crate::adapters::http::interception::ToolInterception;
+use crate::adapters::iam::AgentAuthz;
 use crate::adapters::iam::client::{build_channel, build_link_channel};
 use crate::adapters::judge::{JudgeBuildError, OpenAiJudge};
 use crate::adapters::mcp::McpClients;
@@ -39,6 +42,7 @@ use crate::adapters::policy_source::file::FilePolicySource;
 use crate::adapters::policy_source::iam::IamPolicySource;
 use crate::adapters::upstream::{ExtraCaError, build_extra_ca_client};
 use crate::application::agent_routes::{AgentRouteCache, AgentRouteSettings};
+use crate::application::agent_run::{AgentProxy, AgentRunSettings, prime_agent_run_metrics};
 use crate::application::agent_screen::{AgentScreen, OptIns, ScreenSettings};
 use crate::application::decision_log::DecisionRecorder;
 use crate::application::detectors::DetectorPipeline;
@@ -85,6 +89,12 @@ pub struct AgentRuntime {
     pub host_address: Arc<AgentHostAddress>,
     /// The key of the thread id binding.
     pub thread_key: ThreadKey,
+    /// Each address that no agent URL can use: the dependencies, the agent host and `denied_targets`.
+    pub denied: Arc<DenyList>,
+    /// The agent host only, for the MCP and model clients. They do not wait for it.
+    pub host_denied: Arc<DenyList>,
+    /// A private target exists and `denied_targets` is empty.
+    warn_on_loopback: bool,
 }
 
 impl AgentRuntime {
@@ -92,13 +102,49 @@ impl AgentRuntime {
     /// ends before that, because the end of a server task stops the gateway.
     pub async fn run(&self, mut shutdown: watch::Receiver<()>) {
         let refresh = self.routes.run_refresh(shutdown.clone());
+        let mut stop_deny = shutdown.clone();
         let resolve = async {
             tokio::select! {
                 _ = shutdown.changed() => {}
                 () = self.host_address.resolve(LookupRules::default()) => {}
             }
         };
-        tokio::join!(refresh, resolve);
+        let deny = async {
+            tokio::select! {
+                _ = stop_deny.changed() => {}
+                () = async { tokio::join!(self.denied.run(DenyRules::default()), self.host_denied.run(DenyRules::default()), self.check_loopback()); } => {}
+            }
+        };
+        tokio::join!(refresh, resolve, deny);
+    }
+
+    /// Spec section 8.6: with a forwarder on loopback, the gateway does not know the real address of the
+    /// platform service behind it. The names say it only after they resolved.
+    async fn check_loopback(&self) {
+        self.denied.wait_ready().await;
+        if self.warn_on_loopback && self.denied.holds_loopback() {
+            tracing::warn!(
+                "a dependency of the gateway is on loopback, [[agents.private_target]] is set and agents.denied_targets is empty: an agent URL can reach the real address of a platform service; put these addresses in agents.denied_targets"
+            );
+        }
+    }
+
+    /// The agent routes of the HTTP surface, over the parts of this runtime.
+    ///
+    /// # Errors
+    ///
+    /// A client that does not build.
+    pub fn proxy(&self, config: &GatewayConfig, lookup: Arc<dyn paigasus_net_guard::Lookup>, authz: Arc<dyn AgentAuthz>) -> anyhow::Result<Arc<AgentProxy>> {
+        let agents = &config.agents;
+        let clients = AgentClients::build(agents, Arc::clone(&self.denied), lookup)?;
+        let thread_key = paigasus_gateway_core::agui::ThreadKey::from_bytes(self.thread_key.as_bytes())?;
+        let settings = AgentRunSettings {
+            max_request_bytes: agents.max_request_bytes,
+            max_stream: Duration::from_secs(agents.sse_max_stream_secs),
+            max_event_bytes: agents.max_event_bytes,
+        };
+        prime_agent_run_metrics();
+        Ok(Arc::new(AgentProxy::new(Arc::clone(&self.routes), clients, Arc::clone(&self.denied), authz, thread_key, settings)))
     }
 }
 
@@ -139,11 +185,43 @@ pub async fn build_agents(config: &GatewayConfig, lookup: Arc<dyn paigasus_net_g
         }
     }
     let channel = build_link_channel("agents.host", &host.grpc_addr, &host.tls, host.call_timeout_ms).map_err(anyhow::Error::msg)?;
+    let (denied, host_denied) = agent_deny_lists(config, &lookup)?;
     let host_address = Arc::new(AgentHostAddress::new(name, port, lookup));
     let source = GrpcAgentRouteSource::new(channel, credential, Duration::from_millis(host.call_timeout_ms), Arc::clone(&host_address));
     let routes = AgentRouteCache::new(Arc::new(source), AgentRouteSettings::default());
     tracing::info!("the external agents are on (SMA-1063)");
-    Ok(Some(AgentRuntime { routes, host_address, thread_key }))
+    Ok(Some(AgentRuntime {
+        routes,
+        host_address,
+        thread_key,
+        denied,
+        host_denied,
+        warn_on_loopback: !agents.private_target.is_empty() && agents.denied_targets.is_empty(),
+    }))
+}
+
+/// The refused addresses of the agent client, and those that the MCP and model clients add (spec section 8.6).
+fn agent_deny_lists(config: &GatewayConfig, lookup: &Arc<dyn paigasus_net_guard::Lookup>) -> anyhow::Result<(Arc<DenyList>, Arc<DenyList>)> {
+    let name = |d: DependencyHost| DenyName {
+        host: d.host,
+        port: d.port,
+        origin: d.origin,
+    };
+    let mut names: Vec<DenyName> = config.agent_dependency_hosts().map_err(anyhow::Error::msg)?.into_iter().map(name).collect();
+    let mut nets = Vec::new();
+    for (i, entry) in config.agents.denied_targets.iter().enumerate() {
+        if entry.contains('/') {
+            nets.push(entry.parse().map_err(|_| anyhow::anyhow!("agents.denied_targets: entry {} is not a CIDR range", i + 1))?);
+        } else {
+            names.push(DenyName {
+                host: entry.clone(),
+                port: 0,
+                origin: format!("agents.denied_targets (entry {})", i + 1),
+            });
+        }
+    }
+    let host: Vec<DenyName> = config.agents.host_dependency().into_iter().map(name).collect();
+    Ok((Arc::new(DenyList::new(names, nets, Arc::clone(lookup))), Arc::new(DenyList::new(host, Vec::new(), Arc::clone(lookup)))))
 }
 
 /// SMA-995: the longest wait of the vendor key test for the status of the vendor.
@@ -162,6 +240,15 @@ pub fn build_credential_test(
     use crate::application::credential_test::{CredentialTest, TestLimits};
     let probe = Arc::new(crate::adapters::vendor_probe::ModelClientsProbe { clients, timeout: PROBE_TIMEOUT });
     Arc::new(CredentialTest::new(iam, source, secrets, probe, TestLimits::default()))
+}
+
+/// The log filter for `log_level`. The HTTP and TLS crates write the address or the name of a target at
+/// `debug`, for example of an external agent, and the gateway never logs these. So they stay at `info`, unless
+/// `log_level` names them itself. `RUST_LOG` replaces the complete filter.
+#[must_use]
+pub fn log_filter(log_level: &str) -> String {
+    // The last directive for a target wins.
+    format!("hyper_util=info,reqwest=info,rustls=info,{log_level}")
 }
 
 /// D16: how long shutdown waits for in-flight limit charges.
@@ -733,7 +820,7 @@ pub async fn build_policy_events(config: &GatewayConfig, target: Arc<dyn Invalid
 /// `[mcp] enabled = true` with no tool policy (boot validation refuses that first), a history key
 /// that does not build, or an MCP client that does not build (an unreadable `[mcp]
 /// extra_ca_bundle_path`).
-pub async fn build_mcp(config: &GatewayConfig, rt: &ToolPolicyRuntime) -> anyhow::Result<Option<Arc<McpProxy>>> {
+pub async fn build_mcp(config: &GatewayConfig, rt: &ToolPolicyRuntime, denied: Option<Arc<DenyList>>) -> anyhow::Result<Option<Arc<McpProxy>>> {
     if !config.mcp.enabled {
         return Ok(None);
     }
@@ -756,7 +843,7 @@ pub async fn build_mcp(config: &GatewayConfig, rt: &ToolPolicyRuntime) -> anyhow
     };
     let lookup: Arc<dyn paigasus_net_guard::Lookup> = Arc::new(paigasus_net_guard::SystemLookup);
     let deps = dependency_addresses(config, lookup.as_ref(), DependencyResolve::default()).await?;
-    let clients = McpClients::build(&config.mcp, deps, lookup)?;
+    let clients = McpClients::build_with(&config.mcp, deps, denied, lookup)?;
     let settings = McpSettings {
         max_request_bytes: config.mcp.max_request_bytes,
         max_response_bytes: config.mcp.max_response_bytes,
@@ -811,17 +898,18 @@ async fn dependency_addresses(config: &GatewayConfig, lookup: &dyn paigasus_net_
 }
 
 /// SMA-986: the upstream model clients and their pool. The guarded clients refuse the addresses of
-/// [`GatewayConfig::model_dependency_hosts`], resolved at boot as for the MCP clients.
+/// [`GatewayConfig::model_dependency_hosts`], resolved at boot as for the MCP clients, and those of
+/// `denied` (the agent host).
 ///
 /// # Errors
 ///
 /// A dependency host that does not resolve, or a client that does not build (an unreadable extra CA
 /// bundle).
-pub async fn build_model_clients(config: &GatewayConfig) -> anyhow::Result<crate::adapters::upstream_pool::ModelClients> {
+pub async fn build_model_clients(config: &GatewayConfig, denied: Option<Arc<DenyList>>) -> anyhow::Result<crate::adapters::upstream_pool::ModelClients> {
     let lookup: Arc<dyn paigasus_net_guard::Lookup> = Arc::new(paigasus_net_guard::SystemLookup);
     let hosts = config.model_dependency_hosts().map_err(anyhow::Error::msg)?;
     let deps = resolve_dependencies(&hosts, lookup.as_ref(), DependencyResolve::default(), MODEL_DEPENDENCIES).await?;
-    Ok(crate::adapters::upstream_pool::ModelClients::build(config, deps, lookup)?)
+    Ok(crate::adapters::upstream_pool::ModelClients::build_with(config, deps, denied, lookup)?)
 }
 
 /// Who refuses the dependency addresses: the feature and the clients, for the error text.
@@ -1697,6 +1785,17 @@ mod tool_policy_tests {
 mod tests {
     use super::*;
     use std::future::{pending, ready};
+
+    #[test]
+    fn the_log_filter_hides_the_address_of_a_target() {
+        for (level, shown) in [("debug", false), ("trace", false), ("debug,hyper_util=debug", true)] {
+            let (logs, _guard) = paigasus_logging::test_support::capture_json(&log_filter(level), None);
+            tracing::debug!(target: "hyper_util::client::legacy::connect::http", "connecting to canary-address");
+            tracing::debug!("a line of the gateway");
+            assert_eq!(logs.text().contains("canary-address"), shown, "{level}: {}", logs.text());
+            assert!(logs.text().contains("a line of the gateway"), "{level}");
+        }
+    }
 
     /// I1 (SMA-821): with the production values, the relay's wait for an in-flight KV step after the shutdown
     /// signal fits inside the time that `DecisionLogTasks::drain` gives the relay task. A wait of `kv_timeout`

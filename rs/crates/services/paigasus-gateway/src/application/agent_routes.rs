@@ -37,6 +37,10 @@ use crate::domain::agent_routes::{AgentRoute, AgentRouteSource, AgentSourceError
 /// How many loads run at the same time, for the refresh pass and the lookups together.
 const MAX_LOADS: usize = 8;
 
+/// The most organizations in the cache. A caller with a role at Root can name each org. At the maximum, a new
+/// org takes the place of the org whose last read is the oldest.
+const MAX_ORGS: usize = 10_000;
+
 /// How many loads one refresh pass runs at the same time. This is less than [`MAX_LOADS`], so a
 /// lookup does not wait for a complete pass.
 const REFRESH_CONCURRENCY: usize = 4;
@@ -119,6 +123,15 @@ fn prime_metrics() {
     gauge!(names::GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS).set(0.0);
 }
 
+/// Insert `value`. A map with [`MAX_ORGS`] other entries loses the entry with the smallest `age` first.
+fn insert_bounded<V>(map: &mut HashMap<Uuid, V>, org: Uuid, value: V, age: impl Fn(&V) -> Instant) {
+    if map.len() >= MAX_ORGS && !map.contains_key(&org) {
+        let oldest = map.iter().min_by_key(|(_, v)| age(v)).map(|(org, _)| *org);
+        oldest.and_then(|org| map.remove(&org));
+    }
+    map.insert(org, value);
+}
+
 /// Removes the load of `org` when it ends, also after a panic of the source.
 struct Unlist<'a> {
     inner: &'a Inner,
@@ -155,14 +168,12 @@ impl Inner {
                 let routes = Arc::new(routes);
                 let mut entries = lock(&self.entries);
                 let last_read = entries.get(&org).map_or(started, |e| e.last_read);
-                entries.insert(
-                    org,
-                    Entry {
-                        routes: Arc::clone(&routes),
-                        loaded_at: started,
-                        last_read,
-                    },
-                );
+                let entry = Entry {
+                    routes: Arc::clone(&routes),
+                    loaded_at: started,
+                    last_read,
+                };
+                insert_bounded(&mut entries, org, entry, |e| e.last_read);
                 Ok(routes)
             }
             Ok(Err(e)) => {
@@ -187,7 +198,7 @@ impl Inner {
             // The gateway made no call, so a pause protects nothing. The name lookup writes the log line.
             Err(("unresolved", _)) => None,
             Err((kind, cause)) => {
-                lock(&self.failed).insert(org, Instant::now() + self.settings.failure_pause);
+                insert_bounded(&mut lock(&self.failed), org, Instant::now() + self.settings.failure_pause, |until| *until);
                 if kind != "unsupported" {
                     tracing::warn!(%org, kind, cause, "the agent routes could not be loaded");
                     return None;
@@ -326,6 +337,10 @@ mod tests {
         tokio::time::advance(Duration::from_secs(secs)).await;
     }
 
+    async fn advance_ms(ms: u64) {
+        tokio::time::advance(Duration::from_millis(ms)).await;
+    }
+
     #[derive(Clone)]
     enum Mode {
         /// Serve these labels.
@@ -406,6 +421,29 @@ mod tests {
             (s.refresh, s.max_stale, s.idle_evict, s.load_timeout),
             (Duration::from_secs(30), Duration::from_secs(300), Duration::from_secs(3600), Duration::from_millis(3000))
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_cache_has_a_maximum_and_drops_the_org_with_the_oldest_read() {
+        let (cache, source) = setup();
+        let org = |i: usize| Uuid::from_u128(i as u128 + 1);
+        for i in 0..MAX_ORGS {
+            cache.org(org(i)).await.expect("available");
+            advance_ms(1).await;
+        }
+        cache.org(org(0)).await.expect("available");
+        assert_eq!(source.calls(), MAX_ORGS);
+        cache.org(org(MAX_ORGS)).await.expect("available");
+        assert_eq!(lock(&cache.inner.entries).len(), MAX_ORGS);
+        cache.org(org(0)).await.expect("available");
+        assert_eq!(source.calls(), MAX_ORGS + 1, "org 0 was read later than org 1");
+        cache.org(org(1)).await.expect("available");
+        assert_eq!(source.calls(), MAX_ORGS + 2, "org 1 is not in the cache");
+        source.set(down());
+        for i in 0..MAX_ORGS + 5 {
+            let _ = cache.org(Uuid::from_u128(1 << 64 | i as u128)).await;
+        }
+        assert!(lock(&cache.inner.failed).len() <= MAX_ORGS);
     }
 
     #[tokio::test(start_paused = true)]

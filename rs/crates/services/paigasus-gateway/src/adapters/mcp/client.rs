@@ -31,6 +31,7 @@ use secrecy::{ExposeSecret, SecretString};
 use tokio::time::Instant;
 use uuid::Uuid;
 
+use crate::adapters::deny_list::DenyList;
 use crate::adapters::egress_guard::{EgressGuard, Guarded, GuardedClients, refused_by_resolver};
 use crate::adapters::upstream::{ExtraCaError, build_extra_ca_client};
 use crate::config::McpConfig;
@@ -219,8 +220,16 @@ impl McpClients {
     /// # Errors
     /// [`ExtraCaError`] when `[mcp] extra_ca_bundle_path` is unreadable or empty, or a build fails.
     pub fn build(cfg: &McpConfig, deps: Vec<IpAddr>, lookup: Arc<dyn Lookup>) -> Result<Self, ExtraCaError> {
+        Self::build_with(cfg, deps, None, lookup)
+    }
+
+    /// [`McpClients::build`], and every client also refuses the addresses of `denied` (SMA-1040).
+    ///
+    /// # Errors
+    /// As [`McpClients::build`].
+    pub fn build_with(cfg: &McpConfig, deps: Vec<IpAddr>, denied: Option<Arc<DenyList>>, lookup: Arc<dyn Lookup>) -> Result<Self, ExtraCaError> {
         let connect_timeout = Duration::from_millis(cfg.connect_timeout_ms);
-        let clients = EgressGuard::new(deps, lookup).build(&cfg.private_target, |guard| {
+        let clients = EgressGuard::new(deps, lookup).with_deny_list(denied).build(&cfg.private_target, |guard| {
             build_extra_ca_client(MCP_CA_KEY, cfg.extra_ca_bundle_path.as_deref(), connect_timeout, guard)
         })?;
         Ok(McpClients {
@@ -269,7 +278,7 @@ impl McpClients {
         let guarded = self.pick_scheme(org, url.scheme())?;
         // An IP literal does not reach the resolver: check it here, with the same policy.
         if let Some(ip) = literal_ip(url)
-            && !guarded.policy.permits(ip)
+            && !guarded.permits(ip)
         {
             return Err(Refusal::Address);
         }

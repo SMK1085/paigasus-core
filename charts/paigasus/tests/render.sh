@@ -105,8 +105,8 @@ render_one "iam-grpc-tls" -f "$HERE/agent-host/values.yaml" --set zones.gateway.
   --set zones.iam.backend.grpcTls.caBundle.version=ca-1 \
   --set-file "agentHost.configToml=$HERE/agent-host/agent-host-iam-tls.toml"
 # SMA-1064. A byte pin of agent-host gRPC TLS with every zone on: PAIGASUS_AGENTS_GRPC_URL has
-# https://, gateway-console and agents-console get the CA, and iam-console gets none. The tag is a later one
-# than the default, which R12 refuses with TLS on.
+# https://, gateway-console and agents-console get the CA, and iam-console gets none. The tag is the
+# first release with TLS on this port.
 render_one "agent-host-grpc-tls" -f "$HERE/agent-host/values.yaml" --set zones.gateway.enabled=true \
   --set zones.agents.enabled=true --set agentHost.grpcPort=9096 \
   --set-string agentHost.image.tag=0.11.0 \

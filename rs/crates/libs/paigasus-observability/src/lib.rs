@@ -41,7 +41,7 @@ const RUN_TOKEN_BUCKETS: &[f64] = &[1_000.0, 4_000.0, 16_000.0, 64_000.0, 128_00
 static HANDLE: OnceLock<PrometheusHandle> = OnceLock::new();
 
 /// The builder that `init` installs: the latency buckets for every family, and a bucket override
-/// for each of these histograms: the run duration, the timer fire lag, the outbox delivery latency,
+/// for each of these histograms: the run duration of the agent host and of the gateway, the timer fire lag, the outbox delivery latency,
 /// the run tokens (input and output) and the overhead tokens. A test builds a recorder from it, so
 /// a lost bucket reds the test.
 ///
@@ -54,6 +54,8 @@ pub fn configured_builder() -> PrometheusBuilder {
         .set_buckets_for_metric(Matcher::Full(names::AGENT_HOST_RUN_OVERHEAD_TOKENS.to_owned()), TOKEN_BUCKETS)
         .expect("static non-empty buckets")
         .set_buckets_for_metric(Matcher::Full(names::AGENT_HOST_RUN_DURATION_SECONDS.to_owned()), RUN_DURATION_BUCKETS)
+        .expect("static non-empty buckets")
+        .set_buckets_for_metric(Matcher::Full(names::GATEWAY_AGENT_RUN_DURATION_SECONDS.to_owned()), RUN_DURATION_BUCKETS)
         .expect("static non-empty buckets")
         .set_buckets_for_metric(Matcher::Full(names::AGENT_HOST_RUN_INPUT_TOKENS.to_owned()), RUN_TOKEN_BUCKETS)
         .expect("static non-empty buckets")
@@ -124,8 +126,10 @@ mod tests {
         let handle = recorder.handle();
         metrics::with_local_recorder(&recorder, || {
             metrics::histogram!(names::AGENT_HOST_RUN_DURATION_SECONDS).record(1200.0);
+            metrics::histogram!(names::GATEWAY_AGENT_RUN_DURATION_SECONDS).record(1200.0);
         });
         let text = handle.render();
+        assert!(text.contains("gateway_agent_run_duration_seconds_bucket{le=\"1800\"} 1"), "{text}");
         assert!(text.contains("agent_host_run_duration_seconds_bucket{le=\"1800\"} 1"), "{text}");
         assert!(text.contains("agent_host_run_duration_seconds_bucket{le=\"600\"} 0"), "{text}");
         assert!(!text.contains("agent_host_run_duration_seconds_bucket{le=\"0.005\"}"), "{text}");
