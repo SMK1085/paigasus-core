@@ -82,14 +82,25 @@ describe('Breadcrumbs (spec § 8.4)', () => {
     expect(screen.getByRole('link', { name: 'Users' })).toHaveAttribute('data-prefetch', 'false');
   });
 
-  it('isolates the direction of each label, so a name cannot reorder the text around it (SMA-1109)', () => {
+  it('isolates each label and gives it no new base direction (SMA-1109)', () => {
     const name = '\u05d0\u05d1\u05d2 1';
     const { container } = render(inZone(<Breadcrumbs items={[{ label: name, href: '/iam/users' }, { label: name }, { label: name }]} />));
     // A link, a plain crumb and the last crumb.
-    const isolated = [...container.querySelectorAll('bdi')];
+    const isolated = [...container.getElementsByClassName('[unicode-bidi:isolate]')];
     expect(isolated.map((element) => element.textContent)).toEqual([name, name, name]);
     expect(isolated[0]?.parentElement?.tagName).toBe('A');
     expect(isolated[2]?.parentElement).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('does not let a right-to-left name set the direction of the whole label (SMA-1109)', () => {
+    // `<bdi>` is `dir=auto`. It does not skip U+2068, so the first letter of the name would set the direction.
+    const label = '\u2068\u05d3\u05d5\u05d7\u2069 (2024.reports@example.test)';
+    const { container } = render(inZone(<Breadcrumbs items={[{ label }]} />));
+    const element = screen.getByText(label);
+    expect(element).toHaveClass('[unicode-bidi:isolate]');
+    expect(element).not.toHaveAttribute('dir');
+    expect(element.tagName).not.toBe('BDI');
+    expect(container.querySelector('bdi, [dir]')).toBeNull();
   });
 
   it('is as small as a sidebar group heading, but not muted (SMA-975)', () => {

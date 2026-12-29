@@ -84,8 +84,8 @@ describe('the API keys page of an organization', () => {
     expect(html).toContain('data-testid="keys-page"');
     expect(html.match(/<h1/g)).toHaveLength(1);
     expect(html).toMatch(/<h1[^>]*>API keys<\/h1>/);
-    expect(html).toContain('<a href="/overview"><bdi>Home</bdi></a>');
-    expect(html).toContain(`<a href="/orgs/${IDS.orgA}"><bdi>Acme Corp</bdi></a>`);
+    expect(html).toContain('<a href="/overview"><span class="[unicode-bidi:isolate]">Home</span></a>');
+    expect(html).toContain(`<a href="/orgs/${IDS.orgA}"><span class="[unicode-bidi:isolate]">Acme Corp</span></a>`);
     expect(html).toContain('data-testid="service-accounts"');
     expect(html).toContain('ci-bot');
     expect(env.iam.callsTo('serviceAccounts.listServiceAccounts').at(-1)?.request).toMatchObject({ ownerPrn: ORG_A });

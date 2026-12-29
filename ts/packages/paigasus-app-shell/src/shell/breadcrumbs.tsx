@@ -23,8 +23,10 @@ export type BreadcrumbsProps = { readonly items: readonly Crumb[] };
  * resolveZone itself instead of relying on ZoneLink's null.
  *
  * No crumb link prefetches: the pages of a trail list many rows or call the agent host, and each
- * prefetch is a server render. A label can be a name that a user typed, so each label is in a
- * <bdi>: its text direction cannot reorder the text around it (SMA-1109).
+ * prefetch is a server render. A label can be a name that a user typed, so each label has
+ * `unicode-bidi: isolate`: its text cannot reorder the text around it. Do not use <bdi> here. <bdi>
+ * is `dir=auto`, which does not skip U+2068 (`inboxLabel` in the agents console uses it). A
+ * right-to-left name would then set the direction of the whole label (SMA-1109).
  */
 export function Breadcrumbs({ items }: BreadcrumbsProps): ReactElement | null {
   const { zones } = useZone();
@@ -36,7 +38,7 @@ export function Breadcrumbs({ items }: BreadcrumbsProps): ReactElement | null {
         {items.map((item, index) => {
           const last = index === items.length - 1;
           const key = `${item.label}|${item.href ?? ''}`;
-          const label = <bdi>{item.label}</bdi>;
+          const label = <span className="[unicode-bidi:isolate]">{item.label}</span>;
           let content: ReactElement;
           if (last) {
             // The last crumb never links, but a malformed href must still throw like every other

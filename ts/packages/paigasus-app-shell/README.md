@@ -24,6 +24,10 @@ own. `ConsolePage` owns the page padding and the space around the trail, so the
 trail is equally compact in each console. `crumbs` is the trail. `className`
 replaces the default `gap-8` between the sections.
 
+Each breadcrumb label has `unicode-bidi: isolate` and no `dir` attribute. A name
+in a label cannot reorder the text around it, and it does not set the direction
+of the label (SMA-1109).
+
 Two more props are optional (SMA-1094). `header` is the head of the page, for
 example a `PageHeader` from `@paigasus/ui`. `tabs` holds the tabs of the page,
 for example a `TabNav`. The order is: trail, header, tabs, content.

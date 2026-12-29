@@ -638,9 +638,9 @@ describe('the Models pages', () => {
     iamWithModels();
     env.iam.setHandlers(pageWorld());
     const html = render(await PAGES.project());
-    expect(html).toContain('<a href="/overview"><bdi>Home</bdi></a>');
-    expect(html).toContain(`<a href="/orgs/${IDS.orgA}"><bdi>Acme</bdi></a>`);
-    expect(html).toContain(`<a href="/orgs/${IDS.orgA}/teams/${IDS.teamA1}"><bdi>Search team</bdi></a>`);
+    expect(html).toContain('<a href="/overview"><span class="[unicode-bidi:isolate]">Home</span></a>');
+    expect(html).toContain(`<a href="/orgs/${IDS.orgA}"><span class="[unicode-bidi:isolate]">Acme</span></a>`);
+    expect(html).toContain(`<a href="/orgs/${IDS.orgA}/teams/${IDS.teamA1}"><span class="[unicode-bidi:isolate]">Search team</span></a>`);
   });
 
   const PROJECT_KEY = id(3);

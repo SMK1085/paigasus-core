@@ -56,7 +56,7 @@ describe('OverviewPage', () => {
     expect(html.match(/<h1/g)).toHaveLength(1);
     expect(html).toMatch(/<h1[^>]*>AI Gateway<\/h1>/);
     const trail = /<nav aria-label="Breadcrumb"[^>]*>([\s\S]*?)<\/nav>/.exec(html)?.[1] ?? '';
-    expect(trail).toContain('<span aria-current="page"><bdi>Home</bdi></span>');
+    expect(trail).toContain('<span aria-current="page"><span class="[unicode-bidi:isolate]">Home</span></span>');
     expect(regionName(html, 'zone-overview')).toBe('The gateway is available');
     expect(regionName(html, 'your-projects')).toBe('Your projects');
     expect(html).toContain('This status applies to all organizations.');

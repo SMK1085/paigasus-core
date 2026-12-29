@@ -103,7 +103,7 @@ describe('the event page for an owner', () => {
     expect(html).toContain(SECRET.output);
     expect(html).toContain(SECRET.runError);
     expect(html.match(/<h1[ >]/g)).toHaveLength(1);
-    expect(html).toMatch(new RegExp(`<a [^>]*href="/orgs/${ORG}/inboxes/${INBOX}"[^>]*><bdi>\u2068support\u2069 \\(owner@example\\.test\\)</bdi></a>`));
+    expect(html).toMatch(new RegExp(`<a [^>]*href="/orgs/${ORG}/inboxes/${INBOX}"[^>]*><span class="\\[unicode-bidi:isolate\\]">\u2068support\u2069 \\(owner@example\\.test\\)</span></a>`));
     expect(html).not.toContain('Only the owner can see this');
   });
 
