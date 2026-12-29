@@ -4,6 +4,7 @@
 //!
 //! - `PutPolicy` refuses a document that the policy load cannot compile. The first tests also show
 //!   what such a row does when it is in the table: no later change has an effect, and a restart fails.
+//! - The platform access lock puts two transactions in series, and its reads see the first commit.
 //!
 //! Runs against an ephemeral Postgres in Docker; the shared `support` module owns the Docker
 //! policy (a missing daemon skips locally and fails in CI).
@@ -11,11 +12,14 @@
 mod support;
 
 use chrono::Utc;
+use paigasus_iam::adapters::authz::Generations;
 use paigasus_iam::adapters::http::AppState;
 use paigasus_iam::adapters::persistence::entities::{audit_log, event_outbox, policy};
+use paigasus_iam::adapters::persistence::uow::recover_txn;
+use paigasus_iam::adapters::persistence::{PgPlatformAccessGuard, PgPolicyStore, SeaOrmUnitOfWork};
 use paigasus_iam::application::error::TenancyError;
 use paigasus_iam_core::authz::model::{PolicyKind, root_prn};
-use paigasus_iam_core::{Action, GrantScope, PolicyDocument, PrincipalId, RoleGrant};
+use paigasus_iam_core::{Action, GrantScope, PlatformAccessGuard, PolicyDocument, PolicyStore, PrincipalId, RoleGrant, Transaction, UnitOfWork};
 use paigasus_kernel::Prn;
 use sea_orm::{ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, PaginatorTrait, QueryFilter, Statement};
 use uuid::Uuid;
@@ -183,4 +187,79 @@ async fn a_stored_row_that_does_not_compile_stops_the_policy_load() {
         assert_eq!(late, Err(TenancyError::Forbidden), "{id}: a grant after the bad row has no effect");
         assert!(restart(&f).await.is_err(), "{id}: the first load is fatal");
     }
+}
+
+async fn begin(db: &DatabaseConnection) -> Box<dyn Transaction> {
+    SeaOrmUnitOfWork::new(db.clone()).begin().await.unwrap()
+}
+
+/// The backend that holds the locks of `tx`.
+async fn pid_of(tx: &dyn Transaction) -> i32 {
+    support::race::backend_pid(recover_txn(tx).unwrap()).await
+}
+
+/// The statement in which a second taker of the platform access lock waits.
+const LOCK_STATEMENT: &str = "select pg_advisory_xact_lock%";
+
+fn store(db: &DatabaseConnection) -> PgPolicyStore {
+    PgPolicyStore::new(db.clone(), Generations::memory())
+}
+
+#[tokio::test]
+async fn the_lock_makes_a_second_reader_wait_and_then_see_the_new_row() {
+    let Some(f) = fixture().await else { return };
+    let a = begin(&f.db).await;
+    let pid_a = pid_of(&*a).await;
+    PgPlatformAccessGuard.lock_and_load_in(&*a, &f.admin).await.unwrap();
+    store(&f.db).put_in(&*a, &static_doc("custom-a", PERMIT)).await.unwrap();
+
+    let (db, admin) = (f.db.clone(), f.admin.clone());
+    let mut b = tokio::spawn(async move {
+        let tx = begin(&db).await;
+        PgPlatformAccessGuard.lock_and_load_in(&*tx, &admin).await.unwrap()
+    });
+    support::race::expect_racer_blocked(&f.db, pid_a, &mut b, LOCK_STATEMENT, |r| format!("{r:?}")).await;
+    a.commit().await.unwrap();
+
+    let seen = b.await.unwrap();
+    assert!(seen.policies.iter().any(|p| p.policy_id == "custom-a"), "the read must be a new statement after the lock");
+    assert_eq!(seen.caller_grants.len(), 1);
+}
+
+#[tokio::test]
+async fn the_guard_reads_all_policies_and_only_the_grants_of_the_caller() {
+    let Some(f) = fixture().await else { return };
+    seed_user(&f.db, 8).await;
+    seed_user(&f.db, 7).await;
+    grant_platform_admin(&f.state, u(0xae), &principal(8)).await;
+
+    let tx = begin(&f.db).await;
+    let seen = PgPlatformAccessGuard.lock_and_load_in(&*tx, &f.admin).await.unwrap();
+    assert_eq!(seen.policies.len() as u64, policy::Entity::find().count(&f.db).await.unwrap());
+    assert_eq!(seen.caller_grants.iter().map(|g| g.id).collect::<Vec<_>>(), [f.admin_grant]);
+
+    // The same transaction can take the lock again: `RevokeRole` and a policy change use one key.
+    assert!(PgPlatformAccessGuard.lock_and_load_in(&*tx, &principal(7)).await.unwrap().caller_grants.is_empty());
+}
+
+/// A later version can write a grant with a scope kind that this version does not know. It gives no right,
+/// and it must not stop a policy change.
+#[tokio::test]
+async fn the_guard_leaves_out_a_row_that_this_version_cannot_read() {
+    let Some(f) = fixture().await else { return };
+    insert_policy_row(&f.db, "unreadable", PERMIT).await;
+    f.db.execute_unprepared(
+        "ALTER TABLE role_grant DROP CONSTRAINT IF EXISTS ck_role_grant_scope_kind, DROP CONSTRAINT IF EXISTS ck_role_grant_scope; \
+         ALTER TABLE policy DROP CONSTRAINT IF EXISTS ck_policy_kind; \
+         UPDATE policy SET kind = 'later' WHERE policy_id = 'unreadable'; \
+         UPDATE role_grant SET scope_kind = 'later'",
+    )
+    .await
+    .unwrap();
+
+    let tx = begin(&f.db).await;
+    let seen = PgPlatformAccessGuard.lock_and_load_in(&*tx, &f.admin).await.unwrap();
+    assert!(!seen.policies.is_empty());
+    assert!(!seen.policies.iter().any(|p| p.policy_id == "unreadable"));
+    assert!(seen.caller_grants.is_empty());
 }

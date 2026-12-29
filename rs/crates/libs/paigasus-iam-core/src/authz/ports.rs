@@ -133,6 +133,27 @@ pub trait LastAdminGuard: Send + Sync {
     async fn removes_last_admin_in(&self, tx: &dyn Transaction, grant: &RoleGrant) -> Result<bool, AuthzError>;
 }
 
+/// What decides if a principal can manage policies: every stored policy, and the role grants of that
+/// principal.
+#[derive(Debug, Clone, Default)]
+pub struct PlatformAccess {
+    pub policies: Vec<PolicyDocument>,
+    pub caller_grants: Vec<RoleGrant>,
+}
+
+/// Puts the changes that can take away the control of the platform in series (SMA-1120): a policy
+/// change, and the revoke of `platform_admin` at Root ([`LastAdminGuard`] takes the same lock). A
+/// separate port, for the reason that [`LastAdminGuard`] gives: [`PolicyStore`] has many fakes.
+#[async_trait]
+pub trait PlatformAccessGuard: Send + Sync {
+    /// Takes the platform access lock until `tx` ends. Then reads all policies and all grants of
+    /// `caller`, in new statements on `tx`. It must be the first lock of `tx`. Needs READ COMMITTED,
+    /// which is the database default.
+    ///
+    /// The result leaves out a policy row and a grant that this version cannot read.
+    async fn lock_and_load_in(&self, tx: &dyn Transaction, caller: &PrincipalId) -> Result<PlatformAccess, AuthzError>;
+}
+
 /// Deletes the grants at the agents of one organization for one principal (SMA-1073).
 /// `MembershipService::detach` calls it when the organization membership ends. A separate port, for
 /// the reason that [`LastAdminGuard`] gives.
@@ -245,6 +266,9 @@ mod tests {
     // Compile-time proof the authz ports are object-safe (injected as trait objects).
     #[allow(dead_code)]
     fn assert_object_safe(_: &dyn Authorizer, _: &dyn PolicyStore, _: &dyn RoleGrantStore, _: &dyn EntitySliceLoader, _: &dyn DecisionCache, _: &dyn AuditSink) {}
+
+    #[allow(dead_code)]
+    fn assert_guards_object_safe(_: &dyn LastAdminGuard, _: &dyn PlatformAccessGuard) {}
 
     #[allow(dead_code)]
     fn assert_reconciler_object_safe(_: &dyn SystemPolicyReconciler, _: &dyn SystemRoleReconciler) {}

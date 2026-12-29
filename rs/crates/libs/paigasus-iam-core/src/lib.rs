@@ -31,8 +31,8 @@ pub use authn::{
 pub use authz::retirement::{GrantRef, RetireOutcome, StoredPolicy, StoredRole, SurvivingGrants, SystemRowRetirer};
 pub use authz::{
     AccessRequest, Action, AgentGrantRemover, AuditSink, Authorizer, AuthzError, Decision, DecisionCache, Effect, EntitySliceLoader, GrantScope, LastAdminGuard, LockoutCheck, LockoutVerdict,
-    PolicyChange, PolicyDocument, PolicyStore, PutOutcome, RequestContext, Role, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantRef, RoleGrantStore, SystemPolicyReconciler,
-    SystemRoleReconciler, check_self_lockout,
+    PlatformAccess, PlatformAccessGuard, PolicyChange, PolicyDocument, PolicyStore, PutOutcome, RequestContext, Role, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantRef, RoleGrantStore,
+    SystemPolicyReconciler, SystemRoleReconciler, check_self_lockout,
 };
 pub use dead_letter::{BulkReplayRequest, DeadLetterEntry, DeadLetterFilter, DeadLetters};
 pub use domain_event::{DomainEvent, EventType};

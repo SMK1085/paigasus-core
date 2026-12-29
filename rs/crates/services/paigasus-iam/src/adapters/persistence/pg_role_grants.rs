@@ -170,7 +170,7 @@ fn grant_to_model(g: &RoleGrant) -> role_grant::ActiveModel {
 /// rather than joining back to the `principal` table (mirrors
 /// `application/memberships.rs`'s/`authenticate_token.rs`'s precedent). A `scope_kind` that is not in
 /// [`KNOWN_SCOPE_KINDS`] is an error, also when its PRN is the PRN of a tenancy node.
-fn model_to_grant(m: role_grant::Model) -> Result<RoleGrant, AuthzError> {
+pub(super) fn model_to_grant(m: role_grant::Model) -> Result<RoleGrant, AuthzError> {
     let prn = || Prn::parse(&m.scope_node_prn).map_err(backend_err);
     let scope = match m.scope_kind.as_str() {
         "root" => GrantScope::Root,
@@ -190,7 +190,7 @@ fn model_to_grant(m: role_grant::Model) -> Result<RoleGrant, AuthzError> {
 }
 
 /// The values of `scope_kind` that [`model_to_grant`] can read.
-const KNOWN_SCOPE_KINDS: [&str; 5] = ["root", "organization", "team", "project", "agent"];
+pub(super) const KNOWN_SCOPE_KINDS: [&str; 5] = ["root", "organization", "team", "project", "agent"];
 
 /// Decides if the policy load can go on without `unknown`, the grants with a `scope_kind` that this
 /// binary does not know (SMA-1073). A later version wrote them. An error here would stop the load for

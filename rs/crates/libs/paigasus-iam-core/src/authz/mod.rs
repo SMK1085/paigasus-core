@@ -14,6 +14,7 @@ pub use action::Action;
 pub use lockout::{LockoutCheck, LockoutVerdict, PolicyChange, check_self_lockout};
 pub use model::{AccessRequest, AuthzError, Decision, Effect, GrantScope, PolicyDocument, PutOutcome, RequestContext, Role, RoleGrant, RoleGrantFilter, RoleGrantRef};
 pub use ports::{
-    AgentGrantRemover, AuditSink, Authorizer, DecisionCache, EntitySliceLoader, LastAdminGuard, PolicyStore, RoleGrantQuery, RoleGrantStore, SystemPolicyReconciler, SystemRoleReconciler,
+    AgentGrantRemover, AuditSink, Authorizer, DecisionCache, EntitySliceLoader, LastAdminGuard, PlatformAccess, PlatformAccessGuard, PolicyStore, RoleGrantQuery, RoleGrantStore,
+    SystemPolicyReconciler, SystemRoleReconciler,
 };
 pub use reconcile::{PolicyContent, RoleOutcome, StarterPolicyOutcome, StoredPolicyRow, StoredRoleRow};

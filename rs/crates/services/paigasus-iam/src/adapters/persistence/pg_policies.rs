@@ -222,7 +222,7 @@ fn doc_to_model(doc: &PolicyDocument, created_at: DateTime<Utc>) -> policy::Acti
     }
 }
 
-fn model_to_doc(model: policy::Model) -> Result<PolicyDocument, AuthzError> {
+pub(super) fn model_to_doc(model: policy::Model) -> Result<PolicyDocument, AuthzError> {
     Ok(PolicyDocument {
         policy_id: model.policy_id,
         kind: kind_from_str(&model.kind)?,
