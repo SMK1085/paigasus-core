@@ -891,7 +891,9 @@ async fn a_silent_agent_gives_comments_and_then_one_run_error() {
     let gateway = TestGateway::with_agent(setup, &silent).await;
     let sent = tokio::time::timeout(Duration::from_secs(20), run(&gateway, "key-a", &input("t"))).await.expect("the stream ends");
     let text = sent.text();
-    assert_eq!(text.split("\n\n").filter(|f| *f == ":").count(), 2, "{text}");
+    let comments = text.split("\n\n").filter(|f| *f == ":").count();
+    // Two on a computer that is not busy. The tests of the relay with a paused clock check the exact number.
+    assert!((1..=2).contains(&comments), "{text}");
     assert!(!text.contains("agent comment"), "{text}");
     let got = events(&text);
     assert_eq!((got.len(), &got[1]["type"], &got[1]["code"]), (2, &json!("RUN_ERROR"), &json!("agent-stream-limit")));
