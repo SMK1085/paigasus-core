@@ -15,6 +15,7 @@ use paigasus_agent_host_core::mid_run::MidRunPolicy;
 use paigasus_agent_host_core::retry::RetryPolicy;
 use paigasus_agent_host_core::timer::{TimerCaps, WALK_BOUND};
 use paigasus_egress_core::{HostPattern, OperatorLimits, parse_domain_pattern};
+use paigasus_tls::listener::GrpcTlsConfig;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -109,6 +110,10 @@ pub struct Config {
     /// The gRPC listener of `AgentService` (spec §6.5). Needs `[iam]`.
     #[serde(default)]
     pub grpc_addr: Option<SocketAddr>,
+    /// The certificate of the gRPC listener (SMA-1064). `None` (the default): the listener is plain
+    /// text. Needs `grpc_addr`.
+    #[serde(default)]
+    pub grpc_tls: Option<GrpcTlsConfig>,
     /// The removed `[[agents]]` key. Only `validate` reads it, to refuse it (spec §6.9, A5).
     #[serde(default, rename = "agents", skip_serializing)]
     pub removed_agents: Option<figment::value::Value>,
@@ -134,6 +139,24 @@ pub struct Config {
     /// The trace export (SMA-798 phase 2). No exporter means no trace layer.
     #[serde(default)]
     pub telemetry: TelemetryConfig,
+    /// The registry of external agents (SMA-1039).
+    #[serde(default)]
+    pub external_agents: ExternalAgentsConfig,
+}
+
+/// The `[external_agents]` section (SMA-1039).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ExternalAgentsConfig {
+    /// The most active external agents of one organization. Range 1 to 500. The list of routes for
+    /// the gateway has no pages, and 500 routes stay below the 4 MiB limit of a gRPC message.
+    pub max_per_org: u32,
+}
+
+impl Default for ExternalAgentsConfig {
+    fn default() -> Self {
+        Self { max_per_org: 50 }
+    }
 }
 
 /// The `[telemetry]` section. It holds only `[telemetry.traces]` today.
@@ -1327,6 +1350,8 @@ pub enum ConfigError {
     ThreadTtlOutOfRange(u64),
     #[error("ingress.max_body_bytes must be between 1024 and 4194304 (got {0})")]
     MaxBodyBytesOutOfRange(usize),
+    #[error("external_agents.max_per_org must be between 1 and 500 (got {0})")]
+    ExternalAgentsLimitOutOfRange(u32),
     #[error("iam.call_timeout_ms must be between 100 and 30000 (got {0})")]
     IamCallTimeoutOutOfRange(u64),
     #[error("iam.tls = \"loopback_insecure\" needs iam.grpc_addr to be a loopback host (127.0.0.0/8, localhost or ::1): the link carries raw credentials")]
@@ -1449,6 +1474,11 @@ pub enum ConfigError {
     GrpcNeedsIam,
     #[error("grpc_addr must use a different port than http_addr and metrics.addr")]
     GrpcPortClash,
+    #[error("[grpc_tls] needs grpc_addr: without it there is no gRPC listener")]
+    GrpcTlsNeedsAddr,
+    /// It never holds the value: an operator can put the key itself there.
+    #[error("grpc_tls.{0} must be an absolute path: a relative path depends on the working directory of the agent host")]
+    GrpcTlsPathRelative(&'static str),
     /// The removed `[[models]]` key (SMA-986). The models come from IAM.
     #[error("[[models]] is no longer read: make the models in IAM (ModelService) and remove [[models]] from agent-host.toml")]
     ModelsRemoved,
@@ -1807,6 +1837,16 @@ impl Config {
                 return Err(ConfigError::GrpcPortClash);
             }
         }
+        if let Some(tls) = &self.grpc_tls {
+            if self.grpc_addr.is_none() {
+                return Err(ConfigError::GrpcTlsNeedsAddr);
+            }
+            for (key, path) in [("cert_path", &tls.cert_path), ("key_path", &tls.key_path)] {
+                if !path.is_absolute() {
+                    return Err(ConfigError::GrpcTlsPathRelative(key));
+                }
+            }
+        }
         if !(1..=3600).contains(&self.migration.lock_wait_secs) {
             return Err(ConfigError::LockWaitOutOfRange(self.migration.lock_wait_secs));
         }
@@ -1835,6 +1875,9 @@ impl Config {
         }
         if !(1024..=4_194_304).contains(&self.ingress.max_body_bytes) {
             return Err(ConfigError::MaxBodyBytesOutOfRange(self.ingress.max_body_bytes));
+        }
+        if !(1..=500).contains(&self.external_agents.max_per_org) {
+            return Err(ConfigError::ExternalAgentsLimitOutOfRange(self.external_agents.max_per_org));
         }
         if let Some(iam) = &self.iam {
             if !(100..=30_000).contains(&iam.call_timeout_ms) {
@@ -2870,6 +2913,13 @@ mod tests {
                 err: |v| ConfigError::MaxBodyBytesOutOfRange(usize::try_from(v).unwrap()),
             },
             RangeRow {
+                key: "external_agents.max_per_org",
+                set: |c, v| c.external_agents.max_per_org = u32::try_from(v).unwrap(),
+                min: 1,
+                max: 500,
+                err: |v| ConfigError::ExternalAgentsLimitOutOfRange(u32::try_from(v).unwrap()),
+            },
+            RangeRow {
                 key: "iam.call_timeout_ms",
                 set: |c, v| c.iam = Some(IamClientConfig { call_timeout_ms: v, ..loopback_iam() }),
                 min: 100,
@@ -3731,6 +3781,64 @@ mod tests {
         let cfg = grpc_cfg("0.0.0.0:50052", true);
         assert_eq!(cfg.grpc_addr.map(|a| a.port()), Some(50052));
         assert_eq!(cfg.validate(), Ok(()));
+    }
+
+    // ---- SMA-1064: `[grpc_tls]` -----------------------------------------------------------------
+
+    #[test]
+    fn grpc_tls_reads_the_env_form_of_the_chart() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            assert_eq!(with_url().grpc_tls, None, "the default is plain text");
+            jail.set_env("AGENT_HOST_GRPC_TLS__CERT_PATH", "/etc/paigasus/agent-host-grpc-tls/tls.crt");
+            jail.set_env("AGENT_HOST_GRPC_TLS__KEY_PATH", "/etc/paigasus/agent-host-grpc-tls/tls.key");
+            let want = GrpcTlsConfig {
+                cert_path: PathBuf::from("/etc/paigasus/agent-host-grpc-tls/tls.crt"),
+                key_path: PathBuf::from("/etc/paigasus/agent-host-grpc-tls/tls.key"),
+            };
+            assert_eq!(with_url().grpc_tls, Some(want));
+            Ok(())
+        });
+    }
+
+    /// A wrong section must stop the boot and never mean plain text.
+    #[test]
+    fn grpc_tls_refuses_a_section_that_is_not_complete_or_has_an_unknown_key() {
+        for (section, want) in [
+            ("[grpc_tls]\n", "cert_path"),
+            ("[grpc_tls]\ncert_path = \"/tls.crt\"\n", "key_path"),
+            ("[grpc_tls]\ncert_path = \"/tls.crt\"\nkey_path = \"/tls.key\"\ncert_file = \"/x\"\n", "cert_file"),
+        ] {
+            figment::Jail::expect_with(|jail| {
+                jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+                jail.create_file("agent-host.toml", section)?;
+                let err = Config::load().expect_err("the load must fail").to_string();
+                assert!(err.contains(want), "{err}");
+                Ok(())
+            });
+        }
+    }
+
+    #[test]
+    fn grpc_tls_needs_grpc_addr_and_absolute_paths() {
+        let tls = |cert: &str, key: &str| {
+            Some(GrpcTlsConfig {
+                cert_path: PathBuf::from(cert),
+                key_path: PathBuf::from(key),
+            })
+        };
+        let mut cfg = grpc_cfg("0.0.0.0:50052", true);
+        cfg.grpc_tls = tls("/tls.crt", "/tls.key");
+        assert_eq!(cfg.validate(), Ok(()));
+        for bad in ["", "tls/x", "-----BEGIN PRIVATE KEY-----"] {
+            cfg.grpc_tls = tls(bad, "/tls.key");
+            assert_eq!(cfg.validate(), Err(ConfigError::GrpcTlsPathRelative("cert_path")));
+            cfg.grpc_tls = tls("/tls.crt", bad);
+            assert_eq!(cfg.validate(), Err(ConfigError::GrpcTlsPathRelative("key_path")));
+        }
+        cfg.grpc_tls = tls("/tls.crt", "/tls.key");
+        cfg.grpc_addr = None;
+        assert_eq!(cfg.validate(), Err(ConfigError::GrpcTlsNeedsAddr));
     }
 
     #[test]

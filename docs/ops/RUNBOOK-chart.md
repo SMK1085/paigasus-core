@@ -25,6 +25,7 @@ addenda. `charts/paigasus/README.md` holds the developer detail.
 | `zones.iam.backend.grpcTls.caBundle.existingSecret` | no | The same, from a Secret. It can be the certificate Secret, but only for a CA that does not change (§ 13) |
 | `zones.iam.backend.grpcTls.caBundle.key` | no | The key in that ConfigMap or Secret (default `ca.crt`) |
 | `zones.iam.backend.grpcTls.caBundle.version` | no | Change it after the CA changes, so every console and the agent host restart |
+| `agentHost.grpcTls.*` | no | The same five values for the gRPC port of the agent host (SMA-1064). The clients are gateway-console and agents-console. Read § 14 before you set them |
 | `zones.gateway.backend.url` | when `gateway` is on | The base URL of an existing gateway backend. The chart does not deploy it |
 | `zones.agents.*` | no | The agents console. Off by default. It has no backend key to set: the agent host serves it. Read § 12 before you turn it on |
 | `ingress.enabled` | no | Default `true`. `false`: the chart renders no Ingress. Then set `httpRoute.enabled`, or route the traffic yourself (§ 11). It must be a boolean |
@@ -105,7 +106,7 @@ checks, and that file renders on every install. The chart refuses:
   while `caBundle` names a source. For every address: a `ca_cert_path` under
   `/etc/paigasus/iam-grpc-ca` that is not the file that `caBundle` mounts;
 - `httpRoute` that is not a map, or `httpRoute.enabled` that is not a boolean;
-- a bad `agentHost` block (refusals R0 to R11): see `charts/paigasus/README.md` ("The agent host") and
+- a bad `agentHost` block (refusals R0 to R12): see `charts/paigasus/README.md` ("The agent host") and
   `docs/ops/RUNBOOK-agent-host.md` section 6;
 - with `httpRoute.enabled: true`: an absent, null, empty or non-list `httpRoute.parentRefs`; a
   parentRef without a string `name`; a parentRef with neither `sectionName` nor `port`; an
@@ -168,6 +169,9 @@ pods, not for the old pods to go. The kind job waits for both (`ci/kind/run.sh`,
 | `zones.iam.backend.grpcTls.existingSecret`, from one Secret name to another | the IAM pod | it changes the IAM pod template. When `caBundle.existingSecret` changes too, the consoles and the agent host restart |
 | the contents of the ConfigMap or Secret of `grpcTls.caBundle` | nothing, until you change `grpcTls.caBundle.version` | the clients read the CA once, at start |
 | `zones.iam.backend.grpcTls.caBundle.version` | every console and the agent host, not IAM | `checksum/iam-grpc-ca` (`tests/ca-bundle.sh` rows T5 and T6). An external gateway needs a restart by hand |
+| the contents of `agentHost.grpcTls.existingSecret` | nothing | the agent host reads the files again every 60 s (§ 14) |
+| `agentHost.grpcTls.existingSecret`, from empty to set or back | the agent host and every console | the agent-host pod template and `PAIGASUS_AGENTS_GRPC_URL` change |
+| `agentHost.grpcTls.caBundle.version` | gateway-console and agents-console | `checksum/agent-host-grpc-ca` (`tests/ca-bundle.sh` row H5) |
 | `oidc.audience` | the IAM pod, not the consoles | it changes `IAM_AUTHN__ISSUERS` in the IAM pod template. IAM has one replica and `maxSurge: 0` (`templates/backend-deployment.yaml`). IAM is not available during the restart. |
 | `zones.iam.backend.bootstrapAdmins` or `zones.iam.backend.extraEnv` | the IAM pod, not the consoles | it changes the env in the IAM pod template (`tests/env.sh` rows B7a and B7b). IAM is not available during the restart, as for `oidc.audience` |
 | `zones.iam.backend.dpop` | the IAM pod, not the consoles | it changes the env in the IAM pod template (`tests/env.sh` row D5). IAM is not available during the restart, as for `oidc.audience`. The restart also clears the DPoP replay store |
@@ -1710,3 +1714,71 @@ IAM_GRPC_TLS__KEY_PATH=/etc/paigasus/iam-grpc-tls/tls.key
 - For a console, set `PAIGASUS_IAM_GRPC_URL` to the `https:` address, and `PAIGASUS_IAM_GRPC_CA_PATH` to
   the CA file. **With a CA path and an `http:` address the console starts and is Ready, but every IAM
   call fails.** The chart cannot render this pair.
+
+## 14. TLS for the agent-host gRPC port (`agentHost.grpcTls`, SMA-1064)
+
+The agent host can serve TLS on its gRPC port. The default is plain text. The listener code is the same as
+the one of IAM, so § 13 also explains the certificate, the check function, the renewal and the change of
+the CA. This section holds only the differences.
+
+### What changes
+
+| | IAM (§ 13) | Agent host |
+| -- | -- | -- |
+| Values | `zones.iam.backend.grpcTls` | `agentHost.grpcTls` (it needs `agentHost.grpcPort`) |
+| DNS name in the certificate | `<release>-paigasus-iam-backend` | `<release>-paigasus-agent-host` |
+| Clients in the chart | every console and the agent host | gateway-console and agents-console |
+| CA variable of a console | `PAIGASUS_IAM_GRPC_CA_PATH` | `PAIGASUS_AGENTS_GRPC_CA_PATH` |
+| Start line with `grpc_tls` | `paigasus-iam listeners bound; migrating` | `paigasus-agent-host gRPC listener started` |
+| Metrics | `iam_grpc_tls_*` | `agent_host_grpc_tls_*` |
+
+The operator writes nothing into `agentHost.configToml` for this. The chart refuses `[grpc_tls]` there.
+
+### Needed versions
+
+You need images **later** than agent host `0.10.1`, gateway-console `0.8.0` and agents-console `0.9.0`. An
+older agent host ignores the setting and serves plain text. The consoles then use `https://` and cannot
+connect. An older console ignores `PAIGASUS_AGENTS_GRPC_CA_PATH` and does not trust a private CA. Upgrade
+the images first, and turn TLS on in a second change.
+
+### Turn it on
+
+1. Make the certificate Secret with `tls.crt` and `tls.key`, as in § 13. Check it with the check function
+   and the name of the agent-host Service.
+2. Set the values in one change, and upgrade the release:
+
+   ```yaml
+   agentHost:
+     grpcPort: 9096
+     grpcTls:
+       existingSecret: paigasus-agent-host-grpc-tls
+       caBundle:
+         existingConfigMap: paigasus-agent-host-grpc-ca
+   ```
+
+   Leave `caBundle` out when a public CA signed the certificate. The agent host and all consoles restart in
+   no fixed order. Until both sides are new, the agent pages and the approval page show an error. A client
+   outside the chart must change to `https://` at the same time.
+3. Check the log of the agent host. The start line must have `"grpc_tls":true`.
+4. Open an organization in the agents console. It must show the agents, or "This organization has no
+   agents.". The answer of `/v1/service-info` proves nothing here, because it uses the HTTP port.
+
+### Roll back
+
+Set `agentHost.grpcTls.existingSecret` to `""` and the CA source to `""`, and upgrade the release. The chart
+refuses a CA source without a certificate. Change each client outside the chart back to `http://` at the same
+time: a client that uses `https://` cannot connect to the plain-text port.
+
+### If a check fails
+
+| What you see | Cause | What to do |
+| -- | -- | -- |
+| The agent-host pod stays in `ContainerCreating`, with a `FailedMount` event | The Secret, or its key `tls.crt` or `tls.key`, does not exist | Make the Secret, or roll back |
+| The agent host exits at start with `cannot use the certificate of grpc_tls` | The next lines name the file and the cause | Repair the Secret, or roll back |
+| The start line has no field `grpc_tls` | The agent-host image is too old | Upgrade the image, or roll back |
+| A console logs `agents.call_failed` on every call | It does not trust the certificate: a wrong CA, a missing DNS name or an expired certificate. Or one side still has the old setting | Check the CA and the name as in § 13. Compare `PAIGASUS_AGENTS_GRPC_URL` with the start line of the host |
+| A console pod stays NotReady | Its CA file is not acceptable. `healthz` makes the log name `PAIGASUS_AGENTS_GRPC_CA_PATH` | See "A bad `PAIGASUS_IAM_GRPC_CA_PATH`" in § 13. The causes are the same |
+
+The alerts `AgentHostGrpcCertificateReloadFailing` and `AgentHostGrpcCertificateExpiringSoon` watch the
+certificate. The chart installs them with `agentHost.metrics.prometheusRule.enabled`. Unlike the IAM alerts,
+they need no manual step.

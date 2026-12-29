@@ -32,7 +32,8 @@ use paigasus_agent_host::adapters::egress::{ControlClient, SidecarRunRegistrar, 
 use paigasus_agent_host::adapters::grpc::approval_service::mount_approval_service;
 use paigasus_agent_host::adapters::grpc::credential_service::mount_credential_service;
 use paigasus_agent_host::adapters::grpc::operator_service::mount_operator_service;
-use paigasus_agent_host::adapters::grpc::{AgentGrpcSlot, ApprovalGrpcSlot, CredentialGrpcSlot, DeliveryGrpcSlot, OperatorGrpcSlot};
+use paigasus_agent_host::adapters::grpc::tls::AgentGrpcTls;
+use paigasus_agent_host::adapters::grpc::{AgentGrpcSlot, AgentRouteGrpcSlot, ApprovalGrpcSlot, CredentialGrpcSlot, DeliveryGrpcSlot, ExternalAgentGrpcSlot, OperatorGrpcSlot};
 use paigasus_agent_host::adapters::helikon::capabilities::HelikonCapabilities;
 use paigasus_agent_host::adapters::helikon::context_metrics::prime_context_metrics;
 use paigasus_agent_host::adapters::helikon::gateway_model::{self, GatewayProbe};
@@ -64,6 +65,7 @@ use paigasus_agent_host::adapters::persistence::approval_store::PgApprovalStore;
 use paigasus_agent_host::adapters::persistence::credential_store::PgCredentialStore;
 use paigasus_agent_host::adapters::persistence::delivery_queue::PgDeliveryQueue;
 use paigasus_agent_host::adapters::persistence::delivery_store::PgDeliveryStore;
+use paigasus_agent_host::adapters::persistence::external_agents::PgExternalAgentRegistry;
 use paigasus_agent_host::adapters::persistence::inbox_repository::PgInboxRepository;
 use paigasus_agent_host::adapters::persistence::lease_store::prime_inbox_metrics;
 use paigasus_agent_host::adapters::persistence::lease_store::{PgInboxSampler, PgLeaseStore};
@@ -88,6 +90,7 @@ use paigasus_agent_host::application::agents::model_admission::ModelAdmission;
 use paigasus_agent_host::application::approvals::ApprovalDesk;
 use paigasus_agent_host::application::credentials::CredentialAdmin;
 use paigasus_agent_host::application::delivery::{DeliveryAdmin, DeliveryAdminSettings};
+use paigasus_agent_host::application::external_agents::{AgentRoutes, ExternalAgentAdmin};
 use paigasus_agent_host::application::inbox_sampler::{InboxSampler, SamplerSettings, run_inbox_sampler};
 use paigasus_agent_host::application::operator::{OperatorMemory, wire_access_rule};
 use paigasus_agent_host::application::outbox_loop::{ChannelSet, Dispatcher, prime_outbox_metrics};
@@ -106,10 +109,13 @@ use paigasus_agent_host_core::registry::{GatewayModels, ServedModels};
 use paigasus_agent_host_core::timer::{BundledTzResolver, TimerCaps};
 use paigasus_net_guard::SystemLookup;
 use paigasus_observability::names;
+use paigasus_proto::paigasus::agents::v1::agent_route_service_server::AgentRouteServiceServer;
 use paigasus_proto::paigasus::agents::v1::agent_service_server::AgentServiceServer;
 use paigasus_proto::paigasus::agents::v1::delivery_settings_service_server::DeliverySettingsServiceServer;
+use paigasus_proto::paigasus::agents::v1::external_agent_service_server::ExternalAgentServiceServer;
 use sea_orm::{ConnectOptions, Database, DatabaseConnection};
 use tokio::task::JoinSet;
+use tokio_util::either::Either;
 
 /// How long the drain waits for the server tasks after the shutdown broadcast. With the outbox
 /// dispatcher on, the drain waits at least for its sends in flight ([`drain_timeout`]).
@@ -246,6 +252,10 @@ async fn run(config: Config) -> anyhow::Result<()> {
         prime_trace_metrics(&config.telemetry.traces.exporter_names());
     }
 
+    // SMA-1064: before the database, so a wrong certificate stops the boot at once, and after the
+    // recorder, because the boot of the certificate sets a gauge and makes the counters.
+    let grpc_tls = config.grpc_tls.clone().map(AgentGrpcTls::boot).transpose()?;
+
     // SMA-925 spec §5.7: the probe of the Bash tool sandbox. It runs whenever `[sandbox]` is set,
     // after the recorder exists and before the worker pool starts. The lock lives as long as `run`.
     let sandbox_boot = boot_sandbox(&config).await?;
@@ -303,6 +313,8 @@ async fn run(config: Config) -> anyhow::Result<()> {
     let credential_slot = CredentialGrpcSlot::default();
     let approval_slot = ApprovalGrpcSlot::default();
     let operator_slot = OperatorGrpcSlot::default();
+    let external_slot = ExternalAgentGrpcSlot::default();
+    let route_slot = AgentRouteGrpcSlot::default();
     if let Some((listener, grpc_addr)) = grpc_listener {
         let mut rx = rx.clone();
         let service = AgentServiceServer::new(grpc_slot.clone());
@@ -310,20 +322,31 @@ async fn run(config: Config) -> anyhow::Result<()> {
         let credential_service = mount_credential_service(config.egress.as_ref(), &credential_slot);
         let approval_service = mount_approval_service(served.approvals, &approval_slot);
         let operator_service = mount_operator_service(served, &operator_slot);
+        let connections = match grpc_tls {
+            Some(tls) => Either::Left(tls.incoming(listener, &rx, &mut servers)),
+            None => Either::Right(tokio_stream::wrappers::TcpListenerStream::new(listener)),
+        };
+        let external_service = ExternalAgentServiceServer::new(external_slot.clone());
+        let route_service = AgentRouteServiceServer::new(route_slot.clone());
         servers.spawn(async move {
-            tracing::info!(%grpc_addr, "paigasus-agent-host gRPC listener started");
-            tonic::transport::Server::builder()
+            tracing::info!(%grpc_addr, grpc_tls = matches!(connections, Either::Left(_)), "paigasus-agent-host gRPC listener started");
+            let router = tonic::transport::Server::builder()
                 .layer(paigasus_observability::CorrelationLayer)
                 .add_service(service)
                 .add_service(delivery_service)
+                .add_service(external_service)
+                .add_service(route_service)
                 .add_optional_service(credential_service)
                 .add_optional_service(approval_service)
-                .add_optional_service(operator_service)
-                .serve_with_incoming_shutdown(tokio_stream::wrappers::TcpListenerStream::new(listener), async move {
-                    let _ = rx.changed().await;
-                })
-                .await
-                .map_err(anyhow::Error::from)
+                .add_optional_service(operator_service);
+            let stop = async move {
+                let _ = rx.changed().await;
+            };
+            match connections {
+                Either::Left(tls) => router.serve_with_incoming_shutdown(tls, stop).await,
+                Either::Right(plain) => router.serve_with_incoming_shutdown(plain, stop).await,
+            }
+            .map_err(anyhow::Error::from)
         });
     }
     if let (Some((listener, metrics_addr)), Some(handle)) = (metrics_listener, metrics_handle.clone()) {
@@ -368,7 +391,7 @@ async fn run(config: Config) -> anyhow::Result<()> {
     // One signal registration for the whole life of the process. A second registration can lose a
     // signal that arrives in the gap between the two.
     let outcome: anyhow::Result<BootTasks> = tokio::select! {
-        r = boot(&db, lease_db, &config, served, &slot, (&grpc_slot, &delivery_slot, &credential_slot, &approval_slot, &operator_slot), models, sandbox_boot.as_ref().and_then(|b| b.roots.clone())) => r,
+        r = boot(&db, lease_db, &config, served, &slot, (&grpc_slot, &delivery_slot, &credential_slot, &approval_slot, &operator_slot, &external_slot, &route_slot), models, sandbox_boot.as_ref().and_then(|b| b.roots.clone())) => r,
         () = &mut shutdown => {
             tracing::info!("shutdown signal received during boot");
             interrupted = true;
@@ -886,7 +909,15 @@ async fn boot(
     config: &Config,
     served: Served,
     slot: &BootSlot,
-    grpc_slots: (&AgentGrpcSlot, &DeliveryGrpcSlot, &CredentialGrpcSlot, &ApprovalGrpcSlot, &OperatorGrpcSlot),
+    grpc_slots: (
+        &AgentGrpcSlot,
+        &DeliveryGrpcSlot,
+        &CredentialGrpcSlot,
+        &ApprovalGrpcSlot,
+        &OperatorGrpcSlot,
+        &ExternalAgentGrpcSlot,
+        &AgentRouteGrpcSlot,
+    ),
     models: Arc<ModelRegistry>,
     sandbox_roots: Option<Arc<[u8]>>,
 ) -> anyhow::Result<BootTasks> {
@@ -941,7 +972,7 @@ async fn boot(
             None
         }
     };
-    let (grpc_slot, delivery_slot, credential_slot, approval_slot, operator_slot) = grpc_slots;
+    let (grpc_slot, delivery_slot, credential_slot, approval_slot, operator_slot, external_slot, route_slot) = grpc_slots;
     // One read of the approval token keys for the boot: the issuer of the worker and the reply
     // endpoint share it. `Config::validate` read the files before, only to check them.
     let approval_keys: Option<Arc<TokenKeys>> = match &config.approvals {
@@ -1009,6 +1040,18 @@ async fn boot(
             tracing::info!("no [iam] section is set; the event ingress, the service-info route and the agent API are off");
             (None, None, None, None)
         }
+    };
+    // SMA-1039: the external agents need only `[iam]` and the database. A host with no worker and no
+    // model serves them too.
+    let external_agents = match &iam {
+        Some(iam) => {
+            let registry = Arc::new(PgExternalAgentRegistry::new(db.clone()));
+            route_slot.install(Arc::new(AgentRoutes::new(registry.clone(), Arc::clone(iam))))?;
+            let admin = Arc::new(ExternalAgentAdmin::new(registry, Arc::clone(iam), Arc::new(MintIds), config.external_agents.max_per_org));
+            external_slot.install(Arc::clone(&admin))?;
+            Some(admin)
+        }
+        None => None,
     };
     let scheduler: Option<Arc<dyn Scheduler>> = if config.timers.enabled {
         let tz = Arc::new(BundledTzResolver::new());
@@ -1099,6 +1142,7 @@ async fn boot(
         inboxes,
         ingress,
         agents,
+        external_agents,
         delivery,
         approvals,
         memory,
@@ -1185,6 +1229,19 @@ fn describe_agent_host_metrics() {
         names::AGENT_HOST_SANDBOX_AVAILABLE,
         "1 when the Bash tool sandbox passed the boot probe, 0 when it failed. Exported only with [sandbox]."
     );
+    // SMA-1064. `AgentGrpcTls::boot` makes these series, so only a host with `[grpc_tls]` has them.
+    describe_gauge!(
+        names::AGENT_HOST_GRPC_TLS_CERTIFICATE_EXPIRY_TIMESTAMP_SECONDS,
+        "The notAfter of the leaf certificate that new gRPC connections get, in Unix seconds. Per-replica."
+    );
+    describe_counter!(
+        names::AGENT_HOST_GRPC_TLS_RELOAD_FAILURES_TOTAL,
+        "Reload attempts of the gRPC certificate that kept the old certificate. A flat zero is the healthy state."
+    );
+    describe_counter!(
+        names::AGENT_HOST_GRPC_TLS_HANDSHAKE_FAILURES_TOTAL,
+        "TLS handshakes on the gRPC listener that did not complete, labeled by reason (failed/timeout/evicted)."
+    );
     describe_gauge!(names::AGENT_HOST_HTTP_INFLIGHT_REQUESTS, "Requests currently being handled on the agent host HTTP router.");
     describe_counter!(names::AGENT_HOST_INBOX_EVENTS_INSERTED_TOTAL, "Events stored as new inbox rows, labeled by channel.");
     describe_counter!(
@@ -1231,6 +1288,10 @@ fn describe_agent_host_metrics() {
     );
     describe_counter!(names::AGENT_HOST_TIMER_FAILED_TOTAL, "Timer rows set to failed, labeled by kind and origin.");
     describe_counter!(names::AGENT_HOST_TIMER_CANCEL_NOT_ACTIVE_TOTAL, "Buffered timer cancels that found the timer not live.");
+    describe_counter!(
+        names::AGENT_HOST_AGENT_ROUTES_SKIPPED_TOTAL,
+        "External agents that a route answer left out, because the row holds a word that this binary does not know."
+    );
     describe_histogram!(names::AGENT_HOST_SCHEDULER_PASS_DURATION_SECONDS, "Duration of one scheduler pass in seconds.");
     describe_gauge!(
         names::AGENT_HOST_SCHEDULER_LAG_SECONDS,

@@ -168,6 +168,13 @@ class Capability(betterproto2.Enum):
     "gateway.credential.test" — the gateway can test a stored vendor key.
     """
 
+    AGENTS_EXTERNAL = 19
+    """
+    "agents.external" — the agent host serves ExternalAgentService and AgentRouteService: external
+    agents can be registered, and the gateway can read their routes (SMA-1039). Present when the
+    gRPC listener is served, also with the worker off.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -190,6 +197,7 @@ class Capability(betterproto2.Enum):
             16: "CAPABILITY_IAM_MODELS",
             17: "CAPABILITY_AGENTS_AUTHORING",
             18: "CAPABILITY_GATEWAY_CREDENTIAL_TEST",
+            19: "CAPABILITY_AGENTS_EXTERNAL",
         }
 
     @classmethod
@@ -214,6 +222,7 @@ class Capability(betterproto2.Enum):
             "CAPABILITY_IAM_MODELS": 16,
             "CAPABILITY_AGENTS_AUTHORING": 17,
             "CAPABILITY_GATEWAY_CREDENTIAL_TEST": 18,
+            "CAPABILITY_AGENTS_EXTERNAL": 19,
         }
 
 
@@ -1406,6 +1415,13 @@ class ErrorReason(betterproto2.Enum):
     before SMA-1033 also emitted it, with the metadata model and api_support. Not retryable.
     """
 
+    EXTERNAL_AGENT_LIMIT_REACHED = 940
+    """
+    In the shared range (900-999). Emitted by the agent host (SMA-1039).
+    "external-agent-limit-reached" — the organization has the maximum number of active external
+    agents. HTTP 409, gRPC FAILED_PRECONDITION. Metadata `limit`: the maximum. Not retryable.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -1588,6 +1604,7 @@ class ErrorReason(betterproto2.Enum):
             937: "ERROR_REASON_MODEL_REGISTRY_UNAVAILABLE",
             938: "ERROR_REASON_MODEL_PROVIDER_UNSUPPORTED",
             939: "ERROR_REASON_MODEL_API_UNSUPPORTED",
+            940: "ERROR_REASON_EXTERNAL_AGENT_LIMIT_REACHED",
         }
 
     @classmethod
@@ -1772,6 +1789,7 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_MODEL_REGISTRY_UNAVAILABLE": 937,
             "ERROR_REASON_MODEL_PROVIDER_UNSUPPORTED": 938,
             "ERROR_REASON_MODEL_API_UNSUPPORTED": 939,
+            "ERROR_REASON_EXTERNAL_AGENT_LIMIT_REACHED": 940,
         }
 
 

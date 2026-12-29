@@ -18,6 +18,7 @@ describe('the public surface (spec § 2)', () => {
       'PrimaryNav',
       'PublicShell',
       'Switcher',
+      'TabNav',
       'UserMenu',
       'ZoneConfigError',
       'ZoneLink',

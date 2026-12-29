@@ -201,6 +201,11 @@ enum Capability {
 
   // "gateway.credential.test" — the gateway can test a stored vendor key.
   CAPABILITY_GATEWAY_CREDENTIAL_TEST = 18;
+
+  // "agents.external" — the agent host serves ExternalAgentService and AgentRouteService: external
+  // agents can be registered, and the gateway can read their routes (SMA-1039). Present when the
+  // gRPC listener is served, also with the worker off.
+  CAPABILITY_AGENTS_EXTERNAL = 19;
 }
 
 message GetServiceInfoRequest {}

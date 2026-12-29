@@ -61,7 +61,9 @@ impl Served {
 /// listener. `agents.approvals` also needs the approval desk. `agents.memory` also needs the
 /// Postgres memory backend, because the worker pool reads only that store (SMA-799 D2).
 /// `agents.timers` needs only the gRPC listener. `agents.authoring` means that
-/// `AgentService.GetAgentOptions` is served. It needs only the gRPC listener and it is last.
+/// `AgentService.GetAgentOptions` is served. `agents.external` means that `ExternalAgentService` and
+/// `AgentRouteService` are served (SMA-1039). Both need only the gRPC listener. A host with no worker
+/// and no model reports them too. `agents.external` is last.
 /// A host with no gRPC listener reports nothing, also when it has a desk.
 #[must_use]
 pub fn enabled(served: Served) -> Vec<Capability> {
@@ -78,6 +80,7 @@ pub fn enabled(served: Served) -> Vec<Capability> {
     // The list and the changes use Postgres only, so this needs nothing but the gRPC listener.
     capabilities.push(Capability::AgentsTimers);
     capabilities.push(Capability::AgentsAuthoring);
+    capabilities.push(Capability::AgentsExternal);
     capabilities
 }
 
@@ -108,9 +111,10 @@ mod tests {
                         if memory {
                             want.push(Capability::AgentsMemory);
                         }
-                        // `agents.timers` and `agents.authoring` are last, and they need only gRPC.
+                        // The last three need only gRPC.
                         want.push(Capability::AgentsTimers);
                         want.push(Capability::AgentsAuthoring);
+                        want.push(Capability::AgentsExternal);
                     }
                     assert_eq!(enabled(Served { grpc, approvals, memory }), want, "grpc {grpc}, approvals {approvals}, memory {memory}");
                 }
@@ -119,13 +123,17 @@ mod tests {
     }
 
     #[test]
-    fn the_timer_and_authoring_capabilities_are_last_with_grpc_and_absent_without() {
+    fn the_timer_authoring_and_external_capabilities_are_last_with_grpc_and_absent_without() {
         for (approvals, memory) in [(false, false), (true, false), (false, true), (true, true)] {
             let with = enabled(Served { grpc: true, approvals, memory });
-            assert!(with.ends_with(&[Capability::AgentsTimers, Capability::AgentsAuthoring]), "approvals {approvals}, memory {memory}");
+            assert!(
+                with.ends_with(&[Capability::AgentsTimers, Capability::AgentsAuthoring, Capability::AgentsExternal]),
+                "approvals {approvals}, memory {memory}"
+            );
             let without = enabled(Served { grpc: false, approvals, memory });
             assert!(!without.contains(&Capability::AgentsTimers), "approvals {approvals}, memory {memory}");
             assert!(!without.contains(&Capability::AgentsAuthoring), "approvals {approvals}, memory {memory}");
+            assert!(!without.contains(&Capability::AgentsExternal), "approvals {approvals}, memory {memory}");
         }
     }
 
@@ -173,7 +181,8 @@ mod tests {
                 Capability::AgentsOperations,
                 Capability::AgentsMemory,
                 Capability::AgentsTimers,
-                Capability::AgentsAuthoring
+                Capability::AgentsAuthoring,
+                Capability::AgentsExternal
             ]
         );
     }
@@ -183,7 +192,10 @@ mod tests {
         let toml = "[worker]\nenabled = false\n[memory]\nbackend = \"s3\"\n[memory.s3]\nbucket = \"paigasus-mem\"\nprefix = \"mem\"\n";
         let served = served_from(toml, true);
         assert!(served.grpc && !served.memory);
-        assert_eq!(enabled(served), [BASE.as_slice(), &[Capability::AgentsTimers, Capability::AgentsAuthoring]].concat());
+        assert_eq!(
+            enabled(served),
+            [BASE.as_slice(), &[Capability::AgentsTimers, Capability::AgentsAuthoring, Capability::AgentsExternal]].concat()
+        );
     }
 
     #[test]

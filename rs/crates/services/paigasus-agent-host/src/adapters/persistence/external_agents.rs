@@ -1,0 +1,418 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The Postgres adapter of `ExternalAgentRegistry` (SMA-1039 spec 5.2, 5.5 and 5.6).
+//!
+//! **A write.** Lock the `agent` row, read the stored values with a second statement, write, add one
+//! change row, commit. The lock and the read are two statements on purpose. One statement that joins
+//! the side table and waits on the lock reads the side table as it was before the wait.
+//!
+//! **A registration** takes an advisory lock of the org before it counts, so two registrations at
+//! the limit cannot both pass.
+
+use async_trait::async_trait;
+use jiff::Timestamp;
+use paigasus_agent_host_core::external_agent::{
+    ChangeAction, ChangeAuthor, ChangeCredential, ChangeRecord, EntryPath, ExternalAgentFields, ExternalAgentPatch, ExternalAgentProtocol, ExternalAgentRecord, Observation, Reachability, UrlChange,
+    UrlMark,
+};
+use paigasus_agent_host_core::ids::{AgentId, PrincipalId};
+use paigasus_agent_host_core::ports::ExternalAgentRegistry;
+use paigasus_agent_host_core::registry::{Page, PageRequest, RegistryError};
+use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, QueryResult, TransactionTrait};
+use uuid::Uuid;
+
+use super::agent_registry::{NAME_INDEX, finish_page, is_unique_violation, opt_time, page_limit, stmt, store};
+use super::time::from_micros;
+use crate::application::external_agents::rules::url_mark;
+
+/// The unique index on the label of an active external agent, with no regard to case.
+const LABEL_INDEX: &str = "agent_external_label_active";
+
+/// The first key of the advisory lock of a registration. The second key is a hash of the org. The
+/// two-key form has its own key space, so it cannot meet the one-key locks of this database.
+const REGISTER_LOCK_CLASS: i32 = 5_581_039;
+
+const REGISTER_LOCK_SQL: &str = "SELECT pg_advisory_xact_lock($1, hashtext($2::text))";
+
+// Every statement below that reads `agent` names the kind (spec 5.5, number 7). The join to
+// `agent_external` alone keeps a hosted row out too, because the foreign key of that table permits
+// no hosted agent. `tests/agent_kind_pg.rs` removes that key and tests each filter alone. A
+// statement is `pub` when that test must run it alone.
+
+/// `$1` = org.
+const COUNT_ACTIVE_SQL: &str = "SELECT count(*) AS n FROM agent WHERE org_id = $1 AND kind = 'external' AND archived_at IS NULL";
+
+/// The columns and the joins of `row_to_record`.
+macro_rules! external_select {
+    () => {
+        "SELECT a.id, a.org_id, a.name, a.version, \
+         (EXTRACT(EPOCH FROM a.created_at) * 1000000)::bigint AS created_us, \
+         (EXTRACT(EPOCH FROM a.updated_at) * 1000000)::bigint AS updated_us, \
+         (EXTRACT(EPOCH FROM a.archived_at) * 1000000)::bigint AS archived_us, \
+         x.description, x.url, x.protocol, x.protocol_version, x.enabled, x.entry_paths, x.allow_system_messages, x.health_path, x.route_generation, \
+         o.reachability, o.reachability_reason, \
+         (EXTRACT(EPOCH FROM o.last_check_at) * 1000000)::bigint AS last_check_us, \
+         (EXTRACT(EPOCH FROM o.last_success_at) * 1000000)::bigint AS last_success_us \
+         FROM agent a JOIN agent_external x ON x.org_id = a.org_id AND x.agent_id = a.id \
+         JOIN agent_observation o ON o.org_id = a.org_id AND o.agent_id = a.id WHERE a.kind = 'external' "
+    };
+}
+
+const GET_SQL: &str = concat!(external_select!(), "AND a.id = $1");
+
+const LIST_SQL: &str = concat!(
+    external_select!(),
+    "AND a.org_id = $1 AND ($2 OR a.archived_at IS NULL) AND ($3::uuid IS NULL OR a.id > $3) ORDER BY a.id LIMIT $4"
+);
+
+const ROUTES_SQL: &str = concat!(external_select!(), "AND a.org_id = $1 AND a.archived_at IS NULL AND x.enabled ORDER BY lower(a.name)");
+
+/// `$1` = org, `$2` = agent.
+pub const LOCK_SQL: &str = "SELECT 1 AS locked FROM agent WHERE org_id = $1 AND id = $2 AND kind = 'external' FOR UPDATE";
+
+const INSERT_AGENT_SQL: &str = "INSERT INTO agent (id, org_id, name, kind, model, instructions) VALUES ($1, $2, $3, 'external', '', '')";
+
+const INSERT_EXTERNAL_SQL: &str = "INSERT INTO agent_external (org_id, agent_id, description, url, protocol, protocol_version, enabled, entry_paths, allow_system_messages, health_path) \
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
+
+const INSERT_OBSERVATION_SQL: &str = "INSERT INTO agent_observation (org_id, agent_id) VALUES ($1, $2)";
+
+/// `$1` = org, `$2` = agent.
+pub const BUMP_VERSION_SQL: &str = "UPDATE agent SET version = version + 1, updated_at = now() WHERE org_id = $1 AND id = $2 AND kind = 'external'";
+
+const UPDATE_EXTERNAL_SQL: &str = "UPDATE agent_external SET description = $3, url = $4, protocol = $5, protocol_version = $6, enabled = $7, entry_paths = $8, allow_system_messages = $9, health_path = $10, \
+     route_generation = route_generation + $11 WHERE org_id = $1 AND agent_id = $2";
+
+/// A new URL or a new health path is a new place, so the old probe says nothing about it.
+const RESET_OBSERVATION_SQL: &str =
+    "UPDATE agent_observation SET reachability = 'not_checked', reachability_reason = '', last_check_at = NULL, last_success_at = NULL WHERE org_id = $1 AND agent_id = $2";
+
+/// `$1` = org, `$2` = agent.
+pub const ARCHIVE_SQL: &str = "UPDATE agent SET archived_at = now() WHERE org_id = $1 AND id = $2 AND kind = 'external' AND archived_at IS NULL";
+
+const INSERT_CHANGE_SQL: &str = "INSERT INTO agent_change (org_id, agent_id, action, caller_principal_id, credential_type, api_key_id, version, changed_fields, old_origin, old_url_sha256, new_origin, new_url_sha256) \
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)";
+
+/// `$3` is the last row of the page before. It reads no `agent` row: `agent_change` refers to
+/// `agent_external`, which permits external agents only, and the service checks the agent first.
+const CHANGES_SQL: &str = "SELECT id, org_id, agent_id, (EXTRACT(EPOCH FROM created_at) * 1000000)::bigint AS created_us, action, caller_principal_id, api_key_id, version, changed_fields, \
+     old_origin, old_url_sha256, new_origin, new_url_sha256 \
+     FROM agent_change WHERE org_id = $1 AND agent_id = $2 \
+     AND ($3::uuid IS NULL OR seq < (SELECT c.seq FROM agent_change c WHERE c.id = $3 AND c.org_id = $1 AND c.agent_id = $2)) ORDER BY seq DESC LIMIT $4";
+
+/// The registry of external agents on a Postgres pool.
+#[derive(Debug, Clone)]
+pub struct PgExternalAgentRegistry {
+    db: DatabaseConnection,
+}
+
+/// The words of a set of entry paths.
+fn words(paths: &[EntryPath]) -> Vec<String> {
+    paths.iter().map(|p| p.as_str().to_owned()).collect()
+}
+
+/// A stored counter.
+fn counter(row: &QueryResult, column: &'static str) -> Result<u64, RegistryError> {
+    let value: i64 = row.try_get("", column).map_err(store)?;
+    u64::try_from(value).map_err(|_| RegistryError::Store(format!("{column} out of range: {value}")))
+}
+
+/// Why a row gives no record.
+enum RowError {
+    /// The row holds a word that this binary does not know. A newer release can store one.
+    UnknownWord(String),
+    Registry(RegistryError),
+}
+
+impl From<RegistryError> for RowError {
+    fn from(e: RegistryError) -> Self {
+        Self::Registry(e)
+    }
+}
+
+/// An unknown word is a store error for each caller but `routes`.
+impl From<RowError> for RegistryError {
+    fn from(e: RowError) -> Self {
+        match e {
+            RowError::UnknownWord(what) => Self::Store(what),
+            RowError::Registry(e) => e,
+        }
+    }
+}
+
+/// A stored word that the binary does not know is an error. It never reads as another value.
+fn word<T>(row: &QueryResult, column: &'static str, parse: impl Fn(&str) -> Option<T>) -> Result<T, RowError> {
+    let raw: String = row.try_get("", column).map_err(store)?;
+    parse(&raw).ok_or_else(|| RowError::UnknownWord(format!("unknown {column}: {raw}")))
+}
+
+fn time(row: &QueryResult, column: &'static str) -> Result<Timestamp, RegistryError> {
+    from_micros(row.try_get("", column).map_err(store)?).map_err(store)
+}
+
+fn row_to_record(row: &QueryResult) -> Result<ExternalAgentRecord, RowError> {
+    let id: Uuid = row.try_get("", "id").map_err(store)?;
+    let org: Uuid = row.try_get("", "org_id").map_err(store)?;
+    let paths: Vec<String> = row.try_get("", "entry_paths").map_err(store)?;
+    Ok(ExternalAgentRecord {
+        id: AgentId::new(org, id),
+        label: row.try_get("", "name").map_err(store)?,
+        fields: ExternalAgentFields {
+            description: row.try_get("", "description").map_err(store)?,
+            url: row.try_get("", "url").map_err(store)?,
+            protocol: word(row, "protocol", ExternalAgentProtocol::parse)?,
+            protocol_version: row.try_get("", "protocol_version").map_err(store)?,
+            enabled: row.try_get("", "enabled").map_err(store)?,
+            entry_paths: paths
+                .iter()
+                .map(|p| EntryPath::parse(p).ok_or_else(|| RowError::UnknownWord(format!("unknown entry path: {p}"))))
+                .collect::<Result<_, _>>()?,
+            allow_system_messages: row.try_get("", "allow_system_messages").map_err(store)?,
+            health_path: row.try_get("", "health_path").map_err(store)?,
+        },
+        version: counter(row, "version")?,
+        route_generation: counter(row, "route_generation")?,
+        created_at: time(row, "created_us")?,
+        updated_at: time(row, "updated_us")?,
+        archived_at: opt_time(row.try_get("", "archived_us").map_err(store)?)?,
+        observation: Observation {
+            reachability: word(row, "reachability", Reachability::parse)?,
+            reason: row.try_get("", "reachability_reason").map_err(store)?,
+            last_check_at: opt_time(row.try_get("", "last_check_us").map_err(store)?)?,
+            last_success_at: opt_time(row.try_get("", "last_success_us").map_err(store)?)?,
+        },
+    })
+}
+
+fn row_to_change(row: &QueryResult) -> Result<ChangeRecord, RegistryError> {
+    let agent: Uuid = row.try_get("", "agent_id").map_err(store)?;
+    let org: Uuid = row.try_get("", "org_id").map_err(store)?;
+    let key_id: Option<String> = row.try_get("", "api_key_id").map_err(store)?;
+    let mark = |origin: &'static str, digest: &'static str| -> Result<Option<UrlMark>, RegistryError> {
+        let origin: Option<String> = row.try_get("", origin).map_err(store)?;
+        let sha256: Option<String> = row.try_get("", digest).map_err(store)?;
+        Ok(origin.zip(sha256).map(|(origin, sha256)| UrlMark { origin, sha256 }))
+    };
+    let old = mark("old_origin", "old_url_sha256")?;
+    Ok(ChangeRecord {
+        id: row.try_get("", "id").map_err(store)?,
+        agent: AgentId::new(org, agent),
+        at: time(row, "created_us")?,
+        action: word(row, "action", ChangeAction::parse)?,
+        author: ChangeAuthor {
+            principal: PrincipalId::from_uuid(row.try_get("", "caller_principal_id").map_err(store)?),
+            // The check `agent_change_key_id` holds that an API key, and only it, has an id.
+            credential: key_id.map_or(ChangeCredential::Oidc, |key_id| ChangeCredential::ApiKey { key_id }),
+        },
+        version: counter(row, "version")?,
+        changed_fields: row.try_get("", "changed_fields").map_err(store)?,
+        url: mark("new_origin", "new_url_sha256")?.map(|new| UrlChange { old, new }),
+    })
+}
+
+/// Read one agent. In a transaction that holds the row lock, the read sees every earlier write.
+async fn read(db: &impl ConnectionTrait, id: Uuid) -> Result<Option<ExternalAgentRecord>, RegistryError> {
+    let row = db.query_one_raw(stmt(GET_SQL, vec![id.into()])).await.map_err(store)?;
+    Ok(row.as_ref().map(row_to_record).transpose()?)
+}
+
+/// Read an agent that the transaction wrote or locked.
+async fn read_locked(tx: &DatabaseTransaction, id: &AgentId) -> Result<ExternalAgentRecord, RegistryError> {
+    read(tx, id.uuid())
+        .await?
+        .ok_or_else(|| RegistryError::Store("a locked external agent has no row in a side table".to_owned()))
+}
+
+/// Lock the row of an external agent and read it.
+async fn lock(tx: &DatabaseTransaction, id: &AgentId) -> Result<ExternalAgentRecord, RegistryError> {
+    let locked = tx.query_one_raw(stmt(LOCK_SQL, vec![id.org().into(), id.uuid().into()])).await.map_err(store)?;
+    if locked.is_none() {
+        return Err(RegistryError::NotFound);
+    }
+    read_locked(tx, id).await
+}
+
+/// Add one row to the change record, in the transaction of the change.
+async fn record_change(
+    tx: &DatabaseTransaction,
+    agent: &ExternalAgentRecord,
+    action: ChangeAction,
+    changed: &[&'static str],
+    url: Option<UrlChange>,
+    author: &ChangeAuthor,
+) -> Result<(), RegistryError> {
+    let (credential_type, key_id) = match &author.credential {
+        ChangeCredential::ApiKey { key_id } => ("api_key", Some(key_id.clone())),
+        ChangeCredential::Oidc => ("oidc", None),
+    };
+    let (old, new) = url.map_or((None, None), |url| (url.old, Some(url.new)));
+    let (old_origin, old_sha256) = old.map(|m| (m.origin, m.sha256)).unzip();
+    let (new_origin, new_sha256) = new.map(|m| (m.origin, m.sha256)).unzip();
+    let values = vec![
+        agent.id.org().into(),
+        agent.id.uuid().into(),
+        action.as_str().into(),
+        author.principal.uuid().into(),
+        credential_type.into(),
+        key_id.into(),
+        i64::try_from(agent.version).map_err(store)?.into(),
+        changed.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>().into(),
+        old_origin.into(),
+        old_sha256.into(),
+        new_origin.into(),
+        new_sha256.into(),
+    ];
+    tx.execute_raw(stmt(INSERT_CHANGE_SQL, values)).await.map_err(store)?;
+    Ok(())
+}
+
+impl PgExternalAgentRegistry {
+    #[must_use]
+    pub fn new(db: DatabaseConnection) -> Self {
+        Self { db }
+    }
+}
+
+#[async_trait]
+impl ExternalAgentRegistry for PgExternalAgentRegistry {
+    async fn register(&self, id: &AgentId, label: &str, fields: &ExternalAgentFields, max_active: u32, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError> {
+        let (org, agent) = (id.org(), id.uuid());
+        let tx = self.db.begin().await.map_err(store)?;
+        tx.query_one_raw(stmt(REGISTER_LOCK_SQL, vec![REGISTER_LOCK_CLASS.into(), org.into()])).await.map_err(store)?;
+        let active: i64 = tx
+            .query_one_raw(stmt(COUNT_ACTIVE_SQL, vec![org.into()]))
+            .await
+            .map_err(store)?
+            .ok_or_else(|| RegistryError::Store("the count of the external agents gave no row".to_owned()))?
+            .try_get("", "n")
+            .map_err(store)?;
+        if active >= i64::from(max_active) {
+            return Err(RegistryError::ExternalAgentLimit(max_active));
+        }
+        match tx.execute_raw(stmt(INSERT_AGENT_SQL, vec![agent.into(), org.into(), label.into()])).await {
+            Ok(_) => {}
+            Err(e) if is_unique_violation(&e, NAME_INDEX) || is_unique_violation(&e, LABEL_INDEX) => return Err(RegistryError::NameTaken),
+            Err(e) => return Err(store(e)),
+        }
+        let values = vec![
+            org.into(),
+            agent.into(),
+            fields.description.clone().into(),
+            fields.url.clone().into(),
+            fields.protocol.as_str().into(),
+            fields.protocol_version.clone().into(),
+            fields.enabled.into(),
+            words(&fields.entry_paths).into(),
+            fields.allow_system_messages.into(),
+            fields.health_path.clone().into(),
+        ];
+        tx.execute_raw(stmt(INSERT_EXTERNAL_SQL, values)).await.map_err(store)?;
+        tx.execute_raw(stmt(INSERT_OBSERVATION_SQL, vec![org.into(), agent.into()])).await.map_err(store)?;
+        let record = read_locked(&tx, id).await?;
+        let url = UrlChange {
+            old: None,
+            new: url_mark(&fields.url),
+        };
+        record_change(&tx, &record, ChangeAction::Register, &[], Some(url), author).await?;
+        tx.commit().await.map_err(store)?;
+        Ok(record)
+    }
+
+    async fn get(&self, id: Uuid) -> Result<Option<ExternalAgentRecord>, RegistryError> {
+        read(&self.db, id).await
+    }
+
+    async fn list(&self, org: Uuid, include_archived: bool, page: PageRequest) -> Result<Page<ExternalAgentRecord>, RegistryError> {
+        let (size, limit) = page_limit(page);
+        let values = vec![org.into(), include_archived.into(), page.after.into(), limit.into()];
+        let rows = self.db.query_all_raw(stmt(LIST_SQL, values)).await.map_err(store)?;
+        let items = rows.iter().map(row_to_record).collect::<Result<Vec<_>, _>>()?;
+        Ok(finish_page(items, size, |a| a.id.uuid()))
+    }
+
+    async fn update(&self, id: &AgentId, version: Option<u64>, patch: &ExternalAgentPatch, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError> {
+        let tx = self.db.begin().await.map_err(store)?;
+        let current = lock(&tx, id).await?;
+        if current.archived_at.is_some() {
+            return Err(RegistryError::Archived);
+        }
+        if version.is_some_and(|v| v != current.version) {
+            return Err(RegistryError::VersionMismatch { current: current.version });
+        }
+        let new = patch.clone().apply_to(&current.fields);
+        let diff = current.fields.diff(&new);
+        if diff.changed.is_empty() {
+            return Ok(current);
+        }
+        let key = || vec![id.org().into(), id.uuid().into()];
+        tx.execute_raw(stmt(BUMP_VERSION_SQL, key())).await.map_err(store)?;
+        let mut values = key();
+        values.extend([
+            new.description.clone().into(),
+            new.url.clone().into(),
+            new.protocol.as_str().into(),
+            new.protocol_version.clone().into(),
+            new.enabled.into(),
+            words(&new.entry_paths).into(),
+            new.allow_system_messages.into(),
+            new.health_path.clone().into(),
+            i64::from(diff.route).into(),
+        ]);
+        tx.execute_raw(stmt(UPDATE_EXTERNAL_SQL, values)).await.map_err(store)?;
+        let url = (new.url != current.fields.url).then(|| UrlChange {
+            old: Some(url_mark(&current.fields.url)),
+            new: url_mark(&new.url),
+        });
+        if url.is_some() || new.health_path != current.fields.health_path {
+            tx.execute_raw(stmt(RESET_OBSERVATION_SQL, key())).await.map_err(store)?;
+        }
+        let record = read_locked(&tx, id).await?;
+        let action = match (diff.changed.as_slice(), new.enabled) {
+            (["enabled"], true) => ChangeAction::Enable,
+            (["enabled"], false) => ChangeAction::Disable,
+            _ => ChangeAction::Update,
+        };
+        record_change(&tx, &record, action, &diff.changed, url, author).await?;
+        tx.commit().await.map_err(store)?;
+        Ok(record)
+    }
+
+    async fn archive(&self, id: &AgentId, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError> {
+        let tx = self.db.begin().await.map_err(store)?;
+        let current = lock(&tx, id).await?;
+        if current.archived_at.is_some() {
+            return Ok(current);
+        }
+        tx.execute_raw(stmt(ARCHIVE_SQL, vec![id.org().into(), id.uuid().into()])).await.map_err(store)?;
+        let record = read_locked(&tx, id).await?;
+        record_change(&tx, &record, ChangeAction::Archive, &[], None, author).await?;
+        tx.commit().await.map_err(store)?;
+        Ok(record)
+    }
+
+    async fn changes(&self, id: &AgentId, page: PageRequest) -> Result<Page<ChangeRecord>, RegistryError> {
+        let (size, limit) = page_limit(page);
+        let values = vec![id.org().into(), id.uuid().into(), page.after.into(), limit.into()];
+        let rows = self.db.query_all_raw(stmt(CHANGES_SQL, values)).await.map_err(store)?;
+        let items = rows.iter().map(row_to_change).collect::<Result<Vec<_>, _>>()?;
+        Ok(finish_page(items, size, |c| c.id))
+    }
+
+    async fn routes(&self, org: Uuid) -> Result<Vec<ExternalAgentRecord>, RegistryError> {
+        let rows = self.db.query_all_raw(stmt(ROUTES_SQL, vec![org.into()])).await.map_err(store)?;
+        let mut routes = Vec::with_capacity(rows.len());
+        for row in &rows {
+            match row_to_record(row) {
+                Ok(record) => routes.push(record),
+                // One such row must not stop the routes of the whole org.
+                Err(RowError::UnknownWord(what)) => {
+                    let agent: Uuid = row.try_get("", "id").map_err(store)?;
+                    tracing::warn!(%org, %agent, what, "the routes leave out an external agent, because this binary does not know a stored word");
+                    metrics::counter!(paigasus_observability::names::AGENT_HOST_AGENT_ROUTES_SKIPPED_TOTAL).increment(1);
+                }
+                Err(RowError::Registry(e)) => return Err(e),
+            }
+        }
+        Ok(routes)
+    }
+}
