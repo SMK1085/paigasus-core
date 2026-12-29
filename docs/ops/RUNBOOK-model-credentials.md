@@ -34,6 +34,11 @@ An IAM event on `iam.policy.>` (for example `iam.policy.models.changed`) marks t
 scopes as old, when the gateway has `[iam_events.nats]`. This event is a flush. The next request or
 the next refresh then loads each scope again.
 
+**The team and the names of the scope.** The answer also holds the team of the scope and the names
+of the team and the project. The fields are `team_id`, `team_name` and `project_name`. An
+organization scope has none of them. A team scope has no `project_name`. An older gateway ignores
+these fields.
+
 **IAM outage.** A scope that is in the cache uses its old entry for at most 300 s. A scope that is
 not in the cache gets 503 `model-registry-unavailable`.
 
@@ -69,7 +74,7 @@ outage. Look for a high number of active scopes or for repeated flushes.
 
 **The size of one answer.** One answer holds the routes of at most three owner scopes: the
 organization, one team and one project. The largest answer, for a project caller at the `[models]`
-ceilings, is 41142000 bytes. At the defaults it is about 2 MB. The gateway decodes at most 64 MiB,
+ceilings, is 41174092 bytes. At the defaults it is about 2 MB. The gateway decodes at most 64 MiB,
 so each answer within the limits fits. The number of teams and projects of an organization does not
 change the size.
 
@@ -1596,6 +1601,16 @@ console does not show the member the vendor keys, and does not read them. This i
 console only. IAM lets each person with `ReadModels` read the name, the provider, the base URL and
 the last 4 characters of a key with the API (section 10). No person can read the clear key.
 If IAM does not answer the question about the rights, the page does not show the keys.
+
+**The usage rights.** IAM has two read actions for the usage records of the gateway.
+
+| Action | Roles | Gives |
+|---|---|---|
+| `ReadUsage` | `org_admin`, `team_admin`, `project_admin`, in their scope. `platform_admin` everywhere | All records of the scope |
+| `ReadOwnUsage` | `org_member`, in its organization. `platform_admin` everywhere | The records of the caller only |
+
+No page reads these actions yet. A rollback of IAM does not remove the actions from the stored
+policies.
 
 On an archived level, or below one, the page shows the lists with no controls. A person with the
 restore right of that level still sees the list of keys.
