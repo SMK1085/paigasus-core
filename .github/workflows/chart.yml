@@ -42,9 +42,12 @@ on:
       # job is their only cluster proof. IAM's main.rs selects TLS or plain text and writes the start
       # line that ci/kind/run.sh reads.
       - 'ts/packages/paigasus-sdk/src/transport.ts'
+      - 'rs/crates/libs/paigasus-tls/**'
       - 'rs/crates/services/paigasus-iam/src/adapters/grpc/tls/**'
       - 'rs/crates/services/paigasus-iam/src/main.rs'
       - 'rs/crates/services/paigasus-agent-host/src/adapters/iam/**'
+      # SMA-1064: the TLS server of the agent host. The listener code of both servers is in paigasus-tls.
+      - 'rs/crates/services/paigasus-agent-host/src/adapters/grpc/tls.rs'
       - 'ts/apps/iam-console/**'
       - 'ts/apps/gateway-console/**'
       - 'ts/apps/agents-console/**'

@@ -6,7 +6,7 @@
 //! holds the bytes of the bad line. So [`TlsLoadError`] holds only a path and a class. It never
 //! keeps the error of a PEM or key parse.
 
-use crate::config::GrpcTlsConfig;
+use super::GrpcTlsConfig;
 use chrono::{DateTime, Utc};
 use rustls::InconsistentKeys;
 use rustls::pki_types::pem::{Error as PemError, PemObject};
@@ -95,7 +95,7 @@ pub fn load(cfg: &GrpcTlsConfig) -> Result<LoadedCertificate, TlsLoadError> {
         })
     })?;
     // `from_der` accepts `InconsistentKeys::Unknown`, as rustls does everywhere.
-    let key = CertifiedKey::from_der(chain, key, &paigasus_tls::provider()).map_err(|e| match e {
+    let key = CertifiedKey::from_der(chain, key, &crate::provider()).map_err(|e| match e {
         rustls::Error::InconsistentKeys(InconsistentKeys::KeyMismatch) => key_error(TlsLoadErrorKind::KeyMismatch),
         rustls::Error::InvalidCertificate(_) => cert_error(TlsLoadErrorKind::InvalidCertificate),
         _ => key_error(TlsLoadErrorKind::InvalidKey),

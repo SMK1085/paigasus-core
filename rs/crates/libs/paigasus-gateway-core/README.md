@@ -6,6 +6,10 @@ is complete, asks a decider, and rewrites blocked calls into a notice.
 
 `paigasus-gateway` drives it. Design: `docs/superpowers/specs/2026-11-09-sma-749-tool-call-assembler-design.md`.
 
+The module `agui` is separate from the interceptor. It holds the rules of an AG-UI run that need no
+I/O: the run input, the bound thread id and the events of the answer (SMA-1040). Rules and field
+table: `docs/superpowers/specs/2026-12-28-sma-1038-external-agents-design.md`, sections 8.3 and 8.4.
+
 ## Framework detection (SMA-1051)
 
 `framework::classify` is a pure function. It reads the signals that a caller saw and gives a
