@@ -29,6 +29,7 @@ vi.mock('../../lib/console', () => ({
 }));
 
 const { default: RolesPage } = await import('../../app/(console)/roles/page');
+const { default: RolePage } = await import('../../app/(console)/roles/[role]/page');
 const { Providers } = await import('../../app/providers');
 
 const CAPABILITIES = ['iam.authz.cedar'];
@@ -41,6 +42,8 @@ const template = (policyId: string, source: string, description = `About ${polic
 const POLICIES = [
   template('platform_admin', ALL_SOURCE),
   template('org_admin', actionList(['GetOrganization', 'RenameOrganization']), 'Manage an organization.'),
+  template('agent_gateway', 'permit(principal, action, resource);', 'Read agent routes.'),
+  template('zz_new', actionList(['GetTeam']), 'A new role.'),
   { policyId: 'forbid-archived-writes', kind: 'static', source: 'forbid(principal, action, resource);', description: 'Archived', system: true },
 ];
 
@@ -77,7 +80,7 @@ describe('/roles', () => {
     const card = within(view.getByRole('region', { name: 'System roles' }));
     expect(card.getByText('Paigasus defines these roles. You cannot change them.')).toBeTruthy();
     expect(card.getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual(['Role', 'Can be granted on', 'Actions', 'Description']);
-    expect(card.getAllByRole('row')).toHaveLength(3);
+    expect(card.getAllByRole('row')).toHaveLength(5);
     // next/link adds the base path /iam only in a Next build. The e2e row R27 reads the full path.
     expect(card.getByRole('link', { name: 'Org admin' }).getAttribute('href')).toBe('/roles/org_admin');
     expect(mocks.listPolicies).toHaveBeenCalledTimes(1);
@@ -115,5 +118,120 @@ describe('/roles', () => {
   it('gives the 403 of IAM to PageError', async () => {
     mocks.listPolicies.mockRejectedValue(new ConnectError('nope', Code.PermissionDenied));
     await expect(mountStreamed(RolesPage())).rejects.toMatchObject({ digest: 'NEXT_HTTP_ERROR_FALLBACK;403' });
+  });
+});
+
+const USER = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000f1';
+const ACCOUNT = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000f2';
+const grant = (id: string, principalPrn: string) => ({ id, principalPrn, roleKey: 'platform_admin', scopePrn: 'root' });
+
+const role = (key: string): Promise<ReactElement> => RolePage({ params: Promise.resolve({ role: key }) });
+const region = (view: ReturnType<typeof within>, name: string) => within(view.getByRole('region', { name }));
+
+describe('/roles/[role]', () => {
+  it('shows a role that is not Root only, with its actions and the way to its holders', async () => {
+    const view = await mountStreamed(role('org_admin'));
+    expect(headings()).toEqual(['Org admin']);
+    expect(document.body.querySelector('[data-slot="page-header-badge"] code')?.textContent).toBe('org_admin');
+    const details = region(view, 'Details');
+    expect(details.getByText('Manage an organization.')).toBeTruthy();
+    expect(details.getByText('Organization')).toBeTruthy();
+    const actions = region(view, 'Actions (2)');
+    expect(actions.getAllByRole('listitem').map((item) => item.textContent)).toEqual(['GetOrganization', 'RenameOrganization']);
+    expect(actions.getByText('A custom policy can permit or forbid more.')).toBeTruthy();
+    const holders = region(view, 'Who has this role');
+    expect(holders.getByText('Open the Members page of an organization, a team or a project and filter by this role.')).toBeTruthy();
+    expect(holders.getByRole('link', { name: 'Organizations' }).getAttribute('href')).toBe('/orgs');
+    expect(mocks.listRoleGrants).not.toHaveBeenCalled();
+  });
+
+  it('shows "All actions" and the table of the holders of platform_admin', async () => {
+    mocks.listRoleGrants.mockResolvedValue({ grants: [grant('g0', USER), grant('g1', ACCOUNT)] });
+    mocks.batchGetUsers.mockResolvedValue({ users: [{ prn: USER, email: 'ada@example.com', displayName: 'Ada', status: 'active' }] });
+    const view = await mountStreamed(role('platform_admin'));
+    expect(region(view, 'Actions').getByText('All actions')).toBeTruthy();
+    const holders = region(view, 'Who has this role');
+    expect(holders.getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual(['Name', 'Email', 'Principal']);
+    expect(
+      holders
+        .getAllByRole('row')
+        .slice(1)
+        .map((row) => [...row.querySelectorAll('td')].map((cell) => cell.textContent)),
+    ).toEqual([
+      ['Ada', 'ada@example.com', USER],
+      ['Service account', '—', ACCOUNT],
+    ]);
+    expect(holders.queryByText('The list shows the first 50 holders.')).toBeNull();
+    expect(mocks.listPolicies).toHaveBeenCalledTimes(1);
+    expect(mocks.listRoleGrants).toHaveBeenCalledTimes(1);
+    expect(mocks.batchGetUsers).toHaveBeenCalledTimes(1);
+  });
+
+  it('says when nobody has a Root role', async () => {
+    const view = await mountStreamed(role('platform_admin'));
+    expect(region(view, 'Who has this role').getByRole('heading', { level: 3, name: 'Nobody has this role' })).toBeTruthy();
+  });
+
+  it('says that the list of holders is cut at 50', async () => {
+    mocks.listRoleGrants.mockResolvedValue({ grants: Array.from({ length: 50 }, (_, i) => grant(`g${String(i)}`, ACCOUNT)) });
+    const view = await mountStreamed(role('platform_admin'));
+    expect(region(view, 'Who has this role').getByText('The list shows the first 50 holders.')).toBeTruthy();
+  });
+
+  it('keeps the page when the holders read fails', async () => {
+    mocks.listRoleGrants.mockRejectedValue(new ConnectError('nope', Code.Unavailable));
+    const view = await mountStreamed(role('platform_admin'));
+    expect(headings()).toEqual(['Platform admin']);
+    const holders = region(view, 'Who has this role');
+    expect(holders.getByRole('heading', { level: 3 })).toBeTruthy();
+    expect(holders.queryByRole('table')).toBeNull();
+    expect(view.getByRole('region', { name: 'Details' })).toBeTruthy();
+    expect(view.getByRole('region', { name: 'Actions' })).toBeTruthy();
+  });
+
+  it('shows the Cedar text of a template that it cannot read', async () => {
+    const view = await mountStreamed(role('agent_gateway'));
+    const actions = region(view, 'Actions');
+    expect(actions.getByText('The console cannot read the action list.')).toBeTruthy();
+    const text = actions.getByRole('region', { name: 'Policy text' });
+    expect(text.tagName).toBe('PRE');
+    expect(text.getAttribute('tabindex')).toBe('0');
+    expect(text.getAttribute('dir')).toBe('ltr');
+    expect(text.textContent).toBe('permit(principal, action, resource);');
+  });
+
+  it('does not read the holders of a role with an unknown scope', async () => {
+    const view = await mountStreamed(role('zz_new'));
+    expect(headings()).toEqual(['zz_new']);
+    expect(region(view, 'Who has this role').getByText('The console does not know where this role can be granted.')).toBeTruthy();
+    expect(mocks.listRoleGrants).not.toHaveBeenCalled();
+  });
+
+  it.each(['nobody', 'Org%20Admin', 'forbid-archived-writes'])('is a 404 for /roles/%s', async (key) => {
+    await expect(role(key)).rejects.toMatchObject({ digest: 'NEXT_HTTP_ERROR_FALLBACK;404' });
+  });
+
+  it.each(['Org%20Admin', 'forbid-archived-writes'])('makes no IAM call for the segment %s', async (key) => {
+    await expect(role(key)).rejects.toMatchObject({ digest: 'NEXT_HTTP_ERROR_FALLBACK;404' });
+    expect(mocks.listPolicies).not.toHaveBeenCalled();
+  });
+
+  it('is a 404 without the capability and makes no IAM call', async () => {
+    mocks.state.current = { state: 'absent', service: 'iam' };
+    await expect(role('org_admin')).rejects.toMatchObject({ digest: 'NEXT_HTTP_ERROR_FALLBACK;404' });
+    expect(mocks.listPolicies).not.toHaveBeenCalled();
+  });
+
+  it('shows the degraded view and makes no IAM call', async () => {
+    mocks.state.current = DEGRADED;
+    const view = await mountStreamed(role('org_admin'));
+    expect(headings()).toEqual(['Org admin']);
+    expect(view.getByTestId('role-degraded')).toBeTruthy();
+    expect(mocks.listPolicies).not.toHaveBeenCalled();
+  });
+
+  it('gives the 403 of IAM to PageError', async () => {
+    mocks.listPolicies.mockRejectedValue(new ConnectError('nope', Code.PermissionDenied));
+    await expect(mountStreamed(role('org_admin'))).rejects.toMatchObject({ digest: 'NEXT_HTTP_ERROR_FALLBACK;403' });
   });
 });
