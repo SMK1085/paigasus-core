@@ -120,8 +120,8 @@ and shows the answer while it arrives. Each tool call shows with its name, its a
   of Helikon (SMA-1066) and both forms of an interrupt. Its tests use the recorded streams in
   `docs/spikes/sma-1065/fixtures`.
 - The conversation is only in the memory of the tab. Each request sends all messages. A tool call with no result
-  gets an error text as its result, because the gateway refuses a history without it. "New conversation" makes a new
-  thread id.
+  gets an error text as its result, because the gateway refuses a history without it. The text is only in `content`,
+  because some agents give `content` and `error` to the model. "New conversation" makes a new thread id.
 - **Stop** closes the request of the browser, and the server closes its request to the gateway. It does not stop a
   tool that runs in the agent now.
 - The page cannot answer an interrupt. It then permits only a new conversation.

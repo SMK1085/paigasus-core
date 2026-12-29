@@ -8,7 +8,7 @@
 // credential (401), then the org, the label and the right of the caller (one 404 for all), then the run
 // input of section 8.3 (400). So a request that the real gateway refuses gets no scripted answer here.
 //
-// Compared with the code of the route and docs/ops/RUNBOOK-external-agents.md in #764 (d8a48d1f).
+// Compared with the code of the route and docs/ops/RUNBOOK-external-agents.md in #764 (f5023f53) and #768 (7da0f623).
 //
 // A test scripts the answer in steps. `hold` keeps the answer open until the test releases it, or until the
 // client goes away. `closed` counts the requests that the client closed before the end.

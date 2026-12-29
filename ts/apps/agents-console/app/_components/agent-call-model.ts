@@ -76,6 +76,10 @@ const PART_COST = 256;
 /** The page shows only the start of a longer text. The history keeps all of it. */
 export const SHOWN_CHARS = 20_000;
 
+/**
+ * The result of a call with no result. It goes only into `content`, never also into `error`: Helikon gives
+ * both fields to the model, and Strands and LangGraph give only `content`.
+ */
 export const NO_RESULT_TEXT = 'The tool call has no result. The run ended before the tool gave one.';
 
 export function newRun(id: string, question: string, sent: readonly string[] = [`${id}-user`]): Run {
@@ -313,7 +317,7 @@ export function historyOf(runs: readonly Run[], next: { readonly id: string; rea
           id: free(messageIds, tool.resultId, `${run.id}-tool-${String(tool.key)}`),
           role: 'tool',
           toolCallId: id,
-          ...(tool.result === null ? { content: NO_RESULT_TEXT, error: NO_RESULT_TEXT } : { content: wellFormed(tool.result) }),
+          content: tool.result === null ? NO_RESULT_TEXT : wellFormed(tool.result),
         });
       }
     }

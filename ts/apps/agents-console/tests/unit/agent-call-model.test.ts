@@ -146,11 +146,11 @@ describe('the history of the next request', () => {
     },
   );
 
-  it('gives an error text to a call that a stop or a cut left with no result, and makes cut arguments valid', () => {
+  it('gives one text, and not a second one in `error`, to a call that a stop or a cut left with no result, and makes cut arguments valid', () => {
     for (const end of [endOfStream(run('r', tool('t'), args('t', '{"q": "sp'))), endRun(run('r', tool('t'), args('t', '{"q": "sp')), { kind: 'stopped' })]) {
       const messages = history(end);
       expect(messages[1]).toMatchObject({ toolCalls: [{ id: 't', function: { arguments: '{}' } }] });
-      expect(messages[2]).toEqual({ id: 'r-tool-0', role: 'tool', toolCallId: 't', content: NO_RESULT_TEXT, error: NO_RESULT_TEXT });
+      expect(messages[2]).toEqual({ id: 'r-tool-0', role: 'tool', toolCallId: 't', content: NO_RESULT_TEXT });
     }
   });
 

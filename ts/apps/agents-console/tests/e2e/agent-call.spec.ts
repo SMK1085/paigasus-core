@@ -101,9 +101,11 @@ test('Stop closes the request to the gateway, and the next request has a result 
   expect(second?.messages).toMatchObject([
     { role: 'user', content: 'first' },
     { role: 'assistant', content: 'Wait', toolCalls: [{ id: 't1', function: { name: 'slow', arguments: '{}' } }] },
-    { role: 'tool', toolCallId: 't1', error: 'The tool call has no result. The run ended before the tool gave one.' },
+    { role: 'tool', toolCallId: 't1', content: 'The tool call has no result. The run ended before the tool gave one.' },
     { role: 'user', content: 'second' },
   ]);
+  // Helikon gives `content` and `error` to the model, so the text is in one of them only.
+  expect(second?.messages[2]).not.toHaveProperty('error');
 });
 
 test('Stop before the first byte closes the request to the gateway', async ({ page, harness }) => {
@@ -209,7 +211,7 @@ test('each other answer of the gateway has its own text', async ({ page, harness
 
 test('an unknown event does not break the page, a cut stream says it, and an error shows its code only', async ({ page, harness }) => {
   await signIn(page, harness, CALL_PATH);
-  harness.gateway.setAnswer(stream(': keep-alive\n\n', sse({ type: 'A_NEW_EVENT', value: { a: 1 } }), say('m1', 'Fine.'), sse(FINISHED)));
+  harness.gateway.setAnswer(stream(':\n\n', sse({ type: 'A_NEW_EVENT', value: { a: 1 } }), say('m1', 'Fine.'), sse(FINISHED)));
   await send(page, 'unknown');
   await expectEnd(page, 'done');
   await expect(lastRun(page).getByTestId('answer-text')).toHaveText('Fine.');
