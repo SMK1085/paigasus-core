@@ -81,7 +81,10 @@ text, and the `https://` address then gives no connection.
    gives the `prn`. The caller needs `GetUser` at Root, which a `platform_admin` has. IAM makes the user at
    the first login. Before that, the answer is a 404, unless an administrator made the user.
 5. **Permit the call.** Grant `agent_user` to the person or to the service account, at the organization or at
-   the agent. A grant at one agent needs a setting: see `RUNBOOK-agent-permissions.md` section 2.
+   the agent. A grant at one agent needs the setting `authz.agent_grants_enabled` of IAM, which is off by
+   default. When it is off, IAM answers 409 `agent-grants-disabled`. See `RUNBOOK-agent-permissions.md`
+   section 2. The filter `agent_org_prn` of `GET /v1/authz/role-grants` lists the grants at the agents of an
+   organization.
 6. **Check the result** with the token of the caller. An API key gives the organization itself. A person with
    more than one organization must add the header `paigasus-org` with the UUID of the organization, not its
    PRN. `GET /agents/{label}` must answer 200. Then send one run:
@@ -96,9 +99,9 @@ text, and the `https://` address then gives no connection.
    The stream must end with `RUN_FINISHED`. A new agent or a change of an agent can take 30 s to reach the
    gateway.
 
-**Do not register an agent that waits for an approval in a run** before SMA-1043 and SMA-1072 are done. The
-gateway passes the interrupt to the client, but it refuses each body with `resume`. So nobody can answer
-the question of the agent.
+**Do not register an agent that waits for an approval in a run** before SMA-1083 and SMA-1072 are done. The
+gateway passes the interrupt to the client, but it refuses each body with `resume` until SMA-1083. So nobody
+can answer the question of the agent, and the open approval blocks the thread.
 
 ## 3. The thread key
 
@@ -143,7 +146,8 @@ ids must be values that nobody can guess.
 - A revoke of `agent_user` stops the next call when IAM has one replica, or when its replicas share the Redis
   of `[authz.cache]`. Several replicas with the cache in memory, or a Redis that is down, can need
   `authz.policy_cache_ttl_secs` + `authz.refresh_interval_secs`: 31 s with the defaults. An open stream does
-  not stop.
+  not stop. These times need a reload that works. While PostgreSQL is down, or when a reload takes longer
+  than 2 s, IAM decides on the old policies.
 - When the agent host is down, the calls work for about 5 minutes with the routes in memory. After that,
   each call gives the 503 `agent-registry-unavailable`, also for a label that does not exist.
 - When a client goes away, the gateway closes the connection to the agent. This does not always stop a tool
@@ -155,6 +159,13 @@ ids must be values that nobody can guess.
   `completed` is a `RUN_FINISHED`, also with an interrupt. `agent_error` is a `RUN_ERROR` of the agent: look
   in the log of the agent, because the gateway does not pass its text. A client that goes away after the last
   event does not change the outcome.
+- `completed` means that the gateway handed over the last event. It does not mean that the client received it:
+  the client can have closed the connection before.
+- The gateway does not see a close when the client sent a second request on the same connection. The call to
+  the agent then ends at `sse_max_stream_secs`. SMA-1043 corrects this.
+- The gateway sends no bytes while the agent is silent, until SMA-1043 adds a keep-alive. A client can have its
+  own limit: the `fetch` of Node.js, which the console uses, ends an answer after 300 s with no byte. Such a
+  run has the outcome `client_closed`.
 - The MCP and model clients refuse the address of the agent host too, but only for a new connection. They keep
   open connections. So do not put the agent host in a private target of these clients.
 - When the address of a platform service changes, the old address stays refused for 600 s. The new address is

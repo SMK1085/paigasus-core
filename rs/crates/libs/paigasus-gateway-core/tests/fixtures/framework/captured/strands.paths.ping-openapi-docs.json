@@ -1,0 +1,34 @@
+{
+  "rule": "strands.paths.ping-openapi-docs",
+  "provenance": "captured",
+  "source": [
+    "docs/spikes/sma-1065/fixtures/strands-s1/signals.json"
+  ],
+  "framework_version": "strands-agents 1.71.0, ag_ui_strands 1.2.0",
+  "capture_date": "2026-12-28",
+  "signals": {
+    "answers": {
+      "ping": {
+        "status": 200,
+        "body": {
+          "status": "healthy"
+        }
+      },
+      "health": {
+        "status": 404
+      },
+      "docs": {
+        "status": 200
+      },
+      "openapi": {
+        "status": 200,
+        "body": {
+          "info": {
+            "title": "AWS Strands - strands-s1",
+            "version": "0.1.0"
+          }
+        }
+      }
+    }
+  }
+}

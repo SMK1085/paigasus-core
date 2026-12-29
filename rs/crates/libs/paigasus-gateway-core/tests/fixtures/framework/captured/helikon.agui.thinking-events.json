@@ -1,0 +1,26 @@
+{
+  "rule": "helikon.agui.thinking-events",
+  "provenance": "captured",
+  "source": [
+    "docs/spikes/sma-1065/fixtures/verdicts/check1_order/helikon.json"
+  ],
+  "framework_version": "paigasus-helikon-runtime-agentcore 0.6.16",
+  "capture_date": "2026-12-28",
+  "signals": {
+    "events": [
+      {
+        "messageId": "msg-0",
+        "type": "THINKING_TEXT_MESSAGE_START"
+      },
+      {
+        "delta": "The mock model thinks about the request.",
+        "messageId": "msg-0",
+        "type": "THINKING_TEXT_MESSAGE_CONTENT"
+      },
+      {
+        "messageId": "msg-0",
+        "type": "THINKING_TEXT_MESSAGE_END"
+      }
+    ]
+  }
+}

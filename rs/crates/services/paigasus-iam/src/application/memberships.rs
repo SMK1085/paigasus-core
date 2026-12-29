@@ -217,8 +217,9 @@ where
     /// SMA-1073: when an organization membership ends, the principal's grants at the agents of that
     /// organization end too, on the same transaction. Each gives the event and the audit entry of a
     /// normal revoke, with `cascade_of` in the audit detail. The policy generation is bumped after the
-    /// commit, and only when a grant was deleted. A grant that commits after this transaction is a
-    /// later decision of a `GrantRole` holder, and it stays.
+    /// commit, and only when a grant was deleted. The deletion waits for a grant that is not committed
+    /// yet, and deletes it too. A grant that starts later waits for this transaction. It is a later
+    /// decision of a `GrantRole` holder, and it stays.
     pub async fn detach(&self, id: Uuid, actor: &PrincipalId) -> Result<(), TenancyError> {
         let now = self.clock.now();
         let corr = self.ids.new_correlation_id();

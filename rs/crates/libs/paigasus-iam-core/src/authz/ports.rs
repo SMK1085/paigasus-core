@@ -94,7 +94,16 @@ pub trait RoleGrantStore: Send + Sync {
     /// Does not run the [`LastAdminGuard`]. A production caller must run the guard first, on the
     /// same transaction.
     async fn revoke_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<bool, AuthzError>;
+    /// Every grant. A row that this version cannot read is an error.
     async fn list_all(&self) -> Result<Vec<RoleGrant>, AuthzError>;
+    /// The grants for a compile with exactly `policies` (SMA-1073). An implementation can leave out a
+    /// grant with a scope kind of a later version, but only when this cannot widen a right under
+    /// `policies`. Only the policy load uses it. Every other read must fail on such a row: a grant
+    /// that the caller does not see is a grant that nobody checked.
+    async fn list_for_compile(&self, policies: &[PolicyDocument]) -> Result<Vec<RoleGrant>, AuthzError> {
+        let _ = policies;
+        self.list_all().await
+    }
     async fn list_by_principal(&self, p: &PrincipalId) -> Result<Vec<RoleGrant>, AuthzError>;
     /// Looks up a single grant by id — `None` if it was never granted or has since been
     /// revoked. `RoleService::revoke` (SMA-444 Task 17) uses this to resolve the grant's
