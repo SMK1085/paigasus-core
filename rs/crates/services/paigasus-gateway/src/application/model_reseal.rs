@@ -215,7 +215,8 @@ impl fmt::Display for Summary {
             None => writeln!(f, "remaining: unknown")?,
         }
         if !self.by_old_key.is_empty() {
-            writeln!(f, "candidates for each old key id:")?;
+            // The first list of IAM. A write run can show them here with `remaining: 0`.
+            writeln!(f, "candidates at the start, for each old key id:")?;
             for (key, n) in &self.by_old_key {
                 writeln!(f, "  {key}: {n}")?;
             }
@@ -811,7 +812,7 @@ mod tests {
         summary.by_old_key.insert("unreadable".to_owned(), 6);
         assert_eq!(
             summary.to_string(),
-            format!("dry run: nothing was written\n{target}resealed: 1\nchanged: 2\ngone: 3\nfailed: 4\nremaining: unknown\ncandidates for each old key id:\n  unreadable: 6\n")
+            format!("dry run: nothing was written\n{target}resealed: 1\nchanged: 2\ngone: 3\nfailed: 4\nremaining: unknown\ncandidates at the start, for each old key id:\n  unreadable: 6\n")
         );
     }
 

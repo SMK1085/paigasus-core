@@ -83,9 +83,15 @@ fn decisions(args: &[String]) -> std::process::ExitCode {
 
 /// `model-credentials reseal` (SMA-994 § 5.5): seal the vendor keys in IAM to a new gateway key. Exit codes:
 /// 0 the last list of IAM was empty, 1 bad arguments or bad configuration, 2 the command stopped early because of
-/// an answer of IAM, 3 credentials remain.
+/// an answer of IAM, 3 credentials remain. `--help` alone prints the usage with 0.
 fn model_credentials(args: &[String]) -> std::process::ExitCode {
     use paigasus_gateway::application::model_reseal::{Exit, USAGE};
+    // Only `--help` alone. Exit code 0 of a run means that no candidate remains, so `--help` with
+    // other arguments stays an error.
+    if args == ["--help"] || args == ["reseal", "--help"] {
+        println!("{USAGE}");
+        return std::process::ExitCode::SUCCESS;
+    }
     let Some(("reseal", rest)) = args.split_first().map(|(name, rest)| (name.as_str(), rest)) else {
         eprintln!("{USAGE}");
         return std::process::ExitCode::from(Exit::BadArgs.code());
