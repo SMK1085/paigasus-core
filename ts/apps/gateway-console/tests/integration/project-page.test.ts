@@ -83,11 +83,11 @@ describe('the project settings page', () => {
     // F17a: the header shows the node status for every lifecycle, "Active" included.
     expect(nodeStatusText(html)).toBe('Active');
     expect(html).toContain('Team: Platform Team');
-    expect(html).toContain(`<a href="/orgs/${IDS.orgA}">Acme Corp</a>`);
+    expect(html).toContain(`<a href="/orgs/${IDS.orgA}"><span class="[unicode-bidi:isolate]">Acme Corp</span></a>`);
     // SMA-1019: Home › organization › team › project.
-    expect(html).toContain('<a href="/overview">Home</a>');
-    expect(html).toContain(`<a href="/orgs/${IDS.orgA}/teams/${IDS.teamA1}">Platform Team</a>`);
-    expect(html.indexOf('>Acme Corp</a>')).toBeLessThan(html.indexOf('>Platform Team</a>'));
+    expect(html).toContain('<a href="/overview"><span class="[unicode-bidi:isolate]">Home</span></a>');
+    expect(html).toContain(`<a href="/orgs/${IDS.orgA}/teams/${IDS.teamA1}"><span class="[unicode-bidi:isolate]">Platform Team</span></a>`);
+    expect(html.indexOf('<span class="[unicode-bidi:isolate]">Acme Corp</span></a>')).toBeLessThan(html.indexOf('<span class="[unicode-bidi:isolate]">Platform Team</span></a>'));
     expect(html.match(/<h1/g)).toHaveLength(1);
     const meta = /<div data-slot="page-header-meta"[^>]*>([\s\S]*?)<\/div>/.exec(html)?.[1] ?? '';
     expect(meta).toContain('>gw</p>');
@@ -116,8 +116,8 @@ describe('the project settings page', () => {
     const html = render(await page());
 
     expect(html).toContain(`Team: ${IDS.teamA1}`);
-    expect(html).toContain(`<a href="/orgs/${IDS.orgA}">${IDS.orgA}</a>`);
-    expect(html).toContain(`<a href="/orgs/${IDS.orgA}/teams/${IDS.teamA1}">${IDS.teamA1}</a>`);
+    expect(html).toContain(`<a href="/orgs/${IDS.orgA}"><span class="[unicode-bidi:isolate]">${IDS.orgA}</span></a>`);
+    expect(html).toContain(`<a href="/orgs/${IDS.orgA}/teams/${IDS.teamA1}"><span class="[unicode-bidi:isolate]">${IDS.teamA1}</span></a>`);
   });
 
   it('has no team crumb for a project with no team id', async () => {
@@ -125,7 +125,7 @@ describe('the project settings page', () => {
 
     const html = render(await page());
 
-    expect(html).toContain(`<a href="/orgs/${IDS.orgA}">Acme Corp</a>`);
+    expect(html).toContain(`<a href="/orgs/${IDS.orgA}"><span class="[unicode-bidi:isolate]">Acme Corp</span></a>`);
     expect(html).not.toContain(`/orgs/${IDS.orgA}/teams/`);
   });
 
