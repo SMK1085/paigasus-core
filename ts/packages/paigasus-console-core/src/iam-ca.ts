@@ -5,14 +5,16 @@
 // `iamGrpcCaShape` into their one defineRuntimeConfig call. The file is read during the config
 // parse only, never at module load: `next build` parses no runtime config.
 //
-// The CA REPLACES the default roots for the IAM connection, and it applies to no other connection.
-// The transports to the agent host get no CA.
+// PAIGASUS_AGENTS_GRPC_CA_PATH (SMA-1064): the same for the gRPC connection to the agent host.
+// gateway-console and agents-console spread `agentsGrpcCaShape` too.
+//
+// Each CA REPLACES the default roots for its own connection, and it applies to no other connection.
 //
 // This module is its own entry, `@paigasus/console-core/iam-ca`, and the main entry does not export
 // it. The public `/healthz` route of each zone parses the config, and it must not load the kernel.
 //
-// No message here holds file content. @paigasus/next-config renders only the issue code for this
-// key, so a container log names the variable and not the cause.
+// No message here holds file content. @paigasus/next-config renders only the issue code for these
+// keys, so a container log names the variable and not the cause.
 import 'server-only';
 import { X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -80,4 +82,8 @@ const caFile = z.string().transform((path, ctx): { path: string; pem: string } =
 
 export const iamGrpcCaShape = {
   PAIGASUS_IAM_GRPC_CA_PATH: caFile.optional(),
+};
+
+export const agentsGrpcCaShape = {
+  PAIGASUS_AGENTS_GRPC_CA_PATH: caFile.optional(),
 };

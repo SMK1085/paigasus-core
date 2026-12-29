@@ -65,6 +65,12 @@ SHARD_ENV_NAMES = (
     "CARGO_PROFILE_TEST_STRIP",
     "CARGO_INCREMENTAL",
 )
+# These names select the registry namespace of the built-in moon and proto plugins, so another value
+# can load other plugins. The job can have them only with this exact value.
+SHARD_ENV_VALUES = {
+    "MOON_BUILTIN_REGISTRY_NAMESPACE": "titon",
+    "PROTO_BUILTIN_REGISTRY_NAMESPACE": "titon",
+}
 # A string literal compared with matrix.shard, on either side.
 SHARD_LITERAL_RE = re.compile(r"matrix\.shard\s*[=!]=\s*'([^']*)'|'([^']*)'\s*[=!]=\s*matrix\.shard")
 # The affected tasks and their direct dependents: the set that `moon ci --include-relations` selects.
@@ -245,6 +251,8 @@ jobs:
     name: moon ci (${{ matrix.shard }})
     env:
       CARGO_INCREMENTAL: '0'
+      MOON_BUILTIN_REGISTRY_NAMESPACE: titon
+      PROTO_BUILTIN_REGISTRY_NAMESPACE: titon
     strategy:
       fail-fast: false
       matrix:
@@ -412,6 +420,10 @@ WORKFLOW_MUTATIONS = (
     ("check step env", "shard check step.env", (*CHECK_STEP, "env"), {"SHELLOPTS": "noexec"}),
     ("shard SHELLOPTS", "jobs.shard.env.SHELLOPTS", ("jobs", "shard", "env", "SHELLOPTS"), "noexec"),
     ("shard MOON_BASE", "jobs.shard.env.MOON_BASE", ("jobs", "shard", "env", "MOON_BASE"), "HEAD"),
+    ("shard moon namespace", "jobs.shard.env.MOON_BUILTIN_REGISTRY_NAMESPACE must be",
+     ("jobs", "shard", "env", "MOON_BUILTIN_REGISTRY_NAMESPACE"), "other"),
+    ("shard proto namespace", "jobs.shard.env.PROTO_BUILTIN_REGISTRY_NAMESPACE must be",
+     ("jobs", "shard", "env", "PROTO_BUILTIN_REGISTRY_NAMESPACE"), "${{ vars.X }}"),
     ("shard env expression", "jobs.shard.env must be a mapping", ("jobs", "shard", "env"), "${{ fromJSON(vars.X) }}"),
     ("shard container", "jobs.shard.container", ("jobs", "shard", "container"), "x"),
     ("final step SHELLOPTS", "final step.env must be", (*FINAL_STEP, "env", "SHELLOPTS"), "noexec"),
@@ -869,7 +881,12 @@ def check_workflow(doc: dict, shards=SHARDS) -> list[str]:
                 f"jobs.shard.env.{key} is unknown: add it to SHARD_ENV_NAMES in ci/ci-shards/shards.py, "
                 "only if it cannot make a step pass without its work"
                 for key in sorted(str(key) for key in env)
-                if key not in SHARD_ENV_NAMES
+                if key not in SHARD_ENV_NAMES and key not in SHARD_ENV_VALUES
+            )
+            rows.extend(
+                f"jobs.shard.env.{key} must be {value!r}, found {env[key]!r}"
+                for key, value in SHARD_ENV_VALUES.items()
+                if key in env and env[key] != value
             )
         else:
             rows.append(f"jobs.shard.env must be a mapping, got {env!r}")

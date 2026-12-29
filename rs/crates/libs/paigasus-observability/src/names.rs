@@ -433,6 +433,13 @@ pub const AGENT_HOST_EGRESS_LAST_REFRESH_FAILURE_TIMESTAMP_SECONDS: &str = "agen
 /// 1 when the sandbox of the Bash tool passed the boot probe, 0 when it failed. Exported only with
 /// `[sandbox]`. A gauge. No label.
 pub const AGENT_HOST_SANDBOX_AVAILABLE: &str = "agent_host_sandbox_available";
+// Agent host gRPC TLS (SMA-1064). Only a replica with `[grpc_tls]` set has these series.
+/// The `notAfter` of the leaf that new handshakes get, in Unix seconds.
+pub const AGENT_HOST_GRPC_TLS_CERTIFICATE_EXPIRY_TIMESTAMP_SECONDS: &str = "agent_host_grpc_tls_certificate_expiry_timestamp_seconds";
+/// Reload attempts that kept the old certificate.
+pub const AGENT_HOST_GRPC_TLS_RELOAD_FAILURES_TOTAL: &str = "agent_host_grpc_tls_reload_failures_total";
+/// Handshakes that did not complete, by `reason` (`failed`, `timeout`, `evicted`).
+pub const AGENT_HOST_GRPC_TLS_HANDSHAKE_FAILURES_TOTAL: &str = "agent_host_grpc_tls_handshake_failures_total";
 // IAM HTTP
 pub const IAM_HTTP_REQUESTS_TOTAL: &str = "iam_http_requests_total";
 pub const IAM_HTTP_REQUEST_DURATION_SECONDS: &str = "iam_http_request_duration_seconds";
@@ -1076,6 +1083,9 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_EGRESS_LAST_REFRESH_FAILURE_TIMESTAMP_SECONDS,
     AGENT_HOST_AGENT_ROUTES_SKIPPED_TOTAL,
     AGENT_HOST_SANDBOX_AVAILABLE,
+    AGENT_HOST_GRPC_TLS_CERTIFICATE_EXPIRY_TIMESTAMP_SECONDS,
+    AGENT_HOST_GRPC_TLS_RELOAD_FAILURES_TOTAL,
+    AGENT_HOST_GRPC_TLS_HANDSHAKE_FAILURES_TOTAL,
     GATEWAY_HTTP_REQUESTS_TOTAL,
     GATEWAY_HTTP_REQUEST_DURATION_SECONDS,
     GATEWAY_HTTP_INFLIGHT_REQUESTS,
@@ -1460,6 +1470,18 @@ mod tests {
     #[test]
     fn the_iam_grpc_health_family_is_registered() {
         assert!(ALL.contains(&IAM_GRPC_HEALTH_SERVING), "{IAM_GRPC_HEALTH_SERVING} is missing from ALL");
+    }
+
+    #[test]
+    fn the_agent_host_grpc_tls_families_are_registered() {
+        for (name, text) in [
+            (AGENT_HOST_GRPC_TLS_CERTIFICATE_EXPIRY_TIMESTAMP_SECONDS, "agent_host_grpc_tls_certificate_expiry_timestamp_seconds"),
+            (AGENT_HOST_GRPC_TLS_RELOAD_FAILURES_TOTAL, "agent_host_grpc_tls_reload_failures_total"),
+            (AGENT_HOST_GRPC_TLS_HANDSHAKE_FAILURES_TOTAL, "agent_host_grpc_tls_handshake_failures_total"),
+        ] {
+            assert_eq!(name, text);
+            assert!(ALL.contains(&name), "{name} is missing from ALL");
+        }
     }
 
     #[test]
