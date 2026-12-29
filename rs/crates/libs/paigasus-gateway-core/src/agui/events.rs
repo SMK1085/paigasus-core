@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The events of the answer (spec 8.3 and 8.4). The filter does not check the order of the events,
-//! and an event type that it does not know passes. After the end of the run, no event passes.
+//! and an event type that it does not know passes. After the end of the run, no event passes. No
+//! comment of the agent passes: the gateway sends its own (SMA-1043).
 
 use bytes::Bytes;
 use serde_json::value::RawValue;
@@ -15,8 +16,6 @@ pub const RUN_ERROR_TEXT: &str = "The agent reported an error.";
 /// The text of each `SUBAGENT_ERROR` event of an agent.
 pub const SUBAGENT_ERROR_TEXT: &str = "A subagent reported an error.";
 
-/// The frame for each comment of an agent. The text of the agent does not pass.
-const COMMENT: &[u8] = b":\n\n";
 /// The most bytes of a label in an error event.
 const MAX_LABEL_BYTES: usize = 64;
 /// The deepest nesting of an event, equal to the limit of the run input.
@@ -60,8 +59,6 @@ pub enum StreamFailure {
 pub enum FilterItem {
     /// One SSE event for the client.
     Frame(Bytes),
-    /// The fixed frame `:` for one SSE comment of the agent.
-    Comment(Bytes),
     Dropped(DroppedEvent),
     /// The last item.
     Failed(StreamFailure),
@@ -91,7 +88,7 @@ impl EventFilter {
     #[must_use]
     pub fn new(max_event_bytes: usize, bound: &BoundThreadId, thread_id: &str) -> Self {
         Self {
-            splitter: SseSplitter::with_comments(max_event_bytes),
+            splitter: SseSplitter::new(max_event_bytes),
             bound: bound.to_string(),
             thread_id: json_text(thread_id),
             failed: false,
@@ -128,10 +125,6 @@ impl EventFilter {
         let mut out = Vec::with_capacity(items.len());
         for item in items {
             let failure = match item {
-                SseItem::Comment => {
-                    out.push(FilterItem::Comment(Bytes::from_static(COMMENT)));
-                    continue;
-                }
                 SseItem::Record(_) if self.ended.is_some() => {
                     out.push(FilterItem::Dropped(DroppedEvent::AfterEnd));
                     continue;
@@ -591,7 +584,7 @@ mod tests {
             // The filter does not read a late event, so a late event cannot fail the run.
             let late = filter.push(b"data: {\"type\":\"RUN_STARTED\"}\n\ndata: nope\n\n: ping\n\n");
             let dropped = || FilterItem::Dropped(DroppedEvent::AfterEnd);
-            assert!(late == [dropped(), dropped(), FilterItem::Comment(Bytes::from_static(COMMENT))]);
+            assert!(late == [dropped(), dropped()]);
         }
         let mut filter = EventFilter::new(4096, &bound(), THREAD);
         filter.push(b"data: {\"type\":\"RUN_FINISHED\",\"outcome\":{\"interrupts\":[{\"reason\":\"paigasus:x\"}]}}\n\n");
@@ -599,10 +592,9 @@ mod tests {
     }
 
     #[test]
-    fn a_comment_has_no_text_of_the_agent_and_other_sse_fields_do_not_pass() {
+    fn the_comments_of_the_agent_and_other_sse_fields_do_not_pass() {
         let items = run(":\n\n: ping\u{2028}data: {}\n\n:\u{b}data: {}\n\nevent: paigasus.x\nid: 5\nretry: 1\ndata: {\"type\":\"X\"}\n\n".as_bytes());
-        let comment = || FilterItem::Comment(Bytes::from_static(b":\n\n"));
-        assert!(items == [comment(), comment(), comment(), FilterItem::Frame(Bytes::from_static(b"data: {\"type\":\"X\"}\n\n"))]);
+        assert!(items == [FilterItem::Frame(Bytes::from_static(b"data: {\"type\":\"X\"}\n\n"))]);
     }
 
     #[test]
