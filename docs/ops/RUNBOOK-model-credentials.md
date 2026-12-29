@@ -409,9 +409,9 @@ vendor keys do not change, and model calls continue to work during the run.
 step 7 before you stop. That account must not stay. Each gateway must keep all its private keys until
 step 8.
 
-**To continue later.** Keep the new key id of step 1, and continue with the same new key. Step 7
-deleted `admin-header`. So first go into the working directory and make that file again. Then start
-the port forward, and set the shell variables again.
+**To continue later.** Keep the new key id of step 1, and continue with the same new key. If you
+stopped, step 7 deleted `admin-header`. So first go into the working directory and make that file
+again. Then start the port forward, and set the shell variables again.
 
 - If you did not complete step 2, continue at the first item that you did not complete.
 - If step 2 is complete, do the IAM key check of step 2 again. Then start at step 3 with a new
@@ -422,27 +422,75 @@ You can also start again at step 1. That makes a different new key with a differ
 earlier key is then an old key, also the new key of the first try. Keep all of them until step 8.
 
 **Backups.** A database backup from before the run needs the old private key. Step 8 makes a copy of
-that key. If you restore such a backup, add the old key again (see step 5). Then do steps 3 to 8
-again.
+that key. **Keep the copy while one such backup exists.** Start to count the retention time of the
+backups on the day when step 6 gives exit code 0. Also look for backups and volume snapshots that a
+person made. A retention rule possibly does not delete them, so they can exist for much longer. If
+you restore such a backup, add the old key again (see step 5). Then do steps 3 to 8 again.
 
 Tell the admins this: a reseal increases the generation of a vendor key and changes its update
 time. The field `updated_by` then has the service account of step 3. The vendor key does not change.
 
 ### Before you start
 
-- IAM and the gateways must have a release that has the command. Deploy IAM first.
+- IAM and the gateways must have a release that has the command: IAM 0.12.0 and gateway 0.10.0, or
+  later. Deploy IAM first. This call shows that the gateway has the command. It changes nothing:
+
+  ```bash
+  kubectl -n <namespace> exec deployment/<gateway deployment> -c <gateway container> -- \
+    /usr/local/bin/paigasus-service model-credentials reseal --help
+  ```
+
+  The output must start with `usage: paigasus-gateway model-credentials reseal`. Gateway 0.10.0 and
+  0.11.0 have the command, but they do not know `--help`. They show `error: unknown argument` before
+  the usage, with exit code 1. This is also a correct result. An older gateway shows
+  `unknown argument "model-credentials"`.
 - You need a platform administrator sign-in, `kubectl`, `jq`, OpenSSL 3 or later (section 2), and
   `curl` 7.76 or later.
-- Get the id of the **old** key from the boot log line `model credential keys loaded` of a gateway.
-  The id is the 16 hex characters in `KeyId(...)`. After an earlier rotation that did not end, there
-  can be more than one old key.
+- Get the id of the **old** key from the boot log line `model credential keys loaded` of **each**
+  gateway pod (step 1, item 8). All pods of one Deployment must show the same ids. The id is the 16
+  hex characters in `KeyId(...)`. After an earlier rotation that did not end, there can be more than
+  one old key.
 - IAM must have the API key management (`api_keys.management_enabled`) and the role grant routes
   (`authz.admin_enabled`). Both are on by default.
 
 The chart `charts/paigasus` does not deploy the gateway. In the commands of this section,
 `<gateway deployment>` is the Deployment that you made for the gateway. The examples also use the
-Secret names of section 3. Use your names. If a different tool manages a Secret, make the change in
-that tool. A tool can remove a change that you make with `kubectl`.
+Secret names of section 3. Use your names. `<gateway container>` is the container of the gateway in
+the pod. A pod can have more containers, for example the proxy of a service mesh.
+
+**With a GitOps tool** (for example Argo CD), make each change in Git. The tool can remove a change
+that you make with `kubectl`. Argo CD makes no Helm release, so `helm get values` and `helm upgrade`
+do not work. Find and change the chart values in the place where your tool keeps them.
+
+- **Order.** Put the change of a Secret and the change of a Deployment in two different commits.
+  When the two changes come together, a pod can start before the Secret has the new content. A
+  gateway does not start without a file of its list. An IAM pod starts with the old public key. So
+  first change the Secret, look at the Secret in the cluster, and then change the Deployment. Step 8
+  has the opposite order: first the Deployment, then the Secret.
+- **Sealed Secrets.** The controller owns the Secret, so `kubectl patch` and `kubectl apply` do not
+  stay. Use these changes in place of the `kubectl` commands. `<file>` is the SealedSecret in Git:
+
+  | Step | Change |
+  |---|---|
+  | Step 1, item 5: add the new private key | The commands below, with the entry `model-key-<new key id>`. |
+  | Step 2, item 2: replace the public key | The commands below, with `SECRET="paigasus-model-recipient"` and `ENTRY="public-key"`. |
+  | Step 8, item 5: remove the old private key | Delete the line `<old entry>` below `spec.encryptedData`. |
+
+  ```bash
+  SECRET="paigasus-gateway-model-key"
+  ENTRY="model-key-<new key id>"
+  SOURCE="./$ENTRY"
+  [ "$(wc -c < "$SOURCE")" -eq 32 ] &&
+    kubectl create secret generic "$SECRET" -n <namespace> \
+      --from-file="$ENTRY=$SOURCE" --dry-run=client -o yaml |
+    kubeseal --format yaml --merge-into <file>
+  ```
+
+  Run `kubeseal` with the same controller or certificate options that you usually use. The clear
+  value goes through the pipe only. `--merge-into` keeps the other entries. **It writes over an
+  entry with the same name and gives no warning.** So for step 1, first make sure that the file does
+  not have the name. It also removes the comments of the file. Look at the Git diff before you
+  commit: it must change only the entry that you want. Put the comments back.
 
 **More than one gateway Deployment.** First make a list of all gateway Deployments and of the Secret
 that each one mounts. Two Deployments can use one Secret.
@@ -461,7 +509,20 @@ mkdir -m 700 reseal-work && cd reseal-work
 ```
 
 **The administrator token.** The commands read the bearer token of a platform administrator from the
-file `admin-header`. Never type a token in a command. A command stays in the shell history, and other
+file `admin-header`. A platform administrator has the role `platform_admin` at Root. The consoles
+keep the token on the server, so a browser does not show it. The IAM console also cannot do the
+calls of steps 3 and 7. Get the token before you start step 1:
+
+- Sign in at your identity provider as the platform administrator, with a client that shows you the
+  **access token**. IAM must accept the token in the same way as a token of the console: a JWT with
+  the issuer, the audience and the claims of `docs/ops/RUNBOOK-chart.md`. Do not use an ID token.
+- If you have no such client, the administrator of the identity provider can permit a local redirect
+  address for a client that uses PKCE, for example `http://127.0.0.1:<port>/callback`. You then do
+  one sign-in from your machine. **This changes who can get a token. Remove the address directly
+  after the sign-in, and make sure that it is gone.**
+- Do not read a token from the session store of a console.
+
+Never type a token in a command. A command stays in the shell history, and other
 users of the machine can see its arguments. Paste the token at the prompt. The terminal does not
 show it. Without `stty -icanon`, a terminal on macOS does not accept more than 1024 characters.
 
@@ -528,14 +589,22 @@ stop the commands with Ctrl-C, run `stty sane`.
 
    Do item 4 again. The list must show each entry from before and the new entry with `32 bytes`.
 
-6. Mount the new file in the gateway Deployment. Add its path to the list, and keep each old path:
+   With a GitOps tool, wait until item 4 shows the new entry in the cluster. Then start item 6.
+
+6. Mount the new file in the gateway Deployment. Add its path to the list, and keep each old path.
+   The example has one mount for each file:
 
    ```toml
    [model_credentials]
    private_key_files = ["/run/secrets/model-key-1", "/run/secrets/model-key-<new key id>"]
    ```
 
-7. Restart the gateway, and wait for the end of the rollout:
+   If the Deployment mounts the full Secret as one directory, no new mount is necessary. The path is
+   then `<mount path>/model-key-<new key id>`. If a volume has a list of `items`, add the new entry
+   to that list. A mount with `subPath` gets the content of the Secret only when the pod starts.
+
+7. Restart the gateway, and wait for the end of the rollout. If item 6 changed the pod template, the
+   rollout started without a command. Then do only the second command:
 
    ```bash
    kubectl -n <namespace> rollout restart deployment/<gateway deployment>
@@ -547,7 +616,7 @@ stop the commands with Ctrl-C, run `stty sane`.
 
    ```bash
    kubectl -n <namespace> get pods
-   kubectl -n <namespace> logs <gateway pod> | grep "model credential keys loaded"
+   kubectl -n <namespace> logs <gateway pod> -c <gateway container> | grep "model credential keys loaded"
    ```
 
 9. Do this item only when **all** pods of **all** gateway Deployments show the ids. Delete the
@@ -569,6 +638,8 @@ to a key that this gateway does not have.
      jq -r .iam.modelCredentials.recipientPublicKeySecret
    ```
 
+   With a GitOps tool, find this value in the chart values of the tool.
+
 2. Replace the content of this Secret:
 
    ```bash
@@ -578,7 +649,17 @@ to a key that this gateway does not have.
      kubectl -n <namespace> apply -f -
    ```
 
-3. After this change, write down the time: `date -u +%Y-%m-%dT%H:%M:%SZ`.
+3. Make sure that the Secret **in the cluster** has the new public key. The command shows the key id
+   of that public key:
+
+   ```bash
+   kubectl -n <namespace> get secret paigasus-model-recipient -o json |
+     jq -er '.data["public-key"]' | base64 -d | openssl dgst -sha256 -r | cut -c1-16
+   ```
+
+   The output must be `<new key id>`. If it is different, wait until your tool changes the Secret,
+   and look again. **Do not do item 4 before the output is correct.** Then write down the time:
+   `date -u +%Y-%m-%dT%H:%M:%SZ`.
 4. Change `iam.modelCredentials.secretVersion` to a value that it did not have before. The IAM pod
    then restarts. See "The Helm chart" in section 4.5 for `<chart>` and `--version`.
 
@@ -654,7 +735,11 @@ These calls are the same as in
 [section 1 of the tool policies runbook](RUNBOOK-tool-policies.md#1-provision-the-gateway-identity).
 Only the account and the role are different. The commands use `IAM_URL` of step 2 and `admin-header`.
 
-1. Get the PRN of the operator-owned organization, for example `paigasus-platform`:
+1. Get the PRN of the operator-owned organization, for example `paigasus-platform`. An admin of the
+   organization can issue an API key for the account, and that key has the rights of the account at
+   Root. **So only platform administrators can be admins of this organization, and no tenant uses
+   it.** The organization that owns the gateway account is not always such an organization. If you
+   are not sure, make a new one.
 
    ```bash
    curl -sS "$IAM_URL/v1/organizations" -H @admin-header
@@ -738,11 +823,14 @@ paigasus-gateway model-credentials reseal --to-key-id <16 hex> --iam-credential-
 | `--iam-credential-file` | Required. The file with the token of step 3. The value `-` reads the token from stdin. |
 | `--dry-run` | Open each blob and write nothing. |
 
+The commands name the container with `-c`. Without `-c`, `kubectl` selects a container, and that can
+be a different one.
+
 The image has no shell, and the binary is `/usr/local/bin/paigasus-service`. The token goes through
 stdin and is never an argument. First do a dry run:
 
 ```sh
-kubectl -n <namespace> exec -i deployment/<gateway deployment> -- \
+kubectl -n <namespace> exec -i deployment/<gateway deployment> -c <gateway container> -- \
   /usr/local/bin/paigasus-service model-credentials reseal \
   --to-key-id <new key id> --iam-credential-file - --dry-run < ./reseal-token
 echo $?
@@ -758,7 +846,7 @@ changed: 0
 gone: 0
 failed: 0
 remaining: 12
-candidates for each old key id:
+candidates at the start, for each old key id:
   <old key id>: 12
 ```
 
@@ -778,7 +866,7 @@ the IAM key check of step 2 again:
 Then run the same command without `--dry-run`:
 
 ```sh
-kubectl -n <namespace> exec -i deployment/<gateway deployment> -- \
+kubectl -n <namespace> exec -i deployment/<gateway deployment> -c <gateway container> -- \
   /usr/local/bin/paigasus-service model-credentials reseal \
   --to-key-id <new key id> --iam-credential-file - < ./reseal-token
 echo $?
@@ -797,7 +885,7 @@ The summary goes to stdout. The problems go to stderr.
 | `gone` | An admin deleted the credential during the run. |
 | `failed` | The credentials that the command could not reseal. Each one has a line on stderr. |
 | `remaining` | The credentials that are not sealed to the target key. In a dry run, this is each credential that needs a reseal. `unknown` means that the command stopped before it knew the number. |
-| `candidates for each old key id` | The credentials of the first list, by the key id of their blob. `unreadable` is a blob with a bad header. |
+| `candidates at the start, for each old key id` | The credentials of the first list, by the key id of their blob. `unreadable` is a blob with a bad header. After a write run, these numbers do **not** tell what remains: look at `remaining`. Gateway 0.10.0 and 0.11.0 show the label `candidates for each old key id`. |
 
 | Exit code | Meaning | What you do |
 |---|---|---|
@@ -953,13 +1041,17 @@ section 11.
    If the list has a grant, it is from this run or from an earlier rotation. Revoke it with the
    second call of item 1, and look again.
 
-3. If you continue with step 8 now, do the IAM key check of step 2 again. **The output must be
-   `<new key id>`.** If it is not, stop. Do not do step 8.
-4. Delete the files with the tokens:
+3. Delete the files of the run:
 
    ```bash
-   rm -f reseal-token admin-header issue.json patch.json body.json
+   rm -f reseal-token issue.json patch.json body.json
    ```
+
+4. Do one of these:
+   - You continue with step 8 now: keep `admin-header`. Do the IAM key check of step 2 again. **The
+     output must be `<new key id>`.** If it is not, do not do step 8. Delete `admin-header`, and
+     stop.
+   - You stop here, or step 8 must wait: delete the token with `rm -f admin-header`.
 
 ### Step 8. Remove the old private key from the gateways
 
@@ -1001,12 +1093,19 @@ start the next item.
    original. Also calculate the key id of the copy (step 5, "To add an old private key again", item
    3). It must be `<old key id>`. If it is different, `<old entry>` is the name of another key: stop.
 
-   Put the copy in a safe place, and do `wc -c` there too. Then delete the local file. If two Secrets
-   have a key with the same key id, make and check a copy from each Secret. Then keep one copy.
+   Put the copy in a safe place, for example a password manager or a secret store that only the
+   operators can read. It must not be in the same place as the database backups: the key and a
+   backup together disclose the vendor keys. The key is binary, so a text field needs its base64
+   form. Read the copy back from that place, and do `wc -c` and the key id calculation with it. If
+   the safe place already has a copy, do the same check with that copy. Then delete the local file.
+   See "Backups" at the start of this section for the time that you must keep the copy. If two
+   Secrets have a key with the same key id, make and check a copy from each Secret. Then keep one
+   copy.
 
 2. For each Deployment, remove the old path from `private_key_files`, and remove the old file from
    the Deployment. A listed file that does not exist stops the boot.
-3. Restart each Deployment. A running gateway keeps the old key in memory until it restarts.
+3. Restart each Deployment. A running gateway keeps the old key in memory until it restarts. If item
+   2 changed the pod template, do only the second command.
 
    ```bash
    kubectl -n <namespace> rollout restart deployment/<gateway deployment>
@@ -1034,6 +1133,8 @@ start the next item.
    restart a gateway.** The running gateways have the new key in memory only, and no other copy
    exists. Model calls work until the next restart. To repair this, do steps 1 and 2 with another new
    key. Then the admins must enter each vendor key again.
+6. Delete the token of the administrator: `rm -f admin-header`. If you made a local copy of a
+   private key, make sure that it is gone too.
 
 A blob that still names the old key does not open. The call fails with 503
 `model-credential-unavailable`, and the counter

@@ -231,7 +231,7 @@ fn summary(resealed: usize, changed: usize, gone: usize, failed: usize, remainin
 }
 
 fn old_keys(n: usize) -> String {
-    format!("candidates for each old key id:\n  {}: {n}\n", key_id(OLD))
+    format!("candidates at the start, for each old key id:\n  {}: {n}\n", key_id(OLD))
 }
 
 #[tokio::test]
@@ -592,6 +592,37 @@ async fn an_unknown_subcommand_prints_the_usage() {
         &["model-credentials", "x"],
         &["model-credentials", "reseal"],
         &["model-credentials", "reseal", "--canary"],
+    ] {
+        let out = env.command(args, "").await;
+        assert_eq!((out.code, out.stdout.as_str()), (Some(1), ""), "{args:?}");
+        assert!(out.stderr.contains("usage: paigasus-gateway model-credentials reseal"), "{args:?}: {}", out.stderr);
+    }
+    assert_eq!(env.calls(), (0, 0));
+}
+
+/// An operator uses `--help` to check that a deployed gateway has the command. It reads no
+/// configuration and calls nothing.
+#[tokio::test]
+async fn help_prints_the_usage_and_exits_0() {
+    let env = Env::new().await;
+    for args in [&["model-credentials", "--help"][..], &["model-credentials", "reseal", "--help"]] {
+        let out = env.command(args, "").await;
+        assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{args:?}");
+        assert!(out.stdout.starts_with("usage: paigasus-gateway model-credentials reseal"), "{args:?}: {}", out.stdout);
+    }
+    assert_eq!(env.calls(), (0, 0));
+}
+
+/// Exit code 0 of a run means that no candidate remains. So `--help` with other arguments is an
+/// error: a command that did no run must not look like a complete one.
+#[tokio::test]
+async fn help_with_other_arguments_is_exit_1() {
+    let env = Env::new().await;
+    let (to, token) = (key_id(NEW).to_hex(), env.path("token"));
+    for args in [
+        &["model-credentials", "reseal", "--to-key-id", &to, "--iam-credential-file", &token, "--help"][..],
+        &["model-credentials", "reseal", "--help", "--to-key-id", &to, "--iam-credential-file", &token],
+        &["model-credentials", "--help", "reseal"],
     ] {
         let out = env.command(args, "").await;
         assert_eq!((out.code, out.stdout.as_str()), (Some(1), ""), "{args:?}");
