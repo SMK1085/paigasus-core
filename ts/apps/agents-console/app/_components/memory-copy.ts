@@ -35,6 +35,8 @@ export const MEMORY_COPY = {
   savedEqual: 'Your text is saved.',
   unchanged: 'When the page read the file, the file did not contain the text that you sent. The text in the editor did not change.',
   deleted: 'The file is deleted.',
+  /** For an answer that comes after the user left that file. `file` is the isolated path. */
+  deletedNamed: (file: string): string => `The file ${file} is deleted.`,
   deleteNotDone: 'The file was not deleted. It is still there.',
   loadNewer: 'Load the newer text',
   loadFile: 'Load the file',

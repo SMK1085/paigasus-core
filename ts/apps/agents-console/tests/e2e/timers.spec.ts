@@ -200,6 +200,35 @@ test('a pause with no answer after 20 seconds says that the result is not known,
   expect(timerChanges(harness)).toHaveLength(1);
 });
 
+test('a late cancel answer of timer A does not close the dialog of timer B, and the toast names timer A', async ({ page, harness }) => {
+  const ops = harness.useWorld();
+  await page.clock.install();
+  await signInAt(page, harness, TIMERS_TAB_PATH);
+  const first = rowOf(page, TIMER_SCHEDULE_ID);
+  const second = rowOf(page, TIMER_FOLLOW_UP_ID);
+  const dialog = page.getByRole('alertdialog');
+
+  const gate = ops.hold('timer');
+  await first.getByTestId('timer-cancel').click();
+  await dialog.getByRole('button', { name: 'Cancel the timer' }).click();
+  await gate.arrived;
+  await page.clock.fastForward(21_000);
+  await expect(dialog).toContainText('The result is not known.');
+  await dialog.getByRole('button', { name: 'Keep the timer' }).click();
+  await expect(dialog).toHaveCount(0);
+  await second.getByTestId('timer-cancel').click();
+  await expect(dialog).toContainText('Follow-up. Due 1 Jan 2099, 00:00 UTC');
+  gate.release();
+
+  // U+2068 and U+2069 isolate the cron text.
+  await expect(page.getByTestId('toast-region')).toContainText('The timer is cancelled: Schedule, cron \u20680 9 * * 1-5\u2069. Next 22 Dec 2026, 08:00 UTC');
+  await expect(first.getByTestId('timer-status')).toHaveText('Cancelled');
+  await expect(dialog).toContainText('Follow-up. Due 1 Jan 2099, 00:00 UTC');
+  await expect(dialog.getByRole('button', { name: 'Keep the timer' })).toBeFocused();
+  await expect(second.getByTestId('timer-status')).toHaveText('Paused');
+  expect(timerChanges(harness)).toHaveLength(1);
+});
+
 test('after a reload the Next link uses the token of that list read', async ({ page, harness }) => {
   const ops = harness.useWorld({ ops: { timers: [{ timerId: TIMER_FOLLOW_UP_ID, kind: 'follow-up', createdAt: 1797810000n, scheduledAt: FAR_FUTURE }] } });
   ops.timerPageTokens.push('tok-first', 'tok-second');

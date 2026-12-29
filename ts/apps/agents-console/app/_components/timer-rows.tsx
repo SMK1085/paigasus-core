@@ -8,7 +8,7 @@ import type { TimerView } from '../../lib/operator-view';
 import { PrivateField } from './private-field';
 import { TIMER_COPY } from './timer-copy';
 import { timeLines } from './timer-model';
-import { Untrusted } from './untrusted';
+import { isolated, Untrusted } from './untrusted';
 
 export const KIND = { 'follow-up': TIMER_COPY.kindFollowUp, schedule: TIMER_COPY.kindSchedule, unknown: TIMER_COPY.kindUnknown } as const;
 const STATUS = {
@@ -19,6 +19,13 @@ const STATUS = {
   failed: TIMER_COPY.statusFailed,
   unknown: TIMER_COPY.statusUnknown,
 } as const;
+
+/** The name of one timer in a plain string: its kind, its cron text and its first time line. */
+export function timerName(view: TimerView): string {
+  const cron = view.kind === 'schedule' && view.cron !== null ? `, ${TIMER_COPY.cronLabel.toLowerCase()} ${isolated(view.cron)}` : '';
+  const line = timeLines(view)[0];
+  return `${KIND[view.kind]}${cron}${line === undefined ? '' : `. ${line}`}`;
+}
 
 export function TimerRows({ timers, actions }: { readonly timers: readonly TimerView[]; readonly actions?: (view: TimerView) => ReactNode }): ReactElement {
   return (

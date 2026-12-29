@@ -17,7 +17,7 @@ import { timerCalls, type TimerActions } from './timer-calls';
 import { TimerCancelDialog } from './timer-cancel';
 import { TIMER_COPY } from './timer-copy';
 import { needsReload, newAskTracker, newClock, nextHrefOf, panelReducer, rowActions, timeLines, type TimerNotice } from './timer-model';
-import { KIND, TimerRows } from './timer-rows';
+import { KIND, TimerRows, timerName } from './timer-rows';
 import type { TimerChange } from '../(console)/orgs/[org]/inboxes/[inbox]/timer-state';
 
 const browserEnv: GuardEnv = {
@@ -195,6 +195,8 @@ export function TimerPanel({ actions, inboxPrn, filter, pageToken, path, keep, n
   /** Where the focus goes when the dialog closes: `null` for the button that opened it. */
   const afterCloseRef = useRef<'row' | 'notice' | null>(null);
   const openerRef = useRef<HTMLElement | null>(null);
+  /** The timer of the open cancel dialog, or null. A late answer reads it. */
+  const dialogTimerRef = useRef<string | null>(null);
   useEffect(() => {
     clickedRef.current = false;
   });
@@ -234,12 +236,12 @@ export function TimerPanel({ actions, inboxPrn, filter, pageToken, path, keep, n
       dispatch({ type: 'answered', seq: sentSeq, at: clock.tick(), result });
       // The toast is called here, where the answer arrives, and not in an effect.
       if (change === 'cancel') {
-        if (result.kind === 'changed') {
-          afterCloseRef.current = 'row';
-          toast(TIMER_COPY.changedCancelled);
-          setCancel((previous) => ({ ...previous, open: false }));
-        } else if (needsReload(result) || result.kind === 'archived') {
-          afterCloseRef.current = 'notice';
+        // A late answer can come when the user left the dialog, or has the dialog of another timer open.
+        // Then it does not close a dialog and does not move the focus, and the message names its timer.
+        const own = dialogTimerRef.current === view.timerId;
+        if (result.kind === 'changed') toast(own ? TIMER_COPY.changedCancelled : TIMER_COPY.cancelledNamed(timerName(view)));
+        if (own && (result.kind === 'changed' || needsReload(result) || result.kind === 'archived')) {
+          afterCloseRef.current = result.kind === 'changed' ? 'row' : 'notice';
           setCancel((previous) => ({ ...previous, open: false }));
         }
       }
@@ -330,6 +332,7 @@ export function TimerPanel({ actions, inboxPrn, filter, pageToken, path, keep, n
                       openerRef.current = event.currentTarget;
                       afterCloseRef.current = null;
                       setAsked(null);
+                      dialogTimerRef.current = view.timerId;
                       setCancel({ open: true, view });
                     }}
                     data-testid="timer-cancel"
@@ -345,6 +348,7 @@ export function TimerPanel({ actions, inboxPrn, filter, pageToken, path, keep, n
       <TimerCancelDialog
         open={cancel.open}
         onOpenChange={(open) => {
+          if (!open) dialogTimerRef.current = null;
           setCancel((previous) => ({ ...previous, open }));
         }}
         target={

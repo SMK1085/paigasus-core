@@ -35,6 +35,7 @@ import { MemoryEditor } from './memory-editor';
 import { MemoryFiles } from './memory-files';
 import { canLoad, chooseFocus, CLOSED_EDITOR, isEditable, deleteRequest, isDirty, listConfirmsDelete, loadTarget, memoryReducer, newDeleteAnnouncer, saveRequest } from './memory-model';
 import { startPendingGuard, type GuardEnv } from './pending-guard';
+import { isolated } from './untrusted';
 
 // The timer functions of the browser, in a module constant: the effect below then has no object to rebuild.
 const browserEnv: GuardEnv = {
@@ -93,14 +94,18 @@ export function MemoryPanel({ actions, inboxPrn, initial, error, archived, retur
   // The question before a draft is left. `next` is what the user asked for.
   const [leaving, setLeaving] = useState(false);
   const leaveRef = useRef<{ next: () => void; discard: boolean } | null>(null);
-  // The delete dialog. The path stays while the dialog closes, so its text does not change.
-  const [removing, setRemoving] = useState<{ readonly open: boolean; readonly path: string; readonly sent: boolean }>({ open: false, path: '', sent: false });
+  // The delete dialog. The path stays while the dialog closes, so its text does not change. `sent` is the
+  // write number of the delete that this dialog sent: only the answer of that write may close it.
+  const [removing, setRemoving] = useState<{ readonly open: boolean; readonly path: string; readonly sent: number | null }>({ open: false, path: '', sent: null });
   const deletedRef = useRef(false);
   /** The write number of the last delete. No other write goes out while its answer is lost. */
   const deleteWriteRef = useRef(0);
   const [firstNews] = useState(newDeleteAnnouncer);
+  /** The open number of the editor now, for an answer that arrives later. */
+  const openNumberRef = useRef(0);
   useEffect(() => {
     clickedRef.current = false;
+    openNumberRef.current = state.openNumber;
   });
 
   const refresh = useCallback(async (): Promise<void> => {
@@ -287,23 +292,26 @@ export function MemoryPanel({ actions, inboxPrn, initial, error, archived, retur
     const sentNumber = state.openNumber;
     deleteWriteRef.current = writeNumber;
     dispatch({ type: 'delete-sent', openNumber: sentNumber, writeNumber });
-    setRemoving((previous) => ({ ...previous, sent: true }));
+    setRemoving((previous) => ({ ...previous, sent: writeNumber }));
     void deleteCall(removal).then((result) => {
       dispatch({ type: 'answered', openNumber: sentNumber, answer: { kind: 'delete', writeNumber, result } });
       // The toast is called here, where the answer arrives, and not in an effect.
       if (result.kind === 'deleted') {
-        deletedRef.current = true;
-        if (firstNews(writeNumber)) toast(MEMORY_COPY.deleted);
+        // The user can be in another file now. Then the message names the deleted file, and the focus stays.
+        const current = openNumberRef.current === sentNumber;
+        if (current) deletedRef.current = true;
+        if (firstNews(writeNumber)) toast(current ? MEMORY_COPY.deleted : MEMORY_COPY.deletedNamed(isolated(removal.path)));
       }
       // A conflict closes the dialog: the panel shows what to do next, and a second confirm must not go out.
-      if (result.kind === 'deleted' || result.kind === 'conflict') setRemoving((previous) => ({ ...previous, open: false }));
+      // The dialog of another delete stays open.
+      if (result.kind === 'deleted' || result.kind === 'conflict') setRemoving((previous) => (previous.sent === writeNumber ? { ...previous, open: false } : previous));
       if (settled(result)) void refresh();
     });
   };
 
   const busy = phase === 'saving' || phase === 'deleting';
   // A refusal of the delete of the open dialog. It shows in the dialog, which stays.
-  const problem = removing.sent && phase === 'idle' && state.problem?.op === 'delete' ? state.problem : null;
+  const problem = removing.sent !== null && phase === 'idle' && state.problem?.op === 'delete' ? state.problem : null;
   const refusal =
     problem === null ? null : (
       <div role="alert" className="text-sm" data-testid="memory-delete-refused">
@@ -372,7 +380,7 @@ export function MemoryPanel({ actions, inboxPrn, initial, error, archived, retur
           }}
           onDelete={() => {
             deletedRef.current = false;
-            setRemoving({ open: true, path: state.path, sent: false });
+            setRemoving({ open: true, path: state.path, sent: null });
           }}
         />
       )}
