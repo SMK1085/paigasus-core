@@ -4,7 +4,7 @@
 // then gives the team every tool again. The IAM keeps the grant in the world's own state, so the
 // reload reads what the save wrote.
 import { signIn, waitForHydration } from './support/login';
-import { ORG_ID, TEAM_ID, TEAM_PRN } from './support/world';
+import { ORG_ID, TEAM_ID, TEAM_NAME, TEAM_PRN } from './support/world';
 import { expect, test } from './support/harness';
 
 // The texts of the panel are written here. A spec must not import app-shell, because Playwright
@@ -57,6 +57,7 @@ test('R22: restrict the tools of a team, then inherit all (SMA-917)', async ({ p
 
   // Step 5: inherit all, then confirm.
   await page.getByRole('button', { name: 'Inherit all' }).click();
+  await expect(page.getByRole('alertdialog')).toContainText(TEAM_NAME);
   await page.getByRole('alertdialog').getByRole('button', { name: 'Remove grant' }).click();
   await expect(page.getByText(INHERITS_TEAM)).toBeVisible();
   await expect(page.getByTestId('tool-grant-result').getByText('The grant is removed. This item gets every tool that the level above allows.')).toBeVisible();

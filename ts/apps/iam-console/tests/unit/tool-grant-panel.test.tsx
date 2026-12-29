@@ -107,7 +107,7 @@ function stubs(save: ActionState = { ok: true }, inherit: ActionState = { ok: tr
 function panel(v: ToolGrantOk, actions: ToolGrantActions): ReactNode {
   return (
     <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-      <ToolGrantPanel key="team-1" view={v} noun="team" actions={actions} />
+      <ToolGrantPanel key="team-1" view={v} noun="team" subjectName="Platform" actions={actions} />
     </ZoneProvider>
   );
 }

@@ -7,8 +7,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
 import type { PaigasusError, Presentation } from '@paigasus/sdk/errors/types';
-import Forbidden, { metadata as forbiddenMetadata } from '../../app/(console)/forbidden';
-import ConsoleNotFound, { metadata as notFoundMetadata } from '../../app/(console)/not-found';
+import Forbidden from '../../app/(console)/forbidden';
+import ConsoleNotFound from '../../app/(console)/not-found';
 import RootNotFound, { metadata as rootNotFoundMetadata } from '../../app/not-found';
 import { FORBIDDEN_VIEW_CORRELATION } from '@paigasus/console-core';
 import { DEAD_LETTER_GONE, PRESENTATION_COPY } from '../../app/_components/error-copy';
@@ -178,9 +178,9 @@ describe('the shared error views (SMA-1111)', () => {
     expect(html).toContain('href="/iam/"');
   });
 
-  it('sets the titles of the 403 and the 404 views', () => {
-    expect(forbiddenMetadata).toEqual({ title: 'Access denied' });
-    expect(notFoundMetadata).toEqual({ title: 'Page not found' });
+  // The `metadata` of the two in-shell views has no effect on the tab (spec section 12.1), so no
+  // test asserts it.
+  it('sets the title of the root 404 view', () => {
     expect(rootNotFoundMetadata).toEqual({ title: { absolute: 'Page not found · Paigasus IAM' } });
   });
 });

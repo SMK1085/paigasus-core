@@ -464,6 +464,15 @@ describe('ToolGrantPanel', () => {
     expect(screen.getByRole('alertdialog')).toHaveAccessibleDescription(/allows\.\s*Tools of key pk_12$/);
   });
 
+  it('names_the_object_in_the_dialog_only_when_the_page_shows_no_panel_heading', async () => {
+    const user = userEvent.setup();
+    render(inZone(<ToolGrantPanel view={restrictedView()} noun="team" subjectName="Platform" actions={stubs().actions} renderError={(error: string) => <p role="alert">{error}</p>} />));
+    expect(screen.queryByRole('heading')).toBeNull();
+    expect(screen.queryByText('Platform')).toBeNull();
+    await user.click(screen.getByRole('button', { name: TOOLS_COPY.inheritAll }));
+    expect(screen.getByRole('alertdialog')).toHaveAccessibleDescription(/allows\.\s*Platform$/);
+  });
+
   it('shows_a_rejected_inherit_in_the_dialog', async () => {
     const user = userEvent.setup();
     const s = stubs();

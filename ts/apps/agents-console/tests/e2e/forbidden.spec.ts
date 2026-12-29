@@ -31,7 +31,7 @@ async function expectForbidden(page: Page, harness: Harness, path: string, metho
   expect(response?.status()).toBe(403);
   await expect(page.getByTestId('forbidden-view')).toBeVisible();
   // No title assertion (SMA-1111): the browser shows the title of the layout here, not the `metadata`
-  // of forbidden.tsx or of (console)/not-found.tsx. Measured on this spec; the unit test pins the export.
+  // of forbidden.tsx or of (console)/not-found.tsx. See spec section 12.1.
   await expect(page.locator('h1')).toHaveCount(1);
   // The boundary renders INSIDE (console)/layout.tsx, so the shell stays.
   await expect(page.getByRole('navigation', { name: 'Primary' })).toBeVisible();

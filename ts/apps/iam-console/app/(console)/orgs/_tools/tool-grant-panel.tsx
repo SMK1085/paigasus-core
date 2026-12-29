@@ -11,6 +11,14 @@ import type { ToolGrantOk } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { FormError } from '../../../_components/form-error';
 
-export function ToolGrantPanel({ view, noun, actions }: { readonly view: ToolGrantOk; readonly noun: ToolGrantNoun; readonly actions: ToolGrantPanelActions<PaigasusError> }): ReactElement {
-  return <SharedToolGrantPanel view={view} noun={noun} actions={actions} renderError={(error) => <FormError error={error} />} />;
+type Props = {
+  readonly view: ToolGrantOk;
+  readonly noun: ToolGrantNoun;
+  /** The name of the team or the project. The confirm dialog shows it. */
+  readonly subjectName: string;
+  readonly actions: ToolGrantPanelActions<PaigasusError>;
+};
+
+export function ToolGrantPanel({ view, noun, subjectName, actions }: Props): ReactElement {
+  return <SharedToolGrantPanel view={view} noun={noun} subjectName={subjectName} actions={actions} renderError={(error) => <FormError error={error} />} />;
 }

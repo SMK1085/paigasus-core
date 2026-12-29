@@ -136,7 +136,8 @@ export default async function DeadLettersPage({ searchParams }: Props): Promise<
       frameKey,
       <>
         {filterForm(filter)}
-        <SectionError error={data.error} />
+        {/* No card is around this view: the heading is one level below the h1 of the page. */}
+        <SectionError headingLevel={2} error={data.error} />
       </>,
     );
   }

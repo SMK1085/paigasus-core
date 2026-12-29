@@ -30,6 +30,7 @@ export default async function TeamToolsPage({ params }: Props): Promise<ReactEle
     <ToolsPage
       view={view}
       noun="team"
+      name={node.name}
       breadcrumbs={[{ label: 'Organizations', href: '/iam/orgs' }, { label: 'Organization', href: `/iam/orgs/${node.orgId}` }, { label: node.name, href: base }, { label: 'Tools' }]}
       header={<NodeHeader name={node.name} slug={node.slug} lifecycle={node.lifecycle} />}
       tabs={<NodeTabs level="team" base={base} access={access} current="tools" />}

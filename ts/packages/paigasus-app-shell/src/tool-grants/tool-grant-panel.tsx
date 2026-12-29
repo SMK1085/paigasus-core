@@ -57,6 +57,8 @@ export type ToolGrantPanelProps<E> = {
   readonly noun: ToolGrantNoun;
   /** An h3 above the panel, for example 'Tools of key pk_12'. */
   readonly heading?: string;
+  /** The name of the subject for the confirm dialog, when the page shows no panel heading. */
+  readonly subjectName?: string;
   readonly actions: ToolGrantPanelActions<E>;
   readonly renderError: (error: E) => ReactNode;
 };
@@ -74,7 +76,8 @@ function subjectFields(view: ToolGrantPanelView): { subjectKind: string; subject
   };
 }
 
-export function ToolGrantPanel<E>({ view, noun, heading, actions, renderError }: ToolGrantPanelProps<E>): ReactElement {
+export function ToolGrantPanel<E>({ view, noun, heading, subjectName, actions, renderError }: ToolGrantPanelProps<E>): ReactElement {
+  const objectName = heading ?? subjectName;
   async function run(_previous: PanelState<E>, command: PanelCommand): Promise<PanelState<E>> {
     try {
       const result = await (command.control === 'save' ? actions.save(null, command.form) : actions.inherit(null, command.form));
@@ -152,8 +155,12 @@ export function ToolGrantPanel<E>({ view, noun, heading, actions, renderError }:
         description={
           <>
             {TOOLS_COPY.inheritConfirm(noun)}
-            {/* The overlay dims the heading, so the question names the object again. */}
-            {heading === undefined ? null : <span className="mt-2 block font-medium wrap-anywhere">{heading}</span>}
+            {/* The question names the object. The overlay hides the page from a screen reader. */}
+            {objectName === undefined ? null : (
+              <span dir="auto" className="mt-2 block font-medium wrap-anywhere">
+                {objectName}
+              </span>
+            )}
           </>
         }
         confirmLabel={TOOLS_COPY.inheritConfirmLabel}

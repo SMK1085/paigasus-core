@@ -16,12 +16,14 @@ import { ToolGrantPanel } from './tool-grant-panel';
 export type ToolsPageProps = {
   readonly view: ToolGrantView;
   readonly noun: 'team' | 'project';
+  /** The name of the team or the project. */
+  readonly name: string;
   readonly breadcrumbs: readonly { readonly label: string; readonly href?: string }[];
   readonly header: ReactElement;
   readonly tabs: ReactElement;
 };
 
-function renderBody({ view, noun }: { readonly view: ToolGrantView; readonly noun: 'team' | 'project' }): ReactElement {
+function renderBody({ view, noun, name }: Pick<ToolsPageProps, 'view' | 'noun' | 'name'>): ReactElement {
   switch (view.kind) {
     case 'denied':
       return <p>{TOOLS_COPY.denied}</p>;
@@ -32,15 +34,21 @@ function renderBody({ view, noun }: { readonly view: ToolGrantView; readonly nou
       return <SectionError headingLevel={2} error={view.error} />;
     case 'ok':
       return (
-        <ToolGrantPanel key={view.subject.kind === 'node' ? view.subject.prn : view.subject.id} view={view} noun={noun} actions={{ save: saveToolGrantAction, inherit: inheritToolGrantAction }} />
+        <ToolGrantPanel
+          key={view.subject.kind === 'node' ? view.subject.prn : view.subject.id}
+          view={view}
+          noun={noun}
+          subjectName={name}
+          actions={{ save: saveToolGrantAction, inherit: inheritToolGrantAction }}
+        />
       );
   }
 }
 
-export function ToolsPage({ view, noun, breadcrumbs, header, tabs }: ToolsPageProps): ReactElement {
+export function ToolsPage({ view, noun, name, breadcrumbs, header, tabs }: ToolsPageProps): ReactElement {
   return (
     <ConsolePage crumbs={breadcrumbs} header={header} tabs={tabs}>
-      {renderBody({ view, noun })}
+      {renderBody({ view, noun, name })}
     </ConsolePage>
   );
 }
