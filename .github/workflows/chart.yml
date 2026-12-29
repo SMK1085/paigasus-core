@@ -62,6 +62,11 @@ concurrency:
   group: chart-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # The moon and proto plugin packages moved to ghcr.io/titon. See ci.yml.
+  MOON_BUILTIN_REGISTRY_NAMESPACE: titon
+  PROTO_BUILTIN_REGISTRY_NAMESPACE: titon
+
 jobs:
   kind:
     name: kind install + upgrade (amd64)
