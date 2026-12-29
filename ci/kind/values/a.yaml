@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # The kind job's release values, phase A (SMA-513 PR 3, spec § 4.5): the three zones and
-# the agent host on, and TLS on the IAM gRPC port (SMA-972). The names below are the ones
-# ci/kind/run.sh makes: the five Secrets, the CA ConfigMap, the TLS Secret, the gateway stub Service
+# the agent host on, and TLS on the gRPC ports of IAM (SMA-972) and of the agent host (SMA-1064). The names below are the ones
+# ci/kind/run.sh makes: the seven Secrets, the CA ConfigMap, the TLS Secret, the gateway stub Service
 # (SMA-514), and the five images it loads with `kind load` (tag `dev` is not `latest`, so the kubelet
 # uses IfNotPresent and never pulls, decision B11).
 #
@@ -81,6 +81,12 @@ agentHost:
   database:
     existingSecret: paigasus-agent-host-db
   grpcPort: 9096
+  # SMA-1064. One Secret with the leaf, its key and the CA. A THIRD throwaway CA signs the leaf, so the
+  # agents console reaches the agent host only with this caBundle.
+  grpcTls:
+    existingSecret: paigasus-agent-host-grpc-tls
+    caBundle:
+      existingSecret: paigasus-agent-host-grpc-tls
   configToml: |
     log_level = "info"
     grpc_addr = "0.0.0.0:9096"

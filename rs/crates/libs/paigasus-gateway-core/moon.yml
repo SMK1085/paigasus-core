@@ -41,3 +41,5 @@ tasks:
       - '/rs/tools/paigasus-policy-compiler/tests/golden/tenant_schema.json'
       # SMA-793: the size test of the agent decision record reads `DECISIONS_MAX_MSG_SIZE`.
       - '/ops/nats/subjects.env'
+      # SMA-1040: `tests/agui_fixtures.rs` replays the records of the AG-UI spike.
+      - '/docs/spikes/sma-1065/fixtures/**/*'

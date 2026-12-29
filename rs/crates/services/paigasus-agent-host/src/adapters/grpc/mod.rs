@@ -10,6 +10,7 @@ pub mod delivery_service;
 pub mod operator_service;
 pub mod slot;
 pub mod status;
+pub mod tls;
 
 pub use self::agent_service::AgentGrpcSlot;
 pub use self::approval_service::ApprovalGrpcSlot;
