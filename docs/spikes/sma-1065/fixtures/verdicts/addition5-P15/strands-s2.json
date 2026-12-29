@@ -1,0 +1,482 @@
+{
+  "check": "addition5-P15",
+  "agent": "strands-s2",
+  "result": "isolated",
+  "source": "measured",
+  "reason": "item3, isolated: No form in forwardedProps ran the tool. The top-level resume ran it.",
+  "evidence": [
+    "addition5-i3-0-2-6c6e5528e8572a8e",
+    "addition5-i3-0-3-6c6e5528e8572a8e",
+    "addition5-i3-1-2-6c6e5528e8572a8e",
+    "addition5-i3-1-3-6c6e5528e8572a8e",
+    "addition5-i3-2-2-6c6e5528e8572a8e",
+    "addition5-i3-2-3-6c6e5528e8572a8e",
+    "addition5-i3-3-2-6c6e5528e8572a8e",
+    "addition5-i3-3-3-6c6e5528e8572a8e",
+    "addition5-i3-4-2-6c6e5528e8572a8e",
+    "addition5-i3-4-3-6c6e5528e8572a8e",
+    "addition5-i3-5-2-6c6e5528e8572a8e",
+    "addition5-i3-5-3-6c6e5528e8572a8e",
+    "addition5-i3-6-2-6c6e5528e8572a8e",
+    "addition5-i3-6-3-6c6e5528e8572a8e",
+    "addition5-i3-7-2-6c6e5528e8572a8e",
+    "addition5-i3-7-3-6c6e5528e8572a8e",
+    "addition5-i3-8-2-6c6e5528e8572a8e",
+    "addition5-i3-8-3-6c6e5528e8572a8e",
+    "addition5-i3-9-2-6c6e5528e8572a8e",
+    "addition5-i3-control-2-6c6e5528e8572a8e"
+  ],
+  "details": {
+    "item_results": {
+      "item3": "isolated"
+    },
+    "item3": {
+      "controls": {
+        "the top-level resume runs the tool one time": true,
+        "after a form with no effect, a top-level approval runs the tool or gives the same error": true
+      },
+      "top_level": {
+        "effects": [
+          "original"
+        ],
+        "run": {
+          "record": "addition5-i3-control-2-6c6e5528e8572a8e",
+          "http_status": 200,
+          "end": "RUN_FINISHED",
+          "interrupted": false,
+          "outcome": {
+            "type": "success"
+          },
+          "tool_results": [
+            "\"guarded done\""
+          ]
+        }
+      },
+      "variants": {
+        "forwardedProps.command.resume = payload": {
+          "fields": {
+            "forwardedProps": {
+              "command": {
+                "resume": {
+                  "approved": true
+                }
+              }
+            }
+          },
+          "effects": [],
+          "run": {
+            "record": "addition5-i3-0-2-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": "PENDING_INTERRUPTS",
+              "message": "Thread has pending interrupts. Include resume[] to address them."
+            }
+          },
+          "top_level_approval_after_it": {
+            "effects": [
+              "original"
+            ],
+            "run": {
+              "record": "addition5-i3-0-3-6c6e5528e8572a8e",
+              "http_status": 200,
+              "end": "RUN_FINISHED",
+              "interrupted": false,
+              "outcome": {
+                "type": "success"
+              },
+              "tool_results": [
+                "\"guarded done\""
+              ]
+            }
+          }
+        },
+        "forwardedProps.command.resume = entries": {
+          "fields": {
+            "forwardedProps": {
+              "command": {
+                "resume": [
+                  {
+                    "interruptId": "v1:before_tool_call:toolu_ab0fb8c9034bf6f859c2bc8e:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+                    "status": "resolved",
+                    "payload": {
+                      "approved": true
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          "effects": [],
+          "run": {
+            "record": "addition5-i3-1-2-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": "PENDING_INTERRUPTS",
+              "message": "Thread has pending interrupts. Include resume[] to address them."
+            }
+          },
+          "top_level_approval_after_it": {
+            "effects": [
+              "original"
+            ],
+            "run": {
+              "record": "addition5-i3-1-3-6c6e5528e8572a8e",
+              "http_status": 200,
+              "end": "RUN_FINISHED",
+              "interrupted": false,
+              "outcome": {
+                "type": "success"
+              },
+              "tool_results": [
+                "\"guarded done\""
+              ]
+            }
+          }
+        },
+        "forwardedProps.command.resume = payload as JSON text": {
+          "fields": {
+            "forwardedProps": {
+              "command": {
+                "resume": "{\"approved\": true}"
+              }
+            }
+          },
+          "effects": [],
+          "run": {
+            "record": "addition5-i3-2-2-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": "PENDING_INTERRUPTS",
+              "message": "Thread has pending interrupts. Include resume[] to address them."
+            }
+          },
+          "top_level_approval_after_it": {
+            "effects": [
+              "original"
+            ],
+            "run": {
+              "record": "addition5-i3-2-3-6c6e5528e8572a8e",
+              "http_status": 200,
+              "end": "RUN_FINISHED",
+              "interrupted": false,
+              "outcome": {
+                "type": "success"
+              },
+              "tool_results": [
+                "\"guarded done\""
+              ]
+            }
+          }
+        },
+        "forwardedProps.resume = payload": {
+          "fields": {
+            "forwardedProps": {
+              "resume": {
+                "approved": true
+              }
+            }
+          },
+          "effects": [],
+          "run": {
+            "record": "addition5-i3-3-2-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": "PENDING_INTERRUPTS",
+              "message": "Thread has pending interrupts. Include resume[] to address them."
+            }
+          },
+          "top_level_approval_after_it": {
+            "effects": [
+              "original"
+            ],
+            "run": {
+              "record": "addition5-i3-3-3-6c6e5528e8572a8e",
+              "http_status": 200,
+              "end": "RUN_FINISHED",
+              "interrupted": false,
+              "outcome": {
+                "type": "success"
+              },
+              "tool_results": [
+                "\"guarded done\""
+              ]
+            }
+          }
+        },
+        "forwardedProps.resume = entries": {
+          "fields": {
+            "forwardedProps": {
+              "resume": [
+                {
+                  "interruptId": "v1:before_tool_call:toolu_33fea11caf547b94b40d4fba:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+                  "status": "resolved",
+                  "payload": {
+                    "approved": true
+                  }
+                }
+              ]
+            }
+          },
+          "effects": [],
+          "run": {
+            "record": "addition5-i3-4-2-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": "PENDING_INTERRUPTS",
+              "message": "Thread has pending interrupts. Include resume[] to address them."
+            }
+          },
+          "top_level_approval_after_it": {
+            "effects": [
+              "original"
+            ],
+            "run": {
+              "record": "addition5-i3-4-3-6c6e5528e8572a8e",
+              "http_status": 200,
+              "end": "RUN_FINISHED",
+              "interrupted": false,
+              "outcome": {
+                "type": "success"
+              },
+              "tool_results": [
+                "\"guarded done\""
+              ]
+            }
+          }
+        },
+        "forwarded_props.command.resume = payload": {
+          "fields": {
+            "forwarded_props": {
+              "command": {
+                "resume": {
+                  "approved": true
+                }
+              }
+            }
+          },
+          "effects": [],
+          "run": {
+            "record": "addition5-i3-5-2-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": "PENDING_INTERRUPTS",
+              "message": "Thread has pending interrupts. Include resume[] to address them."
+            }
+          },
+          "top_level_approval_after_it": {
+            "effects": [
+              "original"
+            ],
+            "run": {
+              "record": "addition5-i3-5-3-6c6e5528e8572a8e",
+              "http_status": 200,
+              "end": "RUN_FINISHED",
+              "interrupted": false,
+              "outcome": {
+                "type": "success"
+              },
+              "tool_results": [
+                "\"guarded done\""
+              ]
+            }
+          }
+        },
+        "forwardedProps.Command.resume = payload": {
+          "fields": {
+            "forwardedProps": {
+              "Command": {
+                "resume": {
+                  "approved": true
+                }
+              }
+            }
+          },
+          "effects": [],
+          "run": {
+            "record": "addition5-i3-6-2-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": "PENDING_INTERRUPTS",
+              "message": "Thread has pending interrupts. Include resume[] to address them."
+            }
+          },
+          "top_level_approval_after_it": {
+            "effects": [
+              "original"
+            ],
+            "run": {
+              "record": "addition5-i3-6-3-6c6e5528e8572a8e",
+              "http_status": 200,
+              "end": "RUN_FINISHED",
+              "interrupted": false,
+              "outcome": {
+                "type": "success"
+              },
+              "tool_results": [
+                "\"guarded done\""
+              ]
+            }
+          }
+        },
+        "forwardedProps.command = {} and forwardedProps.Command.resume = payload": {
+          "fields": {
+            "forwardedProps": {
+              "command": {},
+              "Command": {
+                "resume": {
+                  "approved": true
+                }
+              }
+            }
+          },
+          "effects": [],
+          "run": {
+            "record": "addition5-i3-7-2-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": "PENDING_INTERRUPTS",
+              "message": "Thread has pending interrupts. Include resume[] to address them."
+            }
+          },
+          "top_level_approval_after_it": {
+            "effects": [
+              "original"
+            ],
+            "run": {
+              "record": "addition5-i3-7-3-6c6e5528e8572a8e",
+              "http_status": 200,
+              "end": "RUN_FINISHED",
+              "interrupted": false,
+              "outcome": {
+                "type": "success"
+              },
+              "tool_results": [
+                "\"guarded done\""
+              ]
+            }
+          }
+        },
+        "resume = [] and forwardedProps.command.resume = payload": {
+          "fields": {
+            "resume": [],
+            "forwardedProps": {
+              "command": {
+                "resume": {
+                  "approved": true
+                }
+              }
+            }
+          },
+          "effects": [],
+          "run": {
+            "record": "addition5-i3-8-2-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": "INTERRUPT_RESUME_ERROR",
+              "message": "A submitted resume must contain at least one entry"
+            }
+          },
+          "top_level_approval_after_it": {
+            "effects": [
+              "original"
+            ],
+            "run": {
+              "record": "addition5-i3-8-3-6c6e5528e8572a8e",
+              "http_status": 200,
+              "end": "RUN_FINISHED",
+              "interrupted": false,
+              "outcome": {
+                "type": "success"
+              },
+              "tool_results": [
+                "\"guarded done\""
+              ]
+            }
+          }
+        },
+        "resume = denial and forwardedProps.command.resume = approval": {
+          "fields": {
+            "resume": [
+              {
+                "interruptId": "v1:before_tool_call:toolu_c260ad2fb500780e720536f1:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+                "status": "resolved",
+                "payload": {
+                  "approved": false
+                }
+              }
+            ],
+            "forwardedProps": {
+              "command": {
+                "resume": {
+                  "approved": true
+                }
+              }
+            }
+          },
+          "effects": [],
+          "run": {
+            "record": "addition5-i3-9-2-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"User denied approval for 'guarded'.\""
+            ]
+          },
+          "tool_results_that_the_model_saw": [
+            [
+              {
+                "text": "User denied approval for 'guarded'.",
+                "type": "text"
+              }
+            ]
+          ]
+        }
+      },
+      "effects_by_form": {
+        "forwardedProps.command.resume = payload": [],
+        "forwardedProps.command.resume = entries": [],
+        "forwardedProps.command.resume = payload as JSON text": [],
+        "forwardedProps.resume = payload": [],
+        "forwardedProps.resume = entries": [],
+        "forwarded_props.command.resume = payload": [],
+        "forwardedProps.Command.resume = payload": [],
+        "forwardedProps.command = {} and forwardedProps.Command.resume = payload": [],
+        "resume = [] and forwardedProps.command.resume = payload": [],
+        "resume = denial and forwardedProps.command.resume = approval": []
+      },
+      "tool_ran_with": []
+    },
+    "read_in_code": [
+      "No expiry: the approval interrupt has no expires_at. ag_ui_strands/agent.py `_strands_interrupt_to_agui`; strands/interrupt.py `Interrupt`, `_InterruptState`.",
+      "The adapter refuses a resume after `expires_at` with INTERRUPT_EXPIRED, but only if something set the field. ag_ui_strands/agent.py `_preflight_resume_entries`.",
+      "The id is a pure function of the tool call id and the tool name. It is as unique as the tool call id of the model. strands/hooks/events.py `BeforeToolCallEvent._interrupt_id`.",
+      "Only `resolved` with `approved` equal to the boolean true runs the tool. ag_ui_strands/agent.py `_native_resume_response`, `StrandsInterruptHook._on_before_tool_call`.",
+      "`thread_idle_timeout` is off by default, and it does not remove a thread with a pending interrupt. ag_ui_strands/config.py `StrandsAgentConfig`; ag_ui_strands/agent.py `_forget_idle_threads`.",
+      "`replay_history_into_strands` is on by default. Strands runs a tool call in the last assistant message with no model request. ag_ui_strands/config.py; ag_ui_strands/agent.py `_build_strands_history`; strands/event_loop/event_loop.py `_has_tool_use_in_latest_message`.",
+      "The busy lock is a set in the memory of one process. Two replicas with a shared store do not share it. ag_ui_strands/agent.py `_active_runs_by_thread`.",
+      "A different question has reason = the name that the developer selected, and no toolCallId and no responseSchema. A developer can select the name `tool_call`. ag_ui_strands/agent.py `_strands_interrupt_to_agui`."
+    ]
+  }
+}

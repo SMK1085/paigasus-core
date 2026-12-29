@@ -20,8 +20,9 @@ const HEADER_LEN: usize = 1 + KEY_ID_LEN + ENC_LEN;
 /// The AES-256-GCM tag.
 const TAG_LEN: usize = 16;
 
-/// The shortest valid blob: a header and the tag of an empty secret.
-const MIN_BLOB_LEN: usize = HEADER_LEN + TAG_LEN;
+/// The size of a blob of an empty secret, which is the shortest valid blob. A blob is this size
+/// plus the number of bytes of its secret.
+pub const BLOB_OVERHEAD: usize = HEADER_LEN + TAG_LEN;
 
 /// A seal failed. It holds no data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -94,7 +95,7 @@ fn assemble(id: KeyId, enc: &[u8; ENC_LEN], ct: &[u8]) -> Vec<u8> {
 }
 
 fn parse(blob: &[u8]) -> Option<(KeyId, &[u8; ENC_LEN], &[u8])> {
-    if blob.len() < MIN_BLOB_LEN || blob[0] != BLOB_VERSION {
+    if blob.len() < BLOB_OVERHEAD || blob[0] != BLOB_VERSION {
         return None;
     }
     let id: [u8; KEY_ID_LEN] = blob[1..1 + KEY_ID_LEN].try_into().ok()?;
@@ -164,7 +165,7 @@ mod tests {
     }
 
     #[test]
-    fn the_min_blob_len_is_57() {
-        assert_eq!(MIN_BLOB_LEN, 57);
+    fn the_blob_overhead_is_57() {
+        assert_eq!(BLOB_OVERHEAD, 57);
     }
 }

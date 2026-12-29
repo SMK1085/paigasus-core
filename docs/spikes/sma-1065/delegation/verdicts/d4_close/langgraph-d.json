@@ -1,0 +1,48 @@
+{
+  "check": "d4_close",
+  "agent": "langgraph-d",
+  "result": "measured",
+  "source": "measured",
+  "reason": "after the client closed at 5 s: A kept the MCP call open = True, A sent the result to the model in that run = False, a later run on the thread shows the result to the model = False",
+  "evidence": [],
+  "details": {
+    "closed": {
+      "later_run_last_event": [
+        "RUN_FINISHED"
+      ],
+      "later_run_error": [],
+      "later_run_model_saw_result_of_b": false,
+      "later_run_model_saw_call_of_b": true,
+      "run": "f9e83697eecb48ea",
+      "closed_by_client": true,
+      "client_seconds": 5.0,
+      "stub_calls": [
+        {
+          "outcome": "answered",
+          "held_s": 20.109
+        }
+      ],
+      "model_requests": 1,
+      "model_saw_result": false
+    },
+    "control": {
+      "later_run_last_event": [
+        "RUN_FINISHED"
+      ],
+      "later_run_error": [],
+      "later_run_model_saw_result_of_b": true,
+      "later_run_model_saw_call_of_b": true,
+      "run": "ef4f882e7f90d53d",
+      "closed_by_client": false,
+      "client_seconds": 20.52,
+      "stub_calls": [
+        {
+          "outcome": "answered",
+          "held_s": 20.121
+        }
+      ],
+      "model_requests": 2,
+      "model_saw_result": true
+    }
+  }
+}

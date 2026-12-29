@@ -496,6 +496,12 @@ impl ModelService for Svc {
     async fn get_route_credential(&self, _: Request<pb::GetRouteCredentialRequest>) -> Result<Response<pb::GetRouteCredentialResponse>, Status> {
         not_served()
     }
+    async fn list_reseal_candidates(&self, _: Request<pb::ListResealCandidatesRequest>) -> Result<Response<pb::ListResealCandidatesResponse>, Status> {
+        not_served()
+    }
+    async fn reseal_model_credential(&self, _: Request<pb::ResealModelCredentialRequest>) -> Result<Response<pb::ResealModelCredentialResponse>, Status> {
+        not_served()
+    }
 }
 
 #[tonic::async_trait]

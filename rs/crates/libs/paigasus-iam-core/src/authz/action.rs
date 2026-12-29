@@ -65,6 +65,18 @@ pub enum Action {
     /// Read the agent definitions and the agent inboxes of an organization (SMA-852). Held by
     /// `agent_admin` and `org_admin`.
     ReadAgents,
+    /// Register, change, disable and archive the external agents of an organization, and set their
+    /// credential (SMA-1039). It also permits a read of the external agents and of their change
+    /// record. A non-restore write. It selects where a call goes, as `ManageMcpServers` does. Held
+    /// by `agent_admin` and by the narrow role `external_agent_registrar`.
+    ManageExternalAgents,
+    /// Read the routes of the external agents, which the gateway uses to call an agent (SMA-1039).
+    /// The answer holds no instructions, so `ReadAgents` is not the correct right for the gateway.
+    /// Held by `agent_gateway`, a Root role.
+    ReadAgentRoutes,
+    /// Claim the due probes of the external agents and report the results (SMA-1039). A claim and a
+    /// report change rows, so this is a non-restore write. Held by `agent_gateway`, a Root role.
+    ReportAgentObservations,
     /// Call an MCP tool through the gateway (the MCP gateway). A non-restore write. Held by the
     /// dedicated `mcp_user` role; `gateway_user` and `org_admin` never hold it.
     InvokeMcpTool,
@@ -80,6 +92,8 @@ pub enum Action {
     ManageModelGrants,
     /// Read the model routes that the gateway uses to call a vendor (BYOK). Held by `tool_policy_reader`, the gateway service role, at Root.
     ReadModelRoutes,
+    /// Seal the stored model credentials to a new gateway key (SMA-994). A non-restore write. A holder can replace a vendor key, so only `model_credential_resealer`, a Root role, and `platform_admin` have it.
+    ResealModelCredentials,
     /// Mint a user principal (SMA-584). Authorized at `Root` only: a user principal has no
     /// owner tenancy node (users attach to orgs/teams later, via memberships), so there is no
     /// narrower resource to scope against. Checked in `adapters::http::users` and
@@ -187,6 +201,9 @@ impl Action {
         Action::WriteInboxEvent,
         Action::ManageAgents,
         Action::ReadAgents,
+        Action::ManageExternalAgents,
+        Action::ReadAgentRoutes,
+        Action::ReportAgentObservations,
         Action::InvokeMcpTool,
         Action::ManageMcpServers,
         Action::ReadMcpServers,
@@ -194,6 +211,7 @@ impl Action {
         Action::ReadModels,
         Action::ManageModelGrants,
         Action::ReadModelRoutes,
+        Action::ResealModelCredentials,
         Action::CreateUser,
         Action::GetUser,
         Action::LinkExternalIdentity,
@@ -222,7 +240,9 @@ impl Action {
     /// §6.9). These actions change what an agent may do or whether a tool call defers, so an
     /// agent could otherwise widen its own power or stop its own tool call from waiting for an
     /// approval. `ManageMcpServers` is here for a related reason: an MCP server registration
-    /// chooses which server a tool call reaches. Role grants are not here: a grant changes who may
+    /// chooses which server a tool call reaches. `ManageExternalAgents` is here for the same reason: a
+    /// registration chooses where a call goes. `ReadAgentRoutes` and `ReportAgentObservations` are
+    /// here because only the gateway needs them, and an agent has no use for them. Role grants are not here: a grant changes who may
     /// act, not whether a tool call defers. `Authorize::check` in `paigasus-iam` refuses these
     /// actions for a marked request.
     pub const REFUSED_FOR_AGENT_EGRESS: &[Action] = &[
@@ -238,6 +258,10 @@ impl Action {
         Action::ManageToolGrants,
         Action::ManageModels,
         Action::ManageModelGrants,
+        Action::ResealModelCredentials,
+        Action::ManageExternalAgents,
+        Action::ReadAgentRoutes,
+        Action::ReportAgentObservations,
     ];
 
     /// The exact Cedar action id, verbatim from `SCHEMA_SRC` — this string doubles as
@@ -288,6 +312,9 @@ impl Action {
             Action::WriteInboxEvent => "WriteInboxEvent",
             Action::ManageAgents => "ManageAgents",
             Action::ReadAgents => "ReadAgents",
+            Action::ManageExternalAgents => "ManageExternalAgents",
+            Action::ReadAgentRoutes => "ReadAgentRoutes",
+            Action::ReportAgentObservations => "ReportAgentObservations",
             Action::InvokeMcpTool => "InvokeMcpTool",
             Action::ManageMcpServers => "ManageMcpServers",
             Action::ReadMcpServers => "ReadMcpServers",
@@ -295,6 +322,7 @@ impl Action {
             Action::ReadModels => "ReadModels",
             Action::ManageModelGrants => "ManageModelGrants",
             Action::ReadModelRoutes => "ReadModelRoutes",
+            Action::ResealModelCredentials => "ResealModelCredentials",
             Action::CreateUser => "CreateUser",
             Action::GetUser => "GetUser",
             Action::LinkExternalIdentity => "LinkExternalIdentity",
@@ -366,6 +394,7 @@ impl Action {
             | Action::ReadToolPolicyFloor
             | Action::ReadCompiledToolPolicies
             | Action::ReadAgents
+            | Action::ReadAgentRoutes
             | Action::ReadMcpServers
             | Action::ReadModels
             | Action::ReadModelRoutes
@@ -402,6 +431,8 @@ impl Action {
             | Action::InvokeModel
             | Action::WriteInboxEvent
             | Action::ManageAgents
+            | Action::ManageExternalAgents
+            | Action::ReportAgentObservations
             | Action::InvokeMcpTool
             | Action::ManageMcpServers
             | Action::CreateUser
@@ -416,6 +447,7 @@ impl Action {
             | Action::ManageCredentials
             | Action::ManageModels
             | Action::ManageModelGrants
+            | Action::ResealModelCredentials
             | Action::ManageToolGrants => true,
         }
     }
@@ -435,6 +467,10 @@ impl Action {
             | Action::ManageMcpServers
             | Action::ManageModels
             | Action::ManageModelGrants
+            | Action::ResealModelCredentials
+            | Action::ManageExternalAgents
+            | Action::ReadAgentRoutes
+            | Action::ReportAgentObservations
             | Action::ManageToolGrants => true,
             Action::GetOrganization
             | Action::ListOrganizations
@@ -543,6 +579,10 @@ mod tests {
                 Action::ManageToolGrants,
                 Action::ManageModels,
                 Action::ManageModelGrants,
+                Action::ResealModelCredentials,
+                Action::ManageExternalAgents,
+                Action::ReadAgentRoutes,
+                Action::ReportAgentObservations,
             ]
         );
         for a in Action::ALL {
@@ -628,6 +668,9 @@ mod tests {
                 | Action::ManageToolPolicyRecompile
                 | Action::ManageAgents
                 | Action::ReadAgents
+                | Action::ManageExternalAgents
+                | Action::ReadAgentRoutes
+                | Action::ReportAgentObservations
                 | Action::InvokeMcpTool
                 | Action::ManageMcpServers
                 | Action::ReadMcpServers
@@ -635,6 +678,7 @@ mod tests {
                 | Action::ReadModels
                 | Action::ManageModelGrants
                 | Action::ReadModelRoutes
+                | Action::ResealModelCredentials
                 | Action::ExportToolDecisions
                 | Action::ScreenToolCalls
                 | Action::CheckAgentPrincipals
@@ -649,8 +693,8 @@ mod tests {
         }
         assert_eq!(
             Action::ALL.len(),
-            72,
-            "2 SMA-793 agent permissions + 27 pre-existing + 7 M4 + 1 audit + 1 invoke-model + 3 outbox dead-letter + 1 SMA-481 RetireSystemPolicy + 1 SMA-584 CreateUser + 4 SMA-712 user identity + 6 SMA-774 tool policies + 2 SMA-775 tool policy settings + 1 SMA-781 tool policy re-compile + 1 SMA-787 WriteInboxEvent + 2 SMA-852 agent registry + 1 SMA-802 ExportToolDecisions + 3 MCP gateway + 2 SMA-794 credentials + 1 SearchUsers + 2 SMA-917 tool grants + 4 BYOK models"
+            76,
+            "2 SMA-793 agent permissions + 27 pre-existing + 7 M4 + 1 audit + 1 invoke-model + 3 outbox dead-letter + 1 SMA-481 RetireSystemPolicy + 1 SMA-584 CreateUser + 4 SMA-712 user identity + 6 SMA-774 tool policies + 2 SMA-775 tool policy settings + 1 SMA-781 tool policy re-compile + 1 SMA-787 WriteInboxEvent + 2 SMA-852 agent registry + 1 SMA-802 ExportToolDecisions + 3 MCP gateway + 2 SMA-794 credentials + 1 SearchUsers + 2 SMA-917 tool grants + 4 BYOK models + 1 SMA-994 reseal + 3 SMA-1039 external agents"
         );
     }
     /// SMA-793: the two agent permission actions are reads (spec 5.14) and round-trip.
@@ -671,6 +715,23 @@ mod tests {
         assert_eq!(Action::parse("ReadAgents"), Some(Action::ReadAgents));
         assert!(Action::ManageAgents.is_write() && !Action::ManageAgents.is_restore());
         assert!(!Action::ReadAgents.is_write());
+    }
+    /// SMA-1039: the classes of the external agent actions (spec part 1, 6.3). A write is refused in an
+    /// archived org, and none of the three is permitted for a request of an agent.
+    #[test]
+    fn the_external_agent_actions_are_classified_and_round_trip() {
+        for (a, wire, write) in [
+            (Action::ManageExternalAgents, "ManageExternalAgents", true),
+            (Action::ReadAgentRoutes, "ReadAgentRoutes", false),
+            (Action::ReportAgentObservations, "ReportAgentObservations", true),
+        ] {
+            assert_eq!(a.as_wire(), wire);
+            assert_eq!(Action::parse(wire), Some(a));
+            assert!(Action::ALL.contains(&a), "{wire} must be in ALL");
+            assert_eq!(a.is_write(), write, "{wire}");
+            assert!(!a.is_restore(), "{wire} is not a restore");
+            assert!(a.refused_for_agent_egress(), "{wire}");
+        }
     }
     #[test]
     fn write_inbox_event_is_a_write_action() {
@@ -834,5 +895,17 @@ mod tests {
         assert_eq!(Action::ReadModels.as_wire(), "ReadModels");
         assert_eq!(Action::ManageModelGrants.as_wire(), "ManageModelGrants");
         assert_eq!(Action::ReadModelRoutes.as_wire(), "ReadModelRoutes");
+    }
+    /// SMA-994: a holder can replace a vendor key, so the reseal is a non-restore write that an
+    /// agent egress request must not perform.
+    #[test]
+    fn the_reseal_action_is_a_non_restore_write_refused_for_agent_egress() {
+        let a = Action::ResealModelCredentials;
+        assert!(a.is_write(), "the reseal replaces a stored blob");
+        assert!(!a.is_restore());
+        assert!(a.refused_for_agent_egress());
+        assert_eq!(a.as_wire(), "ResealModelCredentials");
+        assert_eq!(Action::parse(a.as_wire()), Some(a));
+        assert!(Action::ALL.contains(&a));
     }
 }

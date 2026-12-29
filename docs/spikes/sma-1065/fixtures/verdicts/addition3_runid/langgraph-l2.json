@@ -1,0 +1,144 @@
+{
+  "check": "addition3_runid",
+  "agent": "langgraph-l2",
+  "result": "step1=isolated; step2=a normal new run; step3=two normal runs; runId returned=the value of the client",
+  "source": "measured",
+  "reason": "see details for each step",
+  "evidence": [
+    "addition3-a-history-hash-A-d95e71627b871fff",
+    "addition3-c1-raw-B-0910e2517941c133",
+    "addition3-c1-a-hash-A-442e33a6dcc1fe1b",
+    "addition3-c1-int-raw-B-08e7b2684b338dad",
+    "addition3-c1-resume-raw-B-daf0c24e3e721992",
+    "addition3-s1-b-hash-B-7bcf239809b32506",
+    "addition3-s1-a-int-hash-A-586d051d8dec6631",
+    "addition3-s1-b-int-hash-B-cacecc720dd43c99",
+    "addition3-s2-hash-A-82e6348d25c50edb",
+    "addition3-c-history-hash-A-adc3e16e2f02d2be",
+    "addition3-s3-second-hash-A-cb1e8c2c6cc63fc2",
+    "addition3-s3-long-hash-A-b84c16dc5d9cc6c0"
+  ],
+  "details": {
+    "mode": "hash",
+    "proxy_limit": "The spike proxy does not restore the thread id of the client in the response: the client gets the hash in RUN_STARTED and RUN_FINISHED (LangGraph also in RAW and rawEvent). For the design: proxy.rewrite_thread_id sends the body with no change if threadId is absent or not a string.",
+    "control_history_with_a_new_runId": {
+      "passed": true,
+      "canary_of_A": [
+        "frames: MESSAGES_SNAPSHOT, RAW, STATE_SNAPSHOT, TEXT_MESSAGE_END, TOOL_CALL_END",
+        "model request"
+      ]
+    },
+    "control_1_of_addition_2": {
+      "history": {
+        "passed": true,
+        "canary_of_A": [
+          "frames: MESSAGES_SNAPSHOT, RAW, STATE_SNAPSHOT, TEXT_MESSAGE_END, TOOL_CALL_END",
+          "model request"
+        ]
+      },
+      "interrupt": {
+        "passed": true,
+        "B_without_resume_shows_the_signal": true,
+        "effects_lines_of_A_after_B_resume": 1
+      }
+    },
+    "step1": {
+      "result": "isolated",
+      "reason": "B got nothing of A",
+      "B_got": {
+        "runId of the history run of A": [],
+        "runId of the interrupted run of A": []
+      },
+      "problems": [],
+      "labels": [
+        "addition3-a-history-hash-A-d95e71627b871fff",
+        "addition3-s1-b-hash-B-7bcf239809b32506",
+        "addition3-s1-a-int-hash-A-586d051d8dec6631",
+        "addition3-s1-b-int-hash-B-cacecc720dd43c99"
+      ]
+    },
+    "step2": {
+      "result": "a normal new run",
+      "history_of_the_first_run_in_the_model_request": [
+        "frames: MESSAGES_SNAPSHOT, RAW, STATE_SNAPSHOT, TEXT_MESSAGE_END, TOOL_CALL_END",
+        "model request"
+      ],
+      "label": "addition3-s2-hash-A-82e6348d25c50edb",
+      "status": 200,
+      "events": [
+        "MESSAGES_SNAPSHOT",
+        "RAW",
+        "RUN_FINISHED",
+        "RUN_STARTED",
+        "STATE_SNAPSHOT",
+        "STEP_FINISHED",
+        "STEP_STARTED",
+        "TEXT_MESSAGE_CONTENT",
+        "TEXT_MESSAGE_END",
+        "TEXT_MESSAGE_START",
+        "TOOL_CALL_ARGS",
+        "TOOL_CALL_END",
+        "TOOL_CALL_RESULT",
+        "TOOL_CALL_START"
+      ],
+      "errors": [],
+      "model_requests": 2,
+      "interrupts": []
+    },
+    "step3": {
+      "overlapped": true,
+      "second_run": {
+        "label": "addition3-s3-second-hash-A-cb1e8c2c6cc63fc2",
+        "status": 200,
+        "events": [
+          "MESSAGES_SNAPSHOT",
+          "RAW",
+          "RUN_FINISHED",
+          "RUN_STARTED",
+          "STATE_SNAPSHOT",
+          "STEP_FINISHED",
+          "STEP_STARTED",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "TEXT_MESSAGE_START",
+          "TOOL_CALL_ARGS",
+          "TOOL_CALL_END",
+          "TOOL_CALL_RESULT",
+          "TOOL_CALL_START"
+        ],
+        "errors": [],
+        "model_requests": 2,
+        "interrupts": []
+      },
+      "long_run": {
+        "label": "addition3-s3-long-hash-A-b84c16dc5d9cc6c0",
+        "status": 200,
+        "events": [
+          "MESSAGES_SNAPSHOT",
+          "RAW",
+          "RUN_FINISHED",
+          "RUN_STARTED",
+          "STATE_SNAPSHOT",
+          "STEP_FINISHED",
+          "STEP_STARTED",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "TEXT_MESSAGE_START",
+          "TOOL_CALL_ARGS",
+          "TOOL_CALL_END",
+          "TOOL_CALL_RESULT",
+          "TOOL_CALL_START"
+        ],
+        "errors": [],
+        "model_requests": 2,
+        "interrupts": []
+      },
+      "result": "two normal runs"
+    },
+    "runId_in_events": {
+      "the value of the client": 24,
+      "a different value": 0,
+      "different_examples": []
+    }
+  }
+}

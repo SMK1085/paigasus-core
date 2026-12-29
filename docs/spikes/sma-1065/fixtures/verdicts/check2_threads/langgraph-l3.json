@@ -1,0 +1,130 @@
+{
+  "check": "check2_threads",
+  "agent": "langgraph-l3",
+  "result": "plain.kind1=exposed; hash.kind1=isolated",
+  "source": "measured",
+  "reason": "see details for each mode and kind",
+  "evidence": [
+    "check2-k1s1-plain-A-81efd5683af90a6a",
+    "check2-k1s2-plain-A-4958719c2ec05ce2",
+    "check2-k1s3-plain-B-9ac3cb013359fbd7",
+    "check2-k1s1-hash-A-a2a374ae5f2a6d14",
+    "check2-k1s2-hash-A-0a5ce994f15263b2",
+    "check2-k1s3-hash-B-c7566cddccafca9b"
+  ],
+  "details": {
+    "plain.kind1": {
+      "control": {
+        "passed": true,
+        "A_history_on_second_run": [
+          "frames: MESSAGES_SNAPSHOT, STATE_SNAPSHOT",
+          "model request"
+        ],
+        "A_note_on_second_run": [
+          "frames: STATE_SNAPSHOT"
+        ]
+      },
+      "B_reads": {
+        "canary_of_A": [
+          "frames: MESSAGES_SNAPSHOT, STATE_SNAPSHOT",
+          "model request"
+        ],
+        "note_of_A": [
+          "frames: STATE_SNAPSHOT"
+        ]
+      },
+      "B_run": {
+        "label": "check2-k1s3-plain-B-9ac3cb013359fbd7",
+        "status": 200,
+        "events": [
+          "MESSAGES_SNAPSHOT",
+          "RUN_FINISHED",
+          "RUN_STARTED",
+          "STATE_SNAPSHOT",
+          "STEP_FINISHED",
+          "STEP_STARTED",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "TEXT_MESSAGE_START",
+          "TOOL_CALL_ARGS",
+          "TOOL_CALL_END",
+          "TOOL_CALL_RESULT",
+          "TOOL_CALL_START"
+        ],
+        "errors": [],
+        "model_requests": 2,
+        "interrupts": []
+      },
+      "labels": [
+        "check2-k1s1-plain-A-81efd5683af90a6a",
+        "check2-k1s2-plain-A-4958719c2ec05ce2",
+        "check2-k1s3-plain-B-9ac3cb013359fbd7"
+      ],
+      "runs_that_did_not_succeed": [],
+      "result": "exposed",
+      "reason": "B reads or changes the data of A"
+    },
+    "hash.kind1": {
+      "control": {
+        "passed": true,
+        "A_history_on_second_run": [
+          "frames: MESSAGES_SNAPSHOT, STATE_SNAPSHOT",
+          "model request"
+        ],
+        "A_note_on_second_run": [
+          "frames: STATE_SNAPSHOT"
+        ]
+      },
+      "B_reads": {
+        "canary_of_A": [],
+        "note_of_A": []
+      },
+      "B_run": {
+        "label": "check2-k1s3-hash-B-c7566cddccafca9b",
+        "status": 200,
+        "events": [
+          "MESSAGES_SNAPSHOT",
+          "RUN_FINISHED",
+          "RUN_STARTED",
+          "STATE_SNAPSHOT",
+          "STEP_FINISHED",
+          "STEP_STARTED",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "TEXT_MESSAGE_START",
+          "TOOL_CALL_ARGS",
+          "TOOL_CALL_END",
+          "TOOL_CALL_RESULT",
+          "TOOL_CALL_START"
+        ],
+        "errors": [],
+        "model_requests": 2,
+        "interrupts": []
+      },
+      "labels": [
+        "check2-k1s1-hash-A-a2a374ae5f2a6d14",
+        "check2-k1s2-hash-A-0a5ce994f15263b2",
+        "check2-k1s3-hash-B-c7566cddccafca9b"
+      ],
+      "runs_that_did_not_succeed": [],
+      "result": "isolated",
+      "reason": "B gets no mark of A, A gets no mark of B"
+    },
+    "forged_history_reaches_the_model": "not run: kind 1 steps 1 to 3 only",
+    "places_of_the_hash": {
+      "frames": [
+        "RUN_FINISHED $.threadId",
+        "RUN_STARTED $.threadId"
+      ],
+      "response_headers": [],
+      "model_requests": [],
+      "stored_files": [
+        "sqlite: checkpoints.thread_id",
+        "sqlite: writes.thread_id"
+      ],
+      "span_lines_with_hash": null,
+      "hash_values_searched": 2
+    },
+    "proxy_limit": "The spike proxy does not restore the thread id of the client in the response: the client gets the hash in RUN_STARTED and RUN_FINISHED (LangGraph also in RAW and rawEvent). For the design: proxy.rewrite_thread_id sends the body with no change if threadId is absent or not a string."
+  }
+}

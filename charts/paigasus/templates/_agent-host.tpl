@@ -122,7 +122,7 @@ an empty dict when configToml is not a string, and holds the key "Error" when it
 {{- end -}}
 
 {{/*
-paigasus.validateAgentHost (spec 5.5). R0 runs always. R1 to R11 run only when agentHost.enabled
+paigasus.validateAgentHost (spec 5.5). R0 runs always. R1 to R12 run only when agentHost.enabled
 is true.
 */}}
 {{- define "paigasus.validateAgentHost" -}}
@@ -261,6 +261,8 @@ is true.
 {{- end -}}
 {{- end -}}
 {{- include "paigasus.validateAgentHostIam" (list . $cfg) -}}
+{{- /* R12 (SMA-1064). */ -}}
+{{- include "paigasus.validateAgentHostGrpcTls" (list . $cfg) -}}
 {{- end -}}
 {{- end -}}
 

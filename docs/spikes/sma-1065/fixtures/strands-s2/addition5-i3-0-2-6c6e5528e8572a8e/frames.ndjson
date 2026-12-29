@@ -1,0 +1,2 @@
+{"t_ms": 7.006, "kind": "event", "text": "data: {\"type\":\"RUN_STARTED\",\"threadId\":\"thr-f8ec53aa03bd9bd1\",\"runId\":\"run-cae225c2f858bc5c\",\"protocolVersion\":\"1.0\"}"}
+{"t_ms": 7.258, "kind": "event", "text": "data: {\"type\":\"RUN_ERROR\",\"message\":\"Thread has pending interrupts. Include resume[] to address them.\",\"code\":\"PENDING_INTERRUPTS\"}"}

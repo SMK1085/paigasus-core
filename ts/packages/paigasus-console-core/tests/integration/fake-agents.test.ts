@@ -8,7 +8,7 @@ import { ApprovalDecisionKind, ApprovalState, createAgentServiceClient, createAg
 import { ErrorInfoSchema } from '@paigasus/proto';
 import { mapError } from '@paigasus/sdk/errors';
 import { ErrorReason } from '@paigasus/sdk/errors/types';
-import { startFakeAgents, type FakeAgents } from '../../testing/index';
+import { startFakeAgents, testTls, type FakeAgents } from '../../testing/index';
 
 const TOKEN = `v1.${'A'.repeat(43)}.${'B'.repeat(43)}`;
 
@@ -149,5 +149,21 @@ describe('the fake AgentService', () => {
     const err: unknown = await client.archiveAgent({}).catch((e: unknown) => e);
 
     expect((err as ConnectError).code).toBe(Code.Unimplemented);
+  });
+});
+
+describe('the fake agent host over TLS (SMA-1064)', () => {
+  it('answers a client that has the CA, and refuses a client that does not', async () => {
+    const tls = testTls();
+    const secure = await startFakeAgents({ handlers: { listAgents: () => ({ agents: [] }) }, tls });
+    try {
+      expect(secure.grpcUrl).toMatch(/^https:/);
+      await expect(createAgentServiceClient({ baseUrl: secure.grpcUrl, caCertPem: tls.cert }, { bearer: 'tok' }).listAgents({})).resolves.toMatchObject({ agents: [] });
+      await expect(createAgentServiceClient({ baseUrl: secure.grpcUrl }, { bearer: 'tok' }).listAgents({})).rejects.toBeInstanceOf(ConnectError);
+      expect(secure.registryCalls).toHaveLength(1);
+    } finally {
+      disposeTransports();
+      await secure.close();
+    }
   });
 });

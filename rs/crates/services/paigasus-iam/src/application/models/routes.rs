@@ -99,7 +99,7 @@ impl std::fmt::Debug for StoredRouteCredential {
 
 /// The organization and the level of a tenancy PRN that names a scope. Root, another kind and a
 /// team or project PRN with no org are `invalid-prn`.
-fn scope_of(scope: &Prn) -> Result<(Uuid, OwnerScope), TenancyError> {
+pub(super) fn scope_of(scope: &Prn) -> Result<(Uuid, OwnerScope), TenancyError> {
     Ok(match TenancyNodeRef::from_prn(scope.clone())? {
         TenancyNodeRef::Organization(id) => (id.uuid(), OwnerScope::Org),
         TenancyNodeRef::Team(id) => (id.org_uuid(), OwnerScope::Team(id.uuid())),

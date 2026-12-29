@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PrimaryNav, type NavEntry } from '../../src/nav/primary-nav';
 import type { NavEntryState } from '../../src/nav/state';
 import { ZoneLinkError } from '../../src/zone/errors';
+import { expectNoAxeViolations } from '../axe';
 import { silenceReactErrorLog } from '../support/console';
 import { setPathname } from '../support/next-navigation-double';
 import { SESSION, ZONES, inShell } from '../support/providers';
@@ -227,5 +228,75 @@ describe('groups (SMA-783)', () => {
     expect(lists).toHaveLength(2);
     expect(lists[0]).not.toHaveAttribute('aria-labelledby');
     expect(screen.queryByText('Administration')).not.toBeInTheDocument();
+  });
+});
+
+describe('organization entries (SMA-1094)', () => {
+  const ORG = '0b9f4e2a-1c3d-4e5f-8a7b-9c0d1e2f3a4b';
+  const ORG_HOME: NavEntry = { zone: 'iam', href: '/iam/orgs', orgSuffix: '', label: 'Overview', state: AVAILABLE, group: 'Organization' };
+  const ORG_TEAMS: NavEntry = { zone: 'iam', href: '/iam/orgs', orgSuffix: '/teams', label: 'Teams', state: AVAILABLE, group: 'Organization' };
+
+  it('links to the page of the organization and marks it active', () => {
+    setPathname(`/orgs/${ORG}/teams`);
+    render(inShell(<PrimaryNav entries={[USERS, ORG_HOME, ORG_TEAMS]} orgId={ORG} />));
+    expect(screen.getByRole('link', { name: 'Teams' })).toHaveAttribute('href', `/orgs/${ORG}/teams`);
+    expect(screen.getByRole('link', { name: 'Teams' })).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('link', { name: 'Overview' })).not.toHaveAttribute('aria-current');
+    expect(screen.queryByText('Select an organization.')).not.toBeInTheDocument();
+  });
+
+  it('turns prefetch off on an organization link only', () => {
+    render(inShell(<PrimaryNav entries={[USERS, ORG_TEAMS]} orgId={ORG} />));
+    expect(screen.getByRole('link', { name: 'Teams' })).toHaveAttribute('data-prefetch', 'false');
+    expect(screen.getByRole('link', { name: 'Users' })).not.toHaveAttribute('data-prefetch');
+  });
+
+  it('is active for an upper-case id in the URL', () => {
+    setPathname(`/orgs/${ORG.toUpperCase()}/teams`);
+    render(inShell(<PrimaryNav entries={[ORG_TEAMS]} orgId={ORG.toUpperCase()} />));
+    expect(screen.getByRole('link', { name: 'Teams' })).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('shows the note, and no link, with no organization', () => {
+    render(inShell(<PrimaryNav entries={[USERS, ORG_HOME, ORG_TEAMS]} orgId={null} />));
+    expect(screen.queryByRole('link', { name: 'Teams' })).not.toBeInTheDocument();
+    expect(screen.getByText('Organization')).toBeInTheDocument();
+    expect(screen.getByText('Select an organization.')).toBeInTheDocument();
+  });
+
+  it('renders the sidebar with only the note', () => {
+    render(inShell(<PrimaryNav entries={[ORG_TEAMS]} orgId={null} />));
+    expect(screen.getByRole('navigation', { name: 'Primary' })).toBeInTheDocument();
+  });
+
+  it('treats an id that is not a UUID as no organization', () => {
+    render(inShell(<PrimaryNav entries={[ORG_TEAMS]} orgId="../admin" />));
+    expect(screen.getByText('Select an organization.')).toBeInTheDocument();
+  });
+
+  it('shows no note when every organization entry is absent', () => {
+    const { container } = render(
+      inShell(
+        <PrimaryNav
+          entries={[
+            { ...ORG_HOME, state: ABSENT },
+            { ...ORG_TEAMS, state: ABSENT },
+          ]}
+        />,
+      ),
+    );
+    expect(screen.queryByText('Select an organization.')).not.toBeInTheDocument();
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it('adds no note to a group that already has a row', () => {
+    render(inShell(<PrimaryNav entries={[{ ...USERS, group: 'Organization' }, ORG_TEAMS]} />));
+    expect(screen.getAllByText('Organization')).toHaveLength(1);
+    expect(screen.queryByText('Select an organization.')).not.toBeInTheDocument();
+  });
+
+  it('has no axe violations with the note', async () => {
+    render(inShell(<PrimaryNav entries={[USERS, ORG_TEAMS]} orgId={null} />));
+    await expectNoAxeViolations();
   });
 });

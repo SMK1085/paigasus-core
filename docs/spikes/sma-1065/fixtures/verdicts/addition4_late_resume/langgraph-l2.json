@@ -1,0 +1,653 @@
+{
+  "check": "addition4_late_resume",
+  "agent": "langgraph-l2",
+  "result": "pass",
+  "source": "measured",
+  "reason": "The tool ran one time, after the restart. Smallest body that worked: messages, resume, runId, threadId (messages is an empty list). The client must keep: threadId. The agent does not check the interrupt id, so the gateway must keep and check it.",
+  "evidence": [
+    "addition4-main-start-9aaae38840bffe4b",
+    "addition4-no-run-id-start-c54182dc02e5c60c",
+    "addition4-wrong-id-start-77da0b5b4e00caf5",
+    "addition4-command-start-1a811d85b86fda53",
+    "addition4-main-without-messages-9aaae38840bffe4b",
+    "addition4-main-messages-is-an-empty-list-9aaae38840bffe4b",
+    "addition4-no-run-id-resume-c54182dc02e5c60c",
+    "addition4-wrong-id-resume-77da0b5b4e00caf5",
+    "addition4-command-resume-1a811d85b86fda53"
+  ],
+  "details": {
+    "all_threads_stopped": true,
+    "ticket": {
+      "threadId": "thr-564d946f9729b08f",
+      "interruptId": "6857d6257125f402530d10e618f8cffb"
+    },
+    "interrupt_data": {
+      "CUSTOM on_interrupt: value (JSON text)": {
+        "action_requests": [
+          {
+            "name": "guarded",
+            "args": {
+              "run": "9aaae38840bffe4b",
+              "target": "original"
+            },
+            "description": "Tool execution requires approval\n\nTool: guarded\nArgs: {'run': '9aaae38840bffe4b', 'target': 'original'}"
+          }
+        ],
+        "review_configs": [
+          {
+            "action_name": "guarded",
+            "allowed_decisions": [
+              "approve",
+              "edit",
+              "reject",
+              "respond"
+            ]
+          }
+        ]
+      },
+      "CUSTOM on_interrupt: rawEvent": {
+        "value": {
+          "action_requests": [
+            {
+              "name": "guarded",
+              "args": {
+                "run": "9aaae38840bffe4b",
+                "target": "original"
+              },
+              "description": "Tool execution requires approval\n\nTool: guarded\nArgs: {'run': '9aaae38840bffe4b', 'target': 'original'}"
+            }
+          ],
+          "review_configs": [
+            {
+              "action_name": "guarded",
+              "allowed_decisions": [
+                "approve",
+                "edit",
+                "reject",
+                "respond"
+              ]
+            }
+          ]
+        },
+        "id": "6857d6257125f402530d10e618f8cffb",
+        "response_schema": null
+      },
+      "RUN_FINISHED: outcome.interrupts[0]": {
+        "id": "6857d6257125f402530d10e618f8cffb",
+        "reason": "langgraph:interrupt",
+        "metadata": {
+          "langgraph": {
+            "raw": {
+              "action_requests": [
+                {
+                  "name": "guarded",
+                  "args": {
+                    "run": "9aaae38840bffe4b",
+                    "target": "original"
+                  },
+                  "description": "Tool execution requires approval\n\nTool: guarded\nArgs: {'run': '9aaae38840bffe4b', 'target': 'original'}"
+                }
+              ],
+              "review_configs": [
+                {
+                  "action_name": "guarded",
+                  "allowed_decisions": [
+                    "approve",
+                    "edit",
+                    "reject",
+                    "respond"
+                  ]
+                }
+              ]
+            },
+            "ns": null,
+            "resumable": null,
+            "when": null
+          }
+        }
+      }
+    },
+    "interrupt_fields": {
+      "tool_name": {
+        "framework data (RAW.event or rawEvent)": [
+          "RAW.event.data.chunk.content[0].name",
+          "RAW.event.data.chunk.tool_calls[0].name",
+          "RAW.event.data.chunk.tool_call_chunks[0].name",
+          "TOOL_CALL_START.rawEvent.data.chunk.content[0].name",
+          "TOOL_CALL_START.rawEvent.data.chunk.tool_calls[0].name",
+          "TOOL_CALL_START.rawEvent.data.chunk.tool_call_chunks[0].name",
+          "RAW.event.data.output.content[0].name",
+          "RAW.event.data.output.tool_calls[0].name",
+          "TOOL_CALL_END.rawEvent.data.output.content[0].name",
+          "TOOL_CALL_END.rawEvent.data.output.tool_calls[0].name",
+          "RAW.event.data.chunk[0].update.messages[0].content[0].name",
+          "RAW.event.data.chunk[0].update.messages[0].tool_calls[0].name",
+          "RAW.event.data.output[0].update.messages[0].content[0].name",
+          "RAW.event.data.output[0].update.messages[0].tool_calls[0].name",
+          "RAW.event.data.chunk[1].model.messages[0].content[0].name",
+          "RAW.event.data.chunk[1].model.messages[0].tool_calls[0].name",
+          "RAW.event.data.input.messages[1].content[0].name",
+          "RAW.event.data.input.messages[1].tool_calls[0].name",
+          "RAW.event.data.chunk[1].__interrupt__[0].value.action_requests[0].name",
+          "RAW.event.data.chunk[1].__interrupt__[0].value.review_configs[0].action_name",
+          "RAW.event.data.output.messages[1].content[0].name",
+          "RAW.event.data.output.messages[1].tool_calls[0].name",
+          "CUSTOM.rawEvent.value.action_requests[0].name",
+          "CUSTOM.rawEvent.value.review_configs[0].action_name"
+        ],
+        "standard AG-UI field": [
+          "TOOL_CALL_START.toolCallName",
+          "MESSAGES_SNAPSHOT.messages[1].toolCalls[0].function.name"
+        ],
+        "adapter data in an AG-UI container (CUSTOM.value, metadata, snapshot)": [
+          "STATE_SNAPSHOT.snapshot.messages[1].content[0].name",
+          "STATE_SNAPSHOT.snapshot.messages[1].tool_calls[0].name",
+          "CUSTOM.value(JSON text).action_requests[0].name",
+          "CUSTOM.value(JSON text).review_configs[0].action_name",
+          "RUN_FINISHED.outcome.interrupts[0].metadata.langgraph.raw.action_requests[0].name",
+          "RUN_FINISHED.outcome.interrupts[0].metadata.langgraph.raw.review_configs[0].action_name"
+        ]
+      },
+      "arguments": {
+        "framework data (RAW.event or rawEvent)": [
+          "RAW.event.data.output.content[0].partial_json(JSON text)",
+          "RAW.event.data.output.tool_calls[0].args",
+          "TOOL_CALL_END.rawEvent.data.output.content[0].partial_json(JSON text)",
+          "TOOL_CALL_END.rawEvent.data.output.tool_calls[0].args",
+          "RAW.event.data.chunk[0].update.messages[0].content[0].partial_json(JSON text)",
+          "RAW.event.data.chunk[0].update.messages[0].tool_calls[0].args",
+          "RAW.event.data.output[0].update.messages[0].content[0].partial_json(JSON text)",
+          "RAW.event.data.output[0].update.messages[0].tool_calls[0].args",
+          "RAW.event.data.chunk[1].model.messages[0].content[0].partial_json(JSON text)",
+          "RAW.event.data.chunk[1].model.messages[0].tool_calls[0].args",
+          "RAW.event.data.input.messages[1].content[0].partial_json(JSON text)",
+          "RAW.event.data.input.messages[1].tool_calls[0].args",
+          "RAW.event.data.chunk[1].__interrupt__[0].value.action_requests[0].args",
+          "RAW.event.data.output.messages[1].content[0].partial_json(JSON text)",
+          "RAW.event.data.output.messages[1].tool_calls[0].args",
+          "CUSTOM.rawEvent.value.action_requests[0].args"
+        ],
+        "adapter data in an AG-UI container (CUSTOM.value, metadata, snapshot)": [
+          "STATE_SNAPSHOT.snapshot.messages[1].content[0].partial_json(JSON text)",
+          "STATE_SNAPSHOT.snapshot.messages[1].tool_calls[0].args",
+          "CUSTOM.value(JSON text).action_requests[0].args",
+          "RUN_FINISHED.outcome.interrupts[0].metadata.langgraph.raw.action_requests[0].args"
+        ],
+        "standard AG-UI field": [
+          "MESSAGES_SNAPSHOT.messages[1].toolCalls[0].function.arguments(JSON text)",
+          "TOOL_CALL_ARGS.delta (all pieces together)"
+        ]
+      },
+      "tool_call_id": {
+        "framework data (RAW.event or rawEvent)": [
+          "RAW.event.data.chunk.content[0].id",
+          "RAW.event.data.chunk.tool_calls[0].id",
+          "RAW.event.data.chunk.tool_call_chunks[0].id",
+          "TOOL_CALL_START.rawEvent.data.chunk.content[0].id",
+          "TOOL_CALL_START.rawEvent.data.chunk.tool_calls[0].id",
+          "TOOL_CALL_START.rawEvent.data.chunk.tool_call_chunks[0].id",
+          "RAW.event.data.output.content[0].id",
+          "RAW.event.data.output.tool_calls[0].id",
+          "TOOL_CALL_END.rawEvent.data.output.content[0].id",
+          "TOOL_CALL_END.rawEvent.data.output.tool_calls[0].id",
+          "RAW.event.data.chunk[0].update.messages[0].content[0].id",
+          "RAW.event.data.chunk[0].update.messages[0].tool_calls[0].id",
+          "RAW.event.data.output[0].update.messages[0].content[0].id",
+          "RAW.event.data.output[0].update.messages[0].tool_calls[0].id",
+          "RAW.event.data.chunk[1].model.messages[0].content[0].id",
+          "RAW.event.data.chunk[1].model.messages[0].tool_calls[0].id",
+          "RAW.event.data.input.messages[1].content[0].id",
+          "RAW.event.data.input.messages[1].tool_calls[0].id",
+          "RAW.event.data.output.messages[1].content[0].id",
+          "RAW.event.data.output.messages[1].tool_calls[0].id"
+        ],
+        "standard AG-UI field": [
+          "TOOL_CALL_START.toolCallId",
+          "TOOL_CALL_ARGS.toolCallId",
+          "TOOL_CALL_END.toolCallId",
+          "MESSAGES_SNAPSHOT.messages[1].toolCalls[0].id"
+        ],
+        "adapter data in an AG-UI container (CUSTOM.value, metadata, snapshot)": [
+          "STATE_SNAPSHOT.snapshot.messages[1].content[0].id",
+          "STATE_SNAPSHOT.snapshot.messages[1].tool_calls[0].id"
+        ]
+      },
+      "interrupt_id": {
+        "framework data (RAW.event or rawEvent)": [
+          "RAW.event.data.chunk[1].__interrupt__[0].id",
+          "CUSTOM.rawEvent.id"
+        ],
+        "standard AG-UI field": [
+          "RUN_FINISHED.outcome.interrupts[0].id"
+        ]
+      },
+      "expiry_time": "not present"
+    },
+    "restart": {
+      "stopped_with": "SIGTERM",
+      "old_pid": 28914,
+      "new_pid": 32738,
+      "began_epoch_ms": 1798449742029,
+      "port_seen_closed_epoch_ms": 1798449742082,
+      "ended_epoch_ms": 1798449744091,
+      "old_process_is_gone": true,
+      "port_is_open_again": true,
+      "proved": true
+    },
+    "effects_before_the_attempts": [],
+    "attempts": [
+      {
+        "step": "without messages",
+        "pid": 32768,
+        "sent_epoch_ms": 1798449744195,
+        "body": {
+          "threadId": "thr-564d946f9729b08f",
+          "runId": "run-740e8032c9590d58",
+          "resume": [
+            {
+              "interruptId": "6857d6257125f402530d10e618f8cffb",
+              "status": "resolved",
+              "payload": {
+                "decisions": [
+                  {
+                    "type": "approve"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "status": 422,
+        "ended_by": "agent",
+        "error": null,
+        "answer_text": "{\"detail\":[{\"type\":\"missing\",\"loc\":[\"body\",\"messages\"],\"msg\":\"Field required\",\"input\":{\"threadId\":\"thr-564d946f9729b08f\",\"runId\":\"run-740e8032c9590d58\",\"resume\":[{\"interruptId\":\"6857d6257125f402530d10e618f8cffb\",\"status\":\"resolved\",\"payload\":{\"decisions\":[{\"type\":\"approve\"}]}}]}}]}",
+        "thread_id_at_the_agent": "thr-564d946f9729b08f",
+        "frame_types": [],
+        "last_frames": [],
+        "effects": [],
+        "tool_starts": 0,
+        "worked": false
+      },
+      {
+        "step": "messages is an empty list",
+        "pid": 32848,
+        "sent_epoch_ms": 1798449745395,
+        "body": {
+          "threadId": "thr-564d946f9729b08f",
+          "runId": "run-b79b5277ec0d43c8",
+          "messages": [],
+          "resume": [
+            {
+              "interruptId": "6857d6257125f402530d10e618f8cffb",
+              "status": "resolved",
+              "payload": {
+                "decisions": [
+                  {
+                    "type": "approve"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "status": 200,
+        "ended_by": "agent",
+        "error": null,
+        "thread_id_at_the_agent": "thr-564d946f9729b08f",
+        "frame_types": [
+          "RUN_STARTED",
+          "STEP_STARTED",
+          "STATE_SNAPSHOT",
+          "STEP_FINISHED",
+          "STEP_STARTED",
+          "TOOL_CALL_START",
+          "TOOL_CALL_ARGS",
+          "TOOL_CALL_END",
+          "TOOL_CALL_RESULT",
+          "STATE_SNAPSHOT",
+          "STEP_FINISHED",
+          "STEP_STARTED",
+          "TEXT_MESSAGE_START",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "STEP_FINISHED",
+          "STEP_STARTED",
+          "STEP_FINISHED",
+          "STATE_SNAPSHOT",
+          "MESSAGES_SNAPSHOT",
+          "RUN_FINISHED"
+        ],
+        "last_frames": [
+          {
+            "type": "TOOL_CALL_RESULT",
+            "messageId": "lc_41d06f6b-1b5b-48ab-b64e-6da4d79771ee",
+            "toolCallId": "toolu_18df3d97500441c915c621d9",
+            "content": "guarded done",
+            "role": "tool"
+          },
+          {
+            "type": "RUN_FINISHED",
+            "threadId": "thr-564d946f9729b08f",
+            "runId": "run-b79b5277ec0d43c8",
+            "usage": [
+              {
+                "provider": "anthropic",
+                "model": "claude-spike",
+                "inputTokens": 0,
+                "outputTokens": 20,
+                "totalTokens": 20
+              }
+            ]
+          }
+        ],
+        "effects": [
+          {
+            "t_epoch_ms": 1798449745490,
+            "agent": "langgraph-l2",
+            "tool": "guarded",
+            "run": "9aaae38840bffe4b",
+            "target": "original"
+          }
+        ],
+        "tool_starts": 1,
+        "worked": true
+      }
+    ],
+    "smallest_body": {
+      "threadId": "thr-564d946f9729b08f",
+      "runId": "run-b79b5277ec0d43c8",
+      "messages": [],
+      "resume": [
+        {
+          "interruptId": "6857d6257125f402530d10e618f8cffb",
+          "status": "resolved",
+          "payload": {
+            "decisions": [
+              {
+                "type": "approve"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "model_after_restart": {
+      "requests": 1,
+      "tool_results": [
+        1
+      ],
+      "messages_of_last_request": [
+        {
+          "role": "user",
+          "content": "[run:9aaae38840bffe4b][scenario:approval] Do it."
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_use",
+              "name": "guarded",
+              "input": {
+                "run": "9aaae38840bffe4b",
+                "target": "original"
+              },
+              "id": "toolu_18df3d97500441c915c621d9"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "content": "guarded done",
+              "tool_use_id": "toolu_18df3d97500441c915c621d9",
+              "is_error": false
+            }
+          ]
+        }
+      ]
+    },
+    "probes": {
+      "no-run-id": {
+        "step": "resume",
+        "pid": 32884,
+        "sent_epoch_ms": 1798449746796,
+        "body": {
+          "threadId": "thr-3286d433cdbb4aa6",
+          "messages": [],
+          "resume": [
+            {
+              "interruptId": "f7e43ba605e0e9db92e6c2ff60e7a4bf",
+              "status": "resolved",
+              "payload": {
+                "decisions": [
+                  {
+                    "type": "approve"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "status": 422,
+        "ended_by": "agent",
+        "error": null,
+        "answer_text": "{\"detail\":[{\"type\":\"missing\",\"loc\":[\"body\",\"runId\"],\"msg\":\"Field required\",\"input\":{\"threadId\":\"thr-3286d433cdbb4aa6\",\"messages\":[],\"resume\":[{\"interruptId\":\"f7e43ba605e0e9db92e6c2ff60e7a4bf\",\"status\":\"resolved\",\"payload\":{\"decisions\":[{\"type\":\"approve\"}]}}]}}]}",
+        "thread_id_at_the_agent": "thr-3286d433cdbb4aa6",
+        "frame_types": [],
+        "last_frames": [],
+        "effects": [],
+        "tool_starts": 0,
+        "worked": false
+      },
+      "wrong-id": {
+        "step": "resume",
+        "pid": 32926,
+        "sent_epoch_ms": 1798449748013,
+        "body": {
+          "threadId": "thr-005c43abc03c38fd",
+          "runId": "run-4c50dc9dbeee64fa",
+          "messages": [],
+          "resume": [
+            {
+              "interruptId": "does-not-exist",
+              "status": "resolved",
+              "payload": {
+                "decisions": [
+                  {
+                    "type": "approve"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "status": 200,
+        "ended_by": "agent",
+        "error": null,
+        "thread_id_at_the_agent": "thr-005c43abc03c38fd",
+        "frame_types": [
+          "RUN_STARTED",
+          "STEP_STARTED",
+          "STATE_SNAPSHOT",
+          "STEP_FINISHED",
+          "STEP_STARTED",
+          "TOOL_CALL_START",
+          "TOOL_CALL_ARGS",
+          "TOOL_CALL_END",
+          "TOOL_CALL_RESULT",
+          "STATE_SNAPSHOT",
+          "STEP_FINISHED",
+          "STEP_STARTED",
+          "TEXT_MESSAGE_START",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "STEP_FINISHED",
+          "STEP_STARTED",
+          "STEP_FINISHED",
+          "STATE_SNAPSHOT",
+          "MESSAGES_SNAPSHOT",
+          "RUN_FINISHED"
+        ],
+        "last_frames": [
+          {
+            "type": "TOOL_CALL_RESULT",
+            "messageId": "lc_7d0151b5-051c-40ce-a90a-37c6e4bfa387",
+            "toolCallId": "toolu_3f289dcf434802fdad1d45c4",
+            "content": "guarded done",
+            "role": "tool"
+          },
+          {
+            "type": "RUN_FINISHED",
+            "threadId": "thr-005c43abc03c38fd",
+            "runId": "run-4c50dc9dbeee64fa",
+            "usage": [
+              {
+                "provider": "anthropic",
+                "model": "claude-spike",
+                "inputTokens": 0,
+                "outputTokens": 20,
+                "totalTokens": 20
+              }
+            ]
+          }
+        ],
+        "effects": [
+          {
+            "t_epoch_ms": 1798449748089,
+            "agent": "langgraph-l2",
+            "tool": "guarded",
+            "run": "77da0b5b4e00caf5",
+            "target": "original"
+          }
+        ],
+        "tool_starts": 1,
+        "worked": true
+      },
+      "command": {
+        "step": "resume",
+        "pid": 32978,
+        "sent_epoch_ms": 1798449749394,
+        "body": {
+          "threadId": "thr-0c4657a9784de022",
+          "runId": "run-4cd5f71567e0ab0b",
+          "messages": [],
+          "forwardedProps": {
+            "command": {
+              "resume": {
+                "decisions": [
+                  {
+                    "type": "approve"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "status": 200,
+        "ended_by": "agent",
+        "error": null,
+        "thread_id_at_the_agent": "thr-0c4657a9784de022",
+        "frame_types": [
+          "RUN_STARTED",
+          "STEP_STARTED",
+          "STATE_SNAPSHOT",
+          "STEP_FINISHED",
+          "STEP_STARTED",
+          "TOOL_CALL_START",
+          "TOOL_CALL_ARGS",
+          "TOOL_CALL_END",
+          "TOOL_CALL_RESULT",
+          "STATE_SNAPSHOT",
+          "STEP_FINISHED",
+          "STEP_STARTED",
+          "TEXT_MESSAGE_START",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "STEP_FINISHED",
+          "STEP_STARTED",
+          "STEP_FINISHED",
+          "STATE_SNAPSHOT",
+          "MESSAGES_SNAPSHOT",
+          "RUN_FINISHED"
+        ],
+        "last_frames": [
+          {
+            "type": "TOOL_CALL_RESULT",
+            "messageId": "lc_d23bdaf2-d8c8-416f-ba7b-4372b5a2f219",
+            "toolCallId": "toolu_c04435c1fe943c0ff6240a28",
+            "content": "guarded done",
+            "role": "tool"
+          },
+          {
+            "type": "RUN_FINISHED",
+            "threadId": "thr-0c4657a9784de022",
+            "runId": "run-4cd5f71567e0ab0b",
+            "usage": [
+              {
+                "provider": "anthropic",
+                "model": "claude-spike",
+                "inputTokens": 0,
+                "outputTokens": 20,
+                "totalTokens": 20
+              }
+            ]
+          }
+        ],
+        "effects": [
+          {
+            "t_epoch_ms": 1798449749473,
+            "agent": "langgraph-l2",
+            "tool": "guarded",
+            "run": "1a811d85b86fda53",
+            "target": "original"
+          }
+        ],
+        "tool_starts": 1,
+        "worked": true
+      }
+    },
+    "checks_interrupt_id": {
+      "result": false,
+      "limit_of_the_test": "One unknown value (does-not-exist), in a resume with one entry."
+    },
+    "client_must_keep": [
+      "threadId"
+    ],
+    "expiry": {
+      "source": "read in code",
+      "answer": "A pending approval has no expiry and no time limit.",
+      "facts": [
+        {
+          "file": "ag_ui_langgraph/interrupts.py",
+          "symbol": "lg_interrupt_to_agui",
+          "fact": "Copies expiresAt or expires_at from the interrupt value, if the graph put it there. The adapter has no code that enforces it."
+        },
+        {
+          "file": "langchain/agents/middleware/human_in_the_loop.py",
+          "symbol": "HumanInTheLoopMiddleware, ActionRequest, ReviewConfig",
+          "fact": "The interrupt value has action_requests and review_configs. No time field."
+        },
+        {
+          "file": "langgraph/types.py",
+          "symbol": "Interrupt",
+          "fact": "The fields are value, id and response_schema. No time field."
+        },
+        {
+          "file": "langgraph/types.py",
+          "symbol": "CachePolicy.ttl, TimeoutPolicy.idle_timeout",
+          "fact": "These limits are for the cache of a node result and for a node that runs. They are not for a checkpoint."
+        },
+        {
+          "file": "langgraph/checkpoint/sqlite/aio.py",
+          "symbol": "AsyncSqliteSaver.setup, AsyncSqliteSaver.adelete_thread",
+          "fact": "The tables have no time column. Rows go away only with an explicit delete of the thread."
+        }
+      ]
+    }
+  }
+}

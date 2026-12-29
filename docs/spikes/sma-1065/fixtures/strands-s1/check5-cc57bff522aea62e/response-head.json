@@ -1,0 +1,12 @@
+{
+  "status": 200,
+  "headers": {
+    "date": "<redacted>",
+    "server": "uvicorn",
+    "cache-control": "no-cache",
+    "content-type": "text/event-stream; charset=utf-8",
+    "vary": "Origin",
+    "transfer-encoding": "chunked"
+  },
+  "t_ms": 6.829
+}

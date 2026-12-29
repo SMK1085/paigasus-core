@@ -367,6 +367,8 @@ enum ErrorReason {
   ERROR_REASON_MODEL_CREDENTIAL_SCOPE_MISMATCH = 97;
   // "model-field-invalid" — a field of a model or a vendor key is not valid. Metadata `field` names the field. gRPC INVALID_ARGUMENT, HTTP 400.
   ERROR_REASON_MODEL_FIELD_INVALID = 98;
+  // "model-credential-changed" — the vendor key changed after it was read. gRPC ABORTED, HTTP 409.
+  ERROR_REASON_MODEL_CREDENTIAL_CHANGED = 99;
 
   // ---- Gateway (300-599) ---------------------------------------------------
   // Emitted snake_case today; SMA-504 recases them. `type` is untouched and

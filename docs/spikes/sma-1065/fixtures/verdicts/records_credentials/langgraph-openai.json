@@ -1,0 +1,15 @@
+{
+  "check": "records_credentials",
+  "agent": "langgraph-openai",
+  "result": "isolated",
+  "source": "measured",
+  "reason": "No frame of 24 records (561 frames) holds the model key.",
+  "evidence": [],
+  "details": {
+    "control_passed": true,
+    "records_read": 24,
+    "frames_read": 561,
+    "records_with_the_key": [],
+    "limit": "The search finds only the mock key as plain text. The key is the same for each agent. The records are those of the checks that ran before this one. The search reads only event frames, not a body that is no event stream."
+  }
+}

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `ModelService` over gRPC (SMA-986 Task 12): the capability, the denials, the gateway reads
-//! (SMA-1014), the put-then-list round trip, and the proto walk that proves no response can carry a clear key.
+//! (SMA-1014), the put-then-list round trip, the reseal RPCs (SMA-994), and the proto walk that proves no response can carry a clear key.
 //! The Docker-gated tests use the harness of `grpc_mcp_servers.rs`.
 
 mod support;
@@ -22,6 +22,7 @@ use paigasus_proto::paigasus::iam::v1::authorization_service_client::Authorizati
 use paigasus_proto::paigasus::iam::v1::model_service_client::ModelServiceClient;
 use prost::Message;
 use support::MockIdp;
+use support::model_reseal::{NEW_PK, Sealed, new_key_id, old_key_id};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
@@ -78,7 +79,12 @@ fn reachable(msgs: &Messages<'_>, root: &str, out: &mut HashSet<String>) -> Resu
     Ok(())
 }
 
-/// The A1 rules for one response type. `allow_sealed` is true for the three route RPCs only.
+/// The one bytes field outside `SealedSource` that a response can have. It is not a secret: it is
+/// the start of the hash of a public key.
+const KEY_ID_FIELD: (&str, &str) = (".paigasus.iam.v1.ListResealCandidatesResponse", "recipient_key_id");
+
+/// The A1 rules for one response type. `allow_sealed` is true for the three route RPCs and for
+/// `ListResealCandidates` only.
 fn check_response(msgs: &Messages<'_>, method: &str, output: &str, allow_sealed: bool) -> Result<HashSet<String>, String> {
     let mut reach = HashSet::new();
     reachable(msgs, output, &mut reach)?;
@@ -95,7 +101,7 @@ fn check_response(msgs: &Messages<'_>, method: &str, output: &str, allow_sealed:
             if matches!(f.name(), "value" | "secret" | "key" | "api_key") {
                 return Err(format!("{method}: {name}.{} is a secret field name", f.name()));
             }
-            if f.r#type() == prost_types::field_descriptor_proto::Type::Bytes && name != ".paigasus.iam.v1.SealedSource" {
+            if f.r#type() == prost_types::field_descriptor_proto::Type::Bytes && name != ".paigasus.iam.v1.SealedSource" && (name.as_str(), f.name()) != KEY_ID_FIELD {
                 return Err(format!("{method}: {name}.{} is a bytes field outside SealedSource", f.name()));
             }
         }
@@ -113,11 +119,11 @@ fn no_model_service_response_can_carry_a_clear_secret() {
         .flat_map(|f| f.service.iter())
         .find(|s| s.name() == "ModelService")
         .expect("ModelService is in the descriptor set");
-    assert_eq!(service.method.len(), 14);
+    assert_eq!(service.method.len(), 16);
     for method in &service.method {
-        let routes = matches!(method.name(), "GetModelRoutes" | "GetScopeModelRoutes" | "GetRouteCredential");
-        let reach = check_response(&msgs, method.name(), method.output_type(), routes).unwrap_or_else(|e| panic!("{e}"));
-        if routes {
+        let sealed = matches!(method.name(), "GetModelRoutes" | "GetScopeModelRoutes" | "GetRouteCredential" | "ListResealCandidates");
+        let reach = check_response(&msgs, method.name(), method.output_type(), sealed).unwrap_or_else(|e| panic!("{e}"));
+        if sealed {
             assert!(reach.contains(".paigasus.iam.v1.SealedSource"), "the walk must descend to the nested messages");
         }
     }
@@ -162,6 +168,10 @@ fn the_response_walk_refuses_a_nested_bytes_field_a_nested_secret_name_and_an_un
     let set = build(vec![field("blob", Type::Bytes, "")]);
     let err = check_response(&index_messages(&set), "M", ".t.Outer", false).unwrap_err();
     assert!(err.contains("bytes field outside SealedSource"), "{err}");
+    // The name of the permitted key id field, in another message.
+    let set = build(vec![field("recipient_key_id", Type::Bytes, "")]);
+    let err = check_response(&index_messages(&set), "M", ".t.Outer", true).unwrap_err();
+    assert!(err.contains("recipient_key_id is a bytes field outside SealedSource"), "{err}");
     // A nested field with a secret name.
     let set = build(vec![field("api_key", Type::String, "")]);
     assert!(check_response(&index_messages(&set), "M", ".t.Outer", false).unwrap_err().contains("secret field name"));
@@ -335,6 +345,8 @@ async fn the_capability_is_off_without_the_key_file_and_the_rpcs_say_capability_
         c.get_route_credential(authed(route_credential_request(&env.org_prn, &uuid::Uuid::from_u128(1).to_string()), &env.admin))
             .await
             .unwrap_err(),
+        c.list_reseal_candidates(authed(pb::ListResealCandidatesRequest::default(), &env.admin)).await.unwrap_err(),
+        c.reseal_model_credential(authed(pb::ResealModelCredentialRequest::default(), &env.admin)).await.unwrap_err(),
     ] {
         assert_status(&status, Code::Unimplemented, &support::wire(paigasus_proto::paigasus::common::v1::ErrorReason::CapabilityDisabled));
     }
@@ -1019,4 +1031,120 @@ async fn a_provider_change_hides_and_shows_api_support_in_all_four_reads() {
 
     change_provider(&env, "main", pb::ModelProvider::Openai).await;
     assert_eq!(support_in_the_reads(&env, "gpt").await, [responses; 4], "the stored value stays");
+}
+
+// --- the reseal RPCs (SMA-994) -------------------------------------------------------------------
+
+/// A credential of the organization, sealed to the old key. Then IAM gets the new key. Returns a
+/// complete and correct reseal request.
+async fn put_then_rotate(env: &Env) -> pb::ResealModelCredentialRequest {
+    let mut c = env.client();
+    let cred = c
+        .put_model_credential(authed(put_cred(&env.org_prn, "main"), &env.admin))
+        .await
+        .expect("the credential")
+        .into_inner()
+        .credential
+        .unwrap();
+    std::fs::write(env._dir.path().join("model.pub"), NEW_PK).unwrap();
+    let answer = c
+        .get_route_credential(authed(route_credential_request(&env.org_prn, &cred.id), &env.admin))
+        .await
+        .expect("the stored blob")
+        .into_inner();
+    let Some(pb::route_credential::Source::Sealed(sealed)) = answer.credential.expect("a credential").source else {
+        panic!("an active credential carries its sealed blob");
+    };
+    let old = Sealed {
+        scope_prn: env.org_prn.clone(),
+        credential_id: cred.id.clone(),
+        provider: "anthropic",
+        base_url: None,
+        generation: 1,
+        blob: sealed.blob.to_vec(),
+    };
+    pb::ResealModelCredentialRequest {
+        scope_prn: env.org_prn.clone(),
+        credential_id: cred.id,
+        expected_generation: 1,
+        expected_key_id: old_key_id().to_vec().into(),
+        sealed_blob: old.reseal().into(),
+    }
+}
+
+/// The `field` of the error metadata.
+fn field_of(status: &Status) -> Option<String> {
+    let details = tonic_types::StatusExt::get_error_details(status);
+    details.error_info().and_then(|i| i.metadata.get("field")).cloned()
+}
+
+#[tokio::test]
+async fn both_reseal_rpcs_deny_a_gateway_service_principal_and_an_org_admin() {
+    let Some(env) = setup(true).await else { return };
+    let mut c = env.client();
+    let request = put_then_rotate(&env).await;
+    let (_, gateway) = support::gateway_reader_key(&env.state, &Prn::parse(&env.admin_prn).unwrap()).await;
+    let org_admin = env.principal_with("model-org-admin", "org_admin", &env.org_prn).await;
+    for (who, token) in [("tool_policy_reader", &gateway), ("org_admin", &org_admin)] {
+        let status = c.list_reseal_candidates(authed(pb::ListResealCandidatesRequest::default(), token)).await.expect_err(who);
+        assert_status(&status, Code::PermissionDenied, "forbidden");
+        let status = c.reseal_model_credential(authed(request.clone(), token)).await.expect_err(who);
+        assert_status(&status, Code::PermissionDenied, "forbidden");
+    }
+    // The same two requests are correct: only the role made the difference.
+    let list = c
+        .list_reseal_candidates(authed(pb::ListResealCandidatesRequest::default(), &env.admin))
+        .await
+        .expect("the list")
+        .into_inner();
+    assert_eq!(list.recipient_key_id.as_ref(), new_key_id());
+    assert_eq!(list.candidates.iter().map(|x| x.credential_id.as_str()).collect::<Vec<_>>(), [request.credential_id.as_str()]);
+    let done = c.reseal_model_credential(authed(request, &env.admin)).await.expect("the reseal").into_inner();
+    assert_eq!(done.generation, 2);
+}
+
+#[tokio::test]
+async fn a_reseal_with_a_bad_request_names_the_field() {
+    let Some(env) = setup(true).await else { return };
+    let mut c = env.client();
+    let good = put_then_rotate(&env).await;
+    for len in [0, 7, 9] {
+        let bad = pb::ResealModelCredentialRequest {
+            expected_key_id: vec![1; len].into(),
+            ..good.clone()
+        };
+        let status = c.reseal_model_credential(authed(bad, &env.admin)).await.unwrap_err();
+        assert_status(&status, Code::InvalidArgument, "model-field-invalid");
+        assert_eq!(field_of(&status).as_deref(), Some("expected_key_id"), "{len} bytes");
+    }
+    let bad = pb::ResealModelCredentialRequest {
+        sealed_blob: vec![1; 80].into(),
+        ..good.clone()
+    };
+    let status = c.reseal_model_credential(authed(bad, &env.admin)).await.unwrap_err();
+    assert_status(&status, Code::InvalidArgument, "model-field-invalid");
+    assert_eq!(field_of(&status).as_deref(), Some("sealed_blob"));
+    let bad = pb::ResealModelCredentialRequest {
+        credential_id: "not-a-uuid".to_owned(),
+        ..good.clone()
+    };
+    let status = c.reseal_model_credential(authed(bad, &env.admin)).await.unwrap_err();
+    assert_status(&status, Code::InvalidArgument, "invalid-uuid");
+    let bad = pb::ResealModelCredentialRequest {
+        scope_prn: "not-a-prn".to_owned(),
+        ..good.clone()
+    };
+    let status = c.reseal_model_credential(authed(bad, &env.admin)).await.unwrap_err();
+    assert_status(&status, Code::InvalidArgument, "invalid-prn");
+
+    let bad = pb::ListResealCandidatesRequest {
+        cursor: "not-a-uuid".to_owned(),
+        limit: 0,
+    };
+    let status = c.list_reseal_candidates(authed(bad, &env.admin)).await.unwrap_err();
+    assert_status(&status, Code::InvalidArgument, "invalid-uuid");
+    assert!(status.message().contains("cursor"), "{status:?}");
+
+    // Nothing changed: the good request is still correct.
+    assert_eq!(c.reseal_model_credential(authed(good, &env.admin)).await.expect("the reseal").into_inner().generation, 2);
 }

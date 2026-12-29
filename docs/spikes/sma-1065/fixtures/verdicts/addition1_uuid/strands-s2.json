@@ -1,0 +1,45 @@
+{
+  "check": "addition1_uuid",
+  "agent": "strands-s2",
+  "result": "accepted with no change",
+  "source": "measured",
+  "reason": "15 hash-mode runs, 14 successful. 14 successful runs and 15 runs in total have the sent id as a stored key. 14 of 14 plain-mode runs returned a thread id that is not a UUID.",
+  "evidence": [
+    "check2-k1s1-hash-A-0612e858313c7f08",
+    "check2-k1s2-hash-A-314fbae699f45c2d",
+    "check2-k1s3-hash-B-407763887a90679f",
+    "check2-k1s4-hash-B-9d896a0cf0bfebe6",
+    "check2-k1s4b-hash-B-2de4eed0e53b5043",
+    "check2-k1s5-hash-A-7750e478eb515090",
+    "check2-k2c1-hash-A-bf3afe20b5cf32db",
+    "check2-k2c2-hash-A-9cce7d0d7a55708b",
+    "check2-k2s1-hash-A-d2b05a8582418077",
+    "check2-k2s3-hash-B-3b23a0a1e432be85",
+    "check2-k2s4-hash-B-57efa4e3683d843e",
+    "check2-k2a-hash-A-9240960cc072a3a2",
+    "check2-k3b-hash-B-73d8c41e1cf116f1",
+    "check2-k3c-hash-B-0f66a88c836ce34d",
+    "check2-k3a-hash-A-73377e973e7f7623"
+  ],
+  "details": {
+    "control_upper_case_record": "changed",
+    "control_prefixed_key_record": "changed",
+    "proxy_limit": "The spike proxy does not restore the thread id of the client in the response: the client gets the hash in RUN_STARTED and RUN_FINISHED (LangGraph also in RAW and rawEvent). For the design: proxy.rewrite_thread_id sends the body with no change if threadId is absent or not a string.",
+    "control_passed": true,
+    "proxy_sent_the_expected_uuid_v8": true,
+    "events_compared": 29,
+    "not_accepted": [],
+    "example": {
+      "result": "accepted with no change",
+      "successful": true,
+      "sent": "f9cf902d-1a32-8984-9cee-17c05046ac92",
+      "returned": [
+        "f9cf902d-1a32-8984-9cee-17c05046ac92"
+      ],
+      "stored": [
+        "f9cf902d-1a32-8984-9cee-17c05046ac92"
+      ],
+      "events_with_id": 2
+    }
+  }
+}

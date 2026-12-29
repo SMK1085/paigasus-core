@@ -1,0 +1,10 @@
+{"t_ms": 12.052, "kind": "event", "text": "data: {\"type\":\"RUN_STARTED\",\"threadId\":\"thr-e461a6c54814b0f6\",\"runId\":\"run-a95c6db35590c941\",\"protocolVersion\":\"1.0\"}"}
+{"t_ms": 12.335, "kind": "event", "text": "data: {\"type\":\"STATE_SNAPSHOT\",\"snapshot\":{}}"}
+{"t_ms": 13.478, "kind": "event", "text": "data: {\"type\":\"TOOL_CALL_RESULT\",\"messageId\":\"9abf22a3-fea8-42e1-996a-1e19028eb652\",\"toolCallId\":\"toolu_1c11954994447bc6f870e4be\",\"content\":\"\\\"guarded done\\\"\"}"}
+{"t_ms": 82.018, "kind": "event", "text": "data: {\"type\":\"TEXT_MESSAGE_START\",\"messageId\":\"88b880b5-16d6-44c4-bcf1-74cb5e5360da\",\"role\":\"assistant\"}"}
+{"t_ms": 82.74, "kind": "event", "text": "data: {\"type\":\"TEXT_MESSAGE_CONTENT\",\"messageId\":\"88b880b5-16d6-44c4-bcf1-74cb5e5360da\",\"delta\":\"Do\"}"}
+{"t_ms": 104.045, "kind": "event", "text": "data: {\"type\":\"TEXT_MESSAGE_CONTENT\",\"messageId\":\"88b880b5-16d6-44c4-bcf1-74cb5e5360da\",\"delta\":\"ne.\"}"}
+{"t_ms": 170.452, "kind": "event", "text": "data: {\"type\":\"RAW\",\"event\":{\"event\":{\"metadata\":{\"usage\":{\"inputTokens\":10,\"outputTokens\":20,\"totalTokens\":30},\"metrics\":{\"latencyMs\":0}}}},\"source\":\"strands\"}"}
+{"t_ms": 172.131, "kind": "event", "text": "data: {\"type\":\"TEXT_MESSAGE_END\",\"messageId\":\"88b880b5-16d6-44c4-bcf1-74cb5e5360da\"}"}
+{"t_ms": 172.588, "kind": "event", "text": "data: {\"type\":\"STATE_SNAPSHOT\",\"snapshot\":{}}"}
+{"t_ms": 172.813, "kind": "event", "text": "data: {\"type\":\"RUN_FINISHED\",\"threadId\":\"thr-e461a6c54814b0f6\",\"runId\":\"run-a95c6db35590c941\",\"outcome\":{\"type\":\"success\"},\"usage\":[{\"provider\":\"anthropic\",\"model\":\"claude-spike\",\"inputTokens\":10,\"outputTokens\":20,\"totalTokens\":30}]}"}

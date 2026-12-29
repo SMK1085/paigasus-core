@@ -5,6 +5,12 @@
 # database_url = "postgres://user:password@localhost/agent_host"   # required
 # log_level = "info"
 
+# TLS on grpc_addr. Without the section the listener is plain text. TLS 1.3 only, no client certificate.
+# The host reads both files again every 60 s, so a renewal needs no restart.
+# [grpc_tls]
+# cert_path = "/etc/paigasus/agent-host-grpc-tls/tls.crt"   # PEM, the leaf first. An absolute path
+# key_path = "/etc/paigasus/agent-host-grpc-tls/tls.key"    # PEM, not encrypted. An absolute path
+
 # [metrics]
 # enabled = true
 # addr = "127.0.0.1:9100"   # optional; the port must differ from the port of http_addr
