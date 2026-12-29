@@ -722,7 +722,7 @@ impl McpProxy {
             max_stream: self.settings.sse_max_stream,
             max_event_bytes: self.settings.max_event_bytes,
             era: Era::Legacy,
-            _guard: guard,
+            guard,
         }
     }
 

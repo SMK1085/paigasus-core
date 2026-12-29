@@ -17,21 +17,37 @@ import type { PaigasusError } from '@paigasus/sdk/errors';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
 import { denial, type FakeIamHandlers } from '@paigasus/console-core/testing';
 import { PageError } from '../../app/_components/page-error';
-import { serviceAccountPrn } from '../../app/(console)/service-accounts/service-account-id';
 import { IDS, installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
 
-const { forbiddenMock, notFoundMock } = vi.hoisted(() => ({
+const { forbiddenMock, notFoundMock, redirectMock } = vi.hoisted(() => ({
   forbiddenMock: vi.fn(() => {
     throw new Error('called forbidden()');
   }),
   notFoundMock: vi.fn(() => {
     throw new Error('called notFound()');
   }),
+  redirectMock: vi.fn((path: string) => {
+    throw new Error(`called redirect(${path})`);
+  }),
 }));
-vi.mock('next/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/navigation')>()), forbidden: forbiddenMock, notFound: notFoundMock, usePathname: () => '/orgs' }));
+// The single-zone map of this tier. One case adds an IAM zone. `beforeEach` sets it.
+const zones = vi.hoisted((): { current: Record<string, string> } => ({ current: {} }));
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  forbidden: forbiddenMock,
+  notFound: notFoundMock,
+  redirect: redirectMock,
+  usePathname: () => '/orgs',
+}));
 // ZoneLink renders next/link, which needs the App Router's context that a static render does not have.
 vi.mock('next/link', () => ({
   default: ({ href, children }: { href: string; children?: ReactNode }) => createElement('a', { href }, children),
+}));
+
+// A second zone in PAIGASUS_ZONES needs a Redis session store, so only the public config is replaced.
+vi.mock('../../lib/config', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lib/config')>()),
+  getPublicConfig: () => ({ zones: zones.current }),
 }));
 
 import OrganizationSettingsPage from '../../app/(console)/orgs/[org]/page';
@@ -50,14 +66,17 @@ beforeEach(async () => {
   await installSession();
   forbiddenMock.mockClear();
   notFoundMock.mockClear();
+  redirectMock.mockClear();
+  zones.current = { gateway: '/gateway' };
 });
 
 afterEach(() => {
   resetDiscoveryForTest();
+  env.iam.setServiceInfo(IAM_INFO);
 });
 
 function render(element: ReactElement): string {
-  return renderToStaticMarkup(createElement(ZoneProvider, { zone: 'gateway', zones: { gateway: '/gateway' }, children: element }));
+  return renderToStaticMarkup(createElement(ZoneProvider, { zone: 'gateway', zones: zones.current, children: element }));
 }
 
 /** The text of the header's `data-testid="node-status"` span, or null when the span is absent. */
@@ -68,7 +87,6 @@ function nodeStatusText(html: string): string | null {
 const ORG_A = organizationPrn(IDS.orgA);
 const TEAM_A1 = teamPrn(IDS.orgA, IDS.teamA1);
 const PROJECT_A1 = projectPrn(IDS.orgA, IDS.projectA1);
-const SA_A = serviceAccountPrn(IDS.saA);
 const ACTIVE = { status: NodeStatus.ACTIVE, effectiveStatus: NodeStatus.ACTIVE };
 
 function world(overrides: FakeIamHandlers = {}): FakeIamHandlers {
@@ -76,29 +94,41 @@ function world(overrides: FakeIamHandlers = {}): FakeIamHandlers {
     'tenancy.getOrganization': (req) => ({ organization: { prn: req.prn, slug: 'acme', name: 'Acme Corp', ...ACTIVE } }),
     'tenancy.listTeams': () => ({ teams: [{ prn: TEAM_A1, orgPrn: ORG_A, slug: 'platform', name: 'Platform Team', ...ACTIVE }] }),
     'tenancy.listProjects': () => ({ projects: [{ prn: PROJECT_A1, teamPrn: TEAM_A1, orgPrn: ORG_A, slug: 'gw', name: 'Inference Gateway', ...ACTIVE }] }),
-    'serviceAccounts.listServiceAccounts': () => ({ serviceAccounts: [{ prn: SA_A, ownerPrn: ORG_A, name: 'ci-bot', status: 'active' }] }),
-    'serviceAccounts.getServiceAccount': () => ({ serviceAccount: { prn: SA_A, ownerPrn: ORG_A, name: 'ci-bot', status: 'active' } }),
+    'serviceAccounts.listServiceAccounts': () => ({ serviceAccounts: [{}] }),
+    'models.listModels': () => ({ models: [{}, {}] }),
+    'models.listModelCredentials': () => ({ credentials: [{}] }),
     ...overrides,
   };
 }
+
+/** The fake's own default descriptor. A case that adds a capability sets it back in afterEach. */
+const IAM_INFO = { service: 'iam', version: '0.0.0-fake', capabilities: ['iam.authz.cedar', 'iam.audit'] };
+
+/** The HTML of one stat card, up to the next test id, or null when the page does not have it. */
+function card(html: string, testId: string): string | null {
+  return new RegExp(`data-testid="${testId}"([\\s\\S]*?)data-testid=`).exec(html)?.[1] ?? null;
+}
+
+const STAT_CARDS = ['stat-models', 'stat-vendor-keys', 'stat-service-accounts', 'stat-teams', 'stat-projects'] as const;
 
 function page(org: string, query: Record<string, string> = {}): Promise<ReactElement> {
   return OrganizationSettingsPage({ params: Promise.resolve({ org }), searchParams: Promise.resolve(query) });
 }
 
 describe('the organization settings page', () => {
-  it('renders the header, the gateway line, the service accounts and the projects — not the zone overview', async () => {
+  it('renders the header, the gateway line and the projects — not the zone overview', async () => {
     env.iam.setHandlers(world());
 
     const html = render(await page(IDS.orgA));
 
     expect(html).toContain('data-testid="org-settings"');
+    expect(html).toContain('<a href="/overview">Home</a>');
     expect(html).toContain('Acme Corp');
     // F17a: the header shows the node status for every lifecycle, "Active" included.
     expect(nodeStatusText(html)).toBe('Active');
     expect(html).toContain('data-testid="gateway-state-line"');
-    expect(html).toContain('data-testid="service-accounts"');
-    expect(html).toContain('ci-bot');
+    // SMA-1095: the service accounts are on the API keys page (keys-page.test.ts).
+    expect(html).not.toContain('data-testid="service-accounts"');
     expect(html).toContain('data-testid="projects"');
     expect(html).toContain('Platform Team');
     // ZoneLink hands next/link the zone-relative remainder.
@@ -109,26 +139,48 @@ describe('the organization settings page', () => {
     expect(env.iam.callsTo('tenancy.getOrganization').at(-1)?.request).toMatchObject({ prn: ORG_A });
   });
 
-  it('has the tabs of the organization, with the Models link', async () => {
+  it('has one page header: the name, the status, the slug, "Manage in IAM" and the gateway line in its meta slot', async () => {
+    zones.current = { gateway: '/gateway', iam: '/iam' };
     env.iam.setHandlers(world());
+
     const html = render(await page(IDS.orgA));
-    expect(html).toContain('<nav aria-label="Sections"');
-    expect(html).toContain(`href="/orgs/${IDS.orgA}/models"`);
+
+    expect(html.match(/<h1/g)).toHaveLength(1);
+    expect(html).toMatch(/<h1[^>]*>Acme Corp<\/h1>/);
+    expect(nodeStatusText(html)).toBe('Active');
+    const meta = /<div data-slot="page-header-meta"[^>]*>([\s\S]*?)<\/div>/.exec(html)?.[1] ?? '';
+    expect(meta).toContain('>acme</p>');
+    expect(meta).toContain('data-testid="gateway-state-line"');
+    expect(html).toContain(`href="/iam/orgs/${IDS.orgA}"`);
+    expect(html).toContain('data-testid="manage-in-iam"');
   });
 
-  it('loads the account that ?sa= selects', async () => {
+  it('has the five stat cards, with links to the Models and API keys pages (SMA-1095)', async () => {
+    env.iam.setServiceInfo({ ...IAM_INFO, capabilities: [...IAM_INFO.capabilities, 'iam.models'] });
+    env.iam.setHandlers(world({ 'authz.isAuthorized': () => ({ allowed: true }) }));
+
+    const html = render(await page(IDS.orgA));
+
+    for (const testId of STAT_CARDS) expect(card(html, testId), testId).not.toBeNull();
+    const base = `/gateway/orgs/${IDS.orgA}`;
+    expect(card(html, 'stat-models')).toContain(`href="${base}/models"`);
+    expect(card(html, 'stat-vendor-keys')).toContain(`href="${base}/models"`);
+    expect(card(html, 'stat-service-accounts')).toContain(`href="${base}/keys"`);
+    expect(card(html, 'stat-teams')).not.toContain('href=');
+    // The Projects card is the last card. Its text ends before the people section.
+    expect(card(html, 'stat-projects')).not.toContain('href=');
+    expect(card(html, 'stat-models')).toContain('>2</span>');
+  });
+
+  it('has three stat cards for an IAM without iam.models (SMA-1095)', async () => {
     env.iam.setHandlers(world());
-    const before = env.iam.callsTo('serviceAccounts.getServiceAccount').length;
 
-    const html = render(await page(IDS.orgA, { sa: IDS.saA }));
+    const html = render(await page(IDS.orgA));
 
-    expect(html).toContain('data-testid="sa-panel"');
-    const calls = env.iam.callsTo('serviceAccounts.getServiceAccount').slice(before);
-    expect(calls).toHaveLength(1);
-    expect(calls[0]?.request).toMatchObject({ prn: SA_A });
+    expect(STAT_CARDS.filter((testId) => card(html, testId) !== null)).toEqual(['stat-service-accounts', 'stat-teams', 'stat-projects']);
   });
 
-  it('shows only the section denial, and still renders the page, when ListServiceAccounts is forbidden', async () => {
+  it('shows "No access" on the service accounts card, and still renders the page (SMA-1095)', async () => {
     env.iam.setHandlers(
       world({
         'serviceAccounts.listServiceAccounts': () => {
@@ -139,9 +191,47 @@ describe('the organization settings page', () => {
 
     const html = render(await page(IDS.orgA));
 
-    expect(html).toContain('data-testid="service-accounts-denied"');
-    expect(html).toContain('You cannot view service accounts here.');
+    expect(card(html, 'stat-service-accounts')).toContain('No access');
     expect(html).toContain('data-testid="projects"');
+  });
+
+  it('has no tabs and no text links to the Playground and Decision trace pages (SMA-1095)', async () => {
+    env.iam.setHandlers(world());
+    const html = render(await page(IDS.orgA));
+    expect(html).not.toContain('aria-label="Sections"');
+    expect(html).not.toContain('data-testid="playground-link"');
+    expect(html).not.toContain('data-testid="decision-trace-link"');
+  });
+
+  it('sends an old ?sa= link to the API keys page, and makes no IAM call (SMA-1095)', async () => {
+    env.iam.setHandlers(world());
+    const before = env.iam.calls.length;
+    const target = `/orgs/${IDS.orgA}/keys?sa=${IDS.saA}&tools=key-1`;
+
+    await expect(page(IDS.orgA, { sa: IDS.saA, tools: 'key-1' })).rejects.toThrow(`called redirect(${target})`);
+
+    expect(redirectMock).toHaveBeenCalledWith(target);
+    expect(env.iam.calls.length).toBe(before);
+  });
+
+  it.each(['', 'not-an-id'])('redirects also for ?sa="%s": the API keys page checks the value', async (sa) => {
+    env.iam.setHandlers(world());
+    await expect(page(IDS.orgA, { sa })).rejects.toThrow(`called redirect(/orgs/${IDS.orgA}/keys?sa=${sa})`);
+  });
+
+  it('does not redirect for ?saOffset= alone', async () => {
+    env.iam.setHandlers(world());
+
+    const html = render(await page(IDS.orgA, { saOffset: '50' }));
+
+    expect(html).toContain('data-testid="org-settings"');
+    expect(redirectMock).not.toHaveBeenCalled();
+  });
+
+  it('calls notFound(), not redirect(), for a segment that is not a UUID with ?sa=', async () => {
+    env.iam.setHandlers(world());
+    await expect(page('not-a-uuid', { sa: 'x' })).rejects.toThrow('called notFound()');
+    expect(redirectMock).not.toHaveBeenCalled();
   });
 
   it('calls forbidden() when GetOrganization is denied, and the correlation id survives into the error the view would render', async () => {

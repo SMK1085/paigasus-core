@@ -60,6 +60,14 @@ describe('OverviewPage', () => {
     expect(html).not.toContain('data-testid="agents-reason"');
   });
 
+  it('has the crumb Home, one h1, and two cards', async () => {
+    const html = await renderPage();
+    expect(html).toContain('<span aria-current="page">Home</span>');
+    expect(html.match(/<h1[ >]/g)).toHaveLength(1);
+    expect(html).toMatch(/<h1[^>]*>Agents<\/h1>/);
+    expect(html.match(/role="region"/g)).toHaveLength(2);
+  });
+
   it.each([
     ['answers an error status', () => env.agentsHttp.setServiceInfo({ status: 503 })],
     ['does not answer', () => env.agentsHttp.setReachable(false)],
@@ -90,7 +98,7 @@ describe('OverviewPage', () => {
 
   it('says so when there is no organization to show', async () => {
     env.iam.setHandlers({ 'authn.whoAmI': () => ({ memberships: [] }) });
-    expect(await renderPage()).toContain('No organization to show.');
+    expect(await renderPage()).toMatch(/<h3[^>]*>No organization to show\.<\/h3>/);
   });
 
   it('shows the section error, and still the state of the agent host, when the scopes cannot be read', async () => {

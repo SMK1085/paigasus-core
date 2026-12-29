@@ -8,7 +8,7 @@
 
 ## The base of this branch
 
-The base is `feature/sma-1063-gateway-agent-routes` (#760). #756, #757 and #759 are in `main`. The branch got them with merges of `main` and of #760, with no rebase.
+The base is `main`. #756, #757, #759 and #760 are in `main`. The branch got them with merges, with no rebase.
 
 The number of error reasons is in three tests: `rs/crates/libs/paigasus-proto/src/error.rs`, `ts/packages/paigasus-sdk/tests/presentation.test.ts` and `ts/packages/paigasus-proto/src/error.test.ts`. `main` has 179, and this branch adds seven: 186.
 

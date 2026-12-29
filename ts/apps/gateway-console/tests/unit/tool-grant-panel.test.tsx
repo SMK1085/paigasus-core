@@ -134,7 +134,7 @@ async function refresh(rerender: (ui: ReactNode) => void, ui: ReactNode): Promis
 describe('ToolGrantPanel', () => {
   it('the_heading_names_the_key_prefix', () => {
     render(panel(view(), stubs().actions));
-    const heading = screen.getByRole('heading', { level: 4 });
+    const heading = screen.getByRole('heading', { level: 3 });
     expect(heading.textContent).toBe(`Tools of key ${KEY_PREFIX}`);
   });
 

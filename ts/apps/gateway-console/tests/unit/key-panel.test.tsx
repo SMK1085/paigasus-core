@@ -16,6 +16,7 @@ import { keyTestErrorMessage } from '../../app/(console)/models/key-test';
 import { ResultMessage } from '../../app/_components/panel-action';
 import { KeyPanel, type KeyActions } from '../../app/_components/key-panel';
 import { modelsBlock } from '../../app/(console)/models/block';
+import { MODELS_COPY } from '../../app/(console)/models/copy';
 import { KEY_TEST_COPY, type KeyTestOutcome, type KeyTestState } from '../../app/(console)/models/key-test';
 import type { KeyRow, KeySaveState, ModelsView } from '../../app/(console)/models/view';
 
@@ -103,6 +104,17 @@ describe('the server render', () => {
     expect(html).toContain('local');
     expect(html).not.toContain('<button');
     expect(html).not.toContain('name="secret"');
+  });
+});
+
+describe('the card', () => {
+  it('has "Add a key" in its header, before the list', () => {
+    panel();
+    const region = screen.getByRole('region', { name: 'Vendor keys' });
+    expect(region.getAttribute('data-testid')).toBe('model-keys');
+    const add = within(region).getByRole('button', { name: 'Add a key' });
+    expect(add.closest('[data-slot="section-card-actions"]')).not.toBeNull();
+    expect(add.compareDocumentPosition(within(region).getByText('local')) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
   });
 });
 
@@ -567,6 +579,30 @@ describe('the block', () => {
     const section = screen.getByTestId('model-keys');
     expect(section.textContent).toContain('local');
     expect(within(section).queryAllByRole('button')).toHaveLength(buttons);
+  });
+
+  it.each([true, false])('puts each section in one card with its title (canManage %s)', async (canManage) => {
+    render(zoned(await modelsBlock({ view: view(canManage), kind: 'organization', scopePrn: SCOPE, archived: !canManage })));
+    for (const [testId, title] of [
+      ['model-keys', 'Vendor keys'],
+      ['models', 'Models'],
+      ['models-available', 'Models that this organization can use'],
+    ] as const) {
+      const region = screen.getByRole('region', { name: title });
+      expect(region.getAttribute('data-testid')).toBe(testId);
+      expect(screen.getAllByTestId(testId)).toHaveLength(1);
+      expect(within(region).queryAllByRole('region')).toHaveLength(0);
+    }
+  });
+
+  it('puts the grants of a team in one card with their title', async () => {
+    const team = { ...view(true), granted: { kind: 'ok', rows: [] } } as ModelsView;
+    render(zoned(await modelsBlock({ view: team, kind: 'team', scopePrn: SCOPE, archived: false })));
+    const [testId, title] = ['models-granted', MODELS_COPY.grantedTitle('team')] as const;
+    const region = screen.getByRole('region', { name: title });
+    expect(region.getAttribute('data-testid')).toBe(testId);
+    expect(screen.getAllByTestId(testId)).toHaveLength(1);
+    expect(within(region).queryAllByRole('region')).toHaveLength(0);
   });
 
   it('gives "Test" only when the view is testable', async () => {

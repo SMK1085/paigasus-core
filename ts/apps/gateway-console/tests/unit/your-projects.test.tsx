@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
+// @vitest-environment jsdom
 //
 // "Your projects" on the overview (SMA-636 D16): the TEAM and PROJECT entries of myScopes(), a
 // project as a link to its settings page, with no prefetch. An organization entry is the switcher's.
 import type { ReactNode } from 'react';
+import { cleanup, render as mount, screen } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
 import type { IamResult, MyScopes } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
@@ -58,7 +60,22 @@ function render(scopes: IamResult<MyScopes>): string {
   );
 }
 
+afterEach(() => {
+  cleanup();
+});
+
 describe('Your projects', () => {
+  it('is a card that "Your projects" names, with the hidden scopes in its footer', () => {
+    mount(
+      <ZoneProvider zone="gateway" zones={{ gateway: '/gateway' }}>
+        <YourProjects scopes={SCOPES} />
+      </ZoneProvider>,
+    );
+    const region = screen.getByRole('region', { name: 'Your projects' });
+    expect(region.getAttribute('data-testid')).toBe('your-projects');
+    expect(region.querySelector('[data-slot="card-footer"]')?.textContent).toBe('2 more scopes are not shown.');
+  });
+
   it('keeps the team and project entries only, and links a team and a project to their pages', () => {
     expect(yourProjectRows(SCOPES)).toEqual([
       { key: `prn:pgs:iam::${ORG}:team/${TEAM}`, kind: 'team', label: 'Platform Team', href: `/gateway/orgs/${ORG}/teams/${TEAM}` },
@@ -80,6 +97,15 @@ describe('Your projects', () => {
     expect(render({ ok: true, value: { entries: [], hiddenCount: 0, grantsListed: true } })).toContain('No team or project scopes');
     const error = { presentation: 'degraded' } as PaigasusError;
     expect(render({ ok: false, error })).toContain('Your teams and projects could not be loaded.');
+  });
+
+  it('puts the empty state one level below the card title', () => {
+    mount(
+      <ZoneProvider zone="gateway" zones={{ gateway: '/gateway' }}>
+        <YourProjects scopes={{ ok: true, value: { entries: [], hiddenCount: 0, grantsListed: true } }} />
+      </ZoneProvider>,
+    );
+    expect(screen.getByRole('heading', { level: 3, name: 'No team or project scopes' })).toBeDefined();
   });
 
   it('does not link a denied team or project: the link would only lead to a 403', () => {

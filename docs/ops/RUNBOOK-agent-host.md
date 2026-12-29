@@ -1459,8 +1459,8 @@ A capability shows that the host has the listener and the config. An answer with
 that the HTTP route works and that the host reached IAM, because the host asks IAM about the token
 before it answers. A request with no token gets 401 and the host does not ask IAM. When the host
 cannot reach IAM, the answer is 503. The answer does not show that the gRPC port of the host works,
-or that the Service sends this port to the pod: open an organization in the agents console to prove
-that. It does not show that a user may read an inbox. IAM decides that for each call.
+or that the Service sends this port to the pod. To prove that, open the **Agents** page of an
+organization in the agents console. It does not show that a user may read an inbox. IAM decides that for each call.
 
 #### Upgrade order for the operator API
 

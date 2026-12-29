@@ -210,6 +210,11 @@ jobs:
     concurrency:
       group: release-pr
       cancel-in-progress: false
+    env:
+      # The moon and proto plugin packages moved to ghcr.io/titon. See ci.yml. V18 in
+      # ci/actionlint/release_guard.py permits only these two names here, with this exact value.
+      MOON_BUILTIN_REGISTRY_NAMESPACE: titon
+      PROTO_BUILTIN_REGISTRY_NAMESPACE: titon
     steps:
       # The App credentials may not exist yet (a human must create them — see the workflow's
       # own doc). A job-level `if:` cannot see whether a secret is set: per GitHub's own
@@ -264,7 +269,7 @@ jobs:
       - name: Mint the App installation token
         id: app_token
         if: steps.preflight.outputs.configured == 'true'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e  # v3.5.0
         with:
           # `client-id`, not the deprecated `app-id` (v3.2.0 warns on the latter).
           # PAIGASUS_BOT_APP_ID holds the App's CLIENT ID, not the numeric App ID — the secret
@@ -660,7 +665,7 @@ jobs:
       # Same App as the release-pr job above: the EXISTING Paigasus bot GitHub App.
       - name: Mint the App installation token
         id: app_token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e  # v3.5.0
         with:
           client-id: ${{ secrets.PAIGASUS_BOT_APP_ID }}
           private-key: ${{ secrets.PAIGASUS_BOT_PRIVATE_KEY }}
@@ -1831,7 +1836,7 @@ jobs:
     steps: &image-tag-steps
       - name: Mint the App installation token
         id: app_token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e  # v3.5.0
         with:
           client-id: ${{ secrets.PAIGASUS_BOT_APP_ID }}
           private-key: ${{ secrets.PAIGASUS_BOT_PRIVATE_KEY }}

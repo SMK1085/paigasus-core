@@ -8,6 +8,9 @@ import type { ActionState, FormAction, ToolGrantView } from '@paigasus/console-c
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import type { ToolGrantActions } from '../../_components/tool-grant-panel';
 
+/** The title of the section's card. The server block and the client section both draw that card. */
+export const SECTION_TITLE = 'Service accounts';
+
 /** Spec § 4.3. */
 export type ModelCallState = 'yes' | 'no' | 'archived' | 'unknown';
 

@@ -9,6 +9,7 @@
 // SERVER component that imported it would get a client reference, not a function.
 'use client';
 
+import { useParams } from 'next/navigation';
 import type { ReactElement, ReactNode } from 'react';
 import { AppShell, OrganizationIcon, useOrgSelection, useZone, type Brand, type NavEntry, type SwitcherItem } from '@paigasus/app-shell';
 
@@ -44,10 +45,15 @@ export function OrgSwitcherShell({
   const { basePath } = useZone();
   const items = orgSwitcherItems(orgs, basePath);
   const selection = useOrgSelection({ orgIds: orgs.map((org) => org.orgId), remembered: rememberedOrg, consoles });
+  // The side menu takes the `[org]` segment as written: it can name an organization that the switcher
+  // does not list. AppShell refuses a value that is not a UUID.
+  const segment = useParams()?.['org'];
+  const orgId = typeof segment === 'string' ? segment : selection.currentId;
   return (
     <AppShell
       brand={brand}
       nav={nav}
+      orgId={orgId}
       consoles={selection.consoles}
       switchers={items.length === 0 ? [] : [{ label: 'Organization', initials: true, icon: <OrganizationIcon />, items, currentId: selection.currentId }]}
     >

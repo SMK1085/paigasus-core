@@ -5,11 +5,13 @@
 // an invalid-input answer (IAM's prn-mismatch, the `get_project` handler in tenancy.rs) is a 404 (T18.a).
 import 'server-only';
 import { callIam, isUuid, loadToolGrant, projectPrn, teamPrn, toolPoliciesCapabilityOf, type IamClients, type MayI, type ToolGrantDeps, type ToolGrantView } from '@paigasus/console-core';
-import { loadMemberRows, type MemberRowsDeps } from '../../../../../_members/load';
-import { memberCountLabel } from '../../../../../_members/model';
+import type { ServiceState } from '@paigasus/discovery/types';
+import type { MemberRowsDeps } from '../../../../../_members/load';
+import type { NodeAccess } from '../../../../../node-tabs';
 import { sameNode, type NodeResult } from '../../../../../node-ref';
 import { lifecycleOf, lifecycleView } from '../../../../../../node-status';
-import type { OverviewData } from '../../../../load';
+import type { NodeStatsData } from '../../../../../stat';
+import { loadMemberStat } from '../../../../load';
 import type { TeamNode } from '../../load';
 
 export type ProjectNode = TeamNode & { readonly projectId: string };
@@ -31,21 +33,22 @@ export async function loadProject(
   return { kind: 'ok', node: { orgId, teamId, projectId, prn, name: project.name, slug: project.slug, lifecycle: lifecycleOf(project) } };
 }
 
-export async function loadProjectOverview(deps: MemberRowsDeps & { readonly tenancy: Pick<IamClients['tenancy'], 'listMemberships'>; readonly mayI: MayI }, node: ProjectNode): Promise<OverviewData> {
+/** The permission questions of a project node (SMA-1097). They select the tabs and the stat cards. */
+export async function loadProjectAccess(deps: { readonly mayI: MayI; readonly iam: ServiceState }, node: ProjectNode): Promise<NodeAccess> {
   const [rename, archive, restore, canListMembers, tools] = await Promise.all([
     deps.mayI('RenameProject', node.prn),
     deps.mayI('ArchiveProject', node.prn),
     deps.mayI('RestoreProject', node.prn),
     deps.mayI('ListMemberships', node.prn),
-    // Without the capability the row is hidden and IAM gets no question.
+    // Without the capability the tab is hidden and IAM gets no question.
     toolPoliciesCapabilityOf(deps.iam) ? deps.mayI('ReadToolGrants', node.prn) : false,
   ]);
-  let memberCount: string | null = null;
-  if (canListMembers) {
-    const loaded = await loadMemberRows(deps, node.prn);
-    if (loaded.ok) memberCount = memberCountLabel(loaded.value.rows.length, loaded.value.truncated);
-  }
-  return { general: rename || archive || restore, members: { shown: canListMembers, count: memberCount }, children: { shown: false, count: null }, tools };
+  // A project has no child list.
+  return { settings: rename || archive || restore, members: canListMembers, childList: { tab: false, list: false }, tools };
+}
+
+export async function loadProjectOverview(deps: MemberRowsDeps & { readonly tenancy: Pick<IamClients['tenancy'], 'listMemberships'> }, node: ProjectNode, access: NodeAccess): Promise<NodeStatsData> {
+  return { members: access.members ? await loadMemberStat(deps, node.prn) : null, childList: null };
 }
 
 /** The Tools tab of a project (SMA-917). ManageToolGrants is asked at the PARENT, the team. */

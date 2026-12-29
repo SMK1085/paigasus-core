@@ -7,14 +7,15 @@
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
-import { isUuid, switcherOrgs } from '@paigasus/console-core';
-import { EmptyState } from '@paigasus/ui';
+import { isUuid } from '@paigasus/console-core';
+import { EmptyState, PageHeader, SectionCard } from '@paigasus/ui';
 import { AgentsUnavailable } from '../../../../../_components/agents-unavailable';
 import { CreateAgentForm } from '../../../../../_components/create-agent-form';
 import { PageError } from '../../../../../_components/page-error';
 import { CREATE_FAILURE_COPY, NO_MODEL_TEXT } from '../../../../../_components/setup-copy';
-import { AGENTS_BASE_PATH, newAgentPath, orgPath } from '../../../../../../lib/nav';
+import { agentsPath, newAgentPath } from '../../../../../../lib/nav';
 import { myScopes } from '../../../../../../lib/console';
+import { agentsCrumbs, orgNameOf } from '../../../../../../lib/crumbs';
 import { createAgentAction } from '../actions';
 import { loadNewAgent } from './load';
 
@@ -26,7 +27,6 @@ export default async function NewAgentPage({ params }: Props): Promise<ReactElem
   const orgId = org.toLowerCase();
   const [data, scopes] = await Promise.all([loadNewAgent(orgId), myScopes()]);
   if (data.kind === 'error') return await PageError({ error: data.error });
-  const orgName = switcherOrgs(scopes).find((entry) => entry.orgId.toLowerCase() === orgId)?.label ?? orgId;
 
   let content: ReactElement;
   if (data.kind === 'unavailable') content = <AgentsUnavailable />;
@@ -34,21 +34,22 @@ export default async function NewAgentPage({ params }: Props): Promise<ReactElem
   else if (data.gatewayOrgTaken) content = <EmptyState title={CREATE_FAILURE_COPY['gateway-org-taken']} />;
   else {
     content = (
-      <CreateAgentForm
-        action={createAgentAction}
-        orgId={orgId}
-        orgHref={orgPath(orgId)}
-        returnTo={newAgentPath(orgId)}
-        models={data.models}
-        tools={data.tools}
-        egressAllowDomains={data.egressAllowDomains}
-      />
+      <SectionCard title="Agent settings">
+        <CreateAgentForm
+          action={createAgentAction}
+          orgId={orgId}
+          agentsHref={agentsPath(orgId)}
+          returnTo={newAgentPath(orgId)}
+          models={data.models}
+          tools={data.tools}
+          egressAllowDomains={data.egressAllowDomains}
+        />
+      </SectionCard>
     );
   }
 
   return (
-    <ConsolePage crumbs={[{ label: 'Overview', href: `${AGENTS_BASE_PATH}/overview` }, { label: orgName, href: orgPath(orgId) }, { label: 'Create agent' }]} className="gap-6" data-testid="new-agent">
-      <h1 className="text-2xl font-semibold">Create agent</h1>
+    <ConsolePage crumbs={[...agentsCrumbs(orgId, orgNameOf(scopes, orgId)), { label: 'Create agent' }]} className="gap-6" data-testid="new-agent" header={<PageHeader title="Create agent" />}>
       {content}
     </ConsolePage>
   );

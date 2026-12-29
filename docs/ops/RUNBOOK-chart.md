@@ -872,7 +872,7 @@ zones:
           subject: "392488538992280259"     # the IdP "sub" claim; quote it
       extraEnv:
         - name: RUST_LOG
-          value: "paigasus_iam=debug,info"
+          value: "paigasus_iam=debug,paigasus_tls=info,info"
 ```
 
 The chart renders the list into `IAM_AUTHZ__BOOTSTRAP_ADMINS`, in the same figment inline form as
@@ -893,6 +893,11 @@ grant heals at the next login.
   nothing. IAM also writes the `warn` line that § 6 item 2
   describes. Look for `just-in-time provisioning failed` in the IAM log.
 - **Removing an entry does not revoke the grant.** Revoke `platform_admin` through the IAM API.
+
+**`RUST_LOG` and the certificate lines.** The lines `loaded a new gRPC certificate` and `the gRPC
+certificate was not replaced` have the target `paigasus_tls::listener` in images later than IAM 0.12.0.
+Before, the target was in `paigasus_iam`. A filter with no level for other targets, for example
+`paigasus_iam=info`, hides these lines. Add `paigasus_tls=info`. The same is true for the agent host.
 
 **`extraEnv`.** The chart appends these entries after its own entries, as written. Use it for
 `RUST_LOG`, which IAM reads at start (`paigasus_logging::env_filter`). The chart refuses a name
@@ -1043,7 +1048,7 @@ renders and what it refuses.
 
 | Image | Needed version | With an older version |
 | -- | -- | -- |
-| `paigasus-agent-host` | `0.6.0` or later for the agent pages. Later than `0.6.0`, with the capability `agents.operations`, for the inbox pages. Later than `0.6.0`, with the capability `agents.memory`, for the Memory tab. A host with `agents.timers` for the Timers tab. `0.8.0` or later, with the capability `agents.authoring`, for the options of a new agent | Before `0.6.0` the agent pages show "Agents are not available", because the host does not report the capability `agents.registry`. With `0.6.0` the inbox pages are not available. A host without `agents.memory`, or with `s3` memory, shows the inbox pages with no Memory tab. A host without `agents.timers` shows no Timers tab. Without `agents.authoring`, the console hides **Create agent**, and **Bind inbox** still works |
+| `paigasus-agent-host` | `0.6.0` or later for the agent pages, for the inbox pages (capability `agents.operations`) and for the Memory tab (capability `agents.memory`). `0.8.0` or later for the Timers tab (capability `agents.timers`) and for the options of a new agent (capability `agents.authoring`) | Before `0.6.0` the agent pages show "Agents are not available", because the host does not report the capability `agents.registry`. A host without `agents.memory`, or with `s3` memory, shows the inbox pages with no Memory tab. A host without `agents.timers` shows no Timers tab. Without `agents.authoring`, the console hides **Create agent**, and **Bind inbox** still works |
 | `paigasus-iam-console` | `0.8.0` or later | The console throws at its first request, because it does not know the service `agents` |
 | `paigasus-gateway-console` | `0.5.0` or later | The same as for `paigasus-iam-console` |
 
@@ -1082,8 +1087,8 @@ tags. Upgrade with your values file and without `--reuse-values`, or use
 
 1. Log in at `https://<ingress.host>/agents/overview`. The page must show "The agent host is
    available."
-2. Open an organization from that page. It must show the agents, or "This organization has no
-   agents."
+2. Open an organization from that page. Then select "Agents" in the side menu. The page must show
+   the agents, or "This organization has no agents."
 3. Open the console switcher in the IAM console. It must show "Agents".
 
 **If a check fails.**
@@ -1093,7 +1098,7 @@ tags. Upgrade with your values file and without `--reuse-values`, or use
   zone" in `charts/paigasus/README.md`.
 - "Agents are not available": the agent host does not report `agents.registry`, or it is not
   available. See `docs/ops/RUNBOOK-agent-host.md` section 6 ("The agents console").
-- A 403 page for an organization: the user has no permission to read its agents. The IAM roles
+- A 403 on the Agents page: the user has no permission to read the agents of the organization. The IAM roles
   `agent_admin` and `org_admin` hold the action `ReadAgents`. An unknown agent id gives the same
   403 page, so the page does not tell a user that an agent exists.
 - A login that stops at the identity provider: the redirect URI of step 5 is absent.
@@ -1403,8 +1408,9 @@ its readiness, so a new console can be Ready and show errors until IAM is up.
    name. Step 2 did. The second `9090` of `port-forward` is `grpcPort`. Without a `caBundle`, give the
    CA that the clients trust as `-CAfile`.
 3. Log in to the IAM console. It must show "Your organizations". Open the overview of the gateway
-   console and an organization in the agents console, when these zones are on.
-4. The agent host reports `agents.registry`, and the agents console shows the agents of an organization
+   console. In the agents console, open the **Agents** page of an organization. Do this when these
+   zones are on.
+4. The agent host reports `agents.registry`, and the **Agents** page shows the agents of the organization
    or "This organization has no agents." (`docs/ops/RUNBOOK-agent-host.md` section 6). An answer of
    `/v1/service-info` with `agents.registry` proves the HTTP route of the agent host and its link to
    IAM, because the host asks IAM about the token first. It does not prove the gRPC port of the host.
@@ -1732,13 +1738,16 @@ the CA. This section holds only the differences.
 | Start line with `grpc_tls` | `paigasus-iam listeners bound; migrating` | `paigasus-agent-host gRPC listener started` |
 | Metrics | `iam_grpc_tls_*` | `agent_host_grpc_tls_*` |
 
-The operator writes nothing into `agentHost.configToml` for this. The chart refuses `[grpc_tls]` there.
+The operator writes nothing into `agentHost.configToml` for this. The chart refuses `[grpc_tls]` there, and
+near names such as `[grpc-tls]`, which the agent host does not read.
 
 ### Needed versions
 
 You need images **later** than agent host `0.10.1`, gateway-console `0.8.0` and agents-console `0.9.0`. An
 older agent host ignores the setting and serves plain text. The consoles then use `https://` and cannot
-connect. An older console ignores `PAIGASUS_AGENTS_GRPC_CA_PATH` and does not trust a private CA. Upgrade
+connect. So the chart refuses `agentHost.grpcTls.existingSecret` with an `agentHost.image.tag` up to
+`0.10.1`. It does not know the version of another tag, for example `dev` or a digest, and lets it pass. The
+chart does not check the console images. An older console ignores `PAIGASUS_AGENTS_GRPC_CA_PATH` and does not trust a private CA. Upgrade
 the images first, and turn TLS on in a second change.
 
 ### Turn it on
@@ -1760,8 +1769,8 @@ the images first, and turn TLS on in a second change.
    no fixed order. Until both sides are new, the agent pages and the approval page show an error. A client
    outside the chart must change to `https://` at the same time.
 3. Check the log of the agent host. The start line must have `"grpc_tls":true`.
-4. Open an organization in the agents console. It must show the agents, or "This organization has no
-   agents.". The answer of `/v1/service-info` proves nothing here, because it uses the HTTP port.
+4. In the agents console, open the **Agents** page of an organization. It must show the agents, or
+   "This organization has no agents.". The answer of `/v1/service-info` proves nothing here, because it uses the HTTP port.
 
 ### Roll back
 

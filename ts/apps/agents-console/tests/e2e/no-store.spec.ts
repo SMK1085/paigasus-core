@@ -8,7 +8,7 @@ import type { Response } from '@playwright/test';
 import { waitForHydration } from './support/hydration';
 import { signIn } from './support/login';
 import { expect, test } from './support/harness';
-import { EVENT_PATH, MEMORY_TAB_PATH, ORG_APPROVALS_PATH, ORG_PATH, TIMERS_TAB_PATH } from './support/ops-page';
+import { EVENT_PATH, MEMORY_TAB_PATH, openFromMenu, ORG_APPROVALS_PATH, ORG_PATH, TIMERS_TAB_PATH } from './support/ops-page';
 import { TIMER_SCHEDULE_ID } from './support/ops-world';
 
 const NO_STORE = 'no-store';
@@ -115,7 +115,7 @@ test('each dynamic response has Cache-Control: no-store, and the probes and stat
   // A click before hydration is a document request, with no `rsc` header.
   await waitForHydration(page);
   const flightStart = responses.length;
-  await page.getByRole('link', { name: 'Pending approvals' }).click();
+  await openFromMenu(page, 'Approvals');
   await expect(page.getByTestId('approvals-page')).toBeVisible();
   expect(new URL(page.url()).pathname).toBe(ORG_APPROVALS_PATH);
   const flights = responses.slice(flightStart).filter((response) => response.request().method() === 'GET' && response.request().headers()['rsc'] === '1');

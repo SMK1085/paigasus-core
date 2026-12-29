@@ -19,6 +19,7 @@ export type ToolsPageProps = {
   readonly noun: 'team' | 'project';
   readonly breadcrumbs: readonly { readonly label: string; readonly href?: string }[];
   readonly header: ReactElement;
+  readonly tabs: ReactElement;
 };
 
 function renderBody({ view, noun }: { readonly view: ToolGrantView; readonly noun: 'team' | 'project' }): ReactElement {
@@ -36,10 +37,9 @@ function renderBody({ view, noun }: { readonly view: ToolGrantView; readonly nou
   }
 }
 
-export function ToolsPage({ view, noun, breadcrumbs, header }: ToolsPageProps): ReactElement {
+export function ToolsPage({ view, noun, breadcrumbs, header, tabs }: ToolsPageProps): ReactElement {
   return (
-    <ConsolePage crumbs={breadcrumbs}>
-      {header}
+    <ConsolePage crumbs={breadcrumbs} header={header} tabs={tabs}>
       {renderBody({ view, noun })}
     </ConsolePage>
   );

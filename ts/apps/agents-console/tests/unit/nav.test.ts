@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// lib/nav.ts: the one entry of the primary nav, and the entries of the console switcher. The state
+// lib/nav.ts: the entries of the primary nav, and the entries of the console switcher. The state
 // of every entry comes from navStateOf().
 import { describe, expect, it, vi } from 'vitest';
 import type { ServiceState } from '@paigasus/discovery/types';
@@ -12,7 +12,9 @@ vi.mock('@paigasus/app-shell', async (importOriginal) => {
   return { ...actual, navStateOf };
 });
 
-const { AGENTS_BASE_PATH, approvalsPath, buildConsoleEntries, buildNavEntries, eventPath, inboxPath, orgPath } = await import('../../lib/nav');
+const { AGENTS_BASE_PATH, agentsPath, approvalsPath, buildConsoleEntries, buildNavEntries, eventPath, inboxesPath, inboxPath, orgPath } = await import('../../lib/nav');
+
+const { APPROVALS_CAPABILITY, OPERATIONS_CAPABILITY, REGISTRY_CAPABILITY } = await import('../../lib/capabilities');
 
 const ZONES = { iam: '/iam', gateway: '/gateway', agents: '/agents' };
 
@@ -27,12 +29,31 @@ describe('buildNavEntries', () => {
     expect(AGENTS_BASE_PATH).toBe('/agents');
   });
 
-  it.each([
-    ['available', available('agents')],
-    ['degraded', degraded('agents')],
-    ['absent', absent('agents')],
-  ])('lists only Overview, with the %s state of the agent host', (_label, agents) => {
-    expect(buildNavEntries({ agents })).toEqual([{ zone: 'agents', href: '/agents/overview', label: 'Overview', state: navStateOf(agents) as unknown }]);
+  const withCaps = (...capabilities: string[]): ServiceState => ({ state: 'available', service: 'agents', descriptor: { service: 'agents', version: '1.0.0', capabilities }, capabilities });
+  const shown = (agents: ServiceState): string[] =>
+    buildNavEntries({ agents })
+      .filter((e) => e.state.state !== 'absent')
+      .map((e) => e.label);
+
+  it('lists Home, then the pages of the selected organization', () => {
+    expect(buildNavEntries({ agents: withCaps('agents.approvals') }).map((e) => [e.label, e.href, e.orgSuffix, e.group])).toEqual([
+      ['Home', '/agents/overview', undefined, undefined],
+      ['Overview', '/agents/orgs', '', 'Organization'],
+      ['Agents', '/agents/orgs', '/agents', 'Organization'],
+      ['Inboxes', '/agents/orgs', '/inboxes', 'Organization'],
+      ['Approvals', '/agents/orgs', '/approvals', 'Organization'],
+    ]);
+  });
+
+  it('hides an entry whose capability is absent', () => {
+    expect(shown(withCaps())).toEqual(['Home', 'Overview']);
+    expect(shown(withCaps(APPROVALS_CAPABILITY))).toEqual(['Home', 'Overview', 'Approvals']);
+    expect(shown(withCaps(REGISTRY_CAPABILITY))).toEqual(['Home', 'Overview', 'Agents']);
+    expect(shown(withCaps(OPERATIONS_CAPABILITY))).toEqual(['Home', 'Overview', 'Inboxes']);
+  });
+
+  it('gives every entry the degraded state of the agent host', () => {
+    for (const entry of buildNavEntries({ agents: degraded('agents') })) expect(entry.state).toEqual({ state: 'degraded', service: 'agents', reason: 'timeout' });
   });
 });
 
@@ -81,6 +102,8 @@ describe('the paths of the operator pages', () => {
     expect(orgPath('o')).toBe('/agents/orgs/o');
     expect(inboxPath('o', 'i')).toBe('/agents/orgs/o/inboxes/i');
     expect(eventPath('o', 'i', 'e')).toBe('/agents/orgs/o/inboxes/i/events/e');
+    expect(agentsPath('o')).toBe('/agents/orgs/o/agents');
+    expect(inboxesPath('o')).toBe('/agents/orgs/o/inboxes');
     expect(approvalsPath('o')).toBe('/agents/orgs/o/approvals');
   });
 });

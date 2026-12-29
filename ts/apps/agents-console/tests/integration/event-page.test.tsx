@@ -103,6 +103,7 @@ describe('the event page for an owner', () => {
     expect(html).toContain(SECRET.output);
     expect(html).toContain(SECRET.runError);
     expect(html.match(/<h1[ >]/g)).toHaveLength(1);
+    expect(html).toMatch(new RegExp(`<a [^>]*href="/orgs/${ORG}/inboxes/${INBOX}"[^>]*>\u2068support\u2069 \\(owner@example\\.test\\)</a>`));
     expect(html).not.toContain('Only the owner can see this');
   });
 
@@ -175,7 +176,7 @@ describe('the event page for an owner', () => {
 
   it('shows an empty state for an event that no run has claimed', async () => {
     serve({ runs: [] });
-    expect(await renderPage()).toContain('No run has claimed this event.');
+    expect(await renderPage()).toMatch(/<h3[^>]*>No run has claimed this event\.<\/h3>/);
   });
 
   it('shows the PRN of the principal when BatchGetUsers fails, and the page still shows', async () => {
@@ -272,7 +273,9 @@ describe('the checks of the event page', () => {
 
   it('says that the host has no operations, with no call, for a host with only agents.registry', async () => {
     env.agentsHttp.setServiceInfo({ service: 'agents', version: '0.6.0', capabilities: ['agents.registry'] });
-    expect(await renderPage()).toContain('Inboxes are not configured on this host');
+    const html = await renderPage();
+    expect(html).toContain('Inboxes are not configured on this host');
+    expect(html.match(/<h1[ >]/g)).toHaveLength(1);
     expect(env.agents.operatorCalls).toEqual([]);
   });
 

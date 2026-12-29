@@ -14,7 +14,7 @@ const ORG = '0190a100-0000-7000-8000-000000000001';
 const INPUT = { orgId: ORG, name: 'Triage', model: 'm1', instructions: 'Do it.', tools: ['memory'], egressText: 'a.example.com' };
 
 const PROPS: CreateAgentViewProps = {
-  orgHref: `/agents/orgs/${ORG}`,
+  agentsHref: `/agents/orgs/${ORG}/agents`,
   returnTo: `/agents/orgs/${ORG}/agents/new`,
   models: ['m1', 'm2'],
   tools: ['memory', 'Bash'],
@@ -51,7 +51,7 @@ describe('CreateAgentView', () => {
     for (const id of [FIELD_IDS.name, FIELD_IDS.model, FIELD_IDS.instructions, FIELD_IDS.egressDomains]) expect(html).toContain(`for="${id}"`);
     expect(html).not.toContain('action=');
     expect(html).not.toContain('name="');
-    expect(html).toContain(`href="/agents/orgs/${ORG}"`);
+    expect(html).toContain(`href="/agents/orgs/${ORG}/agents"`);
   });
 
   it('marks the required controls for a screen reader, with no browser validation', () => {

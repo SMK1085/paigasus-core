@@ -113,3 +113,11 @@ export function scriptedMayI(allowed: Partial<Record<IamAction, boolean>>): Scri
   // `answer` is the fail-closed form: the table always answers.
   return Object.assign(mayI, { asked, answer: mayI });
 }
+
+/** The name of the region that carries `testId`: the text of the `h2` that labels it. */
+export function regionName(html: string, testId: string): string | null {
+  const tag = new RegExp(`<div[^>]*data-testid="${testId}"[^>]*>`).exec(html)?.[0] ?? '';
+  const id = /aria-labelledby="([^"]*)"/.exec(tag)?.[1];
+  if (!tag.includes('role="region"') || id === undefined) return null;
+  return new RegExp(`<h2[^>]*id="${id}"[^>]*>([^<]*)</h2>`).exec(html)?.[1] ?? null;
+}
