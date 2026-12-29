@@ -30,8 +30,7 @@ and 17. The contract is `ExternalAgentService` in `paigasus.agents.v1`.
 
 ## Left out
 
-- The grant of the role `agent_user` on one agent. The contract on this branch has no such role. It
-  comes with SMA-1073.
+- The grant of the role `agent_user` on one agent. The role comes from SMA-1073. These pages do not grant it.
 - Detection evidence and override, health probes and the stored credential.
 
 ## The base commits
