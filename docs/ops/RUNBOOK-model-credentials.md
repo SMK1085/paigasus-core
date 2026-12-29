@@ -1154,8 +1154,9 @@ start the next item.
 
    If you cannot get the entry back, do steps 1 and 2 with another new key. In step 1, item 6,
    **replace** the path of the missing file, and its entry in a volume, with the new one. Do not keep
-   that path: a gateway does not start without a file of its list. Then the admins must enter each
-   vendor key again.
+   that path: a gateway does not start without a file of its list. In step 1, items 8 and 9, the boot
+   logs cannot show the id of the lost key. They must show the id of each other key and the id of the
+   new key. After step 2, the admins must enter each vendor key again.
 
 6. Make sure that the working directory has no private key and no token. Then delete the directory.
 
