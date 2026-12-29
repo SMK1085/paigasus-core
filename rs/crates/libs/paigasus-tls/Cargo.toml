@@ -7,11 +7,55 @@ rust-version.workspace = true
 authors.workspace = true
 publish = false
 
+[features]
+# `src/listener/` — the TLS of a gRPC listener (SMA-1064). Off by default: the gateway and the egress
+# proxy need only the provider.
+listener = [
+  "dep:anyhow",
+  "dep:chrono",
+  "dep:metrics",
+  "dep:serde",
+  "dep:sha2",
+  "dep:thiserror",
+  "dep:tokio",
+  "dep:tokio-rustls",
+  "dep:tokio-stream",
+  "dep:tonic",
+  "dep:tracing",
+  "dep:x509-parser",
+  "dep:zeroize",
+]
+
 [dependencies]
 rustls = { workspace = true }
+anyhow = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true }
+metrics = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+sha2 = { version = "0.11", optional = true }
+thiserror = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"], optional = true }
+# The provider is `provider()` of this crate.
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs"], optional = true }
+tokio-stream = { workspace = true, optional = true }
+# `tls-connect-info` lets a tonic server take a `tokio_rustls::server::TlsStream`.
+tonic = { workspace = true, features = ["tls-connect-info"], optional = true }
+tracing = { workspace = true, optional = true }
+# `listener::load` reads `notBefore` and `notAfter` of each certificate. Never the `verify` feature:
+# it pulls `ring` (ADR-0029).
+x509-parser = { version = "0.18", default-features = false, optional = true }
+zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
+# The tests of `listener`.
+base64 = { workspace = true }
+libc = "0.2"
+metrics-util = { version = "0.21", default-features = false, features = ["debugging"] }
+p256 = { version = "0.14", features = ["pkcs8", "pem"] }
+paigasus-logging = { path = "../paigasus-logging", version = "0.0.0", features = ["test-support"] }
+tempfile = "3"
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

@@ -81,6 +81,14 @@ spec:
             - name: AGENT_HOST_GATEWAY__API_KEY_FILE
               value: {{ printf "%s/gateway/api-key" $secretsDir | quote }}
 {{- end }}
+{{- if include "paigasus.agentHostGrpcTlsSecret" . }}
+            # agentHost.grpcTls (SMA-1064). The agent host reads both files again every 60 s, so a
+            # renewed certificate needs no restart.
+            - name: AGENT_HOST_GRPC_TLS__CERT_PATH
+              value: {{ printf "%s/tls.crt" (include "paigasus.agentHostGrpcTlsMountPath" .) | quote }}
+            - name: AGENT_HOST_GRPC_TLS__KEY_PATH
+              value: {{ printf "%s/tls.key" (include "paigasus.agentHostGrpcTlsMountPath" .) | quote }}
+{{- end }}
           # The startup window (5 s x 30 = 150 s) is sized for config load + Database::connect ONLY.
           # The agent host binds before it migrates, and /healthz answers from the bind, so the
           # migration lock wait falls in the readiness window: /readyz stays 503 during the migration.
@@ -126,6 +134,12 @@ spec:
               mountPath: {{ include "paigasus.iamGrpcCaMountPath" . }}
               readOnly: true
 {{- end }}
+{{- if include "paigasus.agentHostGrpcTlsSecret" . }}
+            # No subPath: the kubelet does not update a subPath mount after a renewal.
+            - name: agent-host-grpc-tls
+              mountPath: {{ include "paigasus.agentHostGrpcTlsMountPath" . }}
+              readOnly: true
+{{- end }}
       volumes:
         - name: config
           configMap:
@@ -151,5 +165,16 @@ spec:
 {{- if include "paigasus.iamGrpcCaMounted" . }}
         # One key only, through `items`: this pod must never get the private key of IAM.
         {{- include "paigasus.iamGrpcCaVolume" . | nindent 8 }}
+{{- end }}
+{{- with include "paigasus.agentHostGrpcTlsSecret" . }}
+        - name: agent-host-grpc-tls
+          secret:
+            secretName: {{ . | quote }}
+            defaultMode: 0440
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
 {{- end }}
 {{- end }}

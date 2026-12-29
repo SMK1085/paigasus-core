@@ -299,5 +299,6 @@ pub mod session;
 pub mod soak;
 pub mod stub_iam;
 pub mod timer;
+pub mod tls_files;
 pub mod tls_receiver;
 pub mod wire;

@@ -50,6 +50,7 @@ The image reads these variables at the first request. A parse failure stops ever
 | IAM       | `PAIGASUS_IAM_GRPC_URL` (IAM's gRPC address: absolute `http:` or `https:`, no credentials, no query, no fragment)                                                                                                                                      |
 | IAM CA    | optional `PAIGASUS_IAM_GRPC_CA_PATH`: an absolute path to a PEM file with the CA of IAM's gRPC certificate. Read the section below.                                                                                                                    |
 | Agents    | `PAIGASUS_AGENTS_GRPC_URL` (optional; the agent host gRPC address of ApprovalService: absolute `http:` or `https:`, no credentials, no query, no fragment. Unset: the approval page says that approvals are not available)                             |
+| Agents CA | optional `PAIGASUS_AGENTS_GRPC_CA_PATH`: an absolute path to a PEM file with the CA of the agent host's gRPC certificate. Read the section below.                                                                                                      |
 
 ### `PAIGASUS_IAM_GRPC_CA_PATH`
 
@@ -68,6 +69,10 @@ When the parse fails, the console is not ready, and the readiness probe logs onl
 - The file holds no certificate, or it holds a certificate that cannot be read or is cut.
 - The file holds a PEM block with a label other than `CERTIFICATE`, for example `TRUSTED CERTIFICATE`.
 - The file holds the text `PRIVATE KEY`, also in a comment.
+
+### `PAIGASUS_AGENTS_GRPC_CA_PATH`
+
+Set it when the agent host serves gRPC over TLS with a certificate of a private CA (`[grpc_tls]` of the agent host). It follows each rule of `PAIGASUS_IAM_GRPC_CA_PATH` above, for the connection to `PAIGASUS_AGENTS_GRPC_URL` only. The CA of IAM does not apply to the agent host, and this CA does not apply to IAM. If one CA signs both certificates, set both variables.
 
 See `.env.local.example` for a working set of values for `next dev`.
 
