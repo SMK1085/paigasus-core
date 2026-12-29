@@ -901,6 +901,22 @@ async fn a_silent_agent_gives_comments_and_then_one_run_error() {
     assert_eq!(field(run_lines(&logs.text())[0], "outcome"), "idle_limit");
 }
 
+/// An agent that sends `RUN_FINISHED` and holds the connection does not hold the slot of the caller.
+#[tokio::test]
+async fn a_finished_run_frees_its_slot_when_the_agent_holds_the_connection() {
+    let (agent, dropped) = holding(Bytes::from_static(b"data: {\"type\":\"RUN_FINISHED\",\"runId\":\"r\"}\n\n")).await;
+    let setup = Setup {
+        agents: "keepalive_secs = 1\nmax_streams_per_principal = 1".to_owned(),
+        ..Setup::default()
+    };
+    let gateway = TestGateway::with_agent(setup, &agent).await;
+    for _ in 0..2 {
+        let sent = tokio::time::timeout(Duration::from_secs(30), run(&gateway, "key-a", &input("t"))).await.expect("the stream ends");
+        assert_eq!(sent.text(), "data: {\"type\":\"RUN_FINISHED\",\"runId\":\"r\"}\n\n");
+    }
+    wait_for(&dropped).await;
+}
+
 /// The router on a real port.
 async fn serve(gateway: &TestGateway) -> std::net::SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

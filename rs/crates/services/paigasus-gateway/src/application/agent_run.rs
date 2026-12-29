@@ -16,6 +16,7 @@
 //! The client gets one final event in each case: `RUN_FINISHED` or `RUN_ERROR` of the agent, or a `RUN_ERROR` of
 //! the gateway. The gateway ends a stream at the total time, after the idle time with no event, at an event that it
 //! refuses, when the agent closes too early, and when the route of the agent changes or is too old.
+//! After the final event of the agent, it sends nothing more and ends the stream in [`AFTER_END`] at most.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, LazyLock};
@@ -81,6 +82,10 @@ const DROPPED: &str = "dropped";
 /// The comment that the gateway sends while the client gets no event. A client ignores it. A proxy and an HTTP
 /// client see a connection that is in use, and the write finds a client that closed.
 const KEEPALIVE: Bytes = Bytes::from_static(b":\n\n");
+
+/// How long the gateway waits for the agent to close its stream after the final event. In this time an adapter can
+/// finish its work, for example store its state. Late events do not make it longer.
+const AFTER_END: Duration = Duration::from_secs(5);
 
 /// The series at 0, so that a rule sees the first failure.
 pub fn prime_agent_run_metrics() {
@@ -479,6 +484,11 @@ impl Relay {
                     Err(_) => return LIMIT,
                 }
             }
+            if self.filter.run_end().is_some() {
+                self.wait_for_close().await;
+                // Not used: the agent ended the run.
+                return LIMIT;
+            }
             // `timeout_at` reads the stream first, so an agent that always has data would never reach it.
             if let Some(limit) = self.clock.limit() {
                 return limit;
@@ -499,6 +509,21 @@ impl Relay {
             if let Some(failure) = self.accept(items).or(end) {
                 return failure;
             }
+        }
+    }
+
+    /// The final event is out. Wait for the end of the stream, for [`AFTER_END`] at most. The client gets no comment:
+    /// it has the end of its run, and the slot must become free soon.
+    async fn wait_for_close(&mut self) {
+        let until = self.clock.deadline.min(Instant::now() + AFTER_END);
+        // The check of the time is for an agent that always has data, as in `relay`.
+        while Instant::now() < until {
+            let Ok(Some(Ok(chunk))) = tokio::time::timeout_at(until, self.upstream.next()).await else {
+                return;
+            };
+            // Each event is a dropped one now. The call counts them.
+            let items = self.filter.push(&chunk);
+            self.accept(items);
         }
     }
 
@@ -697,10 +722,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_agent_that_is_silent_for_five_minutes_completes_and_the_client_gets_comments() {
         let run = Running::start([(0, TEXT), (310, FINISHED), (0, "")]).await;
-        // The agent does not close the stream, so the idle time ends it. That is no error for the client.
         let (events, comments, secs, outcome) = run.finish().await;
         assert_eq!((kinds(&events), outcome.as_str()), (vec!["X", "RUN_FINISHED"], "completed"));
-        assert_eq!((comments, secs), (20 + 39, 910), "one comment in each 15 s with no event");
+        assert_eq!((comments, secs), (20, 315), "one comment in each 15 s with no event, and none after the end");
     }
 
     /// A comment and a part of an event are no event. The comments of the agent do not pass.
@@ -720,8 +744,8 @@ mod tests {
     async fn a_dropped_event_counts_for_the_idle_time_and_not_for_the_comments() {
         let run = Running::start(std::iter::repeat_n((10, RAW), 100).chain([(0, FINISHED)])).await;
         let (events, comments, secs, outcome) = run.finish().await;
-        assert_eq!((kinds(&events), outcome.as_str(), secs), (vec!["RUN_FINISHED"], "completed", 1600));
-        assert_eq!(comments, 66 + 39);
+        assert_eq!((kinds(&events), outcome.as_str(), secs), (vec!["RUN_FINISHED"], "completed", 1005));
+        assert_eq!(comments, 66);
     }
 
     #[tokio::test(start_paused = true)]
@@ -810,6 +834,28 @@ mod tests {
         ] {
             assert!(seen.iter().any(|s| s == want), "{want}: {seen:?}");
         }
+    }
+
+    /// The agent ended the run and does not close the connection. Late events, also an endless number of them, do not
+    /// make the wait longer. The client gets nothing after the final event.
+    #[tokio::test(start_paused = true)]
+    async fn a_run_with_a_final_event_ends_after_a_short_wait() {
+        const ERROR: &str = "data: {\"type\":\"RUN_ERROR\",\"message\":\"m\"}\n\n";
+        for (last, kind, want) in [(FINISHED, "RUN_FINISHED", "completed"), (ERROR, "RUN_ERROR", "agent_error")] {
+            for late in [vec![], vec![(1, TEXT); 5000], vec![(4, RAW); 1000], vec![(1, ":\n\n"); 5000], vec![(0, TEXT); 200_000]] {
+                let run = Running::start([(0, TEXT), (20, last)].into_iter().chain(late)).await;
+                let (events, comments, secs, outcome) = run.finish().await;
+                assert_eq!((kinds(&events), outcome.as_str()), (vec!["X", kind], want));
+                assert_eq!((comments, secs), (1, 25));
+            }
+        }
+        // The final event waits for the client, and the short wait starts after it. The total time still holds.
+        let mut run = Running::start([(0, "data: {\"type\":\"X\"}\n\ndata: {\"type\":\"RUN_FINISHED\"}\n\n")]).await;
+        tokio::time::sleep(Duration::from_secs(100)).await;
+        assert!(!run.logs.text().contains("agent run ended"));
+        run.frames.next().await.expect("the first event");
+        let (events, comments, secs, outcome) = run.finish().await;
+        assert_eq!((kinds(&events), comments, secs, outcome.as_str()), (vec!["RUN_FINISHED"], 0, 105, "completed"));
     }
 
     /// The agent ended the run and holds the connection. A later end of the stream is no second final event.
