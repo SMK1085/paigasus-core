@@ -3,13 +3,16 @@
 import type { ReactElement } from 'react';
 import { axisTicks, labelIndexes, niceMax } from '../lib/bar-scale';
 import { cn } from '../lib/cn';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './table';
 
 /*
  * Hand-written, not shadcn-generated — see the package README. Vertical bars in SVG, one or two
- * stacked series. It renders on the server: no hook, no handler, no client code.
+ * stacked series. It renders on the server: no hook and no handler.
  *
  * The drawing is hidden from a screen reader. The table below it holds the same numbers, so a screen
- * reader reads each number one time. The chart has no interactive element and no tab stop.
+ * reader reads each number one time. A native disclosure shows that table to all users. The table is
+ * a sibling of <details>, not its child, so a screen reader reads it when the disclosure is closed.
+ * The disclosure is the only tab stop. A bar has a <title> for hover, but no tab stop.
  */
 
 export type BarChartTone = 'primary' | 'destructive' | 'muted';
@@ -40,6 +43,8 @@ export type BarChartProps = {
   readonly yLabel: string;
   /** The text of a value at the axis and in the table. The default is en-US with grouping. */
   readonly formatValue?: (value: number) => string;
+  /** The name of the disclosure that shows the table. */
+  readonly dataLabel?: string;
   readonly className?: string;
   readonly 'data-testid'?: string;
 };
@@ -76,7 +81,7 @@ function clean(value: number | null | undefined): number | null {
   return value + 0; // -0 becomes 0
 }
 
-export function BarChart({ title, series, points, xLabel, yLabel, formatValue = formatNumber, className, 'data-testid': testId }: BarChartProps): ReactElement {
+export function BarChart({ title, series, points, xLabel, yLabel, formatValue = formatNumber, dataLabel = 'Show data', className, 'data-testid': testId }: BarChartProps): ReactElement {
   const rows = points.map((point) => ({ ...point, values: series.map((_, index) => clean(point.values[index])) }));
   const top = niceMax(
     rows.reduce(
@@ -94,7 +99,7 @@ export function BarChart({ title, series, points, xLabel, yLabel, formatValue = 
   const barWidth = slot * 0.8;
 
   return (
-    // `relative` holds the screen-reader block in the figure, so it cannot make the page scroll.
+    // `relative` holds the hidden table block in the figure, so it cannot make the page scroll.
     <figure data-testid={testId} className={cn('text-foreground relative flex flex-col gap-2', className)}>
       {series.length === 1 ? null : (
         <ul className="flex flex-wrap gap-4 text-sm">
@@ -130,7 +135,11 @@ export function BarChart({ title, series, points, xLabel, yLabel, formatValue = 
                 // A value above zero is at least 1 unit high, so it is visible.
                 const height = Math.max((value / top) * (BOTTOM - TOP), 1);
                 base -= height;
-                return <rect key={entry.label} data-series={index} x={left + slot * pointIndex + (slot - barWidth) / 2} y={base} width={barWidth} height={height} className={FILL[entry.tone]} />;
+                return (
+                  <rect key={entry.label} data-series={index} x={left + slot * pointIndex + (slot - barWidth) / 2} y={base} width={barWidth} height={height} className={FILL[entry.tone]}>
+                    <title>{`${entry.label}, ${row.label}: ${formatValue(value)}`}</title>
+                  </rect>
+                );
               })}
             </g>
           );
@@ -144,33 +153,38 @@ export function BarChart({ title, series, points, xLabel, yLabel, formatValue = 
           {xLabel}
         </text>
       </svg>
-      <div className="sr-only">
-        {/* The unit of the values. The drawing that shows it is hidden. */}
-        <p>Unit: {yLabel}</p>
-        <table>
-          <caption>{title}</caption>
-          <thead>
-            <tr>
-              <th scope="col">{xLabel}</th>
+      <details className="peer self-start">
+        <summary className="rounded-pgs focus-visible:ring-ring cursor-pointer text-sm font-medium focus-visible:ring-1 focus-visible:outline-hidden">{dataLabel}</summary>
+      </details>
+      <div className="sr-only peer-open:not-sr-only">
+        {/* The unit of the values. The drawing that shows it is hidden from a screen reader. */}
+        <p className="text-muted-foreground text-sm">Unit: {yLabel}</p>
+        <Table>
+          <caption className="sr-only">{title}</caption>
+          <TableHeader>
+            <TableRow>
+              <TableHead scope="col">{xLabel}</TableHead>
               {series.map((entry) => (
-                <th key={entry.label} scope="col">
+                <TableHead key={entry.label} scope="col">
                   {entry.label}
-                </th>
+                </TableHead>
               ))}
-            </tr>
-          </thead>
-          <tbody>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {rows.map((row) => (
-              <tr key={row.label}>
-                <th scope="row">{row.label}</th>
+              <TableRow key={row.label}>
+                <th scope="row" className="p-2 text-left align-middle font-normal">
+                  {row.label}
+                </th>
                 {series.map((entry, index) => {
                   const value = row.values[index] ?? null;
-                  return <td key={entry.label}>{value === null ? 'No value' : formatValue(value)}</td>;
+                  return <TableCell key={entry.label}>{value === null ? 'No value' : formatValue(value)}</TableCell>;
                 })}
-              </tr>
+              </TableRow>
             ))}
-          </tbody>
-        </table>
+          </TableBody>
+        </Table>
       </div>
     </figure>
   );

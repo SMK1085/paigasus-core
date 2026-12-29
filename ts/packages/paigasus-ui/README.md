@@ -137,8 +137,8 @@ cuts. A sort of one part of the data gives a wrong picture.
 ## `BarChart` (SMA-1123)
 
 `BarChart` shows numbers over time as vertical bars in SVG. It has one series, or two stacked series.
-The first series is at the bottom. It renders on the server and has no client code. Use it for a small
-view of the trend. It has no tooltip and no zoom.
+The first series is at the bottom. It renders on the server and has no hook and no handler. Use it for
+a small view of the trend. It has no zoom.
 
 ```tsx
 <BarChart
@@ -158,9 +158,15 @@ view of the trend. It has no tooltip and no zoom.
 - `null` is not zero. The table shows "No value" for `null`, and "0" for zero. A negative or
   non-finite value counts as `null`.
 - A page with no data shows an `EmptyState`. The chart has no empty text.
-- A screen reader does not read the drawing. It reads the legend, the unit (`yLabel`) and a table with
-  each number. `title` is the name of the table.
-- The chart has no interactive element, so it has no tab stop.
+- A disclosure below the chart shows a table with each number. Its default name is "Show data"
+  (prop `dataLabel`). It is a native `<details>` element, so it needs no client code.
+- The table is one element. CSS hides it while the disclosure is closed. A screen reader reads it in
+  both states. It reads the legend, the unit (`yLabel`) and the table, and not the drawing. `title`
+  is the name of the table.
+- Each bar segment has an SVG `<title>` with the series, the bucket and the value. The browser shows
+  it on hover. A touch screen does not show it.
+- The disclosure is the only tab stop. The bars have no tab stop, so the table is the keyboard path to
+  a value.
 - The server and the client must give the same text, so a `formatValue` does not use the local
   settings of the browser.
 - The drawing scales with the width of its container, and the text scales with it. In a narrow

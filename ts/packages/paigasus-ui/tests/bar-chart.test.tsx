@@ -94,7 +94,7 @@ describe('BarChart', () => {
     expect(container.innerHTML).not.toMatch(/#[0-9a-f]{3,8}\b|rgb\(|oklch\(/i);
   });
 
-  it('has no tab stop and hides the drawing', async () => {
+  it('has one tab stop, the data disclosure, and none in the drawing', async () => {
     const user = userEvent.setup();
     const { container } = render(
       <>
@@ -108,12 +108,46 @@ describe('BarChart', () => {
     for (const svg of drawings) {
       expect(svg).toHaveAttribute('aria-hidden', 'true');
       expect(svg).toHaveAttribute('focusable', 'false');
+      expect(svg.querySelector('[tabindex], button, a')).toBeNull();
     }
-    expect(container.querySelector('figure')!.querySelector('[tabindex], button, a')).toBeNull();
     await user.tab();
     expect(screen.getByRole('button', { name: 'before' })).toHaveFocus();
     await user.tab();
+    expect(screen.getByText('Show data').closest('summary')).toHaveFocus();
+    await user.tab();
     expect(screen.getByRole('button', { name: 'after' })).toHaveFocus();
+  });
+
+  it('shows the one table to all users when the disclosure opens', async () => {
+    const user = userEvent.setup();
+    const { container } = render(chart);
+    const details = container.querySelector('details')!;
+    const table = screen.getByRole('table', { name: 'Requests for each hour' });
+    const holder = details.nextElementSibling!;
+    expect(details.open).toBe(false);
+    // The table is not in <details>, so a screen reader reads it when the disclosure is closed.
+    expect(table.closest('details')).toBeNull();
+    expect(holder).toContainElement(table);
+    // CSS hides the table while the disclosure is closed, and shows it while it is open.
+    expect(details).toHaveClass('peer');
+    expect(holder).toHaveClass('sr-only', 'peer-open:not-sr-only');
+    await user.click(screen.getByText('Show data'));
+    expect(details.open).toBe(true);
+    expect(container.querySelectorAll('table')).toHaveLength(1);
+  });
+
+  it('takes the name of the disclosure from dataLabel', () => {
+    const { container } = render(<BarChart title="t" series={series} points={points} xLabel="x" yLabel="y" dataLabel="Show the numbers" />);
+    expect(container.querySelector('summary')).toHaveTextContent('Show the numbers');
+  });
+
+  it('names the series, the bucket and the value of each bar segment for hover', () => {
+    const { container } = render(<BarChart title="t" series={series} points={points} xLabel="x" yLabel="y" />);
+    expect([...container.querySelectorAll('rect[data-series] > title')].map((t) => t.textContent)).toEqual([
+      'Succeeded, 28 Dec 2026, 13:00 UTC: 1,200',
+      'Succeeded, 28 Dec 2026, 14:00 UTC: 600',
+      'Failed or refused, 28 Dec 2026, 14:00 UTC: 300',
+    ]);
   });
 
   it('shows a legend for two series', () => {
