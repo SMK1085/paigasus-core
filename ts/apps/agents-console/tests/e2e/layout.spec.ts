@@ -9,7 +9,7 @@ import type { Locator, Page } from '@playwright/test';
 import { signIn } from './support/login';
 import { expect, test } from './support/harness';
 import { AGENTS_PATH, APPROVALS_TAB_PATH, EVENT_PATH, EVENTS_TAB_PATH, INBOXES_PATH, MEMORY_TAB_PATH, ORG_APPROVALS_PATH, open } from './support/ops-page';
-import { agentId, LONG_NAME, LONG_TEXT_AGENT_INDEX, ORG_ID } from './support/world';
+import { agentId, agentPrn, LONG_NAME, LONG_TEXT_AGENT_INDEX, ORG_ID, ORG_PRN } from './support/world';
 
 /** The `Table` of @paigasus/ui wraps the table in a box with `overflow-x: auto`. That box is the parent. */
 async function expectNoSidewaysScroll(table: Locator): Promise<void> {
@@ -69,6 +69,37 @@ test('a long name, model id and instructions wrap on the agent page and do not s
 
   await expectNoSidewaysScroll(page.getByTestId('inbox-table'));
   await expectMainFits(page);
+});
+
+// The host permits a label of 64 characters and an address of 2048 bytes (SMA-1041).
+test('a long label, address and description of an external agent do not widen the list or the page, also at a narrow width', async ({ page, harness }) => {
+  const id = agentId(2000);
+  const agent = {
+    agentPrn: agentPrn(id),
+    orgPrn: ORG_PRN,
+    label: 'l'.repeat(64),
+    description: 'd'.repeat(512),
+    url: `https://${'h'.repeat(60)}.${'h'.repeat(60)}.example.com/${'p'.repeat(1800)}`,
+    healthPath: `/${'h'.repeat(255)}`,
+    enabled: true,
+    version: 1n,
+  };
+  harness.useWorld({ agents: { listExternalAgents: () => ({ agents: [agent] }), getExternalAgent: () => ({ agent }) } });
+  await signIn(page, harness, '/agents/overview');
+  for (const width of [1280, 360]) {
+    await page.setViewportSize({ width, height: 740 });
+    await open(page, harness, AGENTS_PATH);
+    await expect(page.getByTestId('external-agent-table')).toContainText(agent.label);
+    if (width === 1280) await expectNoSidewaysScroll(page.getByTestId('external-agent-table'));
+    await expectMainFits(page);
+    await open(page, harness, `${AGENTS_PATH}/external/${id}`);
+    await expect(page.getByTestId('external-agent-url')).toContainText(agent.url);
+    await expectMainFits(page);
+    await page.getByTestId('external-agent-disable').click();
+    await expect(page.getByRole('dialog')).toContainText(agent.label);
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  }
 });
 
 // A memory path of 256 bytes has no space: four parts of 63 characters. It sits in the list and in the title of the editor.

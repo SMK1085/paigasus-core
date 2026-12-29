@@ -30,8 +30,32 @@ export {
   type ServiceDescriptorBody,
 } from './fake-iam';
 // The enums of the agent host, for a fake that must answer in the proto's own values (the e2e world of an app cannot import the guarded sdk entry).
-export { ApprovalDecisionKind, ApprovalState, EventDeadReason, InboxAccess, InboxEventStatus, PendingApprovalHidden, TimerKind, TimerListFilter, TimerStatus } from '@paigasus/proto/agents';
-export { agentsError, startFakeAgents, type Answer, type FakeAgents, type FakeAgentsCall, type FakeAgentsHandlers, type FakeAgentsOperatorCall, type FakeAgentsRegistryCall } from './fake-agents';
+export {
+  AgentEntryPath,
+  AgentReachability,
+  ApprovalDecisionKind,
+  ApprovalState,
+  EventDeadReason,
+  ExternalAgentProtocol,
+  InboxAccess,
+  InboxEventStatus,
+  PendingApprovalHidden,
+  TimerKind,
+  TimerListFilter,
+  TimerStatus,
+} from '@paigasus/proto/agents';
+export {
+  agentsError,
+  startFakeAgents,
+  type Answer,
+  type FakeAgents,
+  type FakeAgentsCall,
+  type FakeAgentsExternalCall,
+  type FakeAgentsHandlers,
+  type FakeAgentsOperatorCall,
+  type FakeAgentsRegistryCall,
+} from './fake-agents';
+export { createFakeExternalAgents, type FakeExternalAgentSeed, type FakeExternalAgentsHandlers, type FakeExternalAgentsOptions } from './fake-external-agents';
 export { createFakeMemory, DEFAULT_MEMORY_LIMITS, isValidMemoryPath, type FakeMemory, type FakeMemoryExpected, type FakeMemoryFile, type FakeMemoryLimits } from './fake-memory';
 export { createFakeTimers, timerFor, type FakeTimers, type FakeTimerSeed } from './fake-timers';
 export { startFakeIdp, type FakeIdp } from './fake-idp';

@@ -58,6 +58,11 @@ describe('IAM_ACTIONS against the Rust action catalog', () => {
     expect([...IAM_ACTIONS]).toContain('ManageAgents');
   });
 
+  // SMA-1041. The agents console asks it for the controls of an external agent.
+  it('holds ManageExternalAgents', () => {
+    expect([...IAM_ACTIONS]).toContain('ManageExternalAgents');
+  });
+
   // SMA-1019. The Models page of the gateway console asks them.
   it('holds the three model names', () => {
     expect(IAM_ACTIONS).toEqual(expect.arrayContaining(['ReadModels', 'ManageModels', 'ManageModelGrants']));

@@ -9,8 +9,8 @@ import { Code, ConnectError } from '@connectrpc/connect';
 import type { ConnectRouter } from '@connectrpc/connect';
 import { connectNodeAdapter } from '@connectrpc/connect-node';
 import { ErrorInfoSchema, ErrorReason } from '@paigasus/proto';
-import { AgentService, ApprovalDecisionKind, ApprovalService } from '@paigasus/proto/agents';
-import { createAgentServiceClient, createAgentsClient, disposeTransports } from '../src/agents.js';
+import { AgentService, ApprovalDecisionKind, ApprovalService, ExternalAgentService } from '@paigasus/proto/agents';
+import { createAgentServiceClient, createAgentsClient, createExternalAgentServiceClient, disposeTransports } from '../src/agents.js';
 import type { Auth } from '../src/agents.js';
 import { mapError } from '../src/errors/map-error.js';
 
@@ -40,6 +40,12 @@ function routes(router: ConnectRouter): void {
     listAgents(req, ctx) {
       seenLists.push({ authorization: ctx.requestHeader.get('authorization'), orgPrn: req.orgPrn });
       return { agents: [{ name: 'support' }] };
+    },
+  });
+  router.service(ExternalAgentService, {
+    listExternalAgents(req, ctx) {
+      seenLists.push({ authorization: ctx.requestHeader.get('authorization'), orgPrn: req.orgPrn });
+      return { agents: [{ label: 'planner' }] };
     },
   });
   router.service(ApprovalService, {
@@ -140,5 +146,19 @@ describe('createAgentServiceClient', () => {
 
   it('refuses a client with no auth at compile time', () => {
     expectTypeOf(createAgentServiceClient).parameter(1).toEqualTypeOf<Auth>();
+  });
+});
+
+describe('createExternalAgentServiceClient', () => {
+  it('sends the bearer on ListExternalAgents and returns the agents', async () => {
+    const client = createExternalAgentServiceClient({ baseUrl }, { bearer: 't1' });
+    const answer = await client.listExternalAgents({ orgPrn: 'prn:org:acme', pageSize: 50 });
+
+    expect(answer.agents.map((a) => a.label)).toEqual(['planner']);
+    expect(seenLists).toEqual([{ authorization: 'Bearer t1', orgPrn: 'prn:org:acme' }]);
+  });
+
+  it('refuses a client with no auth at compile time', () => {
+    expectTypeOf(createExternalAgentServiceClient).parameter(1).toEqualTypeOf<Auth>();
   });
 });

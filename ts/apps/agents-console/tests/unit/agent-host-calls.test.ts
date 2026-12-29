@@ -6,7 +6,7 @@
 // the arrow function that it gives to callAgents.
 //
 // The check reads the TypeScript syntax tree. A method name is the name of an RPC of AgentService,
-// OperatorService or ApprovalService, in camelCase. A negative control runs the checker on a source
+// OperatorService, ApprovalService or ExternalAgentService, in camelCase. A negative control runs the checker on a source
 // text for each broken shape.
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -42,6 +42,12 @@ const HOST_METHODS: ReadonlySet<string> = new Set([
   'pauseTimer',
   'resumeTimer',
   'cancelTimer',
+  'registerExternalAgent',
+  'getExternalAgent',
+  'listExternalAgents',
+  'updateExternalAgent',
+  'setExternalAgentEnabled',
+  'archiveExternalAgent',
 ]);
 
 function sourceFiles(dir: string): string[] {
