@@ -199,7 +199,9 @@ export function DeadLettersFrame({ actions, children }: { readonly actions: Dead
   return (
     <RunnerContext value={runner}>
       <div className="flex flex-col gap-4">
-        <div ref={regionRef} tabIndex={-1} role="status" data-testid="dead-letters-result" className="flex flex-col gap-2">
+        {/* `aria-live`: the bulk answer comes while the confirm dialog is open. Radix then sets `aria-hidden` on the
+            page, but not on an element with an explicit `aria-live`. */}
+        <div ref={regionRef} tabIndex={-1} role="status" aria-live="polite" data-testid="dead-letters-result" className="flex flex-col gap-2">
           <ResultMessage result={result} />
         </div>
         <div ref={childrenRef} className="contents">

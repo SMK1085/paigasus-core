@@ -17,6 +17,7 @@ import { DEAD_LETTER_GONE, PRESENTATION_COPY } from '../../app/_components/error
 import { SectionError } from '../../app/_components/section-error';
 import { DeadLetterTable } from '../../app/(console)/dead-letters/dead-letter-table';
 import { bulkReplayedText, DeadLettersFrame, discardConfirmation, UNREACHED_TEXT, useRunner, type DeadLetterActions } from '../../app/(console)/dead-letters/dead-letters-frame';
+import { BulkReplayForm } from '../../app/(console)/dead-letters/bulk-replay-form';
 import type { BulkReplayAction, BulkReplayState } from '../../app/(console)/dead-letters/commands';
 import type { DeadLetterRow } from '../../app/(console)/dead-letters/load';
 
@@ -442,5 +443,21 @@ describe('bulk replay through the runner (SMA-661 spec § 6.1, § 6.7)', () => {
     await waitFor(() => {
       for (const button of rowButtons()) expect(button.disabled).toBe(false);
     });
+  });
+});
+
+describe('the announcement of a bulk answer (SMA-1112)', () => {
+  // The answer comes while the confirm dialog is open. Radix then hides the page from a screen reader,
+  // except the elements with an explicit aria-live attribute.
+  it('keeps the result region visible to a screen reader while the confirm dialog is open', async () => {
+    const user = userEvent.setup();
+    render(frame(<BulkReplayForm scope={{ eventType: '', parkedFrom: '', parkedTo: '' }} ceiling={100} />, actions()));
+    await user.type(screen.getByRole('textbox', { name: 'Max rows' }), '5');
+    await user.click(screen.getByRole('button', { name: 'Bulk replay…' }));
+    expect(screen.getByRole('alertdialog')).toBeTruthy();
+
+    const region = screen.getByTestId('dead-letters-result');
+    expect(region.getAttribute('aria-live')).toBe('polite');
+    expect(region.closest('[aria-hidden="true"]')).toBeNull();
   });
 });
