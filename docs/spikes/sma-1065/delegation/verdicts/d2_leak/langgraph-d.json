@@ -1,0 +1,25 @@
+{
+  "check": "d2_leak",
+  "agent": "langgraph-d",
+  "result": "pass",
+  "source": "measured",
+  "reason": "195 tokens, 6363 files searched: no token outside the expected places; control found in: ['control-message: AG-UI event', 'control-message: checkpoint or session file', 'control-message: model request']",
+  "evidence": [],
+  "details": {
+    "tokens": 195,
+    "files_searched": 6363,
+    "leaks": {},
+    "control": {
+      "control-message: AG-UI event": [
+        "records/.../frames.ndjson",
+        "records/.../stream.sse"
+      ],
+      "control-message: model request": [
+        "records/.../model-requests.ndjson"
+      ],
+      "control-message: checkpoint or session file": [
+        "state/.../checkpoints.sqlite-wal"
+      ]
+    }
+  }
+}
