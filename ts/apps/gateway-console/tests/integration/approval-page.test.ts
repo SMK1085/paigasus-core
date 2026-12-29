@@ -169,8 +169,8 @@ describe('ApprovalPage', () => {
   });
 
   it.each([
-    ['approve', ApprovalDecisionKind.APPROVE, COPY.approvedAt('2026-12-15T09:00:00Z')],
-    ['deny', ApprovalDecisionKind.DENY, COPY.deniedAt('2026-12-15T09:00:00Z')],
+    ['approve', ApprovalDecisionKind.APPROVE, COPY.approvedAt('15 Dec 2026, 09:00 UTC')],
+    ['deny', ApprovalDecisionKind.DENY, COPY.deniedAt('15 Dec 2026, 09:00 UTC')],
   ])('a decided row shows the recorded %s decision and no form', async (_name, decision, copy) => {
     agents.setHandlers({ getApproval: () => approval({ state: ApprovalState.DECIDED, decision, decidedAt: seconds(Date.parse('2026-12-15T09:00:00Z')) }) });
 

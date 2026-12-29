@@ -386,7 +386,7 @@ describe('the inbox page: the approvals tab', () => {
     expect(html.match(/<h1[ >]/g)).toHaveLength(1);
     expect(html).toMatch(/<h3 class="text-lg font-semibold">Approval request<\/h3>/);
     // The expiry is a server-formatted time.
-    expect(html).toContain('<dd data-testid="approval-expires">2100-01-01T00:00:00Z</dd>');
+    expect(html).toContain('<dd data-testid="approval-expires"><time dateTime="2100-01-01T00:00:00Z" title="2100-01-01T00:00:00Z">1 Jan 2100, 00:00 UTC</time></dd>');
   });
 
   it('says that approvals are not configured, with no call, when the host has no agents.approvals; the other tabs work', async () => {
