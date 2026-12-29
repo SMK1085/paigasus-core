@@ -96,7 +96,7 @@ export function PeopleModelAccessSection({ view, actions }: { readonly view: Peo
         </p>
       ) : null}
       {view.holders.length === 0 ? (
-        <EmptyState title={PEOPLE_COPY.noHolders} />
+        <EmptyState headingLevel={3} title={PEOPLE_COPY.noHolders} />
       ) : (
         <Table>
           <TableHeader>

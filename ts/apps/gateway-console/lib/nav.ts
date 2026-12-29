@@ -9,14 +9,38 @@
 import 'server-only';
 import { navStateOf, type NavEntry, type ZoneMap } from '@paigasus/app-shell';
 import type { ServiceState } from '@paigasus/discovery/types';
+import { MODELS_CAPABILITY } from '../app/(console)/models/load';
 import { GATEWAY_BASE_PATH } from './base-path';
 
 export { GATEWAY_BASE_PATH };
 
-export function buildNavEntries(input: { gateway: ServiceState }): NavEntry[] {
-  // Since SMA-783 the Primary nav lists this console's pages only; IAM is reached through the
-  // console switcher (buildConsoleEntries, below).
-  return [{ zone: 'gateway', href: `${GATEWAY_BASE_PATH}/overview`, label: 'Overview', state: navStateOf(input.gateway) }];
+/** The first crumb of each page of an organization. */
+export const HOME_CRUMB = { label: 'Home', href: `${GATEWAY_BASE_PATH}/overview` } as const;
+
+/**
+ * The Primary nav: Home, then the pages of the selected organization (SMA-1095). The shell adds the
+ * organization id to each entry that has an `orgSuffix`. Each entry has the state of the service
+ * that its page needs. Since SMA-783 the nav lists this console's pages only; IAM is reached through
+ * the console switcher (buildConsoleEntries, below).
+ */
+export function buildNavEntries(input: { readonly iam: ServiceState; readonly gateway: ServiceState }): NavEntry[] {
+  const { iam, gateway } = input;
+  const organization = (label: string, orgSuffix: string, state: NavEntry['state']): NavEntry => ({
+    zone: 'gateway',
+    group: 'Organization',
+    href: `${GATEWAY_BASE_PATH}/orgs`,
+    orgSuffix,
+    label,
+    state,
+  });
+  return [
+    { zone: 'gateway', href: HOME_CRUMB.href, label: HOME_CRUMB.label, state: navStateOf(gateway) },
+    organization('Overview', '', navStateOf(iam)),
+    organization('Models', '/models', navStateOf(iam, MODELS_CAPABILITY)),
+    organization('API keys', '/keys', navStateOf(iam)),
+    organization('Playground', '/playground', navStateOf(gateway)),
+    organization('Decision trace', '/decision-trace', navStateOf(gateway)),
+  ];
 }
 
 /**

@@ -197,7 +197,7 @@ test('R39: the key never comes back', async ({ page, harness }) => {
   await open(page, harness, ORG_MODELS);
   await snapshot();
   const rsc = page.waitForResponse((response) => (response.headers()['content-type'] ?? '').startsWith('text/x-component') && response.request().method() === 'GET');
-  await page.getByRole('navigation', { name: 'Sections' }).getByRole('link', { name: 'Overview' }).click();
+  await page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Overview', exact: true }).click();
   await rsc;
 
   const { seen, quiesced } = await scan.finish();

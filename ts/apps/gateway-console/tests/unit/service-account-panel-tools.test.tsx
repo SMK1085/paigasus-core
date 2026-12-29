@@ -174,7 +174,8 @@ async function openTokenPanel(user: ReturnType<typeof userEvent.setup>): Promise
   await user.click(within(screen.getByTestId('sa-panel')).getByRole('button', { name: 'Issue key' }));
   await waitFor(() => {
     expect(screen.getByTestId('token-value').textContent).toBe(TOKEN);
-    expect(within(screen.getByTestId('sa-create-form')).getByRole<HTMLButtonElement>('button', { name: 'Create' }).disabled).toBe(false);
+    // Revoke reads only `busy`.
+    for (const revoke of within(screen.getByTestId('sa-panel')).getAllByRole<HTMLButtonElement>('button', { name: 'Revoke' })) expect(revoke.disabled).toBe(false);
   });
 }
 
@@ -224,7 +225,7 @@ describe('the Tools panel', () => {
       return Promise.resolve();
     });
     const panel = screen.getByTestId('tool-grant-panel');
-    expect(within(panel).getByRole('heading', { level: 4 }).textContent).toBe('Tools of key pgs_unit_aaa');
+    expect(within(panel).getByRole('heading', { level: 3, name: /^Tools of key/ }).textContent).toBe('Tools of key pgs_unit_aaa');
     expect(within(panel).getByRole('button', { name: TOOLS_COPY.save })).toBeDefined();
   });
 
@@ -377,7 +378,7 @@ describe('an open TokenPanel', () => {
     await user.click(screen.getByRole('button', { name: TOOLS_COPY.save }));
     await within(screen.getByTestId('tool-grant-result')).findByText(TOOLS_COPY.saved);
     await refresh(rerender, ui(section({}, keyBTools, [KEY_A, { ...KEY_B, tools: true }])));
-    expect(within(screen.getByTestId('tool-grant-panel')).getByRole('heading', { level: 4 }).textContent).toBe('Tools of key pgs_unit_bbb');
+    expect(within(screen.getByTestId('tool-grant-panel')).getByRole('heading', { level: 3, name: /^Tools of key/ }).textContent).toBe('Tools of key pgs_unit_bbb');
     expect(screen.queryByText(TOOLS_COPY.saved)).toBeNull();
   });
 });

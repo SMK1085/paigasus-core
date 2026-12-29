@@ -5,7 +5,7 @@
 // (the reason app/_components/error-tail.tsx records). A denial or an error of one section shows only
 // in that section.
 import type { ReactElement } from 'react';
-import { EmptyState, ErrorState } from '@paigasus/ui';
+import { EmptyState, ErrorState, SectionCard } from '@paigasus/ui';
 import { PRESENTATION_COPY } from '../../_components/error-copy';
 import { KeyPanel, type KeyActions } from '../../_components/key-panel';
 import { ModelPanel, type ModelActions } from '../../_components/model-panel';
@@ -34,24 +34,25 @@ async function modelSection<T>({
   deniedText,
   data,
   body,
+  panel,
 }: {
   readonly id: string;
   readonly title: string;
   readonly deniedText: string;
   readonly data: Section<T>;
   readonly body: (rows: readonly T[]) => ReactElement;
+  /** A client panel that draws the card itself, because its add button is in the card header. */
+  readonly panel?: ((rows: readonly T[]) => ReactElement) | undefined;
 }): Promise<ReactElement> {
+  if (data.kind === 'ok' && panel !== undefined) return panel(data.rows);
   let content: ReactElement;
   if (data.kind === 'denied') content = <p className="text-muted-foreground text-sm">{deniedText}</p>;
   else if (data.kind === 'error') content = await SectionError({ error: data.error });
   else content = body(data.rows);
   return (
-    <section aria-labelledby={`${id}-heading`} data-testid={id} className="flex flex-col gap-3">
-      <h2 id={`${id}-heading`} className="text-lg font-semibold">
-        {title}
-      </h2>
+    <SectionCard title={title} data-testid={id}>
       {content}
-    </section>
+    </SectionCard>
   );
 }
 
@@ -98,32 +99,29 @@ export async function modelsBlock({
             title: MODELS_COPY.keysTitle,
             deniedText: MODELS_COPY.keysDenied,
             data: view.keys,
-            body: (rows) =>
-              view.canManage ? (
-                <KeyPanel scopePrn={scopePrn} rows={rows} showUsedBy={modelsLoaded} testable={view.testable} actions={KEY_ACTIONS} />
-              ) : (
-                <KeysSection rows={rows} showUsedBy={modelsLoaded} />
-              ),
+            body: (rows) => <KeysSection rows={rows} showUsedBy={modelsLoaded} />,
+            panel: view.canManage ? (rows) => <KeyPanel scopePrn={scopePrn} rows={rows} showUsedBy={modelsLoaded} testable={view.testable} actions={KEY_ACTIONS} /> : undefined,
           })}
       {await modelSection({
         id: 'models',
         title: MODELS_COPY.modelsTitle,
         deniedText: MODELS_COPY.modelsDenied,
         data: view.models,
-        body: (rows) =>
-          view.canManage || view.canGrant ? (
-            <ModelPanel
-              scopePrn={scopePrn}
-              rows={rows}
-              keys={keyRows}
-              canHaveGrants={kind !== 'project'}
-              canManage={view.canManage}
-              actions={MODEL_ACTIONS}
-              {...(view.canGrant && { grants: GRANT_ACTIONS })}
-            />
-          ) : (
-            <ModelsSection rows={rows} />
-          ),
+        body: (rows) => <ModelsSection rows={rows} />,
+        panel:
+          view.canManage || view.canGrant
+            ? (rows) => (
+                <ModelPanel
+                  scopePrn={scopePrn}
+                  rows={rows}
+                  keys={keyRows}
+                  canHaveGrants={kind !== 'project'}
+                  canManage={view.canManage}
+                  actions={MODEL_ACTIONS}
+                  {...(view.canGrant && { grants: GRANT_ACTIONS })}
+                />
+              )
+            : undefined,
       })}
       {view.granted === null
         ? null
