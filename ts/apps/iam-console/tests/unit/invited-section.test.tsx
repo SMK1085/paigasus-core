@@ -513,4 +513,76 @@ describe('InvitedSection', () => {
     render(tree({ ...OPEN, truncated: true }, stub()));
     expect(screen.getByRole('status').textContent).toBe('This list shows the first 1000 invites.');
   });
+
+  // The answer comes while the dialog is open. Radix then hides the page from a screen reader, except
+  // the elements with an explicit aria-live attribute. So the region of the answer must exist before.
+  it.each([
+    ['Cancel invite for new@example.com', 'Cancel invite'],
+    ['Make new link for bob@example.com', 'Make new link'],
+  ])('keeps_the_not_found_text_visible_to_a_screen_reader_after_%s', async (rowButton, confirm) => {
+    const user = userEvent.setup();
+    let finish: () => void = () => {};
+    const gone = new Promise<{ ok: false; error: PaigasusError }>((resolve) => (finish = () => resolve({ ok: false, error: goneError() })));
+    render(
+      tree(
+        OPEN,
+        vi.fn<Cancel>(() => gone),
+        vi.fn<Renew>(() => gone),
+      ),
+    );
+
+    await user.click(screen.getByRole('button', { name: rowButton }));
+    const region = screen.getByTestId('invited-results');
+    expect(region.getAttribute('aria-live')).toBe('polite');
+    expect(region.closest('[aria-hidden="true"]')).toBeNull();
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: confirm }));
+    finish();
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(within(region).getByRole('alert').textContent).toContain(GONE);
+  });
+
+  it('starts_no_second_action_while_a_direct_make_link_runs', async () => {
+    const user = userEvent.setup();
+    let finish: (result: InviteLinkState) => void = () => {};
+    const renew = vi.fn<Renew>(() => new Promise<InviteLinkState>((resolve) => (finish = resolve)));
+    render(tree(OPEN, stub(), renew));
+
+    await user.click(screen.getByRole('button', { name: 'Make link for new@example.com' }));
+    await waitFor(() => expect(renew).toHaveBeenCalledTimes(1));
+
+    for (const name of ['Cancel invite for new@example.com', 'Cancel invite for bob@example.com', 'Remove invite for old@example.com', 'Make new link for bob@example.com']) {
+      expect(screen.getByRole<HTMLButtonElement>('button', { name }).disabled, name).toBe(true);
+    }
+
+    // End the action, so that no action stays pending after the test.
+    finish(null);
+    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Cancel invite for new@example.com' }).disabled).toBe(false));
+  });
+
+  it.each([
+    ['Cancel invite for bob@example.com', 'Cancel invite'],
+    ['Make new link for bob@example.com', 'Make new link'],
+  ])('gives_the_combined_pending_to_the_dialog_of_%s', async (rowButton, confirm) => {
+    const user = userEvent.setup();
+    let finish: (result: InviteLinkState) => void = () => {};
+    const renew = vi.fn<Renew>(() => new Promise<InviteLinkState>((resolve) => (finish = resolve)));
+    const cancel = stub();
+    render(tree(OPEN, cancel, renew));
+    // The dialog is modal, so the direct button is reached only by its element.
+    const direct = screen.getByRole('button', { name: 'Make link for new@example.com' });
+
+    await user.click(screen.getByRole('button', { name: rowButton }));
+    fireEvent.click(direct);
+    await waitFor(() => expect(renew).toHaveBeenCalledTimes(1));
+
+    const button = within(screen.getByRole('alertdialog')).getByRole('button', { name: confirm });
+    fireEvent.click(button);
+    expect(renew).toHaveBeenCalledTimes(1);
+    expect(cancel).not.toHaveBeenCalled();
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+
+    finish(null);
+    await waitFor(() => expect(button.getAttribute('aria-busy')).not.toBe('true'));
+  });
 });

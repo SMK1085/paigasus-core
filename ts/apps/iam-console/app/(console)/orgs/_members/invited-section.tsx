@@ -96,6 +96,7 @@ export function InvitedSection({
   }, null);
   // The error of a renew from the dialog that is not for the dialog: the invite is gone.
   const [renewGone, setRenewGone] = useState<PaigasusError | null>(null);
+  // One action of this section at a time: the row buttons and both dialogs take this flag.
   const pending = cancelPending || renewPending || linkPending;
   // The dialogs have no trigger. The section returns the focus to the row button that opened the dialog, or to a
   // heading when that button goes away.
@@ -195,9 +196,13 @@ export function InvitedSection({
               {text}
             </p>
           ))}
-          {gone === null ? null : <FormError error={gone} message={gone.message} />}
-          {renewedGone === null ? null : <FormError error={renewedGone} message={renewedGone.message} />}
-          {directError === null ? null : <FormError error={directError} message={consoleRuleMessage(directError)} />}
+          {/* Always in the DOM, with an explicit `aria-live`: an answer of a dialog comes while the dialog is open. Radix
+              then sets `aria-hidden` on the page, but not on such an element. `empty:-mt-2` removes the gap of the empty box. */}
+          <div aria-live="polite" data-testid="invited-results" className="flex flex-col gap-2 empty:-mt-2">
+            {gone === null ? null : <FormError error={gone} message={gone.message} />}
+            {renewedGone === null ? null : <FormError error={renewedGone} message={renewedGone.message} />}
+            {directError === null ? null : <FormError error={directError} message={consoleRuleMessage(directError)} />}
+          </div>
           {invites.rows.length === 0 ? null : (
             <Table aria-labelledby="invited-heading">
               <TableHeader>
@@ -249,6 +254,7 @@ export function InvitedSection({
                         {invites.canCancel ? (
                           <Button
                             aria-label={`${row.status === 'pending' ? 'Cancel invite' : 'Remove invite'} for ${row.email}`}
+                            disabled={pending}
                             onClick={(event) => {
                               // The error of an earlier cancel (another invite) is not the error of this dialog.
                               setCancelState((current) => (current?.ok === false && isGone(current.error) ? current : null));
@@ -275,7 +281,7 @@ export function InvitedSection({
           description={confirmCopy(cancelRow).question}
           confirmLabel={confirmCopy(cancelRow).button}
           cancelLabel="Keep invite"
-          pending={cancelPending}
+          pending={pending}
           error={dialogError(gone === null ? cancelError : null)}
           onConfirm={() => confirmCancel(cancelRow)}
           onCloseAutoFocus={returnFocus}
@@ -289,7 +295,7 @@ export function InvitedSection({
           description={`Make a new link for ${renewRow.email}? The old link stops working.`}
           confirmLabel="Make new link"
           tone="primary"
-          pending={renewPending}
+          pending={pending}
           error={dialogError(renewError)}
           onConfirm={() => confirmRenew(renewRow)}
           onCloseAutoFocus={returnFocus}
