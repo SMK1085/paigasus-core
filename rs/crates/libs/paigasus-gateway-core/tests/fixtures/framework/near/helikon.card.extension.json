@@ -1,0 +1,27 @@
+{
+  "rule": "helikon.card.extension",
+  "provenance": "synthetic",
+  "source": [
+    "hand-written near miss"
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "note": "A different URI.",
+  "signals": {
+    "answers": {
+      "agent_card": {
+        "status": 200,
+        "body": {
+          "name": "a",
+          "capabilities": {
+            "extensions": [
+              {
+                "uri": "https://paigasus.io/extensions/helikon/v2"
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

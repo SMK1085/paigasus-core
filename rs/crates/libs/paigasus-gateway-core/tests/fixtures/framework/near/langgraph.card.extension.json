@@ -1,0 +1,24 @@
+{
+  "rule": "langgraph.card.extension",
+  "provenance": "synthetic",
+  "source": [
+    "hand-written near miss"
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "note": "The URI is only in the description.",
+  "signals": {
+    "answers": {
+      "agent_card": {
+        "status": 200,
+        "body": {
+          "name": "a",
+          "description": "https://langchain.com/a2a/extensions/history-scope/v1",
+          "capabilities": {
+            "extensions": []
+          }
+        }
+      }
+    }
+  }
+}

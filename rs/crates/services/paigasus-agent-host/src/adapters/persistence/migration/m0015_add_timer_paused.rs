@@ -11,8 +11,6 @@
 //! `down` moves every `paused` row to `cancelled`, because the old CHECK does not know `paused`.
 //! It restores the old CHECK under the name `timer_status_check`, so that a second `up` finds it.
 //! The README block for an operator is `#### m0015: the paused timer status`.
-//! The egress-proxy sidecar waits for this migration
-//! (`paigasus_egress_core::control::REQUIRED_MIGRATION`).
 
 use sea_orm_migration::prelude::*;
 
