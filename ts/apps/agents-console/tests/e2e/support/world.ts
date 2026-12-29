@@ -6,7 +6,7 @@
 // PRNs are literal strings: the PRN helpers of @paigasus/console-core import server-only, which throws
 // under Playwright. NodeStatus comes from the guard-free ./iam/types entry of @paigasus/sdk.
 import { Code } from '@connectrpc/connect';
-import { agentsError, denial, type FakeAgentsHandlers, type FakeIamHandlers } from '@paigasus/console-core/testing';
+import { agentsError, createFakeExternalAgents, denial, type FakeAgentsHandlers, type FakeIamHandlers } from '@paigasus/console-core/testing';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
 
 import { agentId, agentPrn, INBOX_PRINCIPAL_PRN, ORG_ID, ORG_PRN, PRINCIPAL_PRN } from './ids';
@@ -31,6 +31,12 @@ export const LONG_TEXT_AGENT_INDEX = INBOX_A_AGENT_INDEX;
 /** An agent id that the host does not know. */
 export const UNKNOWN_AGENT_ID = '0190a1f0-0000-7000-8000-00000000ffff';
 
+/** The external agent of the world, and the id of an external agent that a test registers (SMA-1041). */
+export const EXTERNAL_AGENT_ID = agentId(2000);
+export const EXTERNAL_AGENT_LABEL = 'travel-planner';
+export const EXTERNAL_AGENT_URL = 'https://travel.example.com/private-name/run';
+export const NEW_EXTERNAL_AGENT_ID = agentId(2001);
+
 const CREATED = { seconds: 1_788_000_000n, nanos: 0 };
 
 export type Descriptor = { service: string; version: string; capabilities: string[] };
@@ -38,7 +44,7 @@ export const IAM_DESCRIPTOR: Descriptor = { service: 'iam', version: '0.0.0-e2e'
 export const AGENTS_DESCRIPTOR: Descriptor = {
   service: 'agents',
   version: '0.0.0-e2e',
-  capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory', 'agents.timers', 'agents.authoring'],
+  capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory', 'agents.timers', 'agents.authoring', 'agents.external'],
 };
 
 /** What a new agent can use on the fake host (SMA-1001). */
@@ -64,6 +70,15 @@ export type WorldOptions = {
   readonly instructions?: string;
   /** Give the first agent a name and a model id of 120 characters with no space (LONG_NAME, LONG_MODEL). */
   readonly longText?: boolean;
+  /** The caller has only ReadAgents for external agents: no path of an address and no change. */
+  readonly externalReadOnly?: boolean;
+  /**
+   * `registrar`: only ManageExternalAgents, the role `external_agent_registrar`. `none`: neither that right nor
+   * ReadAgents. Both get no hosted agent.
+   */
+  readonly rights?: 'registrar' | 'none';
+  /** The external agent of the world is archived. */
+  readonly externalArchived?: boolean;
   /** Replace single handlers of the agent host, for example with one that throws agentsError(). */
   readonly agents?: FakeAgentsHandlers;
   /** The operator side of the host: inboxes, events, runs and approvals (ops-world.ts). */
@@ -121,9 +136,19 @@ export function agentsHandlers(options: WorldOptions = {}, ops: Ops = createOps(
       ...bound.filter((inbox) => inbox.agentPrn === agent),
     ];
   };
+  const external = createFakeExternalAgents({
+    orgId: ORG_ID,
+    mayManage: options.externalReadOnly !== true && options.rights !== 'none',
+    mayRead: options.rights === undefined,
+    hostedNames: () => agents.map((agent) => agent.name),
+    newId: () => NEW_EXTERNAL_AGENT_ID,
+    now: () => CREATED.seconds,
+    seeds: [{ id: EXTERNAL_AGENT_ID, label: EXTERNAL_AGENT_LABEL, description: 'Plans a trip.', url: EXTERNAL_AGENT_URL, healthPath: '/ping', archived: options.externalArchived === true }],
+  });
   return {
+    ...external,
     listAgents: (req) => {
-      if (req.orgPrn !== ORG_PRN) throw forbidden();
+      if (req.orgPrn !== ORG_PRN || options.rights !== undefined) throw forbidden();
       if (req.pageToken !== '' && req.pageToken !== PAGE_2_TOKEN) throw agentsError(Code.InvalidArgument, 'invalid-cursor');
       const start = req.pageToken === '' ? 0 : PAGE_SIZE;
       const end = start + req.pageSize;
@@ -131,7 +156,7 @@ export function agentsHandlers(options: WorldOptions = {}, ops: Ops = createOps(
     },
     getAgent: (req) => {
       const agent = agents.find((candidate) => candidate.agentPrn === req.agentPrn);
-      if (agent === undefined) throw forbidden();
+      if (agent === undefined || options.rights !== undefined) throw forbidden();
       return { agent };
     },
     listInboxes: (req) => ({ inboxes: inboxesOf(req.agentPrn), nextPageToken: '' }),
