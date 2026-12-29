@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use super::usage::{BodyUsage, FALLBACK_REQUEST_CAP, NON_TEXT_PART_TOKENS, bytes_to_tokens};
 use crate::application::charge_guard::CacheTokens;
+use crate::domain::usage::TokenCounts;
 
 /// The three event types whose `response.usage` is the charge (§ 8.2).
 const TERMINAL_TYPES: [&[u8]; 3] = [b"response.completed", b"response.incomplete", b"response.failed"];
@@ -30,6 +31,10 @@ const USAGE_PATH: [&[u8]; 3] = [b"response", b"usage", b"total_tokens"];
 /// The keys of the cache path at depth 3 and 4. Depth 1 and 2 are those of `USAGE_PATH`.
 const DETAILS_KEY: &[u8] = b"input_tokens_details";
 const CACHED_KEY: &[u8] = b"cached_tokens";
+/// The keys of the two split numbers at depth 3 (SMA-1122). Depth 1 and 2 are those of
+/// `USAGE_PATH`.
+const INPUT_KEY: &[u8] = b"input_tokens";
+const OUTPUT_KEY: &[u8] = b"output_tokens";
 /// The key of the event type, at depth 1.
 const TYPE_KEY: &[u8] = b"type";
 
@@ -63,6 +68,8 @@ pub struct ResponsesUsageScanner {
     reported: Option<u64>,
     /// The cached tokens of the last terminal record that has them.
     cached: Option<u64>,
+    /// The token split of the last terminal record with a total (SMA-1122).
+    tokens: Option<TokenCounts>,
 }
 
 /// SMA-760: shows the line state, the counters and the totals, never `head` (the first bytes of
@@ -81,6 +88,7 @@ impl std::fmt::Debug for ResponsesUsageScanner {
             records,
             reported,
             cached: _,
+            tokens: _,
         } = self;
         f.debug_struct("ResponsesUsageScanner")
             .field("line_started", line_started)
@@ -157,6 +165,11 @@ impl ResponsesUsageScanner {
         CacheTokens { read: self.cached, write: None }
     }
 
+    /// The token split of the last terminal record, or `None` when no final usage arrived.
+    pub fn token_counts(&self) -> Option<TokenCounts> {
+        self.tokens
+    }
+
     /// The bytes the scanner holds. It has no heap buffer, so this is its fixed size.
     #[cfg(test)]
     fn held_bytes(&self) -> usize {
@@ -216,6 +229,11 @@ impl ResponsesUsageScanner {
                 // Not a completion record.
             } else if let Some(total) = self.json.terminal_total() {
                 self.reported = Some(total);
+                self.tokens = Some(TokenCounts::from_openai(
+                    self.json.terminal(self.json.input),
+                    self.json.terminal(self.json.output),
+                    self.json.terminal_cached(),
+                ));
                 self.read_cached();
             } else {
                 self.read_cached();
@@ -333,6 +351,10 @@ enum Capture {
     Total,
     /// The `/response/usage/input_tokens_details/cached_tokens` number.
     Cached,
+    /// The `/response/usage/input_tokens` number.
+    Input,
+    /// The `/response/usage/output_tokens` number.
+    Output,
 }
 
 /// The captured `type` bytes (std has no `Default` for `[u8; 64]`).
@@ -369,6 +391,10 @@ struct JsonScan {
     details: bool,
     /// The current key at depth 4 is `cached_tokens`.
     cached_key: bool,
+    /// The current key at depth 3 is `input_tokens`.
+    input_key: bool,
+    /// The current key at depth 3 is `output_tokens`.
+    output_key: bool,
     /// The current key at depth 1 is `type`.
     at_type: bool,
     capture: Capture,
@@ -386,6 +412,10 @@ struct JsonScan {
     total: Option<u64>,
     /// The last `/response/usage/input_tokens_details/cached_tokens`, when it is a `u64`.
     cached: Option<u64>,
+    /// The last `/response/usage/input_tokens`, when it is a `u64`.
+    input: Option<u64>,
+    /// The last `/response/usage/output_tokens`, when it is a `u64`.
+    output: Option<u64>,
 }
 
 impl JsonScan {
@@ -399,6 +429,11 @@ impl JsonScan {
     /// `/response/usage/input_tokens_details/cached_tokens`.
     fn terminal_cached(&self) -> Option<u64> {
         self.is_terminal_record().then_some(self.cached).flatten()
+    }
+
+    /// `number` of a terminal record: the same checks as the total.
+    fn terminal(&self, number: Option<u64>) -> Option<u64> {
+        self.is_terminal_record().then_some(number).flatten()
     }
 
     fn is_terminal_record(&self) -> bool {
@@ -497,7 +532,7 @@ impl JsonScan {
     }
 
     fn total_byte(&mut self, byte: u8) {
-        if !matches!(self.capture, Capture::Total | Capture::Cached) {
+        if !matches!(self.capture, Capture::Total | Capture::Cached | Capture::Input | Capture::Output) {
             return;
         }
         // Only plain digits: a sign, a fraction or an exponent is not a token count.
@@ -522,6 +557,8 @@ impl JsonScan {
                 3 => {
                     self.on_path[2] = matched(USAGE_PATH[2]);
                     self.details = matched(DETAILS_KEY);
+                    self.input_key = matched(INPUT_KEY);
+                    self.output_key = matched(OUTPUT_KEY);
                 }
                 4 => self.cached_key = matched(CACHED_KEY),
                 _ => {}
@@ -541,6 +578,8 @@ impl JsonScan {
         match self.capture {
             Capture::Total => self.total = self.num_acc,
             Capture::Cached => self.cached = self.num_acc,
+            Capture::Input => self.input = self.num_acc,
+            Capture::Output => self.output = self.num_acc,
             Capture::None | Capture::Type => {}
         }
         self.end_value();
@@ -562,6 +601,7 @@ impl JsonScan {
     fn begin_value(&mut self, byte: u8) {
         let on_path = self.on_path;
         let (details, cached_key) = (self.details, self.cached_key);
+        let (input_key, output_key) = (self.input_key, self.output_key);
         let path = |n: usize| on_path[..n].iter().all(|&on| on);
         match self.depth {
             1 if self.at_type => {
@@ -575,6 +615,8 @@ impl JsonScan {
             1 | 2 if path(self.depth as usize) => {
                 self.total = None;
                 self.cached = None;
+                self.input = None;
+                self.output = None;
             }
             3 if path(3) => {
                 self.total = None;
@@ -585,6 +627,14 @@ impl JsonScan {
                 }
             }
             3 if path(2) && details => self.cached = None,
+            3 if path(2) && input_key => {
+                self.input = None;
+                self.capture_number(byte, Capture::Input);
+            }
+            3 if path(2) && output_key => {
+                self.output = None;
+                self.capture_number(byte, Capture::Output);
+            }
             4 if path(2) && details && cached_key => {
                 self.cached = None;
                 if byte.is_ascii_digit() {
@@ -594,6 +644,15 @@ impl JsonScan {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Captures the value that starts with `byte` as `capture`, when it is a plain number.
+    fn capture_number(&mut self, byte: u8, capture: Capture) {
+        if byte.is_ascii_digit() {
+            self.capture = capture;
+            self.num_acc = Some(0);
+            self.num_digits = 0;
         }
     }
 
@@ -615,7 +674,11 @@ impl JsonScan {
             *on = false;
         }
         match self.depth {
-            3 => self.details = false,
+            3 => {
+                self.details = false;
+                self.input_key = false;
+                self.output_key = false;
+            }
             4 => self.cached_key = false,
             _ => {}
         }
@@ -698,6 +761,19 @@ pub fn non_stream_usage(body: &[u8]) -> BodyUsage {
         }
     }
     BodyUsage::Completion(bytes_to_tokens(bytes))
+}
+
+/// The token split of a non-stream `2xx` Responses body, or `None` when it holds no final usage
+/// (SMA-1122).
+pub fn non_stream_tokens(body: &[u8]) -> Option<TokenCounts> {
+    let value = serde_json::from_slice::<Value>(body).ok()?;
+    let number = |pointer| value.pointer(pointer).and_then(Value::as_u64);
+    number("/usage/total_tokens")?;
+    Some(TokenCounts::from_openai(
+        number("/usage/input_tokens"),
+        number("/usage/output_tokens"),
+        number("/usage/input_tokens_details/cached_tokens"),
+    ))
 }
 
 /// What a non-stream `2xx` Responses body says about cached tokens:
@@ -1345,5 +1421,58 @@ mod tests {
             format!("{:?}", ResponsesUsageScanner::new()),
             "ResponsesUsageScanner { line_started: false, after_cr: false, line: Prefix, prefix_len: 0, has_data: false, data_len: 0, records: 0, reported: None, .. }"
         );
+    }
+
+    const SPLIT_USAGE: &str = r#""usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":60},"output_tokens":20,"output_tokens_details":{"reasoning_tokens":8},"total_tokens":120}"#;
+
+    fn expected_split() -> TokenCounts {
+        TokenCounts {
+            input: Some(40),
+            output: Some(20),
+            cache_read: Some(60),
+            cache_write: None,
+        }
+    }
+
+    fn completed(response: &str) -> String {
+        format!("data: {{\"type\":\"response.completed\",\"response\":{{{response}}}}}\n\n")
+    }
+
+    #[test]
+    fn the_terminal_event_splits_the_tokens() {
+        let stream = completed(SPLIT_USAGE);
+        assert_eq!(scan(&[stream.as_bytes()]).token_counts(), Some(expected_split()));
+        let mut scanner = ResponsesUsageScanner::new();
+        for byte in stream.as_bytes() {
+            scanner.feed(std::slice::from_ref(byte));
+        }
+        assert_eq!(scanner.token_counts(), Some(expected_split()));
+        let body = format!("{{{SPLIT_USAGE}}}");
+        assert_eq!(non_stream_tokens(body.as_bytes()), Some(expected_split()));
+    }
+
+    #[test]
+    fn a_nested_output_tokens_key_is_not_the_total() {
+        let stream = completed(&format!(
+            r#""output":[{{"type":"message","content":[{{"text":"\"output_tokens\":999","usage":{{"output_tokens":998,"input_tokens":997}}}}],"arguments":"{{\"output_tokens\":996}}","output_tokens":995}}],{SPLIT_USAGE}"#
+        ));
+        assert_eq!(scan(&[stream.as_bytes()]).token_counts(), Some(expected_split()));
+    }
+
+    #[test]
+    fn the_key_order_does_not_matter() {
+        let stream = completed(r#""usage":{"total_tokens":120,"output_tokens":20,"input_tokens_details":{"cached_tokens":60},"input_tokens":100}"#);
+        assert_eq!(scan(&[stream.as_bytes()]).token_counts(), Some(expected_split()));
+    }
+
+    #[test]
+    fn no_terminal_event_gives_no_split() {
+        let stream = completed(SPLIT_USAGE);
+        let cut = &stream.as_bytes()[..stream.len() - 10];
+        let mut scanner = scan(&[cut]);
+        scanner.finish();
+        assert_eq!(scanner.token_counts(), None);
+        let delta = format!("data: {{\"type\":\"response.output_text.delta\",\"response\":{{{SPLIT_USAGE}}}}}\n\n");
+        assert_eq!(scan(&[delta.as_bytes()]).token_counts(), None);
     }
 }
