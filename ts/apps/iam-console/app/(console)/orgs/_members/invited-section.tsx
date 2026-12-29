@@ -232,7 +232,14 @@ export function InvitedSection({
                         {invites.canRenew ? (
                           row.status === 'pending' && row.linkCreatedAt === null ? (
                             // The first link needs no confirmation: nothing stops working.
-                            <form action={linkAction}>
+                            <form
+                              action={linkAction}
+                              onSubmit={(event) => {
+                                // The link view returns the focus to this button, not to the button of an earlier dialog.
+                                openerRef.current = event.nativeEvent.submitter;
+                                goneRef.current = false;
+                              }}
+                            >
                               <input type="hidden" name="invitationId" value={row.id} />
                               <SubmitButton variant="secondary" aria-label={`${linkButtonText(row)} for ${row.email}`} disabled={pending}>
                                 {linkButtonText(row)}

@@ -366,6 +366,22 @@ describe('InvitedSection', () => {
     expect(document.body.textContent).not.toContain(LINK);
   });
 
+  it('returns_the_focus_to_the_button_of_the_direct_Make_link_and_not_to_an_earlier_row', async () => {
+    const user = userEvent.setup();
+    render(tree(OPEN, stub()));
+
+    await user.click(screen.getByRole('button', { name: 'Remove invite for old@example.com' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Keep invite' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+
+    const make = screen.getByRole('button', { name: 'Make link for new@example.com' });
+    await user.click(make);
+    await user.click(await screen.findByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    await waitFor(() => expect(document.activeElement).toBe(make));
+  });
+
   it('keeps_the_link_view_open_for_a_click_outside_and_for_Escape_until_Done', async () => {
     const user = userEvent.setup();
     render(tree({ ...OPEN, rows: [PENDING] }, stub(), renewStub()));
