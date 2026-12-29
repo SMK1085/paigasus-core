@@ -196,6 +196,7 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.MODEL_CREDENTIAL_SCOPE_MISMATCH]: 'from-transport',
   [ErrorReason.MODEL_FIELD_INVALID]: 'from-transport',
   [ErrorReason.MODEL_CREDENTIAL_CHANGED]: 'from-transport',
+  [ErrorReason.AGENT_GRANTS_DISABLED]: 'from-transport',
   // SMA-925. A Bash agent needs a sandbox that the host does not offer. A 409, so the transport
   // table's answer applies.
   [ErrorReason.SANDBOX_NOT_CONFIGURED]: 'from-transport',
