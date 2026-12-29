@@ -654,6 +654,25 @@ async fn a_boot_with_a_missing_certificate_file_fails() {
     assert!(child.tail().contains("tls.crt"), "the error names the file; log:\n{}", child.tail());
 }
 
+/// SMA-1064: a misspelt TLS variable gives a plain-text listener. The log must name it, and must not
+/// hold its value. The database does not exist, so the test needs no Docker.
+#[tokio::test]
+async fn a_boot_with_a_misspelt_tls_variable_logs_its_name() {
+    let (mut child, _port) = support::spawn_service_with(
+        "postgres://u:p@127.0.0.1:1/none",
+        &[("AGENT_HOST_GRPC_TLS_CERT_PATH", "/the-value.crt".to_owned()), ("AGENT_HOST_WORKER__ENABLED", "false".to_owned())],
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !child.tail().contains("grpc_tls_cert_path") {
+        assert!(std::time::Instant::now() < deadline, "no warning; log:\n{}", child.tail());
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let log = child.tail();
+    assert!(log.contains("unknown configuration key"), "log:\n{log}");
+    assert!(!log.contains("the-value.crt"), "log:\n{log}");
+    let _ = child.child.kill();
+}
+
 /// SMA-852: the binary binds `grpc_addr`, serves `AgentService` after the boot, and drains the
 /// listener on SIGTERM within the drain timeout.
 #[tokio::test]

@@ -227,6 +227,9 @@ async fn run(config: Config) -> anyhow::Result<()> {
     for warning in config.startup_warnings() {
         tracing::warn!("{warning}");
     }
+    for key in Config::unknown_keys(&Config::figment()) {
+        tracing::warn!(key, "unknown configuration key: the host does not read it");
+    }
 
     // SMA-852: the agents live in the database. The pool starts whenever the worker is on, and it
     // takes the inboxes of the agents that exist, also those that are created later.

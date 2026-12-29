@@ -872,7 +872,7 @@ zones:
           subject: "392488538992280259"     # the IdP "sub" claim; quote it
       extraEnv:
         - name: RUST_LOG
-          value: "paigasus_iam=debug,info"
+          value: "paigasus_iam=debug,paigasus_tls=info,info"
 ```
 
 The chart renders the list into `IAM_AUTHZ__BOOTSTRAP_ADMINS`, in the same figment inline form as
@@ -893,6 +893,11 @@ grant heals at the next login.
   nothing. IAM also writes the `warn` line that § 6 item 2
   describes. Look for `just-in-time provisioning failed` in the IAM log.
 - **Removing an entry does not revoke the grant.** Revoke `platform_admin` through the IAM API.
+
+**`RUST_LOG` and the certificate lines.** The lines `loaded a new gRPC certificate` and `the gRPC
+certificate was not replaced` have the target `paigasus_tls::listener` in images later than IAM 0.12.0.
+Before, the target was in `paigasus_iam`. A filter with no level for other targets, for example
+`paigasus_iam=info`, hides these lines. Add `paigasus_tls=info`. The same is true for the agent host.
 
 **`extraEnv`.** The chart appends these entries after its own entries, as written. Use it for
 `RUST_LOG`, which IAM reads at start (`paigasus_logging::env_filter`). The chart refuses a name
@@ -1733,13 +1738,16 @@ the CA. This section holds only the differences.
 | Start line with `grpc_tls` | `paigasus-iam listeners bound; migrating` | `paigasus-agent-host gRPC listener started` |
 | Metrics | `iam_grpc_tls_*` | `agent_host_grpc_tls_*` |
 
-The operator writes nothing into `agentHost.configToml` for this. The chart refuses `[grpc_tls]` there.
+The operator writes nothing into `agentHost.configToml` for this. The chart refuses `[grpc_tls]` there, and
+near names such as `[grpc-tls]`, which the agent host does not read.
 
 ### Needed versions
 
 You need images **later** than agent host `0.10.1`, gateway-console `0.8.0` and agents-console `0.9.0`. An
 older agent host ignores the setting and serves plain text. The consoles then use `https://` and cannot
-connect. An older console ignores `PAIGASUS_AGENTS_GRPC_CA_PATH` and does not trust a private CA. Upgrade
+connect. So the chart refuses `agentHost.grpcTls.existingSecret` with an `agentHost.image.tag` up to
+`0.10.1`. It does not know the version of another tag, for example `dev` or a digest, and lets it pass. The
+chart does not check the console images. An older console ignores `PAIGASUS_AGENTS_GRPC_CA_PATH` and does not trust a private CA. Upgrade
 the images first, and turn TLS on in a second change.
 
 ### Turn it on

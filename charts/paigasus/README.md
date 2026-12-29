@@ -623,6 +623,9 @@ The agent-host refusals live in `paigasus.validateAgentHost`. `tests/refusals.sh
   `existingSecret`, two CA sources, an empty `caBundle.key`, a key that is not a legal name or is
   `tls.key`, or `existingSecret` without `grpcPort`. The render also fails for `[grpc_tls]` in
   `configToml`, also without the value: the host would then serve TLS, and the consoles would use `http://`.
+  It fails for a near name too, for example `[grpc-tls]`, `[grpcTls]` or `[grpc_tsl]`: the host ignores such
+  a section and serves plain text. With `existingSecret` set, it fails for an `agentHost.image.tag` up to
+  `0.10.1`, because that agent host has no TLS listener. A tag that is not a version `X.Y.Z` passes.
 
 R1 to R12 apply only when `agentHost.enabled` is true.
 
