@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useRef, useState, type ReactElement } from 'react';
+import { StrictMode, useRef, useState, type ReactElement } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { expectNoAxeViolations } from './axe';
 import { Button } from '../src/components/button';
@@ -74,6 +74,70 @@ function ActionHarness({ onRun }: { readonly onRun: () => void }): ReactElement 
       </button>
     </>
   );
+}
+
+/** A list owns the open state. A row button opens the dialog, which has no trigger. */
+function ListHarness({ unmountOnClose = false, removeRow = false }: { readonly unmountOnClose?: boolean; readonly removeRow?: boolean }): ReactElement {
+  const [open, setOpen] = useState(false);
+  const [gone, setGone] = useState(false);
+  const dialog = (
+    <ConfirmDialog
+      open={open}
+      onOpenChange={setOpen}
+      title="Delete key prod?"
+      description="Models that use it stop."
+      confirmLabel="Delete key"
+      onConfirm={() => {
+        setGone(removeRow);
+        setOpen(false);
+      }}
+    />
+  );
+  return (
+    <>
+      {gone ? null : (
+        <button type="button" onClick={() => setOpen(true)}>
+          Delete prod
+        </button>
+      )}
+      {unmountOnClose && !open ? null : dialog}
+    </>
+  );
+}
+
+type Deferred = { readonly promise: Promise<void>; readonly resolve: () => void; readonly reject: (reason: Error) => void };
+
+function deferred(): Deferred {
+  let resolve!: () => void;
+  let reject!: (reason: Error) => void;
+  const promise = new Promise<void>((onResolve, onReject) => {
+    resolve = onResolve;
+    reject = onReject;
+  });
+  return { promise, resolve, reject };
+}
+
+/** Collects the errors that the page reports, so that they do not fail the run. */
+async function collectReportedErrors(run: () => Promise<void>): Promise<unknown[]> {
+  const errors: unknown[] = [];
+  const listener = (event: ErrorEvent): void => {
+    event.preventDefault();
+    errors.push(event.error);
+  };
+  window.addEventListener('error', listener);
+  try {
+    await run();
+  } finally {
+    window.removeEventListener('error', listener);
+  }
+  return errors;
+}
+
+/** Radix moves the focus after a close in a timer. */
+async function afterTimers(): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  });
 }
 
 async function open(): Promise<void> {
@@ -205,5 +269,145 @@ describe('ConfirmDialog', () => {
     render(<Harness />);
     await open();
     await expectNoAxeViolations();
+  });
+
+  it('moves the focus to the dialog when pending starts, and keeps it there after a refusal', async () => {
+    render(<ActionHarness onRun={() => undefined} />);
+    await open();
+    await userEvent.click(screen.getByRole('button', { name: 'Delete key' }));
+    expect(screen.getByRole('alertdialog')).toHaveFocus();
+    await userEvent.setup({ pointerEventsCheck: 0 }).click(screen.getByTestId('fail'));
+    // The focus trap of Radix returns the focus to the dialog.
+    expect(screen.getByRole('alertdialog')).toContainElement(document.activeElement as HTMLElement);
+  });
+
+  it('keeps the focus in the dialog on Tab while pending', async () => {
+    render(<ActionHarness onRun={() => undefined} />);
+    await open();
+    await userEvent.click(screen.getByRole('button', { name: 'Delete key' }));
+    await userEvent.tab();
+    expect(screen.getByRole('alertdialog')).toHaveFocus();
+    await userEvent.tab({ shift: true });
+    expect(screen.getByRole('alertdialog')).toHaveFocus();
+  });
+
+  it('has the focus when it opens while pending', async () => {
+    render(<ConfirmDialog open pending onOpenChange={() => undefined} title="Delete key prod?" description="Models that use it stop." confirmLabel="Delete key" onConfirm={() => undefined} />);
+    await afterTimers();
+    expect(screen.getByRole('alertdialog')).toHaveFocus();
+  });
+
+  it.each([
+    ['Escape', async () => userEvent.keyboard('{Escape}')],
+    ['Cancel', async () => userEvent.click(screen.getByRole('button', { name: 'Cancel' }))],
+  ])('with no trigger, returns the focus to the opener on %s', async (_name, close) => {
+    render(<ListHarness />);
+    await userEvent.click(screen.getByRole('button', { name: 'Delete prod' }));
+    await close();
+    await afterTimers();
+    expect(screen.getByRole('button', { name: 'Delete prod' })).toHaveFocus();
+  });
+
+  it('returns the focus to the opener when the caller removes the dialog on close', async () => {
+    render(<ListHarness unmountOnClose />);
+    await userEvent.click(screen.getByRole('button', { name: 'Delete prod' }));
+    await userEvent.keyboard('{Escape}');
+    await afterTimers();
+    expect(screen.getByRole('button', { name: 'Delete prod' })).toHaveFocus();
+  });
+
+  it('closes without an error when the opener is gone', async () => {
+    render(<ListHarness removeRow />);
+    await userEvent.click(screen.getByRole('button', { name: 'Delete prod' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Delete key' }));
+    await afterTimers();
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(document.body).toHaveFocus();
+  });
+
+  it('keeps the focus in the open dialog in strict mode', async () => {
+    render(
+      <StrictMode>
+        <ListHarness />
+      </StrictMode>,
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Delete prod' }));
+    await afterTimers();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+    await userEvent.keyboard('{Escape}');
+    await afterTimers();
+    expect(screen.getByRole('button', { name: 'Delete prod' })).toHaveFocus();
+  });
+
+  it('runs the action one time on a double click when the caller sets no pending', async () => {
+    const onConfirm = vi.fn();
+    render(<Harness onConfirm={onConfirm} />);
+    await open();
+    await userEvent.dblClick(screen.getByRole('button', { name: 'Delete key' }));
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it('is pending while the promise of onConfirm runs, and refuses a second confirm', async () => {
+    const action = deferred();
+    const onConfirm = vi.fn(() => action.promise);
+    render(<Harness onConfirm={onConfirm} />);
+    await open();
+    const confirm = screen.getByRole('button', { name: 'Delete key' });
+    await userEvent.click(confirm);
+    await userEvent.click(confirm);
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(confirm).toBeDisabled();
+    expect(confirm).toHaveAttribute('aria-busy', 'true');
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    expect(screen.getByRole('alertdialog')).toHaveFocus();
+    await userEvent.keyboard('{Escape}');
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+
+    await act(() => Promise.resolve(action.resolve()));
+    expect(confirm).toBeEnabled();
+    await userEvent.click(confirm);
+    expect(onConfirm).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses a second confirm that comes before the next render', async () => {
+    const onConfirm = vi.fn(() => deferred().promise);
+    render(<Harness onConfirm={onConfirm} />);
+    await open();
+    const confirm = screen.getByRole('button', { name: 'Delete key' });
+    act(() => {
+      confirm.click();
+      confirm.click();
+    });
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not stuck after a rejected action, and reports the error', async () => {
+    const action = deferred();
+    render(<Harness onConfirm={() => action.promise} />);
+    await open();
+    const confirm = screen.getByRole('button', { name: 'Delete key' });
+    await userEvent.click(confirm);
+    const failure = new Error('refused');
+    const errors = await collectReportedErrors(async () => {
+      await act(() => Promise.resolve(action.reject(failure)));
+    });
+    expect(errors).toEqual([failure]);
+    expect(confirm).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+  });
+
+  it('is not stuck after an action that throws', async () => {
+    const onConfirm = vi.fn(() => {
+      throw new Error('broken');
+    });
+    render(<Harness onConfirm={onConfirm} />);
+    await open();
+    const confirm = screen.getByRole('button', { name: 'Delete key' });
+    await collectReportedErrors(async () => {
+      await userEvent.click(confirm);
+      await userEvent.click(confirm);
+    });
+    expect(onConfirm).toHaveBeenCalledTimes(2);
+    expect(confirm).toBeEnabled();
   });
 });
