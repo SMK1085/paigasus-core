@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
+## [Unreleased]
+
+### Added
+
+- `paigasus-gateway model-credentials reseal --help` prints the usage with exit code 0. Use it to check that a
+  deployed gateway has the command. `--help` with other arguments is an error with exit code 1.
+
+### Changed
+
+- The summary of `model-credentials reseal` has the label `candidates at the start, for each old key id:`. The old
+  label was `candidates for each old key id:`. A write run shows this list also when `remaining` is 0. Change a
+  script that reads the old label.
+
 ## [0.11.0] - 2026-12-29
 
 ### Added
