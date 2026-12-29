@@ -29,6 +29,9 @@ test('R7: a denied GetOrganization is a real HTTP 403, with the forbidden view i
 
   expect(response?.status()).toBe(403);
   await expect(page.getByTestId('forbidden-view')).toBeVisible();
+  // No title check: MEASURED on Next 16.5.3 (SMA-1111), the `metadata` of forbidden.tsx does not
+  // reach the document title when a page throws. The root title stays.
+  await expect(page.locator('h1')).toHaveCount(1);
   // The boundary is per-segment: it renders INSIDE (console)/layout.tsx, so the shell survives.
   await expect(page.getByRole('navigation', { name: 'Primary' })).toBeVisible();
 
@@ -76,4 +79,34 @@ test('R41: the API keys page is a real HTTP 404 for an unknown organization (SMA
   const response = await page.goto(harness.url(`/gateway/orgs/${UNKNOWN_ORG_ID}/keys`));
 
   expect(response?.status()).toBe(404);
+});
+
+test('R44: a 404 page shows the not-found view inside the console shell (SMA-1111)', async ({ page, harness }) => {
+  await signIn(page, harness, '/gateway/overview');
+  harness.useWorld({
+    overrides: {
+      'tenancy.getOrganization': () => {
+        throw denial({ code: Code.NotFound, reason: 'not-found' });
+      },
+    },
+  });
+
+  const response = await page.goto(harness.url(`/gateway/orgs/${UNKNOWN_ORG_ID}/keys`));
+
+  expect(response?.status()).toBe(404);
+  await expect(page.getByTestId('not-found-view')).toBeVisible();
+  // No title check, for the same measured reason as in R7.
+  await expect(page.locator('h1')).toHaveCount(1);
+  await expect(page.getByRole('navigation', { name: 'Primary' })).toBeVisible();
+});
+
+test('R45: an unknown URL is a real HTTP 404, with the root not-found view (SMA-1111)', async ({ page, harness }) => {
+  await signIn(page, harness, '/gateway/overview');
+
+  const response = await page.goto(harness.url('/gateway/no-such-page'));
+
+  expect(response?.status()).toBe(404);
+  await expect(page.getByTestId('root-not-found')).toBeVisible();
+  await expect(page).toHaveTitle(/^Page not found/);
+  await expect(page.locator('h1')).toHaveCount(1);
 });

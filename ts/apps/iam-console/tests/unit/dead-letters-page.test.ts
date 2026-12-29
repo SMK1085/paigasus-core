@@ -210,6 +210,8 @@ describe('the list', () => {
     const [frame] = all(tree, DeadLettersFrame);
     const [section] = all(frame, SectionError);
     expect((section?.props as { error: PaigasusError }).error.presentation).toBe('degraded');
+    // No card is around this view, so its heading is one level below the h1 of the page.
+    expect((section?.props as { headingLevel?: number }).headingLevel).toBe(2);
     expect(all(tree, SectionCard)).toHaveLength(0);
   });
 });

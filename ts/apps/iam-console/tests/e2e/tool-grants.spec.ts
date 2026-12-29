@@ -4,9 +4,12 @@
 // then gives the team every tool again. The IAM keeps the grant in the world's own state, so the
 // reload reads what the save wrote.
 import { signIn, waitForHydration } from './support/login';
-import { ORG_ID, TEAM_ID, TEAM_PRN } from './support/world';
-import { TOOLS_COPY } from '../../app/(console)/orgs/_tools/copy';
+import { ORG_ID, TEAM_ID, TEAM_NAME, TEAM_PRN } from './support/world';
 import { expect, test } from './support/harness';
+
+// The texts of the panel are written here. A spec must not import app-shell, because Playwright
+// then loads React and Next.
+const INHERITS_TEAM = 'This team has no grant. It can use every tool that the organization allows.';
 
 function sortedNames(request: unknown): string[] {
   const names = (request as { names?: string[] } | undefined)?.names;
@@ -22,24 +25,24 @@ test('R22: restrict the tools of a team, then inherit all (SMA-917)', async ({ p
   await page.getByRole('navigation', { name: 'Team sections' }).getByRole('link', { name: 'Tools', exact: true }).click();
   await page.waitForURL((url) => url.pathname === `/iam/orgs/${ORG_ID}/teams/${TEAM_ID}/tools`);
   await waitForHydration(page);
-  await expect(page.getByText(TOOLS_COPY.apiKeysOnly)).toBeVisible();
-  await expect(page.getByText(TOOLS_COPY.notice['log-only'])).toBeVisible();
-  await expect(page.getByText(TOOLS_COPY.inherits('team'))).toBeVisible();
+  await expect(page.getByText('Tool grants limit API keys only. They do not limit people who sign in.')).toBeVisible();
+  await expect(page.getByText('Tool policies are in log-only mode for this organization. The gateway logs a blocked tool call, but it does not stop it.')).toBeVisible();
+  await expect(page.getByText(INHERITS_TEAM)).toBeVisible();
 
   // Step 2: restrict, uncheck web.search, and search without losing a checked tool.
-  await page.getByRole('button', { name: TOOLS_COPY.restrict }).click();
+  await page.getByRole('button', { name: 'Restrict tools' }).click();
   await page.getByRole('checkbox', { name: 'web.search' }).uncheck();
   await page.getByRole('searchbox', { name: 'Search', exact: true }).fill('list');
   await expect(page.getByRole('checkbox', { name: 'github.list_issues' })).toBeChecked();
 
   // Step 3: save. The message stays, because the panel is keyed by the subject.
-  await page.getByRole('button', { name: TOOLS_COPY.save }).click();
+  await page.getByRole('button', { name: 'Save tools' }).click();
   const result = page.getByTestId('tool-grant-result');
-  await expect(result.getByText(TOOLS_COPY.saved)).toBeVisible();
+  await expect(result.getByText('Tools saved.')).toBeVisible();
   await page.getByRole('searchbox', { name: 'Search', exact: true }).fill('');
   await expect(page.getByRole('checkbox', { name: 'web.search' })).not.toBeChecked();
-  await expect(page.getByText(TOOLS_COPY.setBy('You', 'organization', '2026-12-17'))).toBeVisible();
-  await expect(result.getByText(TOOLS_COPY.saved)).toBeVisible();
+  await expect(page.getByText('Last saved by You, an organization admin, on 17 Dec 2026.')).toBeVisible();
+  await expect(result.getByText('Tools saved.')).toBeVisible();
 
   // The save sent the two kept names, against revision 0, for the team.
   const put = harness.iam.callsTo('toolPolicies.putToolGrant').at(-1)?.request;
@@ -53,10 +56,11 @@ test('R22: restrict the tools of a team, then inherit all (SMA-917)', async ({ p
   await expect(page.getByRole('checkbox', { name: 'github.create_issue' })).toBeChecked();
 
   // Step 5: inherit all, then confirm.
-  await page.getByRole('button', { name: TOOLS_COPY.inheritAll }).click();
-  await page.getByRole('button', { name: TOOLS_COPY.confirm }).click();
-  await expect(page.getByText(TOOLS_COPY.inherits('team'))).toBeVisible();
-  await expect(page.getByTestId('tool-grant-result').getByText(TOOLS_COPY.inherited)).toBeVisible();
+  await page.getByRole('button', { name: 'Inherit all' }).click();
+  await expect(page.getByRole('alertdialog')).toContainText(TEAM_NAME);
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Remove grant' }).click();
+  await expect(page.getByText(INHERITS_TEAM)).toBeVisible();
+  await expect(page.getByTestId('tool-grant-result').getByText('The grant is removed. This item gets every tool that the level above allows.')).toBeVisible();
 
   // The delete named the team and the revision that the save returned (the world's first, 1n).
   const del = harness.iam.callsTo('toolPolicies.deleteToolGrant').at(-1)?.request;
@@ -65,5 +69,5 @@ test('R22: restrict the tools of a team, then inherit all (SMA-917)', async ({ p
   // A reload reads the world: the grant is gone.
   await page.reload();
   await waitForHydration(page);
-  await expect(page.getByText(TOOLS_COPY.inherits('team'))).toBeVisible();
+  await expect(page.getByText(INHERITS_TEAM)).toBeVisible();
 });

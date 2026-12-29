@@ -2,8 +2,9 @@
 //
 // The approval details (SMA-795, SMA-799): the expiry value, the heading level and the arguments.
 // The arguments are written by an agent, so they must show as literal text and never as HTML.
+import { cleanup, render, screen } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { APPROVAL_COPY, ApprovalDetails, type ApprovalView } from '../src/index';
 
 const VIEW: ApprovalView = {
@@ -19,9 +20,16 @@ const VIEW: ApprovalView = {
   decidedAt: null,
 };
 
+afterEach(() => {
+  cleanup();
+});
+
 describe('ApprovalDetails expiry', () => {
-  it('shows the time when it is readable', () => {
-    expect(renderToStaticMarkup(<ApprovalDetails approval={VIEW} />)).toContain('data-testid="approval-expires">2026-12-18T10:00:00Z<');
+  it('shows the time in the one date format, in a <time> element', () => {
+    render(<ApprovalDetails approval={VIEW} />);
+    const expires = screen.getByTestId('approval-expires');
+    expect(expires).toHaveTextContent('18 Dec 2026, 10:00 UTC');
+    expect(expires.querySelector('time')?.getAttribute('datetime')).toBe('2026-12-18T10:00:00Z');
   });
 
   it('shows the fixed unknown text when the time cannot be read', () => {

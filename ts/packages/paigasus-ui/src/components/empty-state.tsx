@@ -14,12 +14,12 @@ export interface EmptyStateProps {
   title: string;
   description?: string;
   action?: ReactNode;
-  /** The level of the title heading. Use 3 below an `h2`, for example in a `SectionCard` body. */
-  headingLevel?: 2 | 3;
+  /** The level of the title heading. Use 1 when the view is the whole page, 3 below an `h2`. */
+  headingLevel?: 1 | 2 | 3;
 }
 
 export function EmptyState({ title, description, action, headingLevel = 2 }: EmptyStateProps): ReactElement {
-  const Heading = headingLevel === 3 ? 'h3' : 'h2';
+  const Heading = `h${headingLevel}` as const;
   return (
     <div className="border-border flex flex-col items-center gap-2 border border-dashed p-8 text-center rounded-pgs">
       <Heading className="text-foreground text-sm font-medium">{title}</Heading>

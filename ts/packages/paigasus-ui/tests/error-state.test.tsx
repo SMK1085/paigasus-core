@@ -11,6 +11,24 @@ describe('ErrorState', () => {
     expect(screen.getByRole('heading', { name: 'Could not load keys' })).toBeInTheDocument();
   });
 
+  it.each([1, 2, 3] as const)('renders a heading of level %i', (level) => {
+    render(<ErrorState title="Could not load" headingLevel={level} />);
+    expect(screen.getByRole('heading', { level, name: 'Could not load' })).toHaveClass('text-destructive', 'text-sm', 'font-medium');
+  });
+
+  it('has level 2 by default', () => {
+    render(<ErrorState title="Could not load" />);
+    expect(screen.getByRole('heading', { level: 2 })).toBeInTheDocument();
+  });
+
+  it('shows the retry control as a centred primary button', () => {
+    render(<ErrorState title="Could not load" retry={vi.fn()} />);
+    const button = screen.getByRole('button', { name: 'Try again' });
+    expect(button).toHaveAttribute('type', 'button');
+    expect(button).toHaveClass('bg-primary', 'self-center', 'mt-2');
+    expect(button).not.toHaveClass('self-start');
+  });
+
   it('renders the optional description', () => {
     render(<ErrorState title="Could not load keys" description="The server did not respond." />);
     expect(screen.getByText('The server did not respond.')).toBeInTheDocument();
