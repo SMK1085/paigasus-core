@@ -1,0 +1,18 @@
+{
+  "rule": "helikon.agui.error.validation-error",
+  "provenance": "synthetic",
+  "source": [
+    "hand-written near miss"
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "note": "The code is only in the message.",
+  "signals": {
+    "events": [
+      {
+        "type": "RUN_ERROR",
+        "message": "VALIDATION_ERROR"
+      }
+    ]
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "rule": "helikon.marker",
+  "provenance": "synthetic",
+  "source": [
+    "external agents spec, part 1, section 10.4 (SMA-1055). Helikon does not send this marker yet."
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "signals": {
+    "answers": {
+      "helikon_marker": {
+        "status": 200,
+        "body": {
+          "framework": "helikon",
+          "version": "0.7.0"
+        }
+      }
+    }
+  }
+}
