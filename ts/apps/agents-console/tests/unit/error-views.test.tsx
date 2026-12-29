@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// PageError, SectionError and the 403 view. Each one is an async function here, so a test awaits it and
+// PageError, SectionError, the 403 view and the 404 views. Each one is an async function here, so a test awaits it and
 // renders the element that it returns.
 import type { ReactElement, ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
 import type { PaigasusError, Presentation } from '@paigasus/sdk/errors/types';
-import Forbidden from '../../app/(console)/forbidden';
+import Forbidden, { metadata as forbiddenMetadata } from '../../app/(console)/forbidden';
+import ConsoleNotFound, { metadata as notFoundMetadata } from '../../app/(console)/not-found';
+import RootNotFound, { metadata as rootNotFoundMetadata } from '../../app/not-found';
 import { FORBIDDEN_VIEW_CORRELATION } from '@paigasus/console-core';
 import { SignInAgain } from '../../app/_components/error-reference';
 import { PageError } from '../../app/_components/page-error';
@@ -51,6 +53,11 @@ function render(element: ReactElement): string {
 }
 
 describe('PageError', () => {
+  it.each(['degraded', 'disabled'] as const)('shows a %s page error as the h1 of the page', async (presentation) => {
+    const html = render(await PageError({ error: errorWith(presentation) }));
+    expect(html.match(/<h1/g)).toHaveLength(1);
+  });
+
   it('calls forbidden() for a forbidden read, so Next answers 403', async () => {
     await expect(PageError({ error: errorWith('forbidden') })).rejects.toMatchObject({ digest: 'NEXT_HTTP_ERROR_FALLBACK;403' });
   });
@@ -100,6 +107,18 @@ describe('SignInAgain', () => {
 });
 
 describe('SectionError', () => {
+  it('shows a section error below the heading of its card', async () => {
+    const html = render(await SectionError({ error: errorWith('degraded') }));
+    expect(html).toContain('<h3');
+    expect(html).not.toMatch(/<h[12]/);
+  });
+
+  it('takes the level of its heading', async () => {
+    const html = render(await SectionError({ error: errorWith('degraded'), headingLevel: 2 }));
+    expect(html).toContain('<h2');
+    expect(html).not.toContain('<h3');
+  });
+
   it.each(['forbidden', 'degraded', 'generic'] as const)('renders ErrorState with the correlation id for %s, and throws nothing', async (presentation) => {
     const html = render(await SectionError({ error: errorWith(presentation) }));
     expect(html).toContain('data-testid="section-error"');
@@ -131,6 +150,8 @@ describe('the 403 view', () => {
     // ZoneLink strips the current zone's base path for a same-zone, non-auth link (@paigasus/app-shell's
     // ZoneLink): "/agents/overview" renders as href="/overview".
     expect(html).toContain('href="/overview"');
+    expect(html).toContain('Back to the overview');
+    expect(html.match(/<h1/g)).toHaveLength(1);
     expect(html).not.toContain('data-testid="correlation-id"');
   });
 
@@ -144,5 +165,29 @@ describe('the 403 view', () => {
     } else {
       expect(html).not.toContain(CID);
     }
+  });
+});
+
+describe('the 404 views', () => {
+  it('has a 404 view with the way back of this console', () => {
+    const html = render(<ConsoleNotFound />);
+    expect(html).toContain('data-testid="not-found-view"');
+    expect(html).toContain('Page not found');
+    expect(html).toContain('href="/overview"');
+    expect(html).toContain('Back to the overview');
+    expect(html.match(/<h1/g)).toHaveLength(1);
+  });
+
+  it('has a 404 view for an unknown URL, with no ZoneProvider and a link to the start page', () => {
+    const html = renderToStaticMarkup(<RootNotFound />);
+    expect(html).toContain('data-testid="root-not-found"');
+    expect(html).toContain('href="/agents/"');
+    expect(html.match(/<h1/g)).toHaveLength(1);
+  });
+
+  it('sets the titles of the 403 and the 404 views', () => {
+    expect(forbiddenMetadata).toEqual({ title: 'Access denied' });
+    expect(notFoundMetadata).toEqual({ title: 'Page not found' });
+    expect(rootNotFoundMetadata).toEqual({ title: { absolute: 'Page not found · Paigasus Agents' } });
   });
 });
