@@ -241,7 +241,7 @@ describe('BarChart', () => {
     // the labels.
     for (const node of [drawing, ...drawing.querySelectorAll('*')]) expect(node.getAttribute('class') ?? '').not.toMatch(/\btext-(xs|sm|base|lg|\d*xl|\[)/);
     const ticks = [...drawing.querySelectorAll('[data-slot="y-tick"]')];
-    const widest = Math.max(...ticks.map((t) => t.textContent!.length));
+    const widest = Math.max(...ticks.map((t) => t.textContent.length));
     // A digit of a common sans-serif font is at most 0.64 of the font size.
     for (const tick of ticks) expect(Number(tick.getAttribute('x'))).toBeGreaterThanOrEqual(widest * fontSize * 0.64);
   });
