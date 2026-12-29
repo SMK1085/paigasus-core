@@ -251,35 +251,12 @@ impl RequestMeter {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-
     use paigasus_iam_core::model_registry::{ModelProvider, OwnerScope, RecordState, RouteCredential, RouteModel, parse_price};
 
     use super::*;
     use crate::domain::decision_log::OsEntropy;
     use crate::domain::model_routes::ResolvedRoute;
-    use crate::test_support::{FixedClock, ORG_A, ORG_A_PRN, TEAM_IN_A, at, caller};
-
-    #[derive(Default)]
-    struct MemorySink(Mutex<Vec<UsageRecord>>);
-
-    impl UsageSink for MemorySink {
-        fn record(&self, record: UsageRecord) {
-            self.0.lock().unwrap().push(record);
-        }
-    }
-
-    impl MemorySink {
-        fn records(&self) -> Vec<UsageRecord> {
-            self.0.lock().unwrap().clone()
-        }
-
-        fn only(&self) -> UsageRecord {
-            let mut records = self.records();
-            assert_eq!(records.len(), 1);
-            records.remove(0)
-        }
-    }
+    use crate::test_support::{FixedClock, MemorySink, ORG_A, ORG_A_PRN, TEAM_IN_A, at, caller};
 
     const NOW: &str = "2026-10-02T12:00:00.123456Z";
 

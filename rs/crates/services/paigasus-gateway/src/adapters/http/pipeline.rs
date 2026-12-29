@@ -51,6 +51,7 @@ use crate::adapters::upstream::{Read, ResponseHead, UpstreamError, UpstreamRespo
 use crate::adapters::upstream_pool::ProviderClient;
 use crate::application::charge_guard::{CacheTokens, ChargeGuard};
 use crate::application::model_routes::{EndpointFamily, Selected, UpstreamKey, select_route};
+use crate::application::request_meter::RequestMeter;
 use crate::application::tool_policy::OverheadSample;
 use crate::domain::model_routes::ScopeKey;
 use crate::domain::usage::TokenCounts;
@@ -375,7 +376,7 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
                             endpoint.format,
                             limits,
                             upstream,
-                            guard.take(),
+                            RequestMeter { guard: guard.take(), usage: None },
                             usage,
                             ti,
                             ctx,
@@ -385,7 +386,7 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
                         ),
                         overhead.take(),
                     )),
-                    None => Body::from_stream(terminal_sse_error_stream(upstream, guard.take(), usage, endpoint.terminal)),
+                    None => Body::from_stream(terminal_sse_error_stream(upstream, RequestMeter { guard: guard.take(), usage: None }, usage, endpoint.terminal)),
                 };
                 let mut resp = (status, [(header::CONTENT_TYPE, "text/event-stream")], out).into_response();
                 head.apply(resp.headers_mut());
