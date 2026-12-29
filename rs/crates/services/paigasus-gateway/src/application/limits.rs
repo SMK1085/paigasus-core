@@ -144,10 +144,27 @@ impl Limits {
     /// The [`LimitRefusal`] of a request rate, or `Unscoped` when the scope names no org and an
     /// org rate applies.
     pub(crate) async fn admit_request_only(self: &Arc<Self>, caller: &CallerContext, endpoint: &'static str) -> Result<(), LimitRefusal> {
+        self.admit_request(caller, endpoint, true).await
+    }
+
+    /// [`Limits::admit_request_only`] with the principal rate only, for a caller who named an org and
+    /// has no known relation to it (SMA-1040). The agent route checks the rate before the right, so
+    /// the org rate would let a stranger use the rate of the org.
+    ///
+    /// # Errors
+    ///
+    /// The [`LimitRefusal`] of the principal rate.
+    pub(crate) async fn admit_principal_only(self: &Arc<Self>, caller: &CallerContext, endpoint: &'static str) -> Result<(), LimitRefusal> {
+        self.admit_request(caller, endpoint, false).await
+    }
+
+    async fn admit_request(self: &Arc<Self>, caller: &CallerContext, endpoint: &'static str, with_org: bool) -> Result<(), LimitRefusal> {
         let org = org_of(&caller.scope_prn);
+        let rules = self.rules.policy_for(org);
         let policy = LimitPolicy {
             budget: None,
-            ..self.rules.policy_for(org)
+            org_requests_per_minute: rules.org_requests_per_minute.filter(|_| with_org),
+            ..rules
         };
         if org.is_none() {
             self.report_unscoped(caller, endpoint, tokio::time::Instant::now());

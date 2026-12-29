@@ -96,6 +96,7 @@ fn app(base_url: &str, o: Opts) -> Router {
         decision_trace: None,
         agent_export: None,
         mcp: None,
+        agents: None,
         model_routes: o.routes,
         secrets: support::model_iam::test_key("sk-real-openai-key"),
         credential_test: None,

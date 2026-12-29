@@ -253,6 +253,7 @@ impl Gateway {
             decision_trace: None,
             agent_export: None,
             mcp: None,
+            agents: None,
             model_routes: Some(Arc::clone(&cache)),
             secrets: Some(secrets),
             credential_test: None,

@@ -12,6 +12,7 @@
 
 pub mod agent_decisions;
 pub mod agent_screen;
+pub mod agents;
 pub mod anthropic_error;
 pub mod anthropic_passthrough;
 pub mod anthropic_usage;
@@ -110,6 +111,9 @@ pub struct AppState {
     /// SMA-756: the MCP proxy, or `None` when `[mcp] enabled = false`. [`router`] mounts
     /// `/mcp/{label}` only when this is `Some`.
     pub mcp: Option<Arc<crate::application::mcp::McpProxy>>,
+    /// SMA-1040: the external agents, or `None` when `[agents] enabled = false`. [`router`] mounts
+    /// `/agents/{label}` and `/agents/{label}/ag-ui` only when this is `Some`.
+    pub agents: Option<Arc<crate::application::agent_run::AgentProxy>>,
     /// SMA-986: the model routes of each caller scope, cached from IAM. `main` always sets it. It does
     /// not depend on `[tool_policy] enabled`.
     pub model_routes: Option<Arc<crate::application::model_routes::ModelRouteCache>>,
@@ -269,6 +273,18 @@ pub fn router(state: AppState) -> Router {
         None => Router::new(),
     };
 
+    // SMA-1040: the external agents exist only with `[agents] enabled = true`; otherwise the paths are
+    // the plain 404 of an unknown path. The auth layer only authenticates: the handler asks
+    // `InvokeAgent` on the agent after the lookup (spec SMA-1038 § 8.2). HEAD is refused as above.
+    let agent_routes = match &state.agents {
+        Some(proxy) => Router::new()
+            .route("/agents/{label}", get(agents::describe).head(|| async { axum::http::StatusCode::METHOD_NOT_ALLOWED }))
+            .route("/agents/{label}/ag-ui", post(agents::run_ag_ui))
+            .route_layer(axum::middleware::from_fn_with_state(auth_state.clone(), auth::require_agent_caller))
+            .route_layer(DefaultBodyLimit::max(proxy.max_request_bytes())),
+        None => Router::new(),
+    };
+
     // SMA-505: its own group, because discovery authenticates but does not authorize, and needs
     // no body limit (it is a GET). `route_layer` keeps the middleware off unmatched paths, so a
     // 404 is still a 404 rather than a credential challenge.
@@ -343,6 +359,7 @@ pub fn router(state: AppState) -> Router {
         .merge(agent_screen)
         .merge(credential_test)
         .merge(mcp_routes)
+        .merge(agent_routes)
         .layer(paigasus_observability::http_metrics_layer("gateway"))
         // SMA-504 D10: mirrors IAM's placement exactly — outermost, so an auth rejection is
         // attributable. Note this router DOES include /healthz and /readyz (unlike IAM's, which
@@ -626,6 +643,7 @@ mod tests {
             decision_trace: None,
             agent_export: None,
             mcp: None,
+            agents: None,
             model_routes: None,
             secrets: None,
             credential_test: None,
