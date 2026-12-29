@@ -944,6 +944,10 @@ fn describe_iam_metrics() {
         "Every PolicySnapshot reload outcome, and each caller that stopped waiting or did not wait for the reload gate, labeled by outcome. 'installed', 'rejected' and 'failed' are reload attempts. 'wait_timed_out' is a caller (a decision or the poll loop) that waited 2 s for an in-flight reload and then used the current snapshot. 'wait_skipped' is a caller that did not wait, because a wait already timed out on the reload that still holds the gate; it used the current snapshot at once. Neither is a reload attempt. 'installed' must stay non-zero — the TTL backstop installs one every authz.policy_cache_ttl_secs regardless of whether the generation counter moved, so silence means revocations are not taking effect (SMA-470)."
     );
     describe_counter!(
+        names::IAM_AUTHZ_ROLE_GRANTS_SKIPPED_TOTAL,
+        "Role grants that a policy load left out, because this version does not know their scope kind. One increment per grant and load. A later version wrote them. The grants give no right on this replica (SMA-1073)."
+    );
+    describe_counter!(
         names::IAM_AUTHZ_GENERATION_REWINDS_TOTAL,
         "Rewinds of a Redis authz generation counter, labeled by counter (policy_gen/entity_gen), outcome (repaired/repair_failed/ceiling) and reason (missing/lower)."
     );

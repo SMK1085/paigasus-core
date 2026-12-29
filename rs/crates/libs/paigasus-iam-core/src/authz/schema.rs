@@ -8,6 +8,11 @@ use std::sync::OnceLock;
 
 /// Cedar schema (human syntax). One `Principal` type (kind as an attribute); the tenancy
 /// nodes form the resource hierarchy with a synthetic `Root` at the top.
+///
+/// An agent (SMA-1073) is below its organization. Its type is in the namespace `Pgs::Agents`, because
+/// `paigasus_kernel::to_cedar_uid` makes the type name from the service of the PRN. Only four actions
+/// apply to it: `InvokeAgent` and the three actions on role grants. A request with a different action
+/// on an agent does not pass the schema, so the engine denies it.
 pub const SCHEMA_SRC: &str = r#"
 namespace Pgs::Iam {
   entity Root;
@@ -20,7 +25,7 @@ namespace Pgs::Iam {
          ListMemberships, CreateOrganization, RenameOrganization, ArchiveOrganization,
          RestoreOrganization, CreateTeam, RenameTeam, ArchiveTeam, RestoreTeam, CreateProject,
          RenameProject, ArchiveProject, RestoreProject, AttachMembership, DetachMembership,
-         PutPolicy, DeletePolicy, ListPolicies, GrantRole, RevokeRole, ListRoleGrants,
+         PutPolicy, DeletePolicy, ListPolicies,
          CreateServiceAccount, GetServiceAccount, ListServiceAccounts, ArchiveServiceAccount,
          IssueApiKey, RevokeApiKey, ListApiKeys, ListAuditLog, ListOutboxDeadLetters,
          ReplayOutboxDeadLetter, DiscardOutboxDeadLetter, RetireSystemPolicy, InvokeModel,
@@ -38,6 +43,21 @@ namespace Pgs::Iam {
          ManageModels, ReadModels, ManageModelGrants, ReadModelRoutes,
          ResealModelCredentials
     appliesTo { principal: [Principal], resource: [Root, Organization, Team, Project] };
+
+  action GrantRole, RevokeRole, ListRoleGrants
+    appliesTo { principal: [Principal], resource: [Root, Organization, Team, Project, Pgs::Agents::Agent] };
+
+  // Each context value is text, because the wire type is a map of text to text.
+  action InvokeAgent
+    appliesTo {
+      principal: [Principal],
+      resource: [Pgs::Agents::Agent],
+      context: { entry_path?: String, attended?: String, via_agent?: String },
+    };
+}
+
+namespace Pgs::Agents {
+  entity Agent in [Pgs::Iam::Organization] { effective_status: String };
 }
 "#;
 
@@ -173,5 +193,13 @@ mod tests {
             let src = format!(r#"permit(principal, action == Pgs::Iam::Action::"{name}", resource);"#);
             assert!(validate_policy(&src).is_ok(), "{name} must be declared in SCHEMA_SRC");
         }
+    }
+    /// SMA-1073: a policy can name an agent and read the declared context of `InvokeAgent`.
+    #[test]
+    fn a_policy_can_name_an_agent_and_read_the_context_of_invoke_agent() {
+        let ok = r#"forbid(principal, action == Pgs::Iam::Action::"InvokeAgent", resource == Pgs::Agents::Agent::"o/a") when { context has attended && context.attended == "false" };"#;
+        assert!(validate_policy(ok).is_ok());
+        let unknown_key = r#"forbid(principal, action == Pgs::Iam::Action::"InvokeAgent", resource) when { context.other == "x" };"#;
+        assert!(validate_policy(unknown_key).is_err());
     }
 }

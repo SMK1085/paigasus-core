@@ -194,6 +194,12 @@ spec:
             - name: IAM_TOOL_POLICIES__HISTORY_CONDITIONS
               value: "true"
 {{- end }}
+{{- if include "paigasus.iamAgentGrants" $root }}
+            # zones.iam.backend.agentGrants (SMA-1073): authz.agent_grants_enabled. IAM accepts a
+            # role grant at one agent. Turn it on only when no IAM pod of an older version runs.
+            - name: IAM_AUTHZ__AGENT_GRANTS_ENABLED
+              value: "true"
+{{- end }}
 {{- if include "paigasus.iamGrpcTlsSecret" $root }}
             # zones.iam.backend.grpcTls (SMA-972): grpc_tls.cert_path and grpc_tls.key_path. IAM
             # reads the files again every 60 s, so a renewed certificate needs no restart.

@@ -369,6 +369,8 @@ enum ErrorReason {
   ERROR_REASON_MODEL_FIELD_INVALID = 98;
   // "model-credential-changed" — the vendor key changed after it was read. gRPC ABORTED, HTTP 409.
   ERROR_REASON_MODEL_CREDENTIAL_CHANGED = 99;
+  // "agent-grants-disabled" — a role grant at one agent, while the IAM setting authz.agent_grants_enabled is off. gRPC FAILED_PRECONDITION, HTTP 409.
+  ERROR_REASON_AGENT_GRANTS_DISABLED = 100;
 
   // ---- Gateway (300-599) ---------------------------------------------------
   // Emitted snake_case today; SMA-504 recases them. `type` is untouched and

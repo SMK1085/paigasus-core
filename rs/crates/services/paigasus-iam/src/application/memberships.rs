@@ -18,13 +18,20 @@
 //! detail carries no extra key, while each cascaded row's detail carries `"cascade_of"` naming
 //! the requested membership id, since authorization ran once, at the requested node, and an
 //! unmarked entry would misstate what was authorized.
+//!
+//! **SMA-1073 — the end of an organization membership ends the grants at its agents.** The console
+//! revokes the grants at a node before it detaches a member, but a grant at one agent is not at the
+//! node. So `detach` deletes the principal's grants at the agents of that organization, on the same
+//! transaction, with the records of a normal revoke, and then bumps the POLICY generation. Each client
+//! gets this. A grant at a tenancy node is not deleted, as before.
 
 use crate::application::error::TenancyError;
 use crate::application::pagination::Page;
 use crate::application::principal_kind::PrincipalKindFilter;
+use crate::application::roles::revoke_records;
 use paigasus_iam_core::{
-    Action, AuditEntry, AuditLog, AuditOutcome, Clock, DomainEvent, EventType, IdGenerator, Membership, MembershipAxis, MembershipListQuery, MembershipRecord, MembershipRepository, Outbox,
-    PrincipalId, Stamp, TenancyNodeRef, UnitOfWork,
+    Action, AgentGrantRemover, AuditEntry, AuditLog, AuditOutcome, Clock, DomainEvent, EventType, IdGenerator, Membership, MembershipAxis, MembershipListQuery, MembershipRecord, MembershipRepository,
+    Outbox, PolicyGenBumper, PrincipalId, Stamp, TenancyNodeRef, UnitOfWork,
 };
 use paigasus_kernel::Prn;
 use std::sync::Arc;
@@ -99,9 +106,9 @@ pub(crate) fn attach_records(ids: &dyn IdGenerator, record: &MembershipRecord, s
 
 /// Named-field constructor params for [`MembershipService::new`] (SMA-606 D1), mirroring
 /// `TeamServiceDeps` — one field per dependency, built with struct syntax at the call site so
-/// each argument is self-labeling. There is deliberately no `gen_bumper` field at all (not
-/// even an `EntityGenBumper`, unlike `TeamServiceDeps`): memberships never feed the entity
-/// slice, so a membership change invalidates nothing (D7).
+/// each argument is self-labeling. There is deliberately no `EntityGenBumper`, unlike
+/// `TeamServiceDeps`: memberships never feed the entity slice (D7). `policy_gen` is for the agent
+/// grants that a detach deletes (SMA-1073).
 pub struct MembershipServiceDeps<M, I, C> {
     pub repo: M,
     /// SMA-676 D8, SMA-649: the guarded read port for every wire listing
@@ -110,6 +117,8 @@ pub struct MembershipServiceDeps<M, I, C> {
     pub uow: Arc<dyn UnitOfWork>,
     pub outbox: Arc<dyn Outbox>,
     pub audit: Arc<dyn AuditLog>,
+    pub agent_grants: Arc<dyn AgentGrantRemover>,
+    pub policy_gen: Arc<dyn PolicyGenBumper>,
     pub ids: I,
     pub clock: C,
 }
@@ -125,6 +134,8 @@ pub struct MembershipService<M, I, C> {
     uow: Arc<dyn UnitOfWork>,
     outbox: Arc<dyn Outbox>,
     audit: Arc<dyn AuditLog>,
+    agent_grants: Arc<dyn AgentGrantRemover>,
+    policy_gen: Arc<dyn PolicyGenBumper>,
     ids: I,
     clock: C,
 }
@@ -142,6 +153,8 @@ where
             uow: deps.uow,
             outbox: deps.outbox,
             audit: deps.audit,
+            agent_grants: deps.agent_grants,
+            policy_gen: deps.policy_gen,
             ids: deps.ids,
             clock: deps.clock,
         }
@@ -200,7 +213,13 @@ where
     /// directly requested row's detail carries no `cascade_of` key; each cascaded row's detail
     /// carries `"cascade_of": id` — authorization ran once, against the requested node, and an
     /// unmarked cascaded entry would read as a separately authorized `DetachMembership` (D5).
-    /// No generation bump: `MembershipRepository` has no bumper at all (see module docs).
+    ///
+    /// SMA-1073: when an organization membership ends, the principal's grants at the agents of that
+    /// organization end too, on the same transaction. Each gives the event and the audit entry of a
+    /// normal revoke, with `cascade_of` in the audit detail. The policy generation is bumped after the
+    /// commit, and only when a grant was deleted. The deletion waits for a grant that is not committed
+    /// yet, and deletes it too. A grant that starts later waits for this transaction. It is a later
+    /// decision of a `GrantRole` holder, and it stays.
     pub async fn detach(&self, id: Uuid, actor: &PrincipalId) -> Result<(), TenancyError> {
         let now = self.clock.now();
         let corr = self.ids.new_correlation_id();
@@ -252,7 +271,23 @@ where
             self.outbox.enqueue(&*tx, &ev).await?;
             self.audit.record(&*tx, &entry).await?;
         }
+        let mut revoked = false;
+        for record in &deleted {
+            // Both PRNs come from the stored rows, not from the caller.
+            let TenancyNodeRef::Organization(org) = parse_node_prn(&record.node_prn)? else { continue };
+            let principal = parse_principal_prn(&record.principal_prn)?;
+            for grant in self.agent_grants.remove_agent_grants_in(&*tx, &principal, &org).await? {
+                let (event, entry) = revoke_records(&self.ids, &grant, actor.prn(), now, corr, Some(id));
+                self.outbox.enqueue(&*tx, &event).await?;
+                self.audit.record(&*tx, &entry).await?;
+                revoked = true;
+            }
+        }
         tx.commit().await?;
+
+        if revoked {
+            self.policy_gen.bump().await;
+        }
         Ok(())
     }
 
@@ -274,10 +309,12 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::fakes::{FakeAuditLog, FakeOutbox, FakeUnitOfWork, FixedClock, InMemoryMemberships, SeqIds, TenancyStore, test_stamp};
+    use crate::application::fakes::{FakeAuditLog, FakeOutbox, FakePolicyGenBumper, FakeUnitOfWork, FixedClock, InMemoryMemberships, InMemoryRoleGrants, SeqIds, TenancyStore, test_stamp};
     use crate::application::principal_kind::PrincipalKindFilter;
     use chrono::{DateTime, TimeZone, Utc};
-    use paigasus_iam_core::{NodeStatus, Organization, OrganizationId, PrincipalKind, Project, ProjectId, RepositoryError, Slug, Team, TeamId, Transaction};
+    use paigasus_iam_core::{
+        AgentId, GrantScope, NodeStatus, Organization, OrganizationId, PrincipalKind, Project, ProjectId, RepositoryError, RoleGrant, RoleGrantStore, Slug, Team, TeamId, Transaction,
+    };
 
     /// Builds a `MembershipService` over `store` with fresh, unobserved fakes for every
     /// dependency this SMA-606 conversion added — the tests that only care about lifecycle
@@ -290,6 +327,8 @@ mod tests {
             uow: Arc::new(FakeUnitOfWork::default()),
             outbox: Arc::new(FakeOutbox::default()),
             audit: Arc::new(FakeAuditLog::default()),
+            agent_grants: Arc::new(InMemoryRoleGrants::default()),
+            policy_gen: Arc::new(FakePolicyGenBumper::default()),
             ids: SeqIds::default(),
             clock: FixedClock::default(),
         })
@@ -311,6 +350,8 @@ mod tests {
             uow: Arc::new(uow.clone()),
             outbox: Arc::new(outbox.clone()),
             audit: Arc::new(audit.clone()),
+            agent_grants: Arc::new(InMemoryRoleGrants::default()),
+            policy_gen: Arc::new(FakePolicyGenBumper::default()),
             ids: SeqIds::default(),
             clock: FixedClock::default(),
         });
@@ -321,6 +362,62 @@ mod tests {
     /// `attach`'s own guards, not authorization, so any well-formed actor does.
     fn actor(n: u128) -> PrincipalId {
         PrincipalId::from_prn(Prn::build("iam", "", None, "principal", Uuid::from_u128(n)).unwrap())
+    }
+
+    /// SMA-1073: the end of an organization membership deletes this principal's agent grants of this
+    /// organization, with the records of a revoke in the same correlation, and one policy bump. The
+    /// end of a membership with no such grant bumps nothing.
+    #[tokio::test]
+    async fn detach_of_an_org_membership_removes_the_agent_grants_of_the_org() {
+        let store = TenancyStore::default();
+        let principal = seed_principal(&store, 1);
+        let (org, _team) = seed_org_and_team(&store, 100, 101, Utc.timestamp_opt(1_700_000_000, 0).unwrap());
+        let org = OrganizationId::from_uuid(org);
+        let grants = InMemoryRoleGrants::default();
+        let at_agent = |n: u128, who: &PrincipalId, org: &OrganizationId| RoleGrant {
+            id: Uuid::from_u128(n),
+            principal: who.clone(),
+            role_key: "agent_user".to_string(),
+            scope: GrantScope::Agent(AgentId::from_parts(org.uuid(), Uuid::from_u128(0xa))),
+            linked_policy_id: format!("grant:{n}"),
+            created_at: Utc::now(),
+        };
+        let other_org = OrganizationId::from_uuid(Uuid::from_u128(0x99));
+        for g in [at_agent(1, &principal, &org), at_agent(2, &principal, &other_org), at_agent(3, &actor(77), &org)] {
+            grants.grant(&g).await.unwrap();
+        }
+        let (outbox, audit, bumper) = (FakeOutbox::default(), FakeAuditLog::default(), FakePolicyGenBumper::default());
+        let svc = MembershipService::new(MembershipServiceDeps {
+            repo: InMemoryMemberships(store.clone()),
+            listing: Arc::new(InMemoryMemberships(store.clone())),
+            uow: Arc::new(FakeUnitOfWork::default()),
+            outbox: Arc::new(outbox.clone()),
+            audit: Arc::new(audit.clone()),
+            agent_grants: Arc::new(grants.clone()),
+            policy_gen: Arc::new(bumper.clone()),
+            ids: SeqIds::default(),
+            clock: FixedClock::default(),
+        });
+        let node = TenancyNodeRef::Organization(org).canonical();
+        let first = svc.attach(&principal.canonical(), &node, &actor(9)).await.unwrap();
+        svc.detach(first.id, &actor(9)).await.unwrap();
+
+        let mut left: Vec<Uuid> = grants.list_all().await.unwrap().iter().map(|g| g.id).collect();
+        left.sort();
+        assert_eq!(left, [Uuid::from_u128(2), Uuid::from_u128(3)]);
+        assert_eq!(bumper.calls(), 1);
+        let events = outbox.0.lock().unwrap().clone();
+        let types: Vec<EventType> = events.iter().map(|e| e.event_type).collect();
+        assert_eq!(types, [EventType::MembershipAttached, EventType::MembershipDetached, EventType::RoleRevoked]);
+        assert_eq!(events[2].correlation_id, events[1].correlation_id);
+        assert_eq!(events[2].payload.get("cascade_of"), None, "SMA-606 D9: no provenance on the wire");
+        let entries = audit.0.lock().unwrap().clone();
+        assert_eq!(entries[2].action, "RevokeRole");
+        assert_eq!(entries[2].detail["cascade_of"], serde_json::json!(first.id));
+
+        let second = svc.attach(&principal.canonical(), &node, &actor(9)).await.unwrap();
+        svc.detach(second.id, &actor(9)).await.unwrap();
+        assert_eq!(bumper.calls(), 1, "no grant was deleted");
     }
 
     /// A `MembershipRepository` whose `attach_in` returns a record carrying a `node_prn`
@@ -567,6 +664,8 @@ mod tests {
             uow: Arc::new(uow.clone()),
             outbox: Arc::new(outbox.clone()),
             audit: Arc::new(audit.clone()),
+            agent_grants: Arc::new(InMemoryRoleGrants::default()),
+            policy_gen: Arc::new(FakePolicyGenBumper::default()),
             ids: SeqIds::default(),
             clock: FixedClock::default(),
         });
