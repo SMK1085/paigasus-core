@@ -92,6 +92,8 @@ export const IAM_ACTIONS = [
   'ReadToolGrants',
   // SMA-1001: the agents console asks it at the organization, for Create agent and Bind inbox.
   'ManageAgents',
+  // SMA-1041: the agents console asks it at the organization, for the controls of an external agent.
+  'ManageExternalAgents',
   // SMA-1019: the Models page of the gateway console asks ManageModels and ManageModelGrants at the
   // owner scope. ReadModels is present so that mayI can ask it. No page asks it.
   'ReadModels',

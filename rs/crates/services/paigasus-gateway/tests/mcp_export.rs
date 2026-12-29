@@ -235,6 +235,7 @@ async fn harness(opts: Opts, script: impl Fn(&McpRecorded) -> Reply + Send + Syn
         credential_test: None,
         agent_screen: None,
         mcp: Some(Arc::new(proxy)),
+        agents: None,
         iam: iam.clone(),
         clients: support::limits::clients("http://127.0.0.1:1", Duration::from_secs(5)),
         max_request_bytes: 1_048_576,

@@ -87,6 +87,7 @@ describe('the CA of the IAM connection (SMA-972)', () => {
       ...(await importOriginal<object>()),
       createAgentServiceClient: factory,
       createAgentsClient: factory,
+      createExternalAgentServiceClient: factory,
       createOperatorServiceClient: factory,
     }));
     const session = { accessToken: 'token' };
@@ -102,10 +103,11 @@ describe('the CA of the IAM connection (SMA-972)', () => {
     await agents.agentClient();
     await agents.operatorClient();
     await agents.approvalClient();
+    await agents.externalAgentClient();
     await agents.agentClientsForAction();
 
     const call = [{ baseUrl: 'https://agent-host.internal:9096' }, { bearer: 'token' }];
-    expect(factory.mock.calls).toStrictEqual(Array.from({ length: 6 }, () => call));
+    expect(factory.mock.calls).toStrictEqual(Array.from({ length: 8 }, () => call));
   });
 });
 
@@ -123,6 +125,7 @@ describe('the CA of the agent host connection (SMA-1064)', () => {
       ...(await importOriginal<object>()),
       createAgentServiceClient: factory,
       createAgentsClient: factory,
+      createExternalAgentServiceClient: factory,
       createOperatorServiceClient: factory,
     }));
     const session = { accessToken: 'token' };
@@ -134,9 +137,10 @@ describe('the CA of the agent host connection (SMA-1064)', () => {
     await agents.agentClient();
     await agents.operatorClient();
     await agents.approvalClient();
+    await agents.externalAgentClient();
     await agents.agentClientsForAction();
 
     const call = [{ baseUrl: 'https://agent-host.internal:9096', caCertPem: cert }, { bearer: 'token' }];
-    expect(factory.mock.calls).toStrictEqual(Array.from({ length: 6 }, () => call));
+    expect(factory.mock.calls).toStrictEqual(Array.from({ length: 8 }, () => call));
   });
 });

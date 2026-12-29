@@ -1044,8 +1044,8 @@ impl GatewayConfig {
     /// case, and an IPv6 literal has no brackets.
     ///
     /// SMA-1063: `agents.host.grpc_addr` is not in the list. A host of this list that does not resolve stops the boot,
-    /// and the agent host must not stop the model and MCP routes (spec SMA-1038 § 7.5). So the MCP and model clients do
-    /// not refuse its address. Keep it out of each `[[mcp.private_target]]` and `[[models.private_target]]`.
+    /// and the agent host must not stop the model and MCP routes (spec SMA-1038 § 7.5). The MCP and model clients refuse
+    /// its address through a `DenyList`, which resolves the name in the background (SMA-1040).
     ///
     /// I4: every value is one URL, NATS included, because a comma is legal in a path, a query and a password. The
     /// gateway gives one `&str` to `async_nats::connect`, and async-nats 0.53 reads that as one server address. An
@@ -1070,6 +1070,19 @@ impl GatewayConfig {
     /// As [`GatewayConfig::dependency_hosts`].
     pub fn model_dependency_hosts(&self) -> Result<Vec<DependencyHost>, String> {
         self.dependency_hosts_except(&MODEL_EGRESS_KEYS, "the model routes", "the model clients")
+    }
+
+    /// SMA-1040: the dependency hosts that the agent client refuses. The same list as
+    /// [`GatewayConfig::dependency_hosts`], and the agent host. The names resolve in the background, so a name that
+    /// does not resolve stops no start.
+    ///
+    /// # Errors
+    ///
+    /// As [`GatewayConfig::dependency_hosts`].
+    pub fn agent_dependency_hosts(&self) -> Result<Vec<DependencyHost>, String> {
+        let mut hosts = self.dependency_hosts_except(&[], "[agents] enabled = true", "the agent client")?;
+        hosts.extend(self.agents.host_dependency());
+        Ok(hosts)
     }
 
     /// The dependency hosts less the entries of `skip`. `when` and `who` name the feature and the
@@ -1335,8 +1348,11 @@ impl McpConfig {
     }
 }
 
+/// The upper limit of `agents.sse_max_stream_secs`: 7 days.
+const MAX_AGENT_STREAM_SECS: u64 = 604_800;
+
 /// `[agents]` (SMA-1063, ADR-0034): the external agents. Off by default. A misspelt key fails extraction.
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AgentsConfig {
     /// With `false`, the gateway opens no connection to the agent host.
@@ -1353,6 +1369,34 @@ pub struct AgentsConfig {
     pub thread_key_file: Option<PathBuf>,
     /// TOML only. The private address ranges that the agent URLs of one org can use.
     pub private_target: Vec<PrivateTarget>,
+    /// The cap of one run input. A larger body gives 400 `agent-input-refused`.
+    pub max_request_bytes: usize,
+    /// The time limit to open the connection to an agent.
+    pub connect_timeout_ms: u64,
+    /// The time limit from the start of the call to the answer headers of the agent.
+    pub first_byte_timeout_ms: u64,
+    /// The longest time of one run, from the start of the call.
+    pub sse_max_stream_secs: u64,
+    /// The cap of one event of an agent.
+    pub max_event_bytes: usize,
+}
+
+impl Default for AgentsConfig {
+    fn default() -> Self {
+        AgentsConfig {
+            enabled: false,
+            host: None,
+            denied_targets: Vec::new(),
+            extra_ca_bundle_path: None,
+            thread_key_file: None,
+            private_target: Vec::new(),
+            max_request_bytes: 4_194_304,
+            connect_timeout_ms: 5_000,
+            first_byte_timeout_ms: 30_000,
+            sse_max_stream_secs: 3_600,
+            max_event_bytes: 4_194_304,
+        }
+    }
 }
 
 /// `[agents.host]`: the gRPC link to the agent host. Its keys and rules are those of `[iam]`.
@@ -1419,6 +1463,17 @@ fn is_denied_target(entry: &str) -> bool {
 }
 
 impl AgentsConfig {
+    /// The agent host as a dependency, when `[agents.host]` names one.
+    #[must_use]
+    pub fn host_dependency(&self) -> Option<DependencyHost> {
+        let (host, port) = self.host.as_ref()?.host_port()?;
+        Some(DependencyHost {
+            host,
+            port,
+            origin: "agents.host.grpc_addr".to_owned(),
+        })
+    }
+
     /// The rules of the values hold also with `enabled = false`. `host` and `thread_key_file` are required
     /// only with `enabled = true`. The files are read at the start, not here.
     ///
@@ -1434,6 +1489,21 @@ impl AgentsConfig {
             None if self.enabled => return Err("agents.enabled = true requires agents.thread_key_file".to_string()),
             Some(path) if !path.is_absolute() => return Err(format!("agents.thread_key_file: {} is not an absolute path", path.display())),
             _ => {}
+        }
+        for (key, value) in [
+            ("agents.max_request_bytes", self.max_request_bytes as u64),
+            ("agents.connect_timeout_ms", self.connect_timeout_ms),
+            ("agents.first_byte_timeout_ms", self.first_byte_timeout_ms),
+            ("agents.sse_max_stream_secs", self.sse_max_stream_secs),
+            ("agents.max_event_bytes", self.max_event_bytes as u64),
+        ] {
+            if value == 0 {
+                return Err(format!("{key} must be greater than 0"));
+            }
+        }
+        // The gateway adds the value to a clock, so it needs an upper limit.
+        if self.sse_max_stream_secs > MAX_AGENT_STREAM_SECS {
+            return Err(format!("agents.sse_max_stream_secs must be {MAX_AGENT_STREAM_SECS} at most"));
         }
         if let Some(entry) = self.denied_targets.iter().find(|e| !is_denied_target(e)) {
             return Err(format!("agents.denied_targets: {entry:?} is not a CIDR range, an address or a host name"));
@@ -3132,6 +3202,12 @@ mod tests {
             (agents(&format!("[agents]\nenabled = true\n[agents.host]\n{host}\"/agent-key\"\n")), "agents.thread_key_file"),
             (agents("[agents]\nthread_key_file = \"key\"\n"), "agents.thread_key_file"),
             (agents("[agents]\nenable = true\n"), "enable"),
+            (agents("[agents]\nmax_request_bytes = 0\n"), "agents.max_request_bytes"),
+            (agents("[agents]\nconnect_timeout_ms = 0\n"), "agents.connect_timeout_ms"),
+            (agents("[agents]\nfirst_byte_timeout_ms = 0\n"), "agents.first_byte_timeout_ms"),
+            (agents("[agents]\nsse_max_stream_secs = 0\n"), "agents.sse_max_stream_secs"),
+            (agents("[agents]\nmax_event_bytes = 0\n"), "agents.max_event_bytes"),
+            (agents("[agents]\nsse_max_stream_secs = 604801\n"), "agents.sse_max_stream_secs"),
             (agents("[agents]\nextra_ca_bundle_path = \" \"\n"), "agents.extra_ca_bundle_path"),
             (
                 agents("[[agents.private_target]]\norg = \"0190a100-0000-7000-8000-0000000000a1\"\ncidrs = [\"10.0.0.1/8\"]\n"),

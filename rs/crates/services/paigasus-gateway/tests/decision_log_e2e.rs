@@ -196,6 +196,7 @@ fn app(base_url: &str, cfg: &GatewayConfig, recorder: &Arc<paigasus_gateway::app
         decision_trace: None,
         agent_export: None,
         mcp: None,
+        agents: None,
         model_routes: support::model_iam::test_routes(),
         secrets: support::model_iam::test_key("sk-real-openai-key"),
         credential_test: None,

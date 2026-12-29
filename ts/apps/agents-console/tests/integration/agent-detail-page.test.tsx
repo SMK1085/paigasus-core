@@ -126,10 +126,10 @@ describe('the agent detail page', () => {
     const html = await renderPage();
     const trail = html.slice(html.indexOf('aria-label="Breadcrumb"'), html.indexOf('</nav>'));
     // The links of ZoneLink have no zone prefix here: the real Next link adds it.
-    expect(trail).toContain('<a href="/overview">Home</a>');
-    expect(trail).toContain(`<a href="/orgs/${ORG}">${ORG}</a>`);
-    expect(trail).toContain(`<a href="/orgs/${ORG}/agents">Agents</a>`);
-    expect(trail).toContain('>support</span></li></ol>');
+    expect(trail).toContain('<a href="/overview"><span class="[unicode-bidi:isolate]">Home</span></a>');
+    expect(trail).toContain(`<a href="/orgs/${ORG}"><span class="[unicode-bidi:isolate]">${ORG}</span></a>`);
+    expect(trail).toContain(`<a href="/orgs/${ORG}/agents"><span class="[unicode-bidi:isolate]">Agents</span></a>`);
+    expect(trail).toContain('><span class="[unicode-bidi:isolate]">support</span></span></li></ol>');
     expect(html.match(/<h1[ >]/g)).toHaveLength(1);
   });
 

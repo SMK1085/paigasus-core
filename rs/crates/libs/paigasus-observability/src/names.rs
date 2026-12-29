@@ -118,6 +118,12 @@ pub const GATEWAY_AGENT_ROUTE_LOADS_TOTAL: &str = "gateway_agent_route_loads_tot
 /// The age in seconds of the oldest agent route entry in the cache (SMA-1063), set after each refresh pass. The
 /// gateway serves an entry below 300 s only, but the age goes on in a longer outage. 0 with no entry.
 pub const GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS: &str = "gateway_agent_routes_oldest_entry_age_seconds";
+/// Calls that the gateway sent to an external agent and that ended (SMA-1040). `outcome` = `completed` |
+/// `agent_error` | `client_closed` | `address` | `connect` | `timeout` | `redirect` | `credential` | `status` | `not_sse` |
+/// `broken` | `stream_limit` | `event_refused`. No label carries an org or an agent. Primed at 0 for all thirteen.
+pub const GATEWAY_AGENT_RUNS_TOTAL: &str = "gateway_agent_runs_total";
+/// Seconds from the start of a call to an external agent to its end, with the stream (SMA-1040). `outcome` as above.
+pub const GATEWAY_AGENT_RUN_DURATION_SECONDS: &str = "gateway_agent_run_duration_seconds";
 /// Tool-history store calls that failed or ran past the request budget (SMA-753 D13). `op` = `lookup` |
 /// `write` | `reserve` | `settle` | `append`; `kind` = `io` | `server` | `decode` | `deadline`. Primed at 0
 /// for all twenty pairs.
@@ -1121,6 +1127,8 @@ pub const ALL: &[&str] = &[
     GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL,
     GATEWAY_AGENT_ROUTE_LOADS_TOTAL,
     GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS,
+    GATEWAY_AGENT_RUNS_TOTAL,
+    GATEWAY_AGENT_RUN_DURATION_SECONDS,
     GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL,
     GATEWAY_TOOL_HISTORY_IDS_CAPPED_TOTAL,
     GATEWAY_TOOL_HISTORY_EVENTS_TRIMMED_TOTAL,

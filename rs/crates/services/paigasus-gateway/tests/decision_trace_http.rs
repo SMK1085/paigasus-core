@@ -164,6 +164,7 @@ fn app_with(iam: &Arc<FakeIam>, read: Option<Read>, dpop: bool) -> Router {
         decision_trace: decision_trace.clone(),
         agent_export: None,
         mcp: None,
+        agents: None,
         model_routes: None,
         secrets: None,
         credential_test: None,

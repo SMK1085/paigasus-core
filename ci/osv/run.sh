@@ -59,6 +59,8 @@ LOCKFILES=(
   # SMA-756 Task 17 (P-9) — the gateway's MCP interop test pins the real MCP TypeScript SDK in a
   # package-lock.json. moon.yml's repo:osv inputs carry the same path.
   'rs/crates/services/paigasus-gateway/tests/mcp_interop/package-lock.json'
+  # SMA-1040 — the same for the official AG-UI SDK. moon.yml's repo:osv inputs carry the same path.
+  'rs/crates/services/paigasus-gateway/tests/ag_ui_interop/package-lock.json'
 )
 
 args=(scan source --config osv-scanner.toml --format json)

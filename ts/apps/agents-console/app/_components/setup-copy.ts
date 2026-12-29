@@ -12,7 +12,7 @@ export const NO_MODEL_TEXT = 'No model is available for this organization. Ask a
 
 /** The refusals of Create agent. */
 export const CREATE_FAILURE_COPY = {
-  'name-taken': 'An active agent of this organization has this name.',
+  'name-taken': 'An active agent of this organization, hosted or external, has this name.',
   'options-changed': 'The options of the host changed. Reload the page.',
   'model-api-unsupported': 'This agent host does not support models that support only the Responses API. Choose another model, or ask an admin to update the agent host.',
   'gateway-org-taken': 'Another organization already uses the models of this host.',
