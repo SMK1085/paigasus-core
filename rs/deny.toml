@@ -34,8 +34,11 @@ ignore = [
   # that model fail while the upstream sends the mark. These parties can cause it: the model
   # vendor, a proxy that can change the body, and an administrator who points a model credential
   # `base_url` at a server of their own.
-  # Remove this entry when rs/Cargo.lock has a Helikon release that removes all leading byte
-  # order marks before the parser, or an eventsource-stream release with the fix (SMA-1115).
+  # A Helikon release that guards the parser (Helikon pull request 560) removes the exposure, but
+  # not the crate: async-openai keeps eventsource-stream in rs/Cargo.lock. So after the new Helikon
+  # pins, change the reason of this entry, and keep the entry.
+  # Remove this entry when rs/Cargo.lock has an eventsource-stream release with the fix, or no
+  # longer has the crate (SMA-1115).
   { id = "RUSTSEC-2026-0733", reason = "eventsource-stream 0.2.3 has no fixed release; a byte order mark panics an agent-host worker (SMA-1115)" },
 ]
 
