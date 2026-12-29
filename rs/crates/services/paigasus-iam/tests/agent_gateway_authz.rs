@@ -6,7 +6,8 @@
 //! of `IsAuthorized` must not depend on that scope. The design of the agent routes depends on it.
 //!
 //! The file also covers the right to reseal agent credentials (SMA-1045). The role
-//! `agent_credential_resealer` at Root gives it. `platform_admin` also has it.
+//! `agent_credential_resealer` at Root gives it. `platform_admin` also has it. No test in this file
+//! covers `platform_admin`. The decision table in `paigasus-iam-core` (`authz/roles.rs`) covers it.
 
 mod support;
 

@@ -48,12 +48,14 @@ The calls are the same as in `RUNBOOK-tool-policies.md` section 1, steps 1 to 4.
 ### The role to seal the agent credentials again
 
 - The role `agent_credential_resealer` holds only the action `ResealAgentCredentials`. You can grant it
-  only at Root. `platform_admin` also has the action.
+  only at Root. `platform_admin` also has the action. A Cedar policy of your own can also give it.
 - A holder can replace the credential of each external agent. Give the role only to a service account of
   one key rotation. Never give it to the account of a gateway or to the account of the link
   (`agent_gateway`).
-- The role is separate from `model_credential_resealer`. Use a different service account for each of the
-  two roles, because a role belongs to the account and not to the API key.
+- Make the account in an organization that only platform administrators manage. An API key that exists
+  before the grant also gets the right.
+- The role is separate from `model_credential_resealer`. Use a different service account for each role. A
+  role belongs to the account and not to the API key.
 - No service asks for this action yet. The agent host will use it (SMA-1045).
 - Before you upgrade IAM, look for a policy of your own with the id `agent_credential_resealer`. IAM does
   not start when it finds one. See `operator_collision` in `RUNBOOK-observability.md`.
