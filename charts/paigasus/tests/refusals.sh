@@ -813,7 +813,8 @@ expect_render "agentHost R12 another key" "${AHG[@]}" \
   --set-json 'agentHost.configToml="grpc_addr = \"0.0.0.0:9096\"\n[tools]\nx = 1\n[screen]\nadapter = \"allow_all\"\n"'
 # An agent host that has no TLS listener ignores the two variables, and serves plain text.
 OLD_TAG="has no TLS on its gRPC port"
-expect_fail "agentHost R12 the default tag" "$OLD_TAG" "${AHG[@]}" --set "$AT.existingSecret=ah-tls"
+# The default tag has the listener since 0.11.0.
+expect_render "agentHost R12 the default tag" "${AHG[@]}" --set "$AT.existingSecret=ah-tls"
 for tag in 0.10.1 v0.10.1 0.10.0 0.9.12 0.10.1-rc.1 0.0.0; do
   expect_fail "agentHost R12 tag $tag" "agentHost.grpcTls.existingSecret is set, and the agent host image tag $tag $OLD_TAG" \
     "${ATLS[@]}" --set-string "agentHost.image.tag=$tag"
