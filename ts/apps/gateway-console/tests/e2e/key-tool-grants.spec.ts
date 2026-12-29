@@ -8,7 +8,7 @@ import { ORG_ID, SEEDED_KEY_ID, SEEDED_KEY_PREFIX, SEEDED_SA_NAME } from './supp
 import { TOOLS_COPY } from '../../app/(console)/tool-grants/copy';
 import { expect, test } from './support/harness';
 
-const ORG_PATH = `/gateway/orgs/${ORG_ID}`;
+const KEYS_PATH = `/gateway/orgs/${ORG_ID}/keys`;
 
 function sortedNames(request: unknown): string[] {
   const names = (request as { names?: string[] } | undefined)?.names;
@@ -17,7 +17,7 @@ function sortedNames(request: unknown): string[] {
 
 test('R31: restrict the tools of an API key, then inherit all (SMA-917)', async ({ page, harness }) => {
   harness.useWorld({ seedServiceAccount: true, seedApiKey: true });
-  await signIn(page, harness, ORG_PATH);
+  await signIn(page, harness, KEYS_PATH);
 
   // Step 1: select the account, then open the Tools panel of its key.
   await page

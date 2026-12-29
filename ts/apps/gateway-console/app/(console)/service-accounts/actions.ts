@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 'use server';
 
-// The five Server Actions of the gateway settings (SMA-636 spec § 5). Both settings pages pass
-// these same five to ServiceAccountSection (plan SPEC DEVIATION 5): an action takes its owner from
-// the form (create) or from IAM (D6), never from the page.
+// The five Server Actions of the service accounts (SMA-636 spec § 5). The API keys page and the
+// project page pass these same five to ServiceAccountSection (plan SPEC DEVIATION 5): an action
+// takes its owner from the form (create) or from IAM (D6), never from the page.
 //
 // Every action follows § 5.1, in this order: iamClientsForAction() first; then a zod shape check
 // of ONLY the fields it accepts (formFields names them, and the rest of the form is ignored); then

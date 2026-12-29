@@ -42,6 +42,8 @@ use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResp
 use serde_json::{Value, json};
 use support::limits::{Sent, limits, rules};
 use support::mcp_mock::{McpMock, McpRecorded, Reply};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tonic::Status;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -1514,6 +1516,81 @@ async fn a_trickle_stream_ends_at_sse_max_stream_secs() {
     assert!(got.len() >= 2, "{got:?}");
     assert!(got[..got.len() - 1].iter().all(|e| e == PROGRESS), "{got:?}");
     assert_unavailable(got.last().unwrap(), json!(7));
+}
+
+/// Serve the gateway of `h` on a TCP port and send it one request, as a client that did not read yet.
+async fn connect(h: &Harness, method: &str, body: &str) -> TcpStream {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let app = h.app.clone();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let mut client = TcpStream::connect(addr).await.expect("connect");
+    let head = format!(
+        "{method} /mcp/github HTTP/1.1\r\nhost: gateway\r\nauthorization: Bearer {CALLER_KEY}\r\ncontent-type: application/json\r\naccept: application/json, text/event-stream\r\nmcp-protocol-version: {VERSION}\r\ncontent-length: {}\r\n\r\n",
+        body.len()
+    );
+    client.write_all(format!("{head}{body}").as_bytes()).await.expect("send");
+    client
+}
+
+/// How long the server's stream stayed open, or `None` when it is still open after `most`.
+async fn closed_within(h: &Harness, most: Duration) -> Option<Duration> {
+    let started = tokio::time::Instant::now();
+    while h.mock.closed() == 0 {
+        if started.elapsed() >= most {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    Some(started.elapsed())
+}
+
+/// A server that sends large events with no end, on a call stream and on a `GET` stream.
+fn endless_events(_: &McpRecorded) -> Reply {
+    let note = json!({"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"t","progress":1,"message":"x".repeat(60_000)}});
+    Reply::sse(format!("data: {note}\n\n")).endless()
+}
+
+/// SMA-1104: hyper does not poll the body while the client does not read. The connection to the
+/// server still ends at `sse_max_stream_secs`.
+#[tokio::test]
+async fn a_client_that_does_not_read_cannot_pass_sse_max_stream_secs() {
+    for (method, body) in [("POST", CALL), ("GET", "")] {
+        for reads in [true, false] {
+            let h = harness(
+                Opts {
+                    sse_max_stream_secs: 1,
+                    ..Opts::default()
+                },
+                endless_events,
+            )
+            .await;
+            let mut client = connect(&h, method, body).await;
+            let closed = if reads {
+                let read = async { while client.read(&mut [0; 65_536]).await.is_ok_and(|n| n > 0) {} };
+                tokio::select! {
+                    closed = closed_within(&h, Duration::from_secs(8)) => closed,
+                    () = async { read.await; std::future::pending().await } => unreachable!(),
+                }
+            } else {
+                closed_within(&h, Duration::from_secs(8)).await
+            };
+            let closed = closed.unwrap_or_else(|| panic!("{method}, reads: {reads}: the stream of the server is still open"));
+            assert!(closed >= Duration::from_millis(900) && closed < Duration::from_secs(4), "{method}, reads: {reads}: {closed:?}");
+        }
+    }
+}
+
+/// SMA-1104: a client that does not read and then goes away ends the connection to the server at once.
+#[tokio::test]
+async fn a_client_that_does_not_read_and_goes_away_ends_the_stream_of_the_server() {
+    let h = harness(Opts::default(), endless_events).await;
+    let client = connect(&h, "POST", CALL).await;
+    assert_eq!(closed_within(&h, Duration::from_millis(500)).await, None, "the client is still there");
+    drop(client);
+    assert!(closed_within(&h, Duration::from_secs(3)).await.is_some(), "the stream of the server is still open");
 }
 
 /// A message that does not parse may be the response: the call ends with the notice result in

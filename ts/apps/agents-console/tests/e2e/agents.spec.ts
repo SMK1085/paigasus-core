@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The main flow: overview, organization, second page, agent, inbox. The test CLICKS each link, because
+// The main flow: overview, organization, Agents page, second page, agent, inbox. The test CLICKS each link, because
 // only a real build proves the basePath: ZoneLink removes /agents from the href, and Next adds it
 // again. A lost or doubled prefix gives another URL.
 import { signIn } from './support/login';
+import { AGENTS_PATH, openFromMenu } from './support/ops-page';
 import { expect, test } from './support/harness';
 import { AGENT_COUNT, agentId, agentName, agentPrn, ORG_ID, ORG_NAME, ORG_PRN, PAGE_2_TOKEN } from './support/world';
 
@@ -21,13 +22,16 @@ test('a user goes from the overview to the second page of agents, to one agent a
   await page.getByTestId('your-organizations').getByRole('link', { name: ORG_NAME }).click();
   await expect(page.getByRole('heading', { level: 1, name: ORG_NAME })).toBeVisible();
   expect(page.url()).toBe(harness.url(orgPath));
+  await openFromMenu(page, 'Agents');
+  await expect(page.getByRole('heading', { level: 1, name: 'Agents' })).toBeVisible();
+  expect(page.url()).toBe(harness.url(AGENTS_PATH));
   const rows = page.getByTestId('agent-table').locator('tbody tr');
   await expect(rows).toHaveCount(AGENT_COUNT - 1);
 
   await page.getByRole('navigation', { name: 'Agents pages' }).getByRole('link', { name: 'Next' }).click();
   await expect(rows).toHaveCount(1);
   const second = new URL(page.url());
-  expect(second.origin + second.pathname).toBe(harness.url(orgPath));
+  expect(second.origin + second.pathname).toBe(harness.url(AGENTS_PATH));
   // The cursor needs URL encoding. The fake host refuses any other value.
   expect([...second.searchParams]).toEqual([['pageToken', PAGE_2_TOKEN]]);
 
@@ -41,10 +45,11 @@ test('a user goes from the overview to the second page of agents, to one agent a
 
   await expect(page.locator('html')).toHaveAttribute('data-e2e-mark', 'kept');
 
-  // The host got each call one time, with the token of the user. A prefetch of a row makes more calls.
+  // The host got each call one time, with the token of the user: ListAgents for the organization page and
+  // for each of the two pages of the list. A prefetch of a row or of the Agents crumb makes more calls.
   const calls = harness.agents.registryCalls.slice(callsBefore);
-  expect(calls.map((call) => call.method)).toEqual(['ListAgents', 'ListAgents', 'GetAgent', 'ListInboxes']);
+  expect(calls.map((call) => call.method)).toEqual(['ListAgents', 'ListAgents', 'ListAgents', 'GetAgent', 'ListInboxes']);
   expect(new Set(calls.map((call) => call.authorization))).toEqual(new Set([`Bearer ${accessToken}`]));
   expect(calls[0]?.request).toMatchObject({ orgPrn: ORG_PRN, pageToken: '' });
-  expect(calls[2]?.request).toMatchObject({ agentPrn: agentPrn(last) });
+  expect(calls[3]?.request).toMatchObject({ agentPrn: agentPrn(last) });
 });

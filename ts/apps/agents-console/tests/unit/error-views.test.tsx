@@ -113,7 +113,8 @@ describe('SectionError', () => {
     ['not-found', 'Not found'],
   ] as const)('renders the EmptyState with no correlation id for %s', async (presentation, title) => {
     const html = render(await SectionError({ error: errorWith(presentation) }));
-    expect(html).toContain(title);
+    // A SectionCard title is the h2, so this title is one level below it.
+    expect(html).toMatch(new RegExp(`<h3[^>]*>${title}</h3>`));
     expect(html).not.toContain(CID);
   });
 

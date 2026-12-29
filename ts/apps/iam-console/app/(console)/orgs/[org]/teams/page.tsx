@@ -4,16 +4,18 @@
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage, ZoneLink } from '@paigasus/app-shell';
-import { EmptyState, Pager, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
-import { CreateForm } from '../../../../_components/create-form';
+import { EmptyState, SectionCard, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
+import { CreateDialog } from '../../../../_components/create-dialog';
 import { PageError } from '../../../../_components/page-error';
+import { pagerFooter } from '../../../../_components/pager-footer';
 import { SectionError } from '../../../../_components/section-error';
 import { iamClients, mayI } from '../../../../../lib/console';
 import { offsetPagerHrefs, parseOffset } from '../../../../../lib/paging';
 import { statusColumnLabel } from '../../../node-status';
 import { NodeHeader } from '../../node-header';
+import { NodeTabs } from '../../node-tabs';
 import { createTeamAction } from '../actions';
-import { loadOrganization, loadTeamList, type TeamList } from '../load';
+import { loadOrganization, loadOrganizationAccess, loadTeamList, type TeamList } from '../load';
 
 type Props = {
   params: Promise<{ org: string }>;
@@ -21,37 +23,34 @@ type Props = {
 };
 
 function TeamTable({ orgId, list }: { readonly orgId: string; readonly list: TeamList }): ReactElement {
-  if (list.rows.length === 0 && list.offset === 0) return <EmptyState title="No teams yet" />;
+  if (list.rows.length === 0 && list.offset === 0) return <EmptyState headingLevel={3} title="No teams yet" />;
   return (
-    <>
-      <Table>
-        <TableHeader>
-          <TableRow>
-            <TableHead>Name</TableHead>
-            <TableHead>Slug</TableHead>
-            <TableHead>Status</TableHead>
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead>Name</TableHead>
+          <TableHead>Slug</TableHead>
+          <TableHead>Status</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {list.rows.map((row) => (
+          <TableRow key={row.prn}>
+            <TableCell>
+              {row.teamId === null ? (
+                row.name
+              ) : (
+                <ZoneLink href={`/iam/orgs/${orgId}/teams/${row.teamId}`} className="hover:underline">
+                  {row.name}
+                </ZoneLink>
+              )}
+            </TableCell>
+            <TableCell>{row.slug}</TableCell>
+            <TableCell>{statusColumnLabel(row.lifecycle)}</TableCell>
           </TableRow>
-        </TableHeader>
-        <TableBody>
-          {list.rows.map((row) => (
-            <TableRow key={row.prn}>
-              <TableCell>
-                {row.teamId === null ? (
-                  row.name
-                ) : (
-                  <ZoneLink href={`/iam/orgs/${orgId}/teams/${row.teamId}`} className="hover:underline">
-                    {row.name}
-                  </ZoneLink>
-                )}
-              </TableCell>
-              <TableCell>{row.slug}</TableCell>
-              <TableCell>{statusColumnLabel(row.lifecycle)}</TableCell>
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-      <Pager label="Team pages" {...offsetPagerHrefs(`/iam/orgs/${orgId}/teams`, 'offset', list.offset, list.nextOffset)} />
-    </>
+        ))}
+      </TableBody>
+    </Table>
   );
 }
 
@@ -62,18 +61,21 @@ export default async function OrganizationTeamsPage({ params, searchParams }: Pr
   if (loaded.kind === 'not-found') notFound();
   if (loaded.kind === 'error') return <PageError error={loaded.error} />;
   const node = loaded.node;
-  const { teams, canCreateTeam } = await loadTeamList({ tenancy: clients.tenancy, mayI: may }, node, parseOffset(query.offset));
+  const [access, { teams, canCreateTeam }] = await Promise.all([loadOrganizationAccess({ mayI: may }, node), loadTeamList({ tenancy: clients.tenancy, mayI: may }, node, parseOffset(query.offset))]);
 
   return (
-    <ConsolePage crumbs={[{ label: 'Organizations', href: '/iam/orgs' }, { label: node.name, href: `/iam/orgs/${node.orgId}` }, { label: 'Teams' }]}>
-      <NodeHeader name={node.name} slug={node.slug} lifecycle={node.lifecycle} />
-      <section aria-labelledby="teams-heading" className="flex flex-col gap-3">
-        <h2 id="teams-heading" className="text-lg font-semibold">
-          Teams
-        </h2>
-        {teams.ok ? <TeamTable orgId={node.orgId} list={teams.value} /> : <SectionError error={teams.error} />}
-        {canCreateTeam ? <CreateForm testId="create-team" title="Create team" submitLabel="Create" action={createTeamAction} hidden={{ orgPrn: node.prn }} /> : null}
-      </section>
+    <ConsolePage
+      crumbs={[{ label: 'Organizations', href: '/iam/orgs' }, { label: node.name, href: `/iam/orgs/${node.orgId}` }, { label: 'Teams' }]}
+      header={<NodeHeader name={node.name} slug={node.slug} lifecycle={node.lifecycle} />}
+      tabs={<NodeTabs level="organization" base={`/iam/orgs/${node.orgId}`} access={access} current="teams" />}
+    >
+      <SectionCard
+        title="Teams"
+        actions={canCreateTeam ? <CreateDialog label="Create team" testId="create-team" formTitle="Create team" action={createTeamAction} hidden={{ orgPrn: node.prn }} /> : undefined}
+        footer={teams.ok ? pagerFooter({ label: 'Team pages', ...offsetPagerHrefs(`/iam/orgs/${node.orgId}/teams`, 'offset', teams.value.offset, teams.value.nextOffset) }) : undefined}
+      >
+        {teams.ok ? <TeamTable orgId={node.orgId} list={teams.value} /> : <SectionError headingLevel={3} error={teams.error} />}
+      </SectionCard>
     </ConsolePage>
   );
 }

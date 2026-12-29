@@ -19,7 +19,7 @@ const { notFoundMock } = vi.hoisted(() => ({
 }));
 vi.mock('next/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/navigation')>()), notFound: notFoundMock, usePathname: () => '/orgs' }));
 vi.mock('next/link', () => ({
-  default: ({ href, children }: { href: string; children?: ReactNode }) => createElement('a', { href }, children),
+  default: ({ href, children, 'aria-current': current }: { href: string; children?: ReactNode; 'aria-current'?: 'page' }) => createElement('a', { href, 'aria-current': current }, children),
 }));
 
 import ProjectSettingsPage from '../../app/(console)/orgs/[org]/projects/[project]/page';
@@ -84,11 +84,19 @@ describe('the project settings page', () => {
     expect(nodeStatusText(html)).toBe('Active');
     expect(html).toContain('Team: Platform Team');
     expect(html).toContain(`<a href="/orgs/${IDS.orgA}">Acme Corp</a>`);
-    // SMA-1019: Overview › organization › team › project.
+    // SMA-1019: Home › organization › team › project.
+    expect(html).toContain('<a href="/overview">Home</a>');
     expect(html).toContain(`<a href="/orgs/${IDS.orgA}/teams/${IDS.teamA1}">Platform Team</a>`);
     expect(html.indexOf('>Acme Corp</a>')).toBeLessThan(html.indexOf('>Platform Team</a>'));
-    expect(html).toContain('<nav aria-label="Sections"');
-    expect(html).toContain(`href="/orgs/${IDS.orgA}/projects/${IDS.projectA1}/models"`);
+    expect(html.match(/<h1/g)).toHaveLength(1);
+    const meta = /<div data-slot="page-header-meta"[^>]*>([\s\S]*?)<\/div>/.exec(html)?.[1] ?? '';
+    expect(meta).toContain('>gw</p>');
+    expect(meta).toContain('Team: Platform Team');
+    expect(meta).toContain('data-testid="gateway-state-line"');
+    const sections = /<nav aria-label="Sections"[^>]*>([\s\S]*?)<\/nav>/.exec(html)?.[1] ?? '';
+    expect(sections.match(/<a /g)).toHaveLength(2);
+    expect(sections).toContain(`<a href="/orgs/${IDS.orgA}/projects/${IDS.projectA1}" aria-current="page">Overview</a>`);
+    expect(sections).toContain(`<a href="/orgs/${IDS.orgA}/projects/${IDS.projectA1}/models">Models</a>`);
     expect(html).toContain('data-testid="service-accounts"');
     expect(env.iam.callsTo('serviceAccounts.listServiceAccounts').slice(before)[0]?.request).toMatchObject({ ownerPrn: PROJECT_A1 });
   });

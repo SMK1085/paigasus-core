@@ -6,7 +6,7 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { SessionProvider } from '@paigasus/auth/client';
-import { ZoneProvider } from '@paigasus/app-shell';
+import { ZoneProvider, type NavEntry } from '@paigasus/app-shell';
 
 const params: { current: Record<string, string | string[]> } = vi.hoisted(() => ({ current: {} }));
 vi.mock('next/navigation', async (importOriginal) => ({
@@ -35,11 +35,13 @@ function textOf(markup: string): string {
   return markup.replace(/<[^>]*>/g, '');
 }
 
-function renderShell(rememberedOrg: string | null = null): string {
+const KEYS_ENTRY: NavEntry = { zone: 'gateway', href: '/gateway/orgs', label: 'API keys', group: 'Organization', orgSuffix: '/keys', state: { state: 'available' } };
+
+function renderShell(rememberedOrg: string | null = null, nav: readonly NavEntry[] = []): string {
   return renderToStaticMarkup(
     <ZoneProvider zone="gateway" zones={{ gateway: '/gateway' }}>
       <SessionProvider value={{ principalPrn: null, displayName: 'Ada', email: null, grants: [], grantsAvailable: false }}>
-        <OrgSwitcherShell brand={{ label: 'AI Gateway', href: '/gateway/overview' }} nav={[]} consoles={[]} orgs={ORGS} rememberedOrg={rememberedOrg}>
+        <OrgSwitcherShell brand={{ label: 'AI Gateway', href: '/gateway/overview' }} nav={nav} consoles={[]} orgs={ORGS} rememberedOrg={rememberedOrg}>
           <p>page</p>
         </OrgSwitcherShell>
       </SessionProvider>
@@ -86,5 +88,43 @@ describe('the organization switcher', () => {
   it('marks nothing on a page outside one organization when no organization is remembered', () => {
     params.current = {};
     expect(textOf(renderShell())).toContain('Organization: none selected');
+  });
+});
+
+describe('the organization entries of the side menu (SMA-1095)', () => {
+  const OUTSIDE = '0192f1c0-0000-7000-8000-00000000000c';
+  // The link double receives the zone-relative remainder, so the href has no "/gateway".
+  const keysHref = (markup: string): string | null => /<a href="([^"]*)">API keys<\/a>/.exec(markup)?.[1] ?? null;
+
+  it.each([
+    ['an organization of the list', ACME],
+    ['an upper-case id, as written', ACME.toUpperCase()],
+  ])('links to the organization of the URL: %s', (_label, org) => {
+    params.current = { org };
+    expect(keysHref(renderShell(null, [KEYS_ENTRY]))).toBe(`/orgs/${org}/keys`);
+  });
+
+  it('links to the organization of the URL, also when it is not in the list', () => {
+    params.current = { org: OUTSIDE };
+    expect(keysHref(renderShell(ACME, [KEYS_ENTRY]))).toBe(`/orgs/${OUTSIDE}/keys`);
+  });
+
+  it('has no link for an [org] segment that is not a UUID', () => {
+    params.current = { org: 'not-a-uuid' };
+    const markup = renderShell(ACME, [KEYS_ENTRY]);
+    expect(keysHref(markup)).toBeNull();
+    expect(markup).toContain('Select an organization.');
+  });
+
+  it('links to the remembered organization on a page with no [org] segment', () => {
+    params.current = {};
+    expect(keysHref(renderShell(GLOBEX, [KEYS_ENTRY]))).toBe(`/orgs/${GLOBEX}/keys`);
+  });
+
+  it('has no link with no [org] segment and nothing remembered', () => {
+    params.current = {};
+    const markup = renderShell(null, [KEYS_ENTRY]);
+    expect(keysHref(markup)).toBeNull();
+    expect(markup).toContain('Select an organization.');
   });
 });

@@ -7,7 +7,7 @@
 // the page, because its error branch awaits SectionError.
 import type { ReactElement } from 'react';
 import { ZoneLink } from '@paigasus/app-shell';
-import { EmptyState } from '@paigasus/ui';
+import { EmptyState, SectionCard } from '@paigasus/ui';
 import { SectionError } from '../../../_components/section-error';
 import { nodePath } from '../../../../lib/node-tabs';
 import type { ProjectLink, ProjectsView, TeamGroup } from './load';
@@ -66,7 +66,7 @@ export async function projectsBlock({ orgId, projects }: { readonly orgId: strin
   if (projects.kind === 'error') {
     body = await SectionError({ error: projects.error });
   } else if (projects.teams.length === 0) {
-    body = <EmptyState title="No teams yet" />;
+    body = <EmptyState headingLevel={3} title="No teams yet" />;
   } else {
     body = (
       <div className="flex flex-col gap-4">
@@ -82,11 +82,8 @@ export async function projectsBlock({ orgId, projects }: { readonly orgId: strin
     );
   }
   return (
-    <section aria-labelledby="projects-heading" data-testid="projects" className="flex flex-col gap-3">
-      <h2 id="projects-heading" className="text-lg font-semibold">
-        Projects
-      </h2>
+    <SectionCard title="Projects" data-testid="projects">
       {body}
-    </section>
+    </SectionCard>
   );
 }

@@ -13,7 +13,7 @@ import { agentsError } from '@paigasus/console-core/testing';
 import { InboxAccess } from '@paigasus/sdk/agents';
 import { agentPrn } from '../../lib/agent-prn';
 import { operatorHost } from './host-fake';
-import { operatedInbox } from './operator-support';
+import { flightOf, operatedInbox } from './operator-support';
 import { installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
 
 const { forbiddenMock, notFoundMock } = vi.hoisted(() => ({
@@ -121,6 +121,25 @@ describe('the agent detail page', () => {
     expect((env.agents.registryCalls[1]?.request as SentRequest).pageSize).toBe(50);
   });
 
+  it('has the trail Home, organization, Agents, agent, and one h1', async () => {
+    env.agents.setHandlers({ getAgent: () => ({ agent: agent() }), listInboxes: () => ({ inboxes: [] }) });
+    const html = await renderPage();
+    const trail = html.slice(html.indexOf('aria-label="Breadcrumb"'), html.indexOf('</nav>'));
+    // The links of ZoneLink have no zone prefix here: the real Next link adds it.
+    expect(trail).toContain('<a href="/overview">Home</a>');
+    expect(trail).toContain(`<a href="/orgs/${ORG}">${ORG}</a>`);
+    expect(trail).toContain(`<a href="/orgs/${ORG}/agents">Agents</a>`);
+    expect(trail).toContain('>support</span></li></ol>');
+    expect(html.match(/<h1[ >]/g)).toHaveLength(1);
+  });
+
+  it('keeps the organization path for the link after a bind', async () => {
+    env.iam.setHandlers({ 'authz.isAuthorized': () => ({ allowed: true, determiningPolicies: [], reason: '' }) });
+    env.agents.setHandlers({ getAgent: () => ({ agent: agent() }), listInboxes: () => ({ inboxes: [] }) });
+    const flight = await flightOf(await AgentDetailPage({ params: Promise.resolve({ org: ORG, agent: AGENT }), searchParams: Promise.resolve({}) }));
+    expect(flight.text).toContain(`"orgHref":"/agents/orgs/${ORG}"`);
+  });
+
   it('says "No tools" and "No domains" for an agent with neither', async () => {
     env.agents.setHandlers({ getAgent: () => ({ agent: agent({ tools: [], egressDomains: [] }) }), listInboxes: () => ({ inboxes: [] }) });
     const html = await renderPage();
@@ -130,7 +149,7 @@ describe('the agent detail page', () => {
 
   it('says so when the agent has no inboxes', async () => {
     env.agents.setHandlers({ getAgent: () => ({ agent: agent() }), listInboxes: () => ({ inboxes: [] }) });
-    expect(await renderPage()).toContain('This agent has no inboxes.');
+    expect(await renderPage()).toMatch(/<h3[^>]*>This agent has no inboxes\.<\/h3>/);
   });
 
   it('shows the definition and a section error when ListInboxes fails', async () => {
@@ -264,6 +283,7 @@ describe('the agent detail page', () => {
     expect(html).toContain('Agents are not available');
     expect(html).toContain('The agent host does not answer, or its version is too old for this page. If this continues, ask your administrator.');
     expect(html).not.toContain('Try again');
+    expect(html.match(/<h1[ >]/g)).toHaveLength(1);
     expect(env.agents.registryCalls).toEqual([]);
   });
 

@@ -49,7 +49,8 @@ test.describe.serial('SMA-928 user search', () => {
     // SMA-974: the org page has no user search any more. A team page does: Root picks "Someone in this organization".
     await page.goto(`/iam/orgs/${orgId}/teams`);
     await waitForHydration(page);
-    const team = page.getByRole('form', { name: 'Create team' });
+    await page.getByRole('button', { name: 'Create team', exact: true }).click();
+    const team = page.getByRole('dialog').getByRole('form', { name: 'Create team' });
     await team.getByLabel('Slug').fill(`t-${slug}`);
     await team.getByLabel('Name').fill(`Team ${slug}`);
     await team.getByRole('button', { name: 'Create' }).click();
