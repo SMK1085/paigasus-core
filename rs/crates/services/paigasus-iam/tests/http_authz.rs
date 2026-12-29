@@ -278,6 +278,42 @@ async fn revoke_of_the_last_org_admin_over_http_is_a_conflict() {
     assert_eq!(after, before);
 }
 
+/// SMA-1120: the policy guards and the last-platform-administrator guard on the wire. A refusal changes
+/// nothing, so the caller can do each request after the other.
+#[tokio::test]
+async fn the_policy_guards_over_http_have_their_status_and_code() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let (app, state, idp) = app_with_state(db).await;
+    let admin = idp.bearer("guards-admin", Some("guards-admin@example.com"), "paigasus", 3600);
+    let admin_prn = provision_platform_admin(&state, &admin).await;
+    let delegate = idp.bearer("guards-delegate", Some("guards-delegate@example.com"), "paigasus", 3600);
+    let delegate_prn = self_principal_prn(&app, &state, &delegate).await;
+    let policy = |id: &str, source: &str| Some(json!({"policy_id": id, "kind": "static", "source": source, "description": ""}));
+    let one = r#"permit(principal, action == Pgs::Iam::Action::"GetTeam", resource);"#;
+
+    let (status, body) = send(&app, "POST", "/v1/authz/policies", policy("wide", "forbid(principal, action, resource);"), Some(&admin)).await;
+    assert_eq!((status, &body["error"]["code"]), (StatusCode::CONFLICT, &json!("policy-self-lockout")), "{body}");
+
+    let (status, body) = send(&app, "POST", "/v1/authz/policies", policy("two", &format!("{one}\n{one}")), Some(&admin)).await;
+    assert_eq!((status, &body["error"]["code"]), (StatusCode::BAD_REQUEST, &json!("policy-invalid")), "{body}");
+
+    let delegate_id = Prn::parse(&delegate_prn).unwrap().resource_id();
+    let only_permit = format!(r#"permit(principal == Pgs::Iam::Principal::"{delegate_id}", action in [Pgs::Iam::Action::"PutPolicy", Pgs::Iam::Action::"DeletePolicy"], resource);"#);
+    let (status, body) = send(&app, "POST", "/v1/authz/policies", policy("delegate", &only_permit), Some(&admin)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = send(&app, "DELETE", "/v1/authz/policies/delegate", None, Some(&delegate)).await;
+    assert_eq!((status, &body["error"]["code"]), (StatusCode::CONFLICT, &json!("policy-self-lockout")), "{body}");
+
+    let (status, grants) = send(&app, "GET", &format!("/v1/authz/role-grants?principal_prn={}", q(&admin_prn)), None, Some(&admin)).await;
+    assert_eq!(status, StatusCode::OK, "{grants}");
+    let grant_id = grants[0]["id"].as_str().expect("id");
+    let (status, body) = send(&app, "DELETE", &format!("/v1/authz/role-grants/{grant_id}"), None, Some(&admin)).await;
+    assert_eq!((status, &body["error"]["code"]), (StatusCode::CONFLICT, &json!("last-admin")), "{body}");
+    assert!(body.to_string().contains("no other active user with a linked identity holds platform_admin"), "{body}");
+}
+
 #[tokio::test]
 async fn is_authorized_rejects_an_unknown_action_and_a_malformed_prn() {
     let Some((_node, db)) = support::start_migrated_postgres().await else {

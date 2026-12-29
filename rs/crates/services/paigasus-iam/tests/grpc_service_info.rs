@@ -109,6 +109,7 @@ async fn get_service_info_reports_the_enabled_capabilities() {
         caps,
         HashSet::from([
             "iam.authz.cedar".to_string(),
+            "iam.authz.guards".to_string(),
             "iam.apikeys".to_string(),
             "iam.audit".to_string(),
             "iam.deadletters".to_string(),
