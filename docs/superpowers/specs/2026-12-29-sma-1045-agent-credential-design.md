@@ -330,7 +330,8 @@ credentials in the agent host. It gets two new arguments: `--agent-host-credenti
 
 Alternatives: a second command `agent-credentials reseal` is simpler to build, but an operator who
 forgets it gets exit 0 from the first command and then removes the key that the agents still need.
-That is the third anti-goal. An option to skip the agents has the same problem, so it does not exist.
+That is the third anti-goal. For the same reason, no option skips an agent host that is
+configured.
 
 - The agent part runs when `[agents.host]` is set, also with `[agents] enabled = false`.
 - With no `[agents.host]`, the command does the model part and then gives exit 2. The text says that
