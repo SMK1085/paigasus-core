@@ -160,6 +160,25 @@ impl StreamUsage {
         }
     }
 
+    /// The token split so far (SMA-1122).
+    pub fn token_counts(&self) -> Option<TokenCounts> {
+        match self {
+            StreamUsage::Chat(s) => s.token_counts(),
+            StreamUsage::Responses(s) => s.token_counts(),
+            StreamUsage::Anthropic(s) => s.token_counts(),
+        }
+    }
+
+    /// The numbers of [`token_counts`](Self::token_counts) are the final usage of the vendor. An
+    /// OpenAI reader has them only from a final usage record.
+    pub fn is_final(&self) -> bool {
+        match self {
+            StreamUsage::Chat(s) => s.token_counts().is_some(),
+            StreamUsage::Responses(s) => s.token_counts().is_some(),
+            StreamUsage::Anthropic(s) => s.is_final(),
+        }
+    }
+
     /// The cached tokens that the stream reported so far.
     pub fn cache_tokens(&self) -> CacheTokens {
         match self {
@@ -719,5 +738,25 @@ mod tests {
         }
         assert_eq!(scanner.token_counts(), Some(expected_split()));
         assert_eq!(scan(&[&chunk("a", true)]).token_counts(), None);
+    }
+
+    #[test]
+    fn each_endpoint_splits_its_own_wire_format() {
+        use crate::adapters::http::{chat::CHAT, messages::MESSAGES, responses::RESPONSES};
+
+        let chat = br#"{"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12,"prompt_tokens_details":{"cached_tokens":4}}}"#;
+        let responses = br#"{"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12,"input_tokens_details":{"cached_tokens":4}}}"#;
+        let messages = br#"{"usage":{"input_tokens":10,"output_tokens":2,"cache_read_input_tokens":4,"cache_creation_input_tokens":1}}"#;
+        let split = |input, cache_write| {
+            Some(TokenCounts {
+                input: Some(input),
+                output: Some(2),
+                cache_read: Some(4),
+                cache_write,
+            })
+        };
+        assert_eq!((CHAT.non_stream_tokens)(chat), split(6, None));
+        assert_eq!((RESPONSES.non_stream_tokens)(responses), split(6, None));
+        assert_eq!((MESSAGES.non_stream_tokens)(messages), split(10, Some(1)));
     }
 }

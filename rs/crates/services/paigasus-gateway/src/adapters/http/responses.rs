@@ -65,6 +65,7 @@ pub static RESPONSES: Endpoint = Endpoint {
     strict_with_policy: false,
     non_stream_usage: responses_usage::non_stream_usage,
     non_stream_cache: responses_usage::non_stream_cache,
+    non_stream_tokens: responses_usage::non_stream_tokens,
     stream_usage: || StreamUsage::Responses(ResponsesUsageScanner::new()),
     terminal: RESPONSES_TERMINAL_SSE_ERROR,
     limits: responses_limits,

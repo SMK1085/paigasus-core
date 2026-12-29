@@ -53,6 +53,7 @@ use crate::application::charge_guard::{CacheTokens, ChargeGuard};
 use crate::application::model_routes::{EndpointFamily, Selected, UpstreamKey, select_route};
 use crate::application::tool_policy::OverheadSample;
 use crate::domain::model_routes::ScopeKey;
+use crate::domain::usage::TokenCounts;
 use crate::domain::{CallerContext, Credential};
 
 /// What the pipeline needs from a parsed request.
@@ -91,6 +92,8 @@ pub struct Endpoint {
     pub non_stream_usage: fn(&[u8]) -> BodyUsage,
     /// The cached tokens a non-stream 2xx body reports. A second read of the body, with `[limits]`.
     pub non_stream_cache: fn(&[u8]) -> CacheTokens,
+    /// The token split of a non-stream 2xx body (SMA-1122). Read only with usage on.
+    pub non_stream_tokens: fn(&[u8]) -> Option<TokenCounts>,
     /// A new usage reader for one stream.
     pub stream_usage: fn() -> StreamUsage,
     /// The terminal SSE frame for a mid-stream upstream failure.

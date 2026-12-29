@@ -19,6 +19,7 @@ pub mod limits;
 pub mod mcp;
 pub mod model_reseal;
 pub mod model_routes;
+pub mod request_meter;
 pub mod tool_history;
 pub mod tool_policy;
 pub mod usage_fanout;
