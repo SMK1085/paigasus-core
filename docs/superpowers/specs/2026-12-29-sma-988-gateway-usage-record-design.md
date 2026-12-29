@@ -244,10 +244,10 @@ has the setting that asks for the real numbers.
 | 2xx answer | yes, `succeeded` | |
 | Non-2xx, connect failure, timeout, error in the stream | yes, `upstream_error` | An organization must see that its vendor fails |
 | The gateway cannot deliver a 2xx (answer too large, malformed tool call) | yes, `gateway_error` | The vendor still bills the tokens |
-| The client disconnects | yes, `cancelled` | The same |
+| The client disconnects | yes, `cancelled`. After the final usage of a stream: `succeeded` | The same. A client can close after the last record, and the answer was complete then |
 | Refused after the model name is read: limits (429), model route, tool policy, vendor key | yes, `refused`, no tokens | "Why does my key not work?" is a first use of the Logs page |
 | 401, or 403 of the `InvokeModel` check | no | There is no trusted caller, or IAM refused the right. The metrics count them |
-| A body that cannot be read | no | No model name, so nothing to group |
+| A body that cannot be read, two `model` keys, a stream while streams are off | no | No model name to trust, or an operator setting. The gateway refuses these before it looks for a route |
 | `count_tokens` | no | The vendor does not bill it. Coding tools call it often |
 | MCP relay | no | No model tokens. The value `mcp` of `kind` is reserved |
 | Judge calls | yes, as system calls **(Sven)** | Section 3b |
