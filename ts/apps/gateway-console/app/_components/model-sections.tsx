@@ -16,10 +16,7 @@ function Rows({ children }: { readonly children: ReactNode }): ReactElement {
   return <ul className="divide-border flex flex-col divide-y text-sm">{children}</ul>;
 }
 
-/**
- * The text of an empty section. Not the EmptyState of @paigasus/ui: its title is an h2, the level of
- * the section heading.
- */
+/** The text of an empty section. One sentence with no heading, so not the EmptyState of @paigasus/ui. */
 function Empty({ text }: { readonly text: string }): ReactElement {
   return <p className="border-border text-foreground rounded-pgs border border-dashed p-8 text-center text-sm font-medium wrap-anywhere">{text}</p>;
 }

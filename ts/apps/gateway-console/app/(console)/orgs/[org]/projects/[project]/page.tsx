@@ -2,7 +2,7 @@
 //
 // /gateway/orgs/[org]/projects/[project] — the project settings, the Overview tab of the project
 // (SMA-636 spec § 4.1, § 4.2, D5: a flat route with no team segment). The header names the project,
-// its slug, its team and its status. The breadcrumbs are Overview › <org> › <team> › <project>
+// its slug, its team and its status. The breadcrumbs are Home › <org> › <team> › <project>
 // (SMA-1019): the team part links to the team page, and is absent when the project has no team id.
 // A failed GetTeam or GetOrganization shows the UUID instead of the name. A URL that pairs one
 // organization with another organization's project answers 403 or 404 and never shows the project
@@ -11,16 +11,15 @@
 // Rename and archive of the project stay in the IAM zone (D10).
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
-import { ConsolePage } from '@paigasus/app-shell';
+import { ConsolePage, TabNav } from '@paigasus/app-shell';
 import { isUuid } from '@paigasus/console-core';
 import { gatewayView } from '../../../../../_components/gateway-state';
 import { GatewayStateLine } from '../../../../../_components/gateway-state-line';
-import { NodeTabs } from '../../../../../_components/node-tabs';
+import { NodeHeader } from '../../../../../_components/node-header';
 import { PageError } from '../../../../../_components/page-error';
-import { SettingsHeader } from '../../../../../_components/settings-header';
 import { getPublicConfig } from '../../../../../../lib/config';
-import { GATEWAY_BASE_PATH, iamManageHref } from '../../../../../../lib/nav';
-import { nodePath } from '../../../../../../lib/node-tabs';
+import { iamManageHref, HOME_CRUMB } from '../../../../../../lib/nav';
+import { nodePath, nodeTabs } from '../../../../../../lib/node-tabs';
 import { parseOffset } from '../../../../../../lib/paging';
 import { statusColumnLabel } from '../../../../node-status';
 import { loadSettingsPrelude } from '../../../../settings-prelude';
@@ -50,22 +49,26 @@ export default async function ProjectSettingsPage({ params, searchParams }: Prop
   const manage = iamManageHref(getPublicConfig().zones, { kind: 'project', orgId: data.orgId, teamId: data.team.id, projectId: data.projectId });
   return (
     <ConsolePage
-      crumbs={[{ label: 'Overview', href: `${GATEWAY_BASE_PATH}/overview` }, { label: data.organizationName ?? data.orgId, href: orgPath }, ...teamCrumbs, { label: data.project.name }]}
+      crumbs={[HOME_CRUMB, { label: data.organizationName ?? data.orgId, href: orgPath }, ...teamCrumbs, { label: data.project.name }]}
+      header={
+        <NodeHeader
+          name={data.project.name}
+          status={statusColumnLabel(data.project.lifecycle)}
+          slug={data.project.slug}
+          extra={
+            <>
+              <p data-testid="project-team" className="text-sm">
+                {`Team: ${data.team.name ?? data.team.id ?? 'unknown'}`}
+              </p>
+              <GatewayStateLine view={gatewayView(gateway)} />
+            </>
+          }
+          manage={manage}
+        />
+      }
+      tabs={<TabNav label="Sections" items={nodeTabs({ kind: 'project', orgId: data.orgId, projectId: data.projectId })} current="overview" />}
       data-testid="project-settings"
     >
-      <SettingsHeader
-        name={data.project.name}
-        status={statusColumnLabel(data.project.lifecycle)}
-        slug={data.project.slug}
-        extra={
-          <p data-testid="project-team" className="text-sm">
-            {`Team: ${data.team.name ?? data.team.id ?? 'unknown'}`}
-          </p>
-        }
-        manage={manage}
-      />
-      <NodeTabs node={{ kind: 'project', orgId: data.orgId, projectId: data.projectId }} current="overview" />
-      <GatewayStateLine view={gatewayView(gateway)} />
       {await serviceAccountsBlock({ view: data.section, ownerKind: 'project', ownerPrn: data.projectPrn, path })}
     </ConsolePage>
   );

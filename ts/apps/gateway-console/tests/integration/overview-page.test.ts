@@ -14,7 +14,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
 import { organizationPrn, projectPrn, resetDiscoveryForTest, teamPrn } from '@paigasus/console-core';
-import { IDS, installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
+import { IDS, installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv, regionName } from './support';
 
 vi.mock('next/link', () => ({
   default: ({ href, children }: { href: string; children?: ReactNode }) => createElement('a', { href }, children),
@@ -50,6 +50,19 @@ function render(element: ReactElement): string {
 }
 
 describe('OverviewPage', () => {
+  it('has one page heading, the breadcrumb "Home", two named cards and no playground note (SMA-1095)', async () => {
+    const html = render(await OverviewPage());
+
+    expect(html.match(/<h1/g)).toHaveLength(1);
+    expect(html).toMatch(/<h1[^>]*>AI Gateway<\/h1>/);
+    const trail = /<nav aria-label="Breadcrumb"[^>]*>([\s\S]*?)<\/nav>/.exec(html)?.[1] ?? '';
+    expect(trail).toContain('<span aria-current="page">Home</span>');
+    expect(regionName(html, 'zone-overview')).toBe('The gateway is available');
+    expect(regionName(html, 'your-projects')).toBe('Your projects');
+    expect(html).toContain('This status applies to all organizations.');
+    expect(html).not.toContain('playground-note');
+  });
+
   it('reports available with streaming and the version when the descriptor lists gateway.chat.stream', async () => {
     env.gateway.setServiceInfo({ service: 'gateway', version: '1.2.3', capabilities: ['gateway.chat.stream'] });
 
