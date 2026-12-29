@@ -77,6 +77,7 @@ export const ALL_ACTIONS = [
   'ListMemberships',
   'ListRoleGrants',
   'ListAuditLog',
+  'ListPolicies',
   // SMA-928: the Users nav entry.
   'SearchUsers',
   // SMA-629: the Dead letters nav entry.
