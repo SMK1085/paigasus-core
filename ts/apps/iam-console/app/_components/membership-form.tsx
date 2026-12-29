@@ -2,7 +2,7 @@
 'use client';
 
 import { useActionState, useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement } from 'react';
-import { Field, PRIMARY_BUTTON_CLASS } from '@paigasus/ui';
+import { Field, SubmitButton, useToast } from '@paigasus/ui';
 import type { ActionState } from '@paigasus/console-core';
 import { FormError } from './form-error';
 import { UserPicker, type UserPickerProps } from './user-picker';
@@ -40,10 +40,14 @@ export function AttachMembershipForm({
   // What the last submit posted, and what the picker holds now. An error belongs to the submitted selection only.
   const [submitted, setSubmitted] = useState<string | null>(null);
   const [selection, setSelection] = useState('');
-  const [state, formAction, pending] = useActionState<ActionState, FormData>((previous, data) => {
+  const toast = useToast();
+  const [state, formAction, pending] = useActionState<ActionState, FormData>(async (previous, data) => {
     const posted = data.get('principalPrn');
     setSubmitted(typeof posted === 'string' ? posted : '');
-    return action(previous, data);
+    const result = await action(previous, data);
+    // Here, not in an effect: the form is in a dialog, and the dialog closes after a success.
+    if (result?.ok === true) toast('Member added.');
+    return result;
   }, null);
   const id = useId();
   // Controlled: React 19 resets a form before every action, so a refused action must not reset the role.
@@ -100,14 +104,7 @@ export function AttachMembershipForm({
           </select>
         </Field>
       )}
-      <button type="submit" disabled={pending || !ready} className={PRIMARY_BUTTON_CLASS}>
-        Add member
-      </button>
-      {state?.ok === true ? (
-        <p role="status" className="text-sm">
-          Added.
-        </p>
-      ) : null}
+      <SubmitButton disabled={pending || !ready}>Add member</SubmitButton>
       <div data-testid="attach-membership-error">
         <FormError error={shownError} message={errorMessage} />
       </div>

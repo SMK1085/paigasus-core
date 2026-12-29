@@ -7,7 +7,7 @@
 // its next call, and that would send the old link back to the server. The action state holds only the error. The
 // link is in its own state, and Done clears it. Only Done closes the link view: a click outside or Escape would lose the link.
 import { useActionState, useId, useLayoutEffect, useRef, useState, type ReactElement } from 'react';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, Field, PRIMARY_BUTTON_CLASS } from '@paigasus/ui';
+import { Button, Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, Field, SubmitButton } from '@paigasus/ui';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { FormError } from '../../../_components/form-error';
 import { AttachMembershipForm, type MembershipAction } from '../../../_components/membership-form';
@@ -67,7 +67,9 @@ export function InviteDialog({
   return (
     // A run in flight or a link on screen keeps the dialog open: closing then would lose the link that IAM shows once.
     <Dialog open={open} onOpenChange={(next) => (next || (!pending && made === null) ? setOpen(next) : undefined)}>
-      <DialogTrigger className={PRIMARY_BUTTON_CLASS}>Invite</DialogTrigger>
+      <DialogTrigger asChild>
+        <Button variant="primary">Invite</Button>
+      </DialogTrigger>
       <DialogContent closeDisabled={made !== null || pending}>
         {made === null ? (
           <>
@@ -110,9 +112,7 @@ export function InviteDialog({
                   </select>
                 </Field>
                 <p className="text-muted-foreground text-sm">Paigasus sends no email. You get a link to send to the person.</p>
-                <button type="submit" disabled={pending} className={PRIMARY_BUTTON_CLASS}>
-                  Make invite
-                </button>
+                <SubmitButton disabled={pending}>Make invite</SubmitButton>
                 <FormError error={error} message={error === null ? undefined : consoleRuleMessage(error)} />
               </form>
             )}

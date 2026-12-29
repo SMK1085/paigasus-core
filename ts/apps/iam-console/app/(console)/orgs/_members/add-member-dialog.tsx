@@ -2,7 +2,7 @@
 'use client';
 
 import { useState, type ReactElement } from 'react';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, PRIMARY_BUTTON_CLASS } from '@paigasus/ui';
+import { Button, Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@paigasus/ui';
 import type { FormAction } from '@paigasus/console-core';
 import { AttachMembershipForm } from '../../../_components/membership-form';
 import type { UserPickerProps } from '../../../_components/user-picker';
@@ -32,7 +32,9 @@ export function AddMemberDialog({
   const [open, setOpen] = useState(false);
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger className={PRIMARY_BUTTON_CLASS}>Add a member</DialogTrigger>
+      <DialogTrigger asChild>
+        <Button variant="primary">Add a member</Button>
+      </DialogTrigger>
       <DialogContent
         onOpenAutoFocus={(event) => {
           // Radix would focus the user search, whose list opens on focus and covers "Enter a PRN". Focus the dialog itself.

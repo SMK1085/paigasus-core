@@ -4,6 +4,7 @@
 // The "Add a member" dialog (SMA-931 spec § 7.4). React 19 resets a form before every action, so the role
 // menu is controlled: a refused action must not put the default role back. The result renders in the form,
 // inside the dialog, and the dialog closes on a success.
+import { ToastProvider } from '@paigasus/ui';
 import type { ReactNode } from 'react';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -58,7 +59,9 @@ function stubAction(state: ActionState) {
 function mount(action: (previous: ActionState, form: FormData) => Promise<ActionState>, withRole = true) {
   return render(
     <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-      <AddMemberDialog nodePrn={TEAM_PRN} level="team" withRole={withRole} canSearchAll={false} action={action} search={NEVER} lookup={NEVER} />
+      <ToastProvider>
+        <AddMemberDialog nodePrn={TEAM_PRN} level="team" withRole={withRole} canSearchAll={false} action={action} search={NEVER} lookup={NEVER} />
+      </ToastProvider>
     </ZoneProvider>,
   );
 }
@@ -187,11 +190,9 @@ describe('AddMemberDialog', () => {
     await user.click(submit());
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(action).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('toast-region').textContent).toContain('Member added.');
   });
-});
 
-// SMA-974 D10: without the capability the dialog is the 0.9.0 one. A lookup miss offers no invite.
-describe('AddMemberDialog without the invite part', () => {
   it('without_the_capability_the_0_9_0_dialog_stays', async () => {
     const user = userEvent.setup();
     const missing: PaigasusError = { ...consoleError('x'), presentation: 'not-found', domain: ErrorDomain.IAM, reason: ErrorReason.NOT_FOUND, metadata: {}, transport: { kind: 'http', status: 404 } };
@@ -199,7 +200,9 @@ describe('AddMemberDialog without the invite part', () => {
     const search = (): Promise<IamResult<readonly PickerUser[]>> => Promise.resolve({ ok: true, value: [] });
     render(
       <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-        <AddMemberDialog nodePrn={TEAM_PRN} level="team" withRole canSearchAll={false} action={stubAction({ ok: true })} search={search} lookup={lookup} />
+        <ToastProvider>
+          <AddMemberDialog nodePrn={TEAM_PRN} level="team" withRole canSearchAll={false} action={stubAction({ ok: true })} search={search} lookup={lookup} />
+        </ToastProvider>
       </ZoneProvider>,
     );
     await user.click(screen.getByRole('button', { name: 'Add a member' }));

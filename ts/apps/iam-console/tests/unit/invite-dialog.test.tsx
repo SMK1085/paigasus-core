@@ -3,6 +3,7 @@
 //
 // The invite dialog (SMA-974 spec § 9.1). At the org level it holds only the invite form. At a team or project
 // an org admin also gets "Someone in this organization". After "Make invite" the dialog shows the link view.
+import { ToastProvider } from '@paigasus/ui';
 import type { ReactNode } from 'react';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -69,7 +70,9 @@ function mount(options: { readonly invite?: ReturnType<typeof inviteStub>; reado
   const orgPicker = picker === null ? null : { add, search: picker.search ?? NEVER_SEARCH, lookup: NEVER_LOOKUP };
   render(
     <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-      <InviteDialog nodePrn={level === 'organization' ? ORG_PRN : TEAM_PRN} level={level} invite={invite} orgPicker={orgPicker} />
+      <ToastProvider>
+        <InviteDialog nodePrn={level === 'organization' ? ORG_PRN : TEAM_PRN} level={level} invite={invite} orgPicker={orgPicker} />
+      </ToastProvider>
     </ZoneProvider>,
   );
   return { invite, add };

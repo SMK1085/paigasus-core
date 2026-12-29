@@ -3,6 +3,7 @@
 //
 // The row menu of the members table (SMA-931 spec § 7.5-7.6, SMA-1001 spec Part 2). The dialogs are siblings of the menu,
 // so they stay open when the menu closes.
+import { SectionCard, ToastProvider } from '@paigasus/ui';
 import type { ReactNode } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -12,6 +13,7 @@ import type { ActionState } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { formMessage } from '../../app/_components/error-copy';
 import { MemberRowActions } from '../../app/(console)/orgs/_members/member-row-actions';
+import { RemoveMemberDialog } from '../../app/(console)/orgs/_members/remove-member';
 import { MEMBERS_COPY } from '../../app/(console)/orgs/_members/roles';
 import type { MemberRowView } from '../../app/(console)/orgs/_members/load';
 
@@ -67,7 +69,13 @@ type Action = (previous: ActionState, form: FormData) => Promise<ActionState>;
 function mount(row: MemberRowView, editRoles: Action = NOOP, remove: Action = NOOP, node: typeof NODE | typeof ORG_NODE = NODE) {
   const element = (next: MemberRowView) => (
     <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-      <MemberRowActions row={next} node={node} editRoles={editRoles} remove={remove} />
+      <ToastProvider>
+        <SectionCard title="Members">
+          <RemoveMemberDialog node={node} remove={remove}>
+            <MemberRowActions row={next} node={node} editRoles={editRoles} />
+          </RemoveMemberDialog>
+        </SectionCard>
+      </ToastProvider>
     </ZoneProvider>
   );
   const rendered = render(element(row));
@@ -492,17 +500,28 @@ describe('Edit roles, closing', () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Actions for Ann Lee' })));
   });
 
-  it.each([
-    ['Edit roles', 'Save roles'],
-    ['Remove', 'Remove'],
-  ])('after_a_success_of_%s_the_focus_goes_to_the_row_button', async (item, button) => {
+  it('after_a_success_of_Edit roles_the_focus_goes_to_the_row_button', async () => {
     const user = userEvent.setup();
     mount(view());
     await openMenu(user);
-    await user.click(screen.getByRole('menuitem', { name: item }));
-    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: button }));
+    await user.click(screen.getByRole('menuitem', { name: 'Edit roles' }));
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Save roles' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Actions for Ann Lee' })));
+    expect(screen.getByTestId('toast-region').textContent).toContain('Roles saved.');
+  });
+
+  it('after_a_Remove_shows_a_toast_and_moves_the_focus_to_the_heading', async () => {
+    const user = userEvent.setup();
+    const remove = stub();
+    mount(view(), NOOP, remove);
+    await openMenu(user);
+    await user.click(screen.getByRole('menuitem', { name: 'Remove' }));
+    expect(remove).not.toHaveBeenCalled();
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(screen.getByTestId('toast-region').textContent).toContain('Member removed.');
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Members' })));
   });
 
   it('after_Cancel_of_Remove_the_focus_goes_to_the_row_button', async () => {
@@ -555,7 +574,7 @@ describe('MemberRowActions', () => {
     mount(view(), NOOP, refused);
     await openMenu(user);
     await user.click(screen.getByRole('menuitem', { name: 'Remove' }));
-    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }));
     const error = await screen.findByTestId('form-error');
     expect(error.textContent).toContain(MEMBERS_COPY.callerUnknown);
     expect(error.textContent).not.toContain('The console message');
@@ -565,21 +584,21 @@ describe('MemberRowActions', () => {
     const user = userEvent.setup();
     const refused = vi.fn<Action>(() => Promise.resolve({ ok: false, error: consoleError('last-admin', 'Refused.') }));
     mount(view(), refused, refused);
-    for (const [item, button] of [
-      ['Edit roles', 'Save roles'],
-      ['Remove', 'Remove'],
+    for (const [item, button, role] of [
+      ['Edit roles', 'Save roles', 'dialog'],
+      ['Remove', 'Remove', 'alertdialog'],
     ] as const) {
       await openMenu(user);
       await user.click(screen.getByRole('menuitem', { name: item }));
-      await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: button }));
+      await user.click(within(screen.getByRole(role)).getByRole('button', { name: button }));
       await screen.findByTestId('form-error');
-      await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
-      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      await user.click(within(screen.getByRole(role)).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole(role)).toBeNull());
       await openMenu(user);
       await user.click(screen.getByRole('menuitem', { name: item }));
       expect(screen.queryByTestId('form-error')).toBeNull();
-      await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
-      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      await user.click(within(screen.getByRole(role)).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(screen.queryByRole(role)).toBeNull());
     }
   });
 
@@ -595,7 +614,7 @@ describe('MemberRowActions', () => {
     );
     await openMenu(user);
     await user.click(screen.getByRole('menuitem', { name: 'Remove' }));
-    const dialog = screen.getByRole('dialog');
+    const dialog = screen.getByRole('alertdialog');
     expect(dialog.textContent).toContain(MEMBERS_COPY.removeConfirm('Ann Lee', 'Core', 'team'));
     expect(within(dialog).getByText('Team admin')).toBeTruthy();
     expect(within(dialog).getByText('Agent host')).toBeTruthy();
@@ -606,7 +625,7 @@ describe('MemberRowActions', () => {
     mount(view({ actions: { ownRow: true } }));
     await openMenu(user);
     await user.click(screen.getByRole('menuitem', { name: 'Remove' }));
-    expect(screen.getByRole('dialog').textContent).toContain(MEMBERS_COPY.ownRow('team'));
+    expect(screen.getByRole('alertdialog').textContent).toContain(MEMBERS_COPY.ownRow('team'));
   });
 
   it('remove_posts_principal_node_and_membership_id', async () => {
@@ -615,7 +634,7 @@ describe('MemberRowActions', () => {
     mount(view(), NOOP, remove);
     await openMenu(user);
     await user.click(screen.getByRole('menuitem', { name: 'Remove' }));
-    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }));
     await waitFor(() => expect(remove).toHaveBeenCalledTimes(1));
     const form = remove.mock.calls[0]?.[1];
     expect(form?.get('principalPrn')).toBe(ANN_PRN);
@@ -629,7 +648,7 @@ describe('MemberRowActions', () => {
     mount(view({ membershipId: null }), NOOP, remove);
     await openMenu(user);
     await user.click(screen.getByRole('menuitem', { name: 'Remove' }));
-    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }));
     await waitFor(() => expect(remove).toHaveBeenCalledTimes(1));
     expect(remove.mock.calls[0]?.[1].get('membershipId')).toBe('');
   });
