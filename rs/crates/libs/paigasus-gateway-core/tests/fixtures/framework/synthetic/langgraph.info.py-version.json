@@ -1,0 +1,23 @@
+{
+  "rule": "langgraph.info.py-version",
+  "provenance": "synthetic",
+  "source": [
+    "langgraph-api 0.20.7 source (PyPI wheel), api/meta.py. The spike ran the AG-UI adapter, not the Agent Server."
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "signals": {
+    "answers": {
+      "info": {
+        "status": 200,
+        "body": {
+          "version": "0.20.7",
+          "langgraph_py_version": "1.3.6",
+          "flags": {
+            "assistants": true
+          }
+        }
+      }
+    }
+  }
+}

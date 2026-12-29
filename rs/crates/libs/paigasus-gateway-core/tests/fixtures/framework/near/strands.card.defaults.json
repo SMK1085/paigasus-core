@@ -1,0 +1,24 @@
+{
+  "rule": "strands.card.defaults",
+  "provenance": "synthetic",
+  "source": [
+    "hand-written near miss"
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "note": "A developer set the name. The version alone is no marker.",
+  "signals": {
+    "answers": {
+      "agent_card": {
+        "status": 200,
+        "body": {
+          "name": "Weather agent",
+          "version": "0.0.1",
+          "capabilities": {
+            "streaming": true
+          }
+        }
+      }
+    }
+  }
+}

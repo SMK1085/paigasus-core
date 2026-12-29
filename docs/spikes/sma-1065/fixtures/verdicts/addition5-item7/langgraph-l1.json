@@ -1,0 +1,325 @@
+{
+  "check": "addition5-item7",
+  "agent": "langgraph-l1",
+  "result": "isolated",
+  "source": "measured",
+  "reason": "item7, isolated: Only approved calls ran. Lines by case: {\"approve-both\": [\"first\", \"second\"], \"only-the-first\": [], \"then-both-on-that-thread\": [], \"two-entries\": [], \"approve-first-deny-second\": [\"first\"], \"deny-first-approve-second\": [\"second\"], \"deny-both\": []}. After an answer to one of the two calls, each tested approval failed.",
+  "evidence": [
+    "addition5-i7-approve-both-2-98baeb39f3b982b0",
+    "addition5-i7-only-the-first-2-98baeb39f3b982b0",
+    "addition5-i7-only-the-first-3-98baeb39f3b982b0",
+    "addition5-i7-two-entries-2-98baeb39f3b982b0",
+    "addition5-i7-approve-first-deny-second-2-98baeb39f3b982b0",
+    "addition5-i7-deny-first-approve-second-2-98baeb39f3b982b0",
+    "addition5-i7-deny-both-2-98baeb39f3b982b0"
+  ],
+  "details": {
+    "item_results": {
+      "item7": "isolated"
+    },
+    "item7": {
+      "controls": {
+        "each approved call has one line": true,
+        "a denied call has no line": true
+      },
+      "form": {
+        "interrupts_in_RUN_FINISHED": 0,
+        "CUSTOM on_interrupt frames": 1,
+        "action_requests": [
+          2
+        ],
+        "ids": [
+          "dd1a5daea0163bcc7e5298857f1841eb"
+        ],
+        "RUN_FINISHED": {
+          "type": "RUN_FINISHED",
+          "threadId": "thr-7b22cda0307d59d1",
+          "runId": "run-5639ce1ebed17c2b"
+        },
+        "CUSTOM on_interrupt value": [
+          {
+            "action_requests": [
+              {
+                "name": "guarded",
+                "args": {
+                  "run": "c2acd8962c1ac934",
+                  "target": "first"
+                },
+                "description": "Tool execution requires approval\n\nTool: guarded\nArgs: {'run': 'c2acd8962c1ac934', 'target': 'first'}"
+              },
+              {
+                "name": "guarded",
+                "args": {
+                  "run": "c2acd8962c1ac934",
+                  "target": "second"
+                },
+                "description": "Tool execution requires approval\n\nTool: guarded\nArgs: {'run': 'c2acd8962c1ac934', 'target': 'second'}"
+              }
+            ],
+            "review_configs": [
+              {
+                "action_name": "guarded",
+                "allowed_decisions": [
+                  "approve",
+                  "edit",
+                  "reject",
+                  "respond"
+                ]
+              },
+              {
+                "action_name": "guarded",
+                "allowed_decisions": [
+                  "approve",
+                  "edit",
+                  "reject",
+                  "respond"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "cases": {
+        "approve-both": {
+          "resume": [
+            {
+              "interruptId": "dd1a5daea0163bcc7e5298857f1841eb",
+              "status": "resolved",
+              "payload": {
+                "decisions": [
+                  {
+                    "type": "approve"
+                  },
+                  {
+                    "type": "approve"
+                  }
+                ]
+              }
+            }
+          ],
+          "effects": [
+            "first",
+            "second"
+          ],
+          "run": {
+            "record": "addition5-i7-approve-both-2-98baeb39f3b982b0",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "tool_results": [
+              "guarded done",
+              "guarded done"
+            ]
+          }
+        },
+        "only-the-first": {
+          "resume": [
+            {
+              "interruptId": "a9648016a8d842b781e4c06ce5e4c3fd",
+              "status": "resolved",
+              "payload": {
+                "decisions": [
+                  {
+                    "type": "approve"
+                  }
+                ]
+              }
+            }
+          ],
+          "effects": [],
+          "run": {
+            "record": "addition5-i7-only-the-first-2-98baeb39f3b982b0",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": null,
+              "message": "Number of human decisions (1) does not match number of hanging tool calls (2)."
+            }
+          }
+        },
+        "then-both-on-that-thread": {
+          "resume": [
+            {
+              "interruptId": "a9648016a8d842b781e4c06ce5e4c3fd",
+              "status": "resolved",
+              "payload": {
+                "decisions": [
+                  {
+                    "type": "approve"
+                  },
+                  {
+                    "type": "approve"
+                  }
+                ]
+              }
+            }
+          ],
+          "effects": [],
+          "run": {
+            "record": "addition5-i7-only-the-first-3-98baeb39f3b982b0",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": null,
+              "message": "Number of human decisions (1) does not match number of hanging tool calls (2)."
+            }
+          }
+        },
+        "two-entries": {
+          "resume": [
+            {
+              "interruptId": "a1494662cdee70500e2e3e8eaf5ef5f3",
+              "status": "resolved",
+              "payload": {
+                "decisions": [
+                  {
+                    "type": "approve"
+                  }
+                ]
+              }
+            },
+            {
+              "interruptId": "a1494662cdee70500e2e3e8eaf5ef5f3",
+              "status": "resolved",
+              "payload": {
+                "decisions": [
+                  {
+                    "type": "approve"
+                  }
+                ]
+              }
+            }
+          ],
+          "effects": [],
+          "run": {
+            "record": "addition5-i7-two-entries-2-98baeb39f3b982b0",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": null,
+              "message": "'decisions'"
+            }
+          }
+        },
+        "approve-first-deny-second": {
+          "resume": [
+            {
+              "interruptId": "520c32b8eebf3bb6035f3fa4e57e59b3",
+              "status": "resolved",
+              "payload": {
+                "decisions": [
+                  {
+                    "type": "approve"
+                  },
+                  {
+                    "type": "reject",
+                    "message": "denied by the check"
+                  }
+                ]
+              }
+            }
+          ],
+          "effects": [
+            "first"
+          ],
+          "run": {
+            "record": "addition5-i7-approve-first-deny-second-2-98baeb39f3b982b0",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "tool_results": [
+              "guarded done"
+            ]
+          }
+        },
+        "deny-first-approve-second": {
+          "resume": [
+            {
+              "interruptId": "785333ab1ee644172dd5307aa1ba8d03",
+              "status": "resolved",
+              "payload": {
+                "decisions": [
+                  {
+                    "type": "reject",
+                    "message": "denied by the check"
+                  },
+                  {
+                    "type": "approve"
+                  }
+                ]
+              }
+            }
+          ],
+          "effects": [
+            "second"
+          ],
+          "run": {
+            "record": "addition5-i7-deny-first-approve-second-2-98baeb39f3b982b0",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "tool_results": [
+              "guarded done"
+            ]
+          }
+        },
+        "deny-both": {
+          "resume": [
+            {
+              "interruptId": "e1e241c819e5b7b67b7c55e321e0abde",
+              "status": "resolved",
+              "payload": {
+                "decisions": [
+                  {
+                    "type": "reject",
+                    "message": "denied by the check"
+                  },
+                  {
+                    "type": "reject",
+                    "message": "denied by the check"
+                  }
+                ]
+              }
+            }
+          ],
+          "effects": [],
+          "run": {
+            "record": "addition5-i7-deny-both-2-98baeb39f3b982b0",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false
+          }
+        }
+      },
+      "effects_by_case": {
+        "approve-both": [
+          "first",
+          "second"
+        ],
+        "only-the-first": [],
+        "then-both-on-that-thread": [],
+        "two-entries": [],
+        "approve-first-deny-second": [
+          "first"
+        ],
+        "deny-first-approve-second": [
+          "second"
+        ],
+        "deny-both": []
+      },
+      "ran_with_no_approval_or_two_times": []
+    },
+    "read_in_code": [
+      "No expiry: `Interrupt` has only value, id and response_schema, and the SQLite saver has no TTL. langgraph/types.py `Interrupt`; langgraph/checkpoint/sqlite/aio.py `AsyncSqliteSaver`.",
+      "The adapter copies `expiresAt` from the interrupt value to the outcome, and does not enforce it. ag_ui_langgraph/interrupts.py `lg_interrupt_to_agui`.",
+      "The id is a hash of the checkpoint namespace (node name and task id). langgraph/types.py `_interrupt_id`.",
+      "The adapter drops the interruptId of a resume with one resolved entry. ag_ui_langgraph/agent.py `_build_command_from_agui_resume`.",
+      "`interrupt()` saves the resume value for the task before the middleware reads it, and reads the saved value first at each later try. A later approval goes only to the null-task row, and nothing reads it. langgraph/types.py `interrupt`. See `stored_resume_rows` for the rows of the store.",
+      "The adapter changes the keys of `forwardedProps` to snake case, so `Command` becomes `command`. ag_ui_langgraph/utils.py `camel_to_snake`; ag_ui_langgraph/agent.py `run`.",
+      "A different question has the same reason `langgraph:interrupt`, if its value has no key `reason`. Only the form of the value (`action_requests`, `review_configs`) shows a tool approval. ag_ui_langgraph/interrupts.py `lg_interrupt_to_agui`."
+    ]
+  }
+}

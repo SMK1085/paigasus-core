@@ -32,7 +32,7 @@ zones:
         repository: ghcr.io/smk1085/paigasus-iam
         # Pinned to the image version in rs/crates/services/paigasus-iam/Cargo.toml (SMA-688).
         # repo:helm-render row 8a fails when the two differ.
-        tag: "0.11.0"
+        tag: "0.12.0"
       # replicas and maxSurge are pinned; see the comment in templates/backend-deployment.yaml.
       httpPort: 8080
       grpcPort: 9090
@@ -86,6 +86,13 @@ zones:
       # in IAM. Turn it off in IAM first, then in the gateway.
       toolPolicies:
         historyConditions: false
+      # NOT required. Role grants at one agent (SMA-1073). With enabled true, IAM accepts a grant of
+      # agent_user at one agent. With false, IAM refuses it. The setting does not change a grant that
+      # exists, or a grant at an organization. Turn it on only when no IAM pod of a version before
+      # this setting runs: such a pod cannot read the grant, and it keeps its old policies.
+      # READ docs/ops/RUNBOOK-agent-permissions.md FIRST. A change rolls the IAM pod.
+      agentGrants:
+        enabled: false
       # NOT required. TLS on the IAM gRPC port (SMA-972). Empty existingSecret: plain text.
       # existingSecret names a Secret with the keys tls.crt (the leaf first, then its chain) and
       # tls.key. When it is set, IAM serves TLS only, and every console calls IAM with https.
@@ -147,7 +154,7 @@ zones:
         # (SMA-688). This chart does not render it today; the pin stops a later chart that
         # deploys it from falling back to an older appVersion.
         # repo:helm-render row 8a fails when the two differ.
-        tag: "0.9.0"
+        tag: "0.10.0"
       httpPort: 8088
       # Genuinely missing from the original schema (SMA-513 Task 11) — the gateway backend is
       # stateless and horizontally scalable, unlike IAM's SMA-559-pinned single replica, so it
@@ -363,6 +370,30 @@ agentHost:
                            # same port, for example "0.0.0.0:9096". The chart then adds the port
                            # grpc to the Pod and the Service, and PAIGASUS_AGENTS_GRPC_URL to the
                            # console env.
+  # Optional. TLS on the gRPC port (SMA-1064). Empty: plain text. It needs grpcPort.
+  # existingSecret names a Secret in the release namespace with the keys tls.crt and tls.key, for
+  # example from cert-manager. The certificate must hold the name of the agent-host Service,
+  # normally <release>-paigasus-agent-host. The chart gives gateway-console and agents-console an
+  # https:// address. The agent host reads the files again every 60 s, so a renewed certificate needs
+  # no restart. Do not put [grpc_tls] in configToml.
+  # READ docs/ops/RUNBOOK-chart.md § 14 FIRST: the agent host and both consoles change together.
+  # NEEDED VERSIONS: images later than agent host 0.10.1, gateway-console 0.8.0 and agents-console
+  # 0.9.0. An older agent host ignores the setting and serves plain text, and the consoles then cannot
+  # connect.
+  grpcTls:
+    existingSecret: ""
+    # NOT required. The CA of that certificate, when a private CA signed it. Set existingConfigMap or
+    # existingSecret, not both. The two consoles mount only the one `key`, at
+    # /etc/paigasus/agent-host-grpc-ca/<key>. They read it once at start.
+    # existingSecret may name the same Secret as above. USE THAT FORM ONLY FOR A CA THAT DOES NOT
+    # CHANGE, for the reason in zones.iam.backend.grpcTls.
+    caBundle:
+      existingConfigMap: ""
+      existingSecret: ""
+      key: ca.crt
+      # NOT required. Change it (any string) after the CA changes, so the two consoles restart. The
+      # agent host does not restart.
+      version: ""
   resources: {}
   metrics:
     serviceMonitor:

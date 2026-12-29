@@ -1,0 +1,21 @@
+{
+  "rule": "langgraph.info.py-version",
+  "provenance": "synthetic",
+  "source": [
+    "hand-written near miss"
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "note": "A different field name.",
+  "signals": {
+    "answers": {
+      "info": {
+        "status": 200,
+        "body": {
+          "version": "1.0.0",
+          "langgraph_version": "1.3.6"
+        }
+      }
+    }
+  }
+}

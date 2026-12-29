@@ -1,0 +1,9 @@
+{"t_ms": 29.358, "kind": "event", "text": "data: {\"type\":\"RUN_STARTED\",\"threadId\":\"thr-31333a6e005b7850\",\"runId\":\"run-e5ef7b6c82606421\",\"protocolVersion\":\"1.0\"}"}
+{"t_ms": 30.499, "kind": "event", "text": "data: {\"type\":\"STATE_SNAPSHOT\",\"snapshot\":{}}"}
+{"t_ms": 31.078, "kind": "event", "text": "data: {\"type\":\"MESSAGES_SNAPSHOT\",\"messages\":[{\"id\":\"msg-f9405a1e08e0daff\",\"role\":\"user\",\"content\":\"[run:e954a33718b9105d][scenario:long-step-sync] go\"}]}"}
+{"t_ms": 100.319, "kind": "event", "text": "data: {\"type\":\"TOOL_CALL_START\",\"toolCallId\":\"toolu_1984fb8ce8a2ee4cf73df4dd\",\"toolCallName\":\"long_step_sync\",\"parentMessageId\":\"528c1c34-7827-4d85-97c2-d869189a7641\"}"}
+{"t_ms": 101.305, "kind": "event", "text": "data: {\"type\":\"TOOL_CALL_ARGS\",\"toolCallId\":\"toolu_1984fb8ce8a2ee4cf73df4dd\",\"delta\":\"{\\\"run\\\": \\\"e954\"}"}
+{"t_ms": 134.429, "kind": "event", "text": "data: {\"type\":\"TOOL_CALL_ARGS\",\"toolCallId\":\"toolu_1984fb8ce8a2ee4cf73df4dd\",\"delta\":\"a33718b9105d\\\"}\"}"}
+{"t_ms": 141.854, "kind": "event", "text": "data: {\"type\":\"TOOL_CALL_END\",\"toolCallId\":\"toolu_1984fb8ce8a2ee4cf73df4dd\"}"}
+{"t_ms": 142.353, "kind": "event", "text": "data: {\"type\":\"MESSAGES_SNAPSHOT\",\"messages\":[{\"id\":\"msg-f9405a1e08e0daff\",\"role\":\"user\",\"content\":\"[run:e954a33718b9105d][scenario:long-step-sync] go\"},{\"id\":\"528c1c34-7827-4d85-97c2-d869189a7641\",\"role\":\"assistant\",\"content\":\"\",\"toolCalls\":[{\"id\":\"toolu_1984fb8ce8a2ee4cf73df4dd\",\"type\":\"function\",\"function\":{\"name\":\"long_step_sync\",\"arguments\":\"{\\\"run\\\":\\\"e954a33718b9105d\\\"}\"}}]}]}"}
+{"t_ms": 183.664, "kind": "event", "text": "data: {\"type\":\"RAW\",\"event\":{\"event\":{\"metadata\":{\"usage\":{\"inputTokens\":10,\"outputTokens\":20,\"totalTokens\":30},\"metrics\":{\"latencyMs\":0}}}},\"source\":\"strands\"}"}

@@ -1,0 +1,23 @@
+{
+  "rule": "langgraph.openapi.title",
+  "provenance": "synthetic",
+  "source": [
+    "langgraph-api 0.20.7 source (PyPI wheel), openapi.json. The spike ran the AG-UI adapter, not the Agent Server."
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "signals": {
+    "answers": {
+      "openapi": {
+        "status": 200,
+        "body": {
+          "openapi": "3.1.0",
+          "info": {
+            "title": "LangSmith Agent Server",
+            "version": "0.1.0"
+          }
+        }
+      }
+    }
+  }
+}

@@ -29,6 +29,7 @@ describe('capabilityWireKey', () => {
     expect(capabilityWireKey(Capability.AGENTS_AUTHORING)).toBe('agents.authoring');
     // Three segments, not "gateway.credentialtest".
     expect(capabilityWireKey(Capability.GATEWAY_CREDENTIAL_TEST)).toBe('gateway.credential.test');
+    expect(capabilityWireKey(Capability.AGENTS_EXTERNAL)).toBe('agents.external');
   });
 
   it('has no wire key for the zero sentinel', () => {
@@ -42,10 +43,10 @@ describe('capabilityWireKey', () => {
   });
 
   it('covers exactly the registered capabilities', () => {
-    // Guards against a nineteenth capability being registered without a
-    // corresponding assertion above. Nineteen members: UNSPECIFIED plus eighteen keys.
+    // Guards against a twentieth capability being registered without a
+    // corresponding assertion above. Twenty members: UNSPECIFIED plus nineteen keys.
     const members = Object.values(Capability).filter((v) => typeof v === 'number');
-    expect(members).toHaveLength(19);
+    expect(members).toHaveLength(20);
   });
 
   it('produces keys matching the documented grammar for every non-sentinel capability', () => {

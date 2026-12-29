@@ -28,6 +28,7 @@ mod m0023_invitation_link;
 mod m0024_model_registry;
 mod m0025_model_grant_grantee_idx;
 mod m0026_model_api_support;
+mod m0027_role_grant_agent_scope;
 
 pub struct Migrator;
 
@@ -61,6 +62,7 @@ impl MigratorTrait for Migrator {
             Box::new(m0024_model_registry::Migration),
             Box::new(m0025_model_grant_grantee_idx::Migration),
             Box::new(m0026_model_api_support::Migration),
+            Box::new(m0027_role_grant_agent_scope::Migration),
         ]
     }
 }

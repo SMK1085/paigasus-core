@@ -55,3 +55,6 @@ ci/images/fixtures/build-retry/** -text
 #
 # SMA-1029. The golden gateway error bodies are compared byte-exact: no end-of-line conversion.
 rs/crates/services/paigasus-gateway/tests/fixtures/errors/** -text
+#
+# SMA-1065. The spike fixtures are evidence as received: no end-of-line conversion.
+docs/spikes/sma-1065/fixtures/** -text

@@ -1,0 +1,8 @@
+data: {"runId":"run-e527786ba8715c03","threadId":"thr-e6bbe97b5623db65","type":"RUN_STARTED"}
+
+data: {"stepName":"turn","type":"STEP_STARTED"}
+
+data: {"stepName":"turn","type":"STEP_FINISHED"}
+
+data: {"code":"AGENT_ERROR","message":"model provider unavailable","type":"RUN_ERROR"}
+

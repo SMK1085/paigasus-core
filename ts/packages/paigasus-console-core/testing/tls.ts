@@ -150,7 +150,8 @@ function load(dir: string): TlsMaterial {
 /**
  * The test certificate pair. It reuses the published pair while that pair stays valid for
  * `minValidSeconds` more seconds (default 300). Otherwise it generates a pair, publishes it and
- * returns it. `root` and `minValidSeconds` are for the self-test; other callers pass nothing.
+ * returns it. `minValidSeconds` is for the self-test. Another `root` gives another certificate:
+ * the self-test, the dev stack and the agent host of the agents-console e2e stack (SMA-1064) use one.
  * `days` sets how long a NEW pair lives; it does not shorten one that is already published.
  */
 export function testTls(opts: { root?: string; minValidSeconds?: number; days?: number } = {}): TlsMaterial {

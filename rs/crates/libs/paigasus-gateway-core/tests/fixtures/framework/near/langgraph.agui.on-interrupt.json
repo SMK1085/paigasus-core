@@ -1,0 +1,18 @@
+{
+  "rule": "langgraph.agui.on-interrupt",
+  "provenance": "synthetic",
+  "source": [
+    "hand-written near miss"
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "note": "A different name.",
+  "signals": {
+    "events": [
+      {
+        "type": "CUSTOM",
+        "name": "on_interrupted"
+      }
+    ]
+  }
+}

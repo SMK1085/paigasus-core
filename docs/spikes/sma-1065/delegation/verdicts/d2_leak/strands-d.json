@@ -1,0 +1,35 @@
+{
+  "check": "d2_leak",
+  "agent": "strands-d",
+  "result": "pass",
+  "source": "measured",
+  "reason": "195 tokens, 6363 files searched: no token outside the expected places; control found in: ['control-context: checkpoint or session file', 'control-context: model request', 'control-message: AG-UI event', 'control-message: checkpoint or session file', 'control-message: model request', 'control-state: AG-UI event']",
+  "evidence": [],
+  "details": {
+    "tokens": 195,
+    "files_searched": 6363,
+    "leaks": {},
+    "control": {
+      "control-context: model request": [
+        "records/.../model-requests.ndjson"
+      ],
+      "control-message: model request": [
+        "records/.../model-requests.ndjson"
+      ],
+      "control-message: AG-UI event": [
+        "records/.../frames.ndjson",
+        "records/.../stream.sse"
+      ],
+      "control-state: AG-UI event": [
+        "records/.../frames.ndjson",
+        "records/.../stream.sse"
+      ],
+      "control-context: checkpoint or session file": [
+        "state/.../agent.json"
+      ],
+      "control-message: checkpoint or session file": [
+        "state/.../message_0.json"
+      ]
+    }
+  }
+}

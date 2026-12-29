@@ -1,0 +1,2 @@
+{"agent": "helikon", "phase": "start", "run": "fa3d416e4cfc5e6a", "t_epoch_ms": 1798449797500, "tool": "lookup"}
+{"agent": "helikon", "phase": "end", "run": "fa3d416e4cfc5e6a", "t_epoch_ms": 1798449797501, "tool": "lookup"}

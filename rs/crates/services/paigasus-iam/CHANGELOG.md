@@ -8,6 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
+## [0.12.0] - 2026-12-28
+
+### Added
+
+- The gRPC calls `ModelService.ListResealCandidates` and `ModelService.ResealModelCredential` (SMA-994,
+  #746), and their HTTP forms. The gateway command `model-credentials reseal` uses them to seal the stored
+  vendor keys to a new gateway key. A write succeeds only when the credential did not change after the read.
+  If it changed, the call gets the new reason `model-credential-changed` (409).
+- The action `ResealModelCredentials`, only at Root, and the role `model_credential_resealer`, which holds
+  only this action. `platform_admin` also has the action. The starter policy has the revision 17, and IAM
+  loads it at the next start. **A holder of this action can replace each vendor key.** Give the role only to
+  the account of one rotation, and never to the service account of a gateway. See
+  `docs/ops/RUNBOOK-model-credentials.md` section 5.
+
 ## [0.11.0] - 2026-12-27
 
 ### Added

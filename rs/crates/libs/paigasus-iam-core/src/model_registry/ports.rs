@@ -150,6 +150,10 @@ pub trait ModelRegistryRepository: Send + Sync {
     /// creation stamp of an existing row do not change.
     async fn upsert_credential_in(&self, tx: &dyn Transaction, row: &CredentialRow) -> Result<(), RepositoryError>;
     async fn delete_credential_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<bool, RepositoryError>;
+    /// The sealed credentials of every organization whose blob does not start with `header` (the
+    /// blob version and the key id), by id, after the id `after`. At most `limit` rows. It
+    /// includes disabled credentials and credentials of archived scopes.
+    async fn reseal_candidates(&self, header: &[u8; 9], after: Option<Uuid>, limit: u32) -> Result<Vec<CredentialRow>, RepositoryError>;
     /// The models of one owner scope, in every state. It locks the rows.
     async fn models_in(&self, tx: &dyn Transaction, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelRow>, RepositoryError>;
     async fn models(&self, org: Uuid, owner: OwnerScope) -> Result<Vec<ModelView>, RepositoryError>;

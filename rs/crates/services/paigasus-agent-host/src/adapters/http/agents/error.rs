@@ -44,6 +44,18 @@ impl AgentApiError {
             AdminError::InvalidUuid => shared(ApiError::InvalidUuid),
             AdminError::InvalidQueryParameter => shared(ApiError::InvalidQueryParameter),
             AdminError::NameTaken => (StatusCode::CONFLICT, "agent-name-taken", "an active agent of the organization has this name", Vec::new()),
+            AdminError::NameTakenByExternal => (
+                StatusCode::CONFLICT,
+                "agent-name-taken",
+                "an active external agent of the organization has this name; the list of agents does not show it",
+                Vec::new(),
+            ),
+            AdminError::ExternalAgentLimit(limit) => (
+                StatusCode::CONFLICT,
+                "external-agent-limit-reached",
+                "the organization has the maximum number of active external agents",
+                vec![("limit", limit.to_string())],
+            ),
             AdminError::InboxExists(inbox) => (
                 StatusCode::CONFLICT,
                 "inbox-exists",
@@ -165,6 +177,8 @@ mod tests {
             (AdminError::StoreUnavailable, ErrorReason::StoreUnavailable),
             (AdminError::Internal, ErrorReason::Internal),
             (AdminError::NameTaken, ErrorReason::AgentNameTaken),
+            (AdminError::NameTakenByExternal, ErrorReason::AgentNameTaken),
+            (AdminError::ExternalAgentLimit(50), ErrorReason::ExternalAgentLimitReached),
             (AdminError::InboxExists(inbox()), ErrorReason::InboxExists),
             (AdminError::VersionMismatch { current: 3 }, ErrorReason::AgentVersionMismatch),
             (AdminError::Archived, ErrorReason::AgentArchived),
@@ -226,6 +240,17 @@ mod tests {
         let (status, code, _, metadata) = AgentApiError(AdminError::ModelRegistryUnavailable).parts();
         assert_eq!((status, code), (StatusCode::SERVICE_UNAVAILABLE, "model-registry-unavailable"));
         assert!(metadata.is_empty());
+    }
+
+    /// SMA-1039: `ListAgents` does not show the external agent that holds the name, so the text says it.
+    #[test]
+    fn a_name_of_an_external_agent_has_its_own_text_and_the_limit_is_in_the_metadata() {
+        let (status, code, message, _) = AgentApiError(AdminError::NameTakenByExternal).parts();
+        assert_eq!((status, code), (StatusCode::CONFLICT, "agent-name-taken"));
+        assert!(message.contains("external agent"), "{message}");
+        let (status, code, _, metadata) = AgentApiError(AdminError::ExternalAgentLimit(50)).parts();
+        assert_eq!((status, code), (StatusCode::CONFLICT, "external-agent-limit-reached"));
+        assert_eq!(metadata, vec![("limit", "50".to_owned())]);
     }
 
     #[test]

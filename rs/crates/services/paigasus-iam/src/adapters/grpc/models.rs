@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! `ModelGrpc`: the `ModelService` gRPC server (14 RPCs, SMA-986 Task 12, spec sections 5.1 to
-//! 5.3). A thin adapter over `AppState.models`: check the capability, parse the wire values, call
-//! the service with the bearer-resolved actor, convert the result.
+//! `ModelGrpc`: the `ModelService` gRPC server (16 RPCs, SMA-986 Task 12, spec sections 5.1 to
+//! 5.3; the two reseal RPCs are from SMA-994). A thin adapter over `AppState.models`: check the
+//! capability, parse the wire values, call the service with the bearer-resolved actor, convert the
+//! result.
 //!
 //! **Capability.** The service is always registered. Each RPC first checks that
 //! `state.models` exists AND `state.capabilities.models` is on, and answers
@@ -11,11 +12,13 @@
 //!
 //! **A1: no secret on the wire.** The clear key arrives in `ModelCredentialSecret.value` and goes
 //! into a `Zeroizing<String>` at once. This file logs no request and takes no `Debug` of one. No
-//! response holds a secret or a sealed blob, except `GetScopeModelRoutes`, `GetRouteCredential`
-//! and the deprecated `GetModelRoutes`. The gateway reads them. They need `ReadModelRoutes`: the
-//! role `tool_policy_reader` and `platform_admin` have it. The service returns a `CredentialRow`
-//! WITH its sealed blob, so [`credential_to_pb`] maps it to the proto `ModelCredential`, which has
-//! no blob field.
+//! response holds a secret or a sealed blob, except `GetScopeModelRoutes`, `GetRouteCredential`,
+//! the deprecated `GetModelRoutes` and `ListResealCandidates`. The gateway reads the first three.
+//! They need `ReadModelRoutes`: the role `tool_policy_reader` and `platform_admin` have it.
+//! `ListResealCandidates` and `ResealModelCredential` need `ResealModelCredentials` at Root: the
+//! role `model_credential_resealer` and `platform_admin` have it. The service returns a
+//! `CredentialRow` WITH its sealed blob, so [`credential_to_pb`] maps it to the proto
+//! `ModelCredential`, which has no blob field.
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -26,6 +29,7 @@ use paigasus_iam_core::model_registry::{
 };
 use paigasus_iam_core::{OrganizationId, ProjectId, TeamId};
 use paigasus_kernel::Prn;
+use paigasus_model_seal::KeyId;
 use paigasus_observability::record_grpc;
 use paigasus_proto::paigasus::iam::v1 as pb;
 use paigasus_proto::paigasus::iam::v1::model_service_server::ModelService;
@@ -39,6 +43,7 @@ use crate::adapters::http::{AppState, ModelRegistrySvc};
 use crate::application::error::TenancyError;
 use crate::application::models::grants::GrantSubject;
 use crate::application::models::models::{ApiSupportInput, ModelInput, PriceInput};
+use crate::application::models::reseal::{ResealInput, ResealPage};
 use crate::application::models::routes::{AvailableModel, ScopeModelRoutes, StoredRouteCredential};
 use crate::application::models::{BaseUrlChange, SecretInput};
 
@@ -89,6 +94,12 @@ fn uuid_from_wire(text: &str, field: &'static str) -> Result<Uuid, Status> {
         return Err(invalid(TenancyError::MissingRequiredField(field)));
     }
     Uuid::parse_str(text).map_err(|_| invalid(TenancyError::InvalidUuid(field)))
+}
+
+/// A key id field: exactly 8 bytes.
+fn key_id_from_wire(bytes: &[u8], field: &'static str) -> Result<KeyId, Status> {
+    let id = <[u8; 8]>::try_from(bytes).map_err(|_| invalid(TenancyError::ModelFieldInvalid { field }))?;
+    Ok(KeyId::from_bytes(id))
 }
 
 /// The wire provider. `UNSPECIFIED` and an unknown number are a missing field.
@@ -308,6 +319,27 @@ pub(crate) fn stored_credential_to_pb(stored: StoredRouteCredential) -> pb::GetR
     let StoredRouteCredential { org, credential, blob } = stored;
     pb::GetRouteCredentialResponse {
         credential: Some(route_credential_to_pb(org, &credential, blob)),
+    }
+}
+
+/// The answer of `ListResealCandidates`. A candidate has the fields of the AAD and the sealed blob.
+/// It has no name and no hint.
+pub(crate) fn reseal_page_to_pb(page: ResealPage) -> pb::ListResealCandidatesResponse {
+    pb::ListResealCandidatesResponse {
+        recipient_key_id: page.recipient_key_id.as_bytes().to_vec().into(),
+        candidates: page
+            .candidates
+            .into_iter()
+            .map(|c| pb::ResealCandidate {
+                credential_id: c.id.to_string(),
+                scope_prn: owner_prn(c.org, c.owner),
+                provider: provider_to_pb(c.provider),
+                base_url: c.base_url,
+                generation: c.generation,
+                sealed: c.sealed.map(|blob| pb::SealedSource { blob: blob.into() }),
+            })
+            .collect(),
+        next_cursor: page.next_cursor.map(|id| id.to_string()).unwrap_or_default(),
     }
 }
 
@@ -604,6 +636,45 @@ impl ModelService for ModelGrpc {
         record_grpc("Model", "GetRouteCredential", started, &result);
         result
     }
+
+    async fn list_reseal_candidates(&self, request: Request<pb::ListResealCandidatesRequest>) -> Result<Response<pb::ListResealCandidatesResponse>, Status> {
+        let started = Instant::now();
+        let result: Result<Response<pb::ListResealCandidatesResponse>, Status> = async {
+            let svc = self.svc()?;
+            let actor = actor(&request)?;
+            let req = request.get_ref();
+            let cursor = match req.cursor.as_str() {
+                "" => None,
+                text => Some(uuid_from_wire(text, "cursor")?),
+            };
+            let page = svc.list_reseal_candidates(&actor, cursor, req.limit).await.map_err(invalid)?;
+            Ok(Response::new(reseal_page_to_pb(page)))
+        }
+        .await;
+        record_grpc("Model", "ListResealCandidates", started, &result);
+        result
+    }
+
+    async fn reseal_model_credential(&self, request: Request<pb::ResealModelCredentialRequest>) -> Result<Response<pb::ResealModelCredentialResponse>, Status> {
+        let started = Instant::now();
+        let result: Result<Response<pb::ResealModelCredentialResponse>, Status> = async {
+            let svc = self.svc()?;
+            let actor = actor(&request)?;
+            let req = request.into_inner();
+            let input = ResealInput {
+                scope: prn_from_wire(&req.scope_prn, "scope_prn")?,
+                credential_id: uuid_from_wire(&req.credential_id, "credential_id")?,
+                expected_generation: req.expected_generation,
+                expected_key_id: key_id_from_wire(&req.expected_key_id, "expected_key_id")?,
+                sealed: req.sealed_blob.into(),
+            };
+            let generation = svc.reseal_credential(&actor, input).await.map_err(invalid)?;
+            Ok(Response::new(pb::ResealModelCredentialResponse { generation }))
+        }
+        .await;
+        record_grpc("Model", "ResealModelCredential", started, &result);
+        result
+    }
 }
 
 #[cfg(test)]
@@ -611,11 +682,12 @@ mod tests {
     use chrono::{DateTime, Utc};
     use paigasus_iam_core::model_registry::validate::{MAX_CONTEXT_WINDOW_TOKENS, MAX_OUTPUT_TOKENS};
     use paigasus_iam_core::model_registry::{RouteCredential, RouteGrant, RouteModel, parse_price, validate_model_name, validate_vendor_model};
-    use paigasus_model_seal::{CredentialAad, RecipientPublicKey, ScopeRef, seal};
+    use paigasus_model_seal::{CredentialAad, KeyId, RecipientPublicKey, ScopeRef, seal};
     use prost::Message as _;
 
     use super::*;
     use crate::application::models::credentials::MAX_SECRET_BYTES;
+    use crate::application::models::reseal::MAX_RESEAL_PAGE;
     use crate::application::tool_policies::mcp_servers::MAX_URL_BYTES;
     use crate::config::{MAX_MODEL_CREDENTIALS_CEILING, MAX_MODEL_GRANTS_CEILING, MAX_MODELS_CEILING};
 
@@ -828,6 +900,50 @@ mod tests {
         assert!(size <= 16 * 1024, "{size} bytes");
         // A fixture that is too small proves nothing.
         assert!(size > 10_000, "the longest credential is only {size} bytes");
+    }
+
+    /// The largest page of `ListResealCandidates` must decode in the operator command with the
+    /// tonic default limit of 4 MiB.
+    #[test]
+    fn a_full_reseal_page_fits_the_tonic_default_decode_limit() {
+        let org = Uuid::from_u128(u128::MAX);
+        let owner = OwnerScope::Project(Uuid::from_u128(u128::MAX - 1));
+        let at = DateTime::<Utc>::MAX_UTC;
+        let candidates: Vec<CredentialRow> = (0..MAX_RESEAL_PAGE)
+            .map(|i| {
+                let id = Uuid::from_u128(u128::MAX - 1_000_000 - u128::from(i));
+                let (credential, blob) = worst_case_credential(org, owner, id);
+                assert_eq!(blob.len(), 8249);
+                CredentialRow {
+                    id,
+                    org,
+                    owner,
+                    name: "n".to_owned(),
+                    provider: credential.provider,
+                    base_url: credential.base_url,
+                    state: RecordState::Active,
+                    source_kind: SourceKind::Sealed,
+                    sealed: Some(blob),
+                    secret_hint: None,
+                    generation: i64::MAX,
+                    created_at: at,
+                    updated_at: at,
+                    created_by: String::new(),
+                    updated_by: String::new(),
+                }
+            })
+            .collect();
+        let page = reseal_page_to_pb(ResealPage {
+            recipient_key_id: KeyId::from_bytes([0xff; 8]),
+            next_cursor: candidates.last().map(|c| c.id),
+            candidates,
+        });
+        assert_eq!(page.candidates.len(), 100);
+        let size = page.encoded_len();
+        println!("worst-case ListResealCandidatesResponse: {size} bytes");
+        assert!(size < 4_194_304, "{size} bytes");
+        // A fixture that is too small proves nothing.
+        assert!(size > 100 * (8249 + MAX_URL_BYTES), "the worst case is only {size} bytes");
     }
 
     /// A fixed answer of a project scope. The gateway tests decode the checked-in bytes of it.

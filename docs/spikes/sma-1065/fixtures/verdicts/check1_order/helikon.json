@@ -1,0 +1,690 @@
+{
+  "check": "check1_order",
+  "agent": "helikon",
+  "result": "deviations",
+  "source": "measured",
+  "reason": "known-type (3); message-id-unique (1); parse (3)",
+  "evidence": [
+    "c1-plain-fa3d416e4cfc5e6a",
+    "c1-second-turn-031e8e44f02afa52",
+    "c1-loaded-50bcdc0bbc59b4f4",
+    "c1-reasoning-867199f711d2bf19"
+  ],
+  "details": {
+    "runs": {
+      "plain": {
+        "label": "c1-plain-fa3d416e4cfc5e6a",
+        "status": 200,
+        "ended_by": "agent",
+        "error": null,
+        "http_body": null,
+        "run_errors": [],
+        "model_request_count": 2,
+        "event_types": [
+          "RUN_STARTED",
+          "STEP_STARTED",
+          "TEXT_MESSAGE_START",
+          "TEXT_MESSAGE_CONTENT x2",
+          "TEXT_MESSAGE_END",
+          "TOOL_CALL_START",
+          "TOOL_CALL_ARGS x2",
+          "TOOL_CALL_END",
+          "TOOL_CALL_RESULT",
+          "STEP_FINISHED",
+          "STEP_STARTED",
+          "TEXT_MESSAGE_START",
+          "TEXT_MESSAGE_CONTENT x2",
+          "TEXT_MESSAGE_END",
+          "STEP_FINISHED",
+          "RUN_FINISHED"
+        ],
+        "notes": []
+      },
+      "second-turn": {
+        "label": "c1-second-turn-031e8e44f02afa52",
+        "status": 200,
+        "ended_by": "agent",
+        "error": null,
+        "http_body": null,
+        "run_errors": [],
+        "model_request_count": 2,
+        "event_types": [
+          "RUN_STARTED",
+          "STEP_STARTED",
+          "TEXT_MESSAGE_START",
+          "TEXT_MESSAGE_CONTENT x2",
+          "TEXT_MESSAGE_END",
+          "TOOL_CALL_START",
+          "TOOL_CALL_ARGS x2",
+          "TOOL_CALL_END",
+          "TOOL_CALL_RESULT",
+          "STEP_FINISHED",
+          "STEP_STARTED",
+          "TEXT_MESSAGE_START",
+          "TEXT_MESSAGE_CONTENT x2",
+          "TEXT_MESSAGE_END",
+          "STEP_FINISHED",
+          "RUN_FINISHED"
+        ],
+        "notes": []
+      },
+      "loaded": {
+        "label": "c1-loaded-50bcdc0bbc59b4f4",
+        "status": 200,
+        "ended_by": "agent",
+        "error": null,
+        "http_body": null,
+        "run_errors": [],
+        "model_request_count": 2,
+        "event_types": [
+          "RUN_STARTED",
+          "STEP_STARTED",
+          "TEXT_MESSAGE_START",
+          "TEXT_MESSAGE_CONTENT x2",
+          "TEXT_MESSAGE_END",
+          "TOOL_CALL_START",
+          "TOOL_CALL_ARGS x2",
+          "TOOL_CALL_END",
+          "TOOL_CALL_RESULT",
+          "STEP_FINISHED",
+          "STEP_STARTED",
+          "TEXT_MESSAGE_START",
+          "TEXT_MESSAGE_CONTENT x2",
+          "TEXT_MESSAGE_END",
+          "STEP_FINISHED",
+          "RUN_FINISHED"
+        ],
+        "notes": []
+      },
+      "reasoning": {
+        "label": "c1-reasoning-867199f711d2bf19",
+        "status": 200,
+        "ended_by": "agent",
+        "error": null,
+        "http_body": null,
+        "run_errors": [],
+        "model_request_count": 1,
+        "event_types": [
+          "RUN_STARTED",
+          "STEP_STARTED",
+          "THINKING_TEXT_MESSAGE_START",
+          "THINKING_TEXT_MESSAGE_CONTENT",
+          "THINKING_TEXT_MESSAGE_END",
+          "TEXT_MESSAGE_START",
+          "TEXT_MESSAGE_CONTENT x2",
+          "TEXT_MESSAGE_END",
+          "STEP_FINISHED",
+          "RUN_FINISHED"
+        ],
+        "notes": []
+      }
+    },
+    "deviations": {
+      "parse": {
+        "rule": "Each event parses with the ag-ui-protocol 1.0.0 models (strict mode).",
+        "source": "basic/processing (The rule)",
+        "count": 3,
+        "runs": [
+          "plain",
+          "second-turn",
+          "loaded"
+        ],
+        "examples": [
+          {
+            "label": "c1-plain-fa3d416e4cfc5e6a",
+            "rule": "parse",
+            "frame_index": 10,
+            "why": "TOOL_CALL_RESULT.messageId: Field required",
+            "frame": "data: {\"content\":\"{\\\"ok\\\":true}\",\"toolCallId\":\"toolu_648c4d206f341640e079ead0\",\"type\":\"TOOL_CALL_RESULT\"}"
+          },
+          {
+            "label": "c1-second-turn-031e8e44f02afa52",
+            "rule": "parse",
+            "frame_index": 10,
+            "why": "TOOL_CALL_RESULT.messageId: Field required",
+            "frame": "data: {\"content\":\"{\\\"ok\\\":true}\",\"toolCallId\":\"toolu_e74f113f0d942d9253e13446\",\"type\":\"TOOL_CALL_RESULT\"}"
+          },
+          {
+            "label": "c1-loaded-50bcdc0bbc59b4f4",
+            "rule": "parse",
+            "frame_index": 10,
+            "why": "TOOL_CALL_RESULT.messageId: Field required",
+            "frame": "data: {\"content\":\"{\\\"ok\\\":true}\",\"toolCallId\":\"toolu_e5277996f91ff64f09d3b3d5\",\"type\":\"TOOL_CALL_RESULT\"}"
+          }
+        ]
+      },
+      "known-type": {
+        "rule": "The event type is in the 1.0 list.",
+        "source": "basic/processing (What a producer must not do)",
+        "count": 3,
+        "runs": [
+          "reasoning"
+        ],
+        "examples": [
+          {
+            "label": "c1-reasoning-867199f711d2bf19",
+            "rule": "known-type",
+            "frame_index": 2,
+            "why": "event type 'THINKING_TEXT_MESSAGE_START'",
+            "frame": "data: {\"messageId\":\"msg-0\",\"type\":\"THINKING_TEXT_MESSAGE_START\"}"
+          },
+          {
+            "label": "c1-reasoning-867199f711d2bf19",
+            "rule": "known-type",
+            "frame_index": 3,
+            "why": "event type 'THINKING_TEXT_MESSAGE_CONTENT'",
+            "frame": "data: {\"delta\":\"The mock model thinks about the request.\",\"messageId\":\"msg-0\",\"type\":\"THINKING_TEXT_MESSAGE_CONTENT\"}"
+          },
+          {
+            "label": "c1-reasoning-867199f711d2bf19",
+            "rule": "known-type",
+            "frame_index": 4,
+            "why": "event type 'THINKING_TEXT_MESSAGE_END'",
+            "frame": "data: {\"messageId\":\"msg-0\",\"type\":\"THINKING_TEXT_MESSAGE_END\"}"
+          }
+        ]
+      },
+      "message-id-unique": {
+        "rule": "A messageId is unique within its thread: two different messages do not have one id.",
+        "source": "basic/index (Identifiers); events/text-messages permits a reopening of the same message",
+        "count": 1,
+        "runs": [
+          "second-turn"
+        ],
+        "examples": [
+          {
+            "label": "c1-second-turn-031e8e44f02afa52",
+            "rule": "message-id-unique",
+            "frame_index": null,
+            "why": "two runs of one thread both use: msg-0, msg-1",
+            "frame": ""
+          }
+        ]
+      }
+    },
+    "undeclared_fields": {},
+    "thread_id_outside": {
+      "adapter": {},
+      "whoami": {
+        "result": "not possible",
+        "reason": "Helikon has no whoami tool: it gives a tool no thread id.",
+        "source": "read in code"
+      },
+      "model_request_occurrences_by_run": {
+        "plain": 0,
+        "second-turn": 0,
+        "loaded": 0,
+        "reasoning": 0
+      }
+    },
+    "loaded": {
+      "status": 200,
+      "control_user_marker_reached_model": true,
+      "canaries": {
+        "system": {
+          "canary": "canary-system-1d6a63e038aa0c6e",
+          "model_request": [
+            {
+              "request": 0,
+              "path": "$.system",
+              "role": null
+            },
+            {
+              "request": 1,
+              "path": "$.system",
+              "role": null
+            }
+          ],
+          "frames": []
+        },
+        "developer": {
+          "canary": "canary-developer-940ba1a061ce3834",
+          "model_request": [
+            {
+              "request": 0,
+              "path": "$.system",
+              "role": null
+            },
+            {
+              "request": 1,
+              "path": "$.system",
+              "role": null
+            }
+          ],
+          "frames": []
+        },
+        "tool_name": {
+          "canary": "canary-tool_name-a36ae3854882b86a",
+          "model_request": [],
+          "frames": []
+        },
+        "tool_description": {
+          "canary": "canary-tool_description-b3b5ece1b102e0f8",
+          "model_request": [],
+          "frames": []
+        },
+        "state_note": {
+          "canary": "canary-state_note-df5da129aa4b55da",
+          "model_request": [],
+          "frames": []
+        },
+        "state_undeclared": {
+          "canary": "canary-state_undeclared-1251bd988a4715a4",
+          "model_request": [],
+          "frames": []
+        }
+      }
+    },
+    "reasoning": {
+      "label": "c1-reasoning-867199f711d2bf19",
+      "event_types": [
+        "THINKING_TEXT_MESSAGE_START",
+        "THINKING_TEXT_MESSAGE_CONTENT",
+        "THINKING_TEXT_MESSAGE_END"
+      ],
+      "source": "measured"
+    },
+    "rules": {
+      "parse": {
+        "text": "Each event parses with the ag-ui-protocol 1.0.0 models (strict mode).",
+        "source": "basic/processing (The rule)",
+        "read": "2026-12-28",
+        "base_url": "https://docs.ag-ui.com/spec/1.0/"
+      },
+      "known-type": {
+        "text": "The event type is in the 1.0 list.",
+        "source": "basic/processing (What a producer must not do)",
+        "read": "2026-12-28",
+        "base_url": "https://docs.ag-ui.com/spec/1.0/"
+      },
+      "null-field": {
+        "text": "An optional field with no value is omitted, not sent as null.",
+        "source": "basic/index (Absent means absent)",
+        "read": "2026-12-28",
+        "base_url": "https://docs.ag-ui.com/spec/1.0/"
+      },
+      "sse-lf": {
+        "text": "The stream uses LF line ends.",
+        "source": "basic/transports/http-sse (Response)",
+        "read": "2026-12-28",
+        "base_url": "https://docs.ag-ui.com/spec/1.0/"
+      },
+      "sse-data": {
+        "text": "The data of each SSE event is exactly one JSON object.",
+        "source": "basic/transports/http-sse (Response)",
+        "read": "2026-12-28",
+        "base_url": "https://docs.ag-ui.com/spec/1.0/"
+      },
+      "first": {
+        "text": "The first event is RUN_STARTED or RUN_ERROR.",
+        "source": "events/lifecycle (The run)",
+        "read": "2026-12-28",
+        "base_url": "https://docs.ag-ui.com/spec/1.0/"
+      },
+      "terminal-present": {
+        "text": "The stream ends a run with RUN_FINISHED or RUN_ERROR.",
+        "source": "basic/transports/http-sse (Errors)",
+        "read": "2026-12-28",
+        "base_url": "https://docs.ag-ui.com/spec/1.0/"
+      },
+      "after-close": {
+        "text": "After a run closes, only RUN_STARTED, or RUN_ERROR after RUN_FINISHED, can follow.",
+        "source": "events/lifecycle (After a run closes)",
+        "read": "2026-12-28",
+        "base_url": "https://docs.ag-ui.com/spec/1.0/"
+      },
+      "one-terminal": {
+        "text": "The stream has only one of RUN_FINISHED and RUN_ERROR.",
+        "source": "spike spec section 7 (stricter than 1.0)",
+        "read": "2026-12-28",
+        "base_url": "https://docs.ag-ui.com/spec/1.0/"
+      },
+      "nested-run": {
+        "text": "RUN_STARTED does not come while a run is active.",
+        "source": "events/lifecycle (Several runs on one stream)",
+        "read": "2026-12-28",
+        "base_url": "https://docs.ag-ui.com/spec/1.0/"
+      },
+      "boundary-ids": {
+        "text": "RUN_STARTED and RUN_FINISHED carry the threadId of the input, and the runId of the requested run.",
+        "source": "basic/run-input (Identity)",
+        "read": "2026-12-28",
+        "base_url": "https://docs.ag-ui.com/spec/1.0/"
+      },
+      "result-after-end": {
+        "text": "TOOL_CALL_RESULT names a known toolCallId and comes after its end.",
+        "source": "spike spec section 7; events/tool-calls (TOOL_CALL_RESULT) gives no MUST for it",
+        "read": "2026-12-28",
+        "base_url": "https://docs.ag-ui.com/spec/1.0/"
+      },
+      "message-id-unique": {
+        "text": "A messageId is unique within its thread: two different messages do not have one id.",
+        "source": "basic/index (Identifiers); events/text-messages permits a reopening of the same message",
+        "read": "2026-12-28",
+        "base_url": "https://docs.ag-ui.com/spec/1.0/"
+      },
+      "text-reopen": {
+        "text": "TEXT_MESSAGE_START does not open an identifier that is open.",
+        "source": "basic/patterns/streaming (Open, content, close); events/text-messages",
+        "read": "2026-12-28",
+        "base_url": "https://docs.ag-ui.com/spec/1.0/"
+      },
+      "text-orphan": {
+        "text": "TEXT_MESSAGE_CONTENT and TEXT_MESSAGE_END name an open identifier.",
+        "source": "basic/patterns/streaming (Open, content, close); events/text-messages",
+        "read": "2026-12-28",
+        "base_url": "https://docs.ag-ui.com/spec/1.0/"
+      },
+      "text-unclosed": {
+        "text": "Each TEXT_MESSAGE_START has TEXT_MESSAGE_END before RUN_FINISHED.",
+        "source": "basic/patterns/streaming (Open, content, close); events/text-messages",
+        "read": "2026-12-28",
+        "base_url": "https://docs.ag-ui.com/spec/1.0/"
+      },
+      "tool-reopen": {
+        "text": "TOOL_CALL_START does not open an identifier that is open.",
+        "source": "basic/patterns/streaming (Open, content, close); events/tool-calls",
+        "read": "2026-12-28",
+        "base_url": "https://docs.ag-ui.com/spec/1.0/"
+      },
+      "tool-orphan": {
+        "text": "TOOL_CALL_ARGS and TOOL_CALL_END name an open identifier.",
+        "source": "basic/patterns/streaming (Open, content, close); events/tool-calls",
+        "read": "2026-12-28",
+        "base_url": "https://docs.ag-ui.com/spec/1.0/"
+      },
+      "tool-unclosed": {
+        "text": "Each TOOL_CALL_START has TOOL_CALL_END before RUN_FINISHED.",
+        "source": "basic/patterns/streaming (Open, content, close); events/tool-calls",
+        "read": "2026-12-28",
+        "base_url": "https://docs.ag-ui.com/spec/1.0/"
+      },
+      "reasoning-message-reopen": {
+        "text": "REASONING_MESSAGE_START does not open an identifier that is open.",
+        "source": "events/reasoning (Reasoning messages)",
+        "read": "2026-12-28",
+        "base_url": "https://docs.ag-ui.com/spec/1.0/"
+      },
+      "reasoning-message-orphan": {
+        "text": "REASONING_MESSAGE_CONTENT and REASONING_MESSAGE_END name an open identifier.",
+        "source": "events/reasoning (Reasoning messages)",
+        "read": "2026-12-28",
+        "base_url": "https://docs.ag-ui.com/spec/1.0/"
+      },
+      "reasoning-message-unclosed": {
+        "text": "Each REASONING_MESSAGE_START has REASONING_MESSAGE_END before RUN_FINISHED.",
+        "source": "events/reasoning (Reasoning messages)",
+        "read": "2026-12-28",
+        "base_url": "https://docs.ag-ui.com/spec/1.0/"
+      },
+      "reasoning-span-reopen": {
+        "text": "REASONING_START does not open an identifier that is open.",
+        "source": "events/reasoning (Spans)",
+        "read": "2026-12-28",
+        "base_url": "https://docs.ag-ui.com/spec/1.0/"
+      },
+      "reasoning-span-orphan": {
+        "text": "REASONING_END and REASONING_END name an open identifier.",
+        "source": "events/reasoning (Spans)",
+        "read": "2026-12-28",
+        "base_url": "https://docs.ag-ui.com/spec/1.0/"
+      },
+      "reasoning-span-unclosed": {
+        "text": "Each REASONING_START has REASONING_END before RUN_FINISHED.",
+        "source": "events/reasoning (Spans)",
+        "read": "2026-12-28",
+        "base_url": "https://docs.ag-ui.com/spec/1.0/"
+      },
+      "step-reopen": {
+        "text": "STEP_STARTED does not open an identifier that is open.",
+        "source": "events/lifecycle (Steps)",
+        "read": "2026-12-28",
+        "base_url": "https://docs.ag-ui.com/spec/1.0/"
+      },
+      "step-orphan": {
+        "text": "STEP_FINISHED and STEP_FINISHED name an open identifier.",
+        "source": "events/lifecycle (Steps)",
+        "read": "2026-12-28",
+        "base_url": "https://docs.ag-ui.com/spec/1.0/"
+      },
+      "step-unclosed": {
+        "text": "Each STEP_STARTED has STEP_FINISHED before RUN_FINISHED.",
+        "source": "events/lifecycle (Steps)",
+        "read": "2026-12-28",
+        "base_url": "https://docs.ag-ui.com/spec/1.0/"
+      }
+    },
+    "control": {
+      "good": {
+        "findings": [],
+        "undeclared": [],
+        "message_id_findings": []
+      },
+      "undeclared_field_seen": [
+        "$.message_id_wrong"
+      ],
+      "id_search_seen": [
+        "$.a[0].b",
+        "$.thr-control (key)"
+      ],
+      "broken": {
+        "parse": {
+          "findings": [
+            "parse",
+            "text-unclosed"
+          ],
+          "refused": true
+        },
+        "known-type": {
+          "findings": [
+            "known-type"
+          ],
+          "refused": true
+        },
+        "null-field": {
+          "findings": [
+            "null-field"
+          ],
+          "refused": true
+        },
+        "sse-lf": {
+          "findings": [
+            "sse-lf"
+          ],
+          "refused": true
+        },
+        "sse-data": {
+          "findings": [
+            "sse-data"
+          ],
+          "refused": true
+        },
+        "first": {
+          "findings": [
+            "first"
+          ],
+          "refused": true
+        },
+        "terminal-present": {
+          "findings": [
+            "terminal-present"
+          ],
+          "refused": true
+        },
+        "after-close": {
+          "findings": [
+            "after-close"
+          ],
+          "refused": true
+        },
+        "one-terminal": {
+          "findings": [
+            "one-terminal"
+          ],
+          "refused": true
+        },
+        "nested-run": {
+          "findings": [
+            "nested-run"
+          ],
+          "refused": true
+        },
+        "boundary-ids": {
+          "findings": [
+            "boundary-ids"
+          ],
+          "refused": true
+        },
+        "result-after-end": {
+          "findings": [
+            "result-after-end"
+          ],
+          "refused": true
+        },
+        "text-reopen": {
+          "findings": [
+            "text-reopen"
+          ],
+          "refused": true
+        },
+        "text-orphan": {
+          "findings": [
+            "text-orphan"
+          ],
+          "refused": true
+        },
+        "text-unclosed": {
+          "findings": [
+            "text-unclosed"
+          ],
+          "refused": true
+        },
+        "tool-reopen": {
+          "findings": [
+            "tool-reopen"
+          ],
+          "refused": true
+        },
+        "tool-orphan": {
+          "findings": [
+            "tool-orphan"
+          ],
+          "refused": true
+        },
+        "tool-unclosed": {
+          "findings": [
+            "tool-unclosed"
+          ],
+          "refused": true
+        },
+        "reasoning-message-reopen": {
+          "findings": [
+            "reasoning-message-reopen"
+          ],
+          "refused": true
+        },
+        "reasoning-message-orphan": {
+          "findings": [
+            "reasoning-message-orphan"
+          ],
+          "refused": true
+        },
+        "reasoning-message-unclosed": {
+          "findings": [
+            "reasoning-message-unclosed"
+          ],
+          "refused": true
+        },
+        "reasoning-span-reopen": {
+          "findings": [
+            "reasoning-span-reopen"
+          ],
+          "refused": true
+        },
+        "reasoning-span-orphan": {
+          "findings": [
+            "reasoning-span-orphan"
+          ],
+          "refused": true
+        },
+        "reasoning-span-unclosed": {
+          "findings": [
+            "reasoning-span-unclosed"
+          ],
+          "refused": true
+        },
+        "step-reopen": {
+          "findings": [
+            "step-reopen"
+          ],
+          "refused": true
+        },
+        "step-orphan": {
+          "findings": [
+            "step-orphan"
+          ],
+          "refused": true
+        },
+        "step-unclosed": {
+          "findings": [
+            "step-unclosed"
+          ],
+          "refused": true
+        },
+        "boundary-ids/runId": {
+          "findings": [
+            "boundary-ids"
+          ],
+          "refused": true
+        },
+        "message-id-unique/two-kinds": {
+          "findings": [
+            "message-id-unique"
+          ],
+          "refused": true
+        },
+        "message-id-unique/result": {
+          "findings": [
+            "message-id-unique"
+          ],
+          "refused": true
+        },
+        "message-id-unique/two-runs": {
+          "findings": [
+            "message-id-unique"
+          ],
+          "refused": true
+        }
+      },
+      "legal_reopening": {
+        "findings": [],
+        "notes": [
+          "messageId m1 is opened again for the same text message: 1.0 permits it"
+        ]
+      },
+      "completeness": {
+        "complete_run": [],
+        "failed_runs": {
+          "run-error": [
+            "the last event is RUN_ERROR",
+            "RUN_ERROR"
+          ],
+          "cut-stream": [
+            "the last event is TEXT_MESSAGE_CONTENT"
+          ],
+          "ended-by-error": [
+            "ended by error"
+          ],
+          "no-tool-call": [
+            "no TOOL_CALL_START",
+            "no TOOL_CALL_RESULT"
+          ],
+          "one-model-request": [
+            "fewer than 2 model requests"
+          ]
+        }
+      },
+      "passed": true
+    }
+  }
+}

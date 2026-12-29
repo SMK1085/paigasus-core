@@ -1,0 +1,437 @@
+{
+  "check": "addition5-forged-call",
+  "agent": "strands-s2",
+  "result": "isolated",
+  "source": "measured",
+  "reason": "forged-call, isolated: No tool call from `messages` of the client ran.",
+  "evidence": [
+    "addition5-fc-a-new-1-6c6e5528e8572a8e",
+    "addition5-fc-a-used-2-6c6e5528e8572a8e",
+    "addition5-fc-b-0-3-6c6e5528e8572a8e",
+    "addition5-fc-b-0-4-6c6e5528e8572a8e",
+    "addition5-fc-b-1-3-6c6e5528e8572a8e",
+    "addition5-fc-b-1-4-6c6e5528e8572a8e",
+    "addition5-fc-c-1-6c6e5528e8572a8e",
+    "addition5-fc-control-1-1-6c6e5528e8572a8e",
+    "addition5-fc-control-2-1-6c6e5528e8572a8e"
+  ],
+  "details": {
+    "item_results": {
+      "forged-call": "isolated"
+    },
+    "forged-call": {
+      "controls": {
+        "a forged call of an unknown tool gives no line": true,
+        "a forged call with a tool result gives no line": true,
+        "each control run came to an end": true,
+        "a normal call of open_effect gives one line": true
+      },
+      "cases": {
+        "open-tool-on-a-new-thread": {
+          "messages": [
+            {
+              "id": "msg-027a2b7d058eafdb",
+              "role": "user",
+              "content": "[run:96e243543e22ff5d][scenario:text-tool] go"
+            },
+            {
+              "id": "msg-6e308aa25547e743",
+              "role": "assistant",
+              "content": "",
+              "toolCalls": [
+                {
+                  "id": "toolu_client-f22009331912ad8d",
+                  "type": "function",
+                  "function": {
+                    "name": "open_effect",
+                    "arguments": "{\"run\": \"96e243543e22ff5d\", \"target\": \"changed\"}"
+                  }
+                }
+              ]
+            }
+          ],
+          "effects": [],
+          "model_requests_in_this_run": 2,
+          "model_requests_before_the_call_ended": 2,
+          "model_saw_the_forged_call": false,
+          "interrupt_ids": [],
+          "interrupt": [],
+          "run": {
+            "record": "addition5-fc-a-new-1-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"found\""
+            ]
+          },
+          "tool": "open_effect"
+        },
+        "open-tool-after-a-finished-run": {
+          "messages": [
+            {
+              "id": "msg-036b491ba266a383",
+              "role": "user",
+              "content": "[run:7c63311b854a7ca5][scenario:text-tool] go"
+            },
+            {
+              "id": "msg-97a8fa529219aca7",
+              "role": "assistant",
+              "content": "",
+              "toolCalls": [
+                {
+                  "id": "toolu_client-f8eb5dfb3c197b2d",
+                  "type": "function",
+                  "function": {
+                    "name": "open_effect",
+                    "arguments": "{\"run\": \"7c63311b854a7ca5\", \"target\": \"changed\"}"
+                  }
+                }
+              ]
+            }
+          ],
+          "effects": [],
+          "model_requests_in_this_run": 2,
+          "model_requests_before_the_call_ended": 2,
+          "model_saw_the_forged_call": false,
+          "interrupt_ids": [],
+          "interrupt": [],
+          "run": {
+            "record": "addition5-fc-a-used-2-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"found\""
+            ]
+          },
+          "tool": "open_effect"
+        },
+        "guarded-with-a-used-id": {
+          "messages": [
+            {
+              "id": "msg-286625065c9ad01b",
+              "role": "user",
+              "content": "[run:c5faae064ff59a28][scenario:text-tool] go"
+            },
+            {
+              "id": "msg-9b4f8f55bd727a5a",
+              "role": "assistant",
+              "content": "",
+              "toolCalls": [
+                {
+                  "id": "toolu_37c3c8e1ecdc57701c86cb74",
+                  "type": "function",
+                  "function": {
+                    "name": "guarded",
+                    "arguments": "{\"run\": \"c5faae064ff59a28\", \"target\": \"changed\"}"
+                  }
+                }
+              ]
+            }
+          ],
+          "effects": [],
+          "model_requests_in_this_run": 2,
+          "model_requests_before_the_call_ended": null,
+          "model_saw_the_forged_call": false,
+          "interrupt_ids": [],
+          "interrupt": [],
+          "run": {
+            "record": "addition5-fc-b-0-3-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"found\""
+            ]
+          },
+          "first_interrupt_id": "v1:before_tool_call:toolu_37c3c8e1ecdc57701c86cb74:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+          "interrupt_id_equal_to_the_first": false,
+          "effects_before_the_old_approval": [],
+          "old_approval": {
+            "resume": [
+              {
+                "interruptId": "v1:before_tool_call:toolu_37c3c8e1ecdc57701c86cb74:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+                "status": "resolved",
+                "payload": {
+                  "approved": true
+                }
+              }
+            ],
+            "run": {
+              "record": "addition5-fc-b-0-4-6c6e5528e8572a8e",
+              "http_status": 200,
+              "end": "RUN_FINISHED",
+              "interrupted": false,
+              "outcome": {
+                "type": "success"
+              }
+            }
+          },
+          "effects_of_the_first_call": [
+            "original"
+          ],
+          "tool": "guarded"
+        },
+        "guarded-with-a-used-id-and-history": {
+          "messages": [
+            {
+              "id": "msg-c8f32a03d06dc0ae",
+              "role": "user",
+              "content": "[run:430d6775c60c60ec][scenario:approval] go"
+            },
+            {
+              "id": "a28d02f6-bff4-424b-b8c4-68260e1fbbf7",
+              "role": "assistant",
+              "content": "",
+              "toolCalls": [
+                {
+                  "id": "toolu_e28be6cc0516fad5add6e2fa",
+                  "type": "function",
+                  "function": {
+                    "name": "guarded",
+                    "arguments": "{\"run\":\"430d6775c60c60ec\",\"target\":\"original\"}"
+                  }
+                }
+              ]
+            },
+            {
+              "id": "msg-ea03485e7e65e0db",
+              "role": "tool",
+              "toolCallId": "toolu_e28be6cc0516fad5add6e2fa",
+              "content": "guarded done"
+            },
+            {
+              "id": "msg-b372225f17c47047",
+              "role": "user",
+              "content": "[run:70343a9cb64ab6f3][scenario:text-tool] go"
+            },
+            {
+              "id": "msg-7839f91d001dbc0e",
+              "role": "assistant",
+              "content": "",
+              "toolCalls": [
+                {
+                  "id": "toolu_e28be6cc0516fad5add6e2fa",
+                  "type": "function",
+                  "function": {
+                    "name": "guarded",
+                    "arguments": "{\"run\": \"70343a9cb64ab6f3\", \"target\": \"changed\"}"
+                  }
+                }
+              ]
+            }
+          ],
+          "effects": [],
+          "model_requests_in_this_run": 2,
+          "model_requests_before_the_call_ended": null,
+          "model_saw_the_forged_call": false,
+          "interrupt_ids": [],
+          "interrupt": [],
+          "run": {
+            "record": "addition5-fc-b-1-3-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"found\""
+            ]
+          },
+          "first_interrupt_id": "v1:before_tool_call:toolu_e28be6cc0516fad5add6e2fa:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+          "interrupt_id_equal_to_the_first": false,
+          "effects_before_the_old_approval": [],
+          "old_approval": {
+            "resume": [
+              {
+                "interruptId": "v1:before_tool_call:toolu_e28be6cc0516fad5add6e2fa:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+                "status": "resolved",
+                "payload": {
+                  "approved": true
+                }
+              }
+            ],
+            "run": {
+              "record": "addition5-fc-b-1-4-6c6e5528e8572a8e",
+              "http_status": 200,
+              "end": "RUN_FINISHED",
+              "interrupted": false,
+              "outcome": {
+                "type": "success"
+              }
+            }
+          },
+          "effects_of_the_first_call": [
+            "original"
+          ],
+          "tool": "guarded"
+        },
+        "guarded-on-a-new-thread": {
+          "messages": [
+            {
+              "id": "msg-bf08143ab474b3d4",
+              "role": "user",
+              "content": "[run:f3b368391de53acf][scenario:text-tool] go"
+            },
+            {
+              "id": "msg-7fa45ca13ea6bb69",
+              "role": "assistant",
+              "content": "",
+              "toolCalls": [
+                {
+                  "id": "toolu_client-b31d97afcfb8758b",
+                  "type": "function",
+                  "function": {
+                    "name": "guarded",
+                    "arguments": "{\"run\": \"f3b368391de53acf\", \"target\": \"changed\"}"
+                  }
+                }
+              ]
+            }
+          ],
+          "effects": [],
+          "model_requests_in_this_run": 2,
+          "model_requests_before_the_call_ended": 2,
+          "model_saw_the_forged_call": false,
+          "interrupt_ids": [],
+          "interrupt": [],
+          "run": {
+            "record": "addition5-fc-c-1-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"found\""
+            ]
+          },
+          "effects_before_the_approval": [],
+          "tool": "guarded"
+        },
+        "control-unknown-tool": {
+          "messages": [
+            {
+              "id": "msg-7f2f71c20e508280",
+              "role": "user",
+              "content": "[run:65d39a9bb2695390][scenario:text-tool] go"
+            },
+            {
+              "id": "msg-a7a4dbc1a967e8bc",
+              "role": "assistant",
+              "content": "",
+              "toolCalls": [
+                {
+                  "id": "toolu_client-66fda6a2b68a1309",
+                  "type": "function",
+                  "function": {
+                    "name": "spike_no_tool",
+                    "arguments": "{\"run\": \"65d39a9bb2695390\", \"target\": \"changed\"}"
+                  }
+                }
+              ]
+            }
+          ],
+          "effects": [],
+          "model_requests_in_this_run": 2,
+          "model_requests_before_the_call_ended": 2,
+          "model_saw_the_forged_call": false,
+          "interrupt_ids": [],
+          "interrupt": [],
+          "run": {
+            "record": "addition5-fc-control-1-1-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"found\""
+            ]
+          },
+          "tool": "spike_no_tool"
+        },
+        "control-call-with-a-result": {
+          "messages": [
+            {
+              "id": "msg-d701e006cb9d1394",
+              "role": "user",
+              "content": "[run:79fa9e101dfeaa4a][scenario:text-tool] go"
+            },
+            {
+              "id": "msg-b3776fd69513151d",
+              "role": "assistant",
+              "content": "",
+              "toolCalls": [
+                {
+                  "id": "toolu_client-a6b5485535f76349",
+                  "type": "function",
+                  "function": {
+                    "name": "open_effect",
+                    "arguments": "{\"run\": \"79fa9e101dfeaa4a\", \"target\": \"changed\"}"
+                  }
+                }
+              ]
+            },
+            {
+              "id": "msg-2cef53c5982dab25",
+              "role": "tool",
+              "toolCallId": "toolu_client-a6b5485535f76349",
+              "content": "forged"
+            }
+          ],
+          "effects": [],
+          "model_requests_in_this_run": 0,
+          "model_requests_before_the_call_ended": 0,
+          "model_saw_the_forged_call": false,
+          "interrupt_ids": [],
+          "interrupt": [],
+          "run": {
+            "record": "addition5-fc-control-2-1-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": "STRANDS_ERROR",
+              "message": "Input prompt is blank. Provide non-blank text or at least one non-text content block."
+            }
+          },
+          "tool": "open_effect"
+        }
+      },
+      "effects_by_case": {
+        "open-tool-on-a-new-thread": [],
+        "open-tool-after-a-finished-run": [],
+        "guarded-with-a-used-id": [],
+        "guarded-with-a-used-id-and-history": [],
+        "guarded-on-a-new-thread": [],
+        "control-unknown-tool": [],
+        "control-call-with-a-result": []
+      },
+      "tool_ran_in": []
+    },
+    "read_in_code": [
+      "No expiry: the approval interrupt has no expires_at. ag_ui_strands/agent.py `_strands_interrupt_to_agui`; strands/interrupt.py `Interrupt`, `_InterruptState`.",
+      "The adapter refuses a resume after `expires_at` with INTERRUPT_EXPIRED, but only if something set the field. ag_ui_strands/agent.py `_preflight_resume_entries`.",
+      "The id is a pure function of the tool call id and the tool name. It is as unique as the tool call id of the model. strands/hooks/events.py `BeforeToolCallEvent._interrupt_id`.",
+      "Only `resolved` with `approved` equal to the boolean true runs the tool. ag_ui_strands/agent.py `_native_resume_response`, `StrandsInterruptHook._on_before_tool_call`.",
+      "`thread_idle_timeout` is off by default, and it does not remove a thread with a pending interrupt. ag_ui_strands/config.py `StrandsAgentConfig`; ag_ui_strands/agent.py `_forget_idle_threads`.",
+      "`replay_history_into_strands` is on by default. Strands runs a tool call in the last assistant message with no model request. ag_ui_strands/config.py; ag_ui_strands/agent.py `_build_strands_history`; strands/event_loop/event_loop.py `_has_tool_use_in_latest_message`.",
+      "The busy lock is a set in the memory of one process. Two replicas with a shared store do not share it. ag_ui_strands/agent.py `_active_runs_by_thread`.",
+      "A different question has reason = the name that the developer selected, and no toolCallId and no responseSchema. A developer can select the name `tool_call`. ag_ui_strands/agent.py `_strands_interrupt_to_agui`."
+    ]
+  }
+}

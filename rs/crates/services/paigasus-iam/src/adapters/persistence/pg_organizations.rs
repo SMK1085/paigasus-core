@@ -106,19 +106,20 @@ fn team_to_model(team: &Team) -> team::ActiveModel {
 /// private to its own module, and `create`'s owner grant is always `GrantScope::Node
 /// (TenancyNodeRef::Organization(..))` in practice, so this stays a thin, self-contained
 /// mirror rather than a cross-module visibility change).
-fn owner_grant_scope_columns(scope: &GrantScope) -> (&'static str, Option<Uuid>, Option<Uuid>, Option<Uuid>) {
+fn owner_grant_scope_columns(scope: &GrantScope) -> (&'static str, Option<Uuid>, Option<Uuid>, Option<Uuid>, Option<Uuid>) {
     match scope {
-        GrantScope::Root => ("root", None, None, None),
-        GrantScope::Node(TenancyNodeRef::Organization(id)) => ("organization", Some(id.uuid()), None, None),
-        GrantScope::Node(TenancyNodeRef::Team(id)) => ("team", None, Some(id.uuid()), None),
-        GrantScope::Node(TenancyNodeRef::Project(id)) => ("project", None, None, Some(id.uuid())),
+        GrantScope::Root => ("root", None, None, None, None),
+        GrantScope::Node(TenancyNodeRef::Organization(id)) => ("organization", Some(id.uuid()), None, None, None),
+        GrantScope::Node(TenancyNodeRef::Team(id)) => ("team", None, Some(id.uuid()), None, None),
+        GrantScope::Node(TenancyNodeRef::Project(id)) => ("project", None, None, Some(id.uuid()), None),
+        GrantScope::Agent(id) => ("agent", None, None, None, Some(id.org_uuid())),
     }
 }
 
 /// Builds the insertable `role_grant` row for `create`'s `owner_grant` argument — every field
 /// taken as-is from the caller, mirroring `pg_role_grants.rs::grant_to_model`.
 fn owner_grant_to_model(g: &RoleGrant) -> role_grant::ActiveModel {
-    let (scope_kind, scope_org_id, scope_team_id, scope_project_id) = owner_grant_scope_columns(&g.scope);
+    let (scope_kind, scope_org_id, scope_team_id, scope_project_id, scope_agent_org_id) = owner_grant_scope_columns(&g.scope);
     role_grant::ActiveModel {
         id: Set(g.id),
         principal_id: Set(g.principal.uuid()),
@@ -128,6 +129,7 @@ fn owner_grant_to_model(g: &RoleGrant) -> role_grant::ActiveModel {
         scope_org_id: Set(scope_org_id),
         scope_team_id: Set(scope_team_id),
         scope_project_id: Set(scope_project_id),
+        scope_agent_org_id: Set(scope_agent_org_id),
         linked_policy_id: Set(g.linked_policy_id.clone()),
         created_at: Set(g.created_at),
     }

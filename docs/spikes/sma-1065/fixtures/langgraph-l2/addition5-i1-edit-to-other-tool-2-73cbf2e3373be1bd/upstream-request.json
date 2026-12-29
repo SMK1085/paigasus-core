@@ -1,0 +1,38 @@
+{
+  "headers": {
+    "host": "127.0.0.1:18131",
+    "content-type": "application/json",
+    "accept": "text/event-stream",
+    "content-length": "381"
+  },
+  "body": {
+    "threadId": "thr-933dbc047ab3716c",
+    "runId": "run-4faff608d53e2fdc",
+    "messages": [],
+    "tools": [],
+    "context": [],
+    "state": {},
+    "forwardedProps": {},
+    "resume": [
+      {
+        "interruptId": "0cbe8b4977e347e987dc5fec813a7070",
+        "status": "resolved",
+        "payload": {
+          "decisions": [
+            {
+              "type": "edit",
+              "edited_action": {
+                "name": "open_effect",
+                "args": {
+                  "run": "ab88aa4306562210",
+                  "target": "changed"
+                }
+              }
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "body_text": "{\"threadId\": \"thr-933dbc047ab3716c\", \"runId\": \"run-4faff608d53e2fdc\", \"messages\": [], \"tools\": [], \"context\": [], \"state\": {}, \"forwardedProps\": {}, \"resume\": [{\"interruptId\": \"0cbe8b4977e347e987dc5fec813a7070\", \"status\": \"resolved\", \"payload\": {\"decisions\": [{\"type\": \"edit\", \"edited_action\": {\"name\": \"open_effect\", \"args\": {\"run\": \"ab88aa4306562210\", \"target\": \"changed\"}}}]}}]}"
+}

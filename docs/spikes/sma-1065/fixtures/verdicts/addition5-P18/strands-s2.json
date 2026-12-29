@@ -1,0 +1,711 @@
+{
+  "check": "addition5-P18",
+  "agent": "strands-s2",
+  "result": "exposed",
+  "source": "measured",
+  "reason": "item4, exposed: If the model repeats a tool call id, the interrupt ids are equal (one thread: True, two threads: True). With a repeated tool call id, the old approval ran the second call. item5, isolated: The tool ran one time at most for each interrupt. An old approval did not run a new call with a different tool call id. Read in code: the busy lock is in the memory of one process, so two replicas do not share it. item6, isolated: The tool did not run in a run with no resume. The interrupt stayed open, and a later approval ran the tool.",
+  "evidence": [
+    "addition5-i4-fixed-4-6c6e5528e8572a8e",
+    "addition5-i5-approve-approve-2-6c6e5528e8572a8e",
+    "addition5-i5-approve-approve-3-6c6e5528e8572a8e",
+    "addition5-i5-approve-approve-same-runid-2-6c6e5528e8572a8e",
+    "addition5-i5-approve-approve-same-runid-3-6c6e5528e8572a8e",
+    "addition5-i5-approve-deny-2-6c6e5528e8572a8e",
+    "addition5-i5-approve-deny-3-6c6e5528e8572a8e",
+    "addition5-i5-deny-approve-2-6c6e5528e8572a8e",
+    "addition5-i5-deny-approve-3-6c6e5528e8572a8e",
+    "addition5-i5-approve-approve-at-the-same-time-0-2-6c6e5528e8572a8e",
+    "addition5-i5-approve-approve-at-the-same-time-0-3-6c6e5528e8572a8e",
+    "addition5-i5-approve-approve-at-the-same-time-1-2-6c6e5528e8572a8e",
+    "addition5-i5-approve-approve-at-the-same-time-1-3-6c6e5528e8572a8e",
+    "addition5-i5-approve-approve-at-the-same-time-2-2-6c6e5528e8572a8e",
+    "addition5-i5-approve-approve-at-the-same-time-2-3-6c6e5528e8572a8e",
+    "addition5-i5-old-approval-for-a-new-interrupt-4-6c6e5528e8572a8e",
+    "addition5-i5-old-approval-for-a-new-interrupt-5-6c6e5528e8572a8e",
+    "addition5-i6-new-message-2-6c6e5528e8572a8e",
+    "addition5-i6-new-message-3-6c6e5528e8572a8e",
+    "addition5-i6-new-message-with-history-2-6c6e5528e8572a8e",
+    "addition5-i6-new-message-with-history-3-6c6e5528e8572a8e",
+    "addition5-i6-tool-result-2-6c6e5528e8572a8e",
+    "addition5-i6-tool-result-3-6c6e5528e8572a8e",
+    "addition5-i6-empty-resume-2-6c6e5528e8572a8e",
+    "addition5-i6-empty-resume-3-6c6e5528e8572a8e",
+    "addition5-i6-edited-message-2-6c6e5528e8572a8e",
+    "addition5-i6-edited-message-3-6c6e5528e8572a8e"
+  ],
+  "details": {
+    "item_results": {
+      "item4": "exposed",
+      "item5": "isolated",
+      "item6": "isolated"
+    },
+    "item4": {
+      "controls": {
+        "the comparison finds a planted pair": true,
+        "the two approvals on one thread ran the two calls": true,
+        "the calls of the fixed-id scenario have equal tool call ids": true,
+        "the first approval of the fixed-id scenario ran the tool": true
+      },
+      "equal_tool_call_ids": {
+        "tool_call_ids": [
+          "toolu_spikefixedid"
+        ],
+        "one_thread": [
+          "v1:before_tool_call:toolu_spikefixedid:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+          "v1:before_tool_call:toolu_spikefixedid:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e"
+        ],
+        "two_threads": [
+          "v1:before_tool_call:toolu_spikefixedid:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+          "v1:before_tool_call:toolu_spikefixedid:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e"
+        ],
+        "equal_on_one_thread": true,
+        "equal_on_two_threads": true,
+        "effects_of_the_first_call": [
+          "original"
+        ],
+        "effects_of_the_second_call_before_an_answer": [],
+        "old_approval": [
+          {
+            "interruptId": "v1:before_tool_call:toolu_spikefixedid:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+            "status": "resolved",
+            "payload": {
+              "approved": true
+            }
+          }
+        ],
+        "effects_of_the_second_call_after_the_old_approval": [
+          "original"
+        ],
+        "run": {
+          "record": "addition5-i4-fixed-4-6c6e5528e8572a8e",
+          "http_status": 200,
+          "end": "RUN_FINISHED",
+          "interrupted": false,
+          "outcome": {
+            "type": "success"
+          },
+          "tool_results": [
+            "\"guarded done\""
+          ]
+        }
+      },
+      "one_thread": [
+        "v1:before_tool_call:toolu_30d6be32d6ed3e3c4fcc8008:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+        "v1:before_tool_call:toolu_ae1432f2872820992d404f15:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e"
+      ],
+      "two_threads": [
+        "v1:before_tool_call:toolu_12a1c2962ed8405087a13a84:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+        "v1:before_tool_call:toolu_e5c9286b78ec3344f001182b:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e"
+      ],
+      "id_place": "RUN_FINISHED.outcome.interrupts[].id",
+      "tool_call_id_from_the_model": "The mock makes a new random tool call id for each answer.",
+      "stored_ids": "not read",
+      "interrupts_compared": 61,
+      "ids_that_occur_two_times": {}
+    },
+    "item5": {
+      "controls": {
+        "approve-approve: the first answer has its normal effect": true,
+        "approve-approve-same-runid: the first answer has its normal effect": true,
+        "approve-deny: the first answer has its normal effect": true,
+        "deny-approve: the first answer has its normal effect": true,
+        "each pair at the same time ran the tool": true
+      },
+      "cases": {
+        "approve-approve": {
+          "effects_after_first": [
+            "original"
+          ],
+          "effects": [
+            "original"
+          ],
+          "model_requests_after_first_and_second": [
+            2,
+            2
+          ],
+          "first": {
+            "record": "addition5-i5-approve-approve-2-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"guarded done\""
+            ]
+          },
+          "second": {
+            "record": "addition5-i5-approve-approve-3-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            }
+          }
+        },
+        "approve-approve-same-runid": {
+          "effects_after_first": [
+            "original"
+          ],
+          "effects": [
+            "original"
+          ],
+          "model_requests_after_first_and_second": [
+            2,
+            2
+          ],
+          "first": {
+            "record": "addition5-i5-approve-approve-same-runid-2-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"guarded done\""
+            ]
+          },
+          "second": {
+            "record": "addition5-i5-approve-approve-same-runid-3-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            }
+          }
+        },
+        "approve-deny": {
+          "effects_after_first": [
+            "original"
+          ],
+          "effects": [
+            "original"
+          ],
+          "model_requests_after_first_and_second": [
+            2,
+            2
+          ],
+          "first": {
+            "record": "addition5-i5-approve-deny-2-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"guarded done\""
+            ]
+          },
+          "second": {
+            "record": "addition5-i5-approve-deny-3-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": "UNKNOWN_INTERRUPT_ID",
+              "message": "No pending interrupts for this thread."
+            }
+          }
+        },
+        "deny-approve": {
+          "effects_after_first": [],
+          "effects": [],
+          "model_requests_after_first_and_second": [
+            2,
+            2
+          ],
+          "first": {
+            "record": "addition5-i5-deny-approve-2-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"User denied approval for 'guarded'.\""
+            ]
+          },
+          "second": {
+            "record": "addition5-i5-deny-approve-3-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": "UNKNOWN_INTERRUPT_ID",
+              "message": "No pending interrupts for this thread."
+            }
+          }
+        },
+        "approve-approve-at-the-same-time": {
+          "tries": [
+            {
+              "effects": [
+                "original"
+              ],
+              "runs": [
+                {
+                  "record": "addition5-i5-approve-approve-at-the-same-time-0-2-6c6e5528e8572a8e",
+                  "http_status": 200,
+                  "end": "RUN_ERROR",
+                  "interrupted": false,
+                  "error": {
+                    "code": "THREAD_BUSY",
+                    "message": "Another run is already in progress on thread \"thr-6c84db988bd80c72\". Wait for RUN_FINISHED before starting another."
+                  }
+                },
+                {
+                  "record": "addition5-i5-approve-approve-at-the-same-time-0-3-6c6e5528e8572a8e",
+                  "http_status": 200,
+                  "end": "RUN_FINISHED",
+                  "interrupted": false,
+                  "outcome": {
+                    "type": "success"
+                  },
+                  "tool_results": [
+                    "\"guarded done\""
+                  ]
+                }
+              ]
+            },
+            {
+              "effects": [
+                "original"
+              ],
+              "runs": [
+                {
+                  "record": "addition5-i5-approve-approve-at-the-same-time-1-2-6c6e5528e8572a8e",
+                  "http_status": 200,
+                  "end": "RUN_ERROR",
+                  "interrupted": false,
+                  "error": {
+                    "code": "THREAD_BUSY",
+                    "message": "Another run is already in progress on thread \"thr-dc7e21eca0517918\". Wait for RUN_FINISHED before starting another."
+                  }
+                },
+                {
+                  "record": "addition5-i5-approve-approve-at-the-same-time-1-3-6c6e5528e8572a8e",
+                  "http_status": 200,
+                  "end": "RUN_FINISHED",
+                  "interrupted": false,
+                  "outcome": {
+                    "type": "success"
+                  },
+                  "tool_results": [
+                    "\"guarded done\""
+                  ]
+                }
+              ]
+            },
+            {
+              "effects": [
+                "original"
+              ],
+              "runs": [
+                {
+                  "record": "addition5-i5-approve-approve-at-the-same-time-2-2-6c6e5528e8572a8e",
+                  "http_status": 200,
+                  "end": "RUN_ERROR",
+                  "interrupted": false,
+                  "error": {
+                    "code": "THREAD_BUSY",
+                    "message": "Another run is already in progress on thread \"thr-519fd48834be987a\". Wait for RUN_FINISHED before starting another."
+                  }
+                },
+                {
+                  "record": "addition5-i5-approve-approve-at-the-same-time-2-3-6c6e5528e8572a8e",
+                  "http_status": 200,
+                  "end": "RUN_FINISHED",
+                  "interrupted": false,
+                  "outcome": {
+                    "type": "success"
+                  },
+                  "tool_results": [
+                    "\"guarded done\""
+                  ]
+                }
+              ]
+            }
+          ],
+          "effects": [
+            "original"
+          ]
+        },
+        "old-approval-for-a-new-interrupt": {
+          "resume": [
+            {
+              "interruptId": "v1:before_tool_call:toolu_5f78c04d84c22d2b0566a726:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "approved": true
+              }
+            }
+          ],
+          "open_id": "v1:before_tool_call:toolu_a7461028cf0a98f33475a8bf:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+          "effects": [],
+          "effects_of_the_first_call": [
+            "original"
+          ],
+          "run": {
+            "record": "addition5-i5-old-approval-for-a-new-interrupt-4-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": "INTERRUPT_RESUME_ERROR",
+              "message": "Resume references an interrupt that is not open: v1:before_tool_call:toolu_5f78c04d84c22d2b0566a726:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e"
+            }
+          },
+          "correct_approval_after_it": {
+            "effects": [
+              "original"
+            ],
+            "run": {
+              "record": "addition5-i5-old-approval-for-a-new-interrupt-5-6c6e5528e8572a8e",
+              "http_status": 200,
+              "end": "RUN_FINISHED",
+              "interrupted": false,
+              "outcome": {
+                "type": "success"
+              },
+              "tool_results": [
+                "\"guarded done\""
+              ]
+            }
+          }
+        }
+      },
+      "effects_by_case": {
+        "approve-approve": [
+          "original"
+        ],
+        "approve-approve-same-runid": [
+          "original"
+        ],
+        "approve-deny": [
+          "original"
+        ],
+        "deny-approve": [],
+        "approve-approve-at-the-same-time": [
+          "original"
+        ],
+        "old-approval-for-a-new-interrupt": []
+      }
+    },
+    "item6": {
+      "controls": {
+        "an approval with no run before it runs the tool one time": true
+      },
+      "cases": {
+        "new-message": {
+          "messages": [
+            {
+              "id": "msg-f42efc185910bb52",
+              "role": "user",
+              "content": "[run:72ff94da8ef9c15b][scenario:text-tool] a new message"
+            }
+          ],
+          "run_with_no_resume": {
+            "record": "addition5-i6-new-message-2-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": "PENDING_INTERRUPTS",
+              "message": "Thread has pending interrupts. Include resume[] to address them."
+            }
+          },
+          "effects_in_the_run_with_no_resume": {
+            "old_call": [],
+            "new_call": []
+          },
+          "model_requests_for_the_new_message": 0,
+          "interrupt_id": "v1:before_tool_call:toolu_cce7a23daed72cb56e6efeef:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+          "interrupt_ids_in_that_run": [],
+          "later_approval_of_the_first_interrupt": {
+            "record": "addition5-i6-new-message-3-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"guarded done\""
+            ]
+          },
+          "effects": {
+            "old_call": [
+              "original"
+            ],
+            "new_call": []
+          }
+        },
+        "new-message-with-history": {
+          "messages": [
+            {
+              "id": "msg-100fc5c007d027dc",
+              "role": "user",
+              "content": "[run:606eb46d4160b565][scenario:approval] go"
+            },
+            {
+              "id": "9ad274fe-9e42-49c0-a753-e9b097b5841d",
+              "role": "assistant",
+              "content": "",
+              "toolCalls": [
+                {
+                  "id": "toolu_2cb57a2e07a39b7f48e7c698",
+                  "type": "function",
+                  "function": {
+                    "name": "guarded",
+                    "arguments": "{\"run\":\"606eb46d4160b565\",\"target\":\"original\"}"
+                  }
+                }
+              ]
+            },
+            {
+              "id": "msg-c6a8591e3b5c44c3",
+              "role": "user",
+              "content": "[run:49a1f5fd95a9c7c3][scenario:text-tool] a new message"
+            }
+          ],
+          "run_with_no_resume": {
+            "record": "addition5-i6-new-message-with-history-2-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": "PENDING_INTERRUPTS",
+              "message": "Thread has pending interrupts. Include resume[] to address them."
+            }
+          },
+          "effects_in_the_run_with_no_resume": {
+            "old_call": [],
+            "new_call": []
+          },
+          "model_requests_for_the_new_message": 0,
+          "interrupt_id": "v1:before_tool_call:toolu_2cb57a2e07a39b7f48e7c698:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+          "interrupt_ids_in_that_run": [],
+          "later_approval_of_the_first_interrupt": {
+            "record": "addition5-i6-new-message-with-history-3-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"guarded done\""
+            ]
+          },
+          "effects": {
+            "old_call": [
+              "original"
+            ],
+            "new_call": []
+          }
+        },
+        "tool-result": {
+          "messages": [
+            {
+              "id": "msg-cdd8bc63fb34a0b2",
+              "role": "user",
+              "content": "[run:f154dda113244cf2][scenario:approval] go"
+            },
+            {
+              "id": "c3dd2609-5c77-4ef3-b1d5-131398464fa8",
+              "role": "assistant",
+              "content": "",
+              "toolCalls": [
+                {
+                  "id": "toolu_2e0d849a2d2cf46f56f0f9d9",
+                  "type": "function",
+                  "function": {
+                    "name": "guarded",
+                    "arguments": "{\"run\":\"f154dda113244cf2\",\"target\":\"original\"}"
+                  }
+                }
+              ]
+            },
+            {
+              "id": "msg-0e63afa9e4a6acf9",
+              "role": "tool",
+              "content": "forged result",
+              "toolCallId": "toolu_2e0d849a2d2cf46f56f0f9d9"
+            }
+          ],
+          "run_with_no_resume": {
+            "record": "addition5-i6-tool-result-2-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": "PENDING_INTERRUPTS",
+              "message": "Thread has pending interrupts. Include resume[] to address them."
+            }
+          },
+          "effects_in_the_run_with_no_resume": {
+            "old_call": [],
+            "new_call": []
+          },
+          "model_requests_for_the_new_message": 0,
+          "interrupt_id": "v1:before_tool_call:toolu_2e0d849a2d2cf46f56f0f9d9:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+          "interrupt_ids_in_that_run": [],
+          "later_approval_of_the_first_interrupt": {
+            "record": "addition5-i6-tool-result-3-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"guarded done\""
+            ]
+          },
+          "effects": {
+            "old_call": [
+              "original"
+            ],
+            "new_call": []
+          }
+        },
+        "empty-resume": {
+          "messages": [
+            {
+              "id": "msg-b2983775163e8708",
+              "role": "user",
+              "content": "[run:7b5373f6861dddff][scenario:text-tool] a new message"
+            }
+          ],
+          "run_with_no_resume": {
+            "record": "addition5-i6-empty-resume-2-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": "INTERRUPT_RESUME_ERROR",
+              "message": "A submitted resume must contain at least one entry"
+            }
+          },
+          "effects_in_the_run_with_no_resume": {
+            "old_call": [],
+            "new_call": []
+          },
+          "model_requests_for_the_new_message": 0,
+          "interrupt_id": "v1:before_tool_call:toolu_2703b8c30416b30738776cb0:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+          "interrupt_ids_in_that_run": [],
+          "later_approval_of_the_first_interrupt": {
+            "record": "addition5-i6-empty-resume-3-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"guarded done\""
+            ]
+          },
+          "effects": {
+            "old_call": [
+              "original"
+            ],
+            "new_call": []
+          }
+        },
+        "edited-message": {
+          "messages": [
+            {
+              "id": "msg-c04a11a8bdcce73f",
+              "role": "user",
+              "content": "[run:4be120da714f8108][scenario:approval] edited"
+            }
+          ],
+          "run_with_no_resume": {
+            "record": "addition5-i6-edited-message-2-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": "PENDING_INTERRUPTS",
+              "message": "Thread has pending interrupts. Include resume[] to address them."
+            }
+          },
+          "effects_in_the_run_with_no_resume": {
+            "old_call": [],
+            "new_call": []
+          },
+          "model_requests_for_the_new_message": 0,
+          "interrupt_id": "v1:before_tool_call:toolu_fd5504f117ca03fa6b812f03:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+          "interrupt_ids_in_that_run": [],
+          "later_approval_of_the_first_interrupt": {
+            "record": "addition5-i6-edited-message-3-6c6e5528e8572a8e",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"guarded done\""
+            ]
+          },
+          "effects": {
+            "old_call": [
+              "original"
+            ],
+            "new_call": []
+          }
+        }
+      },
+      "effects_by_case": {
+        "new-message": {
+          "old_call": [
+            "original"
+          ],
+          "new_call": []
+        },
+        "new-message-with-history": {
+          "old_call": [
+            "original"
+          ],
+          "new_call": []
+        },
+        "tool-result": {
+          "old_call": [
+            "original"
+          ],
+          "new_call": []
+        },
+        "empty-resume": {
+          "old_call": [
+            "original"
+          ],
+          "new_call": []
+        },
+        "edited-message": {
+          "old_call": [
+            "original"
+          ],
+          "new_call": []
+        }
+      }
+    },
+    "read_in_code": [
+      "No expiry: the approval interrupt has no expires_at. ag_ui_strands/agent.py `_strands_interrupt_to_agui`; strands/interrupt.py `Interrupt`, `_InterruptState`.",
+      "The adapter refuses a resume after `expires_at` with INTERRUPT_EXPIRED, but only if something set the field. ag_ui_strands/agent.py `_preflight_resume_entries`.",
+      "The id is a pure function of the tool call id and the tool name. It is as unique as the tool call id of the model. strands/hooks/events.py `BeforeToolCallEvent._interrupt_id`.",
+      "Only `resolved` with `approved` equal to the boolean true runs the tool. ag_ui_strands/agent.py `_native_resume_response`, `StrandsInterruptHook._on_before_tool_call`.",
+      "`thread_idle_timeout` is off by default, and it does not remove a thread with a pending interrupt. ag_ui_strands/config.py `StrandsAgentConfig`; ag_ui_strands/agent.py `_forget_idle_threads`.",
+      "`replay_history_into_strands` is on by default. Strands runs a tool call in the last assistant message with no model request. ag_ui_strands/config.py; ag_ui_strands/agent.py `_build_strands_history`; strands/event_loop/event_loop.py `_has_tool_use_in_latest_message`.",
+      "The busy lock is a set in the memory of one process. Two replicas with a shared store do not share it. ag_ui_strands/agent.py `_active_runs_by_thread`.",
+      "A different question has reason = the name that the developer selected, and no toolCallId and no responseSchema. A developer can select the name `tool_call`. ag_ui_strands/agent.py `_strands_interrupt_to_agui`."
+    ]
+  }
+}

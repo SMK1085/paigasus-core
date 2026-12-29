@@ -1,0 +1,14 @@
+{
+  "rule": "helikon.user-agent",
+  "provenance": "synthetic",
+  "source": [
+    "external agents spec, part 1, section 10.4 (SMA-1055). Helikon does not send this marker yet. The spike measured no User-Agent from Helikon."
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "signals": {
+    "user_agents": [
+      "my-client/1.0 paigasus-helikon/0.7.0"
+    ]
+  }
+}

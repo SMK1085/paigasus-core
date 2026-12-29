@@ -293,6 +293,12 @@ pub enum TenancyError {
     /// `ErrorInfo.metadata["field"]`. The message never holds the value.
     #[error("the field {field} is not valid")]
     ModelFieldInvalid { field: &'static str },
+    /// SMA-994. A compare-and-swap of a vendor key failed: another write changed it.
+    #[error("the vendor key changed after it was read")]
+    ModelCredentialChanged,
+    /// SMA-1073. A grant at one agent, while `authz.agent_grants_enabled` is off.
+    #[error("role grants at one agent are turned off (authz.agent_grants_enabled); grant the role at the organization, or ask the platform operator")]
+    AgentGrantsDisabled,
     /// SMA-932. The revoke would remove the last active admin of a node.
     #[error("this grant is the last admin of the node; grant the role to another principal first")]
     LastAdmin,
@@ -403,6 +409,8 @@ impl TenancyError {
             Self::ModelGrantLimitExceeded => "model-grant-limit-exceeded",
             Self::ModelCredentialScopeMismatch => "model-credential-scope-mismatch",
             Self::ModelFieldInvalid { .. } => "model-field-invalid",
+            Self::ModelCredentialChanged => "model-credential-changed",
+            Self::AgentGrantsDisabled => "agent-grants-disabled",
             Self::LastAdmin => "last-admin",
             Self::UserAlreadyExists => "user-already-exists",
             Self::InvitationAlreadyExists => "invitation-already-exists",
@@ -483,13 +491,14 @@ impl TenancyError {
             | Self::ModelCredentialLimitExceeded
             | Self::ModelCredentialInUse { .. }
             | Self::ModelGrantLimitExceeded
+            | Self::AgentGrantsDisabled
             | Self::LastAdmin
             | Self::InvitationsUnavailable
             | Self::InvitationNodeArchived => ErrorClass::Precondition,
             Self::InvitationInvalid => ErrorClass::NotFound,
             Self::InvitationExpired => ErrorClass::Gone,
             Self::InvitationEmailMismatch | Self::InvitationEmailNotVerified | Self::InvitationInviterNotPermitted | Self::InvitationOrgMembershipRequired => ErrorClass::Forbidden,
-            Self::ToolPolicyVersionConflict => ErrorClass::Aborted,
+            Self::ToolPolicyVersionConflict | Self::ModelCredentialChanged => ErrorClass::Aborted,
             Self::ToolPolicyCompilerUnavailable | Self::AuditStoreUnavailable => ErrorClass::Unavailable,
             Self::ToolPolicyCompilerBusy => ErrorClass::Exhausted,
             Self::Forbidden => ErrorClass::Forbidden,
@@ -582,6 +591,8 @@ impl TenancyError {
             | Self::ModelGrantInvalid
             | Self::ModelGrantLimitExceeded
             | Self::ModelCredentialScopeMismatch
+            | Self::ModelCredentialChanged
+            | Self::AgentGrantsDisabled
             | Self::LastAdmin
             | Self::UserAlreadyExists
             | Self::InvitationAlreadyExists
@@ -790,6 +801,8 @@ mod tests {
                 ErrorClass::Validation,
                 Some("vendor_model"),
             ),
+            (TenancyError::ModelCredentialChanged, "model-credential-changed", ErrorClass::Aborted, None),
+            (TenancyError::AgentGrantsDisabled, "agent-grants-disabled", ErrorClass::Precondition, None),
         ] {
             assert_eq!(err.code(), code);
             assert_eq!(err.class(), class, "{code}");
