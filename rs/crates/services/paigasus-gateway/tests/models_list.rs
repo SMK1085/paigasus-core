@@ -164,6 +164,7 @@ fn app(base_url: &str, scope: &str, model_routes: Option<Arc<ModelRouteCache>>) 
             max_held_bytes: 32 << 20,
             max_hold: Duration::from_secs(600),
         })),
+        usage: None,
     })
 }
 

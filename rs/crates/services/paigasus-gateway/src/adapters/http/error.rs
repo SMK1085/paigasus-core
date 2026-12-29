@@ -418,6 +418,13 @@ impl GatewayError {
     /// `type` is one of OpenAI's coarse error kinds (SDKs read it); `code` is the canonical
     /// registry spelling every case now emits (SMA-504 — `Internal` no longer emits `None`);
     /// `param` names the request field at fault, or `None`.
+    /// The registry code of the answer, or `None` for an answer with no code. The usage record of
+    /// a request holds only this code, never a vendor text (SMA-1122).
+    #[must_use]
+    pub fn code(self) -> Option<&'static str> {
+        self.parts().2
+    }
+
     pub(crate) fn parts(self) -> (StatusCode, &'static str, Option<&'static str>, Option<&'static str>, &'static str) {
         match self {
             GatewayError::MissingBearer => (

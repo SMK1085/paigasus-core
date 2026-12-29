@@ -183,6 +183,7 @@ fn app_with(iam: &Arc<FakeIam>, read: Option<Read>, dpop: bool) -> Router {
         tool_policy: None,
         responses: None,
         messages: None,
+        usage: None,
     })
 }
 

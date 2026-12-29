@@ -51,10 +51,10 @@ use crate::adapters::upstream::{Read, ResponseHead, UpstreamError, UpstreamRespo
 use crate::adapters::upstream_pool::ProviderClient;
 use crate::application::charge_guard::{CacheTokens, ChargeGuard};
 use crate::application::model_routes::{EndpointFamily, Selected, UpstreamKey, select_route};
-use crate::application::request_meter::RequestMeter;
+use crate::application::request_meter::{RequestMeter, UsageDraft};
 use crate::application::tool_policy::OverheadSample;
 use crate::domain::model_routes::ScopeKey;
-use crate::domain::usage::TokenCounts;
+use crate::domain::usage::{TokenCounts, UsageOutcome};
 use crate::domain::{CallerContext, Credential};
 
 /// What the pipeline needs from a parsed request.
@@ -137,6 +137,13 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
     if has_duplicate_model(&body) {
         return GatewayError::BadRequestBody.into_response();
     }
+    // SMA-1122: the usage record of this request starts here. A body that failed a check above
+    // gives no record. With usage off there is no draft, and nothing below reads for one. The ids
+    // are read here, where they exist.
+    let mut draft = state
+        .usage
+        .as_ref()
+        .and_then(|usage| usage.draft(&caller, endpoint.name, &model, stream, request_estimate, paigasus_observability::current_ids()));
     // SMA-986 § 5.5 steps 1-5: the route of the model name in the caller's resolved set. Every
     // refusal comes before the tool policy and the limits, so it uses no quota.
     let family = match endpoint.upstream {
@@ -146,15 +153,18 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
     };
     let selected = match select(&state, &caller, &model, family).await {
         Ok(selected) => selected,
-        Err(e) => return e.into_response(),
+        Err(e) => return refused(&mut draft, e, &[]),
     };
+    if let Some(draft) = draft.as_mut() {
+        draft.set_route(&selected);
+    }
     // Steps 8-9: the client of the route's base URL, under the address rules of the org. The
     // client holds no key.
     let client = match route_client(&state, &selected).map(|c| endpoint_client(endpoint.upstream, &c)) {
         Ok(Some(client)) => client,
         // The family check of `select` makes another provider unreachable.
-        Ok(None) => return GatewayError::Internal.into_response(),
-        Err(e) => return e.into_response(),
+        Ok(None) => return refused(&mut draft, GatewayError::Internal, &[]),
+        Err(e) => return refused(&mut draft, e, &[]),
     };
     // SMA-759: a non-stream read stops at the cap of the endpoint. A missing cap is an internal
     // fault, refused before the limits so it uses no quota.
@@ -163,7 +173,7 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
     } else {
         match (endpoint.max_body_bytes)(&state) {
             Some(max_bytes) => Read::Full { max_bytes },
-            None => return GatewayError::Internal.into_response(),
+            None => return refused(&mut draft, GatewayError::Internal, &[]),
         }
     };
 
@@ -208,9 +218,7 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
                 Err(refused) => {
                     // The refusal metric is the operator's signal; this line stays at debug.
                     tracing::debug!(principal = %caller.principal_prn, scope = %caller.scope_prn, reason = ?refused.refusal, endpoint = endpoint.name, "request refused by the tool policy");
-                    let mut resp = GatewayError::from(refused.refusal).into_response();
-                    add_request_report(&mut resp, &refused.entries);
-                    return resp;
+                    return self::refused(&mut draft, GatewayError::from(refused.refusal), &refused.entries);
                 }
             }
         }
@@ -224,11 +232,7 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
     // limits, so a call with no usable key uses no quota.
     let key = match route_key(&state, &selected).await {
         Ok(key) => key,
-        Err(e) => {
-            let mut resp = e.into_response();
-            add_request_report(&mut resp, &request_entries);
-            return resp;
-        }
+        Err(e) => return refused(&mut draft, e, &request_entries),
     };
     // Step 7 (C6): the vendor model id goes into the body that the tool policy left. Every other
     // byte stays the same.
@@ -237,9 +241,7 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
             Ok(rewritten) => body = rewritten,
             Err(e) => {
                 tracing::warn!(endpoint = endpoint.name, reason = %e, "the model of the request body could not be rewritten");
-                let mut resp = GatewayError::from(e).into_response();
-                add_request_report(&mut resp, &request_entries);
-                return resp;
+                return refused(&mut draft, GatewayError::from(e), &request_entries);
             }
         }
     }
@@ -254,9 +256,7 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
                 // The refusal metric is the operator's signal; this line stays at debug.
                 tracing::debug!(principal = %caller.principal_prn, scope = %caller.scope_prn, reason = refusal.label(), endpoint = endpoint.name, "chat completion refused by a limit");
                 // SMA-752 § 6.5.3: the header goes out whenever an entry exists, a limit refusal too.
-                let mut resp = GatewayError::from(refusal).into_response();
-                add_request_report(&mut resp, &request_entries);
-                return resp;
+                return refused(&mut draft, GatewayError::from(refusal), &request_entries);
             }
         },
     };
@@ -285,6 +285,12 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
         guard.set_endpoint(endpoint.name);
         guard.mark_sent();
     }
+    if let Some(draft) = draft.as_mut() {
+        draft.mark_sent();
+    }
+    // SMA-1122: the guard and the draft travel together from here. With both absent the meter is
+    // inactive, and nothing is parsed.
+    let mut meter = RequestMeter { guard, usage: draft };
 
     let started = Instant::now();
     // EGRESS HYGIENE: only the raw body bytes cross the boundary — never the caller's headers.
@@ -299,15 +305,32 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
             // full-request latency, not just TTFB (see the NOTE on the stream arm below).
             record_upstream_call(status, started, endpoint.name);
             // A4: a 2xx reads a COPY of the body for its usage; a non-2xx charges nothing.
-            if let Some(guard) = guard.as_mut() {
+            let body_usage = (meter.guard.is_some() && status.is_success()).then(|| (endpoint.non_stream_usage)(&upstream_body));
+            if let Some(guard) = meter.guard.as_mut() {
                 if status.is_success() {
-                    match (endpoint.non_stream_usage)(&upstream_body) {
-                        BodyUsage::Reported(total) => guard.set_reported(total),
-                        BodyUsage::Completion(tokens) => guard.set_completion_estimate(tokens),
+                    match body_usage {
+                        Some(BodyUsage::Reported(total)) => guard.set_reported(total),
+                        Some(BodyUsage::Completion(tokens)) => guard.set_completion_estimate(tokens),
+                        None => {}
                     }
                     guard.set_cache_tokens((endpoint.non_stream_cache)(&upstream_body));
                 } else {
                     guard.mark_no_charge();
+                }
+            }
+            // SMA-1122: the record takes the same answer, split into its four numbers.
+            if let Some(draft) = meter.usage.as_mut() {
+                if status.is_success() {
+                    match (endpoint.non_stream_tokens)(&upstream_body) {
+                        Some(tokens) => draft.set_tokens(tokens, true),
+                        None => {
+                            if let BodyUsage::Completion(tokens) = body_usage.unwrap_or_else(|| (endpoint.non_stream_usage)(&upstream_body)) {
+                                draft.set_completion_estimate(tokens);
+                            }
+                        }
+                    }
+                } else {
+                    draft.mark_no_tokens();
                 }
             }
             // SMA-749 § 5.2: the guard read the ORIGINAL body above (D24); interception runs after.
@@ -326,6 +349,7 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
                     let mut resp = GatewayError::ToolInterceptionMalformedResponse.into_response();
                     add_request_report(&mut resp, &request_entries);
                     let status = resp.status();
+                    finish_usage(&mut meter, UsageOutcome::GatewayError, GatewayError::ToolInterceptionMalformedResponse.code(), status);
                     (resp, status)
                 }
                 interception::BodyOutcome::Forward { rewritten, report } => {
@@ -346,6 +370,8 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
                     {
                         resp.headers_mut().insert("paigasus-tool-decisions", v);
                     }
+                    let outcome = if status.is_success() { UsageOutcome::Succeeded } else { UsageOutcome::UpstreamError };
+                    finish_usage(&mut meter, outcome, None, status);
                     (resp, status)
                 }
             }
@@ -367,6 +393,10 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
                 // `terminal_sse_error_stream` below) AFTERWARDS, outside the scope. Anything
                 // added inside the stream adapter — a log line, a metric — will see no ids.
                 let usage = (endpoint.stream_usage)();
+                // SMA-1122: the relay ends the record. It gets the status now.
+                if let Some(draft) = meter.usage.as_mut() {
+                    draft.set_status(status.as_u16());
+                }
                 let out = match interception {
                     // SMA-749: the interceptor owns the terminal frame from here on (D17).
                     // SMA-752 § 6.5.3: the request entries go out before the first upstream frame,
@@ -376,7 +406,7 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
                             endpoint.format,
                             limits,
                             upstream,
-                            RequestMeter { guard: guard.take(), usage: None },
+                            meter,
                             usage,
                             ti,
                             ctx,
@@ -386,7 +416,7 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
                         ),
                         overhead.take(),
                     )),
-                    None => Body::from_stream(terminal_sse_error_stream(upstream, RequestMeter { guard: guard.take(), usage: None }, usage, endpoint.terminal)),
+                    None => Body::from_stream(terminal_sse_error_stream(upstream, meter, usage, endpoint.terminal)),
                 };
                 let mut resp = (status, [(header::CONTENT_TYPE, "text/event-stream")], out).into_response();
                 head.apply(resp.headers_mut());
@@ -394,9 +424,13 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
             } else {
                 // Non-2xx `stream:true` request: the upstream answers with a JSON error body (NOT
                 // SSE), so forward it as an error passthrough — no SSE terminal-error wrapping applies.
-                if let Some(guard) = guard.as_mut() {
+                if let Some(guard) = meter.guard.as_mut() {
                     guard.mark_no_charge();
                 }
+                if let Some(draft) = meter.usage.as_mut() {
+                    draft.mark_no_tokens();
+                }
+                finish_usage(&mut meter, UsageOutcome::UpstreamError, None, status);
                 // SMA-986 A1: the key is scrubbed from the error body, also across two chunks.
                 let upstream = scrub_stream(upstream, key.clone());
                 let mut resp = (status, [(header::CONTENT_TYPE, error_content_type(&head))], Body::from_stream(upstream)).into_response();
@@ -419,13 +453,26 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
             // D4: a 2xx did the work, and its usage is in the part of the body that was not read,
             // so the charge is the byte estimate of what was read (the cap after the pre-check).
             // A non-2xx charges nothing.
-            if let Some(guard) = guard.as_mut() {
+            let read_estimate = bytes_to_tokens(if read == 0 { limit } else { read });
+            if let Some(guard) = meter.guard.as_mut() {
                 if status.is_success() {
-                    guard.set_completion_estimate(bytes_to_tokens(if read == 0 { limit } else { read }));
+                    guard.set_completion_estimate(read_estimate);
                 } else {
                     guard.mark_no_charge();
                 }
             }
+            // SMA-1122: the gateway refuses a 2xx that it cannot deliver; the vendor still bills it.
+            let usage_outcome = if status.is_success() {
+                if let Some(draft) = meter.usage.as_mut() {
+                    draft.set_completion_estimate(read_estimate);
+                }
+                UsageOutcome::GatewayError
+            } else {
+                if let Some(draft) = meter.usage.as_mut() {
+                    draft.mark_no_tokens();
+                }
+                UsageOutcome::UpstreamError
+            };
             // G2: with interception on, a 2xx counts as a malformed body. `block` refuses it as one;
             // `allow` has no body to forward, so it gets the too-large error.
             let err = match &interception {
@@ -447,6 +494,7 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
             resp.headers_mut().insert(RETRYABLE_HEADER, HeaderValue::from_static(Retryable::No.as_wire()));
             add_request_report(&mut resp, &request_entries);
             let status = resp.status();
+            finish_usage(&mut meter, usage_outcome, err.code(), status);
             (resp, status)
         }
         Err(err) => {
@@ -457,15 +505,20 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
             // A4: a connect failure never reached the upstream; any other failure after the send
             // (timeout, transport) keeps the request estimate.
             // A `3xx` is a non-2xx answer with no usable body (D16): no tokens either.
-            if matches!(err, UpstreamError::Connect { .. } | UpstreamError::Redirect { .. })
-                && let Some(guard) = guard.as_mut()
-            {
-                guard.mark_no_charge();
+            if matches!(err, UpstreamError::Connect { .. } | UpstreamError::Redirect { .. }) {
+                if let Some(guard) = meter.guard.as_mut() {
+                    guard.mark_no_charge();
+                }
+                if let Some(draft) = meter.usage.as_mut() {
+                    draft.mark_no_tokens();
+                }
             }
-            let mut resp = GatewayError::from(err).into_response();
+            let error = GatewayError::from(err);
+            let mut resp = error.into_response();
             add_request_report(&mut resp, &request_entries);
             let status = resp.status();
             record_upstream_call(status, started, endpoint.name);
+            finish_usage(&mut meter, UsageOutcome::UpstreamError, error.code(), status);
             (resp, status)
         }
     };
@@ -513,6 +566,28 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
     // Preflight F14: a full answer (or a stream with no interceptor) records its sample here.
     drop(overhead);
     response
+}
+
+/// The answer of a refusal, with the request entries of the tool policy (§ 6.5.3). It ends the
+/// usage record of the request as `refused`, with no tokens. Each refusal after the draft starts
+/// goes through here, so that no early return can miss the record (SMA-1122).
+fn refused(draft: &mut Option<UsageDraft>, error: GatewayError, requests: &[RequestEntry]) -> Response {
+    let mut resp = error.into_response();
+    add_request_report(&mut resp, requests);
+    if let Some(draft) = draft.as_mut() {
+        draft.set_status(resp.status().as_u16());
+        draft.finish(UsageOutcome::Refused, error.code());
+    }
+    resp
+}
+
+/// Ends the usage record of a request whose answer the handler builds. A stream is ended by its
+/// relay.
+fn finish_usage(meter: &mut RequestMeter, outcome: UsageOutcome, error_code: Option<&'static str>, status: StatusCode) {
+    if let Some(draft) = meter.usage.as_mut() {
+        draft.set_status(status.as_u16());
+        draft.finish(outcome, error_code);
+    }
 }
 
 /// The client of one request's upstream, resolved before the limits. A copy of the pooled client

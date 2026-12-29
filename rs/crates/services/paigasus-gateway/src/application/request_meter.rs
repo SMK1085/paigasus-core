@@ -206,8 +206,9 @@ impl Drop for UsageDraft {
         let (usage_source, tokens) = self.usage();
         let Some(mut record) = self.record.take() else { return };
         // A client can close the connection after the last record of the vendor and before the end
-        // of the stream. The answer was complete then.
-        let complete = matches!(self.tokens, Some((_, true)));
+        // of the stream. The answer was complete then. A non-stream answer has no such case: the
+        // handler ends the record when it has the answer for the client.
+        let complete = record.stream && matches!(self.tokens, Some((_, true)));
         let (outcome, error_code) = self.outcome.unwrap_or((if complete { UsageOutcome::Succeeded } else { UsageOutcome::Cancelled }, None));
         record.outcome = outcome;
         record.error_code = error_code;

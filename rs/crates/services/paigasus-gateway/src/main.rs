@@ -287,6 +287,7 @@ async fn serve() -> anyhow::Result<()> {
             })
         }),
         messages,
+        usage: None,
     };
     if config.dpop.enabled {
         tracing::info!("DPoP is on: the protected routes accept Authorization: DPoP with one DPoP proof header; IAM must have authn.dpop on");

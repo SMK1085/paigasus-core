@@ -225,6 +225,7 @@ fn app_full(fake: FakeIam, base_url: String, max_request_bytes: usize, stream_en
         tool_policy: None,
         responses: None,
         messages: None,
+        usage: None,
     };
     router(state)
 }
@@ -786,6 +787,7 @@ async fn one_dpop_request_end_to_end() {
         tool_policy: None,
         responses: None,
         messages: None,
+        usage: None,
     });
     let req = Request::builder()
         .method("POST")
@@ -1049,6 +1051,7 @@ async fn two_orgs_with_the_same_model_name_reach_only_their_own_upstream_and_key
             tool_policy: None,
             responses: None,
             messages: None,
+            usage: None,
         })
     };
     let org_b_prn = format!("prn:pgs:iam:::organization/{ORG_B}");

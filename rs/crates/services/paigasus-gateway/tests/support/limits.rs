@@ -280,6 +280,7 @@ fn build(
         tool_policy,
         responses: None,
         messages: None,
+        usage: None,
     })
 }
 

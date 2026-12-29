@@ -192,6 +192,7 @@ fn app(iam: &Arc<FakeIam>) -> Router {
         tool_policy: None,
         responses: None,
         messages: None,
+        usage: None,
     })
 }
 

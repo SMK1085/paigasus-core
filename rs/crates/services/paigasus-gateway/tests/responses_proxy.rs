@@ -115,6 +115,7 @@ fn app(base_url: &str, o: Opts) -> Router {
         tool_policy: None,
         responses: o.responses.map(Arc::new),
         messages: None,
+        usage: None,
     })
 }
 

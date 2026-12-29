@@ -284,6 +284,7 @@ fn app_dpop(iam: Arc<dyn Iam>, screen: Option<Arc<AgentScreen>>, limits: Option<
         tool_policy: None,
         responses: None,
         messages: None,
+        usage: None,
     })
 }
 

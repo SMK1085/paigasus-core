@@ -173,6 +173,7 @@ fn app(base_url: &str, o: Opts) -> Router {
         tool_policy: o.tp,
         responses: None,
         messages: o.messages.map(Arc::new),
+        usage: None,
     })
 }
 

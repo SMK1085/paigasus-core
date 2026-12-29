@@ -333,6 +333,7 @@ mod tests {
             tool_policy: None,
             responses: None,
             messages: None,
+            usage: None,
         };
         let caller = CallerContext {
             principal_prn: "prn:pgs:iam:::principal/p".to_owned(),

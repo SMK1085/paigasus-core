@@ -114,6 +114,7 @@ fn app_with_policy(base_url: &str, limits: Option<Arc<Limits>>, ti: Option<Arc<T
             max_held_bytes: MESSAGES_CAP,
             max_hold: Duration::from_secs(600),
         })),
+        usage: None,
     })
 }
 
