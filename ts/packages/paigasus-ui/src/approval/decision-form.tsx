@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 'use client';
 
-// The Approve and Deny buttons (SMA-795, SMA-799). It imports only ./state (types and text). Any
-// result replaces the form, so a second decision cannot be sent from this page. Both buttons are
-// disabled while a submit runs. When the result replaces the form, the focus moves to the result: the
+// The Approve and Deny buttons (SMA-795, SMA-799). It imports only ./state (types and text) and the
+// shared Button. Any result replaces the form, so a second decision cannot be sent from this page.
+// Both buttons are disabled while a submit runs, and only the pressed button is pending. When the result replaces the form, the focus moves to the result: the
 // focused button is gone, and the move makes a screen reader read the result.
 //
 // The caller passes the hidden inputs as `fields`, and the extra part of a failure as
 // `failureTail`. A server component cannot pass a function to a client component, so a caller
 // that renders this form from a server component wraps it in its own client component.
 import { useActionState, type ReactElement, type ReactNode } from 'react';
+import { useFormStatus } from 'react-dom';
+import { Button, type ButtonProps } from '../components/button';
 import { APPROVAL_COPY, failureCopy, storedDecisionText, type DecideState } from './state';
 
 /**
@@ -42,6 +44,15 @@ const focusOnMount = (element: HTMLElement | null): void => {
   if (active === null || active === document.body) element.focus();
 };
 
+/**
+ * One decision button. The form data of a running submit holds the value of the pressed button, so
+ * only that button is pending. `SubmitButton` is not usable here: it makes each button pending.
+ */
+function DecisionButton({ value, ...props }: ButtonProps & { readonly value: 'approve' | 'deny' }): ReactElement {
+  const { data } = useFormStatus();
+  return <Button {...props} type="submit" name="decision" value={value} pending={data?.get('decision') === value} />;
+}
+
 export function DecisionForm({ fields, action, failureTail, disabled = false, describedBy }: DecisionFormProps): ReactElement {
   const [state, submit, pending] = useActionState(action, null);
   const names = Object.keys(fields);
@@ -53,12 +64,12 @@ export function DecisionForm({ fields, action, failureTail, disabled = false, de
         {names.map((name) => (
           <input key={name} type="hidden" name={name} value={fields[name]} />
         ))}
-        <button type="submit" name="decision" value="approve" disabled={pending || disabled} aria-describedby={describedBy} className="rounded border px-4 py-2 text-sm font-medium">
+        <DecisionButton value="approve" variant="primary" disabled={pending || disabled} aria-describedby={describedBy}>
           Approve
-        </button>
-        <button type="submit" name="decision" value="deny" disabled={pending || disabled} aria-describedby={describedBy} className="rounded border px-4 py-2 text-sm font-medium">
+        </DecisionButton>
+        <DecisionButton value="deny" variant="secondary" disabled={pending || disabled} aria-describedby={describedBy}>
           Deny
-        </button>
+        </DecisionButton>
       </form>
     );
   }

@@ -71,7 +71,7 @@ describe('the approvals page', () => {
     expect(html).toMatch(/<h3 class="text-lg font-semibold">Approval request<\/h3>/);
     // The expiry has the same text on the server and in the browser: it is a server-made time.
     expect(html).toContain('<time dateTime="2100-01-01T00:00:00Z">2100-01-01 00:00 UTC</time>');
-    expect(html).toContain('<dd data-testid="approval-expires">2100-01-01T00:00:00Z</dd>');
+    expect(html).toContain('<dd data-testid="approval-expires"><time dateTime="2100-01-01T00:00:00Z" title="2100-01-01T00:00:00Z">1 Jan 2100, 00:00 UTC</time></dd>');
     // The owner gets the decision form. Both buttons are disabled in the server render, until hydration.
     expect(html).toContain('data-testid="approval-decision"');
     expect(html.match(/<button[^>]*disabled=""[^>]*name="decision"/g)).toHaveLength(2);

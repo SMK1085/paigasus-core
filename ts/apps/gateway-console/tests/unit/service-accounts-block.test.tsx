@@ -209,7 +209,7 @@ describe('serviceAccountsBlock puts the tool grant actions in their positions', 
     expect(toolActions.inherit).not.toHaveBeenCalled();
 
     await user.click(within(panel).getByRole('button', { name: 'Inherit all' }));
-    await user.click(within(panel).getByRole('button', { name: 'Confirm' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove grant' }));
     await waitFor(() => {
       expect(toolActions.inherit).toHaveBeenCalledTimes(1);
     });

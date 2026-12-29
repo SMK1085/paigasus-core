@@ -8,21 +8,11 @@
 'use client';
 
 import type { ReactElement } from 'react';
-import { usePathname } from 'next/navigation';
-import { useZone } from '@paigasus/app-shell';
+import { FormErrorView } from '@paigasus/app-shell';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { formMessage } from './error-copy';
-import { CorrelationReference, SignInAgain } from './error-reference';
 
 export function FormError({ error, message }: { readonly error: PaigasusError | null; readonly message?: string | undefined }): ReactElement | null {
-  const pathname = usePathname();
-  const { basePath } = useZone();
   if (error === null) return null;
-  return (
-    <div role="alert" data-testid="form-error" data-presentation={error.presentation} className="text-destructive mt-2 text-sm">
-      <p>{message ?? formMessage(error)}</p>
-      {/* usePathname() has no basePath (SMA-510 spec F19), and returnTo must keep it. */}
-      {error.presentation === 'relogin' ? <SignInAgain returnTo={`${basePath}${pathname}`} /> : <CorrelationReference id={error.correlationId} />}
-    </div>
-  );
+  return <FormErrorView presentation={error.presentation} message={message ?? formMessage(error)} correlationId={error.correlationId} />;
 }
