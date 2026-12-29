@@ -52,3 +52,15 @@ fn a_missing_cost_and_a_zero_cost_are_different() {
     assert_eq!(UsageTotals::default().cost_usd, None);
     assert_eq!(UsageRecord::default().input_tokens, None);
 }
+
+#[test]
+fn the_attribution_fields_are_additive() {
+    use paigasus_proto::paigasus::iam::v1::{GetScopeModelRoutesResponse, IntrospectApiKeyResponse};
+    let old = IntrospectApiKeyResponse {
+        key_id: "k".into(),
+        ..Default::default()
+    };
+    assert_eq!((old.principal_name.as_str(), old.key_prefix.as_str()), ("", ""));
+    let scope = GetScopeModelRoutesResponse::default();
+    assert_eq!((scope.team_id.as_str(), scope.team_name.as_str(), scope.project_name.as_str()), ("", "", ""));
+}

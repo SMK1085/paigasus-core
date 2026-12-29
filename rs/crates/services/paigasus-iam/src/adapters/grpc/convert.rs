@@ -683,6 +683,8 @@ pub fn to_introspect_api_key_response(ctx: &PrincipalContext) -> IntrospectApiKe
         memberships: ctx.memberships.iter().map(to_proto_membership).collect(),
         role_grants: ctx.role_grants.iter().map(to_proto_role_grant_ref).collect(),
         scope_prn,
+        principal_name: String::new(),
+        key_prefix: String::new(),
     }
 }
 

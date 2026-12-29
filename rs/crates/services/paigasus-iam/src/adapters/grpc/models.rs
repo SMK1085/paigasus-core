@@ -311,6 +311,9 @@ pub(crate) fn scope_routes_to_pb(routes: ScopeModelRoutes) -> pb::GetScopeModelR
     pb::GetScopeModelRoutesResponse {
         models: route_models_to_pb(org, &models, &credentials),
         credentials: credentials.iter().map(|c| route_credential_to_pb(org, c, blobs.remove(&c.id))).collect(),
+        team_id: String::new(),
+        team_name: String::new(),
+        project_name: String::new(),
     }
 }
 

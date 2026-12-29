@@ -866,6 +866,7 @@ impl RoutesBuilder {
         pb::GetScopeModelRoutesResponse {
             models: resolved.values().map(|r| self.model_pb(r.model)).collect(),
             credentials: used.values().map(|c| self.credential_pb(c)).collect(),
+            ..Default::default()
         }
     }
 
