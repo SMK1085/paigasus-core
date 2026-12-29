@@ -40,8 +40,8 @@ export type AgentRunResult =
   { readonly kind: 'stream'; readonly body: ReadableStream<Uint8Array>; readonly droppedFields: string | null } | { readonly kind: 'failure'; readonly status: number; readonly failure: CallFailure };
 
 /**
- * The reason codes of the route (spec 8.8). They are texts here, not ErrorReason values: the registry gets
- * them with the route (SMA-1040). `mapError` keeps an unknown code in `rawReason`.
+ * The reason codes of the route (spec 8.8). They are texts here, not ErrorReason values: `mapError` keeps
+ * each code in `rawReason`, also a code that its registry does not know.
  */
 const REASONS: ReadonlyMap<string, CallFailureCode> = new Map<string, CallFailureCode>([
   ['agent-not-found', 'agent-not-found'],

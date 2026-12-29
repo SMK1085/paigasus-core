@@ -1111,8 +1111,9 @@ The chart does not require the gateway zone for it.
 - With `zones.gateway.enabled: false`, `PAIGASUS_SERVICES` has no `gateway` entry. The page then says
   "The gateway is not configured", and all other pages work.
 - With the gateway zone on, the console pod must reach `zones.gateway.backend.url`.
-- The gateway needs its route for external agents (`[agents]`). Without it, a call gives the text "The
-  gateway has no route for external agents."
+- The gateway needs its route for external agents: a release later than 0.11.0, with `enabled = true` in
+  `[agents]` (`docs/ops/RUNBOOK-external-agents.md`). Gateway 0.11.0 has the group `[agents]`, but not the
+  route. Without the route, a call gives the text "The gateway has no route for external agents."
 - The person needs the role `agent_user` on the organization or on the agent.
 - Until the gateway sends keep-alive comments (SMA-1043), a tool that is silent for more than 300 s ends the answer
   with "The answer ended before it was complete." The console stops to wait then. The tool can run to its end.

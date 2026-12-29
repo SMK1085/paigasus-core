@@ -134,6 +134,8 @@ and shows the answer while it arrives. Each tool call shows with its name, its a
   messages of the last snapshot that come after the question of this run. If the page cannot find the question
   there, it shows no old answer as a new one: it says that it cannot show the answer.
 - After the last event of a run, the page reads on for 2 s at most and drops the rest. Then it closes the request.
+- The page needs a gateway release later than 0.11.0 with `[agents]` on. Gateway 0.11.0 does not have the route
+  (SMA-1040), and a call then gives the text "The gateway has no route for external agents."
 - Known limit: the `fetch` of Node.js ends an answer after 300 s with no byte. The gateway permits 600 s. Until the
   gateway sends keep-alive comments (SMA-1043), a tool that is silent for longer ends the answer with "The answer
   ended before it was complete."
