@@ -351,7 +351,7 @@ fi
 AG_ROWS=0
 AG_ROWS_WANT=10
 AG=agentHost.grpcTls
-# R12 refuses TLS with the default tag 0.10.1. The rows H1 to H5 use a later one.
+# R12 refuses TLS with a tag up to 0.10.1. The rows H1 to H5 name the first tag with TLS.
 AG_TAG=(--set-string agentHost.image.tag=0.11.0)
 
 # check_agent_tls <label> <CA source: secret, configMap or none> <CA key> <helm args...>
