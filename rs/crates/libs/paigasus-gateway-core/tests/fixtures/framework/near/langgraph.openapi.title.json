@@ -1,0 +1,22 @@
+{
+  "rule": "langgraph.openapi.title",
+  "provenance": "synthetic",
+  "source": [
+    "hand-written near miss"
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "note": "The title is not equal.",
+  "signals": {
+    "answers": {
+      "openapi": {
+        "status": 200,
+        "body": {
+          "info": {
+            "title": "LangSmith Agent Server Proxy"
+          }
+        }
+      }
+    }
+  }
+}
