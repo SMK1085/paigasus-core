@@ -8,7 +8,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
 import type { PaigasusError, Presentation } from '@paigasus/sdk/errors/types';
-import Forbidden from '../../app/(console)/forbidden';
+import Forbidden, { metadata as forbiddenMetadata } from '../../app/(console)/forbidden';
+import ConsoleNotFound, { metadata as notFoundMetadata } from '../../app/(console)/not-found';
+import RootNotFound, { metadata as rootNotFoundMetadata } from '../../app/not-found';
 import { FORBIDDEN_VIEW_CORRELATION } from '@paigasus/console-core';
 import { SectionError } from '../../app/_components/section-error';
 import { PageError } from '../../app/_components/page-error';
@@ -113,5 +115,51 @@ describe('the 403 view', () => {
     } else {
       expect(html).not.toContain(CID);
     }
+  });
+});
+
+describe('the headings and the titles (SMA-1111)', () => {
+  it('shows a page error as the h1 of the page', async () => {
+    const html = render(await PageError({ error: errorWith('degraded') }));
+    expect(html.match(/<h1/g)).toHaveLength(1);
+    const disabled = render(await PageError({ error: errorWith('disabled') }));
+    expect(disabled.match(/<h1/g)).toHaveLength(1);
+  });
+
+  it('shows a section error below the heading of its card', async () => {
+    const html = render(await SectionError({ error: errorWith('degraded') }));
+    expect(html).toContain('<h3');
+    expect(html).not.toMatch(/<h[12]/);
+  });
+
+  it('puts a section error one level higher when the page asks for it', async () => {
+    const html = render(await SectionError({ error: errorWith('degraded'), headingLevel: 2 }));
+    expect(html).toContain('<h2');
+  });
+
+  it('has one h1 in the 403 view', async () => {
+    expect(render(await Forbidden()).match(/<h1/g)).toHaveLength(1);
+  });
+
+  it('has a 404 view with the way back of this console', () => {
+    const html = render(<ConsoleNotFound />);
+    expect(html).toContain('data-testid="not-found-view"');
+    expect(html).toContain('Page not found');
+    expect(html).toContain('Back to the gateway overview');
+    expect(html).toContain('href="/overview"');
+    expect(html.match(/<h1/g)).toHaveLength(1);
+  });
+
+  it('has a root 404 view with no zone provider above it', () => {
+    const html = renderToStaticMarkup(<RootNotFound />);
+    expect(html).toContain('data-testid="root-not-found"');
+    expect(html).toContain('href="/gateway/"');
+    expect(html.match(/<h1/g)).toHaveLength(1);
+  });
+
+  it('sets the titles of the 403 and the 404 views', () => {
+    expect(forbiddenMetadata).toEqual({ title: 'Access denied' });
+    expect(notFoundMetadata).toEqual({ title: 'Page not found' });
+    expect(rootNotFoundMetadata).toEqual({ title: { absolute: 'Page not found · Paigasus AI Gateway' } });
   });
 });
