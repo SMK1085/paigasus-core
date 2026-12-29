@@ -290,6 +290,7 @@ Policies
 - "Create policy", "Edit" and "Delete" show only with the capability `iam.authz.guards` (section 4.4). Until
   then both pages are read-only, and one line says "This IAM version does not check policies before it saves
   them. Update IAM to change policies here."
+  That line comes with the forms (issue 5). Before that, no IAM version gives a form, so the line would be wrong.
 - One bounded read of `ListPolicies` (`lib/bounded-read.ts`, at most 1000 rows) fills both cards. Both
   tables sort. A cut list shows a notice, and the page then offers no create.
 - No custom policy: `EmptyState` "No custom policies", with the create button in the card header.
