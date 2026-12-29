@@ -86,6 +86,13 @@ zones:
       # in IAM. Turn it off in IAM first, then in the gateway.
       toolPolicies:
         historyConditions: false
+      # NOT required. Role grants at one agent (SMA-1073). With enabled true, IAM accepts a grant of
+      # agent_user at one agent. With false, IAM refuses it. The setting does not change a grant that
+      # exists, or a grant at an organization. Turn it on only when no IAM pod of a version before
+      # this setting runs: such a pod cannot read the grant, and it keeps its old policies.
+      # READ docs/ops/RUNBOOK-agent-permissions.md FIRST. A change rolls the IAM pod.
+      agentGrants:
+        enabled: false
       # NOT required. TLS on the IAM gRPC port (SMA-972). Empty existingSecret: plain text.
       # existingSecret names a Secret with the keys tls.crt (the leaf first, then its chain) and
       # tls.key. When it is set, IAM serves TLS only, and every console calls IAM with https.

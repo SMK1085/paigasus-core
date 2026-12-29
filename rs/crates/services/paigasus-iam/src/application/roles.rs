@@ -50,11 +50,12 @@ use crate::application::error::TenancyError;
 use crate::application::memberships::parse_principal_prn;
 use crate::application::pagination::Page;
 use crate::application::principal_kind::PrincipalKindFilter;
+use chrono::{DateTime, Utc};
 use paigasus_iam_core::authz::model::root_prn;
 use paigasus_iam_core::authz::roles as authz_roles;
 use paigasus_iam_core::{
-    Action, AuditEntry, AuditLog, AuditOutcome, Clock, DomainEvent, EventType, GrantScope, IdGenerator, LastAdminGuard, OrganizationRepository, Outbox, PolicyGenBumper, PrincipalId,
-    PrincipalRepository, ProjectRepository, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantStore, TeamRepository, TenancyNodeRef, UnitOfWork,
+    Action, AgentId, AuditEntry, AuditLog, AuditOutcome, Clock, DomainEvent, EventType, GrantScope, IdGenerator, LastAdminGuard, OrganizationId, OrganizationRepository, Outbox, PolicyGenBumper,
+    PrincipalId, PrincipalRepository, ProjectRepository, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantStore, TeamRepository, TenancyNodeRef, UnitOfWork,
 };
 use paigasus_kernel::Prn;
 use std::sync::Arc;
@@ -63,8 +64,16 @@ use uuid::Uuid;
 /// The system role of the agent host decision path. Only a platform admin grants it (SMA-793 sweep).
 const AGENT_HOST_ROLE_KEY: &str = "agent_host";
 
+/// Parses the PRN of the organization whose agent grants a caller lists (SMA-1073). A team, a project,
+/// an agent and Root are `InvalidPrn`.
+fn parse_agent_org(raw: &str) -> Result<OrganizationId, TenancyError> {
+    let prn = Prn::parse(raw).map_err(|e| TenancyError::InvalidPrn(e.kind().to_owned()))?;
+    Ok(OrganizationId::from_prn(prn)?)
+}
+
 /// Parses a raw grant-scope PRN string into a [`GrantScope`]: the synthetic Root sentinel's
-/// own canonical PRN maps to `GrantScope::Root`; anything else must parse as a tenancy-node
+/// own canonical PRN maps to `GrantScope::Root`; a PRN of the type `agent` of the service
+/// `agents` becomes `GrantScope::Agent` (SMA-1073); anything else must parse as a tenancy-node
 /// PRN (`TenancyNodeRef::from_prn`, whose `DomainError` auto-converts to `TenancyError::
 /// InvalidPrn`) and becomes `GrantScope::Node`.
 fn parse_grant_scope(raw: &str) -> Result<GrantScope, TenancyError> {
@@ -72,20 +81,18 @@ fn parse_grant_scope(raw: &str) -> Result<GrantScope, TenancyError> {
         return Ok(GrantScope::Root);
     }
     let prn = Prn::parse(raw).map_err(|e| TenancyError::InvalidPrn(e.kind().to_owned()))?;
+    if AgentId::is_agent_prn(&prn) {
+        return Ok(GrantScope::Agent(AgentId::from_prn(prn)?));
+    }
     Ok(GrantScope::Node(TenancyNodeRef::from_prn(prn)?))
 }
 
 /// The `Prn` a [`GrantScope`] represents as an authorization *resource* — `root_prn()` for
-/// `Root`, or the tenancy node's own PRN. This is what `grant`/`revoke` authorize the actor
+/// `Root`, or the own PRN of the tenancy node or the agent. This is what `grant`/`revoke` authorize the actor
 /// against: the scope node itself, not the grant's target principal (the anti-escalation
 /// invariant — see module docs).
 fn scope_resource_prn(scope: &GrantScope) -> Prn {
-    match scope {
-        GrantScope::Root => root_prn(),
-        GrantScope::Node(TenancyNodeRef::Organization(id)) => id.prn().clone(),
-        GrantScope::Node(TenancyNodeRef::Team(id)) => id.prn().clone(),
-        GrantScope::Node(TenancyNodeRef::Project(id)) => id.prn().clone(),
-    }
+    scope.prn()
 }
 
 /// May `actor` confer `role_key` at `scope`? The ONE copy of the grant rule (SMA-793 sweep).
@@ -150,6 +157,39 @@ pub(crate) fn grant_records(ids: &dyn IdGenerator, grant: &RoleGrant, actor: &Pr
     (event, entry)
 }
 
+/// The outbox event and the audit entry of one revoke by `actor`. The end of an organization
+/// membership writes the same two records for each agent grant that it deletes (SMA-1073). Then
+/// `cascade_of` is the id of the membership, and only the audit detail has it (SMA-606 D9: no
+/// provenance in the event).
+pub(crate) fn revoke_records(ids: &dyn IdGenerator, grant: &RoleGrant, actor: &Prn, now: DateTime<Utc>, corr: Uuid, cascade_of: Option<Uuid>) -> (DomainEvent, AuditEntry) {
+    let event = DomainEvent {
+        id: ids.new_event_id(),
+        event_type: EventType::RoleRevoked,
+        schema_version: 1,
+        aggregate_prn: grant.principal.canonical(),
+        actor_prn: Some(actor.canonical()),
+        occurred_at: now,
+        payload: serde_json::json!({"grant_id": grant.id, "role_key": grant.role_key, "scope": grant.scope.canonical_prn()}),
+        correlation_id: Some(corr),
+    };
+    let mut detail = serde_json::json!({"role_key": grant.role_key, "scope": grant.scope.canonical_prn()});
+    if let Some(id) = cascade_of {
+        detail["cascade_of"] = serde_json::json!(id);
+    }
+    let entry = AuditEntry {
+        id: ids.new_audit_id(),
+        occurred_at: now,
+        actor_prn: Some(actor.canonical()),
+        action: "RevokeRole".into(),
+        resource_prn: Some(scope_resource_prn(&grant.scope).canonical()),
+        outcome: AuditOutcome::Committed,
+        determining_policies: vec![],
+        detail,
+        correlation_id: Some(corr),
+    };
+    (event, entry)
+}
+
 /// A raw wire string, or `None` when the caller left it out or sent only whitespace. A proto3
 /// string field is `""` when absent, so blank and absent are one case on both transports.
 fn non_blank(raw: Option<String>) -> Option<String> {
@@ -164,6 +204,8 @@ fn non_blank(raw: Option<String>) -> Option<String> {
 pub struct ListRoleGrantsInput {
     pub principal_prn: Option<String>,
     pub scope_prn: Option<String>,
+    /// The PRN of an organization: every grant at an agent of it (SMA-1073).
+    pub agent_org_prn: Option<String>,
     pub role_key: Option<String>,
     pub principal_kind: PrincipalKindFilter,
     pub limit: Option<i64>,
@@ -197,6 +239,7 @@ pub struct RoleService<I, C> {
     audit: Arc<dyn AuditLog>,
     gen_bumper: Arc<dyn PolicyGenBumper>,
     last_admin: Arc<dyn LastAdminGuard>,
+    agent_grants_enabled: bool,
     ids: I,
     clock: C,
 }
@@ -219,6 +262,8 @@ pub struct RoleServiceDeps<I, C> {
     pub audit: Arc<dyn AuditLog>,
     pub gen_bumper: Arc<dyn PolicyGenBumper>,
     pub last_admin: Arc<dyn LastAdminGuard>,
+    /// `authz.agent_grants_enabled` (SMA-1073). Only [`RoleService::grant`] reads it.
+    pub agent_grants_enabled: bool,
     pub ids: I,
     pub clock: C,
 }
@@ -242,6 +287,7 @@ where
             audit: deps.audit,
             gen_bumper: deps.gen_bumper,
             last_admin: deps.last_admin,
+            agent_grants_enabled: deps.agent_grants_enabled,
             ids: deps.ids,
             clock: deps.clock,
         }
@@ -265,6 +311,13 @@ where
             GrantScope::Node(TenancyNodeRef::Project(id)) => {
                 let view = self.projects.find(id.uuid()).await?.ok_or(TenancyError::NotFound)?;
                 (id.canonical(), view.node.id.canonical())
+            }
+            // IAM stores no agent, so it checks only the organization (SMA-1073). It cannot refuse a
+            // grant at an agent that does not exist. Such a grant permits only that one id.
+            GrantScope::Agent(id) => {
+                let org = OrganizationId::from_uuid(id.org_uuid());
+                let view = self.orgs.find(org.uuid()).await?.ok_or(TenancyError::NotFound)?;
+                (org.canonical(), view.node.id.canonical())
             }
         };
         if claimed != stored {
@@ -319,7 +372,8 @@ where
     /// returned with OK — no event, no audit row, no bump. If the insert loses a race
     /// (AuthzError::DuplicateGrant), the transaction is dropped and the winner's grant is
     /// returned. SMA-793 sweep: step 5 is [`authorize_grant_of`], so a grant of `agent_host` also needs a
-    /// platform admin, else `Forbidden`.
+    /// platform admin, else `Forbidden`. SMA-1073: between steps 5 and 6, a grant at one agent is
+    /// `AgentGrantsDisabled` while `authz.agent_grants_enabled` is off.
     pub async fn grant(&self, actor: &Prn, principal_prn: &str, role_key: &str, scope_prn: &str) -> Result<RoleGrant, TenancyError> {
         let principal = parse_principal_prn(principal_prn)?;
         let role = authz_roles::role(role_key).ok_or_else(|| TenancyError::UnknownRole(role_key.to_string()))?;
@@ -329,6 +383,11 @@ where
         }
 
         authorize_grant_of(&self.authorize, actor, &role.key, &scope).await?;
+        // SMA-1073: an older pod cannot read this row. AFTER the authorization check, so a caller
+        // with no right gets the same answer as before.
+        if matches!(scope, GrantScope::Agent(_)) && !self.agent_grants_enabled {
+            return Err(TenancyError::AgentGrantsDisabled);
+        }
         self.resolve_scope(&scope).await?;
         self.resolve_principal(&principal).await?;
 
@@ -395,27 +454,7 @@ where
 
         let now = self.clock.now();
         let corr = self.ids.new_correlation_id();
-        let event = DomainEvent {
-            id: self.ids.new_event_id(),
-            event_type: EventType::RoleRevoked,
-            schema_version: 1,
-            aggregate_prn: grant.principal.canonical(),
-            actor_prn: Some(actor.canonical()),
-            occurred_at: now,
-            payload: serde_json::json!({"grant_id": grant.id, "role_key": grant.role_key, "scope": grant.scope.canonical_prn()}),
-            correlation_id: Some(corr),
-        };
-        let entry = AuditEntry {
-            id: self.ids.new_audit_id(),
-            occurred_at: now,
-            actor_prn: Some(actor.canonical()),
-            action: "RevokeRole".into(),
-            resource_prn: Some(scope_resource_prn(&grant.scope).canonical()),
-            outcome: AuditOutcome::Committed,
-            determining_policies: vec![],
-            detail: serde_json::json!({"role_key": grant.role_key, "scope": grant.scope.canonical_prn()}),
-            correlation_id: Some(corr),
-        };
+        let (event, entry) = revoke_records(&self.ids, &grant, actor, now, corr, None);
 
         let tx = self.uow.begin().await?;
         // SMA-932. The guard locks the node until `tx` ends, so it must run on this transaction and
@@ -442,7 +481,8 @@ where
     /// (a) the principal is the actor → no check; (b) else a scope is set → `ListRoleGrants` at
     /// the scope node (`scope_resource_prn`; under Cedar's `resource in ?resource`, an
     /// `org_admin` passes at its own org only, and a forged team PRN is decided against the
-    /// team's STORED ancestry); (c) else → `ListRoleGrants` at Root (only `platform_admin`).
+    /// team's STORED ancestry); an `agent_org_prn` is authorized the same way, at that organization
+    /// (SMA-1073), and it excludes a scope (`MutuallyExclusiveFields`); (c) else → `ListRoleGrants` at Root (only `platform_admin`).
     /// Then SMA-649 §4.8: a principal filter is confirmed against the stored principal
     /// ([`RoleService::resolve_principal`]: `NotFound` / `PrnMismatch`), on every read path and
     /// also for a self listing, before the page check. Then D6: the bare principal request —
@@ -455,11 +495,20 @@ where
         let scope = non_blank(input.scope_prn).map(|raw| parse_grant_scope(&raw)).transpose()?;
         let role_key = non_blank(input.role_key);
         let principal_kind = input.principal_kind.resolve()?;
-        let filter = RoleGrantFilter::new(principal, scope, role_key, principal_kind).ok_or(TenancyError::MissingRequiredField("principal_prn|scope_prn"))?;
+        let agent_org = non_blank(input.agent_org_prn).map(|raw| parse_agent_org(&raw)).transpose()?;
+        let filter = match (scope, agent_org) {
+            (Some(_), Some(_)) => return Err(TenancyError::MutuallyExclusiveFields("scope_prn|agent_org_prn")),
+            (None, Some(org)) => RoleGrantFilter::at_agents_of(org, principal, role_key, principal_kind),
+            (scope, None) => RoleGrantFilter::new(principal, scope, role_key, principal_kind).ok_or(TenancyError::MissingRequiredField("principal_prn|scope_prn"))?,
+        };
 
         let is_self = filter.principal().is_some_and(|p| p.canonical() == actor.canonical());
         if !is_self {
-            let resource = filter.scope().map_or_else(root_prn, scope_resource_prn);
+            let resource = match (filter.scope(), filter.agent_org()) {
+                (Some(scope), _) => scope_resource_prn(scope),
+                (None, Some(org)) => org.prn().clone(),
+                (None, None) => root_prn(),
+            };
             self.authorize.check(actor, Action::ListRoleGrants, &resource).await?;
         }
 
@@ -579,6 +628,7 @@ mod tests {
             audit: Arc::new(audit.clone()),
             gen_bumper: Arc::new(bumper.clone()),
             last_admin: Arc::new(last_admin),
+            agent_grants_enabled: true,
             ids: SeqIds::default(),
             clock: FixedClock::default(),
         });

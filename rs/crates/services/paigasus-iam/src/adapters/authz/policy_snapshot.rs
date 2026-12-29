@@ -548,7 +548,7 @@ impl PolicySnapshot {
         // policy set as "out of order" — the inversion, not a mere delay.
         let seq = load_seq.fetch_add(1, Ordering::SeqCst) + 1;
         let docs = policies.list_all().await?;
-        let all_grants = grants.list_all().await?;
+        let all_grants = grants.list_for_compile(&docs).await?;
 
         let mut compiled = PolicyEngine::compile(&docs, &all_grants)?;
         compiled.r#gen = observed_gen;

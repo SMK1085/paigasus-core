@@ -62,6 +62,8 @@ impl NodeStatus {
 }
 
 const IAM: &str = "iam";
+/// The service segment of an agent PRN. The agent host owns these PRNs.
+const AGENTS: &str = "agents";
 
 fn check(prn: &Prn, resource_type: &str, wants_org: bool) -> Result<(), DomainError> {
     let ok = prn.service() == IAM && prn.resource_type() == resource_type && prn.org().is_some() == wants_org;
@@ -128,6 +130,44 @@ impl ProjectId {
     }
     pub fn org_uuid(&self) -> Uuid {
         self.0.org().expect("project prn always carries org")
+    }
+    pub fn prn(&self) -> &Prn {
+        &self.0
+    }
+    pub fn canonical(&self) -> String {
+        self.0.canonical()
+    }
+}
+
+/// The identity of an agent of the agent host: `prn:pgs:agents::<org>:agent/<uuid>` (SMA-1073).
+///
+/// IAM stores no agent. So this type is not a [`TenancyNodeRef`]: a membership, an API key, a service
+/// account or an invitation can never name an agent. Only a role grant can
+/// (`authz::model::GrantScope::Agent`). [`Self::from_prn`] refuses a region, because the Cedar entity
+/// id does not hold the region: two PRNs that differ only in the region would be one entity.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AgentId(Prn);
+impl AgentId {
+    /// Whether `prn` names the type `agent` of the service `agents`, in a valid form or not.
+    #[must_use]
+    pub fn is_agent_prn(prn: &Prn) -> bool {
+        prn.service() == AGENTS && prn.resource_type() == "agent"
+    }
+    pub fn from_prn(prn: Prn) -> Result<Self, DomainError> {
+        if Self::is_agent_prn(&prn) && prn.region().is_empty() && prn.org().is_some() {
+            Ok(Self(prn))
+        } else {
+            Err(DomainError::InvalidNodePrn(prn.canonical()))
+        }
+    }
+    pub fn from_parts(org: Uuid, id: Uuid) -> Self {
+        Self(Prn::build(AGENTS, "", Some(org), "agent", id).expect("static agent prn parts are valid"))
+    }
+    pub fn uuid(&self) -> Uuid {
+        self.0.resource_id()
+    }
+    pub fn org_uuid(&self) -> Uuid {
+        self.0.org().expect("agent prn always carries org")
     }
     pub fn prn(&self) -> &Prn {
         &self.0
@@ -407,5 +447,30 @@ mod tests {
         assert_eq!(org.status, NodeStatus::Active);
         assert_eq!(org.created_at, stamp.at);
         assert_eq!(org.updated_at, stamp.at);
+    }
+
+    /// SMA-1073: an agent PRN has the service `agents`, an organization and no region.
+    #[test]
+    fn agent_id_accepts_only_the_prn_form_of_the_agent_host() {
+        let id = AgentId::from_parts(u(1), u(2));
+        assert_eq!(id.canonical(), format!("prn:pgs:agents::{}:agent/{}", u(1), u(2)));
+        assert_eq!((id.org_uuid(), id.uuid()), (u(1), u(2)));
+        assert_eq!(AgentId::from_prn(id.prn().clone()).unwrap(), id);
+        for (service, region, org, kind) in [
+            ("agents", "", None, "agent"),
+            ("agents", "eu", Some(u(1)), "agent"),
+            ("agents", "", Some(u(1)), "inbox"),
+            ("iam", "", Some(u(1)), "agent"),
+            ("iam", "", Some(u(1)), "team"),
+        ] {
+            let prn = Prn::build(service, region, org, kind, u(2)).unwrap();
+            assert!(AgentId::from_prn(prn.clone()).is_err(), "{}", prn.canonical());
+        }
+    }
+
+    /// SMA-1073: an agent is not a tenancy node, so no membership, key or service account can name one.
+    #[test]
+    fn an_agent_prn_is_not_a_tenancy_node() {
+        assert!(TenancyNodeRef::from_prn(AgentId::from_parts(u(1), u(2)).prn().clone()).is_err());
     }
 }

@@ -4030,13 +4030,13 @@ default_message_pool.register_message(
 class ListRoleGrantsRequest(betterproto2.Message):
     principal_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
     """
-    Optional when scope_prn is set. A request must set principal_prn or
-    scope_prn, or both (SMA-676 D3).
+    Optional when scope_prn or agent_org_prn is set. A request must set
+    principal_prn, scope_prn or agent_org_prn (SMA-676 D3, SMA-1073).
     """
 
     limit: "int" = betterproto2.field(2, betterproto2.TYPE_UINT32)
     """
-    Honoured when scope_prn, role_key or principal_kind is set. A request
+    Honoured when any filter other than principal_prn is set. A request
     with only principal_prn returns every grant and ignores both (D6).
     """
 
@@ -4054,6 +4054,13 @@ class ListRoleGrantsRequest(betterproto2.Message):
     )
     """
     UNSPECIFIED = any kind (D7).
+    """
+
+    agent_org_prn: "str" = betterproto2.field(7, betterproto2.TYPE_STRING)
+    """
+    The PRN of an organization: every grant at an agent of it, also at an agent
+    that does not exist. No grant at the organization itself. The caller needs
+    ListRoleGrants at the organization. Not together with scope_prn (SMA-1073).
     """
 
 
