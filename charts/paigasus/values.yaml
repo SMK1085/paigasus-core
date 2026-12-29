@@ -65,7 +65,7 @@ zones:
       bootstrapAdmins: []
       # NOT required. More env entries for the IAM backend container, as Kubernetes EnvVar
       # objects (name plus value or valueFrom). The chart appends them after its own entries.
-      # Example: [{name: RUST_LOG, value: "paigasus_iam=debug,info"}]. The chart refuses a name
+      # Example: [{name: RUST_LOG, value: "paigasus_iam=debug,paigasus_tls=info,info"}]. The chart refuses a name
       # that it sets itself (see docs/ops/RUNBOOK-chart.md). A change rolls the IAM pod.
       extraEnv: []
       # NOT required. The DPoP proof check of the gateway path (SMA-700). With enabled true, IAM
@@ -379,7 +379,7 @@ agentHost:
   # READ docs/ops/RUNBOOK-chart.md § 14 FIRST: the agent host and both consoles change together.
   # NEEDED VERSIONS: images later than agent host 0.10.1, gateway-console 0.8.0 and agents-console
   # 0.9.0. An older agent host ignores the setting and serves plain text, and the consoles then cannot
-  # connect.
+  # connect. So the chart refuses this value with an agentHost.image.tag up to 0.10.1.
   grpcTls:
     existingSecret: ""
     # NOT required. The CA of that certificate, when a private CA signed it. Set existingConfigMap or
