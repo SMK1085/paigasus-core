@@ -63,7 +63,10 @@ fn api_key(principal: &PrincipalId, scope: Uuid) -> Caller {
     Caller {
         principal: principal.clone(),
         credential: CallerCredential::ApiKey("key".to_owned()),
-        kind: CallerKind::ApiKey { scope_prn: org_prn(scope) },
+        kind: CallerKind::ApiKey {
+            scope_prn: org_prn(scope),
+            key_id: "key-1".to_owned(),
+        },
     }
 }
 

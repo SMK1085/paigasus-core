@@ -218,6 +218,9 @@ pub const AGENT_HOST_TIMER_FIRE_ERRORS_TOTAL: &str = "agent_host_timer_fire_erro
 pub const AGENT_HOST_TIMER_FAILED_TOTAL: &str = "agent_host_timer_failed_total";
 /// Buffered timer cancels that found the timer not live.
 pub const AGENT_HOST_TIMER_CANCEL_NOT_ACTIVE_TOTAL: &str = "agent_host_timer_cancel_not_active_total";
+/// External agents that a route answer left out, because the row holds a word that this binary does
+/// not know (SMA-1039). It counts one for each agent and each answer. No label.
+pub const AGENT_HOST_AGENT_ROUTES_SKIPPED_TOTAL: &str = "agent_host_agent_routes_skipped_total";
 /// The duration of one scheduler pass, in seconds.
 pub const AGENT_HOST_SCHEDULER_PASS_DURATION_SECONDS: &str = "agent_host_scheduler_pass_duration_seconds";
 /// The age of the oldest due active timer after a pass, in seconds. It is 0 when nothing is due.
@@ -1063,6 +1066,7 @@ pub const ALL: &[&str] = &[
     AGENT_HOST_EGRESS_SUSPENDED,
     AGENT_HOST_EGRESS_LAST_REGISTRATION_FAILURE_TIMESTAMP_SECONDS,
     AGENT_HOST_EGRESS_LAST_REFRESH_FAILURE_TIMESTAMP_SECONDS,
+    AGENT_HOST_AGENT_ROUTES_SKIPPED_TOTAL,
     AGENT_HOST_SANDBOX_AVAILABLE,
     AGENT_HOST_GRPC_TLS_CERTIFICATE_EXPIRY_TIMESTAMP_SECONDS,
     AGENT_HOST_GRPC_TLS_RELOAD_FAILURES_TOTAL,
@@ -1252,6 +1256,11 @@ mod tests {
     fn the_agent_host_sandbox_family_is_registered() {
         assert_eq!(AGENT_HOST_SANDBOX_AVAILABLE, "agent_host_sandbox_available");
         assert!(ALL.contains(&AGENT_HOST_SANDBOX_AVAILABLE), "the sandbox gauge is missing from ALL");
+    }
+
+    #[test]
+    fn the_agent_host_agent_routes_family_is_registered() {
+        assert!(ALL.contains(&AGENT_HOST_AGENT_ROUTES_SKIPPED_TOTAL), "the counter is missing from ALL");
     }
 
     #[test]
