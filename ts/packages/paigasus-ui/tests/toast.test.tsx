@@ -2,6 +2,7 @@
 import { act, render, renderHook, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useActionState, useState, type ReactElement, type ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { expectNoAxeViolations } from './axe';
 import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from '../src/components/dialog';
@@ -196,36 +197,107 @@ describe('ToastProvider', () => {
     expect(region).toHaveTextContent('a');
   });
 
-  // Radix reads a press outside the dialog as a request to close it. A form dialog then loses its input.
-  it('keeps an open dialog when the user presses a toast', async () => {
-    // jsdom loads no CSS, so it does not see `pointer-events-auto` on the toast.
-    const user = userEvent.setup({ pointerEventsCheck: 0 });
-    render(
-      <ToastProvider>
-        <Dialog>
-          <DialogTrigger>Open</DialogTrigger>
-          <DialogContent>
-            <DialogTitle>Title</DialogTitle>
-            <DialogDescription>Text.</DialogDescription>
-            <Send text="a" />
-          </DialogContent>
-        </Dialog>
-      </ToastProvider>,
-    );
-    await user.click(screen.getByRole('button', { name: 'Open' }));
-    await user.click(screen.getByRole('button', { name: 'send a' }));
-    await user.click(screen.getByText('a'));
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
-    await user.click(within(toastRegion()).getByRole('button', { name: 'Dismiss' }));
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
-    expect(toastRegion()).toBeEmptyDOMElement();
-  });
-
   it('has no axe violations with one toast', async () => {
     const user = userEvent.setup();
     renderSenders('a');
     await user.click(screen.getByRole('button', { name: 'send a' }));
     await expectNoAxeViolations();
+  });
+});
+
+// The Next app router hydrates `document`. React then listens on the same node as Radix, and a React
+// `stopPropagation` does not stop Radix. A `div` root, which Testing Library uses, hides that. These
+// tests thus render the React root on `document`.
+describe('ToastProvider under a document root, with an open dialog', () => {
+  async function withOpenDialog(modal: boolean, run: (onOpenChange: ReturnType<typeof vi.fn>) => Promise<void>): Promise<void> {
+    const onOpenChange = vi.fn();
+    // React marks a node on which it listens, and does not add its listeners a second time. Each
+    // earlier `div` root in this file marked `document` too (only for `selectionchange`). With the
+    // mark, a root on `document` gets no listeners, and no `onClick` outside a portal runs.
+    for (const key of Object.keys(document)) {
+      if (key.startsWith('_reactListening')) Reflect.deleteProperty(document, key);
+    }
+    const root = createRoot(document);
+    try {
+      await act(async () => {
+        root.render(
+          <html lang="en">
+            <head />
+            <body>
+              <ToastProvider>
+                <Dialog defaultOpen modal={modal} onOpenChange={onOpenChange}>
+                  <DialogContent>
+                    <DialogTitle>Title</DialogTitle>
+                    <DialogDescription>Text.</DialogDescription>
+                    <Send text="a" />
+                  </DialogContent>
+                </Dialog>
+              </ToastProvider>
+            </body>
+          </html>,
+        );
+        await nextTask();
+      });
+      await run(onOpenChange);
+    } finally {
+      act(() => {
+        root.unmount();
+      });
+    }
+  }
+
+  // Radix adds its `pointerdown` listener, and reports some events, in a later task.
+  async function nextTask(): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+
+  async function press(element: Element): Promise<void> {
+    // jsdom loads no CSS, so it does not see `pointer-events-auto` on the toast.
+    await userEvent.setup({ pointerEventsCheck: 0 }).click(element);
+    await act(nextTask);
+  }
+
+  // The control for the two tests below: with this setup, Radix does see a press outside.
+  it('closes the dialog on a press outside the dialog and the toasts', async () => {
+    await withOpenDialog(true, async (onOpenChange) => {
+      await press(document.body);
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    });
+  });
+
+  it.each([
+    ['modal', true],
+    ['non-modal', false],
+  ])('keeps a %s dialog open when the user presses a toast and "Dismiss"', async (_name, modal) => {
+    await withOpenDialog(modal, async (onOpenChange) => {
+      await press(screen.getByRole('button', { name: 'send a' }));
+      await press(within(toastRegion()).getByText('a'));
+      expect(onOpenChange).not.toHaveBeenCalled();
+      await press(within(toastRegion()).getByText('Dismiss'));
+      expect(onOpenChange).not.toHaveBeenCalled();
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      expect(toastRegion()).toBeEmptyDOMElement();
+    });
+  });
+
+  // A non-modal Radix layer closes when the focus goes outside it.
+  it('keeps a non-modal dialog open when the keyboard uses "Dismiss"', async () => {
+    await withOpenDialog(false, async (onOpenChange) => {
+      await press(screen.getByRole('button', { name: 'send a' }));
+      const dismiss = within(toastRegion()).getByText('Dismiss');
+      await act(async () => {
+        dismiss.focus();
+        await nextTask();
+      });
+      expect(document.activeElement).toBe(dismiss);
+      expect(onOpenChange).not.toHaveBeenCalled();
+      await act(async () => {
+        await userEvent.setup().keyboard('{Enter}');
+        await nextTask();
+      });
+      expect(onOpenChange).not.toHaveBeenCalled();
+      expect(toastRegion()).toBeEmptyDOMElement();
+    });
   });
 });
 

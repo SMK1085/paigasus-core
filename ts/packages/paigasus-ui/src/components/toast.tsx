@@ -21,6 +21,27 @@ type Toast = { readonly id: number; readonly message: string };
 
 const ToastContext = createContext<ShowToast | null>(null);
 
+// The events with which an open Radix layer reads that the user went outside it, and then closes.
+const OUTSIDE_EVENTS = ['pointerdown', 'focusin'] as const;
+
+/*
+ * Stops those events on the region, before they reach `document`, where Radix listens. A React
+ * `stopPropagation` cannot do this: the Next app router hydrates `document`, so React's listener is
+ * on the same node as the Radix listener.
+ *
+ * A React handler for one of these events, in a toast, must be a capture handler. A bubble handler
+ * never runs.
+ */
+function keepEventsInRegion(region: HTMLDivElement): () => void {
+  const stop = (event: Event): void => {
+    event.stopPropagation();
+  };
+  for (const type of OUTSIDE_EVENTS) region.addEventListener(type, stop);
+  return () => {
+    for (const type of OUTSIDE_EVENTS) region.removeEventListener(type, stop);
+  };
+}
+
 function ToastItem({ toast, onDismiss }: { readonly toast: Toast; readonly onDismiss: (id: number) => void }): ReactElement {
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -43,17 +64,14 @@ function ToastItem({ toast, onDismiss }: { readonly toast: Toast; readonly onDis
     <div
       // `pointer-events-auto`: an open modal dialog turns pointer events off on the body.
       className="bg-popover text-popover-foreground border-border pointer-events-auto flex items-start gap-3 border p-3 text-sm shadow-lg rounded-pgs"
-      // The press stops here. Without this, an open Radix dialog reads it as a press outside and closes.
-      onPointerDown={(event) => {
-        event.stopPropagation();
-      }}
       onPointerEnter={() => {
         setHovered(true);
       }}
       onPointerLeave={() => {
         setHovered(false);
       }}
-      onFocus={() => {
+      // Capture: the region stops `focusin`, see `keepEventsInRegion`.
+      onFocusCapture={() => {
         setFocused(true);
       }}
       onBlur={() => {
@@ -93,7 +111,7 @@ export function ToastProvider({ children }: ToastProviderProps): ReactElement {
   return (
     <ToastContext value={show}>
       {children}
-      <div aria-live="polite" data-testid="toast-region" className="fixed right-4 bottom-4 z-60 flex w-[calc(100%-2rem)] max-w-sm flex-col gap-2 pointer-events-none">
+      <div ref={keepEventsInRegion} aria-live="polite" data-testid="toast-region" className="fixed right-4 bottom-4 z-60 flex w-[calc(100%-2rem)] max-w-sm flex-col gap-2 pointer-events-none">
         {toasts.map((toast) => (
           <ToastItem key={toast.id} toast={toast} onDismiss={dismiss} />
         ))}
