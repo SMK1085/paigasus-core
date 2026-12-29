@@ -171,8 +171,8 @@ where
     }
 
     /// Authorizes `actor` for `Action::PutPolicy` at `root_prn()`, asks the policy guards (SMA-1120,
-    /// module docs), then persists `doc` through the UoW reference pattern (module docs). Only when the store's outcome is
-    /// `Inserted`/`Updated` does this enqueue the `DomainEvent` + `AuditEntry` and, after a
+    /// module docs), then persists `doc` through the UoW reference pattern (module docs). Only when
+    /// the store's outcome is `Inserted`/`Updated` does this enqueue the `DomainEvent` + `AuditEntry` and, after a
     /// successful commit, run the awaited `gen_bumper.bump()` — `PutOutcome::
     /// AbsorbedIdempotent` (the crux, module docs) skips all three: it is a true no-op from
     /// THIS caller's perspective, even though the row now exists with the requested content.
@@ -224,8 +224,8 @@ where
     }
 
     /// Authorizes `actor` for `Action::DeletePolicy` at `root_prn()`, asks the policy guards (SMA-1120,
-    /// module docs), then deletes `policy_id` through the UoW reference pattern. The store rejects deleting an existing
-    /// system row; `delete_in` returning `false` (the id never existed, or was already
+    /// module docs), then deletes `policy_id` through the UoW reference pattern. The store rejects
+    /// deleting an existing system row; `delete_in` returning `false` (the id never existed, or was already
     /// deleted — an idempotent race) is treated exactly like `RoleService::revoke`'s vanished-
     /// grant case: nothing is enqueued or recorded, and the post-commit bump never runs,
     /// since nothing was actually deleted by THIS call.
