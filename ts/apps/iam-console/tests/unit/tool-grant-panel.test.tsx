@@ -9,12 +9,11 @@ import { renderToString } from 'react-dom/server';
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
-import { ZoneProvider } from '@paigasus/app-shell';
+import { TOOLS_COPY, ZoneProvider } from '@paigasus/app-shell';
 import type { ActionState, EnforcementView, FormAction, ToolGrantOk } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { ErrorDomain, ErrorReason } from '@paigasus/sdk/errors/types';
-import { TOOLS_COPY } from '../../app/(console)/orgs/_tools/copy';
-import { ToolGrantPanel, type ToolGrantActions } from '../../app/(console)/orgs/_tools/tool-grant-panel';
+import { ToolGrantPanel } from '../../app/(console)/orgs/_tools/tool-grant-panel';
 
 vi.mock('next/link', () => ({
   default: ({ href, children }: { href: string; children?: ReactNode }) => <a href={href}>{children}</a>,
@@ -94,6 +93,8 @@ const CONFLICT_ERROR: PaigasusError = {
   metadata: {},
   transport: { kind: 'http', status: 409 },
 };
+
+type ToolGrantActions = Parameters<typeof ToolGrantPanel>[0]['actions'];
 
 type Stubs = { readonly save: ReturnType<typeof vi.fn<FormAction>>; readonly inherit: ReturnType<typeof vi.fn<FormAction>>; readonly actions: ToolGrantActions };
 
@@ -246,20 +247,20 @@ describe('ToolGrantPanel', () => {
 
   it('shows_set_by_and_level', () => {
     render(panel(restrictedView(), stubs().actions));
-    const line = screen.getByText(`Last saved by ${PRINCIPAL_PRN}, a team admin, on 2026-12-17.`);
+    const line = screen.getByText(`Last saved by ${PRINCIPAL_PRN}, a team admin, on 17 Dec 2026.`);
     // A long PRN must wrap in the layout.
     expect(line.className).toContain('break-all');
     cleanup();
     render(panel(restrictedView({ setAtLevel: null }), stubs().actions));
-    expect(screen.getByText(`Last saved by ${PRINCIPAL_PRN} on 2026-12-17.`)).toBeDefined();
+    expect(screen.getByText(`Last saved by ${PRINCIPAL_PRN} on 17 Dec 2026.`)).toBeDefined();
   });
 
   it('shows_the_label_of_the_saver_and_not_the_prn', () => {
     render(panel(restrictedView({ setByLabel: 'You' }), stubs().actions));
-    expect(screen.getByText('Last saved by You, a team admin, on 2026-12-17.')).toBeDefined();
+    expect(screen.getByText('Last saved by You, a team admin, on 17 Dec 2026.')).toBeDefined();
     cleanup();
     render(panel(restrictedView({ setByLabel: 'Ada Admin' }), stubs().actions));
-    expect(screen.getByText('Last saved by Ada Admin, a team admin, on 2026-12-17.')).toBeDefined();
+    expect(screen.getByText('Last saved by Ada Admin, a team admin, on 17 Dec 2026.')).toBeDefined();
     expect(screen.queryByText(new RegExp(PRINCIPAL_PRN))).toBeNull();
   });
 
@@ -320,7 +321,7 @@ describe('ToolGrantPanel', () => {
     render(panel(restrictedView(), s.actions));
     await user.click(screen.getByRole('button', { name: TOOLS_COPY.inheritAll }));
     expect(s.inherit).not.toHaveBeenCalled();
-    await user.click(screen.getByRole('button', { name: TOOLS_COPY.confirm }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: TOOLS_COPY.inheritConfirmLabel }));
     await waitFor(() => {
       expect(s.inherit).toHaveBeenCalledTimes(1);
     });
@@ -336,7 +337,7 @@ describe('ToolGrantPanel', () => {
     const s = stubs();
     render(panel(restrictedView(), s.actions));
     await user.click(screen.getByRole('button', { name: TOOLS_COPY.inheritAll }));
-    await user.click(screen.getByRole('button', { name: TOOLS_COPY.confirm }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: TOOLS_COPY.inheritConfirmLabel }));
     await screen.findByText(TOOLS_COPY.inherited);
     expect(errorSpy).not.toHaveBeenCalled();
   });
@@ -509,7 +510,7 @@ describe('ToolGrantPanel', () => {
     const s = stubs({ ok: true }, { ok: true });
     const { rerender } = render(panel(restrictedView(), s.actions));
     await user.click(screen.getByRole('button', { name: TOOLS_COPY.inheritAll }));
-    await user.click(screen.getByRole('button', { name: TOOLS_COPY.confirm }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: TOOLS_COPY.inheritConfirmLabel }));
     await screen.findByText(TOOLS_COPY.inherited);
     await refresh(rerender, panel(view({ revision: '0' }), s.actions));
     expect(screen.getByText(TOOLS_COPY.inherited)).toBeDefined();

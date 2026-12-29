@@ -19,7 +19,7 @@ vi.mock('../../lib/console', () => ({
 
 const { ToolsPage } = await import('../../app/(console)/orgs/_tools/tools-page');
 const { ToolGrantPanel } = await import('../../app/(console)/orgs/_tools/tool-grant-panel');
-const { TOOLS_COPY } = await import('../../app/(console)/orgs/_tools/copy');
+const { TOOLS_COPY } = await import('@paigasus/app-shell');
 const { SectionError } = await import('../../app/_components/section-error');
 
 const TEAM_PRN = 'prn:pgs:iam:::team/0190a100-0000-7000-8000-00000000000a/0190a1b2-0000-7000-8000-0000000000a1';

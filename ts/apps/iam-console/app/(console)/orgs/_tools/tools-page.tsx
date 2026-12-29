@@ -7,11 +7,10 @@
 // The panel `key` is the stable subject, never the revision. An accepted write gives a new revision, and a
 // revision key would mount a new panel and drop "Tools saved.".
 import type { ReactElement } from 'react';
-import { ConsolePage } from '@paigasus/app-shell';
+import { ConsolePage, TOOLS_COPY } from '@paigasus/app-shell';
 import type { ToolGrantView } from '@paigasus/console-core';
 import { SectionError } from '../../../_components/section-error';
 import { inheritToolGrantAction, saveToolGrantAction } from './actions';
-import { TOOLS_COPY } from './copy';
 import { ToolGrantPanel } from './tool-grant-panel';
 
 export type ToolsPageProps = {
@@ -29,7 +28,8 @@ function renderBody({ view, noun }: { readonly view: ToolGrantView; readonly nou
     case 'disabled':
       return <p>{TOOLS_COPY.disabled}</p>;
     case 'error':
-      return <SectionError error={view.error} />;
+      // This view is not in a card: the heading is one level below the h1 of the page.
+      return <SectionError headingLevel={2} error={view.error} />;
     case 'ok':
       return (
         <ToolGrantPanel key={view.subject.kind === 'node' ? view.subject.prn : view.subject.id} view={view} noun={noun} actions={{ save: saveToolGrantAction, inherit: inheritToolGrantAction }} />

@@ -61,6 +61,30 @@ test('R4: a denied page read is an HTTP 403 with the 403 view inside the shell (
   }
 });
 
+test('R25: a page that calls notFound() is an HTTP 404 with the 404 view inside the shell (SMA-1111)', async ({ page, harness }) => {
+  await signIn(page, harness);
+
+  const response = await page.goto(harness.url('/iam/orgs/not-a-uuid/teams'));
+
+  expect(response?.status()).toBe(404);
+  await expect(page.getByTestId('not-found-view')).toBeVisible();
+  // No title assertion. MEASURED with Next 16.5.3 (SMA-1111): the `metadata` of (console)/not-found.tsx
+  // and (console)/forbidden.tsx does not set the document title. The title stays that of the layout.
+  await expect(page.locator('h1')).toHaveCount(1);
+  await expect(page.getByRole('navigation', { name: 'Primary' })).toBeVisible();
+});
+
+test('R26: an unknown URL is an HTTP 404 with the root 404 view (SMA-1111)', async ({ page, harness }) => {
+  await signIn(page, harness);
+
+  const response = await page.goto(harness.url('/iam/no-such-page'));
+
+  expect(response?.status()).toBe(404);
+  await expect(page.getByTestId('root-not-found')).toBeVisible();
+  await expect(page).toHaveTitle(/^Page not found/);
+  await expect(page.locator('h1')).toHaveCount(1);
+});
+
 test('R5: mayI says yes and IAM denies, so the 403 renders inline in the section (AC 2)', async ({ page, harness }) => {
   await signIn(page, harness);
   harness.useWorld({
