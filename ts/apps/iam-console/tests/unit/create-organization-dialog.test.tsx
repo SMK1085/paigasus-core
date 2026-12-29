@@ -59,23 +59,21 @@ describe('CreateOrganizationDialog', () => {
 });
 
 describe('CreateForm onCreated', () => {
-  it('calls onCreated once per successful result and shows the title unless hidden', async () => {
+  it('calls onCreated once per successful result', async () => {
     const onCreated = vi.fn();
     const user = userEvent.setup();
     render(zoned(<CreateForm testId="t" title="Create thing" submitLabel="Create" action={stubAction({ ok: true })} onCreated={onCreated} />));
-    expect(screen.getByRole('heading', { name: 'Create thing' })).toBeTruthy();
     await fillAndSubmit(user);
     await waitFor(() => {
       expect(onCreated).toHaveBeenCalledTimes(1);
     });
   });
 
-  it('does not call onCreated for a refused action, and hideTitle drops the heading', async () => {
+  it('does not call onCreated for a refused action', async () => {
     const onCreated = vi.fn();
     const user = userEvent.setup();
     const refused = { ok: false, error: { presentation: 'invalid-input', message: 'No', correlationId: null, metadata: {}, transport: { kind: 'http', status: 400 } } } as unknown as ActionState;
-    render(zoned(<CreateForm testId="t" title="Create thing" submitLabel="Create" action={stubAction(refused)} onCreated={onCreated} hideTitle />));
-    expect(screen.queryByRole('heading', { name: 'Create thing' })).toBeNull();
+    render(zoned(<CreateForm testId="t" title="Create thing" submitLabel="Create" action={stubAction(refused)} onCreated={onCreated} />));
     await fillAndSubmit(user);
     // FormError renders role="alert" only once the refused result arrives; the t-error wrapper is always there.
     const alert = await screen.findByRole('alert');

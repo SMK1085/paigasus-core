@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// /iam/orgs/[org]/teams/[team]/projects/[project]/general (SMA-931 spec § 7.1): rename, archive and restore.
+// /iam/orgs/[org]/teams/[team]/projects/[project]/general (SMA-931 spec § 7.1): the Settings tab, with
+// rename, archive and restore.
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
 import { PageError } from '../../../../../../../../_components/page-error';
-import { iamClients, mayI } from '../../../../../../../../../lib/console';
+import { discovery, iamClients, mayI, sessionToken } from '../../../../../../../../../lib/console';
 import { ManageSection } from '../../../../../../../manage-section';
 import { NodeHeader } from '../../../../../../node-header';
+import { NodeTabs } from '../../../../../../node-tabs';
 import { archiveProjectAction, renameProjectAction, restoreProjectAction } from '../actions';
-import { loadProject, loadProjectGeneral } from '../load';
+import { loadProject, loadProjectAccess, loadProjectGeneral } from '../load';
 
 type Props = { params: Promise<{ org: string; team: string; project: string }> };
 
@@ -20,8 +22,10 @@ export default async function ProjectGeneralPage({ params }: Props): Promise<Rea
   if (loaded.kind === 'not-found') notFound();
   if (loaded.kind === 'error') return <PageError error={loaded.error} />;
   const node = loaded.node;
-  const can = await loadProjectGeneral({ mayI: may }, node);
+  const iam = await discovery().getServiceState('iam', await sessionToken());
+  const [access, can] = await Promise.all([loadProjectAccess({ mayI: may, iam }, node), loadProjectGeneral({ mayI: may }, node)]);
   const teamPath = `/iam/orgs/${node.orgId}/teams/${node.teamId}`;
+  const base = `${teamPath}/projects/${node.projectId}`;
 
   return (
     <ConsolePage
@@ -29,12 +33,13 @@ export default async function ProjectGeneralPage({ params }: Props): Promise<Rea
         { label: 'Organizations', href: '/iam/orgs' },
         { label: 'Organization', href: `/iam/orgs/${node.orgId}` },
         { label: 'Team', href: teamPath },
-        { label: node.name, href: `${teamPath}/projects/${node.projectId}` },
-        { label: 'General' },
+        { label: node.name, href: base },
+        { label: 'Settings' },
       ]}
+      header={<NodeHeader name={node.name} slug={node.slug} lifecycle={node.lifecycle} />}
+      tabs={<NodeTabs level="project" base={base} access={access} current="settings" />}
     >
-      <NodeHeader name={node.name} slug={node.slug} lifecycle={node.lifecycle} />
-      <h2 className="text-lg font-semibold">General</h2>
+      <h2 className="text-lg font-semibold">Settings</h2>
       <ManageSection
         node="project"
         prn={node.prn}

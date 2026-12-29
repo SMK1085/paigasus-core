@@ -5,7 +5,7 @@
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage, ZoneLink } from '@paigasus/app-shell';
-import { EmptyState, ErrorState, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
+import { EmptyState, ErrorState, PageHeader, SectionCard, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
 import { PRESENTATION_COPY } from '../../_components/error-copy';
 import { PageError } from '../../_components/page-error';
 import { discovery, iamClients, sessionToken } from '../../../lib/console';
@@ -20,7 +20,7 @@ export default async function AuditPage({ searchParams }: Props): Promise<ReactE
   if (gate === 'not-found') notFound();
   if (gate === 'degraded') {
     return (
-      <ConsolePage crumbs={[{ label: 'Audit' }]} className="gap-6" data-testid="audit-degraded">
+      <ConsolePage crumbs={[{ label: 'Audit' }]} className="gap-6" data-testid="audit-degraded" header={<PageHeader title="Audit log" />}>
         <ErrorState title={PRESENTATION_COPY.degraded.title} description={PRESENTATION_COPY.degraded.body} />
       </ConsolePage>
     );
@@ -36,43 +36,9 @@ export default async function AuditPage({ searchParams }: Props): Promise<ReactE
   if (!data.ok) return <PageError error={data.error} />;
   const { rows, cursor, nextCursor } = data.value;
 
-  return (
-    <ConsolePage crumbs={[{ label: 'Audit' }]} className="gap-6">
-      <h1 className="text-2xl font-semibold">Audit log</h1>
-      {rows.length === 0 ? (
-        <EmptyState title="No audit entries" />
-      ) : (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Time</TableHead>
-              <TableHead>Actor</TableHead>
-              <TableHead>Action</TableHead>
-              <TableHead>Resource</TableHead>
-              <TableHead>Outcome</TableHead>
-              <TableHead>Correlation id</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map((row) => (
-              <TableRow key={row.id}>
-                <TableCell>{row.occurredAt ?? '—'}</TableCell>
-                <TableCell>
-                  <code className="text-xs">{row.actorPrn}</code>
-                </TableCell>
-                <TableCell>{row.action}</TableCell>
-                <TableCell>
-                  <code className="text-xs">{row.resourcePrn}</code>
-                </TableCell>
-                <TableCell>{row.outcome}</TableCell>
-                <TableCell>
-                  <code className="text-xs">{row.correlationId}</code>
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      )}
+  // No link, no footer: the card then has no empty part.
+  const pages =
+    cursor === '' && nextCursor === null ? undefined : (
       <nav aria-label="Audit pages" className="flex gap-4 text-sm">
         {cursor === '' ? null : (
           <ZoneLink href="/iam/audit" className="hover:underline">
@@ -85,6 +51,46 @@ export default async function AuditPage({ searchParams }: Props): Promise<ReactE
           </ZoneLink>
         )}
       </nav>
+    );
+
+  return (
+    <ConsolePage crumbs={[{ label: 'Audit' }]} className="gap-6" header={<PageHeader title="Audit log" />}>
+      <SectionCard title="Entries" footer={pages}>
+        {rows.length === 0 ? (
+          <EmptyState headingLevel={3} title="No audit entries" />
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Time</TableHead>
+                <TableHead>Actor</TableHead>
+                <TableHead>Action</TableHead>
+                <TableHead>Resource</TableHead>
+                <TableHead>Outcome</TableHead>
+                <TableHead>Correlation id</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map((row) => (
+                <TableRow key={row.id}>
+                  <TableCell>{row.occurredAt ?? '—'}</TableCell>
+                  <TableCell>
+                    <code className="text-xs">{row.actorPrn}</code>
+                  </TableCell>
+                  <TableCell>{row.action}</TableCell>
+                  <TableCell>
+                    <code className="text-xs">{row.resourcePrn}</code>
+                  </TableCell>
+                  <TableCell>{row.outcome}</TableCell>
+                  <TableCell>
+                    <code className="text-xs">{row.correlationId}</code>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </SectionCard>
     </ConsolePage>
   );
 }
