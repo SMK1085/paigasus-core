@@ -422,6 +422,17 @@ expect_fail "historyConditions not a bool" "zones.iam.backend.toolPolicies.histo
 expect_render "history conditions on" --set "$TP.historyConditions=true"
 expect_render "history conditions reuse-values-no-key" --set "$TP=null"
 
+# SMA-1073. zones.iam.backend.agentGrants.enabled.
+AG=zones.iam.backend.agentGrants
+expect_fail "extraEnv sets the agent-grants switch" "the chart sets IAM_AUTHZ__AGENT_GRANTS_ENABLED itself" \
+  --set 'zones.iam.backend.extraEnv[0].name=IAM_AUTHZ__AGENT_GRANTS_ENABLED' --set 'zones.iam.backend.extraEnv[0].value=x'
+expect_fail "agentGrants not a map" "zones.iam.backend.agentGrants must be a map with the key enabled" \
+  --set-string "$AG=x"
+expect_fail "agentGrants.enabled not a bool" "zones.iam.backend.agentGrants.enabled must be true or false" \
+  --set-string "$AG.enabled=yes"
+expect_render "agent grants on" --set "$AG.enabled=true"
+expect_render "agent grants reuse-values-no-key" --set "$AG=null"
+
 # SMA-911. agentHost (spec 5.5). AH holds a minimal valid enabled block. The golden config goes in
 # with --set-json, NOT --set-file: MEASURED, a --set-file value wins over every later --set or
 # --set-json, so each row that overrides configToml would render the golden file and test nothing.
