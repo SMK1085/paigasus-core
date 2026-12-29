@@ -40,6 +40,11 @@ spec:
         # pod reads the CA once at start, so only a restart picks up a new one.
         checksum/iam-grpc-ca: {{ include "paigasus.iamGrpcCaVersion" $root | sha256sum }}
 {{- end }}
+{{- if and (include "paigasus.agentHostGrpcCaMounted" (list $root $id)) (include "paigasus.agentHostGrpcCaVersion" $root) }}
+        # agentHost.grpcTls.caBundle.version: the operator's signal that the CA changed. The pod reads
+        # the CA once at start, so only a restart picks up a new one.
+        checksum/agent-host-grpc-ca: {{ include "paigasus.agentHostGrpcCaVersion" $root | sha256sum }}
+{{- end }}
     spec:
       securityContext:
         runAsUser: 65532
@@ -91,6 +96,12 @@ spec:
             - name: PAIGASUS_IAM_GRPC_CA_PATH
               value: {{ printf "%s/%s" (include "paigasus.iamGrpcCaMountPath" $root) (include "paigasus.iamGrpcCaKey" $root) | quote }}
 {{- end }}
+{{- if include "paigasus.agentHostGrpcCaMounted" (list $root $id) }}
+            # agentHost.grpcTls.caBundle (SMA-1064). The console trusts this CA only for its calls to
+            # the agent host. It reads the file once at start.
+            - name: PAIGASUS_AGENTS_GRPC_CA_PATH
+              value: {{ include "paigasus.agentHostGrpcCaFile" $root | quote }}
+{{- end }}
           envFrom:
             - configMapRef:
                 name: {{ include "paigasus.name" (list $root "zonemap") }}
@@ -117,7 +128,8 @@ spec:
             failureThreshold: 3
 {{- $idpCa := include "paigasus.idpCaConfigMap" $root }}
 {{- $iamCa := include "paigasus.iamGrpcCaMounted" $root }}
-{{- if or $idpCa $iamCa }}
+{{- $agentsCa := include "paigasus.agentHostGrpcCaMounted" (list $root $id) }}
+{{- if or $idpCa $iamCa $agentsCa }}
           volumeMounts:
 {{- if $idpCa }}
             - name: idp-ca
@@ -127,6 +139,11 @@ spec:
 {{- if $iamCa }}
             - name: iam-grpc-ca
               mountPath: {{ include "paigasus.iamGrpcCaMountPath" $root }}
+              readOnly: true
+{{- end }}
+{{- if $agentsCa }}
+            - name: agent-host-grpc-ca
+              mountPath: {{ include "paigasus.agentHostGrpcCaMountPath" $root }}
               readOnly: true
 {{- end }}
 {{- if $idpCa }}
@@ -145,6 +162,10 @@ spec:
 {{- if $iamCa }}
         # One key only, through `items`: this pod must never get the private key of IAM.
         {{- include "paigasus.iamGrpcCaVolume" $root | nindent 8 }}
+{{- end }}
+{{- if $agentsCa }}
+        # One key only, through `items`: this pod must never get the private key of the agent host.
+        {{- include "paigasus.agentHostGrpcCaVolume" $root | nindent 8 }}
 {{- end }}
 {{- end }}
 {{- end }}

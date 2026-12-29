@@ -219,7 +219,7 @@ make_leaf() {  # $1 = the file base of its CA, then its DNS names; the first one
 }
 
 make_pki() {
-  local p="$STATE/pki" iam_svc
+  local p="$STATE/pki" iam_svc ah_svc ca
   rm -rf "$p" || die_infra "cannot remove $p"
   mkdir -p "$p" || die_infra "cannot make $p"
   make_ca ca paigasus-kind-throwaway-ca
@@ -234,7 +234,17 @@ make_pki() {
   if openssl verify -CAfile "$p/ca.crt" "$p/$iam_svc.crt" >/dev/null 2>&1; then
     die_infra "the IAM gRPC leaf verifies against the CA of the IdP, so the job would not prove grpcTls.caBundle"
   fi
-  echo "  two CAs and three leaves OK (v3, SAN, serverAuth, CA:FALSE, verified; the IdP CA does not verify the IAM leaf)"
+  # SMA-1064: the certificate of the agent-host gRPC port, from a THIRD CA, for the same reason: neither
+  # the CA of the IdP nor the one of IAM may be enough for the agents console.
+  ah_svc="$(chart_resource_name agent-host)" || die_infra "cannot derive the agent host Service name"
+  make_ca agent-host-ca paigasus-kind-agent-host-ca
+  make_leaf agent-host-ca "$ah_svc" "$ah_svc.$NS.svc"
+  for ca in ca iam-ca; do
+    if openssl verify -CAfile "$p/$ca.crt" "$p/$ah_svc.crt" >/dev/null 2>&1; then
+      die_infra "the agent host gRPC leaf verifies against $ca.crt, so the job would not prove agentHost.grpcTls.caBundle"
+    fi
+  done
+  echo "  three CAs and four leaves OK (v3, SAN, serverAuth, CA:FALSE, verified; no CA verifies a leaf of another one)"
 }
 
 # A `hosts` answer has the question name as its owner, so glibc accepts it (spec § 4.2 step 4).
@@ -322,7 +332,7 @@ create_agent_host_database() {
 }
 
 chart_secrets() {
-  local pg iam_svc
+  local pg iam_svc ah_svc
   pg="$(read_state postgres-password)" || die_infra "$STATE/postgres-password is missing or empty"
   # User and database as in manifests/postgres.yaml (POSTGRES_USER paigasus, POSTGRES_DB iam).
   printf '%s' "postgres://paigasus:$pg@postgres.$DEPS_NS.svc.cluster.local:5432/iam" >"$STATE/database-url" \
@@ -346,6 +356,13 @@ chart_secrets() {
     --from-file=tls.key="$STATE/pki/$iam_svc.key" \
     --from-file=ca.crt="$STATE/pki/iam-ca.crt" >/dev/null \
     || die_infra "cannot create the Secret paigasus-iam-grpc-tls"
+  # SMA-1064: the same three keys for the agent host. ca.crt is the THIRD CA.
+  ah_svc="$(chart_resource_name agent-host)" || die_infra "cannot derive the agent host Service name"
+  k -n "$NS" create secret generic paigasus-agent-host-grpc-tls \
+    --from-file=tls.crt="$STATE/pki/$ah_svc.crt" \
+    --from-file=tls.key="$STATE/pki/$ah_svc.key" \
+    --from-file=ca.crt="$STATE/pki/agent-host-ca.crt" >/dev/null \
+    || die_infra "cannot create the Secret paigasus-agent-host-grpc-tls"
   k apply -f "$HERE/manifests/gateway-stub.yaml" >/dev/null || die_infra "cannot apply gateway-stub"
 }
 
@@ -397,7 +414,7 @@ up() {
     || die_infra "kind create cluster failed (does a cluster named $CLUSTER exist already? run.sh down)"
   echo "== 2. Traefik $TRAEFIK_CHART_VERSION =="
   install_traefik
-  echo "== 3. two throwaway CAs, three leaves, two TLS Secrets, the CA ConfigMap =="
+  echo "== 3. three throwaway CAs, four leaves, two TLS Secrets, the CA ConfigMap =="
   make_pki
   k create namespace "$NS" >/dev/null || die_infra "cannot create namespace $NS"
   k create namespace "$DEPS_NS" >/dev/null || die_infra "cannot create namespace $DEPS_NS"
@@ -413,7 +430,7 @@ up() {
   echo "== 5. Postgres (iam, agent_host), Redis, Keycloak =="
   make_credentials
   deps
-  echo "== 6. the five Secrets the chart refers to =="
+  echo "== 6. the seven Secrets the chart refers to =="
   chart_secrets
   echo "== 7. discovery preflight =="
   preflight
