@@ -41,7 +41,8 @@ namespace Pgs::Iam {
          ManageCredentials, ReadCredentials,
          ManageToolGrants, ReadToolGrants,
          ManageModels, ReadModels, ManageModelGrants, ReadModelRoutes,
-         ResealModelCredentials
+         ResealModelCredentials,
+         ReadUsage, ReadOwnUsage
     appliesTo { principal: [Principal], resource: [Root, Organization, Team, Project] };
 
   action GrantRole, RevokeRole, ListRoleGrants
@@ -166,6 +167,14 @@ mod tests {
     #[test]
     fn the_model_actions_validate_against_the_embedded_schema() {
         for name in ["ManageModels", "ReadModels", "ManageModelGrants", "ReadModelRoutes", "ResealModelCredentials"] {
+            let src = format!(r#"permit(principal, action == Pgs::Iam::Action::"{name}", resource);"#);
+            assert!(validate_policy(&src).is_ok(), "{name} must be declared in SCHEMA_SRC");
+        }
+    }
+    /// SMA-1121: the two usage read actions must be declared in `SCHEMA_SRC`.
+    #[test]
+    fn the_usage_actions_validate_against_the_embedded_schema() {
+        for name in ["ReadUsage", "ReadOwnUsage"] {
             let src = format!(r#"permit(principal, action == Pgs::Iam::Action::"{name}", resource);"#);
             assert!(validate_policy(&src).is_ok(), "{name} must be declared in SCHEMA_SRC");
         }

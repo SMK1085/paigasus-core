@@ -158,6 +158,11 @@ pub enum Action {
     /// Read the tool grants of a team, project or key, SMA-917. A read. Checked at the subject's
     /// own PRN. Held by the `org_admin`, `team_admin` and `project_admin` roles.
     ReadToolGrants,
+    /// Read the usage records of an organization, a team or a project (SMA-1121). A read. Held by
+    /// the `org_admin`, `team_admin` and `project_admin` roles.
+    ReadUsage,
+    /// Read the usage records of the calls of the caller (SMA-1121). A read. Held by `org_member`.
+    ReadOwnUsage,
 }
 
 impl Action {
@@ -240,6 +245,8 @@ impl Action {
         Action::ReadCredentials,
         Action::ManageToolGrants,
         Action::ReadToolGrants,
+        Action::ReadUsage,
+        Action::ReadOwnUsage,
     ];
 
     /// The actions that a request through the agent egress sidecar must not perform (SMA-954
@@ -352,6 +359,8 @@ impl Action {
             Action::ReadCredentials => "ReadCredentials",
             Action::ManageToolGrants => "ManageToolGrants",
             Action::ReadToolGrants => "ReadToolGrants",
+            Action::ReadUsage => "ReadUsage",
+            Action::ReadOwnUsage => "ReadOwnUsage",
         }
     }
 
@@ -409,7 +418,9 @@ impl Action {
             | Action::ScreenToolCalls
             | Action::CheckAgentPrincipals
             | Action::ReadCredentials
-            | Action::ReadToolGrants => false,
+            | Action::ReadToolGrants
+            | Action::ReadUsage
+            | Action::ReadOwnUsage => false,
             Action::CreateOrganization
             | Action::RenameOrganization
             | Action::ArchiveOrganization
@@ -540,7 +551,9 @@ impl Action {
             | Action::ReadCredentials
             | Action::ReadModels
             | Action::ReadModelRoutes
-            | Action::ReadToolGrants => false,
+            | Action::ReadToolGrants
+            | Action::ReadUsage
+            | Action::ReadOwnUsage => false,
         }
     }
 
@@ -614,6 +627,16 @@ mod tests {
     /// without adding a match arm here is a compile error (`E0004: non-exhaustive patterns`),
     /// independent of whether `ALL` was updated. The `len()` assertion then catches a variant
     /// that got a match arm but was never added to `ALL` itself.
+    #[test]
+    fn the_usage_actions_are_reads_and_round_trip() {
+        for (action, wire) in [(Action::ReadUsage, "ReadUsage"), (Action::ReadOwnUsage, "ReadOwnUsage")] {
+            assert_eq!(action.as_wire(), wire);
+            assert!(!action.is_write());
+            assert!(!action.refused_for_agent_egress());
+            assert!(Action::ALL.contains(&action));
+        }
+    }
+
     #[test]
     fn all_covers_every_variant() {
         fn assert_in_all(a: Action) {
@@ -695,7 +718,9 @@ mod tests {
                 | Action::ManageCredentials
                 | Action::ReadCredentials
                 | Action::ManageToolGrants
-                | Action::ReadToolGrants => {}
+                | Action::ReadToolGrants
+                | Action::ReadUsage
+                | Action::ReadOwnUsage => {}
             }
         }
         for a in Action::ALL {
@@ -703,8 +728,8 @@ mod tests {
         }
         assert_eq!(
             Action::ALL.len(),
-            77,
-            "2 SMA-793 agent permissions + 27 pre-existing + 7 M4 + 1 audit + 1 invoke-model + 3 outbox dead-letter + 1 SMA-481 RetireSystemPolicy + 1 SMA-584 CreateUser + 4 SMA-712 user identity + 6 SMA-774 tool policies + 2 SMA-775 tool policy settings + 1 SMA-781 tool policy re-compile + 1 SMA-787 WriteInboxEvent + 2 SMA-852 agent registry + 1 SMA-802 ExportToolDecisions + 3 MCP gateway + 2 SMA-794 credentials + 1 SearchUsers + 2 SMA-917 tool grants + 4 BYOK models + 1 SMA-994 reseal + 3 SMA-1039 external agents + 1 SMA-1073 InvokeAgent"
+            79,
+            "2 SMA-793 agent permissions + 27 pre-existing + 7 M4 + 1 audit + 1 invoke-model + 3 outbox dead-letter + 1 SMA-481 RetireSystemPolicy + 1 SMA-584 CreateUser + 4 SMA-712 user identity + 6 SMA-774 tool policies + 2 SMA-775 tool policy settings + 1 SMA-781 tool policy re-compile + 1 SMA-787 WriteInboxEvent + 2 SMA-852 agent registry + 1 SMA-802 ExportToolDecisions + 3 MCP gateway + 2 SMA-794 credentials + 1 SearchUsers + 2 SMA-917 tool grants + 4 BYOK models + 1 SMA-994 reseal + 3 SMA-1039 external agents + 1 SMA-1073 InvokeAgent + 2 SMA-1121 usage reads"
         );
     }
     /// SMA-793: the two agent permission actions are reads (spec 5.14) and round-trip.
