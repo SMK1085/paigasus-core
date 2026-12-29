@@ -1,0 +1,19 @@
+{
+  "rule": "strands.agui.error.pending-interrupts",
+  "provenance": "synthetic",
+  "source": [
+    "hand-written near miss"
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "note": "Not the same code, or not a RUN_ERROR event.",
+  "signals": {
+    "events": [
+      {
+        "type": "RUN_ERROR",
+        "code": "pending_interrupts",
+        "message": "m"
+      }
+    ]
+  }
+}

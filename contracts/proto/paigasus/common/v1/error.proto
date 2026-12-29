@@ -369,6 +369,8 @@ enum ErrorReason {
   ERROR_REASON_MODEL_FIELD_INVALID = 98;
   // "model-credential-changed" — the vendor key changed after it was read. gRPC ABORTED, HTTP 409.
   ERROR_REASON_MODEL_CREDENTIAL_CHANGED = 99;
+  // "agent-grants-disabled" — a role grant at one agent, while the IAM setting authz.agent_grants_enabled is off. gRPC FAILED_PRECONDITION, HTTP 409.
+  ERROR_REASON_AGENT_GRANTS_DISABLED = 100;
 
   // ---- Gateway (300-599) ---------------------------------------------------
   // Emitted snake_case today; SMA-504 recases them. `type` is untouched and
@@ -638,4 +640,8 @@ enum ErrorReason {
   // gateway. HTTP 400, gRPC INVALID_ARGUMENT. The gateway's envelope has no metadata. An agent host
   // before SMA-1033 also emitted it, with the metadata model and api_support. Not retryable.
   ERROR_REASON_MODEL_API_UNSUPPORTED = 939;
+  // In the shared range (900-999). Emitted by the agent host (SMA-1039).
+  // "external-agent-limit-reached" — the organization has the maximum number of active external
+  // agents. HTTP 409, gRPC FAILED_PRECONDITION. Metadata `limit`: the maximum. Not retryable.
+  ERROR_REASON_EXTERNAL_AGENT_LIMIT_REACHED = 940;
 }

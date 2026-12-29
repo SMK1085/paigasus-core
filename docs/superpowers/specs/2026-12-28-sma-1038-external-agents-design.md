@@ -843,8 +843,9 @@ Four parts change: IAM, the agent host, the gateway and the console.
 
 - **Order:** IAM (the new actions and roles, policy revision 18), then the agent host (`m0016`),
   then the gateway with `[agents] enabled = false`, then the console, then `[agents] enabled = true`.
-- A new agent host with an old IAM asks for actions that IAM does not know. Each new RPC then
-  answers "not permitted". Hosted agents are not affected.
+- A new agent host with an old IAM asks for actions that IAM does not know. The old IAM
+  answers `InvalidAction`, and each new RPC then answers 503, not "not permitted". Hosted agents are
+  not affected.
 - A new gateway with an old agent host gets `UNIMPLEMENTED`. The agent routes give 503
   `agent-registry-unavailable`.
 - A new console with an old agent host sees no capability `agents.external` and shows no section.
@@ -1459,6 +1460,9 @@ Rules for all signals:
 - The result has a framework, a version when one is known, a confidence (high, medium, low), the
   evidence and a time. `unknown` is a normal result.
 - Two frameworks with equal confidence give `unknown`. A token of a vendor SDK alone gives `unknown`.
+- One exception **[Approved]**: when the evidence names LangGraph and LangChain, and no other
+  framework, the result is langgraph. The confidence and the version come from the LangGraph
+  evidence only. The evidence keeps the LangChain entries.
 - A value that an admin sets has priority over a detected value.
 - **A detected value and a declared value never go into a Cedar entity, a policy input, a grant, a
   limit, a routing decision or the route answer.** `AgentRouteService` does not return them, so the

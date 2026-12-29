@@ -1,0 +1,21 @@
+{
+  "rule": "helikon.marker",
+  "provenance": "synthetic",
+  "source": [
+    "hand-written near miss"
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "note": "The framework value is not `helikon`.",
+  "signals": {
+    "answers": {
+      "helikon_marker": {
+        "status": 200,
+        "body": {
+          "framework": "Helikon-compatible",
+          "version": "0.7.0"
+        }
+      }
+    }
+  }
+}

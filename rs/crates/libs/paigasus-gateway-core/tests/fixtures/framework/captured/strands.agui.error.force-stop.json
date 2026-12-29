@@ -1,0 +1,18 @@
+{
+  "rule": "strands.agui.error.force-stop",
+  "provenance": "captured",
+  "source": [
+    "docs/spikes/sma-1065/fixtures/strands-s1/rec-model-error-75485f7349ef7b34/frames.ndjson"
+  ],
+  "framework_version": "strands-agents 1.71.0, ag_ui_strands 1.2.0",
+  "capture_date": "2026-12-28",
+  "signals": {
+    "events": [
+      {
+        "type": "RUN_ERROR",
+        "message": "500 Planned error of the scenario model-error. (path: /strands-s1/v1/messages, type: api_error)",
+        "code": "STRANDS_FORCE_STOP"
+      }
+    ]
+  }
+}
