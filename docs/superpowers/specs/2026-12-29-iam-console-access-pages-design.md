@@ -1,8 +1,9 @@
 # IAM console: roles, policies and user detail
 
 - **Date:** 2026-12-29
-- **Base:** `main` at `c2fcd4f3`
-- **Status:** Draft for the owner. "Open decisions" at the end lists what only the owner can decide.
+- **Base:** `main` at `c2fcd4f3`. The revision was checked against `fd334ae6`; no Rust file differs.
+- **Status:** Revised on 2026-12-29, after the owner decided the six open points of the first draft. They
+  are in "Decisions of the owner". "Open points" at the end lists what is still open.
 - **Position:** project 2 of the console work. The page frame of 2026-12-28
   (`2026-12-28-sma-1093-console-nav-frame-cards-design.md`) and the UI patterns of 2026-12-29
   (`2026-12-29-sma-1107-console-ui-patterns-design.md`) bind these pages.
@@ -13,6 +14,20 @@ owner can change it.
 Path short forms: `CORE/` = `rs/crates/libs/paigasus-iam-core/src/`, `SVC/` =
 `rs/crates/services/paigasus-iam/src/`, `IAM/` = `ts/apps/iam-console/`, `CC/` =
 `ts/packages/paigasus-console-core/`, `PROTO` = `contracts/proto/paigasus/iam/v1/iam.proto`.
+
+## Decisions of the owner (2026-12-29)
+
+| # | Decision | Where |
+|---|---|---|
+| 1 | **Rust fix first.** `PutPolicy` refuses a text that the policy load cannot compile. Roles, user detail and the read-only policies page do not wait for it. Create and edit do | 4.1, 4.4 |
+| 2 | **IAM refuses a self-lockout** on `PutPolicy` and `DeletePolicy` | 4.2 |
+| 3 | **All three identity writes** (link, unlink, change email) are in the console, last in step 1 | 5 |
+| 4 | **The console grants and revokes `platform_admin`.** IAM refuses the revoke of the last platform administrator | 2, 4.3 |
+| 5 | **IAM keeps all policy revisions**, with a limit of 64 KiB for each text | 7.2 |
+| 6 | **Tool policy screens are a separate project** in the gateway console | 6 |
+
+An earlier decision stays: custom Cedar policies are for Root only. Policies that an organization owns are
+a separate later issue.
 
 ## Why
 
@@ -45,7 +60,9 @@ Path short forms: `CORE/` = `rs/crates/libs/paigasus-iam-core/src/`, `SVC/` =
   policy is platform-wide, and nothing limits its scope. This document designs nothing for it.
 - Custom Cedar policies for anyone but Root **(owner)**, in both steps.
 - Custom roles. A role is code (`CORE/authz/roles.rs`), and `GrantRole` refuses an unknown key.
-- Tool policy sets, floor, held versions and recompile. See "Tool policies".
+- **Tool policy screens (owner: a separate project in the gateway console).** That project gets the policy
+  set, the settings, the platform floor, held versions and the recompile. This project adds none of them and
+  only links to what exists. See "Tool policies".
 - Sessions. IAM has no session object, and no call lists the sessions of a user.
 - Disable, archive or delete a user. No call exists. The page shows the status and cannot change it.
 - Audit filters in the console, and a list of the service accounts of all owners.
@@ -60,6 +77,8 @@ The work fails if one of these is true, also when all tests pass.
 - A page makes one call for each role, grant, membership or node in a list.
 - A page answers 200 where IAM refused the read. No `loading.tsx`, no Suspense boundary above a page.
 - The console can save a policy that stops the policy reload of IAM (see the next section).
+- The console shows a policy form, or a `platform_admin` control, on an IAM that has no guards.
+- Two revokes at the same time can remove the last two platform administrators.
 - A secret is on a page: no token, no API key, no key hash.
 
 ## Constraints from the code
@@ -73,6 +92,8 @@ The work fails if one of these is true, also when all tests pass.
 | `ListRoleGrants` needs a principal, a scope or `agent_org_prn`. The scope match is exact. A request with only a principal returns all rows | `SVC/application/roles.rs` |
 | `BatchGetUsers` is the only read of a user by PRN. A PRN out of scope is left out with no error | `PROTO`, `UserService` |
 | A project PRN has no team id, and the project page needs one | `CC/src/scopes.ts` |
+| `RevokeRole` refuses the last admin of an organization, a team or a project (`last-admin`). It does not cover Root | `is_admin_role_at`, `LastAdminGuard` |
+| IAM gives `platform_admin` again to each identity in `authz.bootstrap_admins`, at its next request with a sign-in token | `SVC/application/bootstrap_admin.rs` |
 | `FormError` never shows the message of IAM. It shows its own text for a reason | `IAM/app/_components/form-error.tsx` |
 
 ### A policy that IAM accepts can stop IAM
@@ -91,6 +112,10 @@ Measured on this base with a temporary test that called both functions:
 | `static`, with `?principal` or `?resource` | accepts | **fails** |
 | `template`, with no slot | accepts | **fails** |
 | `static`, `forbid(principal, action, resource);` | accepts | accepts |
+| `static`, correct text, with the **id** `grant:<id of an existing grant>` | accepts | **fails** (template link) |
+
+The last row was measured for the revision, also with a temporary test. The load links each role grant with
+the id `grant:<uuid>`. A custom policy with that id takes the place, and the link then fails.
 
 The effect of a failed compile, read from the code and not run:
 
@@ -105,7 +130,7 @@ Two more hazards come from correct Cedar text:
 - A later release can add a role whose key is the id of a custom policy. IAM then refuses to boot
   (`StarterPolicyIdCollision`, `SVC/application/bootstrap.rs`).
 
-So an IAM fix comes before the create and edit forms. See "IAM fix before the policy forms".
+So an IAM fix comes before the create and edit forms (owner). See "IAM guards".
 
 ## Approaches
 
@@ -116,7 +141,8 @@ So an IAM fix comes before the create and edit forms. See "IAM fix before the po
 - **C. All at once.** One large change across proto, Rust and console. It cannot be reviewed or tested in
   parts.
 
-One exception to "console only" in step 1: the IAM fix above. It adds no call and no proto change.
+One exception to "console only" in step 1 (owner): the IAM guards of section 4. They add no call and no
+message. They add one error reason and one capability key to the registries in `contracts/`.
 
 ## Design
 
@@ -207,9 +233,36 @@ the rest from IAM.
 - For the 13 other roles, no call gives a complete answer without one call for each node. This part
   moves to step 2.
 
-**Grant and revoke.** The role page is read-only. The Members pages keep that work. No page grants or
-revokes a Root role, and step 1 does not add it: IAM does not protect the last `platform_admin`
-(`is_admin_role_at` covers only organization, team and project).
+**Grant and revoke.** For each role except `platform_admin` the role page is read-only. The Members pages
+keep that work. The three other Root roles are for services, and an operator grants them as now.
+
+**Grant and revoke of `platform_admin` (owner).** The page of this role gets the two
+actions, in its own sub-issue:
+
+```
+┌ Who has this role ─────────────────────────────────── [Add platform admin] ─┐
+│ Name                  Email                 Principal             [Revoke]   │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
+
+- Both controls show only when IAM reports the capability `iam.authz.guards` (section 4.4) and `mayI` permits
+  `GrantRole` or `RevokeRole` at Root. Without the capability, one line says "This IAM version cannot protect
+  the last platform admin. Update IAM to change this role here."
+- **Grant.** The dialog uses the user picker of the Members pages, with the search over all users. Only a
+  user can be selected, not a service account. Then a `ConfirmDialog`: "Make Ada Lovelace a platform admin?
+  They get every right in every organization, and they can remove your access." A repeated grant returns the
+  existing one, so a lost answer is safe to repeat.
+- **Revoke.** `ConfirmDialog`: "Remove the platform admin role from Ada Lovelace? They keep their other
+  roles." One more line: "If IAM lists this person as a bootstrap admin, they get the role again at their next
+  sign-in." The console cannot see that list, so the line is always there.
+- **Your own role.** The title is "Remove your own platform admin role?", with the line "You lose access to
+  this page. Another platform admin must give the role back." After the success the console goes to
+  `/iam`, because this page would answer 403.
+- **Refusal.** `last-admin` shows inline in the open dialog (the `error` of `ConfirmDialog`): "No other person
+  with this role can sign in. Give the role to another person first." The console does not count the admins
+  itself. Its list can be old, and IAM decides under a lock.
+- `not-found` on a revoke means that another admin was faster. The dialog closes, and the list loads again.
+- A service account that holds the role is in the table, and it can be revoked.
 
 **Empty and error states.** No holder: `EmptyState` "Nobody has this role". A failed holders read is a
 section error, and the page stays. A failed `ListPolicies` is a page error. An unknown role key is a 404.
@@ -231,11 +284,15 @@ Policies
 └──────────────────────────────────────────────────────────────────────────┘
 ```
 
+- "Create policy", "Edit" and "Delete" show only with the capability `iam.authz.guards` (section 4.4). Until
+  then both pages are read-only, and one line says "This IAM version does not check policies before it saves
+  them. Update IAM to change policies here."
 - One bounded read of `ListPolicies` (`lib/bounded-read.ts`, at most 1000 rows) fills both cards. Both
   tables sort. A cut list shows a notice, and the page then offers no create.
 - No custom policy: `EmptyState` "No custom policies", with the create button in the card header.
 - The page has one sentence on tool policies: "Tool policies control the tools of agents and models.
-  They are separate."
+  They are separate." There is no platform page to link to. The tool grant pages of a team and a project stay
+  where they are.
 
 **Detail page.** Header: the id, a badge "System" or "Custom", and for a custom policy the buttons "Edit"
 and "Delete". Cards: "Details" (kind, description) and "Policy text", a `<pre>` that the keyboard can
@@ -255,6 +312,7 @@ none.
 - The console refuses an empty text and a text with `?principal` or `?resource`. It does not try to
   count statements. IAM does that after the fix.
 - Below the field: "One policy, one statement. IAM checks the text when you save."
+- The path `/iam/policies/new` or `/edit` without the capability is a 404, as for each missing capability.
 
 **Known hazards, and how step 1 lives with them.** Before each write, the command reads `ListPolicies`
 again:
@@ -276,11 +334,13 @@ of IAM: the text describes what the user typed, and without it the user cannot c
 **Confirm.** Save and delete use `ConfirmDialog`.
 
 - Save: "Save custom-x? The policy acts on the whole platform immediately." If the text has the word
-  `forbid`, one more line: "A forbid also applies to platform admins. A wide forbid can lock out everyone,
-  you included. The repair is then a change in the database."
+  `forbid`, one more line: "A forbid also applies to platform admins. IAM refuses a policy that takes away
+  your own right to manage policies. It does not check the rights of other people."
 - Delete: "Delete custom-x? Requests that only this policy permits are refused. Requests that this policy
   forbids can be permitted."
 - After success: a toast, then the detail page (save) or the list (delete).
+- `policy-self-lockout` shows inline, for a save and for a delete: "This change takes away your own right to
+  manage policies. Change the text, or ask another platform admin."
 
 **Preview of the effect.** Not possible with the calls that exist. `IsAuthorized` answers one question
 against the saved policies only. IAM has no dry run and no call that lists the affected requests. The page
@@ -291,19 +351,152 @@ does not define any more, and it refuses the 18 current ids. A usual platform ha
 marks a system policy that its own table does not know with the badge "Not known to this console". That
 can also be a newer IAM, so the console offers no action. The runbook stays the way to do it.
 
-### 4. IAM fix before the policy forms (Rust, no proto change)
+### 4. IAM guards (Rust, one sub-issue) (owner)
 
-1. `PutPolicy` compiles the document as the policy load does, with its kind and its id, before it writes.
-   Each row in the table above that says "fails" becomes `policy-invalid`.
-2. The schema validation error becomes readable text: one line for each error. Now it is the debug output
+Three guards ship together. They use the same lock, and one capability tells the console that all of them
+exist. A split would need two capabilities and two releases.
+
+#### 4.1 `PutPolicy` compiles as the load does
+
+1. `PutPolicy` parses the document with its kind and its id, as `PolicyEngine::compile` does, before it
+   writes. Each row in the table above that says "fails" becomes `policy-invalid`.
+2. An id that starts with `grant:` is refused with `policy-invalid`. IAM uses these ids for role grants.
+   The parse of one document cannot find this case.
+3. The schema validation error becomes readable text: one line for each error. Now it is the debug output
    of a Rust structure.
-3. A write that would take away the caller's own right to `PutPolicy` or `DeletePolicy` at Root is refused.
-   IAM compiles the policy set with the change and decides the two questions for the caller. The refusal
-   uses `policy-invalid` with a clear text, so no new error reason is necessary. The rule applies to put
-   and to delete. This part is an open decision.
 
-The fix also protects `curl` and the HTTP twin. A bad row that already exists is not repaired by it. The
-release note tells the operator how to find such a row before the upgrade.
+A bad row that already exists is not repaired by the fix. The release note tells the operator how to find
+such a row before the upgrade.
+
+#### 4.2 IAM refuses a self-lockout
+
+**Rule.** The caller of `PutPolicy` or `DeletePolicy` must still be permitted both `PutPolicy` and
+`DeletePolicy` at Root after the change. A right that the caller did not have before is not a loss.
+
+**The caller** is the principal that IAM authenticated for the request, the same PRN that the normal
+permission check uses. For an API key it is the service account, not the person who made the key. The guard
+then protects the right of the service account and of nobody else.
+
+**The check**, in `PolicyService`, after the normal permission check:
+
+| Step | Action |
+|---|---|
+| 1 | Load the entity slice for (Root, caller), before the transaction starts. A load inside it would hold two database connections |
+| 2 | Begin the transaction, and take the **platform access lock** (below) |
+| 3 | In a new statement, read all policies and all role grants of the caller, on this transaction |
+| 4 | Compile the set as it is now, and decide the two actions for the caller |
+| 5 | If the action of this request is denied now, answer `forbidden`. A revoke was faster |
+| 6 | Make the candidate set in memory: the document added, replaced or removed. Compile it, and decide again |
+| 7 | If a permitted action of step 4 is denied in step 6, answer `policy-self-lockout`. The transaction rolls back: no row, no event, no audit entry of a commit |
+| 8 | Else write, record the event and the audit entry, and commit, as now |
+
+- Steps 4 and 6 use `PolicyEngine::compile` and `PolicyEngine::decide`, with the empty context that
+  `Authorize::check` uses. They read no snapshot and no decision cache, because both can be old.
+- The grants of the caller are sufficient. A role template permits only its own `?principal`.
+- An existing row that does not compile is left out, with a warning in the log. Without this rule nobody could
+  delete a bad row, because step 4 would fail.
+- The check decides for the state of now. A policy with a condition that changes later can still lock the
+  caller out later.
+
+**Error.** A new reason, `policy-self-lockout`, in the class `Precondition`: gRPC `FAILED_PRECONDITION`,
+HTTP 409. Text: "this change takes away your own right to put or delete policies; change it, or ask another
+platform administrator". The first draft used `policy-invalid`. That is wrong for a delete, and the console
+could not show the correct sentence.
+
+#### 4.3 IAM refuses the revoke of the last platform administrator
+
+IAM has such a guard for organizations, teams and projects (`LastAdminGuard`). It gets a case for
+`platform_admin` at Root. `is_admin_role_at` returns true for this pair, so `RoleService::revoke` asks the
+guard with no new call site.
+
+**Who counts.** A principal counts when all of these are true:
+
+| Condition | Reason |
+|---|---|
+| It has a grant of `platform_admin` at Root | A custom policy can permit everything too, but IAM cannot count that |
+| It is a user, not a service account | A service account cannot sign in to a console. Its keys expire, and an admin of its owner node can archive it. If it counted, the archive and the end of a key would also need this guard |
+| Its status is active | A disabled principal can do nothing |
+| It has at least one external identity | `CreateUser` makes a user that cannot sign in until an identity is linked |
+
+**Rule.** The revoke is refused when the principal of the grant is active and no **other** principal counts.
+A grant of a disabled principal can always be revoked. If only a service account holds the role, its revoke
+is refused until a person holds the role.
+
+This is stricter than the guard for organizations, teams and projects. There, a service account and a user
+with no identity count. That behaviour does not change.
+
+**Concurrency: the platform access lock.** Root has no row to lock. So the guard takes one transaction-level
+advisory lock with a fixed key, `platform_access`, as `lock_agent_grants` does for agent grants.
+
+- The lock is the first lock of the transaction. The count is a **new statement** after it. In READ
+  COMMITTED, one statement for both would use the snapshot from before the wait, and two revokes could pass.
+- Takers: `PutPolicy`, `DeletePolicy`, and `RevokeRole` for `platform_admin` at Root. A second one waits for
+  the first, and then sees its result.
+- So a policy change and a revoke of the caller at the same time cannot both pass on old data. Two policy
+  deletes of the same caller cannot remove its two permits together.
+- `GrantRole` and the bootstrap grant do not take it. They can only add a right.
+- A serializable transaction was not selected. It needs a retry in each caller, and IAM has none here.
+
+**Error.** The existing reason `last-admin` (`FAILED_PRECONDITION`, HTTP 409), with its own text for Root: "no
+other active user with a linked identity holds platform_admin; grant it to one first". The comment of the
+reason in `error.proto` gets the case.
+
+**Other ways to lose the last platform administrator:**
+
+| Path | Covered | Reason |
+|---|---|---|
+| `RevokeRole` of `platform_admin` at Root, own grant included | yes | This guard |
+| Disable, archive or delete a user | no path | No call exists. A future call must use the guard. The issue adds this sentence to the documentation of `LastAdminGuard` |
+| `ArchiveServiceAccount` | not necessary | A service account does not count |
+| End of a membership | not necessary | It deletes only grants at agents of that organization. An organization cannot hold a Root grant |
+| `RetireSystemPolicy` | not necessary | It refuses the 18 current ids, and `platform_admin` is one of them. It also refuses while a grant of the role exists |
+| `PutPolicy`, `DeletePolicy` | by 4.2, for the caller | The caller can still repair the policy. A policy can lock out all **other** admins. See the next row |
+| A policy that locks out the others, and then a revoke of its author | **no** | The count does not evaluate policies. See "Open points" |
+| `UnlinkExternalIdentity` of the last identity of an admin | **no** | See "Open points" |
+| The issuer of the identity is removed from the configuration, or the identity provider blocks the person | no | IAM cannot see this at the time of a revoke |
+| A change in the database | no | No service code runs |
+
+**Recovery.** With no platform administrator, the operator adds an identity to `authz.bootstrap_admins` and
+restarts IAM. The next sign-in gives the role. This does not help against a `forbid` that stops everyone. That
+repair is SQL, and 4.2 is the control.
+
+#### 4.4 How the console knows
+
+A new capability key, **`iam.authz.guards`**, in the registry of `service_info.proto` (ADR-0020). It means:
+"this build refuses a policy that the load cannot compile, a self-lockout, and the revoke of the last
+platform administrator." IAM reports it when `iam.authz.cedar` is on. It has no switch of its own.
+
+- **Not a version check.** `service_info.proto` forbids a feature decision that uses the version.
+- **Not a new signal in an answer.** The console must know before it shows the form.
+- An older IAM does not report the key, and an absent key means "off". So the pages stay read-only there.
+  With a degraded IAM the controls are off too.
+- The Server Action also asks for the key before it writes. In general a capability only controls what the
+  page shows, and the server refuses. Here the older IAM does **not** refuse, so a hidden button is not
+  sufficient. IAM stays the control for rights.
+- `iam.authz.cedar` stays the gate of the menu and of the read-only pages.
+
+#### 4.5 Tests of the guards
+
+- **Compile:** each row of the table in "A policy that IAM accepts can stop IAM", the `grant:` id, and one
+  property: each document that `PutPolicy` accepts compiles together with the system policies and a grant.
+- **Self-lockout, refused:** a wide `forbid`; a `forbid` of only `DeletePolicy`; a `forbid` that names the
+  caller; an edit of a harmless policy into a wide `forbid`; the delete of the only custom permit that gives
+  the caller the right; the same for a service account with an API key. After each: no row, no outbox event,
+  no committed audit entry, and the next decision is as before.
+- **Self-lockout, permitted:** `disable-identity-link-writes`; a `forbid` for another principal; the delete of
+  a `forbid`; a caller that never had `DeletePolicy`; the delete of one bad row while a second bad row exists.
+- **Last administrator, table test:** the other holder is an active user with an identity (permitted); a user
+  with no identity, a disabled user, a service account, nobody (refused); the grant of a disabled principal
+  (permitted); an `org_admin` elsewhere (does not count); own grant.
+- **Races, on Postgres, with one transaction held open:** two revokes of the last two administrators, one
+  passes and one gets `last-admin`; a revoke of the caller against its `PutPolicy`; two deletes of the two
+  permits of one caller. A mutation that puts the lock and the count in one statement must fail the test.
+- **Order of refusals:** a caller with no right gets `forbidden`, never `last-admin` or
+  `policy-self-lockout`.
+- **Transports:** the reason and the status on gRPC and on HTTP. The capability is present with
+  `iam.authz.cedar` and absent without it.
+- The runbook sections "Replace or contain the last admin of a node" and the identity links get the case of
+  Root.
 
 ### 5. User detail page (step 1)
 
@@ -344,20 +537,24 @@ ada@example.com
   node, so they come in step 2.
 - "Members" links to the Members page of the organization or the team. A project row links to its
   organization, because the PRN has no team id.
-- The page has no grant and no revoke. The Members pages do that.
+- The page has no grant and no revoke. The Members pages do that, and the role page for `platform_admin`. The
+  row "Platform admin" links to that page.
 - One line under the roles: "Custom policies can also permit or forbid access."
 - **Service accounts:** no section. An account belongs to a node, not to a user, and no call filters by
   creator.
 - **Sessions:** no section. The page does not mention them.
 - Empty states: "No external identity. This person cannot sign in.", "No roles", "No memberships".
 
-**Identity writes.** All three (link, unlink, change email) are in step 1, as the last pull request.
+**Identity writes (owner).** All three (link, unlink, change email) are in step 1, as its last sub-issue.
 The runbook needs link and unlink together to repair a sign-in. Each form has a required reason of 1 to 500
-characters, which IAM stores in the audit log. Each write has a `ConfirmDialog`:
+characters, which IAM stores in the audit log. Each write has a `ConfirmDialog` that names the person. The
+reason field is empty at the start, and the confirm button needs it:
 
 - Link: "Anyone who signs in with this identity becomes Ada Lovelace, with all of these roles." The
   issuer is a text field, and IAM refuses an issuer that is not configured.
-- Unlink: for the last identity, "Ada Lovelace cannot sign in after this."
+- Unlink: "Ada Lovelace cannot sign in with this identity any more." For the last identity: "Ada Lovelace
+  cannot sign in after this."
+- Change email: "Change the email of Ada Lovelace from ada@example.com to …? Their sign-in does not change."
 - IAM refuses to unlink the identity of the caller, and the form shows that text.
 - Each button shows on `mayI` for its own action at Root. A platform with the custom policy
   `disable-identity-link-writes` then shows no button.
@@ -370,10 +567,10 @@ loader already knows that the caller can search all users (`canSearchAll`). It a
 - What exists now: the tool grant panel, for a team and a project in the IAM console and for an API key in
   the gateway console. No console shows the policy set of an organization, its settings, the catalog, the
   platform floor, held versions or the recompile. Operators use HTTP or gRPC.
-- This project adds nothing, apart from the sentence on the policies page. There is no page to link to.
+- This project adds no screen (owner), only the sentence on the policies page and the links that exist.
 - Reason: tool policies are another system, with their own language, versions and modes. They belong to
   the organization that owns the tools, and the gateway enforces them. A screen for them is a project of its
-  own, in the gateway console beside Models. IAM has almost all the calls for it.
+  own, in the gateway console beside Models (owner). IAM has almost all the calls for it.
 
 ### 7. Step 2 contracts
 
@@ -484,7 +681,8 @@ message ListPolicyRevisionsResponse { repeated PolicyRevision revisions = 1; }
 | n | the current version must be n | the same |
 
 - A mismatch gives the new reason `policy-version-conflict`, `ABORTED` in gRPC and 409 in HTTP, as
-  `tool-policy-version-conflict` does. IAM compares under the row lock that `put_in` takes now.
+  `tool-policy-version-conflict` does. IAM compares under the row lock that `put_in`
+  takes now, after the platform access lock.
 - A put with the same content writes nothing and returns the current version.
 - The absent value keeps the runbook commands valid. The HTTP twins get the same field.
 
@@ -500,8 +698,11 @@ message ListPolicyRevisionsResponse { repeated PolicyRevision revisions = 1; }
   same id continues the count, so an old `expected_version` can never match a new policy.
 - Backfill: each custom policy that exists gets version 1, with no actor. System policies get no revision:
   their history is the source code.
-- Retention: IAM keeps all revisions. The number is small, and they are the only record of an old text.
-  To limit the size, `PutPolicy` refuses a text over 64 KiB. There is no such limit now.
+- Retention (owner): IAM keeps all revisions, with no cleanup job. The number is small, and they are the only
+  record of an old text.
+- Limit (owner): `PutPolicy` refuses a `source` over 64 KiB (65536 bytes in UTF-8) with `policy-invalid`. There
+  is no such limit now. An existing longer policy stays valid and gets its revision 1. Only a new save of it
+  is refused.
 - Rollback: an older IAM writes a policy without a revision. The chart runs one IAM replica with no
   overlap, so a normal rollout does not mix versions. The runbook says to check the table after a rollback.
 
@@ -532,8 +733,8 @@ difference between the current text and the new text. The step 1 read before eac
 
 ### 9. Security review points
 
-- **The policies page is equal to full control of the platform.** Only Root can use it, and IAM decides
-  that at each call. The console adds guard rails, not a control: the confirm text, no write to a system id,
+- **The policies page and the grant of `platform_admin` are equal to full control of the platform.** Only Root can
+  use them, and IAM decides that at each call. The console adds guard rails, not a control: the confirm text, no write to a system id,
   the id prefix, the comparison before a write, and in step 2 the difference before the save.
 - **No Server Action trusts the form** for `system` or `kind`. It sends `static` for a create, and for an
   edit the kind that it read from IAM.
@@ -547,6 +748,10 @@ difference between the current text and the new text. The step 1 read before eac
   never as HTML, left to right and isolated. The view marks control characters that change the text
   direction, because they can hide a part of a policy.
 - An identity link is equal to `platform_admin` in power. The confirm says who gains what.
+- **The IAM guards prevent an accident, not an attack.** A platform administrator who wants to lock out
+  the others can do it, for example with two calls. The guards stop the last step by mistake.
+- **A compromised last administrator** cannot be revoked until another person has the role. The runbook gives
+  the order: remove a bootstrap key, stop the sign-in, grant, then revoke.
 
 ## Tests
 
@@ -558,11 +763,14 @@ difference between the current text and the new text. The step 1 read before eac
   `PutPolicy`, `DeletePolicy` or `FindUserByEmail`, so the tests script them.
 - **Commands:** create on an existing id, edit after a change, delete after a change, a lost answer, CRLF,
   a slot in the text, a client that sends `kind` or `system`.
+- **Capability:** for the policy forms and the `platform_admin` controls: with the key, without it and with a
+  degraded IAM. Without it, the Server Action makes no write call.
+- **`platform_admin`:** a grant, a repeated grant, a revoke, the own grant, `last-admin` in the open dialog,
+  `not-found`.
 - **Structure:** each new `actions.ts` path in `unit/actions-structure.test.ts`; the tab titles.
 - **e2e:** the menu for Root and for a user who is not Root, 403 and 404 for each new page, one complete
   create, edit and delete, and an axe check of each page. `ALL_ACTIONS` gets the new names.
-- **Rust, IAM fix:** each row of the table in "A policy that IAM accepts can stop IAM", and one property:
-  each document that `PutPolicy` accepts compiles.
+- **Rust, IAM guards:** the list in section 4.5.
 - **Rust, step 2:** the no-leak rules, with two organizations and one person in both; the conflict cases of
   `expected_version`; two writers at the same time; a delete and a new create; the migration on a database
   that has custom policies.
@@ -579,24 +787,49 @@ sub-issue, because Linear closes an issue on the first pull request that names i
 
 | # | Step | Issue | Where | After |
 |---|---|---|---|---|
-| 1 | 1 | Roles pages, the "Access" menu group, the holders of Root roles | console | UI patterns in the IAM console |
-| 2 | 1 | User detail, read-only, with links from Users and Members | console | UI patterns in the IAM console |
+| 1 | 1 | Roles pages, the "Access" menu group, the holders of Root roles | console | none |
+| 2 | 1 | User detail, read-only, with links from Users and Members | console | the page: none; the links: SMA-1112 |
 | 3 | 1 | Policies list and detail, read-only | console | 1 |
-| 4 | 1 | IAM fix: `PutPolicy` compiles as the load does; readable error; own-lockout guard | Rust | none |
-| 5 | 1 | Create, edit and delete a custom policy | console | 3, and 4 **released** |
-| 6 | 1 | Link, unlink, change email | console | 2 |
-| 7 | 2 | `ListRoles`, subtree filters, labels | proto + Rust | none |
-| 8 | 2 | Policy versions, revisions, `GetPolicy` | proto + Rust | 4, 7 |
-| 9 | 2 | Organization "Roles" tab, person page, complete holders | console | 1, 2, 7 |
-| 10 | 2 | Policy history, difference, `expected_version` | console | 5, 8 |
+| 4 | 1 | IAM guards: compile check, self-lockout, last platform administrator, the capability | contracts + Rust | none |
+| 5 | 1 | Create, edit and delete a custom policy | console | 3, 4, SMA-1111 |
+| 6 | 1 | Grant and revoke `platform_admin` | console | 1, 4, SMA-1111 |
+| 7 | 1 | Link, unlink, change email (last of step 1) | console | 2, 5, 6 |
+| 8 | 2 | `ListRoles`, subtree filters, labels | proto + Rust | 4 |
+| 9 | 2 | Policy versions, revisions, `GetPolicy`, the 64 KiB limit | proto + Rust | 8 |
+| 10 | 2 | Organization "Roles" tab, person page, complete holders | console | 1, 2, 8 |
+| 11 | 2 | Policy history, difference, `expected_version` | console | 5, 9 |
 
-- Parallel: 1, 2 and 4 from the start; 3 and 6 after that; 7 beside all of step 1.
-- 8 waits for 7 only because both change `iam.proto` and the generated files.
-- The IAM console adoption of the UI patterns (SMA-1112) changes the Users page and the member lists. 1
-  and 2 start after it.
-- 5 must not reach a platform with an older IAM. The chart pins the console tag and the IAM tag, and one
-  release moves both.
-- Issue 4 is worth a release of its own. The fault exists today for `curl`.
+**Parallel groups:**
+
+1. Now: 1, 2 (without the links) and 4.
+2. Then: 3 after 1, and 8 after 4.
+3. Then: 5 and 6 beside each other. 9 after 8.
+4. Then: 7, which ends step 1. 10 can start when 8 is merged.
+5. Last: 11.
+
+**What 1 and 2 wait for.** The first draft said that they wait for SMA-1112, the IAM console adoption of the
+UI patterns. That is not necessary for the new pages:
+
+- `@paigasus/ui` on `main` has `Button`, `SubmitButton`, `ConfirmDialog`, `DateTime`, the toast parts and the
+  table tools (SMA-1110, merged).
+- The shared error views of `@paigasus/app-shell` are in SMA-1111 (pull request 778, open on 2026-12-29). The
+  new pages use the `page-error.tsx` and `section-error.tsx` of the app. These exist now and stay as short
+  adapters, so 1 and 2 do not wait. They take the new views when SMA-1111 merges.
+- The toast needs the `ToastProvider` that SMA-1111 mounts in `AppShell`. Only the pages that write need it:
+  5, 6 and 7.
+- The links of 2 change the Users table and the member lists. SMA-1112 rewrites these files, so the links
+  come after it, as the last commit of 2.
+- 1 and 2 must merge `main` after SMA-1111 and SMA-1112. The new pages take the tab titles of SMA-1112 then.
+
+**Other rules for the order:**
+
+- 5 and 6 need the capability key in the registry, so they start when 4 is merged. A platform gets the forms
+  only when it runs an IAM **release** that has the guards. The capability makes this sure, so the order of the
+  releases of the console and of IAM cannot cause harm.
+- 7 needs no Rust change. It is last because the owner wants it last. A link has the power of
+  `platform_admin`.
+- 8 waits for 4, and 9 for 8, because all three change `contracts/` and the generated files.
+- Issue 4 is worth a release of its own. The faults exist today for `curl`.
 
 ## Left to the builder
 
@@ -606,19 +839,20 @@ sub-issue, because Linear closes an issue on the first pull request that names i
 - The exact names of the capabilities, and the next free numbers for the error reason and the fields.
 - Whether the subtree query needs a new index. Measure the plan on a seeded database.
 
-## Open decisions for the owner
+## Open points
 
-1. **The IAM fix (issue 4) in step 1.** You selected console-only work for step 1. Recommendation: accept
-   this one Rust change, and block the create and edit forms until it is released. Without it, one wrong
-   save in the console can stop all access changes and the next start of IAM. The alternative is a step 1
-   with view and delete only.
-2. **The own-lockout guard (part 3 of issue 4).** IAM would refuse a policy that takes away your own right
-   to delete policies. Recommendation: yes. It changes what `curl` can do, and it protects only the caller,
-   not other admins.
-3. **Identity writes in the console (issue 6).** They are in the runbook now, and a link is equal to
-   `platform_admin` in power. Recommendation: include all three, last in step 1.
-4. **Grant and revoke of `platform_admin` in the console.** Recommendation: not in this project. First, IAM
-   needs a guard for the last platform admin.
-5. **Retention of policy revisions.** Recommendation: keep all, with a limit of 64 KiB for each text.
-6. **A project for tool policy screens** (policy set, settings, floor, held versions). Recommendation: a
-   separate project in the gateway console, after this one.
+The six decisions of the first draft are closed. Two gaps of the last-administrator guard are open. Both need
+two unusual steps, and neither blocks a sub-issue.
+
+1. **A policy locks out the other administrators, and then its author loses the role.** Example: A saves a
+   wide `forbid` for everyone but A. The self-lockout check permits it. Then A removes the own role. The count
+   finds B, but the policy stops B. The way back is the bootstrap configuration with the identity of A,
+   because the policy does not stop A. IAM could evaluate the policies for each remaining administrator before
+   a revoke. Recommendation: **accept the gap**. The save confirm says that IAM does not check the rights of
+   other people. The evaluation would make each revoke depend on the text of the custom policies, also in an
+   incident.
+2. **An unlink can remove the last identity of the last administrator who can sign in.** IAM refuses only the
+   own identity of the caller, so this needs an API key, or two administrators who unlink each other at the
+   same time. Recommendation: **no guard**. The unlink is the runbook step that stops a compromised
+   administrator, and a guard would block it. The caller has Root rights and can link again. The bootstrap
+   configuration is the second way back.
