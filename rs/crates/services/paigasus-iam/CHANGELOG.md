@@ -8,6 +8,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
+## [0.13.0] - 2026-12-29
+
+### Added
+
+- The actions `ManageExternalAgents`, `ReadAgentRoutes` and `ReportAgentObservations` for external agents
+  (SMA-1039, #754). The new role `external_agent_registrar` holds only the first action, at an organization.
+  The new role `agent_gateway` holds only the other two, at Root. `agent_admin` also has
+  `ManageExternalAgents`.
+- The action `InvokeAgent` and the role `agent_user`, which holds only this action (SMA-1073, #757). You can
+  grant the role at an organization or at one agent. No route checks `InvokeAgent` yet.
+- The setting `authz.agent_grants_enabled`, off by default. While it is off, IAM refuses a grant at one agent
+  with the new reason `agent-grants-disabled` (409). See `docs/ops/RUNBOOK-agent-permissions.md`.
+- The filter `agent_org_prn` of `ListRoleGrants` and of `GET /v1/authz/role-grants`. It lists the grants at the
+  agents of one organization.
+- The metric `iam_authz_role_grants_skipped_total`. A policy load skips a grant with an unknown scope kind, but
+  only when the policy template of the role is a `permit`.
+
+### Changed
+
+- The end of an organization membership deletes the grants of the principal at the agents of this organization
+  (SMA-1073, #757). IAM writes an event and an audit entry for each grant.
+- The log lines of the gRPC TLS listener have the target `paigasus_tls::listener`, not `paigasus_iam`
+  (SMA-1064, #758). If `RUST_LOG` has no level for other targets, for example `paigasus_iam=info`, add
+  `paigasus_tls=info`. Without it, you do not see a failed certificate renewal in the log. The metrics do not change.
+
+### Upgrade notes
+
+- **There is a migration, m0027.** It adds a column to `role_grant` and changes two constraints. **An older IAM
+  does not start on a database with this migration.** The rollback needs the SQL block of
+  `docs/ops/RUNBOOK-agent-permissions.md` section 3. The block deletes the grants at one agent.
+- The starter policy has the revision 19, and IAM loads it at the start. Before the upgrade, look for a policy of
+  your own with the id `agent_user`, `external_agent_registrar` or `agent_gateway`. The new roles use these ids.
+- Turn on `authz.agent_grants_enabled` only when no older IAM pod runs. An older pod cannot read such a grant, and
+  it then keeps its old policies.
+
 ## [0.12.0] - 2026-12-28
 
 ### Added

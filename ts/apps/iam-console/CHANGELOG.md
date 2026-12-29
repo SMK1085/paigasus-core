@@ -8,6 +8,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [0.13.0] - 2026-12-29
+
+Deploy IAM 0.13.0 before this version. An older IAM refuses the two new organization roles.
+
+### Added
+
+- The roles "Agent user" and "External agent registrar" in the role list of an organization (SMA-1073, #757;
+  SMA-1039, #754). The console cannot grant a role at one agent yet.
+- Labels for the roles `agent_gateway` and `model_credential_resealer` (#754, #746).
+
+### Changed
+
+- The organization, team and project pages have tabs and count cards (SMA-1097, #751). A tab shows only when the
+  user has the permission for its page. The page "General" has the name "Settings", and its path does not change.
+- "Create team" and "Create project" open in a dialog. The lists are in cards.
+
 ## [0.12.0] - 2026-12-27
 
 ### Added
