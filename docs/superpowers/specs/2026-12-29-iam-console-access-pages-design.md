@@ -1,9 +1,12 @@
 # IAM console: roles, policies and user detail
 
 - **Date:** 2026-12-29
-- **Base:** `main` at `c2fcd4f3`. The revision was checked against `fd334ae6`; no Rust file differs.
-- **Status:** Revised on 2026-12-29, after the owner decided the six open points of the first draft. They
-  are in "Decisions of the owner". "Open points" at the end lists what is still open.
+- **Parent issue:** SMA-1116. No pull request title, body or commit may name this key: Linear closes an issue on
+  the first pull request that names it. The keys of the sub-issues are in "Delivery".
+- **Base:** `main` at `c2fcd4f3`. The last check was against `a54f0970`; no Rust file and no proto file
+  differs.
+- **Status:** Accepted on 2026-12-29. The owner decided the six open points of the first draft ("Decisions of
+  the owner") and accepted the two that were left ("Accepted limits"). No point is open.
 - **Position:** project 2 of the console work. The page frame of 2026-12-28
   (`2026-12-28-sma-1093-console-nav-frame-cards-design.md`) and the UI patterns of 2026-12-29
   (`2026-12-29-sma-1107-console-ui-patterns-design.md`) bind these pages.
@@ -451,8 +454,8 @@ reason in `error.proto` gets the case.
 | End of a membership | not necessary | It deletes only grants at agents of that organization. An organization cannot hold a Root grant |
 | `RetireSystemPolicy` | not necessary | It refuses the 18 current ids, and `platform_admin` is one of them. It also refuses while a grant of the role exists |
 | `PutPolicy`, `DeletePolicy` | by 4.2, for the caller | The caller can still repair the policy. A policy can lock out all **other** admins. See the next row |
-| A policy that locks out the others, and then a revoke of its author | **no** | The count does not evaluate policies. See "Open points" |
-| `UnlinkExternalIdentity` of the last identity of an admin | **no** | See "Open points" |
+| A policy that locks out the others, and then a revoke of its author | **no** | The count does not evaluate policies. See "Accepted limits" |
+| `UnlinkExternalIdentity` of the last identity of an admin | **no** | See "Accepted limits" |
 | The issuer of the identity is removed from the configuration, or the identity provider blocks the person | no | IAM cannot see this at the time of a revoke |
 | A change in the database | no | No service code runs |
 
@@ -769,7 +772,9 @@ difference between the current text and the new text. The step 1 read before eac
   `not-found`.
 - **Structure:** each new `actions.ts` path in `unit/actions-structure.test.ts`; the tab titles.
 - **e2e:** the menu for Root and for a user who is not Root, 403 and 404 for each new page, one complete
-  create, edit and delete, and an axe check of each page. `ALL_ACTIONS` gets the new names.
+  create, edit and delete. `ALL_ACTIONS` gets the new names.
+- **Accessibility:** an axe check of each page as a vitest case. The IAM console has no axe package now. Issue 1
+  adds `axe-core` from the workspace catalog as a development dependency.
 - **Rust, IAM guards:** the list in section 4.5.
 - **Rust, step 2:** the no-leak rules, with two organizations and one person in both; the conflict cases of
   `expected_version`; two writers at the same time; a delete and a new create; the migration on a database
@@ -783,21 +788,22 @@ only in a test database. No test proves the text of a real identity provider err
 ## Delivery
 
 One Linear sub-issue and one pull request each. The parent key is in no title, body or commit of a
-sub-issue, because Linear closes an issue on the first pull request that names it.
+sub-issue, because Linear closes an issue on the first pull request that names it. Issues 5 to 11 have no
+Linear key yet.
 
-| # | Step | Issue | Where | After |
-|---|---|---|---|---|
-| 1 | 1 | Roles pages, the "Access" menu group, the holders of Root roles | console | none |
-| 2 | 1 | User detail, read-only, with links from Users and Members | console | the page: none; the links: SMA-1112 |
-| 3 | 1 | Policies list and detail, read-only | console | 1 |
-| 4 | 1 | IAM guards: compile check, self-lockout, last platform administrator, the capability | contracts + Rust | none |
-| 5 | 1 | Create, edit and delete a custom policy | console | 3, 4, SMA-1111 |
-| 6 | 1 | Grant and revoke `platform_admin` | console | 1, 4, SMA-1111 |
-| 7 | 1 | Link, unlink, change email (last of step 1) | console | 2, 5, 6 |
-| 8 | 2 | `ListRoles`, subtree filters, labels | proto + Rust | 4 |
-| 9 | 2 | Policy versions, revisions, `GetPolicy`, the 64 KiB limit | proto + Rust | 8 |
-| 10 | 2 | Organization "Roles" tab, person page, complete holders | console | 1, 2, 8 |
-| 11 | 2 | Policy history, difference, `expected_version` | console | 5, 9 |
+| # | Key | Step | Issue | Where | After |
+|---|---|---|---|---|---|
+| 1 | SMA-1117 | 1 | Roles pages, the "Access" menu group, the holders of Root roles | console | none |
+| 2 | SMA-1118 | 1 | User detail, read-only, with links from Users and Members | console | the page: none; the links: SMA-1112 |
+| 3 | SMA-1119 | 1 | Policies list and detail, read-only | console | 1 |
+| 4 | SMA-1120 | 1 | IAM guards: compile check, self-lockout, last platform administrator, the capability | contracts + Rust | none |
+| 5 | none yet | 1 | Create, edit and delete a custom policy | console | 3, 4, SMA-1111 |
+| 6 | none yet | 1 | Grant and revoke `platform_admin` | console | 1, 4, SMA-1111 |
+| 7 | none yet | 1 | Link, unlink, change email (last of step 1) | console | 2, 5, 6 |
+| 8 | none yet | 2 | `ListRoles`, subtree filters, labels | proto + Rust | 4 |
+| 9 | none yet | 2 | Policy versions, revisions, `GetPolicy`, the 64 KiB limit | proto + Rust | 8 |
+| 10 | none yet | 2 | Organization "Roles" tab, person page, complete holders | console | 1, 2, 8 |
+| 11 | none yet | 2 | Policy history, difference, `expected_version` | console | 5, 9 |
 
 **Parallel groups:**
 
@@ -812,14 +818,14 @@ UI patterns. That is not necessary for the new pages:
 
 - `@paigasus/ui` on `main` has `Button`, `SubmitButton`, `ConfirmDialog`, `DateTime`, the toast parts and the
   table tools (SMA-1110, merged).
-- The shared error views of `@paigasus/app-shell` are in SMA-1111 (pull request 778, open on 2026-12-29). The
-  new pages use the `page-error.tsx` and `section-error.tsx` of the app. These exist now and stay as short
-  adapters, so 1 and 2 do not wait. They take the new views when SMA-1111 merges.
-- The toast needs the `ToastProvider` that SMA-1111 mounts in `AppShell`. Only the pages that write need it:
-  5, 6 and 7.
+- The shared error views of `@paigasus/app-shell` are on `main` too (SMA-1111, pull request 778, merged). The
+  new pages use the `page-error.tsx` and `section-error.tsx` of the app, which are short adapters over them.
+- `AppShell` mounts the `ToastProvider` (SMA-1111). Only the pages that write need a toast: 5, 6 and 7.
 - The links of 2 change the Users table and the member lists. SMA-1112 rewrites these files, so the links
   come after it, as the last commit of 2.
-- 1 and 2 must merge `main` after SMA-1111 and SMA-1112. The new pages take the tab titles of SMA-1112 then.
+- 1 and 2 must merge `main` after SMA-1112. Its test `titles.test.ts` needs a row for each new page.
+- 1 and 2 run in parallel. 1 owns the menu, the list of actions, the fake IAM of the e2e tier and the e2e row
+  list. 2 adds its lines to shared files, and its link to the role page, in its last tasks, after 1 is merged.
 
 **Other rules for the order:**
 
@@ -839,20 +845,23 @@ UI patterns. That is not necessary for the new pages:
 - The exact names of the capabilities, and the next free numbers for the error reason and the fields.
 - Whether the subtree query needs a new index. Measure the plan on a seeded database.
 
-## Open points
+## Accepted limits
 
-The six decisions of the first draft are closed. Two gaps of the last-administrator guard are open. Both need
-two unusual steps, and neither blocks a sub-issue.
+The owner accepted both points on 2026-12-29 as known limits of the last-administrator guard. Each one needs two
+unusual steps.
 
-1. **A policy locks out the other administrators, and then its author loses the role.** Example: A saves a
-   wide `forbid` for everyone but A. The self-lockout check permits it. Then A removes the own role. The count
+1. **The count of the last platform administrator does not evaluate custom policies.** Example: A saves a wide
+   `forbid` for everyone but A. The self-lockout check permits it. Then A removes the own role. The count
    finds B, but the policy stops B. The way back is the bootstrap configuration with the identity of A,
-   because the policy does not stop A. IAM could evaluate the policies for each remaining administrator before
-   a revoke. Recommendation: **accept the gap**. The save confirm says that IAM does not check the rights of
-   other people. The evaluation would make each revoke depend on the text of the custom policies, also in an
-   incident.
-2. **An unlink can remove the last identity of the last administrator who can sign in.** IAM refuses only the
-   own identity of the caller, so this needs an API key, or two administrators who unlink each other at the
-   same time. Recommendation: **no guard**. The unlink is the runbook step that stops a compromised
+   because the policy does not stop A. The save confirm says that IAM does not check the rights of other
+   people. An evaluation for each remaining administrator would make each revoke depend on the text of the
+   custom policies, also in an incident.
+2. **The unlink of the last identity of an administrator has no guard.** IAM refuses only the own identity of
+   the caller. So an API key can unlink the last administrator who can sign in, and two administrators can
+   unlink each other at the same time. The containment runbook needs this step to stop a compromised
    administrator, and a guard would block it. The caller has Root rights and can link again. The bootstrap
    configuration is the second way back.
+
+## Open points
+
+None. The list is empty.
