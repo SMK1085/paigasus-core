@@ -26,8 +26,9 @@
 4. The keep-alive counts from the last frame to the client. So an agent that sends only dropped events gives comments too.
 5. `keepalive_secs` is 1 to 55, so that a wrong value cannot bring the cut at 60 s or 300 s back.
 6. A run takes its place in the stream caps after the check of the body, and holds it until the client stream ends. So the number of clients that do not read has a limit too. The caps count for each replica, as for MCP.
-7. A stream waits for a change of the routes and for the age of the entry. It makes no call to the agent host. The wait is a read of the cache entry, so the org of an open stream does not become idle.
-8. A new reason, `agent-route-changed` (948), as section 7.3 names it.
+7. A stream waits for a change of the routes and for the age of the entry. The refresh task loads the entry. Only when the entry is too old, the stream loads it one time (3 s at most) before it ends, because a slow refresh of other orgs can come too late. The wait is a read of the cache entry, so the org of an open stream does not become idle.
+8. After the final event, the gateway sends no comment and waits 5 s at most for the agent to close. The time is a constant, and late events do not make it longer.
+9. A new reason, `agent-route-changed` (948), as section 7.3 names it.
 
 ## Tasks
 

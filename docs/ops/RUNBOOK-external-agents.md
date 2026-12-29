@@ -131,10 +131,11 @@ reason, and the field `outcome` of the log line `agent run ended` is more exact:
 | `agent-event-refused` | `event_refused` | An event is too large, is not valid, or uses a name of the platform. |
 | `agent-unavailable` | `broken` | The connection broke, or the agent closed the stream before the end of the run. |
 | `agent-route-changed` | `route_changed` | The agent was disabled, archived or changed. |
-| `agent-registry-unavailable` | `registry_unavailable` | The agent host does not answer, and the routes in memory are 300 s old. |
+| `agent-registry-unavailable` | `registry_unavailable` | The agent host does not answer, the routes in memory are 300 s old, and one more load failed. |
 
 A client gets one final event: `RUN_FINISHED` or `RUN_ERROR` of the agent, or one of these. After the final event of
-the agent, the gateway adds no error, also when the agent does not close the stream.
+the agent, the gateway sends nothing more. It waits 5 s at most for the agent to close the stream, and then it ends the
+run. This time is fixed.
 
 ## 5. The limits of a run
 
@@ -160,6 +161,10 @@ the agent, the gateway adds no error, also when the agent does not close the str
 - A run takes its place in the count before the call to the agent. It gives the place back when the stream of the
   client ends. A client that does not read keeps its place, also after the gateway ended the run, until it closes the
   connection. The gauge `gateway_agent_streams_open` counts these places.
+- **A few callers can fill the places of an organization.** With the defaults, ten callers with 10 open runs each hold
+  all 100 places of the organization in a replica. Clients that do not read hold their places too. Then each other
+  caller of the organization gets the 429. Decrease `max_streams_per_principal` or increase `max_streams_per_org` when
+  this is a risk. The log line `agent run ended` has the `principal` of each run, but only after its end.
 - **The end of a stream does not stop a tool that runs.** The gateway closes the connection to the agent. A tool of
   Strands or LangGraph that runs can run to its end. This is true for each limit, for a disabled agent and for a
   client that stops.
@@ -184,6 +189,8 @@ the agent, the gateway adds no error, also when the agent does not close the str
 - After you disable or change an agent, new calls stop in 30 s at most, and in 300 s when the agent host is down. The
   same times are true for an open stream: the gateway ends it with `agent-route-changed` or
   `agent-registry-unavailable`. A change of only the description or the health path ends no stream.
+- **Each change of `entry_paths` ends the open runs of that agent**, also when `interactive` stays in the list. Make
+  such a change when no important run is open.
 - **An outage of the agent host of about 5 minutes ends each open run.** The gateway cannot see then if an agent was
   disabled.
 - A revoke of `agent_user` stops the next call when IAM has one replica, or when its replicas share the Redis

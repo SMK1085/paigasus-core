@@ -757,7 +757,7 @@ change of an agent **[Read]**, and the NATS grant of the gateway covers only `ia
 |---|---|
 | A new call, agent host up | at most 30 s |
 | A new call, agent host down | at most 300 s |
-| A stream that is open | The gateway ends it at the next refresh that shows the change: at most 30 s. While the agent host is down, it ends when the cache entry of its route is older than the maximum stale time: at most 300 s. Without these rules, the limit would be the stream time of 3600 s. |
+| A stream that is open | The gateway ends it at the next refresh that shows the change: at most 30 s. While the agent host is down, it ends when the cache entry of its route is older than the maximum stale time and one more load fails: at most 303 s. Without these rules, the limit would be the stream time of 3600 s. |
 
 - The changes are: disable, archive, a new URL, a new credential, a removed credential, and each
   other change of `route_generation`.
@@ -766,6 +766,8 @@ change of an agent **[Read]**, and the NATS grant of the gateway covers only `ia
   `RUN_ERROR` event and the reason `agent-route-changed`. It also ends each open stream of a route
   whose cache entry is older than the maximum stale time, with the reason
   `agent-registry-unavailable`: during an outage of the agent host, no refresh can show a change.
+  Before that, it loads the entry one more time, because a refresh of many slow orgs can come too
+  late to a healthy org. This adds the load timeout at most.
   SMA-1043 builds it. The first slice does
   not have it, so there the limit of an open stream is the total stream time.
 - **The end of a stream is not a stop of the agent [Measured].** After a disable, a Strands agent
@@ -1082,8 +1084,10 @@ Rules for the table:
 - The gateway does not check the order of events, and it passes event types that it does not know,
   with these exceptions.
 - **One answer holds one run.** After `RUN_FINISHED` or `RUN_ERROR`, the gateway sends no other event of
-  the agent, and it adds no error of its own. It does not read these events. The connection stays open until
-  the agent closes it or the time limit ends it. AG-UI 1.0 also permits several runs on one stream: the
+  the agent, and it adds no error of its own. It does not read these events. It sends no
+  keep-alive comment either, and it waits 5 s at most for the agent to close the connection. Then it
+  closes the connection itself, and the stream does not count for the limits of 8.7 any more. Late
+  events do not make this time longer. AG-UI 1.0 also permits several runs on one stream: the
   gateway does not support this form.
 - An event that the gateway cannot read ends the stream: no JSON object, no `type`, a duplicate key
   at a level that the rules read, or a nesting of more than 127 levels, as for the input.
