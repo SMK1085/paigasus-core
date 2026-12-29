@@ -252,6 +252,16 @@ impl Relay {
         }
     }
 
+    /// Tell the draft whether frames of the answer are still here: in the queue of the interceptor
+    /// (a hold), or in `out`. The relay calls it before each point where the client can drop the
+    /// stream (SMA-1122).
+    fn note_withheld(&mut self) {
+        let withheld = !self.out.is_empty() || self.icpt.queued_bytes() > 0;
+        if let Some(usage) = self.meter.usage.as_mut() {
+            usage.set_withheld(withheld);
+        }
+    }
+
     fn apply(&mut self, actions: Vec<Action>) {
         // The report entries of this call, settled once after the loop (SMA-753).
         let mut reported = Vec::new();
@@ -454,6 +464,7 @@ fn relay(
                 } else if let Some(usage) = st.meter.usage.as_mut() {
                     usage.first_byte();
                 }
+                st.note_withheld();
                 return Some((Ok(b), st));
             }
             // Checked before `select!`, so an elapsed timer after the end cannot spin.
@@ -465,6 +476,7 @@ fn relay(
                 return None;
             }
             st.start_next_decision();
+            st.note_withheld();
             let acts = match st.next_event().await {
                 Event::Decided(r) => {
                     let (batch, _) = st.pending.take().expect("the resolved decision was pending");
@@ -874,6 +886,66 @@ mod tests {
         let r = sink.only();
         assert_eq!((r.outcome, r.usage_source), (UsageOutcome::UpstreamError, crate::domain::usage::UsageSource::Reported));
         assert_eq!((r.tokens.input, r.tokens.output), (Some(5), Some(7)));
+    }
+
+    /// A decider that never answers.
+    struct NeverDecides;
+
+    impl ToolCallDecider for NeverDecides {
+        fn decide(&self, _ctx: Arc<DecisionContext>, _turn: Arc<ToolTurn>, _calls: Vec<ToolCall>) -> DecideFuture {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    /// One Anthropic answer with a tool call and its final usage, all in one chunk.
+    fn whole_answer() -> Bytes {
+        let records = [
+            r#"{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"claude-x","stop_reason":null,"usage":{"input_tokens":5,"output_tokens":1}}}"#,
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_0","name":"a","input":{}}}"#,
+            r#"{"type":"content_block_stop","index":0}"#,
+            r#"{"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":7}}"#,
+            r#"{"type":"message_stop"}"#,
+        ];
+        Bytes::from(records.map(|r| format!("data: {r}\n\n")).concat())
+    }
+
+    /// The relay reads the final usage of the vendor while it still holds frames of the answer. A
+    /// client that leaves then did not get the answer.
+    #[tokio::test]
+    async fn a_client_that_leaves_during_a_hold_is_cancelled() {
+        let never = Arc::new(ToolInterception {
+            limits: Limits::defaults(),
+            decider: Arc::new(NeverDecides),
+            recorder: None,
+            history: None,
+        });
+        // With `allow_all` the frames are decided, but the client took only the first one.
+        for ti in [never, allow_all(Limits::defaults())] {
+            let sink = Arc::new(crate::test_support::MemorySink::default());
+            let upstream = futures::stream::iter(vec![Ok(whole_answer())]).chain(futures::stream::pending()).boxed();
+            let mut stream = Box::pin(usage_relay_with(ti, upstream, &sink, Vec::new()));
+            stream.next().await.expect("the first frame").expect("infallible");
+            drop(stream);
+            let r = sink.only();
+            assert_eq!((r.outcome, r.usage_source), (UsageOutcome::Cancelled, crate::domain::usage::UsageSource::Reported));
+        }
+    }
+
+    /// The client has every frame, and the vendor did not close the stream yet.
+    #[tokio::test]
+    async fn a_client_that_leaves_after_the_last_frame_is_succeeded() {
+        use futures::FutureExt;
+
+        let sink = Arc::new(crate::test_support::MemorySink::default());
+        let upstream = futures::stream::iter(vec![Ok(whole_answer())]).chain(futures::stream::pending()).boxed();
+        let mut stream = Box::pin(usage_relay(upstream, &sink, Vec::new()));
+        let mut out = Vec::new();
+        while let Some(Some(chunk)) = stream.next().now_or_never() {
+            out.extend_from_slice(&chunk.expect("infallible"));
+        }
+        assert!(String::from_utf8(out).expect("utf-8").contains("message_stop"));
+        drop(stream);
+        assert_eq!(sink.only().outcome, UsageOutcome::Succeeded);
     }
 
     /// A vendor error record with no hold open goes to the client, and the vendor then closes the

@@ -98,6 +98,7 @@ impl UsageCapture {
             request_estimate,
             completion_estimate: 0,
             outcome: None,
+            withheld: false,
         })
     }
 }
@@ -115,6 +116,8 @@ pub struct UsageDraft {
     request_estimate: u64,
     completion_estimate: u64,
     outcome: Option<(UsageOutcome, Option<&'static str>)>,
+    /// The relay still holds a part of the answer that the client did not get.
+    withheld: bool,
 }
 
 /// Shows no part of the record.
@@ -168,6 +171,12 @@ impl UsageDraft {
         self.outcome.get_or_insert((outcome, error_code));
     }
 
+    /// The relay still holds a part of the answer, or it does not any more. A client that leaves
+    /// while the relay holds a part did not get the whole answer.
+    pub fn set_withheld(&mut self, withheld: bool) {
+        self.withheld = withheld;
+    }
+
     /// The first chunk goes to the client. The first call wins.
     pub fn first_byte(&mut self) {
         let started = self.started;
@@ -207,8 +216,9 @@ impl Drop for UsageDraft {
         let Some(mut record) = self.record.take() else { return };
         // A client can close the connection after the last record of the vendor and before the end
         // of the stream. The answer was complete then. A non-stream answer has no such case: the
-        // handler ends the record when it has the answer for the client.
-        let complete = record.stream && matches!(self.tokens, Some((_, true)));
+        // handler ends the record when it has the answer for the client. An intercepting relay can
+        // have the final usage while it still holds a tool call.
+        let complete = record.stream && !self.withheld && matches!(self.tokens, Some((_, true)));
         let (outcome, error_code) = self.outcome.unwrap_or((if complete { UsageOutcome::Succeeded } else { UsageOutcome::Cancelled }, None));
         record.outcome = outcome;
         record.error_code = error_code;
