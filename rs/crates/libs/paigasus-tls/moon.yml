@@ -4,9 +4,31 @@ id: 'paigasus-tls-rs'
 layer: 'library'
 language: 'rust'
 
+dependsOn:
+  # The tests of `src/listener/` read the log capture.
+  - 'paigasus-logging-rs'
+
 # SMA-528 — the transitive dependsOn closure's sources, consumed by build/test/lint via
 # `@group(upstreams)` in .moon/tasks/rust.yml. Moon confers affectedness ONLY through a task's own
-# `inputs`; dependsOn and `^:build` schedule an upstream but never select this crate. Empty because
-# this crate has no in-tree dependencies. Asserted to strict equality by repo:affected-smoke's A6.
+# `inputs`; dependsOn and `^:build` schedule an upstream but never select this crate. Asserted to
+# strict equality by repo:affected-smoke's A6.
 fileGroups:
-  upstreams: []
+  upstreams:
+    - '/rs/crates/libs/paigasus-logging/src/**/*'
+    - '/rs/crates/libs/paigasus-logging/Cargo.toml'
+
+tasks:
+  build:
+    deps: ['^:build']
+  test:
+    deps: ['^:build']
+    # The `listener` feature is off by default (SMA-1064). Deliberately `args:` so Moon appends it to
+    # the inherited `cargo nextest run` command.
+    args: ['--features', 'listener']
+  lint:
+    # Clippy must see the `listener` feature. The args are replaced whole, as in
+    # `paigasus-net-guard/moon.yml`. Keep `--locked --all-targets` and `-D warnings`
+    # (repo:affected-smoke A8).
+    args: ['clippy', '--locked', '--all-targets', '--features', 'listener', '--', '-D', 'warnings']
+    options:
+      mergeArgs: 'replace'
