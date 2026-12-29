@@ -476,6 +476,41 @@ function projectAt(prn: string): typeof PROJECT {
   return project;
 }
 
+/**
+ * The policies of the world (SMA-1117): two system role templates, the system static policy and one
+ * custom static policy.
+ */
+export const WORLD_POLICIES = [
+  {
+    policyId: 'platform_admin',
+    kind: 'template',
+    source: 'permit(principal == ?principal, action, resource in ?resource);',
+    description: 'Full platform authority: every action, anywhere in the hierarchy.',
+    system: true,
+  },
+  {
+    policyId: 'org_admin',
+    kind: 'template',
+    source: 'permit(principal == ?principal, action in [Pgs::Iam::Action::"GetOrganization", Pgs::Iam::Action::"RenameOrganization"], resource in ?resource);',
+    description: 'Manage an organization and everything under it, including role grants within it.',
+    system: true,
+  },
+  {
+    policyId: 'forbid-archived-writes',
+    kind: 'static',
+    source: 'forbid(principal, action, resource) when { resource has effective_status && resource.effective_status == "archived" };',
+    description: 'Forbid every write action on an archived resource.',
+    system: true,
+  },
+  {
+    policyId: 'disable-identity-link-writes',
+    kind: 'static',
+    source: 'forbid(principal, action == Pgs::Iam::Action::"LinkExternalIdentity", resource);',
+    description: 'Stop the link writes.',
+    system: false,
+  },
+];
+
 export function worldHandlers(options: WorldOptions = {}): FakeIamHandlers {
   const allow = new Set<string>(options.allow ?? ALL_ACTIONS);
   const withScopes = options.memberships ?? true;
@@ -509,8 +544,10 @@ export function worldHandlers(options: WorldOptions = {}): FakeIamHandlers {
         : [];
       // The e2e principal is a user: a service-account read (kind 2) finds none of its grants.
       if (req.principalKind === PrincipalKind.SERVICE_ACCOUNT) return { grants: [] };
-      return { grants: grants.filter((grant) => (req.scopePrn ?? '') === '' || grant.scopePrn === req.scopePrn) };
+      return { grants: grants.filter((grant) => ((req.scopePrn ?? '') === '' || grant.scopePrn === req.scopePrn) && ((req.roleKey ?? '') === '' || grant.roleKey === req.roleKey)) };
     },
+    // SMA-1117: the policies of the roles pages.
+    'authz.listPolicies': () => ({ policies: [...WORLD_POLICIES] }),
     'tenancy.getOrganization': (req: { prn: string }) => ({ organization: organizationAt(req.prn) }),
     'tenancy.getTeam': (req: { prn: string }) => ({ team: teamAt(req.prn) }),
     'tenancy.getProject': (req: { prn: string }) => ({ project: projectAt(req.prn) }),

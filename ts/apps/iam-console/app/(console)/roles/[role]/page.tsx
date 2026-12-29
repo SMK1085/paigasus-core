@@ -33,6 +33,8 @@ function ActionsCard({ role }: { readonly role: RoleView }): ReactElement {
         {actions === null ? (
           <>
             <p>The console cannot read the action list.</p>
+            {/* A long policy line scrolls sideways. A keyboard user needs the focus to scroll it. */}
+            {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex */}
             <pre tabIndex={0} role="region" aria-label="Policy text" dir="ltr" className="overflow-x-auto rounded border p-3 text-xs">
               {role.source}
             </pre>

@@ -9,6 +9,7 @@ import { within } from '@testing-library/react';
 import { Code, ConnectError } from '@connectrpc/connect';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ServiceState } from '@paigasus/discovery/types';
+import { expectNoAxeViolations } from '../support/axe';
 
 const mocks = vi.hoisted(() => ({
   state: { current: null as ServiceState | null },
@@ -86,6 +87,11 @@ describe('/roles', () => {
     expect(mocks.listPolicies).toHaveBeenCalledTimes(1);
   });
 
+  it('has no axe violation', async () => {
+    await mountStreamed(RolesPage());
+    await expectNoAxeViolations();
+  });
+
   it('shows "No roles" for a list with no role', async () => {
     mocks.listPolicies.mockResolvedValue({ policies: [] });
     const view = await mountStreamed(RolesPage());
@@ -126,7 +132,7 @@ const ACCOUNT = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000f2';
 const grant = (id: string, principalPrn: string) => ({ id, principalPrn, roleKey: 'platform_admin', scopePrn: 'root' });
 
 const role = (key: string): Promise<ReactElement> => RolePage({ params: Promise.resolve({ role: key }) });
-const region = (view: ReturnType<typeof within>, name: string) => within(view.getByRole('region', { name }));
+const region = (view: Awaited<ReturnType<typeof mountStreamed>>, name: string) => within(view.getByRole('region', { name }));
 
 describe('/roles/[role]', () => {
   it('shows a role that is not Root only, with its actions and the way to its holders', async () => {
@@ -165,6 +171,12 @@ describe('/roles/[role]', () => {
     expect(mocks.listPolicies).toHaveBeenCalledTimes(1);
     expect(mocks.listRoleGrants).toHaveBeenCalledTimes(1);
     expect(mocks.batchGetUsers).toHaveBeenCalledTimes(1);
+  });
+
+  it('has no axe violation with the holders table', async () => {
+    mocks.listRoleGrants.mockResolvedValue({ grants: [grant('g0', USER)] });
+    await mountStreamed(role('platform_admin'));
+    await expectNoAxeViolations();
   });
 
   it('says when nobody has a Root role', async () => {

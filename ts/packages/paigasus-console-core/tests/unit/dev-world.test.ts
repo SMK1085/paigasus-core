@@ -14,6 +14,7 @@ const REQUIRED = [
   'authz.listRoleGrants',
   'authz.grantRole',
   'authz.revokeRole',
+  'authz.listPolicies',
   'tenancy.getOrganization',
   'tenancy.getTeam',
   'tenancy.getProject',

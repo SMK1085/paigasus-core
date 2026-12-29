@@ -48,6 +48,38 @@ const PROJECT = { prn: PROJECT_PRN, teamPrn: TEAM_PRN, orgPrn: ORG_PRN, slug: 'g
 const DEV_CREDENTIAL_ID = '0190a1e7-0000-7000-8000-00000000d401';
 const DEV_MODEL_ID = '0190a1e8-0000-7000-8000-00000000d402';
 
+/** The policies of the dev stack (SMA-1117): the form of the policies of IAM, with short action lists. */
+const DEV_POLICIES = [
+  {
+    policyId: 'platform_admin',
+    kind: 'template',
+    source: 'permit(principal == ?principal, action, resource in ?resource);',
+    description: 'Full platform authority: every action, anywhere in the hierarchy.',
+    system: true,
+  },
+  {
+    policyId: 'org_admin',
+    kind: 'template',
+    source: 'permit(principal == ?principal, action in [Pgs::Iam::Action::"GetOrganization", Pgs::Iam::Action::"RenameOrganization"], resource in ?resource);',
+    description: 'Manage an organization and everything under it, including role grants within it.',
+    system: true,
+  },
+  {
+    policyId: 'forbid-archived-writes',
+    kind: 'static',
+    source: 'forbid(principal, action, resource) when { resource has effective_status && resource.effective_status == "archived" };',
+    description: 'Forbid every write action on an archived resource.',
+    system: true,
+  },
+  {
+    policyId: 'disable-identity-link-writes',
+    kind: 'static',
+    source: 'forbid(principal, action == Pgs::Iam::Action::"LinkExternalIdentity", resource);',
+    description: 'Stop the link writes.',
+    system: false,
+  },
+];
+
 type OrganizationNode = typeof ORGANIZATION;
 type TeamNode = typeof TEAM;
 type ProjectNode = typeof PROJECT;
@@ -350,6 +382,8 @@ export function devWorld(): FakeIamHandlers {
       if (!invitations.delete(req.id)) throw notFound();
       return {};
     },
+    // SMA-1117: two system role templates and two static policies, for the roles pages.
+    'authz.listPolicies': () => ({ policies: [...DEV_POLICIES] }),
     'authz.listRoleGrants': (req) => ({
       grants: grants.filter(
         (grant) =>
