@@ -3,7 +3,7 @@
 import type { ReactElement } from 'react';
 import { axisTicks, labelIndexes, niceMax } from '../lib/bar-scale';
 import { cn } from '../lib/cn';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './table';
+import { TableBody, TableCell, TableHead, TableHeader, TableRow } from './table';
 
 /*
  * Hand-written, not shadcn-generated — see the package README. Vertical bars in SVG, one or two
@@ -190,7 +190,8 @@ export function BarChart({ title, series, points, xLabel, yLabel, formatValue = 
       <div className="sr-only peer-open:not-sr-only">
         {/* The unit of the values. The drawing that shows it is hidden from a screen reader. */}
         <p className="text-muted-foreground text-sm">Unit: {yLabel}</p>
-        <Table>
+        {/* Not <Table>: its scroll container is a tab stop in Chromium, also while it is hidden. */}
+        <table className="w-full text-sm">
           <caption className="sr-only">{title}</caption>
           <TableHeader>
             <TableRow>
@@ -215,7 +216,7 @@ export function BarChart({ title, series, points, xLabel, yLabel, formatValue = 
               </TableRow>
             ))}
           </TableBody>
-        </Table>
+        </table>
       </div>
     </figure>
   );

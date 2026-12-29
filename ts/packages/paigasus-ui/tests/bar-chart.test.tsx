@@ -174,6 +174,11 @@ describe('BarChart', () => {
     expect(container.querySelectorAll('table')).toHaveLength(1);
   });
 
+  it('has no scroll container, which Chromium makes a tab stop also while it is hidden', () => {
+    const { container } = render(chart);
+    for (const node of container.querySelectorAll('*')) expect(node.getAttribute('class') ?? '').not.toMatch(/\boverflow-(x-|y-)?(auto|scroll)\b/);
+  });
+
   it('takes the name of the disclosure from dataLabel', () => {
     const { container } = render(<BarChart title="t" series={series} points={points} xLabel="x" yLabel="y" dataLabel="Show the numbers" />);
     expect(container.querySelector('summary')).toHaveTextContent('Show the numbers');
