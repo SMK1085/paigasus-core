@@ -412,6 +412,23 @@ counter. Row `B6 reserved` turns the value on, so the reserved env list includes
 `tests/refusals.sh` holds one row for each refusal and two valid renders.
 `tests/golden/iam-history-conditions.yaml` pins the projection.
 
+## Role grants at one agent (`zones.iam.backend.agentGrants.enabled`)
+
+IAM can store a grant of `agent_user` at one agent (SMA-1073). The chart renders the value into
+`IAM_AUTHZ__AGENT_GRANTS_ENABLED` in `templates/backend-deployment.yaml`, only when it is `true`.
+
+- **Off (the default).** The chart adds nothing, and IAM refuses a grant at one agent. Under
+  `helm upgrade --reuse-values` from an older release, the key is absent, and the setting stays off.
+- **On.** One entry renders, `IAM_AUTHZ__AGENT_GRANTS_ENABLED: "true"`, with a YAML comment above it.
+- **Order of change.** Upgrade IAM first. Turn the setting on in a later change, when no old IAM pod
+  runs. See `docs/ops/RUNBOOK-agent-permissions.md`.
+- **Refusals.** `paigasus.validateIamAgentGrants` refuses an `agentGrants` that is not a map and an
+  `enabled` that is not a boolean. `extraEnv` with the name `IAM_AUTHZ__AGENT_GRANTS_ENABLED` is
+  refused.
+
+`tests/env.sh` holds the rows `G1 default`, `G2 on` and `G3 reuse-values-no-key`, with a row counter.
+Row `B6 reserved` turns the value on. `tests/golden/iam-agent-grants.yaml` pins the projection.
+
 ## The console authorization request (`oidc.scopes`, `oidc.authorizationAudience`)
 
 Two values change what every console requests from the IdP (SMA-692). Both values are empty by

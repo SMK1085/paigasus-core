@@ -5,12 +5,14 @@
 // view and nothing else runs. The PRN comes from the URL, so an invalid-input answer (IAM's prn-mismatch,
 // the `get_organization` handler in adapters/grpc/tenancy.rs) means that the URL names no such node.
 import 'server-only';
-import { PAGE_SIZE, childCountLabel, nextOffset } from '../../../../lib/paging';
+import { PAGE_SIZE, childCountValue, nextOffset } from '../../../../lib/paging';
 import { callIam, isUuid, organizationPrn, parseTenancyPrn, type IamClients, type IamResult, type MayI } from '@paigasus/console-core';
 import { lifecycleOf, type NodeLifecycle } from '../../node-status';
 import { loadMemberRows, type MemberRowsDeps } from '../_members/load';
-import { memberCountLabel } from '../_members/model';
+import { memberCountValue } from '../_members/model';
+import type { NodeAccess } from '../node-tabs';
 import type { NodeResult } from '../node-ref';
+import { NO_ACCESS, countStat, failedStat, type NodeStatsData, type Stat } from '../stat';
 
 export type TeamRow = { readonly prn: string; readonly teamId: string | null; readonly slug: string; readonly name: string; readonly lifecycle: NodeLifecycle };
 export type TeamList = { readonly rows: readonly TeamRow[]; readonly offset: number; readonly nextOffset: number | null };
@@ -27,19 +29,8 @@ export async function loadOrganization(deps: { readonly tenancy: Pick<IamClients
   return { kind: 'ok', node: { orgId, prn, name: organization.name, slug: organization.slug, lifecycle: lifecycleOf(organization) } };
 }
 
-export type OverviewData = {
-  readonly general: boolean;
-  readonly members: { readonly shown: boolean; readonly count: string | null };
-  /** `shown`: the caller may list or create the children. `count` is separate: a failed count read hides no usable row. */
-  readonly children: { readonly shown: boolean; readonly count: string | null };
-  /** The Tools row (SMA-917). The organization has no Tools page, so its overview gives false. */
-  readonly tools: boolean;
-};
-
-export async function loadOrganizationOverview(
-  deps: MemberRowsDeps & { readonly tenancy: Pick<IamClients['tenancy'], 'listTeams' | 'listMemberships'>; readonly mayI: MayI },
-  node: OrganizationNode,
-): Promise<OverviewData> {
+/** The permission questions of an organization node (SMA-1097). They select the tabs and the stat cards. */
+export async function loadOrganizationAccess(deps: { readonly mayI: MayI }, node: OrganizationNode): Promise<NodeAccess> {
   const [rename, archive, restore, canListMembers, canListTeams, canCreateTeam] = await Promise.all([
     deps.mayI('RenameOrganization', node.prn),
     deps.mayI('ArchiveOrganization', node.prn),
@@ -48,20 +39,36 @@ export async function loadOrganizationOverview(
     deps.mayI('ListTeams', node.prn),
     deps.mayI('CreateTeam', node.prn),
   ]);
-  const teamsShown = canListTeams || canCreateTeam;
-  // A hidden row reads no list. A count that fails shows no count, and the row stays.
-  const teams = teamsShown ? await callIam(() => deps.tenancy.listTeams({ orgPrn: node.prn, limit: PAGE_SIZE, offset: 0n })) : null;
-  let memberCount: string | null = null;
-  if (canListMembers) {
-    const loaded = await loadMemberRows(deps, node.prn);
-    if (loaded.ok) memberCount = memberCountLabel(loaded.value.rows.length, loaded.value.truncated);
-  }
-  return {
-    general: rename || archive || restore,
-    members: { shown: canListMembers, count: memberCount },
-    children: { shown: teamsShown, count: teams?.ok === true ? childCountLabel(teams.value.teams.length, 'team') : null },
-    tools: false,
-  };
+  // The organization has no Tools page.
+  return { settings: rename || archive || restore, members: canListMembers, childList: { tab: canListTeams || canCreateTeam, list: canListTeams }, tools: false };
+}
+
+/**
+ * The member count of a node, for its stat card. It reads the same rows as the Members page. When the role
+ * grants are not read (the read failed, or IAM does not offer the grant API now), a member with a role grant
+ * and no membership is missing, so the count is "N+".
+ */
+export async function loadMemberStat(deps: MemberRowsDeps, nodePrn: string): Promise<Stat> {
+  const loaded = await loadMemberRows(deps, nodePrn);
+  if (!loaded.ok) return failedStat(loaded.error);
+  const { rows, truncated, rolesKnown } = loaded.value;
+  return countStat(memberCountValue(rows.length, truncated || !rolesKnown));
+}
+
+async function loadTeamStat(tenancy: Pick<IamClients['tenancy'], 'listTeams'>, orgPrn: string, childList: NodeAccess['childList']): Promise<Stat | null> {
+  if (!childList.tab) return null;
+  if (!childList.list) return NO_ACCESS;
+  const teams = await callIam(() => tenancy.listTeams({ orgPrn, limit: PAGE_SIZE, offset: 0n }));
+  return teams.ok ? countStat(childCountValue(teams.value.teams.length)) : failedStat(teams.error);
+}
+
+export async function loadOrganizationOverview(
+  deps: MemberRowsDeps & { readonly tenancy: Pick<IamClients['tenancy'], 'listTeams' | 'listMemberships'> },
+  node: OrganizationNode,
+  access: NodeAccess,
+): Promise<NodeStatsData> {
+  const [members, childList] = await Promise.all([access.members ? loadMemberStat(deps, node.prn) : null, loadTeamStat(deps.tenancy, node.prn, access.childList)]);
+  return { members, childList };
 }
 
 export async function loadOrganizationGeneral(deps: { readonly mayI: MayI }, node: OrganizationNode): Promise<{ canRename: boolean; canArchive: boolean; canRestore: boolean }> {

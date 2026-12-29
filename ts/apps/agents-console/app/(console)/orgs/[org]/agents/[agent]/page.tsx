@@ -11,16 +11,19 @@ import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
 import { toSessionView } from '@paigasus/auth/server';
-import { isUuid, switcherOrgs } from '@paigasus/console-core';
-import { EmptyState, Link, Pager } from '@paigasus/ui';
+import { isUuid } from '@paigasus/console-core';
+import { EmptyState, PageHeader, SectionCard } from '@paigasus/ui';
 import { AgentsUnavailable } from '../../../../../_components/agents-unavailable';
 import { AgentDefinition } from '../../../../../_components/agent-definition';
+import { BadToken } from '../../../../../_components/bad-token';
 import { BindInbox } from '../../../../../_components/bind-inbox';
 import { InboxTable } from '../../../../../_components/inbox-table';
+import { listPager } from '../../../../../_components/list-pager';
 import { PageError } from '../../../../../_components/page-error';
 import { SectionError } from '../../../../../_components/section-error';
-import { AGENTS_BASE_PATH } from '../../../../../../lib/nav';
+import { agentsPath, orgPath } from '../../../../../../lib/nav';
 import { currentSession, myScopes } from '../../../../../../lib/console';
+import { agentsCrumbs, orgNameOf } from '../../../../../../lib/crumbs';
 import { nextHref, parsePageToken } from '../../../../../../lib/page-token';
 import { bindInboxAction, listBindableServiceAccountsAction } from '../actions';
 import { loadAgent } from './load';
@@ -36,16 +39,15 @@ export default async function AgentDetailPage({ params, searchParams }: Props): 
   const orgId = org.toLowerCase();
   const agentId = agent.toLowerCase();
   const pageToken = parsePageToken(query['pageToken']);
-  const orgPath = `${AGENTS_BASE_PATH}/orgs/${orgId}`;
-  const path = `${orgPath}/agents/${agentId}`;
+  const path = `${agentsPath(orgId)}/${agentId}`;
 
   const [data, scopes] = await Promise.all([loadAgent({ orgId, agentId, pageToken }), myScopes()]);
   if (data.kind === 'error') return await PageError({ error: data.error });
   if (data.kind === 'not-found') notFound();
-  const orgName = switcherOrgs(scopes).find((entry) => entry.orgId.toLowerCase() === orgId)?.label ?? orgId;
+  const crumbs = agentsCrumbs(orgId, orgNameOf(scopes, orgId));
   if (data.kind === 'unavailable') {
     return (
-      <ConsolePage crumbs={[{ label: 'Overview', href: `${AGENTS_BASE_PATH}/overview` }, { label: orgName, href: orgPath }, { label: 'Agent' }]} className="gap-4" data-testid="agent-detail">
+      <ConsolePage crumbs={[...crumbs, { label: 'Agent' }]} className="gap-4" data-testid="agent-detail" header={<PageHeader title="Agent" />}>
         <AgentsUnavailable />
       </ConsolePage>
     );
@@ -54,48 +56,42 @@ export default async function AgentDetailPage({ params, searchParams }: Props): 
   const inboxes = data.inboxes;
   // The name in the choice "Me". The action reads the PRN itself.
   const caller = data.canBind ? toSessionView(await currentSession()) : null;
+  // In the header of the card, at a fixed place: the message of a bind stays through router.refresh().
+  const bind =
+    caller === null ? undefined : (
+      <BindInbox
+        key={data.agent.agentPrn}
+        action={bindInboxAction}
+        listAction={listBindableServiceAccountsAction}
+        orgId={orgId}
+        orgHref={orgPath(orgId)}
+        agentPrn={data.agent.agentPrn}
+        agentName={data.agent.name}
+        callerName={caller.displayName ?? caller.email}
+        returnTo={path}
+      />
+    );
   return (
-    <ConsolePage crumbs={[{ label: 'Overview', href: `${AGENTS_BASE_PATH}/overview` }, { label: orgName, href: orgPath }, { label: data.agent.name }]} className="gap-6" data-testid="agent-detail">
-      <h1 className="break-words text-2xl font-semibold">{data.agent.name}</h1>
+    <ConsolePage crumbs={[...crumbs, { label: data.agent.name }]} className="gap-6" data-testid="agent-detail" header={<PageHeader title={data.agent.name} className="wrap-anywhere" />}>
       <AgentDefinition agent={data.agent} />
-      <section aria-labelledby="agent-inboxes-title" className="flex flex-col gap-4" data-testid="agent-inboxes">
-        <h2 id="agent-inboxes-title" className="text-lg font-semibold">
-          Inboxes
-        </h2>
-        {/* Before the list, at a fixed place: the message of a bind stays through router.refresh(). */}
-        {caller === null ? null : (
-          <BindInbox
-            key={data.agent.agentPrn}
-            action={bindInboxAction}
-            listAction={listBindableServiceAccountsAction}
-            orgId={orgId}
-            orgHref={orgPath}
-            agentPrn={data.agent.agentPrn}
-            agentName={data.agent.name}
-            callerName={caller.displayName ?? caller.email}
-            returnTo={path}
-          />
-        )}
+      <SectionCard
+        title="Inboxes"
+        data-testid="agent-inboxes"
+        actions={bind}
+        footer={inboxes.ok ? listPager({ label: 'Inboxes pages', firstHref: pageToken === '' ? null : path, nextHref: nextHref(path, inboxes.value.nextPageToken) }) : undefined}
+      >
         {inboxes.ok ? (
-          <>
-            {inboxes.value.inboxes.length === 0 ? (
-              <EmptyState title="This agent has no inboxes." />
-            ) : (
-              <InboxTable inboxes={inboxes.value.inboxes} {...(data.operations ? { linkOrgId: orgId, openable: data.openable } : {})} />
-            )}
-            <Pager label="Inboxes pages" previousHref={pageToken === '' ? null : path} previousLabel="First page" nextHref={nextHref(path, inboxes.value.nextPageToken)} prefetch={false} />
-          </>
+          inboxes.value.inboxes.length === 0 ? (
+            <EmptyState title="This agent has no inboxes." headingLevel={3} />
+          ) : (
+            <InboxTable inboxes={inboxes.value.inboxes} {...(data.operations ? { linkOrgId: orgId, openable: data.openable } : {})} />
+          )
         ) : inboxes.error.rawReason === 'invalid-cursor' ? (
-          <div data-testid="bad-token">
-            <EmptyState title="This page link is not valid any more." />
-            <Link prefetch={false} href={path} className="text-sm hover:underline">
-              First page
-            </Link>
-          </div>
+          <BadToken first={path} />
         ) : (
           await SectionError({ error: inboxes.error })
         )}
-      </section>
+      </SectionCard>
     </ConsolePage>
   );
 }

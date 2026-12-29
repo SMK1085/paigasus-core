@@ -5,11 +5,16 @@
 // can read the `[org]` segment, through useParams(). The URL owns the selection. On a page with no
 // `[org]` segment, useOrgSelection() uses the organization that the cookie remembers (SMA-975).
 //
+// The organization entries of the side menu take the `[org]` segment as written, so the menu keeps
+// the organization of the page also when the switcher does not list it (SMA-1095). With no segment
+// they take the selected organization. The shell accepts only a UUID there.
+//
 // orgSwitcherItems is exported for the unit test only. It lives in a 'use client' module, so a
 // SERVER component that imported it would get a client reference, not a function.
 'use client';
 
 import type { ReactElement, ReactNode } from 'react';
+import { useParams } from 'next/navigation';
 import { AppShell, OrganizationIcon, useOrgSelection, useZone, type Brand, type NavEntry, type SwitcherItem } from '@paigasus/app-shell';
 
 /** One organization the switcher can list. Built on the server from myScopes(). */
@@ -44,11 +49,14 @@ export function OrgSwitcherShell({
   const { basePath } = useZone();
   const items = orgSwitcherItems(orgs, basePath);
   const selection = useOrgSelection({ orgIds: orgs.map((org) => org.orgId), remembered: rememberedOrg, consoles });
+  const segment = useParams()?.['org'];
+  const orgId = typeof segment === 'string' ? segment : selection.currentId;
   return (
     <AppShell
       brand={brand}
       nav={nav}
       consoles={selection.consoles}
+      orgId={orgId}
       switchers={items.length === 0 ? [] : [{ label: 'Organization', initials: true, icon: <OrganizationIcon />, items, currentId: selection.currentId }]}
     >
       {children}

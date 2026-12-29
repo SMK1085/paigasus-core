@@ -8,7 +8,7 @@
 import type { Locator, Page } from '@playwright/test';
 import { signIn } from './support/login';
 import { expect, test } from './support/harness';
-import { APPROVALS_TAB_PATH, EVENT_PATH, EVENTS_TAB_PATH, MEMORY_TAB_PATH, ORG_APPROVALS_PATH, open } from './support/ops-page';
+import { AGENTS_PATH, APPROVALS_TAB_PATH, EVENT_PATH, EVENTS_TAB_PATH, INBOXES_PATH, MEMORY_TAB_PATH, ORG_APPROVALS_PATH, open } from './support/ops-page';
 import { agentId, LONG_NAME, LONG_TEXT_AGENT_INDEX, ORG_ID } from './support/world';
 
 /** The `Table` of @paigasus/ui wraps the table in a box with `overflow-x: auto`. That box is the parent. */
@@ -52,7 +52,7 @@ test('a long agent name and model id wrap in the agent table and do not scroll t
   await signIn(page, harness, '/agents/overview');
   harness.useWorld({ longText: true });
 
-  await page.goto(harness.url(`/agents/orgs/${ORG_ID}`));
+  await page.goto(harness.url(AGENTS_PATH));
   const table = page.getByTestId('agent-table');
   await expect(table.getByRole('link', { name: LONG_NAME })).toBeVisible();
 
@@ -96,6 +96,7 @@ test('a memory path of 256 bytes does not widen the page, in the list and in the
 test.describe('a narrow viewport', () => {
   const PAGES: readonly [string, string][] = [
     ['the attention table of the organization', `/agents/orgs/${ORG_ID}`],
+    ['the inbox list of the organization', INBOXES_PATH],
     ['the event table of the inbox', EVENTS_TAB_PATH],
     ['the run list of the inbox', '/agents/orgs/' + ORG_ID + '/inboxes/0190a1f1-0000-7000-8000-00000000b001?tab=runs'],
     ['the approvals of the inbox', APPROVALS_TAB_PATH],

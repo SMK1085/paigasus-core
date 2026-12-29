@@ -95,6 +95,18 @@ async function block(view: PeopleModelAccessView): Promise<ReactElement> {
 }
 
 describe('peopleModelAccessBlock', () => {
+  it.each<[string, PeopleModelAccessView]>([
+    ['disabled', { kind: 'disabled' }],
+    ['denied', { kind: 'denied' }],
+    ['error', { kind: 'error', error: ERROR }],
+    ['ok', ok()],
+  ])('is one card that the section title names (%s)', async (_kind, view) => {
+    render(await block(view));
+    const region = screen.getByRole('region', { name: PEOPLE_COPY.title });
+    expect(region.getAttribute('data-testid')).toBe('people-model-access');
+    expect(region.getAttribute('data-slot')).toBe('card');
+  });
+
   it('shows the disabled line (D15)', async () => {
     render(await block({ kind: 'disabled' }));
     expect(screen.getByTestId('people-model-access-disabled').textContent).toBe(PEOPLE_COPY.disabled);
@@ -130,7 +142,7 @@ describe('peopleModelAccessBlock', () => {
 
   it('shows the empty states', async () => {
     render(await block(ok({ holders: [], candidates: [] })));
-    expect(screen.getByText(PEOPLE_COPY.noHolders)).toBeDefined();
+    expect(screen.getByRole('heading', { level: 3, name: PEOPLE_COPY.noHolders })).toBeDefined();
     expect(screen.getByText(PEOPLE_COPY.noCandidates)).toBeDefined();
     expect(screen.queryByRole('combobox')).toBeNull();
   });

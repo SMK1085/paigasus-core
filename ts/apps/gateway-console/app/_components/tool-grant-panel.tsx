@@ -80,7 +80,7 @@ export function ToolGrantPanel({ view, keyPrefix, actions }: { readonly view: To
 
   return (
     <section aria-label={TOOLS_COPY.title} data-testid="tool-grant-panel" className="flex flex-col gap-3">
-      <h4 className="text-base font-medium">{`Tools of key ${keyPrefix}`}</h4>
+      <h3 className="text-base font-medium">{`Tools of key ${keyPrefix}`}</h3>
       <div data-testid="tool-grant-result">
         {shown === null ? null : shown.result.ok ? (
           <p role="status" className="text-sm">

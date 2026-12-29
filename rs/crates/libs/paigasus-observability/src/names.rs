@@ -112,6 +112,12 @@ pub const GATEWAY_MODEL_CREDENTIAL_TESTS_TOTAL: &str = "gateway_model_credential
 /// `protocol_mismatch` | `api_unsupported` | `registry_unavailable`. No label carries an org, a model name or a
 /// key. Primed at 0 for all six.
 pub const GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL: &str = "gateway_model_route_lookups_total";
+/// Loads of the external agent routes of one org from the agent host (SMA-1063). `result` = `ok` | `unavailable` |
+/// `unresolved` | `unsupported` | `decode` | `timeout`. No label carries an org or an agent. Primed at 0 for all six.
+pub const GATEWAY_AGENT_ROUTE_LOADS_TOTAL: &str = "gateway_agent_route_loads_total";
+/// The age in seconds of the oldest agent route entry in the cache (SMA-1063), set after each refresh pass. The
+/// gateway serves an entry below 300 s only, but the age goes on in a longer outage. 0 with no entry.
+pub const GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS: &str = "gateway_agent_routes_oldest_entry_age_seconds";
 /// Tool-history store calls that failed or ran past the request budget (SMA-753 D13). `op` = `lookup` |
 /// `write` | `reserve` | `settle` | `append`; `kind` = `io` | `server` | `decode` | `deadline`. Primed at 0
 /// for all twenty pairs.
@@ -445,6 +451,9 @@ pub const IAM_GRPC_TLS_HANDSHAKE_FAILURES_TOTAL: &str = "iam_grpc_tls_handshake_
 // IAM authz / audit
 pub const IAM_AUTHZ_DECISIONS_TOTAL: &str = "iam_authz_decisions_total";
 pub const IAM_AUTHZ_POLICY_SNAPSHOT_RELOADS_TOTAL: &str = "iam_authz_policy_snapshot_reloads_total";
+/// Role grants that a policy load left out, because this binary does not know their scope kind
+/// (SMA-1073). One per grant and load. A later version wrote them.
+pub const IAM_AUTHZ_ROLE_GRANTS_SKIPPED_TOTAL: &str = "iam_authz_role_grants_skipped_total";
 /// Rewinds of a Redis authz generation counter (`iam:authz:policy_gen`/`iam:authz:entity_gen`),
 /// by `counter`, `outcome` (`repaired`/`repair_failed`/`ceiling`) and `reason`
 /// (`missing`/`lower`). Non-zero means a counter was observed to have **rewound** — read back
@@ -1110,6 +1119,8 @@ pub const ALL: &[&str] = &[
     GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL,
     GATEWAY_MODEL_CREDENTIAL_TESTS_TOTAL,
     GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL,
+    GATEWAY_AGENT_ROUTE_LOADS_TOTAL,
+    GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS,
     GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL,
     GATEWAY_TOOL_HISTORY_IDS_CAPPED_TOTAL,
     GATEWAY_TOOL_HISTORY_EVENTS_TRIMMED_TOTAL,
@@ -1143,6 +1154,7 @@ pub const ALL: &[&str] = &[
     IAM_GRPC_TLS_HANDSHAKE_FAILURES_TOTAL,
     IAM_AUTHZ_DECISIONS_TOTAL,
     IAM_AUTHZ_POLICY_SNAPSHOT_RELOADS_TOTAL,
+    IAM_AUTHZ_ROLE_GRANTS_SKIPPED_TOTAL,
     IAM_AUTHZ_GENERATION_REWINDS_TOTAL,
     IAM_REDIS_BREAKER_STATE,
     IAM_GRPC_HEALTH_SERVING,
@@ -1389,6 +1401,12 @@ mod tests {
         assert!(ALL.contains(&GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL), "the open failure counter is missing from ALL");
         assert!(ALL.contains(&GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL), "the route lookup counter is missing from ALL");
         assert!(ALL.contains(&GATEWAY_MODEL_CREDENTIAL_TESTS_TOTAL), "the credential test counter is missing from ALL");
+    }
+
+    #[test]
+    fn the_gateway_agent_route_families_are_registered() {
+        assert!(ALL.contains(&GATEWAY_AGENT_ROUTE_LOADS_TOTAL));
+        assert!(ALL.contains(&GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS));
     }
 
     #[test]

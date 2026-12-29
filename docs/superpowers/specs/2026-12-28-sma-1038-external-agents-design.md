@@ -1460,6 +1460,9 @@ Rules for all signals:
 - The result has a framework, a version when one is known, a confidence (high, medium, low), the
   evidence and a time. `unknown` is a normal result.
 - Two frameworks with equal confidence give `unknown`. A token of a vendor SDK alone gives `unknown`.
+- One exception **[Approved]**: when the evidence names LangGraph and LangChain, and no other
+  framework, the result is langgraph. The confidence and the version come from the LangGraph
+  evidence only. The evidence keeps the LangChain entries.
 - A value that an admin sets has priority over a detected value.
 - **A detected value and a declared value never go into a Cedar entity, a policy input, a grant, a
   limit, a routing decision or the route answer.** `AgentRouteService` does not return them, so the

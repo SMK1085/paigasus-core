@@ -6,7 +6,7 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { SessionProvider } from '@paigasus/auth/client';
-import { ZoneProvider } from '@paigasus/app-shell';
+import { ZoneProvider, type NavEntry } from '@paigasus/app-shell';
 
 const params: { current: Record<string, string | string[]> } = vi.hoisted(() => ({ current: {} }));
 vi.mock('next/navigation', async (importOriginal) => ({
@@ -35,11 +35,11 @@ function textOf(markup: string): string {
   return markup.replace(/<[^>]*>/g, '');
 }
 
-function renderShell(rememberedOrg: string | null = null): string {
+function renderShell(rememberedOrg: string | null = null, nav: readonly NavEntry[] = []): string {
   return renderToStaticMarkup(
     <ZoneProvider zone="agents" zones={{ agents: '/agents' }}>
       <SessionProvider value={{ principalPrn: null, displayName: 'Ada', email: null, grants: [], grantsAvailable: false }}>
-        <OrgSwitcherShell brand={{ label: 'Agents', href: '/agents/overview' }} nav={[]} consoles={[]} orgs={ORGS} rememberedOrg={rememberedOrg}>
+        <OrgSwitcherShell brand={{ label: 'Agents', href: '/agents/overview' }} nav={nav} consoles={[]} orgs={ORGS} rememberedOrg={rememberedOrg}>
           <p>page</p>
         </OrgSwitcherShell>
       </SessionProvider>
@@ -86,5 +86,34 @@ describe('the organization switcher', () => {
   it('marks nothing on a page outside one organization when no organization is remembered', () => {
     params.current = {};
     expect(textOf(renderShell())).toContain('Organization: none selected');
+  });
+});
+
+describe('the organization of the side menu (SMA-1096)', () => {
+  const UNLISTED = '0192f1c0-0000-7000-8000-0000000000ff';
+  const NAV: readonly NavEntry[] = [{ zone: 'agents', href: '/agents/orgs', orgSuffix: '/approvals', label: 'Approvals', group: 'Organization', state: { state: 'available' } }];
+
+  it('uses the [org] segment as written', () => {
+    params.current = { org: GLOBEX.toUpperCase() };
+    expect(renderShell(null, NAV)).toContain(`href="/orgs/${GLOBEX.toUpperCase()}/approvals"`);
+  });
+
+  it('uses an organization that is not in the list', () => {
+    params.current = { org: UNLISTED };
+    const markup = renderShell(ACME, NAV);
+    expect(markup).toContain(`href="/orgs/${UNLISTED}/approvals"`);
+    expect(markup).not.toContain(`href="/orgs/${ACME}/approvals"`);
+  });
+
+  it('uses the remembered organization with no segment', () => {
+    params.current = {};
+    expect(renderShell(ACME, NAV)).toContain(`href="/orgs/${ACME}/approvals"`);
+  });
+
+  it('shows the note for a segment that is not a UUID', () => {
+    params.current = { org: 'not-a-uuid' };
+    const markup = renderShell(ACME, NAV);
+    expect(markup).toContain('Select an organization.');
+    expect(markup).not.toContain('/approvals"');
   });
 });

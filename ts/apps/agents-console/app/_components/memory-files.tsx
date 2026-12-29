@@ -48,7 +48,7 @@ export function MemoryFiles({ list, open }: { readonly list: MemoryListView; rea
         A file has at most {bytesText(editorLimit(list.maxFileBytes))}.
       </p>
       {list.files.length === 0 ? (
-        <EmptyState title={MEMORY_EMPTY} />
+        <EmptyState title={MEMORY_EMPTY} headingLevel={3} />
       ) : (
         <Table data-testid="memory-files">
           <caption className="sr-only">Memory files of the inbox</caption>

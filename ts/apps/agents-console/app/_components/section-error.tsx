@@ -13,7 +13,7 @@ export async function SectionError({ error }: { error: PaigasusError }): Promise
   if (error.presentation === 'disabled' || error.presentation === 'not-found') {
     return (
       <div data-testid="section-error" data-presentation={error.presentation}>
-        <EmptyState title={copy.title} description={copy.body} />
+        <EmptyState title={copy.title} description={copy.body} headingLevel={3} />
       </div>
     );
   }

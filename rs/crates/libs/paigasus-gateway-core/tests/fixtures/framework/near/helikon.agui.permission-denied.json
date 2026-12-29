@@ -1,0 +1,19 @@
+{
+  "rule": "helikon.agui.permission-denied",
+  "provenance": "synthetic",
+  "source": [
+    "hand-written near miss"
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "note": "No `helikon.` prefix.",
+  "signals": {
+    "events": [
+      {
+        "type": "CUSTOM",
+        "name": "permission_denied",
+        "value": {}
+      }
+    ]
+  }
+}

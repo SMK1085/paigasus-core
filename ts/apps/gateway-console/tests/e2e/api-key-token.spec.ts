@@ -16,7 +16,7 @@ import { scanned, startResponseScan, QUIESCE_TIMEOUT_MS, type Seen } from '@paig
 import { ORG_ID, SEEDED_SA_ID, TOKEN_PREFIX } from './support/world';
 import { expect, test } from './support/harness';
 
-const ORG_PATH = `/gateway/orgs/${ORG_ID}`;
+const KEYS_PATH = `/gateway/orgs/${ORG_ID}/keys`;
 
 /**
  * The header portion of `Seen.text` (`text` is `JSON.stringify(headers) + '\n' + body`, built from
@@ -30,8 +30,8 @@ function headerText(response: Seen): string {
 
 test('R16: an issued token is in exactly one response body, the action response, and in none after it (§ 7.2 row 4)', async ({ page, harness }) => {
   harness.useWorld({ seedServiceAccount: true });
-  await signIn(page, harness, ORG_PATH);
-  await page.goto(harness.url(`${ORG_PATH}?sa=${SEEDED_SA_ID}`));
+  await signIn(page, harness, KEYS_PATH);
+  await page.goto(harness.url(`${KEYS_PATH}?sa=${SEEDED_SA_ID}`));
   await waitForHydration(page);
 
   // Only same-origin requests under /gateway/orgs/ (the action) and every same-origin RSC GET are
@@ -50,12 +50,12 @@ test('R16: an issued token is in exactly one response body, the action response,
   await waitForHydration(page);
   await expect(page.getByTestId('token-panel')).toHaveCount(0);
   const rsc = page.waitForResponse((response) => (response.headers()['content-type'] ?? '').startsWith('text/x-component') && response.request().method() === 'GET');
-  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Overview', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Home', exact: true }).click();
   await rsc;
   await page.waitForURL((url) => url.pathname === '/gateway/overview');
   await expect(page.getByTestId('zone-overview')).toBeVisible();
-  await page.goto(harness.url(ORG_PATH));
-  await expect(page.getByTestId('org-settings')).toBeVisible();
+  await page.goto(harness.url(KEYS_PATH));
+  await expect(page.getByTestId('keys-page')).toBeVisible();
 
   const { seen, quiesced } = await scan.finish();
   expect(quiesced, `the response stream did not go quiet within ${String(QUIESCE_TIMEOUT_MS)} ms, so this scan may be missing responses and cannot be trusted`).toBe(true);

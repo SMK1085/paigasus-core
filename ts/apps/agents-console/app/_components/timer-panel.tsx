@@ -218,7 +218,7 @@ export function TimerPanel({ actions, inboxPrn, filter, pageToken, path, keep, n
         {state.notice === null ? null : <NoticeBody notice={state.notice} returnTo={returnTo} firstPage={firstPage} canLoad={hydrated && !asking && busy === null && !reloading} onLoad={ask} />}
       </div>
       {state.timers.length === 0 ? (
-        <EmptyState title={filter === 'failed' ? TIMER_COPY.emptyFailed : TIMER_COPY.emptyLive} />
+        <EmptyState title={filter === 'failed' ? TIMER_COPY.emptyFailed : TIMER_COPY.emptyLive} headingLevel={3} />
       ) : (
         <TimerRows
           timers={state.timers}

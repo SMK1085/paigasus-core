@@ -16,7 +16,7 @@ use paigasus_iam::adapters::authz::Generations;
 use paigasus_iam::adapters::persistence::entities::{policy, role};
 use paigasus_iam::adapters::persistence::pg_role_grants::find_statement;
 use paigasus_iam::adapters::persistence::{Migrator, PgRoleGrantStore};
-use paigasus_iam_core::{GrantScope, OrganizationId, PrincipalId, PrincipalKind, ProjectId, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantStore, TeamId, TenancyNodeRef};
+use paigasus_iam_core::{AgentId, GrantScope, OrganizationId, PrincipalId, PrincipalKind, ProjectId, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantStore, TeamId, TenancyNodeRef};
 use paigasus_kernel::Prn;
 use sea_orm::{ActiveModelTrait, ActiveValue::NotSet, ConnectionTrait, DatabaseConnection, DbBackend, Set, Statement, TransactionTrait};
 use sea_orm_migration::MigratorTrait;
@@ -24,6 +24,8 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 const INDEX: &str = "ix_role_grant_scope_node_prn_principal_id";
+/// The partial index of m0027 (SMA-1073).
+const AGENT_ORG_INDEX: &str = "ix_role_grant_agent_org";
 
 /// m0012 is the 12th migration. Pinning the `up` count (not counting `down` steps from the tip)
 /// keeps `down(Some(1))` equal to m0012's `down` when later migrations land (the
@@ -153,7 +155,8 @@ async fn seed_role(db: &DatabaseConnection, role_key: &str) {
     .unwrap();
 }
 
-/// Every filter shape `RoleGrantFilter::new` accepts, over values from a fixed grant set, gives
+/// Every filter shape `RoleGrantFilter::new` accepts and each shape of
+/// `RoleGrantFilter::at_agents_of` (SMA-1073), over values from a fixed grant set, gives
 /// the rows the domain oracle `RoleGrantFilter::matches` selects, in `(principal_id, id)` order.
 /// The candidate scopes include Root, a project, and a team PRN with a forged org slot (D5: it
 /// matches no row). Paging: `limit` 1 gives the first oracle row; an `offset` past the end gives
@@ -203,6 +206,7 @@ async fn find_matches_the_domain_oracle_for_every_filter_shape() {
     let at_o2 = GrantScope::Node(TenancyNodeRef::Organization(o2.clone()));
     let at_team = GrantScope::Node(TenancyNodeRef::Team(team.clone()));
     let at_project = GrantScope::Node(TenancyNodeRef::Project(project.clone()));
+    let at_agent = |org: &OrganizationId, agent: u128| GrantScope::Agent(AgentId::from_parts(org.uuid(), Uuid::from_u128(agent)));
     let forged_team = GrantScope::Node(TenancyNodeRef::Team(TeamId::from_parts(o2.uuid(), team.uuid())));
 
     let store = PgRoleGrantStore::new(db.clone(), Generations::memory());
@@ -217,6 +221,11 @@ async fn find_matches_the_domain_oracle_for_every_filter_shape() {
         (u2, "org_admin", at_project.clone()),
         (u1, "org_admin", GrantScope::Root),
         (s1, "gateway_user", GrantScope::Root),
+        (u2, "gateway_user", at_agent(&o1, 0x51)),
+        (u1, "gateway_user", at_agent(&o1, 0x51)),
+        (u1, "org_admin", at_agent(&o1, 0x52)),
+        (s1, "gateway_user", at_agent(&o1, 0x52)),
+        (u1, "gateway_user", at_agent(&o2, 0x51)),
     ]
     .into_iter()
     .enumerate()
@@ -234,37 +243,44 @@ async fn find_matches_the_domain_oracle_for_every_filter_shape() {
         grants.push(g);
     }
 
-    let mut checked = 0;
+    let mut filters: Vec<RoleGrantFilter> = Vec::new();
     for principal in [None, Some(pid(u1)), Some(pid(s1))] {
-        for scope in [
-            None,
-            Some(at_o1.clone()),
-            Some(at_team.clone()),
-            Some(at_project.clone()),
-            Some(GrantScope::Root),
-            Some(forged_team.clone()),
-        ] {
-            for role_key in [None, Some("gateway_user".to_string())] {
-                for kind in [None, Some(PrincipalKind::User), Some(PrincipalKind::ServiceAccount)] {
-                    let Some(f) = RoleGrantFilter::new(principal.clone(), scope.clone(), role_key.clone(), kind) else {
-                        continue;
-                    };
-                    let mut expected: Vec<RoleGrant> = grants.iter().filter(|g| f.matches(g, kinds.get(&g.principal.uuid()).copied())).cloned().collect();
-                    expected.sort_by_key(|g| (g.principal.uuid(), g.id));
-
-                    assert_eq!(RoleGrantQuery::find(&store, &f, 200, 0).await.unwrap(), expected, "{f:?}");
-                    assert_eq!(
-                        RoleGrantQuery::find(&store, &f, 1, 0).await.unwrap(),
-                        expected.iter().take(1).cloned().collect::<Vec<_>>(),
-                        "limit 1: {f:?}"
-                    );
-                    assert!(RoleGrantQuery::find(&store, &f, 200, expected.len() as u64 + 1).await.unwrap().is_empty(), "offset past the end: {f:?}");
-                    checked += 1;
+        for role_key in [None, Some("gateway_user".to_string())] {
+            for kind in [None, Some(PrincipalKind::User), Some(PrincipalKind::ServiceAccount)] {
+                for scope in [
+                    None,
+                    Some(at_o1.clone()),
+                    Some(at_team.clone()),
+                    Some(at_project.clone()),
+                    Some(GrantScope::Root),
+                    Some(forged_team.clone()),
+                    Some(at_agent(&o1, 0x51)),
+                ] {
+                    filters.extend(RoleGrantFilter::new(principal.clone(), scope, role_key.clone(), kind));
+                }
+                for org in [&o1, &o2] {
+                    filters.push(RoleGrantFilter::at_agents_of(org.clone(), principal.clone(), role_key.clone(), kind));
                 }
             }
         }
     }
-    assert_eq!(checked, 102, "every accepted shape: 3 x 6 x 2 x 3, minus the 6 with no principal and no scope");
+    assert_eq!(
+        filters.len(),
+        156,
+        "every accepted shape: 3 x 2 x 3 x (7 scopes + 2 organizations), minus the 6 with no principal and no scope"
+    );
+    for f in filters {
+        let mut expected: Vec<RoleGrant> = grants.iter().filter(|g| f.matches(g, kinds.get(&g.principal.uuid()).copied())).cloned().collect();
+        expected.sort_by_key(|g| (g.principal.uuid(), g.id));
+
+        assert_eq!(RoleGrantQuery::find(&store, &f, 200, 0).await.unwrap(), expected, "{f:?}");
+        assert_eq!(
+            RoleGrantQuery::find(&store, &f, 1, 0).await.unwrap(),
+            expected.iter().take(1).cloned().collect::<Vec<_>>(),
+            "limit 1: {f:?}"
+        );
+        assert!(RoleGrantQuery::find(&store, &f, 200, expected.len() as u64 + 1).await.unwrap().is_empty(), "offset past the end: {f:?}");
+    }
 
     let forged = RoleGrantFilter::new(None, Some(forged_team), None, None).unwrap();
     assert!(RoleGrantQuery::find(&store, &forged, 200, 0).await.unwrap().is_empty(), "D5: a forged org slot matches no row");
@@ -306,6 +322,17 @@ async fn seed_bulk(db: &DatabaseConnection) -> OrganizationId {
                   'prn:pgs:iam:::organization/' || md5('o' || (1 + n % 2000))::uuid, md5('o' || (1 + n % 2000))::uuid,
                   NULL, NULL, 'grant:' || md5('g' || n)::uuid, now()
              FROM generate_series(1, 25000) n"#
+            .to_string(),
+    )
+    .await;
+    // SMA-1073: 4,000 grants at one agent, two for each organization. No PRN repeats.
+    exec(
+        db,
+        r#"INSERT INTO "role_grant" (id, principal_id, role_key, scope_kind, scope_node_prn, scope_agent_org_id, linked_policy_id, created_at)
+           SELECT md5('a' || n)::uuid, md5('p' || (1 + n % 10007))::uuid, 'r0', 'agent',
+                  'prn:pgs:agents::' || md5('o' || (1 + n % 2000))::uuid || ':agent/' || md5('a' || n)::uuid,
+                  md5('o' || (1 + n % 2000))::uuid, 'grant:' || md5('a' || n)::uuid, now()
+             FROM generate_series(1, 4000) n"#
             .to_string(),
     )
     .await;
@@ -410,6 +437,14 @@ fn shapes(org: &OrganizationId) -> Vec<Shape> {
             types: vec!["uuid", "text", "text", "bigint", "bigint"],
             literals: vec![principal_sql.into(), prn, "'r0'".into(), "1".into(), "0".into()],
         },
+        Shape {
+            name: "D (agent grants of an organization)",
+            filter: RoleGrantFilter::at_agents_of(org.clone(), None, None, None),
+            limit: 200,
+            offset: 0,
+            types: vec!["uuid", "bigint", "bigint"],
+            literals: vec![format!("'{}'", org.uuid()), "200".into(), "0".into()],
+        },
     ]
 }
 
@@ -458,6 +493,9 @@ async fn the_real_query_shapes_use_an_index_in_custom_and_generic_plans() {
             assert!(!plan.contains("Seq Scan on role_grant"), "{} / {mode}: no full scan of role_grant:\n{plan}", s.name);
             if s.name.starts_with('A') {
                 assert!(plan.contains(INDEX), "{} / {mode}: shape A must use {INDEX}:\n{plan}", s.name);
+            }
+            if s.name.starts_with('D') {
+                assert!(plan.contains(AGENT_ORG_INDEX), "{} / {mode}: shape D must use {AGENT_ORG_INDEX}:\n{plan}", s.name);
             }
         }
     }

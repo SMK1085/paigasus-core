@@ -905,7 +905,7 @@ that it sets itself: `IAM_HTTP_ADDR`, `IAM_GRPC_ADDR`, `IAM_MIGRATION__LOCK_WAIT
 `IAM_DATABASE_URL`, `IAM_AUTHN__ISSUERS`, `IAM_API_KEYS__PEPPER`,
 `IAM_AUTHN__EXTRA_CA_BUNDLE_PATH`, `IAM_AUTHZ__BOOTSTRAP_ADMINS`, `IAM_AUTHN__DPOP__ENABLED`,
 `IAM_AUTHN__DPOP__FORWARDED_BASE_URLS`, `IAM_TOOL_POLICIES__HISTORY_CONDITIONS`,
-`IAM_GRPC_TLS__CERT_PATH` and `IAM_GRPC_TLS__KEY_PATH`. It refuses `IAM_GRPC_TLS` too. It also refuses a name that starts with one of these
+`IAM_AUTHZ__AGENT_GRANTS_ENABLED`, `IAM_GRPC_TLS__CERT_PATH` and `IAM_GRPC_TLS__KEY_PATH`. It refuses `IAM_GRPC_TLS` too. It also refuses a name that starts with one of these
 names and `__`. Set those values through their chart values. The other `IAM_AUTHN__DPOP__*`
 names stay settable through `extraEnv`. The list is `paigasus.iamReservedEnv` in
 `templates/_iam-backend.tpl`, and `tests/env.sh` row B6 keeps it equal to the rendered names. `extraEnv` can set other `IAM_*` keys, for example
@@ -1087,8 +1087,8 @@ tags. Upgrade with your values file and without `--reuse-values`, or use
 
 1. Log in at `https://<ingress.host>/agents/overview`. The page must show "The agent host is
    available."
-2. Open an organization from that page. It must show the agents, or "This organization has no
-   agents."
+2. Open an organization from that page. Then select "Agents" in the side menu. The page must show
+   the agents, or "This organization has no agents."
 3. Open the console switcher in the IAM console. It must show "Agents".
 
 **If a check fails.**
@@ -1098,7 +1098,7 @@ tags. Upgrade with your values file and without `--reuse-values`, or use
   zone" in `charts/paigasus/README.md`.
 - "Agents are not available": the agent host does not report `agents.registry`, or it is not
   available. See `docs/ops/RUNBOOK-agent-host.md` section 6 ("The agents console").
-- A 403 page for an organization: the user has no permission to read its agents. The IAM roles
+- A 403 on the Agents page: the user has no permission to read the agents of the organization. The IAM roles
   `agent_admin` and `org_admin` hold the action `ReadAgents`. An unknown agent id gives the same
   403 page, so the page does not tell a user that an agent exists.
 - A login that stops at the identity provider: the redirect URI of step 5 is absent.
@@ -1408,8 +1408,9 @@ its readiness, so a new console can be Ready and show errors until IAM is up.
    name. Step 2 did. The second `9090` of `port-forward` is `grpcPort`. Without a `caBundle`, give the
    CA that the clients trust as `-CAfile`.
 3. Log in to the IAM console. It must show "Your organizations". Open the overview of the gateway
-   console and an organization in the agents console, when these zones are on.
-4. The agent host reports `agents.registry`, and the agents console shows the agents of an organization
+   console. In the agents console, open the **Agents** page of an organization. Do this when these
+   zones are on.
+4. The agent host reports `agents.registry`, and the **Agents** page shows the agents of the organization
    or "This organization has no agents." (`docs/ops/RUNBOOK-agent-host.md` section 6). An answer of
    `/v1/service-info` with `agents.registry` proves the HTTP route of the agent host and its link to
    IAM, because the host asks IAM about the token first. It does not prove the gRPC port of the host.
@@ -1768,8 +1769,8 @@ the images first, and turn TLS on in a second change.
    no fixed order. Until both sides are new, the agent pages and the approval page show an error. A client
    outside the chart must change to `https://` at the same time.
 3. Check the log of the agent host. The start line must have `"grpc_tls":true`.
-4. Open an organization in the agents console. It must show the agents, or "This organization has no
-   agents.". The answer of `/v1/service-info` proves nothing here, because it uses the HTTP port.
+4. In the agents console, open the **Agents** page of an organization. It must show the agents, or
+   "This organization has no agents.". The answer of `/v1/service-info` proves nothing here, because it uses the HTTP port.
 
 ### Roll back
 

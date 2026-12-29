@@ -47,11 +47,13 @@ mod support;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
-use paigasus_iam::adapters::authz::{Generations, GenerationsEntityGenBumper};
+use paigasus_iam::adapters::authz::{Generations, GenerationsEntityGenBumper, GenerationsPolicyGenBumper};
 use paigasus_iam::adapters::clock::SystemClock;
 use paigasus_iam::adapters::id::KernelIdGenerator;
 use paigasus_iam::adapters::persistence::entities::{audit_log, event_outbox, membership, organization};
-use paigasus_iam::adapters::persistence::{PgAuditLog, PgMembershipRepository, PgOrganizationRepository, PgOutbox, PgPrincipalRepository, PgProjectRepository, PgTeamRepository, SeaOrmUnitOfWork};
+use paigasus_iam::adapters::persistence::{
+    PgAuditLog, PgMembershipRepository, PgOrganizationRepository, PgOutbox, PgPrincipalRepository, PgProjectRepository, PgRoleGrantStore, PgTeamRepository, SeaOrmUnitOfWork,
+};
 use paigasus_iam::application::memberships::{MembershipService, MembershipServiceDeps};
 use paigasus_iam::application::teams::{TeamService, TeamServiceDeps};
 use paigasus_iam_core::{
@@ -309,6 +311,8 @@ async fn a_cascading_detach_writes_exactly_one_audit_row_per_deleted_membership(
         uow: Arc::new(SeaOrmUnitOfWork::new(db.clone())),
         outbox: Arc::new(PgOutbox::new(true)),
         audit: Arc::new(PgAuditLog::new(db.clone())),
+        agent_grants: Arc::new(PgRoleGrantStore::new(db.clone(), Generations::memory())),
+        policy_gen: Arc::new(GenerationsPolicyGenBumper::new(Generations::memory())),
         ids: KernelIdGenerator,
         clock: SystemClock,
     });

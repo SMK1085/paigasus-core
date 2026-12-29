@@ -14,8 +14,8 @@
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
-import { isUuid, switcherOrgs } from '@paigasus/console-core';
-import { EmptyState, Link } from '@paigasus/ui';
+import { isUuid } from '@paigasus/console-core';
+import { EmptyState, Link, PageHeader, SectionCard } from '@paigasus/ui';
 import { AgentsUnavailable } from '../../../../../../../_components/agents-unavailable';
 import { Time } from '../../../../../../../_components/event-table';
 import { OperationsNotConfigured } from '../../../../../../../_components/operations-not-configured';
@@ -24,9 +24,10 @@ import { ReplayButton } from '../../../../../../../_components/replay-button';
 import { BODY_CUT_NOTE, PrivateField } from '../../../../../../../_components/private-field';
 import { RunFacts, RunPrivateFields } from '../../../../../../../_components/run-table';
 import { Untrusted } from '../../../../../../../_components/untrusted';
-import { AGENTS_BASE_PATH, eventPath, inboxPath, orgPath } from '../../../../../../../../lib/nav';
+import { eventPath, inboxPath } from '../../../../../../../../lib/nav';
 import { myScopes } from '../../../../../../../../lib/console';
 import { inboxPrn } from '../../../../../../../../lib/inbox-prn';
+import { inboxesCrumbs, inboxLabel, orgNameOf } from '../../../../../../../../lib/crumbs';
 import { EVENT_RUNS_MAX } from '../../../../../../../../lib/operator-view';
 import { eventProgressAction, replayEventAction } from '../../actions';
 import { loadEvent } from './load';
@@ -45,14 +46,10 @@ export default async function EventPage({ params }: Props): Promise<ReactElement
   const [data, scopes] = await Promise.all([loadEvent({ orgId, inboxId, eventId }), myScopes()]);
   if (data.kind === 'error') return await PageError({ error: data.error });
   if (data.kind === 'not-found') notFound();
-  const orgName = switcherOrgs(scopes).find((entry) => entry.orgId.toLowerCase() === orgId)?.label ?? orgId;
-  const base = [
-    { label: 'Overview', href: `${AGENTS_BASE_PATH}/overview` },
-    { label: orgName, href: orgPath(orgId) },
-  ];
+  const crumbs = inboxesCrumbs(orgId, orgNameOf(scopes, orgId));
   if (data.kind === 'unavailable' || data.kind === 'no-operations') {
     return (
-      <ConsolePage crumbs={[...base, { label: 'Event' }]} className="gap-4" data-testid="event-page">
+      <ConsolePage crumbs={[...crumbs, { label: 'Event' }]} className="gap-4" data-testid="event-page" header={<PageHeader title="Event" />}>
         {data.kind === 'unavailable' ? <AgentsUnavailable /> : <OperationsNotConfigured />}
       </ConsolePage>
     );
@@ -61,58 +58,65 @@ export default async function EventPage({ params }: Props): Promise<ReactElement
   const { event: summary, access, content, runs, labels } = data;
   // An owner (or an admin of a service account) with no content in the answer: the value is not available, which is not "None".
   const state = access.privateState === 'visible' && content === null ? 'unknown' : access.privateState;
+  const principal = labels.get(data.principalPrn) ?? data.principalPrn;
   return (
-    <ConsolePage crumbs={[...base, { label: data.agentName, href: inboxPath(orgId, inboxId) }, { label: 'Event' }]} className="gap-6" data-testid="event-page">
-      <h1 className="break-words text-2xl font-semibold">Event</h1>
-      <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 text-sm" data-testid="event-facts">
-        <dt className="font-medium">Agent</dt>
-        <dd className="min-w-0 break-words">
-          <Untrusted>{data.agentName}</Untrusted>
-        </dd>
-        <dt className="font-medium">Principal</dt>
-        <dd className="min-w-0 break-all">{labels.get(data.principalPrn) ?? data.principalPrn}</dd>
-        <dt className="font-medium">Your access</dt>
-        <dd data-testid="event-access">{access.label}</dd>
-        <dt className="font-medium">Type</dt>
-        <dd id="event-type" className="min-w-0 break-words">
-          <Untrusted>{summary.type}</Untrusted>
-        </dd>
-        <dt className="font-medium">Source</dt>
-        <dd className="min-w-0 break-words">
-          <Untrusted>{summary.source}</Untrusted>
-        </dd>
-        <dt className="font-medium">Received</dt>
-        <dd id="event-received">
-          <Time value={summary.receivedAt} />
-        </dd>
-        <dt className="font-medium">Status</dt>
-        <dd data-testid="event-status">{STATUS_TEXT[summary.status]}</dd>
-        {summary.deadReason === null ? null : (
-          <>
-            <dt className="font-medium">Reason</dt>
-            <dd data-testid="event-dead-reason">{summary.deadReason}</dd>
-          </>
-        )}
-        <dt className="font-medium">Attempts</dt>
-        <dd>{String(summary.attempts)}</dd>
-        {summary.waitingOnApproval ? (
-          <>
-            <dt className="font-medium">Approval</dt>
-            <dd>This event waits for an approval in its thread.</dd>
-          </>
-        ) : null}
-        <dt className="font-medium">Replays</dt>
-        <dd data-testid="event-replays">
-          {String(summary.replayCount)}
-          {summary.replayedAt === null ? null : (
+    <ConsolePage
+      crumbs={[...crumbs, { label: inboxLabel(data.agentName, principal), href: inboxPath(orgId, inboxId) }, { label: 'Event' }]}
+      className="gap-6"
+      data-testid="event-page"
+      header={<PageHeader title="Event" />}
+    >
+      <SectionCard title="Details">
+        <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 text-sm" data-testid="event-facts">
+          <dt className="font-medium">Agent</dt>
+          <dd className="min-w-0 break-words">
+            <Untrusted>{data.agentName}</Untrusted>
+          </dd>
+          <dt className="font-medium">Principal</dt>
+          <dd className="min-w-0 break-all">{principal}</dd>
+          <dt className="font-medium">Your access</dt>
+          <dd data-testid="event-access">{access.label}</dd>
+          <dt className="font-medium">Type</dt>
+          <dd id="event-type" className="min-w-0 break-words">
+            <Untrusted>{summary.type}</Untrusted>
+          </dd>
+          <dt className="font-medium">Source</dt>
+          <dd className="min-w-0 break-words">
+            <Untrusted>{summary.source}</Untrusted>
+          </dd>
+          <dt className="font-medium">Received</dt>
+          <dd id="event-received">
+            <Time value={summary.receivedAt} />
+          </dd>
+          <dt className="font-medium">Status</dt>
+          <dd data-testid="event-status">{STATUS_TEXT[summary.status]}</dd>
+          {summary.deadReason === null ? null : (
             <>
-              {' '}
-              (last <Time value={summary.replayedAt} />
-              {summary.replayedBy === '' ? '' : ` by ${labels.get(summary.replayedBy) ?? summary.replayedBy}`})
+              <dt className="font-medium">Reason</dt>
+              <dd data-testid="event-dead-reason">{summary.deadReason}</dd>
             </>
           )}
-        </dd>
-      </dl>
+          <dt className="font-medium">Attempts</dt>
+          <dd>{String(summary.attempts)}</dd>
+          {summary.waitingOnApproval ? (
+            <>
+              <dt className="font-medium">Approval</dt>
+              <dd>This event waits for an approval in its thread.</dd>
+            </>
+          ) : null}
+          <dt className="font-medium">Replays</dt>
+          <dd data-testid="event-replays">
+            {String(summary.replayCount)}
+            {summary.replayedAt === null ? null : (
+              <>
+                {' '}
+                (last <Time value={summary.replayedAt} />
+                {summary.replayedBy === '' ? '' : ` by ${labels.get(summary.replayedBy) ?? summary.replayedBy}`})
+              </>
+            )}
+          </dd>
+        </dl>
+      </SectionCard>
       {access.owner && data.approvals && data.canApprove && (summary.waitingOnApproval || runs[0]?.status === 'deferred') ? (
         <p className="text-sm" data-testid="event-approvals-link">
           <Link prefetch={false} href={`${inboxPath(orgId, inboxId)}?tab=approvals`} className="underline">
@@ -140,10 +144,7 @@ export default async function EventPage({ params }: Props): Promise<ReactElement
           />
         </section>
       ) : null}
-      <section aria-labelledby="event-content-title" className="flex flex-col gap-4" data-testid="event-content">
-        <h2 id="event-content-title" className="text-lg font-semibold">
-          Content
-        </h2>
+      <SectionCard title="Content" data-testid="event-content">
         <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 text-sm">
           <dt className="font-medium">Subject</dt>
           <dd className="min-w-0" data-testid="event-subject">
@@ -163,13 +164,10 @@ export default async function EventPage({ params }: Props): Promise<ReactElement
             <PrivateField state={state} value={content === null ? null : content.lastError} block />
           </dd>
         </dl>
-      </section>
-      <section aria-labelledby="event-runs-title" className="flex flex-col gap-4" data-testid="event-runs">
-        <h2 id="event-runs-title" className="text-lg font-semibold">
-          Runs
-        </h2>
+      </SectionCard>
+      <SectionCard title="Runs" data-testid="event-runs">
         {runs.length === 0 ? (
-          <EmptyState title="No run has claimed this event." />
+          <EmptyState title="No run has claimed this event." headingLevel={3} />
         ) : (
           <>
             {runs.length >= EVENT_RUNS_MAX ? (
@@ -187,7 +185,7 @@ export default async function EventPage({ params }: Props): Promise<ReactElement
             </ul>
           </>
         )}
-      </section>
+      </SectionCard>
       <p className="text-sm">
         <Link prefetch={false} href={inboxPath(orgId, inboxId)} className="hover:underline">
           Back to the inbox

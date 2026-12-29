@@ -1,0 +1,15 @@
+{
+  "rule": "strands.user-agent",
+  "provenance": "synthetic",
+  "source": [
+    "hand-written near miss"
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "note": "A different product name.",
+  "signals": {
+    "user_agents": [
+      "AsyncAnthropic/Python 2.25.0 my-strands-agents/1.71.0"
+    ]
+  }
+}

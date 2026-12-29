@@ -11,7 +11,7 @@
 'use client';
 
 import { useRef, useState, type ReactElement } from 'react';
-import { PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS, useHydrated } from '@paigasus/ui';
+import { PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS, SectionCard, useHydrated } from '@paigasus/ui';
 import { MODELS_COPY } from '../(console)/models/copy';
 import type { KeyRow, ModelChangeState, ModelRowView, ModelSaveState, WriteFailure } from '../(console)/models/view';
 import { ConfirmButton } from './confirm-button';
@@ -194,15 +194,16 @@ export function ModelPanel({
     </div>
   );
 
+  const add =
+    canManage && usableKeys !== null && hydrated && open === null ? (
+      <button ref={addButtonRef} type="button" disabled={busy} className={PRIMARY_BUTTON_CLASS} onClick={() => show(null, null)}>
+        {MODELS_COPY.addModel}
+      </button>
+    ) : null;
+
   return (
-    <div className="flex flex-col gap-3">
-      {!canManage ? null : usableKeys === null ? (
-        <p className="text-muted-foreground text-sm">{keys === null ? MODELS_COPY.keysNotLoaded : MODELS_COPY.addKeyFirst}</p>
-      ) : hydrated && open === null ? (
-        <button ref={addButtonRef} type="button" disabled={busy} className={`${PRIMARY_BUTTON_CLASS} self-start`} onClick={() => show(null, null)}>
-          {MODELS_COPY.addModel}
-        </button>
-      ) : null}
+    <SectionCard title={MODELS_COPY.modelsTitle} data-testid="models" actions={add}>
+      {canManage && usableKeys === null ? <p className="text-muted-foreground text-sm">{keys === null ? MODELS_COPY.keysNotLoaded : MODELS_COPY.addKeyFirst}</p> : null}
       {open === null || usableKeys === null ? null : (
         <div ref={formRef}>
           <ModelForm
@@ -229,6 +230,6 @@ export function ModelPanel({
         <ResultMessage result={result} />
       </div>
       <ModelsSection rows={rows} {...(hydrated && { controls })} />
-    </div>
+    </SectionCard>
   );
 }

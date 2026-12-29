@@ -24,6 +24,7 @@ import sys
 import tempfile
 import tomllib
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from pathlib import Path
 from typing import NoReturn
 
@@ -1593,7 +1594,8 @@ class StepAllowlist:
     and `with:` keys that those jobs may use. The engine checks each row on its own and never
     merges the sets of two rows. Every message starts with `<file>: <rule>: ` and ends with
     `hint`. The rules for every row: no workflow-level `defaults:` or `env:`, no job key in
-    UNGATED_JOB_BANNED_KEYS, no step `shell:`. See README L43 and L44."""
+    UNGATED_JOB_BANNED_KEYS (except an `env:` that matches the row's `job_env_values`), no step
+    `shell:`. See README L43 and L44."""
 
     rule: str
     subject: str
@@ -1620,6 +1622,9 @@ class StepAllowlist:
     # `cargo` earlier on PATH), and a write to a file such as rs/.cargo/config.toml changes
     # what cargo runs.
     redirects: tuple[str, ...] | None = None
+    # The only job-level `env:` that the row permits: each name with its exact value. An empty
+    # table bans every job-level `env:`.
+    job_env_values: dict[str, str] = dataclass_field(default_factory=dict)
 
 
 # V18 (SMA-684). Every UNGATED_JOBS member (today only release-pr) can read the App private key:
@@ -1900,6 +1905,14 @@ def segment_verdict(segment: str, row: StepAllowlist) -> str | None:
 # NODE_OPTIONS, LD_PRELOAD, RUSTC_WRAPPER, a checkout of another repository), so it reds.
 UNGATED_JOB_STEP_KEYS = frozenset({"name", "id", "if", "uses", "with", "env", "run", "working-directory"})
 UNGATED_JOB_ENV_NAMES = frozenset({"APP_ID_SET", "GIT_TOKEN", "PR_JSON", "GH_TOKEN_FOR_PUSH"})
+# `moon setup` loads the built-in moon and proto plugins. moon 2.6.10 has the address
+# ghcr.io/moonrepo built in, and that address refuses anonymous access since 2026-12-29. These two
+# names select the registry namespace, so another value can load other plugins into a job that can
+# read the App private key. The job may set them only with this exact value.
+UNGATED_JOB_ENV_VALUES = {
+    "MOON_BUILTIN_REGISTRY_NAMESPACE": "titon",
+    "PROTO_BUILTIN_REGISTRY_NAMESPACE": "titon",
+}
 UNGATED_JOB_WORKDIRS = frozenset({"rs"})
 UNGATED_JOB_WITH_KEYS = {
     "actions/create-github-app-token": frozenset({"client-id", "private-key", "permission-contents",
@@ -1909,8 +1922,8 @@ UNGATED_JOB_WITH_KEYS = {
 }
 
 
-# V18 as a row of the engine (SMA-735 D5). What V18 accepts does not change: the
-# _SMA684_V18_CASES table and its count of 147 pin it.
+# V18 as a row of the engine (SMA-735 D5). The _SMA684_V18_CASES table and its count of 147 pin
+# what V18 accepts in a step. _sma684_v18_allowlist_bites pins the job-level `env:`.
 V18_ROW = StepAllowlist(
     rule="V18",
     subject="an UNGATED_JOBS member",
@@ -1924,6 +1937,7 @@ V18_ROW = StepAllowlist(
     workdirs=UNGATED_JOB_WORKDIRS,
     with_keys=UNGATED_JOB_WITH_KEYS,
     hint=V18_HINT,
+    job_env_values=UNGATED_JOB_ENV_VALUES,
 )
 
 
@@ -1966,6 +1980,12 @@ def step_config_violations(step: dict, action: str | None, row: StepAllowlist) -
     return out
 
 
+def _job_env_permitted(env: object, row: StepAllowlist) -> bool:
+    """True if every entry of a job-level `env:` is in the row's table, with the exact value."""
+    return isinstance(env, dict) and bool(env) and all(
+        k in row.job_env_values and v == row.job_env_values[k] for k, v in env.items())
+
+
 def allowlist_job_violations(doc: dict, name: str, row: StepAllowlist) -> list[str]:
     """Every step of every job of `row` must match the row's allowlist, plus the rules for every
     row (see StepAllowlist). Does not use the dry-run exemption (_dry_run_exempts): a dry run
@@ -1981,6 +2001,8 @@ def allowlist_job_violations(doc: dict, name: str, row: StepAllowlist) -> list[s
         if not isinstance(job, dict):
             continue
         for key in UNGATED_JOB_BANNED_KEYS:
+            if key == "env" and key in job and _job_env_permitted(job[key], row):
+                continue
             if key in job:
                 out.append(f"{name}: {row.rule}: job '{jid}' sets `{key}:`, which runs code or changes how "
                            f"its steps run. {row.hint}")
@@ -5102,6 +5124,34 @@ def _sma684_v18_allowlist_bites() -> str | None:
                        ("env", {"BASH_ENV": "evil.sh"}), ("uses", "./.github/workflows/x.yml")):
         if not ungated_job_violations({"jobs": {"release-pr": {key: value, "steps": [{"run": "echo hi"}]}}}, "fixture"):
             return f"a job-level `{key}:` on release-pr read clean"
+    # The two plugin registry names pass at job level with the exact value, and in no other way.
+    registry = {"MOON_BUILTIN_REGISTRY_NAMESPACE": "titon", "PROTO_BUILTIN_REGISTRY_NAMESPACE": "titon"}
+    echo = [{"run": "echo hi"}]
+    found = ungated_job_violations({"jobs": {"release-pr": {"env": registry, "steps": echo}}}, "fixture")
+    if found:
+        return f"the job-level plugin registry names on release-pr red: {found}"
+    for label, env in (
+        ("another moon namespace", {**registry, "MOON_BUILTIN_REGISTRY_NAMESPACE": "moonrepo"}),
+        ("another proto namespace", {**registry, "PROTO_BUILTIN_REGISTRY_NAMESPACE": "evil"}),
+        ("an expression", {**registry, "MOON_BUILTIN_REGISTRY_NAMESPACE": "${{ vars.X }}"}),
+        ("a value with a suffix", {**registry, "PROTO_BUILTIN_REGISTRY_NAMESPACE": "titon/x"}),
+        ("a third name", {**registry, "BASH_ENV": "evil.sh"}),
+        ("a third name with a permitted value", {**registry, "MOON_HOME": "titon"}),
+        ("an `env:` that is an expression", "${{ fromJSON(vars.X) }}"),
+        ("an empty `env:`", None),
+    ):
+        found = ungated_job_violations({"jobs": {"release-pr": {"env": env, "steps": echo}}}, "fixture")
+        if not any(": V18: job 'release-pr' sets `env:`" in v for v in found):
+            return f"a job-level `env:` on release-pr with {label} read clean"
+    if not ungated_job_violations({"env": registry, "jobs": {"release-pr": {"steps": echo}}}, "fixture"):
+        return "the plugin registry names in a workflow-level `env:` read clean"
+    if not ungated_job_violations(
+            {"jobs": {"release-pr": {"steps": [{"run": "echo hi", "env": registry}]}}}, "fixture"):
+        return "the plugin registry names in a step `env:` read clean"
+    # V19 permits no job-level `env:`: the release job holds the publish credentials.
+    if not any(": V19: job 'release' sets `env:`" in v for v in allowlist_job_violations(
+            {"jobs": {"release": {"env": registry, "steps": echo}}}, "fixture", V19_ROW)):
+        return "the plugin registry names in a job-level `env:` on release read clean"
     if not ungated_job_violations({"defaults": {"run": {"shell": "python {0}"}},
                                    "jobs": {"release-pr": {"steps": [{"run": "echo hi"}]}}}, "fixture"):
         return "a workflow-level `defaults:` read clean"
