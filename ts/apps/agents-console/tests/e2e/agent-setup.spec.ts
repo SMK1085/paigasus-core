@@ -105,6 +105,8 @@ test('a user creates an agent from the Agents page, then binds an inbox to "Me" 
   await createButton(page).click();
 
   await page.waitForURL(harness.url(NEW_AGENT_PATH));
+  // The form is gone, so the message is a toast. It stays through the navigation.
+  await expect(page.getByTestId('toast-region')).toContainText('Agent created.');
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Triage agent');
   expect(creates(harness)).toHaveLength(1);
   expect(creates(harness)[0]).toMatchObject({

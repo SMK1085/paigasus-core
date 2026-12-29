@@ -4,7 +4,7 @@
 // dialog: bind-inbox.tsx owns it, so a test renders these with renderToStaticMarkup. A step uses the title of
 // the dialog, so it must be inside a Dialog.
 import { useEffect, useId, useRef, type ReactElement, type ReactNode } from 'react';
-import { DialogDescription, DialogFooter, DialogHeader, DialogTitle, Link, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
+import { Button, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Link, SubmitButton } from '@paigasus/ui';
 import type { BindInboxResult, BindTarget, ServiceAccountChoices } from '../(console)/orgs/[org]/agents/setup-state';
 import { targetOf, type BindChoice } from './bind-inbox-submit';
 import { Untrusted } from './untrusted';
@@ -154,12 +154,8 @@ export function BindChooseStep(props: BindChooseStepProps): ReactElement {
         ) : null}
       </div>
       <DialogFooter>
-        <button type="button" className={SECONDARY_BUTTON_CLASS} onClick={props.onCancel}>
-          Cancel
-        </button>
-        <button type="submit" className={PRIMARY_BUTTON_CLASS}>
-          Continue
-        </button>
+        <Button onClick={props.onCancel}>Cancel</Button>
+        <SubmitButton>Continue</SubmitButton>
       </DialogFooter>
     </form>
   );
@@ -224,13 +220,12 @@ export function BindConfirmStep(props: BindConfirmStepProps): ReactElement {
         <Outcome outcome={props.outcome} target={props.target} returnTo={props.returnTo} />
       </div>
       <DialogFooter>
-        <button ref={backRef} type="button" className={SECONDARY_BUTTON_CLASS} disabled={props.busy} onClick={props.onBack}>
+        <Button ref={backRef} disabled={props.busy} onClick={props.onBack}>
           Back
-        </button>
-        <button
-          type="button"
-          className={PRIMARY_BUTTON_CLASS}
-          disabled={props.busy}
+        </Button>
+        <Button
+          variant="primary"
+          pending={props.busy}
           onClick={(event) => {
             // A double click on Continue can put its second click on this button: the place of the button
             // depends on the height of the two steps. That click must not bind.
@@ -239,7 +234,7 @@ export function BindConfirmStep(props: BindConfirmStepProps): ReactElement {
           }}
         >
           Bind inbox
-        </button>
+        </Button>
       </DialogFooter>
     </div>
   );

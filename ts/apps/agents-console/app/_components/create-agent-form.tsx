@@ -5,7 +5,7 @@
 // The server page passes the Server Action: a client module never imports one (SMA-976).
 import { useEffect, useRef, useState, useTransition, type ReactElement } from 'react';
 import { useRouter } from 'next/navigation';
-import { useHydrated } from '@paigasus/ui';
+import { useHydrated, useToast } from '@paigasus/ui';
 import type { createAgentAction } from '../(console)/orgs/[org]/agents/actions';
 import type { CreateAgentResult } from '../(console)/orgs/[org]/agents/setup-state';
 import { focusTarget, outcomeAfterChange, submitCreate } from './create-agent-submit';
@@ -19,6 +19,7 @@ export type CreateAgentFormProps = Pick<CreateAgentViewProps, 'agentsHref' | 're
 export function CreateAgentForm({ action, orgId, ...view }: CreateAgentFormProps): ReactElement {
   const router = useRouter();
   const hydrated = useHydrated();
+  const toast = useToast();
   const [pending, startTransition] = useTransition();
   const [values, setValues] = useState<CreateAgentValues>({ name: '', model: view.models[0] ?? '', instructions: '', tools: [], egressText: '' });
   const [outcome, setOutcome] = useState<CreateAgentResult | null>(null);
@@ -47,7 +48,9 @@ export function CreateAgentForm({ action, orgId, ...view }: CreateAgentFormProps
           { orgId, ...values, tools: view.tools.filter((tool) => values.tools.includes(tool)) },
           {
             action,
+            // Called after a success only. The form goes away, so the message is a toast.
             push: (path) => {
+              toast('Agent created.');
               router.push(path);
             },
             run: startTransition,
