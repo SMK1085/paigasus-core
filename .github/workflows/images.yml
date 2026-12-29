@@ -133,6 +133,7 @@ jobs:
         uses: moonrepo/setup-toolchain@966619d7b96f9e64b8b672ae3e1f70dc3aeb6dfc  # v0
         with:
           cache: false
+          proto-version: "0.64.1"
 
       # Narrow installs, not a bare `proto install`: this job needs only these six. SMA-671: moon,
       # node and pnpm are for the host build of the three consoles (the staged-tree parity reference).

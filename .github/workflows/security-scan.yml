@@ -58,6 +58,7 @@ jobs:
         uses: moonrepo/setup-toolchain@966619d7b96f9e64b8b672ae3e1f70dc3aeb6dfc  # v0
         with:
           cache: false
+          proto-version: "0.64.1"
 
       # Install the proto-pinned osv-scanner directly rather than via `moon setup`: this job
       # needs no language toolchains (no node, Python package manager or rust), only the scanner

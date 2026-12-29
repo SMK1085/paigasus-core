@@ -1,6 +1,7 @@
 # proto itself, pinned to the first release whose bundled schema engine (schema_tool
 # 0.18.0, moonrepo/plugins#151) supports [platform.*.arch] overrides — without this floor
 # the Linux-aarch64 fix in .proto/plugins/{buf,lefthook}.toml is silently inert. (SMA-411)
+# CI does not read this value: change `proto-version` in .github/workflows/*.yml with it.
 proto = "0.64.1"
 actionlint = "1.7.12"
 buf = "1.75.0"

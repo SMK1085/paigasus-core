@@ -136,6 +136,7 @@ jobs:
         uses: moonrepo/setup-toolchain@966619d7b96f9e64b8b672ae3e1f70dc3aeb6dfc  # v0
         with:
           cache: false
+          proto-version: "0.64.1"
 
       - name: Install Moon-managed toolchains
         run: moon setup
@@ -524,6 +525,7 @@ jobs:
         uses: moonrepo/setup-toolchain@966619d7b96f9e64b8b672ae3e1f70dc3aeb6dfc  # v0
         with:
           cache: false
+          proto-version: "0.64.1"
 
       - name: Install Moon-managed toolchains
         run: moon setup
@@ -721,6 +723,7 @@ jobs:
         uses: moonrepo/setup-toolchain@966619d7b96f9e64b8b672ae3e1f70dc3aeb6dfc  # v0
         with:
           cache: false
+          proto-version: "0.64.1"
 
       - name: Install Moon-managed toolchains
         run: moon setup

@@ -116,6 +116,11 @@ jobs:
           # setup-state that makes `moon setup` skip installing node/pnpm (their shims
           # then don't exist → "pnpm: command not found"). Reinstall fresh each run.
           cache: false
+          # The action does not read .prototools: with no input it installs the newest proto.
+          # proto 0.65.3 broke each CI run on 2026-12-29, because its plugin registry was not public.
+          # Keep this equal to `proto` in .prototools, in each workflow that uses the action.
+          # Exception: the `release` and `release-pr` jobs in release.yml. Their guard permits only `cache`.
+          proto-version: "0.64.1"
 
       - name: Install pinned CLIs from .prototools (actionlint, buf, lefthook, cargo-deny, cargo-machete, cargo-nextest, promtool)
         run: proto install

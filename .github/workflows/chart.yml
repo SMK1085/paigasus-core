@@ -109,6 +109,7 @@ jobs:
         uses: moonrepo/setup-toolchain@966619d7b96f9e64b8b672ae3e1f70dc3aeb6dfc  # v0
         with:
           cache: false
+          proto-version: "0.64.1"
 
       # Narrow installs: this job needs only these three.
       - name: Install helm, node and pnpm

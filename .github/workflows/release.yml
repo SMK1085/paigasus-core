@@ -484,6 +484,7 @@ jobs:
           # setup-state that makes `moon setup` skip installing toolchains (their shims then
           # don't exist). Reinstall fresh each run — same reason the release-pr job above gives.
           cache: false
+          proto-version: "0.64.1"
 
       # NARROW install, like the release-pr job's `proto install release-plz`: this job needs
       # none of actionlint/buf/deny/machete/nextest/promtool/wasm-pack, only the Python package
@@ -542,6 +543,7 @@ jobs:
         uses: moonrepo/setup-toolchain@966619d7b96f9e64b8b672ae3e1f70dc3aeb6dfc  # v0
         with:
           cache: false
+          proto-version: "0.64.1"
 
       - name: Install Moon-managed toolchains
         run: moon setup
@@ -922,6 +924,7 @@ jobs:
         uses: moonrepo/setup-toolchain@966619d7b96f9e64b8b672ae3e1f70dc3aeb6dfc  # v0
         with:
           cache: false
+          proto-version: "0.64.1"
 
       # REQUIRED, and its absence is why the first live release failed here (SMA-580).
       # `setup-toolchain` installs proto and Moon; it does NOT install the Moon-MANAGED
@@ -1289,6 +1292,7 @@ jobs:
         uses: moonrepo/setup-toolchain@966619d7b96f9e64b8b672ae3e1f70dc3aeb6dfc  # v0
         with:
           cache: false
+          proto-version: "0.64.1"
 
       - name: Install crane, syft and the Python package manager
         run: |
@@ -1410,6 +1414,7 @@ jobs:
         uses: moonrepo/setup-toolchain@966619d7b96f9e64b8b672ae3e1f70dc3aeb6dfc  # v0
         with:
           cache: false
+          proto-version: "0.64.1"
 
       - name: Install crane, cosign and the Python package manager
         run: |
