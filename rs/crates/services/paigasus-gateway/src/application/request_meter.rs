@@ -310,10 +310,10 @@ mod tests {
         assert_eq!(sink.only().outcome, UsageOutcome::Cancelled);
         let sink = Arc::new(MemorySink::default());
         let mut d = draft(&sink);
-        d.finish(UsageOutcome::UpstreamError, Some("upstream-error"));
+        d.finish(UsageOutcome::UpstreamError, Some("a-test-code"));
         d.finish(UsageOutcome::Succeeded, None);
         drop(d);
-        assert_eq!((sink.only().outcome, sink.only().error_code), (UsageOutcome::UpstreamError, Some("upstream-error")));
+        assert_eq!((sink.only().outcome, sink.only().error_code), (UsageOutcome::UpstreamError, Some("a-test-code")));
     }
 
     #[test]
