@@ -175,6 +175,15 @@ class Capability(betterproto2.Enum):
     gRPC listener is served, also with the worker off.
     """
 
+    IAM_AUTHZ_GUARDS = 21
+    """
+    "iam.authz.guards" — this build refuses a policy that its own load cannot compile, a policy
+    change that takes away the caller's own right to manage policies, and the revoke of the last
+    platform administrator (SMA-1120). Reported together with "iam.authz.cedar". A client that
+    offers to write a policy, or to change a platform_admin grant, must ask for this key first: an
+    older IAM does not refuse these writes.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -198,6 +207,7 @@ class Capability(betterproto2.Enum):
             17: "CAPABILITY_AGENTS_AUTHORING",
             18: "CAPABILITY_GATEWAY_CREDENTIAL_TEST",
             19: "CAPABILITY_AGENTS_EXTERNAL",
+            21: "CAPABILITY_IAM_AUTHZ_GUARDS",
         }
 
     @classmethod
@@ -223,6 +233,7 @@ class Capability(betterproto2.Enum):
             "CAPABILITY_AGENTS_AUTHORING": 17,
             "CAPABILITY_GATEWAY_CREDENTIAL_TEST": 18,
             "CAPABILITY_AGENTS_EXTERNAL": 19,
+            "CAPABILITY_IAM_AUTHZ_GUARDS": 21,
         }
 
 
@@ -746,7 +757,8 @@ class ErrorReason(betterproto2.Enum):
     LAST_ADMIN = 70
     """
     "last-admin" — the revoke would remove the last active org_admin, team_admin or project_admin of
-    a node. Grant the role to another principal first. gRPC FAILED_PRECONDITION, HTTP 409.
+    a node. Grant the role to another principal first. Also the revoke of a platform_admin grant at Root
+    when no other active user with a linked identity holds the role. gRPC FAILED_PRECONDITION, HTTP 409.
     """
 
     TOOL_GRANT_UNKNOWN_TOOL = 71
@@ -914,6 +926,12 @@ class ErrorReason(betterproto2.Enum):
     AGENT_GRANTS_DISABLED = 100
     """
     "agent-grants-disabled" — a role grant at one agent, while the IAM setting authz.agent_grants_enabled is off. gRPC FAILED_PRECONDITION, HTTP 409.
+    """
+
+    POLICY_SELF_LOCKOUT = 101
+    """
+    "policy-self-lockout" — the change of a policy would take away the caller's own right to put or delete
+    policies. Nothing is saved. gRPC FAILED_PRECONDITION, HTTP 409.
     """
 
     MISSING_AUTHORIZATION = 300
@@ -1576,6 +1594,7 @@ class ErrorReason(betterproto2.Enum):
             98: "ERROR_REASON_MODEL_FIELD_INVALID",
             99: "ERROR_REASON_MODEL_CREDENTIAL_CHANGED",
             100: "ERROR_REASON_AGENT_GRANTS_DISABLED",
+            101: "ERROR_REASON_POLICY_SELF_LOCKOUT",
             300: "ERROR_REASON_MISSING_AUTHORIZATION",
             301: "ERROR_REASON_INVALID_API_KEY",
             302: "ERROR_REASON_INSUFFICIENT_PERMISSIONS",
@@ -1768,6 +1787,7 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_MODEL_FIELD_INVALID": 98,
             "ERROR_REASON_MODEL_CREDENTIAL_CHANGED": 99,
             "ERROR_REASON_AGENT_GRANTS_DISABLED": 100,
+            "ERROR_REASON_POLICY_SELF_LOCKOUT": 101,
             "ERROR_REASON_MISSING_AUTHORIZATION": 300,
             "ERROR_REASON_INVALID_API_KEY": 301,
             "ERROR_REASON_INSUFFICIENT_PERMISSIONS": 302,

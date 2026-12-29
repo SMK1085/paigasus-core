@@ -84,4 +84,5 @@ export type CapabilityKey =
   | 'iam.models'
   | 'agents.authoring'
   | 'gateway.credential.test'
-  | 'agents.external';
+  | 'agents.external'
+  | 'iam.authz.guards';

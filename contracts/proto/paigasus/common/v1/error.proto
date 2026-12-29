@@ -292,7 +292,8 @@ enum ErrorReason {
   // that differs in letter case from an existing label is a duplicate. gRPC ALREADY_EXISTS, HTTP 409.
   ERROR_REASON_MCP_SERVER_DUPLICATE_LABEL = 69;
   // "last-admin" — the revoke would remove the last active org_admin, team_admin or project_admin of
-  // a node. Grant the role to another principal first. gRPC FAILED_PRECONDITION, HTTP 409.
+  // a node. Grant the role to another principal first. Also the revoke of a platform_admin grant at Root
+  // when no other active user with a linked identity holds the role. gRPC FAILED_PRECONDITION, HTTP 409.
   ERROR_REASON_LAST_ADMIN = 70;
   // "tool-grant-unknown-tool" — rejection: a name that a tool grant save adds is not in the catalog.
   ERROR_REASON_TOOL_GRANT_UNKNOWN_TOOL = 71;
@@ -371,6 +372,9 @@ enum ErrorReason {
   ERROR_REASON_MODEL_CREDENTIAL_CHANGED = 99;
   // "agent-grants-disabled" — a role grant at one agent, while the IAM setting authz.agent_grants_enabled is off. gRPC FAILED_PRECONDITION, HTTP 409.
   ERROR_REASON_AGENT_GRANTS_DISABLED = 100;
+  // "policy-self-lockout" — the change of a policy would take away the caller's own right to put or delete
+  // policies. Nothing is saved. gRPC FAILED_PRECONDITION, HTTP 409.
+  ERROR_REASON_POLICY_SELF_LOCKOUT = 101;
 
   // ---- Gateway (300-599) ---------------------------------------------------
   // Emitted snake_case today; SMA-504 recases them. `type` is untouched and

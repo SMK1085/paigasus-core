@@ -161,6 +161,8 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.MCP_SERVER_LIMIT_EXCEEDED]: 'from-transport',
   [ErrorReason.MCP_SERVER_DUPLICATE_LABEL]: 'from-transport',
   [ErrorReason.LAST_ADMIN]: 'from-transport',
+  // SMA-1120. A policy change that locks out its caller. A 409, so the transport table's answer applies.
+  [ErrorReason.POLICY_SELF_LOCKOUT]: 'from-transport',
   // SMA-917. The tool grant rejections. The transport status table already presents each status.
   [ErrorReason.TOOL_GRANT_UNKNOWN_TOOL]: 'from-transport',
   [ErrorReason.TOOL_GRANT_EXCEEDS_PARENT]: 'from-transport',

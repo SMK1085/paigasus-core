@@ -63,6 +63,7 @@ describe('capability vocabulary', () => {
       'agents.authoring',
       'gateway.credential.test',
       'agents.external',
+      'iam.authz.guards',
     ];
     expect([...declared].sort()).toEqual([...CAPABILITY_KEYS].sort());
   });
