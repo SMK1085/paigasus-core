@@ -85,7 +85,7 @@ export async function approvalClient(): Promise<ApprovalClient> {
 /** The client of ExternalAgentService, with the access token of this request. FOR A PAGE RENDER ONLY, for the reason of agentClient. */
 export async function externalAgentClient(): Promise<ExternalAgentServiceClient> {
   const session = await currentSession();
-  return createExternalAgentServiceClient({ baseUrl: getRuntimeConfig().PAIGASUS_AGENTS_GRPC_URL }, { bearer: session.accessToken });
+  return createExternalAgentServiceClient(agentsTransport(), { bearer: session.accessToken });
 }
 
 export type AgentsClientsForAction =
