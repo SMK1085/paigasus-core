@@ -54,6 +54,8 @@ pub struct Reply {
     pub hold_open: Duration,
     /// When set, the parts wait for this signal after the body (`notify_one` from the test).
     pub gate: Option<Arc<tokio::sync::Notify>>,
+    /// Send the body again and again, until the peer closes the connection. The parts are not sent.
+    pub endless: bool,
 }
 
 impl Reply {
@@ -67,6 +69,7 @@ impl Reply {
             parts: Vec::new(),
             hold_open: Duration::ZERO,
             gate: None,
+            endless: false,
         }
     }
 
@@ -80,6 +83,7 @@ impl Reply {
             parts: Vec::new(),
             hold_open: Duration::ZERO,
             gate: None,
+            endless: false,
         }
     }
 
@@ -93,6 +97,7 @@ impl Reply {
             parts: Vec::new(),
             hold_open: Duration::ZERO,
             gate: None,
+            endless: false,
         }
     }
 
@@ -120,6 +125,12 @@ impl Reply {
     /// Send the parts only after the test signals `gate`.
     pub fn gated(mut self, gate: Arc<tokio::sync::Notify>) -> Self {
         self.gate = Some(gate);
+        self
+    }
+
+    /// Send the body again and again, until the peer closes the connection.
+    pub fn endless(mut self) -> Self {
+        self.endless = true;
         self
     }
 
@@ -229,7 +240,14 @@ async fn handle(State(shared): State<Shared>, request: Request) -> Response {
     if !reply.delay.is_zero() {
         tokio::time::sleep(reply.delay).await;
     }
-    let body = if reply.hold_open.is_zero() && reply.parts.is_empty() {
+    let body = if reply.endless {
+        let chunk = Bytes::from(reply.body);
+        // The body owns the guard, so a close of the peer counts.
+        Body::from_stream(futures::stream::repeat_with(move || {
+            let _open = &guard;
+            Ok::<_, std::convert::Infallible>(chunk.clone())
+        }))
+    } else if reply.hold_open.is_zero() && reply.parts.is_empty() {
         guard.disarm();
         Body::from(reply.body)
     } else {
