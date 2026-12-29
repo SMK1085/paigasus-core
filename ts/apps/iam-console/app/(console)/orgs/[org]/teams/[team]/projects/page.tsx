@@ -79,7 +79,11 @@ export default async function TeamProjectsPage({ params, searchParams }: Props):
     >
       <SectionCard
         title="Projects"
-        actions={canCreateProject ? <CreateDialog label="Create project" testId="create-project" formTitle="Create project" action={createProjectAction} hidden={{ teamPrn: node.prn }} /> : undefined}
+        actions={
+          canCreateProject ? (
+            <CreateDialog label="Create project" testId="create-project" formTitle="Create project" createdMessage="Project created." action={createProjectAction} hidden={{ teamPrn: node.prn }} />
+          ) : undefined
+        }
         footer={projects.ok ? pagerFooter({ label: 'Project pages', ...offsetPagerHrefs(`${base}/projects`, 'offset', projects.value.offset, projects.value.nextOffset) }) : undefined}
       >
         {projects.ok ? <ProjectTable base={base} list={projects.value} /> : <SectionError headingLevel={3} error={projects.error} />}

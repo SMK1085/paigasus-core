@@ -74,7 +74,11 @@ export default async function OrganizationTeamsPage({ params, searchParams }: Pr
     >
       <SectionCard
         title="Teams"
-        actions={canCreateTeam ? <CreateDialog label="Create team" testId="create-team" formTitle="Create team" action={createTeamAction} hidden={{ orgPrn: node.prn }} /> : undefined}
+        actions={
+          canCreateTeam ? (
+            <CreateDialog label="Create team" testId="create-team" formTitle="Create team" createdMessage="Team created." action={createTeamAction} hidden={{ orgPrn: node.prn }} />
+          ) : undefined
+        }
         footer={teams.ok ? pagerFooter({ label: 'Team pages', ...offsetPagerHrefs(`/iam/orgs/${node.orgId}/teams`, 'offset', teams.value.offset, teams.value.nextOffset) }) : undefined}
       >
         {teams.ok ? <TeamTable orgId={node.orgId} list={teams.value} /> : <SectionError headingLevel={3} error={teams.error} />}

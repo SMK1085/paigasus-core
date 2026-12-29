@@ -4,6 +4,7 @@
 // the invite link reads what to do. The page's accessors are mocked at the lib/console boundary.
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+import { ToastProvider } from '@paigasus/ui';
 
 vi.mock('../../lib/console', () => ({
   myScopes: () => Promise.resolve({ ok: true, value: { entries: [], grantsListed: true, hiddenCount: 0 } }),
@@ -20,7 +21,7 @@ describe('the organizations page', () => {
   it('the_empty_state_says_to_open_the_invite_link_again', async () => {
     const html = renderToStaticMarkup(
       <Providers zone="iam" zones={{ iam: '/iam' }} session={null}>
-        {await OrganizationsPage({ searchParams: Promise.resolve({}) })}
+        <ToastProvider>{await OrganizationsPage({ searchParams: Promise.resolve({}) })}</ToastProvider>
       </Providers>,
     );
 
