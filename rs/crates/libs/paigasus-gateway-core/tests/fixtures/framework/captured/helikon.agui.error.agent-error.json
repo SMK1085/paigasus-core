@@ -1,0 +1,18 @@
+{
+  "rule": "helikon.agui.error.agent-error",
+  "provenance": "captured",
+  "source": [
+    "docs/spikes/sma-1065/fixtures/helikon/rec-model-error-0d081a038fd16950/frames.ndjson"
+  ],
+  "framework_version": "paigasus-helikon-runtime-agentcore 0.6.16",
+  "capture_date": "2026-12-28",
+  "signals": {
+    "events": [
+      {
+        "code": "AGENT_ERROR",
+        "message": "model provider unavailable",
+        "type": "RUN_ERROR"
+      }
+    ]
+  }
+}

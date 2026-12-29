@@ -1,0 +1,35 @@
+{
+  "rule": "langgraph.card.skill-tags",
+  "provenance": "synthetic",
+  "source": [
+    "langgraph-api 0.20.7 source (PyPI wheel), api/a2a.py, the skill of each assistant. A2A was not in the spike."
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "note": "A2A 1.0 card shape.",
+  "signals": {
+    "answers": {
+      "agent_card": {
+        "status": 200,
+        "body": {
+          "name": "a",
+          "supportedInterfaces": [
+            {
+              "url": "https://agent.example/a2a/1",
+              "protocolBinding": "JSONRPC"
+            }
+          ],
+          "skills": [
+            {
+              "id": "a-main",
+              "tags": [
+                "assistant",
+                "langgraph"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}

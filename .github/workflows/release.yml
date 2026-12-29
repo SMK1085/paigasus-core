@@ -210,6 +210,11 @@ jobs:
     concurrency:
       group: release-pr
       cancel-in-progress: false
+    env:
+      # The moon and proto plugin packages moved to ghcr.io/titon. See ci.yml. V18 in
+      # ci/actionlint/release_guard.py permits only these two names here, with this exact value.
+      MOON_BUILTIN_REGISTRY_NAMESPACE: titon
+      PROTO_BUILTIN_REGISTRY_NAMESPACE: titon
     steps:
       # The App credentials may not exist yet (a human must create them — see the workflow's
       # own doc). A job-level `if:` cannot see whether a secret is set: per GitHub's own

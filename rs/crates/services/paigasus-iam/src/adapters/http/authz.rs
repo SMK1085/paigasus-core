@@ -150,6 +150,7 @@ async fn list_role_grants(State(s): State<AppState>, Extension(ctx): Extension<A
     let input = ListRoleGrantsInput {
         principal_prn: q.principal_prn,
         scope_prn: q.scope_prn,
+        agent_org_prn: q.agent_org_prn,
         role_key: q.role_key,
         principal_kind: PrincipalKindFilter::from_query(q.principal_kind.as_deref()),
         limit: q.limit,

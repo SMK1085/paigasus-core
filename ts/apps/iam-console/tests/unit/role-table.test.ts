@@ -25,7 +25,7 @@ interface Role {
 }
 
 /** The variants of `NodeKind` in authz/model.rs. */
-const NODE_KINDS: ReadonlySet<string> = new Set(['Root', 'Organization', 'Team', 'Project']);
+const NODE_KINDS: ReadonlySet<string> = new Set(['Root', 'Organization', 'Team', 'Project', 'Agent']);
 
 const ROLE_BLOCK = /\bRole \{[^{}]*\}/g;
 

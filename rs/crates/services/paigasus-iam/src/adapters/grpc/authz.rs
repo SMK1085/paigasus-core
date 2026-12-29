@@ -396,6 +396,7 @@ impl AuthorizationService for AuthzGrpc {
             let input = ListRoleGrantsInput {
                 principal_prn: Some(req.principal_prn),
                 scope_prn: Some(req.scope_prn),
+                agent_org_prn: Some(req.agent_org_prn),
                 role_key: Some(req.role_key),
                 principal_kind: convert::principal_kind_filter(req.principal_kind),
                 limit: (req.limit != 0).then(|| i64::from(req.limit)),

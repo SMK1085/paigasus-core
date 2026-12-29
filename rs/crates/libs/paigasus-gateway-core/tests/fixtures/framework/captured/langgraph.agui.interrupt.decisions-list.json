@@ -1,0 +1,19 @@
+{
+  "rule": "langgraph.agui.interrupt.decisions-list",
+  "provenance": "captured",
+  "source": [
+    "docs/spikes/sma-1065/fixtures/verdicts/check3_interrupt/langgraph-l1.json"
+  ],
+  "framework_version": "langgraph 1.3.6, ag-ui-langgraph 0.2.0",
+  "capture_date": "2026-12-28",
+  "note": "The captured event without `rawEvent`.",
+  "signals": {
+    "events": [
+      {
+        "type": "CUSTOM",
+        "name": "on_interrupt",
+        "value": "{\"action_requests\": [{\"name\": \"guarded\", \"args\": {\"run\": \"6f3176cd179f68e5\", \"target\": \"original\"}, \"description\": \"Tool execution requires approval\\n\\nTool: guarded\\nArgs: {'run': '6f3176cd179f68e5', 'target': 'original'}\"}], \"review_configs\": [{\"action_name\": \"guarded\", \"allowed_decisions\": [\"approve\", \"edit\", \"reject\", \"respond\"]}]}"
+      }
+    ]
+  }
+}
