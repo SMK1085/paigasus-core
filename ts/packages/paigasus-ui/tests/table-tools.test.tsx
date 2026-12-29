@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { act, render, renderHook, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { expectNoAxeViolations } from './axe';
 import { SortableTableHead } from '../src/components/sortable-table-head';
@@ -173,6 +174,22 @@ describe('TableFilter', () => {
     render(<TableFilter {...props} onValueChange={onValueChange} value="" total={11} />);
     await user.type(screen.getByRole('searchbox'), 'a');
     expect(onValueChange).toHaveBeenCalledWith('a');
+  });
+
+  it('stays, with the focus, after it was shown and the table becomes short', async () => {
+    const user = userEvent.setup();
+    function Stateful({ total }: { readonly total: number }) {
+      const [value, setValue] = useState('');
+      return <TableFilter label="Filter keys" value={value} onValueChange={setValue} shown={3} total={total} />;
+    }
+    const { rerender } = render(<Stateful total={11} />);
+    const input = screen.getByRole('searchbox');
+    await user.type(input, 'k');
+    rerender(<Stateful total={10} />);
+    await user.clear(input);
+    expect(input).toBeInTheDocument();
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue('');
   });
 });
 

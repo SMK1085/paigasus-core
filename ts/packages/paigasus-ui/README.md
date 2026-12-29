@@ -129,7 +129,7 @@ cuts. A sort of one part of the data gives a wrong picture.
   next click sorts descending. `null` is last in both directions.
 - A date column sorts by its ISO text or its number, never by the visible text.
 - `TableFilter` renders nothing while the table has `FILTER_MIN_ROWS` rows or fewer and the value is
-  empty.
+  empty. After it showed the input, it keeps the input, so the focus does not move.
 - When no row matches, show `EmptyState` with "Nothing matches this filter." and keep the filter
   visible.
 - The filter does not change the URL. A reload removes it.

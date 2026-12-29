@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 'use client';
 
-import { useId, type ReactElement } from 'react';
+import { useId, useState, type ReactElement } from 'react';
 import { Input, Label } from './form';
 
 /** A table with this number of rows, or fewer, has no filter. */
@@ -18,12 +18,16 @@ export type TableFilterProps = {
 
 /**
  * The filter input of a complete table. It is null while total <= FILTER_MIN_ROWS and the value is
- * empty, so a user can always clear a value. The live region stays in the page while the input does,
- * so assistive technology announces the count when it changes.
+ * empty. After the input was shown, it stays for the life of the component, so it never goes away
+ * under the focus of the user. The live region stays in the page while the input does, so assistive
+ * technology announces the count when it changes.
  */
 export function TableFilter({ label, value, onValueChange, shown, total }: TableFilterProps): ReactElement | null {
   const id = useId();
-  if (total <= FILTER_MIN_ROWS && value === '') return null;
+  const [wasShown, setWasShown] = useState(false);
+  const visible = wasShown || total > FILTER_MIN_ROWS || value !== '';
+  if (visible && !wasShown) setWasShown(true);
+  if (!visible) return null;
   return (
     <div className="flex flex-wrap items-end gap-3">
       <div className="flex w-full max-w-xs flex-col gap-1.5">
