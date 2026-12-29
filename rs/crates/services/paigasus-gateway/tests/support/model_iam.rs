@@ -272,6 +272,11 @@ pub struct FakeModelIam {
 
 impl FakeModelIam {
     pub async fn start() -> Self {
+        Self::start_with(tonic::service::Routes::default()).await
+    }
+
+    /// The fake with more gRPC services on the same address (SMA-1063).
+    pub async fn start_with(routes: tonic::service::Routes) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
         let state = Arc::new(State {
@@ -292,7 +297,7 @@ impl FakeModelIam {
         let svc = ModelServiceServer::new(Fake(Arc::clone(&state)));
         tokio::spawn(async move {
             Server::builder()
-                .add_service(svc)
+                .add_routes(routes.add_service(svc))
                 .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener))
                 .await
                 .expect("serve");

@@ -369,14 +369,20 @@ const KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(5);
 /// malformed cert/key or missing trust store fails fast at boot rather than silently on the first
 /// request.
 pub(crate) fn build_channel(cfg: &IamClientConfig) -> Result<Channel, IamError> {
-    let endpoint = Channel::from_shared(cfg.grpc_addr.clone()).map_err(|e| IamError::Connect(format!("invalid iam.grpc_addr {:?}: {e}", cfg.grpc_addr)))?;
+    build_link_channel("iam", &cfg.grpc_addr, &cfg.tls, cfg.call_timeout_ms).map_err(IamError::Connect)
+}
+
+/// The channel of one gRPC link: IAM, or the agent host (SMA-1063). `table` is the config table of the
+/// link, for the error text. The caller ran `config::validate_grpc_link` for the address.
+pub(crate) fn build_link_channel(table: &str, grpc_addr: &str, tls: &IamTlsConfig, call_timeout_ms: u64) -> Result<Channel, String> {
+    let endpoint = Channel::from_shared(grpc_addr.to_owned()).map_err(|e| format!("invalid {table}.grpc_addr {grpc_addr:?}: {e}"))?;
     // `bounded` is the only timer of a call. Do not add `Endpoint::timeout` here: it has the same
     // length, and under load it wins the race with `Cancelled` instead of `DeadlineExceeded`.
     // `connect_timeout` ends the background connect attempt of the channel. `bounded` already ends
     // each request. Without this limit the attempt would run until the TCP connect timeout of the
     // OS (about 75 s on macOS, about 2 min on Linux). It is also the only connect bound of
     // `IamPolicySource`, which shares this channel and has no `bounded` call.
-    let call_timeout = Duration::from_millis(cfg.call_timeout_ms);
+    let call_timeout = Duration::from_millis(call_timeout_ms);
     let endpoint = endpoint.connect_timeout(call_timeout);
     // HTTP/2 keep-alive. After a silent connection loss (a peer or a NAT that drops state with no
     // FIN or RST) every call would hit `bounded` until TCP gives up, which takes minutes.
@@ -392,7 +398,7 @@ pub(crate) fn build_channel(cfg: &IamClientConfig) -> Result<Channel, IamError> 
         .keep_alive_timeout(KEEP_ALIVE_TIMEOUT)
         .keep_alive_while_idle(true);
 
-    let endpoint = match &cfg.tls {
+    let endpoint = match tls {
         // Explicit loopback opt-out (G3's `validate` already proved the host is loopback): plain
         // h2c, no TLS. The channel scheme still comes from `grpc_addr` (e.g. `http://`).
         IamTlsConfig::LoopbackInsecure => endpoint,
@@ -401,8 +407,8 @@ pub(crate) fn build_channel(cfg: &IamClientConfig) -> Result<Channel, IamError> 
             client_cert_path,
             client_key_path,
         } => {
-            let tls = build_tls_config(ca_cert_path, client_cert_path, client_key_path, call_timeout)?;
-            endpoint.tls_config(tls).map_err(|e| IamError::Connect(format!("invalid IAM TLS config: {e}")))?
+            let tls = build_tls_config(table, ca_cert_path, client_cert_path, client_key_path, call_timeout)?;
+            endpoint.tls_config(tls).map_err(|e| format!("invalid {table}.tls config: {e}"))?
         }
     };
 
@@ -418,32 +424,31 @@ pub(crate) fn build_channel(cfg: &IamClientConfig) -> Result<Channel, IamError> 
 /// for a publicly-issued server cert.
 ///
 /// mTLS: a client [`Identity`] is added only when BOTH the client cert and key are configured;
-/// exactly one of the two is a misconfiguration and is rejected as [`IamError::Connect`]
-/// (both-or-neither). The pairing is checked BEFORE any file I/O so a mismatched config fails the
-/// same way whether or not the referenced files exist.
+/// exactly one of the two is a misconfiguration and is rejected (both-or-neither). The pairing is
+/// checked BEFORE any file I/O so a mismatched config fails the same way whether or not the
+/// referenced files exist.
 ///
 /// `handshake_timeout` bounds the TLS handshake.
-fn build_tls_config(ca_cert_path: &Option<String>, client_cert_path: &Option<String>, client_key_path: &Option<String>, handshake_timeout: Duration) -> Result<ClientTlsConfig, IamError> {
+fn build_tls_config(table: &str, ca_cert_path: &Option<String>, client_cert_path: &Option<String>, client_key_path: &Option<String>, handshake_timeout: Duration) -> Result<ClientTlsConfig, String> {
     // Both-or-neither client cert/key pairing — validated first (fail fast, before file I/O).
     let identity = match (client_cert_path, client_key_path) {
         (Some(cert_path), Some(key_path)) => {
-            let cert = std::fs::read(cert_path).map_err(|e| IamError::Connect(format!("failed to read iam.tls client_cert_path {cert_path:?}: {e}")))?;
-            let key = std::fs::read(key_path).map_err(|e| IamError::Connect(format!("failed to read iam.tls client_key_path {key_path:?}: {e}")))?;
+            let cert = std::fs::read(cert_path).map_err(|e| format!("failed to read {table}.tls client_cert_path {cert_path:?}: {e}"))?;
+            let key = std::fs::read(key_path).map_err(|e| format!("failed to read {table}.tls client_key_path {key_path:?}: {e}"))?;
             Some(Identity::from_pem(cert, key))
         }
         (None, None) => None,
         (Some(_), None) | (None, Some(_)) => {
-            return Err(IamError::Connect(
-                "iam.tls client_cert_path and client_key_path must be set together (mTLS needs \
+            return Err(format!(
+                "{table}.tls client_cert_path and client_key_path must be set together (mTLS needs \
                  both the client certificate and its private key, or neither)"
-                    .to_string(),
             ));
         }
     };
 
     let mut tls = match ca_cert_path {
         Some(path) => {
-            let pem = std::fs::read(path).map_err(|e| IamError::Connect(format!("failed to read iam.tls ca_cert_path {path:?}: {e}")))?;
+            let pem = std::fs::read(path).map_err(|e| format!("failed to read {table}.tls ca_cert_path {path:?}: {e}"))?;
             ClientTlsConfig::new().ca_certificate(Certificate::from_pem(pem))
         }
         None => ClientTlsConfig::new().with_native_roots(),

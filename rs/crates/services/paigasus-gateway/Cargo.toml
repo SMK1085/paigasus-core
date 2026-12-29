@@ -144,6 +144,8 @@ paigasus-nats-creds = { workspace = true }
 time = { version = "0.3", features = ["parsing", "formatting"] }
 # SMA-986: an opened vendor key lives in a `Zeroizing` buffer.
 zeroize = { workspace = true }
+# SMA-1063: the constant-time comparison of the credential of the agent host with the IAM credential.
+aws-lc-rs = { workspace = true }
 
 # figment's `Jail` test helper is feature-gated (`#[cfg(any(test, feature = "test"))]`);
 # the workspace baseline only carries `toml`/`env`, so the "test" feature is added here as a
