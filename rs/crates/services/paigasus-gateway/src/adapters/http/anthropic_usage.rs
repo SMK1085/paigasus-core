@@ -92,6 +92,8 @@ pub struct AnthropicUsageScanner {
     /// A `message_delta` with a stop reason or a `message_stop` arrived, or the stream ended
     /// cleanly. The numbers of a `message_delta` are cumulative, so an earlier one is not final.
     complete: bool,
+    /// An `error` event arrived.
+    failed: bool,
     /// Complete data records after `message_start`.
     records: u64,
 }
@@ -113,6 +115,7 @@ impl std::fmt::Debug for AnthropicUsageScanner {
             started,
             delta_seen,
             complete: _,
+            failed: _,
             records,
         } = self;
         f.debug_struct("AnthropicUsageScanner")
@@ -211,6 +214,11 @@ impl AnthropicUsageScanner {
         self.started && self.delta_seen && self.complete
     }
 
+    /// The vendor reported a failure inside the stream.
+    pub(super) fn failed(&self) -> bool {
+        self.failed
+    }
+
     /// The upstream closed the stream: no later usage can follow.
     pub(super) fn mark_complete(&mut self) {
         self.complete = true;
@@ -277,6 +285,10 @@ impl AnthropicUsageScanner {
                     self.delta_seen = true;
                 }
                 self.complete |= value.as_ref().and_then(|v| v.pointer("/delta/stop_reason")).is_some_and(|r| !r.is_null());
+            }
+            Some("error") => {
+                self.failed = true;
+                self.count_record();
             }
             Some("message_stop") => {
                 self.complete = true;

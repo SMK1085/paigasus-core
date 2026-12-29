@@ -201,6 +201,16 @@ impl StreamUsage {
         }
     }
 
+    /// The vendor reported a failure inside the stream (SMA-1122). A `response.incomplete` is not
+    /// one: the vendor stopped at a limit, as with the finish reason `length` of a chat answer.
+    pub fn failed(&self) -> bool {
+        match self {
+            StreamUsage::Chat(s) => s.failed,
+            StreamUsage::Responses(s) => s.failed(),
+            StreamUsage::Anthropic(s) => s.failed(),
+        }
+    }
+
     /// The cached tokens that the stream reported so far.
     pub fn cache_tokens(&self) -> CacheTokens {
         match self {
@@ -237,6 +247,8 @@ pub struct UsageScanner {
     tokens: Option<TokenCounts>,
     /// `[DONE]` arrived, or the stream ended cleanly: no later usage record can follow.
     complete: bool,
+    /// A record with a top-level `error` arrived.
+    failed: bool,
 }
 
 /// SMA-760: shows the lengths and the counters, never `line` or `data` (the buffered stream bytes).
@@ -255,6 +267,7 @@ impl std::fmt::Debug for UsageScanner {
             cache_read: _,
             tokens: _,
             complete: _,
+            failed: _,
         } = self;
         f.debug_struct("UsageScanner")
             .field("line_len", line_len)
@@ -369,6 +382,9 @@ impl UsageScanner {
             self.complete = true;
             return;
         }
+        if has_key(&self.data, b"\"error\"", |first| matches!(first, b'{' | b'"')) {
+            self.failed |= serde_json::from_slice::<Value>(&self.data).is_ok_and(|value| is_error_record(&value));
+        }
         if has_usage_object(&self.data)
             && let Some(value) = serde_json::from_slice::<Value>(&self.data).ok()
         {
@@ -390,12 +406,22 @@ impl UsageScanner {
 /// OpenAI sends `"usage":null` in every chunk, so a match on `"usage"` alone would parse every
 /// record.
 fn has_usage_object(data: &[u8]) -> bool {
-    const KEY: &[u8] = b"\"usage\"";
+    has_key(data, b"\"usage\"", |first| first == b'{')
+}
+
+/// A chat record that holds an error: a top-level `error` that is an object or a text.
+fn is_error_record(value: &Value) -> bool {
+    value.get("error").is_some_and(|e| e.is_object() || e.as_str().is_some_and(|s| !s.is_empty()))
+}
+
+/// `key` (with its quotes) + optional whitespace + `:` + optional whitespace + a value whose first
+/// byte passes `value`. It is a cheap test before a parse, at any depth of the record.
+fn has_key(data: &[u8], key: &[u8], value: fn(u8) -> bool) -> bool {
     let mut rest = data;
-    while let Some(pos) = rest.windows(KEY.len()).position(|w| w == KEY) {
-        rest = &rest[pos + KEY.len()..];
+    while let Some(pos) = rest.windows(key.len()).position(|w| w == key) {
+        rest = &rest[pos + key.len()..];
         if let Some(after_colon) = trim_start(rest).strip_prefix(b":")
-            && trim_start(after_colon).first() == Some(&b'{')
+            && trim_start(after_colon).first().is_some_and(|first| value(*first))
         {
             return true;
         }

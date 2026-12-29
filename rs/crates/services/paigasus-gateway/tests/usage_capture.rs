@@ -23,7 +23,7 @@ use paigasus_gateway::application::tool_policy::{CacheSettings, PolicyCache, Req
 use paigasus_gateway::config::{AnthropicConfig, ToolPolicySettings};
 use paigasus_gateway::domain::usage::{TokenCounts, UsageKind, UsageOutcome, UsageRecord, UsageSource};
 use paigasus_gateway::service_info::Capabilities;
-use paigasus_gateway_core::{AllowAll, Limits as CoreLimits, OnUnavailable, TenantMode};
+use paigasus_gateway_core::{AllowAll, Limits as CoreLimits, OnUnavailable, TenantMode, ToolCallDecider};
 use paigasus_iam_core::model_registry::ModelProvider;
 use paigasus_logging::test_support::capture_logs;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
@@ -565,6 +565,39 @@ async fn a_refused_vendor_answer_is_a_gateway_error_that_keeps_its_tokens() {
         let r = case.expect(&world.app(), &sink, &ep.body(false), UsageOutcome::GatewayError, UsageSource::Reported).await;
         assert_eq!((r.http_status, r.error_code.is_some()), (Some(502), true), "{ep:?}");
     }
+}
+
+/// A vendor that fails inside a stream and then closes it cleanly, with and without interception.
+#[tokio::test]
+async fn a_failure_inside_the_stream_is_an_upstream_error() {
+    for ep in ENDPOINTS {
+        let error = match ep {
+            Ep::Chat => "data: {\"error\":{\"message\":\"busy\"}}\n\ndata: [DONE]\n\n",
+            Ep::Responses => {
+                "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"r\",\"status\":\"failed\",\"output\":[],\"usage\":{\"input_tokens\":10,\"output_tokens\":5,\"total_tokens\":15}}}\n\n"
+            }
+            Ep::Messages => "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}\n\n",
+        };
+        for interception in [None, Some(interception(Arc::new(AllowAll)))] {
+            let mock = MockOpenAi::spawn_raw_sse(vec![error.to_owned()]).await;
+            let (mut world, sink) = World::new(&mock.base_url);
+            let case = format!("{ep:?}, interception {}", interception.is_some());
+            world.tool_interception = interception;
+            send(&world.app(), ep.path(), &ep.body(true)).await;
+            let r = only(&sink);
+            let source = if matches!(ep, Ep::Responses) { UsageSource::Reported } else { UsageSource::Estimated };
+            assert_eq!((r.outcome, r.usage_source, r.http_status), (UsageOutcome::UpstreamError, source, Some(200)), "{case}");
+        }
+    }
+}
+
+fn interception(decider: Arc<dyn ToolCallDecider>) -> Arc<ToolInterception> {
+    Arc::new(ToolInterception {
+        limits: CoreLimits::defaults(),
+        decider,
+        recorder: None,
+        history: None,
+    })
 }
 
 /// With usage off, the vendor gets the same bytes, the client gets the same bytes, and the limits

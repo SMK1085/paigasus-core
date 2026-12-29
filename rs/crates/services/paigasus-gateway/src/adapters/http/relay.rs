@@ -294,6 +294,65 @@ mod tests {
         }
     }
 
+    /// A vendor can report its failure inside a stream that then closes cleanly.
+    #[tokio::test]
+    async fn a_failure_inside_the_stream_is_an_upstream_error() {
+        use crate::adapters::http::anthropic_usage::AnthropicUsageScanner;
+        use crate::adapters::http::responses_usage::ResponsesUsageScanner;
+
+        const USAGE: &str = r#""usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}"#;
+        let chat = || StreamUsage::Chat(UsageScanner::new());
+        let responses = || StreamUsage::Responses(ResponsesUsageScanner::new());
+        let anthropic = || StreamUsage::Anthropic(AnthropicUsageScanner::new());
+        let terminal = |ty: &str| format!(r#"{{"type":"{ty}","error":null,"response":{{"error":null,{USAGE}}}}}"#);
+        let error = r#"{"error":{"message":"busy"}}"#.to_owned();
+        let (failed, fine) = (UsageOutcome::UpstreamError, UsageOutcome::Succeeded);
+        let cases: Vec<(StreamUsage, String, UsageOutcome)> = vec![
+            (chat(), error, failed),
+            (chat(), r#"{"error":"busy"}"#.to_owned(), failed),
+            (chat(), r#"{"choices":[{"delta":{},"finish_reason":"error"}],"error":{"code":502}}"#.to_owned(), failed),
+            (chat(), r#"{"choices":[{"delta":{"content":"a"}}],"error":null}"#.to_owned(), fine),
+            (chat(), r#"{"choices":[{"delta":{"content":"{\"error\":{}}"}}]}"#.to_owned(), fine),
+            (responses(), terminal("response.failed"), failed),
+            (responses(), r#"{"type":"error","code":"server_error","message":"busy"}"#.to_owned(), failed),
+            (responses(), r#"{"type":"response.created","error":{"message":"busy"}}"#.to_owned(), failed),
+            (responses(), r#"{"type":"response.created","error":"busy"}"#.to_owned(), failed),
+            (responses(), r#"{"type":"response.created","error":""}"#.to_owned(), fine),
+            // The vendor stopped at a limit that the caller set. The answer is a full answer.
+            (responses(), terminal("response.incomplete"), fine),
+            (responses(), terminal("response.completed"), fine),
+            (anthropic(), r#"{"type":"error","error":{"type":"overloaded_error","message":"busy"}}"#.to_owned(), failed),
+            (anthropic(), r#"{"type":"ping"}"#.to_owned(), fine),
+        ];
+        let mut wrong = Vec::new();
+        for (scan, record, want) in cases {
+            let sink = Arc::new(MemorySink::default());
+            let inner = futures::stream::iter(vec![Ok(Bytes::from(format!("data: {record}\n\n")))]).boxed();
+            let relay = terminal_sse_error_stream(inner, usage_meter(&sink), scan, TERMINAL_SSE_ERROR);
+            let _out: Vec<Bytes> = relay.map(|r| r.expect("infallible")).collect().await;
+            if sink.only().outcome != want {
+                wrong.push(record);
+            }
+        }
+        assert!(wrong.is_empty(), "wrong outcome for {wrong:#?}");
+    }
+
+    /// The failure counts from its record on: a client that then leaves does not change it.
+    #[tokio::test]
+    async fn a_client_that_leaves_after_the_failure_does_not_hide_it() {
+        use crate::adapters::http::responses_usage::ResponsesUsageScanner;
+
+        let sink = Arc::new(MemorySink::default());
+        let record = Bytes::from_static(b"data: {\"type\":\"response.failed\",\"response\":{\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"total_tokens\":12}}}\n\n");
+        let inner = futures::stream::iter(vec![Ok(record)]).chain(futures::stream::pending()).boxed();
+        let scan = StreamUsage::Responses(ResponsesUsageScanner::new());
+        let mut relay = Box::pin(terminal_sse_error_stream(inner, usage_meter(&sink), scan, TERMINAL_SSE_ERROR));
+        relay.next().await.expect("one chunk").expect("infallible");
+        drop(relay);
+        let r = sink.only();
+        assert_eq!((r.outcome, r.usage_source, r.tokens.output), (UsageOutcome::UpstreamError, UsageSource::Reported, Some(2)));
+    }
+
     #[test]
     fn no_meter_reads_nothing() {
         let mut scan = StreamUsage::Chat(UsageScanner::new());

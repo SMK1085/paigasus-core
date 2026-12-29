@@ -876,6 +876,18 @@ mod tests {
         assert_eq!((r.tokens.input, r.tokens.output), (Some(5), Some(7)));
     }
 
+    /// A vendor error record with no hold open goes to the client, and the vendor then closes the
+    /// stream cleanly.
+    #[tokio::test]
+    async fn a_vendor_error_record_with_no_hold_is_an_upstream_error() {
+        let sink = Arc::new(crate::test_support::MemorySink::default());
+        let error = Bytes::from_static(b"event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}\n\n");
+        let upstream = futures::stream::iter(vec![Ok(error)]).boxed();
+        let out: Vec<Bytes> = usage_relay(upstream, &sink, Vec::new()).map(|r| r.expect("infallible")).collect().await;
+        assert!(String::from_utf8(out.concat()).expect("utf-8").contains("overloaded_error"));
+        assert_eq!(sink.only().outcome, UsageOutcome::UpstreamError);
+    }
+
     #[tokio::test]
     async fn a_clean_intercepted_stream_is_succeeded() {
         let sink = Arc::new(crate::test_support::MemorySink::default());

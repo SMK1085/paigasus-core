@@ -17,6 +17,8 @@ use crate::domain::usage::TokenCounts;
 
 /// The three event types whose `response.usage` is the charge (§ 8.2).
 const TERMINAL_TYPES: [&[u8]; 3] = [b"response.completed", b"response.incomplete", b"response.failed"];
+/// The event types that report a failure of the vendor (SMA-1122). `response.incomplete` is not one.
+const FAILURE_TYPES: [&[u8]; 2] = [b"response.failed", b"error"];
 /// A `type` string longer than this is not a terminal type, and is not held.
 const MAX_TYPE_BYTES: usize = 64;
 /// `u64::MAX` has 20 digits. A longer `total_tokens` or `cached_tokens` is not read.
@@ -37,6 +39,8 @@ const INPUT_KEY: &[u8] = b"input_tokens";
 const OUTPUT_KEY: &[u8] = b"output_tokens";
 /// The key of the event type, at depth 1.
 const TYPE_KEY: &[u8] = b"type";
+/// The key of an error, at depth 1.
+const ERROR_KEY: &[u8] = b"error";
 
 /// Reads a copy of a forwarded Responses SSE stream (§ 8.2). The SSE rules are those of
 /// [`super::usage::UsageScanner`]: CR, LF and CRLF end a line, a `data:` line adds its value (one
@@ -70,6 +74,8 @@ pub struct ResponsesUsageScanner {
     cached: Option<u64>,
     /// The split numbers of the last terminal record with a total (SMA-1122).
     split: Split,
+    /// A record that reports a failure of the vendor arrived.
+    failed: bool,
 }
 
 /// SMA-760: shows the line state, the counters and the totals, never `head` (the first bytes of
@@ -89,6 +95,7 @@ impl std::fmt::Debug for ResponsesUsageScanner {
             reported,
             cached: _,
             split: _,
+            failed: _,
         } = self;
         f.debug_struct("ResponsesUsageScanner")
             .field("line_started", line_started)
@@ -199,6 +206,12 @@ impl ResponsesUsageScanner {
         self.split.token_counts()
     }
 
+    /// The vendor reported a failure inside the stream: `response.failed`, an `error` event, or a
+    /// record with a top-level `error` that is an object or a text.
+    pub(super) fn failed(&self) -> bool {
+        self.failed
+    }
+
     /// The bytes the scanner holds. It has no heap buffer, so this is its fixed size.
     #[cfg(test)]
     fn held_bytes(&self) -> usize {
@@ -254,6 +267,7 @@ impl ResponsesUsageScanner {
 
     fn end_record(&mut self) {
         if self.has_data {
+            self.failed |= self.json.is_failure_record();
             if self.data_len == self.head.len() && &self.head == b"[DONE]" {
                 // Not a completion record.
             } else if let Some(total) = self.json.terminal_total() {
@@ -380,6 +394,8 @@ enum Capture {
     Input,
     /// The `/response/usage/output_tokens` number.
     Output,
+    /// The top-level `error` string.
+    ErrorText,
 }
 
 /// The captured `type` bytes (std has no `Default` for `[u8; 64]`).
@@ -422,6 +438,8 @@ struct JsonScan {
     output_key: bool,
     /// The current key at depth 1 is `type`.
     at_type: bool,
+    /// The current key at depth 1 is `error`.
+    at_error: bool,
     capture: Capture,
     type_buf: TypeBuf,
     type_len: usize,
@@ -433,6 +451,10 @@ struct JsonScan {
     num_digits: u32,
     /// The last top-level `type` is a terminal type.
     terminal: bool,
+    /// The last top-level `type` is a failure type.
+    failure_type: bool,
+    /// The last top-level `error` is an object or a text that is not empty.
+    error_value: bool,
     /// The last `/response/usage/total_tokens`, when it is a `u64`.
     total: Option<u64>,
     /// The last `/response/usage/input_tokens_details/cached_tokens`, when it is a `u64`.
@@ -462,7 +484,16 @@ impl JsonScan {
     }
 
     fn is_terminal_record(&self) -> bool {
-        !self.error && self.expect == Expect::Done && self.token == Token::None && self.terminal
+        self.is_complete() && self.terminal
+    }
+
+    fn is_failure_record(&self) -> bool {
+        self.is_complete() && (self.failure_type || self.error_value)
+    }
+
+    /// The record is complete, well-formed JSON.
+    fn is_complete(&self) -> bool {
+        !self.error && self.expect == Expect::Done && self.token == Token::None
     }
 
     fn feed(&mut self, byte: u8) {
@@ -497,6 +528,10 @@ impl JsonScan {
     }
 
     fn string_byte(&mut self, key: bool, escape: Escape, byte: u8) {
+        // The first byte that is not the closing quote: the text is not empty.
+        if self.capture == Capture::ErrorText && byte != b'"' {
+            self.error_value = true;
+        }
         let next = match escape {
             Escape::Backslash => match byte {
                 b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => Escape::None,
@@ -577,6 +612,7 @@ impl JsonScan {
                 1 => {
                     self.on_path[0] = matched(USAGE_PATH[0]);
                     self.at_type = matched(TYPE_KEY);
+                    self.at_error = matched(ERROR_KEY);
                 }
                 2 => self.on_path[1] = matched(USAGE_PATH[1]),
                 3 => {
@@ -594,6 +630,7 @@ impl JsonScan {
         if self.capture == Capture::Type {
             let value = &self.type_buf.0[..self.type_len];
             self.terminal = !self.type_other && TERMINAL_TYPES.contains(&value);
+            self.failure_type = !self.type_other && FAILURE_TYPES.contains(&value);
         }
         self.end_value();
     }
@@ -605,7 +642,7 @@ impl JsonScan {
             Capture::Cached => self.cached = self.num_acc,
             Capture::Input => self.input = self.num_acc,
             Capture::Output => self.output = self.num_acc,
-            Capture::None | Capture::Type => {}
+            Capture::None | Capture::Type | Capture::ErrorText => {}
         }
         self.end_value();
     }
@@ -631,10 +668,17 @@ impl JsonScan {
         match self.depth {
             1 if self.at_type => {
                 self.terminal = false;
+                self.failure_type = false;
                 if byte == b'"' {
                     self.capture = Capture::Type;
                     self.type_len = 0;
                     self.type_other = false;
+                }
+            }
+            1 if self.at_error => {
+                self.error_value = byte == b'{';
+                if byte == b'"' {
+                    self.capture = Capture::ErrorText;
                 }
             }
             1 | 2 if path(self.depth as usize) => {

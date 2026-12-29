@@ -246,6 +246,11 @@ impl RequestMeter {
             if let Some(tokens) = scan.token_counts() {
                 usage.set_tokens(tokens, scan.is_final());
             }
+            // The vendor reported a failure in the stream. It counts from here on: the stream can
+            // still end cleanly, and the client can leave before that.
+            if scan.failed() {
+                usage.finish(UsageOutcome::UpstreamError, None);
+            }
         }
     }
 }
