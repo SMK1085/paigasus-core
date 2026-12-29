@@ -34,22 +34,11 @@ and 17. The contract is `ExternalAgentService` in `paigasus.agents.v1`.
   comes with SMA-1073.
 - Detection evidence and override, health probes and the stored credential.
 
-## How to drop the base commits
+## The base commits
 
-This branch starts at `feature/sma-1096-agents-console-nav-frame-cards`. It has two merges of
-`feature/sma-1039-external-agent-registry`: `1d0d2fdb` (the contract commit `17a7ad35`) and `59e456c8` (the
-server, up to `533cd60e`). When both bases are on `main`, keep only the commits of this branch. A plain
-rebase also takes the server commits of the second merge, so use a cherry-pick:
-
-```bash
-git fetch origin
-git switch -c sma-1041-clean origin/main
-git cherry-pick $(git rev-list --reverse --no-merges feature/sma-1041-console-external-agents ^1d0d2fdb ^533cd60e)
-git push --force-with-lease origin sma-1041-clean:feature/sma-1041-console-external-agents
-```
-
-Then set the base of the pull request to `main`. If the contract changed before it merged, run
-`moon run contracts:generate` and the checks again.
+The branch started on the branches of #752 and #759, because it needed the page frame and the contract. Both are
+on `main` now, and `main` is merged into this branch. So the diff against `main` holds only the work of SMA-1041,
+and there is no commit to drop.
 
 ## Fixes after the review of the pull request
 
