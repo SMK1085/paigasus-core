@@ -15,6 +15,7 @@
 //!   make the limits longer.
 //! - The cache reads a monotonic clock only. A wall clock can step back, and an entry would then stay in
 //!   use for longer than `max_stale`.
+//! - An open stream waits in [`AgentRouteCache::ended`] for the end of its route (SMA-1043).
 //!
 //! A log line holds the org id and the cause as a gRPC code or a fixed text. It never holds a URL, an address,
 //! a credential or a text of the agent host.
@@ -53,6 +54,15 @@ const RESULTS: [&str; 6] = ["ok", "unavailable", "unresolved", "unsupported", "d
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the agent registry is unavailable")]
 pub struct AgentRegistryUnavailable;
+
+/// Why an open stream of a route must end (spec section 7.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RouteEnd {
+    /// The agent is gone, disabled, or has a new `route_generation`.
+    Changed,
+    /// The entry is older than `max_stale`. During an outage of the agent host, no load can show a change.
+    Unavailable,
+}
 
 /// The cache timings. They are constants in the first version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +112,8 @@ struct Inner {
     failed: Mutex<HashMap<Uuid, Instant>>,
     /// It is never closed.
     permits: Semaphore,
+    /// It tells the open streams that a load changed the routes of an org, or that an entry went away.
+    changes: watch::Sender<()>,
     /// The agent host answered `UNIMPLEMENTED`, and the log says so. The next good answer clears it.
     unsupported: AtomicBool,
 }
@@ -124,12 +136,15 @@ fn prime_metrics() {
 }
 
 /// Insert `value`. A map with [`MAX_ORGS`] other entries loses the entry with the smallest `age` first.
-fn insert_bounded<V>(map: &mut HashMap<Uuid, V>, org: Uuid, value: V, age: impl Fn(&V) -> Instant) {
+/// `true` when it lost one.
+fn insert_bounded<V>(map: &mut HashMap<Uuid, V>, org: Uuid, value: V, age: impl Fn(&V) -> Instant) -> bool {
+    let mut lost = false;
     if map.len() >= MAX_ORGS && !map.contains_key(&org) {
         let oldest = map.iter().min_by_key(|(_, v)| age(v)).map(|(org, _)| *org);
-        oldest.and_then(|org| map.remove(&org));
+        lost = oldest.and_then(|org| map.remove(&org)).is_some();
     }
     map.insert(org, value);
+    lost
 }
 
 /// Removes the load of `org` when it ends, also after a panic of the source.
@@ -168,12 +183,17 @@ impl Inner {
                 let routes = Arc::new(routes);
                 let mut entries = lock(&self.entries);
                 let last_read = entries.get(&org).map_or(started, |e| e.last_read);
+                let changed = entries.get(&org).is_some_and(|e| e.routes != routes);
                 let entry = Entry {
                     routes: Arc::clone(&routes),
                     loaded_at: started,
                     last_read,
                 };
-                insert_bounded(&mut entries, org, entry, |e| e.last_read);
+                let lost = insert_bounded(&mut entries, org, entry, |e| e.last_read);
+                drop(entries);
+                if changed || lost {
+                    self.changes.send_replace(());
+                }
                 Ok(routes)
             }
             Ok(Err(e)) => {
@@ -246,6 +266,7 @@ impl AgentRouteCache {
                 loads: Mutex::default(),
                 failed: Mutex::default(),
                 permits: Semaphore::new(MAX_LOADS),
+                changes: watch::Sender::new(()),
                 unsupported: AtomicBool::new(false),
             }),
         })
@@ -288,6 +309,40 @@ impl AgentRouteCache {
     /// As [`AgentRouteCache::org`].
     pub async fn route(&self, org: Uuid, label: &str) -> Result<Option<Arc<AgentRoute>>, AgentRegistryUnavailable> {
         Ok(self.org(org).await?.get(label).cloned())
+    }
+
+    /// Wait until an open stream of `route` must end. `route` is the value that [`AgentRouteCache::route`] gave.
+    ///
+    /// The wait costs no call to the agent host: the refresh task loads the entry. It counts as a read of the
+    /// entry, so an org with an open stream does not become idle.
+    pub async fn ended(&self, org: Uuid, route: &AgentRoute) -> RouteEnd {
+        let inner = &self.inner;
+        let mut changes = inner.changes.subscribe();
+        loop {
+            // Before the read of the entry, so that no change is lost between the read and the wait.
+            changes.borrow_and_update();
+            let entry = lock(&inner.entries).get_mut(&org).map(|entry| {
+                entry.last_read = Instant::now();
+                let same = entry.routes.get(&route.label).is_some_and(|r| r.agent_id == route.agent_id && r.generation == route.generation);
+                (same, entry.loaded_at + inner.settings.max_stale)
+            });
+            match entry {
+                Some((false, _)) => return RouteEnd::Changed,
+                Some((true, expires)) if Instant::now() >= expires => return RouteEnd::Unavailable,
+                Some((true, expires)) => {
+                    tokio::select! {
+                        _ = changes.changed() => {}
+                        () = tokio::time::sleep_until(expires) => {}
+                    }
+                }
+                // The cache was full and dropped the entry. Without an entry, no refresh shows a change.
+                None => {
+                    if self.org(org).await.is_err() {
+                        return RouteEnd::Unavailable;
+                    }
+                }
+            }
+        }
     }
 
     /// The entry of `org` when it is younger than `limit`. It counts as a read of the entry, also when the
@@ -433,7 +488,9 @@ mod tests {
         }
         cache.org(org(0)).await.expect("available");
         assert_eq!(source.calls(), MAX_ORGS);
+        let changes = cache.inner.changes.subscribe();
         cache.org(org(MAX_ORGS)).await.expect("available");
+        assert!(changes.has_changed().expect("open"), "an open stream of the dropped org must know it");
         assert_eq!(lock(&cache.inner.entries).len(), MAX_ORGS);
         cache.org(org(0)).await.expect("available");
         assert_eq!(source.calls(), MAX_ORGS + 1, "org 0 was read later than org 1");
@@ -444,6 +501,45 @@ mod tests {
             let _ = cache.org(Uuid::from_u128(1 << 64 | i as u128)).await;
         }
         assert!(lock(&cache.inner.failed).len() <= MAX_ORGS);
+    }
+
+    /// An open stream is a read: its org stays in the cache, and the refresh shows a later change. The wait costs no
+    /// load of its own.
+    #[tokio::test(start_paused = true)]
+    async fn an_open_stream_keeps_its_org_in_the_cache() {
+        let (cache, source) = setup();
+        let route = cache.route(ORG, "bot").await.expect("available").expect("a route");
+        let (_tx, rx) = watch::channel(());
+        let refresh = Arc::clone(&cache);
+        tokio::spawn(async move { refresh.run_refresh(rx).await });
+        let started = Instant::now();
+        assert!(tokio::time::timeout(Duration::from_secs(9010), cache.ended(ORG, &route)).await.is_err(), "nothing changed");
+        assert_eq!(source.calls(), 1 + 300, "one load for each refresh");
+        source.set(Mode::Serve(vec!["bot", "second"]));
+        assert!(tokio::time::timeout(Duration::from_secs(100), cache.ended(ORG, &route)).await.is_err(), "a different agent changed");
+        source.set(Mode::Serve(vec!["second"]));
+        assert_eq!(cache.ended(ORG, &route).await, RouteEnd::Changed);
+        assert!(started.elapsed() <= Duration::from_secs(9150), "{:?}", started.elapsed());
+    }
+
+    /// The cache is full and drops the org of an open stream. The stream loads it again.
+    #[tokio::test(start_paused = true)]
+    async fn a_dropped_entry_does_not_hide_a_change_from_an_open_stream() {
+        let (cache, source) = setup();
+        let route = cache.route(ORG, "bot").await.expect("available").expect("a route");
+        let ended = cache.ended(ORG, &route);
+        tokio::pin!(ended);
+        assert!(futures::poll!(ended.as_mut()).is_pending());
+        lock(&cache.inner.entries).remove(&ORG);
+        source.set(Mode::Serve(vec![]));
+        // An org that takes the place of a different one tells it to each stream.
+        cache.inner.changes.send_replace(());
+        assert_eq!(ended.await, RouteEnd::Changed);
+        assert_eq!(source.calls(), 2);
+
+        source.set(down());
+        lock(&cache.inner.entries).remove(&ORG);
+        assert_eq!(cache.ended(ORG, &route).await, RouteEnd::Unavailable, "no entry and no load");
     }
 
     #[tokio::test(start_paused = true)]
