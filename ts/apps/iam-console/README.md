@@ -39,6 +39,16 @@ the working tree as it found it.
 - Counts load on the Overview tab only.
 - A table is in a `SectionCard`. Its actions are in the card header.
 
+## UI patterns
+
+The console uses the shared parts of `@paigasus/ui` (SMA-1112).
+
+- Buttons are `Button` or `SubmitButton`.
+- A destructive action asks in a `ConfirmDialog`. A list has one dialog above its rows. The dialog stays open until the answer arrives.
+- A success shows as a toast when the form, the dialog or the row goes away. An error shows inline. A toast has no secret.
+- A date uses `<DateTime>`, `formatDate` or `formatDateTime`. The parked-time filters keep ISO text.
+- Each page has a static `metadata` title. `tests/unit/titles.test.ts` fails for a new page with no title.
+
 ## Environment
 
 The image reads these variables at the first request. A parse failure stops every request.
