@@ -43,6 +43,10 @@ function ToastItem({ toast, onDismiss }: { readonly toast: Toast; readonly onDis
     <div
       // `pointer-events-auto`: an open modal dialog turns pointer events off on the body.
       className="bg-popover text-popover-foreground border-border pointer-events-auto flex items-start gap-3 border p-3 text-sm shadow-lg rounded-pgs"
+      // The press stops here. Without this, an open Radix dialog reads it as a press outside and closes.
+      onPointerDown={(event) => {
+        event.stopPropagation();
+      }}
       onPointerEnter={() => {
         setHovered(true);
       }}

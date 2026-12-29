@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-import { act, render, renderHook, screen } from '@testing-library/react';
+import { act, render, renderHook, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useActionState, useState, type ReactElement, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -194,6 +194,31 @@ describe('ToastProvider', () => {
     expect(region.closest('[aria-hidden="true"]')).toBeNull();
     await user.click(screen.getByRole('button', { name: 'send a' }));
     expect(region).toHaveTextContent('a');
+  });
+
+  // Radix reads a press outside the dialog as a request to close it. A form dialog then loses its input.
+  it('keeps an open dialog when the user presses a toast', async () => {
+    // jsdom loads no CSS, so it does not see `pointer-events-auto` on the toast.
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    render(
+      <ToastProvider>
+        <Dialog>
+          <DialogTrigger>Open</DialogTrigger>
+          <DialogContent>
+            <DialogTitle>Title</DialogTitle>
+            <DialogDescription>Text.</DialogDescription>
+            <Send text="a" />
+          </DialogContent>
+        </Dialog>
+      </ToastProvider>,
+    );
+    await user.click(screen.getByRole('button', { name: 'Open' }));
+    await user.click(screen.getByRole('button', { name: 'send a' }));
+    await user.click(screen.getByText('a'));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    await user.click(within(toastRegion()).getByRole('button', { name: 'Dismiss' }));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(toastRegion()).toBeEmptyDOMElement();
   });
 
   it('has no axe violations with one toast', async () => {
