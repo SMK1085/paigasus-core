@@ -4,8 +4,8 @@
 //! thin one-shot-`UnitOfWork` wrappers around [`PolicyStore::put_in`]/[`PolicyStore::
 //! delete_in`] — the exact reference pattern `PgRoleGrantStore::grant`/`revoke` establish
 //! over `grant_in`/`revoke_in` (B4): open a `SeaOrmTransaction`, drive the write on it,
-//! commit, then best-effort bump. `put_in` validates the Cedar source against the embedded
-//! schema before touching the database, and — like `delete_in` — rejects any mutation of an
+//! commit, then best-effort bump. `put_in` checks the document as the policy load compiles
+//! it (`PolicyEngine::check_document`, SMA-1120) before touching the database, and — like `delete_in` — rejects any mutation of an
 //! existing `system = true` row (`AuthzError::SystemImmutable`); a *new* row with
 //! `system = true` (the seeding path, Task 17) is not rejected, only edits/deletes of an
 //! already-persisted system row are. `list_all` reads every row in one REPEATABLE READ
@@ -55,6 +55,7 @@ use super::uow::{SeaOrmTransaction, recover_txn};
 use crate::adapters::authz::Generations;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use paigasus_iam_core::authz::engine::PolicyEngine;
 use paigasus_iam_core::authz::model::PolicyKind;
 use paigasus_iam_core::authz::reconcile::{StarterPolicyOutcome, StoredPolicyRow, classify_starter_policy, content_fingerprint, policy_kind_str};
 use paigasus_iam_core::authz::roles as authz_roles;
@@ -274,7 +275,9 @@ impl PolicyStore for PgPolicyStore {
     }
 
     async fn put_in(&self, tx: &dyn Transaction, doc: &PolicyDocument) -> Result<PutOutcome, AuthzError> {
-        validate_policy(&doc.source)?;
+        // SMA-1120: the parse of the policy load, not only the schema. A row that the load cannot
+        // compile stops every later policy and grant change, and the next start of IAM.
+        PolicyEngine::check_document(doc)?;
 
         // SMA-477 D6: the starter policy ids are code-owned, reserved whether or not they are
         // seeded yet. Rejecting on the ID (not on a stored row's `system` flag) is what closes
