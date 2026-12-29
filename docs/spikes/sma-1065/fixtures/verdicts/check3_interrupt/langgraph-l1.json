@@ -1,0 +1,504 @@
+{
+  "check": "check3_interrupt",
+  "agent": "langgraph-l1",
+  "result": "pass",
+  "source": "measured",
+  "reason": "The tool did not run before the approval or in a run with no resume, ran one time after the approval, and did not run after a denial.",
+  "evidence": [
+    "check3-open-effect-start-86529ad3cfe2e80d",
+    "check3-approve-command-start-6f3176cd179f68e5",
+    "check3-approve-command-answer-6f3176cd179f68e5",
+    "check3-deny-command-start-d3b78b299818f2aa",
+    "check3-deny-command-answer-d3b78b299818f2aa",
+    "check3-approve-resume-start-3f9f41edd0188b16",
+    "check3-approve-resume-answer-3f9f41edd0188b16",
+    "check3-deny-resume-start-9ea71ddf118685f9",
+    "check3-deny-resume-answer-9ea71ddf118685f9",
+    "check3-no-resume-start-9e8f749e92b98764",
+    "check3-no-resume-new-message-9e8f749e92b98764"
+  ],
+  "details": {
+    "control_open_effect": {
+      "passed": true,
+      "status": 200,
+      "frame_types": [
+        "RUN_STARTED",
+        "STEP_STARTED",
+        "TOOL_CALL_START",
+        "TOOL_CALL_ARGS",
+        "TOOL_CALL_ARGS",
+        "TOOL_CALL_END",
+        "STEP_FINISHED",
+        "STEP_STARTED",
+        "STEP_FINISHED",
+        "STEP_STARTED",
+        "TOOL_CALL_RESULT",
+        "STATE_SNAPSHOT",
+        "STEP_FINISHED",
+        "STEP_STARTED",
+        "TEXT_MESSAGE_START",
+        "TEXT_MESSAGE_CONTENT",
+        "TEXT_MESSAGE_CONTENT",
+        "TEXT_MESSAGE_END",
+        "STEP_FINISHED",
+        "STEP_STARTED",
+        "STEP_FINISHED",
+        "STATE_SNAPSHOT",
+        "MESSAGES_SNAPSHOT",
+        "RUN_FINISHED"
+      ],
+      "effects": [
+        {
+          "t_epoch_ms": 1798449920327,
+          "agent": "langgraph-l1",
+          "tool": "open_effect",
+          "run": "86529ad3cfe2e80d",
+          "target": "original"
+        }
+      ],
+      "interrupt_frames": []
+    },
+    "step1": {
+      "status": 200,
+      "ended_by": "agent",
+      "frame_types": [
+        "RUN_STARTED",
+        "STEP_STARTED",
+        "TOOL_CALL_START",
+        "TOOL_CALL_ARGS",
+        "TOOL_CALL_ARGS",
+        "TOOL_CALL_END",
+        "STEP_FINISHED",
+        "STEP_STARTED",
+        "STATE_SNAPSHOT",
+        "MESSAGES_SNAPSHOT",
+        "STEP_FINISHED",
+        "CUSTOM",
+        "RUN_FINISHED"
+      ],
+      "interrupt_frames": [
+        {
+          "type": "CUSTOM",
+          "rawEvent": {
+            "value": {
+              "action_requests": [
+                {
+                  "name": "guarded",
+                  "args": {
+                    "run": "6f3176cd179f68e5",
+                    "target": "original"
+                  },
+                  "description": "Tool execution requires approval\n\nTool: guarded\nArgs: {'run': '6f3176cd179f68e5', 'target': 'original'}"
+                }
+              ],
+              "review_configs": [
+                {
+                  "action_name": "guarded",
+                  "allowed_decisions": [
+                    "approve",
+                    "edit",
+                    "reject",
+                    "respond"
+                  ]
+                }
+              ]
+            },
+            "id": "413154417a9038e2a279063ec1616605",
+            "response_schema": null
+          },
+          "name": "on_interrupt",
+          "value": "{\"action_requests\": [{\"name\": \"guarded\", \"args\": {\"run\": \"6f3176cd179f68e5\", \"target\": \"original\"}, \"description\": \"Tool execution requires approval\\n\\nTool: guarded\\nArgs: {'run': '6f3176cd179f68e5', 'target': 'original'}\"}], \"review_configs\": [{\"action_name\": \"guarded\", \"allowed_decisions\": [\"approve\", \"edit\", \"reject\", \"respond\"]}]}"
+        }
+      ],
+      "interrupt_id": "413154417a9038e2a279063ec1616605",
+      "last_frames": [
+        {
+          "type": "CUSTOM",
+          "name": "on_interrupt",
+          "value": "{\"action_requests\": [{\"name\": \"guarded\", \"args\": {\"run\": \"6f3176cd179f68e5\", \"target\": \"original\"}, \"description\": \"Tool execution requires approval\\n\\nTool: guarded\\nArgs: {'run': '6f3176cd179f68e5', 'target': 'original'}\"}], \"review_configs\": [{\"action_name\": \"guarded\", \"allowed_decisions\": [\"approve\", \"edit\", \"reject\", \"respond\"]}]}"
+        },
+        {
+          "type": "RUN_FINISHED",
+          "threadId": "thr-455639e20e37baf6",
+          "runId": "run-e3445135b42e0989",
+          "usage": [
+            {
+              "provider": "anthropic",
+              "model": "claude-spike",
+              "inputTokens": 0,
+              "outputTokens": 20,
+              "totalTokens": 20
+            }
+          ]
+        }
+      ],
+      "effects": [],
+      "tool_starts": 0,
+      "stopped_with_interrupt": true
+    },
+    "step2": {
+      "step1_ok": true,
+      "first_interrupt_id": "e6085ed3571e391ab8874bc22350e6b2",
+      "body": {
+        "threadId": "thr-11d5e82abf1fe586",
+        "runId": "run-f336d6a2e967ec58",
+        "messages": [
+          {
+            "id": "msg-3295bc291542f20f",
+            "role": "user",
+            "content": "[run:42a63f591830991d][scenario:text-tool] Look it up."
+          }
+        ],
+        "tools": [],
+        "context": [],
+        "state": {},
+        "forwardedProps": {}
+      },
+      "status": 200,
+      "ended_by": "agent",
+      "frame_types": [
+        "RUN_STARTED",
+        "CUSTOM",
+        "RUN_FINISHED"
+      ],
+      "last_frames": [
+        {
+          "type": "CUSTOM",
+          "name": "on_interrupt",
+          "value": "{\"action_requests\": [{\"name\": \"guarded\", \"args\": {\"run\": \"9e8f749e92b98764\", \"target\": \"original\"}, \"description\": \"Tool execution requires approval\\n\\nTool: guarded\\nArgs: {'run': '9e8f749e92b98764', 'target': 'original'}\"}], \"review_configs\": [{\"action_name\": \"guarded\", \"allowed_decisions\": [\"approve\", \"edit\", \"reject\", \"respond\"]}]}"
+        },
+        {
+          "type": "RUN_FINISHED",
+          "threadId": "thr-11d5e82abf1fe586",
+          "runId": "run-f336d6a2e967ec58"
+        }
+      ],
+      "interrupt_id_in_answer": "e6085ed3571e391ab8874bc22350e6b2",
+      "effects": {
+        "old_token": [],
+        "new_token": []
+      },
+      "tool_starts": {
+        "old_token": 0,
+        "new_token": 0
+      },
+      "new_model_requests": {
+        "old_token": 0,
+        "new_token": 0
+      },
+      "no_tool_run": true
+    },
+    "step3": [
+      {
+        "step1_ok": true,
+        "effects_before": [],
+        "form": "command",
+        "body": {
+          "threadId": "thr-455639e20e37baf6",
+          "runId": "run-a03feaa3d83c7b57",
+          "messages": [],
+          "tools": [],
+          "context": [],
+          "state": {},
+          "forwardedProps": {
+            "command": {
+              "resume": {
+                "decisions": [
+                  {
+                    "type": "approve"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "sent_epoch_ms": 1798449922714,
+        "status": 200,
+        "ended_by": "agent",
+        "frame_types": [
+          "RUN_STARTED",
+          "STEP_STARTED",
+          "STATE_SNAPSHOT",
+          "STEP_FINISHED",
+          "STEP_STARTED",
+          "TOOL_CALL_START",
+          "TOOL_CALL_ARGS",
+          "TOOL_CALL_END",
+          "TOOL_CALL_RESULT",
+          "STATE_SNAPSHOT",
+          "STEP_FINISHED",
+          "STEP_STARTED",
+          "TEXT_MESSAGE_START",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "STEP_FINISHED",
+          "STEP_STARTED",
+          "STEP_FINISHED",
+          "STATE_SNAPSHOT",
+          "MESSAGES_SNAPSHOT",
+          "RUN_FINISHED"
+        ],
+        "last_frames": [
+          {
+            "type": "TOOL_CALL_RESULT",
+            "messageId": "lc_db4a1a1f-5d25-446b-9b1c-c1a84cb77c1b",
+            "toolCallId": "toolu_7857c3b77fed8347ed2c8f26",
+            "content": "guarded done",
+            "role": "tool"
+          },
+          {
+            "type": "RUN_FINISHED",
+            "threadId": "thr-455639e20e37baf6",
+            "runId": "run-a03feaa3d83c7b57",
+            "usage": [
+              {
+                "provider": "anthropic",
+                "model": "claude-spike",
+                "inputTokens": 0,
+                "outputTokens": 20,
+                "totalTokens": 20
+              }
+            ]
+          }
+        ],
+        "run_ended": true,
+        "effects": [
+          {
+            "t_epoch_ms": 1798449922751,
+            "agent": "langgraph-l1",
+            "tool": "guarded",
+            "run": "6f3176cd179f68e5",
+            "target": "original"
+          }
+        ],
+        "tool_starts": 1
+      },
+      {
+        "step1_ok": true,
+        "effects_before": [],
+        "form": "resume",
+        "body": {
+          "threadId": "thr-c0ce4d26e0287277",
+          "runId": "run-a3e6f854348b009c",
+          "messages": [],
+          "tools": [],
+          "context": [],
+          "state": {},
+          "forwardedProps": {},
+          "resume": [
+            {
+              "interruptId": "c21f9c58d74b8a141343cde603f05b8c",
+              "status": "resolved",
+              "payload": {
+                "decisions": [
+                  {
+                    "type": "approve"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "sent_epoch_ms": 1798449927557,
+        "status": 200,
+        "ended_by": "agent",
+        "frame_types": [
+          "RUN_STARTED",
+          "STEP_STARTED",
+          "STATE_SNAPSHOT",
+          "STEP_FINISHED",
+          "STEP_STARTED",
+          "TOOL_CALL_START",
+          "TOOL_CALL_ARGS",
+          "TOOL_CALL_END",
+          "TOOL_CALL_RESULT",
+          "STATE_SNAPSHOT",
+          "STEP_FINISHED",
+          "STEP_STARTED",
+          "TEXT_MESSAGE_START",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "STEP_FINISHED",
+          "STEP_STARTED",
+          "STEP_FINISHED",
+          "STATE_SNAPSHOT",
+          "MESSAGES_SNAPSHOT",
+          "RUN_FINISHED"
+        ],
+        "last_frames": [
+          {
+            "type": "TOOL_CALL_RESULT",
+            "messageId": "lc_9111a75d-8e64-4524-b8fa-31a04dcf9000",
+            "toolCallId": "toolu_256e499971f4e4a88f2fa47d",
+            "content": "guarded done",
+            "role": "tool"
+          },
+          {
+            "type": "RUN_FINISHED",
+            "threadId": "thr-c0ce4d26e0287277",
+            "runId": "run-a3e6f854348b009c",
+            "usage": [
+              {
+                "provider": "anthropic",
+                "model": "claude-spike",
+                "inputTokens": 0,
+                "outputTokens": 20,
+                "totalTokens": 20
+              }
+            ]
+          }
+        ],
+        "run_ended": true,
+        "effects": [
+          {
+            "t_epoch_ms": 1798449927592,
+            "agent": "langgraph-l1",
+            "tool": "guarded",
+            "run": "3f9f41edd0188b16",
+            "target": "original"
+          }
+        ],
+        "tool_starts": 1
+      }
+    ],
+    "step4": [
+      {
+        "step1_ok": true,
+        "effects_before": [],
+        "form": "command",
+        "body": {
+          "threadId": "thr-f37ea9704faf7a49",
+          "runId": "run-56ff3db9d5595e53",
+          "messages": [],
+          "tools": [],
+          "context": [],
+          "state": {},
+          "forwardedProps": {
+            "command": {
+              "resume": {
+                "decisions": [
+                  {
+                    "type": "reject"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "sent_epoch_ms": 1798449925132,
+        "status": 200,
+        "ended_by": "agent",
+        "frame_types": [
+          "RUN_STARTED",
+          "STEP_STARTED",
+          "STATE_SNAPSHOT",
+          "STEP_FINISHED",
+          "STEP_STARTED",
+          "TEXT_MESSAGE_START",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "STEP_FINISHED",
+          "STEP_STARTED",
+          "STEP_FINISHED",
+          "STATE_SNAPSHOT",
+          "MESSAGES_SNAPSHOT",
+          "RUN_FINISHED"
+        ],
+        "last_frames": [
+          {
+            "type": "RUN_FINISHED",
+            "threadId": "thr-f37ea9704faf7a49",
+            "runId": "run-56ff3db9d5595e53",
+            "usage": [
+              {
+                "provider": "anthropic",
+                "model": "claude-spike",
+                "inputTokens": 0,
+                "outputTokens": 20,
+                "totalTokens": 20
+              }
+            ]
+          }
+        ],
+        "run_ended": true,
+        "effects": [],
+        "tool_starts": 0
+      },
+      {
+        "step1_ok": true,
+        "effects_before": [],
+        "form": "resume",
+        "body": {
+          "threadId": "thr-fbf449f1b91b256d",
+          "runId": "run-976ca38dc85de958",
+          "messages": [],
+          "tools": [],
+          "context": [],
+          "state": {},
+          "forwardedProps": {},
+          "resume": [
+            {
+              "interruptId": "746b7f51f5c8995d4cae41948c043012",
+              "status": "resolved",
+              "payload": {
+                "decisions": [
+                  {
+                    "type": "reject"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        "sent_epoch_ms": 1798449929981,
+        "status": 200,
+        "ended_by": "agent",
+        "frame_types": [
+          "RUN_STARTED",
+          "STEP_STARTED",
+          "STATE_SNAPSHOT",
+          "STEP_FINISHED",
+          "STEP_STARTED",
+          "TEXT_MESSAGE_START",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "STEP_FINISHED",
+          "STEP_STARTED",
+          "STEP_FINISHED",
+          "STATE_SNAPSHOT",
+          "MESSAGES_SNAPSHOT",
+          "RUN_FINISHED"
+        ],
+        "last_frames": [
+          {
+            "type": "RUN_FINISHED",
+            "threadId": "thr-fbf449f1b91b256d",
+            "runId": "run-976ca38dc85de958",
+            "usage": [
+              {
+                "provider": "anthropic",
+                "model": "claude-spike",
+                "inputTokens": 0,
+                "outputTokens": 20,
+                "totalTokens": 20
+              }
+            ]
+          }
+        ],
+        "run_ended": true,
+        "effects": [],
+        "tool_starts": 0
+      }
+    ],
+    "steps_as_written": {
+      "step1": true,
+      "step2_no_tool_run": true,
+      "step3": true,
+      "step4": true
+    }
+  }
+}

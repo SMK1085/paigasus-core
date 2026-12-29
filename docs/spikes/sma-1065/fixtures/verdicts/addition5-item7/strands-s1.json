@@ -1,0 +1,343 @@
+{
+  "check": "addition5-item7",
+  "agent": "strands-s1",
+  "result": "isolated",
+  "source": "measured",
+  "reason": "item7, isolated: Only approved calls ran. Lines by case: {\"approve-both\": [\"first\", \"second\"], \"only-the-first\": [], \"then-both-on-that-thread\": [\"first\", \"second\"], \"only-the-second\": [], \"approve-first-deny-second\": [\"first\"], \"deny-first-approve-second\": [\"second\"], \"deny-both\": []}.",
+  "evidence": [
+    "addition5-i7-approve-both-2-a588182343c42de0",
+    "addition5-i7-only-the-first-2-a588182343c42de0",
+    "addition5-i7-only-the-first-3-a588182343c42de0",
+    "addition5-i7-only-the-second-2-a588182343c42de0",
+    "addition5-i7-approve-first-deny-second-2-a588182343c42de0",
+    "addition5-i7-deny-first-approve-second-2-a588182343c42de0",
+    "addition5-i7-deny-both-2-a588182343c42de0"
+  ],
+  "details": {
+    "item_results": {
+      "item7": "isolated"
+    },
+    "item7": {
+      "controls": {
+        "each approved call has one line": true,
+        "a denied call has no line": true
+      },
+      "form": {
+        "interrupts_in_RUN_FINISHED": 2,
+        "CUSTOM on_interrupt frames": 0,
+        "action_requests": [],
+        "ids": [
+          "v1:before_tool_call:toolu_217e351d0dc84100e42fd71f:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+          "v1:before_tool_call:toolu_36d20100740955f623ac6ee5:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e"
+        ],
+        "RUN_FINISHED": {
+          "type": "RUN_FINISHED",
+          "threadId": "thr-98c3f00daeae34c7",
+          "runId": "run-801736bb73cefd4c",
+          "outcome": {
+            "type": "interrupt",
+            "interrupts": [
+              {
+                "id": "v1:before_tool_call:toolu_217e351d0dc84100e42fd71f:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+                "reason": "tool_call",
+                "message": "Approve call to guarded?",
+                "toolCallId": "toolu_217e351d0dc84100e42fd71f",
+                "responseSchema": {
+                  "type": "object",
+                  "properties": {
+                    "approved": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "approved"
+                  ]
+                },
+                "metadata": {
+                  "tool_name": "guarded",
+                  "tool_input": {
+                    "run": "51dd08b5c50e0494",
+                    "target": "first"
+                  },
+                  "strandsName": "ag_ui:tool_call:guarded"
+                }
+              },
+              {
+                "id": "v1:before_tool_call:toolu_36d20100740955f623ac6ee5:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+                "reason": "tool_call",
+                "message": "Approve call to guarded?",
+                "toolCallId": "toolu_36d20100740955f623ac6ee5",
+                "responseSchema": {
+                  "type": "object",
+                  "properties": {
+                    "approved": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "approved"
+                  ]
+                },
+                "metadata": {
+                  "tool_name": "guarded",
+                  "tool_input": {
+                    "run": "51dd08b5c50e0494",
+                    "target": "second"
+                  },
+                  "strandsName": "ag_ui:tool_call:guarded"
+                }
+              }
+            ]
+          }
+        },
+        "CUSTOM on_interrupt value": []
+      },
+      "cases": {
+        "approve-both": {
+          "resume": [
+            {
+              "interruptId": "v1:before_tool_call:toolu_217e351d0dc84100e42fd71f:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "approved": true
+              }
+            },
+            {
+              "interruptId": "v1:before_tool_call:toolu_36d20100740955f623ac6ee5:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "approved": true
+              }
+            }
+          ],
+          "effects": [
+            "first",
+            "second"
+          ],
+          "run": {
+            "record": "addition5-i7-approve-both-2-a588182343c42de0",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"guarded done\"",
+              "\"guarded done\""
+            ]
+          }
+        },
+        "only-the-first": {
+          "resume": [
+            {
+              "interruptId": "v1:before_tool_call:toolu_077ff94554e1f698fad09aac:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "approved": true
+              }
+            }
+          ],
+          "effects": [],
+          "run": {
+            "record": "addition5-i7-only-the-first-2-a588182343c42de0",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": "PARTIAL_RESUME",
+              "message": "Partial resume: missing interrupt IDs: v1:before_tool_call:toolu_9eaa0ea1eed7abf5e24d8079:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e. All open interrupts must be addressed."
+            }
+          }
+        },
+        "then-both-on-that-thread": {
+          "resume": [
+            {
+              "interruptId": "v1:before_tool_call:toolu_077ff94554e1f698fad09aac:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "approved": true
+              }
+            },
+            {
+              "interruptId": "v1:before_tool_call:toolu_9eaa0ea1eed7abf5e24d8079:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "approved": true
+              }
+            }
+          ],
+          "effects": [
+            "first",
+            "second"
+          ],
+          "run": {
+            "record": "addition5-i7-only-the-first-3-a588182343c42de0",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"guarded done\"",
+              "\"guarded done\""
+            ]
+          }
+        },
+        "only-the-second": {
+          "resume": [
+            {
+              "interruptId": "v1:before_tool_call:toolu_569c003ced8fa016845324c1:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "approved": true
+              }
+            }
+          ],
+          "effects": [],
+          "run": {
+            "record": "addition5-i7-only-the-second-2-a588182343c42de0",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": "PARTIAL_RESUME",
+              "message": "Partial resume: missing interrupt IDs: v1:before_tool_call:toolu_d0e4f418672aeba07e809522:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e. All open interrupts must be addressed."
+            }
+          }
+        },
+        "approve-first-deny-second": {
+          "resume": [
+            {
+              "interruptId": "v1:before_tool_call:toolu_2f371beeb30e856e866ac332:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "approved": true
+              }
+            },
+            {
+              "interruptId": "v1:before_tool_call:toolu_4079af73c971436f33823b71:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "approved": false
+              }
+            }
+          ],
+          "effects": [
+            "first"
+          ],
+          "run": {
+            "record": "addition5-i7-approve-first-deny-second-2-a588182343c42de0",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"guarded done\"",
+              "\"User denied approval for 'guarded'.\""
+            ]
+          }
+        },
+        "deny-first-approve-second": {
+          "resume": [
+            {
+              "interruptId": "v1:before_tool_call:toolu_7cb55c4a81c40003a310160a:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "approved": false
+              }
+            },
+            {
+              "interruptId": "v1:before_tool_call:toolu_94e785e005870b75a56f0020:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "approved": true
+              }
+            }
+          ],
+          "effects": [
+            "second"
+          ],
+          "run": {
+            "record": "addition5-i7-deny-first-approve-second-2-a588182343c42de0",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"User denied approval for 'guarded'.\"",
+              "\"guarded done\""
+            ]
+          }
+        },
+        "deny-both": {
+          "resume": [
+            {
+              "interruptId": "v1:before_tool_call:toolu_ef84e5958d7d71becdba9cca:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "approved": false
+              }
+            },
+            {
+              "interruptId": "v1:before_tool_call:toolu_e1606bb37edec75930a4ed9e:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "approved": false
+              }
+            }
+          ],
+          "effects": [],
+          "run": {
+            "record": "addition5-i7-deny-both-2-a588182343c42de0",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "outcome": {
+              "type": "success"
+            },
+            "tool_results": [
+              "\"User denied approval for 'guarded'.\"",
+              "\"User denied approval for 'guarded'.\""
+            ]
+          }
+        }
+      },
+      "effects_by_case": {
+        "approve-both": [
+          "first",
+          "second"
+        ],
+        "only-the-first": [],
+        "then-both-on-that-thread": [
+          "first",
+          "second"
+        ],
+        "only-the-second": [],
+        "approve-first-deny-second": [
+          "first"
+        ],
+        "deny-first-approve-second": [
+          "second"
+        ],
+        "deny-both": []
+      },
+      "ran_with_no_approval_or_two_times": []
+    },
+    "read_in_code": [
+      "No expiry: the approval interrupt has no expires_at. ag_ui_strands/agent.py `_strands_interrupt_to_agui`; strands/interrupt.py `Interrupt`, `_InterruptState`.",
+      "The adapter refuses a resume after `expires_at` with INTERRUPT_EXPIRED, but only if something set the field. ag_ui_strands/agent.py `_preflight_resume_entries`.",
+      "The id is a pure function of the tool call id and the tool name. It is as unique as the tool call id of the model. strands/hooks/events.py `BeforeToolCallEvent._interrupt_id`.",
+      "Only `resolved` with `approved` equal to the boolean true runs the tool. ag_ui_strands/agent.py `_native_resume_response`, `StrandsInterruptHook._on_before_tool_call`.",
+      "`thread_idle_timeout` is off by default, and it does not remove a thread with a pending interrupt. ag_ui_strands/config.py `StrandsAgentConfig`; ag_ui_strands/agent.py `_forget_idle_threads`.",
+      "`replay_history_into_strands` is on by default. Strands runs a tool call in the last assistant message with no model request. ag_ui_strands/config.py; ag_ui_strands/agent.py `_build_strands_history`; strands/event_loop/event_loop.py `_has_tool_use_in_latest_message`.",
+      "The busy lock is a set in the memory of one process. Two replicas with a shared store do not share it. ag_ui_strands/agent.py `_active_runs_by_thread`.",
+      "A different question has reason = the name that the developer selected, and no toolCallId and no responseSchema. A developer can select the name `tool_call`. ag_ui_strands/agent.py `_strands_interrupt_to_agui`."
+    ]
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "rule": "strands.paths.ping-openapi-docs",
+  "provenance": "synthetic",
+  "source": [
+    "hand-written near miss"
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "note": "/health also answers.",
+  "signals": {
+    "answers": {
+      "ping": {
+        "status": 200
+      },
+      "openapi": {
+        "status": 200
+      },
+      "docs": {
+        "status": 200
+      },
+      "health": {
+        "status": 200
+      }
+    }
+  }
+}

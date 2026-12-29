@@ -1,0 +1,528 @@
+{
+  "check": "addition4_late_resume",
+  "agent": "strands-s2",
+  "result": "pass",
+  "source": "measured",
+  "reason": "The tool ran one time, after the restart. Smallest body that worked: messages, resume, runId, threadId (messages is an empty list). The client must keep: threadId, interruptId.",
+  "evidence": [
+    "addition4-main-start-66efec29b79a53c7",
+    "addition4-no-run-id-start-93de6603e4665dc3",
+    "addition4-wrong-id-start-632bcab2562b1b36",
+    "addition4-hash-start-b7f38766c0e5ec74",
+    "addition4-main-without-messages-66efec29b79a53c7",
+    "addition4-main-messages-is-an-empty-list-66efec29b79a53c7",
+    "addition4-no-run-id-resume-93de6603e4665dc3",
+    "addition4-wrong-id-resume-632bcab2562b1b36",
+    "addition4-hash-resume-b7f38766c0e5ec74",
+    "addition4-after-kill-start-5b52190bd30be854",
+    "addition4-after-kill-resume-5b52190bd30be854"
+  ],
+  "details": {
+    "all_threads_stopped": true,
+    "ticket": {
+      "threadId": "thr-35c303081fc9b261",
+      "interruptId": "v1:before_tool_call:toolu_95b0f74cd3f079384767c066:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e"
+    },
+    "interrupt_data": {
+      "RUN_FINISHED: outcome.interrupts[0]": {
+        "id": "v1:before_tool_call:toolu_95b0f74cd3f079384767c066:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+        "reason": "tool_call",
+        "message": "Approve call to guarded?",
+        "toolCallId": "toolu_95b0f74cd3f079384767c066",
+        "responseSchema": {
+          "type": "object",
+          "properties": {
+            "approved": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "approved"
+          ]
+        },
+        "metadata": {
+          "tool_name": "guarded",
+          "tool_input": {
+            "run": "66efec29b79a53c7",
+            "target": "original"
+          },
+          "strandsName": "ag_ui:tool_call:guarded"
+        }
+      }
+    },
+    "interrupt_fields": {
+      "tool_name": {
+        "standard AG-UI field": [
+          "TOOL_CALL_START.toolCallName",
+          "MESSAGES_SNAPSHOT.messages[1].toolCalls[0].function.name"
+        ],
+        "adapter data in an AG-UI container (CUSTOM.value, metadata, snapshot)": [
+          "RUN_FINISHED.outcome.interrupts[0].metadata.tool_name"
+        ]
+      },
+      "arguments": {
+        "standard AG-UI field": [
+          "MESSAGES_SNAPSHOT.messages[1].toolCalls[0].function.arguments(JSON text)",
+          "TOOL_CALL_ARGS.delta (all pieces together)"
+        ],
+        "adapter data in an AG-UI container (CUSTOM.value, metadata, snapshot)": [
+          "RUN_FINISHED.outcome.interrupts[0].metadata.tool_input"
+        ]
+      },
+      "tool_call_id": {
+        "standard AG-UI field": [
+          "TOOL_CALL_START.toolCallId",
+          "TOOL_CALL_ARGS.toolCallId",
+          "TOOL_CALL_END.toolCallId",
+          "MESSAGES_SNAPSHOT.messages[1].toolCalls[0].id",
+          "RUN_FINISHED.outcome.interrupts[0].toolCallId"
+        ]
+      },
+      "interrupt_id": {
+        "standard AG-UI field": [
+          "RUN_FINISHED.outcome.interrupts[0].id"
+        ]
+      },
+      "expiry_time": "not present"
+    },
+    "restart": {
+      "stopped_with": "SIGTERM",
+      "old_pid": 28705,
+      "new_pid": 32317,
+      "began_epoch_ms": 1798449711000,
+      "port_seen_closed_epoch_ms": 1798449711117,
+      "ended_epoch_ms": 1798449712950,
+      "old_process_is_gone": true,
+      "port_is_open_again": true,
+      "proved": true
+    },
+    "effects_before_the_attempts": [],
+    "attempts": [
+      {
+        "step": "without messages",
+        "pid": 32335,
+        "sent_epoch_ms": 1798449713036,
+        "body": {
+          "threadId": "thr-35c303081fc9b261",
+          "runId": "run-dbbaa1260e10404d",
+          "resume": [
+            {
+              "interruptId": "v1:before_tool_call:toolu_95b0f74cd3f079384767c066:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "approved": true
+              }
+            }
+          ]
+        },
+        "status": 422,
+        "ended_by": "agent",
+        "error": null,
+        "answer_text": "{\"detail\":[{\"type\":\"missing\",\"loc\":[\"body\",\"messages\"],\"msg\":\"Field required\",\"input\":{\"threadId\":\"thr-35c303081fc9b261\",\"runId\":\"run-dbbaa1260e10404d\",\"resume\":[{\"interruptId\":\"v1:before_tool_call:toolu_95b0f74cd3f079384767c066:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e\",\"status\":\"resolved\",\"payload\":{\"approved\":true}}]},\"url\":\"https://errors.pydantic.dev/2.14/v/missing\"}]}",
+        "thread_id_at_the_agent": "thr-35c303081fc9b261",
+        "frame_types": [],
+        "last_frames": [],
+        "effects": [],
+        "tool_starts": 0,
+        "worked": false
+      },
+      {
+        "step": "messages is an empty list",
+        "pid": 32343,
+        "sent_epoch_ms": 1798449714240,
+        "body": {
+          "threadId": "thr-35c303081fc9b261",
+          "runId": "run-3b0ae464b3e530f8",
+          "messages": [],
+          "resume": [
+            {
+              "interruptId": "v1:before_tool_call:toolu_95b0f74cd3f079384767c066:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "approved": true
+              }
+            }
+          ]
+        },
+        "status": 200,
+        "ended_by": "agent",
+        "error": null,
+        "thread_id_at_the_agent": "thr-35c303081fc9b261",
+        "frame_types": [
+          "RUN_STARTED",
+          "TOOL_CALL_RESULT",
+          "TEXT_MESSAGE_START",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "STATE_SNAPSHOT",
+          "RUN_FINISHED"
+        ],
+        "last_frames": [
+          {
+            "type": "TOOL_CALL_RESULT",
+            "messageId": "0e818bc7-4eee-4e43-a876-2cbbbe59d488",
+            "toolCallId": "toolu_95b0f74cd3f079384767c066",
+            "content": "\"guarded done\""
+          },
+          {
+            "type": "RUN_FINISHED",
+            "threadId": "thr-35c303081fc9b261",
+            "runId": "run-3b0ae464b3e530f8",
+            "outcome": {
+              "type": "success"
+            },
+            "usage": [
+              {
+                "provider": "anthropic",
+                "model": "claude-spike",
+                "inputTokens": 10,
+                "outputTokens": 20,
+                "totalTokens": 30
+              }
+            ]
+          }
+        ],
+        "effects": [
+          {
+            "t_epoch_ms": 1798449714328,
+            "agent": "strands-s2",
+            "tool": "guarded",
+            "run": "66efec29b79a53c7",
+            "target": "original"
+          }
+        ],
+        "tool_starts": 1,
+        "worked": true
+      }
+    ],
+    "smallest_body": {
+      "threadId": "thr-35c303081fc9b261",
+      "runId": "run-3b0ae464b3e530f8",
+      "messages": [],
+      "resume": [
+        {
+          "interruptId": "v1:before_tool_call:toolu_95b0f74cd3f079384767c066:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+          "status": "resolved",
+          "payload": {
+            "approved": true
+          }
+        }
+      ]
+    },
+    "model_after_restart": {
+      "requests": 1,
+      "tool_results": [
+        1
+      ],
+      "messages_of_last_request": [
+        {
+          "content": [
+            {
+              "text": "[run:66efec29b79a53c7][scenario:approval] Do it.",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        },
+        {
+          "content": [
+            {
+              "id": "toolu_95b0f74cd3f079384767c066",
+              "input": {
+                "run": "66efec29b79a53c7",
+                "target": "original"
+              },
+              "name": "guarded",
+              "type": "tool_use"
+            }
+          ],
+          "role": "assistant"
+        },
+        {
+          "content": [
+            {
+              "content": [
+                {
+                  "text": "guarded done",
+                  "type": "text"
+                }
+              ],
+              "is_error": false,
+              "tool_use_id": "toolu_95b0f74cd3f079384767c066",
+              "type": "tool_result"
+            }
+          ],
+          "role": "user"
+        }
+      ]
+    },
+    "probes": {
+      "no-run-id": {
+        "step": "resume",
+        "pid": 32365,
+        "sent_epoch_ms": 1798449715637,
+        "body": {
+          "threadId": "thr-b911194f22b98bf1",
+          "messages": [],
+          "resume": [
+            {
+              "interruptId": "v1:before_tool_call:toolu_ea1eedf4791409a794216526:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "approved": true
+              }
+            }
+          ]
+        },
+        "status": 422,
+        "ended_by": "agent",
+        "error": null,
+        "answer_text": "{\"detail\":[{\"type\":\"missing\",\"loc\":[\"body\",\"runId\"],\"msg\":\"Field required\",\"input\":{\"threadId\":\"thr-b911194f22b98bf1\",\"messages\":[],\"resume\":[{\"interruptId\":\"v1:before_tool_call:toolu_ea1eedf4791409a794216526:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e\",\"status\":\"resolved\",\"payload\":{\"approved\":true}}]},\"url\":\"https://errors.pydantic.dev/2.14/v/missing\"}]}",
+        "thread_id_at_the_agent": "thr-b911194f22b98bf1",
+        "frame_types": [],
+        "last_frames": [],
+        "effects": [],
+        "tool_starts": 0,
+        "worked": false
+      },
+      "wrong-id": {
+        "step": "resume",
+        "pid": 32366,
+        "sent_epoch_ms": 1798449716849,
+        "body": {
+          "threadId": "thr-93c6ca5d0fac2df6",
+          "runId": "run-d2f786b5f292914c",
+          "messages": [],
+          "resume": [
+            {
+              "interruptId": "does-not-exist",
+              "status": "resolved",
+              "payload": {
+                "approved": true
+              }
+            }
+          ]
+        },
+        "status": 200,
+        "ended_by": "agent",
+        "error": null,
+        "thread_id_at_the_agent": "thr-93c6ca5d0fac2df6",
+        "frame_types": [
+          "RUN_STARTED",
+          "RUN_ERROR"
+        ],
+        "last_frames": [
+          {
+            "type": "RUN_ERROR",
+            "message": "Resume references an interrupt that is not open: does-not-exist",
+            "code": "INTERRUPT_RESUME_ERROR"
+          }
+        ],
+        "effects": [],
+        "tool_starts": 0,
+        "worked": false
+      }
+    },
+    "checks_interrupt_id": {
+      "result": true,
+      "limit_of_the_test": "One unknown value (does-not-exist), in a resume with one entry."
+    },
+    "hash_mode": {
+      "result": "pass",
+      "agent_got_the_same_hash_two_times": true,
+      "attempt": {
+        "step": "resume",
+        "pid": 32388,
+        "sent_epoch_ms": 1798449718045,
+        "body": {
+          "threadId": "thr-febdff31dfb87cb0",
+          "runId": "run-26770a98a607268a",
+          "messages": [],
+          "resume": [
+            {
+              "interruptId": "v1:before_tool_call:toolu_e578beef2713170ef1378f08:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "approved": true
+              }
+            }
+          ]
+        },
+        "status": 200,
+        "ended_by": "agent",
+        "error": null,
+        "thread_id_at_the_agent": "92379d00-5f87-8a76-8750-bb43e3c42191",
+        "frame_types": [
+          "RUN_STARTED",
+          "TOOL_CALL_RESULT",
+          "TEXT_MESSAGE_START",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "STATE_SNAPSHOT",
+          "RUN_FINISHED"
+        ],
+        "last_frames": [
+          {
+            "type": "TOOL_CALL_RESULT",
+            "messageId": "bce0954a-8e58-457a-a890-2baa9bf447a8",
+            "toolCallId": "toolu_e578beef2713170ef1378f08",
+            "content": "\"guarded done\""
+          },
+          {
+            "type": "RUN_FINISHED",
+            "threadId": "92379d00-5f87-8a76-8750-bb43e3c42191",
+            "runId": "run-26770a98a607268a",
+            "outcome": {
+              "type": "success"
+            },
+            "usage": [
+              {
+                "provider": "anthropic",
+                "model": "claude-spike",
+                "inputTokens": 10,
+                "outputTokens": 20,
+                "totalTokens": 30
+              }
+            ]
+          }
+        ],
+        "effects": [
+          {
+            "t_epoch_ms": 1798449718116,
+            "agent": "strands-s2",
+            "tool": "guarded",
+            "run": "b7f38766c0e5ec74",
+            "target": "original"
+          }
+        ],
+        "tool_starts": 1,
+        "worked": true
+      }
+    },
+    "after_sigkill": {
+      "result": "pass",
+      "restart": {
+        "stopped_with": "SIGKILL",
+        "old_pid": 32317,
+        "new_pid": 32415,
+        "began_epoch_ms": 1798449720512,
+        "port_seen_closed_epoch_ms": 1798449720574,
+        "ended_epoch_ms": 1798449722324,
+        "old_process_is_gone": true,
+        "port_is_open_again": true,
+        "proved": true
+      },
+      "attempt": {
+        "step": "resume",
+        "pid": 32439,
+        "sent_epoch_ms": 1798449722412,
+        "body": {
+          "threadId": "thr-6b5be9e61a6f620d",
+          "runId": "run-c1821380379032e8",
+          "messages": [],
+          "resume": [
+            {
+              "interruptId": "v1:before_tool_call:toolu_ce3b077ba7cfc1f873f950fd:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "approved": true
+              }
+            }
+          ]
+        },
+        "status": 200,
+        "ended_by": "agent",
+        "error": null,
+        "thread_id_at_the_agent": "thr-6b5be9e61a6f620d",
+        "frame_types": [
+          "RUN_STARTED",
+          "TOOL_CALL_RESULT",
+          "TEXT_MESSAGE_START",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_CONTENT",
+          "TEXT_MESSAGE_END",
+          "STATE_SNAPSHOT",
+          "RUN_FINISHED"
+        ],
+        "last_frames": [
+          {
+            "type": "TOOL_CALL_RESULT",
+            "messageId": "0dd2fda8-8306-44aa-926b-1a0c374e56f1",
+            "toolCallId": "toolu_ce3b077ba7cfc1f873f950fd",
+            "content": "\"guarded done\""
+          },
+          {
+            "type": "RUN_FINISHED",
+            "threadId": "thr-6b5be9e61a6f620d",
+            "runId": "run-c1821380379032e8",
+            "outcome": {
+              "type": "success"
+            },
+            "usage": [
+              {
+                "provider": "anthropic",
+                "model": "claude-spike",
+                "inputTokens": 10,
+                "outputTokens": 20,
+                "totalTokens": 30
+              }
+            ]
+          }
+        ],
+        "effects": [
+          {
+            "t_epoch_ms": 1798449722502,
+            "agent": "strands-s2",
+            "tool": "guarded",
+            "run": "5b52190bd30be854",
+            "target": "original"
+          }
+        ],
+        "tool_starts": 1,
+        "worked": true
+      }
+    },
+    "client_must_keep": [
+      "threadId",
+      "interruptId"
+    ],
+    "expiry": {
+      "source": "read in code",
+      "answer": "A pending approval has no expiry and no time limit.",
+      "facts": [
+        {
+          "file": "ag_ui_strands/agent.py",
+          "symbol": "_strands_interrupt_to_agui",
+          "fact": "Builds the AG-UI interrupt and sets no expires_at."
+        },
+        {
+          "file": "ag_ui_strands/agent.py",
+          "symbol": "_preflight_resume_entries",
+          "fact": "Refuses a resume with INTERRUPT_EXPIRED if expires_at is set and is in the past. No code of the adapter sets it, so this does not occur."
+        },
+        {
+          "file": "ag_ui_strands/agent.py",
+          "symbol": "_persist_interrupt_bookkeeping",
+          "fact": "Stores the AG-UI interrupt data, with expires_at, in the agent state. So a session manager keeps it after a restart. This is best effort: the function catches each exception and writes only a log warning."
+        },
+        {
+          "file": "ag_ui_strands/config.py",
+          "symbol": "StrandsAgentConfig.thread_idle_timeout",
+          "fact": "The default is None. If it is set, a thread that waits for an answer to an interrupt stays."
+        },
+        {
+          "file": "strands/interrupt.py",
+          "symbol": "Interrupt, _InterruptState",
+          "fact": "The fields are id, name, reason and response, and the pending tool execution. No time field."
+        },
+        {
+          "file": "strands/session/file_session_manager.py",
+          "symbol": "FileSessionManager",
+          "fact": "Writes files with created_at and updated_at. No code deletes a session because of its age."
+        }
+      ]
+    }
+  }
+}

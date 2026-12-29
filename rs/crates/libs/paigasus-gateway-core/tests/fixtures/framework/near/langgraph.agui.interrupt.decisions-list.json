@@ -1,0 +1,19 @@
+{
+  "rule": "langgraph.agui.interrupt.decisions-list",
+  "provenance": "synthetic",
+  "source": [
+    "hand-written near miss"
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "note": "`reject` is not an allowed decision.",
+  "signals": {
+    "events": [
+      {
+        "type": "CUSTOM",
+        "name": "on_interrupt",
+        "value": "{\"action_requests\": [{\"name\": \"guarded\"}], \"review_configs\": [{\"action_name\": \"guarded\", \"allowed_decisions\": [\"approve\", \"edit\"]}]}"
+      }
+    ]
+  }
+}

@@ -1,0 +1,10 @@
+{"t_ms": 35.796, "kind": "event", "text": "data: {\"type\":\"RUN_STARTED\",\"threadId\":\"thr-1d4340d8833f2603\",\"runId\":\"run-aabb920b38b11fa7\",\"protocolVersion\":\"1.0\"}"}
+{"t_ms": 44.357, "kind": "event", "text": "data: {\"type\":\"STEP_STARTED\",\"stepName\":\"model\"}"}
+{"t_ms": 88.264, "kind": "event", "text": "data: {\"type\":\"TOOL_CALL_START\",\"toolCallId\":\"toolu_abc762422d4dd1c1480f5b7d\",\"toolCallName\":\"long_step_async\",\"parentMessageId\":\"lc_run--01a2bbfa-f568-70a9-a85a-18af95e974e6\"}"}
+{"t_ms": 109.719, "kind": "event", "text": "data: {\"type\":\"TOOL_CALL_ARGS\",\"toolCallId\":\"toolu_abc762422d4dd1c1480f5b7d\",\"delta\":\"{\\\"run\\\": \\\"d899\"}"}
+{"t_ms": 132.045, "kind": "event", "text": "data: {\"type\":\"TOOL_CALL_ARGS\",\"toolCallId\":\"toolu_abc762422d4dd1c1480f5b7d\",\"delta\":\"792c5172e207\\\"}\"}"}
+{"t_ms": 197.711, "kind": "event", "text": "data: {\"type\":\"TOOL_CALL_END\",\"toolCallId\":\"toolu_abc762422d4dd1c1480f5b7d\"}"}
+{"t_ms": 200.264, "kind": "event", "text": "data: {\"type\":\"STEP_FINISHED\",\"stepName\":\"model\"}"}
+{"t_ms": 200.406, "kind": "event", "text": "data: {\"type\":\"STEP_STARTED\",\"stepName\":\"HumanInTheLoopMiddleware.after_model\"}"}
+{"t_ms": 202.342, "kind": "event", "text": "data: {\"type\":\"STEP_FINISHED\",\"stepName\":\"HumanInTheLoopMiddleware.after_model\"}"}
+{"t_ms": 202.57, "kind": "event", "text": "data: {\"type\":\"STEP_STARTED\",\"stepName\":\"tools\"}"}

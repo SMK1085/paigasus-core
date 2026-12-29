@@ -393,29 +393,653 @@ stopped.
 
 ## 5. Rotate the gateway key
 
-The steps of spec § 5.4:
+A rotation replaces the gateway key pair. The stored blobs are sealed to the old key. The command
+`model-credentials reseal` opens each blob and seals the same vendor key to the new key. The
+vendor keys do not change, and model calls continue to work during the run.
 
-1. Make a new key pair (section 2). Add the new private key to the list of every gateway. Keep the
-   old key in the list. Restart each gateway.
-2. Give IAM the new public key (section 3.1). New seals use the new key.
-3. Seal the old blobs again with the new key.
-4. Remove the old key from the gateways. Restart each gateway. A running gateway keeps the old
-   key in memory until it restarts, and it can open blobs sealed to that key until then.
+> **WARNING: a lost private key does not come back.** Each vendor key that is still sealed to it is
+> then lost. Do the 8 steps in their order. Do not skip a step. Never write over a key file, and
+> never use the name of an existing Secret entry again.
 
-The gateway opens a blob with the key whose id is in the blob. So during the rotation, a gateway
-with both keys opens old and new blobs.
+> **WARNING: a rotation is not a repair for a stolen private key.** A person with the old private
+> key and an old copy of the IAM database can still read the vendor keys. In that case, the
+> admins must also replace each vendor key at the vendor.
 
-> **Step 3 has no command yet.** The command `paigasus-gateway model-credentials reseal` and the
-> RPC `ResealModelCredential` are a follow-up (spec § 11). Until they exist, do one of these:
->
-> - Keep the old key in `private_key_files` for an unlimited time.
-> - Ask the organization admins to enter their vendor keys again
->   (`ReplaceModelCredentialSecret`, or "Replace key" in the gateway console). IAM then seals them
->   to the new key. The admins of each team and project must do the same for their keys.
->
-> Do not remove the old key while a blob still uses it. A blob with an unknown key id does not
-> open: the call fails with 503 `model-credential-unavailable`, and the counter
-> `gateway_model_credential_open_failures_total{reason="unknown_key_id"}` increases.
+**To stop.** You can stop before step 8 at any time. If you made the account of step 3, do
+step 7 before you stop. That account must not stay. Each gateway must keep all its private keys until
+step 8.
+
+**To continue later.** Keep the new key id of step 1, and continue with the same new key. Step 7
+deleted `admin-header`. So first go into the working directory and make that file again. Then start
+the port forward, and set the shell variables again.
+
+- If you did not complete step 2, continue at the first item that you did not complete.
+- If step 2 is complete, do the IAM key check of step 2 again. Then start at step 3 with a new
+  account.
+- If you lost `public-key` or the private key file before you used it, start again at step 1.
+
+You can also start again at step 1. That makes a different new key with a different name. Each
+earlier key is then an old key, also the new key of the first try. Keep all of them until step 8.
+
+**Backups.** A database backup from before the run needs the old private key. Step 8 makes a copy of
+that key. If you restore such a backup, add the old key again (see step 5). Then do steps 3 to 8
+again.
+
+Tell the admins this: a reseal increases the generation of a vendor key and changes its update
+time. The field `updated_by` then has the service account of step 3. The vendor key does not change.
+
+### Before you start
+
+- IAM and the gateways must have a release that has the command. Deploy IAM first.
+- You need a platform administrator sign-in, `kubectl`, `jq`, OpenSSL 3 or later (section 2), and
+  `curl` 7.76 or later.
+- Get the id of the **old** key from the boot log line `model credential keys loaded` of a gateway.
+  The id is the 16 hex characters in `KeyId(...)`. After an earlier rotation that did not end, there
+  can be more than one old key.
+- IAM must have the API key management (`api_keys.management_enabled`) and the role grant routes
+  (`authz.admin_enabled`). Both are on by default.
+
+The chart `charts/paigasus` does not deploy the gateway. In the commands of this section,
+`<gateway deployment>` is the Deployment that you made for the gateway. The examples also use the
+Secret names of section 3. Use your names. If a different tool manages a Secret, make the change in
+that tool. A tool can remove a change that you make with `kubectl`.
+
+**More than one gateway Deployment.** First make a list of all gateway Deployments and of the Secret
+that each one mounts. Two Deployments can use one Secret.
+
+- Make the key pair one time only (step 1, items 1 to 3). All gateways get the same new key.
+- Change each Secret one time (step 1, items 4 and 5).
+- Change, restart and check each Deployment (step 1, items 6 to 8).
+- Step 8 has its own order for this case.
+
+**The working directory.** Make an empty directory that only you can read, and go into it. Run all
+commands of this section there, in one terminal. In a new terminal, go into the same directory and
+set the variables again. The directory holds secrets during the rotation.
+
+```bash
+mkdir -m 700 reseal-work && cd reseal-work
+```
+
+**The administrator token.** The commands read the bearer token of a platform administrator from the
+file `admin-header`. Never type a token in a command. A command stays in the shell history, and other
+users of the machine can see its arguments. Paste the token at the prompt. The terminal does not
+show it. Without `stty -icanon`, a terminal on macOS does not accept more than 1024 characters.
+
+```bash
+stty -icanon && printf 'Token: ' && IFS= read -rs ADMIN_TOKEN && stty icanon && echo &&
+  [ -n "$ADMIN_TOKEN" ] && rm -f admin-header &&
+  (umask 077 && printf 'Authorization: Bearer %s\n' "$ADMIN_TOKEN" > admin-header) &&
+  unset ADMIN_TOKEN
+```
+
+A sign-in token expires. When a call answers 401, make the file again with these commands. If you
+stop the commands with Ctrl-C, run `stty sane`.
+
+### Step 1. Add the new private key to each gateway
+
+1. Make the new key pair. If a check fails, the commands after it do not run:
+
+   ```bash
+   umask 077 &&
+     openssl genpkey -algorithm X25519 -out k.pem &&
+     openssl pkey -in k.pem -outform DER | tail -c 32 > private-key.new &&
+     openssl pkey -in k.pem -pubout -outform DER | tail -c 32 > public-key &&
+     [ "$(wc -c < private-key.new)" -eq 32 ] &&
+     [ "$(wc -c < public-key)" -eq 32 ] &&
+     NEW_KEY_ID="$(openssl dgst -sha256 -r public-key | cut -c1-16)" &&
+     mv private-key.new "model-key-$NEW_KEY_ID" &&
+     rm k.pem &&
+     echo "new key id: $NEW_KEY_ID"
+   ```
+
+2. The last line must be `new key id:` and 16 hex characters. If it does not show, the key pair is
+   not complete. Correct the problem, and do item 1 again.
+3. Write down the **new key id**. This section calls it `<new key id>`. The private key is in the
+   file `model-key-<new key id>`. Its name contains the key id, so no two keys have the same name.
+4. Show the entries of the gateway Secret. The command shows names and sizes only:
+
+   ```bash
+   GATEWAY_SECRET="paigasus-gateway-model-key"
+   kubectl -n <namespace> describe secret "$GATEWAY_SECRET"
+   ```
+
+   **Stop if the list already has the name `model-key-<new key id>`.** This Secret already has the
+   key, for example because a different Deployment uses the same Secret. Do not do item 5. Go to
+   item 6.
+
+5. Add the new entry. Do not make the Secret again, because that removes the old key.
+
+   ```bash
+   KEY_ENTRY="model-key-<new key id>"
+   GATEWAY_SECRET="paigasus-gateway-model-key"
+   [ "$(wc -c < "$KEY_ENTRY")" -eq 32 ] &&
+     kubectl -n <namespace> get secret "$GATEWAY_SECRET" -o json |
+       jq -e --arg entry "$KEY_ENTRY" '.data | has($entry) | not' &&
+     (umask 077 && printf '{"data":{"%s":"%s"}}' \
+       "$KEY_ENTRY" "$(base64 < "$KEY_ENTRY" | tr -d '\n')" > patch.json) &&
+     kubectl -n <namespace> patch secret "$GATEWAY_SECRET" --type=merge --patch-file=patch.json &&
+     echo "the entry is in the Secret"
+   rm -f patch.json
+   ```
+
+   The last line must be `the entry is in the Secret`. If it does not show, do not continue. The
+   commands write nothing when the key file is missing or does not have 32 bytes. They also write
+   nothing when the name exists. In that case, they show `false`.
+
+   Do item 4 again. The list must show each entry from before and the new entry with `32 bytes`.
+
+6. Mount the new file in the gateway Deployment. Add its path to the list, and keep each old path:
+
+   ```toml
+   [model_credentials]
+   private_key_files = ["/run/secrets/model-key-1", "/run/secrets/model-key-<new key id>"]
+   ```
+
+7. Restart the gateway, and wait for the end of the rollout:
+
+   ```bash
+   kubectl -n <namespace> rollout restart deployment/<gateway deployment>
+   kubectl -n <namespace> rollout status deployment/<gateway deployment>
+   ```
+
+8. Read the boot log of **each** gateway pod. The line `model credential keys loaded` must show the
+   new key id and each old key id in the field `key_ids`:
+
+   ```bash
+   kubectl -n <namespace> get pods
+   kubectl -n <namespace> logs <gateway pod> | grep "model credential keys loaded"
+   ```
+
+9. Do this item only when **all** pods of **all** gateway Deployments show the ids. Delete the
+   local private key. Keep the file `public-key` for step 2.
+
+   ```bash
+   rm "model-key-<new key id>"
+   ```
+
+Do not go to step 2 while one gateway does not show all ids. IAM would then seal new vendor keys
+to a key that this gateway does not have.
+
+### Step 2. Give IAM the new public key
+
+1. Find the name of the Secret that IAM uses. The examples use `paigasus-model-recipient`:
+
+   ```bash
+   helm get values <release> -n <namespace> --all -o json |
+     jq -r .iam.modelCredentials.recipientPublicKeySecret
+   ```
+
+2. Replace the content of this Secret:
+
+   ```bash
+   [ "$(wc -c < public-key)" -eq 32 ] &&
+     kubectl -n <namespace> create secret generic paigasus-model-recipient \
+       --from-file=public-key=./public-key --dry-run=client -o yaml |
+     kubectl -n <namespace> apply -f -
+   ```
+
+3. After this change, write down the time: `date -u +%Y-%m-%dT%H:%M:%SZ`.
+4. Change `iam.modelCredentials.secretVersion` to a value that it did not have before. The IAM pod
+   then restarts. See "The Helm chart" in section 4.5 for `<chart>` and `--version`.
+
+   ```bash
+   helm upgrade <release> <chart> -n <namespace> --reuse-values \
+     --set-string iam.modelCredentials.secretVersion=<new value>
+   kubectl -n <namespace> rollout status deployment/<iam-deployment>
+   ```
+
+5. **Hard precondition: no IAM pod has the old key.** Look at all IAM pods:
+
+   ```bash
+   kubectl -n <namespace> get pods -o json \
+     -l app.kubernetes.io/name=iam-backend,app.kubernetes.io/instance=<release> |
+     jq -r '.items[].metadata
+       | [.name, .creationTimestamp, .deletionTimestamp // "<none>"]
+       | @tsv'
+   ```
+
+   Each line shows the name, the start time and the delete time of one pod. The list must have at
+   least one pod. Each start time must be later than the time of item 3. Each delete time must be
+   `<none>`. A pod with a delete time still stops. Wait, and look again.
+
+6. Set `IAM_URL` to the HTTP address of IAM. From your machine, you can use a port forward in a
+   second terminal. A port forward ends when its pod stops. Then start it again.
+
+   ```bash
+   kubectl -n <namespace> port-forward deployment/<iam-deployment> 8080:8080
+   ```
+
+   ```bash
+   IAM_URL=http://127.0.0.1:8080
+   ```
+
+7. **The IAM key check.** Prove that IAM uses the new public key:
+
+   ```bash
+   curl -sS "$IAM_URL/v1/model-credentials/reseal-candidates?limit=1" -H @admin-header |
+     jq -r .recipient_key_id
+   ```
+
+   **The output must be `<new key id>`.** Compare it with the id that you wrote down in step 1. The
+   answer of IAM also has sealed blobs. The `jq` filter keeps them off the terminal, so do not
+   remove it. The role `platform_admin` has the action for this call.
+
+   - `null`, or no output: the call failed. Check the token and `IAM_URL`, and do this item again.
+   - A different id: **stop**. IAM does not use the Secret that you changed. Compare the Secret name
+     of item 2 with the chart value of item 1. Correct the name, and do items 2 to 7 again. Then
+     look at the output of item 2 for the wrong name. If it was `created`, delete that Secret. It
+     holds a public key only. If it was `configured`, the Secret existed before. **Do not delete
+     it**, because it can hold private keys. Remove only its entry `public-key`, if item 2 added it.
+
+An IAM pod with the old key seals each new vendor key to the old key. The IAM key check and the
+command cannot find such a pod, because each asks one pod only. An exit code 0 is then true only for
+the moment of the run. You can lose a vendor key that the old pod sealed later.
+
+If you run IAM without the chart, use the setting `recipient_public_key_file` in place of the chart
+value. Make sure that each IAM process that uses this database reads the new public key file.
+
+### Step 3. Make a new service account for the run
+
+The command needs the action `ResealModelCredentials` at Root. A holder of this action can replace
+each vendor key with a different one. So give it to a new account, for one rotation only.
+
+> **Never give the role `model_credential_resealer` to the service account of a gateway.** A
+> person who steals the credential of a running gateway could then replace vendor keys.
+
+The credential of the command is **not** `iam.service_credential_file`. That file holds the
+credential of the gateway, and the command does not use it. The command uses only the token that
+you give to `--iam-credential-file`.
+
+These calls are the same as in
+[section 1 of the tool policies runbook](RUNBOOK-tool-policies.md#1-provision-the-gateway-identity).
+Only the account and the role are different. The commands use `IAM_URL` of step 2 and `admin-header`.
+
+1. Get the PRN of the operator-owned organization, for example `paigasus-platform`:
+
+   ```bash
+   curl -sS "$IAM_URL/v1/organizations" -H @admin-header
+   ORG_PRN="<the PRN of that organization>"
+   ```
+
+   If the organization does not exist, do step 1 of that section.
+
+2. Make a service account with a name that no account had before. Write down the `prn` of the
+   response. The last part of the PRN is the UUID of the account.
+
+   ```bash
+   curl -sS -X POST "$IAM_URL/v1/service-accounts" \
+     -H @admin-header -H "Content-Type: application/json" \
+     --data "{\"owner_prn\": \"$ORG_PRN\", \"name\": \"model-reseal-<date>\"}"
+   SA_PRN="<the prn of the response>"
+   SA_ID="<the UUID at the end of that prn>"
+   ```
+
+3. Issue one API key with a short expiry, for example one day. `<expiry time>` is a UTC time in the
+   form `YYYY-MM-DDThh:mm:ssZ`. The commands write the token to the file `reseal-token` with mode
+   0600. They print the key id only. Write down this key id for step 7.
+
+   ```bash
+   (umask 077 && rm -f issue.json reseal-token &&
+     curl -sS --fail-with-body -X POST "$IAM_URL/v1/service-accounts/$SA_ID/api-keys" \
+       -H @admin-header -H "Content-Type: application/json" \
+       --data "{\"scope_prn\": \"$ORG_PRN\", \"expires_at\": \"<expiry time>\"}" \
+       -o issue.json &&
+     jq -er .token issue.json > reseal-token &&
+     jq -er .api_key.id issue.json &&
+     rm issue.json)
+   ```
+
+   When a command fails, the file `issue.json` can stay. Read the problem before you delete the
+   file. This command does not show a token:
+
+   ```bash
+   jq 'del(.token)' issue.json
+   rm issue.json
+   ```
+
+   If the file has an `api_key`, IAM made the key. Revoke that key with the first call of step 7, and
+   then do this item again.
+
+4. Make sure that the account has no other key. The list must have exactly one entry with the
+   `status` `active`. Its `id` must be the key id of item 3:
+
+   ```bash
+   curl -sS "$IAM_URL/v1/service-accounts/$SA_ID/api-keys" -H @admin-header
+   ```
+
+5. Grant the role at Root. Write down the `id` of the response for step 7.
+
+   ```bash
+   ROOT_PRN="prn:pgs:iam:::root/00000000-0000-0000-0000-000000000000"
+   curl -sS -X POST "$IAM_URL/v1/authz/role-grants" \
+     -H @admin-header -H "Content-Type: application/json" \
+     --data "{\"principal_prn\": \"$SA_PRN\",
+              \"role_key\": \"model_credential_resealer\",
+              \"scope_prn\": \"$ROOT_PRN\"}"
+   ```
+
+### Step 4. Run the command
+
+The command runs in a gateway pod, because only the gateway has the private keys. It reads the
+configuration and the key files of that pod. It connects to IAM and opens no port.
+
+`kubectl exec` with `deployment/<name>` selects **one** pod of the Deployment. One pod is
+sufficient, because each gateway has the old key and the new key after step 1. With more than one
+gateway Deployment, one run in one of them is sufficient. If the gateways do not have the same old
+keys, the command can report `unknown_key_id` (step 5).
+
+```
+paigasus-gateway model-credentials reseal --to-key-id <16 hex> --iam-credential-file <path|-> [--dry-run]
+```
+
+| Argument | Meaning |
+|---|---|
+| `--to-key-id` | Required. The **new** key id that you wrote down in step 1. Do not copy an id from an error message. |
+| `--iam-credential-file` | Required. The file with the token of step 3. The value `-` reads the token from stdin. |
+| `--dry-run` | Open each blob and write nothing. |
+
+The image has no shell, and the binary is `/usr/local/bin/paigasus-service`. The token goes through
+stdin and is never an argument. First do a dry run:
+
+```sh
+kubectl -n <namespace> exec -i deployment/<gateway deployment> -- \
+  /usr/local/bin/paigasus-service model-credentials reseal \
+  --to-key-id <new key id> --iam-credential-file - --dry-run < ./reseal-token
+echo $?
+```
+
+A dry run that finds work looks like this, with exit code 3:
+
+```
+dry run: nothing was written
+target key: <new key id>
+resealed: 0
+changed: 0
+gone: 0
+failed: 0
+remaining: 12
+candidates for each old key id:
+  <old key id>: 12
+```
+
+**The stop rule.** Compare the line `target key:` with the `<new key id>` that you wrote down in
+step 1. **Stop if they are different.** With the old key id and an IAM that still has the old public
+key, the command also finds nothing and exits with 0.
+
+**If this first dry run shows `remaining: 0` and your organizations have vendor keys, do not continue
+at once.** This is not usual. Compare `target key:` with the id in your notes of step 1 again, and do
+the IAM key check of step 2 again:
+
+- Both show `<new key id>`: the result is correct. No stored blob names an old key. This occurs after
+  an earlier write run, or when the admins replaced or deleted all old credentials after step 2.
+  Continue with step 6.
+- One of them shows a different id: **stop**. The result is for the wrong key.
+
+Then run the same command without `--dry-run`:
+
+```sh
+kubectl -n <namespace> exec -i deployment/<gateway deployment> -- \
+  /usr/local/bin/paigasus-service model-credentials reseal \
+  --to-key-id <new key id> --iam-credential-file - < ./reseal-token
+echo $?
+```
+
+You can stop the command and run it again at any time. Ctrl-C can stop only the local `kubectl`. The
+command in the pod can then continue. This loses no data. Step 7 ends its access to IAM.
+
+The summary goes to stdout. The problems go to stderr.
+
+| Line | Meaning |
+|---|---|
+| `target key` | The value of `--to-key-id`. All other lines are about this key. |
+| `resealed` | The blobs that the command replaced. |
+| `changed` | The credential changed after the command read it, for example because an admin changed the secret. It can also mean that a write of the command succeeded and its answer was lost. |
+| `gone` | An admin deleted the credential during the run. |
+| `failed` | The credentials that the command could not reseal. Each one has a line on stderr. |
+| `remaining` | The credentials that are not sealed to the target key. In a dry run, this is each credential that needs a reseal. `unknown` means that the command stopped before it knew the number. |
+| `candidates for each old key id` | The credentials of the first list, by the key id of their blob. `unreadable` is a blob with a bad header. |
+
+| Exit code | Meaning | What you do |
+|---|---|---|
+| 0 | The last list was empty: no stored blob names a key other than the target key. With `--dry-run`: the same. **Exit 0 does not prove that each blob opens.** It reads the key id of each blob only. It proves the state of that moment. | Compare `target key:` with `<new key id>`. If they are different, the result is for the wrong key: stop. After the first dry run, see the stop rule. After a write run, do step 6. After step 6, continue with step 7. |
+| 1 | Bad arguments, a bad configuration, a bad token file, or the private keys of the pod do not include the target key. The command wrote nothing. | Correct the problem that stderr shows. |
+| 2 | The command stopped early because of an answer of IAM. It can have resealed some credentials. | See the table below. Then run the command again. |
+| 3 | The run ended and credentials remain. With `--dry-run`: credentials need a reseal. | After a dry run, do the write run. After a write run, do step 5. |
+
+A different exit code, or a lost connection, means that you do not know the result. `kubectl` can
+also exit 1 when it cannot start the command. Read stderr, and run the command again.
+
+After a write run, `failed: 0` with a `remaining` of more than 0 means that something sealed to an
+old key during the run. Do the hard precondition of step 2 again.
+
+**Exit 1.** The command prints `error:` and the cause, or
+`the key ring does not have the target key <id>`. With a configuration that does not load or is not
+valid, the command prints a fixed text with no reason. The boot log of the gateway has the reason.
+For the key ring message, check `<new key id>` and step 1.
+
+**Exit 2.** A message that names a call has the form
+`the IAM call <call> failed with <code> (<reason>)`.
+
+| Message contains | Cause | What you do |
+|---|---|---|
+| `Unauthenticated` | The token is wrong, expired or revoked. | Revoke the old API key: the first call of step 7. Then do only items 3 and 4 of step 3 again, for the **same** account. Do not make a second account. |
+| `PermissionDenied` | The account does not have the role at Root. | Check the grant of step 3. |
+| `Unavailable` or `DeadlineExceeded`, `after 3 tries` | IAM did not answer. | Check IAM and the `[iam]` settings of the gateway. Run again. |
+| `Unimplemented`, `the capability iam.models is off in IAM` | IAM has no public key setting. | See section 3.1. |
+| `Unimplemented`, `IAM is too old` | IAM does not have the two calls. | Deploy the new IAM. |
+| `IAM seals to the key <a>, not to the target key <b>` | IAM uses a different public key, or `--to-key-id` is wrong. | Compare `<b>` with the new key id of step 1. Then do the IAM key check of step 2. |
+| `InvalidArgument`, `model-field-invalid`, `IAM can have another recipient key` | The public key of IAM changed during the run. | Do the IAM key check of step 2. |
+| `Internal` | IAM failed. For example, it cannot read its public key file. | Read the IAM log (section 3.1). |
+| Any other text | An answer that the command cannot use. | Keep all private keys. Read the IAM log. |
+
+### Step 5. Handle each credential that failed
+
+If no credential failed, go to step 6. A line on stderr names each credential that failed:
+`cannot reseal the model credential <id> of <scope PRN>: <reason>`.
+
+| Reason | Meaning | What you do |
+|---|---|---|
+| `unknown_key_id` | The private key of this blob is not in this gateway. | **Do not replace the vendor key yet.** Find that private key, and add it again (see below). Replace the vendor key only when the private key is lost. |
+| `aad_mismatch` | The blob does not open for this credential. It was copied from a different row, or the key is wrong. A model call with it does not work either. | Replace the vendor key. |
+| `format` | The blob has a bad header, or its content is not text. The command cannot reseal it. | An admin must enter the vendor key again. |
+| `internal` | The cryptographic library failed. It says nothing about the blob. | Run the command again. |
+| `self_check` | The new blob did not pass the check of the command. The command wrote nothing. | Run the command again. If it occurs again, keep all private keys and report the problem. |
+| `generation` | The generation of the credential cannot increase. | Replace the vendor key. |
+
+A line `cannot read the model credential <id> of <scope PRN>` has no reason. The gateway does not
+understand the row, for example because it is older than IAM and does not know the provider. Deploy
+the gateway of the same release as IAM, and run again. Do not replace the vendor key for this.
+
+**To add an old private key again.** The summary shows the old key ids. `<old key id>` is the id of
+the key that is missing.
+
+1. Find the private key. Look in the Secrets of the other gateways and in the copies of step 8 of
+   earlier rotations. The commands of step 8, item 1 make a copy from a Secret.
+2. Put a copy into the working directory with the name `model-key-<old key id>`. Never use the name
+   of an existing Secret entry.
+3. Calculate the key id of the file. The 16 bytes of `printf` are the DER header of an X25519 key.
+
+   ```bash
+   KEY_ENTRY="model-key-<old key id>"
+   (printf '\060\056\002\001\000\060\005\006\003\053\145\156\004\042\004\040' &&
+     cat "$KEY_ENTRY") |
+     openssl pkey -inform DER -pubout -outform DER | tail -c 32 |
+     openssl dgst -sha256 -r | cut -c1-16
+   ```
+
+   The output must be `<old key id>`. If it is different, this is not the correct key. Find the
+   correct file.
+
+4. Do items 4 to 8 of step 1 for each Secret and each Deployment that does not have the key. In these
+   items, use `<old key id>` in place of `<new key id>`. Keep all other entries and paths. Do not do
+   items 1 to 3 of step 1, because they make a new key pair.
+5. Run the command of step 4 again. The `--to-key-id` stays the new key id.
+6. When each boot log shows `<old key id>`, delete the copy in the working directory. Keep the
+   original.
+
+**To replace a vendor key, or to delete it.** The last part of the scope PRN is
+`organization/<id>`, `team/<id>` or `project/<id>`. In the HTTP paths, `<level>` is
+`organizations`, `teams` or `projects`.
+
+1. Find the name of the credential. Look for its `id` in the answer of
+   `GET /v1/<level>/<id>/model-credentials` (`ListModelCredentials`).
+2. Do one of these:
+   - Replace the key. An admin of the scope uses "Replace key" in the gateway console. This is the
+     recommended way. IAM seals the vendor key to the new key. For the API, see below.
+   - Delete it. First delete each model of the scope that uses it
+     (`GET /v1/<level>/<id>/models`, then `DELETE /v1/<level>/<id>/models/<model name>`). Then
+     `DELETE /v1/<level>/<id>/model-credentials/<name>`.
+
+**Never type a vendor key in a command.** To replace a key with the API
+(`ReplaceModelCredentialSecret`), paste it at the prompt. The commands send it from a file with mode
+0600, and then delete the file:
+
+```bash
+(umask 077 && rm -f body.json &&
+  stty -icanon && printf 'Vendor key: ' && IFS= read -rs VENDOR_KEY && stty icanon && echo &&
+  [ -n "$VENDOR_KEY" ] &&
+  printf '%s' "$VENDOR_KEY" | jq -Rsc '{secret: .}' > body.json &&
+  curl -sS --fail-with-body -X PUT \
+    "$IAM_URL/v1/<level>/<id>/model-credentials/<name>/secret" \
+    -H @admin-header -H "Content-Type: application/json" --data @body.json
+  rm -f body.json)
+```
+
+IAM refuses both changes in an archived scope. So first restore that scope with
+`POST /v1/<level>/<id>/restore`. If a parent scope is also archived, restore the parent first.
+
+A restored scope is active again, and its API keys and models can work again. Keep this time short.
+After the change, archive each scope that you restored (`POST /v1/<level>/<id>/archive`). Start with
+the lowest scope.
+
+### Step 6. Do a dry run again
+
+Do the hard precondition of step 2 again. Then run the `--dry-run` command of step 4.
+
+**Continue only when all of these are true:**
+
+- The exit code is 0.
+- The line `target key:` shows the `<new key id>` that you wrote down in step 1.
+- The summary shows `remaining: 0`.
+
+The check reads key ids only. It does not prove that each blob opens. To test a key, see
+section 11.
+
+### Step 7. Remove the account of the run
+
+1. Remove the access. `<key id>` and `<grant id>` are the two ids of step 3. If you issued more than
+   one API key, do the first call for each of them.
+
+   ```bash
+   curl -sS --fail-with-body -X DELETE \
+     "$IAM_URL/v1/service-accounts/$SA_ID/api-keys/<key id>" -H @admin-header
+   curl -sS --fail-with-body -X DELETE \
+     "$IAM_URL/v1/authz/role-grants/<grant id>" -H @admin-header
+   curl -sS --fail-with-body -X DELETE \
+     "$IAM_URL/v1/service-accounts/$SA_ID" -H @admin-header
+   ```
+
+   The three calls revoke the API key, revoke the role grant and archive the service account. A
+   call that succeeds prints nothing. Do not archive the operator-owned organization.
+
+2. Make sure that no account has the role. The output must be `[]`:
+
+   ```bash
+   curl -sS -G "$IAM_URL/v1/authz/role-grants" -H @admin-header \
+     --data-urlencode "scope_prn=prn:pgs:iam:::root/00000000-0000-0000-0000-000000000000" \
+     --data-urlencode "role_key=model_credential_resealer"
+   ```
+
+   If the list has a grant, it is from this run or from an earlier rotation. Revoke it with the
+   second call of item 1, and look again.
+
+3. If you continue with step 8 now, do the IAM key check of step 2 again. **The output must be
+   `<new key id>`.** If it is not, stop. Do not do step 8.
+4. Delete the files with the tokens:
+
+   ```bash
+   rm -f reseal-token admin-header issue.json patch.json body.json
+   ```
+
+### Step 8. Remove the old private key from the gateways
+
+Do this step only when all of these are true:
+
+- Step 6 gave exit code 0 for `<new key id>`.
+- No IAM pod has the old key.
+- The IAM key check directly before this step showed `<new key id>`.
+
+Do step 8 directly after step 7. If you waited, make `admin-header` again, do the IAM key check, and
+do steps 3, 6 and 7 again.
+
+`<old entry>` is the name of an **old** private key in the Secret and in the mount. In the example of
+step 1, it is `model-key-1`. After a later rotation, it is `model-key-<old key id>`. In the boot log,
+`key_ids` has the same order as `private_key_files`. Use this to find the entry of each key id. If
+there is more than one old key, do each item for all of them.
+
+With more than one gateway, complete each item for **all** Secrets or **all** Deployments before you
+start the next item.
+
+1. For each Secret, save a copy of the old private key. Do not skip this item until you are sure
+   about two things: no blob needs the key, and no backup that you keep needs it. Each copy has the
+   old key id in its name.
+
+   ```bash
+   OLD_ENTRY="<old entry>"
+   OLD_COPY="model-key-<old key id>"
+   GATEWAY_SECRET="paigasus-gateway-model-key"
+   [ ! -e "$OLD_COPY" ] &&
+     (umask 077 && kubectl -n <namespace> get secret "$GATEWAY_SECRET" -o json |
+       jq -er --arg entry "$OLD_ENTRY" '.data[$entry]' | base64 -d > "$OLD_COPY") &&
+     wc -c "$OLD_COPY"
+   ```
+
+   No output means that the file `$OLD_COPY` exists already. Move that file to its safe place first,
+   and do the command again. The command must not write over a good copy.
+
+   **`wc -c` must show 32. If it does not, stop.** The copy is not good, and item 5 deletes the
+   original. Also calculate the key id of the copy (step 5, "To add an old private key again", item
+   3). It must be `<old key id>`. If it is different, `<old entry>` is the name of another key: stop.
+
+   Put the copy in a safe place, and do `wc -c` there too. Then delete the local file. If two Secrets
+   have a key with the same key id, make and check a copy from each Secret. Then keep one copy.
+
+2. For each Deployment, remove the old path from `private_key_files`, and remove the old file from
+   the Deployment. A listed file that does not exist stops the boot.
+3. Restart each Deployment. A running gateway keeps the old key in memory until it restarts.
+
+   ```bash
+   kubectl -n <namespace> rollout restart deployment/<gateway deployment>
+   kubectl -n <namespace> rollout status deployment/<gateway deployment>
+   ```
+
+4. Read the boot log of each pod of **all** Deployments (step 1, item 8). `key_ids` must show the
+   new key id and no old key id. **Do not do item 5 before you see this for all pods.** It shows
+   that you removed the correct key. If the new key id is missing, you removed the wrong path. Then
+   put that path back, and restart.
+5. Remove the old key one time from each Secret. `<old entry>` must be the same name as in item 1.
+   The command refuses the name of the new key:
+
+   ```bash
+   OLD_ENTRY="<old entry>"
+   NEW_ENTRY="model-key-<new key id>"
+   GATEWAY_SECRET="paigasus-gateway-model-key"
+   [ -n "$OLD_ENTRY" ] && [ "$OLD_ENTRY" != "$NEW_ENTRY" ] &&
+     kubectl -n <namespace> patch secret "$GATEWAY_SECRET" --type=json \
+       -p "[{\"op\":\"remove\",\"path\":\"/data/$OLD_ENTRY\"}]"
+   kubectl -n <namespace> describe secret "$GATEWAY_SECRET"
+   ```
+
+   The list must still show `model-key-<new key id>` with `32 bytes`. **If it does not, do not
+   restart a gateway.** The running gateways have the new key in memory only, and no other copy
+   exists. Model calls work until the next restart. To repair this, do steps 1 and 2 with another new
+   key. Then the admins must enter each vendor key again.
+
+A blob that still names the old key does not open. The call fails with 503
+`model-credential-unavailable`, and the counter
+`gateway_model_credential_open_failures_total{reason="unknown_key_id"}` increases. Then add the old
+key again (see step 5), and do steps 3 to 8 again. **This recovery needs the copy of item 1.** With
+no copy, the vendor key is lost, and an admin must replace it.
 
 ---
 
@@ -467,6 +1091,7 @@ client was refused` with the org, the credential id, the provider and the reason
 | `model-credential-limit-exceeded` | FailedPrecondition / 409 | The owner scope has the maximum number of vendor keys (`models.max_model_credentials`, default 50). | Delete a vendor key, or increase the limit. |
 | `model-duplicate-name` | AlreadyExists / 409 | A name with the same letters (letter case ignored) exists. | Use a different name. |
 | `model-credential-in-use` | FailedPrecondition / 409 | A model uses the vendor key, so IAM refuses the delete. | Delete or change the models that use the key first. |
+| `model-credential-changed` | Aborted / 409 | The vendor key changed after the caller read it. Only `ResealModelCredential` sends this code (section 5). | Run the command again. |
 | `model-credential-not-found` | NotFound / 404 | The vendor key does not exist in the scope. | Check the scope and the name of the key. |
 | `model-base-url-invalid` | InvalidArgument / 400 | The base URL breaks the URL rules. An `openai_compatible` key needs a base URL. A change of the provider or the base URL needs a new secret. | Correct the URL. To change the URL or the provider, use `ReplaceModelCredentialSecret`. |
 | `model-credential-source-unsupported` | InvalidArgument / 400 | The secret source is not supported. Only a sealed value is supported. | Send the secret as a value. |
@@ -599,6 +1224,16 @@ have it:
 
 A custom Cedar policy can also give the action to a caller. The answers hold a vendor key only as a
 sealed blob. Only a holder of the private key of a gateway can open it.
+
+The reseal calls `ListResealCandidates` and `ResealModelCredential` need the action
+`ResealModelCredentials` at Root. The list gives the sealed blobs of all organizations. The write
+replaces a blob. These two roles have the action:
+
+- `model_credential_resealer`, only at Root. Give it only to the account of a rotation (section 5),
+- `platform_admin`.
+
+A custom Cedar policy can also give this action to a caller. Each reseal writes one audit entry
+with the action `ResealModelCredential`.
 
 The role `org_member` has `ReadModels`. So an organization member can read the models and the key
 metadata of the organization. The member can also read them for each team and each project of the

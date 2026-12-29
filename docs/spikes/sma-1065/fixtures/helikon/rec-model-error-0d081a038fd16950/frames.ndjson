@@ -1,0 +1,4 @@
+{"t_ms": 3.592, "kind": "event", "text": "data: {\"runId\":\"run-e527786ba8715c03\",\"threadId\":\"thr-e6bbe97b5623db65\",\"type\":\"RUN_STARTED\"}"}
+{"t_ms": 3.681, "kind": "event", "text": "data: {\"stepName\":\"turn\",\"type\":\"STEP_STARTED\"}"}
+{"t_ms": 3.902, "kind": "event", "text": "data: {\"stepName\":\"turn\",\"type\":\"STEP_FINISHED\"}"}
+{"t_ms": 4.015, "kind": "event", "text": "data: {\"code\":\"AGENT_ERROR\",\"message\":\"model provider unavailable\",\"type\":\"RUN_ERROR\"}"}

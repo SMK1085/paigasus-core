@@ -195,6 +195,8 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.MODEL_GRANT_LIMIT_EXCEEDED]: 'from-transport',
   [ErrorReason.MODEL_CREDENTIAL_SCOPE_MISMATCH]: 'from-transport',
   [ErrorReason.MODEL_FIELD_INVALID]: 'from-transport',
+  [ErrorReason.MODEL_CREDENTIAL_CHANGED]: 'from-transport',
+  [ErrorReason.AGENT_GRANTS_DISABLED]: 'from-transport',
   // SMA-925. A Bash agent needs a sandbox that the host does not offer. A 409, so the transport
   // table's answer applies.
   [ErrorReason.SANDBOX_NOT_CONFIGURED]: 'from-transport',
@@ -211,6 +213,8 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.MODEL_PROVIDER_UNSUPPORTED]: 'from-transport',
   // The shared reason for a model that does not support the OpenAI API of the call (400).
   [ErrorReason.MODEL_API_UNSUPPORTED]: 'from-transport',
+  // SMA-1039. A 409 as a failed precondition: the transport table's answer applies.
+  [ErrorReason.EXTERNAL_AGENT_LIMIT_REACHED]: 'from-transport',
   // SMA-752. The tool-policy reasons appear in decision reports and notices, never as an HTTP
   // error (D11), so the transport table's answer applies if one ever reaches a console.
   [ErrorReason.TOOL_CALL_DENIED]: 'from-transport',

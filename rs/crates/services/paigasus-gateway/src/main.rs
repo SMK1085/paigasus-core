@@ -25,11 +25,15 @@ use tokio::task::JoinSet;
 /// Dispatch before any runtime is built. `healthcheck` is what the image's `HEALTHCHECK` runs:
 /// the images are shell-less, so the binary probes itself (SMA-500 D4).
 ///
-/// Exit codes: 0 healthy, 1 unhealthy, 2 usage error.
+/// Exit codes of `healthcheck`: 0 healthy, 1 unhealthy, 2 usage error. [`decisions`] and
+/// [`model_credentials`] have their own exit codes.
 fn main() -> std::process::ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.first().map(String::as_str) == Some("decisions") {
         return decisions(&argv[1..]);
+    }
+    if argv.first().map(String::as_str) == Some("model-credentials") {
+        return model_credentials(&argv[1..]);
     }
     match paigasus_observability::health::dispatch(std::env::args().skip(1)) {
         Ok(paigasus_observability::health::Mode::Serve) => match serve() {
@@ -75,6 +79,27 @@ fn decisions(args: &[String]) -> std::process::ExitCode {
             std::process::ExitCode::from(Exit::BadArgs.code())
         }
     }
+}
+
+/// `model-credentials reseal` (SMA-994 § 5.5): seal the vendor keys in IAM to a new gateway key. Exit codes:
+/// 0 the last list of IAM was empty, 1 bad arguments or bad configuration, 2 the command stopped early because of
+/// an answer of IAM, 3 credentials remain.
+fn model_credentials(args: &[String]) -> std::process::ExitCode {
+    use paigasus_gateway::application::model_reseal::{Exit, USAGE};
+    let Some(("reseal", rest)) = args.split_first().map(|(name, rest)| (name.as_str(), rest)) else {
+        eprintln!("{USAGE}");
+        return std::process::ExitCode::from(Exit::BadArgs.code());
+    };
+    let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("error: no runtime: {e}");
+            return std::process::ExitCode::from(Exit::BadArgs.code());
+        }
+    };
+    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+    let exit = runtime.block_on(paigasus_gateway::adapters::model_reseal::run(rest.to_vec(), tokio::io::stdin(), &mut out, &mut err));
+    std::process::ExitCode::from(exit.code())
 }
 
 /// `load()` but deliberately NOT `validate()`: the probe needs only `http_addr`, and

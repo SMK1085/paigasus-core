@@ -1458,3 +1458,76 @@ async fn the_api_support_migration_keeps_the_rows_of_a_populated_model_table() {
     let views = repo.models(org_id(), OwnerScope::Org).await.unwrap();
     assert_eq!(views.iter().map(|v| v.api_support()).collect::<Vec<_>>(), [Some(ApiSupport::Both); 2]);
 }
+
+/// The header of the current key: the blob version 1 and the key id `[7; 8]`.
+const HEADER: [u8; 9] = [1, 7, 7, 7, 7, 7, 7, 7, 7];
+
+/// A blob: the version, the key id and a tail.
+fn blob(version: u8, key_id: u8) -> Vec<u8> {
+    let mut out = vec![version];
+    out.extend([key_id; 8]);
+    out.extend([0xaa; 4]);
+    out
+}
+
+fn row_ids(rows: &[CredentialRow]) -> Vec<Uuid> {
+    rows.iter().map(|r| r.id).collect()
+}
+
+#[tokio::test]
+async fn reseal_candidates_filters_on_the_header_and_pages_by_id() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let repo = PgModelRegistryRepository::new(db.clone());
+    seed_tenancy(&db).await;
+    seed_second_org(&db, &repo).await;
+    // `seed_second_org` owns 0xd1. Its blob does not have the header.
+    for (n, org, sealed) in [
+        (0xc4, org_id(), vec![1, 7, 7]),
+        (0xc1, org_id(), blob(1, 7)),
+        (0xc3, id(0x02), blob(2, 7)),
+        (0xc2, org_id(), blob(1, 8)),
+    ] {
+        let row = CredentialRow {
+            org,
+            sealed: Some(sealed),
+            ..cred_row(n, OwnerScope::Org, &format!("key-{n:x}"), RecordState::Active)
+        };
+        put_credential(&db, &repo, &row).await;
+    }
+
+    let all = repo.reseal_candidates(&HEADER, None, 100).await.unwrap();
+    assert_eq!(row_ids(&all), ids(&[0xc2, 0xc3, 0xc4, 0xd1]));
+    assert_eq!(all[0].sealed, Some(blob(1, 8)), "the row has its blob");
+
+    let mut walked = Vec::new();
+    let mut after = None;
+    // One more turn than the rows, so that a query that ignores `after` cannot loop for ever.
+    for _ in 0..=all.len() {
+        let page = repo.reseal_candidates(&HEADER, after, 1).await.unwrap();
+        assert!(page.len() <= 1, "the limit holds");
+        let Some(last) = page.last() else { break };
+        after = Some(last.id);
+        walked.push(last.id);
+    }
+    assert_eq!(walked, row_ids(&all));
+}
+
+#[tokio::test]
+async fn reseal_candidates_includes_disabled_and_archived() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let repo = PgModelRegistryRepository::new(db.clone());
+    seed_scopes(&db, &repo).await;
+    seed_second_org(&db, &repo).await;
+    // 0xc2 is disabled. Then archive the second organization (0xd1), the second team (0xc4, and
+    // 0xc6 of its project) and one project (0xc7).
+    ok(&db, &format!(r#"UPDATE "organization" SET status = 'archived' WHERE id = '{}'"#, uid(0x02))).await;
+    ok(&db, &format!(r#"UPDATE "team" SET status = 'archived' WHERE id = '{TEAM2}'"#)).await;
+    ok(&db, &format!(r#"UPDATE "project" SET status = 'archived' WHERE id = '{}'"#, uid(0x43))).await;
+
+    let all = repo.reseal_candidates(&HEADER, None, 100).await.unwrap();
+    assert_eq!(row_ids(&all), ids(&[0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xd1]));
+}

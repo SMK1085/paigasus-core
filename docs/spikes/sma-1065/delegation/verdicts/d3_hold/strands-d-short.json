@@ -1,0 +1,247 @@
+{
+  "check": "d3_hold",
+  "agent": "strands-d-short",
+  "result": "pass",
+  "source": "measured",
+  "reason": "control with a client timeout of 10 s: held calls that passed = 0; runs with a repeated call: 0",
+  "evidence": [],
+  "details": {
+    "longest_pass_s": {
+      "json": 0,
+      "sse": 0,
+      "progress": 0
+    },
+    "runs_with_repeated_call": 0,
+    "control": true,
+    "call_after_the_test": {
+      "works": true,
+      "tool_result": [
+        "\"B done after 0 s\""
+      ]
+    },
+    "runs": [
+      {
+        "hold_s": 30,
+        "mode": "json",
+        "run": "e0302c0b845c1b2f",
+        "run_seconds": 10.57,
+        "last_event": "RUN_FINISHED",
+        "run_error": [],
+        "client_error": null,
+        "tool_result_events": [
+          "\"Tool execution failed: Request 'tools/call' timed out\""
+        ],
+        "tool_results_seen_by_model": [
+          {
+            "content": [
+              {
+                "text": "Tool execution failed: Request 'tools/call' timed out",
+                "type": "text"
+              }
+            ],
+            "is_error": true,
+            "tool_use_id": "toolu_1515def9214922543ff96562",
+            "type": "tool_result"
+          }
+        ],
+        "model_requests": 2,
+        "stub_calls": [
+          {
+            "outcome": "answered",
+            "held_s": 30.06,
+            "keep_alives": 0,
+            "progress_token": false,
+            "right_token": true
+          }
+        ],
+        "call_count": 1,
+        "passed": false
+      },
+      {
+        "hold_s": 30,
+        "mode": "sse",
+        "run": "eb0b0ada499486ac",
+        "run_seconds": 10.56,
+        "last_event": "RUN_FINISHED",
+        "run_error": [],
+        "client_error": null,
+        "tool_result_events": [
+          "\"Tool execution failed: Request 'tools/call' timed out\""
+        ],
+        "tool_results_seen_by_model": [
+          {
+            "content": [
+              {
+                "text": "Tool execution failed: Request 'tools/call' timed out",
+                "type": "text"
+              }
+            ],
+            "is_error": true,
+            "tool_use_id": "toolu_9510614af80140a4eb175920",
+            "type": "tool_result"
+          }
+        ],
+        "model_requests": 2,
+        "stub_calls": [
+          {
+            "outcome": "answered",
+            "held_s": 30.059,
+            "keep_alives": 0,
+            "progress_token": false,
+            "right_token": true
+          }
+        ],
+        "call_count": 1,
+        "passed": false
+      },
+      {
+        "hold_s": 30,
+        "mode": "progress",
+        "run": "bb38b575a826a652",
+        "run_seconds": 10.56,
+        "last_event": "RUN_FINISHED",
+        "run_error": [],
+        "client_error": null,
+        "tool_result_events": [
+          "\"Tool execution failed: Request 'tools/call' timed out\""
+        ],
+        "tool_results_seen_by_model": [
+          {
+            "content": [
+              {
+                "text": "Tool execution failed: Request 'tools/call' timed out",
+                "type": "text"
+              }
+            ],
+            "is_error": true,
+            "tool_use_id": "toolu_e6e2c3ab5b8880ff02801bc2",
+            "type": "tool_result"
+          }
+        ],
+        "model_requests": 2,
+        "stub_calls": [
+          {
+            "outcome": "answered",
+            "held_s": 30.06,
+            "keep_alives": 2,
+            "progress_token": false,
+            "right_token": true
+          }
+        ],
+        "call_count": 1,
+        "passed": false
+      },
+      {
+        "hold_s": 60,
+        "mode": "json",
+        "run": "b65867034e26441f",
+        "run_seconds": 10.56,
+        "last_event": "RUN_FINISHED",
+        "run_error": [],
+        "client_error": null,
+        "tool_result_events": [
+          "\"Tool execution failed: Request 'tools/call' timed out\""
+        ],
+        "tool_results_seen_by_model": [
+          {
+            "content": [
+              {
+                "text": "Tool execution failed: Request 'tools/call' timed out",
+                "type": "text"
+              }
+            ],
+            "is_error": true,
+            "tool_use_id": "toolu_d8acf239881830f29e716368",
+            "type": "tool_result"
+          }
+        ],
+        "model_requests": 2,
+        "stub_calls": [
+          {
+            "outcome": "answered",
+            "held_s": 60.109,
+            "keep_alives": 0,
+            "progress_token": false,
+            "right_token": true
+          }
+        ],
+        "call_count": 1,
+        "passed": false
+      },
+      {
+        "hold_s": 60,
+        "mode": "sse",
+        "run": "c62fb0b5978e7797",
+        "run_seconds": 10.56,
+        "last_event": "RUN_FINISHED",
+        "run_error": [],
+        "client_error": null,
+        "tool_result_events": [
+          "\"Tool execution failed: Request 'tools/call' timed out\""
+        ],
+        "tool_results_seen_by_model": [
+          {
+            "content": [
+              {
+                "text": "Tool execution failed: Request 'tools/call' timed out",
+                "type": "text"
+              }
+            ],
+            "is_error": true,
+            "tool_use_id": "toolu_fd86d0a134d4cfb78b0440ec",
+            "type": "tool_result"
+          }
+        ],
+        "model_requests": 2,
+        "stub_calls": [
+          {
+            "outcome": "answered",
+            "held_s": 60.109,
+            "keep_alives": 0,
+            "progress_token": false,
+            "right_token": true
+          }
+        ],
+        "call_count": 1,
+        "passed": false
+      },
+      {
+        "hold_s": 60,
+        "mode": "progress",
+        "run": "ef3c3565102c1b89",
+        "run_seconds": 10.56,
+        "last_event": "RUN_FINISHED",
+        "run_error": [],
+        "client_error": null,
+        "tool_result_events": [
+          "\"Tool execution failed: Request 'tools/call' timed out\""
+        ],
+        "tool_results_seen_by_model": [
+          {
+            "content": [
+              {
+                "text": "Tool execution failed: Request 'tools/call' timed out",
+                "type": "text"
+              }
+            ],
+            "is_error": true,
+            "tool_use_id": "toolu_36939c7eacdb1d5a6cde5dba",
+            "type": "tool_result"
+          }
+        ],
+        "model_requests": 2,
+        "stub_calls": [
+          {
+            "outcome": "answered",
+            "held_s": 60.118,
+            "keep_alives": 5,
+            "progress_token": false,
+            "right_token": true
+          }
+        ],
+        "call_count": 1,
+        "passed": false
+      }
+    ]
+  }
+}

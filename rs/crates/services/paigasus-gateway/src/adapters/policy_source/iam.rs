@@ -18,7 +18,7 @@ use paigasus_proto::paigasus::iam::v1::{
     CompiledToolPolicySet, GetCompiledFloorPoliciesRequest, GetCompiledFloorPoliciesResponse, GetCompiledToolPoliciesRequest, GetCompiledToolPoliciesResponse, ToolPolicyFailMode, ToolPolicyMode,
     ToolPolicySetKind,
 };
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tonic::metadata::MetadataValue;
 use tonic::transport::Channel;
 use tonic::{Code, Request};
@@ -64,11 +64,16 @@ impl IamPolicySource {
 /// call, so a rotation needs no restart. The error is a short detail with the error kind only: it
 /// never holds the file content. Shared by the policy source and the model route source.
 pub(crate) async fn read_service_bearer(path: &std::path::Path) -> Result<MetadataValue<tonic::metadata::Ascii>, String> {
+    bearer_from(tokio::fs::File::open(path).await.map_err(|e| e.kind().to_string())?).await
+}
+
+/// The bearer value of the credential in `reader`, with the rules of [`read_service_bearer`]. The
+/// reseal command also reads its token from stdin with it (SMA-994).
+pub(crate) async fn bearer_from(reader: impl AsyncRead + Unpin) -> Result<MetadataValue<tonic::metadata::Ascii>, String> {
     // Read at most one byte more than the cap, so an oversized file is detected without
     // reading it whole.
-    let file = tokio::fs::File::open(path).await.map_err(|e| e.kind().to_string())?;
     let mut raw = Vec::new();
-    file.take(MAX_CREDENTIAL_BYTES + 1).read_to_end(&mut raw).await.map_err(|e| e.kind().to_string())?;
+    reader.take(MAX_CREDENTIAL_BYTES + 1).read_to_end(&mut raw).await.map_err(|e| e.kind().to_string())?;
     if raw.len() as u64 > MAX_CREDENTIAL_BYTES {
         return Err("too large (over 4096 bytes)".to_owned());
     }

@@ -7,7 +7,8 @@
 //! **Scope.** The `{level}` of a path is `organizations`, `teams` or `projects`. Each level has its
 //! own literal route prefix. The handlers are generic over a [`ScopeLevel`] marker, which turns the
 //! `{id}` into the PRN of the owner scope. A team or a project PRN carries its organization, so
-//! those two levels load the node first.
+//! those two levels load the node first. The two reseal routes have no level: the PRN of the owner
+//! scope is in the JSON.
 //!
 //! **Capability.** The routes are ALWAYS mounted, as the gRPC service is. Each handler answers
 //! `capability-disabled` (HTTP 501, `capability` in the error object) when `iam.models` is off.
@@ -19,10 +20,12 @@
 //! partly read `String` of a body that does not parse, are not zeroized. The body types print `<redacted>`
 //! in `Debug`. No handler logs a request body. Credentials are served through
 //! `credential_to_pb`, which has no blob field. Only `GET .../scope-model-routes`,
-//! `GET .../route-credentials/{credential_id}` and the deprecated `GET .../model-routes` carry a
-//! sealed blob (base64). The gateway reads them, and `ReadModelRoutes` guards them: the role
-//! `tool_policy_reader` and `platform_admin` have it. A name and a model list in
-//! `model-credential-in-use` ride in the error object (`models`), not in the message.
+//! `GET .../route-credentials/{credential_id}`, the deprecated `GET .../model-routes` and
+//! `GET /v1/model-credentials/reseal-candidates` carry a sealed blob (base64). The gateway reads the
+//! first three, and `ReadModelRoutes` guards them: the role `tool_policy_reader` and
+//! `platform_admin` have it. `ResealModelCredentials` at Root guards the two reseal routes
+//! (SMA-994): the role `model_credential_resealer` and `platform_admin` have it. A name and a
+//! model list in `model-credential-in-use` ride in the error object (`models`), not in the message.
 //!
 //! **Names.** A model name can hold `/` and `:`. A client sends it percent-encoded
 //! (`openai%2Fgpt-4o`), and axum decodes the segment.
@@ -39,22 +42,25 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use paigasus_iam_core::model_registry::{ApiSupport, ModelProvider, RecordState, WireApiSupport, api_support_from_wire};
 use paigasus_kernel::Prn;
+use paigasus_model_seal::KeyId;
 use paigasus_proto::paigasus::common::v1::ErrorReason;
 use paigasus_proto::paigasus::iam::v1 as pb;
 use serde_json::{Value, json};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use super::dto::{ModelPricesBody, PutModelBody, PutModelCredentialBody, ReplaceModelCredentialSecretBody};
+use super::dto::{ModelPricesBody, PutModelBody, PutModelCredentialBody, ReplaceModelCredentialSecretBody, ResealCandidatesQuery, ResealModelCredentialBody};
 use super::error::ApiError;
 use super::json::EnvelopeJson;
 use super::path::{CredentialId, ModelCredentialNameSegment, ModelId, ModelNameSegment, OrganizationId, PathField, ProjectId, TeamId, UuidAndSegmentPath, UuidPath, UuidPathPair};
+use super::query::EnvelopeQuery;
 use super::{AppState, ModelRegistrySvc};
 use crate::adapters::auth::AuthContext;
-use crate::adapters::grpc::models::{available_to_pb, credential_to_pb, grant_to_pb, granted_model_to_pb, model_to_pb, routes_to_pb, scope_routes_to_pb, stored_credential_to_pb};
+use crate::adapters::grpc::models::{available_to_pb, credential_to_pb, grant_to_pb, granted_model_to_pb, model_to_pb, reseal_page_to_pb, routes_to_pb, scope_routes_to_pb, stored_credential_to_pb};
 use crate::application::error::TenancyError;
 use crate::application::models::grants::{GrantList, GrantSubject};
 use crate::application::models::models::{ApiSupportInput, ModelInput, PriceInput};
+use crate::application::models::reseal::ResealInput;
 use crate::application::models::{BaseUrlChange, SecretInput};
 
 /// The capability key in the `capability-disabled` error object.
@@ -134,6 +140,9 @@ pub fn router() -> Router<AppState> {
         .route("/v1/models/{model_id}/grants/teams/{grantee_id}", put(put_grant::<TeamId>).delete(delete_grant::<TeamId>))
         .route("/v1/models/{model_id}/grants/projects/{grantee_id}", put(put_grant::<ProjectId>).delete(delete_grant::<ProjectId>))
         .route("/v1/organizations/{id}/model-routes", get(get_routes))
+        // A credential name is always under a level, so `reseal-candidates` hides no name.
+        .route("/v1/model-credentials/reseal-candidates", get(list_reseal_candidates))
+        .route("/v1/model-credentials/{credential_id}/sealed-secret", put(reseal_credential))
 }
 
 /// The routes of one level, under a literal prefix.
@@ -345,6 +354,25 @@ fn routes_json(r: &pb::GetModelRoutesResponse) -> Value {
     })
 }
 
+/// One page of the reseal candidates. Key ids are hex and blobs are base64.
+fn reseal_page_json(r: &pb::ListResealCandidatesResponse) -> Value {
+    let candidate = |c: &pb::ResealCandidate| {
+        json!({
+            "credential_id": c.credential_id,
+            "scope_prn": c.scope_prn,
+            "provider": provider_name(c.provider),
+            "base_url": c.base_url,
+            "generation": c.generation,
+            "sealed_blob": c.sealed.as_ref().map(|s| STANDARD.encode(&s.blob)),
+        })
+    };
+    json!({
+        "recipient_key_id": r.recipient_key_id.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+        "candidates": r.candidates.iter().map(candidate).collect::<Vec<_>>(),
+        "next_cursor": (!r.next_cursor.is_empty()).then_some(&r.next_cursor),
+    })
+}
+
 // --- credentials ---------------------------------------------------------------------------------
 
 async fn list_credentials<L: ScopeLevel>(State(s): State<AppState>, Extension(ctx): Extension<AuthContext>, path: UuidPath<L>) -> Reply {
@@ -511,4 +539,27 @@ async fn get_routes(State(s): State<AppState>, Extension(ctx): Extension<AuthCon
     let svc = svc(&s)?;
     let (set, blobs) = svc.model_routes(&actor_prn(&ctx), path.id).await?;
     Ok(Json(routes_json(&routes_to_pb(&set, blobs))))
+}
+
+// --- reseal (SMA-994) ----------------------------------------------------------------------------
+
+async fn list_reseal_candidates(State(s): State<AppState>, Extension(ctx): Extension<AuthContext>, EnvelopeQuery(q): EnvelopeQuery<ResealCandidatesQuery>) -> Reply {
+    let svc = svc(&s)?;
+    // An empty cursor is the first page, as on the wire.
+    let cursor = q.cursor.as_deref().filter(|c| !c.is_empty()).map(|c| uuid_from_text(c, "cursor")).transpose()?;
+    let page = svc.list_reseal_candidates(&actor_prn(&ctx), cursor, q.limit.unwrap_or(0)).await?;
+    Ok(Json(reseal_page_json(&reseal_page_to_pb(page))))
+}
+
+async fn reseal_credential(State(s): State<AppState>, Extension(ctx): Extension<AuthContext>, path: UuidPath<CredentialId>, EnvelopeJson(b): EnvelopeJson<ResealModelCredentialBody>) -> Reply {
+    let svc = svc(&s)?;
+    let input = ResealInput {
+        scope: Prn::parse(&b.scope_prn).map_err(|e| TenancyError::InvalidPrn(e.kind().to_owned()))?,
+        credential_id: path.id,
+        expected_generation: b.expected_generation,
+        expected_key_id: KeyId::from_hex(&b.expected_key_id).ok_or(TenancyError::ModelFieldInvalid { field: "expected_key_id" })?,
+        sealed: STANDARD.decode(&b.sealed_blob).map_err(|_| TenancyError::ModelFieldInvalid { field: "sealed_blob" })?,
+    };
+    let generation = svc.reseal_credential(&actor_prn(&ctx), input).await?;
+    Ok(Json(json!({"generation": generation})))
 }

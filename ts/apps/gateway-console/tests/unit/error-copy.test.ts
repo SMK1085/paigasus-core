@@ -89,6 +89,7 @@ describe('the error copy', () => {
     'MODEL_GRANT_LIMIT_EXCEEDED',
     'MODEL_CREDENTIAL_SCOPE_MISMATCH',
     'MODEL_FIELD_INVALID',
+    'MODEL_CREDENTIAL_CHANGED',
   ] as const)('has a form text for %s', (name) => {
     expect(FORM_REASON_COPY[ErrorReason[name]]).toBeDefined();
   });

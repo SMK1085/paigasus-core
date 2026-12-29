@@ -1,0 +1,31 @@
+{
+  "headers": {
+    "host": "127.0.0.1:18101",
+    "accept-encoding": "gzip, deflate",
+    "connection": "keep-alive",
+    "user-agent": "python-httpx/0.29.0",
+    "content-type": "application/json",
+    "accept": "text/event-stream",
+    "x-spike-caller": "A",
+    "content-length": "203"
+  },
+  "body": {
+    "threadId": "thr-005c43abc03c38fd",
+    "runId": "run-4c50dc9dbeee64fa",
+    "messages": [],
+    "resume": [
+      {
+        "interruptId": "does-not-exist",
+        "status": "resolved",
+        "payload": {
+          "decisions": [
+            {
+              "type": "approve"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "body_text": "{\"threadId\": \"thr-005c43abc03c38fd\", \"runId\": \"run-4c50dc9dbeee64fa\", \"messages\": [], \"resume\": [{\"interruptId\": \"does-not-exist\", \"status\": \"resolved\", \"payload\": {\"decisions\": [{\"type\": \"approve\"}]}}]}"
+}

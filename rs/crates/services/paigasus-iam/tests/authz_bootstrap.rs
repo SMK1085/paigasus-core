@@ -217,6 +217,7 @@ async fn seeded_starter_set_plus_a_real_grant_enforces_end_to_end() {
         audit: role_audit,
         gen_bumper: role_gen_bumper,
         last_admin: Arc::new(PgRoleGrantStore::new(db.clone(), gens.clone())),
+        agent_grants_enabled: false,
         ids: KernelIdGenerator,
         clock: SystemClock,
     });

@@ -1,0 +1,24 @@
+{
+  "headers": {
+    "host": "127.0.0.1:18101",
+    "accept-encoding": "gzip, deflate",
+    "connection": "keep-alive",
+    "user-agent": "python-httpx/0.29.0",
+    "content-type": "application/json",
+    "accept": "text/event-stream",
+    "x-spike-caller": "B",
+    "content-length": "214"
+  },
+  "body": {
+    "runId": "run-221dcf986dca97a7",
+    "messages": [
+      {
+        "id": "msg-eabfc8f8d46210fe",
+        "role": "user",
+        "content": "[run:348521667aac137f][scenario:text-tool] CANARY-B-e0d51910d9886f95"
+      }
+    ],
+    "threadId": "thr-b173c70ee9838f5e"
+  },
+  "body_text": "{\"runId\": \"run-221dcf986dca97a7\", \"messages\": [{\"id\": \"msg-eabfc8f8d46210fe\", \"role\": \"user\", \"content\": \"[run:348521667aac137f][scenario:text-tool] CANARY-B-e0d51910d9886f95\"}], \"threadId\": \"thr-b173c70ee9838f5e\"}"
+}

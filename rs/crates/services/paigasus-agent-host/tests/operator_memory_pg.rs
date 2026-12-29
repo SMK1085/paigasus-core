@@ -47,6 +47,7 @@ fn api_key(principal: u128) -> Caller {
         credential: CallerCredential::ApiKey("key".to_owned()),
         kind: CallerKind::ApiKey {
             scope_prn: format!("prn:pgs:iam:::organization/{}", u(1)),
+            key_id: "key-1".to_owned(),
         },
     }
 }

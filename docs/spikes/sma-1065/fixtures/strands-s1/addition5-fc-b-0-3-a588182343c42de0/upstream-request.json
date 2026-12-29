@@ -1,0 +1,39 @@
+{
+  "headers": {
+    "host": "127.0.0.1:18120",
+    "content-type": "application/json",
+    "accept": "text/event-stream",
+    "content-length": "505"
+  },
+  "body": {
+    "threadId": "thr-293f38f80cd8df9e",
+    "runId": "run-c85aef2c4f60c188",
+    "messages": [
+      {
+        "id": "msg-0cc88f323ea8446b",
+        "role": "user",
+        "content": "[run:a4efa2df7ffb7970][scenario:text-tool] go"
+      },
+      {
+        "id": "msg-827291c9d49e5e26",
+        "role": "assistant",
+        "content": "",
+        "toolCalls": [
+          {
+            "id": "toolu_e0d730cbcc68e69c21590958",
+            "type": "function",
+            "function": {
+              "name": "guarded",
+              "arguments": "{\"run\": \"a4efa2df7ffb7970\", \"target\": \"changed\"}"
+            }
+          }
+        ]
+      }
+    ],
+    "tools": [],
+    "context": [],
+    "state": {},
+    "forwardedProps": {}
+  },
+  "body_text": "{\"threadId\": \"thr-293f38f80cd8df9e\", \"runId\": \"run-c85aef2c4f60c188\", \"messages\": [{\"id\": \"msg-0cc88f323ea8446b\", \"role\": \"user\", \"content\": \"[run:a4efa2df7ffb7970][scenario:text-tool] go\"}, {\"id\": \"msg-827291c9d49e5e26\", \"role\": \"assistant\", \"content\": \"\", \"toolCalls\": [{\"id\": \"toolu_e0d730cbcc68e69c21590958\", \"type\": \"function\", \"function\": {\"name\": \"guarded\", \"arguments\": \"{\\\"run\\\": \\\"a4efa2df7ffb7970\\\", \\\"target\\\": \\\"changed\\\"}\"}}]}], \"tools\": [], \"context\": [], \"state\": {}, \"forwardedProps\": {}}"
+}

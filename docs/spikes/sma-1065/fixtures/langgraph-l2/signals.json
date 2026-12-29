@@ -1,0 +1,441 @@
+{
+  "check": "signals",
+  "agent": "langgraph-l2",
+  "result": "captured",
+  "source": "measured",
+  "reason": "paths with no 404: / 405, /health 200, /openapi.json 200, /docs 200; model User-Agent: langchain-anthropic/1.9.3",
+  "evidence": [
+    "sig-text-tool-d2843011ee938c7d",
+    "sig-reasoning-4e9a5bf0c137eb6c",
+    "sig-approval-34ebd6da757aee64",
+    "sig-whoami-45991a7ba9615cd6",
+    "sig-model-error-bd85b2870cf05aa2",
+    "probe-root",
+    "probe-ping",
+    "probe-health",
+    "probe-capabilities",
+    "probe-info",
+    "probe-openapi-json",
+    "probe-docs",
+    "probe-well-known-agent-card-json"
+  ],
+  "details": {
+    "probes": {
+      "/": {
+        "status": 405,
+        "headers": {
+          "server": "uvicorn",
+          "allow": "POST",
+          "content-type": "application/json",
+          "transfer-encoding": "chunked"
+        },
+        "record": "probe-root",
+        "body_first_2k": "{\"detail\":\"Method Not Allowed\"}",
+        "body_bytes": 31,
+        "origin (read in code)": "server or framework of the agent"
+      },
+      "/ping": {
+        "status": 404,
+        "headers": {
+          "server": "uvicorn",
+          "content-type": "application/json",
+          "transfer-encoding": "chunked"
+        },
+        "record": "probe-ping",
+        "body_first_2k": "{\"detail\":\"Not Found\"}",
+        "body_bytes": 22
+      },
+      "/health": {
+        "status": 200,
+        "headers": {
+          "server": "uvicorn",
+          "content-type": "application/json",
+          "transfer-encoding": "chunked"
+        },
+        "record": "probe-health",
+        "body_first_2k": "{\"status\":\"ok\",\"agent\":{\"name\":\"langgraph-l2\"}}",
+        "body_bytes": 47,
+        "origin (read in code)": "adapter (add_langgraph_fastapi_endpoint)"
+      },
+      "/capabilities": {
+        "status": 404,
+        "headers": {
+          "server": "uvicorn",
+          "content-type": "application/json",
+          "transfer-encoding": "chunked"
+        },
+        "record": "probe-capabilities",
+        "body_first_2k": "{\"detail\":\"Not Found\"}",
+        "body_bytes": 22
+      },
+      "/info": {
+        "status": 404,
+        "headers": {
+          "server": "uvicorn",
+          "content-type": "application/json",
+          "transfer-encoding": "chunked"
+        },
+        "record": "probe-info",
+        "body_first_2k": "{\"detail\":\"Not Found\"}",
+        "body_bytes": 22
+      },
+      "/openapi.json": {
+        "status": 200,
+        "headers": {
+          "server": "uvicorn",
+          "content-type": "application/json",
+          "transfer-encoding": "chunked"
+        },
+        "record": "probe-openapi-json",
+        "body_first_2k": "{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"FastAPI\",\"version\":\"0.1.0\"},\"paths\":{\"/\":{\"post\":{\"summary\":\"Langgraph Agent Endpoint\",\"operationId\":\"langgraph_agent_endpoint__post\",\"requestBody\":{\"content\":{\"application/json\":{\"schema\":{\"$ref\":\"#/components/schemas/RunAgentInput\"}}},\"required\":true},\"responses\":{\"200\":{\"description\":\"Successful Response\",\"content\":{\"application/json\":{\"schema\":{}}}},\"422\":{\"description\":\"Validation Error\",\"content\":{\"application/json\":{\"schema\":{\"$ref\":\"#/components/schemas/HTTPValidationError\"}}}}}}},\"/health\":{\"get\":{\"summary\":\"Health\",\"description\":\"Health check.\",\"operationId\":\"health_health_get\",\"responses\":{\"200\":{\"description\":\"Successful Response\",\"content\":{\"application/json\":{\"schema\":{}}}}}}}},\"components\":{\"schemas\":{\"ActivityMessage\":{\"properties\":{\"subagentRunId\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}],\"title\":\"Subagentrunid\"},\"id\":{\"type\":\"string\",\"title\":\"Id\"},\"role\":{\"type\":\"string\",\"const\":\"activity\",\"title\":\"Role\",\"default\":\"activity\"},\"activityType\":{\"type\":\"string\",\"title\":\"Activitytype\"},\"content\":{\"additionalProperties\":true,\"type\":\"object\",\"title\":\"Content\"},\"metadata\":{\"anyOf\":[{\"additionalProperties\":true,\"type\":\"object\"},{\"type\":\"null\"}],\"title\":\"Metadata\"}},\"additionalProperties\":true,\"type\":\"object\",\"required\":[\"id\",\"activityType\",\"content\"],\"title\":\"ActivityMessage\",\"description\":\"Structured progress that is not conversation content, materialised as a\\nmessage so it keeps its place in the sequence. Stands alone rather than\\ncomposing BaseMessage, because its content is an object rather than a\\nstring.\"},\"AssistantMessage\":{\"properties\":{\"subagentRunId\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}],\"title\":\"Subagentrunid\"},\"id\":{\"type\":\"string\",\"title\":\"Id\"},\"role\":{\"type\":\"string\",\"const\":\"assistant\",\"title\":\"Role\",\"default\":\"assistant\"},\"name\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}],\"title\":\"Name\"},\"encryptedValue\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}],\"title\":\"Encryptedvalue\"},\"metadata\":{\"anyOf\":[{\"additionalProperties\":true,\"type\":\"object\"},",
+        "body_bytes": 16496,
+        "openapi": {
+          "title": "FastAPI",
+          "paths": {
+            "/": [
+              "post"
+            ],
+            "/health": [
+              "get"
+            ]
+          }
+        },
+        "origin (read in code)": "FastAPI application of the developer (the agent script)"
+      },
+      "/docs": {
+        "status": 200,
+        "headers": {
+          "server": "uvicorn",
+          "content-type": "text/html; charset=utf-8",
+          "transfer-encoding": "chunked"
+        },
+        "record": "probe-docs",
+        "body_first_2k": "\n    <!DOCTYPE html>\n    <html>\n    <head>\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n    <link type=\"text/css\" rel=\"stylesheet\" href=\"https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css\">\n    <link rel=\"shortcut icon\" href=\"https://fastapi.tiangolo.com/img/favicon.png\">\n    <title>FastAPI - Swagger UI</title>\n    </head>\n    <body>\n    <div id=\"swagger-ui\">\n    </div>\n    <script src=\"https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js\"></script>\n    <!-- `SwaggerUIBundle` is now available on the page -->\n    <script>\n    const ui = SwaggerUIBundle({\n        url: '/openapi.json',\n    \"dom_id\": \"#swagger-ui\",\n\"layout\": \"BaseLayout\",\n\"deepLinking\": true,\n\"showExtensions\": true,\n\"showCommonExtensions\": true,\noauth2RedirectUrl: window.location.origin + '/docs/oauth2-redirect',\n    presets: [\n        SwaggerUIBundle.presets.apis,\n        SwaggerUIBundle.SwaggerUIStandalonePreset\n        ],\n    })\n    </script>\n    </body>\n    </html>\n    ",
+        "body_bytes": 1006,
+        "origin (read in code)": "FastAPI application of the developer (the agent script)"
+      },
+      "/.well-known/agent-card.json": {
+        "status": 404,
+        "headers": {
+          "server": "uvicorn",
+          "content-type": "application/json",
+          "transfer-encoding": "chunked"
+        },
+        "record": "probe-well-known-agent-card-json",
+        "body_first_2k": "{\"detail\":\"Not Found\"}",
+        "body_bytes": 22
+      }
+    },
+    "probe_control_status": 404,
+    "response_headers": {
+      "text-tool": {
+        "date": "<redacted>",
+        "server": "uvicorn",
+        "content-type": "text/event-stream; charset=utf-8",
+        "transfer-encoding": "chunked"
+      },
+      "names_in_all_runs": [
+        "content-type",
+        "date",
+        "server",
+        "transfer-encoding"
+      ]
+    },
+    "request_headers_to_agent": [
+      "accept",
+      "content-length",
+      "content-type",
+      "host"
+    ],
+    "sse": {
+      "first_frame_starts_with": "data: {\"type\":\"RUN_STARTED\",\"threadId\":\"thr-fa3702a98c648128",
+      "comment_lines": 0
+    },
+    "model_requests": {
+      "request_paths": [
+        "/langgraph-l2/v1/messages"
+      ],
+      "header_names": [
+        "accept",
+        "accept-encoding",
+        "anthropic-version",
+        "authorization",
+        "connection",
+        "content-length",
+        "content-type",
+        "host",
+        "user-agent",
+        "x-stainless-arch",
+        "x-stainless-async",
+        "x-stainless-lang",
+        "x-stainless-os",
+        "x-stainless-package-version",
+        "x-stainless-raw-response",
+        "x-stainless-retry-count",
+        "x-stainless-runtime",
+        "x-stainless-runtime-version",
+        "x-stainless-timeout"
+      ],
+      "values": {
+        "accept": [
+          "application/json"
+        ],
+        "accept-encoding": [
+          "gzip, deflate"
+        ],
+        "anthropic-version": [
+          "2023-06-01"
+        ],
+        "content-type": [
+          "application/json"
+        ],
+        "user-agent": [
+          "langchain-anthropic/1.9.3"
+        ],
+        "x-stainless-arch": [
+          "arm64"
+        ],
+        "x-stainless-async": [
+          "async:asyncio"
+        ],
+        "x-stainless-lang": [
+          "python"
+        ],
+        "x-stainless-os": [
+          "MacOS"
+        ],
+        "x-stainless-package-version": [
+          "2.25.0"
+        ],
+        "x-stainless-raw-response": [
+          "raw"
+        ],
+        "x-stainless-retry-count": [
+          "0",
+          "1",
+          "2"
+        ],
+        "x-stainless-runtime": [
+          "CPython"
+        ],
+        "x-stainless-runtime-version": [
+          "3.13.14"
+        ],
+        "x-stainless-timeout": [
+          "NOT_GIVEN"
+        ]
+      }
+    },
+    "events": {
+      "event_types": {
+        "CUSTOM": 1,
+        "MESSAGES_SNAPSHOT": 4,
+        "RAW": 117,
+        "REASONING_END": 1,
+        "REASONING_MESSAGE_CONTENT": 1,
+        "REASONING_MESSAGE_END": 1,
+        "REASONING_MESSAGE_START": 1,
+        "REASONING_START": 1,
+        "RUN_ERROR": 1,
+        "RUN_FINISHED": 4,
+        "RUN_STARTED": 5,
+        "STATE_SNAPSHOT": 6,
+        "STEP_FINISHED": 14,
+        "STEP_STARTED": 15,
+        "TEXT_MESSAGE_CONTENT": 8,
+        "TEXT_MESSAGE_END": 4,
+        "TEXT_MESSAGE_START": 4,
+        "TOOL_CALL_ARGS": 6,
+        "TOOL_CALL_END": 3,
+        "TOOL_CALL_RESULT": 2,
+        "TOOL_CALL_START": 3
+      },
+      "keys_by_type": {
+        "CUSTOM": [
+          "name",
+          "rawEvent",
+          "type",
+          "value"
+        ],
+        "MESSAGES_SNAPSHOT": [
+          "messages",
+          "type"
+        ],
+        "RAW": [
+          "event",
+          "type"
+        ],
+        "REASONING_END": [
+          "messageId",
+          "type"
+        ],
+        "REASONING_MESSAGE_CONTENT": [
+          "delta",
+          "messageId",
+          "type"
+        ],
+        "REASONING_MESSAGE_END": [
+          "messageId",
+          "type"
+        ],
+        "REASONING_MESSAGE_START": [
+          "messageId",
+          "role",
+          "type"
+        ],
+        "REASONING_START": [
+          "messageId",
+          "type"
+        ],
+        "RUN_ERROR": [
+          "message",
+          "type"
+        ],
+        "RUN_FINISHED": [
+          "outcome",
+          "runId",
+          "threadId",
+          "type",
+          "usage"
+        ],
+        "RUN_STARTED": [
+          "protocolVersion",
+          "runId",
+          "threadId",
+          "type"
+        ],
+        "STATE_SNAPSHOT": [
+          "rawEvent",
+          "snapshot",
+          "type"
+        ],
+        "STEP_FINISHED": [
+          "stepName",
+          "type"
+        ],
+        "STEP_STARTED": [
+          "stepName",
+          "type"
+        ],
+        "TEXT_MESSAGE_CONTENT": [
+          "delta",
+          "messageId",
+          "rawEvent",
+          "type"
+        ],
+        "TEXT_MESSAGE_END": [
+          "messageId",
+          "rawEvent",
+          "type"
+        ],
+        "TEXT_MESSAGE_START": [
+          "messageId",
+          "rawEvent",
+          "role",
+          "type"
+        ],
+        "TOOL_CALL_ARGS": [
+          "delta",
+          "rawEvent",
+          "toolCallId",
+          "type"
+        ],
+        "TOOL_CALL_END": [
+          "rawEvent",
+          "toolCallId",
+          "type"
+        ],
+        "TOOL_CALL_RESULT": [
+          "content",
+          "messageId",
+          "role",
+          "toolCallId",
+          "type"
+        ],
+        "TOOL_CALL_START": [
+          "parentMessageId",
+          "rawEvent",
+          "toolCallId",
+          "toolCallName",
+          "type"
+        ]
+      },
+      "custom_names": [
+        "on_interrupt"
+      ],
+      "raw_sources": [
+        "None"
+      ],
+      "run_errors": [
+        {
+          "scenario": "model-error",
+          "code": null,
+          "message": "500 Planned error of the scenario model-error. (path: /langgraph-l2/v1/messages, type: api_error)"
+        }
+      ],
+      "interrupts": [
+        {
+          "id": "154ebac7d62ea5469d4732c569c9c191",
+          "reason": "langgraph:interrupt",
+          "keys": [
+            "id",
+            "metadata",
+            "reason"
+          ]
+        }
+      ],
+      "id_forms": {
+        "interrupt.id": [
+          "<hex<n>>"
+        ],
+        "messageId": [
+          "<uuid>",
+          "lc_<uuid>",
+          "lc_run--<uuid>"
+        ],
+        "parentMessageId": [
+          "lc_run--<uuid>"
+        ],
+        "runId": [
+          "<runId of the client>"
+        ],
+        "stepName": [
+          "HumanInTheLoopMiddleware.after_model",
+          "model",
+          "tools"
+        ],
+        "toolCallId": [
+          "toolu_<hex<n>>"
+        ]
+      }
+    },
+    "otel": {
+      "source": "not measured",
+      "note": "This agent process has no span exporter."
+    },
+    "runs": {
+      "text-tool": {
+        "label": "sig-text-tool-d2843011ee938c7d",
+        "status": 200
+      },
+      "reasoning": {
+        "label": "sig-reasoning-4e9a5bf0c137eb6c",
+        "status": 200
+      },
+      "approval": {
+        "label": "sig-approval-34ebd6da757aee64",
+        "status": 200
+      },
+      "whoami": {
+        "label": "sig-whoami-45991a7ba9615cd6",
+        "status": 200
+      },
+      "model-error": {
+        "label": "sig-model-error-bd85b2870cf05aa2",
+        "status": 200
+      }
+    },
+    "deny_listener_records": 0,
+    "weak_runs": []
+  }
+}

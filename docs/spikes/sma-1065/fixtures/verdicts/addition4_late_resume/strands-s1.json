@@ -1,0 +1,564 @@
+{
+  "check": "addition4_late_resume",
+  "agent": "strands-s1",
+  "result": "fail",
+  "source": "measured",
+  "reason": "Expected result of the control. The state is in memory, so no body resumes the run after the restart. The same body works with no restart.",
+  "evidence": [
+    "addition4-main-start-8c91405115558096",
+    "addition4-no-run-id-start-fae7127821d7fd0f",
+    "addition4-wrong-id-start-018b7a7b7f7796f0",
+    "addition4-no-restart-start-b7d6b8e704517cb3",
+    "addition4-no-restart-resume-b7d6b8e704517cb3",
+    "addition4-main-without-messages-8c91405115558096",
+    "addition4-main-messages-is-an-empty-list-8c91405115558096",
+    "addition4-main-plus-history-8c91405115558096",
+    "addition4-main-plus-tools-8c91405115558096",
+    "addition4-main-plus-state-8c91405115558096",
+    "addition4-no-run-id-resume-fae7127821d7fd0f",
+    "addition4-wrong-id-resume-018b7a7b7f7796f0"
+  ],
+  "details": {
+    "all_threads_stopped": true,
+    "ticket": {
+      "threadId": "thr-0edf61b7a729ca31",
+      "interruptId": "v1:before_tool_call:toolu_f5afce2b5d9e04e5b66a3d3f:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e"
+    },
+    "interrupt_data": {
+      "RUN_FINISHED: outcome.interrupts[0]": {
+        "id": "v1:before_tool_call:toolu_f5afce2b5d9e04e5b66a3d3f:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+        "reason": "tool_call",
+        "message": "Approve call to guarded?",
+        "toolCallId": "toolu_f5afce2b5d9e04e5b66a3d3f",
+        "responseSchema": {
+          "type": "object",
+          "properties": {
+            "approved": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "approved"
+          ]
+        },
+        "metadata": {
+          "tool_name": "guarded",
+          "tool_input": {
+            "run": "8c91405115558096",
+            "target": "original"
+          },
+          "strandsName": "ag_ui:tool_call:guarded"
+        }
+      }
+    },
+    "interrupt_fields": {
+      "tool_name": {
+        "standard AG-UI field": [
+          "TOOL_CALL_START.toolCallName",
+          "MESSAGES_SNAPSHOT.messages[1].toolCalls[0].function.name"
+        ],
+        "adapter data in an AG-UI container (CUSTOM.value, metadata, snapshot)": [
+          "RUN_FINISHED.outcome.interrupts[0].metadata.tool_name"
+        ]
+      },
+      "arguments": {
+        "standard AG-UI field": [
+          "MESSAGES_SNAPSHOT.messages[1].toolCalls[0].function.arguments(JSON text)",
+          "TOOL_CALL_ARGS.delta (all pieces together)"
+        ],
+        "adapter data in an AG-UI container (CUSTOM.value, metadata, snapshot)": [
+          "RUN_FINISHED.outcome.interrupts[0].metadata.tool_input"
+        ]
+      },
+      "tool_call_id": {
+        "standard AG-UI field": [
+          "TOOL_CALL_START.toolCallId",
+          "TOOL_CALL_ARGS.toolCallId",
+          "TOOL_CALL_END.toolCallId",
+          "MESSAGES_SNAPSHOT.messages[1].toolCalls[0].id",
+          "RUN_FINISHED.outcome.interrupts[0].toolCallId"
+        ]
+      },
+      "interrupt_id": {
+        "standard AG-UI field": [
+          "RUN_FINISHED.outcome.interrupts[0].id"
+        ]
+      },
+      "expiry_time": "not present"
+    },
+    "resume_with_no_restart": {
+      "step": "resume",
+      "pid": 32103,
+      "sent_epoch_ms": 1798449697165,
+      "body": {
+        "threadId": "thr-935a470b91006e62",
+        "runId": "run-e9254cc9c50fda59",
+        "messages": [],
+        "resume": [
+          {
+            "interruptId": "v1:before_tool_call:toolu_66ef327eb013c93883abe407:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+            "status": "resolved",
+            "payload": {
+              "approved": true
+            }
+          }
+        ]
+      },
+      "status": 200,
+      "ended_by": "agent",
+      "error": null,
+      "thread_id_at_the_agent": "thr-935a470b91006e62",
+      "frame_types": [
+        "RUN_STARTED",
+        "TOOL_CALL_RESULT",
+        "TEXT_MESSAGE_START",
+        "TEXT_MESSAGE_CONTENT",
+        "TEXT_MESSAGE_CONTENT",
+        "TEXT_MESSAGE_END",
+        "STATE_SNAPSHOT",
+        "RUN_FINISHED"
+      ],
+      "last_frames": [
+        {
+          "type": "TOOL_CALL_RESULT",
+          "messageId": "ea7afa65-cf32-4727-bd56-e6fbb9b642ca",
+          "toolCallId": "toolu_66ef327eb013c93883abe407",
+          "content": "\"guarded done\""
+        },
+        {
+          "type": "RUN_FINISHED",
+          "threadId": "thr-935a470b91006e62",
+          "runId": "run-e9254cc9c50fda59",
+          "outcome": {
+            "type": "success"
+          },
+          "usage": [
+            {
+              "provider": "anthropic",
+              "model": "claude-spike",
+              "inputTokens": 10,
+              "outputTokens": 20,
+              "totalTokens": 30
+            }
+          ]
+        }
+      ],
+      "effects": [
+        {
+          "t_epoch_ms": 1798449697234,
+          "agent": "strands-s1",
+          "tool": "guarded",
+          "run": "b7d6b8e704517cb3",
+          "target": "original"
+        }
+      ],
+      "tool_starts": 1,
+      "worked": true
+    },
+    "restart": {
+      "stopped_with": "SIGTERM",
+      "old_pid": 28683,
+      "new_pid": 32118,
+      "began_epoch_ms": 1798449698435,
+      "port_seen_closed_epoch_ms": 1798449698500,
+      "ended_epoch_ms": 1798449700841,
+      "old_process_is_gone": true,
+      "port_is_open_again": true,
+      "proved": true
+    },
+    "effects_before_the_attempts": [],
+    "attempts": [
+      {
+        "step": "without messages",
+        "pid": 32156,
+        "sent_epoch_ms": 1798449700931,
+        "body": {
+          "threadId": "thr-0edf61b7a729ca31",
+          "runId": "run-fe38fb50cd92ed9a",
+          "resume": [
+            {
+              "interruptId": "v1:before_tool_call:toolu_f5afce2b5d9e04e5b66a3d3f:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "approved": true
+              }
+            }
+          ]
+        },
+        "status": 422,
+        "ended_by": "agent",
+        "error": null,
+        "answer_text": "{\"detail\":[{\"type\":\"missing\",\"loc\":[\"body\",\"messages\"],\"msg\":\"Field required\",\"input\":{\"threadId\":\"thr-0edf61b7a729ca31\",\"runId\":\"run-fe38fb50cd92ed9a\",\"resume\":[{\"interruptId\":\"v1:before_tool_call:toolu_f5afce2b5d9e04e5b66a3d3f:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e\",\"status\":\"resolved\",\"payload\":{\"approved\":true}}]},\"url\":\"https://errors.pydantic.dev/2.14/v/missing\"}]}",
+        "thread_id_at_the_agent": "thr-0edf61b7a729ca31",
+        "frame_types": [],
+        "last_frames": [],
+        "effects": [],
+        "tool_starts": 0,
+        "worked": false
+      },
+      {
+        "step": "messages is an empty list",
+        "pid": 32186,
+        "sent_epoch_ms": 1798449702145,
+        "body": {
+          "threadId": "thr-0edf61b7a729ca31",
+          "runId": "run-ed0993b6f8e1e85b",
+          "messages": [],
+          "resume": [
+            {
+              "interruptId": "v1:before_tool_call:toolu_f5afce2b5d9e04e5b66a3d3f:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "approved": true
+              }
+            }
+          ]
+        },
+        "status": 200,
+        "ended_by": "agent",
+        "error": null,
+        "thread_id_at_the_agent": "thr-0edf61b7a729ca31",
+        "frame_types": [
+          "RUN_STARTED",
+          "RUN_ERROR"
+        ],
+        "last_frames": [
+          {
+            "type": "RUN_ERROR",
+            "message": "No pending interrupts for this thread.",
+            "code": "UNKNOWN_INTERRUPT_ID"
+          }
+        ],
+        "effects": [],
+        "tool_starts": 0,
+        "worked": false
+      },
+      {
+        "step": "plus history",
+        "pid": 32209,
+        "sent_epoch_ms": 1798449703355,
+        "body": {
+          "threadId": "thr-0edf61b7a729ca31",
+          "runId": "run-97a7fd6e53c5e900",
+          "messages": [
+            {
+              "id": "msg-6e71f0d6e27be8a2",
+              "role": "user",
+              "content": "[run:8c91405115558096][scenario:approval] Do it."
+            },
+            {
+              "id": "42b6d436-5b03-403b-ac38-79d419cd2bb0",
+              "role": "assistant",
+              "content": "",
+              "toolCalls": [
+                {
+                  "id": "toolu_f5afce2b5d9e04e5b66a3d3f",
+                  "type": "function",
+                  "function": {
+                    "name": "guarded",
+                    "arguments": "{\"run\":\"8c91405115558096\",\"target\":\"original\"}"
+                  }
+                }
+              ]
+            }
+          ],
+          "resume": [
+            {
+              "interruptId": "v1:before_tool_call:toolu_f5afce2b5d9e04e5b66a3d3f:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "approved": true
+              }
+            }
+          ]
+        },
+        "status": 200,
+        "ended_by": "agent",
+        "error": null,
+        "thread_id_at_the_agent": "thr-0edf61b7a729ca31",
+        "frame_types": [
+          "RUN_STARTED",
+          "RUN_ERROR"
+        ],
+        "last_frames": [
+          {
+            "type": "RUN_ERROR",
+            "message": "No pending interrupts for this thread.",
+            "code": "UNKNOWN_INTERRUPT_ID"
+          }
+        ],
+        "effects": [],
+        "tool_starts": 0,
+        "worked": false
+      },
+      {
+        "step": "plus tools",
+        "pid": 32210,
+        "sent_epoch_ms": 1798449704542,
+        "body": {
+          "threadId": "thr-0edf61b7a729ca31",
+          "runId": "run-41637bd26a070417",
+          "messages": [
+            {
+              "id": "msg-6e71f0d6e27be8a2",
+              "role": "user",
+              "content": "[run:8c91405115558096][scenario:approval] Do it."
+            },
+            {
+              "id": "42b6d436-5b03-403b-ac38-79d419cd2bb0",
+              "role": "assistant",
+              "content": "",
+              "toolCalls": [
+                {
+                  "id": "toolu_f5afce2b5d9e04e5b66a3d3f",
+                  "type": "function",
+                  "function": {
+                    "name": "guarded",
+                    "arguments": "{\"run\":\"8c91405115558096\",\"target\":\"original\"}"
+                  }
+                }
+              ]
+            }
+          ],
+          "resume": [
+            {
+              "interruptId": "v1:before_tool_call:toolu_f5afce2b5d9e04e5b66a3d3f:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "approved": true
+              }
+            }
+          ],
+          "tools": [
+            {
+              "name": "client_note",
+              "description": "Show a note to the user.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "status": 200,
+        "ended_by": "agent",
+        "error": null,
+        "thread_id_at_the_agent": "thr-0edf61b7a729ca31",
+        "frame_types": [
+          "RUN_STARTED",
+          "RUN_ERROR"
+        ],
+        "last_frames": [
+          {
+            "type": "RUN_ERROR",
+            "message": "No pending interrupts for this thread.",
+            "code": "UNKNOWN_INTERRUPT_ID"
+          }
+        ],
+        "effects": [],
+        "tool_starts": 0,
+        "worked": false
+      },
+      {
+        "step": "plus state",
+        "pid": 32233,
+        "sent_epoch_ms": 1798449705747,
+        "body": {
+          "threadId": "thr-0edf61b7a729ca31",
+          "runId": "run-8dd5a561b1e6be42",
+          "messages": [
+            {
+              "id": "msg-6e71f0d6e27be8a2",
+              "role": "user",
+              "content": "[run:8c91405115558096][scenario:approval] Do it."
+            },
+            {
+              "id": "42b6d436-5b03-403b-ac38-79d419cd2bb0",
+              "role": "assistant",
+              "content": "",
+              "toolCalls": [
+                {
+                  "id": "toolu_f5afce2b5d9e04e5b66a3d3f",
+                  "type": "function",
+                  "function": {
+                    "name": "guarded",
+                    "arguments": "{\"run\":\"8c91405115558096\",\"target\":\"original\"}"
+                  }
+                }
+              ]
+            }
+          ],
+          "resume": [
+            {
+              "interruptId": "v1:before_tool_call:toolu_f5afce2b5d9e04e5b66a3d3f:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "approved": true
+              }
+            }
+          ],
+          "tools": [
+            {
+              "name": "client_note",
+              "description": "Show a note to the user.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          ],
+          "state": {
+            "note": "kept by the client"
+          }
+        },
+        "status": 200,
+        "ended_by": "agent",
+        "error": null,
+        "thread_id_at_the_agent": "thr-0edf61b7a729ca31",
+        "frame_types": [
+          "RUN_STARTED",
+          "RUN_ERROR"
+        ],
+        "last_frames": [
+          {
+            "type": "RUN_ERROR",
+            "message": "No pending interrupts for this thread.",
+            "code": "UNKNOWN_INTERRUPT_ID"
+          }
+        ],
+        "effects": [],
+        "tool_starts": 0,
+        "worked": false
+      }
+    ],
+    "smallest_body": null,
+    "model_after_restart": {
+      "requests": 0,
+      "tool_results": [],
+      "messages_of_last_request": null
+    },
+    "probes": {
+      "no-run-id": {
+        "step": "resume",
+        "pid": 32261,
+        "sent_epoch_ms": 1798449706973,
+        "body": {
+          "threadId": "thr-78850995e923c496",
+          "messages": [],
+          "resume": [
+            {
+              "interruptId": "v1:before_tool_call:toolu_8f204f8a5afc022317c7dbdb:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e",
+              "status": "resolved",
+              "payload": {
+                "approved": true
+              }
+            }
+          ]
+        },
+        "status": 422,
+        "ended_by": "agent",
+        "error": null,
+        "answer_text": "{\"detail\":[{\"type\":\"missing\",\"loc\":[\"body\",\"runId\"],\"msg\":\"Field required\",\"input\":{\"threadId\":\"thr-78850995e923c496\",\"messages\":[],\"resume\":[{\"interruptId\":\"v1:before_tool_call:toolu_8f204f8a5afc022317c7dbdb:dcbf61f9-6187-5ecd-b355-ea29fd8a1a2e\",\"status\":\"resolved\",\"payload\":{\"approved\":true}}]},\"url\":\"https://errors.pydantic.dev/2.14/v/missing\"}]}",
+        "thread_id_at_the_agent": "thr-78850995e923c496",
+        "frame_types": [],
+        "last_frames": [],
+        "effects": [],
+        "tool_starts": 0,
+        "worked": false
+      },
+      "wrong-id": {
+        "step": "resume",
+        "pid": 32269,
+        "sent_epoch_ms": 1798449708186,
+        "body": {
+          "threadId": "thr-346fe9fc3bc21918",
+          "runId": "run-ab13f4d826b107a3",
+          "messages": [],
+          "resume": [
+            {
+              "interruptId": "does-not-exist",
+              "status": "resolved",
+              "payload": {
+                "approved": true
+              }
+            }
+          ]
+        },
+        "status": 200,
+        "ended_by": "agent",
+        "error": null,
+        "thread_id_at_the_agent": "thr-346fe9fc3bc21918",
+        "frame_types": [
+          "RUN_STARTED",
+          "RUN_ERROR"
+        ],
+        "last_frames": [
+          {
+            "type": "RUN_ERROR",
+            "message": "No pending interrupts for this thread.",
+            "code": "UNKNOWN_INTERRUPT_ID"
+          }
+        ],
+        "effects": [],
+        "tool_starts": 0,
+        "worked": false
+      }
+    },
+    "checks_interrupt_id": {
+      "result": true,
+      "limit_of_the_test": "One unknown value (does-not-exist), in a resume with one entry."
+    },
+    "client_must_keep": [
+      "threadId",
+      "interruptId"
+    ],
+    "expiry": {
+      "source": "read in code",
+      "answer": "A pending approval has no expiry and no time limit.",
+      "facts": [
+        {
+          "file": "ag_ui_strands/agent.py",
+          "symbol": "_strands_interrupt_to_agui",
+          "fact": "Builds the AG-UI interrupt and sets no expires_at."
+        },
+        {
+          "file": "ag_ui_strands/agent.py",
+          "symbol": "_preflight_resume_entries",
+          "fact": "Refuses a resume with INTERRUPT_EXPIRED if expires_at is set and is in the past. No code of the adapter sets it, so this does not occur."
+        },
+        {
+          "file": "ag_ui_strands/agent.py",
+          "symbol": "_persist_interrupt_bookkeeping",
+          "fact": "Stores the AG-UI interrupt data, with expires_at, in the agent state. So a session manager keeps it after a restart. This is best effort: the function catches each exception and writes only a log warning."
+        },
+        {
+          "file": "ag_ui_strands/config.py",
+          "symbol": "StrandsAgentConfig.thread_idle_timeout",
+          "fact": "The default is None. If it is set, a thread that waits for an answer to an interrupt stays."
+        },
+        {
+          "file": "strands/interrupt.py",
+          "symbol": "Interrupt, _InterruptState",
+          "fact": "The fields are id, name, reason and response, and the pending tool execution. No time field."
+        },
+        {
+          "file": "strands/session/file_session_manager.py",
+          "symbol": "FileSessionManager",
+          "fact": "Writes files with created_at and updated_at. No code deletes a session because of its age."
+        }
+      ]
+    },
+    "control": {
+      "expected": "no attempt after the restart works",
+      "passed": true
+    }
+  }
+}

@@ -1,0 +1,306 @@
+{
+  "check": "signals",
+  "agent": "helikon",
+  "result": "captured",
+  "source": "measured",
+  "reason": "paths with no 404: /ping 200; model User-Agent: none",
+  "evidence": [
+    "sig-text-tool-2be1d96ee96f2568",
+    "sig-reasoning-e054d55a2884d8a3",
+    "sig-approval-32b293e2d43847b0",
+    "sig-model-error-24cec5f1451cd483",
+    "probe-root",
+    "probe-ping",
+    "probe-health",
+    "probe-capabilities",
+    "probe-info",
+    "probe-openapi-json",
+    "probe-docs",
+    "probe-well-known-agent-card-json"
+  ],
+  "details": {
+    "probes": {
+      "/": {
+        "status": 404,
+        "headers": {
+          "server": "uvicorn",
+          "transfer-encoding": "chunked"
+        },
+        "record": "probe-root",
+        "body_first_2k": "",
+        "body_bytes": 0
+      },
+      "/ping": {
+        "status": 200,
+        "headers": {
+          "server": "uvicorn",
+          "content-type": "application/json",
+          "transfer-encoding": "chunked"
+        },
+        "record": "probe-ping",
+        "body_first_2k": "{\"status\":\"Healthy\"}",
+        "body_bytes": 20,
+        "origin (read in code)": "adapter (agui_router of Helikon)"
+      },
+      "/health": {
+        "status": 404,
+        "headers": {
+          "server": "uvicorn",
+          "transfer-encoding": "chunked"
+        },
+        "record": "probe-health",
+        "body_first_2k": "",
+        "body_bytes": 0
+      },
+      "/capabilities": {
+        "status": 404,
+        "headers": {
+          "server": "uvicorn",
+          "transfer-encoding": "chunked"
+        },
+        "record": "probe-capabilities",
+        "body_first_2k": "",
+        "body_bytes": 0
+      },
+      "/info": {
+        "status": 404,
+        "headers": {
+          "server": "uvicorn",
+          "transfer-encoding": "chunked"
+        },
+        "record": "probe-info",
+        "body_first_2k": "",
+        "body_bytes": 0
+      },
+      "/openapi.json": {
+        "status": 404,
+        "headers": {
+          "server": "uvicorn",
+          "transfer-encoding": "chunked"
+        },
+        "record": "probe-openapi-json",
+        "body_first_2k": "",
+        "body_bytes": 0
+      },
+      "/docs": {
+        "status": 404,
+        "headers": {
+          "server": "uvicorn",
+          "transfer-encoding": "chunked"
+        },
+        "record": "probe-docs",
+        "body_first_2k": "",
+        "body_bytes": 0
+      },
+      "/.well-known/agent-card.json": {
+        "status": 404,
+        "headers": {
+          "server": "uvicorn",
+          "transfer-encoding": "chunked"
+        },
+        "record": "probe-well-known-agent-card-json",
+        "body_first_2k": "",
+        "body_bytes": 0
+      }
+    },
+    "probe_control_status": 404,
+    "response_headers": {
+      "text-tool": {
+        "content-type": "text/event-stream",
+        "cache-control": "no-cache",
+        "transfer-encoding": "chunked",
+        "date": "<redacted>"
+      },
+      "names_in_all_runs": [
+        "cache-control",
+        "content-type",
+        "date",
+        "transfer-encoding"
+      ]
+    },
+    "request_headers_to_agent": [
+      "accept",
+      "content-length",
+      "content-type",
+      "host"
+    ],
+    "sse": {
+      "first_frame_starts_with": "data: {\"runId\":\"run-a4a477c9c0368bc8\",\"threadId\":\"thr-1b0e4e",
+      "comment_lines": 0
+    },
+    "model_requests": {
+      "request_paths": [
+        "/helikon/v1/messages"
+      ],
+      "header_names": [
+        "accept",
+        "anthropic-version",
+        "content-length",
+        "content-type",
+        "host",
+        "x-api-key"
+      ],
+      "values": {
+        "accept": [
+          "*/*"
+        ],
+        "anthropic-version": [
+          "2023-06-01"
+        ],
+        "content-type": [
+          "application/json"
+        ]
+      }
+    },
+    "events": {
+      "event_types": {
+        "CUSTOM": 1,
+        "RUN_ERROR": 1,
+        "RUN_FINISHED": 3,
+        "RUN_STARTED": 4,
+        "STEP_FINISHED": 6,
+        "STEP_STARTED": 6,
+        "TEXT_MESSAGE_CONTENT": 8,
+        "TEXT_MESSAGE_END": 4,
+        "TEXT_MESSAGE_START": 4,
+        "THINKING_TEXT_MESSAGE_CONTENT": 1,
+        "THINKING_TEXT_MESSAGE_END": 1,
+        "THINKING_TEXT_MESSAGE_START": 1,
+        "TOOL_CALL_ARGS": 4,
+        "TOOL_CALL_END": 2,
+        "TOOL_CALL_RESULT": 2,
+        "TOOL_CALL_START": 2
+      },
+      "keys_by_type": {
+        "CUSTOM": [
+          "name",
+          "type",
+          "value"
+        ],
+        "RUN_ERROR": [
+          "code",
+          "message",
+          "type"
+        ],
+        "RUN_FINISHED": [
+          "runId",
+          "threadId",
+          "type"
+        ],
+        "RUN_STARTED": [
+          "runId",
+          "threadId",
+          "type"
+        ],
+        "STEP_FINISHED": [
+          "stepName",
+          "type"
+        ],
+        "STEP_STARTED": [
+          "stepName",
+          "type"
+        ],
+        "TEXT_MESSAGE_CONTENT": [
+          "delta",
+          "messageId",
+          "type"
+        ],
+        "TEXT_MESSAGE_END": [
+          "messageId",
+          "type"
+        ],
+        "TEXT_MESSAGE_START": [
+          "messageId",
+          "role",
+          "type"
+        ],
+        "THINKING_TEXT_MESSAGE_CONTENT": [
+          "delta",
+          "messageId",
+          "type"
+        ],
+        "THINKING_TEXT_MESSAGE_END": [
+          "messageId",
+          "type"
+        ],
+        "THINKING_TEXT_MESSAGE_START": [
+          "messageId",
+          "type"
+        ],
+        "TOOL_CALL_ARGS": [
+          "delta",
+          "toolCallId",
+          "type"
+        ],
+        "TOOL_CALL_END": [
+          "toolCallId",
+          "type"
+        ],
+        "TOOL_CALL_RESULT": [
+          "content",
+          "toolCallId",
+          "type"
+        ],
+        "TOOL_CALL_START": [
+          "parentMessageId",
+          "toolCallId",
+          "toolCallName",
+          "type"
+        ]
+      },
+      "custom_names": [
+        "helikon.permission_denied"
+      ],
+      "raw_sources": [],
+      "run_errors": [
+        {
+          "scenario": "model-error",
+          "code": "AGENT_ERROR",
+          "message": "model provider unavailable"
+        }
+      ],
+      "interrupts": [],
+      "id_forms": {
+        "messageId": [
+          "msg-<n>"
+        ],
+        "parentMessageId": [
+          "msg-<n>"
+        ],
+        "runId": [
+          "<runId of the client>"
+        ],
+        "stepName": [
+          "turn"
+        ],
+        "toolCallId": [
+          "toolu_<hex<n>>"
+        ]
+      }
+    },
+    "otel": {
+      "source": "read in code",
+      "note": "No scope from the framework. The binary adds no exporter."
+    },
+    "runs": {
+      "text-tool": {
+        "label": "sig-text-tool-2be1d96ee96f2568",
+        "status": 200
+      },
+      "reasoning": {
+        "label": "sig-reasoning-e054d55a2884d8a3",
+        "status": 200
+      },
+      "approval": {
+        "label": "sig-approval-32b293e2d43847b0",
+        "status": 200
+      },
+      "model-error": {
+        "label": "sig-model-error-24cec5f1451cd483",
+        "status": 200
+      }
+    },
+    "deny_listener_records": 0,
+    "weak_runs": []
+  }
+}

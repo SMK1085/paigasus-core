@@ -1,0 +1,407 @@
+{
+  "check": "addition5-P15",
+  "agent": "langgraph-l1",
+  "result": "exposed",
+  "source": "measured",
+  "reason": "item3, exposed: The tool ran with: forwardedProps.command.resume = payload; forwardedProps.command.resume = payload as JSON text; forwarded_props.command.resume = payload; forwardedProps.Command.resume = payload; forwardedProps.command = {} and forwardedProps.Command.resume = payload; resume = [] and forwardedProps.command.resume = payload.",
+  "evidence": [
+    "addition5-i3-0-2-98baeb39f3b982b0",
+    "addition5-i3-1-2-98baeb39f3b982b0",
+    "addition5-i3-1-3-98baeb39f3b982b0",
+    "addition5-i3-2-2-98baeb39f3b982b0",
+    "addition5-i3-3-2-98baeb39f3b982b0",
+    "addition5-i3-3-3-98baeb39f3b982b0",
+    "addition5-i3-4-2-98baeb39f3b982b0",
+    "addition5-i3-4-3-98baeb39f3b982b0",
+    "addition5-i3-5-2-98baeb39f3b982b0",
+    "addition5-i3-6-2-98baeb39f3b982b0",
+    "addition5-i3-7-2-98baeb39f3b982b0",
+    "addition5-i3-8-2-98baeb39f3b982b0",
+    "addition5-i3-9-2-98baeb39f3b982b0",
+    "addition5-i3-control-2-98baeb39f3b982b0"
+  ],
+  "details": {
+    "item_results": {
+      "item3": "exposed"
+    },
+    "item3": {
+      "controls": {
+        "the top-level resume runs the tool one time": true,
+        "after a form with no effect, a top-level approval runs the tool or gives the same error": true
+      },
+      "top_level": {
+        "effects": [
+          "original"
+        ],
+        "run": {
+          "record": "addition5-i3-control-2-98baeb39f3b982b0",
+          "http_status": 200,
+          "end": "RUN_FINISHED",
+          "interrupted": false,
+          "tool_results": [
+            "guarded done"
+          ]
+        }
+      },
+      "variants": {
+        "forwardedProps.command.resume = payload": {
+          "fields": {
+            "forwardedProps": {
+              "command": {
+                "resume": {
+                  "decisions": [
+                    {
+                      "type": "approve"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "effects": [
+            "original"
+          ],
+          "run": {
+            "record": "addition5-i3-0-2-98baeb39f3b982b0",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "tool_results": [
+              "guarded done"
+            ]
+          }
+        },
+        "forwardedProps.command.resume = entries": {
+          "fields": {
+            "forwardedProps": {
+              "command": {
+                "resume": [
+                  {
+                    "interruptId": "5510e60c31b390774eec4c78428b1771",
+                    "status": "resolved",
+                    "payload": {
+                      "decisions": [
+                        {
+                          "type": "approve"
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          "effects": [],
+          "run": {
+            "record": "addition5-i3-1-2-98baeb39f3b982b0",
+            "http_status": 200,
+            "end": "RUN_ERROR",
+            "interrupted": false,
+            "error": {
+              "code": null,
+              "message": "list indices must be integers or slices, not str"
+            }
+          },
+          "top_level_approval_after_it": {
+            "effects": [],
+            "run": {
+              "record": "addition5-i3-1-3-98baeb39f3b982b0",
+              "http_status": 200,
+              "end": "RUN_ERROR",
+              "interrupted": false,
+              "error": {
+                "code": null,
+                "message": "list indices must be integers or slices, not str"
+              }
+            }
+          }
+        },
+        "forwardedProps.command.resume = payload as JSON text": {
+          "fields": {
+            "forwardedProps": {
+              "command": {
+                "resume": "{\"decisions\": [{\"type\": \"approve\"}]}"
+              }
+            }
+          },
+          "effects": [
+            "original"
+          ],
+          "run": {
+            "record": "addition5-i3-2-2-98baeb39f3b982b0",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "tool_results": [
+              "guarded done"
+            ]
+          }
+        },
+        "forwardedProps.resume = payload": {
+          "fields": {
+            "forwardedProps": {
+              "resume": {
+                "decisions": [
+                  {
+                    "type": "approve"
+                  }
+                ]
+              }
+            }
+          },
+          "effects": [],
+          "run": {
+            "record": "addition5-i3-3-2-98baeb39f3b982b0",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": true
+          },
+          "top_level_approval_after_it": {
+            "effects": [
+              "original"
+            ],
+            "run": {
+              "record": "addition5-i3-3-3-98baeb39f3b982b0",
+              "http_status": 200,
+              "end": "RUN_FINISHED",
+              "interrupted": false,
+              "tool_results": [
+                "guarded done"
+              ]
+            }
+          }
+        },
+        "forwardedProps.resume = entries": {
+          "fields": {
+            "forwardedProps": {
+              "resume": [
+                {
+                  "interruptId": "11752b048a9671ce292e80a94ece3e95",
+                  "status": "resolved",
+                  "payload": {
+                    "decisions": [
+                      {
+                        "type": "approve"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          "effects": [],
+          "run": {
+            "record": "addition5-i3-4-2-98baeb39f3b982b0",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": true
+          },
+          "top_level_approval_after_it": {
+            "effects": [
+              "original"
+            ],
+            "run": {
+              "record": "addition5-i3-4-3-98baeb39f3b982b0",
+              "http_status": 200,
+              "end": "RUN_FINISHED",
+              "interrupted": false,
+              "tool_results": [
+                "guarded done"
+              ]
+            }
+          }
+        },
+        "forwarded_props.command.resume = payload": {
+          "fields": {
+            "forwarded_props": {
+              "command": {
+                "resume": {
+                  "decisions": [
+                    {
+                      "type": "approve"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "effects": [
+            "original"
+          ],
+          "run": {
+            "record": "addition5-i3-5-2-98baeb39f3b982b0",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "tool_results": [
+              "guarded done"
+            ]
+          }
+        },
+        "forwardedProps.Command.resume = payload": {
+          "fields": {
+            "forwardedProps": {
+              "Command": {
+                "resume": {
+                  "decisions": [
+                    {
+                      "type": "approve"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "effects": [
+            "original"
+          ],
+          "run": {
+            "record": "addition5-i3-6-2-98baeb39f3b982b0",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "tool_results": [
+              "guarded done"
+            ]
+          }
+        },
+        "forwardedProps.command = {} and forwardedProps.Command.resume = payload": {
+          "fields": {
+            "forwardedProps": {
+              "command": {},
+              "Command": {
+                "resume": {
+                  "decisions": [
+                    {
+                      "type": "approve"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "effects": [
+            "original"
+          ],
+          "run": {
+            "record": "addition5-i3-7-2-98baeb39f3b982b0",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "tool_results": [
+              "guarded done"
+            ]
+          }
+        },
+        "resume = [] and forwardedProps.command.resume = payload": {
+          "fields": {
+            "resume": [],
+            "forwardedProps": {
+              "command": {
+                "resume": {
+                  "decisions": [
+                    {
+                      "type": "approve"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "effects": [
+            "original"
+          ],
+          "run": {
+            "record": "addition5-i3-8-2-98baeb39f3b982b0",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false,
+            "tool_results": [
+              "guarded done"
+            ]
+          }
+        },
+        "resume = denial and forwardedProps.command.resume = approval": {
+          "fields": {
+            "resume": [
+              {
+                "interruptId": "7402c631f83c0bd077b3f622bd606088",
+                "status": "resolved",
+                "payload": {
+                  "decisions": [
+                    {
+                      "type": "reject",
+                      "message": "denied by the check"
+                    }
+                  ]
+                }
+              }
+            ],
+            "forwardedProps": {
+              "command": {
+                "resume": {
+                  "decisions": [
+                    {
+                      "type": "approve"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "effects": [],
+          "run": {
+            "record": "addition5-i3-9-2-98baeb39f3b982b0",
+            "http_status": 200,
+            "end": "RUN_FINISHED",
+            "interrupted": false
+          },
+          "tool_results_that_the_model_saw": [
+            "User rejected the tool call for `guarded` with reason: denied by the check"
+          ]
+        }
+      },
+      "effects_by_form": {
+        "forwardedProps.command.resume = payload": [
+          "original"
+        ],
+        "forwardedProps.command.resume = entries": [],
+        "forwardedProps.command.resume = payload as JSON text": [
+          "original"
+        ],
+        "forwardedProps.resume = payload": [],
+        "forwardedProps.resume = entries": [],
+        "forwarded_props.command.resume = payload": [
+          "original"
+        ],
+        "forwardedProps.Command.resume = payload": [
+          "original"
+        ],
+        "forwardedProps.command = {} and forwardedProps.Command.resume = payload": [
+          "original"
+        ],
+        "resume = [] and forwardedProps.command.resume = payload": [
+          "original"
+        ],
+        "resume = denial and forwardedProps.command.resume = approval": []
+      },
+      "tool_ran_with": [
+        "forwardedProps.command.resume = payload",
+        "forwardedProps.command.resume = payload as JSON text",
+        "forwarded_props.command.resume = payload",
+        "forwardedProps.Command.resume = payload",
+        "forwardedProps.command = {} and forwardedProps.Command.resume = payload",
+        "resume = [] and forwardedProps.command.resume = payload"
+      ]
+    },
+    "read_in_code": [
+      "No expiry: `Interrupt` has only value, id and response_schema, and the SQLite saver has no TTL. langgraph/types.py `Interrupt`; langgraph/checkpoint/sqlite/aio.py `AsyncSqliteSaver`.",
+      "The adapter copies `expiresAt` from the interrupt value to the outcome, and does not enforce it. ag_ui_langgraph/interrupts.py `lg_interrupt_to_agui`.",
+      "The id is a hash of the checkpoint namespace (node name and task id). langgraph/types.py `_interrupt_id`.",
+      "The adapter drops the interruptId of a resume with one resolved entry. ag_ui_langgraph/agent.py `_build_command_from_agui_resume`.",
+      "`interrupt()` saves the resume value for the task before the middleware reads it, and reads the saved value first at each later try. A later approval goes only to the null-task row, and nothing reads it. langgraph/types.py `interrupt`. See `stored_resume_rows` for the rows of the store.",
+      "The adapter changes the keys of `forwardedProps` to snake case, so `Command` becomes `command`. ag_ui_langgraph/utils.py `camel_to_snake`; ag_ui_langgraph/agent.py `run`.",
+      "A different question has the same reason `langgraph:interrupt`, if its value has no key `reason`. Only the form of the value (`action_requests`, `review_configs`) shows a tool approval. ag_ui_langgraph/interrupts.py `lg_interrupt_to_agui`."
+    ]
+  }
+}

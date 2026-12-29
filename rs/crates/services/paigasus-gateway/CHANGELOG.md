@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
+## [0.10.0] - 2026-12-28
+
+### Added
+
+- The command `paigasus-gateway model-credentials reseal` (SMA-994, #746). It opens each vendor key that is
+  sealed to an old gateway key, and seals the same vendor key to the new gateway key. The vendor keys do not
+  change. `--dry-run` writes nothing. The command needs IAM 0.12.0 or later, so deploy IAM first. The image
+  has the binary at `/usr/local/bin/paigasus-service`. See `docs/ops/RUNBOOK-model-credentials.md` section 5
+  for the rotation and the exit codes.
+
 ## [0.9.0] - 2026-12-27
 
 ### Changed

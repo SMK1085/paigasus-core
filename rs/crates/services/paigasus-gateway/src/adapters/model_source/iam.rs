@@ -221,7 +221,7 @@ impl Visible {
     }
 }
 
-fn provider_of(raw: i32) -> Result<ModelProvider, SourceError> {
+pub(crate) fn provider_of(raw: i32) -> Result<ModelProvider, SourceError> {
     match pb::ModelProvider::try_from(raw) {
         Ok(pb::ModelProvider::Anthropic) => Ok(ModelProvider::Anthropic),
         Ok(pb::ModelProvider::Openai) => Ok(ModelProvider::OpenAi),

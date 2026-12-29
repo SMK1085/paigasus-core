@@ -264,6 +264,8 @@ mod tests {
         "model-grant-limit-exceeded",
         "model-credential-scope-mismatch",
         "model-field-invalid",
+        "model-credential-changed",
+        "agent-grants-disabled",
         // Gateway
         "missing-authorization",
         "invalid-api-key",
@@ -355,6 +357,7 @@ mod tests {
         "model-registry-unavailable",
         "model-provider-unsupported",
         "model-api-unsupported",
+        "external-agent-limit-reached",
     ];
 
     #[test]
@@ -366,7 +369,7 @@ mod tests {
         let unexpected: Vec<_> = actual.difference(&expected).collect();
         assert!(missing.is_empty(), "declared in the test but not in the registry: {missing:?}");
         assert!(unexpected.is_empty(), "in the registry but not declared in the test: {unexpected:?}");
-        assert_eq!(actual.len(), 176, "the registry should hold 176 reasons");
+        assert_eq!(actual.len(), 179, "the registry should hold 179 reasons");
     }
 
     #[test]

@@ -1,0 +1,15 @@
+{
+  "rule": "helikon.user-agent",
+  "provenance": "synthetic",
+  "source": [
+    "hand-written near miss"
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "note": "A different product name.",
+  "signals": {
+    "user_agents": [
+      "paigasus-helikon-tools/0.7.0"
+    ]
+  }
+}

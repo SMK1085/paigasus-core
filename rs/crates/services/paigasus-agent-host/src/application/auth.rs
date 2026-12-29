@@ -32,6 +32,12 @@ use crate::adapters::iam::{CallerCredential, Iam, IamError};
 pub const MANAGE_AGENTS_ACTION: &str = "ManageAgents";
 /// The IAM action of a read of the agent registry. It is the wire form of `Action::ReadAgents`.
 pub const READ_AGENTS_ACTION: &str = "ReadAgents";
+/// The IAM action of a write to the registry of external agents (SMA-1039). It also permits the
+/// reads of that registry. It is the wire form of `Action::ManageExternalAgents`.
+pub const MANAGE_EXTERNAL_AGENTS_ACTION: &str = "ManageExternalAgents";
+/// The IAM action of the gateway that reads the routes of the external agents. It is the wire form
+/// of `Action::ReadAgentRoutes`.
+pub const READ_AGENT_ROUTES_ACTION: &str = "ReadAgentRoutes";
 /// The IAM action of a write to the credential vault on the admin path (SMA-919 spec §6.6). It is
 /// the wire form of `Action::ManageCredentials` in `paigasus-iam-core`.
 pub const MANAGE_CREDENTIALS_ACTION: &str = "ManageCredentials";
@@ -47,8 +53,9 @@ pub(crate) const ROOT: &str = "root";
 /// What the credential is, with the data that authorisation needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallerKind {
-    /// An API key. `scope_prn` is the scope the key was issued under.
-    ApiKey { scope_prn: String },
+    /// An API key. `scope_prn` is the scope the key was issued under. `key_id` is the id of the key,
+    /// for the change record of an external agent. It is never the key.
+    ApiKey { scope_prn: String, key_id: String },
     /// An OIDC user. `member_orgs` are the orgs of the memberships of `Introspect`.
     Oidc {
         member_orgs: Vec<Uuid>,
@@ -85,12 +92,37 @@ pub enum AuthError {
 /// `action` against `org`. It has no owner path: the owner path of the delivery settings is
 /// [`may_act_in_org`], which the delivery service checks before it calls this function.
 pub(crate) async fn authorize_org(iam: &dyn Iam, caller: &Caller, org: Uuid, action: &'static str) -> Result<(), AuthError> {
-    if let CallerKind::ApiKey { scope_prn } = &caller.kind
+    if let CallerKind::ApiKey { scope_prn, .. } = &caller.kind
         && !key_scope_allows(scope_prn, org)
     {
         return Err(refusal_after_probe(iam, caller, org, action).await);
     }
     self_query(iam, caller, org, action).await
+}
+
+/// As [`authorize_org`], for a call that any one of `actions` permits. It returns the first action
+/// that IAM permits, so the order says which right counts more. An IAM outage on one action ends
+/// the check.
+pub(crate) async fn authorize_org_any(iam: &dyn Iam, caller: &Caller, org: Uuid, actions: &[&'static str]) -> Result<&'static str, AuthError> {
+    for action in actions {
+        match authorize_org(iam, caller, org, action).await {
+            Ok(()) => return Ok(action),
+            Err(AuthError::Forbidden) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(AuthError::Forbidden)
+}
+
+/// As [`deny_unknown`], for a call that any one of `actions` permits. It makes one probe for each
+/// action, as [`authorize_org_any`] does for a caller that IAM refuses on a row that exists.
+pub(crate) async fn deny_unknown_any(iam: &dyn Iam, caller: &Caller, actions: &[&'static str]) -> AuthError {
+    for action in actions {
+        if deny_unknown(iam, caller, action).await == AuthError::IamUnavailable {
+            return AuthError::IamUnavailable;
+        }
+    }
+    AuthError::Forbidden
 }
 
 /// May the caller act in `org` at all, by the same rules as [`authorize_org`] but with no IAM
@@ -100,7 +132,7 @@ pub(crate) async fn authorize_org(iam: &dyn Iam, caller: &Caller, org: Uuid, act
 #[must_use]
 pub(crate) fn may_act_in_org(caller: &Caller, org: Uuid) -> bool {
     match &caller.kind {
-        CallerKind::ApiKey { scope_prn } => key_scope_allows(scope_prn, org),
+        CallerKind::ApiKey { scope_prn, .. } => key_scope_allows(scope_prn, org),
         CallerKind::Oidc { member_orgs, .. } => member_orgs.contains(&org),
     }
 }
@@ -110,7 +142,7 @@ pub(crate) fn may_act_in_org(caller: &Caller, org: Uuid) -> bool {
 /// does not parse is not Root here; [`may_act_in_org`] refuses it anyway.
 #[must_use]
 pub(crate) fn is_root_scoped(caller: &Caller) -> bool {
-    let CallerKind::ApiKey { scope_prn } = &caller.kind else {
+    let CallerKind::ApiKey { scope_prn, .. } = &caller.kind else {
         return false;
     };
     Prn::parse(scope_prn).is_ok_and(|prn| prn.service() == IAM_SERVICE && prn.resource_type() == ROOT)

@@ -1,0 +1,18 @@
+{
+  "rule": "strands.agui.error.thread-busy",
+  "provenance": "synthetic",
+  "source": [
+    "hand-written near miss"
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "note": "Not a RUN_ERROR event.",
+  "signals": {
+    "events": [
+      {
+        "type": "CUSTOM",
+        "code": "THREAD_BUSY"
+      }
+    ]
+  }
+}

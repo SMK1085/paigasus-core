@@ -8,6 +8,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false`.
 
+## [Unreleased]
+
+Before this version, deploy an IAM that knows the actions `ManageExternalAgents` and `ReadAgentRoutes`.
+
+### Added
+
+- The registry of external agents (SMA-1039): `ExternalAgentService`, the REST routes below
+  `/v1/external-agents` and a change record. An external agent runs on a different server. The host
+  does not run it and does not call its address. See the README, "External agents".
+- `AgentRouteService.ListAgentRoutes` for the gateway. It returns the enabled external agents of an
+  organization.
+- The capability `agents.external` (19). The host reports it when `grpc_addr` is set.
+- The setting `external_agents.max_per_org` (default 50, range 1 to 500).
+
+### Changed
+
+- The name of an agent and the label of an external agent share one name space. `CreateAgent` and
+  `UpdateAgent` answer `agent-name-taken` when an active external agent has the name. The text says it.
+
+### Upgrade notes
+
+- **There is a migration, m0016.** It adds a column to `agent` and to `inbox` and three tables. Hosted
+  agents keep each value. The new version of the egress sidecar waits for this migration.
+- Stop the old pods before the new pod applies m0016, or use the `Recreate` strategy (the chart does).
+  A write of an old pod can deadlock with the migration. The README, `#### m0016`, gives the details.
+- Replace all replicas before you register the first external agent. An old replica shows an external
+  agent as an agent with no model.
+- A rollback to 0.10.1 needs the SQL block of the README, section "Rollback", `#### m0016`. The block
+  deletes the external agents and their change record.
+
 ## [0.10.1] - 2026-12-27
 
 ### Fixed
