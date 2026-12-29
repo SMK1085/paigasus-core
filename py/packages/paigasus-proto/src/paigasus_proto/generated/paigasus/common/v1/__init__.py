@@ -175,6 +175,12 @@ class Capability(betterproto2.Enum):
     gRPC listener is served, also with the worker off.
     """
 
+    GATEWAY_USAGE = 20
+    """
+    "gateway.usage" — the gateway keeps usage records and serves UsageService (SMA-1121). No
+    service advertises it yet.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -198,6 +204,7 @@ class Capability(betterproto2.Enum):
             17: "CAPABILITY_AGENTS_AUTHORING",
             18: "CAPABILITY_GATEWAY_CREDENTIAL_TEST",
             19: "CAPABILITY_AGENTS_EXTERNAL",
+            20: "CAPABILITY_GATEWAY_USAGE",
         }
 
     @classmethod
@@ -223,6 +230,7 @@ class Capability(betterproto2.Enum):
             "CAPABILITY_AGENTS_AUTHORING": 17,
             "CAPABILITY_GATEWAY_CREDENTIAL_TEST": 18,
             "CAPABILITY_AGENTS_EXTERNAL": 19,
+            "CAPABILITY_GATEWAY_USAGE": 20,
         }
 
 

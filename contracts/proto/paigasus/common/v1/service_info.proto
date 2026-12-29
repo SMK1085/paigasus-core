@@ -206,6 +206,10 @@ enum Capability {
   // agents can be registered, and the gateway can read their routes (SMA-1039). Present when the
   // gRPC listener is served, also with the worker off.
   CAPABILITY_AGENTS_EXTERNAL = 19;
+
+  // "gateway.usage" — the gateway keeps usage records and serves UsageService (SMA-1121). No
+  // service advertises it yet.
+  CAPABILITY_GATEWAY_USAGE = 20;
 }
 
 message GetServiceInfoRequest {}
