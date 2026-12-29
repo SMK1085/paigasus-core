@@ -9,12 +9,15 @@
 // This route is /gateway/overview, NOT /gateway/: (public)/page.tsx already owns the latter, and
 // two page.tsx at one path fail the Next build (plan D14).
 import type { ReactElement } from 'react';
+import type { Metadata } from 'next';
 import { ConsolePage } from '@paigasus/app-shell';
 import { PageHeader } from '@paigasus/ui';
 import { gatewayView } from '../../_components/gateway-state';
 import { YourProjects } from '../../_components/your-projects';
 import { ZoneOverview } from '../../_components/zone-overview';
 import { currentSession, discovery, myScopes } from '../../../lib/console';
+
+export const metadata: Metadata = { title: 'Home' };
 
 export default async function OverviewPage(): Promise<ReactElement> {
   const session = await currentSession();

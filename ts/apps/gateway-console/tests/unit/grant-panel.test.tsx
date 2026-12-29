@@ -457,6 +457,8 @@ describe('the block', () => {
     expect(
       within(section)
         .queryAllByRole('button')
+        // The sort headers of the table are not controls.
+        .filter((button) => button.closest('th') === null)
         .map((button) => button.textContent),
     ).toEqual(names);
     if (!canManage) expect(section.textContent).not.toContain('keys did not load');

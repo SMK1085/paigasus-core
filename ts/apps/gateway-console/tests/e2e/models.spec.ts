@@ -28,7 +28,8 @@ test('R32: a member sees the models, and no keys and no controls', async ({ page
     await waitForHydration(page);
     await expect(page.getByTestId('models-available')).toBeVisible();
     await expect(page.getByTestId('model-keys')).toHaveCount(0);
-    await expect(page.getByTestId('models-page').getByRole('button')).toHaveCount(0);
+    // The sort headers of the tables are buttons too, and they change nothing.
+    await expect(page.getByTestId('models-page').locator('button:not(th button)')).toHaveCount(0);
     await expect(page.getByTestId('models-page')).not.toContainText(E2E_CREDENTIAL_NAME);
   }
   // The keys are not read at all (spec § 5.2, C10).

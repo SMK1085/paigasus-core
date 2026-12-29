@@ -110,7 +110,8 @@ describe('the server render', () => {
   it('has no control', () => {
     const html = renderToStaticMarkup(<ModelPanel scopePrn={SCOPE} rows={[ROW]} keys={[KEY]} canHaveGrants actions={actions()} />);
     expect(html).toContain(ROW.name);
-    expect(html).not.toContain('<button');
+    // The only buttons are the sort headers of the table.
+    expect(html.replace(/<th[\s\S]*?<\/th>/g, '')).not.toContain('<button');
   });
 });
 
@@ -611,7 +612,12 @@ describe('the block', () => {
     render(zoned(await modelsBlock({ view: view(canManage), kind: 'organization', scopePrn: SCOPE, archived: !canManage })));
     const section = screen.getByTestId('models');
     expect(section.textContent).toContain(ROW.name);
-    expect(within(section).queryAllByRole('button')).toHaveLength(buttons);
+    // The sort headers of the table are not controls.
+    expect(
+      within(section)
+        .queryAllByRole('button')
+        .filter((button) => button.closest('th') === null),
+    ).toHaveLength(buttons);
   });
 
   it.each([

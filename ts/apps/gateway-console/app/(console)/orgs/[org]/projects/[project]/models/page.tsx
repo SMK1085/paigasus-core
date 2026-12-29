@@ -4,6 +4,7 @@
 // § 5.2). The head is that of the Overview tab, so a URL that pairs one organization with another
 // organization's project never shows the project.
 import type { ReactElement } from 'react';
+import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { ConsolePage, TabNav } from '@paigasus/app-shell';
 import { isUuid } from '@paigasus/console-core';
@@ -17,6 +18,8 @@ import { loadModels } from '../../../../../models/load';
 import { isArchivedView, lifecycleView, statusColumnLabel } from '../../../../../node-status';
 import { loadSettingsPrelude } from '../../../../../settings-prelude';
 import { loadProjectHead } from '../load';
+
+export const metadata: Metadata = { title: 'Models · Project' };
 
 type Props = { params: Promise<{ org: string; project: string }> };
 
