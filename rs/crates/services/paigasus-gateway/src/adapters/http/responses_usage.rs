@@ -68,8 +68,8 @@ pub struct ResponsesUsageScanner {
     reported: Option<u64>,
     /// The cached tokens of the last terminal record that has them.
     cached: Option<u64>,
-    /// The token split of the last terminal record with a total (SMA-1122).
-    tokens: Option<TokenCounts>,
+    /// The split numbers of the last terminal record with a total (SMA-1122).
+    split: Split,
 }
 
 /// SMA-760: shows the line state, the counters and the totals, never `head` (the first bytes of
@@ -88,7 +88,7 @@ impl std::fmt::Debug for ResponsesUsageScanner {
             records,
             reported,
             cached: _,
-            tokens: _,
+            split: _,
         } = self;
         f.debug_struct("ResponsesUsageScanner")
             .field("line_started", line_started)
@@ -108,6 +108,35 @@ const fn assert_no_heap_fields<T: Copy>() {}
 const _: () = assert_no_heap_fields::<ResponsesUsageScanner>();
 /// The fixed state stays small; `held_bytes()` in the tests checks the same bound.
 const _: () = assert!(std::mem::size_of::<ResponsesUsageScanner>() < 1024);
+
+/// The input, output and cached numbers of one terminal record, in a small space: three
+/// `Option<u64>` fields would make [`super::usage::StreamUsage`] too large for one variant.
+#[derive(Debug, Default, Clone, Copy)]
+struct Split {
+    numbers: [u64; 3],
+    /// One bit for each number that the record holds, and [`Split::FINAL`].
+    seen: u8,
+}
+
+impl Split {
+    const FINAL: u8 = 1 << 3;
+
+    fn new(numbers: [Option<u64>; 3]) -> Self {
+        let mut split = Split { numbers: [0; 3], seen: Self::FINAL };
+        for (bit, number) in numbers.into_iter().enumerate() {
+            if let Some(n) = number {
+                split.numbers[bit] = n;
+                split.seen |= 1 << bit;
+            }
+        }
+        split
+    }
+
+    fn token_counts(&self) -> Option<TokenCounts> {
+        let number = |bit: usize| (self.seen & (1 << bit) != 0).then_some(self.numbers[bit]);
+        (self.seen & Self::FINAL != 0).then(|| TokenCounts::from_openai(number(0), number(1), number(2)))
+    }
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum LineState {
@@ -167,7 +196,7 @@ impl ResponsesUsageScanner {
 
     /// The token split of the last terminal record, or `None` when no final usage arrived.
     pub fn token_counts(&self) -> Option<TokenCounts> {
-        self.tokens
+        self.split.token_counts()
     }
 
     /// The bytes the scanner holds. It has no heap buffer, so this is its fixed size.
@@ -229,11 +258,7 @@ impl ResponsesUsageScanner {
                 // Not a completion record.
             } else if let Some(total) = self.json.terminal_total() {
                 self.reported = Some(total);
-                self.tokens = Some(TokenCounts::from_openai(
-                    self.json.terminal(self.json.input),
-                    self.json.terminal(self.json.output),
-                    self.json.terminal_cached(),
-                ));
+                self.split = Split::new([self.json.terminal(self.json.input), self.json.terminal(self.json.output), self.json.terminal_cached()]);
                 self.read_cached();
             } else {
                 self.read_cached();
