@@ -5,6 +5,7 @@ pub mod approval_store;
 pub mod credential_store;
 pub mod delivery_queue;
 pub mod delivery_store;
+pub mod external_agents;
 pub mod inbox_repository;
 pub mod lease_store;
 pub mod memory;

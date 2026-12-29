@@ -7,11 +7,12 @@ import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
 import { isUuid } from '@paigasus/console-core';
+import { PageHeader } from '@paigasus/ui';
 import { gatewayView } from '../../../../_components/gateway-state';
 import { PageError } from '../../../../_components/page-error';
 import { Playground } from '../../../../_components/playground';
 import { composerNotice } from '../../../../_components/playground-notice';
-import { GATEWAY_BASE_PATH } from '../../../../../lib/nav';
+import { GATEWAY_BASE_PATH, HOME_CRUMB } from '../../../../../lib/nav';
 import { loadSettingsPrelude } from '../../../settings-prelude';
 import { loadOrganizationHead } from '../load';
 
@@ -26,11 +27,11 @@ export default async function PlaygroundPage({ params }: Props): Promise<ReactEl
   if (head.kind === 'error') return <PageError error={head.error} />;
   return (
     <ConsolePage
-      crumbs={[{ label: 'Overview', href: `${GATEWAY_BASE_PATH}/overview` }, { label: head.organization.name, href: `${GATEWAY_BASE_PATH}/orgs/${head.orgId}` }, { label: 'Playground' }]}
+      crumbs={[HOME_CRUMB, { label: head.organization.name, href: `${GATEWAY_BASE_PATH}/orgs/${head.orgId}` }, { label: 'Playground' }]}
+      header={<PageHeader title="Playground" />}
       className="gap-6"
       data-testid="playground-page"
     >
-      <h1 className="text-xl font-semibold">Playground</h1>
       <Playground orgId={head.orgId} notice={composerNotice(gatewayView(gateway))} />
     </ConsolePage>
   );

@@ -212,7 +212,7 @@ test('R11: no response body, header, RSC payload or action result contains a fak
   await form.getByLabel('Slug').fill('leak-check');
   await form.getByLabel('Name').fill('Leak Check');
   await form.getByRole('button', { name: 'Create' }).click();
-  // The dialog closes when the action succeeds (the form's own "Created." status unmounts with it).
+  // The dialog closes when the action succeeds.
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.waitForLoadState('networkidle');
   // SMA-629: one replay, so the dead-letters Server Action result is scanned too.

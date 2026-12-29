@@ -41,6 +41,11 @@ export function lifecycleView(lifecycle: NodeLifecycle): LifecycleView {
   return 'active';
 }
 
+/** True when the node, or a level above it, is archived. */
+export function isArchivedView(view: LifecycleView): boolean {
+  return view === 'archived' || view === 'archived-parent';
+}
+
 /** The badge next to the `h1` of a detail page. An active node gets no badge. */
 export const BADGE_LABEL: Readonly<Record<LifecycleView, string | null>> = {
   active: null,

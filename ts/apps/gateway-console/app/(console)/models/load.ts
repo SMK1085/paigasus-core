@@ -100,6 +100,17 @@ function section<T, R>(result: IamResult<T>, rows: (value: T) => readonly R[]): 
   return denied(result.error) ? { kind: 'denied' } : { kind: 'error', error: result.error };
 }
 
+/**
+ * May the person read the vendor keys of the scope? null: IAM gave no answer. The keys are read
+ * only for true. It shares the ManageModels question with the controls, so IAM gets it once. The
+ * organization page asks the same question for its stat card (SMA-1095).
+ */
+export async function mayReadVendorKeys(mayI: ModelsDeps['mayI'], scope: Pick<ModelScope, 'kind' | 'prn' | 'archived'>): Promise<boolean | null> {
+  const may = await mayI.answer('ManageModels', scope.prn);
+  if (may === false && scope.archived) return mayI.answer(RESTORE_ACTION[scope.kind], scope.prn);
+  return may;
+}
+
 export async function loadModels(deps: ModelsDeps, scope: ModelScope): Promise<ModelsView> {
   // A degraded IAM may still carry the capabilities of its last good probe. It is not "off".
   if (deps.iam.state !== 'available') return { kind: 'degraded' };
@@ -112,13 +123,11 @@ export async function loadModels(deps: ModelsDeps, scope: ModelScope): Promise<M
 
   const mayManage = deps.mayI('ManageModels', scopePrn);
   // The same question as mayManage, with no second IAM call. null (no answer) reads no key.
-  const mayReadKeys = deps.mayI
-    .answer('ManageModels', scopePrn)
-    .then(async (may) => may === true || (may === false && scope.archived && (await deps.mayI.answer(RESTORE_ACTION[scope.kind], scopePrn)) === true));
+  const mayReadKeys = mayReadVendorKeys(deps.mayI, scope);
   const [manages, grants, keyList, modelList, ownGrants, granted, available] = await Promise.all([
     mayManage,
     isProject || !scope.writable ? Promise.resolve(false) : deps.mayI('ManageModelGrants', scopePrn),
-    mayReadKeys.then((may) => (may ? callIam(() => client.listModelCredentials({ scopePrn })) : null)),
+    mayReadKeys.then((may) => (may === true ? callIam(() => client.listModelCredentials({ scopePrn })) : null)),
     callIam(() => client.listModels({ scopePrn })),
     isProject ? Promise.resolve(null) : callIam(() => client.listModelGrants({ subject: { case: 'ownerScopePrn', value: scopePrn } })),
     isOrganization ? Promise.resolve(null) : callIam(() => client.listModelGrants({ subject: { case: 'granteePrn', value: scopePrn } })),

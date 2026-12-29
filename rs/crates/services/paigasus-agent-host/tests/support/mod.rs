@@ -284,6 +284,7 @@ pub mod approvals;
 pub mod cache_sim;
 pub mod commit;
 pub mod delivery;
+pub mod external;
 pub mod fake_gateway;
 pub mod fake_iam;
 pub mod fake_inbox;

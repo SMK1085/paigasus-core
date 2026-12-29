@@ -7,6 +7,7 @@
 use super::model::{AccessRequest, AuthzDecisionEvent, AuthzError, Decision, EntitySlice, PolicyDocument, PutOutcome, Role, RoleGrant, RoleGrantFilter};
 use super::reconcile::{RoleOutcome, StarterPolicyOutcome};
 use crate::ports::Transaction;
+use crate::tenancy::OrganizationId;
 use crate::value::PrincipalId;
 use async_trait::async_trait;
 use paigasus_kernel::Prn;
@@ -93,7 +94,16 @@ pub trait RoleGrantStore: Send + Sync {
     /// Does not run the [`LastAdminGuard`]. A production caller must run the guard first, on the
     /// same transaction.
     async fn revoke_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<bool, AuthzError>;
+    /// Every grant. A row that this version cannot read is an error.
     async fn list_all(&self) -> Result<Vec<RoleGrant>, AuthzError>;
+    /// The grants for a compile with exactly `policies` (SMA-1073). An implementation can leave out a
+    /// grant with a scope kind of a later version, but only when this cannot widen a right under
+    /// `policies`. Only the policy load uses it. Every other read must fail on such a row: a grant
+    /// that the caller does not see is a grant that nobody checked.
+    async fn list_for_compile(&self, policies: &[PolicyDocument]) -> Result<Vec<RoleGrant>, AuthzError> {
+        let _ = policies;
+        self.list_all().await
+    }
     async fn list_by_principal(&self, p: &PrincipalId) -> Result<Vec<RoleGrant>, AuthzError>;
     /// Looks up a single grant by id — `None` if it was never granted or has since been
     /// revoked. `RoleService::revoke` (SMA-444 Task 17) uses this to resolve the grant's
@@ -121,6 +131,17 @@ pub trait LastAdminGuard: Send + Sync {
     /// Needs READ COMMITTED, which is the database default. Under REPEATABLE READ the count
     /// uses the old snapshot and misses a commit that the lock waited for.
     async fn removes_last_admin_in(&self, tx: &dyn Transaction, grant: &RoleGrant) -> Result<bool, AuthzError>;
+}
+
+/// Deletes the grants at the agents of one organization for one principal (SMA-1073).
+/// `MembershipService::detach` calls it when the organization membership ends. A separate port, for
+/// the reason that [`LastAdminGuard`] gives.
+#[async_trait]
+pub trait AgentGrantRemover: Send + Sync {
+    /// Deletes on the caller's own `tx`, and returns exactly the grants that this call deleted. The
+    /// caller writes one event and one audit entry for each, and bumps the policy generation after the
+    /// commit. `agent_user` is no admin role, so there is no [`LastAdminGuard`] to run.
+    async fn remove_agent_grants_in(&self, tx: &dyn Transaction, principal: &PrincipalId, org: &OrganizationId) -> Result<Vec<RoleGrant>, AuthzError>;
 }
 
 /// Read port: role grants that match a [`RoleGrantFilter`] (SMA-676 D2), ordered by

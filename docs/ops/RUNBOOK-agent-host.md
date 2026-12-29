@@ -275,6 +275,12 @@ These families exist only when `[grpc_tls]` is set (SMA-1064). Each replica repo
 | `agent_host_grpc_tls_reload_failures_total` | counter | none | Reload attempts that kept the old certificate. The host reads the two files every 60 s. A file that cannot be used counts on each attempt. It starts at 0. |
 | `agent_host_grpc_tls_handshake_failures_total` | counter | `reason` (`failed`, `timeout`, `evicted`) | TLS handshakes that did not complete: a TLS error (for example a plain-text client), no end in 5 s, or closed because 512 handshakes were open. Each `reason` starts at 0. |
 
+### 2.15 The routes of the external agents
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `agent_host_agent_routes_skipped_total` | counter | none | External agents that an answer of `ListAgentRoutes` left out, because the row holds a word that this binary does not know. It counts one for each agent and each answer. The warning in the log names the agent. The usual cause is an old replica next to a newer release: replace the old replica. |
+
 ---
 
 ## 3. Run the local stack
@@ -1204,12 +1210,33 @@ cancel an agent timer"), or archive the agent.
 `agent` timers. Use it when the old binary will run and an operator can no longer control the
 timers. Run the m0015 block before the m0014 block.
 
+#### Upgrade order for migration m0016 (external agents)
+
+Migration `m0016_create_external_agent` adds a column to `agent` and to `inbox`, and three tables for
+the external agents (SMA-1039). Each hosted agent and each inbox keeps its values. The egress sidecar
+waits for this migration, because it is the last one. Do the upgrade in this order:
+
+1. Deploy the IAM that knows the actions `ManageExternalAgents` and `ReadAgentRoutes`. An older IAM
+   makes the new API answer 503. The other APIs do not change.
+2. Deploy the new agent host. Its boot applies the migration. The migration takes an
+   `ACCESS EXCLUSIVE` lock on `inbox` and then on `agent` for a short time. Stop the old pods first, or
+   use the `Recreate` strategy (the chart does). The lease poll of an old pod only waits for the
+   migration. But a write that locks `agent` first, for example the archive of an agent, can deadlock
+   with it. If the new pod stops with `deadlock detected`, no change was made. The next start tries the
+   migration again.
+3. Deploy the new egress sidecar after the host, or together with it.
+4. Replace ALL replicas before you register the first external agent. An old replica shows an
+   external agent as an agent with no model. An old replica that restarts after m0016 does not start.
+
+**Rollback.** See the README of the agent host, section "Rollback", `#### m0016`. The block deletes the
+external agents and their change record. Run the m0016 block before the m0015 block.
+
 #### Rollout order
 
 1. Deploy IAM and the gateway first. An older IAM makes every Defer a Deny. This is safe. An older
    IAM also sends an empty `authorized_party` (SMA-954), so every approval is 403.
-2. Deploy the agent host with no `[approvals]` section. The boot runs the migrations up to m0015.
-   The egress sidecar of the same release waits for the last migration, `m0015_add_timer_paused`. Deploy
+2. Deploy the agent host with no `[approvals]` section. The boot runs all migrations.
+   The egress sidecar of the same release waits for the last migration, `m0016_create_external_agent`. Deploy
    the sidecar and the host together. A new sidecar next to an old host waits with no time limit.
 3. Deploy the gateway-console confirmation page of the second release (PR 2). With the Helm chart,
    set `agentHost.grpcPort` and put `grpc_addr` with the same port in `configToml`. The chart then
@@ -1395,6 +1422,7 @@ The host reports these capabilities on `/v1/service-info`:
 | `agents.memory` | 13 | `grpc_addr` is set and `memory.backend` is `postgres`. A host with `s3` memory does not report it. |
 | `agents.timers` | 14 | `grpc_addr` is set. The timer RPCs use Postgres only, so a replica with no scheduler also reports it. |
 | `agents.authoring` | 17 | `grpc_addr` is set. It shows that the host serves `GetAgentOptions`. |
+| `agents.external` | 19 | `grpc_addr` is set. It shows that the host serves `ExternalAgentService` and `AgentRouteService`. |
 
 Each console page makes no gRPC call without the capability of its section. The Memory tab of an
 inbox needs `agents.memory`. The Timers tab needs `agents.timers`. Without
@@ -1410,7 +1438,7 @@ curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8086/v1/service-info
 ```
 
 The answer of a host with `grpc_addr`, `[approvals]` and Postgres memory holds
-`"capabilities":["agents.registry","agents.operations","agents.approvals","agents.memory","agents.timers","agents.authoring"]`. Read
+`"capabilities":["agents.registry","agents.operations","agents.approvals","agents.memory","agents.timers","agents.authoring","agents.external"]`. Read
 another answer as follows:
 
 - `"capabilities":[]`: `grpc_addr` is not set, or the host is too old.
@@ -1423,6 +1451,7 @@ another answer as follows:
   store, so the console does not offer the editor.
 - No `agents.authoring`: the host is too old. It does not serve `GetAgentOptions`. The console hides
   **Create agent**. **Bind inbox** still works.
+- No `agents.external`: the host is too old. It has no registry of external agents.
 - 404: `configToml` has no `[iam]` section. The route is then off.
 - 401: the host refuses the token.
 
@@ -1435,14 +1464,15 @@ organization in the agents console. It does not show that a user may read an inb
 
 #### Upgrade order for the operator API
 
-Do the upgrade in this order. Section 5, "Upgrade order for migration m0014" and "Upgrade order for migration m0015", give the order for
+Do the upgrade in this order. Section 5, "Upgrade order for migration m0014" and the two sections after it, give the order for
 the migration and the sidecar. Follow it.
 
-1. Deploy the new agent host. Its boot applies m0014 and m0015. The new capabilities appear on
+1. Deploy the new agent host. Its boot applies m0014, m0015 and m0016. The new capabilities appear on
    `/v1/service-info`.
 2. Deploy the new egress sidecar after the host, or together with it.
 3. Check the host after the upgrade. `GET /v1/service-info` must list `agents.operations`. The
-   table `agent_host_migrations` must hold the rows `m0014_add_replay` and `m0015_add_timer_paused`.
+   table `agent_host_migrations` must hold the rows `m0014_add_replay`, `m0015_add_timer_paused` and
+   `m0016_create_external_agent`.
    No pod may wait for them.
 4. Deploy the new agents console after the host. An older host has no `agents.operations`, and the
    console hides the inbox pages for it.

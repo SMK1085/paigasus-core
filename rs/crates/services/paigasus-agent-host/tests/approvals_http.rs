@@ -38,6 +38,7 @@ fn state(approvals: Option<Arc<ApprovalDesk>>) -> AppState {
         inboxes: Arc::new(support::fake_inbox::FakeInbox::empty()),
         ingress: None,
         agents: None,
+        external_agents: None,
         delivery: None,
         approvals,
         memory: MemoryCommit::InTransaction(PgMemoryStore::new(DatabaseConnection::default())),

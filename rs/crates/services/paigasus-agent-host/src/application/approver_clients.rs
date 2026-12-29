@@ -126,7 +126,10 @@ mod tests {
         assert!(!list.admits(&oidc(ISS, Some("paigasus-cli"))));
         assert!(!list.admits(&oidc("https://other.test/r", Some("paigasus-console"))));
         assert!(!list.admits(&oidc(ISS, None)));
-        assert!(!list.admits(&caller(CallerKind::ApiKey { scope_prn: String::new() })));
+        assert!(!list.admits(&caller(CallerKind::ApiKey {
+            scope_prn: String::new(),
+            key_id: "key-1".to_owned()
+        })));
     }
 
     #[test]

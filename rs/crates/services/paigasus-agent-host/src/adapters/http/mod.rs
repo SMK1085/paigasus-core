@@ -9,6 +9,7 @@ pub mod auth;
 pub mod bytes;
 pub mod delivery;
 pub mod error;
+pub mod external_agents;
 pub mod ingress;
 pub mod path;
 pub mod query;
@@ -47,6 +48,8 @@ pub struct AppState {
     /// The agent API. It is `None` when no `[iam]` section is set: the agent routes are then not
     /// mounted, and they answer 404.
     pub agents: Option<Arc<crate::application::agents::AgentAdmin>>,
+    /// The API of the external agents (SMA-1039). It is `None` when no `[iam]` section is set.
+    pub external_agents: Option<Arc<crate::application::external_agents::ExternalAgentAdmin>>,
     /// The delivery settings API (SMA-792). It is `None` when no `[iam]` section is set.
     pub delivery: Option<Arc<crate::application::delivery::DeliveryAdmin>>,
     /// The reply endpoint of deferred tool calls. It is `None` unless both `[iam]` and
@@ -85,6 +88,9 @@ pub fn app_router(state: AppState, metrics: Option<Router>) -> Router {
     }
     if let Some(admin) = &state.agents {
         api = api.merge(agents::agent_routes(admin.clone()));
+    }
+    if let Some(admin) = &state.external_agents {
+        api = api.merge(external_agents::external_agent_routes(admin.clone()));
     }
     if let Some(admin) = &state.delivery {
         api = api.merge(delivery::delivery_routes(admin.clone()));
@@ -135,6 +141,7 @@ mod tests {
                 inboxes: Arc::new(PgInboxRepository::new(DatabaseConnection::default())),
                 ingress: None,
                 agents: None,
+                external_agents: None,
                 delivery: None,
                 approvals: None,
                 memory: crate::adapters::memory_commit::MemoryCommit::InTransaction(crate::adapters::persistence::memory::PgMemoryStore::new(DatabaseConnection::default())),

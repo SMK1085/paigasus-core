@@ -35,6 +35,9 @@ the working tree as it found it.
 - URLs use UUIDs. A segment that is not a UUID is a 404 with no IAM call. A team or project whose IAM answer disagrees with the URL is a 404.
 - There is no `loading.tsx` under `app/(console)/`, and none may be added: its Suspense boundary lets Next send status 200 before a page's `forbidden()` throws, so the 403 status is lost (e2e R4 asserts it).
 - No `NEXT_PUBLIC_` anywhere (`repo:next-public-free`). Every deployment value is read at request time.
+- Each node page calls the access loader of its level. It gives `NodeTabs` to `ConsolePage`. There is no nested layout for the tabs.
+- Counts load on the Overview tab only.
+- A table is in a `SectionCard`. Its actions are in the card header.
 
 ## Environment
 
@@ -92,7 +95,7 @@ No tier needs Docker or a live service.
 
 - **Unit and integration** (`tests/unit`, `tests/integration`, vitest). The integration tests talk real gRPC to an in-process fake IAM (`@paigasus/console-core`'s `testing/fake-iam.ts`), and MSW serves `GET /v1/service-info`. Loaders (`load.ts`) take their IAM client and `mayI` as arguments, and commands (`commands.ts`) take their IAM client only, so the tests call them with no session and no Next runtime.
 - **Client boundary** (`tests/build-guard/client-boundary.test.ts`). `next build` on `tests/fixtures/client-imports-sdk` must fail with the `server-only` error; the same code in a server component (`tests/fixtures/server-imports-sdk`) must build.
-- **Browser** (`tests/e2e`, Playwright). A production build runs through the standalone server behind an in-process TLS terminator, with the fake IAM and a fake HTTPS IdP. The session store is `memory`, so the zone map holds one zone. Each row of the spec's § 9.4 table is one test (`R1`–`R23`); `tests/unit/e2e-rows.test.ts` holds that.
+- **Browser** (`tests/e2e`, Playwright). A production build runs through the standalone server behind an in-process TLS terminator, with the fake IAM and a fake HTTPS IdP. The session store is `memory`, so the zone map holds one zone. Each row of the spec's § 9.4 table is one test (`R1`–`R24`); `tests/unit/e2e-rows.test.ts` holds that.
 
 ## Known limits
 

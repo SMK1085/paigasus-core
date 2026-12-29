@@ -38,7 +38,7 @@ export default async function ConsoleLayout({ children }: { children: ReactNode 
     probe.getServiceState('agents', session.accessToken),
     myScopes(),
   ]);
-  const nav = buildNavEntries({ gateway });
+  const nav = buildNavEntries({ iam, gateway });
   const consoles = buildConsoleEntries({ iam, gateway, agents, zones });
   return (
     <Providers zone={zone} zones={zones} session={toSessionView(session)}>

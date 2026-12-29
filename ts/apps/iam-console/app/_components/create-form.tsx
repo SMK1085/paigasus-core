@@ -9,6 +9,7 @@ import { FormError } from './form-error';
 
 /**
  * The one "create" form of the tenancy screens: a slug, a name and a submit button (spec § 5.3).
+ * It sits in a dialog, which shows the title and sets the width. `title` is the accessible name of the form.
  * A page renders it only when mayI() allowed it. The Server Action it posts to never asks mayI():
  * IAM decides (spec § 6.3). `hidden` carries the parent PRN.
  */
@@ -18,18 +19,18 @@ export type CreateFormProps = {
   readonly submitLabel: string;
   readonly action: (previous: ActionState, form: FormData) => Promise<ActionState>;
   readonly hidden?: Readonly<Record<string, string>>;
-  /**
-   * For a form in a dialog. The dialog already shows the title, so the visible `<h3>` is hidden. The dialog also
-   * sets the width, so the form fills it. The form keeps its accessible name.
-   */
-  readonly hideTitle?: boolean;
   /** Called once per `{ ok: true }` result. */
   readonly onCreated?: () => void;
+  /** Called when a submit starts and when it ends. The dialog stays open while it is pending. */
+  readonly onPendingChange?: (pending: boolean) => void;
 };
 
-export function CreateForm({ testId, title, submitLabel, action, hidden = {}, hideTitle = false, onCreated }: CreateFormProps): ReactElement {
+export function CreateForm({ testId, title, submitLabel, action, hidden = {}, onCreated, onPendingChange }: CreateFormProps): ReactElement {
   const [state, formAction, pending] = useActionState(action, null);
   const id = useId();
+  useEffect(() => {
+    onPendingChange?.(pending);
+  }, [pending, onPendingChange]);
   // React 19 resets a form before every action, so the result is read from the state, once per result object.
   const handledRef = useRef<unknown>(null);
   const onCreatedRef = useRef(onCreated);
@@ -43,8 +44,7 @@ export function CreateForm({ testId, title, submitLabel, action, hidden = {}, hi
     }
   }, [state]);
   return (
-    <form action={formAction} aria-label={title} data-testid={testId} className={`flex flex-col gap-3 ${hideTitle ? '' : 'max-w-md'}`}>
-      {hideTitle ? null : <h3 className="text-sm font-medium">{title}</h3>}
+    <form action={formAction} aria-label={title} data-testid={testId} className="flex flex-col gap-3">
       {Object.entries(hidden).map(([name, value]) => (
         <input key={name} type="hidden" name={name} value={value} />
       ))}
@@ -57,11 +57,6 @@ export function CreateForm({ testId, title, submitLabel, action, hidden = {}, hi
       <button type="submit" disabled={pending} className={PRIMARY_BUTTON_CLASS}>
         {submitLabel}
       </button>
-      {state?.ok === true ? (
-        <p role="status" className="text-sm">
-          Created.
-        </p>
-      ) : null}
       <div data-testid={`${testId}-error`} className="empty:hidden">
         <FormError error={state?.ok === false ? state.error : null} />
       </div>

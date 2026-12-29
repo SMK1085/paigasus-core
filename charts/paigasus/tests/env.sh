@@ -94,6 +94,7 @@
 # A fourth row counter reds the script when an O row call line is deleted.
 #   D rows (SMA-700): zones.iam.backend.dpop; see the block above the end of the file.
 #   H rows (SMA-753): zones.iam.backend.toolPolicies.historyConditions; the block after the D rows.
+#   G rows (SMA-1073): zones.iam.backend.agentGrants.enabled; the block after the H rows.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CHART="$(cd "$HERE/.." && pwd)"
@@ -628,7 +629,8 @@ print("|".join(problems) if problems else "OK")' "$TMP/boot.yaml" 2>&1)"; then
 }
 
 # check_boot_reserved <label>: the chart's own names, with every optional entry on (the CA bundle,
-# one admin, DPoP since SMA-700, history conditions since SMA-753, and gRPC TLS since SMA-972),
+# one admin, DPoP since SMA-700, history conditions since SMA-753, gRPC TLS since SMA-972, and agent
+# grants since SMA-1073),
 # equal the paigasus.iamReservedEnv list. The list is read from the template file, not copied here.
 check_boot_reserved() {
   local label="$1" reserved
@@ -642,6 +644,7 @@ check_boot_reserved() {
     --set oidc.caBundle.existingConfigMap=idp-ca --set "$ADMIN0.issuer=$ISS" --set "$ADMIN0.subject=s" \
     --set zones.iam.backend.dpop.enabled=true --set 'zones.iam.backend.dpop.forwardedBaseUrls[0]=https://gw.example.test' \
     --set zones.iam.backend.toolPolicies.historyConditions=true \
+    --set zones.iam.backend.agentGrants.enabled=true \
     --set zones.iam.backend.grpcTls.existingSecret=iam-grpc-tls
 }
 
@@ -1044,6 +1047,54 @@ check_hist "H3 reuse-values-no-key" -    --set "$HIST=null"
 
 if [ "$HIST_ROWS" -lt "$HIST_ROWS_WANT" ]; then
   echo "FAIL [history rows]: $HIST_ROWS history row(s) ran, want $HIST_ROWS_WANT"; ec=1
+fi
+
+# zones.iam.backend.agentGrants.enabled (SMA-1073). One row per property:
+#   G1 default      No IAM_AUTHZ__AGENT_GRANTS_ENABLED entry renders.
+#   G2 on           The entry is "true".
+#   G3 reuse-values-no-key
+#                   `--set zones.iam.backend.agentGrants=null`. No entry renders.
+# A row counter reds the script when a G row call line is deleted.
+AGRANT_ROWS=0
+AGRANT_ROWS_WANT=3
+AGRANT=zones.iam.backend.agentGrants
+
+# check_agrant <label> <want "true" or -> [helm args...]
+check_agrant() {
+  local label="$1" want="$2" out; shift 2
+  AGRANT_ROWS=$((AGRANT_ROWS + 1))
+  if ! helm template paigasus "$CHART" "${BASE[@]+"${BASE[@]}"}" "$@" >"$TMP/agrant.yaml" 2>"$TMP/agrant.err"; then
+    echo "FAIL [$label]: render failed"; cat "$TMP/agrant.err"; ec=1; return 0
+  fi
+  if ! out="$(WANT="$want" python3 -c '
+import os, sys, yaml
+with open(sys.argv[1]) as fh:
+    docs = [d for d in yaml.safe_load_all(fh) if d]
+problems = []
+deps = [d for d in docs if d.get("kind") == "Deployment"
+        and d["spec"]["template"]["metadata"]["labels"].get("app.kubernetes.io/name") == "iam-backend"]
+if len(deps) != 1:
+    problems.append(str(len(deps)) + " iam-backend Deployment(s), want 1")
+else:
+    env = {e.get("name"): e.get("value") for e in deps[0]["spec"]["template"]["spec"]["containers"][0].get("env") or []}
+    name = "IAM_AUTHZ__AGENT_GRANTS_ENABLED"
+    if os.environ["WANT"] == "-":
+        if name in env:
+            problems.append(name + " renders; want it absent")
+    elif env.get(name) != "true":
+        problems.append(name + " is " + repr(env.get(name)) + ", want \"true\"")
+print("|".join(problems) if problems else "OK")' "$TMP/agrant.yaml" 2>&1)"; then
+    echo "FAIL [$label]: the checker failed"; printf '%s\n' "$out"; ec=1; return 0
+  fi
+  if [ "$out" = "OK" ]; then echo "  ok [$label]"; else echo "FAIL [$label]: $out"; ec=1; fi
+}
+
+check_agrant "G1 default"             -
+check_agrant "G2 on"                  true --set "$AGRANT.enabled=true"
+check_agrant "G3 reuse-values-no-key" -    --set "$AGRANT=null"
+
+if [ "$AGRANT_ROWS" -lt "$AGRANT_ROWS_WANT" ]; then
+  echo "FAIL [agent-grants rows]: $AGRANT_ROWS agent-grants row(s) ran, want $AGRANT_ROWS_WANT"; ec=1
 fi
 
 # oidc.assumeEmailVerified (SMA-930). One row per property:

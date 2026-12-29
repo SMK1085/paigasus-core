@@ -105,7 +105,10 @@ pub const FORBID_ARCHIVED_WRITES_ID: &str = "forbid-archived-writes";
 /// `18`: SMA-1039 added `ManageExternalAgents` and `ReportAgentObservations` (non-restore writes),
 /// `ReadAgentRoutes`, and the roles `external_agent_registrar` and `agent_gateway`. `agent_admin`
 /// also holds `ManageExternalAgents`.
-pub const STARTER_POLICY_REVISION: u32 = 18;
+///
+/// `19`: SMA-1073 added `InvokeAgent` (a non-restore write) and the `agent_user` role. Revision 18 was
+/// a pull request of its own, so a deployment can already hold it.
+pub const STARTER_POLICY_REVISION: u32 = 19;
 
 /// Every `policy_id` [`starter_policies`] produces, in the order it produces them. A `const`
 /// so the reserved-namespace check in `PolicyStore::put_in` is a slice scan rather than nine
@@ -129,6 +132,7 @@ pub const STARTER_POLICY_IDS: &[&str] = &[
     "model_credential_resealer",
     "external_agent_registrar",
     "agent_gateway",
+    "agent_user",
 ];
 
 /// Whether `id` is one of the code-owned starter policy ids. The public `PutPolicy` API
@@ -141,7 +145,7 @@ pub fn is_starter_policy_id(id: &str) -> bool {
 
 /// The pinned content hash guarding [`STARTER_POLICY_REVISION`] — see the test that reads it.
 #[cfg(test)]
-const EXPECTED_STARTER_CONTENT_HASH: &str = "33747914995c2bac879136940a24f4323868acfe369f4271501de54c86dce473";
+const EXPECTED_STARTER_CONTENT_HASH: &str = "b44ea5ed3823b64319a29edfd168cfd54b7d637ad849bc948ec97523cf419939";
 
 /// `platform_admin`'s role key — also its template's `policy_id` (see module docs).
 const PLATFORM_ADMIN_KEY: &str = "platform_admin";
@@ -332,6 +336,12 @@ const EXTERNAL_AGENT_REGISTRAR_ACTIONS: &[Action] = &[Action::ManageExternalAgen
 /// the model routes of each organization.
 const AGENT_GATEWAY_ACTIONS: &[Action] = &[Action::ReadAgentRoutes, Action::ReportAgentObservations];
 
+/// `agent_user`: only [InvokeAgent] (SMA-1073), at an Organization (each agent of it) or at one agent.
+/// A team or a project is not a parent of an agent, so a grant there would permit no agent. IAM
+/// refuses such a grant. This is the only role that a grant at an agent can have, because no other
+/// role holds an action on an agent.
+const AGENT_USER_ACTIONS: &[Action] = &[Action::InvokeAgent];
+
 /// `agent_host`: the three actions of the agent host decision path, at an Organization (SMA-793).
 /// A dedicated role, so `org_admin` never gains the right to screen tool calls.
 const AGENT_HOST_ACTIONS: &[Action] = &[Action::CheckAgentPrincipals, Action::ScreenToolCalls, Action::ReadCompiledToolPolicies];
@@ -479,6 +489,13 @@ pub fn system_roles() -> Vec<Role> {
             description: "Read the routes of the external agents of every organization and report their observations (the gateway's identity at the agent host).".to_string(),
             system: true,
         },
+        Role {
+            key: "agent_user".to_string(),
+            template_id: "agent_user".to_string(),
+            scope_kinds: vec![NodeKind::Organization, NodeKind::Agent],
+            description: "Call the agents of an organization, or one agent, through the gateway.".to_string(),
+            system: true,
+        },
     ]
 }
 
@@ -556,6 +573,7 @@ fn template_source(key: &str) -> String {
         "model_credential_resealer" => MODEL_CREDENTIAL_RESEALER_ACTIONS,
         "external_agent_registrar" => EXTERNAL_AGENT_REGISTRAR_ACTIONS,
         "agent_gateway" => AGENT_GATEWAY_ACTIONS,
+        "agent_user" => AGENT_USER_ACTIONS,
         other => panic!("template_source: unknown system role key {other:?}"),
     };
     format!("permit(principal == ?principal, action in [{}], resource in ?resource);", action_refs(actions))
@@ -573,7 +591,7 @@ mod tests {
     use crate::authz::engine::PolicyEngine;
     use crate::authz::model::{AccessRequest, ContextValue, Decision, Effect, EntitySlice, GrantScope, ROOT_ENTITY, RequestContext, RoleGrant, SliceEntity, root_prn};
     use crate::authz::schema::validate_policy;
-    use crate::tenancy::{OrganizationId, ProjectId, TeamId, TenancyNodeRef};
+    use crate::tenancy::{AgentId, OrganizationId, ProjectId, TeamId, TenancyNodeRef};
     use crate::value::PrincipalId;
     use paigasus_kernel::{Prn, to_cedar_uid};
     use std::collections::BTreeMap;
@@ -1718,6 +1736,17 @@ mod tests {
         }
     }
 
+    /// SMA-1073: a load of an older binary leaves out a grant that it cannot read, because a missing
+    /// `permit` gives less. A role with a `forbid` template would break this.
+    #[test]
+    fn every_role_template_is_a_permit() {
+        for doc in starter_policies().into_iter().filter(|d| d.kind == PolicyKind::Template) {
+            assert!(crate::authz::engine::is_permit_template(&doc.source), "{}", doc.policy_id);
+        }
+        assert!(!crate::authz::engine::is_permit_template("forbid(principal == ?principal, action, resource in ?resource);"));
+        assert!(!crate::authz::engine::is_permit_template("not a policy"));
+    }
+
     /// SMA-933 spec 6.2: BatchGetUsers and the scoped SearchUsers show grant-only principals to a
     /// holder of ListMemberships. That shows nothing new only while every such role also holds
     /// ListRoleGrants at the same node.
@@ -2074,5 +2103,164 @@ mod tests {
         assert!(forbid.contains(r#"Pgs::Iam::Action::"ManageExternalAgents""#));
         assert!(forbid.contains(r#"Pgs::Iam::Action::"ReportAgentObservations""#));
         assert!(!forbid.contains(r#"Pgs::Iam::Action::"ReadAgentRoutes""#), "a read is not forbidden");
+    }
+
+    /// The slice of one agent, as the loader makes it: the agent, its organization, `Root` and the
+    /// principal. IAM stores no agent, so the parent comes from the organization in the PRN.
+    fn agent_slice(agent: &AgentId, principal: &Prn, status: &str) -> EntitySlice {
+        let org = OrganizationId::from_uuid(agent.org_uuid());
+        let mut slice = universe().slice;
+        slice.entities.retain(|e| e.uid == root_tuple());
+        slice.entities.push(node_entity(org.prn(), root_tuple(), status));
+        slice.entities.push(node_entity(agent.prn(), cedar_tuple(org.prn()), status));
+        slice.entities.push(SliceEntity {
+            uid: cedar_tuple(principal),
+            parents: vec![],
+            attrs: BTreeMap::from([
+                ("kind".to_string(), ContextValue::Str("user".to_string())),
+                ("status".to_string(), ContextValue::Str("active".to_string())),
+            ]),
+        });
+        slice
+    }
+
+    fn decide_agent(role_key: &str, scope: GrantScope, action: Action, agent: &AgentId, status: &str, context: &[(&str, &str)]) -> Decision {
+        let principal = principal_prn(100);
+        let compiled = PolicyEngine::compile(&starter_policies(), &[grant(1, &principal, role_key, scope)]).expect("compile");
+        let req = AccessRequest {
+            principal: principal.clone(),
+            action,
+            resource: agent.prn().clone(),
+            context: RequestContext(context.iter().map(|(k, v)| ((*k).to_string(), ContextValue::Str((*v).to_string()))).collect()),
+        };
+        PolicyEngine::decide(&compiled.policy_set, &agent_slice(agent, &principal, status), &req)
+    }
+
+    fn org_scope(n: u128) -> GrantScope {
+        GrantScope::Node(TenancyNodeRef::Organization(OrganizationId::from_uuid(u(n))))
+    }
+
+    /// SMA-1073: the role templates (`resource in ?resource`) permit an agent, whose parent IAM does
+    /// not store, at the agent itself and at each scope above it, and nowhere else.
+    #[test]
+    fn agent_user_permits_an_agent_at_its_own_scope_and_at_its_organization_only() {
+        let a = AgentId::from_parts(u(1), u(500));
+        let b = AgentId::from_parts(u(1), u(501));
+        // The agent of organization 2 has the UUID of agent `a`.
+        let same_uuid_other_org = AgentId::from_parts(u(2), u(500));
+        let interactive = [("entry_path", "interactive")];
+        let invoke = |scope: GrantScope, agent: &AgentId| decide_agent("agent_user", scope, Action::InvokeAgent, agent, "active", &interactive);
+
+        assert_eq!(invoke(GrantScope::Agent(a.clone()), &a).effect, Effect::Allow, "agent A, grant at A");
+        assert_eq!(invoke(GrantScope::Agent(a.clone()), &b).effect, Effect::Deny, "agent B, grant at A");
+        assert_eq!(invoke(GrantScope::Agent(a.clone()), &same_uuid_other_org).effect, Effect::Deny, "the same UUID in a different org");
+        assert_eq!(invoke(org_scope(1), &a).effect, Effect::Allow, "agent A, grant at the org");
+        assert_eq!(invoke(org_scope(1), &b).effect, Effect::Allow, "agent B, grant at the org");
+        assert_eq!(invoke(org_scope(1), &same_uuid_other_org).effect, Effect::Deny, "a grant at org 1, an agent of org 2");
+        // A denial is a normal denial, not an evaluation error.
+        assert_eq!(invoke(GrantScope::Agent(a), &b).determining_policies, vec![crate::authz::engine::DEFAULT_DENY_MARKER.to_string()]);
+    }
+
+    /// The service refuses these grants. If one is in the database, it permits no agent.
+    #[test]
+    fn an_agent_user_grant_at_a_team_or_a_project_permits_no_agent() {
+        let a = AgentId::from_parts(u(1), u(500));
+        // The team and the project have the UUID of the agent.
+        for scope in [
+            GrantScope::Node(TenancyNodeRef::Team(TeamId::from_parts(u(1), u(500)))),
+            GrantScope::Node(TenancyNodeRef::Project(ProjectId::from_parts(u(1), u(500)))),
+        ] {
+            assert_eq!(decide_agent("agent_user", scope, Action::InvokeAgent, &a, "active", &[]).effect, Effect::Deny);
+        }
+    }
+
+    #[test]
+    fn an_agent_of_an_archived_organization_is_not_callable() {
+        let a = AgentId::from_parts(u(1), u(500));
+        for (role_key, scope) in [("agent_user", GrantScope::Agent(a.clone())), ("agent_user", org_scope(1)), ("platform_admin", GrantScope::Root)] {
+            let d = decide_agent(role_key, scope, Action::InvokeAgent, &a, "archived", &[]);
+            assert_eq!(d.effect, Effect::Deny, "{role_key}");
+            assert_eq!(d.determining_policies, vec![FORBID_ARCHIVED_WRITES_ID.to_string()], "{role_key}");
+        }
+    }
+
+    /// `InvokeAgent` has a declared context. A declared key gives a decision. An unknown key does not
+    /// pass the schema, so the request is denied.
+    #[test]
+    fn the_context_of_invoke_agent_gives_a_decision() {
+        let a = AgentId::from_parts(u(1), u(500));
+        let decide = |context: &[(&str, &str)]| decide_agent("agent_user", GrantScope::Agent(a.clone()), Action::InvokeAgent, &a, "active", context);
+        assert_eq!(decide(&[]).effect, Effect::Allow);
+        assert_eq!(decide(&[("entry_path", "interactive")]).effect, Effect::Allow);
+        assert_eq!(decide(&[("entry_path", "agent_call"), ("attended", "true"), ("via_agent", "x")]).effect, Effect::Allow);
+        assert_eq!(decide(&[("unknown", "x")]).effect, Effect::Deny);
+    }
+
+    /// Each system role on `InvokeAgent`, at each scope kind that the role permits. Only `agent_user`
+    /// and `platform_admin` can call an agent.
+    #[test]
+    fn only_agent_user_and_platform_admin_can_invoke_an_agent() {
+        let a = AgentId::from_parts(u(1), u(500));
+        for r in system_roles() {
+            for kind in &r.scope_kinds {
+                let scope = match kind {
+                    NodeKind::Root => GrantScope::Root,
+                    NodeKind::Organization => org_scope(1),
+                    NodeKind::Team => GrantScope::Node(TenancyNodeRef::Team(TeamId::from_parts(u(1), u(10)))),
+                    NodeKind::Project => GrantScope::Node(TenancyNodeRef::Project(ProjectId::from_parts(u(1), u(20)))),
+                    NodeKind::Agent => GrantScope::Agent(a.clone()),
+                };
+                let expected = if ["agent_user", "platform_admin"].contains(&r.key.as_str()) {
+                    Effect::Allow
+                } else {
+                    Effect::Deny
+                };
+                assert_eq!(decide_agent(&r.key, scope, Action::InvokeAgent, &a, "active", &[]).effect, expected, "{} at {kind:?}", r.key);
+            }
+        }
+    }
+
+    /// The holder of `GrantRole` at the organization can manage the grants of each agent of it.
+    /// `agent_user`, `agent_admin` and `external_agent_registrar` cannot give access to an agent.
+    #[test]
+    fn the_grant_actions_apply_to_an_agent_through_its_organization() {
+        let a = AgentId::from_parts(u(1), u(500));
+        let of_org_2 = AgentId::from_parts(u(2), u(500));
+        for action in [Action::GrantRole, Action::RevokeRole, Action::ListRoleGrants] {
+            assert_eq!(decide_agent("platform_admin", GrantScope::Root, action, &a, "active", &[]).effect, Effect::Allow);
+            assert_eq!(decide_agent("org_admin", org_scope(1), action, &a, "active", &[]).effect, Effect::Allow);
+            assert_eq!(decide_agent("org_admin", org_scope(1), action, &of_org_2, "active", &[]).effect, Effect::Deny);
+            for role_key in ["org_member", "agent_user", "agent_admin", "external_agent_registrar"] {
+                assert_eq!(decide_agent(role_key, org_scope(1), action, &a, "active", &[]).effect, Effect::Deny, "{role_key}");
+            }
+            assert_eq!(decide_agent("agent_user", GrantScope::Agent(a.clone()), action, &a, "active", &[]).effect, Effect::Deny);
+        }
+    }
+
+    /// Only four actions apply to an agent. Each other action is denied, also for `platform_admin`.
+    #[test]
+    fn no_other_action_applies_to_an_agent() {
+        let a = AgentId::from_parts(u(1), u(500));
+        for action in Action::ALL {
+            let expected = if [Action::InvokeAgent, Action::GrantRole, Action::RevokeRole, Action::ListRoleGrants].contains(action) {
+                Effect::Allow
+            } else {
+                Effect::Deny
+            };
+            assert_eq!(decide_agent("platform_admin", GrantScope::Root, *action, &a, "active", &[]).effect, expected, "{}", action.as_wire());
+        }
+    }
+
+    /// Only a role that holds an action on an agent can have the scope of an agent. `agent_user` holds
+    /// one action, at an organization or at an agent.
+    #[test]
+    fn only_agent_user_can_have_the_scope_of_an_agent() {
+        assert_eq!(AGENT_USER_ACTIONS, &[Action::InvokeAgent]);
+        assert_eq!(role("agent_user").unwrap().scope_kinds, vec![NodeKind::Organization, NodeKind::Agent]);
+        for r in system_roles() {
+            assert_eq!(r.scope_kinds.contains(&NodeKind::Agent), r.key == "agent_user", "{}", r.key);
+            assert_eq!(template_source(&r.key).contains(r#"Pgs::Iam::Action::"InvokeAgent""#), r.key == "agent_user", "{}", r.key);
+        }
+        assert!(forbid_archived_writes_source().contains(r#"Pgs::Iam::Action::"InvokeAgent""#));
     }
 }
