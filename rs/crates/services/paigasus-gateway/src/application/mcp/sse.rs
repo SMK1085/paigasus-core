@@ -347,7 +347,9 @@ where
     // The body holds the slot, not the task. So a dropped body frees it at once, and a client that
     // does not read keeps it, because its last events still use memory.
     let guard = ctx.guard.take();
-    let lost = call.as_ref().map(|c| error_frame(&c.id));
+    let era = ctx.era;
+    // The answer when the task is lost, and whether the call is a decided `tools/call`.
+    let lost = call.as_ref().map(|c| (error_frame(&c.id), c.fail.is_some()));
     let relay = Relay::new(upstream, ctx, true);
     let (events, mut body) = mpsc::channel(1);
     // The last event goes around the channel, so the task never waits for the client after the end.
@@ -361,7 +363,15 @@ where
     });
     let last = async move {
         // The body is still here, so an error means that the task panicked.
-        let last = last.await.unwrap_or(lost);
+        let last = last.await.unwrap_or_else(|_| {
+            tracing::error!("MCP SSE relay task lost; stream ended");
+            lost.map(|(answer, decided)| {
+                if decided {
+                    count(era, Direction::ToClient, Class::ToolsCall.as_str(), UPSTREAM_UNAVAILABLE);
+                }
+                answer
+            })
+        });
         drop(guard);
         last
     };
@@ -628,12 +638,31 @@ mod tests {
         }
     }
 
-    /// A decision that panics ends the call with an error answer, and not with an empty stream.
+    /// A decision that panics ends the call with an error answer, one log line and one count.
     #[tokio::test]
     async fn a_lost_relay_answers_the_call() {
-        let call = PendingCall::with_decider(Value::from(7), Box::new(|_| Box::pin(async { panic!("a test panic") })));
-        let upstream = stream::iter([Ok(Bytes::from(format!("data: {RESULT}\n\n")))]);
-        let got: Vec<Bytes> = relay_stream(upstream, Some(call), ctx(4096)).collect().await;
-        assert_eq!(got, vec![error_frame(&Value::from(7))]);
+        for decided in [true, false] {
+            let (logs, _logs) = paigasus_logging::test_support::capture_logs();
+            let recorder = metrics_util::debugging::DebuggingRecorder::new();
+            let snapshotter = recorder.snapshotter();
+            let _recorder = metrics::set_default_local_recorder(&recorder);
+            let mut call = PendingCall::with_decider(Value::from(7), Box::new(|_| Box::pin(async { panic!("a test panic") })));
+            if decided {
+                call = call.with_failure(Box::new(|_| Value::Null));
+            }
+            let upstream = stream::iter([Ok(Bytes::from(format!("data: {RESULT}\n\n")))]);
+            let got: Vec<Bytes> = relay_stream(upstream, Some(call), ctx(4096)).collect().await;
+            assert_eq!(got, vec![error_frame(&Value::from(7))]);
+            assert_eq!(logs.text().matches("MCP SSE relay task lost; stream ended").count(), 1, "{}", logs.text());
+            let failures = snapshotter
+                .snapshot()
+                .into_vec()
+                .into_iter()
+                .filter(|(key, ..)| key.key().labels().any(|l| l.value() == UPSTREAM_UNAVAILABLE))
+                .map(|(.., value)| value)
+                .collect::<Vec<_>>();
+            let want = if decided { vec![metrics_util::debugging::DebugValue::Counter(1)] } else { Vec::new() };
+            assert_eq!(failures, want, "decided: {decided}");
+        }
     }
 }

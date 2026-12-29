@@ -1703,7 +1703,7 @@ cidrs = ["10.20.0.0/16", "fd00:20::/32"]
 | `connect_timeout_ms` | `5000` | `GATEWAY_MCP__CONNECT_TIMEOUT_MS` | The time limit to open a connection to a server. |
 | `json_timeout_ms` | `60000` | `GATEWAY_MCP__JSON_TIMEOUT_MS` | The total time of a JSON answer, and of an SSE answer to `initialize`, to `server/discover` or to an export request. |
 | `sse_idle_timeout_ms` | `60000` | `GATEWAY_MCP__SSE_IDLE_TIMEOUT_MS` | The longest time between two events of an SSE answer. The time runs while the gateway waits for the server. It does not run while the gateway waits for a slow client. |
-| `sse_max_stream_secs` | `3600` | `GATEWAY_MCP__SSE_MAX_STREAM_SECS` | The longest time of one SSE stream. This is a hard bound: the gateway ends a stream at this time, also when events still arrive, and also when the client does not read. A tool result that arrives just before this time still goes through the screen. The answer can then reach the client after this time, by up to the detector timeout. |
+| `sse_max_stream_secs` | `3600` | `GATEWAY_MCP__SSE_MAX_STREAM_SECS` | The longest time of one SSE stream. This is a hard bound: the gateway ends a stream at this time, also when events still arrive, and also when the client does not read. A tool result that arrives just before this time still goes through the screen. The decision can end after this time, by up to the detector timeout. The answer then waits until the client reads. For a client that does not read, this wait has no limit. |
 | `max_response_bytes` | `4194304` | `GATEWAY_MCP__MAX_RESPONSE_BYTES` | The cap of a JSON answer. It applies while the gateway reads the body. |
 | `max_event_bytes` | `4194304` | `GATEWAY_MCP__MAX_EVENT_BYTES` | The cap of one SSE event. |
 | `max_streams_per_org` | `100` | `GATEWAY_MCP__MAX_STREAMS_PER_ORG` | The open streams of one organization. |
@@ -1798,7 +1798,8 @@ shows the target through `redact_url`, with the path removed.
   A `GET` stream takes a slot for its whole life. With `max_streams_per_principal` open slots, the
   caller also gets 429 on a `ping` or a `tools/list`. A client that does not read keeps its slot
   until it reads the rest or closes the connection, also after `sse_max_stream_secs`. The gateway
-  closes the connection to the server at that time. The refusal is 429 with `Retry-After: 1`.
+  closes the connection to the server at that time. With the default limits, 10 principals that do
+  not read can fill the 100 slots of their organization. The refusal is 429 with `Retry-After: 1`.
   It counts in `gateway_limit_refusals_total` with the reason `principal_rate` or `org_rate`.
 - `gateway_mcp_streams_open` counts the open JSON requests and the SSE streams.
 - **SSE.** The gateway reads SSE event by event and applies the allowlist to each message. It
