@@ -10,7 +10,7 @@ package paigasus.agents.v1;
 // 2. JSON `data` uses the proto3 JSON lowerCamelCase field names.
 // 3. Each message is the `data` of one CloudEvents event. The comment of each message gives
 //    its direction and its CloudEvents `type`. The request and response messages of
-//    `AgentService` are not event data.
+//    `AgentService`, `ExternalAgentService` and `AgentRouteService` are not event data.
 // 4. Envelope rule: a message never repeats a CloudEvents envelope attribute (`id`, `source`,
 //    `type`, `time`, `subject`) or an extension (`threadid`, `actorprn`, `correlationid`,
 //    `schemaversion`). The envelope is the only place for those values.
@@ -1186,4 +1186,296 @@ message DecidePendingApprovalRequest {
 // The approval after the decision.
 message DecidePendingApprovalResponse {
   Approval approval = 1;
+}
+
+// The registry of external agents (SMA-1039, ADR-0034). An external agent runs outside the agent
+// host. The agent host stores its label and its address. It never calls the address.
+//
+// A write needs the IAM action `ManageExternalAgents` on the organization. A read needs
+// `ReadAgents` or `ManageExternalAgents`. An id with no external agent, also the id of a hosted
+// agent, and an agent that the caller may not see give the same answer: PERMISSION_DENIED with the
+// reason `forbidden`, as `AgentService` does.
+service ExternalAgentService {
+  // Errors: `invalid-agent-field` (the metadata `field` names the field), `agent-name-taken` (the
+  // label is taken by an active agent of either kind) and `external-agent-limit-reached`.
+  rpc RegisterExternalAgent(RegisterExternalAgentRequest) returns (RegisterExternalAgentResponse);
+  rpc GetExternalAgent(GetExternalAgentRequest) returns (GetExternalAgentResponse);
+  // The external agents of one organization, in the order of their ids.
+  rpc ListExternalAgents(ListExternalAgentsRequest) returns (ListExternalAgentsResponse);
+  // Changes the fields that the request holds. The label cannot change. Errors:
+  // `invalid-agent-field`, `agent-version-mismatch` and `agent-archived`.
+  rpc UpdateExternalAgent(UpdateExternalAgentRequest) returns (UpdateExternalAgentResponse);
+  // Errors: `agent-version-mismatch` and `agent-archived`.
+  rpc SetExternalAgentEnabled(SetExternalAgentEnabledRequest) returns (SetExternalAgentEnabledResponse);
+  // Archives the agent and frees its label. A second archive changes nothing. No call restores an
+  // archived agent.
+  rpc ArchiveExternalAgent(ArchiveExternalAgentRequest) returns (ArchiveExternalAgentResponse);
+  // The change record of one external agent, newest first.
+  rpc ListAgentChanges(ListAgentChangesRequest) returns (ListAgentChangesResponse);
+}
+
+// The protocol that an external agent serves at its URL. A reader must accept a value that it does
+// not know, and must not call such an agent.
+enum ExternalAgentProtocol {
+  EXTERNAL_AGENT_PROTOCOL_UNSPECIFIED = 0;
+  // AG-UI. `protocol_version` is empty.
+  EXTERNAL_AGENT_PROTOCOL_AG_UI = 1;
+}
+
+// How a run of an agent starts.
+enum AgentEntryPath {
+  AGENT_ENTRY_PATH_UNSPECIFIED = 0;
+  // A live call through the gateway.
+  AGENT_ENTRY_PATH_INTERACTIVE = 1;
+  // A call of a different agent. The registry refuses this value in the first version.
+  AGENT_ENTRY_PATH_AGENT_CALL = 2;
+  // An event of an inbox. The registry refuses this value in the first version.
+  AGENT_ENTRY_PATH_INBOX = 3;
+}
+
+// A set of entry paths. A message (not a repeated field) lets a request tell an absent value from
+// an empty set.
+message AgentEntryPaths {
+  repeated AgentEntryPath paths = 1;
+}
+
+// The result of the last health probe of the gateway.
+enum AgentReachability {
+  AGENT_REACHABILITY_UNSPECIFIED = 0;
+  // No probe ran since the registration or since the last change of the URL.
+  AGENT_REACHABILITY_NOT_CHECKED = 1;
+  AGENT_REACHABILITY_REACHABLE = 2;
+  AGENT_REACHABILITY_NOT_REACHABLE = 3;
+}
+
+// What the gateway observed. No admin writes it. A change of it does not change `version`,
+// `update_time` or `route_generation`.
+message ExternalAgentObservation {
+  AgentReachability reachability = 1;
+  // A code, for example `address-refused`. Empty when there is none.
+  string reachability_reason = 2;
+  // Not set before the first probe.
+  google.protobuf.Timestamp last_check_time = 3;
+  // Not set before the first probe that reached the agent.
+  google.protobuf.Timestamp last_success_time = 4;
+}
+
+// An external agent.
+message ExternalAgent {
+  string agent_prn = 1;
+  string org_prn = 2;
+  // The name in the path of the gateway: 1 to 64 characters of `[A-Za-z0-9_-]`. It is unique in the
+  // organization with no regard to case, and it never changes.
+  string label = 3;
+  // Text for a person. At most 512 characters. It can be empty.
+  string description = 4;
+  // The full endpoint of the protocol. When `address_redacted` is true, it holds only the scheme,
+  // the host and the port.
+  string url = 5;
+  // True when the caller holds `ReadAgents` but not `ManageExternalAgents`. Then `url` has no path
+  // and `health_path` is empty.
+  bool address_redacted = 6;
+  ExternalAgentProtocol protocol = 7;
+  // The version of the protocol. Empty for AG-UI.
+  string protocol_version = 8;
+  bool enabled = 9;
+  // The permitted entry paths, in the order of the enum. An empty list permits no call.
+  repeated AgentEntryPath entry_paths = 10;
+  // True when a caller may send messages with the role `system` or `developer`.
+  bool allow_system_messages = 11;
+  // The path of the health probe on the origin of `url`. Empty when there is none.
+  string health_path = 12;
+  // It increases with each change of an admin. An archive does not increase it.
+  int64 version = 13;
+  // It increases with each change of a value that has an effect on the route: the URL, the protocol,
+  // the protocol version, `enabled`, the entry paths and `allow_system_messages`.
+  int64 route_generation = 14;
+  google.protobuf.Timestamp create_time = 15;
+  google.protobuf.Timestamp update_time = 16;
+  // Not set while the agent is active.
+  google.protobuf.Timestamp archive_time = 17;
+  ExternalAgentObservation observation = 18;
+}
+
+message RegisterExternalAgentRequest {
+  string org_prn = 1;
+  // `mcp`, `inbox-run` and `approvals` are reserved in each case and are refused.
+  string label = 2;
+  string description = 3;
+  // The scheme is `https` or `http`. User info, a query and a fragment are refused. At most 2048
+  // bytes. It must not hold a secret. The host stores the parsed form, and the response holds it.
+  string url = 4;
+  // Necessary.
+  ExternalAgentProtocol protocol = 5;
+  // It must be empty for AG-UI.
+  string protocol_version = 6;
+  // An absent value means true.
+  optional bool enabled = 7;
+  // The first version accepts only INTERACTIVE. An empty list permits no call.
+  repeated AgentEntryPath entry_paths = 8;
+  bool allow_system_messages = 9;
+  // Empty, or a path that starts with one `/`, of at most 256 bytes, with no `\`, `?`, `#`, control
+  // character or dot segment.
+  string health_path = 10;
+}
+
+message RegisterExternalAgentResponse {
+  ExternalAgent agent = 1;
+}
+
+message GetExternalAgentRequest {
+  string agent_prn = 1;
+}
+
+message GetExternalAgentResponse {
+  ExternalAgent agent = 1;
+}
+
+message ListExternalAgentsRequest {
+  string org_prn = 1;
+  bool include_archived = 2;
+  uint32 page_size = 3;
+  string page_token = 4;
+}
+
+message ListExternalAgentsResponse {
+  repeated ExternalAgent agents = 1;
+  string next_page_token = 2;
+}
+
+// An absent field keeps the stored value. A request that changes no value is accepted and does not
+// increase `version`.
+message UpdateExternalAgentRequest {
+  string agent_prn = 1;
+  // The version that the caller read. A different current version fails the update.
+  int64 version = 2;
+  optional string description = 3;
+  optional string url = 4;
+  optional ExternalAgentProtocol protocol = 5;
+  optional string protocol_version = 6;
+  // A present message with no paths clears the set.
+  AgentEntryPaths entry_paths = 7;
+  optional bool allow_system_messages = 8;
+  // An empty value clears the path.
+  optional string health_path = 9;
+}
+
+message UpdateExternalAgentResponse {
+  ExternalAgent agent = 1;
+}
+
+message SetExternalAgentEnabledRequest {
+  string agent_prn = 1;
+  bool enabled = 2;
+  // The version that the caller read. An absent value means no version check, so a caller can
+  // disable an agent at once.
+  optional int64 version = 3;
+}
+
+message SetExternalAgentEnabledResponse {
+  ExternalAgent agent = 1;
+}
+
+message ArchiveExternalAgentRequest {
+  string agent_prn = 1;
+}
+
+message ArchiveExternalAgentResponse {
+  ExternalAgent agent = 1;
+}
+
+enum AgentChangeAction {
+  AGENT_CHANGE_ACTION_UNSPECIFIED = 0;
+  AGENT_CHANGE_ACTION_REGISTER = 1;
+  AGENT_CHANGE_ACTION_UPDATE = 2;
+  AGENT_CHANGE_ACTION_ENABLE = 3;
+  AGENT_CHANGE_ACTION_DISABLE = 4;
+  AGENT_CHANGE_ACTION_ARCHIVE = 5;
+}
+
+// The type of the credential that made a change.
+enum AgentChangeCredentialType {
+  AGENT_CHANGE_CREDENTIAL_TYPE_UNSPECIFIED = 0;
+  AGENT_CHANGE_CREDENTIAL_TYPE_API_KEY = 1;
+  AGENT_CHANGE_CREDENTIAL_TYPE_OIDC = 2;
+}
+
+// The old and the new address of a URL change. It never holds a path. A registration has only the
+// new values.
+message AgentUrlChange {
+  // The scheme, the host and the port.
+  string old_origin = 1;
+  string new_origin = 2;
+  // SHA-256 of the full URL, 64 lowercase hex characters. A change of only the path shows as two
+  // different values. Empty for a caller with no `ManageExternalAgents`.
+  string old_url_sha256 = 3;
+  string new_url_sha256 = 4;
+}
+
+// One change of an external agent.
+message AgentChange {
+  string change_id = 1;
+  string agent_prn = 2;
+  google.protobuf.Timestamp create_time = 3;
+  AgentChangeAction action = 4;
+  // The PRN of the principal that made the change.
+  string caller_prn = 5;
+  AgentChangeCredentialType credential_type = 6;
+  // The id of the API key. Empty for OIDC.
+  string api_key_id = 7;
+  // The version of the agent after the change.
+  int64 version = 8;
+  // The names of the changed fields of `ExternalAgent`, sorted. Empty for a registration and for an
+  // archive.
+  repeated string changed_fields = 9;
+  // Set for a registration and for a change of the URL.
+  AgentUrlChange url_change = 10;
+}
+
+message ListAgentChangesRequest {
+  string agent_prn = 1;
+  uint32 page_size = 2;
+  string page_token = 3;
+}
+
+message ListAgentChangesResponse {
+  repeated AgentChange changes = 1;
+  string next_page_token = 2;
+}
+
+// The routes of the external agents, for the gateway only (SMA-1039, ADR-0034). The scope of an API
+// key is not a rule here: only the IAM decision counts. So one gateway key with a grant at Root reads
+// the routes of each organization.
+service AgentRouteService {
+  // The active and enabled external agents of one organization. The caller needs the IAM action
+  // `ReadAgentRoutes` on the organization. The answer has no pages: the limit of external agents
+  // for each organization keeps it small.
+  rpc ListAgentRoutes(ListAgentRoutesRequest) returns (ListAgentRoutesResponse);
+}
+
+// The route of one external agent. It holds no instructions, no model, no health state and no
+// framework.
+message AgentRoute {
+  string agent_prn = 1;
+  string label = 2;
+  string description = 3;
+  // The full endpoint of the protocol.
+  string url = 4;
+  // A gateway that does not know the value must not call the agent.
+  ExternalAgentProtocol protocol = 5;
+  string protocol_version = 6;
+  // It increases with each change of the route. See `ExternalAgent.route_generation`.
+  int64 route_generation = 7;
+  // The permitted entry paths. An empty list permits no call.
+  repeated AgentEntryPath entry_paths = 8;
+  bool allow_system_messages = 9;
+}
+
+message ListAgentRoutesRequest {
+  string org_prn = 1;
+}
+
+message ListAgentRoutesResponse {
+  // In the order of the labels.
+  repeated AgentRoute routes = 1;
 }

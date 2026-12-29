@@ -454,6 +454,11 @@ jobs:
       version_gateway-console: ${{ steps.decide.outputs.version_gateway-console }}
       version_agent-host: ${{ steps.decide.outputs.version_agent-host }}
       version_agents-console: ${{ steps.decide.outputs.version_agents-console }}
+    env:
+      # The moon and proto plugin packages moved to ghcr.io/titon. See ci.yml. The guard of the
+      # `release` and `release-pr` jobs does not permit `env:` for the whole workflow.
+      MOON_BUILTIN_REGISTRY_NAMESPACE: titon
+      PROTO_BUILTIN_REGISTRY_NAMESPACE: titon
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -532,6 +537,11 @@ jobs:
     if: needs.plan.outputs.nothing_to_release != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      # The moon and proto plugin packages moved to ghcr.io/titon. See ci.yml. The guard of the
+      # `release` and `release-pr` jobs does not permit `env:` for the whole workflow.
+      MOON_BUILTIN_REGISTRY_NAMESPACE: titon
+      PROTO_BUILTIN_REGISTRY_NAMESPACE: titon
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -912,6 +922,11 @@ jobs:
       # `id-token: write` for exactly this reason.
       contents: read
       id-token: write    # npm provenance
+    env:
+      # The moon and proto plugin packages moved to ghcr.io/titon. See ci.yml. The guard of the
+      # `release` and `release-pr` jobs does not permit `env:` for the whole workflow.
+      MOON_BUILTIN_REGISTRY_NAMESPACE: titon
+      PROTO_BUILTIN_REGISTRY_NAMESPACE: titon
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -1264,6 +1279,10 @@ jobs:
     # the only source that cannot be crossed (spec Section 4.2's "job output" wording is corrected
     # here; see the self-review record).
     env:
+      # The moon and proto plugin packages moved to ghcr.io/titon. See ci.yml. The guard of the
+      # `release` and `release-pr` jobs does not permit `env:` for the whole workflow.
+      MOON_BUILTIN_REGISTRY_NAMESPACE: titon
+      PROTO_BUILTIN_REGISTRY_NAMESPACE: titon
       SERVICE: iam
       ARCH: ${{ matrix.arch }}
       PROTO_REPORTER: text
@@ -1382,6 +1401,10 @@ jobs:
       digest: ${{ steps.publish.outputs.index }}
       revision: ${{ steps.publish.outputs.revision }}
     env:
+      # The moon and proto plugin packages moved to ghcr.io/titon. See ci.yml. The guard of the
+      # `release` and `release-pr` jobs does not permit `env:` for the whole workflow.
+      MOON_BUILTIN_REGISTRY_NAMESPACE: titon
+      PROTO_BUILTIN_REGISTRY_NAMESPACE: titon
       SERVICE: iam
       VERSION: ${{ needs.plan.outputs.version_iam }}
       GHCR_IMAGE: ghcr.io/smk1085/paigasus-iam

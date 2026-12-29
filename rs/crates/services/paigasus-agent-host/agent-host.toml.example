@@ -70,6 +70,10 @@
 # [ingress]
 # max_body_bytes = 262144   # 1024 to 4194304
 
+# The external agents (SMA-1039). The API needs [iam], and the gRPC services need grpc_addr too.
+# [external_agents]
+# max_per_org = 50          # 1 to 500, the most active external agents of one organization
+
 # The HTTP event ingress is on only when this section is set.
 # The routes POST /v1/inboxes/{inbox}/events and GET /v1/service-info need it.
 # [iam]
