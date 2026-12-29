@@ -13,6 +13,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use futures::StreamExt;
 use paigasus_gateway::adapters::history::HmacHistoryDigester;
+use paigasus_gateway::adapters::http::interception::ToolInterception;
 use paigasus_gateway::adapters::http::{AppState, MessagesSettings, ResponsesSettings, router};
 use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError, IamHealth};
 use paigasus_gateway::adapters::policy_source::file::FilePolicySource;
@@ -22,7 +23,7 @@ use paigasus_gateway::application::tool_policy::{CacheSettings, PolicyCache, Req
 use paigasus_gateway::config::{AnthropicConfig, ToolPolicySettings};
 use paigasus_gateway::domain::usage::{TokenCounts, UsageKind, UsageOutcome, UsageRecord, UsageSource};
 use paigasus_gateway::service_info::Capabilities;
-use paigasus_gateway_core::{OnUnavailable, TenantMode};
+use paigasus_gateway_core::{AllowAll, Limits as CoreLimits, OnUnavailable, TenantMode};
 use paigasus_iam_core::model_registry::ModelProvider;
 use paigasus_logging::test_support::capture_logs;
 use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
@@ -163,6 +164,9 @@ struct World {
     routes: Option<Arc<ModelRouteCache>>,
     first_byte: Duration,
     idle: Duration,
+    max_response_bytes: usize,
+    max_held_bytes: usize,
+    tool_interception: Option<Arc<ToolInterception>>,
 }
 
 impl World {
@@ -182,6 +186,9 @@ impl World {
             routes: Some(route_cache(routes)),
             first_byte: Duration::from_secs(30),
             idle: Duration::from_secs(30),
+            max_response_bytes: 33_554_432,
+            max_held_bytes: 2 * MIB,
+            tool_interception: None,
         };
         (world, sink)
     }
@@ -200,24 +207,24 @@ impl World {
             iam: self.iam,
             clients: support::limits::clients_with(&self.base_url, self.first_byte, self.idle, Some(anthropic)),
             max_request_bytes: MIB,
-            max_response_bytes: 33_554_432,
+            max_response_bytes: self.max_response_bytes,
             capabilities: Capabilities {
                 chat_stream: true,
                 decision_trace_export: false,
             },
             limits: self.limits,
             dpop_enabled: false,
-            tool_interception: None,
+            tool_interception: self.tool_interception,
             tool_policy: self.tool_policy,
             responses: Some(Arc::new(ResponsesSettings {
                 max_request_bytes: MIB,
                 max_record_bytes: MIB,
-                max_held_bytes: 2 * MIB,
+                max_held_bytes: self.max_held_bytes,
             })),
             messages: Some(Arc::new(MessagesSettings {
                 max_request_bytes: MIB,
                 max_record_bytes: MIB,
-                max_held_bytes: 2 * MIB,
+                max_held_bytes: self.max_held_bytes,
                 max_hold: Duration::from_secs(30),
             })),
             usage: self.sink.as_ref().map(capture),
@@ -509,6 +516,55 @@ async fn a_request_that_is_not_a_model_request_gives_no_record() {
     }
     assert!(sink.records().is_empty(), "{:?}", sink.records());
     assert!(denied.records().is_empty());
+}
+
+#[tokio::test]
+async fn an_answer_above_the_cap_keeps_the_cost_of_a_2xx_only() {
+    for ep in ENDPOINTS {
+        for (status, outcome, source) in [
+            (StatusCode::OK, UsageOutcome::GatewayError, UsageSource::Estimated),
+            (StatusCode::INTERNAL_SERVER_ERROR, UsageOutcome::UpstreamError, UsageSource::None),
+        ] {
+            let mock = MockOpenAi::spawn_json(status, ep.ok_body()).await;
+            let (mut world, sink) = World::new(&mock.base_url);
+            // The chat route reads up to `max_response_bytes`, the other two up to `max_held_bytes`.
+            world.max_response_bytes = 16;
+            world.max_held_bytes = 16;
+            let case = Case { ep, stream: false, limits: false };
+            let r = case.expect(&world.app(), &sink, &ep.body(false), outcome, source).await;
+            assert_eq!(r.http_status, Some(502), "{ep:?}");
+            assert!(r.error_code.is_some(), "{ep:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_vendor_redirect_is_an_upstream_error_with_no_tokens() {
+    for case in cases().into_iter().filter(|c| !c.limits) {
+        let mock = MockOpenAi::spawn_redirect(StatusCode::TEMPORARY_REDIRECT, "http://127.0.0.1:1/x".to_owned()).await;
+        let (world, sink) = case.world(&mock.base_url);
+        let r = case.expect(&world.app(), &sink, &case.ep.body(case.stream), UsageOutcome::UpstreamError, UsageSource::None).await;
+        assert_eq!(r.http_status, Some(502), "{case:?}");
+    }
+}
+
+/// An answer that the tool interception cannot read is refused after the vendor billed it.
+#[tokio::test]
+async fn a_refused_vendor_answer_is_a_gateway_error_that_keeps_its_tokens() {
+    for ep in ENDPOINTS {
+        let body = ep.ok_body().replace("\"usage\"", "\"choices\":7,\"output\":7,\"content\":7,\"usage\"");
+        let mock = MockOpenAi::spawn_json(StatusCode::OK, &body).await;
+        let (mut world, sink) = World::new(&mock.base_url);
+        world.tool_interception = Some(Arc::new(ToolInterception {
+            limits: CoreLimits::defaults(),
+            decider: Arc::new(AllowAll),
+            recorder: None,
+            history: None,
+        }));
+        let case = Case { ep, stream: false, limits: false };
+        let r = case.expect(&world.app(), &sink, &ep.body(false), UsageOutcome::GatewayError, UsageSource::Reported).await;
+        assert_eq!((r.http_status, r.error_code.is_some()), (Some(502), true), "{ep:?}");
+    }
 }
 
 /// With usage off, the vendor gets the same bytes, the client gets the same bytes, and the limits
