@@ -241,7 +241,7 @@ describe('AddMemberDialog', () => {
 
   it('names_the_chosen_person_in_the_success_toast', async () => {
     const user = userEvent.setup();
-    const anna: PickerUser = { prn: 'prn:pgs:iam:::principal/anna', displayName: 'Anna Smith', email: 'anna@example.com' };
+    const anna: PickerUser = { prn: 'prn:pgs:iam:::principal/anna', displayName: 'Anna Smith', email: 'anna@example.com', status: 'active' };
     const search = (): Promise<IamResult<readonly PickerUser[]>> => Promise.resolve({ ok: true, value: [anna] });
     render(
       <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>

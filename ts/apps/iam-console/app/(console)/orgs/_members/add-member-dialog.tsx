@@ -56,7 +56,16 @@ export function AddMemberDialog({
         <DialogHeader>
           <DialogTitle>Add a member</DialogTitle>
         </DialogHeader>
-        <AttachMembershipForm nodePrn={nodePrn} action={action} canSearchAll={canSearchAll} search={search} lookup={lookup} roleChoice={withRole ? { level } : null} onAdded={() => setOpen(false)} onPendingChange={setPending} />
+        <AttachMembershipForm
+          nodePrn={nodePrn}
+          action={action}
+          canSearchAll={canSearchAll}
+          search={search}
+          lookup={lookup}
+          roleChoice={withRole ? { level } : null}
+          onAdded={() => setOpen(false)}
+          onPendingChange={setPending}
+        />
       </DialogContent>
     </Dialog>
   );
