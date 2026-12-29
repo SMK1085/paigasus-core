@@ -194,6 +194,24 @@ own bounded `route` template) so scrape/health traffic doesn't dominate the RED 
 | `gateway_decision_log_generation_check_errors_total` | counter | `kind` | SMA-821. Failed Redis reset checks of the relay against the NATS KV bucket `GATEWAY_DECISIONS_GEN`. `kind` ∈ `timeout` / `permission` / `no_bucket` / `redis` / `foreign_writer` / `other`. Primed at 0 for all six values. See `GatewayDecisionLogGenerationCheckFailing`. |
 | `gateway_decision_log_last_reset_timestamp_seconds` | gauge | — | SMA-821. Unix time in seconds of the last Redis reset that a relay of this pod detected. It is not primed: it does not exist until the pod detects a reset. It is per instance. Use `max()` over the instances. |
 
+**The usage capture (SMA-1122).** The gateway can make one usage record for each model request.
+The capture is off. This version has no usage store, so `[usage] enabled = true` stops the boot. The
+four `gateway_usage_*` families do not exist while the capture is off.
+
+A record waits in a bounded queue. A request never waits for the queue, and a full queue never
+fails a request. `gateway_usage_dropped_total` counts each lost record with its `reason`:
+
+- `queue_full`: the queue was full.
+- `refusal_shed`: a record of a refused request arrived when the queue was at least half full.
+- `system_shed`: a record of a judge call arrived when the queue was at least half full. This
+  version makes no judge record.
+- `rejected`: the backend refused the data of this record.
+- `shutdown`: the record arrived after the queue closed, or the worker did not write it in the
+  5 s drain budget.
+
+The warning `usage records were dropped` appears at most one time in each minute. The queue is in
+memory only. If the process stops hard, the records in the queue are lost and no counter shows them.
+
 **The `chat completion metered` log line** (`info` when tokens > 0, `debug` otherwise) is the
 per-org spend record: fields `org`, `tokens`, `source`, `outcome` (`charged` / `store_unavailable`
 / `no_budget` / `zero`), `request_id`, `correlation_id`. No metric label carries an org id
