@@ -5,6 +5,7 @@
 // SectionError, and a page must return a fully resolved tree. A denial or an error shows only in this
 // section; the page stays 200 (§ 5.1 step 2).
 import type { ReactElement } from 'react';
+import { SectionCard } from '@paigasus/ui';
 import { PeopleModelAccessSection } from '../../_components/people-model-access-section';
 import { SectionError } from '../../_components/section-error';
 import { grantModelAccessAction, revokeModelAccessAction } from './actions';
@@ -30,11 +31,8 @@ export async function peopleModelAccessBlock({ view }: { readonly view: PeopleMo
     body = <PeopleModelAccessSection view={view} actions={{ grant: grantModelAccessAction, revoke: revokeModelAccessAction }} />;
   }
   return (
-    <section aria-labelledby="people-model-access-heading" data-testid="people-model-access" className="flex flex-col gap-3">
-      <h2 id="people-model-access-heading" className="text-lg font-semibold">
-        {PEOPLE_COPY.title}
-      </h2>
+    <SectionCard title={PEOPLE_COPY.title} data-testid="people-model-access">
       {body}
-    </section>
+    </SectionCard>
   );
 }

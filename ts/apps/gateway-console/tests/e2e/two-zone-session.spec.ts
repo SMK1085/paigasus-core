@@ -65,7 +65,7 @@ test('R9: the cross-zone link is a hard navigation and the same-zone one is not 
   // A cold sign-in at the overview, then a same-zone navigation to the scope route — the
   // established pattern (tests/e2e/token-leak.spec.ts:24-25) — so both halves of this test run
   // from a page that carries the primary nav's cross-zone "IAM" entry and the scope route's own
-  // breadcrumb "Overview" entry back to it.
+  // breadcrumb "Home" entry back to it.
   await page.goto(harness.url('/gateway/overview'));
   expect(new URL(page.url()).pathname).toBe('/gateway/overview');
   await waitForHydration(page);
@@ -76,10 +76,10 @@ test('R9: the cross-zone link is a hard navigation and the same-zone one is not 
   await expect(page.getByTestId('org-settings')).toBeVisible();
   await setMarker(page);
 
-  // SAME ZONE: the scope route's breadcrumb "Overview" link targets `/gateway/overview`, in the
+  // SAME ZONE: the scope route's breadcrumb "Home" link targets `/gateway/overview`, in the
   // same zone, so ZoneLink renders it as a Next <Link> (a soft, client-side navigation).
   const sameZoneStart = log.length;
-  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Overview', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Home', exact: true }).click();
   await page.waitForURL((url) => url.pathname === '/gateway/overview');
   // No `document` request at all: a soft navigation never asks the network for a new document.
   expect(documentsAfter(log, sameZoneStart)).toEqual([]);

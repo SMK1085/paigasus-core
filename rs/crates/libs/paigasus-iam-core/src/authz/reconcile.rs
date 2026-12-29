@@ -310,6 +310,7 @@ pub fn node_kind_str(kind: NodeKind) -> &'static str {
         NodeKind::Organization => "organization",
         NodeKind::Team => "team",
         NodeKind::Project => "project",
+        NodeKind::Agent => "agent",
     }
 }
 
@@ -820,6 +821,7 @@ mod tests {
         assert_eq!(node_kind_str(NodeKind::Organization), "organization");
         assert_eq!(node_kind_str(NodeKind::Team), "team");
         assert_eq!(node_kind_str(NodeKind::Project), "project");
+        assert_eq!(node_kind_str(NodeKind::Agent), "agent");
     }
 
     /// The shape an older release's `PutPolicy` wrote at an id that a later release made a

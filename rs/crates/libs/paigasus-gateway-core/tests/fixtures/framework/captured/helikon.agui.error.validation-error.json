@@ -1,0 +1,18 @@
+{
+  "rule": "helikon.agui.error.validation-error",
+  "provenance": "captured",
+  "source": [
+    "docs/spikes/sma-1065/fixtures/verdicts/records/helikon-openai.json"
+  ],
+  "framework_version": "paigasus-helikon-runtime-agentcore 0.6.16",
+  "capture_date": "2026-12-28",
+  "signals": {
+    "events": [
+      {
+        "code": "VALIDATION_ERROR",
+        "message": "invalid RunAgentInput body: expected ident at line 1 column 2",
+        "type": "RUN_ERROR"
+      }
+    ]
+  }
+}

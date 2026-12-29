@@ -8,10 +8,11 @@ import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
 import { isUuid } from '@paigasus/console-core';
+import { PageHeader } from '@paigasus/ui';
 import { DecisionTraceForm } from '../../../../_components/decision-trace-form';
 import { gatewayView } from '../../../../_components/gateway-state';
 import { PageError } from '../../../../_components/page-error';
-import { GATEWAY_BASE_PATH } from '../../../../../lib/nav';
+import { GATEWAY_BASE_PATH, HOME_CRUMB } from '../../../../../lib/nav';
 import { NOT_AVAILABLE_MESSAGE } from '../../../../../lib/decision-trace-route';
 import { loadSettingsPrelude } from '../../../settings-prelude';
 import { loadOrganizationHead } from '../load';
@@ -27,11 +28,11 @@ export default async function DecisionTracePage({ params }: Props): Promise<Reac
   if (head.kind === 'error') return <PageError error={head.error} />;
   return (
     <ConsolePage
-      crumbs={[{ label: 'Overview', href: `${GATEWAY_BASE_PATH}/overview` }, { label: head.organization.name, href: `${GATEWAY_BASE_PATH}/orgs/${head.orgId}` }, { label: 'Decision trace' }]}
+      crumbs={[HOME_CRUMB, { label: head.organization.name, href: `${GATEWAY_BASE_PATH}/orgs/${head.orgId}` }, { label: 'Decision trace' }]}
+      header={<PageHeader title="Decision trace" />}
       className="gap-6"
       data-testid="decision-trace-page"
     >
-      <h1 className="text-xl font-semibold">Decision trace</h1>
       {gatewayView(gateway).decisionTrace ? (
         <DecisionTraceForm orgId={head.orgId} />
       ) : (

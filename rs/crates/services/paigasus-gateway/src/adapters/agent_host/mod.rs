@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The link to the agent host (SMA-1063, ADR-0034): the name lookup, the thread key file and the source
+//! of the routes of the external agents.
+
+mod address;
+mod source;
+mod thread_key;
+
+pub use address::{AgentHostAddress, LookupRules};
+pub use source::{GrpcAgentRouteSource, LinkCredential};
+pub use thread_key::ThreadKey;

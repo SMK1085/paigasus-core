@@ -128,6 +128,31 @@ describe('serviceAccountsBlock keeps the token when the revalidated section fail
     expect(screen.getByTestId('token-value').textContent).toBe(TOKEN);
   });
 
+  it('puts a denial in the card "Service accounts", and the token panel in no card', async () => {
+    const { rerender } = render(await block(OK_VIEW));
+    await issueKey();
+
+    await refresh(rerender, await block({ kind: 'denied' }));
+
+    const card = screen.getByRole('region', { name: 'Service accounts' });
+    expect(card.getAttribute('data-slot')).toBe('card');
+    expect(within(card).getByTestId('service-accounts-denied')).toBeDefined();
+    expect(card.contains(screen.getByTestId('token-panel'))).toBe(false);
+    expect(screen.getByTestId('token-panel').closest('[data-slot="card"]')).toBeNull();
+    expect(screen.getByTestId('sa-result').closest('[data-slot="card"]')).toBeNull();
+  });
+
+  it.each<[string, SectionView]>([
+    ['ok', OK_VIEW],
+    ['error', { kind: 'error', error: DEGRADED }],
+  ])('has one card "Service accounts" below the result region (%s)', async (_kind, view) => {
+    render(await block(view));
+    const card = screen.getByRole('region', { name: 'Service accounts' });
+    expect(card.getAttribute('data-slot')).toBe('card');
+    expect(screen.getByTestId('service-accounts').contains(card)).toBe(true);
+    expect(screen.getByTestId('sa-result').compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  });
+
   it('starts an empty frame for another owner', async () => {
     const { rerender } = render(await block(OK_VIEW));
     await issueKey();

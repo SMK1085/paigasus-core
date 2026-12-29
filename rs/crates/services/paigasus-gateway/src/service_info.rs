@@ -167,6 +167,7 @@ mod tests {
                 model_credentials: crate::config::ModelCredentialsConfig::default(),
                 models: crate::config::ModelsConfig::default(),
                 iam_events: crate::config::IamEventsConfig::default(),
+                agents: crate::config::AgentsConfig::default(),
             }
         }
 

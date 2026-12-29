@@ -1420,7 +1420,7 @@ these tasks.
 
 | Image | Needed version | With an older version |
 |---|---|---|
-| `paigasus-gateway-console` | `0.6.0` or later | There is no Models tab. |
+| `paigasus-gateway-console` | `0.6.0` or later | There are no Models pages. |
 | `paigasus-iam` | `0.9.0` or later | A normal member cannot read the models. The console cannot read the grants that a level gave. |
 | `paigasus-gateway` | `0.7.0` or later | There is no "Test" button. |
 
@@ -1430,7 +1430,8 @@ OpenAI-family model. For a model with `api_support` `responses`, they need the a
 
 ### 12.1 The pages
 
-Each organization, team and project has a tab with the name "Models".
+A team and a project have a tab with the name "Models". An organization has the entry "Models" in
+the side menu.
 
 | Level | Path |
 |---|---|
@@ -1438,7 +1439,7 @@ Each organization, team and project has a tab with the name "Models".
 | Team | `/gateway/orgs/<org>/teams/<team>/models` |
 | Project | `/gateway/orgs/<org>/projects/<project>/models` |
 
-The tab has these sections:
+Each Models page has these sections:
 
 - **Vendor keys.** The keys of this level. A person who cannot manage models does not see it.
 - **Models.** The models that this level owns.
@@ -1476,7 +1477,7 @@ restore right of that level still sees the list of keys.
 
 ### 12.3 Add a key, a model and a grant
 
-1. Open the Models tab of the level.
+1. Open the Models page of the level.
 2. Click "Add a key". Give a name, the provider and the key. Give a base URL only for another
    server. An `openai_compatible` key needs one.
 3. Click "Save". The console saves the key, and then it tests the key.
@@ -1552,7 +1553,7 @@ The console cannot do these tasks:
   `responses`.
 - Change the limits of section 7.1, for example `models.max_models`.
 
-An administrator gives the roles of section 12.2 in IAM, not on the Models tab. A person also needs
+An administrator gives the roles of section 12.2 in IAM, not on a Models page. A person also needs
 `gateway_user` to call a model.
 
 ---

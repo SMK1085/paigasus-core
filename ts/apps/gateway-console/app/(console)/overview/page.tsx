@@ -9,6 +9,8 @@
 // This route is /gateway/overview, NOT /gateway/: (public)/page.tsx already owns the latter, and
 // two page.tsx at one path fail the Next build (plan D14).
 import type { ReactElement } from 'react';
+import { ConsolePage } from '@paigasus/app-shell';
+import { PageHeader } from '@paigasus/ui';
 import { gatewayView } from '../../_components/gateway-state';
 import { YourProjects } from '../../_components/your-projects';
 import { ZoneOverview } from '../../_components/zone-overview';
@@ -18,11 +20,9 @@ export default async function OverviewPage(): Promise<ReactElement> {
   const session = await currentSession();
   const [state, scopes] = await Promise.all([discovery().getServiceState('gateway', session.accessToken), myScopes()]);
   return (
-    <div className="flex flex-col">
+    <ConsolePage crumbs={[{ label: 'Home' }]} header={<PageHeader title="AI Gateway" />}>
       <ZoneOverview view={gatewayView(state)} />
-      <div className="px-8 pb-8">
-        <YourProjects scopes={scopes} />
-      </div>
-    </div>
+      <YourProjects scopes={scopes} />
+    </ConsolePage>
   );
 }

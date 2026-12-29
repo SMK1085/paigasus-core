@@ -6,6 +6,9 @@
 // zones.iam.backend.grpcTls.caBundle. So this text proves the link. The list is empty because a release
 // image has no test model.
 //
+// SMA-1064: the console calls ListAgents over TLS too, with the CA of agentHost.grpcTls.caBundle. No other
+// CA of this job verifies the certificate of the agent host. So the same text also proves that link.
+//
 // The heading of the organization page proves the link of the CONSOLE itself to IAM: the name of the
 // organization comes from its own gRPC calls (WhoAmI, ListRoleGrants, GetOrganization). When one fails,
 // the page still loads, and the heading is the UUID.

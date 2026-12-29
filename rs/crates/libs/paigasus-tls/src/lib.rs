@@ -5,6 +5,12 @@
 //! `provider()` is exactly `aws_lc_rs::default_provider()`. Its key-exchange list starts with the
 //! hybrid post-quantum group `X25519MLKEM768`. `describe()` reports the backend and the groups for
 //! the boot log line of each service.
+//!
+//! The feature `listener` adds [`listener`]: the TLS of the gRPC listener of IAM and of the agent
+//! host (SMA-1064).
+
+#[cfg(feature = "listener")]
+pub mod listener;
 
 use std::fmt;
 use std::sync::Arc;

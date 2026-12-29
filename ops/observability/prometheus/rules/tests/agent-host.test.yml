@@ -591,3 +591,86 @@ tests:
       - eval_time: 8m
         alertname: AgentHostSandboxUnavailable
         exp_alerts: []
+
+  # AgentHostGrpcCertificateReloadFailing: the host reads the files once a minute. `a` fails on every
+  # attempt and fires after the 15m hold. `b` fails one time and never fires. `control` never fails.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_grpc_tls_reload_failures_total{job="agent-host",instance="a"}'
+        values: '0+1x40'
+      - series: 'agent_host_grpc_tls_reload_failures_total{job="agent-host",instance="b"}'
+        values: '0x4 1x36'
+      - series: 'agent_host_grpc_tls_reload_failures_total{job="agent-host",instance="control"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: AgentHostGrpcCertificateReloadFailing
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: AgentHostGrpcCertificateReloadFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: agent-host, instance: "a" }
+            exp_annotations:
+              summary: "The agent host cannot reload its gRPC certificate"
+              description: "A reload of the gRPC certificate kept the old certificate again and again for 15 minutes on agent-host/a. New connections get the old certificate until it expires. See RUNBOOK-agent-host.md, section AgentHostGrpcCertificateReloadFailing."
+              runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostgrpccertificatereloadfailing"
+      # A window of 20m, not 3m, would let the one failure of `b` fire here.
+      - eval_time: 21m
+        alertname: AgentHostGrpcCertificateReloadFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: agent-host, instance: "a" }
+            exp_annotations:
+              summary: "The agent host cannot reload its gRPC certificate"
+              description: "A reload of the gRPC certificate kept the old certificate again and again for 15 minutes on agent-host/a. New connections get the old certificate until it expires. See RUNBOOK-agent-host.md, section AgentHostGrpcCertificateReloadFailing."
+              runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostgrpccertificatereloadfailing"
+      - eval_time: 30m
+        alertname: AgentHostGrpcCertificateReloadFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: agent-host, instance: "a" }
+            exp_annotations:
+              summary: "The agent host cannot reload its gRPC certificate"
+              description: "A reload of the gRPC certificate kept the old certificate again and again for 15 minutes on agent-host/a. New connections get the old certificate until it expires. See RUNBOOK-agent-host.md, section AgentHostGrpcCertificateReloadFailing."
+              runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostgrpccertificatereloadfailing"
+
+  # AgentHostGrpcCertificateExpiringSoon: `time()` is the eval time from 0, so the gauge value is the
+  # time left at 0m. `a` has 23 h left and fires after the 5m hold. `b` has 25 h left, so it goes
+  # below 24 h at 61m and fires at 66m. Without `- time()` in the rule, `b` never fires.
+  - interval: 1m
+    input_series:
+      - series: 'agent_host_grpc_tls_certificate_expiry_timestamp_seconds{job="agent-host",instance="a"}'
+        values: '82800x66'
+      - series: 'agent_host_grpc_tls_certificate_expiry_timestamp_seconds{job="agent-host",instance="b"}'
+        values: '90000x66'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: AgentHostGrpcCertificateExpiringSoon
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: AgentHostGrpcCertificateExpiringSoon
+        exp_alerts:
+          - exp_labels: { severity: warning, job: agent-host, instance: "a" }
+            exp_annotations:
+              summary: "The agent host gRPC certificate expires in less than 24 hours"
+              description: "The certificate that agent-host/a gives to new gRPC connections expires in less than 24 hours. After that, every client refuses it. See RUNBOOK-agent-host.md, section AgentHostGrpcCertificateExpiringSoon."
+              runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostgrpccertificateexpiringsoon"
+      - eval_time: 65m
+        alertname: AgentHostGrpcCertificateExpiringSoon
+        exp_alerts:
+          - exp_labels: { severity: warning, job: agent-host, instance: "a" }
+            exp_annotations:
+              summary: "The agent host gRPC certificate expires in less than 24 hours"
+              description: "The certificate that agent-host/a gives to new gRPC connections expires in less than 24 hours. After that, every client refuses it. See RUNBOOK-agent-host.md, section AgentHostGrpcCertificateExpiringSoon."
+              runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostgrpccertificateexpiringsoon"
+      - eval_time: 66m
+        alertname: AgentHostGrpcCertificateExpiringSoon
+        exp_alerts:
+          - exp_labels: { severity: warning, job: agent-host, instance: "a" }
+            exp_annotations:
+              summary: "The agent host gRPC certificate expires in less than 24 hours"
+              description: "The certificate that agent-host/a gives to new gRPC connections expires in less than 24 hours. After that, every client refuses it. See RUNBOOK-agent-host.md, section AgentHostGrpcCertificateExpiringSoon."
+              runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostgrpccertificateexpiringsoon"
+          - exp_labels: { severity: warning, job: agent-host, instance: "b" }
+            exp_annotations:
+              summary: "The agent host gRPC certificate expires in less than 24 hours"
+              description: "The certificate that agent-host/b gives to new gRPC connections expires in less than 24 hours. After that, every client refuses it. See RUNBOOK-agent-host.md, section AgentHostGrpcCertificateExpiringSoon."
+              runbook_url: "docs/ops/RUNBOOK-agent-host.md#agenthostgrpccertificateexpiringsoon"

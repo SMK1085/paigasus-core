@@ -14,6 +14,9 @@
 // SMA-917 adds R31 (restrict the tools of an API key, then inherit all, in the single-zone project).
 // SMA-1019 adds eight for the Models tab: R32-R34 (models.spec.ts, single-zone) and R35-R39
 // (playground-models.spec.ts, playground).
+// SMA-1095 adds four: R40-R41 (the API keys page is a 403 or a 404, forbidden.spec.ts), R42 (the
+// organization entries of the side menu, capabilities.spec.ts) and R43 (an old `?sa=` link,
+// service-accounts.spec.ts).
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -61,6 +64,10 @@ const ROWS = [
   'R37',
   'R38',
   'R39',
+  'R40',
+  'R41',
+  'R42',
+  'R43',
 ];
 
 describe('the e2e tier covers every row this zone ships', () => {

@@ -55,25 +55,31 @@ export type AgentsMethod =
 
 export type AgentsResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: PaigasusError };
 
+/** The address of the agent host, and its CA when the deployment sets one (SMA-1064). */
+function agentsTransport(): { baseUrl: string; caCertPem?: string } {
+  const { PAIGASUS_AGENTS_GRPC_URL: baseUrl, PAIGASUS_AGENTS_GRPC_CA_PATH: ca } = getRuntimeConfig();
+  return { baseUrl, ...(ca === undefined ? {} : { caCertPem: ca.pem }) };
+}
+
 /**
  * A client with the access token of this request. FOR A PAGE RENDER ONLY: currentSession() redirects
  * to login when there is no session, and a redirect from a Server Action leaves the zone.
  */
 export async function agentClient(): Promise<AgentServiceClient> {
   const session = await currentSession();
-  return createAgentServiceClient({ baseUrl: getRuntimeConfig().PAIGASUS_AGENTS_GRPC_URL }, { bearer: session.accessToken });
+  return createAgentServiceClient(agentsTransport(), { bearer: session.accessToken });
 }
 
 /** The client of OperatorService, with the access token of this request. FOR A PAGE RENDER ONLY, for the reason of agentClient. */
 export async function operatorClient(): Promise<OperatorServiceClient> {
   const session = await currentSession();
-  return createOperatorServiceClient({ baseUrl: getRuntimeConfig().PAIGASUS_AGENTS_GRPC_URL }, { bearer: session.accessToken });
+  return createOperatorServiceClient(agentsTransport(), { bearer: session.accessToken });
 }
 
 /** The client of ApprovalService, with the access token of this request. FOR A PAGE RENDER ONLY, for the reason of agentClient. */
 export async function approvalClient(): Promise<ApprovalClient> {
   const session = await currentSession();
-  return createAgentsClient({ baseUrl: getRuntimeConfig().PAIGASUS_AGENTS_GRPC_URL }, { bearer: session.accessToken });
+  return createAgentsClient(agentsTransport(), { bearer: session.accessToken });
 }
 
 /** The client of ExternalAgentService, with the access token of this request. FOR A PAGE RENDER ONLY, for the reason of agentClient. */
@@ -100,7 +106,7 @@ export type AgentsClientsForAction =
 export async function agentClientsForAction(): Promise<AgentsClientsForAction> {
   const session = await optionalSession();
   if (session === null) return { kind: 'relogin' };
-  const options = { baseUrl: getRuntimeConfig().PAIGASUS_AGENTS_GRPC_URL };
+  const options = agentsTransport();
   const auth = { bearer: session.accessToken };
   return {
     kind: 'ready',

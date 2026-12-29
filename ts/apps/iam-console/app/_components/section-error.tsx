@@ -10,12 +10,19 @@ import { EmptyState, ErrorState } from '@paigasus/ui';
 import { errorTail } from './error-tail';
 import { PRESENTATION_COPY } from './error-copy';
 
-export async function SectionError({ error }: { error: PaigasusError }): Promise<ReactElement> {
+export async function SectionError({
+  error,
+  headingLevel = 2,
+}: {
+  readonly error: PaigasusError;
+  /** 3 in the body of a `SectionCard`, below its `h2`. */
+  readonly headingLevel?: 2 | 3;
+}): Promise<ReactElement> {
   const copy = PRESENTATION_COPY[error.presentation];
   if (error.presentation === 'disabled' || error.presentation === 'not-found') {
     return (
       <div data-testid="section-error" data-presentation={error.presentation}>
-        <EmptyState title={copy.title} description={copy.body} />
+        <EmptyState headingLevel={headingLevel} title={copy.title} description={copy.body} />
       </div>
     );
   }
