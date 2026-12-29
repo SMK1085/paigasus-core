@@ -2,14 +2,16 @@
 //
 // Structure of src/approval/ (SMA-799). The approval view runs in a page whose path holds a token,
 // so nothing here may call the IAM runtime, read the request path, log, or import next, the SDK or
-// server-only. The gateway console reads these files with the same ban. A negative control proves
-// each check can fail on an inline source string.
-import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+// server-only. The ban also applies to each file that these files reach through relative imports.
+// The gateway console reads the same files with its ban. A negative control proves each check can
+// fail on an inline source string.
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
-const APPROVAL_DIR = join(process.cwd(), 'src', 'approval');
+const SRC_DIR = join(process.cwd(), 'src');
+const APPROVAL_DIR = join(SRC_DIR, 'approval');
 const BANNED = ['callIam', 'requestPath', 'iamClients', 'myScopes', 'discovery', 'mayI', 'logger', 'requestCorrelationId'] as const;
 
 function sourceFiles(dir: string): string[] {
@@ -17,6 +19,25 @@ function sourceFiles(dir: string): string[] {
     .filter((name) => /\.tsx?$/.test(name))
     .sort()
     .map((name) => join(dir, name));
+}
+
+/**
+ * The given files and each file that they reach through relative imports. A new import is thus in the
+ * scan too. It throws on a relative import that it cannot resolve or that leaves the package source.
+ */
+function withRelativeImports(files: readonly string[], packageSrc: string): string[] {
+  const found = new Set(files);
+  // A Set iterator also visits the entries that the loop adds.
+  for (const file of found) {
+    for (const { fileName: spec } of ts.preProcessFile(readFileSync(file, 'utf8'), true, true).importedFiles) {
+      if (!spec.startsWith('.')) continue;
+      const base = resolve(dirname(file), spec);
+      const target = [base, `${base}.ts`, `${base}.tsx`, join(base, 'index.ts'), join(base, 'index.tsx')].find((c) => /\.tsx?$/.test(c) && existsSync(c));
+      if (target === undefined || !target.startsWith(packageSrc + sep)) throw new Error(`${file}: cannot scan the import ${spec}`);
+      found.add(target);
+    }
+  }
+  return [...found].sort();
 }
 
 function bannedModule(spec: string): boolean {
@@ -58,8 +79,13 @@ describe('src/approval structure', () => {
     expect(sourceFiles(APPROVAL_DIR).map((f) => f.slice(APPROVAL_DIR.length + 1))).toEqual(['approval-details.tsx', 'decision-form.tsx', 'state.ts']);
   });
 
+  it('scans the files that the approval files import', () => {
+    const scanned = withRelativeImports(sourceFiles(APPROVAL_DIR), SRC_DIR).map((file) => relative(SRC_DIR, file));
+    expect(scanned).toEqual(expect.arrayContaining(['components/button.tsx', 'components/date-time.tsx', 'lib/date-time.ts', 'lib/cn.ts']));
+  });
+
   it('names no IAM runtime identifier, calls no console method and imports no next, SDK or server-only', () => {
-    const violations = sourceFiles(APPROVAL_DIR).flatMap((file) => violationsOf(file.slice(APPROVAL_DIR.length + 1), readFileSync(file, 'utf8')));
+    const violations = withRelativeImports(sourceFiles(APPROVAL_DIR), SRC_DIR).flatMap((file) => violationsOf(relative(SRC_DIR, file), readFileSync(file, 'utf8')));
     expect(violations).toEqual([]);
   });
 
