@@ -419,6 +419,51 @@ describe('ToolGrantPanel', () => {
     });
   });
 
+  it('moves_the_focus_to_the_result_when_a_conflict_closes_the_dialog', async () => {
+    const user = userEvent.setup();
+    const s = stubs({ ok: true }, { ok: false, error: CONFLICT_ERROR });
+    const { rerender } = render(panel(restrictedView(), s.actions));
+    await user.click(screen.getByRole('button', { name: TOOLS_COPY.inheritAll }));
+    await user.click(screen.getByRole('button', { name: TOOLS_COPY.inheritConfirmLabel }));
+    await within(screen.getByRole('alertdialog')).findByRole('alert');
+    // "Inherit all" stays after a conflict, but it can be far from the message.
+    await refresh(rerender, panel(restrictedView({ revision: '4' }), s.actions));
+    await waitFor(() => {
+      expect(screen.getByTestId('tool-grant-result')).toHaveFocus();
+    });
+  });
+
+  it('returns_the_focus_to_inherit_all_after_cancel_that_follows_a_closed_question', async () => {
+    const user = userEvent.setup();
+    const s = stubs();
+    const { rerender } = render(panel(restrictedView(), s.actions));
+    await user.click(screen.getByRole('button', { name: TOOLS_COPY.inheritAll }));
+    await refresh(rerender, panel(restrictedView({ revision: '4' }), s.actions));
+    await user.click(screen.getByRole('button', { name: TOOLS_COPY.inheritAll }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: TOOLS_COPY.cancel }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: TOOLS_COPY.inheritAll })).toHaveFocus();
+    });
+  });
+
+  it('does_not_open_the_dialog_again_when_the_manage_permission_comes_back', async () => {
+    const user = userEvent.setup();
+    const s = stubs();
+    const { rerender } = render(panel(restrictedView(), s.actions));
+    await user.click(screen.getByRole('button', { name: TOOLS_COPY.inheritAll }));
+    await refresh(rerender, panel(restrictedView({ canManage: false }), s.actions));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await refresh(rerender, panel(restrictedView(), s.actions));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('names_the_object_in_the_confirm_dialog', async () => {
+    const user = userEvent.setup();
+    render(panel(restrictedView(), stubs().actions, 'key', 'Tools of key pk_12'));
+    await user.click(screen.getByRole('button', { name: TOOLS_COPY.inheritAll }));
+    expect(screen.getByRole('alertdialog')).toHaveAccessibleDescription(/allows\.\s*Tools of key pk_12$/);
+  });
+
   it('shows_a_rejected_inherit_in_the_dialog', async () => {
     const user = userEvent.setup();
     const s = stubs();

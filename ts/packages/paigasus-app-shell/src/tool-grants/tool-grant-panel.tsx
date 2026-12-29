@@ -95,6 +95,13 @@ export function ToolGrantPanel<E>({ view, noun, heading, actions, renderError }:
   const canInherit = view.canManage && view.restricted;
   // The editorKey that the question is about, or null when the user asked nothing.
   const [askedFor, setAskedFor] = useState<string | null>(null);
+  // True when a refresh closed the question. The user did not close it.
+  const [closedByRefresh, setClosedByRefresh] = useState(false);
+  // Forget an old question, so it cannot open again when the same editorKey comes back.
+  if (askedFor !== null && askedFor !== editorKey) {
+    setAskedFor(null);
+    setClosedByRefresh(true);
+  }
   const inherited = shown !== null && shown.control === 'inherit' && shown.result !== 'unreached' && shown.result.ok;
   const asking = askedFor === editorKey && !inherited;
   // The result of an inherit shows in the dialog while the dialog is open, else in the panel.
@@ -133,6 +140,7 @@ export function ToolGrantPanel<E>({ view, noun, heading, actions, renderError }:
         onOpenChange={(open) => {
           // A new question does not show an old result.
           if (open) setDismissed(state);
+          setClosedByRefresh(false);
           setAskedFor(open ? editorKey : null);
         }}
         {...(canInherit
@@ -141,7 +149,13 @@ export function ToolGrantPanel<E>({ view, noun, heading, actions, renderError }:
             }
           : {})}
         title={TOOLS_COPY.inheritAll}
-        description={TOOLS_COPY.inheritConfirm(noun)}
+        description={
+          <>
+            {TOOLS_COPY.inheritConfirm(noun)}
+            {/* The overlay dims the heading, so the question names the object again. */}
+            {heading === undefined ? null : <span className="mt-2 block font-medium wrap-anywhere">{heading}</span>}
+          </>
+        }
         confirmLabel={TOOLS_COPY.inheritConfirmLabel}
         pending={pending}
         error={inDialog ? outcome(shown) : null}
@@ -153,8 +167,9 @@ export function ToolGrantPanel<E>({ view, noun, heading, actions, renderError }:
           });
         }}
         onCloseAutoFocus={(event) => {
-          // "Inherit all" is gone after a success, so the focus goes to the result.
-          if (canInherit) return;
+          // The focus goes to the result when "Inherit all" is gone after a success. It also goes
+          // there when a refresh closed the dialog, because the result can be out of view.
+          if (canInherit && !closedByRefresh) return;
           event.preventDefault();
           resultRef.current?.focus();
         }}
