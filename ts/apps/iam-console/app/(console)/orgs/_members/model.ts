@@ -195,7 +195,6 @@ export function rowAffordances(row: MemberRow, ctx: RowContext): RowAffordances 
   };
 }
 
-export function memberCountLabel(count: number, truncated: boolean): string {
-  if (truncated) return `${count}+ members`;
-  return count === 1 ? '1 member' : `${count} members`;
+export function memberCountValue(count: number, truncated: boolean): string {
+  return truncated ? `${count}+` : String(count);
 }

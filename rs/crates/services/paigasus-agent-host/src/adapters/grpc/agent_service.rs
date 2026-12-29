@@ -39,17 +39,17 @@ impl GrpcAdmin for AgentAdmin {
 /// The slot of the `AgentService`.
 pub type AgentGrpcSlot = GrpcSlot<AgentAdmin>;
 
-fn invalid(field: &'static str) -> AdminError {
+pub(super) fn invalid(field: &'static str) -> AdminError {
     AdminError::InvalidField(field)
 }
 
 /// The org of an org PRN. The error names the field of the request.
-fn org_of(raw: &str) -> Result<Uuid, AdminError> {
+pub(super) fn org_of(raw: &str) -> Result<Uuid, AdminError> {
     parse_org_prn(raw).map_err(|_| invalid("org_prn"))
 }
 
 /// The key of an agent PRN. The PRN names the org, so a row of another org is an unknown id.
-fn agent_key(raw: &str) -> Result<ResourceKey, AdminError> {
+pub(super) fn agent_key(raw: &str) -> Result<ResourceKey, AdminError> {
     let agent = AgentId::parse(raw).map_err(|_| invalid("agent_prn"))?;
     Ok(ResourceKey {
         id: agent.uuid(),

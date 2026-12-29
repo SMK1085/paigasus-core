@@ -49,6 +49,10 @@ pub enum AdminError {
     Internal,
     /// Another active agent of the org has the name.
     NameTaken,
+    /// An active external agent of the org has the name of a hosted agent (SMA-1039).
+    NameTakenByExternal,
+    /// The org has the maximum number of active external agents. The value is the limit.
+    ExternalAgentLimit(u32),
     /// The agent already has an inbox for the principal. The value is the existing inbox.
     InboxExists(InboxId),
     /// The caller sent an old version. The value is the current version.
@@ -163,6 +167,8 @@ impl From<RegistryError> for AdminError {
                 AdminError::Internal
             }
             RegistryError::NameTaken => AdminError::NameTaken,
+            RegistryError::NameTakenByExternal => AdminError::NameTakenByExternal,
+            RegistryError::ExternalAgentLimit(limit) => AdminError::ExternalAgentLimit(limit),
             RegistryError::InboxExists(inbox) => AdminError::InboxExists(inbox),
             RegistryError::VersionMismatch { current } => AdminError::VersionMismatch { current },
             RegistryError::Archived => AdminError::Archived,
@@ -195,6 +201,8 @@ mod tests {
             (RegistryError::Store("boom".to_owned()), AdminError::StoreUnavailable),
             (RegistryError::NotFound, AdminError::Internal),
             (RegistryError::NameTaken, AdminError::NameTaken),
+            (RegistryError::NameTakenByExternal, AdminError::NameTakenByExternal),
+            (RegistryError::ExternalAgentLimit(50), AdminError::ExternalAgentLimit(50)),
             (RegistryError::InboxExists(inbox.clone()), AdminError::InboxExists(inbox)),
             (RegistryError::VersionMismatch { current: 7 }, AdminError::VersionMismatch { current: 7 }),
             (RegistryError::Archived, AdminError::Archived),

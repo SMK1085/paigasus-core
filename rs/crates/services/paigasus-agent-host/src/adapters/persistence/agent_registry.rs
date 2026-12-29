@@ -17,7 +17,7 @@ use super::pending_calls::{CleanupCounts, close_thread_with_cleanup};
 use super::time::from_micros;
 
 /// The name of the partial unique index on the name of an active agent.
-const NAME_INDEX: &str = "agent_org_name_active";
+pub(super) const NAME_INDEX: &str = "agent_org_name_active";
 
 /// The columns that `row_to_agent` reads. Times cross the boundary as epoch microseconds.
 macro_rules! agent_columns {
@@ -34,23 +34,36 @@ const INSERT_AGENT_SQL: &str = concat!(
     agent_columns!()
 );
 
-const GET_AGENT_SQL: &str = concat!("SELECT ", agent_columns!(), " FROM agent WHERE id = $1");
+// Every statement of this file that reads `agent` and does not go through an inbox names the kind
+// (SMA-1039 spec 5.5). An external agent has no model and no inbox, and `AgentService` treats it as
+// an unknown id. `tests/agent_kind_pg.rs` has one test for each filter. A statement is `pub` when
+// that test must run it alone.
 
-const LOCK_AGENT_ROW_SQL: &str = concat!("SELECT ", agent_columns!(), " FROM agent WHERE org_id = $1 AND id = $2 FOR UPDATE");
+pub const GET_AGENT_SQL: &str = concat!("SELECT ", agent_columns!(), " FROM agent WHERE id = $1 AND kind = 'hosted'");
+
+pub const LOCK_AGENT_ROW_SQL: &str = concat!("SELECT ", agent_columns!(), " FROM agent WHERE org_id = $1 AND id = $2 AND kind = 'hosted' FOR UPDATE");
 
 const LIST_AGENTS_SQL: &str = concat!(
     "SELECT ",
     agent_columns!(),
-    " FROM agent WHERE org_id = $1 AND ($2 OR archived_at IS NULL) AND ($3::uuid IS NULL OR id > $3) ORDER BY id LIMIT $4"
+    " FROM agent WHERE org_id = $1 AND kind = 'hosted' AND ($2 OR archived_at IS NULL) AND ($3::uuid IS NULL OR id > $3) ORDER BY id LIMIT $4"
 );
 
-const UPDATE_AGENT_SQL: &str = concat!(
+pub const UPDATE_AGENT_SQL: &str = concat!(
     "UPDATE agent SET name = $4, model = $5, instructions = $6, tools = $7, prompt_cache = $8, overhead_budget_tokens = $9, compaction = $10, compact_at_tokens = $11, verbatim_runs = $12, summary_max_tokens = $13, egress_domains = $14, version = version + 1, updated_at = now() \
-     WHERE org_id = $1 AND id = $2 AND version = $3 AND archived_at IS NULL RETURNING ",
+     WHERE org_id = $1 AND id = $2 AND kind = 'hosted' AND version = $3 AND archived_at IS NULL RETURNING ",
     agent_columns!()
 );
 
-const ARCHIVE_AGENT_SQL: &str = concat!("UPDATE agent SET archived_at = COALESCE(archived_at, now()) WHERE org_id = $1 AND id = $2 RETURNING ", agent_columns!());
+const ARCHIVE_AGENT_SQL: &str = concat!(
+    "UPDATE agent SET archived_at = COALESCE(archived_at, now()) WHERE org_id = $1 AND id = $2 AND kind = 'hosted' RETURNING ",
+    agent_columns!()
+);
+
+/// `$1` = org, `$2` = name. Does an active external agent hold the name? It runs after a conflict on
+/// `NAME_INDEX`, only to choose the text of the answer. The conflict check itself covers the two
+/// kinds on purpose, so the insert and the update of an agent have no filter for it.
+const NAME_HELD_BY_EXTERNAL_SQL: &str = "SELECT EXISTS (SELECT 1 FROM agent WHERE org_id = $1 AND name = $2 AND kind = 'external' AND archived_at IS NULL) AS held";
 
 /// Cancels the live (`active` or `paused`) timers of every origin of the agent's inboxes. The
 /// subquery locks the rows in id order, the same order as `apply_in`, so the two cannot deadlock.
@@ -64,7 +77,7 @@ const CANCEL_TIMERS_SQL: &str = "UPDATE timer SET status = 'cancelled', updated_
 const DEFERRED_THREADS_SQL: &str = "SELECT t.id, t.inbox_id FROM thread t JOIN inbox i ON i.id = t.inbox_id \
      WHERE i.org_id = $1 AND i.agent_id = $2 AND t.open_deferral ORDER BY t.id FOR NO KEY UPDATE OF t";
 
-const LOCK_AGENT_SQL: &str = "SELECT archived_at IS NOT NULL AS archived FROM agent WHERE org_id = $1 AND id = $2 FOR SHARE";
+const LOCK_AGENT_SQL: &str = "SELECT archived_at IS NOT NULL AS archived FROM agent WHERE org_id = $1 AND id = $2 AND kind = 'hosted' FOR SHARE";
 
 /// A conflict on `(agent_id, principal_id)` writes nothing, so the transaction stays usable and
 /// the code can read the existing inbox. A conflict on the primary key still raises an error.
@@ -96,12 +109,12 @@ pub const GATEWAY_ORG_LOCK_KEY: i64 = 5_580_851;
 const GATEWAY_ORG_LOCK_SQL: &str = "SELECT pg_advisory_xact_lock($1)";
 
 /// The organizations of the active agents on a gateway model, the agent of the write excluded.
-const GATEWAY_ORGS_SQL: &str = "SELECT DISTINCT org_id FROM agent WHERE archived_at IS NULL AND model = ANY($1) AND id <> $2";
+pub const GATEWAY_ORGS_SQL: &str = "SELECT DISTINCT org_id FROM agent WHERE kind = 'hosted' AND archived_at IS NULL AND model = ANY($1) AND id <> $2";
 
 /// Is an active agent of another organization on a gateway model?
-const GATEWAY_ORG_TAKEN_SQL: &str = "SELECT EXISTS (SELECT 1 FROM agent WHERE archived_at IS NULL AND model = ANY($1) AND org_id <> $2) AS taken";
+const GATEWAY_ORG_TAKEN_SQL: &str = "SELECT EXISTS (SELECT 1 FROM agent WHERE kind = 'hosted' AND archived_at IS NULL AND model = ANY($1) AND org_id <> $2) AS taken";
 
-const ACTIVE_MODELS_SQL: &str = "SELECT id, org_id, model FROM agent WHERE archived_at IS NULL ORDER BY id";
+const ACTIVE_MODELS_SQL: &str = "SELECT id, org_id, model FROM agent WHERE kind = 'hosted' AND archived_at IS NULL ORDER BY id";
 
 /// The agent registry on a Postgres pool.
 #[derive(Debug, Clone)]
@@ -115,7 +128,17 @@ impl PgAgentRegistry {
         Self { db }
     }
 
-    /// The active agents with their model ids, for the boot warning.
+    /// The error of a conflict on `NAME_INDEX`. The failed statement ended its transaction, so this
+    /// read runs on the pool. A holder that is archived in between gives the general answer.
+    async fn name_taken(&self, org: Uuid, name: &str) -> RegistryError {
+        let held = match self.db.query_one_raw(stmt(NAME_HELD_BY_EXTERNAL_SQL, vec![org.into(), name.into()])).await {
+            Ok(row) => row.is_some_and(|row| row.try_get("", "held").unwrap_or(false)),
+            Err(e) => return store(e),
+        };
+        if held { RegistryError::NameTakenByExternal } else { RegistryError::NameTaken }
+    }
+
+    /// The active hosted agents with their model ids, for the boot warning.
     pub async fn active_models(&self) -> Result<Vec<(AgentId, String)>, RegistryError> {
         let stmt = Statement::from_string(DatabaseBackend::Postgres, ACTIVE_MODELS_SQL.to_string());
         let rows = self.db.query_all_raw(stmt).await.map_err(store)?;
@@ -160,16 +183,16 @@ async fn check_gateway_org(tx: &DatabaseTransaction, gateway: &GatewayModels, id
     GatewayModels::check_one_org(id.org(), &others)
 }
 
-fn store(e: impl std::fmt::Display) -> RegistryError {
+pub(super) fn store(e: impl std::fmt::Display) -> RegistryError {
     RegistryError::Store(e.to_string())
 }
 
-fn stmt(sql: &str, values: Vec<Value>) -> Statement {
+pub(super) fn stmt(sql: &str, values: Vec<Value>) -> Statement {
     Statement::from_sql_and_values(DatabaseBackend::Postgres, sql, values)
 }
 
 /// True when the error is a unique violation of the index or constraint `name`.
-fn is_unique_violation(e: &DbErr, name: &str) -> bool {
+pub(super) fn is_unique_violation(e: &DbErr, name: &str) -> bool {
     matches!(e.sql_err(), Some(SqlErr::UniqueConstraintViolation(msg)) if msg.contains(name))
 }
 
@@ -189,7 +212,7 @@ fn policy_compact_at(fields: &AgentFields) -> Option<i64> {
     fields.context.compact_at_tokens.map(i64::from)
 }
 
-fn opt_time(us: Option<i64>) -> Result<Option<Timestamp>, RegistryError> {
+pub(super) fn opt_time(us: Option<i64>) -> Result<Option<Timestamp>, RegistryError> {
     us.map(|us| from_micros(us).map_err(store)).transpose()
 }
 
@@ -244,13 +267,13 @@ fn row_to_inbox(row: &QueryResult) -> Result<InboxRecord, RegistryError> {
 
 /// The size of a page, and the SQL limit: one more row than the page, to see whether a next page
 /// exists.
-fn page_limit(page: PageRequest) -> (usize, i64) {
+pub(super) fn page_limit(page: PageRequest) -> (usize, i64) {
     let size = if page.size == 0 { PAGE_SIZE_DEFAULT } else { page.size };
     (size as usize, i64::from(size) + 1)
 }
 
 /// Cut the extra row off and set `next_after` to the id of the last returned row.
-fn finish_page<T>(mut items: Vec<T>, size: usize, id_of: impl Fn(&T) -> Uuid) -> Page<T> {
+pub(super) fn finish_page<T>(mut items: Vec<T>, size: usize, id_of: impl Fn(&T) -> Uuid) -> Page<T> {
     let next_after = if items.len() > size {
         items.truncate(size);
         items.last().map(id_of)
@@ -285,7 +308,10 @@ impl AgentRegistry for PgAgentRegistry {
         let record = match tx.query_one_raw(stmt(INSERT_AGENT_SQL, values)).await {
             Ok(Some(row)) => row_to_agent(&row)?,
             Ok(None) => return Err(RegistryError::Store("the insert of an agent returned no row".to_string())),
-            Err(e) if is_unique_violation(&e, NAME_INDEX) => return Err(RegistryError::NameTaken),
+            Err(e) if is_unique_violation(&e, NAME_INDEX) => {
+                drop(tx);
+                return Err(self.name_taken(id.org(), &fields.name).await);
+            }
             Err(e) => return Err(store(e)),
         };
         // A refusal drops `tx`, so the insert rolls back.
@@ -350,7 +376,10 @@ impl AgentRegistry for PgAgentRegistry {
         let record = match tx.query_one_raw(stmt(UPDATE_AGENT_SQL, values)).await {
             Ok(Some(row)) => row_to_agent(&row)?,
             Ok(None) => return Err(RegistryError::Store("the update of a locked agent matched no row".to_string())),
-            Err(e) if is_unique_violation(&e, NAME_INDEX) => return Err(RegistryError::NameTaken),
+            Err(e) if is_unique_violation(&e, NAME_INDEX) => {
+                drop(tx);
+                return Err(self.name_taken(id.org(), &fields.name).await);
+            }
             Err(e) => return Err(store(e)),
         };
         if let Some(gateway) = gateway {

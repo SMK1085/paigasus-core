@@ -719,6 +719,7 @@ impl From<RoleGrant> for RoleGrantDto {
 pub struct RoleGrantQuery {
     pub principal_prn: Option<String>,
     pub scope_prn: Option<String>,
+    pub agent_org_prn: Option<String>,
     pub role_key: Option<String>,
     pub principal_kind: Option<String>,
     pub limit: Option<i64>,

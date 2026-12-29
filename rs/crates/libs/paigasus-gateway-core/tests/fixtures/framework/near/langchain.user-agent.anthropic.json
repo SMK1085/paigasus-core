@@ -1,0 +1,15 @@
+{
+  "rule": "langchain.user-agent.anthropic",
+  "provenance": "synthetic",
+  "source": [
+    "hand-written near miss"
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "note": "No version.",
+  "signals": {
+    "user_agents": [
+      "langchain-anthropic"
+    ]
+  }
+}

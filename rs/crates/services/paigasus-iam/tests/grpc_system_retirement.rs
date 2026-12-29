@@ -113,6 +113,7 @@ async fn seed_grants(db: &DatabaseConnection, role_key: &str, ids: &[Uuid]) {
             scope_org_id: Set(None),
             scope_team_id: Set(None),
             scope_project_id: Set(None),
+            scope_agent_org_id: Set(None),
             linked_policy_id: Set(format!("grant:{id}")),
             created_at: Set(now),
         }

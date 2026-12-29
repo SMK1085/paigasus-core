@@ -36,6 +36,7 @@ fn router(f: &Fixture) -> Router {
             inboxes: std::sync::Arc::new(support::fake_inbox::FakeInbox::empty()),
             ingress: None,
             agents: None,
+            external_agents: None,
             delivery: Some(std::sync::Arc::clone(&f.admin)),
             approvals: None,
             memory: MemoryCommit::InTransaction(PgMemoryStore::new(DatabaseConnection::default())),

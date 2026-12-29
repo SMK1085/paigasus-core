@@ -520,6 +520,50 @@ async fn list_role_grants_over_grpc_applies_the_scope_path_rules() {
     server.abort();
 }
 
+/// SMA-1073 over gRPC: `agent_org_prn` lists the grants at the agents of an organization, it excludes
+/// a scope, and a grant at one agent is refused with its own reason while the setting is off.
+#[tokio::test]
+async fn the_agent_grants_of_an_organization_over_grpc() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let idp = support::start_mock_idp().await;
+    let mut cfg = support::test_config(&idp);
+    cfg.authz.agent_grants_enabled = true;
+    let on = AppState::new(db.clone(), &cfg).await.unwrap();
+    let admin_token = idp.bearer("grpc-agent-admin", Some("grpc-agent-admin@example.com"), "paigasus", 3600);
+    let admin_prn = support::provision_platform_admin(&on, &admin_token).await;
+    // After the grant of the admin: the policy snapshot of this instance must hold it.
+    let off = AppState::new(db.clone(), &support::test_config(&idp)).await.unwrap();
+    let org_prn = support::seed_org_ref(&db).await.canonical();
+    let org = Prn::parse(&org_prn).unwrap().resource_id();
+    let grant = GrantRoleRequest {
+        principal_prn: admin_prn.clone(),
+        role_key: "agent_user".to_string(),
+        scope_prn: paigasus_iam_core::AgentId::from_parts(org, uuid::Uuid::from_u128(0xa)).canonical(),
+    };
+
+    let (addr, server) = spawn_server(off).await;
+    let mut authz = AuthorizationServiceClient::new(channel(addr).await);
+    let err = authz.grant_role(authed(grant.clone(), &admin_token)).await.unwrap_err();
+    assert_eq!((err.code(), reason_of(&err).as_str()), (Code::FailedPrecondition, "agent-grants-disabled"));
+    server.abort();
+
+    let (addr, server) = spawn_server(on).await;
+    let mut authz = AuthorizationServiceClient::new(channel(addr).await);
+    let made = authz.grant_role(authed(grant, &admin_token)).await.unwrap().into_inner().grant.unwrap();
+    let by_org = ListRoleGrantsRequest {
+        agent_org_prn: org_prn.clone(),
+        ..Default::default()
+    };
+    let listed = authz.list_role_grants(authed(by_org.clone(), &admin_token)).await.unwrap().into_inner().grants;
+    assert_eq!(listed.iter().map(|g| g.id.as_str()).collect::<Vec<_>>(), [made.id.as_str()]);
+    let both = ListRoleGrantsRequest { scope_prn: org_prn, ..by_org };
+    let err = authz.list_role_grants(authed(both, &admin_token)).await.unwrap_err();
+    assert_eq!((err.code(), reason_of(&err).as_str()), (Code::InvalidArgument, "mutually-exclusive-fields"));
+    server.abort();
+}
+
 /// Replaces the region and the organization slot of a canonical principal PRN.
 fn principal_with(prn: &str, region: &str, org: &str) -> String {
     let uuid = prn.rsplit('/').next().expect("a principal prn ends in /<uuid>");

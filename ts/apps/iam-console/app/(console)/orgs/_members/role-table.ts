@@ -7,7 +7,7 @@ import { LEVEL_ROLE_KEYS, roleLabel, type NodeLevel } from './roles';
 
 /** Each list is in the order of `orderRoles`. */
 export const GRANTABLE_ROLES: Readonly<Record<NodeLevel, readonly string[]>> = {
-  organization: ['org_admin', 'org_member', 'agent_admin', 'agent_event_writer', 'agent_host', 'external_agent_registrar', 'gateway_user', 'mcp_user'],
+  organization: ['org_admin', 'org_member', 'agent_admin', 'agent_event_writer', 'agent_host', 'agent_user', 'external_agent_registrar', 'gateway_user', 'mcp_user'],
   team: ['team_admin', 'team_member', 'gateway_user', 'mcp_user'],
   project: ['project_admin', 'project_member', 'gateway_user', 'mcp_user'],
 };

@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: Apache-2.0
+// @vitest-environment jsdom
+//
+// The list pages (SMA-1097): each one has a page header with the only `h1`, and its lists are in cards.
+// The page's own accessors are mocked at the lib/console boundary.
+import type { ReactElement } from 'react';
+import { renderToReadableStream, renderToStaticMarkup } from 'react-dom/server';
+import { within } from '@testing-library/react';
+import { Code, ConnectError } from '@connectrpc/connect';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ServiceState } from '@paigasus/discovery/types';
+
+type May = (action: string, resourcePrn: string) => Promise<boolean>;
+
+const mocks = vi.hoisted(() => ({
+  state: { current: { state: 'absent', service: 'iam' } },
+  may: vi.fn<May>(),
+  listOrganizations: vi.fn(),
+  searchUsers: vi.fn(),
+  listAuditEntries: vi.fn(),
+  listDeadLetters: vi.fn(),
+}));
+
+vi.mock('server-only', () => ({}));
+vi.mock('../../lib/console', () => ({
+  myScopes: () => Promise.resolve({ ok: true, value: { entries: [], grantsListed: true, hiddenCount: 0 } }),
+  iamClients: () =>
+    Promise.resolve({
+      tenancy: { listOrganizations: mocks.listOrganizations },
+      users: { searchUsers: mocks.searchUsers },
+      audit: { listAuditEntries: mocks.listAuditEntries },
+      outbox: { listDeadLetters: mocks.listDeadLetters },
+    }),
+  iamClientsForAction: vi.fn(),
+  mayI: () => Promise.resolve(mocks.may),
+  currentPrincipal: vi.fn(),
+  sessionToken: () => Promise.resolve('tok-page'),
+  discovery: () => ({ getServiceState: () => Promise.resolve(mocks.state.current) }),
+}));
+
+const { default: OrganizationsPage } = await import('../../app/(console)/orgs/page');
+const { default: UsersPage } = await import('../../app/(console)/users/page');
+const { default: AuditPage } = await import('../../app/(console)/audit/page');
+const { default: DeadLettersPage } = await import('../../app/(console)/dead-letters/page');
+const { Providers } = await import('../../app/providers');
+
+const CAPABILITIES = ['iam.audit', 'iam.deadletters'];
+const AVAILABLE: ServiceState = { state: 'available', service: 'iam', descriptor: { service: 'iam', version: '1.0.0', capabilities: CAPABILITIES }, capabilities: CAPABILITIES };
+const DEGRADED: ServiceState = { state: 'degraded', service: 'iam', reason: 'timeout', descriptor: { service: 'iam', version: '1.0.0', capabilities: [] }, capabilities: [] };
+
+type PageFunction = (props: { searchParams: Promise<Record<string, string | string[] | undefined>> }) => Promise<ReactElement>;
+
+async function framed(page: PageFunction) {
+  const element = await page({ searchParams: Promise.resolve({}) });
+  return (
+    <Providers zone="iam" zones={{ iam: '/iam' }} session={null}>
+      {element}
+    </Providers>
+  );
+}
+
+async function mount(page: PageFunction) {
+  document.body.innerHTML = renderToStaticMarkup(await framed(page));
+  return within(document.body);
+}
+
+/** SectionError is an async component, which renderToStaticMarkup cannot wait for. */
+async function mountStreamed(page: PageFunction) {
+  const stream = await renderToReadableStream(await framed(page));
+  await stream.allReady;
+  document.body.innerHTML = await new Response(stream).text();
+  return within(document.body);
+}
+
+function headings(): string[] {
+  return [...document.body.querySelectorAll('h1')].map((heading) => heading.textContent);
+}
+
+function footerOf(region: HTMLElement): HTMLElement | null {
+  return region.querySelector<HTMLElement>('[data-slot="card-footer"]');
+}
+
+beforeEach(() => {
+  mocks.state.current = AVAILABLE;
+  mocks.may.mockReset();
+  mocks.may.mockResolvedValue(true);
+  mocks.listOrganizations.mockReset();
+  mocks.listOrganizations.mockResolvedValue({ organizations: [] });
+  mocks.searchUsers.mockReset();
+  mocks.searchUsers.mockResolvedValue({ users: [{ prn: 'prn:u/1', email: 'ada@example.com', displayName: 'Ada', status: 'active' }], nextCursor: '' });
+  mocks.listAuditEntries.mockReset();
+  mocks.listAuditEntries.mockResolvedValue({
+    entries: [{ id: 'audit-1', actorPrn: 'prn:u/1', action: 'CreateTeam', resourcePrn: 'prn:o/1', outcome: 'allow', correlationId: 'corr-1' }],
+    nextCursor: '',
+  });
+  mocks.listDeadLetters.mockReset();
+  mocks.listDeadLetters.mockResolvedValue({ entries: [], nextCursor: '' });
+});
+
+describe('each list page has exactly one h1', () => {
+  it.each<[string, PageFunction, string]>([
+    ['organizations', OrganizationsPage, 'Your organizations'],
+    ['users', UsersPage, 'Users'],
+    ['audit', AuditPage, 'Audit log'],
+    ['dead letters', DeadLettersPage, 'Dead letters'],
+  ])('%s', async (_name, page, title) => {
+    await mount(page);
+    expect(headings()).toEqual([title]);
+  });
+
+  it.each<[string, PageFunction, string, string]>([
+    ['audit', AuditPage, 'Audit log', 'audit-degraded'],
+    ['dead letters', DeadLettersPage, 'Dead letters', 'dead-letters-degraded'],
+  ])('%s, degraded, with no card', async (_name, page, title, testId) => {
+    mocks.state.current = DEGRADED;
+    const screen = await mount(page);
+    expect(headings()).toEqual([title]);
+    expect(screen.getByTestId(testId)).toBeTruthy();
+    expect(screen.queryByRole('region')).toBeNull();
+  });
+});
+
+describe('/orgs', () => {
+  it('has the two regions and one create button, in the card header', async () => {
+    const screen = await mount(OrganizationsPage);
+    expect(screen.getByRole('region', { name: 'Your organizations' }).getAttribute('aria-label')).toBe('Your organizations');
+    const all = screen.getByRole('region', { name: 'All organizations' });
+    expect(screen.getAllByRole('button', { name: 'Add organization' })).toHaveLength(1);
+    expect(within(all.querySelector<HTMLElement>('[data-slot="card-header"]') as HTMLElement).getByRole('button', { name: 'Add organization' })).toBeTruthy();
+    expect(footerOf(all)).toBeNull();
+  });
+
+  it('puts the create button in the page header when the user cannot list', async () => {
+    mocks.may.mockImplementation((action) => Promise.resolve(action === 'CreateOrganization'));
+    const screen = await mount(OrganizationsPage);
+    expect(screen.queryByRole('region', { name: 'All organizations' })).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Add organization' })).toHaveLength(1);
+    const header = document.body.querySelector<HTMLElement>('[data-slot="page-header-actions"]') as HTMLElement;
+    expect(within(header).getByRole('button', { name: 'Add organization' })).toBeTruthy();
+  });
+
+  it('keeps one create button, in the card header, and no footer when the list fails', async () => {
+    mocks.listOrganizations.mockRejectedValue(new ConnectError('nope', Code.Unavailable));
+    const screen = await mountStreamed(OrganizationsPage);
+    const all = screen.getByRole('region', { name: 'All organizations' });
+    expect(within(all).queryByRole('table')).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Add organization' })).toHaveLength(1);
+    expect(within(all.querySelector<HTMLElement>('[data-slot="card-header"]') as HTMLElement).getByRole('button', { name: 'Add organization' })).toBeTruthy();
+    expect(footerOf(all)).toBeNull();
+  });
+
+  it('puts the pager in the card footer', async () => {
+    mocks.listOrganizations.mockResolvedValue({
+      organizations: Array.from({ length: 50 }, (_, index) => ({ prn: `prn:o/${String(index)}`, slug: `o${String(index)}`, name: `Org ${String(index)}`, status: 1, effectiveStatus: 1 })),
+    });
+    const screen = await mount(OrganizationsPage);
+    const footer = footerOf(screen.getByRole('region', { name: 'All organizations' })) as HTMLElement;
+    expect(within(footer).getByRole('link', { name: 'Next' })).toBeTruthy();
+  });
+});
+
+describe('the empty state of a card', () => {
+  it.each<[string, PageFunction, string]>([
+    ['organizations', OrganizationsPage, 'No organizations'],
+    ['users', UsersPage, 'No users found'],
+    ['audit', AuditPage, 'No audit entries'],
+    ['dead letters', DeadLettersPage, 'No dead letters'],
+  ])('%s: the title is below the card title', async (_name, page, title) => {
+    mocks.searchUsers.mockResolvedValue({ users: [], nextCursor: '' });
+    mocks.listAuditEntries.mockResolvedValue({ entries: [], nextCursor: '' });
+    const screen = await mount(page);
+    expect(screen.getByRole('heading', { level: 3, name: title })).toBeTruthy();
+  });
+});
+
+describe('the cards of the other lists', () => {
+  it('users: the card holds the search form and the table, and the footer holds the Next link', async () => {
+    mocks.searchUsers.mockResolvedValue({ users: [{ prn: 'prn:u/1', email: 'ada@example.com', displayName: 'Ada', status: 'active' }], nextCursor: 'c2' });
+    const screen = await mount(UsersPage);
+    const card = screen.getByRole('region', { name: 'User directory' });
+    expect(within(card).getByRole('search')).toBeTruthy();
+    expect(within(card).getByRole('table')).toBeTruthy();
+    expect(within(footerOf(card) as HTMLElement).getByRole('link', { name: 'Next' })).toBeTruthy();
+  });
+
+  it('audit: the card holds the table, and the footer holds the Next link', async () => {
+    mocks.listAuditEntries.mockResolvedValue({ entries: [{ id: 'audit-1', actorPrn: '', action: 'CreateTeam', resourcePrn: '', outcome: 'allow', correlationId: '' }], nextCursor: 'c2' });
+    const screen = await mount(AuditPage);
+    const card = screen.getByRole('region', { name: 'Entries' });
+    expect(within(card).getByRole('table')).toBeTruthy();
+    expect(within(footerOf(card) as HTMLElement).getByRole('link', { name: 'Next' })).toBeTruthy();
+  });
+
+  it.each<[string, PageFunction, string]>([
+    ['users', UsersPage, 'User directory'],
+    ['audit', AuditPage, 'Entries'],
+    ['dead letters', DeadLettersPage, 'Parked events'],
+  ])('%s: a single page has no footer', async (_name, page, title) => {
+    const screen = await mount(page);
+    expect(footerOf(screen.getByRole('region', { name: title }))).toBeNull();
+  });
+});

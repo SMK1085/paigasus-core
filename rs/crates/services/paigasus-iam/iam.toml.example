@@ -141,6 +141,11 @@
 #                                      # unaffected: is-authorized, gRPC IsAuthorized and internal
 #                                      # tenancy enforcement all keep working, so this cannot break
 #                                      # the gateway.
+# agent_grants_enabled = false        # Accept a role grant at ONE agent (default false). Set it to
+#                                      # true only when no IAM pod of an older version runs: an older
+#                                      # pod cannot read such a grant, and then it keeps its old
+#                                      # policies. A grant that exists is not affected. See
+#                                      # docs/ops/RUNBOOK-agent-permissions.md (SMA-1073).
 
 # --- API keys & service accounts (M4) ---
 

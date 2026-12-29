@@ -4,7 +4,7 @@ import {
   adminCount,
   displayName,
   filterMembers,
-  memberCountLabel,
+  memberCountValue,
   mergeMembers,
   parseMembersQuery,
   parseRoleFilter,
@@ -256,13 +256,13 @@ describe('admins and affordances', () => {
   });
 });
 
-describe('memberCountLabel', () => {
-  it('memberCountLabel_says_1000_plus_when_truncated', () => {
-    expect(memberCountLabel(1, false)).toBe('1 member');
-    expect(memberCountLabel(3, false)).toBe('3 members');
-    expect(memberCountLabel(0, false)).toBe('0 members');
-    expect(memberCountLabel(1000, true)).toBe('1000+ members');
-    expect(memberCountLabel(1734, true)).toBe('1734+ members');
+describe('memberCountValue', () => {
+  it('memberCountValue_says_1000_plus_when_truncated', () => {
+    expect(memberCountValue(1, false)).toBe('1');
+    expect(memberCountValue(3, false)).toBe('3');
+    expect(memberCountValue(0, false)).toBe('0');
+    expect(memberCountValue(1000, true)).toBe('1000+');
+    expect(memberCountValue(1734, true)).toBe('1734+');
   });
 });
 
