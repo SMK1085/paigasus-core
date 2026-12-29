@@ -1,0 +1,23 @@
+{
+  "rule": "helikon.openapi.version-extension",
+  "provenance": "synthetic",
+  "source": [
+    "hand-written near miss"
+  ],
+  "framework_version": null,
+  "capture_date": null,
+  "note": "The field is outside `info`.",
+  "signals": {
+    "answers": {
+      "openapi": {
+        "status": 200,
+        "body": {
+          "info": {
+            "title": "My service"
+          },
+          "x-paigasus-helikon-version": "0.7.0"
+        }
+      }
+    }
+  }
+}
