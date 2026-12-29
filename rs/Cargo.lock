@@ -3958,9 +3958,9 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon"
-version = "0.14.9"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "78d5c0790d039642496e99e93436c06c7fec427935ac1eb9d1b1789ce2240b3f"
+checksum = "6889c6ae47aadb5d7d89f8269238ba2326debffa338d70875d5fb413a50eb27f"
 dependencies = [
  "paigasus-helikon-core",
  "paigasus-helikon-runtime-tokio",
@@ -3969,9 +3969,9 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-core"
-version = "0.9.12"
+version = "0.9.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0895dc0e6f2d470670de76a1593fc1f40a31b849606eb0cd49ca6d33a37a6db9"
+checksum = "c066d3029de5a26e9d8387af242c39e3c8303b2248e912a6db5558c2b5335734"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -3991,9 +3991,9 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-providers-anthropic"
-version = "0.5.15"
+version = "0.5.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d6826e4aac02ac85b57079da7963cb5f0aa032109e396aec7925eb9acc01646"
+checksum = "99222cc6d5b92e3790c611c0d4968e130821737f2362f402dac325467d4523f7"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -4014,9 +4014,9 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-providers-openai"
-version = "0.6.16"
+version = "0.6.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cda414b4e834fa1db1894f0d1efdb602e7dff07c06da2010a256fdc27339028d"
+checksum = "222f068079607710ee2ee80addcd8bde24fecc86668654a64d0b85659a3bc902"
 dependencies = [
  "anyhow",
  "async-openai",
@@ -4038,9 +4038,9 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-runtime-tokio"
-version = "0.4.12"
+version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1958e06efdb5ba0966d43bb6d84de3744c8499f3e230fd878aa62c48921eceb8"
+checksum = "066637fa1990844eca7ac93189326dec12b1fe2be4b406878628288479bbc249"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -4056,9 +4056,9 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-sessions-testkit"
-version = "0.4.12"
+version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8c6b53cf0f9a720e1f9a6c1626f31a21473ad660b353c12768bb0bae2d76a8b7"
+checksum = "db915c2b34fb5ffb8de2ddb3bf8420d0ae7687e50428f0dcfdea58d3a9028183"
 dependencies = [
  "jiff 1.1.1",
  "paigasus-helikon-core",
@@ -4068,9 +4068,9 @@ dependencies = [
 
 [[package]]
 name = "paigasus-helikon-tools"
-version = "0.6.7"
+version = "0.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d531a5847a56287180978666f645762399e629d807980064e6d18cb99c04ed71"
+checksum = "da4c5a450d60d6128a41a3ace95a7711c1cf85a633d9cfb777d4c44fde1df109"
 dependencies = [
  "anyhow",
  "async-trait",
