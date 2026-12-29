@@ -71,8 +71,8 @@ use crate::adapters::oidc::validator::OidcAuthenticator;
 use crate::adapters::persistence::PgModelRegistryRepository;
 use crate::adapters::persistence::{
     PgAgentPolicyRepository, PgApiKeyRepository, PgAuditLog, PgDeadLetters, PgEntitySliceLoader, PgExternalIdentityRepository, PgIdentityLinkStore, PgInvitationStore, PgMcpServerRepository,
-    PgMembershipRepository, PgOrganizationRepository, PgOutbox, PgPolicyStore, PgPrincipalRepository, PgProjectRepository, PgRecompileLock, PgRoleGrantStore, PgServiceAccountRepository,
-    PgSystemRoleReconciler, PgSystemRowRetirer, PgTeamRepository, PgToolGrants, PgToolPolicies, PgUserDirectory, SeaOrmUnitOfWork,
+    PgMembershipRepository, PgOrganizationRepository, PgOutbox, PgPlatformAccessGuard, PgPolicyStore, PgPrincipalRepository, PgProjectRepository, PgRecompileLock, PgRoleGrantStore,
+    PgServiceAccountRepository, PgSystemRoleReconciler, PgSystemRowRetirer, PgTeamRepository, PgToolGrants, PgToolPolicies, PgUserDirectory, SeaOrmUnitOfWork,
 };
 use crate::adapters::redis_role::RedisRole;
 use crate::application::agent_principals::{AgentPrincipalService, AgentPrincipalServiceDeps};
@@ -741,6 +741,10 @@ impl AppState {
             outbox: policy_outbox,
             audit: audit_log.clone(),
             gen_bumper: policy_gen_bumper,
+            access: Arc::new(PgPlatformAccessGuard),
+            // SMA-1120: not the `slices` handle of the authorizer. That one can be a Redis cache, and the
+            // lockout check must not decide on an old principal.
+            slices: Arc::new(PgEntitySliceLoader::new(db.clone(), gens.clone())),
             ids: KernelIdGenerator,
             clock: SystemClock,
         });

@@ -5,6 +5,8 @@
 //! - `PutPolicy` refuses a document that the policy load cannot compile. The first tests also show
 //!   what such a row does when it is in the table: no later change has an effect, and a restart fails.
 //! - The platform access lock puts two transactions in series, and its reads see the first commit.
+//! - `PutPolicy` and `DeletePolicy` refuse a change that takes away the right of its caller to change
+//!   policies, for a user and for a service account, also when two callers race.
 //!
 //! Runs against an ephemeral Postgres in Docker; the shared `support` module owns the Docker
 //! policy (a missing daemon skips locally and fails in CI).
@@ -21,7 +23,8 @@ use paigasus_iam::application::error::TenancyError;
 use paigasus_iam_core::authz::model::{PolicyKind, root_prn};
 use paigasus_iam_core::{Action, GrantScope, PlatformAccessGuard, PolicyDocument, PolicyStore, PrincipalId, RoleGrant, Transaction, UnitOfWork};
 use paigasus_kernel::Prn;
-use sea_orm::{ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, PaginatorTrait, QueryFilter, Statement};
+use sea_orm::{ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, Statement};
+use serde_json::json;
 use uuid::Uuid;
 
 /// One harmless statement. It permits an action that no test here relies on.
@@ -90,6 +93,7 @@ async fn traces(db: &DatabaseConnection) -> (u64, u64, u64) {
 /// container alive.
 struct Fixture<P> {
     _pg: P,
+    app: axum::Router,
     idp: support::MockIdp,
     db: DatabaseConnection,
     state: AppState,
@@ -100,13 +104,14 @@ struct Fixture<P> {
 
 async fn fixture() -> Option<Fixture<impl Sized>> {
     let (pg, db) = support::start_migrated_postgres().await?;
-    let (_router, state, idp) = support::app_with_state(db.clone()).await;
+    let (app, state, idp) = support::app_with_state(db.clone()).await;
     seed_user(&db, 9).await;
     let admin = principal(9);
     let admin_grant = u(0xad);
     grant_platform_admin(&state, admin_grant, &admin).await;
     Some(Fixture {
         _pg: pg,
+        app,
         idp,
         db,
         state,
@@ -262,4 +267,147 @@ async fn the_guard_leaves_out_a_row_that_this_version_cannot_read() {
     assert!(!seen.policies.is_empty());
     assert!(!seen.policies.iter().any(|p| p.policy_id == "unreadable"));
     assert!(seen.caller_grants.is_empty());
+}
+
+/// The ids of the policies that are not system policies, sorted.
+async fn custom_policy_ids(db: &DatabaseConnection) -> Vec<String> {
+    let rows = policy::Entity::find()
+        .filter(policy::Column::System.eq(false))
+        .order_by_asc(policy::Column::PolicyId)
+        .all(db)
+        .await
+        .unwrap();
+    rows.into_iter().map(|row| row.policy_id).collect()
+}
+
+/// Forbids each action to one principal, or to all of them.
+fn forbid_all(who: Option<&PrincipalId>) -> String {
+    match who {
+        Some(p) => format!(r#"forbid(principal == Pgs::Iam::Principal::"{}", action, resource);"#, p.uuid()),
+        None => "forbid(principal, action, resource);".to_string(),
+    }
+}
+
+/// Permits the two actions that change policies to one principal.
+fn permit_policy_changes(who: &PrincipalId) -> String {
+    format!(
+        r#"permit(principal == Pgs::Iam::Principal::"{}", action in [Pgs::Iam::Action::"PutPolicy", Pgs::Iam::Action::"DeletePolicy"], resource);"#,
+        who.uuid()
+    )
+}
+
+#[tokio::test]
+async fn a_forbid_that_locks_out_a_platform_admin_is_refused_and_leaves_no_trace() {
+    let Some(f) = fixture().await else { return };
+    let before = traces(&f.db).await;
+
+    for source in [forbid_all(None), forbid_all(Some(&f.admin))] {
+        let refused = f.state.policies.put(f.admin.prn(), static_doc("wide", &source)).await;
+        assert_eq!(refused, Err(TenancyError::PolicySelfLockout), "{source}");
+    }
+
+    assert_eq!(traces(&f.db).await, before);
+    f.state.authorize.check(f.admin.prn(), Action::ListPolicies, &root_prn()).await.unwrap();
+
+    // The positive control: a policy that names a different principal is permitted, and leaves its traces.
+    f.state.policies.put(f.admin.prn(), static_doc("narrow", &forbid_all(Some(&principal(8))))).await.unwrap();
+    assert_eq!(traces(&f.db).await, (before.0 + 1, before.1 + 1, before.2 + 1));
+}
+
+/// The caller is the service account, not the person who made its key.
+#[tokio::test]
+async fn the_guard_protects_a_service_account_that_signs_in_with_an_api_key() {
+    let Some(f) = fixture().await else { return };
+    let (_, key, account_prn) = support::gateway_key_without_grant(&f.state, f.admin.prn()).await;
+    let account = PrincipalId::from_prn(Prn::parse(&account_prn).unwrap());
+    grant_platform_admin(&f.state, u(0xaf), &account).await;
+    let before = traces(&f.db).await;
+    let body = |id: &str, source: String| Some(json!({"policy_id": id, "kind": "static", "source": source, "description": ""}));
+
+    let (status, refused) = support::send(&f.app, "POST", "/v1/authz/policies", body("locks-out", forbid_all(Some(&account))), Some(&key)).await;
+    assert_eq!(status, axum::http::StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"]["code"], "policy-self-lockout");
+    assert_eq!(traces(&f.db).await, before);
+
+    let (status, created) = support::send(&f.app, "POST", "/v1/authz/policies", body("other", forbid_all(Some(&f.admin))), Some(&key)).await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{created}");
+    assert_eq!(custom_policy_ids(&f.db).await, ["other"]);
+}
+
+/// The repair path. A stored row that does not compile must not stop the delete of another one.
+#[tokio::test]
+async fn one_bad_row_can_be_deleted_while_a_second_bad_row_exists() {
+    let Some(f) = fixture().await else { return };
+    // The authorizer keeps this snapshot, because no later load succeeds.
+    f.state.authorize.check(f.admin.prn(), Action::DeletePolicy, &root_prn()).await.unwrap();
+    insert_policy_row(&f.db, "bad-1", "").await;
+    insert_policy_row(&f.db, "bad-2", "this is not cedar").await;
+
+    f.state.policies.delete(f.admin.prn(), "bad-1").await.unwrap();
+    assert_eq!(custom_policy_ids(&f.db).await, ["bad-2"]);
+    assert!(restart(&f).await.is_err());
+
+    f.state.policies.delete(f.admin.prn(), "bad-2").await.unwrap();
+    restart(&f).await.unwrap();
+}
+
+/// The caller has its right from two custom permits, and two deletes run at the same time. Each one is
+/// permitted alone. The lock puts them in series, and the second one sees the result of the first one.
+///
+/// Two mutations of `PgPlatformAccessGuard::lock_and_load_in` were run against this test, and it failed
+/// for both:
+/// - The lock removed: `the racer finished before it blocked`, and B returned `Ok(())`.
+/// - The lock and the read of the policies in one statement: B blocked, and then returned `Ok(())` in
+///   place of `Err(PolicySelfLockout)`. The read used the snapshot from before the wait.
+#[tokio::test]
+async fn two_deletes_at_the_same_time_cannot_lock_out_their_caller() {
+    let Some(f) = fixture().await else { return };
+    seed_user(&f.db, 8).await;
+    let caller = principal(8);
+    for id in ["permit-1", "permit-2"] {
+        f.state.policies.put(f.admin.prn(), static_doc(id, &permit_policy_changes(&caller))).await.unwrap();
+    }
+    f.state.authorize.check(caller.prn(), Action::DeletePolicy, &root_prn()).await.unwrap();
+
+    let a = begin(&f.db).await;
+    let pid_a = pid_of(&*a).await;
+    PgPlatformAccessGuard.lock_and_load_in(&*a, &caller).await.unwrap();
+    assert!(store(&f.db).delete_in(&*a, "permit-1").await.unwrap());
+
+    let (state, b_caller) = (f.state.clone(), caller.clone());
+    let mut b = tokio::spawn(async move { state.policies.delete(b_caller.prn(), "permit-2").await });
+    support::race::expect_racer_blocked(&f.db, pid_a, &mut b, LOCK_STATEMENT, |r| format!("{r:?}")).await;
+    a.commit().await.unwrap();
+
+    assert_eq!(b.await.unwrap(), Err(TenancyError::PolicySelfLockout));
+    assert_eq!(custom_policy_ids(&f.db).await, ["permit-2"]);
+}
+
+/// SMA-1120 changed this. Two creates of one id at the same time run in series, and the second one is an
+/// update: it succeeds, its text stays, and `created_at` stays from the first one. Before, the second one
+/// was a `PolicyConflict`.
+#[tokio::test]
+async fn the_second_of_two_creates_of_one_id_at_the_same_time_is_an_update() {
+    let Some(f) = fixture().await else { return };
+    let before = traces(&f.db).await;
+    let mut first = static_doc("one-id", PERMIT);
+    first.created_at = "2026-01-02T03:04:05Z".parse().unwrap();
+    let second = static_doc("one-id", r#"permit(principal, action == Pgs::Iam::Action::"GetProject", resource);"#);
+
+    let a = begin(&f.db).await;
+    let pid_a = pid_of(&*a).await;
+    PgPlatformAccessGuard.lock_and_load_in(&*a, &f.admin).await.unwrap();
+    store(&f.db).put_in(&*a, &first).await.unwrap();
+
+    let (state, admin, doc) = (f.state.clone(), f.admin.clone(), second.clone());
+    let mut b = tokio::spawn(async move { state.policies.put(admin.prn(), doc).await });
+    support::race::expect_racer_blocked(&f.db, pid_a, &mut b, LOCK_STATEMENT, |r| format!("{r:?}")).await;
+    a.commit().await.unwrap();
+
+    assert_eq!(b.await.unwrap(), Ok(()));
+    let row = policy::Entity::find_by_id("one-id").one(&f.db).await.unwrap().unwrap();
+    assert_eq!(row.source, second.source);
+    assert_eq!(row.created_at, first.created_at);
+    // One row. The event and the audit entry are of the second one, because the first one wrote no event here.
+    assert_eq!(traces(&f.db).await, (before.0 + 1, before.1 + 1, before.2 + 1));
 }

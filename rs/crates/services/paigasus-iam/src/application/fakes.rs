@@ -11,6 +11,8 @@ use crate::application::tenancy_nodes::TenancyNodes;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use paigasus_iam_core::agent_policy::{AgentPolicyRepository, AgentPolicyVersion};
+use paigasus_iam_core::authz::model::{ContextValue, EntitySlice, ROOT_ENTITY, SliceEntity, root_prn};
+use paigasus_iam_core::authz::roles::starter_policies;
 use paigasus_iam_core::model_registry::{
     CallerScope, CredentialRow, GrantFilter, GrantRow, GrantedModelRow, Grantee, ModelRegistryRepository, ModelRow, ModelView, OwnerScope, RecordState, RouteCredential, RouteGrant, RouteModel,
     RouteSet, SealedBlobs,
@@ -30,9 +32,10 @@ use paigasus_iam_core::{
     Email, EmailChange, ExternalIdentity, INVITATION_RETENTION_DAYS, IdentityLinkStore, Invitation, InvitationLink, InvitationStore, Issuer, LinkHash, UserBatchQuery, UserDirectory, UserSearchHit,
     UserSearchQuery, UserSortKey, UserSummary, UserWithIdentities,
 };
-use paigasus_kernel::Prn;
+use paigasus_iam_core::{EntitySliceLoader, GrantScope, PlatformAccess, PlatformAccessGuard};
+use paigasus_kernel::{Prn, to_cedar_uid};
 use std::any::Any;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -1170,6 +1173,105 @@ impl PolicyStore for InMemoryPolicies {
 
     async fn bump_policy_gen(&self) -> Result<u64, AuthzError> {
         Ok(self.gen_counter.fetch_add(1, Ordering::SeqCst) + 1)
+    }
+}
+
+/// `PlatformAccessGuard` fake for `policies.rs` unit tests (SMA-1120): it returns scripted policies and
+/// grants, and counts its calls. The lock has no meaning in memory.
+#[derive(Clone, Default)]
+pub struct FakePlatformAccess {
+    access: PlatformAccess,
+    calls: Arc<AtomicUsize>,
+}
+
+impl FakePlatformAccess {
+    /// The starter policies plus `custom`, and `caller_grants`.
+    pub fn with(custom: Vec<PolicyDocument>, caller_grants: Vec<RoleGrant>) -> Self {
+        let mut policies = starter_policies();
+        policies.extend(custom);
+        Self {
+            access: PlatformAccess { policies, caller_grants },
+            calls: Arc::default(),
+        }
+    }
+
+    /// The starter policies, and one `platform_admin` grant of `caller`.
+    pub fn platform_admin(caller: &Prn) -> Self {
+        let id = Uuid::from_u128(0xad);
+        let grant = RoleGrant {
+            id,
+            principal: PrincipalId::from_prn(caller.clone()),
+            role_key: "platform_admin".to_string(),
+            scope: GrantScope::Root,
+            linked_policy_id: format!("grant:{id}"),
+            created_at: Utc::now(),
+        };
+        Self::with(Vec::new(), vec![grant])
+    }
+
+    pub fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl PlatformAccessGuard for FakePlatformAccess {
+    async fn lock_and_load_in(&self, _tx: &dyn Transaction, _caller: &PrincipalId) -> Result<PlatformAccess, AuthzError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(self.access.clone())
+    }
+}
+
+/// `EntitySliceLoader` fake: the slice for (Root, the principal), with an active user (SMA-1120). It counts
+/// its calls.
+#[derive(Clone, Default)]
+pub struct FakeSliceLoader {
+    principal_is_gone: bool,
+    calls: Arc<AtomicUsize>,
+}
+
+impl FakeSliceLoader {
+    /// A loader that finds no row for the principal.
+    pub fn with_no_principal() -> Self {
+        Self {
+            principal_is_gone: true,
+            calls: Arc::default(),
+        }
+    }
+
+    pub fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl EntitySliceLoader for FakeSliceLoader {
+    async fn load(&self, resource: &Prn, principal: &Prn) -> Result<EntitySlice, AuthzError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(*resource, root_prn(), "a policy is a resource of Root");
+        if self.principal_is_gone {
+            return Err(AuthzError::ResourceNotFound("principal".to_string()));
+        }
+        let uid = to_cedar_uid(principal);
+        let text = |s: &str| ContextValue::Str(s.to_string());
+        Ok(EntitySlice {
+            entities: vec![
+                SliceEntity {
+                    uid: (ROOT_ENTITY.0.to_string(), ROOT_ENTITY.1.to_string()),
+                    parents: vec![],
+                    attrs: BTreeMap::new(),
+                },
+                SliceEntity {
+                    uid: (uid.entity_type, uid.entity_id),
+                    parents: vec![],
+                    attrs: BTreeMap::from([("kind".to_string(), text("user")), ("status".to_string(), text("active"))]),
+                },
+            ],
+        })
+    }
+
+    async fn entity_gen(&self) -> Result<u64, AuthzError> {
+        Ok(0)
     }
 }
 

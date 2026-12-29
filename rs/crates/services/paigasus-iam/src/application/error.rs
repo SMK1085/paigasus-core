@@ -302,6 +302,9 @@ pub enum TenancyError {
     /// SMA-932. The revoke would remove the last active admin of a node.
     #[error("this grant is the last admin of the node; grant the role to another principal first")]
     LastAdmin,
+    /// SMA-1120. The policy change takes away `PutPolicy` or `DeletePolicy` at Root from its caller.
+    #[error("this change takes away your own right to put or delete policies; change it, or ask another platform administrator")]
+    PolicySelfLockout,
     /// SMA-930. An invite names an email that a user already holds.
     #[error("a user with this email already exists")]
     UserAlreadyExists,
@@ -412,6 +415,7 @@ impl TenancyError {
             Self::ModelCredentialChanged => "model-credential-changed",
             Self::AgentGrantsDisabled => "agent-grants-disabled",
             Self::LastAdmin => "last-admin",
+            Self::PolicySelfLockout => "policy-self-lockout",
             Self::UserAlreadyExists => "user-already-exists",
             Self::InvitationAlreadyExists => "invitation-already-exists",
             Self::InvitationsUnavailable => "invitations-unavailable",
@@ -493,6 +497,7 @@ impl TenancyError {
             | Self::ModelGrantLimitExceeded
             | Self::AgentGrantsDisabled
             | Self::LastAdmin
+            | Self::PolicySelfLockout
             | Self::InvitationsUnavailable
             | Self::InvitationNodeArchived => ErrorClass::Precondition,
             Self::InvitationInvalid => ErrorClass::NotFound,
@@ -594,6 +599,7 @@ impl TenancyError {
             | Self::ModelCredentialChanged
             | Self::AgentGrantsDisabled
             | Self::LastAdmin
+            | Self::PolicySelfLockout
             | Self::UserAlreadyExists
             | Self::InvitationAlreadyExists
             | Self::InvitationsUnavailable
@@ -842,6 +848,18 @@ mod tests {
         assert_eq!(err.class(), ErrorClass::Precondition);
         assert_eq!(err.field(), None);
         assert_eq!(err.to_string(), "this grant is the last admin of the node; grant the role to another principal first");
+    }
+
+    #[test]
+    fn the_self_lockout_error_is_a_precondition_with_its_own_code() {
+        let err = TenancyError::PolicySelfLockout;
+        assert_eq!(err.code(), "policy-self-lockout");
+        assert_eq!(err.class(), ErrorClass::Precondition);
+        assert_eq!(err.field(), None);
+        assert_eq!(
+            err.to_string(),
+            "this change takes away your own right to put or delete policies; change it, or ask another platform administrator"
+        );
     }
 
     /// SMA-774: the compare-and-set conflict of the version write is the version conflict, not
