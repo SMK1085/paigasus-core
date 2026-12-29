@@ -7,6 +7,7 @@ import { useEffect, useId, useRef, type ReactElement, type ReactNode } from 'rea
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle, Link, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
 import type { BindInboxResult, BindTarget, ServiceAccountChoices } from '../(console)/orgs/[org]/agents/setup-state';
 import { targetOf, type BindChoice } from './bind-inbox-submit';
+import { Untrusted } from './untrusted';
 import { PRESENTATION_COPY } from './error-copy';
 import { CorrelationReference, SignInAgain } from './error-reference';
 import { BIND_FAILURE_COPY, BIND_LIST_CUT_EMPTY_TEXT, BIND_LIST_CUT_TEXT, BIND_LIST_FORBIDDEN_TEXT, BIND_PRN_MISSING_TEXT, BIND_WARNING, BOUND_LINK, BOUND_TEXT } from './setup-copy';
@@ -63,7 +64,9 @@ export function BindChooseStep(props: BindChooseStepProps): ReactElement {
       }}
     >
       <DialogHeader>
-        <DialogTitle className="break-words">Bind an inbox to {props.agentName}</DialogTitle>
+        <DialogTitle className="break-words">
+          Bind an inbox to <Untrusted>{props.agentName}</Untrusted>
+        </DialogTitle>
         <DialogDescription className="sr-only">Choose the principal of the inbox.</DialogDescription>
       </DialogHeader>
       <fieldset className="flex flex-col gap-2">
@@ -211,7 +214,9 @@ export function BindConfirmStep(props: BindConfirmStepProps): ReactElement {
   return (
     <div className="flex flex-col gap-4" data-testid="bind-inbox-confirm">
       <DialogHeader>
-        <DialogTitle className="break-all">Bind an inbox for {props.name}?</DialogTitle>
+        <DialogTitle className="break-all">
+          Bind an inbox for <Untrusted>{props.name}</Untrusted>?
+        </DialogTitle>
         <DialogDescription>{BIND_WARNING}</DialogDescription>
       </DialogHeader>
       {/* Always mounted, so a screen reader announces the text that comes into it. */}

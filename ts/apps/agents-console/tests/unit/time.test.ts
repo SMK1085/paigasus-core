@@ -2,7 +2,7 @@
 //
 // lib/time.ts: zonedTimeOf writes a time in the zone of a schedule and never throws.
 import { describe, expect, it } from 'vitest';
-import { zonedTimeOf } from '../../lib/time';
+import { timeOf, zonedTimeOf } from '../../lib/time';
 
 describe('zonedTimeOf', () => {
   it('formats a winter time in the zone of the schedule', () => {
@@ -32,5 +32,16 @@ describe('zonedTimeOf', () => {
   it('gives null for an unset or out-of-range time', () => {
     expect(zonedTimeOf(undefined, 'Europe/Berlin')).toBeNull();
     expect(zonedTimeOf({ seconds: 999_999_999_999_999n }, null)).toBeNull();
+  });
+});
+
+describe('timeOf', () => {
+  it('gives the ISO text of whole seconds', () => {
+    expect(timeOf({ seconds: 1_700_000_000n })).toBe('2023-11-14T22:13:20Z');
+  });
+
+  it('gives null for an unset or out-of-range time', () => {
+    expect(timeOf(undefined)).toBeNull();
+    expect(timeOf({ seconds: 999_999_999_999_999n })).toBeNull();
   });
 });

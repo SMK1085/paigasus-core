@@ -49,7 +49,7 @@ const confirm = (over: Partial<BindConfirmStepProps> = {}): string =>
 describe('BindChooseStep', () => {
   it('offers the three choices', () => {
     const html = choose();
-    expect(html).toContain('Bind an inbox to Triage agent');
+    expect(html).toContain('Bind an inbox to <bdi>Triage agent</bdi>');
     expect(html).toContain('Me (Ada Example)');
     expect(html).toContain('A service account of this organization');
     expect(html).toContain('>build-bot</option>');
@@ -109,7 +109,7 @@ describe('BindChooseStep', () => {
 describe('the second step', () => {
   it('names the principal and gives the warning', () => {
     const html = confirm();
-    expect(html).toContain('Bind an inbox for build-bot?');
+    expect(html).toContain('Bind an inbox for <bdi>build-bot</bdi>?');
     expect(html).toContain('You cannot remove or move this inbox later. Only archiving the agent stops it.');
     expect(html).toContain('Back');
     expect(html).toContain('Bind inbox');

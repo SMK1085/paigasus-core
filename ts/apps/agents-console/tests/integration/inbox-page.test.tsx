@@ -670,7 +670,7 @@ describe('the inbox page: the facts of a run, an approval and an inbox', () => {
   it('shows the creation time and the access of a pending approval', async () => {
     env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listPendingApprovals: () => ({ approvals: [pending()] }) });
     const html = await renderPage({ tab: 'approvals' });
-    expect(html).toContain('data-testid="pending-created">Created <time dateTime="2023-11-14T22:13:20Z">');
+    expect(html).toContain('data-testid="pending-created">Created <time dateTime="2023-11-14T22:13:20Z" title="2023-11-14T22:13:20Z">');
     expect(html).toContain('data-testid="pending-access">Your access: Owner<');
   });
 
