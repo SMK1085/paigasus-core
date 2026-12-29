@@ -929,10 +929,8 @@ The fields of the body:
   client library that sends `forwardedProps` by default. The answer has a header
   `paigasus-agent-dropped-fields` with the names of the dropped top-level keys, and the gateway
   writes a log line. From SMA-1044 on, the call record (11.3) holds the names too.
-- **The field list is not in this document.** The spec does not list the roles of AG-UI 1.0, or
-  the fields of a message, a content part, a tool call and a tool. The first step of SMA-1040 is a
-  table of these fields from the 1.0 schema, added to this section and reviewed, before code. A field
-  that the table does not have is lost with no error, so the table is a part of the contract.
+- **The field list is the table "The field table (SMA-1040)" at the end of the rules for the body.**
+  A field that the table does not have is lost with no error, so the table is a part of the contract.
 - **The cost for a developer.** A client cannot send `forwardedProps` to the agent until that issue, and
   then only keys that an admin registered. LangGraph commands of the client (`command`) never pass. A
   new field of a later AG-UI version does not pass until a gateway release knows it. A field of a
@@ -942,7 +940,7 @@ The fields of the body:
   thread id **[Measured]**. The gateway does not set this header itself in the first version.
 - **`system` and `developer` messages (acceptance criterion 12) [Call].** The role of each message
   must be in a list: `user`, `assistant`, `tool`, and the other roles of AG-UI 1.0 that are not
-  `system` or `developer`. A different role gives 400 `agent-input-refused`. The switch
+  `system` or `developer`. An `activity` message is permitted and dropped. A different role gives 400 `agent-input-refused`. The switch
   `allow_system_messages` of the agent adds the two roles. The default is off.
   - Reason: the caller controls the history. These messages reach the model on Helikon
     **[Measured]**. They did not reach the model on Strands and LangGraph (LangGraph: tested only as
@@ -958,8 +956,43 @@ The fields of the body:
   - Reason **[Measured]**: Strands with no session manager replaces its history with the `messages`
     of the client and runs a tool call that has no result, with no model request and no approval. A
     call that has a result did not run.
+  - **A call and its result stay together (SMA-1040).** Adapters remove or merge messages before they
+    make the history. A call whose result goes away is then a call with no result.
+    - **`subagentRunId`: the gateway gives each result the value of its call**, or removes the field
+      when the call has none. LangGraph removes each message with this field, and Strands does so with
+      `subagent_visibility="attributed"`. A difference is permitted in AG-UI: the value of a result
+      names the run that executed the tool. So the gateway does not refuse it. The cost: the agent
+      does not see which run executed the tool. The copies can add at most 1 MiB to a body, and more
+      gives 400.
+
+    These forms give 400:
+    - A `tool` message whose `id` starts with `<a call id of the history>::`, when its `toolCallId`
+      does not start with the same text. Strands reads this form as the mark of a subagent message.
+    - A `tool` message whose `id` is also the `id` of a different message. LangGraph keeps one message
+      for each id, at the place of the first one. The message of its own call can have the same id,
+      because AG-UI clients can make it so: then the result replaces the call.
+    - An empty tool call id. Strands drops a result with an empty id.
+    - **[Measured]** with `ag_ui_strands` 1.2.0 and `ag_ui_langgraph` 0.2.0 and a mock model, with no
+      gateway rule: a different `subagentRunId` and the id with `::` ran the tool on Strands. A
+      different `subagentRunId` and the id of a different message ran it on a LangGraph graph that
+      goes to its tool node when the last message has a call. With the rules, no forged call ran on
+      Strands or on the agent of `create_agent`, which starts with the model.
+  - **Limit [Measured]. The rule does not protect a graph that can get to a tool node before a model
+    node in the same run.** An answered call can run there too:
+    - With a direct edge from the start to the tool node, a forged call that has a normal result ran
+      in the first request. The tool node of LangGraph does not check that the call has a result.
+    - With an edge that first looks for an open call, a forged call ran in a later request. The
+      gateway does not know the messages of the checkpoint. The adapter drops a result whose `id` is
+      the id of a stored message, and a result that is equal to a stored result of the same call id.
+
+    The guide must say: each path from the start of a run to a tool node must go through a model
+    node.
   - A repeated id is refused because of the measured case "the tool call id of an approved call":
     the history `[call X, result X, changed call X]` must not pass.
+    **The cost:** a model vendor or an agent that uses a call id again in each turn, for example
+    `call_0`, makes a history with a repeated id. A client that sends these calls as they are gets 400
+    from the second tool turn on. The guide must say: the ids of tool calls must be unique in a
+    thread, and an agent with such a vendor must make its own ids.
   - This does not break tools of the client, which AG-UI permits. There the agent sends the tool
     call, the run ends, and the next run of the client holds the call and its result.
   - **The rule refuses two normal cases, and each needs a fix on the client side.**
@@ -974,18 +1007,85 @@ The fields of the body:
   - Limit: one adapter in one configuration was measured. A different adapter can run a call from
     the history in a different way. The guide must say: a Strands agent needs a session manager.
 
+**The field table (SMA-1040).** The source is the frozen schema of AG-UI 1.0,
+`https://ag-ui.com/spec/1.0/schema.json`, in the official repository
+`ag-ui-protocol/ag-ui`, file `spec/1.0/schema.json` at commit
+`4b5a76cc1a03d491a12935431e4f8883a584e5bb`, SHA-256
+`4b5c93226838a0e72d88e6c5df20633c686c49fcb75d9be2815c6cbf9e48e71a`. The project does not change a
+frozen version: its own test holds the same digest. The column "Source" names the definition below
+`$defs`. A field with `*` is necessary, and a body without it gives 400. "Opaque" means any JSON
+value: the gateway keeps its text and does not look inside, except for duplicate keys.
+
+| Object | Fields that pass | Source |
+|---|---|---|
+| The body | `threadId`\* (the bound value), `runId`\*, `parentRunId`: text. `messages`\*: list. `tools`, `context`: lists. `state`: opaque. | `RunAgentInput` |
+| The body, not passed | `protocolVersion`, `forwardedProps`: dropped. `resume`: refused. | `RunAgentInput` |
+| Message `user` | `id`\*, `role`\*, `content`\* (text or a list of content parts), `name`, `encryptedValue`, `metadata`, `subagentRunId` | `UserMessage`, `BaseMessage`, `Attributable` |
+| Message `assistant` | `id`\*, `role`\*, `content` (text), `toolCalls` (list), `name`, `encryptedValue`, `metadata`, `subagentRunId` | `AssistantMessage`, `BaseMessage`, `Attributable` |
+| Message `system`, `developer` (only with `allow_system_messages`) | `id`\*, `role`\*, `content`\* (text), `name`, `encryptedValue`, `metadata`, `subagentRunId` | `SystemMessage`, `DeveloperMessage`, `BaseMessage`, `Attributable` |
+| Message `tool` | `id`\*, `role`\*, `content`\* (text or a list of content parts), `toolCallId`\*, `error`, `encryptedValue`, `metadata`, `subagentRunId` | `ToolMessage`, `Attributable` |
+| Message `activity`, not passed | The gateway drops the complete message and does not check its fields. | `ActivityMessage` |
+| Message `reasoning` | `id`\*, `role`\*, `content`\* (text), `encryptedValue`, `metadata`, `subagentRunId` | `ReasoningMessage`, `Attributable` |
+| Tool call | `id`\*, `type`\* (`function`), `function`\*, `encryptedValue`, `metadata` | `ToolCall` |
+| `function` of a tool call | `name`\*, `arguments`\* (text) | `FunctionCall` |
+| Content part `text` | `type`\*, `text`\*, `id`, `metadata` (opaque) | `TextPart` |
+| Content part `image`, `audio`, `video`, `document` | `type`\*, `source`\*, `id`, `metadata` (opaque) | `ImagePart`, `AudioPart`, `VideoPart`, `DocumentPart` |
+| Source `data` | `type`\*, `value`\*, `mimeType`\* | `DataSource` |
+| Source `url` | `type`\*, `value`\*, `mimeType` | `UrlSource` |
+| Source `file` | `type`\*, `value`\*, `mimeType`, `provider` | `FileSource` |
+| Tool | `name`\*, `description`\*, `parameters` (opaque), `metadata` | `Tool` |
+| Context entry | `description`\*, `value`\* (text) | `Context` |
+
+The roles of AG-UI 1.0 (`Role`) are `developer`, `system`, `assistant`, `user`, `tool`, `activity`
+and `reasoning`. So the default list of the gateway is `user`, `assistant`, `tool`, `activity` and
+`reasoning`. AG-UI 1.0 says that a client must remove `activity` messages before it sends a run. Not
+each client does it, so the gateway drops them. The tool call rule applies to the messages after the
+drop.
+
+Rules for the table:
+
+- `metadata` is an object with free keys (`Metadata`), except in a content part, where it can be any
+  value.
+- A known field with a wrong type gives 400. A role, a content part type, a source type or a tool
+  call type that the table does not have gives 400 too. The retired part type `binary` is one of
+  them. **This is a deviation from AG-UI 1.0 for new minor versions.** The standard says that a reader
+  removes a part or a source of a type that it does not know. The gateway refuses the body, because a
+  removed part changes what the model reads, and the caller would not see it. So a client that uses a
+  new type of a later 1.x version gets 400 until a gateway release knows the type.
+- **The sources `url` and `file` let the caller select what the agent gets.** The gateway passes the
+  value and does not check it. The agent or its model vendor then reads that URL or file, with the
+  network access and the rights of the agent. The guide (SMA-1061) must say: an agent that reads such
+  a source needs its own list of permitted hosts, and must refuse private addresses.
+- An optional field with the value `null` is left out. AG-UI 1.0 does not permit this `null`, and
+  older clients send it.
+- An unknown field of a nested object is dropped with no name in the header. The header and the log
+  line name only the top-level keys.
+- A duplicate key at each depth gives 400. The rule above asks for it at the top level and in each
+  message. A value that passes with its text must not have two readings either.
+- A number over the range of a 64-bit float, for example `1e400`, and a nesting of more than 127
+  levels give 400.
+- The schema has the top-level field `protocolVersion`, and a 1.0 client must send it. The body
+  table above does not have it, so the gateway drops it. An agent then treats the caller as a client
+  from before 1.0. This is an open point for the owner.
+
 **The events of the answer.**
 
 - The gateway does not check the order of events, and it passes event types that it does not know,
   with these exceptions.
-- **The gateway drops each `RAW` event, and removes the field `rawEvent` from each event [Call].**
+- An event that the gateway cannot read ends the stream: no JSON object, no `type`, a duplicate key
+  at a level that the rules read, or a nesting of more than 127 levels, as for the input.
+- **The gateway drops each `RAW` event, and removes the field `rawEvent` from each event [Call].** It
+  also removes the spelling `raw_event`, which the Python models accept.
   In a run with a model error, 3 of 9 frames of LangGraph held the `Authorization` header and the
   `api_key` of the model client, and a path of the installation **[Measured]**. These fields also
   hold the bound thread id. The first version has no switch for them.
-- The gateway changes `RUN_STARTED` and `RUN_FINISHED` as 8.4 says.
+- The gateway changes `RUN_STARTED` and `RUN_FINISHED` as 8.4 says. It removes the field `input` of
+  `RUN_STARTED`, because that field repeats the body with the bound thread id.
 - **Reserved names [Call].** The gateway drops each `CUSTOM` event of an agent whose name starts
-  with `paigasus.`, and each interrupt whose reason starts with `paigasus:`. It never sends the
-  header `paigasus-delegation` of a client to an agent. Part 2 uses these names for the platform.
+  with `paigasus.`. An interrupt whose reason starts with `paigasus:` ends the stream, also when the
+  event has other interrupts: without it, the client would see a different question or a success. The
+  gateway never sends the header `paigasus-delegation` of a client to an agent. Part 2 uses these
+  names for the platform.
   They are in the first slice, because an agent that uses such a name later would break.
 - **`context` is never a place for platform data.** A value in `context` reached the model request
   and the session file on Strands **[Measured]**.
@@ -994,8 +1094,23 @@ The fields of the body:
   500 of a mock model. LangGraph passed the error text of the model and the path of the endpoint
   **[Measured]**. The text of a real vendor error, for example a 401, was not tested. The cost: a
   developer sees the text only in the log of the agent. A later switch for each agent can pass it.
-- **Comment lines.** In the first slice, the gateway passes the comment lines of the agent, so a
-  Helikon run keeps its 15 s comments. From SMA-1043 on, the gateway sends its own comments and
+  The gateway makes the event from a list, so that no other field can hold the text:
+
+  | Event | Fields that the client gets |
+  |---|---|
+  | `RUN_ERROR` | `type`, `message` (the fixed text), `code`, `timestamp`, `usage` |
+  | `SUBAGENT_ERROR` | `type`, `subagentRunId`\*, `message` (the fixed text), `code`, `timestamp` |
+
+  `code` passes only as a text of 1 to 64 characters from `[A-Za-z0-9_.:-]`, and is left out in each
+  other case. `timestamp` passes only as an integer. An entry of `usage` keeps the counts of
+  `TokenUsage` that are integers, and `provider` and `model` with the same rule as `code`. A
+  `usage` that is not a list of objects, or that has a duplicate key, is left out. A
+  `SUBAGENT_ERROR` with no `subagentRunId` ends the stream.
+- **Comment lines.** In the first slice, the gateway sends one fixed frame `:` for each comment line of
+  the agent, so a Helikon run keeps its 15 s comments. The text of a comment does not pass: some
+  Python clients end a line at characters such as U+2028 and 0x0B, and then read a new `data:` line in
+  the comment. For the same reason, the gateway writes U+0085, U+2028 and U+2029 in an event as `\u`
+  escapes. From SMA-1043 on, the gateway sends its own comments and
   drops those of the agent (8.7).
 - AG-UI 1.0 permits `RUN_ERROR` as the first event **[Measured]**. The gateway passes it.
 - The order of events had no deviation on Strands and LangGraph **[Measured]**. Helikon had three:
@@ -1031,8 +1146,20 @@ bound = HMAC-SHA256(key, "paigasus-agui-thread-v1" | path | org | principal | ag
   key was equal to it on Strands with a session manager and on LangGraph with SQLite, the two
   variants where it was checked **[Measured]**. No agent checks the
   form of the id.
-- SMA-1040 adds one test vector to this section before it merges. A later change of the encoding
-  loses each thread.
+- **The test vector (SMA-1040).** A later change of the encoding loses each thread. Two
+  implementations, Python and Rust, gave the same values.
+
+  | Part | Value |
+  |---|---|
+  | key | the 32 bytes `00 01 02 ... 1f` |
+  | tag, path | `paigasus-agui-thread-v1`, `interactive` |
+  | org | `0190a000-0000-7000-8000-000000000001` |
+  | principal | `0190a000-0000-7000-8000-000000000002` |
+  | agent id | `0190a000-0000-7000-8000-000000000003` |
+  | `threadId` | `thread-ä-1` (11 bytes of UTF-8, `ä` is `c3 a4`) |
+  | HMAC-SHA256 | `3bf2c2bbbd3fd9d68d6bd7ca6b9b8ea00c9aa63efa39ea83308d08aca0a4319a` |
+  | bound value | `3bf2c2bb-bd3f-89d6-8d6b-d7ca6b9b8ea0` |
+
 - An application that serves many end users with one service account gets no separation between its
   end users from the gateway. Its thread ids must be values that nobody can guess. The guide must
   say it.
@@ -1052,7 +1179,8 @@ key. The gateway reads it at the start, and a missing file stops the start.
   value itself.
 
 **The way back.** In each event of the answer, the gateway replaces a top-level field `threadId`
-whose value is the bound value by the original value **[Call]**. For Helikon these events are
+whose value is the bound value by the original value **[Call]**. The Python models also accept the
+spelling `thread_id`, so the rule applies to it too. For Helikon these events are
 `RUN_STARTED` and `RUN_FINISHED` **[Read]**. Strands and LangGraph have it only there too, after the removal of `RAW` and
 `rawEvent` (8.3) **[Measured]**. The gateway does not change `state`, text, tool arguments or nested
 fields.
@@ -1671,9 +1799,11 @@ This document adds these tests to the issues. Each issue keeps its own acceptanc
   `forwardedProps`, `forwarded_props` and an unknown key do not get to the agent; a tool call with
   no result gives 400, and a call with its result passes; no header of the client gets to the agent.
 - The tool call rule (SMA-1040): the history `[call X, result X, changed call X]` gives 400; a call
-  whose result comes before it gives 400.
-- The event rules of 8.3 (SMA-1040): a `RAW` event and a field `rawEvent` do not get to the client,
-  and the text of a `RUN_ERROR` event is replaced.
+  whose result comes before it gives 400; no history that passes has a call without a result after
+  the steps of the Strands and LangGraph adapters that remove or merge messages.
+- The event rules of 8.3 (SMA-1040): a `RAW` event, a field `rawEvent` and the `input` of
+  `RUN_STARTED` do not get to the client; a `RUN_ERROR` and a `SUBAGENT_ERROR` event have only the
+  fields of the list, with the fixed text; no frame has text of a comment, U+0085, U+2028 or U+2029.
 - The fixtures of SMA-1065 are the test input for these rules, where the license permits it.
 - The entry path (SMA-1039, SMA-1040): a new agent with no path gets 404 on the route; the
   registration refuses `agent_call` and `inbox` in the first slice; the call record holds the path.
@@ -1733,7 +1863,7 @@ SMA-1068) and detection (SMA-1050 to SMA-1055).
 | Issue | Change |
 |---|---|
 | SMA-1039 | The shape is C of 5.1: `kind`, the unique constraint, `agent_external`, `agent_observation`, `agent_change`, the field `entry_paths`, and the column and foreign key on `inbox`, marked temporary. A service `ExternalAgentService`, not new RPCs on `AgentService`. `ListAgents` gets no kind filter. The label is in `agent.name` and cannot change. The capability number is 19. New in IAM: `ManageExternalAgents` and `external_agent_registrar`; `InvokeAgent` and `agent_user` (with F1); `ReadAgentRoutes`, `ReportAgentObservations` and `agent_gateway`, with the classes of 6.3. The two actions do not go to `tool_policy_reader`. The change record replaces "one log line", for external agents, and it needs the caller and the key id in the transaction. The route answer also holds the description and `allow_system_messages`. The gateway services do not use the key scope rule, and they need a self-query on the Root node. The statement list of 5.5 replaces its list of four checks. |
-| SMA-1040 | The private address rule is `[[agents.private_target]]`: its acceptance says "private refused" with no exception. New: `[agents] denied_targets` and the start warning. The body is parsed and serialized again, and a duplicate key is refused. A role list, not only a refusal of two roles. The bound thread id has the encoding of 8.4, and a test vector goes into the spec. The principal is the service account. The gateway replaces each top-level `threadId` that holds the bound value. The body limit is 4 MiB. The error names of 8.8, with entries in `error.proto`. Types of its own, not `ag-ui-core`. `extra_ca_bundle_path`. Each body with the key `resume` is refused (8.5). The body is built from known fields: `threadId`, `runId` and `messages` are necessary, and `forwardedProps`, `thread_id` and each unknown key are dropped (8.3). A tool call with no result is refused. `RAW` events and `rawEvent` are dropped. The first step is the field table of 8.3. A header and a log line name the dropped keys. The tool call check follows the order and refuses a repeated id. The text of a `RUN_ERROR` event is replaced. The comment lines of the agent pass until SMA-1043. The bound value as a UUID version 8 is measured. |
+| SMA-1040 | The private address rule is `[[agents.private_target]]`: its acceptance says "private refused" with no exception. New: `[agents] denied_targets` and the start warning. The body is parsed and serialized again, and a duplicate key is refused. A role list, not only a refusal of two roles. The bound thread id has the encoding of 8.4, and a test vector goes into the spec. The principal is the service account. The gateway replaces each top-level `threadId` that holds the bound value. The body limit is 4 MiB. The error names of 8.8, with entries in `error.proto`. Types of its own, not `ag-ui-core`. `extra_ca_bundle_path`. Each body with the key `resume` is refused (8.5). The body is built from known fields: `threadId`, `runId` and `messages` are necessary, and `forwardedProps`, `thread_id` and each unknown key are dropped (8.3). A tool call with no result is refused. `RAW` events and `rawEvent` are dropped. The first step is the field table of 8.3. A header and a log line name the dropped keys. The tool call check follows the order and refuses a repeated id. The text of a `RUN_ERROR` and of a `SUBAGENT_ERROR` event is replaced. The comment lines of the agent pass without their text until SMA-1043. The bound value as a UUID version 8 is measured. |
 | SMA-1041 | A section of its own. Buttons need `ManageExternalAgents`. A new client for `ExternalAgentService`. The error text for a name that the other kind holds. |
 | SMA-1042 | An entry in `[[agents.private_target]]` with the smallest range, and `denied_targets` with the real addresses of IAM and of the agent host, because the homelab uses loopback forwarders. A NetworkPolicy for the agent, because the first slice has no credential. A second service account with `agent_gateway`, and its key as a SealedSecret. The acceptance line of 7.5. No Root key: 6.2 closes the key scope question. |
 | SMA-1043 | The defaults of 8.7. The reason codes of the `RUN_ERROR` event. The end of open streams when a route changes (7.3). Read the interrupt fields in the specification first. |
@@ -1758,7 +1888,7 @@ SMA-1068) and detection (SMA-1050 to SMA-1055).
 | SMA-1039, more | The role name is `agent_gateway`, not `agent_route_reader`, because the role later holds more actions. |
 | SMA-1043, more | The interrupt passes to the client. Each `resume` stays refused until C6 of part 2. The gateway sends its own keep-alive comment and drops the comments of the agent; until then the first slice passes them. The console text and the guide say that the end of a stream does not stop a tool that runs. The Helikon event faults are not in this issue: see SMA-1066 and SMA-1067. |
 | SMA-1044, more | The call record holds the id of the approval row. |
-| SMA-1061, more | The guide: the entry paths; a job uses the inbox; `forwardedProps` does not pass; only the thread id is bound; a closed connection is not a cancel; LangGraph should set `emit_raw_events=False`. Part 2, section 11 adds the approval and subagent topics. |
+| SMA-1061, more | The guide: a caller selects what the agent gets with `url` and `file` sources (8.3); the gateway rule does not protect a graph that can get to a tool node before a model node in the same run, also not from an answered call (8.3); tool call ids must be unique in a thread, and a vendor that uses `call_0` in each turn gets 400 (8.3); the entry paths; a job uses the inbox; `forwardedProps` does not pass; only the thread id is bound; a closed connection is not a cancel; LangGraph should set `emit_raw_events=False`. Part 2, section 11 adds the approval and subagent topics. |
 | SMA-1065, more | Done. Section 15 has its results. Its section 11 assigns two texts to the wrong issues: the Helikon event faults belong to SMA-1066 and SMA-1067, and the detection text belongs to SMA-1051 and SMA-1052. |
 | SMA-1066 | Helikon AG-UI faults from the spike: `TOOL_CALL_RESULT` needs a `messageId`; reasoning must use the `REASONING_*` events; a `messageId` must be unique in a thread; a refused body must be an HTTP error with no event stream; a body with no `messages` must give the same result on the two model formats. If SMA-1066 does not cover Helikon event conformance, these points need an issue of their own in the Helikon repository. |
 | SMA-1067 | Helikon has no interrupt on AG-UI: a deferred approval is a denial with `CUSTOM helikon.permission_denied`. An interrupt in `RUN_FINISHED.outcome` and a `resume` are necessary before a Helikon agent can use human approval. The form should be `approved-flag`, so the gateway needs no third format. |
