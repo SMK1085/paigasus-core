@@ -178,6 +178,31 @@ test('text typed during a delete stays in the text field: the focus and the next
   expect(ops.memory.files().map((file) => file.path)).toEqual([TODO]);
 });
 
+test('a delete with a lost answer: the list confirms it and one toast says so', async ({ page, harness }) => {
+  const ops = harness.useWorld();
+  await signInAt(page, harness, MEMORY_TAB_PATH);
+  await openFile(page, PROFILE);
+
+  // The host gets the delete and does it. The browser loses the answer.
+  let lose = true;
+  await page.route('**/*', async (route) => {
+    if (!lose || route.request().headers()['next-action'] === undefined) return route.fallback();
+    lose = false;
+    await route.fetch();
+    await route.abort();
+  });
+  await page.getByTestId('memory-delete').click();
+  await confirmDelete(page);
+  await expect(page.getByTestId('memory-delete-refused')).toContainText('The result is not known.');
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByTestId('toast-region')).toHaveText('');
+
+  await page.getByTestId('memory-load').click();
+  await expect(page.getByTestId('memory-editor')).toHaveCount(0);
+  await expect(page.getByTestId('toast-region').getByText('The file is deleted.')).toHaveCount(1);
+  expect(ops.memory.files().map((file) => file.path)).toEqual([TODO]);
+});
+
 test('a write with no answer after 20 seconds says that the result is not known, and the late answer still counts', async ({ page, harness }) => {
   const ops = harness.useWorld();
   await page.clock.install();

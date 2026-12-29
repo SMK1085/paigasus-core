@@ -104,7 +104,7 @@ export function MemoryConflict(props: MemoryConflictProps): ReactElement | null 
   );
 }
 
-// A delete that worked has no line here: it shows a toast.
+// A delete that worked has no line here: it shows a toast, from its answer or from the list read.
 const POLITE: Partial<Record<NonNullable<EditorNotice>, string>> = {
   saved: MEMORY_COPY.saved,
   'saved-unopened': MEMORY_COPY.savedUnopened,

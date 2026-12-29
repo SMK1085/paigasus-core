@@ -33,7 +33,7 @@ import { MemoryDeleteDialog } from './memory-delete';
 import { MemoryRegions } from './memory-conflict';
 import { MemoryEditor } from './memory-editor';
 import { MemoryFiles } from './memory-files';
-import { canLoad, chooseFocus, CLOSED_EDITOR, isEditable, deleteRequest, isDirty, loadTarget, memoryReducer, saveRequest } from './memory-model';
+import { canLoad, chooseFocus, CLOSED_EDITOR, isEditable, deleteRequest, isDirty, listConfirmsDelete, loadTarget, memoryReducer, newDeleteAnnouncer, saveRequest } from './memory-model';
 import { startPendingGuard, type GuardEnv } from './pending-guard';
 
 // The timer functions of the browser, in a module constant: the effect below then has no object to rebuild.
@@ -96,6 +96,9 @@ export function MemoryPanel({ actions, inboxPrn, initial, error, archived, retur
   // The delete dialog. The path stays while the dialog closes, so its text does not change.
   const [removing, setRemoving] = useState<{ readonly open: boolean; readonly path: string; readonly sent: boolean }>({ open: false, path: '', sent: false });
   const deletedRef = useRef(false);
+  /** The write number of the last delete. No other write goes out while its answer is lost. */
+  const deleteWriteRef = useRef(0);
+  const [firstNews] = useState(newDeleteAnnouncer);
   useEffect(() => {
     clickedRef.current = false;
   });
@@ -141,6 +144,8 @@ export function MemoryPanel({ actions, inboxPrn, initial, error, archived, retur
           setListFailed(false);
         }
         dispatch({ type: 'answered', openNumber, answer: { kind: 'list', result } });
+        // The list is the only confirmation of a delete with a lost answer.
+        if (listConfirmsDelete(result, path) && firstNews(deleteWriteRef.current)) toast(MEMORY_COPY.deleted);
       });
     } else {
       void getCall(inboxPrn, path).then((result) => {
@@ -150,7 +155,7 @@ export function MemoryPanel({ actions, inboxPrn, initial, error, archived, retur
     return () => {
       live = false;
     };
-  }, [reading, target, openNumber, path, inboxPrn, listCall, getCall]);
+  }, [reading, target, openNumber, path, inboxPrn, listCall, getCall, firstNews, toast]);
 
   // A write with no answer after 20 seconds: say that the result is not known. The answer still counts.
   const inflightNumber = state.inflight?.writeNumber ?? 0;
@@ -280,6 +285,7 @@ export function MemoryPanel({ actions, inboxPrn, initial, error, archived, retur
     clickedRef.current = true;
     const writeNumber = ++writeSeqRef.current;
     const sentNumber = state.openNumber;
+    deleteWriteRef.current = writeNumber;
     dispatch({ type: 'delete-sent', openNumber: sentNumber, writeNumber });
     setRemoving((previous) => ({ ...previous, sent: true }));
     void deleteCall(removal).then((result) => {
@@ -287,7 +293,7 @@ export function MemoryPanel({ actions, inboxPrn, initial, error, archived, retur
       // The toast is called here, where the answer arrives, and not in an effect.
       if (result.kind === 'deleted') {
         deletedRef.current = true;
-        toast(MEMORY_COPY.deleted);
+        if (firstNews(writeNumber)) toast(MEMORY_COPY.deleted);
       }
       // A conflict closes the dialog: the panel shows what to do next, and a second confirm must not go out.
       if (result.kind === 'deleted' || result.kind === 'conflict') setRemoving((previous) => ({ ...previous, open: false }));
