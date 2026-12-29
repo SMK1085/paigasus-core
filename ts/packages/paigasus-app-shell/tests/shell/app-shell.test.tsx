@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
+import { useState, type ReactElement } from 'react';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { UseSessionOutsideProviderError } from '@paigasus/auth/client';
+import { useToast } from '@paigasus/ui';
 import type { NavEntry } from '../../src/nav/primary-nav';
 import { AppShell } from '../../src/shell/app-shell';
 import { Breadcrumbs } from '../../src/shell/breadcrumbs';
@@ -93,6 +95,39 @@ describe('AppShell layout (SMA-862)', () => {
     const main = screen.getByRole('main');
     expect(main).toHaveClass('min-w-0', 'flex-1', 'overflow-y-auto', 'overscroll-y-contain', 'print:h-auto', 'print:overflow-visible');
     expect(main).toHaveAttribute('tabindex', '-1');
+  });
+});
+
+function Leaves(): ReactElement {
+  const toast = useToast();
+  const [gone, setGone] = useState(false);
+  return gone ? (
+    <p>next page</p>
+  ) : (
+    <button
+      type="button"
+      onClick={() => {
+        toast('Key deleted.');
+        setGone(true);
+      }}
+    >
+      go
+    </button>
+  );
+}
+
+describe('AppShell toast (SMA-1111)', () => {
+  it('keeps a toast when the page that sent it goes away', async () => {
+    render(
+      inShell(
+        <AppShell brand={BRAND} nav={[]}>
+          <Leaves />
+        </AppShell>,
+      ),
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'go' }));
+    expect(screen.getByText('next page')).toBeInTheDocument();
+    expect(screen.getByTestId('toast-region')).toHaveTextContent('Key deleted.');
   });
 });
 

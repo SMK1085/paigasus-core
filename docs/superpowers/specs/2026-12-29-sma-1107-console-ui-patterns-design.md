@@ -453,6 +453,8 @@ export type ToolGrantPanelProps<E> = {
   readonly noun: ToolGrantNoun;
   /** An h3 above the panel, for example 'Tools of key pk_12'. */
   readonly heading?: string;
+  /** The name of the subject for the confirm dialog, when the page shows no panel heading. */
+  readonly subjectName?: string;
   readonly actions: ToolGrantPanelActions<E>;
   readonly renderError: (error: E) => ReactNode;
 };
@@ -471,12 +473,29 @@ compiler checks the two at the call in each app. Each app keeps a client wrapper
 - Each page: `export const metadata: Metadata = { title: 'Members · Organization' };`.
 - Titles are static. There is no `generateMetadata`. A title with an object name needs a call, and
   its effect on the 403 and 404 status is not measured.
-- `forbidden.tsx` has the title "Access denied" and `(console)/not-found.tsx` "Page not found". Next
-  puts the metadata of these files last (`resolve-metadata.js` in Next 16.5.3), so they win over the
-  title of the page.
+- `forbidden.tsx` exports the title "Access denied" and `(console)/not-found.tsx` "Page not found".
+  These titles do not reach the tab. See section 12.1.
 - `app/not-found.tsx` is on the level of the root layout. A template does not apply to its own level,
   so this file uses `title: { absolute: 'Page not found · Paigasus IAM' }`.
 - The exact titles are in the adoption plan.
+
+### 12.1 Records from the build (SMA-1111)
+
+**Titles of the in-shell 403 and 404 views.** Measured with Next 16.5.3 on the built apps, in each
+of the three consoles. A page body calls `forbidden()` or `notFound()`. The status is 403 or 404 and
+the view shows. The `metadata` of `(console)/forbidden.tsx` and of `(console)/not-found.tsx` has no
+effect: the tab keeps the title of the root layout. The title of `app/not-found.tsx` does work.
+In Next 16.5.3, `dist/lib/metadata/metadata.js` resolves the metadata of an error file only when the
+metadata resolution itself throws, or for the error route.
+
+The two `metadata` exports stay in the code. They have no effect now and do no harm. No test asserts
+these two titles. Not measured: the tab title of a 403 or 404 answer of a page that has its own
+`metadata`. That title can show, so the issue that adds page titles must measure it.
+
+**A version conflict in the tool grant confirm.** A refusal with a version conflict refreshes the
+page. The confirm dialog then closes, the refusal shows in the panel, and the focus goes to it. This
+is an exception to rule 3 of section 5. An open dialog would let the user confirm again against data
+that the user did not see.
 
 ## 13. Ownership, order and pull requests
 
