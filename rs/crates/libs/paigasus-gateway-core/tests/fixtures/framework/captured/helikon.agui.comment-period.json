@@ -1,0 +1,12 @@
+{
+  "rule": "helikon.agui.comment-period",
+  "provenance": "captured",
+  "source": [
+    "docs/spikes/sma-1065/fixtures/verdicts/check5/helikon.json"
+  ],
+  "framework_version": "paigasus-helikon-runtime-agentcore 0.6.16",
+  "capture_date": "2026-12-28",
+  "signals": {
+    "comment_period_ms": 15003
+  }
+}

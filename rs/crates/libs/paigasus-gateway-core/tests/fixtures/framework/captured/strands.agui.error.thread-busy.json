@@ -1,0 +1,19 @@
+{
+  "rule": "strands.agui.error.thread-busy",
+  "provenance": "captured",
+  "source": [
+    "docs/spikes/sma-1065/fixtures/verdicts/addition5-P18/strands-s1.json"
+  ],
+  "framework_version": "strands-agents 1.71.0, ag_ui_strands 1.2.0",
+  "capture_date": "2026-12-28",
+  "note": "The verdict file holds the code and the message. The `type` field is added here.",
+  "signals": {
+    "events": [
+      {
+        "type": "RUN_ERROR",
+        "code": "THREAD_BUSY",
+        "message": "Another run is already in progress on thread \"thr-5aabc934c762ec28\". Wait for RUN_FINISHED before starting another."
+      }
+    ]
+  }
+}
