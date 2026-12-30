@@ -15,7 +15,9 @@
 
 **[P*n*]** marks a proposal of the author. **[Call]** marks a call of the author after a check by a
 builder. **[Spike]** marks a result of a throwaway spike with `@tanstack/charts` 1.6.1 on 2026-12-30.
-**[Run]** marks a result of a later throwaway test in jsdom. **[Not run]** marks a claim that nobody tested.
+**[Run]** marks a result of a later throwaway test in jsdom or in Node. **[Built]** marks a fact of the first
+build: the branch `feature/sma-1123-ui-chart-layer` at `d56ef241c`, with its tests and its browser checks.
+**[Not run]** marks a claim that nobody tested.
 
 Path short form: `UI/` = `ts/packages/paigasus-ui/`.
 
@@ -80,7 +82,7 @@ decisions of the user replace both statements. The first pull request corrects t
 
 | Approach | For | Against |
 |---|---|---|
-| **Interactive wrappers (chosen by the user)** | Tooltips, and a redraw at the real width. One way to build each chart | About 41 kB gzip on a page with a chart. A client boundary. The SVG is drawn again after mount |
+| **Interactive wrappers (chosen by the user)** | Tooltips, and a redraw at the real width. One way to build each chart | About 44 kB gzip on a page with a chart. A client boundary. The SVG is drawn again after mount |
 | Static server SVG from the library | No client code, and the page is complete at the first byte | No tooltip and no resize, so the text scales with the width. Text sizes are estimates. [Not run] |
 | Both forms of each wrapper | A small page can stay static | Two code paths, two sets of tests, and two results that can differ |
 | Keep the hand-made SVG of PR 786 | It exists and has tests, no dependency, no client code | Each new chart type needs its own scales, axes and layout code. It has no tooltip |
@@ -102,7 +104,9 @@ decisions of the user replace both statements. The first pull request corrects t
 ### 2. Location and import path **[P2]**
 
 - The directory is `UI/src/charts/`. It has one file for each wrapper, and `index.ts` (the public surface,
-  no `'use client'`), `types.ts` (the public types), `frame.tsx`, `format.ts` and `colors.ts`.
+  no `'use client'`) and `types.ts` (the public types). The shared parts are `frame.tsx`, `legend-mark.tsx`,
+  `tooltip-card.tsx`, `column-focus.ts`, `value-domain.ts`, `time-series.ts`, `label-indexes.ts`, `format.ts` and
+  `colors.ts` **[Built]**.
 - `UI/package.json` gets one more export: `"./charts": "./src/charts/index.ts"`.
 - `UI/src/index.ts` never exports a chart. **[Spike]** A root export moved the chart code into a chunk
   that the manifests list for every page, the error and not-found pages included. With the subpath,
@@ -111,12 +115,9 @@ decisions of the user replace both statements. The first pull request corrects t
 - `@paigasus/app-shell` cannot import the new path. Its lint rule allows only `@paigasus/ui`, and a
   run of that rule refused `@paigasus/ui/charts`. The shell needs no chart, so the rule stays.
 
-**The import path is fixed in pull request 1 [Call].** The spike had one wrapper behind the subpath. It did
-not measure if a page with one wrapper also loads the code of the other wrappers. Pull request 1 measures
-this with a second, temporary wrapper file (a donut, because the polar code is easy to find). If the page
-with bars loads the donut code, there is no shared `index.ts`. Each wrapper then gets its own subpath, such
-as `@paigasus/ui/charts/stacked-bars`. The temporary file is not merged. After pull request 1, no import
-path of a console changes.
+**One import path is sufficient [Built].** All wrappers come from `@paigasus/ui/charts`. The first build
+measured this with a second, temporary wrapper (a donut). A page with bars did not load the donut code. A page
+with both charts loaded it, so the check can find that code. No wrapper gets its own subpath.
 
 ### 3. Public props **[P3]**
 
@@ -149,7 +150,7 @@ export interface TimeSeriesProps extends ChartFrameProps {
   readonly series: readonly ChartSeries[];
   readonly points: readonly TimePoint[]; // all buckets in time order. The chart fills no gap
   readonly bucket: 'hour' | 'day';
-  readonly height?: number; // CSS pixels, default 240
+  readonly height?: number; // CSS pixels, default 240, at least 120
 }
 
 export interface ChartItem {
@@ -216,13 +217,16 @@ table.
   the head of the time column are "Hour (UTC)" or "Day (UTC)", from `bucket`. This agrees with the usage
   design: a label for each axis, and all times with the label "UTC". `RankingChart` has no text at its item
   axis. `itemLabel` is the head of the item column.
-- **Legend.** HTML, drawn by the frame. The library legend stays off. One series with no missing value
-  needs no legend.
+- **Legend.** HTML, drawn by the frame. The library legend stays off. One series gets no entry of its own. The
+  entry "No value" has a dash, not a square. A grey square looks the same as the colour `'other'`. The empty state
+  has no legend **[Built]**.
 - **Table.** One table for all users, as in PR 786. It is a sibling of a native `<details>` with the
   name "Show data". CSS hides it while the disclosure is closed, and a screen reader reads it in both
   states. It holds the full numbers.
 - **Empty state.** `EmptyState` with heading level 3, in a box with the height of the chart.
-- **Height.** The drawing has a fixed height in CSS pixels, so the page does not move after mount. The
+- **Height.** The drawing has a fixed height in CSS pixels, so the page does not move after mount. In a time
+  chart, the smallest height is 120. `chartHeight()` draws a smaller value as 120, because the axis texts then
+  leave no useful plot **[Built]**. `RankingChart` and `Sparkline` have their own rules (section 7). The
   server draws at a width of 640. The client then draws at the real width.
 - **Changed: no loading state in version 1.** The first consumers are server pages with no Suspense
   boundary. They have their data before the first byte, and the server HTML contains the SVG. So no
@@ -246,8 +250,8 @@ table.
 - **Corrected: the tooltip body draws its own card**, with the popover tokens, the border token and the surface
   radius. The variables `--ts-chart-tooltip-*` have no effect here. With a custom body, the library makes its
   own card transparent, with no border and no padding **[Run]**.
-- **Rules for the values.** Each colour has at least 3:1 contrast on `background` and on `card`, in
-  each theme block. None of the eight looks like the destructive red. Neighbours in the list differ in
+- **Rules for the values.** Each colour has at least 3:1 contrast on `background`, `card` and `popover`,
+  in each theme block. None of the eight looks like the destructive red. Neighbours in the list differ in
   lightness too: at least 0.1 in `oklch`. The hue is at least 45 degrees from the red. The present theme has no hue except the red, so the user looks at the palette in the
   first pull request.
 - Colour is never the only carrier. The legend, the tooltip and the table name each series.
@@ -265,13 +269,13 @@ series.
 - **Refined: the drawing is no tab stop, and it is `aria-hidden`.** The first idea was "one tab stop or
   none". A focusable drawing with no keys has no use. PR 786 has the same rule: a screen reader reads
   each number one time. The library puts the tooltip into the chart container, so the wrapper hides
-  its live region too **[Run]**.
+  its live region too **[Built]**.
 - **A click does not pin the tooltip and does not move the focus [Call].** Each definition has
   `tooltip.sticky: false`. By default, a click pins the tooltip, and a pinned tooltip with a custom body
-  gets `role="dialog"` **[Run]**. A dialog must not be inside an `aria-hidden` parent.
+  gets `role="dialog"` **[Built]**. A dialog must not be inside an `aria-hidden` parent.
   - This option alone is not sufficient. The `<svg>` has `tabindex="-1"`, so a click still moves the focus
-    into it **[Run]**. The frame calls `preventDefault` on `mousedown` in the drawing. Then the focus stays
-    outside **[Run]**.
+    into it **[Built]**. The frame calls `preventDefault` on `mousedown` in the drawing. Then the focus stays
+    outside **[Built]**.
 - The disclosure "Show data" is the only tab stop of a chart. The table is the accessible way to read
   a value.
 - The frame draws no motion.
@@ -282,7 +286,25 @@ series.
   prop on `@tanstack/charts/react` does nothing **[Spike]**.
 - In a time chart, the tooltip shows the whole bucket: the full date and one line for each series. The
   frame reads the lines from its own data, so a missing value shows as "No value". The mark for `null` is
-  a point too. So the tooltip also opens at a bucket with no value at all **[Run]**.
+  a point too. So the tooltip also opens at a bucket with no value at all **[Built]**.
+- **The tooltip opens in the whole column of a bucket, and only inside the plot area [Built].** The shared helper
+  `columnFocus()` in `column-focus.ts` holds this rule. The library default opens the tooltip only within 48 pixels of
+  a point, so it does not reach the edge of a wide column. Without a distance limit, the pointer on an axis also
+  opens it. `RankingChart` uses the same rule for rows.
+- **The focus ring is set in each wrapper.** The library draws a ring on the focused point. Its default fill is the
+  system colour `Canvas`. The first build showed it white in the dark theme. A filled ring also hides the mark for
+  `null` **[Built]**.
+
+| Wrapper | Focus and tooltip | Focus ring |
+|---|---|---|
+| `StackedBarChart` | `columnFocus()` | Off **[Built]** |
+| `LineChart`, `StackedAreaChart` | `columnFocus()` | On, with the fill `none` and the stroke of the series. It covers no mark **[Call]** |
+| `RankingChart` | The row form of the helper | Off |
+| `DonutChart` | The part below the pointer | Off **[Call]** |
+| `Sparkline` | None: `focus: false`, `pointer: false`, no tooltip | Off |
+
+- **Open point for the user:** the hovered column has no mark of its own. A soft highlight of the column is
+  possible. It is not in the three pull requests.
 - Known limit: a custom body is one frame late (library issue #239, open).
 
 | Place | `number` | `usd` | Date |
@@ -291,8 +313,8 @@ series.
 | Tooltip and table | `1,234,567`, at most 2 fraction digits | `$1,234.56`, always 2 fraction digits | `28 Dec 2026, 14:00 UTC` or `28 Dec 2026` |
 
 - **Small values [Call].** Zero is `0` and `$0.00`. A value above zero and below 0.01 is `< 0.01` or
-  `< $0.01`, so it never looks like zero. A negative one is `> -0.01` or `> -$0.01`. An axis has as many
-  digits as its step needs.
+  `< $0.01`, so it never looks like zero. A negative one is `> -0.01` or `> -$0.01`. An axis label has at most 3
+  significant digits **[Built]**.
 - **Changed: there is no separate token-count format.** A token count is a whole number, and
   `valueLabel` gives the unit. Two names for one result can only drift.
 - The full dates use `formatDateTime` and `formatDate`. The two short forms are new functions in
@@ -300,11 +322,17 @@ series.
 - The numbers use the fixed locale `en-US`. The suffixes K, M, B and T come from a table in the code.
   **[Spike]** A difference between the server and the client in the SVG gives no React warning, so a
   default locale is not safe.
-- The time axis has at most 8 labels, at equal steps, and the first bucket has one. In a drawing that is
-  less than 420 pixels wide, it has at most 4 **[Call]**. The wrapper passes exact tick values. The function
-  `labelIndexes` from the branch of PR 786 selects them.
-- An hour label also has the date at the first label of each day, for example `28 Dec 14:00` **[Call]**. So
-  the first label of an hour chart always has a date.
+- **Time labels [Built].** `fittingAxisLabels` selects them, at equal steps from the first bucket. It estimates
+  the width of each label and gives only labels that fit. The upper limit is 8, or 4 in a drawing that is less than
+  420 pixels wide. A narrow drawing can have 2 labels.
+- The axis has `tickLabels: { thin: false }`, so the library hides no label. Only the first label of a day has the
+  date, for example `28 Dec 14:00`. If the library hides that label, the next hours have no day.
+- **Value axis [Built].** The wrapper gives the domain and the ticks to the library (`value-domain.ts`). It does not use
+  the library option `nice`. The helper itself uses the method `nice` of the scale to get round numbers. The last tick
+  is the top of the plot. The margins above (10) and below (42) are fixed, so the plot height is exact.
+- **Sizes of the other wrappers [Call].** A row of `RankingChart` is 28 pixels high. So its height is 28 for each item
+  and 52 for the margins, with no lower limit of 120. It has fixed margins on all four sides, because the smallest bar
+  needs the exact plot width. A long item label is cut to an estimated width. `Sparkline` is always 32 pixels high.
 
 ### 8. Edge data **[P8]**
 
@@ -317,10 +345,10 @@ negative value becomes `null` in all charts except `LineChart` and `Sparkline`.
 | All values `null` | The empty state. The disclosure and the table stay |
 | Zero in all buckets | The axes and no bars. Zero is a value |
 | `null` in bars | No bar, a short mark below the base line, and the legend entry "No value" |
-| Values in a line chart that are far from zero | The axis still includes zero. The mark for `null` is at the base line, so an axis that starts at a different value would move when a `null` arrives **[Call]** |
+| Values in a line chart that are far from zero | The axis still includes zero, and zero has a label. The mark for `null` is at the base line, so an axis that starts at a different value would move when a `null` arrives **[Call]** |
 | `null` in a line or an area | A gap, the same mark, and the same legend entry **[Call]** |
 | A point with no neighbour | A dot. Without it, a line or an area draws nothing **[Spike]** |
-| A very small value in a bar | A bar at least 1 pixel high. The tooltip and the table show the true value |
+| A very small value in a bar | A bar at least 1 pixel high, or 1 pixel wide in a ranking. The tooltip and the table show the true value |
 | A value of zero or `null` in a donut | Not in the ring. It is in the table |
 | A donut with no positive value | The empty state, and the table |
 | Too few or too many `values` in a point | A missing one is `null`. An extra one is ignored **[Call]** |
@@ -332,9 +360,12 @@ negative value becomes `null` in all charts except `LineChart` and `Sparkline`.
   of the empty state.
 - **[Spike]** `pie` throws on a negative value. The clean step runs first, so the donut never throws.
 - The library has no option for a minimum bar height. The wrapper raises the drawn value, not the shown
-  one **[Run]**. The first pull request also checks it in a browser.
+  one. `stackDomain` also makes the domain high enough for the raised stack, because the library does not clip a mark.
+  In a browser, the value 1 beside 1,000,000 gives a bar of 1.09 pixels **[Built]**.
+- This minimum holds with up to 30 series at each permitted height. A calculation with the built function gives a limit
+  of 34 series at 120 pixels **[Run]**. With more series, the raised segments take at most half of the plot.
 - The mark for `null` is a second mark in the definition: a `text` mark with an offset. It draws below the
-  base line **[Run]**.
+  base line **[Built]**.
 - **Why duplicate labels are no error.** A label is a name that a user can choose, and two projects can have
   the same name. The wrapper uses the position as the key, so no number is lost.
 
@@ -353,7 +384,7 @@ negative value becomes `null` in all charts except `LineChart` and `Sparkline`.
     unchanged, because the new block is not in that array.
   - So the tests of `paigasus-ui` do not import the library. They test the wrappers.
   - It covers `@tanstack/charts`, its subpaths and `@tanstack/react-charts`: static, type-only and
-    dynamic imports, and re-exports. pnpm already makes the package unresolvable in an app, but only
+    dynamic imports (also with a template literal), and re-exports. pnpm already makes the package unresolvable in an app, but only
     as a side effect.
 - **(b) Refined: the root reaches no chart.** A test follows the relative imports from
   `UI/src/index.ts`. It fails when it reaches a file in `src/charts/`. This also finds an indirect
@@ -394,12 +425,13 @@ new work uses a new branch, `feature/sma-1123-ui-chart-layer`.
 
 | Cost or risk | What is known | Answer |
 |---|---|---|
-| Page weight | **[Spike]** +40,776 bytes gzip for a page with stacked bars, +50,657 with most chart types. The base page has 253,130. The spike did not use the React tooltip entry | Subpath export. Each pull request reports the new number, with the method of the spike: the gzip sum of all script responses of a throwaway page |
-| Lockfile | 42 new packages: MIT, ISC or BSD-3-Clause. No install script | `repo:osv` checks them. No npm licence gate exists |
+| Page weight | **[Built]** +43,997 bytes gzip for a page with stacked bars, on a base of 253,130. The measurement is from `7cb261dcf`, before the review corrections. The spike gave +40,776 without the React tooltip entry, and +50,657 with most chart types | Subpath export. Each pull request reports the new number, with the same method: the gzip sum of all script responses of a throwaway page |
+| Lockfile | 42 new packages **[Built]**: 25 ISC, 10 MIT, 6 BSD-3-Clause and 1 Unlicense. The last one is `robust-predicates` (public domain), from `d3-delaunay`. No install script | `repo:osv` checks them. No npm licence gate exists |
 | Young library | 1.0.0 on 2026-10-03. 1.7.0, 1.7.1 and 1.7.2 all on 2026-12-30 | Exact pin, own update group, wrappers |
-| pnpm notice | **[Spike]** Each install prints "Packages awaiting approval: @tanstack/charts skills". A frozen install with `CI=true` exits 0. The real CI is not proven | Do not approve. The first pull request proves CI |
+| pnpm notice | **[Spike]** Each install prints "Packages awaiting approval: @tanstack/charts skills". A frozen install with `CI=true` exits 0. The real CI passes with it **[Built]** | Do not approve |
 | Types | A definition with the type `ChartDefinition` does not fit `Chart`. One array of different definitions does not type-check | The type is inferred in each wrapper. No shared "any chart" helper |
-| Pointer speed | Library issues #186, #187 and #188 are open | The browser check with 366 buckets ("Test plan") |
+| Pointer speed | Library issues #186, #187 and #188 are open. With 366 buckets, the tooltip text changed within 21 ms **[Built]** | The browser check of each wrapper |
+| Library defaults | Three review rounds of the first build found four faults. All were in the area where the library has its own default | Each plan lists each default that the wrapper does not set, with one reason for each ("Test plan") |
 | Open drawing defects | Issue #197: a radius distorts narrow bars. Issue #228: a printed chart keeps the screen width | Bars have square corners. The print defect is accepted |
 
 **Content Security Policy.** The server HTML of the library has `style=` attributes on two `div`
@@ -424,6 +456,9 @@ In jsdom, in `paigasus-ui`:
 - The tooltip: the text for a bucket, "No value" for `null` and for a bucket with no value at all, and no
   readable live region. A click does not pin it, and the focus does not move into the drawing.
 - The texts: both axes, the unit line, the column heads, and the date at the first hour label of a day.
+- The library defaults: a hover test that reads all paints of the SVG, and a test with extreme values. A third test
+  uses the widths 320, 420, 470, 640 and 1000. The paints are tokens, so one jsdom test covers both themes. The browser
+  screenshots of a hover show the real colours in light and in dark.
 - A label with HTML text, such as `<img onerror=…>`, stays text in the axis, the tooltip and the table.
   A model name comes from a user.
 - The formats: fixed expected texts, also with `TZ=America/New_York`. A spend below one cent does not
@@ -441,9 +476,9 @@ package, a test file and `src/charts/`. One more test pins the spread in `ts/esl
 is not committed. The pull request gets screenshots: light, dark, `[data-theme]`, 420 pixels wide, and
 the tooltip.
 
-The builder also tests `StackedBarChart` with 366 buckets **[Call]**. The check passes when all bars are
-visible and the tooltip follows the pointer with no visible delay. The pull request records the result, the
-browser and the width. The first permanent Playwright test comes with the Usage page.
+**Result of the first build [Built].** Chromium 160 showed all bars of `StackedBarChart` with 366 buckets and 2 series
+in a drawing of 900 pixels. Each bar was 1.85 pixels wide. In a page that is 420 pixels wide, such bars are below 1 pixel
+and merge visually. The first permanent Playwright test comes with the Usage page.
 
 **Not covered:** a real screen reader, Safari, Firefox and `next dev`. A manual check with VoiceOver is useful
 before the Usage page merges.
@@ -454,7 +489,7 @@ Three pull requests come now. Each one can merge alone, after number 1.
 
 1. **SMA-1123, base and stacked bars:** dependency, Dependabot group, tokens, frame, formats, guards,
    `StackedBarChart`, README, the measurement of section 2, and the correction of the usage design. Closes
-   PR 786.
+   PR 786. It is built, in PR 799.
 2. **SMA-1129, `LineChart` and `Sparkline`.**
 3. **SMA-1130, `RankingChart`.**
 
@@ -467,7 +502,7 @@ names it.
 
 ## Left to the builder
 
-- Changes of the colour values from the plan, within the rules of section 5. The user looks at them in pull
-  request 1.
-- The shape of the "No value" mark, if it cannot look like a small value.
-- Version 1.6.1 or a newer one. Read the 1.7 release notes, and run the edge data tests again.
+- Changes of the colour values, within the rules of section 5. The user looks at them in pull request 1. In light,
+  colours 4 and 7 are both violet, and colours 5 and 8 are both green. They differ in lightness **[Built]**.
+- The radius of the focus ring of `LineChart`, if the mark for `null` stays visible in it.
+- A newer version than 1.6.1. Read the release notes, and run the edge data and hover tests again.
