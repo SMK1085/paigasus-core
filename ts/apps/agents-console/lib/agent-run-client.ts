@@ -61,6 +61,9 @@ function codeOf(status: number, error: PaigasusError): CallFailureCode {
   if (status === 403) return 'forbidden';
   if (status === 413) return 'too-large';
   if (error.presentation === 'rate-limited') return 'rate-limited';
+  // Each 5xx of the gateway has a code of the error registry. One with no such code is of something else, for
+  // example of a proxy that lost the gateway. The agent can have the message, and the text of this code says so.
+  if (status >= 500 && error.reason === null) return 'no-stream';
   return 'other';
 }
 

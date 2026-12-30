@@ -10,10 +10,11 @@
 // id of its own to each message and call whose id is already used. Helikon uses `msg-0` in each run. The
 // ids of the agent stay in each other case: LangGraph finds a message that it already has by its id.
 //
-// A SNAPSHOT. An agent can send its answer only in MESSAGES_SNAPSHOT, which holds the whole thread. The run
-// uses it at its end, and only when no text was streamed. See `fromSnapshot` for the rule of what is new.
-import type { AguiEvent, SnapshotMessage } from './agui-stream';
-import type { CallFailure } from './agent-call-failure';
+// A SNAPSHOT. An agent can send some or all of its messages only in MESSAGES_SNAPSHOT, which holds the whole
+// thread. The run uses the last one at its end. The rules of what is new are in agent-call-snapshot.ts.
+import type { AguiEvent } from './agui-stream';
+import { MAY_HAVE_MESSAGE, type CallFailure } from './agent-call-failure';
+import { mergeSnapshot, type HeldSnapshot, type LooseResult } from './agent-call-snapshot';
 
 export type TextPart = { readonly kind: 'text'; readonly key: number; readonly group: number; readonly messageId: string | null; readonly text: string };
 export type ToolPart = {
@@ -33,7 +34,7 @@ export type Part = TextPart | ToolPart;
 export type RunEnd =
   | { readonly kind: 'done' }
   /** The agent waits for an approval. This page cannot answer it. */
-  | { readonly kind: 'interrupted' }
+  | { readonly kind: 'interrupted'; /** A problem of the stream followed, so a part of the answer can be missing. */ readonly incomplete?: true }
   | { readonly kind: 'stopped' }
   /** The stream ended with no terminal event. */
   | { readonly kind: 'cut' }
@@ -55,11 +56,15 @@ export type Run = {
   readonly dropped: string | null;
   readonly interrupt: boolean;
   readonly size: number;
-  /** The ids of the messages in the request of this run. The last one is the question. */
-  readonly sent: readonly string[];
+  /** The messages in the request of this run. The last one is the question. */
+  readonly request: readonly HistoryMessage[];
+  /** The questions before this run that the request does not hold. */
+  readonly leftOut: readonly HistoryMessage[];
+  /** The results whose call was not streamed. The call can come in a snapshot. */
+  readonly results: ReadonlyMap<string, LooseResult>;
   /** The last snapshot of an active run. */
-  readonly snapshot: { readonly messages: readonly SnapshotMessage[] | null } | null;
-  /** The agent sent an answer in a snapshot, and the page cannot tell that it belongs to this run. */
+  readonly snapshot: HeldSnapshot | null;
+  /** The agent sent a message in a snapshot, and the page cannot tell that it is new in this run. */
   readonly unassigned: boolean;
 };
 
@@ -82,16 +87,23 @@ export const SHOWN_CHARS = 20_000;
  */
 export const NO_RESULT_TEXT = 'The tool call has no result. The run ended before the tool gave one.';
 
-export function newRun(id: string, question: string, sent: readonly string[] = [`${id}-user`]): Run {
-  return { id, question, parts: [], end: null, correlationId: null, dropped: null, interrupt: false, size: 0, sent, snapshot: null, unassigned: false };
+export function newRun(id: string, question: string, request: readonly HistoryMessage[] = [{ id: `${id}-user`, role: 'user', content: question }], leftOut: readonly HistoryMessage[] = []): Run {
+  return { id, question, parts: [], end: null, correlationId: null, dropped: null, interrupt: false, size: 0, request, leftOut, results: new Map(), snapshot: null, unassigned: false };
+}
+
+/** After an interrupt the agent waits for an answer, however the stream ends. So the conversation must be blocked. */
+function endAfter(interrupt: boolean, end: RunEnd): RunEnd {
+  if (!interrupt) return end;
+  const isProblem = end.kind === 'failed' || end.kind === 'unreadable' || end.kind === 'too-long';
+  return isProblem ? { kind: 'interrupted', incomplete: true } : { kind: 'interrupted' };
 }
 
 export function endRun(run: Run, end: RunEnd): Run {
-  return run.end === null ? { ...run, end, snapshot: null } : run;
+  return run.end === null ? { ...run, end: endAfter(run.interrupt, end), snapshot: null } : run;
 }
 
 /** The end of the stream with no terminal event. */
-export const endOfStream = (run: Run): Run => endRun(run, run.interrupt ? { kind: 'interrupted' } : { kind: 'cut' });
+export const endOfStream = (run: Run): Run => endRun(run, { kind: 'cut' });
 
 /** The group is one assistant message: a text, then its tool calls. */
 function groupOf(parts: readonly Part[], group: number): readonly Part[] {
@@ -119,51 +131,6 @@ function lastPart(parts: readonly Part[], matches: (part: Part) => boolean): num
 
 const lastTool = (parts: readonly Part[], callId: string | null): number => lastPart(parts, (part) => part.kind === 'tool' && (callId === null || part.callId === callId));
 
-/**
- * The parts of a run that streamed no text, from the last snapshot. New are the messages after the LAST
- * message of a person, and only when that message is the question of this run: it has the id of the question,
- * or its text and no id of an older message. A message that was in the request is never new. So an old answer
- * cannot show as the new one: the page then says that it cannot show the answer (`unassigned`).
- *
- * A call that was streamed keeps its arguments and its result. A streamed call that the snapshot does not
- * have stays before the new messages.
- */
-function fromSnapshot(run: Run, parts: readonly Part[], snapshot: readonly SnapshotMessage[] | null): { readonly parts: readonly Part[]; readonly unassigned: boolean } {
-  if (snapshot === null) return { parts, unassigned: true };
-  let at = snapshot.length - 1;
-  while (at >= 0 && snapshot[at]?.role !== 'user') at -= 1;
-  const asked = snapshot[at];
-  const isQuestion = asked !== undefined && (asked.id === run.sent.at(-1) || (asked.content === run.question && (asked.id === null || !run.sent.includes(asked.id))));
-  if (!isQuestion) return { parts, unassigned: snapshot.some((message) => message.role === 'assistant' && message.content !== '') };
-
-  const after = snapshot.slice(at + 1);
-  const fresh = after.filter((message) => message.id === null || !run.sent.includes(message.id));
-  const calls = new Set(fresh.flatMap((message) => (message.role === 'assistant' ? message.calls.map((call) => call.id) : [])));
-  const made: Part[] = parts.filter((part) => part.kind === 'tool' && !calls.has(part.callId));
-  let group = made.at(-1)?.group ?? -1;
-  for (const message of fresh) {
-    if (message.role !== 'assistant') continue;
-    group += 1;
-    if (message.content !== '') made.push({ kind: 'text', key: 0, group, messageId: message.id, text: message.content });
-    for (const call of message.calls) {
-      const streamed = parts.find((part): part is ToolPart => part.kind === 'tool' && part.callId === call.id);
-      const answer = fresh.find((other) => other.role === 'tool' && other.callId === call.id);
-      made.push({
-        kind: 'tool',
-        key: 0,
-        group,
-        messageId: message.id,
-        callId: call.id,
-        name: call.name,
-        args: streamed === undefined || streamed.args === '' ? call.args : streamed.args,
-        result: streamed?.result ?? answer?.content ?? null,
-        resultId: streamed?.resultId ?? answer?.id ?? null,
-      });
-    }
-  }
-  return { parts: made.map((part, key) => ({ ...part, key })), unassigned: fresh.length < after.length };
-}
-
 const sizeOf = (parts: readonly Part[]): number =>
   parts.reduce((size, part) => size + PART_COST + (part.kind === 'text' ? part.text.length : part.name.length + part.args.length + (part.result?.length ?? 0)), 0);
 
@@ -172,6 +139,7 @@ export function applyEvents(run: Run, events: readonly AguiEvent[]): Run {
   if (run.end !== null || events.length === 0) return run;
   let parts = [...run.parts];
   let { interrupt, size, snapshot, unassigned } = run;
+  const results = new Map(run.results);
   let end: RunEnd | null = null;
   let key = parts.length;
 
@@ -220,8 +188,12 @@ export function applyEvents(run: Run, events: readonly AguiEvent[]): Run {
       case 'tool-result': {
         const at = lastTool(parts, event.callId);
         const tool = at === -1 ? undefined : parts[at];
-        // A result of a call that this run did not start has no place on the page.
-        if (tool?.kind !== 'tool') break;
+        if (tool?.kind !== 'tool') {
+          // It has no place on the page, unless the last snapshot has its call.
+          results.set(event.callId, { content: event.content, id: event.messageId });
+          size += PART_COST + event.content.length;
+          break;
+        }
         parts[at] = { ...tool, result: event.content, resultId: event.messageId };
         size += event.content.length;
         break;
@@ -230,20 +202,18 @@ export function applyEvents(run: Run, events: readonly AguiEvent[]): Run {
         interrupt = true;
         break;
       case 'snapshot':
-        snapshot = { messages: event.messages };
+        snapshot = { messages: event.messages, seen: parts.slice() };
         break;
       case 'finished':
-        if (snapshot !== null && !parts.some((part) => part.kind === 'text' && part.text !== '')) {
-          const found = fromSnapshot(run, parts, snapshot.messages);
-          ({ unassigned } = found);
-          size = sizeOf(found.parts);
-          if (size <= MAX_RUN_CHARS) parts = [...found.parts];
-          else {
-            end = { kind: 'too-long' };
-            break;
-          }
+        interrupt ||= event.interrupted;
+        end = { kind: 'done' };
+        if (snapshot !== null) {
+          const merged = mergeSnapshot(parts, snapshot, { request: run.request, leftOut: run.leftOut, results });
+          ({ unassigned } = merged);
+          size = sizeOf(merged.parts);
+          if (size <= MAX_RUN_CHARS) parts = [...merged.parts];
+          else end = { kind: 'too-long' };
         }
-        end = event.interrupted || interrupt ? { kind: 'interrupted' } : { kind: 'done' };
         break;
       case 'failed':
         end = { kind: 'failed', code: event.code };
@@ -255,7 +225,7 @@ export function applyEvents(run: Run, events: readonly AguiEvent[]): Run {
     if (end === null && size > MAX_RUN_CHARS) end = { kind: 'too-long' };
     if (end !== null) break;
   }
-  return { ...run, parts, interrupt, size, end, unassigned, snapshot: end === null ? snapshot : null };
+  return { ...run, parts, interrupt, size, results, end: end === null ? null : endAfter(interrupt, end), unassigned, snapshot: end === null ? snapshot : null };
 }
 
 /**
@@ -279,6 +249,18 @@ function isInHistory(run: Run): boolean {
   if (run.end?.kind === 'refused') return false;
   return run.parts.length > 0 || run.end?.kind !== 'failed';
 }
+
+/** The run is over, and the next request does not hold its question. */
+export const isLeftOut = (run: Run): boolean => run.end !== null && !isInHistory(run);
+
+/** The questions that the next request does not hold, but that the agent can have. */
+export const leftOutMessages = (runs: readonly Run[]): HistoryMessage[] =>
+  runs
+    .filter((run) => isLeftOut(run) && (run.end?.kind !== 'refused' || MAY_HAVE_MESSAGE.has(run.end.failure.code)))
+    .map((run) => ({ id: `${run.id}-user`, role: 'user', content: wellFormed(run.question) }));
+
+/** The text of the field after a new state of the last run. A question that is left out goes back, but never over a text of the person. */
+export const draftAfter = (draft: string, run: Run): string => (draft === '' && isLeftOut(run) ? run.question : draft);
 
 /** The messages of the next request: all runs before it, then the new question. */
 export function historyOf(runs: readonly Run[], next: { readonly id: string; readonly question: string }): HistoryMessage[] {
