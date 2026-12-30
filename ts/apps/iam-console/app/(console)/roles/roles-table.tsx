@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The table of the system roles (SMA-1117, SMA-1137). The definition is at module scope, so it holds
-// no state. The page loads the complete list, so the table sorts, filters and groups it. A row holds
-// no policy text: each field of a row goes to the browser.
+// no state. The page loads the complete list, so the table sorts, filters and groups it. A cut list
+// has no controls. A row holds no policy text: each field of a row goes to the browser.
 'use client';
 
 import { ZoneLink } from '@paigasus/app-shell';

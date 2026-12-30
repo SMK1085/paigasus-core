@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Each page with a `DataTable` hydrates in the production build (SMA-1137). The server page passes a
+// Each table that SMA-1137 moved hydrates in the production build. The server page passes a
 // column definition from a client module to the table. `pageerror` sees a hydration error, which React
 // sends to `reportError`, and an uncaught error. `console` sees only a `console.error` call, for
 // example an error that an error boundary catches.
@@ -32,7 +32,7 @@ const PAGES: readonly { readonly path: string; readonly tables: readonly (readon
   },
 ];
 
-test('R32: each table of the console hydrates with no error, and the roles page sends no policy text (SMA-1137)', async ({ page, harness }) => {
+test('R32: each table that SMA-1137 moved hydrates with no error, and the roles page sends no policy text (SMA-1137)', async ({ page, harness }) => {
   const grantsOfTheWorld = worldHandlers()['authz.listRoleGrants'];
   if (grantsOfTheWorld === undefined) throw new Error('the world has no listRoleGrants handler');
   harness.useWorld({

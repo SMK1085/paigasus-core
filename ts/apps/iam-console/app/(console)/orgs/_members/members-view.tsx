@@ -31,14 +31,14 @@ function emailCell(row: MemberRowView): string {
   return row.user?.kind === 'unknown' ? MEMBERS_COPY.unknownUser : '';
 }
 
-// The user page answers only a caller who can search all users, and only for a user (SMA-1118). A
-// service account also has a principal PRN, so the kind of the row decides, not the PRN.
 // Each field of a row goes to the browser, so the row is built field by field.
 function toMemberTableRow(row: MemberRowView, canSearchAll: boolean): MemberTableRow {
   const found = row.user?.kind === 'found' ? row.user.user : null;
   return {
     principalPrn: row.principalPrn,
     name: displayName(row),
+    // The user page answers only a caller who can search all users, and only for a user (SMA-1118). A
+    // service account also has a principal PRN, so the kind of the row decides, not the PRN.
     href: canSearchAll && found !== null ? userHref(row.principalPrn) : null,
     statusLabel: found === null ? null : userStatusLabel(found.status),
     email: emailCell(row),
