@@ -202,6 +202,8 @@ export function ServiceAccountFrame({ path, saOffset, children }: ServiceAccount
     setTokenVisible(false);
   }, []);
 
+  // A state update after an `await` is not part of the transition. So each runner puts a refusal into a
+  // second transition: it shows in the commit that ends `busy`. A token does not wait (§ 5.4 rule 4).
   function next(): number {
     generationRef.current += 1;
     setResult(null);
@@ -224,9 +226,17 @@ export function ServiceAccountFrame({ path, saOffset, children }: ServiceAccount
         try {
           const state = await action(null, form);
           if (state !== null && state.kind !== 'failed') onCreated?.();
-          if (state !== null && generationRef.current === mine) setResult({ control: 'create', state });
+          if (state !== null && generationRef.current === mine) {
+            startWork(() => {
+              setResult({ control: 'create', state });
+            });
+          }
         } catch {
-          if (generationRef.current === mine) setResult({ control: 'unreached', error: unreachedError() });
+          if (generationRef.current === mine) {
+            startWork(() => {
+              setResult({ control: 'unreached', error: unreachedError() });
+            });
+          }
         }
       });
     },
@@ -237,9 +247,17 @@ export function ServiceAccountFrame({ path, saOffset, children }: ServiceAccount
         try {
           const state = await action(null, form);
           if (state?.ok === true) toast(SUCCESS_TEXT[control]);
-          else if (state !== null && generationRef.current === mine) setResult({ control, state });
+          else if (state !== null && generationRef.current === mine) {
+            startWork(() => {
+              setResult({ control, state });
+            });
+          }
         } catch {
-          if (generationRef.current === mine) setResult({ control: 'unreached', error: unreachedError() });
+          if (generationRef.current === mine) {
+            startWork(() => {
+              setResult({ control: 'unreached', error: unreachedError() });
+            });
+          }
         }
       });
     },
@@ -253,12 +271,16 @@ export function ServiceAccountFrame({ path, saOffset, children }: ServiceAccount
         try {
           state = await action(null, form);
         } catch {
-          setResult({ control: 'unreached', error: unreachedError() });
+          startIssue(() => {
+            setResult({ control: 'unreached', error: unreachedError() });
+          });
           return;
         }
         if (state === null) return;
         if (!state.ok) {
-          setResult({ control: 'issue', state });
+          startIssue(() => {
+            setResult({ control: 'issue', state });
+          });
           return;
         }
         const panel = tokenPanelRef.current;

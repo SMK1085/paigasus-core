@@ -4,7 +4,7 @@
 // Each confirm dialog of this console shows a refusal in the commit that ends the pending state
 // (SMA-1113). The check reads the dialog at the FIRST moment that the refusal shows: at that moment
 // "Cancel" must be enabled, so the dialog takes Escape.
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -27,7 +27,12 @@ vi.mock('next/link', () => ({
 vi.mock('next/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/navigation')>()), usePathname: () => '/orgs/o' }));
 vi.mock('../../app/(console)/people-model-access/actions', () => ({ grantModelAccessAction: vi.fn(), revokeModelAccessAction: vi.fn() }));
 
-afterEach(() => {
+afterEach(async () => {
+  // Also after a failed case, so the next case starts with no pending transition.
+  await act(async () => {
+    release();
+    await Promise.resolve();
+  });
   cleanup();
 });
 
@@ -77,6 +82,39 @@ async function checkRefusal(user: ReturnType<typeof userEvent.setup>, confirm: s
   expect(atFirstShow()).toBe(false);
 }
 
+const REFUSAL = { ok: false as const, error: ERROR };
+
+/** Ends the held calls. An action that never ends keeps each later transition of the file pending. */
+let release: () => void = () => undefined;
+
+/** An action that refuses one time. The second call waits until `release`. */
+function refusesThenWaits() {
+  let calls = 0;
+  return (): Promise<typeof REFUSAL> => {
+    calls += 1;
+    if (calls === 1) return Promise.resolve(REFUSAL);
+    return new Promise((resolve) => {
+      release = () => resolve(REFUSAL);
+    });
+  };
+}
+
+/**
+ * Presses `confirm` two times. The old refusal must go when the second try starts. Else the same answer
+ * changes nothing on the screen, and a screen reader says nothing.
+ */
+async function checkSecondTry(user: ReturnType<typeof userEvent.setup>, confirm: string): Promise<void> {
+  await user.click(within(dialog()).getByRole('button', { name: confirm }));
+  await within(dialog()).findByTestId('form-error');
+  await user.click(within(dialog()).getByRole('button', { name: confirm }));
+  expect(within(dialog()).queryByTestId('form-error')).toBeNull();
+  await act(async () => {
+    release();
+    await Promise.resolve();
+  });
+  await within(dialog()).findByTestId('form-error');
+}
+
 const KEY: KeyRow = { id: 'key-1', name: 'local', provider: 'openai-compatible', baseUrl: null, hint: 'x4Qz', active: true, generation: '1', usedBy: [] };
 
 const MODEL: ModelRowView = {
@@ -96,6 +134,51 @@ const MODEL: ModelRowView = {
 };
 
 const none = () => Promise.resolve(null);
+
+const PEOPLE_VIEW = {
+  kind: 'ok' as const,
+  orgPrn: ORG,
+  readOnly: false,
+  holders: [{ grantId: 'grant-1', principalPrn: 'prn:person', member: true }],
+  candidates: [],
+  flags: { canGrant: true, canRevoke: true, grantsTruncated: false, membersTruncated: false },
+};
+
+/** The section of one service account with one key. `action` is its "Revoke" and its "Archive". */
+function renderAccount(action: () => Promise<typeof REFUSAL>): void {
+  const account = { prn: 'prn:pgs:iam:::principal/sa', id: 'sa', name: 'ci-bot', created: 0, active: true };
+  const view: SectionOk = {
+    kind: 'ok',
+    ownerPrn: ORG,
+    readOnly: null,
+    rows: [account],
+    page: { offset: 0, nextOffset: null },
+    canCreate: true,
+    selected: {
+      kind: 'ok',
+      account,
+      modelCalls: 'no',
+      keys: {
+        kind: 'ok',
+        rows: [{ id: 'key-1', prefix: 'pgs_unit_old', status: 'active', created: 0, expires: null, lastUsed: null, otherScope: null, scopePrn: ORG, tools: false }],
+        page: { offset: 0, nextOffset: null },
+      },
+      controls: { allow: true, issue: true, revoke: true, archive: true },
+      tools: { kind: 'none' },
+    },
+    sa: 'sa',
+    saOffset: 0,
+    keyOffset: 0,
+  };
+  const actions = { create: none, allow: none, issue: none, revoke: action, archive: action, tools: { save: none, inherit: none } };
+  render(
+    zoned(
+      <ServiceAccountFrame path="/gateway/orgs/o" saOffset={0}>
+        <ServiceAccountSection ownerKind="organization" path="/gateway/orgs/o" view={view} actions={actions} />
+      </ServiceAccountFrame>,
+    ),
+  );
+}
 
 describe.each(REFUSED)('a confirm dialog after %s', (_label, fail: Fails) => {
   it('of "Delete" on a vendor key is enabled when the refusal shows', async () => {
@@ -122,54 +205,55 @@ describe.each(REFUSED)('a confirm dialog after %s', (_label, fail: Fails) => {
 
   it('of "Revoke" on the model access of a person is enabled when the refusal shows', async () => {
     const user = userEvent.setup();
-    const view = {
-      kind: 'ok' as const,
-      orgPrn: ORG,
-      readOnly: false,
-      holders: [{ grantId: 'grant-1', principalPrn: 'prn:person', member: true }],
-      candidates: [],
-      flags: { canGrant: true, canRevoke: true, grantsTruncated: false, membersTruncated: false },
-    };
-    render(zoned(<PeopleModelAccessSection view={view} actions={{ grant: none, revoke: fail }} />));
+    render(zoned(<PeopleModelAccessSection view={PEOPLE_VIEW} actions={{ grant: none, revoke: fail }} />));
     await user.click(screen.getByRole('button', { name: 'Revoke prn:person' }));
     await checkRefusal(user, 'Revoke');
   });
 
   it.each(['Revoke', 'Archive'])('of "%s" for a service account is enabled when the refusal shows', async (control) => {
     const user = userEvent.setup();
-    const account = { prn: 'prn:pgs:iam:::principal/sa', id: 'sa', name: 'ci-bot', created: 0, active: true };
-    const view: SectionOk = {
-      kind: 'ok',
-      ownerPrn: ORG,
-      readOnly: null,
-      rows: [account],
-      page: { offset: 0, nextOffset: null },
-      canCreate: true,
-      selected: {
-        kind: 'ok',
-        account,
-        modelCalls: 'no',
-        keys: {
-          kind: 'ok',
-          rows: [{ id: 'key-1', prefix: 'pgs_unit_old', status: 'active', created: 0, expires: null, lastUsed: null, otherScope: null, scopePrn: ORG, tools: false }],
-          page: { offset: 0, nextOffset: null },
-        },
-        controls: { allow: true, issue: true, revoke: true, archive: true },
-        tools: { kind: 'none' },
-      },
-      sa: 'sa',
-      saOffset: 0,
-      keyOffset: 0,
-    };
-    const actions = { create: none, allow: none, issue: none, revoke: fail, archive: fail, tools: { save: none, inherit: none } };
-    render(
-      zoned(
-        <ServiceAccountFrame path="/gateway/orgs/o" saOffset={0}>
-          <ServiceAccountSection ownerKind="organization" path="/gateway/orgs/o" view={view} actions={actions} />
-        </ServiceAccountFrame>,
-      ),
-    );
+    renderAccount(fail);
     await user.click(within(screen.getByTestId('sa-panel')).getByRole('button', { name: control }));
     await checkRefusal(user, control);
+  });
+});
+
+describe('a second try in a confirm dialog', () => {
+  it('of "Delete" on a vendor key clears the old refusal at once', async () => {
+    const user = userEvent.setup();
+    render(zoned(<KeyPanel scopePrn={ORG} rows={[KEY]} showUsedBy testable={false} actions={{ add: none, replace: none, setState: none, remove: refusesThenWaits() }} />));
+    await user.click(screen.getByRole('button', { name: 'Delete local' }));
+    await checkSecondTry(user, 'Delete');
+  });
+
+  it('of "Delete" on a model clears the old refusal at once', async () => {
+    const user = userEvent.setup();
+    render(zoned(<ModelPanel scopePrn={ORG} rows={[MODEL]} keys={[]} canHaveGrants actions={{ add: none, edit: none, setState: none, remove: refusesThenWaits() }} />));
+    await user.click(screen.getByRole('button', { name: 'Delete claude-main' }));
+    await checkSecondTry(user, 'Delete');
+  });
+
+  it('of "Revoke" on a model grant clears the old refusal at once', async () => {
+    const user = userEvent.setup();
+    const load = () => Promise.resolve({ ok: true as const, granted: [{ prn: 'prn:team', label: 'Search', kind: 'team' as const }], choices: [], complete: true });
+    render(zoned(<GrantPanel scopePrn={ORG} modelId="m1" modelName="claude-main" actions={{ load, put: none, remove: refusesThenWaits() }} onClose={() => undefined} />));
+    await user.click(await screen.findByRole('button', { name: 'Revoke Search' }));
+    await checkSecondTry(user, 'Revoke');
+  });
+});
+
+describe('a second try in the other confirm dialogs', () => {
+  it.each(['Revoke', 'Archive'])('of "%s" for a service account clears the old refusal at once', async (control) => {
+    const user = userEvent.setup();
+    renderAccount(refusesThenWaits());
+    await user.click(within(screen.getByTestId('sa-panel')).getByRole('button', { name: control }));
+    await checkSecondTry(user, control);
+  });
+
+  it('of "Revoke" on the model access of a person clears the old refusal at once', async () => {
+    const user = userEvent.setup();
+    render(zoned(<PeopleModelAccessSection view={PEOPLE_VIEW} actions={{ grant: none, revoke: refusesThenWaits() }} />));
+    await user.click(screen.getByRole('button', { name: 'Revoke prn:person' }));
+    await checkSecondTry(user, 'Revoke');
   });
 });

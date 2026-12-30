@@ -86,6 +86,8 @@ export function ModelPanel({
   function run(name: string, work: () => Promise<void>): void {
     runOne(() => {
       setRunning(name);
+      // Here, not in `work`: an update in `work` is part of the transition, so it shows only at the end.
+      setQuestion((current) => (current === null ? null : { ...current, failure: null }));
       setResult(null);
       setOpen((current) => (current === null ? null : { ...current, failure: null }));
     }, work);
@@ -105,7 +107,9 @@ export function ModelPanel({
         toast(state.replacedExisting ? MODELS_COPY.modelReplaced : MODELS_COPY.modelSaved);
       } else {
         requestFocus(() => errorTarget(formRef.current), from);
-        setOpen({ target, failure: state });
+        startTransition(() => {
+          setOpen({ target, failure: state });
+        });
       }
     });
   }
@@ -117,7 +121,11 @@ export function ModelPanel({
       const state = await runAction(action, form);
       if (state === null) return;
       requestFocus(state.ok ? back : () => resultRef.current, from);
-      setResult(state.ok ? { kind: 'done', message } : { kind: 'failed', failure: state });
+      // A state update after an `await` is not part of the transition. `startTransition` makes the result
+      // show in the commit that ends the pending state, so the row buttons are enabled then.
+      startTransition(() => {
+        setResult(state.ok ? { kind: 'done', message } : { kind: 'failed', failure: state });
+      });
     });
   }
 
@@ -127,7 +135,6 @@ export function ModelPanel({
     form.set('modelId', row.id);
     form.set('name', row.name);
     run('remove', async () => {
-      setQuestion((current) => (current === null ? null : { ...current, failure: null }));
       const state = await runAction(actions.remove, form);
       if (state === null) return;
       if (state.ok) {

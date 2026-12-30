@@ -148,6 +148,8 @@ export function KeyPanel({
       setRunning(name);
       setResult(null);
       setOpen((current) => (current === null ? null : { ...current, failure: null }));
+      // Here, not in `work`: an update in `work` is part of the transition, so it shows only at the end.
+      setQuestion((current) => (current === null ? null : { ...current, failure: null }));
     }, work);
   }
 
@@ -169,7 +171,9 @@ export function KeyPanel({
       } else {
         if (target !== null && changedKey(state)) forgetTest(target.id);
         requestFocus(() => errorTarget(formRef.current), from);
-        setOpen({ target, failure: state });
+        startTransition(() => {
+          setOpen({ target, failure: state });
+        });
       }
     });
   }
@@ -182,7 +186,11 @@ export function KeyPanel({
       if (state === null) return;
       if (state.ok || changedKey(state)) forgetTest(keyId);
       requestFocus(state.ok ? back : () => resultRef.current, from);
-      setResult(state.ok ? { kind: 'done', message } : { kind: 'failed', failure: state });
+      // A state update after an `await` is not part of the transition. `startTransition` makes the result
+      // show in the commit that ends the pending state, so the row buttons are enabled then.
+      startTransition(() => {
+        setResult(state.ok ? { kind: 'done', message } : { kind: 'failed', failure: state });
+      });
     });
   }
 
@@ -192,7 +200,6 @@ export function KeyPanel({
     form.set('keyId', row.id);
     form.set('name', row.name);
     run('remove', async () => {
-      setQuestion((current) => (current === null ? null : { ...current, failure: null }));
       const state = await runAction(actions.remove, form);
       if (state === null) return;
       if (state.ok || changedKey(state)) forgetTest(row.id);
