@@ -430,7 +430,7 @@ export type DataTableProps<Row, Context> = {
 - [ ] **Step 2:** Add the section "Tables (SMA-1133)". It states, in short bullets: the import path; one client definition file for each table and its three import rules (section 3); the option table of a column; the two modes and when `truncated` is true; the rule "Rows" of section 4; the state rule for cells; that a server-paged table gets sort when SMA-1134 is complete; that only `src/data-table/` imports the library. Add one line to "Sort and filter": new tables use `DataTable`.
 - [ ] **Step 3: Measure the page weight.** Build `iam-console` at the merge base and at HEAD (`moon run iam-console-ts:build`), and compare the gzip size of the script files that the organizations page loads (read `.next/app-build-manifest.json` or the build output for the route `/orgs`). Record both numbers and the method in the task report. Do not commit a measurement file.
 - [ ] **Step 4:** Run `moon run ts:fmt` and fix the format. Run, with `/bin/bash` 3.2 as the shell of the session: `moon ci :build :test :lint :fmt :typecheck --base origin/main --include-relations`. Expected: PASS. Read `CLAUDE.md` "Diagnosing an unattributed moon ci failure" if a task fails with no output.
-- [ ] **Step 5:** Run `/opt/homebrew/bin/bash ci/tailwind-source/run.mjs` only if its README says it runs locally; if not, CI covers it. Report what ran and what did not.
+- [ ] **Step 5:** Run `node ci/tailwind-source/run.mjs --app <app directory>` for each console app that changed, only if its README says it runs locally; if not, CI covers it. Report what ran and what did not.
 - [ ] **Step 6:** Commit: `docs(ts): describe the table layer in the README of the UI package`.
 
 ---

@@ -432,8 +432,11 @@ record in the dead-letter table, which has one `<tbody>` today.
 ### 7. The old table tools **[P7]**
 
 `useTableView`, `SortableTableHead`, `TableFilter` and `FILTER_MIN_ROWS` stay in the root export until
-the gateway tables move. After pull request 1, only the gateway uses them. The gateway pull request
-removes them, their tests, their lines in `exports.test.ts`, and the README section "Sort and filter".
+the gateway tables move. After pull request 1, only the gateway uses `useTableView` and `TableFilter`.
+The table layer itself imports `SortableTableHead` and `FILTER_MIN_ROWS` from `UI/src/components/`.
+The gateway pull request removes `useTableView` and `TableFilter`, their tests, the lines of the four
+names in `exports.test.ts`, and the README section "Sort and filter". It moves `SortableTableHead` and
+`FILTER_MIN_ROWS` into `UI/src/data-table/` and removes them from the root export only.
 `Pager` stays: server mode uses it, and `timer-panel.tsx` uses it for a list that is not a table.
 
 `pagerFooter`, `listPager` and the two `offsetPagerHrefs` helpers stay in the consoles. They build
