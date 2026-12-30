@@ -7,7 +7,7 @@
 //! store adapters (SMA-753); `judge` calls the judge model (SMA-857); `mcp` is the upstream MCP
 //! client with the address check (SMA-756). `vendor_probe` asks a vendor
 //! whether a stored key works (SMA-995). `model_reseal` is the operator command that seals the vendor
-//! keys to a new gateway key (SMA-994). `agent_host` reads the routes of the external agents (SMA-1063).
+//! keys and the credentials of the external agents to a new gateway key (SMA-994, SMA-1045). `agent_host` reads the routes of the external agents (SMA-1063).
 //! `agent_client` calls an external agent, and `deny_list` holds the addresses that no agent URL can
 //! use (SMA-1040).
 

@@ -1,26 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The command `paigasus-gateway model-credentials reseal` (SMA-994 § 5.5): the IAM client behind
-//! the port [`ResealStore`], and [`run`], which reads the configuration, the keys and the token.
+//! The command `paigasus-gateway model-credentials reseal` (SMA-994 § 5.5, SMA-1045 § 8.1): the clients
+//! of IAM and of the agent host behind the port [`ResealStore`], and [`run`], which reads the
+//! configuration, the keys and the tokens.
 //!
-//! This command does not reach the agent host yet (SMA-1045 § 8.1). So a run without `--no-agent-host`
-//! never exits with 0, and `--agent-host-credential-file` is an error.
+//! The operator removes the old private key when the command exits with 0. So these clients drop no
+//! row: a row that a client cannot read is a [`BadRow`]. A cursor or a key id that it cannot read is
+//! a [`Stop`].
 //!
-//! The operator removes the old private key when the command exits with 0. So this client drops no
-//! row: a row that it cannot read is a [`BadRow`]. A cursor or a key id that it cannot read is a
-//! [`Stop`].
-//!
-//! The command sends the token of the operator, never `iam.service_credential_file`. It opens no
-//! port and starts no logger, because the logger writes to stdout. The generated types
-//! `ResealModelCredentialRequest`, `ListResealCandidatesResponse` and `SealedSource` show the blob
-//! in their `Debug`, so no code here formats them.
+//! The command sends the tokens of the operators, each one only to its own service. It never sends
+//! `iam.service_credential_file` or `agents.host.service_credential_file`. It opens no port and starts
+//! no logger, because the logger writes to stdout. The generated types of the reseal calls and of the
+//! sealed credentials show the blob in their `Debug`, so no code here formats them.
 
 use std::io::Write;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use aws_lc_rs::constant_time::verify_slices_are_equal;
 use paigasus_kernel::Prn;
 use paigasus_model_seal::{KeyId, KeyRing, ScopeRef};
+use paigasus_proto::error::{AGENTS_DOMAIN, IAM_DOMAIN};
+use paigasus_proto::paigasus::agents::v1 as agents_pb;
+use paigasus_proto::paigasus::agents::v1::external_agent_service_client::ExternalAgentServiceClient;
 use paigasus_proto::paigasus::common::v1::ErrorReason;
 use paigasus_proto::paigasus::iam::v1 as pb;
 use paigasus_proto::paigasus::iam::v1::model_service_client::ModelServiceClient;
@@ -30,34 +32,48 @@ use tonic::transport::Channel;
 use tonic::{Code, Request, Response, Status};
 use uuid::Uuid;
 
-use crate::adapters::http::auth::iam_reason_quiet;
-use crate::adapters::iam::client::build_channel;
+use crate::adapters::http::auth::reason_quiet;
+use crate::adapters::iam::client::{build_channel, build_link_channel};
 use crate::adapters::model_source::iam::provider_of;
-use crate::adapters::policy_source::iam::{bearer_from, read_service_bearer};
+use crate::adapters::policy_source::iam::{MAX_CREDENTIAL_BYTES, bearer_from, bearer_of, read_secret, read_service_bearer};
 use crate::application::model_reseal::{
-    AgentArgs, AgentPart, BadRow, Candidate, Exit, MODEL_STORE, Page, ResealArgs, ResealStore, Stop, StoreText, TokenSource, USAGE, Written, combined, model_row_name, parse_args, reseal,
+    AGENT_STORE, AgentArgs, AgentCandidate, AgentPart, BadRow, Candidate, Exit, MODEL_STORE, Page, ResealArgs, ResealStore, Stop, StoreText, TokenSource, USAGE, Written, agent_row_name, combined,
+    model_row_name, parse_args, reseal, split_stdin_tokens,
 };
 use crate::config::GatewayConfig;
 
-/// How often one call is sent when IAM does not answer.
+/// How often one call is sent when the service does not answer.
 const TRIES: u32 = 3;
 /// The wait between two tries.
 const RETRY_WAIT: Duration = Duration::from_millis(500);
 
-/// The name of the call that writes.
+/// The names of the two calls that write.
 const RESEAL: &str = "ResealModelCredential";
+const AGENT_RESEAL: &str = "ResealExternalAgentCredential";
 
-/// The two reseal calls of IAM, with the token of the operator.
-struct IamReseal {
-    client: ModelServiceClient<Channel>,
-    bearer: MetadataValue<Ascii>,
+const IAM_TOKEN: &str = "--iam-credential-file";
+const AGENT_TOKEN: &str = "--agent-host-credential-file";
+
+/// The largest stdin with two tokens: each with its label, its space and `\r\n`.
+const MAX_STDIN_BYTES: usize = 2 * MAX_CREDENTIAL_BYTES + "iam \r\nagent-host \r\n".len();
+
+type Bearer = MetadataValue<Ascii>;
+
+/// The client of one service, with the token of the operator for this service.
+struct Link<C> {
+    client: C,
+    bearer: Bearer,
     call_timeout: Duration,
 }
 
-impl IamReseal {
-    /// Send `message` with `send`. The call is sent again when IAM does not answer. A second try of
-    /// a write is safe: when IAM did the first one, the second one gives `model-credential-changed`.
-    async fn call<M, T, F>(&self, message: M, send: impl Fn(ModelServiceClient<Channel>, Request<M>) -> F) -> Result<T, Status>
+type IamReseal = Link<ModelServiceClient<Channel>>;
+type AgentReseal = Link<ExternalAgentServiceClient<Channel>>;
+
+impl<C: Clone> Link<C> {
+    /// Send `message` with `send`. The call is sent again when the service does not answer. A second
+    /// try of a write is safe: when the service did the first one, the second one says that the
+    /// credential changed.
+    async fn call<M, T, F>(&self, message: M, send: impl Fn(C, Request<M>) -> F) -> Result<T, Status>
     where
         M: Clone,
         F: Future<Output = Result<Response<T>, Status>>,
@@ -69,7 +85,7 @@ impl IamReseal {
             let status = match tokio::time::timeout(self.call_timeout, send(self.client.clone(), request)).await {
                 Ok(Ok(response)) => return Ok(response.into_inner()),
                 Ok(Err(status)) => status,
-                Err(_) => Status::deadline_exceeded("iam.call_timeout_ms"),
+                Err(_) => Status::deadline_exceeded("call_timeout_ms"),
             };
             if tries == TRIES || !no_answer(status.code()) {
                 return Err(status);
@@ -94,7 +110,7 @@ impl ResealStore for IamReseal {
             limit: 0,
         };
         let sent = self.call(message, |mut client, request| async move { client.list_reseal_candidates(request).await }).await;
-        page_of(sent.map_err(|status| stop("ListResealCandidates", &status))?)
+        page_of(sent.map_err(|status| iam_stop("ListResealCandidates", &status))?)
     }
 
     async fn reseal(&self, c: &Candidate, expected_key: KeyId, blob: Vec<u8>) -> Result<Written, Stop> {
@@ -108,58 +124,159 @@ impl ResealStore for IamReseal {
         let sent = self.call(message, |mut client, request| async move { client.reseal_model_credential(request).await }).await;
         match sent {
             Ok(answer) if Some(answer.generation) == c.generation.checked_add(1) => Ok(Written::Resealed),
-            Ok(_) => Err(Stop("the answer of IAM to ResealModelCredential has an unexpected generation: the command stops".to_owned())),
-            Err(status) => match (status.code(), known_reason(&status)) {
+            Ok(_) => Err(bad_generation(MODEL_STORE.service, RESEAL)),
+            Err(status) => match (status.code(), known_reason(&status, &IAM_DOMAIN)) {
                 (Code::Aborted, Some(ErrorReason::ModelCredentialChanged)) => Ok(Written::Changed),
                 (Code::NotFound, Some(ErrorReason::ModelCredentialNotFound)) => Ok(Written::Gone),
-                _ => Err(stop(RESEAL, &status)),
+                _ => Err(iam_stop(RESEAL, &status)),
             },
         }
     }
 }
 
-/// IAM did not answer, so a later try can have another result.
+#[async_trait]
+impl ResealStore for AgentReseal {
+    type Row = AgentCandidate;
+
+    fn text(&self) -> StoreText {
+        AGENT_STORE
+    }
+
+    async fn list(&self, cursor: Option<Uuid>) -> Result<Page<AgentCandidate>, Stop> {
+        let message = agents_pb::ListExternalAgentCredentialsToResealRequest {
+            cursor: cursor.map(|c| c.to_string()).unwrap_or_default(),
+            limit: 0,
+        };
+        let sent = self
+            .call(message, |mut client, request| async move { client.list_external_agent_credentials_to_reseal(request).await })
+            .await;
+        agent_page_of(sent.map_err(|status| agent_stop("ListExternalAgentCredentialsToReseal", &status))?)
+    }
+
+    async fn reseal(&self, c: &AgentCandidate, expected_key: KeyId, blob: Vec<u8>) -> Result<Written, Stop> {
+        let message = agents_pb::ResealExternalAgentCredentialRequest {
+            agent_prn: c.agent_prn.clone(),
+            expected_generation: c.generation,
+            expected_key_id: expected_key.as_bytes().to_vec().into(),
+            sealed_blob: blob.into(),
+        };
+        let sent = self.call(message, |mut client, request| async move { client.reseal_external_agent_credential(request).await }).await;
+        match sent {
+            Ok(answer) if Some(answer.generation) == c.generation.checked_add(1) => Ok(Written::Resealed),
+            Ok(_) => Err(bad_generation(AGENT_STORE.service, AGENT_RESEAL)),
+            // The agent host gives this answer also for an archived agent and for a deleted credential.
+            Err(status) if status.code() == Code::Aborted && known_reason(&status, &AGENTS_DOMAIN) == Some(ErrorReason::AgentCredentialChanged) => Ok(Written::Changed),
+            Err(status) => Err(agent_stop(AGENT_RESEAL, &status)),
+        }
+    }
+}
+
+fn bad_generation(service: &str, call: &str) -> Stop {
+    Stop(format!("the answer of {service} to {call} has an unexpected generation: the command stops"))
+}
+
+/// The service did not answer, so a later try can have another result.
 fn no_answer(code: Code) -> bool {
     matches!(code, Code::Unavailable | Code::DeadlineExceeded)
 }
 
-fn known_reason(status: &Status) -> Option<ErrorReason> {
-    ErrorReason::from_wire_reason(&iam_reason_quiet(status)?)
+/// The reason of `status` in the error domain of the service that answered.
+fn known_reason(status: &Status, domain: &str) -> Option<ErrorReason> {
+    ErrorReason::from_wire_reason(&reason_quiet(status, domain)?)
 }
 
-/// The end of the run because of `status`. The text has the code and the reason. It never has the
-/// message of the status, and it has the reason only when each character is plain.
-fn stop(call: &str, status: &Status) -> Stop {
-    let code = status.code();
-    let sent = iam_reason_quiet(status);
-    let plain = |r: &&String| !r.is_empty() && r.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'));
-    let reason = sent.as_ref().filter(plain).map(|r| format!(" ({r})")).unwrap_or_default();
-    let hint = match (code, known_reason(status)) {
+/// The end of the run over IAM because of `status`.
+fn iam_stop(call: &str, status: &Status) -> Stop {
+    let hint = match (status.code(), known_reason(status, &IAM_DOMAIN)) {
         (Code::Unimplemented, Some(ErrorReason::CapabilityDisabled)) => ": the capability iam.models is off in IAM",
-        (Code::Unimplemented, _) if sent.is_none() => ": IAM is too old and does not have this call",
+        (Code::Unimplemented, _) if reason_quiet(status, &IAM_DOMAIN).is_none() => ": IAM is too old and does not have this call",
         // Only this call sends a blob, so only here can the recipient key be the cause.
         (Code::InvalidArgument, Some(ErrorReason::ModelFieldInvalid)) if call == RESEAL => ": IAM can have another recipient key",
         _ => "",
     };
+    stop("IAM", call, status, &IAM_DOMAIN, hint)
+}
+
+/// The end of the run over the agent host because of `status`.
+fn agent_stop(call: &str, status: &Status) -> Stop {
+    let hint = match (status.code(), known_reason(status, &AGENTS_DOMAIN)) {
+        // Each gRPC server answers this for a service that it does not have.
+        (Code::Unimplemented, _) => ": the agent host is too old and does not have this call: update the agent host. The address in agents.host.grpc_addr can also be wrong",
+        (Code::InvalidArgument, Some(ErrorReason::InvalidAgentField)) if call == AGENT_RESEAL => ": the agent host can have another recipient key",
+        _ => "",
+    };
+    stop("agent host", call, status, &AGENTS_DOMAIN, hint)
+}
+
+/// The end of a run because of `status`. The text has the code and the reason. It never has the
+/// message of the status, and it has the reason only when each character is plain.
+fn stop(service: &str, call: &str, status: &Status, domain: &str, hint: &str) -> Stop {
+    let code = status.code();
+    let plain = |r: &String| !r.is_empty() && r.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-'));
+    let reason = reason_quiet(status, domain).filter(plain).map(|r| format!(" ({r})")).unwrap_or_default();
     let tries = if no_answer(code) { format!(" after {TRIES} tries") } else { String::new() };
-    Stop(format!("the IAM call {call} failed{tries} with {code:?}{reason}{hint}"))
+    Stop(format!("the {service} call {call} failed{tries} with {code:?}{reason}{hint}"))
+}
+
+/// The recipient key id in the answer of `service`.
+fn recipient_of(service: &str, bytes: &[u8]) -> Result<KeyId, Stop> {
+    let id = <[u8; 8]>::try_from(bytes).map_err(|_| Stop(format!("the recipient key id of {service} is not 8 bytes: the command stops")))?;
+    Ok(KeyId::from_bytes(id))
+}
+
+/// The cursor of the next page in the answer of `service`. An empty text is the last page. A text
+/// that is no cursor is an error: `None` would hide the rows of the next pages.
+fn cursor_of(service: &str, text: &str) -> Result<Option<Uuid>, Stop> {
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let cursor = Uuid::try_parse(text).map_err(|_| Stop(format!("the page cursor of {service} is not a UUID: the command stops")))?;
+    Ok(Some(cursor))
 }
 
 fn page_of(answer: pb::ListResealCandidatesResponse) -> Result<Page<Candidate>, Stop> {
-    let recipient = <[u8; 8]>::try_from(answer.recipient_key_id.as_ref()).map_err(|_| Stop("the recipient key id of IAM is not 8 bytes: the command stops".to_owned()))?;
-    let next = match answer.next_cursor.as_str() {
-        "" => None,
-        // `None` would hide the rows of the next pages.
-        text => Some(Uuid::try_parse(text).map_err(|_| Stop("the page cursor of IAM is not a UUID: the command stops".to_owned()))?),
-    };
     Ok(Page {
-        recipient: Some(KeyId::from_bytes(recipient)),
+        recipient: Some(recipient_of(MODEL_STORE.service, &answer.recipient_key_id)?),
+        next: cursor_of(MODEL_STORE.service, &answer.next_cursor)?,
         rows: answer.candidates.into_iter().map(row_of).collect(),
-        next,
     })
 }
 
-/// The candidate of one row.
+fn agent_page_of(answer: agents_pb::ListExternalAgentCredentialsToResealResponse) -> Result<Page<AgentCandidate>, Stop> {
+    let recipient = match answer.recipient_key_id.as_ref() {
+        // The agent host has no public key setting.
+        [] => None,
+        bytes => Some(recipient_of(AGENT_STORE.service, bytes)?),
+    };
+    Ok(Page {
+        recipient,
+        next: cursor_of(AGENT_STORE.service, &answer.next_cursor)?,
+        rows: answer.credentials.into_iter().map(agent_row_of).collect(),
+    })
+}
+
+/// The candidate of one row of the agent host. The host never stores an empty URL.
+fn agent_row_of(row: agents_pb::ExternalAgentCredentialToReseal) -> Result<AgentCandidate, BadRow> {
+    match (agent_of(&row.agent_prn), row.sealed) {
+        (Some((org, agent_id)), Some(sealed)) if !row.url.is_empty() => Ok(AgentCandidate {
+            agent_prn: row.agent_prn,
+            org,
+            agent_id,
+            url: row.url,
+            generation: sealed.generation,
+            blob: sealed.blob.to_vec(),
+        }),
+        _ => Err(BadRow { name: agent_row_name(&row.agent_prn) }),
+    }
+}
+
+/// The organization and the id of an agent PRN.
+fn agent_of(text: &str) -> Option<(Uuid, Uuid)> {
+    let prn = Prn::parse(text).ok().filter(|p| p.service() == "agents" && p.resource_type() == "agent")?;
+    Some((prn.org()?, prn.resource_id()))
+}
+
+/// The candidate of one row of IAM.
 fn row_of(row: pb::ResealCandidate) -> Result<Candidate, BadRow> {
     match (Uuid::try_parse(&row.credential_id), owner_of(&row.scope_prn), provider_of(row.provider), row.sealed) {
         (Ok(credential_id), Some((org, scope)), Ok(provider), Some(sealed)) => Ok(Candidate {
@@ -191,10 +308,10 @@ fn owner_of(text: &str) -> Option<(Uuid, ScopeRef)> {
     }
 }
 
-/// Run `model-credentials reseal` with the arguments after `reseal`. The summary goes to `out`, and
-/// each problem goes to `err`.
+/// Run `model-credentials reseal` with the arguments after `reseal`. The output block of each store
+/// goes to `out`, and each problem goes to `err`. A stop in one store does not prevent the other one.
 pub async fn run(args: Vec<String>, stdin: impl AsyncRead + Unpin, out: &mut (dyn Write + Send), err: &mut (dyn Write + Send)) -> Exit {
-    // A failed write to `out` or `err` does not change the exit code: the code tells what IAM has.
+    // A failed write to `out` or `err` does not change the exit code: the code tells what the stores have.
     let args = match parse_args(args) {
         Ok(args) => args,
         Err(text) => {
@@ -202,52 +319,134 @@ pub async fn run(args: Vec<String>, stdin: impl AsyncRead + Unpin, out: &mut (dy
             return Exit::BadArgs;
         }
     };
-    let (iam, ring) = match connect(&args, stdin).await {
+    let Connected { iam, agents, ring } = match connect(&args, stdin).await {
         Ok(parts) => parts,
         Err(text) => {
             let _ = writeln!(err, "error: {text}");
             return Exit::BadArgs;
         }
     };
-    let (summary, exit) = reseal(&iam, &ring, args.to, args.dry_run, err).await;
-    let _ = write!(out, "{summary}").and_then(|()| out.flush());
-    let agents = if args.agents == AgentArgs::NoAgentHost {
-        AgentPart::NoAgentHost
-    } else {
-        let _ = writeln!(
-            err,
-            "nobody checked the credentials of the external agents: this command cannot do it yet. Give --no-agent-host only when no agent host exists"
-        );
-        AgentPart::NotChecked
+    let model = reseal_store(&iam, &ring, &args, out, err).await;
+    let part = match agents {
+        Some(agents) => AgentPart::Ran(reseal_store(&agents, &ring, &args, out, err).await),
+        None => {
+            let (part, note) = if args.agents == AgentArgs::NoAgentHost {
+                (AgentPart::NoAgentHost, " (--no-agent-host)")
+            } else {
+                let _ = writeln!(
+                    err,
+                    "nobody checked the credentials of the external agents: this gateway has no [agents.host]. Run the command in a gateway that has it, or give --no-agent-host when no agent host exists"
+                );
+                (AgentPart::NotChecked, "")
+            };
+            let _ = writeln!(out, "{}: not checked{note}", AGENT_STORE.heading).and_then(|()| out.flush());
+            part
+        }
     };
-    combined(exit, agents)
+    combined(model, part)
 }
 
-/// Read the configuration, the private keys and the token, and make the client. It sends nothing.
+/// Run over one store and print its output block. A ring without the target key makes no call.
+async fn reseal_store<S: ResealStore>(store: &S, ring: &KeyRing, args: &ResealArgs, out: &mut (dyn Write + Send), err: &mut (dyn Write + Send)) -> Exit {
+    let (summary, exit) = reseal(store, ring, args.to, args.dry_run, err).await;
+    let _ = write!(out, "{}:\n{summary}", store.text().heading).and_then(|()| out.flush());
+    exit
+}
+
+/// All that a run needs.
+struct Connected {
+    iam: IamReseal,
+    /// `None` when the gateway has no `[agents.host]`.
+    agents: Option<AgentReseal>,
+    ring: KeyRing,
+}
+
+/// Read the configuration, the private keys and the tokens, and make the clients. It sends nothing.
 /// The error text has no value of the configuration, because a value can be a credential.
-async fn connect(args: &ResealArgs, stdin: impl AsyncRead + Unpin) -> Result<(IamReseal, KeyRing), String> {
+async fn connect(args: &ResealArgs, stdin: impl AsyncRead + Unpin) -> Result<Connected, String> {
     let config = GatewayConfig::load().map_err(|_| "the gateway configuration does not load (the values are not shown)")?;
     // The gateway shows the warnings of the validation when it starts.
     config
         .validate()
         .map_err(|_| "the gateway configuration is not valid (the values are not shown; the gateway shows the reason when it starts)")?;
-    match &args.agents {
-        AgentArgs::Token(_) => return Err("--agent-host-credential-file: this command cannot reseal the credentials of the external agents yet".to_owned()),
-        AgentArgs::NoAgentHost if config.agents.host.is_some() => return Err("--no-agent-host is wrong: this gateway has [agents.host]".to_owned()),
-        AgentArgs::NoAgentHost | AgentArgs::NotGiven => {}
-    }
+    // `[agents] enabled = false` does not count: the agent host can have credentials all the same.
+    let host = config.agents.host.as_ref();
+    let agent_token = match &args.agents {
+        AgentArgs::NoAgentHost if host.is_some() => return Err("--no-agent-host is wrong: this gateway has [agents.host]".to_owned()),
+        AgentArgs::NotGiven if host.is_some() => return Err(format!("{AGENT_TOKEN} is required: this gateway has [agents.host]")),
+        AgentArgs::NoAgentHost | AgentArgs::NotGiven => None,
+        AgentArgs::Token(source) => Some(source),
+    };
     // This error names the path of a key file and never its bytes.
     let ring = KeyRing::load(&config.model_credentials.private_key_files).map_err(|e| format!("model_credentials.private_key_files: {e}"))?;
-    let bearer = match &args.token {
-        TokenSource::File(path) => read_service_bearer(path).await,
-        TokenSource::Stdin => bearer_from(stdin).await,
-    }
-    .map_err(|detail| format!("the token of --iam-credential-file: {detail}"))?;
+    let (iam_bearer, agent_bearer) = read_tokens(&args.token, agent_token, stdin).await?;
     let channel = build_channel(&config.iam).map_err(|_| "the connection settings of [iam] are not valid (the values are not shown)")?;
-    let iam = IamReseal {
+    let iam = Link {
         client: ModelServiceClient::new(channel),
-        bearer,
+        bearer: iam_bearer,
         call_timeout: Duration::from_millis(config.iam.call_timeout_ms),
     };
-    Ok((iam, ring))
+    // With an agent host, the match above makes sure that there is a token.
+    let agents = match host.zip(agent_bearer) {
+        Some((host, bearer)) => {
+            let channel =
+                build_link_channel("agents.host", &host.grpc_addr, &host.tls, host.call_timeout_ms).map_err(|_| "the connection settings of [agents.host] are not valid (the values are not shown)")?;
+            Some(Link {
+                client: ExternalAgentServiceClient::new(channel),
+                bearer,
+                call_timeout: Duration::from_millis(host.call_timeout_ms),
+            })
+        }
+        None => None,
+    };
+    Ok(Connected { iam, agents, ring })
+}
+
+/// The bearer values for IAM and for the agent host. It reads stdin one time at most. Two equal
+/// tokens are an error: the agent host would get a token that IAM accepts for the vendor keys.
+async fn read_tokens(iam: &TokenSource, agents: Option<&TokenSource>, mut stdin: impl AsyncRead + Unpin) -> Result<(Bearer, Option<Bearer>), String> {
+    if let (TokenSource::Stdin, Some(TokenSource::Stdin)) = (iam, agents) {
+        let text = read_secret(stdin, MAX_STDIN_BYTES).await.map_err(|detail| format!("the tokens on stdin: {detail}"))?;
+        // Bytes that are not UTF-8 are not two lines, so they get the text for an empty stdin.
+        let (iam, agents) = split_stdin_tokens(std::str::from_utf8(&text).unwrap_or_default())?;
+        return different(token_of(IAM_TOKEN, bearer_of(iam.as_bytes()))?, Some(token_of(AGENT_TOKEN, bearer_of(agents.as_bytes()))?));
+    }
+    let iam = read_token(IAM_TOKEN, iam, &mut stdin).await?;
+    let agents = match agents {
+        Some(source) => Some(read_token(AGENT_TOKEN, source, &mut stdin).await?),
+        None => None,
+    };
+    different(iam, agents)
+}
+
+/// The token of the argument `flag`.
+async fn read_token(flag: &str, source: &TokenSource, stdin: impl AsyncRead + Unpin) -> Result<Bearer, String> {
+    let read = match source {
+        TokenSource::File(path) => read_service_bearer(path).await,
+        TokenSource::Stdin => bearer_from(stdin).await,
+    };
+    token_of(flag, read)
+}
+
+/// Check the token of the argument `flag`. A token has no space. A line `iam <token>` has one, and a
+/// header value permits it, so the label and the token would go to the service as one text.
+fn token_of(flag: &str, read: Result<Bearer, String>) -> Result<Bearer, String> {
+    let bearer = read.map_err(|detail| format!("the token of {flag}: {detail}"))?;
+    let token = bearer.as_encoded_bytes().strip_prefix(b"Bearer ").unwrap_or_default();
+    if token.is_empty() || token.iter().any(u8::is_ascii_whitespace) {
+        return Err(format!(
+            "the token of {flag}: invalid data (it has a space). A label is necessary only when both credential files are -"
+        ));
+    }
+    Ok(bearer)
+}
+
+fn different(iam: Bearer, agents: Option<Bearer>) -> Result<(Bearer, Option<Bearer>), String> {
+    let equal = |agents: &Bearer| verify_slices_are_equal(iam.as_encoded_bytes(), agents.as_encoded_bytes()).is_ok();
+    if agents.as_ref().is_some_and(equal) {
+        return Err(format!(
+            "{IAM_TOKEN} and {AGENT_TOKEN} hold the same token: the agent host needs a token of its own (role agent_credential_resealer)"
+        ));
+    }
+    Ok((iam, agents))
 }

@@ -23,12 +23,13 @@ use tonic::metadata::MetadataValue;
 use tonic::transport::Channel;
 use tonic::{Code, Request};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::adapters::iam::client::with_correlation;
 use crate::domain::tool_policy::{McpRoute, PolicySource, PolicyText, SourceError, TenantPolicies, TenantSettings};
 
 /// The largest credential file that the source reads. A real API key is far smaller.
-const MAX_CREDENTIAL_BYTES: u64 = 4096;
+pub(crate) const MAX_CREDENTIAL_BYTES: usize = 4096;
 
 /// Fetches the tool policies from IAM.
 #[derive(Debug, Clone)]
@@ -70,20 +71,48 @@ pub(crate) async fn read_service_bearer(path: &std::path::Path) -> Result<Metada
 /// The bearer value of the credential in `reader`, with the rules of [`read_service_bearer`]. The
 /// reseal command also reads its token from stdin with it (SMA-994).
 pub(crate) async fn bearer_from(reader: impl AsyncRead + Unpin) -> Result<MetadataValue<tonic::metadata::Ascii>, String> {
-    // Read at most one byte more than the cap, so an oversized file is detected without
-    // reading it whole.
-    let mut raw = Vec::new();
-    reader.take(MAX_CREDENTIAL_BYTES + 1).read_to_end(&mut raw).await.map_err(|e| e.kind().to_string())?;
-    if raw.len() as u64 > MAX_CREDENTIAL_BYTES {
-        return Err("too large (over 4096 bytes)".to_owned());
+    bearer_of(&read_secret(reader, MAX_CREDENTIAL_BYTES).await?)
+}
+
+/// All bytes of `reader`, at most `max`. The buffer has its full size from the start: a buffer that
+/// grows leaves a copy of the secret that nothing clears.
+pub(crate) async fn read_secret(mut reader: impl AsyncRead + Unpin, max: usize) -> Result<Zeroizing<Vec<u8>>, String> {
+    // One byte more than the limit, so an oversized file is detected without reading it whole.
+    let mut raw = Zeroizing::new(vec![0; max + 1]);
+    let mut len = 0;
+    while len < raw.len() {
+        match reader.read(&mut raw[len..]).await.map_err(|e| e.kind().to_string())? {
+            0 => break,
+            n => len += n,
+        }
     }
-    let key = std::str::from_utf8(&raw).map_err(|_| "invalid data".to_owned())?.trim_matches(|c: char| c.is_ascii_whitespace());
+    if len > max {
+        return Err(too_large(max));
+    }
+    raw.truncate(len);
+    Ok(raw)
+}
+
+/// The bearer value of the credential `raw`. ASCII whitespace around it is not a part of it.
+pub(crate) fn bearer_of(raw: &[u8]) -> Result<MetadataValue<tonic::metadata::Ascii>, String> {
+    const SCHEME: &str = "Bearer ";
+    if raw.len() > MAX_CREDENTIAL_BYTES {
+        return Err(too_large(MAX_CREDENTIAL_BYTES));
+    }
+    let key = std::str::from_utf8(raw).map_err(|_| "invalid data".to_owned())?.trim_matches(|c: char| c.is_ascii_whitespace());
     if key.is_empty() {
         return Err("empty".to_owned());
     }
-    let mut value = MetadataValue::try_from(format!("Bearer {key}")).map_err(|_| "invalid data".to_owned())?;
+    let mut text = Zeroizing::new(String::with_capacity(SCHEME.len() + key.len()));
+    text.push_str(SCHEME);
+    text.push_str(key);
+    let mut value = MetadataValue::try_from(text.as_str()).map_err(|_| "invalid data".to_owned())?;
     value.set_sensitive(true);
     Ok(value)
+}
+
+fn too_large(max: usize) -> String {
+    format!("too large (over {max} bytes)")
 }
 
 fn credential_error(detail: &str) -> SourceError {
