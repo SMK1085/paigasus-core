@@ -11,7 +11,7 @@
 
 use serde_json::Value;
 
-use super::usage::{BodyUsage, FALLBACK_REQUEST_CAP, NON_TEXT_PART_TOKENS, bytes_to_tokens};
+use super::usage::{BodyRecord, BodyUsage, FALLBACK_REQUEST_CAP, NON_TEXT_PART_TOKENS, bytes_to_tokens, is_error_record};
 use crate::application::charge_guard::CacheTokens;
 use crate::domain::usage::TokenCounts;
 
@@ -832,17 +832,20 @@ pub fn non_stream_usage(body: &[u8]) -> BodyUsage {
     BodyUsage::Completion(bytes_to_tokens(bytes))
 }
 
-/// The token split of a non-stream `2xx` Responses body, or `None` when it holds no final usage
-/// (SMA-1122).
-pub fn non_stream_tokens(body: &[u8]) -> Option<TokenCounts> {
-    let value = serde_json::from_slice::<Value>(body).ok()?;
+/// The usage record of a non-stream `2xx` Responses body (SMA-1122). It has no token split when
+/// the body holds no final usage. A failure is the status `failed`, or what the stream reader takes
+/// as one: a failure type or a top-level `error`. The status `incomplete` is not one.
+pub fn non_stream_tokens(body: &[u8]) -> BodyRecord {
+    let Ok(value) = serde_json::from_slice::<Value>(body) else {
+        return BodyRecord::default();
+    };
     let number = |pointer| value.pointer(pointer).and_then(Value::as_u64);
-    number("/usage/total_tokens")?;
-    Some(TokenCounts::from_openai(
-        number("/usage/input_tokens"),
-        number("/usage/output_tokens"),
-        number("/usage/input_tokens_details/cached_tokens"),
-    ))
+    let tokens = number("/usage/total_tokens").map(|_| TokenCounts::from_openai(number("/usage/input_tokens"), number("/usage/output_tokens"), number("/usage/input_tokens_details/cached_tokens")));
+    let text = |key| value.get(key).and_then(Value::as_str);
+    BodyRecord {
+        tokens,
+        failed: text("status") == Some("failed") || text("type").is_some_and(|t| FAILURE_TYPES.contains(&t.as_bytes())) || is_error_record(&value),
+    }
 }
 
 /// What a non-stream `2xx` Responses body says about cached tokens:
@@ -1517,7 +1520,7 @@ mod tests {
         }
         assert_eq!(scanner.token_counts(), Some(expected_split()));
         let body = format!("{{{SPLIT_USAGE}}}");
-        assert_eq!(non_stream_tokens(body.as_bytes()), Some(expected_split()));
+        assert_eq!(non_stream_tokens(body.as_bytes()).tokens, Some(expected_split()));
     }
 
     #[test]

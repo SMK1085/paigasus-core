@@ -43,7 +43,7 @@ use super::error::GatewayError;
 use super::interception::{self, ToolInterception};
 use super::model_rewrite::{has_duplicate_model, rewrite_model};
 use super::relay::terminal_sse_error_stream;
-use super::usage::{BodyUsage, StreamUsage, bytes_to_tokens};
+use super::usage::{BodyRecord, BodyUsage, StreamUsage, bytes_to_tokens};
 use crate::adapters::anthropic::{AnthropicClient, AnthropicRoute, Forward};
 use crate::adapters::key_scrub::{scrub_body, scrub_stream};
 use crate::adapters::openai::{OpenAiClient, UpstreamRoute};
@@ -54,7 +54,7 @@ use crate::application::model_routes::{EndpointFamily, Selected, UpstreamKey, se
 use crate::application::request_meter::{RequestMeter, UsageDraft};
 use crate::application::tool_policy::OverheadSample;
 use crate::domain::model_routes::ScopeKey;
-use crate::domain::usage::{TokenCounts, UsageOutcome};
+use crate::domain::usage::UsageOutcome;
 use crate::domain::{CallerContext, Credential};
 
 /// What the pipeline needs from a parsed request.
@@ -93,8 +93,9 @@ pub struct Endpoint {
     pub non_stream_usage: fn(&[u8]) -> BodyUsage,
     /// The cached tokens a non-stream 2xx body reports. A second read of the body, with `[limits]`.
     pub non_stream_cache: fn(&[u8]) -> CacheTokens,
-    /// The token split of a non-stream 2xx body (SMA-1122). Read only with usage on.
-    pub non_stream_tokens: fn(&[u8]) -> Option<TokenCounts>,
+    /// The token split of a non-stream 2xx body, and whether the body reports a failure
+    /// (SMA-1122). One parse. Read only with usage on.
+    pub non_stream_tokens: fn(&[u8]) -> BodyRecord,
     /// A new usage reader for one stream.
     pub stream_usage: fn() -> StreamUsage,
     /// The terminal SSE frame for a mid-stream upstream failure.
@@ -321,13 +322,20 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
             // SMA-1122: the record takes the same answer, split into its four numbers.
             if let Some(draft) = meter.usage.as_mut() {
                 if status.is_success() {
-                    match (endpoint.non_stream_tokens)(&upstream_body) {
+                    let read = (endpoint.non_stream_tokens)(&upstream_body);
+                    match read.tokens {
                         Some(tokens) => draft.set_tokens(tokens, true),
                         None => {
                             if let BodyUsage::Completion(tokens) = body_usage.unwrap_or_else(|| (endpoint.non_stream_usage)(&upstream_body)) {
                                 draft.set_completion_estimate(tokens);
                             }
                         }
+                    }
+                    // A failure in the body has the rule of a failure in a stream: the first
+                    // outcome wins, also over a later refusal of the interception. The tokens and
+                    // the cost do not change.
+                    if read.failed {
+                        draft.finish(UsageOutcome::UpstreamError, None);
                     }
                 } else {
                     draft.mark_no_tokens();

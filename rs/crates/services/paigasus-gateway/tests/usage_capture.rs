@@ -593,6 +593,52 @@ async fn a_failure_inside_the_stream_is_an_upstream_error() {
     }
 }
 
+/// SMA-1122: a vendor that reports a failure in a `2xx` non-stream body. The record has the rules of
+/// the stream path: `upstream_error`, the numbers of the vendor when the body has them, and the
+/// estimate when it does not.
+#[tokio::test]
+async fn a_failure_inside_a_non_stream_answer_is_an_upstream_error() {
+    for ep in ENDPOINTS {
+        let mut bodies = vec![(r#"{"error":{"message":"busy"}}"#.to_owned(), UsageSource::Estimated)];
+        match ep {
+            Ep::Chat => bodies.push((r#"{"error":"busy"}"#.to_owned(), UsageSource::Estimated)),
+            Ep::Messages => bodies.push((r#"{"type":"error","error":{"type":"overloaded_error","message":"busy"}}"#.to_owned(), UsageSource::Estimated)),
+            Ep::Responses => bodies.push((ep.ok_body().replace("\"completed\"", "\"failed\""), UsageSource::Reported)),
+        }
+        for (body, source) in bodies {
+            for limits in [false, true] {
+                let mock = MockOpenAi::spawn_json(StatusCode::OK, &body).await;
+                let case = Case { ep, stream: false, limits };
+                let (world, sink) = case.world(&mock.base_url);
+                let r = case.expect(&world.app(), &sink, &ep.body(false), UsageOutcome::UpstreamError, source).await;
+                assert_eq!((r.http_status, r.error_code), (Some(200), None), "{case:?}: {body}");
+                assert!(r.tokens.input.is_some(), "{case:?}: {body}");
+            }
+            // With interception the answer can be refused. The failure of the vendor still wins, as
+            // in a stream.
+            let mock = MockOpenAi::spawn_json(StatusCode::OK, &body).await;
+            let (mut world, sink) = World::new(&mock.base_url);
+            world.tool_interception = Some(interception(Arc::new(AllowAll)));
+            let case = Case { ep, stream: false, limits: false };
+            case.expect(&world.app(), &sink, &ep.body(false), UsageOutcome::UpstreamError, source).await;
+        }
+    }
+}
+
+/// An answer that stopped at a limit is an answer, and an `error` of `null` is no error.
+#[tokio::test]
+async fn an_incomplete_responses_answer_stays_succeeded() {
+    let body = Ep::Responses.ok_body().replace("\"completed\"", "\"incomplete\",\"error\":null");
+    let mock = MockOpenAi::spawn_json(StatusCode::OK, &body).await;
+    let (world, sink) = World::new(&mock.base_url);
+    let case = Case {
+        ep: Ep::Responses,
+        stream: false,
+        limits: false,
+    };
+    case.expect(&world.app(), &sink, &case.ep.body(false), UsageOutcome::Succeeded, UsageSource::Reported).await;
+}
+
 fn interception(decider: Arc<dyn ToolCallDecider>) -> Arc<ToolInterception> {
     Arc::new(ToolInterception {
         limits: CoreLimits::defaults(),

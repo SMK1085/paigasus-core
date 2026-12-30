@@ -6,7 +6,7 @@
 
 use serde_json::Value;
 
-use super::usage::{BodyUsage, FALLBACK_REQUEST_CAP, MAX_RECORD_BYTES, NON_TEXT_PART_TOKENS, bytes_to_tokens};
+use super::usage::{BodyRecord, BodyUsage, FALLBACK_REQUEST_CAP, MAX_RECORD_BYTES, NON_TEXT_PART_TOKENS, bytes_to_tokens, is_error_record};
 use crate::application::charge_guard::CacheTokens;
 use crate::domain::usage::TokenCounts;
 
@@ -328,14 +328,22 @@ pub fn non_stream_usage(body: &[u8]) -> BodyUsage {
     BodyUsage::Completion(bytes_to_tokens(bytes))
 }
 
-/// The token split of a non-stream `2xx` body, or `None` when it has no `usage` object
-/// (SMA-1122).
-pub fn non_stream_tokens(body: &[u8]) -> Option<TokenCounts> {
-    let value = serde_json::from_slice::<Value>(body).ok()?;
-    let usage = value.get("usage").filter(|u| u.is_object())?;
-    let mut counts = Counts::default();
-    counts.replace_from(usage);
-    Some(counts.tokens())
+/// The usage record of a non-stream `2xx` body (SMA-1122). It has no token split when the body has
+/// no `usage` object. A failure is what the stream reader takes as one, the type `error`, or a
+/// top-level `error`.
+pub fn non_stream_tokens(body: &[u8]) -> BodyRecord {
+    let Ok(value) = serde_json::from_slice::<Value>(body) else {
+        return BodyRecord::default();
+    };
+    let tokens = value.get("usage").filter(|u| u.is_object()).map(|usage| {
+        let mut counts = Counts::default();
+        counts.replace_from(usage);
+        counts.tokens()
+    });
+    BodyRecord {
+        tokens,
+        failed: value.get("type").and_then(Value::as_str) == Some("error") || is_error_record(&value),
+    }
 }
 
 /// § 7.1: the cache read and write counts of a non-stream body. A field that is absent, `null` or
@@ -668,9 +676,9 @@ mod tests {
 
     #[test]
     fn a_body_without_cache_fields_has_no_cache_numbers() {
-        let t = non_stream_tokens(br#"{"usage":{"input_tokens":3,"output_tokens":4}}"#).unwrap();
+        let t = non_stream_tokens(br#"{"usage":{"input_tokens":3,"output_tokens":4}}"#).tokens.unwrap();
         assert_eq!((t.input, t.output), (Some(3), Some(4)));
         assert_eq!((t.cache_read, t.cache_write), (None, None));
-        assert_eq!(non_stream_tokens(br#"{"content":[]}"#), None);
+        assert_eq!(non_stream_tokens(br#"{"content":[]}"#).tokens, None);
     }
 }

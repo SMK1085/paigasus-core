@@ -90,9 +90,24 @@ fn chat_tokens(value: &Value) -> Option<TokenCounts> {
     Some(TokenCounts::from_openai(number("/usage/prompt_tokens"), number("/usage/completion_tokens"), chat_cache_read(value)))
 }
 
-/// The token split of a non-stream chat `2xx` body, or `None` when it holds no final usage.
-pub fn non_stream_tokens(body: &[u8]) -> Option<TokenCounts> {
-    chat_tokens(&serde_json::from_slice::<Value>(body).ok()?)
+/// What the usage record reads from a non-stream `2xx` body, with one parse (SMA-1122).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct BodyRecord {
+    /// The token split, or `None` when the body holds no final usage.
+    pub tokens: Option<TokenCounts>,
+    /// The vendor reported a failure in the body, by the rules of its stream reader.
+    pub failed: bool,
+}
+
+/// The usage record of a non-stream chat `2xx` body.
+pub fn non_stream_tokens(body: &[u8]) -> BodyRecord {
+    let Ok(value) = serde_json::from_slice::<Value>(body) else {
+        return BodyRecord::default();
+    };
+    BodyRecord {
+        tokens: chat_tokens(&value),
+        failed: is_error_record(&value),
+    }
 }
 
 /// Every `(route, kind)` of `gateway_cache_tokens_total`. The OpenAI routes report only `read`.
@@ -409,8 +424,9 @@ fn has_usage_object(data: &[u8]) -> bool {
     has_key(data, b"\"usage\"", |first| first == b'{')
 }
 
-/// A chat record that holds an error: a top-level `error` that is an object or a text.
-fn is_error_record(value: &Value) -> bool {
+/// A record or a body that holds an error: a top-level `error` that is an object or a text. The
+/// chat stream reader and the three non-stream readers share it.
+pub(super) fn is_error_record(value: &Value) -> bool {
     value.get("error").is_some_and(|e| e.is_object() || e.as_str().is_some_and(|s| !s.is_empty()))
 }
 
@@ -769,21 +785,21 @@ mod tests {
     #[test]
     fn the_chat_body_splits_into_numbers_that_do_not_overlap() {
         let body = format!("{{{CACHED_USAGE}}}");
-        let t = non_stream_tokens(body.as_bytes()).unwrap();
+        let t = non_stream_tokens(body.as_bytes()).tokens.unwrap();
         assert_eq!(t, expected_split());
         assert_eq!(BodyUsage::Reported(sum(&t)), non_stream_usage(body.as_bytes()));
     }
 
     #[test]
     fn an_absent_cache_number_is_not_zero() {
-        let t = non_stream_tokens(br#"{"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}"#).unwrap();
+        let t = non_stream_tokens(br#"{"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}"#).tokens.unwrap();
         assert_eq!((t.input, t.cache_read), (Some(3), None));
     }
 
     #[test]
     fn a_body_without_usage_has_no_split() {
-        assert_eq!(non_stream_tokens(br#"{"choices":[]}"#), None);
-        assert_eq!(non_stream_tokens(b"not json"), None);
+        assert_eq!(non_stream_tokens(br#"{"choices":[]}"#).tokens, None);
+        assert_eq!(non_stream_tokens(b"not json"), BodyRecord::default());
     }
 
     #[test]
@@ -812,8 +828,8 @@ mod tests {
                 cache_write,
             })
         };
-        assert_eq!((CHAT.non_stream_tokens)(chat), split(6, None));
-        assert_eq!((RESPONSES.non_stream_tokens)(responses), split(6, None));
-        assert_eq!((MESSAGES.non_stream_tokens)(messages), split(10, Some(1)));
+        assert_eq!((CHAT.non_stream_tokens)(chat).tokens, split(6, None));
+        assert_eq!((RESPONSES.non_stream_tokens)(responses).tokens, split(6, None));
+        assert_eq!((MESSAGES.non_stream_tokens)(messages).tokens, split(10, Some(1)));
     }
 }
