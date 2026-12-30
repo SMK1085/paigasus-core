@@ -186,6 +186,14 @@ tempfile = "3"
 # listener (SMA-558 D6).
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
 
+# SMA-1040 criterion 13: `tests/agent_ag_ui_helikon.rs` runs the AG-UI server of the Helikon example
+# `agui_server` in the test process, behind the real route. Exact pins: the test reads the event forms of
+# this release, and these releases use the same `paigasus-helikon-core` as the agent host.
+# `runtime-axum` has the `ContextProvider` and the `BearerAuth` that the example uses.
+paigasus-helikon-core = "=0.9.14"
+paigasus-helikon-runtime-agentcore = { version = "=0.7.0", default-features = false, features = ["ag-ui"] }
+paigasus-helikon-runtime-axum = "=0.5.14"
+
 # The shared log-capture helper for the auth and chat tests (SMA-689, spec D3). Listed a second
 # time, here, so that the `test-support` feature reaches test builds only, never the shipped
 # binary. `version = "0.0.0"` is REQUIRED, not redundant: `rs/deny.toml` sets
