@@ -20,7 +20,7 @@ import { BadToken } from '../../../../../_components/bad-token';
 import { EventTable } from '../../../../../_components/event-table';
 import { MemoryPanel } from '../../../../../_components/memory-panel';
 import { EventStatusFilter, InboxTabs, TimerFilterNav } from '../../../../../_components/inbox-tabs';
-import { listPager } from '../../../../../_components/list-pager';
+import { listPager, tablePager, type ListLinks } from '../../../../../_components/list-pager';
 import { PageError } from '../../../../../_components/page-error';
 import { APPROVALS_NOT_CONFIGURED, PendingApprovals } from '../../../../../_components/pending-approvals';
 import { RunTable } from '../../../../../_components/run-table';
@@ -87,15 +87,17 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
   const first = pathWith(path, keep);
   const principal = labels.get(header.principalPrn) ?? header.principalPrn;
   const problem = await sectionProblem(content.section, first);
-  // The timers tab has its pager in TimerPanel, and the memory tab has none.
-  const footer =
+  const links: ListLinks | null =
     content.tab !== 'timers' && content.tab !== 'memory' && content.section.kind === 'ok'
-      ? listPager({
+      ? {
           label: content.tab === 'events' ? 'Events pages' : content.tab === 'runs' ? 'Runs pages' : 'Approvals pages',
           firstHref: pageToken === '' ? null : first,
           nextHref: nextHref(path, content.section.nextPageToken, keep),
-        })
-      : undefined;
+        }
+      : null;
+  // The events tab and the approvals tab have their pager in the footer of the card. The runs tab has its
+  // pager below the table. The timers tab has its pager in TimerPanel, and the memory tab has none.
+  const footer = links !== null && content.tab !== 'runs' ? listPager(links) : undefined;
   const actions = content.tab === 'events' ? <EventStatusFilter path={path} filter={content.filter} /> : content.tab === 'timers' ? <TimerFilterNav path={path} filter={content.filter} /> : undefined;
   const pageHeader = (
     <div className="flex flex-col gap-4">
@@ -165,13 +167,7 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
             />
           )
         ) : null}
-        {content.tab === 'runs' && content.section.kind === 'ok' ? (
-          content.section.value.length === 0 ? (
-            <EmptyState title="This inbox has no runs." headingLevel={3} />
-          ) : (
-            <RunTable runs={content.section.value} />
-          )
-        ) : null}
+        {content.tab === 'runs' && content.section.kind === 'ok' ? <RunTable runs={content.section.value} pager={links === null ? null : tablePager(links)} /> : null}
         {content.tab === 'approvals' && content.section.kind === 'ok' ? (
           content.section.value.length === 0 ? (
             <EmptyState title="No approval waits for a decision." headingLevel={3} />

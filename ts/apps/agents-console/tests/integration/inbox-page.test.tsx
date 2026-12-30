@@ -132,6 +132,19 @@ describe('the inbox page: the events tab', () => {
     expect(html).toContain('<caption');
   });
 
+  it('has the pager of the runs below the table, and no footer of the card', async () => {
+    env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listRuns: () => ({ runs: [run()], nextPageToken: 'next-1' }) });
+    const card = divWith(await renderPage({ tab: 'runs' }), 'data-testid="inbox-tab-content"');
+    expect(card).toMatch(/<\/table><\/div><div><nav aria-label="Runs pages"/);
+    expect(card).not.toContain('data-slot="card-footer"');
+  });
+
+  it('keeps the pager of the approvals in the footer of the card', async () => {
+    env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listPendingApprovals: () => ({ approvals: [pending()], nextPageToken: 'next-1' }) });
+    const card = divWith(await renderPage({ tab: 'approvals' }), 'data-testid="inbox-tab-content"');
+    expect(divWith(card, 'data-slot="card-footer"')).toContain('aria-label="Approvals pages"');
+  });
+
   it('puts the filter into the actions of the card, and the pager into its footer', async () => {
     env.agents.setHandlers({
       getOperatedInbox: () => ({ inbox: operatedInbox() }),

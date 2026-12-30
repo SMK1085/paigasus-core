@@ -11,11 +11,12 @@ import { AgentTable } from '../../app/_components/agent-table';
 import { AttentionTable } from '../../app/_components/attention-table';
 import { ExternalAgentTable } from '../../app/_components/external-agent-table';
 import { InboxTable } from '../../app/_components/inbox-table';
+import { RunTable } from '../../app/_components/run-table';
 import type { InboxTableRow } from '../../app/_components/inbox-table-definition';
 import { agentPrn } from '../../lib/agent-prn';
 import type { ExternalAgentRow } from '../../lib/external-view';
 import { inboxPrn } from '../../lib/inbox-prn';
-import type { AttentionRow } from '../../lib/operator-view';
+import type { AttentionRow, RunView } from '../../lib/operator-view';
 import { dataTableProps } from '../support/elements';
 
 const ORG = '0190a100-0000-7000-8000-00000000000a';
@@ -208,5 +209,56 @@ describe('AttentionTable', () => {
     expect(props.mode).toStrictEqual({ kind: 'server', pager: PAGER });
     expect(props.empty).toStrictEqual({ title: 'No inbox needs attention.', headingLevel: 3 });
     expect(dataTableProps(AttentionTable({ orgId: ORG, rows: [], labels: new Map(), ...NAMES })).mode).toStrictEqual({ kind: 'server', pager: null });
+  });
+});
+
+describe('RunTable', () => {
+  const RUN: RunView = {
+    runId: 'r1',
+    status: 'failed',
+    report: 'line 1\nline 2',
+    errorClass: 'deterministic',
+    startedAt: ISO,
+    finishedAt: null,
+    inputTokens: '120',
+    outputTokens: null,
+    privateState: 'visible',
+    finalOutput: '<img src=x>',
+    error: null,
+    outputCut: true,
+    errorCut: false,
+  };
+
+  it('sends the 13 fields of the run view', () => {
+    const [row] = dataTableProps(RunTable({ runs: [RUN] })).rows;
+    expect(row).toStrictEqual(RUN);
+    expect(Object.keys(row as object)).toHaveLength(13);
+  });
+
+  it('has its name, its test id, its columns and its cells', () => {
+    const html = renderToStaticMarkup(<RunTable runs={[RUN]} />);
+    expect(html).toMatch(/<table [^>]*data-testid="run-table"[^>]*aria-label="Runs of the inbox"/);
+    expect(headers(html)).toEqual(['Started', 'Finished', 'Status', 'Error class', 'Tokens', 'Report', 'Output and error']);
+    expect(html).toMatch(/<td [^>]*id="run-started-r1"[^>]*><time /);
+    expect(html).toContain('data-testid="run-report">line 1\nline 2</td>');
+    expect(html).toMatch(/<details><summary aria-describedby="run-started-r1"/);
+    expect(html).toContain('120 in, ? out');
+    expect(html).toContain('data-testid="run-output-cut">The output is cut.<');
+    expect(html).toContain('&lt;img src=x&gt;');
+    expect(html.match(/<time /g)).toHaveLength(1);
+    expect(html).not.toContain('—');
+  });
+
+  it('keeps the time cell empty when the host gives no start time', () => {
+    const html = renderToStaticMarkup(<RunTable runs={[{ ...RUN, startedAt: null }]} />);
+    expect(html).toMatch(/<td [^>]*id="run-started-r1"[^>]*><\/td>/);
+    expect(html).not.toContain('<time ');
+    expect(html).not.toContain('—');
+  });
+
+  it('passes the pager and the empty text', () => {
+    const props = dataTableProps(RunTable({ runs: [], pager: PAGER }));
+    expect(props.mode).toStrictEqual({ kind: 'server', pager: PAGER });
+    expect(props.empty).toStrictEqual({ title: 'This inbox has no runs.', headingLevel: 3 });
   });
 });
