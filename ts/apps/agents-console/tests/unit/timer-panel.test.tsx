@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The timer panel and the cancel dialog, as static markup. This app has no jsdom, so a click, a focus
+// The timer panel and the cancel dialog, as static markup. This file uses no jsdom, so a click, a focus
 // and a timer have browser tests. Here: what each state renders.
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { ReactNode } from 'react';

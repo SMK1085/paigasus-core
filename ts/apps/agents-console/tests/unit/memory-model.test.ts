@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The model of the memory editor (SMA-799 PR 3, Task 8): the size rules, the reducer and the only source
-// of a write. This app has no jsdom, so the decisions are tested here, not in a component.
+// of a write. This file uses no jsdom, so the decisions are tested here, not in a component.
 import { describe, expect, it } from 'vitest';
 import {
   byteLength,

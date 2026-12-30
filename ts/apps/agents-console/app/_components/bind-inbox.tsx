@@ -139,7 +139,14 @@ export function BindInbox(props: BindInboxProps): ReactElement {
                   {
                     action: props.action,
                     run: startTransition,
-                    show: setOutcome,
+                    // `show` also runs after an `await`, which is not part of the transition. The second
+                    // `startTransition` makes the refusal show in the commit that ends the pending state,
+                    // so "Back" is enabled then.
+                    show: (result) => {
+                      startTransition(() => {
+                        setOutcome(result);
+                      });
+                    },
                     succeed: (id) => {
                       boundRef.current = true;
                       setInboxId(id);
