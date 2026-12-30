@@ -83,6 +83,39 @@ test('the owner creates, edits and deletes a file, each call with the bearer of 
   await expect(page.getByTestId('memory-file')).toHaveCount(2);
 });
 
+// The sort and the filter run in the browser. The list has more than 10 files, so it has the filter.
+test('the file list sorts by path and by size, and the filter reads the path only', async ({ page, harness }) => {
+  const logs = Array.from({ length: 10 }, (_, index) => `/logs/${String(index + 1).padStart(2, '0')}.md`);
+  harness.useWorld({
+    ops: {
+      memory: [['/a.md', 'x'.repeat(10)], ['/b.md', 'x'.repeat(9)], ...logs.map((path): [string, string] => [path, 'x'])],
+    },
+  });
+  await signInAt(page, harness, MEMORY_TAB_PATH);
+  const paths = page.getByTestId('memory-file').locator('td:first-child');
+  const table = page.getByRole('table', { name: 'Memory files of the inbox' });
+  await expect(paths).toHaveText(['/a.md', '/b.md', ...logs]);
+
+  // The sizes are numbers: 9 bytes is before 10 bytes.
+  await table.getByRole('button', { name: 'Size' }).click();
+  await expect(paths).toHaveText([...logs, '/b.md', '/a.md']);
+  await table.getByRole('button', { name: 'Size' }).click();
+  await expect(paths).toHaveText(['/a.md', '/b.md', ...logs]);
+
+  await table.getByRole('button', { name: 'Path' }).click();
+  await table.getByRole('button', { name: 'Path' }).click();
+  await expect(paths).toHaveText([...logs].reverse().concat('/b.md', '/a.md'));
+
+  const filter = page.getByLabel('Filter files');
+  await filter.fill('LOGS/1');
+  await expect(paths).toHaveText(['/logs/10.md']);
+  await expect(page.getByText('1 of 12 match')).toBeVisible();
+  // "bytes" is in the size column only.
+  await filter.fill('bytes');
+  await expect(page.getByText('Nothing matches this filter.')).toBeVisible();
+  await expect(page.getByTestId('memory-files')).toHaveCount(0);
+});
+
 test('an edit changes only the edited bytes, and a file with CR line ends has no text field', async ({ page, harness }) => {
   const original = '\n\nfirst\n\n  é \u{1F600}\n\n';
   const ops = harness.useWorld({
