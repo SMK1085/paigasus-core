@@ -84,7 +84,12 @@ Migration `m0017` adds to `agent_external`:
 Rules:
 
 - The generation increases with each write of a blob: set, replace and reseal. A removal keeps the
-  number. So a number is never used two times for one agent, and an old blob never opens again.
+  number. So a normal write never uses a number two times for one agent, and an old blob does not open
+  after a later write of a blob.
+- This is no protection against a person who can write in the database. That person can put back an old
+  blob with its old generation and URL, also after a removal, and the gateway opens it. The generation
+  is in the same database, so it cannot stop this. The blob still opens only for the same agent and the
+  same URL. A removal is not a revocation: to revoke a credential, revoke it at the agent.
 - An archive sets the blob to `NULL` in its transaction. A disable keeps the blob.
 - `m0017` changes the lists that name the last migration: `REQUIRED_MIGRATION` in
   `paigasus-egress-core`, the counts in the schema tests, and the rollback text in the README. A

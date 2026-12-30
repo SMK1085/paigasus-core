@@ -18,6 +18,7 @@
 - Start each shell command with `export PATH="$HOME/.proto/shims:$HOME/.proto/bin:$PATH" PROTO_REPORTER=text`.
 - Regenerate code only with `moon run contracts:generate --force`. Never run `buf generate` by hand.
 - Dependency injection through constructors and `Arc<dyn Port>`. Ports are in the core crate or in `application/`. Adapters are in `adapters/`.
+- A filtered test run sets `PAIGASUS_REQUIRE_DOCKER=1`. Without it, a test that needs Docker is skipped and counts as passed when Docker does not run.
 - Every new source file starts with `// SPDX-License-Identifier: Apache-2.0`. Rust edition 2024, rust-version 1.95.
 - All prose, comments and docs are in ASD-STE100 Simplified Technical English.
 - Commits: conventional, with the scope `rs`, `contracts`, `ts` or `repo`. Lines have at most 100 characters. No `--no-verify`. End each message with `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`.
@@ -270,7 +271,7 @@ Expected: PASS. If `buf breaking` fails with a git error in the worktree, see `c
 
 Add `a_credential_is_refused_and_not_dropped` to `external_agents_grpc.rs`. A registration with `credential` gives `InvalidArgument` and stores no agent. Tasks 7 and 8 replace this test.
 
-Run: `cd rs && cargo check --workspace --all-targets && cargo nextest run -p paigasus-proto -p paigasus-gateway -p paigasus-agent-host -E 'not binary(/_nats$/)'`
+Run: `cd rs && cargo check --workspace --all-targets && PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-proto -p paigasus-gateway -p paigasus-agent-host --features paigasus-agent-host/test-model -E 'not binary(/_nats$/)'`
 Run: `moon run paigasus-proto-ts:test paigasus-sdk-ts:test paigasus-discovery-ts:test paigasus-proto-py:test && moon run :typecheck`
 Expected: PASS. Use `moon query projects` if a project id is different.
 
@@ -298,7 +299,7 @@ Expected: PASS. Use `moon query projects` if a project id is different.
 
 Each `Migrator::down(&db, Some(n))` becomes `Some(n + 1)`, and its message also names m0017: `schema_pg.rs` lines 168, 323, 361, 443, 524, 609, 773, 791, 1286, 1343, 1381, 1401 and 1522, `outbox_schema_pg.rs:151` and `memory_pg.rs:399`. The `up` counts do not change. `m0017_unknown` (631-645) becomes `m0018_unknown`. The m0016 README test first runs the m0017 block, because the section of m0016 now says that.
 
-Run: `cd rs && cargo nextest run -p paigasus-agent-host --test schema_pg --test outbox_schema_pg --test memory_pg`
+Run: `cd rs && PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-agent-host --test schema_pg --test outbox_schema_pg --test memory_pg`
 Expected: FAIL. The two new tests fail, and the `down` tests go one migration too far.
 
 - [ ] **Step 3: Implement**
@@ -319,7 +320,7 @@ In the README and the runbook, each sentence that names m0016 as the last migrat
 
 - [ ] **Step 4: Run**
 
-Run the command of step 2, then `cd rs && cargo nextest run -p paigasus-egress-core -p paigasus-egress-proxy`.
+Run the command of step 2, then `cd rs && PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-egress-core -p paigasus-egress-proxy`.
 Expected: PASS.
 
 - [ ] **Step 5: Commit** `feat(rs): add the credential columns of external agents (SMA-1045)`
@@ -379,7 +380,7 @@ The change rows: set `set_credential` with `[]`; clear `clear_credential` with `
 
 - [ ] **Step 2: Run**
 
-Run: `cd rs && cargo nextest run -p paigasus-agent-host --test external_agents_pg`
+Run: `cd rs && PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-agent-host --test external_agents_pg`
 Expected: FAIL to compile, `SealedBlob` not found.
 
 - [ ] **Step 3: Implement**
@@ -406,7 +407,7 @@ let touched = match credential {
 
 - [ ] **Step 4: Run**
 
-Run: `cd rs && cargo nextest run -p paigasus-agent-host-core -p paigasus-agent-host -E 'binary(external_agents_pg) or binary(agent_kind_pg) or binary(external_agents_grpc) or binary(external_agents_http) or kind(lib)'`
+Run: `cd rs && PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-agent-host-core -p paigasus-agent-host -E 'binary(external_agents_pg) or binary(agent_kind_pg) or binary(external_agents_grpc) or binary(external_agents_http) or kind(lib)'`
 Expected: PASS. A new statement that reads `agent` names the kind and has a case in `agent_kind_pg.rs`.
 
 - [ ] **Step 5: Commit** `feat(rs): store the sealed credential of an external agent (SMA-1045)`
@@ -503,14 +504,14 @@ assert_eq!(skipped(), 1, "the new gateway loses no route");
 
 - [ ] **Step 2: Run**
 
-Run: `cd rs && cargo nextest run -p paigasus-agent-host --test external_agents_grpc a_route_with`
+Run: `cd rs && PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-agent-host --test external_agents_grpc a_route_with`
 Expected: FAIL, the first list holds `sealed`.
 
 - [ ] **Step 3: Implement**
 
 The service filters the records after `registry.routes`. For each agent that it leaves out, it adds 1 to `AGENT_HOST_AGENT_ROUTES_SKIPPED_TOTAL` and logs a warning with the org and the agent id. The help text and the docs of the metric name the two causes.
 
-- [ ] **Step 4: Run** `cd rs && cargo nextest run -p paigasus-agent-host --test external_agents_grpc --test external_agents_pg`. Expected: PASS.
+- [ ] **Step 4: Run** `cd rs && PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-agent-host --test external_agents_grpc --test external_agents_pg`. Expected: PASS.
 
 - [ ] **Step 5: Commit** `feat(rs): give a sealed credential only to a gateway that asks for it (SMA-1045)`
 
@@ -580,7 +581,7 @@ HTTP tests in `external_agents_http.rs`:
 
 - [ ] **Step 2: Run**
 
-Run: `cd rs && cargo nextest run -p paigasus-agent-host --lib --test external_agents_grpc --test external_agents_http`
+Run: `cd rs && PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-agent-host --lib --test external_agents_grpc --test external_agents_http`
 Expected: FAIL to compile, `ExternalAgentAdmin::new` takes 4 arguments.
 
 - [ ] **Step 3: Implement**
@@ -644,7 +645,7 @@ pub async fn update(&self, caller: &Caller, agent: ResourceKey, version: u64, pa
 - HTTP: repeat the canary bodies of Task 7 for `POST` and `PATCH`.
 - Remove `a_credential_is_refused_and_not_dropped` of Task 2.
 
-- [ ] **Step 2: Run** `cd rs && cargo nextest run -p paigasus-agent-host --test external_agents_grpc --test external_agents_http`. Expected: FAIL.
+- [ ] **Step 2: Run** `cd rs && PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-agent-host --test external_agents_grpc --test external_agents_http`. Expected: FAIL.
 
 - [ ] **Step 3: Implement**
 
@@ -715,7 +716,7 @@ assert!(asked.iter().all(|q| *q == ("ResealAgentCredentials".into(), "prn:pgs:ia
 - `a_reseal_refuses_an_old_view`: a wrong generation, a wrong key id, an archived agent, a cleared credential and an unknown agent each give `Aborted` with `agent-credential-changed`. A new blob of 57 or 4154 bytes, or with a key id that is not the current one, gives `invalid-agent-field` with the field `sealed_blob`. An `expected_key_id` that has not 8 bytes gives the field `expected_key_id`. Nothing is written.
 - `a_set_and_a_reseal_in_each_order`: set and then a reseal with the old view gives `agent-credential-changed`, and the value of the admin stays. A reseal and then a set with the version from before the reseal succeeds.
 
-- [ ] **Step 2: Run** `cd rs && cargo nextest run -p paigasus-agent-host --test external_agents_grpc --test agent_kind_pg reseal`. Expected: FAIL to compile.
+- [ ] **Step 2: Run** `cd rs && PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-agent-host --test external_agents_grpc --test agent_kind_pg reseal`. Expected: FAIL to compile.
 
 - [ ] **Step 3: Implement**
 
@@ -725,7 +726,7 @@ assert!(asked.iter().all(|q| *q == ("ResealAgentCredentials".into(), "prn:pgs:ia
 - The two RPCs use `GrpcSlot::call`, and are not in `AGENT_EGRESS_ALLOWED_METHODS`. They have no REST route. Extend `call_all`.
 - Replace the last `Status::unimplemented`.
 
-- [ ] **Step 4: Run** `cd rs && cargo nextest run -p paigasus-agent-host --lib --test external_agents_grpc --test external_agents_pg --test external_agents_http --test agent_kind_pg`. Expected: PASS.
+- [ ] **Step 4: Run** `cd rs && PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-agent-host --lib --test external_agents_grpc --test external_agents_pg --test external_agents_http --test agent_kind_pg`. Expected: PASS.
 
 - [ ] **Step 5: Commit** `feat(rs): add the reseal calls for agent credentials (SMA-1045)`
 
@@ -753,7 +754,7 @@ fn the_credential_capability_needs_the_setting_and_the_listener() {
 
 - [ ] **Step 2: Run** `cd rs && cargo nextest run -p paigasus-agent-host --lib service_info`. Expected: FAIL to compile.
 - [ ] **Step 3: Implement.** The host reports it when the setting is present, also when the file is missing. The two boot tests with no setting keep their lists. Add the row `agents.external.credential`, 22 to the table in the runbook, and the meaning of its absence.
-- [ ] **Step 4: Run** `cd rs && cargo nextest run -p paigasus-agent-host --lib --test ingress_http --test boot_pg`. Expected: PASS.
+- [ ] **Step 4: Run** `cd rs && PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-agent-host --lib --test ingress_http --test boot_pg`. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(rs): report the credential capability of external agents (SMA-1045)`
 
 ---
@@ -815,7 +816,7 @@ assert_eq!(scan(&[secret], &places), Vec::new());
 
 - [ ] **Step 3: Run**
 
-Run: `cd rs && cargo nextest run -p paigasus-agent-host --test boot_pg the_credential_canary`
+Run: `cd rs && PAIGASUS_REQUIRE_DOCKER=1 cargo nextest run -p paigasus-agent-host --test boot_pg the_credential_canary`
 Expected: PASS. Prove that it can fail: add `credential = %secret.expose()` to the log line in `set_credential`, run, see it fail on the process output, and remove the field.
 
 - [ ] **Step 4: Commit** `test(rs): prove that an agent credential does not leave the host (SMA-1045)`
@@ -861,7 +862,7 @@ Follow `iam.modelCredentials` in `backend-deployment.yaml` for the annotation, t
 
 - [ ] **Step 1: Write the docs**
 
-README: the two REST rows, the body of `PATCH`, the value rules, the table of spec 5.3, the four errors, `credential_set`, the three change actions, the reseal RPCs with the right at Root, and the flag of the routes. Say that a gateway older than PR 3 answers 404 for an agent with a credential. Runbook: how an operator finds each of the four errors, and the order IAM, agent host, gateway, public key setting, console. The rotation runbook and `RUNBOOK-external-agents.md` belong to PR 3.
+README: the two REST rows, the body of `PATCH`, the value rules, the table of spec 5.3, the four errors, `credential_set`, the three change actions, the reseal RPCs with the right at Root, and the flag of the routes. Say that a gateway older than PR 3 answers 404 for an agent with a credential. Runbook: how an operator finds each of the four errors, and the order IAM, agent host, gateway, public key setting, console. The rotation runbook and `RUNBOOK-external-agents.md` belong to PR 3. Say also that a removal is not a revocation: a person who can write in the database can put back an old blob, so an operator must revoke the credential at the agent.
 
 - [ ] **Step 2: Commit** `docs(repo): describe the credential of external agents (SMA-1045)`
 
