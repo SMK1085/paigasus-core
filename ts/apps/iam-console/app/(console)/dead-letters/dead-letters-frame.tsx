@@ -182,6 +182,8 @@ export function DeadLettersFrame({ actions, children }: { readonly actions: Dead
     form.set('id', discard.id);
     setResult(null);
     setDiscardError(null);
+    // A state update after an `await` is not part of the transition. The second `startWork` makes the
+    // refusal show in the commit that ends the pending state, so the dialog controls are enabled then.
     startWork(async () => {
       try {
         const state = await actions.discard(null, form);
@@ -189,9 +191,9 @@ export function DeadLettersFrame({ actions, children }: { readonly actions: Dead
           discardedRef.current = true;
           toast(successText('discard', discard.id));
           closeDiscard();
-        } else if (state !== null) setDiscardError(state.error);
+        } else if (state !== null) startWork(() => setDiscardError(state.error));
       } catch {
-        setDiscardError(unreachedError(UNREACHED_TEXT));
+        startWork(() => setDiscardError(unreachedError(UNREACHED_TEXT)));
       }
     });
   }
