@@ -34,7 +34,9 @@ An admin sees the row and never the prompt, and has no button. The text of a los
 known. Reload to see the state." It never says that nothing happened.
 
 A page needs the capability of its section: `agents.registry` for the agents, `agents.operations` for the inboxes,
-events and runs, `agents.approvals` for the approvals, `agents.memory` for the Memory tab, `agents.timers` for the Timers tab, and `agents.external` for the external agents. A host that does not answer is a different state from a
+events and runs, `agents.approvals` for the approvals, `agents.memory` for the Memory tab, `agents.timers` for the
+Timers tab, and `agents.external` for the external agents. A new credential of an external agent also needs
+`agents.external.credential`. A host that does not answer is a different state from a
 host that lacks a capability. A host with only `agents.registry` shows the agent pages, and no page
 calls `OperatorService` on it.
 
@@ -68,13 +70,13 @@ holds its registration (`ExternalAgentService`). The Agents page has the section
 hosted agents. A host with no `agents.external` shows no section, no link and no error, and the console makes
 no call to that service.
 
-| Page                                              | What it does                                                |
-| ------------------------------------------------- | ----------------------------------------------------------- |
-| `/agents/orgs/<org>/agents`                       | The section with the table, and **Register external agent** |
-| `/agents/orgs/<org>/agents/external/new`          | The register form                                           |
-| `/agents/orgs/<org>/agents/external/<agent>`      | One agent, with Enable or Disable, Archive and **Edit**     |
-| `/agents/orgs/<org>/agents/external/<agent>/edit` | The edit form. The label cannot change                      |
-| `/agents/orgs/<org>/agents/external/<agent>/call` | A conversation with the agent through the gateway           |
+| Page                                              | What it does                                                                       |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `/agents/orgs/<org>/agents`                       | The section with the table, and **Register external agent**                        |
+| `/agents/orgs/<org>/agents/external/new`          | The register form, with an optional credential                                     |
+| `/agents/orgs/<org>/agents/external/<agent>`      | One agent, with Enable or Disable, Archive, **Edit** and the card **Credential**   |
+| `/agents/orgs/<org>/agents/external/<agent>/edit` | The edit form. The label cannot change. A new URL asks about the stored credential |
+| `/agents/orgs/<org>/agents/external/<agent>/call` | A conversation with the agent through the gateway                                  |
 
 - The section has its own page token, `externalPageToken`. A link of one list keeps the token of the other
   list. `?archived=1` applies to both lists, and it drops both tokens.
@@ -95,7 +97,59 @@ no call to that service.
   checked" until the gateway reports a probe.
 - An active hosted agent and an active external agent cannot have the same name. The case counts between the
   two kinds. It does not count between two external agents.
-- When a change fails because the page is old, the page refreshes as soon as the user closes the dialog.
+- When a change fails because the page is old, the page refreshes as soon as the user closes the dialog. The same
+  applies when the browser loses the answer, because the change can be complete.
+- The edit form says at a new URL that the change ends the open runs of the agent and needs time.
+
+### The credential of an external agent
+
+An external agent can have one bearer credential (SMA-1045). The gateway sends it to the URL of the agent. No answer
+of the host holds the value, so the console never shows it.
+
+- The agent page shows `Set` or `Not set` to each user who can open the page. Only a user with
+  `ManageExternalAgents` gets the card **Credential**, and can change the credential.
+- The card has **Set credential** or **Replace credential**, and **Remove credential** when a credential is set. Each
+  change asks in a dialog. An archived agent has no button.
+- The register form has an optional credential field.
+- With no capability `agents.external.credential`, the console shows no credential field. The register form and the
+  card say that the operator did not set up credentials. **Remove credential** stays, because a removal does not need
+  the capability.
+- A new URL needs a decision about a stored credential. The edit form then shows **Enter a new credential** and
+  **Remove the credential**. With no capability, it shows only the removal.
+- The edit form shows no credential field when no credential is set. Use the card **Credential** after the save.
+- The console compares the typed URL text, with no spaces around it. The host compares the parsed form. So
+  `https://a.example.com` in place of `https://a.example.com/` shows the choice, although the host sees no change.
+- The dialogs and the edit form keep the URL and the version from the time when they opened. A late refresh then gives
+  a version conflict. So the console never sends a credential to a URL that the user did not see.
+
+The clear value has a short life:
+
+1. The field is uncontrolled (`app/_components/external-credential-field.tsx`). The value stays in the DOM, so no
+   React state holds it. The field has no `name`, and the server markup does not have it.
+2. A submit calls `takeCredential` (`app/_components/external-agent-submit.ts`). It reads the value and empties the
+   field.
+3. The value goes to the Server Action as an argument.
+4. The action sends it to the agent host with gRPC. No result and no log line holds it.
+
+A new field for a secret must have these properties:
+
+- It is uncontrolled.
+- It has no `name` and no value.
+- It exists only after hydration.
+- It has `autoComplete="new-password"`.
+- The submit empties it.
+
+The console also has these rules:
+
+- After a refused submit, the page says "Enter the credential again" only when the submit took a value and a second
+  try can work (`canEnterAgain`).
+- A registration can take a credential and then fail. A submit with an empty field then makes no call. Enter the
+  credential again, or select **Register with no credential**.
+- An agent host that is too old ignores the credential field, and gives no error. So the action compares
+  `credentialSet` of the answer with the request, for a registration and for a new URL. When the host did not store the
+  credential, the toast says it (`credentialMissing`).
+- `tests/e2e/token-leak.spec.ts` gives credentials to an external agent. It then searches the responses, the URLs, the
+  console, the browser storage, the page, the input fields and the server log for each value.
 
 ### Call an external agent
 
@@ -117,6 +171,10 @@ and shows the answer while it arrives. Each tool call shows with its name, its a
   console, for example the error page of a proxy. Unless its status is 4xx, the page then warns that the agent may have
   the message. The route has the same rule for the gateway: a 5xx with no code of the error registry gives `no-stream`,
   which has this warning.
+- The gateway has two answers about the credential of the agent. For `agent-credential-refused`, the agent refused the
+  authentication of the gateway: the credential is missing or wrong. The page names the delay of a change (30 s, at most
+  300 s). For `agent-credential-unavailable`, the gateway could not open the stored credential. It did not call the agent,
+  so the page does not say that the agent may have the message.
 - The stream passes unchanged. The text of the agent is thus as the agent sent it. If an agent writes its own
   address into a text, the person sees it.
 - The reader (`app/_components/agui-stream.ts`) ignores an event type that it does not know. It reads the old forms

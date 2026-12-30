@@ -6,7 +6,7 @@
 import type { Page } from '@playwright/test';
 import { signIn } from './support/login';
 import { expect, test } from './support/harness';
-import { APPROVALS_TAB_PATH, EVENT_PATH } from './support/ops-page';
+import { AGENTS_PATH, APPROVALS_TAB_PATH, EVENT_PATH } from './support/ops-page';
 
 /** Holds every script of the zone until `release()`. */
 async function holdScripts(page: Page): Promise<() => void> {
@@ -45,4 +45,17 @@ test('Approve and Deny are disabled before hydration and enabled after it', asyn
   release();
   await expect(page.getByRole('button', { name: 'Approve' })).toBeEnabled();
   await expect(page.getByRole('button', { name: 'Deny' })).toBeEnabled();
+});
+
+// The server HTML has no field for the credential, so a browser cannot put a stored value into it (SMA-1045).
+test('the credential field does not exist before hydration', async ({ page, harness }) => {
+  await signIn(page, harness, '/agents/overview');
+  const release = await holdScripts(page);
+  await page.goto(harness.url(`${AGENTS_PATH}/external/new`), { waitUntil: 'domcontentloaded' });
+
+  await expect(page.getByLabel('URL')).toBeVisible();
+  await expect(page.locator('html')).not.toHaveAttribute('data-hydrated', 'true');
+  await expect(page.locator('input[type="password"]')).toHaveCount(0);
+  release();
+  await expect(page.locator('input[type="password"]')).toHaveCount(1);
 });

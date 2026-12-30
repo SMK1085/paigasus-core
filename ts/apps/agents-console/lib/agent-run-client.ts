@@ -49,6 +49,7 @@ const REASONS: ReadonlyMap<string, CallFailureCode> = new Map<string, CallFailur
   ['agent-input-refused', 'input-refused'],
   ['request-too-large', 'too-large'],
   ['agent-credential-refused', 'credential-refused'],
+  ['agent-credential-unavailable', 'credential-unavailable'],
   ['agent-unavailable', 'agent-unavailable'],
 ]);
 
