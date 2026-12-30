@@ -11,6 +11,12 @@ import { htmlEscapeJsonString } from 'next/dist/shared/lib/htmlescape.js';
 import { scanned, type Seen } from '@paigasus/console-core/testing/playwright';
 
 const htmlEscape = (text: string): string => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#x27;');
+/**
+ * The forms of `outerHTML`, so of `page.content()`. A text node gets `& < >` only, so a quote stays. An older
+ * attribute value gets `&` and `"` only, so `<` and `>` stay.
+ */
+const domTextEscape = (text: string): string => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+const domAttributeEscape = (text: string): string => text.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
 /** The text as the inside of a JSON string. */
 const jsonInner = (text: string): string => JSON.stringify(text).slice(1, -1);
 /** JSON that writes every non-ASCII character and `<`, `>`, `&` as \uXXXX. Next's inline script does NOT do this for non-ASCII; `inlineScriptForm` is that form. */
@@ -33,6 +39,8 @@ export function variants(needle: string): string[] {
   for (const base of bases) {
     forms.add(base);
     forms.add(htmlEscape(base));
+    forms.add(domTextEscape(base));
+    forms.add(domAttributeEscape(base));
     forms.add(encodeURIComponent(base));
     forms.add(unicodeEscape(base));
     forms.add(inlineScriptForm(base));
