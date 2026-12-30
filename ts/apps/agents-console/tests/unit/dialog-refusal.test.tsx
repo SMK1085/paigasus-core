@@ -19,7 +19,17 @@ import { readAtFirstAlert } from '../support/first-show';
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }), usePathname: () => '/agents' }));
 vi.mock('next/link', () => ({ default: ({ href, children }: { href: string; children?: ReactNode }) => <a href={href}>{children}</a> }));
 
-afterEach(() => {
+/** Ends the held calls. An action that never ends keeps each later transition of the file pending. */
+let release: () => void = () => undefined;
+
+const endHeldCalls = () =>
+  act(async () => {
+    release();
+    await Promise.resolve();
+  });
+
+afterEach(async () => {
+  await endHeldCalls();
   cleanup();
 });
 
@@ -50,6 +60,39 @@ async function checkRefusal(confirm: string, back: string): Promise<void> {
 }
 
 const TIMER: TimerView = { timerId: 'timer-1', kind: 'alarm', status: 'active', scheduledAt: null, nextFireAt: null, lastFiredAt: null, backOff: false } as unknown as TimerView;
+
+/** An action that gives `answer` one time. The second call waits until `release`. */
+function answersThenWaits<T>(answer: T): () => Promise<T> {
+  let calls = 0;
+  return () => {
+    calls += 1;
+    if (calls === 1) return Promise.resolve(answer);
+    return new Promise<T>((resolve) => {
+      release = () => resolve(answer);
+    });
+  };
+}
+
+/** The text of the alerts of the open dialog. */
+const dialogAlerts = (): string => [...document.querySelectorAll('[role="alertdialog"] [role="alert"], [role="dialog"] [role="alert"]')].map((alert) => alert.textContent).join('');
+
+/**
+ * Presses `confirm` two times. The old refusal must go when the second try starts. Else the same answer
+ * changes nothing in the DOM, and a screen reader says nothing.
+ */
+async function checkSecondTry(confirm: string, role: 'dialog' | 'alertdialog'): Promise<void> {
+  const press = () => fireEvent.click(within(screen.getByRole(role)).getByRole('button', { name: confirm }));
+  press();
+  await waitFor(() => {
+    expect(dialogAlerts()).not.toBe('');
+  });
+  press();
+  expect(dialogAlerts()).toBe('');
+  await endHeldCalls();
+  await waitFor(() => {
+    expect(dialogAlerts()).not.toBe('');
+  });
+}
 
 describe.each(REFUSED)('a dialog after %s', (_label, fails) => {
   it('of a change of an external agent is enabled when the refusal shows', async () => {
@@ -139,5 +182,41 @@ describe.each(REFUSED)('a dialog after %s', (_label, fails) => {
     });
     fireEvent.click(screen.getByTestId('memory-delete'));
     await checkRefusal('Delete the file', 'Cancel');
+  });
+});
+
+describe('a second try in a dialog', () => {
+  it('of a change of an external agent clears the old refusal at once', async () => {
+    const action = answersThenWaits(FAILURE);
+    render(
+      zoned(
+        <ExternalAgentActions setEnabledAction={action} archiveAction={action} agentPrn="prn:pgs:agents::o:agent/a" label="triage" version="1" enabled archived={false} returnTo="/agents/orgs/o" />,
+      ),
+    );
+    fireEvent.click(screen.getByTestId('external-agent-disable'));
+    await checkSecondTry('Disable', 'alertdialog');
+  });
+
+  it('of "Bind inbox" clears the old refusal at once', async () => {
+    render(
+      zoned(
+        <BindInbox
+          action={answersThenWaits(FAILURE)}
+          listAction={() => Promise.resolve({ kind: 'ok', accounts: [], truncated: false })}
+          orgId="o"
+          orgHref="/agents/orgs/o"
+          agentPrn="prn:pgs:agents::o:agent/a"
+          agentName="Triage"
+          callerName="Ada"
+          returnTo="/agents/orgs/o"
+        />,
+      ),
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('bind-inbox'));
+      await Promise.resolve();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+    await checkSecondTry('Bind inbox', 'dialog');
   });
 });

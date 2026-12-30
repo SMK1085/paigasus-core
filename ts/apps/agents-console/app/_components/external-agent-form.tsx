@@ -45,11 +45,20 @@ function ExternalAgentForm({
         setOutcome((previous) => outcomeAfterChange(previous, change));
       }}
       onSubmit={() => {
+        // The old refusal goes at once. Else the same refusal changes nothing, and a screen reader says nothing.
+        if (!lockRef.current) setOutcome(null);
         submitOnce<ExternalFormResult>(lockRef, () => submit(values), {
           run: startTransition,
           settle: (result) => {
+            if (result.kind !== 'saved') {
+              // A state update after an `await` is not part of the transition. The second `startTransition`
+              // makes the refusal show in the commit that ends the pending state, so the form takes input then.
+              startTransition(() => {
+                setOutcome(result);
+              });
+              return false;
+            }
             setOutcome(result);
-            if (result.kind !== 'saved') return false;
             // Back must not open the edit form again: it holds the old values and the old version. After a
             // registration, Back opens an empty form.
             if (view.mode === 'edit') router.replace(result.path);
