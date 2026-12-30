@@ -23,9 +23,14 @@ fn code_of(reason: ErrorReason) -> Code {
     match reason {
         ErrorReason::InvalidToken => Code::Unauthenticated,
         ErrorReason::Forbidden => Code::PermissionDenied,
-        ErrorReason::IamUnavailable | ErrorReason::StoreUnavailable | ErrorReason::ModelRegistryUnavailable | ErrorReason::ServiceMigrating | ErrorReason::VaultUnavailable => Code::Unavailable,
+        ErrorReason::IamUnavailable
+        | ErrorReason::StoreUnavailable
+        | ErrorReason::ModelRegistryUnavailable
+        | ErrorReason::ServiceMigrating
+        | ErrorReason::VaultUnavailable
+        | ErrorReason::AgentCredentialSealingFailed => Code::Unavailable,
         ErrorReason::AgentNameTaken | ErrorReason::InboxExists | ErrorReason::CredentialConflict => Code::AlreadyExists,
-        ErrorReason::AgentVersionMismatch | ErrorReason::CredentialChanged | ErrorReason::MemoryConflict => Code::Aborted,
+        ErrorReason::AgentVersionMismatch | ErrorReason::CredentialChanged | ErrorReason::MemoryConflict | ErrorReason::AgentCredentialChanged => Code::Aborted,
         ErrorReason::AgentArchived
         | ErrorReason::GatewayOrgTaken
         | ErrorReason::CapabilityDisabled
@@ -36,7 +41,8 @@ fn code_of(reason: ErrorReason) -> Code {
         | ErrorReason::EventNotDead
         | ErrorReason::ReplayEndsApproval
         | ErrorReason::MemoryLimitReached
-        | ErrorReason::TimerNotActive => Code::FailedPrecondition,
+        | ErrorReason::TimerNotActive
+        | ErrorReason::AgentCredentialNotConfigured => Code::FailedPrecondition,
         ErrorReason::NotFound => Code::NotFound,
         ErrorReason::UnknownModel
         | ErrorReason::ModelProviderUnsupported
@@ -51,7 +57,8 @@ fn code_of(reason: ErrorReason) -> Code {
         | ErrorReason::InvalidRequestSchema
         | ErrorReason::InvalidQueryParameter
         | ErrorReason::InvalidUuid
-        | ErrorReason::InvalidMemoryFile => Code::InvalidArgument,
+        | ErrorReason::InvalidMemoryFile
+        | ErrorReason::AgentCredentialDecisionRequired => Code::InvalidArgument,
         _ => Code::Internal,
     }
 }
@@ -101,6 +108,21 @@ mod tests {
     use super::*;
     use crate::application::agents::MemoryLimit;
 
+    /// SMA-1045. The last arm of `code_of` is `Internal`, so the compiler does not find a reason
+    /// that is missing.
+    #[test]
+    fn the_reasons_of_the_agent_credential_have_their_codes() {
+        let cases = [
+            (ErrorReason::AgentCredentialDecisionRequired, Code::InvalidArgument),
+            (ErrorReason::AgentCredentialNotConfigured, Code::FailedPrecondition),
+            (ErrorReason::AgentCredentialSealingFailed, Code::Unavailable),
+            (ErrorReason::AgentCredentialChanged, Code::Aborted),
+        ];
+        for (reason, code) in cases {
+            assert_eq!(code_of(reason), code, "{reason:?}");
+        }
+    }
+
     fn all_errors() -> Vec<AdminError> {
         vec![
             AdminError::InvalidToken,
@@ -141,6 +163,10 @@ mod tests {
             AdminError::InvalidMemoryFile(FileRule::ContentNul),
             AdminError::MemoryLimit(MemoryLimit::StoreFiles),
             AdminError::TimerNotActive,
+            AdminError::AgentCredentialDecisionRequired,
+            AdminError::AgentCredentialNotConfigured,
+            AdminError::AgentCredentialSealingFailed,
+            AdminError::AgentCredentialChanged,
         ]
     }
 
@@ -199,6 +225,10 @@ mod tests {
             Code::InvalidArgument,
             Code::FailedPrecondition,
             Code::FailedPrecondition,
+            Code::InvalidArgument,
+            Code::FailedPrecondition,
+            Code::Unavailable,
+            Code::Aborted,
         ];
         let errors = all_errors();
         assert_eq!(errors.len(), expected.len());
