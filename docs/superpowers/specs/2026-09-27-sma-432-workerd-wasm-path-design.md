@@ -2,129 +2,105 @@
 
 - Linear: SMA-432 (project "Paigasus Polyglot", milestone "Frontend", priority Low, labels
   `area:ffi`, Feature)
-- Related: SMA-427 (the wasm binding; its spec §2 H3 and §8 name this follow-up), SMA-634 and
-  ADR-0022 (`.` is the wasm entry under every condition; the five committed wasm artifacts),
-  SMA-579 (the wasm release staging), ADR-0005 (kernel once; browser and Edge through wasm-bindgen)
-- Status: **PARKED on 2026-10-04, not approved.** No consumer needs the workerd path now. The
-  spec stopped at the spec-approval gate. The open questions in §11 have no answers. Revised after
-  the spec challenge (see §12) and re-checked against `origin/main` `4b2817a9` on 2026-10-04 (see
-  §12, "Freshness re-check").
+- Related: SMA-427 (the wasm binding), SMA-634 and ADR-0022 (`.` is the wasm entry; the five
+  committed wasm artifacts), SMA-579 (the wasm release staging), SMA-435 (`wasm-opt`), SMA-536 and
+  its A12/A13 gates, SMA-742 (seven FFI functions remain), ADR-0005 (kernel once)
+- Status: **IN REVIEW (Gate 1).** Drafted 2026-09-27, parked 2026-10-04, un-parked 2026-12-30.
+  Revised on 2026-12-30 against `main` `af3eaeb6d`. §12 holds the history. The parked version is in
+  git at `507a5b47e`.
 
-## 0. When to revisit
+## 1. Intent
 
-Revisit this issue when one of these events occurs:
-
-1. **A Cloudflare Worker needs kernel behavior**, for example an edge gateway that checks PRNs,
-   maps Cedar entities or mints UUIDv7 ids. A sign: a `wrangler.toml` or `@cloudflare/vite-plugin`
-   in the repo that imports `@paigasus/kernel`. This is the only event where this spec continues
-   with small changes.
-2. **A user of the published `@paigasus/wasm` reports a failure on workerd.** A cheaper first
-   answer is a README line: "workerd is not supported".
-3. **A console or Next middleware moves to an Edge runtime.** This needs a new spec, not this one:
-   Next bundles the kernel with its own conditions (§1, Q2).
-4. **The toolchain changes**: wasm-bindgen gets a workerd-compatible target, or workerd supports
-   the ESM integration of wasm. Then spike S1 can show that no code is necessary.
-
-Before you continue: run spike S1 first (§4.1, about one hour, outside the repo). It tells you if
-the work is necessary at all. Then check every repo fact in this spec against `main` again. In one
-week (2026-09-27 to 2026-10-04), four sections went out of date.
-
-## 1. The problem
-
-`@paigasus/kernel` has no `workerd` export condition. SMA-427 removed it on purpose. Under workerd
-(Cloudflare Workers), the kernel's `.` resolves to `src/wasm.ts`, which imports `@paigasus/wasm`.
-That package serves the `wasm-pack --target bundler` glue,
-`rs/crates/bindings/paigasus-wasm/paigasus_wasm.js` (wasm-bindgen 0.2.129 since #380):
+**The problem.** `@paigasus/wasm` ships the `wasm-pack --target bundler` glue:
 
 ```js
-/* @ts-self-types="./paigasus_wasm.d.ts" */
 import * as wasm from "./paigasus_wasm_bg.wasm";
 import { __wbg_set_wasm } from "./paigasus_wasm_bg.js";
 
 __wbg_set_wasm(wasm);
 wasm.__wbindgen_start();
-export { mintUuid7, prnBuild, /* … 13 names … */ sum } from "./paigasus_wasm_bg.js";
 ```
 
-This glue expects the ESM integration of wasm: the `.wasm` import gives the instance exports as a
-namespace. workerd (and wrangler) does not do that. In workerd, a `.wasm` import gives a
-`WebAssembly.Module` as the default export. So `wasm.__wbindgen_start` is `undefined`, and the
-first import of the kernel throws. Nobody measured this on workerd yet (SMA-427 H3). The claim
-above is from the workerd module model, and the spike in §4.1 must confirm it.
+This glue expects the ESM integration of wasm: the import gives the instance exports. In
+`workerd`, a `.wasm` import gives a `WebAssembly.Module` as the default export. So a Cloudflare
+Worker that imports the kernel does not start. This is now measured (§4, S1).
 
-**The target consumer.** The target is a plain Cloudflare Worker that wrangler or the Cloudflare
-Vite plugin (`@cloudflare/vite-plugin`) bundles. Both bundlers resolve the `workerd` condition.
-A Next.js app on Cloudflare (OpenNext) is NOT a target of this issue. `@paigasus/next-config`
-lists `@paigasus/kernel` in `SOURCE_ONLY_PACKAGES`
-(`ts/packages/paigasus-next-config/src/index.ts:21`). So `next build` bundles the kernel with
-Next's own conditions before the adapter runs, and Next's edge conditions do not include
-`workerd`. A Next-on-Cloudflare path is a separate issue if a consumer needs it (Q2).
+**The result that we want.** A Cloudflare Worker can import `@paigasus/kernel`, or the published
+`@paigasus/wasm/workerd-entry.js`, and call it synchronously. A test in CI proves this on the real
+`workerd` binary.
 
-No Edge consumer of the kernel exists today. The two consoles run on the Node runtime. This issue
-makes the path ready and proves it, before a consumer needs it.
+**The target consumer** is a plain Cloudflare Worker that wrangler or `@cloudflare/vite-plugin`
+bundles. No such consumer exists in this repository today. Sven chose on 2026-12-30 to build the
+path now, with that fact known.
 
-## 2. Intake (Stage 0)
+**Non-goals.** See §10.
 
-- **Not already done.** `git log origin/main --grep=workerd --grep=SMA-432` finds only the SMA-427
-  commit `60a6da2e`. `git grep workerd origin/main` finds only documents. The kernel manifest has
-  no `workerd` key, and no workerd, miniflare or wrangler package is in `ts/pnpm-lock.yaml`.
-- **Not blocked.** No upstream release, person or open ticket gates it. The issue has no
-  `blockedBy` relation and no comments.
-- **A fact that changed since the issue was written.** SMA-634 (ADR-0022) replaced the
-  condition-switched exports map. `.` is now `./src/wasm.ts` under every condition, and the napi
-  entry moved to `./napi`. The issue text ("it falls through to `default`") is therefore out of
-  date, but the effect is the same: workerd gets the bundler glue.
-- **Re-checked on 2026-10-04.** No commit since 2026-09-27 mentions workerd or SMA-432. Three
-  merged changes touch this design: SMA-673 (#360) added `prnParseFields`, the kernel's `prnParse`
-  and a sixth corpus, `prn_parse.json`; #380 moved the glue to wasm-bindgen 0.2.129; SMA-693 (#363)
-  added the weekly wasm-bindgen lockstep updater (§5 D9).
+## 2. Decisions that Sven made (2026-12-30)
+
+| # | Question | Answer |
+|---|---|---|
+| Q1 | Status of `@paigasus/wasm/workerd-entry.js` | A supported public entry under semver. No `exports` map on `@paigasus/wasm`. |
+| Q3 | Scope and the `miniflare` dev dependency | The full scope: glue, condition, and a CI smoke test in a private package. |
+| Q6 | The ADR text | Claude drafts it (§11). After approval at Gate 1, Claude writes it to Notion before the plan starts. |
+
+The spike (§4) closed the other questions. Q4: the surface stays synchronous. Q5: S1 failed as
+expected, so the work is necessary. Q2 (`edge-light`, OpenNext) stays out of scope.
 
 ## 3. Acceptance criteria
 
-1. A consumer that resolves `@paigasus/kernel` with the `workerd` condition gets a workerd entry.
-   A consumer that resolves it without that condition gets `src/wasm.ts`, as today. The `./napi`
-   subpath does not change.
-2. The workerd entry exposes the same names with the same types as `src/wasm.ts`: the twelve
-   re-exported FFI functions, `prnParse()`, `mint()` and the type `PrnParseResult`. Like
-   `src/wasm.ts`, it imports `prnParseFields` but does not re-export it (SMA-673 D2). It exports
-   nothing more. A compile-time guard fails `tsc` if the two surfaces drift.
-3. The workerd entry keeps a synchronous surface. A consumer does not call `await init()`.
-4. A test runs the kernel in a real workerd process (through Miniflare), not only a resolution
-   check. The test replays all six parity corpora through the workerd entry, including the error
-   paths (§6.3), and calls `mint()` once. It runs in the `test` task of a new private workspace
-   package (§6.1), so CI runs it on Linux.
-5. The test proves which entry the bundler chose, from the Vite build result. It fails when the
-   `workerd` key is removed from the kernel manifest. Section 6.5 lists this and the other
-   negative controls.
-6. The published `@paigasus/wasm` package ships the new workerd glue file and its declaration. The
-   release staging in `prebuild.yml` copies both and asserts that they are present. The tarball
-   assertion in `release.yml` asserts that `npm pack` includes both.
-7. SMA-634 check 4 (the installed copy equals the committed copy) covers the two new files.
-8. No behavior changes for the consoles. Their `test`, `build` and `test-e2e` tasks stay green.
-   The console image build does not install Miniflare or `workerd`.
-9. An ADR-0005 note in Notion records the workerd path, before the plan starts (Q6). This is a
-   Notion edit, not a repo file.
+1. A resolver that uses the `workerd` condition gets `src/workerd.ts` for `@paigasus/kernel`. Every
+   other resolver gets `src/wasm.ts`, as today. `./napi` does not change.
+2. The workerd entry has exactly the surface of `src/wasm.ts`: `sum`, `prnCanonicalize`,
+   `prnBuild`, `mintUuid7`, `prnCedarEntityType`, `prnCedarEntityId`, `prnParse()`, `mint()` and the
+   type `PrnParseResult`. A compile-time guard fails `tsc` if the two surfaces differ.
+3. The surface is synchronous. A consumer does not call `await init()`.
+4. A test runs the kernel in a real `workerd` process. It replays all six parity corpora, checks
+   the error paths, and calls `mint()`. It runs in CI on Linux.
+5. The test proves which entry the bundler selected. It fails when the `workerd` key is absent.
+6. The published `@paigasus/wasm` tarball holds `workerd-entry.js` and `workerd-entry.d.ts`. The
+   release workflow asserts this. A README in the package documents the entry.
+7. SMA-634 check 4 (installed copy equals committed copy) covers the two new files.
+8. The three consoles do not change in behavior. Their image build does not install `miniflare` or
+   `workerd`.
+9. The ADR-0005 and ADR-0022 notes (§11) are in Notion before the plan starts.
 
-## 4. Design
+## 4. Spike results (2026-12-30)
 
-### 4.1 Spike first (Phase 0, go/no-go)
+The spike ran in a scratch directory outside the repository, on macOS arm64. Versions: Node
+26.13.1, pnpm 12.23.0, vite 8.4.6, `workerd` 1.20261217.1, `miniflare` 5.20261217.1, wrangler
+4.177.0, `@cloudflare/vite-plugin` 2.2.3, the committed wasm-bindgen 0.2.130 artifacts.
 
-The plan starts with a spike in a scratch directory outside the repo. It measures five facts. The
-design below assumes the "expected" column. A different result changes the design as the last
-column says.
+| # | Question | Result |
+|---|---|---|
+| S1 | Does the current glue fail on `workerd`? | **Yes.** The Worker does not start: `TypeError: wasm.__wbindgen_start is not a function`. The flag `new_module_registry` gives the same error. |
+| S2 | Does synchronous instantiation at module scope work? | **Yes.** The glue in §5.1 returned correct values and correct errors (`wrong-field-count`, `bad-rand-hex`). |
+| S3 | Does `miniflare` install under the repository's real pnpm settings? | **Yes, with one new entry.** Without it, pnpm stops with `ERR_PNPM_IGNORED_BUILDS: workerd`. With `workerd: false`, the install passes and `workerd` runs: the binary comes from a per-platform optional package. The security overrides do not break it. `osv-scanner` found no issue in the scratch lockfile (146 packages). |
+| S4 | Does Vite 8 bundle the kernel for `workerd`? | **Yes**, with the condition list in §7.2 and a small `resolveId` plugin that makes the `.wasm` import external. |
+| S5 | Do the Cloudflare toolchains select the entry? | **Yes, both.** wrangler and `@cloudflare/vite-plugin` selected `src/workerd.ts` through the `workerd` condition, emitted the `.wasm`, and the bundles ran. |
 
-| # | Question | Expected | If not |
-|---|---|---|---|
-| S1 | Does the current bundler glue fail on workerd? | It throws at import (`__wbindgen_start` is not a function). | If it runs, stop. The spec returns for review before any code (Q5). The new glue then has no demonstrated need, and it depends on two wasm-bindgen internals. |
-| S2 | Does `new WebAssembly.Instance(module, imports)` run synchronously at module scope in workerd, with a `CompiledWasm` module? | Yes. workers-rs (`worker-build`) generates this exact shape. workerd forbids compiling from bytes, not instantiating a precompiled module. | Use top-level `await WebAssembly.instantiate(module, imports)` in the entry. The consumer surface stays synchronous. If TLA is also refused, stop and stand up `await init()` (§5 D4). |
-| S3 | Does `miniflare` install and run under pnpm 11, with the repo's real `ts/pnpm-workspace.yaml` overrides (for example `undici >=7.29.0 <8`), and without a new `allowBuilds` entry? | Its `workerd` dependency ships per-platform binaries as optional packages, like esbuild. The overrides do not break Miniflare. | Add `workerd: true` (or `false`, if the postinstall is only a link step) to `allowBuilds` with a measured comment, as for `sharp` and `esbuild`. If an override breaks Miniflare, stop and report: do not loosen a security floor. Run `repo:osv` on the result. |
-| S4 | Does Vite 8 (already in the graph) bundle the kernel for workerd with `resolve.conditions: ['workerd', 'worker', 'browser', 'module', 'import', 'default']` and `.wasm` left external as the literal specifier `./paigasus_wasm_bg.wasm`? | Yes. | Add `esbuild` as a direct dev dependency (it is already in the lockfile through tsx) and bundle with it, as wrangler does. |
-| S5 | Do the real Cloudflare toolchains choose `src/workerd.ts`? In the scratch directory only, with no repo dependency: `wrangler deploy --dry-run --outdir <dir>` on a worker that imports the kernel. | wrangler chooses `src/workerd.ts` and emits the `.wasm` as a `CompiledWasm` module. | Record the difference, and change the glue or the test so that it matches wrangler. Also record which `.wasm` import form `@cloudflare/vite-plugin` expects (plain `import m from './x.wasm'`, or a `?module` suffix). If it differs from wrangler, record it as a known limit (§9). |
+Five more results change the design:
 
-### 4.2 The workerd glue: `rs/crates/bindings/paigasus-wasm/workerd-entry.js` (new, hand-written)
+- **The negative control for `__wbindgen_start()` does not bite at runtime.** With the call
+  removed, all values and errors were still correct. Only a static test can hold that line (N2).
+- **`sideEffects` is necessary.** Without the new entry in that list, Vite removed the
+  instantiation. The Worker then answered 500: `Cannot read properties of undefined`.
+- **`miniflare` 5 has a new constructor shape.** The old flat options fail validation. The package
+  exports `convertV4MiniflareOptions`. The plan uses the native version 5 shape (`workers[].config`
+  with a `manifest`) if its types are sufficient, and the converter if they are not.
 
-The file uses the two committed files that wasm-pack already produces, the binary and
-`paigasus_wasm_bg.js`. No second wasm-pack target and no second binary are necessary.
+- **The published path works.** A Worker imported `@paigasus/wasm/workerd-entry.js` from a real
+  `npm pack` tarball. wrangler bundled it, and it ran. Its types resolve under `bundler` and
+  `nodenext` module resolution.
+- **Random values are refused at module scope** on `workerd` ("Disallowed operation called within
+  global scope"). So `mint()` fails there. **Miniflare also fetches a `cf.json` file at start** and
+  writes it to `node_modules/.mf`, unless `cf` is `false`.
+
+**Cost.** The `workerd` binary for macOS arm64 is a 42 MB download and 142 MB on disk. The first
+start took about 1.5 s. The Linux values are not measured.
+
+## 5. Design
+
+### 5.1 The glue: `rs/crates/bindings/paigasus-wasm/workerd-entry.js` (new, hand-written)
 
 ```js
 // SPDX-License-Identifier: Apache-2.0
@@ -135,458 +111,301 @@ const instance = new WebAssembly.Instance(module, { './paigasus_wasm_bg.js': bg 
 bg.__wbg_set_wasm(instance.exports);
 instance.exports.__wbindgen_start();
 
-export { mintUuid7, prnBuild, /* … the 13 generated names, prnParseFields included … */ sum } from './paigasus_wasm_bg.js';
+export {
+  mintUuid7, prnBuild, prnCanonicalize, prnCedarEntityId, prnCedarEntityType, prnParseFields, sum,
+} from './paigasus_wasm_bg.js';
 ```
 
-The export list is the full generated list (13 names), the same as `paigasus_wasm.js`. The kernel
-entry, not this file, decides which names are public (§4.3).
+It uses the committed binary and the committed `paigasus_wasm_bg.js`. There is no second binary.
+The export list equals the seven names in `paigasus_wasm.js`.
 
-The module body has side effects (the instantiation). §4.5 adds the file to the package's
-`sideEffects` list. Without that entry, a bundler that honours `sideEffects` (webpack, Vite and
-rolldown, esbuild and wrangler) can skip the body of a module that only re-exports. Then `wasm`
-is undefined in `paigasus_wasm_bg.js`, and the first call fails.
+`workerd-entry.d.ts` has the SPDX header and one line: `export * from './paigasus_wasm.js';`.
 
-Facts that the file depends on, and what holds each one:
+The glue depends on three wasm-bindgen details:
 
-- The binary imports three functions, all from the module name `./paigasus_wasm_bg.js`:
-  `__wbg_Error_<hash>`, `__wbindgen_generic_<hash>` and `__wbindgen_init_externref_table`
-  (wasm-bindgen 0.2.129; `tests/committed-wasm.test.ts:69-73`). SMA-634 check 2
-  (`EXPECTED_IMPORTS`) already pins that module name. The glue passes the whole `bg` namespace as
-  that module, so the count of imports does not matter to it. Only the module name does.
-- `paigasus_wasm_bg.js` exports `__wbg_set_wasm`. A wasm-bindgen bump can change this. The
-  workerd test (§6.2) is what catches it.
-- The export list must equal the generated export list. `tsc` does NOT catch a missing name here:
-  `workerd-entry.d.ts` re-exports the generated declarations, so its types do not follow the
-  hand-written JS list. A static test (§6.4) compares the two lists. The Vite build (a missing
-  export is a build error) and the corpus replay also catch it.
+| Detail | What detects a change |
+|---|---|
+| The binary imports only from the module name `./paigasus_wasm_bg.js` | `EXPECTED_IMPORTS` in `committed-wasm.test.ts`, and the workerd test |
+| `paigasus_wasm_bg.js` exports `__wbg_set_wasm` | the workerd test |
+| The generated export list | the static test (§7.3). `tsc` does not detect it, because the `.d.ts` re-exports the generated declarations. |
 
-A companion `workerd-entry.d.ts` has one line, `export * from './paigasus_wasm.js';`, so the types
-come from the generated declarations and cannot drift.
+The name does not start with `paigasus_wasm`, because that prefix means "generated" in
+`prebuild.yml`. No generator writes this file. ESLint and Prettier do not read `rs/`. The tests run
+the content of the file, and this spec accepts that no lint covers it.
 
-**No lint or format covers the hand-written glue.** It is under `rs/`, so ESLint and Prettier do
-not read it. This spec accepts that. The file is about ten lines, and the static test, the Vite
-build and the workerd replay run its content. The plan does not add it to a lint scope.
+### 5.2 The kernel entry
 
-**Why the name is not `paigasus_wasm_workerd.js`.** Several places treat `paigasus_wasm*` as "the
-generated family": `prebuild.yml` copies `.wasmpack-release-out/paigasus_wasm*`, and the SMA-634
-comments warn about new files beside the five. A hand-written file must not look generated.
-`generate-wasm` does not write it, and the drift gate does not compare it with a fresh build.
-
-### 4.3 The kernel entry: `ts/packages/paigasus-kernel/src/workerd.ts` (new) and the manifest
-
-```ts
-// SPDX-License-Identifier: Apache-2.0
-import { sum, …, prnParseFields, mintUuid7, … } from '@paigasus/wasm/workerd-entry.js';
-import { randHex10 } from './mint-util';
-import { toPrnParseResult, type PrnParseResult } from './prn-parse';
-// `prnParseFields` is imported, NOT re-exported, as in src/wasm.ts (SMA-673 D2).
-export { sum, …, mintUuid7, … };            // the same twelve names as src/wasm.ts
-export type { PrnParseResult };
-export function prnParse(prn: string): PrnParseResult { return toPrnParseResult(prnParseFields(prn)); }
-/** … (doc comment, see D5) */
-export function mint(): string { return mintUuid7(Date.now(), randHex10()); }
-```
-
-The file is `src/wasm.ts` with one changed import source. It exports the same fourteen values
-(twelve re-exports, `prnParse`, `mint`) and one type. It has no test marker and no other extra
-export (AC2).
-
-`package.json` `exports`:
+`ts/packages/paigasus-kernel/src/workerd.ts` is `src/wasm.ts` with one different import source:
+`@paigasus/wasm/workerd-entry.js`. `prnParse()` and `mint()` stay as short copies, as in the two
+existing entries. The shared logic is already in `prn-parse.ts` and `mint-util.ts`.
 
 ```json
 ".": { "workerd": "./src/workerd.ts", "default": "./src/wasm.ts" },
 "./napi": "./src/index.ts"
 ```
 
-`_comment_exports` gets one added sentence: `workerd` resolves to `src/workerd.ts` (SMA-432), and
-every other condition still resolves to `src/wasm.ts`.
+`_comment_exports` gets one more sentence about the `workerd` key.
 
-**`mint()` and `prnParse()` stay duplicated, as they are today.** `src/index.ts` (napi) and
-`src/wasm.ts` each have their own one-line `mint()` and `prnParse()`, and `src/workerd.ts` gets
-the same lines. The parsing logic itself is shared already: it lives in `toPrnParseResult`
-(`src/prn-parse.ts`). A factory would add a module-scope call that bundlers cannot tree-shake
-without a `/* @__PURE__ */` note. The whole-module type guard (§4.4) keeps the signatures equal.
+The doc comment of `mint()` in `workerd.ts` tells the reader about two `workerd` rules: `Date.now()`
+does not advance during a request, and `crypto.getRandomValues` is not permitted at module scope.
+The second rule is measured (§4). The comment cites the Cloudflare documentation for the first
+rule. A local `workerd` is not proof of the clock behavior of deployed Workers.
 
-### 4.4 The type guard: `src/binding-parity.types.ts`
+### 5.3 The type guard
 
-Add `type WorkerdApi = typeof import('./workerd')` and `type WasmEntry = typeof import('./wasm')`,
-and one `Exact<WasmEntry, WorkerdApi>` over the whole module type. This covers `mint` and
-`prnParse` too, which the per-function napi/wasm guard (13 checks over the raw bindings) does not.
-It also fails if either entry gets an extra export, for example a re-exported `prnParseFields`.
+`src/binding-parity.types.ts` gets one `Exact` check over the full module types
+`typeof import('./wasm')` and `typeof import('./workerd')`. It also covers `mint` and `prnParse`,
+and it fails on an extra export. `typeof import()` holds values only, so a second `Exact` check
+compares the `PrnParseResult` type of the two modules.
 
-`tsc` resolves `@paigasus/wasm/workerd-entry.js` through the pnpm-installed copy of
-`@paigasus/wasm`. See the rollout note in §9.
+### 5.4 The published package `@paigasus/wasm`
 
-### 4.5 Release and publish: `@paigasus/wasm`
+- `package.json`: add both files to `files`, and `"./workerd-entry.js"` to `sideEffects`. Do not add
+  an `exports` map.
+- `README.md` (new; the package has none). It has a bundler example, a `workerd` example that
+  imports `@paigasus/wasm/workerd-entry.js`, and the semver statement: this path is a supported
+  entry. npm always packs a README, so `files` does not name it.
+- `.github/workflows/prebuild.yml`, step "Stage the wasm distribution for upload": copy the two
+  files and `README.md` from the crate root into `wasm-dist/`, with a `test -s` for each. The step
+  copies `package.json` from the crate root in the same way.
+- `.github/workflows/release.yml`, step "Assert the wasm tarball carries its binary": the packed
+  file set must also hold the two files and `README.md`.
+- `prebuild.yml`, step "Verify the staged wasm distribution": the same `npm pack --dry-run --json`
+  assertion over `wasm-dist/`. The release step runs after the node packages are public, and never
+  on a PR. This earlier check finds a wrong `files` list before any publish.
+- `prebuild.yml`, `pull_request` paths: add the wasm `package.json`, `README.md`,
+  `workerd-entry.js` and `workerd-entry.d.ts`. Without them, a later PR that changes only these
+  files skips the staging.
 
-- `rs/crates/bindings/paigasus-wasm/package.json`:
-  - add `workerd-entry.js` and `workerd-entry.d.ts` to `files`;
-  - add `"./workerd-entry.js"` to `sideEffects` (§4.2);
-  - do NOT add an `exports` map to this package (§5 D1).
-- `.github/workflows/prebuild.yml`, "Stage the wasm distribution for upload" (lines 362-373): add
-  `cp workerd-entry.js workerd-entry.d.ts wasm-dist/` after the glob copy, and a `test -s` for
-  each, with the same `::error::` form as the existing two. This checks the staging directory
-  only, not the `files` list.
-- `.github/workflows/release.yml`, "Assert the wasm tarball carries its binary" (lines
-  1150-1163): extend the Python check so that the `npm pack --dry-run --json` file set must also
-  hold `workerd-entry.js` and `workerd-entry.d.ts`. This is the check that proves `files`. Rename
-  the step to match.
-- `repo:actionlint`, `ci/actionlint/release_guard.py` and the `.github/CLAUDE.md` rules apply to
-  both workflow edits. Read `ci/actionlint/README.md` before the edit.
+### 5.5 Gates that derive inputs from the `files` list
 
-### 4.6 SMA-634 check 4: `ts/packages/paigasus-console-core/testing/installed-wasm.ts`
+`ci/affected-graph/cargo_moon_parity.py` reads the wasm `files` list. So the two `files` entries
+make these edits necessary:
 
-Add `workerd-entry.js` and `workerd-entry.d.ts` to `FILES`. The check compares the pnpm-installed
-copy with the committed copy by hash. The consoles never load `workerd-entry.js`, so a stale copy
-of it cannot change a console result. The value of this edit is different: pnpm installs a
-`file:` dependency by its `files` list. So the check proves locally that `files` lists both new
-files. The comment "ALL FIVE committed artifacts" changes to name seven files.
+- **A13:** `workerd-entry.js` becomes a required input of each vitest task that has
+  `@paigasus/wasm` in its closure: `paigasus-kernel-ts:test`, `paigasus-console-core-ts:test`, the
+  `test` task of the three consoles, `paigasus-console-core-ts:test-e2e` (it runs vitest), and the
+  new smoke `test`.
+- **A12:** `workerd-entry.d.ts` becomes a required input of each `tsc` task with that closure: the
+  kernel's `build` and `typecheck`, console-core's `build` and `typecheck`, each console's
+  `typecheck`, and the smoke package's `tsc` tasks.
+- The console `build` tasks and the consoles' own `test-e2e` tasks also list the five artifacts, by
+  convention. Do NOT add the two files there. No gate requires it, Next cannot select the files, and
+  each edit of the glue would then run three Next builds and the browser tests.
+- Add the smoke `test` to `REQUIRED_VITEST_TASKS` and one smoke `tsc` task to `REQUIRED_TSC_TASKS`
+  in `cargo_moon_parity.py`, so that the gate reds if the package leaves the graph.
+- `ci/affected-graph/run.sh`: the cases that anchor on the wasm binary, `paigasus_wasm.d.ts`,
+  `src/wasm.ts` and the napi files compare for strict equality. Add the smoke tasks to their
+  expected sets. Add one `run_task_case_ci` case for `workerd-entry.js` and one for
+  `workerd-entry.d.ts`.
 
-### 4.7 The console image: `ts/Dockerfile`
+These predictions come from the gate source. The plan runs the gate and follows its output if it
+differs.
 
-The Dockerfile copies the five named `@paigasus/wasm` files into the builder stage, and its
-comment says that this is exactly the `files` list. Add `workerd-entry.js` and
-`workerd-entry.d.ts` to that `COPY`, so that the comment stays true. The smoke package (§6.1) is
-not a dependency of any app, so `pnpm install --filter "@paigasus/${APP}..."` does not install
-Miniflare or `workerd` in the image build (AC8).
+### 5.6 The smoke package: `ts/packages/paigasus-kernel-workerd-smoke` (new, private)
 
-The lockfile and `pnpm-workspace.yaml` change, so `images.yml` runs on the PR. That is expected.
+- `"private": true`, moon id `paigasus-kernel-workerd-smoke-ts`, layer `library`.
+- `dependencies`: `@paigasus/kernel`. `devDependencies` (all `catalog:`): `miniflare`, `vite`,
+  `vitest`, `typescript`, `@types/node`.
+- It inherits `build`, `typecheck` and `test`. Its `tsc` tasks run
+  `ts/scripts/check-installed-bindings.mjs` first (A12b), as the other packages in the closure do.
+  Its inputs follow A12 and A13. They also name the six corpora, the binary and
+  `paigasus_wasm_bg.js`.
+- **`test` is overridden** with `pnpm exec vitest run`. The inherited command has
+  `--passWithNoTests`, and a renamed test file would then give a green task with no test.
+- **`tests/**/*` and `vitest.config.ts` are inputs of both `tsc` tasks** and are in the tsconfig
+  `include`. The inherited inputs hold only `src/**/*`, and this package has no `src/`. The tsconfig
+  needs types for `Response` and `crypto`; `paigasus-discovery/tsconfig.json` is the example.
+- **No `dependsOn` and no `deps` on the kernel**, as in `paigasus-console-core/moon.yml`. An edge
+  would compile Rust for this test and change three strict affected-graph cases.
+- `.github/dependabot.yml`: `miniflare` gets its own group, as `@napi-rs/cli` has. A red `miniflare`
+  bump then does not block the other JS updates.
+- No application depends on it, so the console image build
+  (`pnpm install --filter "@paigasus/${APP}..."`) does not install `workerd`.
+- `ts/pnpm-workspace.yaml`: a catalog entry for `miniflare`, and `workerd: false` in `allowBuilds`
+  with a comment that gives the S3 measurement.
 
-### 4.8 Moon
+### 5.7 Other files that name the five artifacts
 
-- `ts/packages/paigasus-kernel/moon.yml`:
-  - `test.inputs`: add `/rs/crates/bindings/paigasus-wasm/workerd-entry.js` and
-    `/rs/crates/bindings/paigasus-wasm/workerd-entry.d.ts`, named one by one, as the five
-    artifacts are. The static export-list test (§6.4) runs in the kernel's `node` project.
-  - `build.inputs`: add `workerd-entry.d.ts`, because `tsc` reads it through the type guard.
-- The new smoke package gets its own `moon.yml` (§6.1), with a `test` task whose inputs name the
-  kernel `src/**`, the kernel `package.json`, the shared replay module, the corpora, the committed
-  binary, `paigasus_wasm_bg.js`, `workerd-entry.js` and the wasm `package.json`.
-- `ci/affected-graph/run.sh`: add `run_task_case_ci` cases anchored on
-  `rs/crates/bindings/paigasus-wasm/workerd-entry.js`. They expect `paigasus-kernel-ts:test`, the
-  smoke package's `test`, and (for `workerd-entry.d.ts`) `paigasus-kernel-ts:build`. Without
-  them, a removed input line gives a cached PASS.
+- `ts/packages/paigasus-console-core/testing/installed-wasm.ts`: `FILES` gets the two files.
+- `ts/Dockerfile`: the `COPY` gets the two files. Its comment says that the list equals `files`.
+- `.gitattributes`: `eol=lf` for the two files, so that the published bytes do not depend on the
+  host. Its header says that nobody resolves a conflict in these files by hand. That is wrong for
+  the two hand-written files, so the header must exclude them.
+- Comments that say "five": `.gitattributes`, the crate's `.gitignore`, `rs/CLAUDE.md`,
+  `ts/CLAUDE.md`, the `moon.yml` of the kernel, console-core and the three consoles, and
+  `docs/ops/RUNBOOK-containers.md`. Each must separate "five generated artifacts" from "two
+  hand-written files".
+- Comments that say "every condition" for `.`: the kernel's `vitest.config.ts`, `tsconfig.json`,
+  `package.json` and `src/binding-parity.types.ts`, and `ts/CLAUDE.md`.
+- `rs/CLAUDE.md`, wasm-bindgen runbook: "`workerd-entry.js` is hand-written. After a wasm-bindgen
+  move, run the smoke package's `test` and the kernel's `test`. The lockstep updater's PR runs both
+  in CI."
 
-Run `repo:affected-smoke` and `repo:input-liveness` locally after this edit, with the bash split
-from the root `CLAUDE.md`. The affected-graph suite asserts task input declarations (A5, A7).
+The lockstep updater (`wasm-lockstep.yml`, `lockstep_check.py`) does not change. It copies a fixed
+file list and reads modified files only.
 
-## 5. Decisions
+## 6. Approaches
 
-- **D1. The condition lives in `@paigasus/kernel`, not in `@paigasus/wasm`.** The alternative was
-  an `exports` map on `@paigasus/wasm` with a `workerd` key. That package has no `exports` map
-  today. Adding one closes every deep import that is not listed.
-  `installed-wasm.ts` does `require.resolve('@paigasus/wasm/<file>')` for all files, and
-  Turbopack bundles `@paigasus/wasm` into the consoles' server chunks. The kernel-side condition
-  touches neither. It also matches the issue text. The cost: a direct consumer of the published
-  `@paigasus/wasm` on workerd must import `@paigasus/wasm/workerd-entry.js` by path. After a
-  release, that path is a public entry under semver (Q1).
-- **D2. Reuse the bundler binary and `paigasus_wasm_bg.js`; do not add `wasm-pack --target web`.**
-  `--target web` emits a second binary with a different import module name (`wbg`). It exports an
-  async `init()` and also a sync `initSync({ module })`, so a sync surface is possible with it.
-  The reason to reject it is cost: a second committed binary, a second drift gate, a second
-  `generate-wasm` out-dir and a second release copy. The hand-written glue is about ten lines
-  over files that are already committed and already gated.
-- **D3. Test with Miniflare in vitest, not with `@cloudflare/vitest-pool-workers` or wrangler.**
-  The pool replaces vitest's runner and pins a vitest range. The catalog has vitest `^5.0.0`, and
-  pool support for it is not known. wrangler brings a large dependency tree into the lockfile.
-  Miniflare runs the real `workerd` binary, which is what AC4 needs. The spike (S5) runs wrangler
-  once outside the repo to confirm that the real toolchain agrees with the test.
-- **D4. Do not stand up `await init()`.** The issue says "this is likely where" the async surface
-  gets stood up. With a precompiled `WebAssembly.Module`, sync instantiation is allowed on workerd
-  (expected, S2). So the sync surface holds, and ADR-0022's "one surface" stays true. If S2 fails,
-  this decision reverses, and the spec returns for review before any code.
-- **D5. `Date.now()` in `mint()` is not changed.** workerd freezes `Date.now()` during a request
-  (a Spectre mitigation). Two mints in one request then get the same millisecond. The kernel's
-  UUIDv7 still differs, because 74 random bits follow the timestamp: `mint_uuid7` takes 80 random
-  bits, and `uuid7.rs` then overwrites 4 version bits and 2 variant bits. The ordering of two ids
-  from one request is then random, not time-ordered. Also, workerd does not allow
-  `crypto.getRandomValues` outside a request handler (from the workerd global-scope rules; not
-  measured here). So `mint()` at module scope fails on workerd. The `mint()` doc comment in
-  `src/workerd.ts` records both facts. Neither is a defect to fix here.
-- **D6. `edge-light` (the Vercel Edge runtime and Next.js middleware on Vercel) is out of scope.**
-  That runtime is not workerd. It wants `import m from './x.wasm?module'`, which is a third glue
-  shape. No consumer asks for it. Open question Q2.
-- **D7. Bundle with Vite, which is already in the graph.** `@paigasus/discovery` already uses Vite
-  programmatically (SMA-509), so the pattern exists. The only new npm package is `miniflare` (and
-  its tree). If S4 fails, use `esbuild` (D3 is unchanged).
-- **D8. The workerd smoke test lives in its own private workspace package.** The package is
-  `ts/packages/paigasus-kernel-workerd-smoke` (`"private": true`, moon id with the `-ts` suffix).
-  It depends on `@paigasus/kernel` and holds the `miniflare` and `vite` dev dependencies. No app
-  depends on it. If the test were in the kernel, the console image build would install Miniflare,
-  the `workerd` binary and a second `sharp` in both builder legs, because
-  `@paigasus/console-core` depends on the kernel.
+**Where the wasm for `workerd` comes from**
 
-- **D9. The SMA-693 lockstep updater needs no change.** The weekly updater
-  (`.github/workflows/wasm-lockstep.yml`) regenerates the five artifacts and refuses any other
-  file with `R-LAYOUT` or `R-STATUS` (`ci/wasm-lockstep/lockstep_check.py:54-62`). It does not
-  see `workerd-entry.js`: the stage step copies a fixed list of six files
-  (`wasm-lockstep.yml:142-163`), and the `status` check reads modified files only
-  (`lockstep_check.py:320-330`). A tracked, unchanged hand-written file is in neither set. The
-  updater also cannot tell whether a new wasm-bindgen breaks the hand-written glue. The updater's
-  PR runs the normal CI, and the smoke package's `test` inputs name `paigasus_wasm_bg.js` and the
-  binary (§4.8), so that PR runs the workerd smoke. That test is the only guard. The plan
-  confirms with `moon query tasks --affected` that a change to the five artifacts selects the
-  smoke `test`.
+- **A. Hand-written glue over the committed artifacts (selected).** Ten lines, no second binary, a
+  synchronous surface. It depends on wasm-bindgen details, and tests detect a change.
+- B. `wasm-pack --target web`. It has a public `initSync({ module })`. It adds a second committed
+  binary, a second drift gate, a second `generate-wasm` output and a second release copy.
+- C. Documentation only. No cost, but a Worker still cannot use the kernel. Sven did not select it.
 
-## 6. Tests
+**Where the condition lives**
 
-### 6.1 Placement
+- **A. `@paigasus/kernel` (selected).** It has an `exports` map already.
+- B. `@paigasus/wasm`. A new `exports` map closes every deep path that it does not list. The
+  consoles and `installed-wasm.ts` use such paths.
 
-- The workerd smoke: `ts/packages/paigasus-kernel-workerd-smoke/tests/workerd.test.ts`, run by
-  vitest (`environment: 'node'`, no wasm plugin) in that package's `test` task.
-- The static export-list test: `ts/packages/paigasus-kernel/tests/workerd-entry-exports.test.ts`,
-  in the kernel's existing `node` project.
-- The shared replay: `ts/packages/paigasus-kernel/tests/corpus-replay.mjs` (§6.3).
+**How the test runs `workerd`**
 
-### 6.2 The workerd smoke
+- **A. `miniflare` with a Vite bundle, in a private package (selected).** Vite is in the graph
+  already.
+- B. `@cloudflare/vitest-pool-workers`. It replaces the vitest runner and couples us to its vitest
+  range.
+- C. wrangler. It brings a larger dependency tree. The spike used it one time (S5).
 
-1. Bundle a small test worker, `tests/workerd/worker.ts`, with Vite `build` in library mode:
-   ESM output, `resolve.conditions` from S4, `.wasm` imports external with the literal specifier
-   `./paigasus_wasm_bg.wasm` (as wrangler emits it; rollup and rolldown otherwise rewrite a
-   relative external to a path from `outDir`, which can fall outside Miniflare's modules root).
-   Build with `write: false`, or into a temporary directory outside the repo, so that `ts:lint`
-   and `ts:fmt` never read the bundle, and the root `build/` ignore rule does not apply.
-   The worker imports `@paigasus/kernel` by its package name, so the real exports map chooses the
-   entry. `@paigasus/wasm` is aliased to the committed crate directory, not to the pnpm store copy
-   (the store copy can be stale, SMA-420). The committed files are the right target: SMA-634
-   check 1 already proves the committed glue equals a fresh build.
-2. **Entry proof, in Node.** From the Vite build result, collect the module ids of the output
-   chunk. Assert that they include `paigasus-kernel/src/workerd.ts` and
-   `paigasus-wasm/workerd-entry.js`, and that they do not include `paigasus_wasm.js` or
-   `paigasus-kernel/src/wasm.ts`. This replaces a runtime marker, which would break AC2 and the
-   type guard.
-3. Start Miniflare with two modules: the bundle (`ESModule`) and the committed
-   `paigasus_wasm_bg.wasm` (`CompiledWasm`) at `./paigasus_wasm_bg.wasm`. Set the port to 0. Set
-   a fixed `compatibilityDate` that is not later than the release date of the pinned `workerd`.
-4. The worker's `fetch` handler calls the shared replay (§6.3) over the six corpora (bundled as
-   JSON) and calls `mint()` once, inside the handler (D5). It returns
-   `{ checked, mismatches, mint }` as JSON.
-5. The test asserts: `checked` equals the per-function call counts that the test computes itself
-   in Node from the same corpora (not literals that can go stale); `mismatches` is an empty list;
-   `mint` matches the UUIDv7 regular expression.
-6. `mf.dispose()` in `afterAll`. Give the test a timeout that covers the first workerd start on a
-   cold CI runner. The plan measures that start time.
+## 7. Tests
 
-### 6.3 The shared replay, with error paths
+### 7.1 What changed from the parked design
 
-Move the replay logic out of `ts/packages/paigasus-kernel/tests/wasm-probe.mjs` into
-`tests/corpus-replay.mjs`. The probe and the test worker both import it, so the two replays cannot
-diverge.
+The parked spec moved the replay out of `wasm-probe.mjs` into a shared module. This revision does
+not. `prebuild.yml` runs `wasm-probe.mjs` on the release path, and the two surfaces differ
+(`prnParseFields` there, `prnParse` here). The smoke package has its own replay over the public
+API, and the corpora stay the one shared source. `wasm-probe.mjs` does not change.
 
-The probe and the worker see different surfaces. The probe loads the raw `@paigasus/wasm` glue,
-which has `prnParseFields`. The worker imports `@paigasus/kernel`, which has `prnParse` and not
-`prnParseFields`. So the replay takes the API object and a `parse` adapter for the `prn_parse`
-corpus. The probe passes the raw form and compares the six-element array, as today
-(`wasm-probe.mjs:88-92`). The worker passes the kernel form and compares the `PrnParseResult`
-object that the row describes (`{ ok: true, … }` when `error_kind` is empty, else
-`{ ok: false, errorKind }`). The worker's form also runs `toPrnParseResult` on workerd. The module:
+### 7.2 The workerd smoke: `tests/workerd.test.ts` and `tests/worker/worker.ts`
 
-- catches per row, and records a mismatch for a throw that the row does not expect;
-- counts calls per function, as the probe's `checked` does today, so a worker that skips a
-  function fails on the count, not only on a row total;
-- adds error-path assertions, which run the glue-sensitive code (the `__wbg_Error_*` import,
-  `takeFromExternrefTable0` and the externref table that `__wbindgen_start` sets up):
-  - for each `prn_canonical` row with a non-empty `error_kind`: `prnCanonicalize` throws an
-    `Error` whose message equals `error_kind`;
-  - `mintUuid7` with a malformed `rand_hex`: throws an `Error` with the message `bad-rand-hex`
-    (`rs/crates/bindings/paigasus-wasm/src/lib.rs:26`).
+1. **Bundle** the worker with Vite `build`: `configFile: false`, `write: false`, library mode, ESM.
+   `resolve.conditions` is `['workerd', 'worker', 'browser', 'module', 'import', 'default']`. A
+   `resolveId` plugin makes the `.wasm` import external as `./paigasus_wasm_bg.wasm`. An alias in
+   this build (not in `vitest.config.ts`, A13) points `@paigasus/wasm/` to the crate directory,
+   because the installed copy can be stale (SMA-420).
+2. **Entry proof.** The chunk's module ids include `paigasus-kernel/src/workerd.ts` and
+   `paigasus-wasm/workerd-entry.js`. They do not include `paigasus-kernel/src/wasm.ts` or
+   `paigasus_wasm.js`.
+3. **Run** the bundle and the committed binary in Miniflare, with port 0, `cf: false` (no network
+   and no `.mf` directory) and the compatibility date `2026-10-01`. The date does not move with a
+   `workerd` bump. Move it only for a reason.
+4. **Replay.** The test reads the six corpora in Node and asserts that the vectors directory holds
+   exactly those six files, so a new corpus fails the test. It posts the rows to the worker. The
+   worker catches each throw per row, and returns the number of checked rows per corpus and a list
+   of mismatches. The test asserts that each count equals the row count, that no corpus is empty,
+   and that the mismatch list is empty.
+5. **Error paths.** For each `prn_canonical` row with an `error_kind`, `prnCanonicalize` throws an
+   `Error` with that message. `mintUuid7` with a malformed `rand_hex` throws `bad-rand-hex`.
+6. **Mint.** `mint()` runs inside the request handler and matches the UUIDv7 pattern.
+7. **Permanent self-test.** A second request sends one wrong row for each comparison that the worker
+   makes, in all six corpora and in both error paths. Each comparison has a label. The test asserts
+   the exact list of labels, so a branch that compares nothing fails the test.
+8. `dispose()` runs in `afterAll`. The timeout is 60 s. The first start took 1.5 s locally.
 
-The plan confirms that the existing `wasm-probe.mjs` results do not change after the move.
+### 7.3 The static test: `paigasus-kernel/tests/workerd-entry-exports.test.ts`
 
-### 6.4 The static export-list test
+It runs in the kernel's `node` project. That project has an explicit `include` list, so add the file
+to `vitest.config.ts`. An unlisted file does not run, and nothing fails. For the same reason, pin
+the entry in console-core's `tests/unit/wasm-gate-wiring.test.ts`, beside `committed-wasm.test.ts`.
 
-`workerd-entry-exports.test.ts` reads the committed `paigasus_wasm.js` and extracts the
-`export { … } from "./paigasus_wasm_bg.js"` name list. It reads `workerd-entry.js` and extracts
-its export list. It asserts that the two lists are equal as sets. It also asserts that
-`workerd-entry.js` calls `__wbg_set_wasm` and `__wbindgen_start` once each.
+The test removes comments from the source first. It compares the export list of `workerd-entry.js` with the
+list in the committed `paigasus_wasm.js`, as sets. It asserts that `workerd-entry.js` calls
+`__wbg_set_wasm` and `__wbindgen_start` one time each, in that order. It fails if either list is empty.
 
-### 6.5 Existing tests
+### 7.4 Negative controls
 
-The kernel's `node` and `browser` projects keep their behavior; only the replay moves to the
-shared module. `committed-wasm.test.ts` does not change: the hand-written file is not wasm-pack
-output.
+Each control is a temporary edit. Remove the edit by hand, not with `git checkout --`. Run the full
+set again after any fix.
 
-### 6.6 Proof that the tests bite
-
-Each control is a temporary edit, run once, then reverted by deleting the marked edit (not by
-`git checkout --`, which also reverts the change under test). Use `--no-fail-fast`. Re-run the
-full set after any fix.
-
-| # | Mutation | Expected failure |
+| # | Edit | Expected failure |
 |---|---|---|
-| N1 | Remove the `workerd` key from the kernel `exports` | The entry proof (§6.2 step 2) fails: the module ids hold `src/wasm.ts` and `paigasus_wasm.js`. This is the "delete the feature" control. |
-| N2 | Remove `instance.exports.__wbindgen_start()` from `workerd-entry.js` | The static test fails, and an error-path assertion fails in the workerd replay (the externref table is not initialized). The plan records which assertion fires. If no replay assertion fires, the error-path design is wrong: stop and report. |
-| N3 | Remove one name from the export list in `workerd-entry.js` | The static test (§6.4) fails, and the Vite build fails with a missing-export error. `tsc` does NOT fail (§4.2). |
-| N4 | Change one expected value in a corpus row copy inside the worker | `mismatches` is not empty. This proves the replay compares values. |
-| N5 | Remove `"./workerd-entry.js"` from `sideEffects` in the wasm `package.json` | The workerd smoke fails (the instantiation body is dropped, or the plan measures that Vite keeps it). If Vite keeps the body, record that the control does not bite under Vite, and keep the entry for webpack and esbuild. |
-| N6 | Remove the `cp workerd-entry.js` line from `prebuild.yml` | The new `test -s` step fails. Verify this with a local shell run of the step body in a scratch directory, not in CI. |
-| N7 | Remove `workerd-entry.js` from `files` in the wasm `package.json` | The `release.yml` tarball assertion fails. Verify with a local run of `npm pack --dry-run --json` and the step's Python body in a scratch copy. SMA-634 check 4 also fails after a fresh install. |
-| N8 | Remove the `workerd-entry.js` input line from the smoke package's `moon.yml` | The new `run_task_case_ci` case in `ci/affected-graph/run.sh` fails. |
-
-## 7. Files
-
-| File | Change |
-|---|---|
-| `rs/crates/bindings/paigasus-wasm/workerd-entry.js` | new, hand-written glue |
-| `rs/crates/bindings/paigasus-wasm/workerd-entry.d.ts` | new, one re-export line |
-| `rs/crates/bindings/paigasus-wasm/package.json` | `files` and `sideEffects` get the new files |
-| `ts/packages/paigasus-kernel/src/workerd.ts` | new entry |
-| `ts/packages/paigasus-kernel/src/binding-parity.types.ts` | whole-module guard |
-| `ts/packages/paigasus-kernel/package.json` | `exports` `.` gets `workerd`; `_comment_exports` |
-| `ts/packages/paigasus-kernel/tests/corpus-replay.mjs` | new shared replay with error paths |
-| `ts/packages/paigasus-kernel/tests/wasm-probe.mjs` | uses the shared replay |
-| `ts/packages/paigasus-kernel/tests/workerd-entry-exports.test.ts` | new static test |
-| `ts/packages/paigasus-kernel/moon.yml` | inputs (§4.8) |
-| `ts/packages/paigasus-kernel-workerd-smoke/package.json` | new private package; devDeps `miniflare: catalog:`, `vite: catalog:`, `vitest: catalog:` |
-| `ts/packages/paigasus-kernel-workerd-smoke/moon.yml` | new `test` task and inputs |
-| `ts/packages/paigasus-kernel-workerd-smoke/tsconfig.json`, `vitest.config.ts` | new |
-| `ts/packages/paigasus-kernel-workerd-smoke/tests/workerd.test.ts` | new |
-| `ts/packages/paigasus-kernel-workerd-smoke/tests/workerd/worker.ts` | new test worker |
-| `ts/packages/paigasus-console-core/testing/installed-wasm.ts` | `FILES` and its comment |
-| `ts/Dockerfile` | `COPY` the two new files |
-| `ts/pnpm-workspace.yaml` | catalog entry `miniflare`; `allowBuilds` entry only if S3 needs it |
-| `ts/pnpm-lock.yaml` | regenerated |
-| `.github/workflows/prebuild.yml` | staging copy and `test -s` |
-| `.github/workflows/release.yml` | the tarball assertion covers the two new files |
-| `ci/affected-graph/run.sh` | `run_task_case_ci` cases (§4.8) |
-| `rs/CLAUDE.md` | a step in the wasm-bindgen runbook (see below) |
-| `ts/CLAUDE.md`, the crate `.gitignore` comment | "five artifacts" wording: add that two hand-written files sit beside the five |
-
-**The `rs/CLAUDE.md` step.** Add one step to the wasm-bindgen runbook (the section near line 181),
-in the main flow and in the dependabot flow: "The workerd glue `workerd-entry.js` is hand-written.
-After a wasm-bindgen move, run the smoke package's `test` and the kernel's `test`." The runbook
-now starts near line 181, and its normal path is the SMA-693 lockstep updater (§5 D9). The step
-therefore also says that the updater's PR runs both tests through its own CI. Do not put the rule
-in `ts/CLAUDE.md`.
-
-Every new source file opens with the SPDX header. Run `ts:fmt` (Prettier) after the TS edits.
+| N1 | Remove the `workerd` key from the kernel `exports` | The entry proof fails (measured in the spike). |
+| N2 | Remove `__wbindgen_start()` from the glue | Only the static test fails. The replay stays green (measured). |
+| N3 | Remove one name from the glue's export list | The static test and the Vite build fail. |
+| N4 | Add an extra export to `src/workerd.ts` | `tsc` fails in the type guard. |
+| N5 | Remove `./workerd-entry.js` from `sideEffects` | The smoke fails (measured). |
+| N6 | Remove the new `cp` from the prebuild step | `test -s` fails, in a local run of the step body. |
+| N7 | Remove `workerd-entry.js` from `files` | The new prebuild assertion and the release assertion fail, in a local run with `npm pack --dry-run --json`. |
+| N8 | Remove a `workerd-entry.js` input line from a `moon.yml` | `repo:affected-smoke` fails. |
+| N9 | Remove the new test from the kernel's `include` list | `wasm-gate-wiring.test.ts` fails. |
 
 ## 8. Verification
 
-- `moon run paigasus-kernel-ts:test paigasus-kernel-ts:build paigasus-kernel-ts:typecheck` and
-  the smoke package's `test`.
-- `moon run paigasus-console-core-ts:test` (check 4) and the two consoles' `test`.
-- The full graph from the root `CLAUDE.md` `ci-targets` block, with the bash split that file
-  describes for this Mac. `repo:osv` (the npm side; `repo:deny` is cargo-deny only),
-  `repo:actionlint` (the two workflow edits), `repo:affected-smoke` and `repo:input-liveness`
-  are the gates this change can red.
-- pnpm 11's `minimum-release-age`: pick a `miniflare` version older than 24 hours.
-- The console image build: `images.yml` runs on the PR. Confirm that it stays green and that its
-  install step does not fetch `workerd`.
+- The kernel's `test`, `build` and `typecheck`; the smoke package's three tasks; console-core's
+  `test` (check 4); the three consoles' `test` and `typecheck`; `ts:lint` and `ts:fmt`.
+- The full `ci-targets` graph from the root `CLAUDE.md`, with its bash split for this Mac. The gates
+  at risk are `repo:affected-smoke`, `repo:input-liveness`, `repo:osv` and `repo:actionlint`.
+- `images.yml` and `prebuild.yml` run on the PR, because the lockfile changes. The prebuild stage
+  step then runs the new copy. The `release.yml` assertion does not run on a PR, so N7 is its proof.
+- AC8: install with the Dockerfile's `--filter` for one console in a scratch copy, and show that the
+  tree has no `miniflare` and no `workerd`.
+- Before the merge, repeat the tarball test of §4 with the final files.
+- Use a `miniflare` version that is older than 24 hours.
 
 ## 9. Known limits and rollout
 
-- The test proves the kernel on workerd through Miniflare, with a Vite bundle. The spike (S5)
-  checks wrangler once, outside the repo. Nothing in CI proves a wrangler deploy, the Cloudflare
-  Vite plugin, or a Next.js-on-Cloudflare adapter (OpenNext; see §1).
-- The workerd glue depends on two wasm-bindgen internals (`__wbg_set_wasm` and the import module
-  name). The tests detect a break; nothing prevents one.
-- Miniflare adds a `workerd` binary to a full `pnpm install` of `ts/`, locally and in CI. It does
-  not enter the console image build (D8). The plan records the size and the added install time.
-- **Rollout note (one time, per machine).** `tsc` resolves `@paigasus/wasm/workerd-entry.js`
-  through the installed copy. On a machine that installed before this change, the kernel `tsc`
-  and the console check 4 fail until the next install. Run
-  `rm -rf ts/node_modules && pnpm -C ts install`. The PR description states this step.
+- CI proves the kernel on `workerd` through Miniflare and Vite. wrangler and the Cloudflare Vite
+  plugin were measured one time by hand (S5). CI does not cover them.
+- `miniflare` pins its own `sharp`, `undici` and `workerd`. Advisories in these packages can red
+  `repo:osv` for a test-only dependency. Dependabot gets frequent `miniflare` releases to propose.
+- Each full install of `ts/` gets the `workerd` binary (§4, Cost). This includes the wasm-lockstep
+  container. The plan measures the Linux size.
+- `publish-npm` runs a full `pnpm install` in a job that holds `id-token: write`. The `miniflare`
+  tree joins that install. The `workerd` install script is blocked. The `sharp` copy that
+  `miniflare` pins can run its script, because `sharp: true` exists already. This is accepted.
+- **The merge does not cause a release.** release-plz moves the kernel family only for a change in
+  the `paigasus-kernel` crate. So the new entry reaches npm with the next kernel release, and that
+  changelog does not name it. The README is the documentation. This wait is accepted, because no
+  consumer exists.
+- **One time per machine:** `tsc` and check 4 use the installed copy of `@paigasus/wasm`. After the
+  merge, run `rm -rf ts/node_modules && pnpm -C ts install`. The PR text says this.
+- After the next release, `@paigasus/wasm/workerd-entry.js` is a public path. A rename or a removal
+  is a breaking change.
 
 ## 10. Out of scope
 
-- The `edge-light` condition and the Vercel Edge runtime (D6).
-- A Next.js-on-Cloudflare (OpenNext) path (§1, Q2).
-- An async `init()` surface (D4), unless S2 fails.
-- Publishing `@paigasus/kernel` (still double-blocked, see its `_comment_publish`).
-- wasm-opt and a pinned binaryen (SMA-427 L3).
-- A lint or format scope for files under `rs/crates/bindings/paigasus-wasm/` (§4.2).
+- `edge-light`, the Vercel Edge runtime, and Next.js on Cloudflare (OpenNext). Next bundles the
+  kernel with its own conditions, so that path needs its own spec.
+- An async `init()`. S2 shows that it is not necessary.
+- Publishing `@paigasus/kernel`. It stays blocked (`_comment_publish`).
+- A lint scope for the files in `rs/crates/bindings/paigasus-wasm/`.
 
-## 11. Open questions
+## 11. ADR text for Notion
 
-- **Q1.** D1 puts the `workerd` condition on `@paigasus/kernel` only. Do you also want a `workerd`
-  condition on the published `@paigasus/wasm` package? That needs an `exports` map there, which
-  must also list every deep path that `installed-wasm.ts` and the consoles use. Related: after a
-  release, `@paigasus/wasm/workerd-entry.js` is a public deep path. Do you accept it as a
-  supported entry under semver? A later rename or a move to `--target web` then needs a major
-  version (or a pre-1.0 minor) and a changelog note.
-- **Q2.** Is a Vercel Edge (`edge-light`) path wanted, or a Next.js-on-Cloudflare (OpenNext)
-  path? This spec targets plain Cloudflare Workers bundled by wrangler or the Cloudflare Vite
-  plugin only.
-- **Q3.** Is a new dev dependency on `miniflare` (it brings the `workerd` binary, `sharp`,
-  `undici` and more into `ts/pnpm-lock.yaml`) acceptable for a Low-priority issue with no live
-  consumer? If yes, is the separate private smoke package (D8) the right way to keep it out of
-  the app install closure? The alternative is to keep the issue in Backlog until the first Edge
-  consumer exists.
-- **Q4.** The issue expected `await init()` here. If S2 confirms sync instantiation on workerd,
-  do you agree to keep the sync surface (D4)?
-- **Q5.** If S1 shows that the current bundler glue already runs on workerd, this spec stops and
-  returns for review (§4.1). Do you agree, or do you want the new glue anyway?
-- **Q6.** The repo rule is "ADR before code". Will you write the ADR-0005 note (AC9) before the
-  plan starts, or do you want the plan's first step to draft it for you? `.` becomes
-  condition-switched again. Does ADR-0022's wording ("`.` is the wasm entry under every
-  condition") also need an amendment?
+**ADR-0005, section "Implementation status", one new bullet at the end:**
 
-## 12. Challenge changelog
+> - **2026-12-30 (SMA-432):** Decision: the deferred `workerd` path gets its own entry. Measured: the
+>   `--target bundler` glue does not start on `workerd`, because a `.wasm` import gives a
+>   `WebAssembly.Module` there and not the instance exports. `@paigasus/wasm` will ship a second,
+>   hand-written entry, `workerd-entry.js`, over the same binary. It instantiates the module
+>   synchronously, so the `await init()` fallback is not necessary. The entry is a supported public
+>   path under semver. `@paigasus/kernel` will select it with the `workerd` export condition. A smoke
+>   test will replay the parity corpora on the real `workerd` binary. Vercel Edge (`edge-light`) and
+>   Next.js on Cloudflare are not covered.
 
-Verdict from the spec-challenger: **APPROVE WITH CHANGES.** Each finding was checked against the
-repo before it was folded.
+After the merge, the ADR-0005 bullet gets the PR number and the present tense.
 
-Folded:
+**ADR-0022, a new section before "Alternatives considered". The accepted text does not change:**
 
-- BLOCKER `sideEffects`: confirmed (`"sideEffects": ["./paigasus_wasm.js", "./snippets/*"]`).
-  §4.2 and §4.5 add `./workerd-entry.js`. N5 is the new control.
-- BLOCKER `entry` marker: confirmed (`tsconfig.json` includes `tests/**/*` and sets no custom
-  condition; the whole-module `Exact` forbids an extra export). The marker is removed. §6.2
-  step 2 proves the entry from the Vite build module ids. AC2 and AC5 are reworded. N1 asserts on
-  the module ids.
-- MAJOR `tsc` does not catch a missing JS export: confirmed (the `.d.ts` re-exports the generated
-  declarations). §4.2 is corrected. The static test §6.4 is new. N3 is corrected.
-- MAJOR the replay has no error path: confirmed (`wasm-probe.mjs:68` calls `prnCanonicalize` only
-  when `error_kind === ''`; `bad-rand-hex` is at `lib.rs:25`). §6.3 adds a shared replay module,
-  error-path assertions and per-function counts. N2 is reworded.
-- MAJOR Miniflare in the console image: confirmed (`ts/Dockerfile` installs with
-  `--filter "@paigasus/${APP}..."`, and console-core depends on the kernel). D8 moves the test to
-  a private package. §4.7 copies the two new files in the Dockerfile and notes `images.yml`.
-- MAJOR the named consumer: confirmed (`SOURCE_ONLY_PACKAGES` lists the kernel). §1 names plain
-  Workers as the target. S5 adds a wrangler dry-run in the scratch directory. OpenNext is out of
-  scope.
-- MAJOR the tarball: confirmed (`release.yml` asserts only `paigasus_wasm_bg.wasm`). §4.5 extends
-  it. N7 is new.
-- MINOR `makeMint`: confirmed (`src/index.ts` keeps its own `mint()`). The refactor is dropped.
-- MINOR D5 facts: confirmed (`uuid7.rs` overwrites 6 bits, so 74 random bits remain). D5 is
-  corrected and records the `getRandomValues` rule as believed, not measured.
-- MINOR D2 reason: the text now says that `--target web` has `initSync`, and that the decision
-  rests on cost.
-- MINOR check 4 rationale: §4.6 is corrected. N5 (the non-control) is removed. §9 adds the
-  one-time reinstall step.
-- MINOR affected-graph control: §4.8 adds `run_task_case_ci` cases. N8 is new.
-- MINOR test mechanics: `write: false`, the literal `.wasm` specifier, port 0 and the
-  `compatibilityDate` rule are in §6.2.
-- MINOR S3 overrides: S3 now runs under the real overrides and runs `repo:osv`.
-- MINOR lint scope: accepted explicitly in §4.2 and §10.
-- MINOR CLAUDE.md placement: the rule is a step in the `rs/CLAUDE.md` wasm-bindgen runbook. The
-  "five artifacts" wording is listed in §7.
-- MINOR `repo:deny`: §8 is corrected.
-- QUESTIONS: the semver question joins Q1. The ADR timing is Q6. The S1 question is Q5, and S1
-  now stops the work. The smoke-package question joins Q3.
+> ## Amendment (2026-12-30, SMA-432)
+>
+> The first decision bullet says that `.` is the wasm entry "under every export condition". With
+> SMA-432, `.` gets two keys: `workerd` selects `src/workerd.ts`, and `default` selects `src/wasm.ts`. Both are
+> the wasm binding, over the same committed binary, with the same surface. A type check and a test
+> on `workerd` hold this. The purpose of the bullet does not change: no condition selects the napi
+> entry, and no application in the monorepo uses the `workerd` condition today.
 
-Rejected: none. Two points are narrowed, not rejected:
+## 12. History
 
-- N5 (`sideEffects`) may not bite under Vite if Vite keeps the body. The control records that
-  result instead of asserting a failure that nobody measured.
-- The `getRandomValues` rule on workerd is recorded as believed, as the critique marked it.
-
-### Freshness re-check (2026-10-04)
-
-The spec file was lost with the old session's scratchpad. It was rebuilt byte for byte from that
-session's transcript, then checked against `origin/main` `4b2817a9` by a fact-check subagent, and
-the main findings were verified by hand.
-
-- Changed: SMA-673 (#360) added `prnParseFields`, `prnParse` and `prn_parse.json`. AC2, AC4,
-  §4.2, §4.3, §4.4 and §6.3 now name thirteen FFI functions, the `prnParse` surface and six
-  corpora. §6.3 adds the `parse` adapter.
-- Changed: wasm-bindgen 0.2.129 (#380). §1 shows the current glue. §4.2 names three imports, not
-  two. The design does not depend on the count.
-- New: the SMA-693 lockstep updater. D9 records why it needs no change. A subagent claim that the
-  hand-written file trips `R-LAYOUT` was checked and rejected: the stage step and the status
-  check see only the five artifacts and `rs/Cargo.lock`.
-- Line numbers: `prebuild.yml` 362-373, `release.yml` 1150-1163, `rs/CLAUDE.md` runbook near 181.
-- Still true: the exports map, `sideEffects`, `files`, `SOURCE_ONLY_PACKAGES`, `installed-wasm.ts`
-  `FILES`, the Dockerfile `COPY` and `--filter` install, the vite and vitest catalog versions, no
-  miniflare in the lockfile, `run_task_case_ci`, `bad-rand-hex` (now `lib.rs:26`).
+- **2026-09-27.** First draft. The spec-challenger verdict was APPROVE WITH CHANGES. All justified
+  findings were folded.
+- **2026-10-04.** Re-checked and parked, because no consumer existed.
+- **2026-12-30.** Un-parked by Sven. The spike ran (§4), and a subagent checked every repository
+  fact. Main changes: seven FFI functions, not thirteen (SMA-742); three consoles, not two; the
+  A12/A13 inputs (§5.5) are new; the shared replay module is dropped (§7.1); N2 is a static control
+  only; the README, the `.gitattributes` lines and the ADR text are new.
+- **2026-12-30, second challenge.** Verdict: APPROVE WITH CHANGES. No blocker, six MAJOR, fourteen
+  MINOR, three questions. All are folded. Two need a note: the release wait (M5) is recorded in §9
+  and not changed, and the clock rule (m11) is cited and not measured.
