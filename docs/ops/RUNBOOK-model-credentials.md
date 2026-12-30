@@ -1339,11 +1339,9 @@ If one of them is not true, or if you are not sure, **stop** and keep the old ke
 with the two keys. Then do this:
 
 - **Only condition 6 is not true:** wait until the 300 s are over.
-- **Condition 1 is not true:** give the new private key to this gateway. Do items 4 to 8 of step 1.
-  If you deleted the local file of the key, first get it from the Secret of a different gateway. Use
-  "To add an old private key again" in step 5, with `<new key id>` in place of `<old key id>`. Do
-  only its items 1 to 3 before items 4 to 8 of step 1, and its item 6 after them. Do not run the
-  command now: step 7 removed its accounts. If the boot log is no longer available, restart the
+- **Condition 1 is not true:** give the new private key to this gateway. Do ["Add a missing private
+  key to a gateway"](#add-a-missing-private-key-to-a-gateway) for the new key. Do not run the command
+  of step 4 now: step 7 removed its accounts. If the boot log is no longer available, restart the
   gateway (step 1, item 7), and read it again. Then do the next point.
 - **In each other case:** correct the problem. Then make `admin-header` again, because step 7
   deleted it. Start the port forward, and set `IAM_URL` again. Do the IAM key check and the hard
@@ -1449,6 +1447,52 @@ start the next item.
 Then add the old key again (see step 5), and do steps 3 to 8 again. **This recovery needs the copy
 of item 1.** With no copy, the value is lost, and an admin must enter it again. This also occurs
 after a restore of an old backup of one of the two databases.
+
+### Add a missing private key to a gateway
+
+Use this procedure when a gateway does not have a private key that a stored blob needs. The old key
+or the new key can be missing. In both cases, add the key that exists. **Do not make a new key.**
+This procedure does not run the reseal.
+
+`<missing key id>` is the id of the key that the gateway does not have. For an agent credential, the
+field `key_id` of the gateway log line shows it. For the new key, it is the `<new key id>` of step 1.
+
+1. Find the private key. If the working directory still has the file `model-key-<missing key id>`, go
+   to item 3. If not, look in the Secrets of the other gateways. For an old key, also look in the
+   copies of step 8 of earlier rotations. The commands of step 8, item 1 make a copy from a Secret.
+2. Put a copy into the working directory with the name `model-key-<missing key id>`. Never use the
+   name of an existing Secret entry.
+3. Calculate the key id of the file. The 16 bytes of `printf` are the DER header of an X25519 key.
+
+   ```bash
+   KEY_ENTRY="model-key-<missing key id>"
+   (printf '\060\056\002\001\000\060\005\006\003\053\145\156\004\042\004\040' &&
+     cat "$KEY_ENTRY") |
+     openssl pkey -inform DER -pubout -outform DER | tail -c 32 |
+     openssl dgst -sha256 -r | cut -c1-16
+   ```
+
+   The output must be `<missing key id>`. If it is different, this is not the correct key. Find the
+   correct file.
+
+4. Do items 4 to 8 of [step 1](#step-1-add-the-new-private-key-to-each-gateway) for each Secret and
+   each Deployment that does not have the key. In these items, use `<missing key id>` in place of
+   `<new key id>`. Keep all other entries and paths. Do not do items 1 to 3 of step 1, because they
+   make a new key pair.
+5. When each boot log shows `<missing key id>`, delete the copy in the working directory. Keep the
+   original.
+
+Then do one of these:
+
+- **The new key was missing.** No reseal is necessary.
+- **An old key was missing.** Now do the reseal:
+  - If the rotation did not complete step 2, first do "To continue later" at the start of this
+    section.
+  - If step 2 is complete, do [step 3](#step-3-make-two-new-service-accounts-for-the-run) to
+    [step 8](#step-8-remove-the-old-private-key-from-the-gateways). Do not start with step 4: it
+    needs the accounts and the token files of step 3.
+- **No copy of an old key exists.** An admin replaces the vendor key or sets the agent credential
+  again ([step 5](#step-5-handle-each-credential-that-failed)).
 
 ---
 

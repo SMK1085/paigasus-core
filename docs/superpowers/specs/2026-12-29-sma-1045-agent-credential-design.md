@@ -503,6 +503,10 @@ The planning found these points. They do not change the design.
 - **Both tokens of the reseal command can come from standard input** (Sven, 2026-12-30). The first text
   permitted this for one file only. The gateway image has no shell, so the second token would then need
   a Secret in the cluster. The labels prevent that a token goes to the wrong service.
+- **Step 8 of the runbook has a wait of 300 s after the last empty list** (plan of PR 3, item G11).
+  Section 8.4 says that no extra wait is necessary, because step 8 restarts each gateway. The runbook
+  keeps the wait, because the request for PR 3 asked to keep it. The cost is five minutes in a
+  rotation.
 
 ## 15. Left to the builder
 
