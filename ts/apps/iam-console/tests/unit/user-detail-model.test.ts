@@ -31,12 +31,12 @@ describe('groupRoles', () => {
         'Acme',
         [
           ['4', 'Organization', `/iam/orgs/${IDS.orgA}/members`],
-          ['3', 'Team 0190a1b2…', `/iam/orgs/${IDS.orgA}/teams/${IDS.teamA1}/members`],
-          ['2', 'Project 0190a1c3…', `/iam/orgs/${IDS.orgA}`],
-          ['1', `Agent ${AGENT_ID.slice(0, 8)}…`, null],
+          ['3', `Team ${IDS.teamA1}`, `/iam/orgs/${IDS.orgA}/teams/${IDS.teamA1}/members`],
+          ['2', `Project ${IDS.projectA1}`, `/iam/orgs/${IDS.orgA}`],
+          ['1', `Agent ${AGENT_ID}`, null],
         ],
       ],
-      ['Organization 0190a100…', [['5', 'Organization', `/iam/orgs/${IDS.orgB}/members`]]],
+      [`Organization ${IDS.orgB}`, [['5', 'Organization', `/iam/orgs/${IDS.orgB}/members`]]],
       ['Other', [['7', 'not-a-prn', null]]],
     ]);
   });
@@ -85,10 +85,41 @@ describe('groupRoles', () => {
   });
 });
 
+// IAM makes UUIDv7 ids. The first characters are the top of the time, so nodes that one script makes
+// share them. Two different nodes must never have the same visible text.
+describe.each([
+  ['the random part', '0190a1b2-0000-7000-8000-0000000000a1', '0190a1b2-0000-7000-8000-0000000000b1'],
+  ['the time part', '0190a1b2-0000-7000-8000-0000000000a1', '0190a1b3-0000-7000-8000-0000000000a1'],
+])('two ids that differ only in %s', (_part, first, second) => {
+  const scopes: [string, (id: string) => string][] = [
+    ['team', (id) => `prn:pgs:iam::${IDS.orgA}:team/${id}`],
+    ['project', (id) => `prn:pgs:iam::${IDS.orgA}:project/${id}`],
+    ['agent', (id) => agentPrn(IDS.orgA, id)],
+  ];
+
+  it.each(scopes)('give two %s nodes different text', (_kind, prn) => {
+    const [group] = groupRoles(
+      [first, second].map((id) => ({ id, roleKey: 'team_admin', scopePrn: prn(id) })),
+      new Map(),
+    );
+    expect(new Set(group?.lines.map((line) => line.node)).size).toBe(2);
+    expect(nodeCells(prn(first), new Map()).node).not.toBe(nodeCells(prn(second), new Map()).node);
+  });
+
+  it('give two organizations with no name different titles', () => {
+    const groups = groupRoles(
+      [first, second].map((id) => ({ id, roleKey: 'org_admin', scopePrn: orgPrn(id) })),
+      new Map(),
+    );
+    expect(new Set(groups.map((group) => group.title)).size).toBe(2);
+    expect(nodeCells(orgPrn(first), new Map()).organization).not.toBe(nodeCells(orgPrn(second), new Map()).organization);
+  });
+});
+
 describe('nodeCells', () => {
   it('names the node of a membership', () => {
-    expect(nodeCells(teamPrn, new Map([[IDS.orgA, 'Acme']]))).toEqual({ organization: 'Acme', node: 'Team 0190a1b2…' });
-    expect(nodeCells(orgPrn(IDS.orgB), new Map())).toEqual({ organization: 'Organization 0190a100…', node: 'Organization' });
+    expect(nodeCells(teamPrn, new Map([[IDS.orgA, 'Acme']]))).toEqual({ organization: 'Acme', node: `Team ${IDS.teamA1}` });
+    expect(nodeCells(orgPrn(IDS.orgB), new Map())).toEqual({ organization: `Organization ${IDS.orgB}`, node: 'Organization' });
   });
 
   it('shows a PRN that it cannot read as it is', () => {

@@ -170,13 +170,13 @@ describe('the roles card', () => {
       within(roles)
         .getAllByRole('listitem')
         .map((item) => item.textContent),
-    ).toEqual(['Platform admin', 'Organization: Org adminMembers', 'Team 0190a1b2…: Team adminMembers']);
+    ).toEqual(['Platform admin', 'Organization: Org adminMembers', `Team ${TEAM}: Team adminMembers`]);
     expect(
       within(roles)
         .getAllByRole('link', { name: 'Members' })
         .map((link) => link.getAttribute('href')),
     ).toEqual([`/orgs/${ORG_A}/members`, `/orgs/${ORG_A}/teams/${TEAM}/members`]);
-    expect(within(roles).getByText('Team 0190a1b2…').getAttribute('title')).toBe(TEAM_PRN);
+    expect(within(roles).getByText(`Team ${TEAM}`).getAttribute('title')).toBe(TEAM_PRN);
     expect(within(roles).getByText('Custom policies can also permit or forbid access.')).toBeTruthy();
   });
 
@@ -214,9 +214,9 @@ describe('the memberships card', () => {
     const memberships = card(await mount(), 'Memberships');
     expect(tableOf(memberships)).toEqual([
       ['Organization', 'Node', 'Since'],
-      ['Acme', 'Team 0190a1b2…', '29 Aug 2026, 10:40 UTC'],
+      ['Acme', `Team ${TEAM}`, '29 Aug 2026, 10:40 UTC'],
     ]);
-    expect(within(memberships).getByText('Team 0190a1b2…').getAttribute('title')).toBe(TEAM_PRN);
+    expect(within(memberships).getByText(`Team ${TEAM}`).getAttribute('title')).toBe(TEAM_PRN);
     expect(memberships.textContent).not.toContain('The list shows the first');
   });
 
@@ -257,11 +257,11 @@ describe('a failed read', () => {
     expect(headings()).toEqual(['Ada Lovelace']);
   });
 
-  it('organization names: the cards stay, with the short id', async () => {
+  it('organization names: the cards stay, with the id', async () => {
     mocks.listOrganizations.mockRejectedValue(unavailable());
     const screen = await mount();
-    expect(within(card(screen, 'Roles')).getByRole('heading', { level: 3, name: 'Organization 0190a100…' })).toBeTruthy();
-    expect(tableOf(card(screen, 'Memberships'))[1]?.[0]).toBe('Organization 0190a100…');
+    expect(within(card(screen, 'Roles')).getByRole('heading', { level: 3, name: `Organization ${ORG_A}` })).toBeTruthy();
+    expect(tableOf(card(screen, 'Memberships'))[1]?.[0]).toBe(`Organization ${ORG_A}`);
     for (const title of ['Roles', 'Memberships']) {
       expect(within(card(screen, title)).getByText('Organization names are not available.')).toBeTruthy();
     }

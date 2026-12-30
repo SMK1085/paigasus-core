@@ -62,7 +62,7 @@ async function readMemberships(tenancy: UserPageDeps['tenancy'], prn: string): P
   );
 }
 
-/** A list cut at the cap gives no name for the rest. The page then shows the short id of those organizations. */
+/** A list cut at the cap gives no name for the rest. The page then shows the id of those organizations. */
 async function readOrgNames(tenancy: UserPageDeps['tenancy']): Promise<IamResult<ReadonlyMap<string, string>>> {
   const result = await readBounded((limit, offset) => callIam(async () => (await tenancy.listOrganizations({ limit, offset })).organizations));
   if (!result.ok) return result;

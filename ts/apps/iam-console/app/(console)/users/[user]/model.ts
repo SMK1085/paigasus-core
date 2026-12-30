@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The role groups and the node names of /iam/users/[user] (SMA-1118). The organization of a scope comes
-// from its PRN. A team, a project and an agent show their type and a short id: a name needs one call for
-// each node, and the page makes no call for each row.
+// from its PRN. A team, a project and an agent show their type and their id: a name needs one call for
+// each node, and the page makes no call for each row. The id is complete, as on the Organizations page.
+// IAM makes UUIDv7 ids, so the first characters are a time, and two nodes can share them.
 import 'server-only';
 import { parseAgentPrn, parseTenancyPrn, ROOT_PRN } from '@paigasus/console-core';
 import { roleLabel } from '../../orgs/_members/roles';
@@ -11,7 +12,7 @@ import type { GrantRow } from './load';
 export type RoleLine = {
   readonly id: string;
   readonly roleKey: string;
-  /** "Organization", "Team 3f2a0000…", "Agent 77c10000…"; '' in the group Platform; the PRN when it cannot be read. */
+  /** "Organization", "Team <id>", "Agent <id>"; '' in the group Platform; the PRN when it cannot be read. */
   readonly node: string;
   readonly nodePrn: string;
   readonly role: string;
@@ -21,9 +22,7 @@ export type RoleGroup = { readonly key: string; readonly title: string; readonly
 
 type Scope = { readonly orgId: string; readonly node: string; readonly rank: number; readonly link: RoleLine['link'] };
 
-const shortId = (id: string): string => `${id.slice(0, 8)}…`;
-
-const orgTitle = (orgId: string, orgNames: ReadonlyMap<string, string>): string => orgNames.get(orgId) ?? `Organization ${shortId(orgId)}`;
+const orgTitle = (orgId: string, orgNames: ReadonlyMap<string, string>): string => orgNames.get(orgId) ?? `Organization ${orgId}`;
 
 /** The node a PRN names below an organization, or null. `rank` is the order in a group. */
 function scopeOf(prn: string): Scope | null {
@@ -31,12 +30,12 @@ function scopeOf(prn: string): Scope | null {
   if (ref !== null) {
     const orgPath = `/iam/orgs/${ref.orgId}`;
     if (ref.kind === 'organization') return { orgId: ref.orgId, node: 'Organization', rank: 0, link: { label: 'Members', href: `${orgPath}/members` } };
-    if (ref.kind === 'team') return { orgId: ref.orgId, node: `Team ${shortId(ref.id)}`, rank: 1, link: { label: 'Members', href: `${orgPath}/teams/${ref.id}/members` } };
+    if (ref.kind === 'team') return { orgId: ref.orgId, node: `Team ${ref.id}`, rank: 1, link: { label: 'Members', href: `${orgPath}/teams/${ref.id}/members` } };
     // A project PRN has no team id, so the link goes to the organization.
-    return { orgId: ref.orgId, node: `Project ${shortId(ref.id)}`, rank: 2, link: { label: 'Organization', href: orgPath } };
+    return { orgId: ref.orgId, node: `Project ${ref.id}`, rank: 2, link: { label: 'Organization', href: orgPath } };
   }
   const agent = parseAgentPrn(prn);
-  return agent === null ? null : { orgId: agent.orgId, node: `Agent ${shortId(agent.agentId)}`, rank: 3, link: null };
+  return agent === null ? null : { orgId: agent.orgId, node: `Agent ${agent.agentId}`, rank: 3, link: null };
 }
 
 type Entry = { readonly rank: number; readonly line: RoleLine };
