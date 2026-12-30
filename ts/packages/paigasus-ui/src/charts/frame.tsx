@@ -75,7 +75,7 @@ export function ChartFrame({
         <ul className="flex flex-wrap gap-4 text-sm">
           {entries.map((entry, position) => (
             <li key={position} className="flex items-center gap-2">
-              <LegendMark color={entry.color} />
+              <LegendMark color={entry.color} dash={entry.color === NO_VALUE_COLOR} />
               {entry.label}
             </li>
           ))}

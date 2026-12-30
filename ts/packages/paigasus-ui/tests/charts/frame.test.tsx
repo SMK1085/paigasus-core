@@ -110,6 +110,9 @@ describe('ChartFrame', () => {
     expect(items.map((i) => i.textContent)).toEqual(['Succeeded', 'Failed or refused', 'No value']);
     expect(items[0]!.querySelector('rect')).toHaveAttribute('fill', 'var(--pgs-chart-1)');
     expect(items[2]!.querySelector('rect')).toHaveAttribute('fill', 'var(--pgs-chart-no-data)');
+    // A short dash, like the mark in the drawing. A square would look like the colour 'other'.
+    expect(items[2]!.querySelector('rect')).toHaveAttribute('height', '1');
+    expect(items[0]!.querySelector('rect')).toHaveAttribute('height', '4');
   });
 
   it('shows no legend with no series entry and no missing value', () => {
