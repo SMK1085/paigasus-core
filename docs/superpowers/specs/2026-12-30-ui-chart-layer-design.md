@@ -1,10 +1,12 @@
 # A central chart layer in `@paigasus/ui`
 
 - **Date:** 2026-12-30
-- **Linear:** SMA-1123
+- **Linear:** SMA-1123 (pull request 1), SMA-1129 (pull request 2), SMA-1130 (pull request 3)
+- **ADR:** ADR-0037, "TanStack Charts for console charts, behind wrappers in @paigasus/ui". Its status is
+  accepted. It is in Notion, below "Architecture Decision Records". ADR-0036 is kept for the gateway usage
+  record.
 - **Base:** `main` at `2c0f66bb`
-- **Status:** Draft for the user. The user made the decisions in "Decisions of the user". Everything
-  else is a proposal of the author, and the user can reject each one.
+- **Status:** Approved by the user on 2026-12-30. The marks below show who made each decision first.
 - **Touches:** `ts/packages/paigasus-ui`, one lint rule in `ts/packages/paigasus-next-config`,
   `ts/eslint.config.js`, `ts/pnpm-workspace.yaml`, the lockfile and `.github/dependabot.yml`. No proto,
   Rust or RPC change.
@@ -24,6 +26,9 @@ Path short form: `UI/` = `ts/packages/paigasus-ui/`.
 3. Each chart type has a wrapper in `paigasus-ui`, so that charts are managed centrally. No console
    imports the library directly.
 4. The wrappers are interactive client components (tooltips, resize). They are not static server SVG.
+5. Three pull requests come now: stacked bars, line with sparkline, and ranking. Stacked area and donut come
+   when a page needs them.
+6. The decision gets an ADR (ADR-0037).
 
 ## Intent
 
@@ -32,7 +37,8 @@ number formats, legend, tooltip and data table. One directory knows the library.
 
 ## Goals
 
-- Six wrappers: stacked bars, line, stacked area, donut, ranking and sparkline.
+- A design for six wrappers: stacked bars, line, stacked area, donut, ranking and sparkline. Four of them
+  are planned now ("Rollout").
 - Each number of a chart is also in a table that a keyboard and a screen reader can reach. `Sparkline` is
   the one exception (section 4).
 - A page without a chart loads no chart code.
@@ -237,12 +243,12 @@ table.
 - **Refined:** the tokens get no `--color-chart-*` alias in `@theme`. Tailwind can drop an unused
   alias, and no Tailwind class needs one. A legend mark is a small SVG with the same attribute.
 - `'danger'` uses the present token `--pgs-destructive`. So "failed" has the same red everywhere.
-- The variables `--ts-chart-tooltip-background`, `-color`, `-border`, `-border-radius`, `-shadow` and
-  `-font` get the popover tokens, the surface radius and the page font. **[Spike]** Without them the
-  tooltip is white in dark mode.
+- **Corrected: the tooltip body draws its own card**, with the popover tokens, the border token and the surface
+  radius. The variables `--ts-chart-tooltip-*` have no effect here. With a custom body, the library makes its
+  own card transparent, with no border and no padding **[Run]**.
 - **Rules for the values.** Each colour has at least 3:1 contrast on `background` and on `card`, in
   each theme block. None of the eight looks like the destructive red. Neighbours in the list differ in
-  lightness too. The present theme has no hue except the red, so the user looks at the palette in the
+  lightness too: at least 0.1 in `oklch`. The hue is at least 45 degrees from the red. The present theme has no hue except the red, so the user looks at the palette in the
   first pull request.
 - Colour is never the only carrier. The legend, the tooltip and the table name each series.
 
@@ -311,6 +317,7 @@ negative value becomes `null` in all charts except `LineChart` and `Sparkline`.
 | All values `null` | The empty state. The disclosure and the table stay |
 | Zero in all buckets | The axes and no bars. Zero is a value |
 | `null` in bars | No bar, a short mark below the base line, and the legend entry "No value" |
+| Values in a line chart that are far from zero | The axis still includes zero. The mark for `null` is at the base line, so an axis that starts at a different value would move when a `null` arrives **[Call]** |
 | `null` in a line or an area | A gap, the same mark, and the same legend entry **[Call]** |
 | A point with no neighbour | A dot. Without it, a line or an area draws nothing **[Spike]** |
 | A very small value in a bar | A bar at least 1 pixel high. The tooltip and the table show the true value |
@@ -325,7 +332,7 @@ negative value becomes `null` in all charts except `LineChart` and `Sparkline`.
   of the empty state.
 - **[Spike]** `pie` throws on a negative value. The clean step runs first, so the donut never throws.
 - The library has no option for a minimum bar height. The wrapper raises the drawn value, not the shown
-  one. This is **[Not run]**, and the first pull request proves it.
+  one **[Run]**. The first pull request also checks it in a browser.
 - The mark for `null` is a second mark in the definition: a `text` mark with an offset. It draws below the
   base line **[Run]**.
 - **Why duplicate labels are no error.** A label is a name that a user can choose, and two projects can have
@@ -397,19 +404,15 @@ new work uses a new branch, `feature/sma-1123-ui-chart-layer`.
 
 **Content Security Policy.** The server HTML of the library has `style=` attributes on two `div`
 elements and on the `<svg>`. A `style-src` without `'unsafe-inline'` blocks them. The library issue #281
-is open.
+is open. The user stated that no deployment sets a strict policy outside this repository.
 
 A search of `main` on 2026-12-30 covered all tracked files outside `docs/`, except lockfiles. Result:
 
 - The only CSP header is on the "store unavailable" page (`store-unavailable.ts` in `paigasus-auth`). It
   does not affect a console page.
-- `charts/paigasus`: the Ingress template sets no header. `ingress.annotations` is empty by default. The
-  HTTPRoute template has no filter, and `httpRoute.annotations` is empty by default.
-- No Next configuration of a console sets a header.
-- An operator can add a CSP with an annotation, at the ingress controller or at a proxy. Nobody checked
-  a real deployment.
-- The consoles already use inline `style` attributes, for example in `global-error.tsx` and in
-  `approval-details.tsx`. So a strict `style-src` needs more work than the charts.
+- The Helm chart and the Next configurations of the consoles set no such header.
+- The consoles already use inline `style` attributes, for example in `global-error.tsx`. So a strict
+  `style-src` needs more work than the charts.
 
 ## Test plan
 
@@ -427,9 +430,9 @@ In jsdom, in `paigasus-ui`:
   show as `$0.00`, and an axis below one cent has different labels.
 - The server: `renderToString` gives the SVG, and hydration gives no error. React cannot report a different
   text in the SVG. So the fixed-text tests with `TZ` are the control for that **[Call]**.
-- The contrast of each chart token, in the three theme blocks. No test can prove "does not look like the
-  destructive red" and "neighbours differ in lightness". The review of the palette by the user is the only
-  check **[Call]**.
+- Each chart token, in the three theme blocks: the contrast, the lightness step and the hue distance of
+  section 5. These numbers do not prove that the palette looks right. The review by the user decides that
+  **[Call]**.
 
 **Lint rule, in `paigasus-next-config`:** each import form, allowed and refused. The paths are an app, a
 package, a test file and `src/charts/`. One more test pins the spread in `ts/eslint.config.js`.
@@ -447,33 +450,24 @@ before the Usage page merges.
 
 ## Rollout
 
-Each pull request can merge alone.
+Three pull requests come now. Each one can merge alone, after number 1.
 
-1. **Base and stacked bars** (SMA-1123): dependency, Dependabot group, tokens, frame, formats, guards,
+1. **SMA-1123, base and stacked bars:** dependency, Dependabot group, tokens, frame, formats, guards,
    `StackedBarChart`, README, the measurement of section 2, and the correction of the usage design. Closes
    PR 786.
-2. **`LineChart` and `Sparkline`**.
-3. **`RankingChart`**.
-4. **`StackedAreaChart` and `DonutChart`**. The donut adds the polar code.
+2. **SMA-1129, `LineChart` and `Sparkline`.**
+3. **SMA-1130, `RankingChart`.**
 
-The Usage and Spend pages need only number 1. Linear can close SMA-1123 when the first pull request that
-names it merges. So numbers 2 to 4 need their own sub-issues.
+`StackedAreaChart` and `DonutChart` are designed and not planned. They come when a page needs them. The donut
+adds the polar code of the library.
 
-## Open questions for the user
-
-1. **Must all six wrappers exist before a page needs them?** The usage design needs only stacked bars.
-   Recommendation: do pull requests 1 to 3 now, because a ranking fits the breakdowns of that design. Do
-   pull request 4 when a page needs it.
-2. **Does this need an ADR?** The repository rule asks for a Notion ADR for a significant choice. The
-   chart library adds 42 packages and a client boundary. Recommendation: one short ADR before pull
-   request 1.
-3. **Does a deployment set a CSP outside this repository?** A strict `style-src` removes the layout
-   styles of the charts until the library issue #281 is closed.
+The Usage and Spend pages need only number 1. The three issues have a parent issue. Its key must not appear in
+a branch name, a commit message or a pull request text. Linear closes a parent on the first pull request that
+names it.
 
 ## Left to the builder
 
-- The colour values, within the rules of section 5. The user looks at them in pull request 1.
+- Changes of the colour values from the plan, within the rules of section 5. The user looks at them in pull
+  request 1.
 - The shape of the "No value" mark, if it cannot look like a small value.
-- How the wrapper calculates the 1 pixel minimum and the axis digits.
-- The row height of the ranking, and where a long label is cut. The table shows the full label.
 - Version 1.6.1 or a newer one. Read the 1.7 release notes, and run the edge data tests again.
