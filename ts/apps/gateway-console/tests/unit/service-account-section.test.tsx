@@ -17,6 +17,7 @@ import { FORM_REASON_COPY } from '../../app/_components/error-copy';
 import { ServiceAccountFrame, type SectionRunner } from '../../app/_components/service-account-frame';
 import { ServiceAccountSection } from '../../app/_components/service-account-section';
 import type { ApiKeyRowView, IssueKeyState, SectionOk, SelectedView, ServiceAccountActions, ServiceAccountRowView } from '../../app/(console)/service-accounts/view';
+import { readAtFirstShow } from '../support/first-show';
 
 vi.mock('next/link', () => ({
   default: ({ href, children }: { href: string; children?: ReactNode }) => <a href={href}>{children}</a>,
@@ -149,9 +150,20 @@ async function createAccount(user: ReturnType<typeof userEvent.setup>, name = 'c
   await user.click(within(dialog).getByRole('button', { name: 'Create' }));
 }
 
+/**
+ * The "Revoke" button of the first key, when it takes a click. The token of an issue shows one commit or
+ * more BEFORE the issue action ends, and the button is disabled until then. A click on it does nothing.
+ */
+async function readyRevoke(): Promise<HTMLButtonElement> {
+  const button = (): HTMLButtonElement => within(within(panel()).getByTestId('api-key-row')).getByRole<HTMLButtonElement>('button', { name: 'Revoke' });
+  await waitFor(() => {
+    expect(button().disabled).toBe(false);
+  });
+  return button();
+}
+
 async function revokeFirstKey(user: ReturnType<typeof userEvent.setup>): Promise<void> {
-  const row = within(panel()).getByTestId('api-key-row');
-  await user.click(within(row).getByRole('button', { name: 'Revoke' }));
+  await user.click(await readyRevoke());
   await confirmIn(user, 'Revoke');
 }
 
@@ -547,6 +559,28 @@ describe('the token (§ 5.4)', () => {
     });
     window.dispatchEvent(new PageTransitionEvent('pagehide'));
     expect(within(panel()).getByRole<HTMLButtonElement>('button', { name: 'Issue key' }).disabled).toBe(false);
+  });
+
+  it('takes a "Revoke" after the issue action ends, also when the person starts at the first moment the token shows', async () => {
+    const user = userEvent.setup();
+    render(section(view(), actions()));
+    let disabledAtFirstShow: boolean | undefined;
+    let pressed: Promise<boolean> | undefined;
+    const atFirstShow = readAtFirstShow('token-value', () => {
+      disabledAtFirstShow = within(panel()).getByRole<HTMLButtonElement>('button', { name: 'Revoke' }).disabled;
+      pressed = readyRevoke().then((button) => fireEvent.click(button));
+      return true;
+    });
+
+    await user.click(within(panel()).getByRole('button', { name: 'Issue key' }));
+    await waitFor(() => {
+      expect(atFirstShow()).toBe(true);
+    });
+    await pressed;
+
+    // The token is on the screen and the action still runs.
+    expect(disabledAtFirstShow).toBe(true);
+    expect(question()).toBeDefined();
   });
 
   it('keeps the token panel open after a revoke, so key rotation works (rule 6)', async () => {

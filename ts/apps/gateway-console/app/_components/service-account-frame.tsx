@@ -279,7 +279,11 @@ export function ServiceAccountFrame({ path, saOffset, children }: ServiceAccount
     setRunning(ask.control);
     setQuestion((current) => (current === null ? null : { ...current, failure: null }));
     const fail = (error: PaigasusError, message: string | undefined): void => {
-      setQuestion((current) => (current === null ? null : { ...current, failure: { error, message } }));
+      // A state update after an `await` is not part of the transition. The second `startWork` makes the
+      // refusal show in the commit that ends the pending state, so the dialog controls are enabled then.
+      startWork(() => {
+        setQuestion((current) => (current === null ? null : { ...current, failure: { error, message } }));
+      });
     };
     startWork(async () => {
       try {

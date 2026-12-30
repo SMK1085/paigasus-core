@@ -24,7 +24,7 @@
 // starts no test.
 'use client';
 
-import { useEffect, useRef, useState, type ReactElement } from 'react';
+import { startTransition, useEffect, useRef, useState, type ReactElement } from 'react';
 import { Button, ConfirmDialog, SectionCard, useHydrated, useToast } from '@paigasus/ui';
 import { MODELS_COPY } from '../(console)/models/copy';
 import { KEY_TEST_COPY, keyTestErrorMessage, type KeyTestState } from '../(console)/models/key-test';
@@ -201,7 +201,11 @@ export function KeyPanel({
         setQuestion((current) => (current === null ? null : { ...current, open: false }));
         toast(MODELS_COPY.keyDeleted);
       } else {
-        setQuestion((current) => (current === null ? null : { ...current, failure: state }));
+        // A state update after an `await` is not part of the transition. `startTransition` makes the
+        // refusal show in the commit that ends the pending state, so the dialog controls are enabled then.
+        startTransition(() => {
+          setQuestion((current) => (current === null ? null : { ...current, failure: state }));
+        });
       }
     });
   }

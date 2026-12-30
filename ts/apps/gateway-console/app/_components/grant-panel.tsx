@@ -21,7 +21,7 @@
 // message of a failed load, else to the heading.
 'use client';
 
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { startTransition, useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { Button, ConfirmDialog, Input, SubmitButton, useToast } from '@paigasus/ui';
 import { MODELS_COPY } from '../(console)/models/copy';
 import type { GrantChangeState, GrantPanelData, GranteeChoice, WriteFailure } from '../(console)/models/view';
@@ -213,10 +213,15 @@ export function GrantPanel({
         revokedRef.current = true;
         setQuestion((current) => (current === null ? null : { ...current, open: false }));
         toast(MODELS_COPY.grantRemoved);
-      } else {
-        setQuestion((current) => (current === null ? null : { ...current, failure: state }));
       }
       await reload();
+      if (state.ok) return;
+      // The refusal shows after the reload, because the action runs until then. A state update after an
+      // `await` is not part of the transition. `startTransition` makes the refusal show in the commit
+      // that ends the pending state, so the dialog controls are enabled then.
+      startTransition(() => {
+        setQuestion((current) => (current === null ? null : { ...current, failure: state }));
+      });
     });
   }
 

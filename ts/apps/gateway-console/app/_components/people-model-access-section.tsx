@@ -19,7 +19,7 @@
 // SORT AND FILTER (spec § 9) only while the list is complete: a cut list has neither.
 'use client';
 
-import { useActionState, useRef, useState, type ReactElement } from 'react';
+import { startTransition, useActionState, useRef, useState, type ReactElement } from 'react';
 import {
   Button,
   Combobox,
@@ -139,7 +139,11 @@ export function PeopleModelAccessSection({ view, actions }: { readonly view: Peo
           setQuestion((current) => (current === null ? null : { ...current, open: false }));
           toast(PEOPLE_COPY.revoked);
         } else {
-          setQuestion((current) => (current === null ? null : { ...current, failure: state }));
+          // A state update after an `await` is not part of the transition. `startTransition` makes the
+          // refusal show in the commit that ends the pending state, so the dialog controls are enabled then.
+          startTransition(() => {
+            setQuestion((current) => (current === null ? null : { ...current, failure: state }));
+          });
         }
       },
     );
