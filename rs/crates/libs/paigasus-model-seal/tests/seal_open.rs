@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The seal and open of a model credential blob: the AAD binding, the blob layout, the key ids and
-//! the key ring.
+//! The seal and open of a credential blob of each type: the AAD binding, the blob layout, the key
+//! ids and the key ring.
 
 use std::path::PathBuf;
 
-use paigasus_model_seal::{BLOB_OVERHEAD, BLOB_VERSION, CredentialAad, KeyFileError, KeyRing, KeyRingError, KeyRingLoadError, OpenError, RecipientPublicKey, ScopeRef, blob_key_id, open, seal};
+use paigasus_model_seal::{
+    AgentCredentialAad, BLOB_OVERHEAD, BLOB_VERSION, CredentialAad, KeyFileError, KeyRing, KeyRingError, KeyRingLoadError, OpenError, RecipientPublicKey, ScopeRef, SealContext, SealError,
+    blob_key_id, open, open_agent_credential, seal, seal_agent_credential,
+};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -425,4 +428,70 @@ fn key_files_load_into_a_ring_and_a_public_key() {
 
     assert_eq!(KeyRing::load(&[]).err(), Some(KeyRingLoadError::Ring(KeyRingError::Empty)));
     assert_eq!(KeyRing::load(&[sk1.clone(), sk1]).err(), Some(KeyRingLoadError::Ring(KeyRingError::DuplicateKey)));
+}
+
+#[test]
+fn a_model_blob_made_before_the_second_context_still_opens() {
+    let blob = unhex(include_str!("fixtures/model-credential-v1.hex").trim());
+    assert_eq!(open(&ring(&[SK1]), &aad(), &blob).unwrap().as_str(), SECRET);
+}
+
+fn agent_aad() -> AgentCredentialAad<'static> {
+    AgentCredentialAad {
+        org: org(),
+        agent_id: cred(),
+        generation: 3,
+        url: "https://a.example.com/run",
+    }
+}
+
+#[test]
+fn an_agent_blob_opens_only_with_its_exact_context() {
+    let blob = seal_agent_credential(&pk1(), &agent_aad(), SECRET).unwrap();
+    assert_eq!(open_agent_credential(&ring(&[SK1]), &agent_aad(), &blob).unwrap().as_str(), SECRET);
+    assert_eq!(blob_key_id(&blob), Some(pk1().id()));
+    for (what, changed) in [
+        ("org", AgentCredentialAad { org: team(), ..agent_aad() }),
+        ("agent", AgentCredentialAad { agent_id: team(), ..agent_aad() }),
+        ("generation", AgentCredentialAad { generation: 2, ..agent_aad() }),
+        (
+            "path of the url",
+            AgentCredentialAad {
+                url: "https://a.example.com/run2",
+                ..agent_aad()
+            },
+        ),
+    ] {
+        assert!(matches!(open_agent_credential(&ring(&[SK1]), &changed, &blob), Err(OpenError::AadMismatch)), "{what}");
+    }
+}
+
+#[test]
+fn neither_type_opens_as_the_other() {
+    let model = seal(&pk1(), &aad(), SECRET).unwrap();
+    let agent = seal_agent_credential(&pk1(), &agent_aad(), SECRET).unwrap();
+    assert!(matches!(open_agent_credential(&ring(&[SK1]), &agent_aad(), &model), Err(OpenError::AadMismatch)));
+    assert!(matches!(open(&ring(&[SK1]), &aad(), &agent), Err(OpenError::AadMismatch)));
+}
+
+#[test]
+fn the_agent_context_is_pinned() {
+    assert_eq!(<AgentCredentialAad<'_> as SealContext>::INFO, b"paigasus/agent-credential/v1");
+    assert_eq!(<CredentialAad<'_> as SealContext>::INFO, b"paigasus/model-credential/v1");
+    let e = agent_aad().encode();
+    assert_eq!(&e[..20], b"\x00\x00\x00\x10agent-credential");
+    assert_eq!(e.len(), 20 + 20 + 20 + 12 + 4 + agent_aad().url.len());
+}
+
+#[test]
+fn the_error_texts_name_no_type() {
+    for text in [
+        SealError::Seal.to_string(),
+        OpenError::UnknownKeyId.to_string(),
+        OpenError::AadMismatch.to_string(),
+        OpenError::Format.to_string(),
+        OpenError::Internal.to_string(),
+    ] {
+        assert!(!text.contains("model"), "{text}");
+    }
 }
