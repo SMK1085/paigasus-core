@@ -70,13 +70,13 @@ holds its registration (`ExternalAgentService`). The Agents page has the section
 hosted agents. A host with no `agents.external` shows no section, no link and no error, and the console makes
 no call to that service.
 
-| Page                                              | What it does                                                                       |
-| ------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `/agents/orgs/<org>/agents`                       | The section with the table, and **Register external agent**                        |
-| `/agents/orgs/<org>/agents/external/new`          | The register form, with an optional credential                                     |
-| `/agents/orgs/<org>/agents/external/<agent>`      | One agent, with Enable or Disable, Archive, **Edit** and the card **Credential**   |
-| `/agents/orgs/<org>/agents/external/<agent>/edit` | The edit form. The label cannot change. A new URL asks about the stored credential |
-| `/agents/orgs/<org>/agents/external/<agent>/call` | A conversation with the agent through the gateway                                  |
+| Page                                              | What it does                                                                                                      |
+| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `/agents/orgs/<org>/agents`                       | The section with the table, and **Register external agent**                                                       |
+| `/agents/orgs/<org>/agents/external/new`          | The register form, with an optional credential                                                                    |
+| `/agents/orgs/<org>/agents/external/<agent>`      | One agent, with Enable or Disable, Archive, **Edit** and the cards **Credential** and **Who can call this agent** |
+| `/agents/orgs/<org>/agents/external/<agent>/edit` | The edit form. The label cannot change. A new URL asks about the stored credential                                |
+| `/agents/orgs/<org>/agents/external/<agent>/call` | A conversation with the agent through the gateway                                                                 |
 
 - The section has its own page token, `externalPageToken`. A link of one list keeps the token of the other
   list. `?archived=1` applies to both lists, and it drops both tokens.
@@ -150,6 +150,30 @@ The console also has these rules:
   credential, the toast says it (`credentialMissing`).
 - `tests/e2e/token-leak.spec.ts` gives credentials to an external agent. It then searches the responses, the URLs, the
   console, the browser storage, the page, the input fields and the server log for each value.
+
+### Who can call an external agent
+
+The card **Who can call this agent** (SMA-1073) is on the page of the agent. The code is in
+`app/(console)/orgs/[org]/agents/external/access/` and in the `agent-access*` files of `app/_components/`.
+
+- The card lists each principal with the role `agent_user` at this agent or at the organization. A principal has one
+  row. Only a role at the agent has **Remove**. The Members page of the IAM console changes a role at the organization.
+- The list does not show a platform admin or a custom policy. The card says so.
+- You need `ListRoleGrants` at the agent to see the list, and `GrantRole` and `RevokeRole` at the agent to change it. An
+  `org_admin` holds the three. `agent_admin` and `external_agent_registrar` do not hold them. The card needs `iam.authz.cedar`.
+- **Give access** finds a person with a search in the organization (`SearchUsers` with the scope of the organization). IAM
+  gives only people of the organization that the caller may read. Add another person to the organization first. For a
+  service account, select one of the list or enter its PRN.
+- The browser sends no role. The server always grants `agent_user`.
+- IAM does not know the agents. So the action reads the agent from the agent host first. It writes nothing for an
+  archived or unknown agent, and nothing when the host does not answer. A disabled agent can get a grant.
+- IAM has the setting `authz.agent_grants_enabled`, which is off by default. No capability shows it. When it is off, the
+  dialog says that nothing is changed and names the setting. **Remove** works when it is off.
+- **Remove** revokes a grant only when it is `agent_user` for this principal at this agent. After the removal, the
+  action reads the role at the organization again. When that role still gives access, the card says so.
+- When an answer is lost, the dialog says that the change may be complete. The page loads again when the dialog closes.
+- A change takes effect after at most about 30 seconds. A call that runs does not stop.
+- The list reads at most 1,000 people and 1,000 service accounts for each scope, and says when it is cut.
 
 ### Call an external agent
 

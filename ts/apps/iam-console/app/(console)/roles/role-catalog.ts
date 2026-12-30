@@ -44,6 +44,11 @@ export function scopeText(roleKey: string): string {
   return scopes.map((kind, index) => (index === 0 ? WORDS[kind] : WORDS[kind].toLowerCase())).join(', ');
 }
 
+/** True for a role that can be granted at one agent. */
+export function isGrantedAtAgents(roleKey: string): boolean {
+  return scopesOf(roleKey).includes('agent');
+}
+
 export function isRootOnly(roleKey: string): boolean {
   const scopes = scopesOf(roleKey);
   return scopes.length === 1 && scopes[0] === 'root';

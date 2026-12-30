@@ -23,9 +23,11 @@ One line for each page under `app/(console)`. Each path starts at the ingress.
 - `/iam/orgs/[org]/teams/[team]/projects/[project]/members`: the members of a project.
 - `/iam/orgs/[org]/teams/[team]/projects/[project]/tools`: the tool grants of a project.
 - `/iam/users`: the user directory. Root only.
-- `/iam/users/[user]`: Root only. Read-only. The search of the Users page finds the person.
+- `/iam/users/[user]`: Root only. Read-only. The search of the Users page finds the person. A role at one
+  agent shows as `Agent <id>` below its organization.
 - `/iam/roles`: Root only. Needs `iam.authz.cedar`. The action list comes from the policy text of IAM.
-- `/iam/roles/[role]`: Root only. Needs `iam.authz.cedar`. The action list comes from the policy text of IAM.
+- `/iam/roles/[role]`: Root only. Needs `iam.authz.cedar`. The action list comes from the policy text of IAM. For a role
+  that can be granted at one agent (`agent_user`), the page says that the agents console shows and changes that grant.
 - `/iam/audit`: the audit log. Root only. Needs `iam.audit`.
 - `/iam/dead-letters`: the parked outbox events. Root only. Needs `iam.deadletters`.
 

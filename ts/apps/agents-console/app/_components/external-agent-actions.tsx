@@ -11,8 +11,9 @@
 import type { ReactElement } from 'react';
 import { Button, ConfirmDialog } from '@paigasus/ui';
 import type { archiveExternalAgentAction, setExternalAgentEnabledAction } from '../(console)/orgs/[org]/agents/external/actions';
+import type { ChangeExternalResult } from '../(console)/orgs/[org]/agents/external/external-state';
 import { ExternalChangeOutcome } from './external-agent-change-view';
-import { EXTERNAL_CHANGE_COPY, type ExternalChange } from './external-copy';
+import { EXTERNAL_CHANGE_COPY, staleText, type ExternalChange } from './external-copy';
 import { Untrusted } from './untrusted';
 import { useExternalChange } from './use-external-change';
 
@@ -39,7 +40,7 @@ function focusAfter(change: ExternalChange, trigger: HTMLElement | null): void {
 }
 
 export function ExternalAgentActions(props: ExternalAgentActionsProps): ReactElement {
-  const { hydrated, pending, open, change, outcome, message, messageRef, begin, close, confirm, closed } = useExternalChange<ExternalChange>({
+  const { hydrated, pending, open, change, outcome, message, messageRef, begin, close, confirm, closed } = useExternalChange<ExternalChange, ChangeExternalResult>({
     initial: 'disable',
     call: (name) => {
       if (name === 'archive') return props.archiveAction(props.agentPrn);
@@ -48,6 +49,7 @@ export function ExternalAgentActions(props: ExternalAgentActionsProps): ReactEle
       return props.setEnabledAction({ agentPrn: props.agentPrn, enabled: true, version: props.version });
     },
     doneText: (name) => EXTERNAL_CHANGE_COPY[name].done,
+    staleText,
     focusAfter,
   });
   const changes: readonly ExternalChange[] = props.archived ? [] : [props.enabled ? 'disable' : 'enable', 'archive'];

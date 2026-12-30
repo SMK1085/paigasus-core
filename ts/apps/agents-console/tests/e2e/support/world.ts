@@ -9,6 +9,7 @@ import { Code } from '@connectrpc/connect';
 import { agentsError, createFakeExternalAgents, denial, type FakeAgentsHandlers, type FakeIamHandlers } from '@paigasus/console-core/testing';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
 
+import { createFakeAgentAccess, type FakeAgentAccessOptions } from '../../support/fake-agent-access';
 import { agentId, agentPrn, INBOX_PRINCIPAL_PRN, ORG_ID, ORG_PRN, PRINCIPAL_PRN } from './ids';
 import { createOps, INBOX_A_AGENT_INDEX, INBOX_A_PRN, INBOX_B_AGENT_INDEX, INBOX_B_PRN, type Ops, type OpsOptions } from './ops-world';
 
@@ -71,7 +72,13 @@ const SERVICE_ACCOUNTS = [
   { prn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000c2', ownerPrn: ORG_PRN, name: 'retired-bot', status: 'disabled' },
 ];
 
+/** Two people of the organization, for the access card (SMA-1073). */
+export const ANN = { prn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000d1', email: 'ann@example.test', displayName: 'Ann Lee' } as const;
+export const BOB = { prn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000d2', email: 'bob@example.test', displayName: 'Bob Ray' } as const;
+
 export type WorldOptions = {
+  /** The grants of the role `agent_user`, and what IAM permits (SMA-1073). */
+  readonly access?: Partial<FakeAgentAccessOptions>;
   /** The instructions of every agent. */
   readonly instructions?: string;
   /** Give the first agent a name and a model id of 120 characters with no space (LONG_NAME, LONG_MODEL). */
@@ -99,19 +106,15 @@ export type WorldOptions = {
   readonly ops?: OpsOptions;
 };
 
-export function iamHandlers(): FakeIamHandlers {
+export function iamHandlers(options: WorldOptions = {}): FakeIamHandlers {
   return {
+    ...createFakeAgentAccess({ orgPrn: ORG_PRN, people: [ANN, BOB], accounts: SERVICE_ACCOUNTS, ...options.access }).handlers,
     'authn.whoAmI': () => ({
       principalPrn: PRINCIPAL_PRN,
       status: 'active',
       issuer: 'fake-idp',
       subject: 'e2e-user',
       memberships: [{ id: '0190a1d4-0000-7000-8000-0000000000f1', principalPrn: PRINCIPAL_PRN, nodePrn: ORG_PRN }],
-    }),
-    'authz.listRoleGrants': () => ({ grants: [] }),
-    'authz.isAuthorized': () => ({ allowed: true, determiningPolicies: [], reason: '' }),
-    'serviceAccounts.listServiceAccounts': (req) => ({
-      serviceAccounts: SERVICE_ACCOUNTS.filter((account) => account.ownerPrn === req.ownerPrn).slice(Number(req.offset), Number(req.offset) + req.limit),
     }),
     'tenancy.getOrganization': (req) => {
       if (req.prn !== ORG_PRN) throw denial({ code: Code.NotFound, reason: 'not-found' });

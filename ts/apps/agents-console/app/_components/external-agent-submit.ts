@@ -24,19 +24,20 @@ export type ExternalFormResult = { readonly kind: 'saved'; readonly path: string
 /** The register form made no call: an earlier submit took a credential, and the field is empty now. */
 export type CredentialOwed = { readonly kind: 'credential-owed' };
 
-/** The result of a call whose answer the browser lost. The host may have done the write. */
-export const LOST: ExternalRefusal = { kind: 'failure', failure: 'unknown', presentation: 'degraded', correlationId: null };
+/** The result of a call whose answer the browser lost. The service may have done the write. */
+export type LostAnswer = { readonly kind: 'failure'; readonly failure: 'unknown'; readonly presentation: 'degraded'; readonly correlationId: null };
+export const LOST: LostAnswer = { kind: 'failure', failure: 'unknown', presentation: 'degraded', correlationId: null };
 
 /** Runs `call` one time. `settle` gets the result, and it returns true when the lock must stay. */
 export function submitOnce<T>(
   lock: { current: boolean },
-  call: () => Promise<T | ExternalRefusal>,
-  deps: { readonly run: (work: () => Promise<void>) => void; readonly settle: (result: T | ExternalRefusal) => boolean },
+  call: () => Promise<T>,
+  deps: { readonly run: (work: () => Promise<void>) => void; readonly settle: (result: T | LostAnswer) => boolean },
 ): void {
   if (lock.current) return;
   lock.current = true;
   deps.run(async () => {
-    let result: T | ExternalRefusal;
+    let result: T | LostAnswer;
     try {
       result = await call();
     } catch {

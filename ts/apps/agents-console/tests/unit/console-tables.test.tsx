@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The six tables of the console on the DataTable layer (SMA-1136): the view rows, the columns, the
+// The seven tables of the console on the DataTable layer (SMA-1136, SMA-1073): the view rows, the columns, the
 // accessible names and the test ids. Each table has one `describe`.
 import type { ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { Agent, Inbox } from '@paigasus/sdk/agents';
+import { DataTable } from '@paigasus/ui/data-table';
+import type { AccessRow } from '../../app/(console)/orgs/[org]/agents/external/access/access-state';
+import { accessTable } from '../../app/_components/agent-access-table';
 import { AgentTable } from '../../app/_components/agent-table';
 import { AttentionTable } from '../../app/_components/attention-table';
 import { EventTable } from '../../app/_components/event-table';
@@ -97,6 +100,32 @@ describe('ExternalAgentTable', () => {
     expect(html).not.toContain('Disabled');
     expect(html.match(/>unknown</g)).toHaveLength(2);
     expect(html).not.toContain('href="http');
+  });
+});
+
+describe('accessTable', () => {
+  const row = (over: Partial<AccessRow>): AccessRow => ({ principalPrn: 'prn:a', name: 'ann@example.test', principal: 'person', grantId: 'g', atOrganization: false, ...over });
+  const markup = (canRevoke: boolean, rows: AccessRow[]): string =>
+    renderToStaticMarkup(<DataTable table={accessTable} rows={rows} context={{ canRevoke, enabled: true, onRemove: () => undefined }} label="Access" mode={{ kind: 'complete', truncated: false }} />);
+
+  // The name of a row is a <th> too, so only the head counts.
+  const columns = (html: string): string[] => headers(html.slice(0, html.indexOf('</thead>')));
+
+  it('has its columns and its cells, and a PRN only one time', () => {
+    const html = markup(true, [
+      row({ name: RTL }),
+      row({ principalPrn: 'prn:b', name: 'prn:b', principal: 'service-account', atOrganization: null }),
+      row({ principalPrn: 'prn:c', grantId: null, atOrganization: true }),
+    ]);
+    expect(columns(html)).toEqual(['Name', 'Type', 'Role at', 'Change']);
+    expect(html).toContain(`<bdi>${RTL}</bdi>`);
+    expect(html.match(/>prn:b</g)).toHaveLength(1);
+    expect(html.match(/data-testid="access-remove"/g)).toHaveLength(2);
+    expect(html).toContain('aria-label="Remove prn:b"');
+  });
+
+  it('has no column for the change when the caller cannot revoke', () => {
+    expect(columns(markup(false, [row({})]))).toEqual(['Name', 'Type', 'Role at']);
   });
 });
 

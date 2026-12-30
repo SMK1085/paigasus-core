@@ -2,7 +2,8 @@
 //
 // lib/crumbs.ts: the trails of the pages of one organization, and the name of the organization.
 import { describe, expect, it } from 'vitest';
-import { agentLabel, agentsCrumbs, homeCrumb, inboxLabel, inboxesCrumbs, orgCrumbs, orgNameOf } from '../../lib/crumbs';
+import { NodeStatus } from '@paigasus/sdk/iam/types';
+import { agentLabel, agentsCrumbs, homeCrumb, inboxLabel, inboxesCrumbs, orgArchived, orgCrumbs, orgNameOf } from '../../lib/crumbs';
 
 const ORG = '0190a100-0000-7000-8000-00000000000a';
 const OTHER = '0190a100-0000-7000-8000-00000000000b';
@@ -69,5 +70,26 @@ describe('orgNameOf', () => {
 
   it('gives the UUID of an organization that is not listed', () => {
     expect(orgNameOf(scopes(ORG), OTHER)).toBe(OTHER);
+  });
+});
+
+describe('orgArchived', () => {
+  const withStatus = (status: NodeStatus) => {
+    const base = scopes(ORG.toUpperCase());
+    if (!base.ok) throw new Error('unreachable');
+    return { ...base, value: { ...base.value, entries: base.value.entries.map((entry) => ({ ...entry, lifecycle: { status, effectiveStatus: status, archivedAt: null } })) } } as Parameters<
+      typeof orgArchived
+    >[0];
+  };
+
+  it('is true only for the archived organization itself', () => {
+    expect(orgArchived(withStatus(NodeStatus.ARCHIVED), ORG)).toBe(true);
+    expect(orgArchived(withStatus(NodeStatus.ACTIVE), ORG)).toBe(false);
+    expect(orgArchived(withStatus(NodeStatus.ARCHIVED), OTHER)).toBe(false);
+  });
+
+  it('is false when the state is unknown', () => {
+    expect(orgArchived(scopes(ORG), ORG)).toBe(false);
+    expect(orgArchived({ ok: false } as Parameters<typeof orgArchived>[0], ORG)).toBe(false);
   });
 });
