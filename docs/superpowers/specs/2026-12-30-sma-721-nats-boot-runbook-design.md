@@ -205,10 +205,11 @@ complete (the migration, or a later step such as the NATS connection)".
 
 ## 6. Verification
 
-1. This search has matches before the edit and none after it. It is multiline, because F2 breaks
-   across two lines:
+1. This search matches F1 to F6, F8 and F9 before the edit (measured). After the edit it matches only
+   `RUNBOOK-nats.md:156`, which is about another subject. It is multiline, because F2 breaks across
+   two lines:
    `rg -U 'before\s+anything\s+binds|before\s+any\s+listener|no\s+port\s+bound|no-listener|no\s+metrics\s+(exist|scrape)|final\s+line|Two\s+distinct\s+causes|schema\s+is\s+not\s+yet\s+applied' docs/ops`.
-   Read each match first: a match about another subject is not part of this change.
+   For F7, read row `:137`.
 2. Each cited `main.rs` line holds the named code at the commit that ships.
 3. The heading and its anchor do not change.
 4. `repo:observability-drift` passes. It reads `docs/ops/RUNBOOK-*.md`.
