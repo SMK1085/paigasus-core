@@ -49,8 +49,8 @@ function ExternalAgentForm({ initial, credentialPart, submit, ...view }: FormPro
   const [enterAgain, setEnterAgain] = useState(false);
   const [outcome, setOutcome] = useState<ExternalFormResult | null>(null);
   /**
-   * The last call had no answer, so the write may be done. The warning stays while a refusal with no call
-   * shows, and until the next answer.
+   * A call had no answer, so its write may be done. Nothing clears this: a later refusal says nothing about
+   * that write. The view shows it when it has no other refusal to show.
    */
   const [lost, setLost] = useState<ExternalFailure | null>(null);
   const lockRef = useRef(false);
@@ -89,7 +89,7 @@ function ExternalAgentForm({ initial, credentialPart, submit, ...view }: FormPro
           // the refusal show in the commit that ends the pending state, so the form controls are enabled then.
           startTransition(() => {
             setOutcome(took ? result : markEmptyCredential(result));
-            if (result.kind !== 'credential-owed') setLost(result.kind === 'failure' && result.failure === 'unknown' ? result : null);
+            if (result.kind === 'failure' && result.failure === 'unknown') setLost(result);
             setEnterAgain(took && result.kind !== 'credential-owed' && canEnterAgain(result));
           });
           return false;

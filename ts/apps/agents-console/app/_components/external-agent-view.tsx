@@ -34,7 +34,7 @@ export type ExternalAgentFormViewProps = {
   readonly returnTo: string;
   readonly values: ExternalFormValues;
   readonly outcome: ExternalFormResult | null;
-  /** The last call had no answer. It shows when `outcome` is null or an owed credential. */
+  /** A call had no answer. It shows when `outcome` is null or an owed credential. */
   readonly lost: ExternalFailure | null;
   readonly busy: boolean;
   readonly hydrated: boolean;
