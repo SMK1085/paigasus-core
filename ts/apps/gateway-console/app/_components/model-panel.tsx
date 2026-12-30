@@ -7,14 +7,17 @@
 //
 // ONE ACTION AT A TIME, run as ./panel-action.tsx says. A row result goes to one result region,
 // because a row can go away with its action. A model name goes in a form field, never in a URL.
+//
+// MESSAGES (SMA-1107 spec § 3.1, § 5). A save closes the form and a delete removes the row, so each
+// shows a toast. "Enable" and "Disable" keep the row, so their text stays in the result region.
+// "Delete" asks in ONE ConfirmDialog of the panel. A refusal stays in the dialog.
 // The focus follows each action of the person (./focus.ts).
 'use client';
 
 import { useRef, useState, type ReactElement } from 'react';
-import { PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS, SectionCard, useHydrated } from '@paigasus/ui';
+import { Button, ConfirmDialog, SectionCard, useHydrated, useToast } from '@paigasus/ui';
 import { MODELS_COPY } from '../(console)/models/copy';
 import type { KeyRow, ModelChangeState, ModelRowView, ModelSaveState, WriteFailure } from '../(console)/models/view';
-import { ConfirmButton } from './confirm-button';
 import { FIRST_FIELD, errorTarget, useFocusRequest, type FocusTarget } from './focus';
 import { GrantPanel, type GrantActions } from './grant-panel';
 import { ModelForm } from './model-form';
@@ -28,6 +31,9 @@ export type ModelActions = { readonly add: SaveAction; readonly edit: SaveAction
 
 /** The open form. An edit keeps the row as it was when the form opened. */
 type OpenForm = { readonly target: ModelRowView | null; readonly failure: WriteFailure | null } | null;
+
+/** The delete question. The row stays here while the dialog closes, so its text does not change. */
+type Question = { readonly open: boolean; readonly row: ModelRowView; readonly failure: WriteFailure | null } | null;
 
 export function ModelPanel({
   scopePrn,
@@ -53,7 +59,14 @@ export function ModelPanel({
   const hydrated = useHydrated();
   const [open, setOpen] = useState<OpenForm>(null);
   const [result, setResult] = useState<PanelResult>(null);
-  const { busy, run } = useOneAction();
+  const { busy, run: runOne } = useOneAction();
+  const toast = useToast();
+  /** The action that runs, so only its button shows that it waits. */
+  const [running, setRunning] = useState('');
+  const [question, setQuestion] = useState<Question>(null);
+  /** The "Delete" button that asked, and true after its model was deleted. */
+  const deleteButtonRef = useRef<HTMLButtonElement | null>(null);
+  const deletedRef = useRef(false);
   const requestFocus = useFocusRequest(!busy);
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const formRef = useRef<HTMLDivElement>(null);
@@ -70,23 +83,26 @@ export function ModelPanel({
   // and it does not come back when a key does. Set in the render, as React permits for own state.
   if (open !== null && usableKeys === null) setOpen(null);
 
-  const start = (): void => {
-    setResult(null);
-    setOpen((current) => (current === null ? null : { ...current, failure: null }));
-  };
+  function run(name: string, work: () => Promise<void>): void {
+    runOne(() => {
+      setRunning(name);
+      setResult(null);
+      setOpen((current) => (current === null ? null : { ...current, failure: null }));
+    }, work);
+  }
 
   /** The button that opened the form. A row can be gone, and its result region stays. */
   const openerTarget: FocusTarget = () => (openerRef.current === null ? addButtonRef.current : openerRef.current.isConnected ? openerRef.current : resultRef.current);
 
   function save(target: ModelRowView | null, form: FormData): void {
     const from = document.activeElement;
-    run(start, async () => {
+    run('save', async () => {
       const state = await runAction(target === null ? actions.add : actions.edit, form);
       if (state === null) return;
       if (state.ok) {
         requestFocus(openerTarget, from);
         setOpen(null);
-        setResult({ kind: 'done', message: state.replacedExisting ? MODELS_COPY.modelReplaced : MODELS_COPY.modelSaved });
+        toast(state.replacedExisting ? MODELS_COPY.modelReplaced : MODELS_COPY.modelSaved);
       } else {
         requestFocus(() => errorTarget(formRef.current), from);
         setOpen({ target, failure: state });
@@ -95,13 +111,32 @@ export function ModelPanel({
   }
 
   /** `back` is where the focus goes after a success. An error goes to the result region. */
-  function change(action: ChangeAction, message: string, form: FormData, back: FocusTarget): void {
+  function change(modelId: string, action: ChangeAction, message: string, form: FormData, back: FocusTarget): void {
     const from = document.activeElement;
-    run(start, async () => {
+    run(`state:${modelId}`, async () => {
       const state = await runAction(action, form);
       if (state === null) return;
       requestFocus(state.ok ? back : () => resultRef.current, from);
       setResult(state.ok ? { kind: 'done', message } : { kind: 'failed', failure: state });
+    });
+  }
+
+  function remove(row: ModelRowView): void {
+    const form = new FormData();
+    form.set('scopePrn', scopePrn);
+    form.set('modelId', row.id);
+    form.set('name', row.name);
+    run('remove', async () => {
+      setQuestion((current) => (current === null ? null : { ...current, failure: null }));
+      const state = await runAction(actions.remove, form);
+      if (state === null) return;
+      if (state.ok) {
+        deletedRef.current = true;
+        setQuestion((current) => (current === null ? null : { ...current, open: false }));
+        toast(MODELS_COPY.modelDeleted);
+      } else {
+        setQuestion((current) => (current === null ? null : { ...current, failure: state }));
+      }
     });
   }
 
@@ -115,21 +150,14 @@ export function ModelPanel({
   const manageControls = (row: ModelRowView): ReactElement => (
     <>
       {usableKeys === null ? null : (
-        <button
-          type="button"
-          disabled={busy}
-          aria-label={MODELS_COPY.rowAction(MODELS_COPY.editModel, row.name)}
-          className={SECONDARY_BUTTON_CLASS}
-          onClick={(event) => show(row, event.currentTarget)}
-        >
+        <Button disabled={busy} aria-label={MODELS_COPY.rowAction(MODELS_COPY.editModel, row.name)} onClick={(event) => show(row, event.currentTarget)}>
           {MODELS_COPY.editModel}
-        </button>
+        </Button>
       )}
-      <button
-        type="button"
+      <Button
         disabled={busy}
+        pending={busy && running === `state:${row.id}`}
         aria-label={MODELS_COPY.rowAction(row.active ? MODELS_COPY.disableModel : MODELS_COPY.enableModel, row.name)}
-        className={SECONDARY_BUTTON_CLASS}
         onClick={(event) => {
           const button = event.currentTarget;
           const form = new FormData();
@@ -137,41 +165,38 @@ export function ModelPanel({
           form.set('modelId', row.id);
           form.set('name', row.name);
           form.set('state', row.active ? 'disabled' : 'active');
-          change(actions.setState, row.active ? MODELS_COPY.modelDisabled : MODELS_COPY.modelEnabled, form, () => (button.isConnected ? button : resultRef.current));
+          change(row.id, actions.setState, row.active ? MODELS_COPY.modelDisabled : MODELS_COPY.modelEnabled, form, () => (button.isConnected ? button : resultRef.current));
         }}
       >
         {row.active ? MODELS_COPY.disableModel : MODELS_COPY.enableModel}
-      </button>
-      <ConfirmButton
-        testId="delete-model"
-        label={MODELS_COPY.deleteModel}
-        accessibleName={MODELS_COPY.rowAction(MODELS_COPY.deleteModel, row.name)}
-        confirmLabel={MODELS_COPY.confirmDeleteModel}
-        confirmation={MODELS_COPY.deleteModelQuestion(row.name, canHaveGrants ? row.grantCount : 'none')}
-        hidden={{ scopePrn, modelId: row.id, name: row.name }}
+      </Button>
+      <Button
         disabled={busy}
-        onConfirm={(form) => {
-          change(actions.remove, MODELS_COPY.modelDeleted, form, () => resultRef.current);
+        aria-label={MODELS_COPY.rowAction(MODELS_COPY.deleteModel, row.name)}
+        onClick={(event) => {
+          deleteButtonRef.current = event.currentTarget;
+          deletedRef.current = false;
+          setQuestion({ open: true, row, failure: null });
         }}
-      />
+      >
+        {MODELS_COPY.deleteModel}
+      </Button>
     </>
   );
 
   const controls = (row: ModelRowView): ReactElement => (
     <div className="flex flex-wrap items-start gap-2 pt-1">
       {grants === undefined ? null : (
-        <button
-          type="button"
+        <Button
           aria-expanded={grantsFor === row.id}
           aria-label={MODELS_COPY.rowAction(MODELS_COPY.grants(row.grantCount), row.name)}
-          className={SECONDARY_BUTTON_CLASS}
           onClick={(event) => {
             grantsButtonRef.current = event.currentTarget;
             setGrantsFor((current) => (current === row.id ? null : row.id));
           }}
         >
           {MODELS_COPY.grants(row.grantCount)}
-        </button>
+        </Button>
       )}
       {canManage ? manageControls(row) : null}
       {grants === undefined || grantsFor !== row.id ? null : (
@@ -196,9 +221,9 @@ export function ModelPanel({
 
   const add =
     canManage && usableKeys !== null && hydrated && open === null ? (
-      <button ref={addButtonRef} type="button" disabled={busy} className={PRIMARY_BUTTON_CLASS} onClick={() => show(null, null)}>
+      <Button ref={addButtonRef} variant="primary" disabled={busy} onClick={() => show(null, null)}>
         {MODELS_COPY.addModel}
-      </button>
+      </Button>
     ) : null;
 
   return (
@@ -212,6 +237,7 @@ export function ModelPanel({
             target={open.target}
             keys={usableKeys}
             busy={busy}
+            saving={busy && running === 'save'}
             failure={open.failure}
             onSubmit={(form) => {
               save(open.target, form);
@@ -230,6 +256,29 @@ export function ModelPanel({
         <ResultMessage result={result} />
       </div>
       <ModelsSection rows={rows} {...(hydrated && { controls })} />
+      {question === null ? null : (
+        <ConfirmDialog
+          data-testid="delete-model"
+          open={question.open}
+          onOpenChange={(next) => {
+            setQuestion((current) => (current === null ? null : { ...current, open: next }));
+          }}
+          title={MODELS_COPY.deleteModelTitle}
+          description={MODELS_COPY.deleteModelQuestion(question.row.name, canHaveGrants ? question.row.grantCount : 'none')}
+          confirmLabel={MODELS_COPY.confirmDeleteModel}
+          pending={busy && running === 'remove'}
+          error={question.failure === null ? undefined : <ResultMessage result={{ kind: 'failed', failure: question.failure }} />}
+          onConfirm={() => {
+            remove(question.row);
+          }}
+          onCloseAutoFocus={(event) => {
+            // After a delete the row and its button are gone, so the focus goes to the result region.
+            if (!deletedRef.current && deleteButtonRef.current?.isConnected === true) return;
+            event.preventDefault();
+            resultRef.current?.focus();
+          }}
+        />
+      )}
     </SectionCard>
   );
 }

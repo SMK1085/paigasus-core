@@ -74,6 +74,8 @@ export const IAM_ACTIONS = [
   // SMA-931: present so that mayI can ask it. No page asks it.
   'ListRoleGrants',
   'ListAuditLog',
+  // SMA-1117: the Roles nav entry asks this at Root.
+  'ListPolicies',
   // SMA-928: the Users nav entry asks this at Root.
   'SearchUsers',
   // SMA-629: the Dead letters nav entry asks this at Root.

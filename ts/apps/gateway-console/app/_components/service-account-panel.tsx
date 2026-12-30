@@ -2,19 +2,22 @@
 //
 // The selected service account (SMA-636 spec § 4.6, D14): "Can call models", "Allow model calls",
 // the issue-key form, the keys list with its pager, and "Archive". CLIENT component. It holds NO
-// result: every control hands its form to the section, whose ONE result region shows every result.
+// result: every control hands its form to the section, whose frame shows every result. "Revoke" and
+// "Archive" ask the frame for its ConfirmDialog first (SMA-1107 spec § 5).
 // The loader decided which controls show (PanelControls); this component only renders them.
 'use client';
 
 import { ZoneLink } from '@paigasus/app-shell';
 import { useId, type FormEvent, type ReactElement } from 'react';
-import { EmptyState, PRIMARY_BUTTON_CLASS, SectionCard, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
+import { Button, DateTime, EmptyState, SectionCard, SubmitButton, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
 import { EXPIRY_CHOICES, EXPIRY_LABEL, KEY_STATUS_LABEL, type KeysView, type KeyToolsView, type ModelCallState, type SelectedView } from '../(console)/service-accounts/view';
-import { ConfirmButton } from './confirm-button';
 import { FormError } from './form-error';
 import { Pager } from '@paigasus/ui';
 import { linkHref, offsetPagerHrefs } from '../../lib/paging';
 import { ToolGrantPanel, type ToolGrantActions } from './tool-grant-panel';
+
+/** What a confirm dialog says, and the fields of its action. */
+export type Ask = { readonly testId: string; readonly title: string; readonly description: string; readonly confirmLabel: string; readonly form: FormData };
 
 export type ServiceAccountPanelProps = {
   readonly selected: SelectedView;
@@ -25,6 +28,8 @@ export type ServiceAccountPanelProps = {
   readonly hydrated: boolean;
   /** true while any action of the section runs (§ 5.4 rule 5). */
   readonly disabled: boolean;
+  /** The action that runs, so only its button shows that it waits. */
+  readonly running: 'create' | 'allow' | 'issue' | 'revoke' | 'archive' | null;
   /**
    * true while an issued token is visible in the TokenPanel (Finding B). It disables ONLY the
    * Issue key submit, with a hint — revoke, archive and allow stay enabled, so key rotation
@@ -33,8 +38,8 @@ export type ServiceAccountPanelProps = {
   readonly tokenVisible: boolean;
   readonly onAllow: (form: FormData) => void;
   readonly onIssue: (form: FormData) => void;
-  readonly onRevoke: (form: FormData) => void;
-  readonly onArchive: (form: FormData) => void;
+  readonly onRevoke: (ask: Ask, opener: HTMLButtonElement) => void;
+  readonly onArchive: (ask: Ask, opener: HTMLButtonElement) => void;
   /** The tool grant actions. The tools forms run their own useActionState, not the frame runner. */
   readonly tools: ToolGrantActions;
 };
@@ -51,19 +56,27 @@ function submitting(onSubmit: (form: FormData) => void) {
   };
 }
 
-function AllowModelCallsForm({ saPrn, disabled, onSubmit }: { readonly saPrn: string; readonly disabled: boolean; readonly onSubmit: (form: FormData) => void }): ReactElement {
+function fields(values: Readonly<Record<string, string>>): FormData {
+  const form = new FormData();
+  for (const [name, value] of Object.entries(values)) form.set(name, value);
+  return form;
+}
+
+type SubmitProps = { readonly saPrn: string; readonly disabled: boolean; readonly pending: boolean; readonly onSubmit: (form: FormData) => void };
+
+function AllowModelCallsForm({ saPrn, disabled, pending, onSubmit }: SubmitProps): ReactElement {
   return (
     <form aria-label="Allow model calls" onSubmit={submitting(onSubmit)}>
       <input type="hidden" name="saPrn" value={saPrn} />
-      <button type="submit" disabled={disabled} className={PRIMARY_BUTTON_CLASS}>
+      <SubmitButton disabled={disabled} pending={pending}>
         Allow model calls
-      </button>
+      </SubmitButton>
     </form>
   );
 }
 
 /** § 5.4: the expiry choice only (D7). The server computes the date, and the scope comes from IAM (D6). */
-export function IssueKeyForm({ saPrn, disabled, onSubmit }: { readonly saPrn: string; readonly disabled: boolean; readonly onSubmit: (form: FormData) => void }): ReactElement {
+export function IssueKeyForm({ saPrn, disabled, pending, onSubmit }: SubmitProps): ReactElement {
   const id = useId();
   return (
     <form aria-label="Issue API key" data-testid="issue-key-form" className="flex max-w-md flex-col gap-2" onSubmit={submitting(onSubmit)}>
@@ -78,16 +91,42 @@ export function IssueKeyForm({ saPrn, disabled, onSubmit }: { readonly saPrn: st
           </option>
         ))}
       </select>
-      <button type="submit" disabled={disabled} className={PRIMARY_BUTTON_CLASS}>
+      <SubmitButton disabled={disabled} pending={pending}>
         Issue key
-      </button>
+      </SubmitButton>
     </form>
   );
 }
 
-export function ArchiveServiceAccountButton({ saPrn, disabled, onConfirm }: { readonly saPrn: string; readonly disabled: boolean; readonly onConfirm: (form: FormData) => void }): ReactElement {
+export function ArchiveServiceAccountButton({
+  saPrn,
+  name,
+  disabled,
+  onAsk,
+}: {
+  readonly saPrn: string;
+  readonly name: string;
+  readonly disabled: boolean;
+  readonly onAsk: (ask: Ask, opener: HTMLButtonElement) => void;
+}): ReactElement {
   return (
-    <ConfirmButton testId="archive-service-account" label="Archive" confirmLabel="Confirm archive" confirmation={ARCHIVE_CONFIRMATION} hidden={{ saPrn }} disabled={disabled} onConfirm={onConfirm} />
+    <Button
+      disabled={disabled}
+      onClick={(event) => {
+        onAsk(
+          {
+            testId: 'archive-service-account',
+            title: 'Archive service account',
+            description: `Archive the service account "${name}"? ${ARCHIVE_CONFIRMATION}`,
+            confirmLabel: 'Archive',
+            form: fields({ saPrn }),
+          },
+          event.currentTarget,
+        );
+      }}
+    >
+      Archive
+    </Button>
   );
 }
 
@@ -96,24 +135,32 @@ export function RevokeKeyButton({
   keyId,
   prefix,
   disabled,
-  onConfirm,
+  onAsk,
 }: {
   readonly saPrn: string;
   readonly keyId: string;
   readonly prefix: string;
   readonly disabled: boolean;
-  readonly onConfirm: (form: FormData) => void;
+  readonly onAsk: (ask: Ask, opener: HTMLButtonElement) => void;
 }): ReactElement {
   return (
-    <ConfirmButton
-      testId={`revoke-key-${keyId}`}
-      label="Revoke"
-      confirmLabel="Confirm revoke"
-      confirmation={`Revoke the key ${prefix}? A client that sends it can no longer call models.`}
-      hidden={{ saPrn, keyId }}
+    <Button
       disabled={disabled}
-      onConfirm={onConfirm}
-    />
+      onClick={(event) => {
+        onAsk(
+          {
+            testId: `revoke-key-${keyId}`,
+            title: 'Revoke API key',
+            description: `Revoke the key ${prefix}? A client that sends it can no longer call models.`,
+            confirmLabel: 'Revoke',
+            form: fields({ saPrn, keyId }),
+          },
+          event.currentTarget,
+        );
+      }}
+    >
+      Revoke
+    </Button>
   );
 }
 
@@ -125,7 +172,7 @@ type KeysListProps = {
   readonly sa: string | null;
   readonly revoke: boolean;
   readonly disabled: boolean;
-  readonly onRevoke: (form: FormData) => void;
+  readonly onRevoke: (ask: Ask, opener: HTMLButtonElement) => void;
 };
 
 /** § 5.7: IAM's order, with the pager. Columns: prefix, status, created, expires, last used. */
@@ -176,9 +223,15 @@ function KeysList({ keys, saPrn, path, saOffset, sa, revoke, disabled, onRevoke 
                   )}
                 </TableCell>
                 <TableCell>{KEY_STATUS_LABEL[key.status]}</TableCell>
-                <TableCell>{key.created ?? ''}</TableCell>
-                <TableCell>{key.expires ?? 'Never'}</TableCell>
-                <TableCell>{key.lastUsed ?? 'Never'}</TableCell>
+                <TableCell>
+                  <DateTime dateOnly value={key.created} fallback="" />
+                </TableCell>
+                <TableCell>
+                  <DateTime dateOnly value={key.expires} fallback="Never" />
+                </TableCell>
+                <TableCell>
+                  <DateTime dateOnly value={key.lastUsed} fallback="Never" />
+                </TableCell>
                 {showTools ? (
                   <TableCell>
                     {key.tools ? (
@@ -194,7 +247,7 @@ function KeysList({ keys, saPrn, path, saOffset, sa, revoke, disabled, onRevoke 
                     ) : null}
                   </TableCell>
                 ) : null}
-                <TableCell>{revoke && key.status === 'active' ? <RevokeKeyButton saPrn={saPrn} keyId={key.id} prefix={key.prefix} disabled={disabled} onConfirm={onRevoke} /> : null}</TableCell>
+                <TableCell>{revoke && key.status === 'active' ? <RevokeKeyButton saPrn={saPrn} keyId={key.id} prefix={key.prefix} disabled={disabled} onAsk={onRevoke} /> : null}</TableCell>
               </TableRow>
             ))}
           </TableBody>
@@ -271,10 +324,10 @@ export function ServiceAccountPanel(props: ServiceAccountPanelProps): ReactEleme
       <p data-testid="model-calls" data-state={modelCalls} className="text-sm">
         {`Can call models: ${MODEL_CALLS_TEXT[modelCalls]}`}
       </p>
-      {controls.allow && props.hydrated ? <AllowModelCallsForm saPrn={account.prn} disabled={props.disabled} onSubmit={props.onAllow} /> : null}
+      {controls.allow && props.hydrated ? <AllowModelCallsForm saPrn={account.prn} disabled={props.disabled} pending={props.disabled && props.running === 'allow'} onSubmit={props.onAllow} /> : null}
       {controls.issue && props.hydrated ? (
         <div className="flex flex-col gap-1">
-          <IssueKeyForm saPrn={account.prn} disabled={props.disabled || props.tokenVisible} onSubmit={props.onIssue} />
+          <IssueKeyForm saPrn={account.prn} disabled={props.disabled || props.tokenVisible} pending={props.disabled && props.running === 'issue'} onSubmit={props.onIssue} />
           {props.tokenVisible ? (
             <p data-testid="issue-key-hint" className="text-muted-foreground text-sm">
               Close the token panel before you issue another key.
@@ -284,7 +337,7 @@ export function ServiceAccountPanel(props: ServiceAccountPanelProps): ReactEleme
       ) : null}
       <KeysList keys={keys} saPrn={account.prn} path={props.path} saOffset={props.saOffset} sa={props.sa} revoke={controls.revoke} disabled={props.disabled} onRevoke={props.onRevoke} />
       <KeyToolsSection tools={selected.tools} actions={props.tools} />
-      {controls.archive ? <ArchiveServiceAccountButton saPrn={account.prn} disabled={props.disabled} onConfirm={props.onArchive} /> : null}
+      {controls.archive ? <ArchiveServiceAccountButton saPrn={account.prn} name={account.name} disabled={props.disabled} onAsk={props.onArchive} /> : null}
     </SectionCard>
   );
 }

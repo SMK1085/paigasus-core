@@ -15,6 +15,7 @@ import { editRolesAction, removeMemberAction } from '../../app/(console)/orgs/ac
 import { MembersView } from '../../app/(console)/orgs/_members/members-view';
 import type { MemberRowView, MembersPageView } from '../../app/(console)/orgs/_members/load';
 import { MEMBERS_COPY } from '../../app/(console)/orgs/_members/roles';
+import { readAtFirstShow } from '../support/first-show';
 
 vi.mock('server-only', () => ({}));
 vi.mock('next/link', () => ({
@@ -488,10 +489,30 @@ describe('MembersView, a failed role save', () => {
     const { rerender } = render(element(WITH_ANN));
     await failTheSaveOfAnn(user, rerender);
     vi.mocked(removeMemberAction).mockClear().mockImplementation(failed);
+    // The first DOM state that shows the refusal must already let the user close the dialog. The message of
+    // Ann is also a `form-error`, so the search stays in the alert dialog.
+    const cancelDisabledAtRefusal = readAtFirstShow(
+      'form-error',
+      () => within(screen.getByRole('alertdialog')).getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled,
+      () => screen.queryByRole('alertdialog'),
+    );
     await removeAnn(user);
     await waitFor(() => expect(within(screen.getByRole('alertdialog')).getByTestId('form-error')).toBeTruthy());
+    expect(cancelDisabledAtRefusal()).toBe(false);
     await user.keyboard('{Escape}');
     await waitFor(expectTheErrorOfAnn);
+  });
+
+  it('enables_the_removal_dialog_with_the_failure_of_a_rejected_removal', async () => {
+    const user = userEvent.setup();
+    render(element(WITH_ANN));
+    vi.mocked(removeMemberAction)
+      .mockClear()
+      .mockImplementation(() => Promise.reject(new Error('network')));
+    const cancelDisabledAtFailure = readAtFirstShow('form-error', () => within(screen.getByRole('alertdialog')).getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled);
+    await removeAnn(user);
+    await waitFor(() => expect(within(screen.getByRole('alertdialog')).getByTestId('form-error')).toBeTruthy());
+    expect(cancelDisabledAtFailure()).toBe(false);
   });
 
   it('keeps_the_message_of_one_member_when_the_user_closes_the_dialog_of_another_member', async () => {

@@ -94,7 +94,32 @@ function isRscGet(request: Request): boolean {
   return request.method() === 'GET' && new URL(request.url()).searchParams.has('_rsc');
 }
 
-async function capture(response: Response, buffered: ReadonlyMap<Request, string>): Promise<Seen> {
+/**
+ * A static file of the build: its name holds a hash of its content, so a second GET gives the same bytes. It
+ * is the same for each person, so it also cannot hold a token of the test that the first answer did not hold.
+ */
+function isStaticFile(request: Request, status: number): boolean {
+  return request.method() === 'GET' && status === 200 && new URL(request.url()).pathname.includes('/_next/static/');
+}
+
+/**
+ * Chromium drops the body of a static file now and then, and `response.body()` then fails. This reads the
+ * file again from the server. `null` when that fails too: the response stays unread, and the residue
+ * assertion of the test reports it. The log line has a reason only for this class of files: the message of
+ * an error for another response could hold private text.
+ */
+async function readAgain(page: Page, url: string, reason: unknown): Promise<string | null> {
+  const message = reason instanceof Error ? (reason.message.split('\n')[0] ?? '').slice(0, 160) : 'unknown';
+  console.log(`leak scan: read ${new URL(url).pathname} again: ${message}`);
+  try {
+    const answer = await page.request.get(url, { maxRedirects: 0 });
+    return answer.status() === 200 ? (await answer.body()).toString('utf8') : null;
+  } catch {
+    return null;
+  }
+}
+
+async function capture(page: Page, response: Response, buffered: ReadonlyMap<Request, string>): Promise<Seen> {
   const request = response.request();
   const headers = await response.allHeaders();
   const requestHeaders = await request.allHeaders();
@@ -115,6 +140,12 @@ async function capture(response: Response, buffered: ReadonlyMap<Request, string
       // The read failed. bodyRead stays false, so no vacuity guard counts this response as
       // scanned AND the residue assertion reports it, with the name of this error.
       errorName = errorNameOf(error);
+      const again = isStaticFile(request, status) ? await readAgain(page, response.url(), error) : null;
+      if (again !== null) {
+        body = again;
+        bodyRead = true;
+        errorName = null;
+      }
     }
   }
   return {
@@ -192,7 +223,7 @@ export async function startResponseScan(
     lastActivity = Date.now();
   };
   const onResponse = (response: Response): void => {
-    pending.push(capture(response, buffered));
+    pending.push(capture(page, response, buffered));
     open.delete(response.request());
     lastActivity = Date.now();
   };
