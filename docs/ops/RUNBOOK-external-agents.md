@@ -318,10 +318,12 @@ An agent that you register with its credential has no such time.
    - It has no credential yet: let the agent accept the new credential. It must still accept calls with no
      credential.
    - It has a credential: let the agent accept the new credential **and** the old one.
-2. Make the file `admin-header` with one line: `Authorization: Bearer <token>`. It is the token of a person with
-   the right. Use the commands of "The administrator token" in
-   [`RUNBOOK-model-credentials.md`, "Before you start"](RUNBOOK-model-credentials.md#before-you-start). Never type a
-   token or a credential in a command.
+2. Work in an empty directory that only you can read, **outside each Git repository**. The commands write a token
+   and the credential into files there. See "The working directory" in
+   [`RUNBOOK-model-credentials.md`, "Before you start"](RUNBOOK-model-credentials.md#before-you-start).
+   Then make the file `admin-header` with one line: `Authorization: Bearer <token>`. It is the token of a person with
+   the right. Use the commands of "The administrator token" in the same section. Never type a token or a credential
+   in a command.
 3. Set the address of the agent host. From your machine, you can use a port forward in a second terminal:
 
    ```bash

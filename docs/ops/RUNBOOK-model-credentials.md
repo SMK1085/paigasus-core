@@ -423,9 +423,9 @@ into the working directory. If it has no file `admin-header`, make that file aga
 port forward, and set the shell variables again.
 
 - If you did not complete step 2, continue at the first item that you did not complete.
-- If step 2 is complete, do the IAM key check of step 2 and the [agent host pod
-  check](RUNBOOK-agent-host.md#a-change-of-the-gateway-key) again. Then start at step 3 with new
-  accounts.
+- If step 2 is complete, do the IAM key check of step 2 again. If an agent host exists, also do the
+  [agent host pod check](RUNBOOK-agent-host.md#a-change-of-the-gateway-key) again. Then start at
+  step 3 with new accounts.
 - If you lost `public-key` or the private key file before you used it, start again at step 1.
 
 You can also start again at step 1. That makes a different new key with a different name. Each
@@ -480,6 +480,8 @@ Tell the admins this:
   - An agent host exists: run the command in a gateway that has `[agents.host]` with the address of
     this agent host. `[agents] enabled = false` is permitted for the command. If no gateway has
     `[agents.host]`, add it to one gateway (section 1 of `RUNBOOK-external-agents.md`).
+  - An agent host with no public key setting is also an agent host. Do all steps for it: the command
+    must prove that it stores no credential.
   - Two gateways have different agent hosts: do steps 4 and 6 one time for each agent host, in a
     gateway that has it.
   - No agent host exists: give the option `--no-agent-host` in steps 4 and 6. **Never use this
@@ -672,8 +674,9 @@ stop the commands with Ctrl-C, run `stty sane`.
    rm "model-key-<new key id>"
    ```
 
-Do not go to step 2 while one gateway does not show all ids. IAM and the agent host would then seal
-new values to a key that this gateway does not have.
+**The order is a rule: first each gateway gets the new private key, and then IAM and the agent host
+get the new public key.** Do not go to step 2 while one gateway does not show all ids. IAM and the
+agent host would then seal new values to a key that this gateway does not have.
 
 ### Step 2. Give IAM and the agent host the new public key
 
@@ -769,15 +772,21 @@ the moment of the run. You can lose a vendor key that the old pod sealed later.
 If you run IAM without the chart, use the setting `recipient_public_key_file` in place of the chart
 value. Make sure that each IAM process that uses this database reads the new public key file.
 
-8. **Give the agent host the new public key.** If no agent host exists, go to step 3. Else do all
-   items of ["A change of the gateway key" in
-   `RUNBOOK-agent-host.md`](RUNBOOK-agent-host.md#a-change-of-the-gateway-key). Its item 5 is the
-   **agent host pod check**: no agent host pod has the old key. Do this for each agent host.
+8. **Give the agent host the new public key.** If no agent host exists, go to step 3. Else do ["A
+   change of the gateway key" in
+   `RUNBOOK-agent-host.md`](RUNBOOK-agent-host.md#a-change-of-the-gateway-key). Do this for each
+   agent host. Its item 1 finds one of these two states:
+   - The agent host has a public key setting. It gets the new public key.
+   - The agent host has **no public key setting**. It gets no key, and it refuses each new
+     credential. The command of step 4 must then find no stored credential.
+
+   In the two states, do its item 5, the **agent host pod check**. It proves the state for each pod.
 
 An agent host pod with the old key seals each new agent credential to the old key. The command asks
-one pod only, so it cannot find such a pod. Go to step 3 only when the IAM key check and the two pod
-checks are correct. The dry run of step 4 compares the key of the agent host with the new key id. It
-stops when they are different.
+one pod only, so it cannot find such a pod. Go to step 3 only when all of these are correct: the IAM
+key check, the hard precondition for the IAM pods and, if an agent host exists, the agent host pod
+check. The dry run of step 4 compares the key of the agent host with the new key id. It stops when
+they are different.
 
 ### Step 3. Make two new service accounts for the run
 
@@ -1108,8 +1117,8 @@ This table is for the agent credentials in the agent host:
 | `Unavailable`, `(agent-credential-sealing-failed)` | The agent host cannot read its public key file. | Read the `error` lines of the agent host. Correct the file or the Secret. |
 | `Unavailable` or `DeadlineExceeded`, `after 3 tries`, with another reason or no reason | The agent host did not answer. | Check the agent host and the `[agents.host]` settings of the gateway. Run again. |
 | `Unimplemented`, `the agent host is too old and does not have this call` | The agent host has no reseal calls, or the address is not an agent host. | Check `agents.host.grpc_addr`. If it is correct, update the agent host. **Do not use `--no-agent-host`.** |
-| `the agent host seals to the key <a>, not to the target key <b>` | The agent host uses a different public key, or `--to-key-id` is wrong. | Compare `<b>` with the new key id of step 1. Then do item 8 of step 2 again. |
-| `the agent host has no public key setting (external_agents.recipient_public_key_file) and has stored credentials` | The agent host had a public key before, and somebody removed the setting. | Set it to the new public key: item 8 of step 2. |
+| `the agent host seals to the key <a>, not to the target key <b>` | The agent host uses a different public key, or `--to-key-id` is wrong. This agent host has a public key setting, also when you found none. | Compare `<b>` with the new key id of step 1. If they are equal, follow the paragraph for this message in ["A change of the gateway key"](RUNBOOK-agent-host.md#a-change-of-the-gateway-key). |
+| `the agent host has no public key setting (external_agents.recipient_public_key_file) and has stored credentials` | The agent host had a public key before, and somebody removed the setting. | Set the new public key: the paragraph "set the public key" in item 1 of ["A change of the gateway key"](RUNBOOK-agent-host.md#a-change-of-the-gateway-key), and then its items 3 to 6. Then run the command again. |
 | `InvalidArgument`, `the agent host can have another recipient key` | The public key of the agent host changed during the run. | Do item 8 of step 2 again. |
 | Any other text | An answer that the command cannot use. | Keep all private keys. Read the log of the agent host. |
 
@@ -1204,17 +1213,21 @@ A restored scope is active again, and its API keys and models can work again. Ke
 After the change, archive each scope that you restored (`POST /v1/<level>/<id>/archive`). Start with
 the lowest scope.
 
-**To set an agent credential again.** The last part of the agent PRN is the UUID of the agent. An
-admin of the organization has the value. Do one of these:
+**To set an agent credential again.** The last part of the agent PRN is the UUID of the agent. The
+person who manages the agent has the value. Do one of these:
 
 - Set the credential again with `PUT /v1/external-agents/{agent}/credential`. The steps are in
   [`RUNBOOK-external-agents.md`, "Set or replace a
   credential"](RUNBOOK-external-agents.md#set-or-replace-a-credential). The agent host seals the
   value to the new key. This ends the open runs of the agent. With the same value, do only items 2
-  to 5 of these steps: the agent does not change. Use the `admin-header` of this section, and do not
-  delete it: step 7 needs it.
+  to 5 of these steps: the agent does not change. If the platform administrator of this section also
+  has the role, use the `admin-header` of this section. Do not delete it: step 7 needs it. Another
+  person uses their own directory and their own file.
 - If nobody uses the agent, archive it with `DELETE /v1/external-agents/{agent}`. This removes the
   blob.
+
+The caller needs the role `external_agent_registrar` or `agent_admin` at the organization. The role
+`org_admin` is not sufficient.
 
 The agent host refuses these changes in an archived organization, because IAM refuses the right. So
 first restore the organization, and archive it again after the change. See the two paragraphs before
@@ -1224,9 +1237,9 @@ After each change, run the command of step 4 again.
 
 ### Step 6. Do a dry run again
 
-Do the hard precondition of step 2 (the IAM pods) and the
-[agent host pod check](RUNBOOK-agent-host.md#a-change-of-the-gateway-key) again. Then run the
-`--dry-run` command of step 4.
+Do the hard precondition of step 2 (the IAM pods) again. If an agent host exists, also do the
+[agent host pod check](RUNBOOK-agent-host.md#a-change-of-the-gateway-key) again. An agent host with
+no public key setting must still have none. Then run the `--dry-run` command of step 4.
 
 **Continue only when all of these are true:**
 
@@ -1287,9 +1300,10 @@ section 11.
    ```
 
 4. Do one of these:
-   - You continue with step 8 now: do the IAM key check of step 2 again. **The output must be
-     `<new key id>`.** Also do the hard precondition of step 2 (the IAM pods) and the agent host pod
-     check again. If one of them is not correct, do not do step 8.
+   - You continue with step 8 now: do the IAM key check of step 2 again. **The output must be `<new
+     key id>`.** Also do the hard precondition of step 2 (the IAM pods) again. If an agent host
+     exists, do the agent host pod check again. An agent host with no public key setting must still
+     have none. If one of these checks is not correct, do not do step 8.
    - You stop here, or step 8 must wait: do no check now.
 5. In each case, delete the token of the administrator now. Step 8 does not use it:
 
@@ -1302,24 +1316,39 @@ section 11.
 **After this step, a blob that still needs the old key does not open.** Do this step only when all
 of these are true:
 
-1. Each gateway has the new private key. It got the key **before** IAM and the agent host got the
-   new public key (step 1).
-2. Each IAM pod and each agent host replica reads the new public key. No pod with the old public key
-   runs. You did the two pod checks directly before this step (step 7, item 4).
-3. **After that**, step 6 gave exit code 0 for `<new key id>`, with `remaining: 0` in the two
-   blocks. An empty list or exit code 0 from before the change of the public key is no proof.
-4. The run of step 6 did not use `--no-agent-host`. The only exception: no agent host exists.
+1. **Each pod of each gateway has the new private key now.** Its boot log shows `<new key id>` in
+   `key_ids` (step 1, item 8). Look at all pods again.
+2. No pod can seal a new value to the old key. You did these checks directly before this step (step
+   7, item 4):
+   - Each IAM pod reads the new public key.
+   - If an agent host exists, each of its pods reads the new public key. **Or** the agent host has
+     no public key setting, and the command found no stored credential: step 6 gave `remaining: 0`
+     for it.
+3. **After the change of the public keys**, step 6 gave exit code 0 for `<new key id>`, with
+   `remaining: 0` in the two blocks. This is true **for each agent host**. An empty list or exit
+   code 0 from before the change is no proof.
+4. No run of step 6 used `--no-agent-host`. The only exception: no agent host exists. Then the
+   second block is `external agent credentials: not checked (--no-agent-host)`.
 5. The IAM key check directly before this step showed `<new key id>`.
-6. 300 s passed after the time that you wrote down in step 6. Then no gateway uses an old route from
-   its cache.
+6. 300 s passed after the last time that you wrote down in step 6. Then no gateway uses an old route
+   from its cache.
 
 If one of them is not true, or if you are not sure, **stop** and keep the old key. The gateways work
-with the two keys. Correct the problem. Then do the IAM key check, the two pod checks and steps 3, 6
-and 7 again, and look at this list again.
+with the two keys. Then do this:
 
-Do step 8 directly after step 7 and after the wait of 300 s. If you stopped for longer, make
-`admin-header` again. Then do the IAM key check and the two pod checks, and do steps 3, 6 and 7
-again.
+- **Only condition 6 is not true:** wait until the 300 s are over.
+- **Condition 1 is not true:** give the new private key to this gateway. Do items 4 to 8 of step 1.
+  If you deleted the local file of the key, first get it from the Secret of a different gateway: "To
+  add an old private key again" in step 5, with `<new key id>` in place of `<old key id>`. If the
+  boot log is no longer available, restart the gateway (step 1, item 7), and read it again. Then do
+  the next point.
+- **In each other case:** correct the problem. Then make `admin-header` again, because step 7
+  deleted it. Start the port forward, and set `IAM_URL` again. Do the IAM key check and the hard
+  precondition of step 2. If an agent host exists, also do the agent host pod check. Then do steps 3
+  to 7 again, and look at this list again.
+
+Do step 8 directly after step 7 and after the wait of 300 s. If you stopped for longer, do the last
+point of this list first.
 
 `<old entry>` is the name of an **old** private key in the Secret and in the mount. In the example
 of step 1, it is `model-key-1`. After a later rotation, it is `model-key-<old key id>`. In the boot

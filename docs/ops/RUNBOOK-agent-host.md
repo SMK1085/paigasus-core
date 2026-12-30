@@ -1300,40 +1300,56 @@ file in its working directory.
 ([step 1](RUNBOOK-model-credentials.md#step-1-add-the-new-private-key-to-each-gateway)). If you do not, a
 gateway cannot open a credential that the agent host seals to the new key.
 
-1. Find the name of the Secret that the agent host uses:
+1. Find out if the agent host has a public key setting, `external_agents.recipient_public_key_file`. Look in
+   all three places: the chart value, `configToml` and the environment of the pods.
 
    ```bash
    helm get values <release> -n <namespace> --all -o json |
      jq -r .agentHost.externalAgents.recipientPublicKeySecret
+   helm get values <release> -n <namespace> --all -o json |
+     jq -r .agentHost.configToml | grep -i recipient_public_key_file
+   kubectl -n <namespace> get pods -o json \
+     -l app.kubernetes.io/name=agent-host,app.kubernetes.io/instance=<release> |
+     jq -r '.items[].spec.containers[].env[]? | select(.name | test("recipient_public_key_file"; "i"))
+       | "\(.name)=\(.value)"'
    ```
 
-   With a GitOps tool, find this value in the chart values of the tool. If the value is empty, the agent
-   host has no public key setting from the chart:
+   With a GitOps tool, find the first two values in the chart values of the tool. Then use one row:
 
-   - The agent host never stored a credential: nothing is necessary here. Go back to section 5, step 3.
-   - It stored credentials before, or you are not sure: make a Secret with the new `public-key`, and set
-     the value to its name. Continue at item 3.
+   | Result | What you do |
+   |---|---|
+   | The chart value has a name. | This is the Secret. Its entry is `public-key`. Do items 2 to 6. |
+   | The chart value is empty, but `configToml` or the environment has the setting. | Find the Secret and the entry that the pod mounts at this path, for example in `agentHost.secretFiles`. Do items 2 to 6 with them. In item 4, change `agentHost.secretsVersion` in place of `agentHost.externalAgents.secretVersion`. |
+   | No place has the setting. | The agent host has **no public key setting**. It refuses each new credential. Do not do items 2 to 4. Do item 5 with its part "With no public key setting", and then item 6. |
 
-2. Replace the content of this Secret. If IAM uses the same Secret, you did this already. Then continue
-   at item 3.
+   With no public key setting, you do not have to know if the agent host stored a credential before. The
+   command of section 5 finds it: it then stops with `has no public key setting` and
+   `has stored credentials`. Then **set the public key**: make a Secret with the entry `public-key` from the
+   new file `public-key`, and set `agentHost.externalAgents.recipientPublicKeySecret` to its name. Then do
+   items 3 to 6.
+
+2. Replace the public key in this Secret. If IAM uses the same Secret and the same entry, you did this
+   already. Then continue at item 3. The command changes only this entry:
 
    ```bash
-   AGENT_RECIPIENT_SECRET="<the name of item 1>"
+   AGENT_RECIPIENT_SECRET="<the name of the Secret>"
+   AGENT_RECIPIENT_ENTRY="public-key"
    [ "$(wc -c < public-key)" -eq 32 ] &&
-     kubectl -n <namespace> create secret generic "$AGENT_RECIPIENT_SECRET" \
-       --from-file=public-key=./public-key --dry-run=client -o yaml |
-     kubectl -n <namespace> apply -f -
+     kubectl -n <namespace> patch secret "$AGENT_RECIPIENT_SECRET" --type=merge \
+       -p "{\"data\":{\"$AGENT_RECIPIENT_ENTRY\":\"$(base64 < public-key | tr -d '\n')\"}}"
    ```
 
    With Sealed Secrets, use the commands of section 5, "Before you start", with
-   `SECRET="<the name of item 1>"`, `ENTRY="public-key"` and `SOURCE="./public-key"`.
+   `SECRET="<the name of the Secret>"`, `ENTRY="<the name of the entry>"` and `SOURCE="./public-key"`.
 
 3. Make sure that the Secret **in the cluster** has the new public key:
 
    ```bash
-   AGENT_RECIPIENT_SECRET="<the name of item 1>"
+   AGENT_RECIPIENT_SECRET="<the name of the Secret>"
+   AGENT_RECIPIENT_ENTRY="public-key"
    kubectl -n <namespace> get secret "$AGENT_RECIPIENT_SECRET" -o json |
-     jq -er '.data["public-key"]' | base64 -d | openssl dgst -sha256 -r | cut -c1-16
+     jq -er --arg entry "$AGENT_RECIPIENT_ENTRY" '.data[$entry]' |
+     base64 -d | openssl dgst -sha256 -r | cut -c1-16
    ```
 
    The output must be `<new key id>`. If it is different, wait until your tool changes the Secret, and
@@ -1362,18 +1378,56 @@ gateway cannot open a credential that the agent host seals to the new key.
    ```
 
    Each line shows the name, the start time and the delete time of one pod. The list must have one line
-   for each replica. Each start time must be later than the time of item 3. Each delete time must be
-   `<none>`. A pod with a delete time still stops. Wait, and look again.
+   for each replica. Each delete time must be `<none>`. A pod with a delete time still stops. Wait, and
+   look again.
 
-   When you do this check again later, also do item 3 again. The output must still be `<new key id>`. Do
-   not write down a new time.
+   **With a public key setting:** each start time must be later than the time of item 3. When you do this
+   check again later, also do item 3 again. The output must still be `<new key id>`. Do not write down a
+   new time.
 
-6. Go back to section 5, step 3. The command of its step 4 seals the stored credentials to the new key.
-   You do not set them again by hand.
+   **With no public key setting:** do item 1 again. No place must have the setting. Then ask **each** pod of
+   the list. A pod reads the setting only at its start, so an old pod can still have it. Start a port
+   forward to the pod in a second terminal, and send the request:
+
+   ```bash
+   kubectl -n <namespace> port-forward pod/<agent host pod> 8086:8086
+   ```
+
+   ```bash
+   curl -sS http://127.0.0.1:8086/v1/service-info -H @admin-header |
+     jq -r '.capabilities[] | select(startswith("agents.external"))'
+   ```
+
+   The output must be exactly one line: `agents.external`.
+
+   - The line `agents.external.credential` also shows: this pod has a public key setting. If no place of
+     item 1 has the setting, restart the agent host, and do this check again. If a place has it, use the
+     correct row of item 1.
+   - No output, or an error: this is no proof. Check the port forward, the token and the release of the agent
+     host. The release must be later than 0.11.0. Then send the request again.
+
+6. Go back to section 5. If its step 2 sent you here, continue with step 3. The command of its step 4 seals
+   the stored credentials to the new key. You do not set them again by hand.
+
+**The command stopped with `the agent host seals to the key <a>, not to the target key <b>`.** Then the agent
+host that answered **has** a public key setting, also when item 1 found none. Do this:
+
+1. Compare `agents.host.grpc_addr` of the gateway with the address of your agent host. With a different agent
+   host, use the namespace and the release of that agent host in all items.
+2. Do item 1 again. If a place has the setting, do items 2 to 6.
+3. If no place has it, an old pod answered. Restart the agent host. Then do item 5 with its part "With no public key
+   setting":
+
+   ```bash
+   kubectl -n <namespace> rollout restart deployment/<agent host deployment>
+   kubectl -n <namespace> rollout status deployment/<agent host deployment>
+   ```
+
+Then run the command again.
 
 If you run the agent host without the chart, use the setting `external_agents.recipient_public_key_file`
 in place of the chart value. Make sure that each agent host process that uses this database reads the new
-public key file.
+public key file. With no setting, send the request of item 5 to each process.
 
 **Why each pod is important.** Each replica seals to the public key that it reads, and it lists the
 credentials for this key. The command asks one replica only. A replica with the old key can seal a new
