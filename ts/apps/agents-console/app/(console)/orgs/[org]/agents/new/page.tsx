@@ -4,6 +4,7 @@
 // answer of GetAgentOptions is the 403 page. The form offers only the values of that answer.
 //
 // The static segment `new` comes before `[agent]`, and it is not a UUID, so it hides no agent.
+import type { Metadata } from 'next';
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
@@ -20,6 +21,8 @@ import { createAgentAction } from '../actions';
 import { loadNewAgent } from './load';
 
 type Props = { params: Promise<{ org: string }> };
+
+export const metadata: Metadata = { title: 'Create agent' };
 
 export default async function NewAgentPage({ params }: Props): Promise<ReactElement> {
   const { org } = await params;

@@ -10,9 +10,10 @@ import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
+import { ToastProvider } from '@paigasus/ui';
 import type { ActionState } from '@paigasus/console-core';
 import { BulkReplayForm, bulkReplayConfirmation, bulkReplayScopeText, maxRowsOf, type BulkReplayScope } from '../../app/(console)/dead-letters/bulk-replay-form';
-import type { BulkReplayAction } from '../../app/(console)/dead-letters/commands';
+import type { BulkReplayState, BulkReplayAction } from '../../app/(console)/dead-letters/commands';
 import { DeadLetterTable } from '../../app/(console)/dead-letters/dead-letter-table';
 import { DeadLettersFrame, type DeadLetterActions } from '../../app/(console)/dead-letters/dead-letters-frame';
 import type { DeadLetterRow } from '../../app/(console)/dead-letters/load';
@@ -127,17 +128,21 @@ function actions(overrides: Partial<Record<'replay' | 'discard', Sig>> & { reado
 function page(a: DeadLetterActions, scope: BulkReplayScope = FULL): ReactNode {
   return (
     <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-      <DeadLettersFrame actions={a}>
-        <BulkReplayForm scope={scope} ceiling={CEILING} />
-        <DeadLetterTable rows={[ROW_A]} />
-      </DeadLettersFrame>
+      <ToastProvider>
+        <DeadLettersFrame actions={a}>
+          <BulkReplayForm scope={scope} ceiling={CEILING} />
+          <DeadLetterTable rows={[ROW_A]} />
+        </DeadLettersFrame>
+      </ToastProvider>
     </ZoneProvider>
   );
 }
 
 const region = (): HTMLElement => screen.getByTestId('dead-letters-result');
 const bulk = (): HTMLElement => screen.getByRole('form', { name: 'Bulk replay' });
-const firstButton = (): HTMLButtonElement => within(bulk()).getByRole<HTMLButtonElement>('button', { name: 'Bulk replay…' });
+// The trigger of the dialog is outside the form. An open dialog hides the page from the role queries.
+const firstButton = (): HTMLButtonElement => screen.getByRole<HTMLButtonElement>('button', { name: 'Bulk replay…', hidden: true });
+const dialog = (): HTMLElement => screen.getByRole('alertdialog');
 const maxRowsInput = (): HTMLInputElement => within(bulk()).getByLabelText<HTMLInputElement>('Max rows');
 
 describe('the form (§ 6.3, § 6.4)', () => {
@@ -165,7 +170,7 @@ describe('the form (§ 6.3, § 6.4)', () => {
     expect(firstButton().disabled).toBe(true);
   });
 
-  it('asks first; Cancel returns; Confirm submits the budget and the three scope fields from ONE form', async () => {
+  it('asks in a dialog; Cancel returns; Confirm submits the budget and the three scope fields from ONE form', async () => {
     const user = userEvent.setup();
     const a = actions();
     render(page(a));
@@ -173,14 +178,14 @@ describe('the form (§ 6.3, § 6.4)', () => {
     await user.type(maxRowsInput(), '500');
     await user.click(firstButton());
     const text = bulkReplayConfirmation({ ...FULL, maxRows: 500 });
-    expect(within(bulk()).getByText(text)).toBeDefined();
-    expect(maxRowsInput().readOnly).toBe(true);
-    await user.click(within(bulk()).getByRole('button', { name: 'Cancel' }));
-    expect(within(bulk()).queryByText(text)).toBeNull();
+    expect(dialog().textContent).toContain(text);
+    expect(dialog().textContent).toContain(FROM);
+    await user.click(within(dialog()).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(a.bulkReplay).not.toHaveBeenCalled();
 
     await user.click(firstButton());
-    await user.click(within(bulk()).getByRole('button', { name: 'Confirm bulk replay' }));
+    await user.click(within(dialog()).getByRole('button', { name: 'Confirm bulk replay' }));
 
     await within(region()).findByText('Replayed 2 events.');
     expect(a.bulkReplay).toHaveBeenCalledTimes(1);
@@ -189,7 +194,7 @@ describe('the form (§ 6.3, § 6.4)', () => {
     expect(form?.get('eventType')).toBe(FULL.eventType);
     expect(form?.get('parkedFrom')).toBe(FROM);
     expect(form?.get('parkedTo')).toBe(TO);
-    expect(within(bulk()).queryByRole('button', { name: 'Confirm bulk replay' })).toBeNull();
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
   });
 
   it('runs nothing when the form is submitted in step 1, as Enter in the input does', () => {
@@ -202,7 +207,37 @@ describe('the form (§ 6.3, § 6.4)', () => {
     expect(a.bulkReplay).not.toHaveBeenCalled();
   });
 
-  it('disables the buttons of both steps while the frame is busy', async () => {
+  it('keeps the dialog open and its buttons disabled until the answer arrives', async () => {
+    const user = userEvent.setup();
+    let finish: (state: BulkReplayState) => void = () => undefined;
+    render(
+      page(
+        actions({
+          bulkReplay: () =>
+            new Promise<BulkReplayState>((resolve) => {
+              finish = resolve;
+            }),
+        }),
+      ),
+    );
+
+    await user.type(maxRowsInput(), '500');
+    await user.click(firstButton());
+    const confirm = within(dialog()).getByRole<HTMLButtonElement>('button', { name: 'Confirm bulk replay' });
+    await user.click(confirm);
+
+    await waitFor(() => expect(confirm.disabled).toBe(true));
+    expect(within(dialog()).getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled).toBe(true);
+    expect(firstButton().disabled).toBe(true);
+    await act(async () => {
+      finish({ ok: true, replayed: 3 });
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(region().textContent).toContain('Replayed 3 events.');
+  });
+
+  it('disables the button while a row replay runs', async () => {
     const user = userEvent.setup();
     let finish: (state: ActionState) => void = () => undefined;
     render(
@@ -217,36 +252,12 @@ describe('the form (§ 6.3, § 6.4)', () => {
     );
 
     await user.type(maxRowsInput(), '500');
-    await user.click(firstButton());
-    const confirm = within(bulk()).getByRole<HTMLButtonElement>('button', { name: 'Confirm bulk replay' });
-    const cancel = within(bulk()).getByRole<HTMLButtonElement>('button', { name: 'Cancel' });
-
-    // A row replay makes the frame busy. isPending can lag the transition's setState, so wait for it.
     await user.click(screen.getByRole('button', { name: 'Replay' }));
-    await waitFor(() => {
-      expect(confirm.disabled).toBe(true);
-      expect(cancel.disabled).toBe(true);
-    });
+    await waitFor(() => expect(firstButton().disabled).toBe(true));
     await act(async () => {
       finish({ ok: true });
       await Promise.resolve();
     });
-    await waitFor(() => {
-      expect(cancel.disabled).toBe(false);
-    });
-
-    // Step 1 too: with a valid budget, the first button still waits while the frame is busy.
-    await user.click(cancel);
-    await user.click(screen.getByRole('button', { name: 'Replay' }));
-    await waitFor(() => {
-      expect(firstButton().disabled).toBe(true);
-    });
-    await act(async () => {
-      finish({ ok: true });
-      await Promise.resolve();
-    });
-    await waitFor(() => {
-      expect(firstButton().disabled).toBe(false);
-    });
+    await waitFor(() => expect(firstButton().disabled).toBe(false));
   });
 });

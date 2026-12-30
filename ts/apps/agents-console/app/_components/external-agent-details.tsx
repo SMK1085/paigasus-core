@@ -4,7 +4,7 @@
 // React text child inside <bdi>, and no address is a link. The page has no Bind inbox: an inbox belongs to
 // a hosted agent.
 import type { ReactElement, ReactNode } from 'react';
-import { SectionCard } from '@paigasus/ui';
+import { DateTime, SectionCard } from '@paigasus/ui';
 import type { EntryPathName } from '../(console)/orgs/[org]/agents/external/external-state';
 import type { ExternalAgentView } from '../../lib/external-view';
 import { ExternalAgentState, UNKNOWN_FRAMEWORK } from './external-agent-table';
@@ -21,10 +21,6 @@ function Row({ label, testId, children }: { readonly label: string; readonly tes
       </dd>
     </>
   );
-}
-
-function Time({ value }: { readonly value: { readonly iso: string; readonly text: string } | null }): ReactElement | null {
-  return value === null ? null : <time dateTime={value.iso}>{value.text}</time>;
 }
 
 const LIST_CLASS = 'grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 text-sm';
@@ -64,14 +60,14 @@ export function ExternalAgentDetails({ agent, actions }: { readonly agent: Exter
           <Row label="System messages">{agent.allowSystemMessages ? 'Permitted' : 'Not permitted'}</Row>
           <Row label="Version">{agent.version}</Row>
           <Row label="Created">
-            <Time value={agent.created} />
+            <DateTime value={agent.created} fallback={null} />
           </Row>
           <Row label="Updated">
-            <Time value={agent.updated} />
+            <DateTime value={agent.updated} fallback={null} />
           </Row>
           {agent.archivedAt === null ? null : (
             <Row label="Archived at">
-              <Time value={agent.archivedAt} />
+              <DateTime value={agent.archivedAt} fallback={null} />
             </Row>
           )}
         </dl>
@@ -81,7 +77,7 @@ export function ExternalAgentDetails({ agent, actions }: { readonly agent: Exter
           <Row label="Health">{agent.health}</Row>
           {agent.checked === null ? null : (
             <Row label="Last check">
-              <Time value={agent.checked} />
+              <DateTime value={agent.checked} fallback={null} />
             </Row>
           )}
           <Row label="Framework">{UNKNOWN_FRAMEWORK}</Row>

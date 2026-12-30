@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The memory files of one inbox: a list with the path and the size of each file. SERVER component. It
-// takes a view (lib/operator-view.ts), never a proto message. The list never holds a content or a
+// The memory files of one inbox: a list with the path and the size of each file, with a sort by path and a
+// filter. A client component for that state only. It takes a view (lib/operator-view.ts), never a proto message. The list never holds a content or a
 // version, so an admin of a person's inbox can read it, and the page says that only the owner can read
 // or change a file. A path is agent text: plain text in a <bdi>. No path goes into a link or a URL.
+'use client';
+
 import type { ReactElement } from 'react';
-import { EmptyState, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
+import { EmptyState, SortableTableHead, Table, TableBody, TableCell, TableFilter, TableHead, TableHeader, TableRow, useTableView } from '@paigasus/ui';
 import type { MemoryListView } from '../../lib/operator-view';
+import { MEMORY_COPY } from './memory-copy';
 import { editorLimit } from './memory-model';
 import { Untrusted } from './untrusted';
 
@@ -32,6 +35,8 @@ export type MemoryFilesOpen = {
  * history, the address bar and the referrer. Without `open`, the list is plain text.
  */
 export function MemoryFiles({ list, open }: { readonly list: MemoryListView; readonly open?: MemoryFilesOpen }): ReactElement {
+  // One answer of the host holds all files, so the browser can sort and filter them.
+  const table = useTableView(list.files, { columns: { path: (file) => file.path }, filterText: (file) => file.path });
   return (
     <div id="memory-list" tabIndex={-1} className="flex flex-col gap-4 outline-none" data-testid="memory-section">
       {list.canEdit ? null : (
@@ -50,40 +55,47 @@ export function MemoryFiles({ list, open }: { readonly list: MemoryListView; rea
       {list.files.length === 0 ? (
         <EmptyState title={MEMORY_EMPTY} headingLevel={3} />
       ) : (
-        <Table data-testid="memory-files">
-          <caption className="sr-only">Memory files of the inbox</caption>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Path</TableHead>
-              <TableHead>Size</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {list.files.map((file) => (
-              <TableRow key={file.path} data-testid="memory-file">
-                <TableCell className="break-all">
-                  {open === undefined ? (
-                    <Untrusted>{file.path}</Untrusted>
-                  ) : (
-                    <button
-                      type="button"
-                      className="rounded text-left underline"
-                      disabled={!open.enabled}
-                      aria-current={open.current === file.path ? 'true' : undefined}
-                      data-testid="memory-open"
-                      onClick={() => {
-                        open.onOpen(file.path);
-                      }}
-                    >
-                      <Untrusted>{file.path}</Untrusted>
-                    </button>
-                  )}
-                </TableCell>
-                <TableCell>{bytesText(file.sizeBytes)}</TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+        <>
+          <TableFilter label={MEMORY_COPY.filterFiles} value={table.filter} onValueChange={table.setFilter} shown={table.rows.length} total={list.files.length} />
+          {table.rows.length === 0 ? (
+            <EmptyState title={MEMORY_COPY.noMatch} headingLevel={3} />
+          ) : (
+            <Table data-testid="memory-files">
+              <caption className="sr-only">Memory files of the inbox</caption>
+              <TableHeader>
+                <TableRow>
+                  <SortableTableHead label="Path" {...table.sortProps('path')} />
+                  <TableHead>Size</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {table.rows.map((file) => (
+                  <TableRow key={file.path} data-testid="memory-file">
+                    <TableCell className="break-all">
+                      {open === undefined ? (
+                        <Untrusted>{file.path}</Untrusted>
+                      ) : (
+                        <button
+                          type="button"
+                          className="rounded text-left underline"
+                          disabled={!open.enabled}
+                          aria-current={open.current === file.path ? 'true' : undefined}
+                          data-testid="memory-open"
+                          onClick={() => {
+                            open.onOpen(file.path);
+                          }}
+                        >
+                          <Untrusted>{file.path}</Untrusted>
+                        </button>
+                      )}
+                    </TableCell>
+                    <TableCell>{bytesText(file.sizeBytes)}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </>
       )}
     </div>
   );

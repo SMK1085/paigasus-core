@@ -91,9 +91,9 @@ test('each dynamic response has Cache-Control: no-store, and the probes and stat
   await waitForHydration(page);
   await page.getByTestId('external-agent-disable').click();
   const externalAction = page.waitForResponse((response) => response.request().method() === 'POST' && response.request().headers()['next-action'] !== undefined);
-  await page.getByTestId('external-agent-confirm-button').click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Disable' }).click();
   expectNoStore((await externalAction).headers()['cache-control'], 'the external agent Server Action POST');
-  await expect(page.getByTestId('external-agent-change-message')).toHaveText('The agent is disabled.');
+  await expect(page.getByTestId('toast-region')).toContainText('The agent is disabled.');
 
   // The 403 (an unknown agent) and the 404 (a path that is no UUID).
   const forbidden = await page.goto(harness.url(`${ORG_PATH}/agents/0190a1f0-0000-7000-8000-00000000ffff`));

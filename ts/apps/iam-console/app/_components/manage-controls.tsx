@@ -2,6 +2,7 @@
 'use client';
 
 import { useRef, useState, type ReactElement } from 'react';
+import { useToast } from '@paigasus/ui';
 import type { ActionState, FormAction } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { FormError } from './form-error';
@@ -22,8 +23,8 @@ import { RenameForm } from './rename-form';
  * new instance with an empty region.
  *
  * THE RULE.
- *   - A success shows ONLY here: "Renamed.", "Archived." or "Restored.". The controls show no
- *     success text.
+ *   - A rename keeps its form, so "Renamed." shows ONLY here. An archive or a restore changes the
+ *     control, so "Archived." and "Restored." show as a toast. The controls show no success text.
  *   - A failure shows in the error area of the control that produced it, while that control is
  *     mounted. The region shows the failure only after that control has unmounted (its key changed
  *     or it is not rendered). So the same error never shows twice.
@@ -54,6 +55,7 @@ type ManageResult = { readonly ok: true; readonly control: ManageControl } | { r
 const SUCCESS_TEXT: Record<ManageControl, string> = { rename: 'Renamed.', archive: 'Archived.', restore: 'Restored.' };
 
 export function ManageControls({ node, prn, name, slug, view, rename, lifecycle, actions }: ManageControlsProps): ReactElement {
+  const toast = useToast();
   const [result, setResult] = useState<ManageResult>(null);
   const [resets, setResets] = useState<Record<ManageControl, number>>({ rename: 0, archive: 0, restore: 0 });
   const generationRef = useRef(0);
@@ -81,6 +83,8 @@ export function ManageControls({ node, prn, name, slug, view, rename, lifecycle,
         restore: control === 'restore' ? counts.restore : counts.restore + 1,
       }));
       const state: ActionState = await action(previous, form);
+      // Here, not in an effect: the refreshed page can remove the control in the same commit.
+      if (state?.ok === true && control !== 'rename') toast(SUCCESS_TEXT[control]);
       // A later submission started while this one waited: its result replaces this one.
       if (generationRef.current === current) {
         setResult(state === null ? null : state.ok ? { ok: true, control } : { ok: false, control, mount, error: state.error });
@@ -98,7 +102,7 @@ export function ManageControls({ node, prn, name, slug, view, rename, lifecycle,
       {mounted.archive !== null ? <ArchiveButton key={mounted.archive} testId={`archive-${node}`} prn={prn} name={name} action={recording('archive', mounted.archive, actions.archive)} /> : null}
       {mounted.restore !== null ? <RestoreButton key={mounted.restore} testId={`restore-${node}`} prn={prn} action={recording('restore', mounted.restore, actions.restore)} /> : null}
       <div data-testid="manage-result">
-        {result?.ok === true ? (
+        {result?.ok === true && result.control === 'rename' ? (
           <p role="status" className="text-sm">
             {SUCCESS_TEXT[result.control]}
           </p>

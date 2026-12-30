@@ -17,7 +17,7 @@
 // announces the text that arrives in it. A failure shows in a region that is
 // always mounted (aria-live=assertive), so a screen reader announces the text that comes into it.
 import { useActionState, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, SECONDARY_BUTTON_CLASS, useHydrated } from '@paigasus/ui';
+import { Button, DateTime, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, useHydrated } from '@paigasus/ui';
 import type { eventProgressAction, replayEventAction } from '../(console)/orgs/[org]/inboxes/[inbox]/actions';
 import type { ReplayState } from '../(console)/orgs/[org]/inboxes/[inbox]/state';
 import { CorrelationReference, SignInAgain } from './error-reference';
@@ -90,7 +90,7 @@ function ReplayTarget({ props }: { readonly props: ReplayButtonProps }): ReactEl
       Event: <Untrusted>{props.eventType}</Untrusted>
       {props.receivedAt === null ? null : (
         <>
-          , received <time dateTime={props.receivedAt.iso}>{props.receivedAt.text}</time>
+          , received <DateTime value={props.receivedAt} />
         </>
       )}
     </p>
@@ -200,9 +200,9 @@ export function ReplayButton(props: ReplayButtonProps): ReactElement {
           }}
         >
           <DialogTrigger asChild>
-            <button ref={triggerRef} type="button" disabled={!hydrated || pending} aria-describedby={props.describedBy} data-testid="replay-button" className={SECONDARY_BUTTON_CLASS}>
+            <Button ref={triggerRef} disabled={!hydrated} pending={pending} aria-describedby={props.describedBy} data-testid="replay-button">
               {REPLAY_COPY.trigger}
-            </button>
+            </Button>
           </DialogTrigger>
           <DialogContent onCloseAutoFocus={backToTrigger} closeDisabled={pending}>
             <DialogHeader>

@@ -30,7 +30,7 @@ test('the owner pauses a schedule, sees it paused, resumes it, and sees the next
   const { accessToken } = await signInAt(page, harness, TIMERS_TAB_PATH);
   const row = rowOf(page, TIMER_SCHEDULE_ID);
   await expect(row.getByTestId('timer-status')).toHaveText('Active');
-  await expect(row.getByTestId('timer-times')).toContainText('Next 2026-12-22 09:00 Europe/Berlin');
+  await expect(row.getByTestId('timer-times')).toContainText('Next 22 Dec 2026, 08:00 UTC (22 Dec 2026, 09:00 Europe/Berlin)');
   await expect(row.getByTestId('timer-cron')).toHaveText('Cron: 0 9 * * 1-5');
 
   await row.getByTestId('timer-pause').click();
@@ -42,7 +42,7 @@ test('the owner pauses a schedule, sees it paused, resumes it, and sees the next
   ops.timers.setNow(1797940800n);
   await row.getByTestId('timer-resume').click();
   await expect(row.getByTestId('timer-status')).toHaveText('Active');
-  await expect(row.getByTestId('timer-times')).toContainText('Next 2026-12-23 09:00 Europe/Berlin');
+  await expect(row.getByTestId('timer-times')).toContainText('Next 23 Dec 2026, 08:00 UTC (23 Dec 2026, 09:00 Europe/Berlin)');
   await expect(notice(page)).toContainText('The timer is active again.');
 
   const bearer = `Bearer ${accessToken}`;
@@ -68,7 +68,7 @@ test('a paused follow-up in the past says that it fires at once when resumed', a
   harness.useWorld({ ops: { timers: [{ timerId: TIMER_FOLLOW_UP_ID, kind: 'follow-up', status: 'paused', createdAt: 1797810000n, scheduledAt: LONG_PAST }] } });
   await signInAt(page, harness, TIMERS_TAB_PATH);
   const row = rowOf(page, TIMER_FOLLOW_UP_ID);
-  await expect(row.getByTestId('timer-times')).toContainText('Due 2020-01-01 00:00 UTC');
+  await expect(row.getByTestId('timer-times')).toContainText('Due 1 Jan 2020, 00:00 UTC');
   await expect(row.getByTestId('timer-times')).toContainText('It fires at once when you resume it.');
 });
 
@@ -76,7 +76,7 @@ test('a paused follow-up in the future has no "fires at once" line', async ({ pa
   harness.useWorld();
   await signInAt(page, harness, TIMERS_TAB_PATH);
   const row = rowOf(page, TIMER_FOLLOW_UP_ID);
-  await expect(row.getByTestId('timer-times')).toContainText('Due 2099-01-01 00:00 UTC');
+  await expect(row.getByTestId('timer-times')).toContainText('Due 1 Jan 2099, 00:00 UTC');
   await expect(row.getByTestId('timer-times')).not.toContainText('fires at once');
 });
 
@@ -86,9 +86,9 @@ test('cancel asks first: Keep the timer sends nothing, Cancel the timer sends on
   const row = rowOf(page, TIMER_SCHEDULE_ID);
 
   await row.getByTestId('timer-cancel').click();
-  await expect(page.getByRole('dialog')).toContainText('Cancel this timer?');
-  await page.getByTestId('timer-cancel-keep').click();
-  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByRole('alertdialog')).toContainText('Cancel this timer?');
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Keep the timer' }).click();
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
   // The focus goes back to the Cancel button of the row.
   await expect(row.getByTestId('timer-cancel')).toBeFocused();
   expect(timerChanges(harness)).toEqual([]);
@@ -96,14 +96,17 @@ test('cancel asks first: Keep the timer sends nothing, Cancel the timer sends on
 
   await row.getByTestId('timer-cancel').click();
   // The visible paragraph is the description of the dialog: the text is in the page once.
-  await expect(page.getByRole('dialog')).toHaveAccessibleDescription('A cancel is final. The timer does not fire again. You cannot undo it.');
+  await expect(page.getByRole('alertdialog')).toHaveAccessibleDescription('A cancel is final. The timer does not fire again. You cannot undo it.');
   await expect(page.getByText('A cancel is final.')).toHaveCount(1);
-  await page.getByTestId('timer-cancel-confirm').click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel the timer' }).click();
   await expect(row.getByTestId('timer-status')).toHaveText('Cancelled');
-  // The row button is gone, so the focus goes to the notice and not to the page body.
-  await expect(notice(page)).toBeFocused();
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
+  // The row button is gone, so the focus goes to the row and not to the page body.
+  await expect(row).toBeFocused();
   await expect(row.getByTestId('timer-actions')).toHaveCount(0);
-  await expect(notice(page)).toContainText('The timer is cancelled.');
+  // The message is a toast. The notice of the panel does not say it a second time.
+  await expect(page.getByTestId('toast-region')).toContainText('The timer is cancelled.');
+  await expect(notice(page)).toHaveText('');
   expect(timerChanges(harness)).toEqual([{ method: 'CancelTimer', timerId: TIMER_SCHEDULE_ID, authorization: `Bearer ${accessToken}` }]);
 });
 
@@ -194,6 +197,35 @@ test('a pause with no answer after 20 seconds says that the result is not known,
   await expect(row.getByTestId('timer-status')).toHaveText('Paused');
   await expect(notice(page)).not.toContainText('The result is not known');
   await expect.poll(() => hostCalls(harness, 'ListTimers').length).toBe(2);
+  expect(timerChanges(harness)).toHaveLength(1);
+});
+
+test('a late cancel answer of timer A does not close the dialog of timer B, and the toast names timer A', async ({ page, harness }) => {
+  const ops = harness.useWorld();
+  await page.clock.install();
+  await signInAt(page, harness, TIMERS_TAB_PATH);
+  const first = rowOf(page, TIMER_SCHEDULE_ID);
+  const second = rowOf(page, TIMER_FOLLOW_UP_ID);
+  const dialog = page.getByRole('alertdialog');
+
+  const gate = ops.hold('timer');
+  await first.getByTestId('timer-cancel').click();
+  await dialog.getByRole('button', { name: 'Cancel the timer' }).click();
+  await gate.arrived;
+  await page.clock.fastForward(21_000);
+  await expect(dialog).toContainText('The result is not known.');
+  await dialog.getByRole('button', { name: 'Keep the timer' }).click();
+  await expect(dialog).toHaveCount(0);
+  await second.getByTestId('timer-cancel').click();
+  await expect(dialog).toContainText('Follow-up. Due 1 Jan 2099, 00:00 UTC');
+  gate.release();
+
+  // U+2068 and U+2069 isolate the cron text.
+  await expect(page.getByTestId('toast-region')).toContainText('The timer is cancelled: Schedule, cron \u20680 9 * * 1-5\u2069. Next 22 Dec 2026, 08:00 UTC');
+  await expect(first.getByTestId('timer-status')).toHaveText('Cancelled');
+  await expect(dialog).toContainText('Follow-up. Due 1 Jan 2099, 00:00 UTC');
+  await expect(dialog.getByRole('button', { name: 'Keep the timer' })).toBeFocused();
+  await expect(second.getByTestId('timer-status')).toHaveText('Paused');
   expect(timerChanges(harness)).toHaveLength(1);
 });
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // /iam/orgs/[org]/teams/[team]/general (SMA-931 spec § 7.1): the Settings tab, with rename, archive and restore.
+import type { Metadata } from 'next';
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
@@ -11,6 +12,8 @@ import { NodeHeader } from '../../../../node-header';
 import { NodeTabs } from '../../../../node-tabs';
 import { archiveTeamAction, renameTeamAction, restoreTeamAction } from '../actions';
 import { loadTeam, loadTeamAccess, loadTeamGeneral } from '../load';
+
+export const metadata: Metadata = { title: 'General · Team' };
 
 type Props = { params: Promise<{ org: string; team: string }> };
 
