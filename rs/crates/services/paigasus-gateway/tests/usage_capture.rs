@@ -162,6 +162,7 @@ struct World {
     iam: Arc<dyn Iam>,
     key: Option<String>,
     routes: Option<Arc<ModelRouteCache>>,
+    connect: Duration,
     first_byte: Duration,
     idle: Duration,
     max_response_bytes: usize,
@@ -184,6 +185,7 @@ impl World {
             iam: ScopedIam::arc(PRINCIPAL_1, ORG_A_PRN),
             key: Some(VENDOR_KEY.to_owned()),
             routes: Some(route_cache(routes)),
+            connect: Duration::from_secs(10),
             first_byte: Duration::from_secs(30),
             idle: Duration::from_secs(30),
             max_response_bytes: 33_554_432,
@@ -205,7 +207,7 @@ impl World {
             credential_test: None,
             agent_screen: None,
             iam: self.iam,
-            clients: support::limits::clients_with(&self.base_url, self.first_byte, self.idle, Some(anthropic)),
+            clients: support::limits::clients_with_connect(&self.base_url, self.connect, self.first_byte, self.idle, Some(anthropic)),
             max_request_bytes: MIB,
             max_response_bytes: self.max_response_bytes,
             capabilities: Capabilities {
@@ -661,6 +663,27 @@ async fn a_client_that_leaves_during_a_tool_hold_is_a_cancelled_record() {
     let r = only(&sink);
     assert_eq!((r.outcome, r.usage_source, r.http_status), (UsageOutcome::Cancelled, UsageSource::Reported, Some(200)));
     assert_eq!((r.tokens.input, r.tokens.output), (Some(7), Some(5)), "the vendor bills the answer");
+}
+
+/// The request never left the gateway: the TLS handshake got no answer, or the key is no header value.
+#[tokio::test]
+async fn a_failure_before_the_request_was_sent_has_no_tokens() {
+    // The socket accepts the connection and never answers the handshake.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let silent = format!("https://{}", listener.local_addr().expect("addr"));
+    let mock = Ep::Chat.ok(false).await;
+    for case in cases().into_iter().filter(|c| !c.limits) {
+        let (mut world, sink) = case.world(&silent);
+        world.connect = Duration::from_millis(200);
+        let r = case.expect(&world.app(), &sink, &case.ep.body(case.stream), UsageOutcome::UpstreamError, UsageSource::None).await;
+        assert_eq!((r.http_status, r.tokens, r.cost_usd.is_none()), (Some(504), TokenCounts::default(), true), "{case:?}");
+
+        let (mut world, sink) = case.world(&mock.base_url);
+        world.key = Some("sk-\nbad".to_owned());
+        let r = case.expect(&world.app(), &sink, &case.ep.body(case.stream), UsageOutcome::UpstreamError, UsageSource::None).await;
+        assert_eq!((r.http_status, r.tokens), (Some(502), TokenCounts::default()), "{case:?}");
+    }
+    assert!(mock.recorded().is_none(), "no request reached the vendor");
 }
 
 /// With usage off, the vendor gets the same bytes, the client gets the same bytes, and the limits

@@ -218,12 +218,16 @@ pub fn clients(base_url: &str, first_byte: Duration) -> Arc<ModelClients> {
 /// The upstream clients: OpenAI at `base_url`, and Anthropic
 /// from `anthropic` when it is `Some`. Connect timeout 10 s; `idle` between bytes.
 pub fn clients_with(base_url: &str, first_byte: Duration, idle: Duration, anthropic: Option<AnthropicConfig>) -> Arc<ModelClients> {
+    clients_with_connect(base_url, Duration::from_secs(10), first_byte, idle, anthropic)
+}
+
+pub fn clients_with_connect(base_url: &str, connect: Duration, first_byte: Duration, idle: Duration, anthropic: Option<AnthropicConfig>) -> Arc<ModelClients> {
     let cfg = OpenAiConfig {
         base_url: base_url.to_owned(),
         extra_ca_bundle_path: None,
     };
     let timeouts = UpstreamTimeouts {
-        connect: Duration::from_secs(10),
+        connect,
         first_byte,
         stream_idle: idle,
     };

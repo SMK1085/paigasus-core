@@ -505,13 +505,17 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
             // A4: a connect failure never reached the upstream; any other failure after the send
             // (timeout, transport) keeps the request estimate.
             // A `3xx` is a non-2xx answer with no usable body (D16): no tokens either.
-            if matches!(err, UpstreamError::Connect { .. } | UpstreamError::Redirect { .. }) {
-                if let Some(guard) = meter.guard.as_mut() {
-                    guard.mark_no_charge();
-                }
-                if let Some(draft) = meter.usage.as_mut() {
-                    draft.mark_no_tokens();
-                }
+            if matches!(err, UpstreamError::Connect { .. } | UpstreamError::Redirect { .. })
+                && let Some(guard) = meter.guard.as_mut()
+            {
+                guard.mark_no_charge();
+            }
+            // SMA-1122: the record has no tokens for each failure before the send, also a connect
+            // that passed its time limit. The charge above keeps its own, smaller set.
+            if (err.is_before_send() || matches!(err, UpstreamError::Redirect { .. }))
+                && let Some(draft) = meter.usage.as_mut()
+            {
+                draft.mark_no_tokens();
             }
             let error = GatewayError::from(err);
             let mut resp = error.into_response();
