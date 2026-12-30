@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 'use client';
 
-import { useMemo, type ReactElement } from 'react';
+import { useEffect, useMemo, useRef, type ReactElement } from 'react';
 import { Pager } from '../components/pager';
 import { Table } from '../components/table';
 import { Body } from './body';
@@ -32,6 +32,23 @@ function columnVisibility(definition: ResolvedDefinition, context: unknown): Rec
   return Object.fromEntries(columns.flatMap(({ id }) => (id === undefined ? [] : [[id, columnVisible(id, context)]])));
 }
 
+/** Logs each id that two rows have, one time for the life of the table. It logs nothing in production. */
+function useRepeatedIdError(rows: readonly LayerRow[], rowId: ResolvedDefinition['rowId']): void {
+  const loggedRef = useRef(new Set<string>());
+  useEffect(() => {
+    if (process.env.NODE_ENV === 'production') return;
+    const seen = new Set<string>();
+    for (const row of rows) {
+      const id = rowId(row);
+      if (seen.has(id) && !loggedRef.current.has(id)) {
+        loggedRef.current.add(id);
+        console.error(`DataTable: two or more rows have the id "${id}". The rowId of a definition must be unique.`);
+      }
+      seen.add(id);
+    }
+  }, [rows, rowId]);
+}
+
 /**
  * The table of a console page. `table` is the definition that `defineDataTable` made. `mode` tells if
  * `rows` is the list or one page of it.
@@ -40,12 +57,14 @@ export function DataTable<Row, Context>(props: DataTableProps<Row, Context>): Re
   const { table: opaque, rows, mode, label, labelledBy, caption, empty, toolbar, 'data-testid': testId } = props;
   const context: unknown = props.context;
   const definition = readDefinition(opaque);
+  const data = rows as unknown as readonly LayerRow[];
+  useRepeatedIdError(data, definition.rowId);
   // The library keeps its columns while this array is the same object.
   const columns = useMemo(() => [...definition.columns], [definition]);
   const table = useLayerTable({
     ...modeOptions(mode),
     columns,
-    data: rows as unknown as readonly LayerRow[],
+    data,
     getRowId: definition.rowId,
     meta: { context },
     state: { columnVisibility: columnVisibility(definition, context) },

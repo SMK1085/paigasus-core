@@ -8,6 +8,7 @@ import { cn } from '../lib/cn';
 import { isAbsent } from '../lib/is-absent';
 import type { ResolvedDefinition } from './define';
 import type { LayerFeatures, LayerRow } from './features';
+import { elementKeys } from './view';
 
 export type LayerTableRow = Row<LayerFeatures, LayerRow>;
 
@@ -67,19 +68,20 @@ function RecordBody({ row, definition, context, columnCount, keepLastBorder }: O
 
 /** One `<tbody>` for all rows, or one for each record when the definition has `detail`. */
 export function Body({ definition, context, rows, columnCount }: BodyProps): ReactElement {
+  const keys = elementKeys(rows.map((row) => row.id));
   if (definition.detail === undefined) {
     return (
       <TableBody>
-        {rows.map((row) => (
-          <RecordRow key={row.id} row={row} definition={definition} context={context} />
+        {rows.map((row, index) => (
+          <RecordRow key={keys[index]} row={row} definition={definition} context={context} />
         ))}
       </TableBody>
     );
   }
   return (
     <>
-      {rows.map((row) => (
-        <RecordBody key={row.id} row={row} definition={definition} context={context} columnCount={columnCount} keepLastBorder={rows.length > 1} />
+      {rows.map((row, index) => (
+        <RecordBody key={keys[index]} row={row} definition={definition} context={context} columnCount={columnCount} keepLastBorder={rows.length > 1} />
       ))}
     </>
   );

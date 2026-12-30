@@ -2,7 +2,7 @@
 //
 // The filter, group and page rules of the table layer (SMA-1133).
 import { describe, expect, it } from 'vitest';
-import { clampPage, filterMatches, groupKey, groupsInOrder } from '../../src/data-table/view';
+import { clampPage, elementKeys, filterMatches, groupKey, groupsInOrder } from '../../src/data-table/view';
 import type { GroupValue } from '../../src/data-table/types';
 
 describe('filterMatches', () => {
@@ -55,6 +55,27 @@ describe('groupKey', () => {
 
   it('is the same for an empty text and null', () => {
     expect(groupKey('x', '')).toBe(groupKey('x', null));
+  });
+});
+
+describe('elementKeys', () => {
+  it('keeps the id of the first row with it', () => {
+    expect(elementKeys(['a', 'b "c"', ''])).toEqual(['a', 'b "c"', '']);
+    expect(elementKeys(['a', 'b', 'a'])).toEqual(['a', 'b', 'a#2']);
+  });
+
+  it('gives a repeated id a key that is not the id of a different row', () => {
+    for (const ids of [
+      ['a', 'a', 'a'],
+      ['a', 'a', 'a#2', 'a#2'],
+      ['a#2', 'a', 'a', 'a#3', 'a'],
+    ]) {
+      const keys = elementKeys(ids);
+      expect(new Set(keys).size).toBe(ids.length);
+      ids.forEach((id, index) => {
+        if (ids.indexOf(id) === index) expect(keys[index]).toBe(id);
+      });
+    }
   });
 });
 

@@ -31,6 +31,27 @@ export function groupsInOrder<Row>(rows: readonly Row[], valueOf: (row: Row) => 
   return Array.from(groups, ([value, members]) => ({ value, rows: members }));
 }
 
+/**
+ * A unique element key for each row. The first row with an id keeps the id as its key. A repeated id
+ * gets a number, and that key is never the id or the key of a different row. With two equal keys,
+ * React can leave a row of the old list in the page after an update.
+ */
+export function elementKeys(ids: readonly string[]): readonly string[] {
+  const seen = new Set<string>();
+  const used = new Set(ids);
+  return ids.map((id) => {
+    if (!seen.has(id)) {
+      seen.add(id);
+      return id;
+    }
+    let count = 2;
+    while (used.has(`${id}#${String(count)}`)) count += 1;
+    const key = `${id}#${String(count)}`;
+    used.add(key);
+    return key;
+  });
+}
+
 /** The page index, moved into the range of pages that the rows give. With no row, it is 0. */
 export function clampPage(pageIndex: number, rowCount: number, pageSize: number): number {
   return Math.max(0, Math.min(pageIndex, Math.ceil(rowCount / pageSize) - 1));

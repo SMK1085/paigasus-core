@@ -10,7 +10,7 @@ import type { PagerProps } from '../../src/components/pager';
 import { DataTable, type DataTableMode } from '../../src/data-table/index';
 import { LinkProvider, type LinkProps } from '../../src/nav/link';
 import { expectNoAxeViolations } from '../axe';
-import { PEOPLE, peopleTable, type Person } from './support';
+import { lettersTable, PEOPLE, peopleTable, type Letter, type Person } from './support';
 
 const COMPLETE: DataTableMode = { kind: 'complete', truncated: false };
 const NO_PAGES: DataTableMode = { kind: 'server', pager: null };
@@ -31,6 +31,7 @@ function ZoneLink({ href, children }: LinkProps): ReactElement {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 describe('the markup', () => {
@@ -108,14 +109,64 @@ describe('the markup', () => {
     expect(container.querySelector('img')).toBeNull();
     expect(names()).toEqual([name]);
   });
+});
+
+describe('the row ids', () => {
+  const person = (id: string, name: string): Person => ({ id, name, team: null, age: null, joined: '' });
+  const letter = (id: string, eventType: string): Letter => ({ id, eventType, owner: 'iam', payload: null });
+  const people = (rows: readonly Person[], mode: DataTableMode = NO_PAGES): ReactElement => <DataTable table={peopleTable} rows={rows} mode={mode} label="People" />;
+  const letters = (rows: readonly Letter[]): ReactElement => <DataTable table={lettersTable} rows={rows} context={{ org: 'a', showOwner: true }} mode={NO_PAGES} label="Letters" />;
+  const events = (): (string | null | undefined)[] => screen.getAllByTestId('letter-row').map((row) => row.firstElementChild?.textContent);
+
+  it.each([
+    ['server', NO_PAGES],
+    ['complete', COMPLETE],
+  ])('new rows replace two rows with the same id in %s mode', (_name, mode) => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { rerender } = render(people([person('a', 'One'), person('a', 'Two')], mode));
+    expect(names()).toEqual(['One', 'Two']);
+    rerender(people([person('b', 'Three'), person('c', 'Four')], mode));
+    expect(names()).toEqual(['Three', 'Four']);
+    rerender(people([person('d', 'Five')], mode));
+    expect(names()).toEqual(['Five']);
+  });
+
+  it('new rows replace two records with the same id in a table with detail', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { rerender } = render(letters([letter('a', 'One'), letter('a', 'Two')]));
+    expect(events()).toEqual(['One', 'Two']);
+    rerender(letters([letter('b', 'Three'), letter('c', 'Four')]));
+    expect(events()).toEqual(['Three', 'Four']);
+    rerender(letters([letter('d', 'Five')]));
+    expect(events()).toEqual(['Five']);
+  });
 
   it('two rows with the same id both render, and one console error names the id', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const twin = (name: string): Person => ({ id: 'the "same" id', name, team: null, age: null, joined: '' });
-    render(<DataTable table={peopleTable} rows={[twin('One'), twin('Two')]} mode={NO_PAGES} label="People" />);
+    const rows = [person('the "same" id', 'One'), person('the "same" id', 'Two')];
+    const { rerender } = render(people(rows));
     expect(names()).toEqual(['One', 'Two']);
     expect(error).toHaveBeenCalledTimes(1);
     expect(error.mock.calls[0]?.join(' ')).toContain('the "same" id');
+    rerender(people(rows));
+    rerender(people([...rows]));
+    expect(names()).toEqual(['One', 'Two']);
+    expect(error).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs nothing in production', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    render(people([person('a', 'One'), person('a', 'Two')]));
+    expect(names()).toEqual(['One', 'Two']);
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it('two different ids with a space or a quote both render with no console error', () => {
+    const error = vi.spyOn(console, 'error');
+    render(people([person('a b', 'One'), person('a "b\'', 'Two')]));
+    expect(names()).toEqual(['One', 'Two']);
+    expect(error).not.toHaveBeenCalled();
   });
 });
 
