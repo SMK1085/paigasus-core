@@ -272,9 +272,11 @@ different keys (8.3). A default render does not change.
 - With an `http://` URL, a hint says that the credential goes over the network with no encryption.
 - With no capability of 5.5, the field does not show, and the page says that the operator did not set
   up credentials. "Remove" stays available when a credential is set.
-- The secret input follows `key-form.tsx` of the gateway console **[Read]**: it exists only after
-  hydration, it is uncontrolled, it has no value from the server, `autoComplete="new-password"`, and the
-  submit handler empties it. No result, log line or URL holds the value.
+- The secret input follows `key-form.tsx` of the gateway console **[Read]**, except for
+  `autoComplete`: it exists only after hydration, it is uncontrolled, it has no value from the server,
+  and the submit handler empties it. It has `autoComplete="new-password"` and not the `off` of that
+  file, because a browser ignores `off` on a password field and can fill a saved password. No result,
+  log line or URL holds the value.
 - After a failed save, the credential field is empty and the other fields keep their values. The page
   says that the credential must be entered again.
 
