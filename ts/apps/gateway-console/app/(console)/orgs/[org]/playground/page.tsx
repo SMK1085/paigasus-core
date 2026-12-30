@@ -4,6 +4,7 @@
 // is not a UUID is not-found, and a GetOrganization denial or absence gives the org page's
 // not-found or 403 view. The gateway's discovery state decides the composer (D7).
 import type { ReactElement } from 'react';
+import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
 import { isUuid } from '@paigasus/console-core';
@@ -15,6 +16,8 @@ import { composerNotice } from '../../../../_components/playground-notice';
 import { GATEWAY_BASE_PATH, HOME_CRUMB } from '../../../../../lib/nav';
 import { loadSettingsPrelude } from '../../../settings-prelude';
 import { loadOrganizationHead } from '../load';
+
+export const metadata: Metadata = { title: 'Playground' };
 
 type Props = { params: Promise<{ org: string }> };
 
