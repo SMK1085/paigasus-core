@@ -7,6 +7,7 @@
 // can see this". A caller who owns the inbox but comes through a console that is not an approver client
 // sees the text that says so. Without `agents.approvals` the page says that approvals are not
 // configured. A page token that the host refuses shows the first page link.
+import type { Metadata } from 'next';
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
@@ -27,6 +28,8 @@ type Props = {
   params: Promise<{ org: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 };
+
+export const metadata: Metadata = { title: 'Approvals' };
 
 export default async function ApprovalsPage({ params, searchParams }: Props): Promise<ReactElement> {
   const [{ org }, query] = await Promise.all([params, searchParams]);

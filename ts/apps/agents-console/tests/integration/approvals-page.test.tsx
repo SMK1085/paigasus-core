@@ -70,7 +70,7 @@ describe('the approvals page', () => {
     expect(html.match(/<h1[ >]/g)).toHaveLength(1);
     expect(html).toMatch(/<h3 class="text-lg font-semibold">Approval request<\/h3>/);
     // The expiry has the same text on the server and in the browser: it is a server-made time.
-    expect(html).toContain('<time dateTime="2100-01-01T00:00:00Z">2100-01-01 00:00 UTC</time>');
+    expect(html).toContain('<time dateTime="2100-01-01T00:00:00Z" title="2100-01-01T00:00:00Z">1 Jan 2100, 00:00 UTC</time>');
     expect(html).toContain('<dd data-testid="approval-expires"><time dateTime="2100-01-01T00:00:00Z" title="2100-01-01T00:00:00Z">1 Jan 2100, 00:00 UTC</time></dd>');
     // The owner gets the decision form. Both buttons are disabled in the server render, until hydration.
     expect(html).toContain('data-testid="approval-decision"');
@@ -249,7 +249,7 @@ describe('the facts of a pending approval', () => {
   it('shows the creation time and the access of the caller, with the agent name isolated', async () => {
     env.agents.setHandlers({ listPendingApprovals: () => ({ approvals: [pending({ agentName: 'a\u202Eb' })] }) });
     const html = await renderPage();
-    expect(html).toContain('data-testid="pending-created">Created <time dateTime="2023-11-14T22:13:20Z">2023-11-14 22:13 UTC</time>');
+    expect(html).toContain('data-testid="pending-created">Created <time dateTime="2023-11-14T22:13:20Z" title="2023-11-14T22:13:20Z">14 Nov 2023, 22:13 UTC</time>');
     expect(html).toContain('data-testid="pending-access">Your access: Owner<');
     expect(html).toContain('<bdi>a\u202Eb</bdi>');
   });

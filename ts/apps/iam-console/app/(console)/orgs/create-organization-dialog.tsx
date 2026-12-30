@@ -7,5 +7,5 @@ import { CreateDialog } from '../../_components/create-dialog';
 
 /** The "Add organization" button and its dialog. */
 export function CreateOrganizationDialog({ action }: { readonly action: FormAction }): ReactElement {
-  return <CreateDialog label="Add organization" testId="create-organization" formTitle="Create organization" action={action} />;
+  return <CreateDialog label="Add organization" testId="create-organization" formTitle="Create organization" createdMessage="Organization created." action={action} />;
 }

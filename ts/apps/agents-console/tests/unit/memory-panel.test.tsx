@@ -19,6 +19,7 @@ vi.mock('next/link', () => ({
   ),
 }));
 
+const { ToastProvider } = await import('@paigasus/ui');
 const { MemoryPanel } = await import('../../app/_components/memory-panel');
 const { MemoryEditor } = await import('../../app/_components/memory-editor');
 const { MemoryRegions } = await import('../../app/_components/memory-conflict');
@@ -32,14 +33,16 @@ const LIST: MemoryListView = { files: [{ path: '/notes/<b>x</b>.md', sizeBytes: 
 
 const panel = (over: { archived?: boolean; list?: MemoryListView | null; error?: ReactElement } = {}): string =>
   renderToStaticMarkup(
-    <MemoryPanel
-      actions={ACTIONS}
-      inboxPrn="prn:pgs:agents::o:inbox/i"
-      initial={over.list === undefined ? LIST : over.list}
-      error={over.error ?? null}
-      archived={over.archived ?? false}
-      returnTo="/agents/orgs/o/inboxes/i?tab=memory"
-    />,
+    <ToastProvider>
+      <MemoryPanel
+        actions={ACTIONS}
+        inboxPrn="prn:pgs:agents::o:inbox/i"
+        initial={over.list === undefined ? LIST : over.list}
+        error={over.error ?? null}
+        archived={over.archived ?? false}
+        returnTo="/agents/orgs/o/inboxes/i?tab=memory"
+      />
+    </ToastProvider>,
   );
 
 /** A state after an open and a read answer. */
@@ -79,6 +82,9 @@ const editor = (
     />,
   );
 
+/** The opening tag of the button with a test id. The order of its attributes does not matter. */
+const buttonTag = (html: string, testId: string): string => new RegExp(`<button[^>]*data-testid="${testId}"[^>]*>`).exec(html)?.[0] ?? '';
+
 describe('the panel', () => {
   it('lists each file as a button, never a link, and shows the path as text', () => {
     const html = panel();
@@ -91,8 +97,8 @@ describe('the panel', () => {
 
   it('disables each button before hydration', () => {
     const html = panel();
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*data-testid="memory-new"/);
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*data-testid="memory-open"/);
+    expect(buttonTag(html, 'memory-new')).toContain('disabled=""');
+    expect(buttonTag(html, 'memory-open')).toContain('disabled=""');
   });
 
   it('mounts both live regions with no text, and no editor', () => {
@@ -184,9 +190,9 @@ describe('the editor', () => {
   });
 
   it('disables Save before hydration, and when the model gives no request', () => {
-    expect(editor(fileState('a'), { hydrated: false, canSave: true })).toMatch(/<button[^>]*disabled=""[^>]*data-testid="memory-save"/);
-    expect(editor(fileState('a'), { canSave: false })).toMatch(/<button[^>]*aria-disabled="true"[^>]*data-testid="memory-save"/);
-    expect(editor(fileState('a'), { canSave: true })).not.toMatch(/<button[^>]*disabled=""[^>]*data-testid="memory-save"/);
+    expect(buttonTag(editor(fileState('a'), { hydrated: false, canSave: true }), 'memory-save')).toContain('disabled=""');
+    expect(buttonTag(editor(fileState('a'), { canSave: false }), 'memory-save')).toContain('aria-disabled="true"');
+    expect(buttonTag(editor(fileState('a'), { canSave: true }), 'memory-save')).not.toContain('disabled=""');
   });
 
   it('tells the user that another tab of the page loses an unsaved text', () => {
@@ -252,7 +258,7 @@ describe('the editor: states that the review found', () => {
 
   it('uses aria-disabled after hydration, so a focused Save button keeps the focus', () => {
     const html = editor(fileState('a'), { canSave: false });
-    expect(html).toMatch(/<button[^>]*aria-disabled="true"[^>]*data-testid="memory-save"/);
+    expect(buttonTag(html, 'memory-save')).toContain('aria-disabled="true"');
     expect(html).not.toMatch(/<button[^>]*\sdisabled=""[^>]*data-testid="memory-save"/);
     expect(editor(fileState('a'), { canSave: true })).not.toContain('aria-disabled="true"');
   });
@@ -425,7 +431,7 @@ describe('the conflict view', () => {
     // The comparison replaces the load button.
     expect(html).not.toContain('data-testid="memory-load"');
     // The Save button gives no request.
-    expect(html).toMatch(/<button[^>]*aria-disabled="true"[^>]*data-testid="memory-save"/);
+    expect(buttonTag(html, 'memory-save')).toContain('aria-disabled="true"');
   });
 
   it('says that a deleted file does not exist, and offers only "Keep my text"', () => {
@@ -484,10 +490,10 @@ describe('delete', () => {
   });
 
   it('disables Delete before hydration, and marks it aria-disabled while the model gives no request', () => {
-    expect(editor(fileState('a'), { hydrated: false })).toMatch(/<button[^>]*disabled=""[^>]*data-testid="memory-delete"/);
+    expect(buttonTag(editor(fileState('a'), { hydrated: false }), 'memory-delete')).toContain('disabled=""');
     // After hydration the button uses aria-disabled, so a focused button keeps the focus.
-    expect(editor(fileState('a'), { canDelete: false })).toMatch(/<button[^>]*aria-disabled="true"[^>]*data-testid="memory-delete"/);
-    expect(editor(fileState('a'), { canDelete: true })).not.toMatch(/<button[^>]*aria-disabled="true"[^>]*data-testid="memory-delete"/);
+    expect(buttonTag(editor(fileState('a'), { canDelete: false }), 'memory-delete')).toContain('aria-disabled="true"');
+    expect(buttonTag(editor(fileState('a'), { canDelete: true }), 'memory-delete')).not.toContain('aria-disabled="true"');
     expect(deleteRequest(fileState('a'), 'prn:pgs:agents::o:inbox/i')).not.toBeNull();
   });
 

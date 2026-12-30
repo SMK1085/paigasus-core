@@ -9,6 +9,7 @@ import { ZoneProvider } from '@paigasus/app-shell';
 import type { FormAction } from '@paigasus/console-core';
 import { ManageSection, type ManageSectionProps } from '../../app/(console)/manage-section';
 import { PARENT_ARCHIVED_NOTE, type NodeLifecycle } from '../../app/(console)/node-status';
+import { ToastProvider } from '@paigasus/ui';
 
 vi.mock('next/link', () => ({
   default: ({ href, children }: { href: string; children?: ReactNode }) => <a href={href}>{children}</a>,
@@ -29,11 +30,15 @@ const ALL: Can = { rename: true, archive: true, restore: true };
 const NONE: Can = { rename: false, archive: false, restore: false };
 
 function render(lifecycle: NodeLifecycle, can: Can): string {
-  return renderToStaticMarkup(
+  const html = renderToStaticMarkup(
     <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-      <ManageSection node="team" prn="prn:pgs:iam::o:team/t" name="Platform Team" slug="platform" lifecycle={lifecycle} can={can} actions={{ rename: noop, archive: noop, restore: noop }} />
+      <ToastProvider>
+        <ManageSection node="team" prn="prn:pgs:iam::o:team/t" name="Platform Team" slug="platform" lifecycle={lifecycle} can={can} actions={{ rename: noop, archive: noop, restore: noop }} />
+      </ToastProvider>
     </ZoneProvider>,
   );
+  // The provider of the test adds the empty toast region. It is not part of the section.
+  return html.replace(/<div aria-live="polite" data-testid="toast-region"[^>]*><\/div>/, '');
 }
 
 type Shown = { readonly rename: boolean; readonly archive: boolean; readonly restore: boolean; readonly note: boolean };
@@ -95,7 +100,8 @@ describe('ManageSection (spec § 5.3)', () => {
     const html = render(LIFECYCLE.active, ALL);
     expect(html).toContain('aria-label="Rename team"');
     expect(html).toContain('data-testid="rename-team-error"');
-    expect(html).toContain('data-testid="archive-team-error"');
+    // The error area of the archive is in its confirm dialog (lifecycle-button.test.tsx).
+    expect(html).toContain('data-testid="archive-team"');
     // The result region (spec § 6.4) renders with the controls, empty before any action.
     expect(html).toContain('<div data-testid="manage-result"></div>');
     expect(html).toContain('>Archive</button>');

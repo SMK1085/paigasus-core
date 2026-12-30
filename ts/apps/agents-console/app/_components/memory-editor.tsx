@@ -12,9 +12,9 @@
 // KEYBOARD. Each control is a native button, input or textarea with a label. A button that needs
 // JavaScript is disabled before hydration.
 import type { ReactElement } from 'react';
-import { Input, Label, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
+import { Button, Input, Label } from '@paigasus/ui';
 import { MEMORY_COPY, sizeLine } from './memory-copy';
-import { byteLength, editorLimit, isDirty, isEditable, pathLocked, type EditorState, type ViewOnlyReason } from './memory-model';
+import { byteLength, editorLimit, isEditable, pathLocked, type EditorState, type ViewOnlyReason } from './memory-model';
 import { MemoryConflict } from './memory-conflict';
 import { MemoryDelete } from './memory-delete';
 import { MEMORY_OWNER_ONLY } from './memory-files';
@@ -43,6 +43,7 @@ export type MemoryEditorProps = {
   readonly onUse: () => void;
   /** `deleteRequest(...) !== null`: the model decides, the button only shows it. */
   readonly canDelete: boolean;
+  /** Asks for a delete: the panel opens its dialog. */
   readonly onDelete: () => void;
 };
 
@@ -160,23 +161,14 @@ export function MemoryEditor(props: MemoryEditorProps): ReactElement {
         {!editable || locked ? null : (
           // aria-disabled, not disabled, after hydration: a focused button keeps the focus while a save runs.
           // The panel ignores a click when `saveRequest` gives null.
-          <button
-            type="button"
-            className={`${PRIMARY_BUTTON_CLASS} aria-disabled:opacity-50`}
-            disabled={!props.hydrated}
-            aria-disabled={props.hydrated && !props.canSave ? true : undefined}
-            onClick={props.onSave}
-            data-testid="memory-save"
-          >
+          <Button variant="primary" disabled={!props.hydrated} aria-disabled={props.hydrated && !props.canSave ? true : undefined} onClick={props.onSave} data-testid="memory-save">
             {state.phase === 'saving' ? MEMORY_COPY.saving : MEMORY_COPY.save}
-          </button>
+          </Button>
         )}
-        {locked || state.kind !== 'file' || state.version === null ? null : (
-          <MemoryDelete path={state.path} runActive={props.runActive} dirty={isDirty(state)} hydrated={props.hydrated} enabled={props.canDelete} deleting={deleting} onConfirm={props.onDelete} />
-        )}
-        <button type="button" className={SECONDARY_BUTTON_CLASS} disabled={!props.hydrated || state.phase === 'saving' || deleting} onClick={props.onClose} data-testid="memory-close">
+        {locked || state.kind !== 'file' || state.version === null ? null : <MemoryDelete hydrated={props.hydrated} enabled={props.canDelete} deleting={deleting} onAsk={props.onDelete} />}
+        <Button disabled={!props.hydrated || state.phase === 'saving' || deleting} onClick={props.onClose} data-testid="memory-close">
           {MEMORY_COPY.close}
-        </button>
+        </Button>
       </div>
     </section>
   );

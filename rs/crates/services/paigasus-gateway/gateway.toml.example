@@ -441,8 +441,12 @@
 # max_request_bytes      = 4194304   # cap of one run input; a larger body gives 400
 # connect_timeout_ms     = 5000
 # first_byte_timeout_ms  = 30000     # until the answer headers of the agent
+# sse_idle_timeout_ms    = 600000    # the longest time with no event of the agent; a comment is not an event
+# keepalive_secs         = 15        # an SSE comment to the client after this time with no other frame; 1 to 55
 # sse_max_stream_secs    = 3600      # the longest time of one run; 604800 at most
 # max_event_bytes        = 4194304   # cap of one event of an agent
+# max_streams_per_org       = 100    # open runs of one org, in each replica; one more gives 429
+# max_streams_per_principal = 10     # open runs of one caller, in each replica; one more gives 429
 
 # The gRPC link to the agent host. Required with enabled = true. The rules of [iam] apply: the mode
 # "tls" (the default) needs https://, and "loopback_insecure" needs a loopback host.
