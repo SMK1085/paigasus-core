@@ -2018,6 +2018,9 @@ The new version does not repair a stored row that does not compile. Look for suc
   SELECT policy_id FROM policy WHERE policy_id LIKE 'grant:%';
   ```
 
+  Such a row stops the load only while the grant with that id exists. Delete the row first. Do not
+  revoke the grant first: without the grant, the row is a policy that IAM applies, also a `forbid`.
+
 A `platform_admin` can delete such a row with `DeletePolicy` while IAM still runs with its last-good
 snapshot. A second bad row does not stop the delete. After a failed start, delete the row with SQL.
 

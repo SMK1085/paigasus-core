@@ -367,6 +367,39 @@ async fn one_bad_row_can_be_deleted_while_a_second_bad_row_exists() {
     restart(&f).await.unwrap();
 }
 
+/// An older version can store a row at the linked id of a grant of a different principal. The policy load
+/// fails on that row, so the row has no effect. A platform administrator can delete it with the API.
+#[tokio::test]
+async fn a_row_at_the_linked_id_of_a_grant_of_a_different_principal_can_be_deleted() {
+    let Some(f) = fixture().await else { return };
+    seed_user(&f.db, 8).await;
+    grant_platform_admin(&f.state, u(0xae), &principal(8)).await;
+    // The authorizer keeps this snapshot, because no later load succeeds.
+    f.state.authorize.check(f.admin.prn(), Action::DeletePolicy, &root_prn()).await.unwrap();
+    let id = format!("grant:{}", u(0xae));
+    insert_policy_row(&f.db, &id, &forbid_all(None)).await;
+    assert!(restart(&f).await.is_err(), "the load fails on the row");
+
+    f.state.policies.delete(f.admin.prn(), &id).await.unwrap();
+    assert_eq!(custom_policy_ids(&f.db).await, Vec::<String>::new());
+    restart(&f).await.unwrap();
+}
+
+/// The same row with a permit gives no right after a load. So the delete of the only real permit of the
+/// caller stays a self-lockout.
+#[tokio::test]
+async fn a_permit_at_the_linked_id_of_a_grant_does_not_hide_a_self_lockout() {
+    let Some(f) = fixture().await else { return };
+    seed_user(&f.db, 8).await;
+    let caller = principal(8);
+    f.state.policies.put(f.admin.prn(), static_doc("custom-a", &permit_policy_changes(&caller))).await.unwrap();
+    f.state.authorize.check(caller.prn(), Action::DeletePolicy, &root_prn()).await.unwrap();
+    insert_policy_row(&f.db, &format!("grant:{}", f.admin_grant), &permit_policy_changes(&caller)).await;
+
+    let refused = f.state.policies.delete(caller.prn(), "custom-a").await;
+    assert_eq!(refused, Err(TenancyError::PolicySelfLockout));
+}
+
 /// An older version can store a row with `system = false` at an id that this version uses as a starter id.
 /// The API can still delete the row, and a second delete finds nothing and succeeds.
 #[tokio::test]

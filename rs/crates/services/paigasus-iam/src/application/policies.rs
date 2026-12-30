@@ -184,9 +184,9 @@ where
             return Err(TenancyError::SystemImmutable(policy_id.to_string()));
         }
 
-        let check = check_self_lockout(&access.policies, &access.caller_grants, slice, actor, change)?;
+        let check = check_self_lockout(&access, slice, actor, change)?;
         if !check.skipped.is_empty() {
-            tracing::warn!(policy_ids = ?check.skipped, "policies: stored policies do not compile, and the policy load fails until they are deleted or corrected");
+            tracing::warn!(policy_ids = ?check.skipped, "policies: stored policies break the policy load, and it fails until they are deleted or corrected");
         }
         match check.verdict {
             LockoutVerdict::Permitted => Ok(()),

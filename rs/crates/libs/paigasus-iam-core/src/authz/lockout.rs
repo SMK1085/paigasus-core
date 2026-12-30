@@ -7,12 +7,17 @@
 //! here. The decision uses `PolicyEngine::compile` and `PolicyEngine::decide`, as the authorizer does, so
 //! the answer for the candidate set is the answer that the next request gets.
 //!
+//! **A row at a linked id.** The load links each grant as `grant:<uuid>`. A stored row with that id makes
+//! the whole load fail, so the row never has an effect. The check leaves out such a row, for a grant of any
+//! principal. A row at a `grant:` id that no grant links is a live policy, and it stays.
+//!
 //! **Limits.** The decision is for the state of now. A policy with a condition that changes later can lock
 //! the caller out later. The decision says nothing about the rights of other principals.
 
 use super::action::Action;
 use super::engine::{GRANT_POLICY_ID_PREFIX, PolicyEngine};
-use super::model::{AccessRequest, AuthzError, Effect, EntitySlice, PolicyDocument, RequestContext, RoleGrant, root_prn};
+use super::model::{AccessRequest, AuthzError, Effect, EntitySlice, PolicyDocument, PolicyKind, RequestContext, RoleGrant, root_prn};
+use super::ports::PlatformAccess;
 use paigasus_kernel::Prn;
 
 /// One change of the stored policies.
@@ -48,7 +53,8 @@ pub enum LockoutVerdict {
 #[derive(Debug, PartialEq, Eq)]
 pub struct LockoutCheck {
     pub verdict: LockoutVerdict,
-    /// Ids of stored policies that do not compile, sorted. The check leaves them out. The caller logs them.
+    /// Ids of stored policies that the load cannot use, sorted: a row that does not compile, and a row at
+    /// the linked id of a grant. The check leaves them out. The caller logs them.
     pub skipped: Vec<String>,
 }
 
@@ -62,25 +68,25 @@ struct PolicyRights {
 /// Decides if `caller` still has `PutPolicy` and `DeletePolicy` at Root after `change`. A right that the
 /// caller does not have now is not a loss.
 ///
-/// - `policies` is every stored policy. A stored policy that does not compile is left out: without this
-///   rule, nobody could delete a bad row.
-/// - `caller_grants` is every role grant of `caller`, and no other grant. That is sufficient, because a
-///   role template permits only its own `?principal`.
+/// - `access.policies` is every stored policy. A stored policy that the load cannot use is left out:
+///   without this rule, nobody could delete a bad row.
+/// - `access.caller_grants` is every role grant of `caller`. The check links no other grant. That is
+///   sufficient, because a role template permits only its own `?principal`.
+/// - `access.row_grants` is each grant of any principal whose linked id is the id of a row.
 /// - `slice` is the entity slice for (Root, `caller`).
 ///
 /// # Errors
 /// The compile error of the candidate set. The document of a [`PolicyChange::Put`] is never left out.
-pub fn check_self_lockout(policies: &[PolicyDocument], caller_grants: &[RoleGrant], slice: &EntitySlice, caller: &Prn, change: PolicyChange<'_>) -> Result<LockoutCheck, AuthzError> {
-    // A row at the linked id of a grant compiles alone, but not together with the grant.
-    let linked_ids: Vec<String> = caller_grants.iter().map(|g| format!("{GRANT_POLICY_ID_PREFIX}{}", g.id)).collect();
-    let (mut set, unusable): (Vec<PolicyDocument>, Vec<PolicyDocument>) = policies
-        .iter()
-        .cloned()
-        .partition(|doc| !linked_ids.contains(&doc.policy_id) && PolicyEngine::compile(std::slice::from_ref(doc), &[]).is_ok());
+pub fn check_self_lockout(access: &PlatformAccess, slice: &EntitySlice, caller: &Prn, change: PolicyChange<'_>) -> Result<LockoutCheck, AuthzError> {
+    let (policies, caller_grants) = (&access.policies, &access.caller_grants);
+    let (mut set, unusable): (Vec<PolicyDocument>, Vec<PolicyDocument>) = policies.iter().cloned().partition(|doc| PolicyEngine::compile(std::slice::from_ref(doc), &[]).is_ok());
+    let grants: Vec<&RoleGrant> = caller_grants.iter().chain(&access.row_grants).collect();
     let mut skipped: Vec<String> = unusable.into_iter().map(|doc| doc.policy_id).collect();
+    skipped.extend(rows_at_linked_ids(&set, &grants));
     skipped.sort_unstable();
+    skipped.dedup();
 
-    let before = policy_rights(&set, caller_grants, slice, caller)?;
+    let before = policy_rights(&set, &grants, caller_grants, slice, caller)?;
     let has_right_now = match change {
         PolicyChange::Put(_) => before.put,
         PolicyChange::Delete(_) => before.delete,
@@ -96,15 +102,29 @@ pub fn check_self_lockout(policies: &[PolicyDocument], caller_grants: &[RoleGran
     if let PolicyChange::Put(doc) = change {
         set.push(doc.clone());
     }
-    let after = policy_rights(&set, caller_grants, slice, caller)?;
+    let after = policy_rights(&set, &grants, caller_grants, slice, caller)?;
 
     let loses_a_right = (before.put && !after.put) || (before.delete && !after.delete);
     let verdict = if loses_a_right { LockoutVerdict::SelfLockout } else { LockoutVerdict::Permitted };
     Ok(LockoutCheck { verdict, skipped })
 }
 
-fn policy_rights(policies: &[PolicyDocument], grants: &[RoleGrant], slice: &EntitySlice, caller: &Prn) -> Result<PolicyRights, AuthzError> {
-    let compiled = PolicyEngine::compile(policies, grants)?;
+/// The ids of the rows in `policies` that are the linked id of one of `grants`. As
+/// [`PolicyEngine::compile`], a grant links only when `policies` has the template of its role.
+fn rows_at_linked_ids(policies: &[PolicyDocument], grants: &[&RoleGrant]) -> Vec<String> {
+    let linked: Vec<String> = grants
+        .iter()
+        .filter(|g| policies.iter().any(|p| p.kind == PolicyKind::Template && p.policy_id == g.role_key))
+        .map(|g| format!("{GRANT_POLICY_ID_PREFIX}{}", g.id))
+        .collect();
+    policies.iter().filter(|p| linked.contains(&p.policy_id)).map(|p| p.policy_id.clone()).collect()
+}
+
+/// What `caller` can do with `policies`. `grants` are all the grants that collide or that the check links.
+fn policy_rights(policies: &[PolicyDocument], grants: &[&RoleGrant], caller_grants: &[RoleGrant], slice: &EntitySlice, caller: &Prn) -> Result<PolicyRights, AuthzError> {
+    let left_out = rows_at_linked_ids(policies, grants);
+    let usable: Vec<PolicyDocument> = policies.iter().filter(|p| !left_out.contains(&p.policy_id)).cloned().collect();
+    let compiled = PolicyEngine::compile(&usable, caller_grants)?;
     let permits = |action| {
         let req = AccessRequest {
             principal: caller.clone(),
@@ -123,7 +143,7 @@ fn policy_rights(policies: &[PolicyDocument], grants: &[RoleGrant], slice: &Enti
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::authz::model::{ContextValue, GrantScope, PolicyKind, ROOT_ENTITY, SliceEntity};
+    use crate::authz::model::{ContextValue, GrantScope, ROOT_ENTITY, SliceEntity};
     use crate::authz::roles::starter_policies;
     use crate::value::PrincipalId;
     use chrono::Utc;
@@ -208,9 +228,33 @@ mod tests {
 
     /// Runs the check on the starter policies plus `policies`.
     fn full_check(policies: &[PolicyDocument], grants: &[RoleGrant], change: PolicyChange<'_>) -> LockoutCheck {
+        full_check_with_row_grants(policies, grants, &[], change)
+    }
+
+    /// As [`full_check`], with the grants of any principal that collide with a stored row.
+    fn full_check_with_row_grants(policies: &[PolicyDocument], grants: &[RoleGrant], row_grants: &[RoleGrant], change: PolicyChange<'_>) -> LockoutCheck {
+        check_self_lockout(&access(policies, grants, row_grants), &slice(), &caller(), change).unwrap()
+    }
+
+    fn access(policies: &[PolicyDocument], grants: &[RoleGrant], row_grants: &[RoleGrant]) -> PlatformAccess {
         let mut stored = starter_policies();
         stored.extend_from_slice(policies);
-        check_self_lockout(&stored, grants, &slice(), &caller(), change).unwrap()
+        PlatformAccess {
+            policies: stored,
+            caller_grants: grants.to_vec(),
+            row_grants: row_grants.to_vec(),
+        }
+    }
+
+    /// The `platform_admin` grant of a principal that is not the caller.
+    fn other_grant() -> RoleGrant {
+        let id = Uuid::from_u128(0xb2);
+        RoleGrant {
+            id,
+            principal: PrincipalId::from_prn(principal(2)),
+            linked_policy_id: format!("grant:{id}"),
+            ..admin_grant()
+        }
     }
 
     fn check(policies: &[PolicyDocument], grants: &[RoleGrant], change: PolicyChange<'_>) -> LockoutVerdict {
@@ -346,11 +390,67 @@ mod tests {
         );
     }
 
+    /// The policy load fails on a row at the linked id of ANY grant, so the row has no effect. It must not
+    /// stop its own delete.
+    #[test]
+    fn a_forbid_at_the_linked_id_of_a_grant_of_a_different_principal_can_be_deleted() {
+        let grant = other_grant();
+        let id = grant.linked_policy_id.clone();
+        let got = full_check_with_row_grants(&[static_doc(&id, WIDE_FORBID)], &[admin_grant()], &[grant], PolicyChange::Delete(&id));
+        assert_eq!(
+            got,
+            LockoutCheck {
+                verdict: LockoutVerdict::Permitted,
+                skipped: vec![id]
+            }
+        );
+    }
+
+    /// A permit in such a row gives no right after a load, so it must not hide a lockout.
+    #[test]
+    fn a_permit_at_the_linked_id_of_a_grant_of_a_different_principal_does_not_hide_a_lockout() {
+        let grant = other_grant();
+        let stored = [permit_for_caller(&grant.linked_policy_id, BOTH), permit_for_caller("custom-a", BOTH)];
+        let got = full_check_with_row_grants(&stored, &[], &[grant], PolicyChange::Delete("custom-a"));
+        assert_eq!(got.verdict, LockoutVerdict::SelfLockout);
+    }
+
+    /// A row at a `grant:` id that no grant links is loaded as each other row, so it stays in the check.
+    #[test]
+    fn a_row_at_a_grant_id_that_no_grant_links_is_a_live_policy() {
+        let id = "grant:00000000-0000-0000-0000-0000000000ff";
+        let forbid = static_doc(id, WIDE_FORBID);
+        let got = full_check(&[forbid], &[admin_grant()], PolicyChange::Delete(id));
+        assert_eq!(got.verdict, LockoutVerdict::ActionDenied, "the forbid is live");
+
+        let permit = permit_for_caller(id, BOTH);
+        let got = full_check(&[permit], &[], PolicyChange::Delete(id));
+        assert_eq!(
+            got,
+            LockoutCheck {
+                verdict: LockoutVerdict::SelfLockout,
+                skipped: vec![]
+            }
+        );
+    }
+
+    /// The load links a grant only when the template of its role is there.
+    #[test]
+    fn a_grant_of_a_role_with_no_template_does_not_collide_with_a_row() {
+        let grant = RoleGrant {
+            role_key: "no_such_role".to_string(),
+            ..other_grant()
+        };
+        let id = grant.linked_policy_id.clone();
+        let got = full_check_with_row_grants(&[permit_for_caller(&id, BOTH)], &[], &[grant], PolicyChange::Delete(&id));
+        assert_eq!(got.verdict, LockoutVerdict::SelfLockout);
+    }
+
     /// The new document is never left out, or a bad one would look harmless.
     #[test]
     fn a_new_document_that_does_not_compile_is_an_error() {
         let doc = static_doc("custom-x", "");
-        let got = check_self_lockout(&starter_policies(), &[admin_grant()], &slice(), &caller(), PolicyChange::Put(&doc));
+        let got = check_self_lockout(&access(&[], &[admin_grant()], &[]), &slice(), &caller(), PolicyChange::Put(&doc));
         assert!(matches!(got, Err(AuthzError::PolicyParse(_))), "{got:?}");
     }
 }

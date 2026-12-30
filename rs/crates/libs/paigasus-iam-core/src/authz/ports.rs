@@ -149,12 +149,15 @@ pub trait LastAdminGuard: Send + Sync {
     async fn removes_last_admin_in(&self, tx: &dyn Transaction, grant: &RoleGrant) -> Result<bool, AuthzError>;
 }
 
-/// What decides if a principal can manage policies: every stored policy, and the role grants of that
-/// principal.
+/// What decides if a principal can manage policies: every stored policy, the role grants of that
+/// principal, and each grant that collides with a stored row.
 #[derive(Debug, Clone, Default)]
 pub struct PlatformAccess {
     pub policies: Vec<PolicyDocument>,
     pub caller_grants: Vec<RoleGrant>,
+    /// The grants of any principal whose linked policy id `grant:<uuid>` is the id of a row in
+    /// `policies`. The policy load cannot link such a grant beside the row.
+    pub row_grants: Vec<RoleGrant>,
 }
 
 /// Puts the changes that can take away the control of the platform in series (SMA-1120): a policy
@@ -162,8 +165,8 @@ pub struct PlatformAccess {
 /// separate port, for the reason that [`LastAdminGuard`] gives: [`PolicyStore`] has many fakes.
 #[async_trait]
 pub trait PlatformAccessGuard: Send + Sync {
-    /// Takes the platform access lock until `tx` ends. Then reads all policies and all grants of
-    /// `caller`, in new statements on `tx`. It must be the first lock of `tx`. Needs READ COMMITTED,
+    /// Takes the platform access lock until `tx` ends. Then reads all policies, all grants of `caller`,
+    /// and each grant whose linked id is the id of a row, in new statements on `tx`. It must be the first lock of `tx`. Needs READ COMMITTED,
     /// which is the database default.
     ///
     /// The wait is bounded, here and for each later lock of `tx`: a lock that is not free in time is

@@ -1190,7 +1190,11 @@ impl FakePlatformAccess {
         let mut policies = starter_policies();
         policies.extend(custom);
         Self {
-            access: PlatformAccess { policies, caller_grants },
+            access: PlatformAccess {
+                policies,
+                caller_grants,
+                row_grants: Vec::new(),
+            },
             calls: Arc::default(),
         }
     }

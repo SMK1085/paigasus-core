@@ -20,9 +20,11 @@ use super::pg_role_grants::{KNOWN_SCOPE_KINDS, model_to_grant};
 use super::uow::recover_txn;
 use crate::application::policies::{PLATFORM_ACCESS_HELD_LOCK_TIMEOUT, PLATFORM_ACCESS_LOCK_TIMEOUT};
 use async_trait::async_trait;
-use paigasus_iam_core::{AuthzError, PlatformAccess, PlatformAccessGuard, PrincipalId, RepositoryError, Transaction};
+use paigasus_iam_core::authz::engine::GRANT_POLICY_ID_PREFIX;
+use paigasus_iam_core::{AuthzError, PlatformAccess, PlatformAccessGuard, PrincipalId, RepositoryError, RoleGrant, Transaction};
 use sea_orm::{ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter, RuntimeErr, Statement};
 use std::time::Duration;
+use uuid::Uuid;
 
 /// The SQLSTATE `lock_not_available`: the `lock_timeout` ended a wait.
 const LOCK_NOT_AVAILABLE: &str = "55P03";
@@ -101,19 +103,33 @@ impl PlatformAccessGuard for PgPlatformAccessGuard {
             .all(txn)
             .await
             .map_err(map_lock_err)?;
-        let mut caller_grants = Vec::with_capacity(grant_rows.len());
-        for row in grant_rows {
-            // The same rule as the policy load (`list_for_compile`): a grant of a later version gives no
-            // right here. A row of a known kind that does not parse stays an error.
-            if KNOWN_SCOPE_KINDS.contains(&row.scope_kind.as_str()) {
-                caller_grants.push(model_to_grant(row)?);
-            } else {
-                tracing::warn!(grant_id = %row.id, scope_kind = %row.scope_kind, "platform_access: left out a role grant with a scope_kind that this version does not know");
-            }
-        }
+        let caller_grants = known_grants(grant_rows)?;
 
-        Ok(PlatformAccess { policies, caller_grants })
+        // A stored row at `grant:<uuid>` collides with the grant of that id, of any principal. Only an
+        // older version or SQL can write such a row, so there is normally no query here.
+        let linked_uuids: Vec<Uuid> = policies.iter().filter_map(|p| p.policy_id.strip_prefix(GRANT_POLICY_ID_PREFIX)?.parse().ok()).collect();
+        let row_grants = if linked_uuids.is_empty() {
+            Vec::new()
+        } else {
+            known_grants(role_grant::Entity::find().filter(role_grant::Column::Id.is_in(linked_uuids)).all(txn).await.map_err(map_lock_err)?)?
+        };
+
+        Ok(PlatformAccess { policies, caller_grants, row_grants })
     }
+}
+
+/// The grants of `rows` that the policy load links. The same rule as `list_for_compile`: a grant of a later
+/// version gives no right here. A row of a known kind that does not parse stays an error.
+fn known_grants(rows: Vec<role_grant::Model>) -> Result<Vec<RoleGrant>, AuthzError> {
+    let mut grants = Vec::with_capacity(rows.len());
+    for row in rows {
+        if KNOWN_SCOPE_KINDS.contains(&row.scope_kind.as_str()) {
+            grants.push(model_to_grant(row)?);
+        } else {
+            tracing::warn!(grant_id = %row.id, scope_kind = %row.scope_kind, "platform_access: left out a role grant with a scope_kind that this version does not know");
+        }
+    }
+    Ok(grants)
 }
 
 #[cfg(test)]
