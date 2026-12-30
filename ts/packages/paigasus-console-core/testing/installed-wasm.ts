@@ -35,10 +35,11 @@ const BINDINGS_DIR = resolve(ROOT, 'rs/crates/bindings');
 // kernel's own manifest. Its own exports map does not expose ./package.json, so the anchor is the
 // file path, not a package specifier.
 const KERNEL_MANIFEST = join(ROOT, 'ts/packages/paigasus-kernel/package.json');
-// ALL FIVE committed artifacts (SMA-634 fix wave). The earlier list held two, and neither was
+// The five generated artifacts (SMA-634 fix wave) and the two hand-written workerd files (SMA-432),
+// so this list equals the package's `files`. The first list held two files, and neither was
 // `paigasus_wasm.js` — the entry a console actually imports (the crate manifest's `main`/`module`),
 // so the one file whose staleness changes what the console runs went unchecked.
-const FILES = ['paigasus_wasm.js', 'paigasus_wasm_bg.js', 'paigasus_wasm_bg.wasm', 'paigasus_wasm.d.ts', 'paigasus_wasm_bg.wasm.d.ts'];
+const FILES = ['paigasus_wasm.js', 'paigasus_wasm_bg.js', 'paigasus_wasm_bg.wasm', 'paigasus_wasm.d.ts', 'paigasus_wasm_bg.wasm.d.ts', 'workerd-entry.js', 'workerd-entry.d.ts'];
 
 const REPAIR = 'Run `rm -rf ts/node_modules && pnpm -C ts install`. pnpm does not refresh a file: dependency after a git operation replaces it (SMA-634 spec F14).';
 
