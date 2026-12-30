@@ -309,6 +309,10 @@ pub enum TenancyError {
     /// SMA-1120. The policy change takes away `PutPolicy` or `DeletePolicy` at Root from its caller.
     #[error("this change takes away your own right to put or delete policies; change it, or ask another platform administrator")]
     PolicySelfLockout,
+    /// SMA-1120. A policy change, or the revoke of `platform_admin` at Root, waited too long for a lock.
+    /// It changed nothing.
+    #[error("a different change holds the lock; nothing changed, try again later")]
+    PlatformAccessBusy,
     /// SMA-930. An invite names an email that a user already holds.
     #[error("a user with this email already exists")]
     UserAlreadyExists,
@@ -370,7 +374,7 @@ impl TenancyError {
             Self::InvalidPagination => "invalid-pagination",
             Self::NothingToRename => "nothing-to-rename",
             Self::NotFound => "not-found",
-            Self::AuditStoreUnavailable => "store-unavailable",
+            Self::AuditStoreUnavailable | Self::PlatformAccessBusy => "store-unavailable",
             Self::ParentArchived => "parent-archived",
             Self::NodeArchived => "node-archived",
             Self::MissingOrgMembership => "missing-org-membership",
@@ -509,7 +513,7 @@ impl TenancyError {
             Self::InvitationExpired => ErrorClass::Gone,
             Self::InvitationEmailMismatch | Self::InvitationEmailNotVerified | Self::InvitationInviterNotPermitted | Self::InvitationOrgMembershipRequired => ErrorClass::Forbidden,
             Self::ToolPolicyVersionConflict | Self::ModelCredentialChanged => ErrorClass::Aborted,
-            Self::ToolPolicyCompilerUnavailable | Self::AuditStoreUnavailable => ErrorClass::Unavailable,
+            Self::ToolPolicyCompilerUnavailable | Self::AuditStoreUnavailable | Self::PlatformAccessBusy => ErrorClass::Unavailable,
             Self::ToolPolicyCompilerBusy => ErrorClass::Exhausted,
             Self::Forbidden => ErrorClass::Forbidden,
             Self::Internal => ErrorClass::Internal,
@@ -606,6 +610,7 @@ impl TenancyError {
             | Self::LastAdmin
             | Self::LastPlatformAdmin
             | Self::PolicySelfLockout
+            | Self::PlatformAccessBusy
             | Self::UserAlreadyExists
             | Self::InvitationAlreadyExists
             | Self::InvitationsUnavailable
@@ -618,6 +623,12 @@ impl TenancyError {
             | Self::InvitationOrgMembershipRequired
             | Self::Internal => None,
         }
+    }
+
+    /// How long the client must wait before it sends the same request again. `Some` only for an error
+    /// that is known to pass later (SMA-1120).
+    pub fn retry_after(&self) -> Option<std::time::Duration> {
+        matches!(self, Self::PlatformAccessBusy).then_some(crate::application::policies::PLATFORM_ACCESS_LOCK_TIMEOUT)
     }
 }
 
@@ -697,6 +708,7 @@ impl From<AuthzError> for TenancyError {
             AuthzError::SystemImmutable(s) => Self::SystemImmutable(s),
             AuthzError::PolicyParse(s) | AuthzError::SchemaValidation(s) | AuthzError::TemplateLink(s) => Self::PolicyInvalid(s),
             AuthzError::Conflict(s) => Self::PolicyConflict(s),
+            AuthzError::LockTimeout => Self::PlatformAccessBusy,
             // SMA-676 D9: `RoleService::grant` consumes `DuplicateGrant`. Reaching this funnel
             // means another path let it through — a defect, so `Internal`, not a 409.
             // `StarterPolicyIdCollision` is a boot-only error (`reconcile_policies`). No request
@@ -743,6 +755,7 @@ mod tests {
             (TenancyError::ToolPolicyRecompilePending, "tool-policy-recompile-pending", ErrorClass::Precondition),
             (TenancyError::ToolPolicyCompilerUnavailable, "tool-policy-compiler-unavailable", ErrorClass::Unavailable),
             (TenancyError::AuditStoreUnavailable, "store-unavailable", ErrorClass::Unavailable),
+            (TenancyError::PlatformAccessBusy, "store-unavailable", ErrorClass::Unavailable),
             (TenancyError::ToolPolicyCompilerBusy, "tool-policy-compiler-busy", ErrorClass::Exhausted),
             (TenancyError::ToolPolicyVersionNotFound, "tool-policy-version-not-found", ErrorClass::NotFound),
             (TenancyError::ToolPolicyModeTransitionInvalid, "tool-policy-mode-transition-invalid", ErrorClass::Precondition),
@@ -912,6 +925,7 @@ mod tests {
     #[test]
     fn a_duplicate_grant_that_escapes_the_grant_path_is_internal() {
         assert_eq!(TenancyError::from(AuthzError::DuplicateGrant), TenancyError::Internal);
+        assert_eq!(TenancyError::from(AuthzError::LockTimeout), TenancyError::PlatformAccessBusy);
         assert_eq!(TenancyError::from(AuthzError::StarterPolicyIdCollision(vec!["agent_event_writer".to_string()])), TenancyError::Internal);
     }
 

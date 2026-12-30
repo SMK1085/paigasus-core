@@ -166,6 +166,10 @@ pub trait PlatformAccessGuard: Send + Sync {
     /// `caller`, in new statements on `tx`. It must be the first lock of `tx`. Needs READ COMMITTED,
     /// which is the database default.
     ///
+    /// The wait is bounded, here and for each later lock of `tx`: a lock that is not free in time is
+    /// [`AuthzError::LockTimeout`]. Without the bound, one holder that waits for a row would stop every
+    /// policy change and every revoke at Root.
+    ///
     /// The result leaves out a policy row and a grant that this version cannot read.
     async fn lock_and_load_in(&self, tx: &dyn Transaction, caller: &PrincipalId) -> Result<PlatformAccess, AuthzError>;
 }

@@ -6,15 +6,36 @@
 //! transactions in series: `PutPolicy`, `DeletePolicy`, and `RevokeRole` of `platform_admin` at Root
 //! (`pg_role_grants.rs`). A second one waits for the first, and then reads its result.
 //!
+//! No wait is without a limit. The holder of the lock can wait for the row of a policy, for example when an
+//! operator has a transaction open in `psql`. Without a limit, every other taker would then wait too, each
+//! one with a pool connection. So [`lock_platform_access`] sets a `lock_timeout` first, and
+//! [`map_lock_err`] turns the timeout into an error that the client can try again.
+//!
 //! `GrantRole` and the bootstrap grant do not take the lock. They can only add a right.
 
 use super::entities::{policy, role_grant};
-use super::pg_policies::{map_db_err, model_to_doc};
+use super::pg_policies::model_to_doc;
 use super::pg_role_grants::{KNOWN_SCOPE_KINDS, model_to_grant};
 use super::uow::recover_txn;
+use crate::application::policies::PLATFORM_ACCESS_LOCK_TIMEOUT;
 use async_trait::async_trait;
 use paigasus_iam_core::{AuthzError, PlatformAccess, PlatformAccessGuard, PrincipalId, Transaction};
-use sea_orm::{ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, QueryFilter, Statement};
+use sea_orm::{ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter, RuntimeErr, Statement};
+
+/// The SQLSTATE `lock_not_available`: the `lock_timeout` ended a wait.
+const LOCK_NOT_AVAILABLE: &str = "55P03";
+
+/// Maps an error of a statement that can wait for a lock: a lock timeout is `AuthzError::LockTimeout`,
+/// and each other error is `AuthzError::Backend`.
+pub(super) fn map_lock_err(e: DbErr) -> AuthzError {
+    if let DbErr::Exec(RuntimeErr::SqlxError(cause)) | DbErr::Query(RuntimeErr::SqlxError(cause)) = &e
+        && cause.as_database_error().and_then(|d| d.code()).is_some_and(|code| code == LOCK_NOT_AVAILABLE)
+    {
+        tracing::warn!(error = %e, "platform_access: a lock was not free in time; look for a database session with an open transaction on the policy or role_grant table");
+        return AuthzError::LockTimeout;
+    }
+    AuthzError::Backend(Box::new(e))
+}
 
 /// Takes the platform access lock until the transaction ends.
 ///
@@ -22,10 +43,15 @@ use sea_orm::{ColumnTrait, ConnectionTrait, DbBackend, EntityTrait, QueryFilter,
 /// it could deadlock with a holder that waits for that row. Read in a NEW statement after this one: in
 /// READ COMMITTED a statement that waits keeps the snapshot from before the wait (rs/CLAUDE.md, "Postgres
 /// fences").
+///
+/// The `lock_timeout` is `SET LOCAL`, so it also covers each later lock of the transaction, such as the row
+/// locks of `put_in`, `delete_in` and `revoke_in`, and it ends with the transaction.
 pub(super) async fn lock_platform_access(txn: &impl ConnectionTrait) -> Result<(), AuthzError> {
+    let millis = PLATFORM_ACCESS_LOCK_TIMEOUT.as_millis();
+    txn.execute_unprepared(&format!("SET LOCAL lock_timeout = '{millis}ms';")).await.map_err(map_lock_err)?;
     txn.execute_raw(Statement::from_string(DbBackend::Postgres, "SELECT pg_advisory_xact_lock(hashtextextended('platform_access', 0))"))
         .await
-        .map_err(map_db_err)?;
+        .map_err(map_lock_err)?;
     Ok(())
 }
 
@@ -40,7 +66,7 @@ impl PlatformAccessGuard for PgPlatformAccessGuard {
         let txn = recover_txn(tx).map_err(|e| AuthzError::Backend(Box::new(e)))?;
         lock_platform_access(txn).await?;
 
-        let policy_rows = policy::Entity::find().all(txn).await.map_err(map_db_err)?;
+        let policy_rows = policy::Entity::find().all(txn).await.map_err(map_lock_err)?;
         let mut policies = Vec::with_capacity(policy_rows.len());
         for row in policy_rows {
             let policy_id = row.policy_id.clone();
@@ -54,7 +80,7 @@ impl PlatformAccessGuard for PgPlatformAccessGuard {
             .filter(role_grant::Column::PrincipalId.eq(caller.uuid()))
             .all(txn)
             .await
-            .map_err(map_db_err)?;
+            .map_err(map_lock_err)?;
         let mut caller_grants = Vec::with_capacity(grant_rows.len());
         for row in grant_rows {
             // The same rule as the policy load (`list_for_compile`): a grant of a later version gives no
@@ -67,5 +93,69 @@ impl PlatformAccessGuard for PgPlatformAccessGuard {
         }
 
         Ok(PlatformAccess { policies, caller_grants })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sea_orm::sqlx::error::{DatabaseError, ErrorKind};
+    use std::borrow::Cow;
+    use std::error::Error;
+    use std::fmt;
+    use std::sync::Arc;
+
+    /// A database error with the given SQLSTATE.
+    #[derive(Debug)]
+    struct Coded(&'static str);
+
+    impl fmt::Display for Coded {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a database error")
+        }
+    }
+
+    impl Error for Coded {}
+
+    impl DatabaseError for Coded {
+        fn message(&self) -> &str {
+            "a database error"
+        }
+
+        fn code(&self) -> Option<Cow<'_, str>> {
+            Some(Cow::Borrowed(self.0))
+        }
+
+        fn as_error(&self) -> &(dyn Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn Error + Send + Sync + 'static> {
+            self
+        }
+
+        fn kind(&self) -> ErrorKind {
+            ErrorKind::Other
+        }
+    }
+
+    fn runtime_err(code: &'static str) -> RuntimeErr {
+        RuntimeErr::SqlxError(Arc::new(sea_orm::sqlx::Error::Database(Box::new(Coded(code)))))
+    }
+
+    #[test]
+    fn only_a_lock_timeout_is_a_lock_timeout() {
+        for wrap in [DbErr::Exec, DbErr::Query] {
+            assert!(matches!(map_lock_err(wrap(runtime_err("55P03"))), AuthzError::LockTimeout));
+            // A deadlock, and the cancel of a statement.
+            for other in ["40P01", "57014"] {
+                assert!(matches!(map_lock_err(wrap(runtime_err(other))), AuthzError::Backend(_)), "{other}");
+            }
+        }
+        assert!(matches!(map_lock_err(DbErr::Custom("55P03".to_string())), AuthzError::Backend(_)));
     }
 }

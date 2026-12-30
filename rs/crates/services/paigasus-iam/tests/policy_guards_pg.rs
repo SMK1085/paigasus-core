@@ -400,6 +400,67 @@ async fn two_deletes_at_the_same_time_cannot_lock_out_their_caller() {
     assert_eq!(custom_policy_ids(&f.db).await, ["permit-2"]);
 }
 
+/// A load budget, not an expectation. The limit is 5 s, and a loaded container can make it longer
+/// (`outbox_retention_concurrency_pg.rs`). Without the limit each call below waits for ever.
+const LOCK_TIMEOUT_BUDGET: std::time::Duration = std::time::Duration::from_secs(45);
+
+/// An operator has a transaction open that deletes the row `x`. A put of `x` takes the platform access lock
+/// and waits for the row. It must give up, so that a write of a different policy can go on.
+#[tokio::test]
+async fn a_policy_write_that_waits_for_a_row_gives_up_and_does_not_stop_the_others() {
+    let Some(f) = fixture().await else { return };
+    f.state.policies.put(f.admin.prn(), static_doc("x", PERMIT)).await.unwrap();
+    let before = traces(&f.db).await;
+
+    let operator = begin(&f.db).await;
+    let pid_operator = pid_of(&*operator).await;
+    recover_txn(&*operator).unwrap().execute_unprepared("DELETE FROM policy WHERE policy_id = 'x'").await.unwrap();
+
+    let put = |id: &'static str| {
+        let (state, admin) = (f.state.clone(), f.admin.clone());
+        tokio::spawn(async move { state.policies.put(admin.prn(), static_doc(id, PERMIT)).await })
+    };
+    let mut waits_for_the_row = put("x");
+    support::race::expect_racer_blocked(&f.db, pid_operator, &mut waits_for_the_row, "select \"policy\"%", |r| format!("{r:?}")).await;
+    let waits_for_the_lock = put("other");
+
+    let refused = tokio::time::timeout(LOCK_TIMEOUT_BUDGET, waits_for_the_row).await.expect("the row lock wait has no limit").unwrap();
+    assert_eq!(refused, Err(TenancyError::PlatformAccessBusy));
+    let unrelated = tokio::time::timeout(LOCK_TIMEOUT_BUDGET, waits_for_the_lock).await.expect("the lock wait has no limit").unwrap();
+    // It started later, so it normally gets the lock. On a slow host it can reach its own limit.
+    assert!(matches!(unrelated, Ok(()) | Err(TenancyError::PlatformAccessBusy)), "{unrelated:?}");
+
+    // The operator still has the transaction open, and a different policy write succeeds.
+    let next = tokio::time::timeout(LOCK_TIMEOUT_BUDGET, put("next")).await.expect("the write waits").unwrap();
+    assert_eq!(next, Ok(()));
+    let deleted = f.state.policies.delete(f.admin.prn(), "x");
+    let deleted = tokio::time::timeout(LOCK_TIMEOUT_BUDGET, deleted).await.expect("the delete has no limit");
+    assert_eq!(deleted, Err(TenancyError::PlatformAccessBusy));
+
+    drop(operator);
+    let written = 1 + u64::from(unrelated.is_ok());
+    assert_eq!(traces(&f.db).await, (before.0 + written, before.1 + written, before.2 + written), "a refused write leaves no trace");
+}
+
+/// The other wait: a transaction holds the platform access lock and does not end.
+#[tokio::test]
+async fn a_wait_for_the_platform_access_lock_has_a_limit() {
+    let Some(f) = fixture().await else { return };
+    let holder = begin(&f.db).await;
+    PgPlatformAccessGuard.lock_and_load_in(&*holder, &f.admin).await.unwrap();
+
+    let (put, delete, revoke) = tokio::time::timeout(LOCK_TIMEOUT_BUDGET, async {
+        tokio::join!(
+            f.state.policies.put(f.admin.prn(), static_doc("p", PERMIT)),
+            f.state.policies.delete(f.admin.prn(), "p"),
+            f.state.roles.revoke(f.admin.prn(), f.admin_grant),
+        )
+    })
+    .await
+    .expect("a wait for the platform access lock has no limit");
+    assert_eq!([put, delete, revoke], [const { Err(TenancyError::PlatformAccessBusy) }; 3]);
+}
+
 /// SMA-1120 changed this. Two creates of one id at the same time run in series, and the second one is an
 /// update: it succeeds, its text stays, and `created_at` stays from the first one. Before, the second one
 /// was a `PolicyConflict`.

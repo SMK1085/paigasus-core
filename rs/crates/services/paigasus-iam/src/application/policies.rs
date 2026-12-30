@@ -43,6 +43,9 @@
 //!
 //! A refusal drops the transaction, which is a rollback.
 //!
+//! Each lock wait of steps 4 and 7 ends after [`PLATFORM_ACCESS_LOCK_TIMEOUT`] with `PlatformAccessBusy`,
+//! which the client can try again. So one session that holds a policy row cannot stop all policy changes.
+//!
 //! **Two creates of one id at the same time run in series.** The second one waits at the lock, then sees
 //! the row of the first one, and is an update. Before SMA-1120 it was a `PolicyConflict` when the content
 //! was different. The result is the result of two calls one after the other. The store keeps its handling
@@ -59,6 +62,16 @@ use paigasus_iam_core::{
 };
 use paigasus_kernel::Prn;
 use std::sync::Arc;
+use std::time::Duration;
+
+/// The longest wait for one lock in a transaction that holds the platform access lock, or waits for it
+/// (SMA-1120). It covers the platform access lock and the row locks after it.
+///
+/// 5 s is the value of `system_retirement::LOCK_TIMEOUT` and of `reconcile_system`. A normal holder
+/// needs milliseconds, so only an abnormal holder reaches it. It is much shorter than the 30 s that sqlx
+/// waits for a free pool connection, so calls that wait here give their connections back in time. The
+/// client gets it as the `Retry-After` value.
+pub const PLATFORM_ACCESS_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The wire string for a [`PolicyKind`], used only for a `DomainEvent`'s JSON payload — a
 /// small, deliberate duplication of `pg_policies.rs::kind_to_str` (an adapter-layer private

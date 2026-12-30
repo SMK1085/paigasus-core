@@ -31,7 +31,7 @@
 //! (`revoke_in`'s `bool`).
 
 use super::entities::{organization, project, role_grant, team};
-use super::pg_platform_access::lock_platform_access;
+use super::pg_platform_access::{lock_platform_access, map_lock_err};
 use super::uow::{SeaOrmTransaction, recover_txn};
 use crate::adapters::authz::Generations;
 use async_trait::async_trait;
@@ -283,7 +283,7 @@ impl RoleGrantStore for PgRoleGrantStore {
 
     async fn revoke_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<bool, AuthzError> {
         let txn = recover_txn(tx).map_err(map_txn_err)?;
-        let result = role_grant::Entity::delete_by_id(id).exec(txn).await.map_err(map_err)?;
+        let result = role_grant::Entity::delete_by_id(id).exec(txn).await.map_err(map_lock_err)?;
         Ok(result.rows_affected > 0)
     }
 

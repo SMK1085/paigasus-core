@@ -51,6 +51,7 @@
 //! `NotSet` for every operator-authored write.
 
 use super::entities::policy;
+use super::pg_platform_access::map_lock_err;
 use super::uow::{SeaOrmTransaction, recover_txn};
 use crate::adapters::authz::Generations;
 use async_trait::async_trait;
@@ -290,7 +291,7 @@ impl PolicyStore for PgPolicyStore {
 
         let txn = recover_txn(tx).map_err(map_txn_err)?;
 
-        let existing = policy::Entity::find_by_id(doc.policy_id.clone()).lock_exclusive().one(txn).await.map_err(map_db_err)?;
+        let existing = policy::Entity::find_by_id(doc.policy_id.clone()).lock_exclusive().one(txn).await.map_err(map_lock_err)?;
         if let Some(existing) = &existing
             && existing.system
         {
@@ -303,7 +304,7 @@ impl PolicyStore for PgPolicyStore {
         match existing {
             Some(existing) => {
                 let active = doc_to_model(doc, existing.created_at);
-                active.update(txn).await.map_err(map_db_err)?;
+                active.update(txn).await.map_err(map_lock_err)?;
                 Ok(PutOutcome::Updated)
             }
             None => {
@@ -316,16 +317,16 @@ impl PolicyStore for PgPolicyStore {
                 // note) — so a unique-constraint violation rolls back only the savepoint, not
                 // the caller's outer `tx`.
                 let active = doc_to_model(doc, doc.created_at);
-                let sp = txn.begin().await.map_err(map_db_err)?;
+                let sp = txn.begin().await.map_err(map_lock_err)?;
                 match active.insert(&sp).await {
                     Ok(_) => {
-                        sp.commit().await.map_err(map_db_err)?;
+                        sp.commit().await.map_err(map_lock_err)?;
                         Ok(PutOutcome::Inserted)
                     }
                     Err(e) if matches!(e.sql_err(), Some(SqlErr::UniqueConstraintViolation(_))) => {
                         // `ROLLBACK TO SAVEPOINT`: discards only the failed INSERT — the
                         // caller's outer `tx` stays alive and usable (savepoint isolation).
-                        sp.rollback().await.map_err(map_db_err)?;
+                        sp.rollback().await.map_err(map_lock_err)?;
 
                         // Re-read the row that won the race, WITHIN the same outer UoW txn
                         // (no fresh connection needed — the savepoint rollback cleared the
@@ -350,7 +351,7 @@ impl PolicyStore for PgPolicyStore {
                         let winner = policy::Entity::find_by_id(doc.policy_id.clone())
                             .one(txn)
                             .await
-                            .map_err(map_db_err)?
+                            .map_err(map_lock_err)?
                             .ok_or_else(|| backend_err(format!("policy {}: unique-constraint violation on insert but no row found on re-read", doc.policy_id)))?;
 
                         if policy_content_matches(&winner, doc) {
@@ -364,7 +365,7 @@ impl PolicyStore for PgPolicyStore {
                     // The failed INSERT aborted only the savepoint (already rolled back
                     // implicitly by dropping `sp` here without commit); the outer `tx`
                     // remains usable by the caller.
-                    Err(e) => Err(map_db_err(e)),
+                    Err(e) => Err(map_lock_err(e)),
                 }
             }
         }
@@ -373,7 +374,7 @@ impl PolicyStore for PgPolicyStore {
     async fn delete_in(&self, tx: &dyn Transaction, policy_id: &str) -> Result<bool, AuthzError> {
         let txn = recover_txn(tx).map_err(map_txn_err)?;
 
-        let Some(existing) = policy::Entity::find_by_id(policy_id.to_string()).lock_exclusive().one(txn).await.map_err(map_db_err)? else {
+        let Some(existing) = policy::Entity::find_by_id(policy_id.to_string()).lock_exclusive().one(txn).await.map_err(map_lock_err)? else {
             // Idempotent: nothing to delete, nothing to invalidate — mirrors
             // `RoleGrantStore::revoke_in`'s posture.
             return Ok(false);
@@ -382,7 +383,7 @@ impl PolicyStore for PgPolicyStore {
             return Err(AuthzError::SystemImmutable(policy_id.to_string()));
         }
 
-        policy::Entity::delete_by_id(policy_id.to_string()).exec(txn).await.map_err(map_db_err)?;
+        policy::Entity::delete_by_id(policy_id.to_string()).exec(txn).await.map_err(map_lock_err)?;
         Ok(true)
     }
 
