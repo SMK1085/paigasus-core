@@ -33,8 +33,10 @@
 //!    second pool connection while the platform access lock is held.
 //! 4. Begin the transaction, take the platform access lock ([`PlatformAccessGuard`]), and read all
 //!    policies and the grants of the caller. No snapshot and no decision cache: both can be old.
-//! 5. Refuse a system policy (`SystemImmutable`). The store refuses it too, but only after step 6, and
-//!    the lockout check would give the wrong reason.
+//! 5. Refuse a stored system row (`SystemImmutable`), and for `put` also each starter policy id. The store
+//!    refuses the same, but only after step 6, and the lockout check would give the wrong reason. The id
+//!    rule is not for `delete`: an older version can store an operator row at an id that this version uses
+//!    as a starter id, and the API must be able to delete it.
 //! 6. `check_self_lockout`: `Forbidden` if a revoke was faster, `PolicySelfLockout` if the change takes a
 //!    right of the caller.
 //! 7. Write, event, audit entry, commit and bump.
@@ -151,11 +153,11 @@ where
     async fn guard_change_in(&self, tx: &dyn Transaction, actor: &Prn, slice: &EntitySlice, change: PolicyChange<'_>) -> Result<(), TenancyError> {
         let access = self.access.lock_and_load_in(tx, &PrincipalId::from_prn(actor.clone())).await?;
 
-        let policy_id = match change {
-            PolicyChange::Put(doc) => &doc.policy_id,
-            PolicyChange::Delete(id) => id,
+        let (policy_id, reserved) = match change {
+            PolicyChange::Put(doc) => (doc.policy_id.as_str(), is_starter_policy_id(&doc.policy_id)),
+            PolicyChange::Delete(id) => (id, false),
         };
-        if is_starter_policy_id(policy_id) || access.policies.iter().any(|p| p.system && p.policy_id == policy_id) {
+        if reserved || access.policies.iter().any(|p| p.system && p.policy_id == policy_id) {
             return Err(TenancyError::SystemImmutable(policy_id.to_string()));
         }
 
@@ -673,6 +675,33 @@ mod tests {
             assert_eq!(h.svc.put(&actor, wide).await.unwrap_err(), TenancyError::SystemImmutable(id.to_string()));
             assert_eq!(h.svc.delete(&actor, id).await.unwrap_err(), TenancyError::SystemImmutable(id.to_string()));
         }
+        assert_no_trace(&h);
+    }
+
+    /// An older version can store a row with `system = false` at an id that this version uses as a starter
+    /// id. The delete must stay possible through the API. The id rule is only for a put.
+    #[tokio::test]
+    async fn a_delete_at_a_starter_id_follows_the_system_flag_of_the_row() {
+        let row = doc("org_admin");
+        let store = InMemoryPolicies::default();
+        store.put(&row).await.unwrap();
+        let access = FakePlatformAccess::platform_admin(&actor_prn(1)).with_row(row.clone());
+        let h = new_service_with_access(allow_both(), Arc::new(store.clone()), access, FakeSliceLoader::default());
+
+        assert_eq!(h.svc.put(&actor_prn(1), row).await.unwrap_err(), TenancyError::SystemImmutable("org_admin".to_string()));
+        assert_no_trace(&h);
+
+        assert_eq!(h.svc.delete(&actor_prn(1), "org_admin").await, Ok(()));
+        assert!(store.list_all().await.unwrap().is_empty());
+        assert_eq!(h.outbox.0.lock().unwrap().len(), 1);
+    }
+
+    /// The delete of an absent id is a success with no effect, also for a starter id.
+    #[tokio::test]
+    async fn a_delete_of_an_absent_starter_id_is_an_idempotent_no_op() {
+        let access = FakePlatformAccess::platform_admin(&actor_prn(1)).without_row("org_admin");
+        let h = new_service_with_access(allow_both(), Arc::new(InMemoryPolicies::default()), access, FakeSliceLoader::default());
+        assert_eq!(h.svc.delete(&actor_prn(1), "org_admin").await, Ok(()));
         assert_no_trace(&h);
     }
 

@@ -1209,6 +1209,19 @@ impl FakePlatformAccess {
         Self::with(Vec::new(), vec![grant])
     }
 
+    /// The same, but with `row` in place of the stored row with its id.
+    pub fn with_row(mut self, row: PolicyDocument) -> Self {
+        self = self.without_row(&row.policy_id);
+        self.access.policies.push(row);
+        self
+    }
+
+    /// The same, but with no stored row at `policy_id`.
+    pub fn without_row(mut self, policy_id: &str) -> Self {
+        self.access.policies.retain(|p| p.policy_id != policy_id);
+        self
+    }
+
     pub fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
     }

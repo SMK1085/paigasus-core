@@ -351,6 +351,23 @@ async fn one_bad_row_can_be_deleted_while_a_second_bad_row_exists() {
     restart(&f).await.unwrap();
 }
 
+/// An older version can store a row with `system = false` at an id that this version uses as a starter id.
+/// The API can still delete the row, and a second delete finds nothing and succeeds.
+#[tokio::test]
+async fn a_row_at_a_starter_id_that_is_not_a_system_row_can_be_deleted() {
+    let Some(f) = fixture().await else { return };
+    let delete = || f.state.policies.delete(f.admin.prn(), "project_member");
+    assert_eq!(delete().await, Err(TenancyError::SystemImmutable("project_member".to_string())));
+
+    f.db.execute_unprepared("UPDATE policy SET system = false WHERE policy_id = 'project_member'").await.unwrap();
+    assert_eq!(delete().await, Ok(()));
+    assert!(policy::Entity::find_by_id("project_member").one(&f.db).await.unwrap().is_none());
+
+    let after = traces(&f.db).await;
+    assert_eq!(delete().await, Ok(()));
+    assert_eq!(traces(&f.db).await, after, "the delete of an absent id leaves no trace");
+}
+
 /// The caller has its right from two custom permits, and two deletes run at the same time. Each one is
 /// permitted alone. The lock puts them in series, and the second one sees the result of the first one.
 ///

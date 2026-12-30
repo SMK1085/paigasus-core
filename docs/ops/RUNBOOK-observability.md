@@ -1934,7 +1934,7 @@ stop IAM, or that would take away the control from its caller. A refusal changes
 |---|---|---|---|
 | `policy-invalid` | `400`, `INVALID_ARGUMENT` | The policy load cannot compile the text. Examples: two statements in one policy, an empty text, a syntax error, or an id of the form `grant:<uuid>`, which IAM keeps for role grants. | Send one statement in each policy. Use a different id. |
 | `policy-self-lockout` | `409`, `FAILED_PRECONDITION` | After the change, **you** could not call `PutPolicy` or `DeletePolicy` at Root. Examples: a `forbid` that covers you, or the delete of the only `permit` that gives you the right. | Make the `forbid` narrower, or ask another platform administrator to make the change. |
-| `system-immutable` | `409`, `FAILED_PRECONDITION` | The policy is a system policy. | Do not change it. |
+| `system-immutable` | `409`, `FAILED_PRECONDITION` | The stored policy is a system policy, or `PutPolicy` names an id that IAM keeps for its own policies. | Do not change it. For a new policy, use a different id. `DeletePolicy` can delete a row at such an id when the row has `system = false`. |
 
 The check protects only the caller. A policy can still lock out all **other** platform administrators.
 Then the author of the policy is the only one who can delete it.
