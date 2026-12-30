@@ -8,6 +8,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
+## [0.14.0] - 2026-12-30
+
+### Added
+
+- The action `ResealAgentCredentials` and the role `agent_credential_resealer`, which holds only this action
+  (#788). You can grant the role only at Root. `platform_admin` also has the action. IAM refuses the action at an
+  archived organization and permits it at Root. **No service asks for this action yet.** See
+  `docs/ops/RUNBOOK-external-agents.md` section 1.
+
+### Upgrade notes
+
+- **Before the upgrade, look for a policy of your own with the id `agent_credential_resealer`.** The new role uses
+  this id. IAM does not start when it finds such a policy. See `operator_collision` in
+  `docs/ops/RUNBOOK-observability.md`.
+- The starter policy has the revision 20, and IAM loads it at the start.
+- There is no migration and no new configuration. After a rollback to 0.13.0, the policies of revision 20 stay in the
+  database, and IAM 0.13.0 reports them with the outcome `stale_binary`. A rollback was not tested.
+- Make no API key whose own list of actions holds `ResealAgentCredentials` while a rollback is possible. IAM 0.13.0
+  cannot read such a key.
+
 ## [0.13.0] - 2026-12-29
 
 ### Added
