@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The agents of one organization as a table. This server component builds one view row for each agent.
-// Only the view rows go to the browser: the instructions, the tools and the egress domains of an agent
-// do not. The definition of the table is in `agent-table-definition.tsx`.
+// The agents of one organization as a table. The instructions, the tools and the egress domains of an
+// agent do not go to the browser.
 import type { ReactElement } from 'react';
 import type { PagerProps } from '@paigasus/ui';
 import { DataTable } from '@paigasus/ui/data-table';

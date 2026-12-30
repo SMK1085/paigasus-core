@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The definition of the external agent table (SMA-1136). `external-agent-table.tsx` builds the rows on the
-// server. All the fields of a row go to the browser, so the view type holds only what the table reads.
-// The label and the address are the input of an admin: they are plain text, and the address is never a link.
+// The definition of the external agent table (SMA-1136). The label and the address are the input of an
+// admin: they are plain text, and the address is never a link.
 'use client';
 
 import { Link } from '@paigasus/ui';

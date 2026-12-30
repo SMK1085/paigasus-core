@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The inboxes of one agent as a table: the principal of each inbox and its creation time. A row links to
-// the page of its inbox when the host has operations. This server component builds one view row for each
-// inbox. Only the view rows go to the browser. The definition of the table is in
-// `inbox-table-definition.tsx`.
+// the page of its inbox when the host has operations.
 import type { ReactElement } from 'react';
 import type { PagerProps } from '@paigasus/ui';
 import { DataTable } from '@paigasus/ui/data-table';

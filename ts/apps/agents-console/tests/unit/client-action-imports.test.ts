@@ -9,7 +9,9 @@
 // The id then goes into the RSC answer of each request, not into a static chunk. A clause-level `import type` of
 // an actions module is safe: TypeScript removes it.
 //
-// Test 1 reads the sources. Test 2 reads the build that the Moon `test` task makes first.
+// The source tests read the sources. The chunk test reads the build that the Moon `test` task makes first.
+//
+// The same source walk makes sure that no client module reaches a module that imports `server-only`.
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -65,14 +67,14 @@ export function readModule(file: string, text: string): Module {
 }
 
 /** Every source module of the app, read from `SOURCE_DIRS`. */
-export function appModules(): Map<string, Module> {
+function appModules(): Map<string, Module> {
   const modules = new Map<string, Module>();
   for (const dir of SOURCE_DIRS) for (const file of sourceFiles(path.join(APP_ROOT, dir))) modules.set(file, readModule(file, readFileSync(file, 'utf8')));
   return modules;
 }
 
 /** `starts`, and each module of `modules` that they reach through value imports. */
-export function reachedModules(modules: ReadonlyMap<string, Module>, starts: readonly string[], resolveImport: (from: string, specifier: string) => string | null): Set<string> {
+function reachedModules(modules: ReadonlyMap<string, Module>, starts: readonly string[], resolveImport: (from: string, specifier: string) => string | null): Set<string> {
   const reached = new Set<string>();
   const queue = [...starts];
   while (queue.length > 0) {
@@ -127,22 +129,15 @@ describe('client modules and Server Actions (SMA-976)', () => {
     expect(clientActionImports(appModules(), resolve)).toEqual([]);
   });
 
-  it.each(['time.tsx', 'run-parts.tsx', 'external-agent-state.tsx'])('the shared part %s is a plain module, and it reaches no action and no server-only module', (name) => {
+  it('no client module reaches a module that imports server-only', () => {
     const modules = appModules();
-    const file = path.join(APP_ROOT, 'app/_components', name);
-    expect(modules.get(file)?.client).toBe(false);
-    const reached = [...reachedModules(modules, [file], resolve)].map((entry) => modules.get(entry));
-    expect(reached.some((module) => module?.server === true)).toBe(false);
-    expect(reached.some((module) => module?.valueImports.includes('server-only') === true)).toBe(false);
-  });
-
-  it.each(['agent', 'external-agent', 'inbox', 'attention', 'run', 'event'])('the definition of the %s table is a client module, and it reaches no action and no server-only module', (name) => {
-    const modules = appModules();
-    const file = path.join(APP_ROOT, 'app/_components', `${name}-table-definition.tsx`);
-    expect(modules.get(file)?.client).toBe(true);
-    const reached = [...reachedModules(modules, [file], resolve)].map((entry) => modules.get(entry));
-    expect(reached.some((module) => module?.server === true)).toBe(false);
-    expect(reached.some((module) => module?.valueImports.includes('server-only') === true)).toBe(false);
+    const clients = [...modules].filter(([, module]) => module.client).map(([file]) => file);
+    // An empty list would make the check below pass for nothing.
+    expect(clients.length).toBeGreaterThan(0);
+    const findings = clients.filter((file) => [...reachedModules(modules, [file], resolve)].some((entry) => modules.get(entry)?.valueImports.includes('server-only') === true));
+    expect(findings.map((file) => path.relative(APP_ROOT, file))).toEqual([]);
+    // These shared parts are plain modules: a server page and a client definition both import them.
+    for (const name of ['time.tsx', 'run-parts.tsx', 'external-agent-state.tsx']) expect(modules.get(path.join(APP_ROOT, 'app/_components', name))?.client, name).toBe(false);
   });
 
   it('no chunk of the build holds the id of a Server Action', () => {

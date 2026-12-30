@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The inboxes of one organization that need attention: each has a dead event or an open approval.
-// The counts link to the tab that shows them. This server component builds one view row for each inbox.
-// Only the view rows go to the browser. The definition of the table is in `attention-table-definition.tsx`.
+// The counts link to the tab that shows them.
 import type { ReactElement } from 'react';
 import type { PagerProps } from '@paigasus/ui';
 import { DataTable } from '@paigasus/ui/data-table';

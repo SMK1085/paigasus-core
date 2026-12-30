@@ -2,7 +2,6 @@
 //
 // The events of one inbox as a table. An event has no body here: the body is on the page of the event.
 // A server component: it makes each href, and it passes the Server Actions to the client table (SMA-976).
-// The definition of the table is in `event-table-definition.tsx`.
 import type { ReactElement } from 'react';
 import type { PagerProps } from '@paigasus/ui';
 import { DataTable } from '@paigasus/ui/data-table';

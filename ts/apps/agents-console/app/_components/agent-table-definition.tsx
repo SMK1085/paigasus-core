@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The definition of the agent table (SMA-1136). `agent-table.tsx` builds the rows on the server. All the
-// fields of a row go to the browser, so the view type holds only what the table reads. The text of an
-// agent (name, model) is an organization admin's input. It is a React text child here, so React escapes it.
+// The definition of the agent table (SMA-1136). The text of an agent (name, model) is an organization
+// admin's input. It is a React text child here, so React escapes it.
 'use client';
 
 import { Badge, DateTime, Link } from '@paigasus/ui';

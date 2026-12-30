@@ -132,19 +132,6 @@ describe('the inbox page: the events tab', () => {
     expect(html).toMatch(/<table [^>]*aria-label="Events of the inbox"/);
   });
 
-  it('has the pager of the runs below the table, and no footer of the card', async () => {
-    env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listRuns: () => ({ runs: [run()], nextPageToken: 'next-1' }) });
-    const card = divWith(await renderPage({ tab: 'runs' }), 'data-testid="inbox-tab-content"');
-    expect(card).toMatch(/<\/table><\/div><div><nav aria-label="Runs pages"/);
-    expect(card).not.toContain('data-slot="card-footer"');
-  });
-
-  it('keeps the pager of the approvals in the footer of the card', async () => {
-    env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listPendingApprovals: () => ({ approvals: [pending()], nextPageToken: 'next-1' }) });
-    const card = divWith(await renderPage({ tab: 'approvals' }), 'data-testid="inbox-tab-content"');
-    expect(divWith(card, 'data-slot="card-footer"')).toContain('aria-label="Approvals pages"');
-  });
-
   it('puts the filter into the actions of the card, and the pager below the table', async () => {
     env.agents.setHandlers({
       getOperatedInbox: () => ({ inbox: operatedInbox() }),
@@ -394,6 +381,25 @@ describe('the inbox page: the runs tab', () => {
     expect(html).toContain('data-testid="section-error"');
     expect(html).not.toContain('This inbox has no runs.');
   });
+
+  it('has the pager of the runs below the table, and no footer of the card', async () => {
+    env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listRuns: () => ({ runs: [run()], nextPageToken: 'next-1' }) });
+    const card = divWith(await renderPage({ tab: 'runs' }), 'data-testid="inbox-tab-content"');
+    expect(card).toMatch(/<\/table><\/div><div><nav aria-label="Runs pages"/);
+    expect(card).not.toContain('data-slot="card-footer"');
+  });
+
+  it('shows an empty state for an inbox with no run', async () => {
+    env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listRuns: () => ({ runs: [] }) });
+    expect(await renderPage({ tab: 'runs' })).toMatch(/<h3[^>]*>This inbox has no runs\.<\/h3>/);
+  });
+
+  it('links the first page and the next page of the runs', async () => {
+    env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listRuns: () => ({ runs: [run()], nextPageToken: 'next-1' }) });
+    const html = await renderPage({ tab: 'runs', pageToken: 'stale-1' });
+    expect(html).toMatch(new RegExp(`<a [^>]*href="/agents/orgs/${ORG}/inboxes/${INBOX}\\?tab=runs"[^>]*>First page</a>`));
+    expect(html).toContain(`href="/agents/orgs/${ORG}/inboxes/${INBOX}?tab=runs&amp;pageToken=next-1"`);
+  });
 });
 
 describe('the inbox page: the approvals tab', () => {
@@ -473,6 +479,12 @@ describe('the inbox page: the approvals tab', () => {
     expect(html).toContain('data-testid="section-error"');
     expect(html).not.toContain('No approval waits for a decision.');
     expect(html).not.toContain('Approvals are not configured');
+  });
+
+  it('keeps the pager of the approvals in the footer of the card', async () => {
+    env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listPendingApprovals: () => ({ approvals: [pending()], nextPageToken: 'next-1' }) });
+    const card = divWith(await renderPage({ tab: 'approvals' }), 'data-testid="inbox-tab-content"');
+    expect(divWith(card, 'data-slot="card-footer"')).toContain('aria-label="Approvals pages"');
   });
 });
 

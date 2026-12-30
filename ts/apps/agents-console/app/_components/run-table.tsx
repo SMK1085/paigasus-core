@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The runs of one inbox as a table. Each run view goes to the browser with all its fields: the views of
-// lib/operator-view.ts hold no private value that the caller may not read. The definition of the table is in
-// `run-table-definition.tsx`.
+// lib/operator-view.ts hold no private value that the caller may not read.
 import type { ReactElement } from 'react';
 import type { PagerProps } from '@paigasus/ui';
 import { DataTable } from '@paigasus/ui/data-table';

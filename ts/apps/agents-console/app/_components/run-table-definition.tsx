@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The definition of the run table (SMA-1136). `run-table.tsx` passes each run view to the browser as it is.
-// The output and the error of a run are private: run-parts.tsx shows them. The status, the error class and
-// the report are fixed words of the host (the report is `message` or `silent`), so they need no isolation.
+// The definition of the run table (SMA-1136). `run-parts.tsx` says which fields of a run are private and
+// why the other texts need no isolation.
 'use client';
 
 import { defineDataTable } from '@paigasus/ui/data-table';

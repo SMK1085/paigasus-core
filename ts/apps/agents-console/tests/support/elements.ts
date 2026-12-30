@@ -18,11 +18,8 @@ export function elementsNamed(node: ReactNode, name: string, out: ReactElement<R
 
 export type DataTableTestProps = {
   readonly rows: readonly unknown[];
-  readonly label: string;
   readonly mode: unknown;
-  readonly empty: unknown;
   readonly context?: Readonly<Record<string, unknown>>;
-  readonly 'data-testid': string;
 };
 
 /** The props of the one DataTable in `node`. They are the values that go to the browser. */

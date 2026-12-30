@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The definition of the inbox table (SMA-1136). `inbox-table.tsx` builds the rows on the server and decides
-// which row has a link. All the fields of a row go to the browser, so the view type holds only what the
-// table reads.
+// The definition of the inbox table (SMA-1136). `inbox-table.tsx` decides which row has a link.
 'use client';
 
 import { DateTime, Link } from '@paigasus/ui';

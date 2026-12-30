@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The definition of the attention table (SMA-1136). `attention-table.tsx` builds the rows and the links on
-// the server. All the fields of a row go to the browser, so the view type holds only what the table reads.
-// The text of an agent (its name) is a React text child.
+// The definition of the attention table (SMA-1136). The text of an agent (its name) is a React text child.
 'use client';
 
 import { Badge, Link } from '@paigasus/ui';

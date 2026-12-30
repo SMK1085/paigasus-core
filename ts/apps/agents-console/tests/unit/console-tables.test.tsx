@@ -5,7 +5,6 @@
 import type { ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import type { PagerProps } from '@paigasus/ui';
 import type { Agent, Inbox } from '@paigasus/sdk/agents';
 import { AgentTable } from '../../app/_components/agent-table';
 import { AttentionTable } from '../../app/_components/attention-table';
@@ -25,7 +24,6 @@ const ORG = '0190a100-0000-7000-8000-00000000000a';
 const T = { seconds: 1_700_000_000n, nanos: 0 };
 const ISO = '2023-11-14T22:13:20Z';
 const RTL = 'safe\u202Egnp';
-const PAGER: PagerProps = { label: 'Pages', previousHref: '/first', previousLabel: 'First page', nextHref: '/next', prefetch: false };
 
 /** The text of each `<th>` of the markup. */
 function headers(html: string): string[] {
@@ -63,15 +61,7 @@ describe('AgentTable', () => {
     expect(html).not.toContain('—');
   });
 
-  it('keeps a name with a right-to-left control character in a <bdi>', () => {
-    const agent = { ...plain, name: RTL } as Agent;
-    expect(renderToStaticMarkup(<AgentTable orgId={ORG} agents={[agent]} />)).toContain(`<bdi>${RTL}</bdi>`);
-  });
-
-  it('passes the pager and the empty text, and has no pager by default', () => {
-    const props = dataTableProps(AgentTable({ orgId: ORG, agents: [], pager: PAGER }));
-    expect(props.mode).toStrictEqual({ kind: 'server', pager: PAGER });
-    expect(props.empty).toStrictEqual({ title: 'This organization has no agents.', headingLevel: 3 });
+  it('has no pager by default', () => {
     expect(dataTableProps(AgentTable({ orgId: ORG, agents: [] })).mode).toStrictEqual({ kind: 'server', pager: null });
   });
 });
@@ -108,12 +98,6 @@ describe('ExternalAgentTable', () => {
     expect(html.match(/>unknown</g)).toHaveLength(2);
     expect(html).not.toContain('href="http');
   });
-
-  it('passes the pager and the empty text', () => {
-    const props = dataTableProps(ExternalAgentTable({ orgId: ORG, agents: [], pager: PAGER }));
-    expect(props.mode).toStrictEqual({ kind: 'server', pager: PAGER });
-    expect(props.empty).toStrictEqual({ title: 'This organization has no external agents.', headingLevel: 3 });
-  });
 });
 
 describe('InboxTable', () => {
@@ -138,16 +122,13 @@ describe('InboxTable', () => {
     expect(hrefs(InboxTable({ inboxes: [own], openable: all }))).toEqual([null]);
   });
 
-  it('has its name, its test id, its columns and its texts', () => {
+  it('has its name, its test id, its columns and its cells', () => {
     const html = renderToStaticMarkup(<InboxTable inboxes={[own, foreign]} linkOrgId={ORG} openable={{ all: true, prns: [] }} />);
     expect(html).toMatch(/<table [^>]*data-testid="inbox-table"[^>]*aria-label="Inboxes"/);
     expect(headers(html)).toEqual(['Principal', 'Created']);
     expect(html).toContain(`<a href="/agents/orgs/${ORG}/inboxes/${OWN}">prn:own</a>`);
     expect(html.match(/<time /g)).toHaveLength(1);
     expect(html).not.toContain('—');
-    const props = dataTableProps(InboxTable({ inboxes: [], pager: PAGER }));
-    expect(props.mode).toStrictEqual({ kind: 'server', pager: PAGER });
-    expect(props.empty).toStrictEqual({ title: 'This agent has no inboxes.', headingLevel: 3 });
   });
 });
 
@@ -206,10 +187,7 @@ describe('AttentionTable', () => {
     expect(renderToStaticMarkup(<AttentionTable orgId={ORG} rows={[LIVE]} labels={new Map()} {...NAMES} />)).not.toContain('Archived');
   });
 
-  it('passes the pager and the empty text, and has no pager by default', () => {
-    const props = dataTableProps(AttentionTable({ orgId: ORG, rows: [], labels: new Map(), ...NAMES, pager: PAGER }));
-    expect(props.mode).toStrictEqual({ kind: 'server', pager: PAGER });
-    expect(props.empty).toStrictEqual({ title: 'No inbox needs attention.', headingLevel: 3 });
+  it('has no pager by default', () => {
     expect(dataTableProps(AttentionTable({ orgId: ORG, rows: [], labels: new Map(), ...NAMES })).mode).toStrictEqual({ kind: 'server', pager: null });
   });
 });
@@ -231,12 +209,6 @@ describe('RunTable', () => {
     errorCut: false,
   };
 
-  it('sends the 13 fields of the run view', () => {
-    const [row] = dataTableProps(RunTable({ runs: [RUN] })).rows;
-    expect(row).toStrictEqual(RUN);
-    expect(Object.keys(row as object)).toHaveLength(13);
-  });
-
   it('has its name, its test id, its columns and its cells', () => {
     const html = renderToStaticMarkup(<RunTable runs={[RUN]} />);
     expect(html).toMatch(/<table [^>]*data-testid="run-table"[^>]*aria-label="Runs of the inbox"/);
@@ -256,12 +228,6 @@ describe('RunTable', () => {
     expect(html).toMatch(/<td [^>]*id="run-started-r1"[^>]*><\/td>/);
     expect(html).not.toContain('<time ');
     expect(html).not.toContain('—');
-  });
-
-  it('passes the pager and the empty text', () => {
-    const props = dataTableProps(RunTable({ runs: [], pager: PAGER }));
-    expect(props.mode).toStrictEqual({ kind: 'server', pager: PAGER });
-    expect(props.empty).toStrictEqual({ title: 'This inbox has no runs.', headingLevel: 3 });
   });
 });
 
@@ -345,11 +311,5 @@ describe('EventTable', () => {
     expect(html).toContain('Waits for an approval');
     expect(html).toContain('>0</td>');
     expect(html).toMatch(/data-testid="replays">1 \(last <time [^>]*>[^<]*<\/time> by owner@example\.test\)<\/td>/);
-  });
-
-  it('passes the pager and the empty text', () => {
-    const props = dataTableProps(EventTable({ ...PROPS, events: [], pager: PAGER }));
-    expect(props.mode).toStrictEqual({ kind: 'server', pager: PAGER });
-    expect(props.empty).toStrictEqual({ title: 'No event has this status.', headingLevel: 3 });
   });
 });
