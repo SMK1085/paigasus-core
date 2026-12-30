@@ -62,7 +62,7 @@ the working tree as it found it.
 - No `NEXT_PUBLIC_` anywhere (`repo:next-public-free`). Every deployment value is read at request time.
 - Each node page calls the access loader of its level. It gives `NodeTabs` to `ConsolePage`. There is no nested layout for the tabs.
 - Counts load on the Overview tab only.
-- A table is in a `SectionCard`. Its actions are in the card header.
+- A table is in a `SectionCard`. Its actions are in the card header. It is a `DataTable` of `@paigasus/ui/data-table`, with its columns in a `'use client'` definition file. The page builds the rows field by field, because each field goes to the browser. The table shows its own pager, so the card has no footer for it.
 
 ## UI patterns
 

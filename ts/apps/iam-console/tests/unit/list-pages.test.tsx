@@ -239,6 +239,21 @@ describe('the cards of the other lists', () => {
     expect(footerOf(card)).toBeNull();
   });
 
+  it('dead letters: the pager is below the table, not in the footer', async () => {
+    mocks.listDeadLetters.mockResolvedValue({
+      entries: [{ id: '0190a1f0-0000-7000-8000-0000000000d1', eventType: 'orders', schemaVersion: 1, aggregatePrn: '', actorPrn: '', payload: '{}', correlationId: '', attempts: 3, lastError: '' }],
+      nextCursor: 'c2',
+    });
+    const screen = await mount(DeadLettersPage);
+    const card = screen.getByRole('region', { name: 'Parked events' });
+    const table = within(card).getByRole('table', { name: CAPTION });
+    const nav = within(card).getByRole('navigation', { name: 'Dead-letter pages' });
+    expect(within(nav).getByRole('link', { name: 'Next' }).getAttribute('href')).toBe('/dead-letters?cursor=c2');
+    expect(within(nav).queryByRole('link', { name: 'First page' })).toBeNull();
+    expect(table.compareDocumentPosition(nav) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(footerOf(card)).toBeNull();
+  });
+
   it('users: the card holds the search form', async () => {
     const screen = await mount(UsersPage);
     expect(within(screen.getByRole('region', { name: 'User directory' })).getByRole('search')).toBeTruthy();

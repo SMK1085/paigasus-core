@@ -93,6 +93,26 @@ describe('the table of the role holders', () => {
     expect(names()).toEqual(['Service account']);
   });
 
+  it('sorts by email and by principal', async () => {
+    const user = userEvent.setup();
+    await mount([{ name: 'Zed' }, { name: 'Ada' }]);
+    await user.click(card().getByRole('button', { name: 'Email' }));
+    expect(names()).toEqual(['Ada', 'Zed']);
+    await user.click(card().getByRole('button', { name: 'Principal' }));
+    expect(names()).toEqual(['Zed', 'Ada']);
+  });
+
+  it('filters by email and by principal', async () => {
+    const user = userEvent.setup();
+    await mount(Array.from({ length: 11 }, (_, index) => ({ name: `Person ${String(index)}` })));
+    const filter = card().getByRole('searchbox', { name: 'Filter holders' });
+    await user.type(filter, 'person 7@example');
+    expect(names()).toEqual(['Person 7']);
+    await user.clear(filter);
+    await user.type(filter, principal(3).slice(-12));
+    expect(names()).toEqual(['Person 3']);
+  });
+
   it('gives a cut list of 50 holders no control', async () => {
     await mount(Array.from({ length: 50 }, (_, index) => ({ name: `Person ${String(index)}` })));
     expect(screen.getByRole('table', { name: 'Who has this role' })).toBeTruthy();

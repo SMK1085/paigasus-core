@@ -114,6 +114,12 @@ describe('the roles table', () => {
     expect(names().at(-1)).toBe('Org admin');
   });
 
+  it('has a sort button in each column header', async () => {
+    await mount();
+    const table = within(screen.getByRole('table', { name: 'System roles' }));
+    for (const name of ['Role', 'Can be granted on', 'Actions', 'Description']) expect(table.getByRole('button', { name })).toBeTruthy();
+  });
+
   it.each([
     ['its label', 'agent gateway', 'Agent gateway'],
     ['its key', 'model_credential', 'Model credential resealer'],

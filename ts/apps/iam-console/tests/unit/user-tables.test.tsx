@@ -120,6 +120,20 @@ describe('the table of the external identities', () => {
     expect(rowsOf(identities)).toHaveLength(51);
     expect(within(identities).getByRole('searchbox', { name: 'Filter identities' })).toBeTruthy();
     expect(within(identities).queryByRole('navigation')).toBeNull();
+    const issuer = identities.querySelector('tbody td > bdi');
+    expect(issuer?.getAttribute('dir')).toBe('ltr');
+    expect(issuer?.parentElement?.classList.contains('break-all')).toBe(true);
+    expect(issuer?.textContent).toBe(ISSUER);
+  });
+
+  it('has a sort button in each header, and the filter finds a subject', async () => {
+    giveIdentities(11);
+    const user = userEvent.setup();
+    await mount();
+    const identities = card('External identities');
+    for (const name of ['Issuer', 'Subject', 'Linked']) expect(within(identities).getByRole('button', { name })).toBeTruthy();
+    await user.type(within(identities).getByRole('searchbox', { name: 'Filter identities' }), 'sub-7');
+    expect(rowsOf(identities).map((cells) => cells[1])).toEqual(['sub-7']);
   });
 
   it('passes only the fields of the view type', async () => {
@@ -137,6 +151,19 @@ describe('the table of the memberships', () => {
     expect(rowsOf(memberships)).toHaveLength(51);
     expect(within(memberships).getByRole('searchbox', { name: 'Filter memberships' })).toBeTruthy();
     expect(within(memberships).queryByRole('navigation')).toBeNull();
+  });
+
+  it('has a sort button in each header, and the filter finds a node', async () => {
+    giveMemberships([...Array.from({ length: 10 }, () => ORG_PRN), TEAM_PRN]);
+    const user = userEvent.setup();
+    await mount();
+    const memberships = card('Memberships');
+    for (const name of ['Organization', 'Node', 'Since']) expect(within(memberships).getByRole('button', { name })).toBeTruthy();
+    const nodes = (): (string | undefined)[] => rowsOf(memberships).map((cells) => cells[1]);
+    const teamNode = nodes().at(-1) as string;
+    expect(nodes().filter((node) => node === teamNode)).toHaveLength(1);
+    await user.type(within(memberships).getByRole('searchbox', { name: 'Filter memberships' }), teamNode);
+    expect(nodes()).toEqual([teamNode]);
   });
 
   it('a cut list shows all its 1000 rows and no control', async () => {
