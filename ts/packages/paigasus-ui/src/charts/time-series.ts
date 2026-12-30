@@ -114,16 +114,18 @@ const BESIDE_PLOT = 100;
  * The library hides a label that collides with a different one. Only the first label of a day has the
  * date, and it is the longest one. A hidden date label would give the next hours no day. So the chart
  * shows each label that it gets, and this function gives only labels with space between them.
+ *
+ * `place` is the position of a row in the plot, from 0 to 1. The default is equal distances.
  */
-export function fittingAxisLabels(rows: readonly TimeRow[], bucket: 'hour' | 'day', width: number, limit: number): ReadonlyMap<number, string> {
+export function fittingAxisLabels(rows: readonly TimeRow[], bucket: 'hour' | 'day', width: number, limit: number, place?: (row: TimeRow) => number): ReadonlyMap<number, string> {
   const drawn = rows.filter((row) => row.drawn);
-  const positions = new Map(drawn.map((row, position) => [row.index, position]));
-  const bucketWidth = (width - BESIDE_PLOT) / drawn.length;
+  const positions = new Map(drawn.map((row, position) => [row.index, place === undefined ? position / drawn.length : place(row)]));
+  const plotWidth = width - BESIDE_PLOT;
   const fits = (labels: ReadonlyMap<number, string>): boolean => {
     const entries = [...labels];
     return entries.slice(1).every(([index, label], at) => {
       const [before, text] = entries[at]!;
-      const distance = (positions.get(index)! - positions.get(before)!) * bucketWidth;
+      const distance = (positions.get(index)! - positions.get(before)!) * plotWidth;
       return distance >= ((text.length + label.length) / 2) * CHARACTER + GAP;
     });
   };

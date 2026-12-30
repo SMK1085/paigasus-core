@@ -138,6 +138,24 @@ describe('fittingAxisLabels', () => {
     expect([...fittingAxisLabels(hours(48), 'hour', 50, 4).values()]).toEqual(['28 Dec 14:00']);
   });
 
+  it('gives no labels that touch when a bucket is missing', () => {
+    // 24 hours, then one hour 10 days later (SMA-1129).
+    const list = [...points(24, '2026-12-28T14:00:00Z', 1), at('2027-01-07T14:00:00Z', 1)];
+    const { rows } = prepare(list);
+    const first = rows[0]!.time!.getTime();
+    const span = rows.at(-1)!.time!.getTime() - first;
+    const place = (row: (typeof rows)[number]): number => (row.time!.getTime() - first) / span;
+    const width = 640;
+    const entries = [...fittingAxisLabels(rows, 'hour', width, 8, place)];
+    entries.slice(1).forEach(([index, label], at) => {
+      const [before, text] = entries[at]!;
+      const distance = (place(rows[index]!) - place(rows[before]!)) * (width - 100);
+      expect(distance).toBeGreaterThanOrEqual(((text.length + label.length) / 2) * 7 + 4);
+    });
+    // Without the place, the labels would touch.
+    expect(fittingAxisLabels(rows, 'hour', width, 8).size).toBeGreaterThan(entries.length);
+  });
+
   it('has no label with no drawn row', () => {
     expect(fittingAxisLabels([], 'hour', 640, 8).size).toBe(0);
   });

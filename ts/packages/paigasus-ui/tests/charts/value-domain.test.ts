@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from 'vitest';
-import { stackDomain } from '../../src/charts/value-domain';
+import { lineDomain, stackDomain } from '../../src/charts/value-domain';
 
 /* The rules of the value domain over many sizes of value and of plot (SMA-1123). */
 describe('stackDomain', () => {
@@ -36,5 +36,41 @@ describe('stackDomain', () => {
   it('stops with more series than pixels', () => {
     const { top, floor } = stackDomain([Array.from({ length: 500 }, () => 1e-6).concat(100)], 68);
     expect(floor * 500).toBeLessThanOrEqual(top);
+  });
+});
+
+/* The domain of a line (SMA-1129). It includes zero, and zero is always a tick. */
+describe('lineDomain', () => {
+  const sizes = [1e-9, 0.3, 7, 99.998, 4.2e9];
+  const values = [0, ...sizes, ...sizes.map((size) => -size)];
+  const pixels = [68, 188, 548];
+
+  it('includes zero, ends at round ticks and has equal steps', () => {
+    for (const first of values) {
+      for (const second of values) {
+        for (const height of pixels) {
+          const { low, high, ticks } = lineDomain([first, second], height);
+          const what = `${String(first)}, ${String(second)}, ${String(height)} px`;
+          expect(low, what).toBeLessThanOrEqual(Math.min(0, first, second));
+          expect(high, what).toBeGreaterThanOrEqual(Math.max(0, first, second));
+          const slack = (high - low) * 1e-9;
+          expect(Math.abs(ticks[0]! - low), what).toBeLessThanOrEqual(slack);
+          expect(Math.abs(ticks.at(-1)! - high), what).toBeLessThanOrEqual(slack);
+          expect(
+            ticks.some((tick) => Math.abs(tick) <= slack),
+            what,
+          ).toBe(true);
+          const step = ticks[1]! - ticks[0]!;
+          ticks.slice(1).forEach((tick, index) => expect((tick - ticks[index]!) / step, what).toBeCloseTo(1));
+        }
+      }
+    }
+  });
+
+  it('has a domain from 0 to 1 for no value and for zeros', () => {
+    for (const data of [[], [0, 0]]) {
+      const { low, high } = lineDomain(data, 188);
+      expect([low, high]).toEqual([0, 1]);
+    }
   });
 });
