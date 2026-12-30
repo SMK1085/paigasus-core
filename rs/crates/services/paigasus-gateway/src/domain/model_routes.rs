@@ -16,8 +16,8 @@ use uuid::Uuid;
 
 const IAM_SERVICE: &str = "iam";
 
-/// The HPKE-sealed secret of one credential, as IAM stores it. The bytes are not secret in the
-/// clear-text sense, but they are never written to a log or an error message.
+/// The HPKE-sealed secret of one credential, as IAM or the agent host stores it. The bytes are not
+/// secret in the clear-text sense, but they are never written to a log or an error message.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SealedSecret(Vec<u8>);
 

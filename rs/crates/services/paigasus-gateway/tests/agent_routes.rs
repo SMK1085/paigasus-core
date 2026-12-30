@@ -16,17 +16,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::http::StatusCode;
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 use futures::future::BoxFuture;
+use paigasus_gateway::adapters::agent_host::AGENT_ROUTES_DECODE_LIMIT;
 use paigasus_gateway::application::agent_routes::AgentRegistryUnavailable;
 use paigasus_gateway::config::GatewayConfig;
 use paigasus_gateway::domain::agent_routes::EntryPath;
 use paigasus_gateway::runtime::{AgentRuntime, build_agents};
 use paigasus_iam_core::model_registry::OwnerScope;
 use paigasus_net_guard::{Lookup, SystemLookup};
+use paigasus_proto::paigasus::agents::v1 as pb;
 use paigasus_proto::paigasus::iam::v1 as iam_pb;
 use prost::Message as _;
 use support::MockOpenAi;
 use support::agent_host::{FakeAgentHost, route};
+use support::agent_proxy::{route_to, sealed_for};
 use support::model_iam::{FakeModelIam, RoutesBuilder, TEST_PRIVATE_KEY, org_prn};
 use tempfile::TempDir;
 use tokio::sync::watch;
@@ -149,9 +154,48 @@ async fn the_first_lookup_loads_the_routes_with_the_credential_of_the_link_and_t
     let calls = host.calls();
     assert_eq!(calls.len(), 1, "{calls:?}");
     assert_eq!(calls[0].org_prn, org_prn(ORG));
-    // SMA-1045: the gateway cannot send a credential yet. PR 3 changes this to true.
-    assert!(!calls[0].accepts_sealed_credentials);
+    assert!(calls[0].accepts_sealed_credentials);
     assert_eq!(calls[0].authorization.as_deref(), Some(format!("Bearer {AGENT_KEY}").as_str()));
+}
+
+/// The agent host has no pages. So 500 routes with the longest values and blobs are one answer, and it
+/// is larger than the tonic default of 4 MiB (SMA-1045). The source decodes up to
+/// `AGENT_ROUTES_DECODE_LIMIT`.
+#[tokio::test]
+async fn an_answer_with_500_routes_of_the_maximum_size_decodes() {
+    let url_prefix = "https://agent.example.test/";
+    let routes: Vec<_> = (0..500u128)
+        .map(|i| {
+            let mut r = route(ORG, &format!("agent-{i:058}"));
+            r.agent_prn = format!("prn:pgs:agents::{ORG}:agent/{}", Uuid::from_u128(i + 1));
+            r.description = "\u{1F600}".repeat(512);
+            r.url = format!("{url_prefix}{}", "a".repeat(2048 - url_prefix.len()));
+            r.route_generation = i64::MAX;
+            r.entry_paths = vec![1, 2, 3];
+            r.allow_system_messages = true;
+            r.sealed_credential = Some(pb::SealedAgentCredential {
+                blob: vec![0x5a; 4096 + 57].into(),
+                generation: i64::MAX,
+            });
+            r
+        })
+        .collect();
+    let last = routes[499].label.clone();
+    assert_eq!((routes[499].agent_prn.len(), last.len(), routes[499].url.len()), (95, 64, 2048));
+    let answer = pb::ListAgentRoutesResponse { routes };
+    // The number in the comment of `AGENT_ROUTES_DECODE_LIMIT`.
+    assert_eq!(answer.encoded_len(), 4_228_000);
+    assert!(answer.encoded_len() > 4 * 1024 * 1024, "{}", answer.encoded_len());
+    assert!(answer.encoded_len() < AGENT_ROUTES_DECODE_LIMIT, "{}", answer.encoded_len());
+
+    let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+    let host = FakeAgentHost::start().await;
+    host.serve(answer.routes);
+    let running = on(&host).await;
+    let found = running.agents.routes.route(ORG, &last).await;
+    let found = found.unwrap_or_else(|e| panic!("{e:?}: {}", logs.text()));
+    let sealed = found.expect("the last agent").sealed_credential.clone().expect("a credential");
+    assert_eq!((sealed.blob.as_bytes().len(), sealed.generation), (4096 + 57, i64::MAX));
 }
 
 #[tokio::test]
@@ -380,9 +424,14 @@ impl Drop for Gateway {
 
 impl Gateway {
     async fn spawn(enabled: bool, agent_host: &str, iam: &FakeModelIam, upstream: &str) -> Self {
+        Self::spawn_at("debug", enabled, agent_host, iam, upstream).await
+    }
+
+    /// [`Gateway::spawn`] with a log level.
+    async fn spawn_at(log_level: &str, enabled: bool, agent_host: &str, iam: &FakeModelIam, upstream: &str) -> Self {
         let dir = TempDir::new().unwrap();
         let addr = closed_addr().await;
-        let extra = format!("http_addr = \"{addr}\"\nlog_level = \"debug\"\n[upstream.openai]\nbase_url = \"{upstream}\"");
+        let extra = format!("http_addr = \"{addr}\"\nlog_level = \"{log_level}\"\n[upstream.openai]\nbase_url = \"{upstream}\"");
         std::fs::write(dir.path().join("gateway.toml"), toml(dir.path(), enabled, agent_host, &format!("http://{}", iam.addr), &extra)).unwrap();
         let log = std::fs::File::create(dir.path().join("log")).unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_paigasus-gateway"))
@@ -486,4 +535,89 @@ async fn with_the_agents_off_the_gateway_opens_no_connection_to_the_agent_host()
     assert_eq!(gateway.chat().await, StatusCode::OK, "{}", gateway.log());
     assert!(tokio::time::timeout(Duration::from_secs(1), listener.accept()).await.is_err(), "a connection to the agent host");
     assert!(!gateway.log().contains("the external agents are on"));
+}
+
+/// SMA-1045: no output of the process shows the credential of an agent or its blob. Loopback is a refused address
+/// here, so the run of `bot` ends after the open and before the connection.
+///
+/// Limit: the real log filter never sees a credential that the gateway sent. IAM and the agent host are on
+/// loopback, so the gateway refuses the whole loopback range, and no private target permits it again.
+/// `the_credential_is_in_no_output` in `tests/agent_ag_ui.rs` covers the send, in the test process.
+#[tokio::test]
+async fn the_process_shows_no_credential() {
+    const SECRET: &str = "canary-sealed-secret-3d8b";
+    const URL: &str = "https://127.0.0.1:9/run";
+    let host = FakeAgentHost::start().await;
+    let mut bot = route_to(ORG, "bot", 1, URL);
+    bot.sealed_credential = Some(sealed_for(ORG, 1, URL, 7, SECRET));
+    let mut bad = route_to(ORG, "bad", 2, URL);
+    bad.sealed_credential = bot.sealed_credential.clone();
+    let blob = bot.sealed_credential.as_ref().expect("a credential").blob.clone();
+    let needles = [
+        SECRET.to_owned(),
+        STANDARD_NO_PAD.encode(&blob),
+        URL_SAFE_NO_PAD.encode(&blob),
+        blob.iter().map(|b| format!("{b:02x}")).collect(),
+        format!("{blob:?}"),
+        format!("{:?}", blob.to_vec()),
+    ];
+    host.serve(vec![bot, bad]);
+    let (iam, upstream) = (fake_iam().await, upstream().await);
+    let mut gateway = Gateway::spawn_at("trace", true, &format!("http://{}", host.addr), &iam, &upstream.base_url).await;
+    gateway.wait_ready().await;
+    let metrics = async || gateway.http.get(format!("{}/metrics", gateway.url)).send().await.unwrap().text().await.unwrap();
+    let run = async |label: &str| {
+        gateway
+            .http
+            .post(format!("{}/agents/{label}/ag-ui", gateway.url))
+            .header("authorization", "Bearer caller-key")
+            .body(r#"{"threadId":"t","runId":"r","messages":[{"id":"m","role":"user","content":"hi"}],"tools":[],"context":[],"state":{}}"#)
+            .send()
+            .await
+            .expect("an answer")
+    };
+    let mut outputs = Vec::new();
+    // The name of the agent host resolves in the background.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let answer = loop {
+        let answer = run("bot").await;
+        if answer.status() != StatusCode::SERVICE_UNAVAILABLE {
+            break answer;
+        }
+        assert!(std::time::Instant::now() < deadline, "the agents are not ready: {}", gateway.log());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(answer.status(), StatusCode::BAD_GATEWAY);
+    outputs.push(format!("{:?}", answer.headers()));
+    let text = answer.text().await.unwrap();
+    assert!(text.contains("agent-unavailable"), "{text}");
+    outputs.push(text);
+    let text = metrics().await;
+    assert!(text.contains("gateway_agent_credential_open_failures_total{reason=\"internal\"} 0"), "{text}");
+    assert!(text.contains("gateway_agent_credential_open_failures_total{reason=\"aad_mismatch\"} 0"), "{text}");
+    outputs.push(text);
+
+    // The same process with a blob of a different agent: the counter works, and the answer is a different one.
+    let answer = run("bad").await;
+    assert_eq!(answer.status(), StatusCode::BAD_GATEWAY);
+    outputs.push(format!("{:?}", answer.headers()));
+    let text = answer.text().await.unwrap();
+    assert!(text.contains("agent-credential-unavailable"), "{text}");
+    outputs.push(text);
+    let text = metrics().await;
+    assert!(text.contains("gateway_agent_credential_open_failures_total{reason=\"aad_mismatch\"} 1"), "{text}");
+    outputs.push(text);
+
+    let log = gateway.log();
+    let ended: Vec<&str> = log.lines().filter(|l| l.contains("agent run ended")).collect();
+    assert_eq!(ended.len(), 2, "{ended:?}");
+    assert!(ended[0].contains("\"address\""), "{ended:?}");
+    assert!(ended[1].contains("\"credential_unavailable\""), "{ended:?}");
+    assert!(log.contains("TRACE"), "the log level is trace");
+    outputs.push(log);
+    for output in outputs {
+        for needle in &needles {
+            assert!(!output.contains(needle), "{needle}: {output}");
+        }
+    }
 }

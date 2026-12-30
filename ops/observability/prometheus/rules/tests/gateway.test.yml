@@ -709,3 +709,36 @@ tests:
       - eval_time: 14m
         alertname: GatewayMcpUpstreamUnavailableHigh
         exp_alerts: []
+
+  # GatewayAgentCredentialOpenFailure (SMA-1045): one call of an agent whose credential does not open. The series is primed at 0.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_agent_credential_open_failures_total{job="paigasus-gateway",reason="unknown_key_id"}'
+        values: '0 0 1 1 1'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: GatewayAgentCredentialOpenFailure
+        exp_alerts:
+          - exp_labels: { severity: warning, job: paigasus-gateway, reason: unknown_key_id }
+            exp_annotations:
+              summary: "Gateway cannot open the credential of an external agent (reason unknown_key_id)"
+              description: "In the last 10m the gateway could not open the stored credential of an external agent. It did not call the agent, and the caller got 502 agent-credential-unavailable. The warn line of the gateway has the org, the agent and the reason. See RUNBOOK-observability.md, section \"GatewayAgentCredentialOpenFailure\"."
+              runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayagentcredentialopenfailure--the-gateway-cannot-open-the-credential-of-an-external-agent-warning"
+
+  # GatewayAgentCredentialOpenFailure quiet: all four reasons are flat at 0. The model credential counter rises and must not count.
+  - interval: 1m
+    input_series:
+      - series: 'gateway_agent_credential_open_failures_total{job="paigasus-gateway",reason="unknown_key_id"}'
+        values: '0x15'
+      - series: 'gateway_agent_credential_open_failures_total{job="paigasus-gateway",reason="aad_mismatch"}'
+        values: '0x15'
+      - series: 'gateway_agent_credential_open_failures_total{job="paigasus-gateway",reason="format"}'
+        values: '0x15'
+      - series: 'gateway_agent_credential_open_failures_total{job="paigasus-gateway",reason="internal"}'
+        values: '0x15'
+      - series: 'gateway_model_credential_open_failures_total{job="paigasus-gateway",reason="unknown_key_id"}'
+        values: '0+1x15'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: GatewayAgentCredentialOpenFailure
+        exp_alerts: []

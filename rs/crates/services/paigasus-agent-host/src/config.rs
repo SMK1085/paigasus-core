@@ -184,7 +184,9 @@ pub struct Config {
 pub struct ExternalAgentsConfig {
     /// The most active external agents of one organization. Range 1 to 500. The list of routes for
     /// the gateway has no pages. 500 routes with the longest credential, URL and description can
-    /// exceed the 4 MiB limit of a gRPC message, so the client must permit more.
+    /// exceed the 4 MiB limit of a gRPC message, so the gateway permits more
+    /// (`AGENT_ROUTES_DECODE_LIMIT` in `paigasus-gateway`). If you change this range or one of these
+    /// lengths, change that limit too.
     pub max_per_org: u32,
     /// The file with the public key of the gateway, 32 bytes (SMA-1045). The host seals the
     /// credential of an external agent to it. The path must be absolute. The host reads the file on

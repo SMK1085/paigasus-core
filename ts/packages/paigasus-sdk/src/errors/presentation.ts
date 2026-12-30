@@ -263,6 +263,7 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.AGENT_CREDENTIAL_NOT_CONFIGURED]: 'from-transport',
   [ErrorReason.AGENT_CREDENTIAL_SEALING_FAILED]: 'from-transport',
   [ErrorReason.AGENT_CREDENTIAL_CHANGED]: 'from-transport',
+  [ErrorReason.AGENT_CREDENTIAL_UNAVAILABLE]: 'from-transport',
 };
 
 /**

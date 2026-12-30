@@ -939,7 +939,8 @@ rule for this call: only the IAM decision counts. The answer leaves out an agent
 - The row holds a word that this binary does not know.
 - The agent has a credential, and the request does not set `accepts_sealed_credentials`. So a gateway
   that cannot send the credential answers 404 `agent-not-found` for this agent after its next load of
-  the routes. No gateway release sets the field yet. A later gateway release sends the credential.
+  the routes. A gateway later than 0.12.0 sets the field and sends the credential. An older gateway does
+  not.
 
 For each agent that it leaves out, the host logs a warning and adds 1 to
 `agent_host_agent_routes_skipped_total`. A route with a credential holds the sealed blob and its
@@ -989,8 +990,8 @@ write.
 **A removal is not a revocation.** A person who can write in the database can put back an old blob, and
 the gateway opens it. To revoke a credential, revoke it at the agent.
 
-**The reseal calls.** After a change of the gateway key, an operator seals each credential again. The
-two calls have no REST route:
+**The reseal calls.** After a change of the gateway key, the command `model-credentials reseal` of the
+gateway seals each credential again. It uses two calls, which have no REST route:
 
 - `ListExternalAgentCredentialsToReseal` lists the blobs that are not for the current public key, over
   all organizations. The list holds the disabled agents too. With no public key setting, it holds each
@@ -1003,7 +1004,8 @@ Both calls need the IAM action `ResealAgentCredentials` at Root. The role `agent
 holds only this action, and `platform_admin` holds it too. The scope of the API key is not a rule here.
 An IAM that does not know the action makes both calls fail with `iam-unavailable`. The other calls work.
 
-The operator steps are in `docs/ops/RUNBOOK-agent-host.md`, "The credentials of external agents".
+The operator steps are in `docs/ops/RUNBOOK-agent-host.md`, "The credentials of external agents". The
+steps of a key rotation are in `docs/ops/RUNBOOK-model-credentials.md`, section 5.
 
 ### Rollback
 

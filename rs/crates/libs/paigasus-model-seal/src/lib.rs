@@ -18,9 +18,9 @@
 //! `SHA-256(recipient public key)[..8]`.
 //!
 //! The rule to remove an old private key: before an operator removes it,
-//! `paigasus-gateway model-credentials reseal --dry-run` proves that no blob in IAM needs it. A
-//! new type of blob that is sealed to the gateway key, also one outside IAM, must add its own
-//! proof, and the runbook must require it (SMA-1045 is the first).
+//! `paigasus-gateway model-credentials reseal --dry-run` proves that no blob needs it. The command
+//! checks IAM and the agent host. A third type of blob that is sealed to the gateway key must be
+//! added to the command, and the runbook must require it.
 #![deny(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 

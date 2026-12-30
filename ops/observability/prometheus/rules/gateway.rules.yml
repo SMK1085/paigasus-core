@@ -93,6 +93,12 @@ groups:
         for: 10m
         labels: { severity: warning }
         annotations: { summary: "Gateway judge failures > 20% of judge calls", description: "More than 20 percent of the tool calls that the judge saw failed for 10m. Each failed call gets a detector_error finding with the judge failure_severity, so under a policy that blocks on it the calls are blocked. Read gateway_tool_policy_judge_calls_total by outcome. See RUNBOOK-observability.md, section \"GatewayJudgeFailing\".", runbook_url: "docs/ops/RUNBOOK-tool-policies.md#12-the-judge-model-sma-857" }
+      - alert: GatewayAgentCredentialOpenFailure
+        # SMA-1045 § 7.4. The series are primed at 0, so increase() sees the first event.
+        expr: sum by (job, reason) (increase(gateway_agent_credential_open_failures_total[10m])) > 0
+        for: 0m
+        labels: { severity: warning }
+        annotations: { summary: "Gateway cannot open the credential of an external agent (reason {{ $labels.reason }})", description: "In the last 10m the gateway could not open the stored credential of an external agent. It did not call the agent, and the caller got 502 agent-credential-unavailable. The warn line of the gateway has the org, the agent and the reason. See RUNBOOK-observability.md, section \"GatewayAgentCredentialOpenFailure\".", runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayagentcredentialopenfailure--the-gateway-cannot-open-the-credential-of-an-external-agent-warning" }
       - alert: GatewayMcpAddressRefusals
         # SMA-756 § 5.11. More than 5 MCP upstream requests in 10m that the address check refused, for 5m. This can be an SSRF probe.
         # The series is primed at 0, so increase() sees the first event.
