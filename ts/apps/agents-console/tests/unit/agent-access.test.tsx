@@ -138,6 +138,7 @@ describe('the dialog that gives access', () => {
     });
     await openGrant();
     radio(ACCESS_FORM_COPY.other);
+    expect(dialog().getByText(ACCESS_FORM_COPY.otherHint)).toBeTruthy();
     fireEvent.change(dialog().getByLabelText(ACCESS_FORM_COPY.otherField), { target: { value: ' prn:other ' } });
     press('Give access');
     await waitFor(() => {

@@ -172,3 +172,20 @@ test('a long list has pages and a filter', async ({ page, harness }) => {
   await expect(toasts(page)).toContainText('user-117@example.test');
   expect(writes(harness, 'authz.revokeRole')).toEqual([expect.objectContaining({ id: grants[117]?.id })]);
 });
+
+test('the mouse wheel scrolls a long list of search results in the dialog', async ({ page, harness }) => {
+  const people = Array.from({ length: 20 }, (_, index) => {
+    const id = String(index).padStart(2, '0');
+    return { prn: `prn:pgs:iam:::principal/0190a1e5-0000-7000-9000-0000000000${id}`, email: `user-${id}@example.test`, displayName: `User ${id}` };
+  });
+  harness.useWorld({ access: { people } });
+  await signIn(page, harness, AGENT_PATH);
+  await page.getByTestId('access-give').click();
+  await dialog(page).getByRole('combobox').fill('user');
+  await expect(page.getByRole('option')).toHaveCount(20);
+  const last = page.getByRole('option', { name: 'User 19' });
+  await expect(last).not.toBeInViewport();
+  await page.getByRole('option').first().hover();
+  await page.mouse.wheel(0, 2000);
+  await expect(last).toBeInViewport();
+});

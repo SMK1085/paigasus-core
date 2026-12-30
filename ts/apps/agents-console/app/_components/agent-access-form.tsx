@@ -94,17 +94,20 @@ export function AgentAccessForm({ orgId, search, choice, choices, busy, onChange
         onChange({ kind: 'other' });
       })}
       {choice.kind === 'other' ? (
-        <input
-          className={CONTROL_CLASS}
-          aria-label={ACCESS_FORM_COPY.otherField}
-          value={choice.other}
-          spellCheck={false}
-          autoCapitalize="off"
-          autoComplete="off"
-          onChange={(event) => {
-            onChange({ other: event.currentTarget.value });
-          }}
-        />
+        <div className="flex flex-col gap-1">
+          <input
+            className={CONTROL_CLASS}
+            aria-label={ACCESS_FORM_COPY.otherField}
+            value={choice.other}
+            spellCheck={false}
+            autoCapitalize="off"
+            autoComplete="off"
+            onChange={(event) => {
+              onChange({ other: event.currentTarget.value });
+            }}
+          />
+          <p className="text-muted-foreground text-sm">{ACCESS_FORM_COPY.otherHint}</p>
+        </div>
       ) : null}
       <div role="status" className="text-sm">
         {note === null ? null : <p>{note}</p>}

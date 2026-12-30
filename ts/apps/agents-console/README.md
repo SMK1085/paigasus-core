@@ -163,7 +163,8 @@ The card **Who can call this agent** (SMA-1073) is on the page of the agent. The
   `org_admin` holds the three. `agent_admin` and `external_agent_registrar` do not hold them. The card needs `iam.authz.cedar`.
 - **Give access** finds a person with a search in the organization (`SearchUsers` with the scope of the organization). IAM
   gives only people of the organization that the caller may read. Add another person to the organization first. For a
-  service account, select one of the list or enter its PRN.
+  service account, select one of the list or enter its PRN. IAM does not check the kind or the organization of a PRN, and the dialog
+  says so.
 - The browser sends no role. The server always grants `agent_user`.
 - IAM does not know the agents. So the action reads the agent from the agent host first. It writes nothing for an
   archived or unknown agent, and nothing when the host does not answer. A disabled agent can get a grant.

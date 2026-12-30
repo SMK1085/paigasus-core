@@ -53,6 +53,7 @@ export const ACCESS_FORM_COPY = {
   listedField: 'Service account',
   other: 'Another service account (PRN)',
   otherField: 'PRN of the service account',
+  otherHint: 'Make sure that the PRN is correct. IAM gives access to each principal with this PRN, also to a person and to a principal of another organization.',
   otherMissing: 'Enter the PRN of a service account.',
   accountsLoading: 'Loading the service accounts…',
   accountsForbidden: 'You cannot see the service accounts of this organization. Enter a PRN.',
