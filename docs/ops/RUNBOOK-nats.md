@@ -89,6 +89,9 @@ denied publish (§1) this does not reach the `event_callback` at all.
    (`neither_service_identity_can_subscribe_to_the_others_inbox`, `tests/nats_permissions.rs`)
    exist to close. Each identity keeps its own prefix; only the config's `inbox_prefix` changes.
 
+At boot, the same mismatch fails the boot instead, because `connect` also waits for a reply on that
+inbox: see §3.
+
 ## 3. Boot fails with `jetstream stream IAM_EVENTS could not be ensured`
 
 **Symptom.** The process exits nonzero at boot, after its listeners bind and before it becomes
@@ -104,7 +107,18 @@ only on a 404 (`get_or_create_stream`). If the connecting identity's `publish` g
 answering with a 404 — `get_or_create_stream` never reaches its create path at all, so a missing
 `STREAM.INFO` grant and a missing `STREAM.CREATE` grant produce the identical `Ensure` error.
 
-**Remediation.** Confirm the connecting identity's `publish` grant carries **both**
+Other causes produce the same `error` field. Read the `Caused by:` text on stderr, and the
+`nats server error` line that comes before the boot failure in the log. The
+third row comes from the source; the others were measured on nats-server 2.15.3.
+
+| `Caused by:` | `nats server error` line | Cause |
+|---|---|---|
+| `jetstream request timed out` | `Permissions Violation for Publish to "$JS.API.STREAM.…"` | A missing grant: the remediation below |
+| `jetstream request timed out` | `Permissions Violation for Subscription to "_INBOX…"` | `inbox_prefix` does not match the `subscribe` grant: the remediation of §2 |
+| `jetstream request timed out` | none | The broker did not answer within `publish_timeout_secs`: check the health of the broker |
+| `jetstream unavailable` | none | JetStream is not enabled on the server: enable it |
+
+**Remediation for a missing grant.** Confirm the connecting identity's `publish` grant carries **both**
 `$JS.API.STREAM.INFO.IAM_EVENTS` and `$JS.API.STREAM.CREATE.IAM_EVENTS` — for `iam-publisher` this
 is `PUBLISHER_PUB` in `ops/nats/subjects.env`, and both are required together, since the INFO probe
 is what has to succeed before the CREATE fallback is ever reached. Fix `subjects.env`, keep the

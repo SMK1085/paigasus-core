@@ -754,9 +754,9 @@ list.
   stream's current config. Either way, an alternative is to relax `[outbox.publisher]`'s own config
   to match an intentionally different existing stream. This is never transient — restarting the pod
   without changing anything reproduces the identical failure every time.
-- **Credentials file or stream permissions.** `nats credentials file <path> could not be loaded` or
-  `could not be parsed`: see [`RUNBOOK-nats.md`](./RUNBOOK-nats.md) §4. `jetstream stream IAM_EVENTS
-  could not be ensured`: see its §3.
+- **Credentials file or stream setup.** `nats credentials file <path> could not be loaded` or `could
+  not be parsed`: see [`RUNBOOK-nats.md`](./RUNBOOK-nats.md) §4. `jetstream stream IAM_EVENTS could
+  not be ensured` (a missing grant, a wrong `inbox_prefix`, or no JetStream): see its §3.
 
 **Confirm which case you're in** from the log, not from metrics: no series names the cause. Read
 `kubectl logs --previous` (or the platform-equivalent) on the crash-looping pod. Do not filter for
@@ -765,8 +765,8 @@ JSON, because the `Error:` and `Caused by:` lines are plain text.
 > **Permissions, TLS and credentials** have their own runbook: [`RUNBOOK-nats.md`](./RUNBOOK-nats.md)
 > (SMA-493). After the boot, a denied *event* publish does not fail its *request* with a permissions
 > error — it times out, so it never crash-loops like anything in this section. (A missing stream
-> grant does fail the boot: see its §3.) It is not silent, though: the broker's permissions-violation
-> text is still logged at `error` level (`RUNBOOK-nats.md` §1), and
+> grant or a wrong `inbox_prefix` does fail the boot: see its §3.) It is not silent, though: the
+> broker's permissions-violation text is still logged at `error` level (`RUNBOOK-nats.md` §1), and
 > `IamOutboxPublishFailures` (§4 above) still fires when publishes keep timing out for about 90 s or more.
 
 ### `IamOutboxRelayStalled` — the relay has stopped ticking (critical)

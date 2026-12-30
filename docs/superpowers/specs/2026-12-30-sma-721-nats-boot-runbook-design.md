@@ -68,8 +68,11 @@ More results:
 - The cause is on stderr, after the JSON lines: `Error: nats connect failed`, then `Caused by:` with
   `IO error: Connection refused (os error 61)` or `timed out`.
 - For the two credentials cases, the `error` field names the file path.
-- `Ensure`, `StreamConfigDrift` and a rejected credential were not measured. Their text comes from the
-  source: `nats_publisher.rs`, and `async-nats` 0.53.0 `lib.rs:1266` (`authorization violation`).
+- `StreamConfigDrift` was not measured. Its text comes from `nats_publisher.rs`.
+- Four more cases were measured during the code review, against nats-server 2.15.3. A rejected
+  connection gives `nats connect failed` and `authorization violation`. A missing `STREAM.INFO` grant
+  and a wrong inbox prefix both give `could not be ensured` and `jetstream request timed out` after
+  2.7 to 2.9 s. A server without JetStream gives `could not be ensured` and `jetstream unavailable`.
 - The 5 s limit is the `async-nats` default. It applies to each resolved address in turn
   (`connector.rs`, `try_connect_to_server`).
 
@@ -167,9 +170,9 @@ The intro line and the first bullet become:
 
 The stream-drift bullet does not change. After it, add:
 
-> - **Credentials file or stream permissions.** `nats credentials file <path> could not be loaded` or
->   `could not be parsed`: see [`RUNBOOK-nats.md`](./RUNBOOK-nats.md) §4. `jetstream stream IAM_EVENTS
->   could not be ensured`: see its §3.
+> - **Credentials file or stream setup.** `nats credentials file <path> could not be loaded` or `could
+>   not be parsed`: see [`RUNBOOK-nats.md`](./RUNBOOK-nats.md) §4. `jetstream stream IAM_EVENTS could
+>   not be ensured` (a missing grant, a wrong `inbox_prefix`, or no JetStream): see its §3.
 
 ### 5.4 `RUNBOOK-observability.md`: "Confirm which case you're in"
 
@@ -196,6 +199,10 @@ after the boot, because a missing stream grant does fail the boot (found in the 
 > `RUNBOOK-observability.md`'s "NATS backend: boot hard-fails…" section for the general shape of
 > this). The log line `boot failed after the listeners were bound; draining` names the stream in its
 > `error` field: `jetstream stream IAM_EVENTS could not be ensured` (`NatsPublisherError::Ensure`).
+
+After the "Cause" paragraph, add a table that tells the causes of this error apart: a missing grant, a
+wrong `inbox_prefix`, a broker that does not answer, and no JetStream. At the end of section 2, say
+that the inbox mismatch fails the boot (found in code review round 1).
 
 ### 5.7 `RUNBOOK-nats.md` section 4, "Symptom"
 
@@ -242,4 +249,4 @@ All findings are accepted.
 | m6: two replacements did not join | 5.2, 5.3 |
 | m7: `RUNBOOK-containers.md` kept a wrong sentence | F9, 5.8 |
 | m8: the exit code citation | 2.1, 5.1 |
-| Questions: unmeasured cases | 2.2: two cases measured, three marked as source only; 5.6 gives no time |
+| Questions: unmeasured cases | 2.2: all cases measured except stream drift; 5.6 gives no time |
