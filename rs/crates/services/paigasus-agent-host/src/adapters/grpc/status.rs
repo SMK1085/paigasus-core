@@ -163,6 +163,10 @@ mod tests {
             AdminError::InvalidMemoryFile(FileRule::ContentNul),
             AdminError::MemoryLimit(MemoryLimit::StoreFiles),
             AdminError::TimerNotActive,
+            AdminError::AgentCredentialDecisionRequired,
+            AdminError::AgentCredentialNotConfigured,
+            AdminError::AgentCredentialSealingFailed,
+            AdminError::AgentCredentialChanged,
         ]
     }
 
@@ -221,6 +225,10 @@ mod tests {
             Code::InvalidArgument,
             Code::FailedPrecondition,
             Code::FailedPrecondition,
+            Code::InvalidArgument,
+            Code::FailedPrecondition,
+            Code::Unavailable,
+            Code::Aborted,
         ];
         let errors = all_errors();
         assert_eq!(errors.len(), expected.len());

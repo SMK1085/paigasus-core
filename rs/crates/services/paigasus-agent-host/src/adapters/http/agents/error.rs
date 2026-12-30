@@ -136,6 +136,26 @@ impl AgentApiError {
                 vec![("limit", limit.as_str().to_owned())],
             ),
             AdminError::TimerNotActive => (StatusCode::CONFLICT, "timer-not-active", "the timer is not in a status that allows this change", Vec::new()),
+            // The answers of the credential of an external agent (SMA-1045).
+            AdminError::AgentCredentialDecisionRequired => (
+                StatusCode::BAD_REQUEST,
+                "agent-credential-decision-required",
+                "the URL changes and a credential is stored: send a new credential or remove the stored one",
+                Vec::new(),
+            ),
+            AdminError::AgentCredentialNotConfigured => (
+                StatusCode::BAD_REQUEST,
+                "agent-credential-not-configured",
+                "the host has no public key to seal the credential of an agent",
+                Vec::new(),
+            ),
+            AdminError::AgentCredentialSealingFailed => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "agent-credential-sealing-failed",
+                "the host could not seal the credential of the agent",
+                Vec::new(),
+            ),
+            AdminError::AgentCredentialChanged => (StatusCode::CONFLICT, "agent-credential-changed", "the credential of the agent changed during the call", Vec::new()),
         }
     }
 }
@@ -209,6 +229,10 @@ mod tests {
             (AdminError::InvalidMemoryFile(FileRule::PathInvalid), ErrorReason::InvalidMemoryFile),
             (AdminError::MemoryLimit(MemoryLimit::FileBytes), ErrorReason::MemoryLimitReached),
             (AdminError::TimerNotActive, ErrorReason::TimerNotActive),
+            (AdminError::AgentCredentialDecisionRequired, ErrorReason::AgentCredentialDecisionRequired),
+            (AdminError::AgentCredentialNotConfigured, ErrorReason::AgentCredentialNotConfigured),
+            (AdminError::AgentCredentialSealingFailed, ErrorReason::AgentCredentialSealingFailed),
+            (AdminError::AgentCredentialChanged, ErrorReason::AgentCredentialChanged),
         ] {
             let (_status, code, _message, _metadata) = AgentApiError(error).parts();
             assert_eq!(ErrorReason::from_wire_reason(code), Some(reason), "{code} is not declared in common/v1/error.proto");
@@ -258,6 +282,21 @@ mod tests {
         let (status, code, _, metadata) = AgentApiError(AdminError::TimerNotActive).parts();
         assert_eq!((status, code), (StatusCode::CONFLICT, "timer-not-active"));
         assert!(metadata.is_empty());
+    }
+
+    /// SMA-1045 spec 5.5.
+    #[test]
+    fn the_answers_of_the_agent_credential_have_their_status_and_no_metadata() {
+        for (error, want) in [
+            (AdminError::AgentCredentialDecisionRequired, (StatusCode::BAD_REQUEST, "agent-credential-decision-required")),
+            (AdminError::AgentCredentialNotConfigured, (StatusCode::BAD_REQUEST, "agent-credential-not-configured")),
+            (AdminError::AgentCredentialSealingFailed, (StatusCode::SERVICE_UNAVAILABLE, "agent-credential-sealing-failed")),
+            (AdminError::AgentCredentialChanged, (StatusCode::CONFLICT, "agent-credential-changed")),
+        ] {
+            let (status, code, _, metadata) = AgentApiError(error).parts();
+            assert_eq!((status, code), want);
+            assert!(metadata.is_empty(), "{code}");
+        }
     }
 
     #[test]

@@ -99,7 +99,11 @@ macro_rules! set_time {
 }
 
 fn agent_message(view: ExternalAgentView) -> pb::ExternalAgent {
-    let ExternalAgentView { record, address_redacted } = view;
+    let ExternalAgentView {
+        record,
+        address_redacted,
+        credential_set,
+    } = view;
     let mut observation = pb::ExternalAgentObservation {
         reachability: match record.observation.reachability {
             Reachability::NotChecked => pb::AgentReachability::NotChecked.into(),
@@ -135,8 +139,7 @@ fn agent_message(view: ExternalAgentView) -> pb::ExternalAgent {
         update_time: None,
         archive_time: None,
         observation: Some(observation),
-        // SMA-1045: the host stores no credential yet.
-        credential_set: false,
+        credential_set,
     };
     set_time!(agent.create_time, record.created_at);
     set_time!(agent.update_time, record.updated_at);
@@ -167,6 +170,9 @@ fn change_message(change: ChangeRecord) -> pb::AgentChange {
         ChangeAction::Enable => pb::AgentChangeAction::Enable,
         ChangeAction::Disable => pb::AgentChangeAction::Disable,
         ChangeAction::Archive => pb::AgentChangeAction::Archive,
+        ChangeAction::SetCredential => pb::AgentChangeAction::SetCredential,
+        ChangeAction::ClearCredential => pb::AgentChangeAction::ClearCredential,
+        ChangeAction::ResealCredential => pb::AgentChangeAction::ResealCredential,
     };
     let mut message = pb::AgentChange {
         change_id: change.id.to_string(),
@@ -195,7 +201,7 @@ fn route_message(record: ExternalAgentRecord) -> pb::AgentRoute {
         route_generation: number(record.route_generation),
         entry_paths: entry_path_numbers(&record.fields.entry_paths),
         allow_system_messages: record.fields.allow_system_messages,
-        // SMA-1045: the host stores no credential yet.
+        // SMA-1045: the host does not send the credential to the gateway yet.
         sealed_credential: None,
     }
 }

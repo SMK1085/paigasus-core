@@ -17,7 +17,7 @@ pub mod rules;
 
 use std::sync::Arc;
 
-use paigasus_agent_host_core::external_agent::{ChangeAuthor, ChangeCredential, ChangeRecord, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, UrlMark};
+use paigasus_agent_host_core::external_agent::{ChangeAuthor, ChangeCredential, ChangeRecord, CredentialChange, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, UrlMark};
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::ports::{ExternalAgentRegistry, IdSource};
 use paigasus_agent_host_core::registry::PageRequest;
@@ -86,19 +86,27 @@ impl Access {
 /// show too much.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExternalAgentView {
+    /// `credential_blob` is always `None` here.
     pub record: ExternalAgentRecord,
     /// `true` when `record` holds the address without its path and no health path.
     pub address_redacted: bool,
+    /// `true` when the agent has a credential. Each reader of the agent may see it.
+    pub credential_set: bool,
 }
 
 impl ExternalAgentView {
     fn new(mut record: ExternalAgentRecord, access: Access) -> Self {
+        let credential_set = record.credential_blob.take().is_some();
         let address_redacted = access == Access::Redacted;
         if address_redacted {
             record.fields.url = rules::origin(&record.fields.url);
             record.fields.health_path = None;
         }
-        Self { record, address_redacted }
+        Self {
+            record,
+            address_redacted,
+            credential_set,
+        }
     }
 }
 
@@ -139,7 +147,7 @@ impl ExternalAgentAdmin {
         rules::check_label(label)?;
         let fields = rules::checked_fields(fields)?;
         let id = AgentId::new(org, self.ids.new_uuid());
-        let record = self.registry.register(&id, label, &fields, self.max_per_org, &author(caller)).await?;
+        let record = self.registry.register(&id, label, &fields, None, self.max_per_org, &author(caller)).await?;
         Ok(written("RegisterExternalAgent", caller, record))
     }
 
@@ -163,7 +171,7 @@ impl ExternalAgentAdmin {
     pub async fn update(&self, caller: &Caller, agent: ResourceKey, version: u64, patch: ExternalAgentPatch) -> Result<ExternalAgentView, AdminError> {
         let id = self.writable(caller, agent).await?;
         let patch = rules::checked_patch(patch)?;
-        let record = self.registry.update(&id, Some(version), &patch, &author(caller)).await?;
+        let record = self.registry.update(&id, Some(version), &patch, &CredentialChange::Keep, &author(caller)).await?;
         Ok(written("UpdateExternalAgent", caller, record))
     }
 
@@ -175,7 +183,7 @@ impl ExternalAgentAdmin {
             enabled: Some(enabled),
             ..Default::default()
         };
-        let record = self.registry.update(&id, version, &patch, &author(caller)).await?;
+        let record = self.registry.update(&id, version, &patch, &CredentialChange::Keep, &author(caller)).await?;
         Ok(written("SetExternalAgentEnabled", caller, record))
     }
 
@@ -279,7 +287,48 @@ fn written(action: &'static str, caller: &Caller, record: ExternalAgentRecord) -
 
 #[cfg(test)]
 mod tests {
+    use jiff::Timestamp;
+    use paigasus_agent_host_core::external_agent::{ExternalAgentProtocol, Observation, Reachability, SealedBlob};
+
     use super::*;
+
+    /// SMA-1045: a transport gets the view, so the view holds no blob. Each reader sees the flag.
+    #[test]
+    fn a_view_says_that_a_credential_is_set_and_holds_no_blob() {
+        for blob in [None, Some(SealedBlob::new(vec![7; 58]))] {
+            for access in [Access::Full, Access::Redacted] {
+                let record = ExternalAgentRecord {
+                    id: AgentId::new(Uuid::from_u128(1), Uuid::from_u128(2)),
+                    label: "a".to_owned(),
+                    fields: ExternalAgentFields {
+                        description: String::new(),
+                        url: "https://agent.example.com/run".to_owned(),
+                        protocol: ExternalAgentProtocol::AgUi,
+                        protocol_version: String::new(),
+                        enabled: true,
+                        entry_paths: Vec::new(),
+                        allow_system_messages: false,
+                        health_path: None,
+                    },
+                    version: 1,
+                    route_generation: 1,
+                    credential_generation: 1,
+                    credential_blob: blob.clone(),
+                    created_at: Timestamp::UNIX_EPOCH,
+                    updated_at: Timestamp::UNIX_EPOCH,
+                    archived_at: None,
+                    observation: Observation {
+                        reachability: Reachability::NotChecked,
+                        reason: String::new(),
+                        last_check_at: None,
+                        last_success_at: None,
+                    },
+                };
+                let view = ExternalAgentView::new(record, access);
+                assert_eq!((view.credential_set, view.record.credential_blob), (blob.is_some(), None), "{access:?}");
+            }
+        }
+    }
 
     #[test]
     fn a_page_token_is_valid_only_for_its_own_list() {
