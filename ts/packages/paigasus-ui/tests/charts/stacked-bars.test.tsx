@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: Apache-2.0
+import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { act } from 'react';
+import { hydrateRoot } from 'react-dom/client';
+import { renderToString } from 'react-dom/server';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { StackedBarChart } from '../../src/charts/stacked-bars';
+import type { TimePoint, TimeSeriesProps } from '../../src/charts/types';
+import { expectNoAxeViolations } from '../axe';
+import { axisTexts, drawing, hover, marks, stubWidth } from './support';
+
+const series = [{ label: 'Succeeded' }, { label: 'Failed or refused', color: 'danger' }] as const;
+
+const points: TimePoint[] = [
+  { at: '2026-12-28T13:00:00Z', values: [1200, 0] },
+  { at: '2026-12-28T14:00:00Z', values: [600, 300] },
+  { at: '2026-12-28T15:00:00Z', values: [null, null] },
+];
+
+const FIRST = 'var(--pgs-chart-1)';
+const DANGER = 'var(--pgs-destructive)';
+const NO_DATA = 'var(--pgs-chart-no-data)';
+
+function chart(props: Partial<TimeSeriesProps> = {}) {
+  return <StackedBarChart title="Requests for each hour" valueLabel="Requests" bucket="hour" series={series} points={points} {...props} />;
+}
+
+const num = (node: Element, name: string): number => Number(node.getAttribute(name));
+
+/** The bar of one colour in one bucket (0-based), from left to right. */
+function bar(container: HTMLElement, color: string, bucket: number): SVGElement {
+  const found = marks(container, 'bar', color).sort((a, b) => num(a, 'x') - num(b, 'x'));
+  return found[bucket]!;
+}
+
+const center = (node: Element): number => num(node, 'x') + num(node, 'width') / 2;
+
+function days(count: number): TimePoint[] {
+  return Array.from({ length: count }, (_, index) => ({ at: new Date(Date.UTC(2026, 0, 1 + index)).toISOString(), values: [index] }));
+}
+
+let restoreWidth: (() => void) | undefined;
+
+afterEach(() => {
+  restoreWidth?.();
+  restoreWidth = undefined;
+});
+
+describe('StackedBarChart', () => {
+  it('stacks the second series on the first', () => {
+    const { container } = render(chart());
+    const low = bar(container, FIRST, 1);
+    const high = bar(container, DANGER, 1);
+    expect(num(high, 'y') + num(high, 'height')).toBeCloseTo(num(low, 'y'));
+    expect(num(low, 'height') / num(high, 'height')).toBeCloseTo(2);
+    // Zero is a value: it has a bar of height 0.
+    expect(num(bar(container, DANGER, 0), 'height')).toBe(0);
+  });
+
+  it('marks a bucket with no value below the base line', () => {
+    const { container } = render(chart());
+    const found = marks(container, 'text', NO_DATA);
+    expect(found).toHaveLength(1);
+    const baseLine = num(bar(container, FIRST, 0), 'y') + num(bar(container, FIRST, 0), 'height');
+    expect(num(found[0]!, 'y') + num(found[0]!, 'dy')).toBeGreaterThan(baseLine);
+    // No bar for the bucket with no value.
+    expect(marks(container, 'bar', FIRST)).toHaveLength(2);
+    expect(within(screen.getByRole('list')).getByText('No value')).toBeInTheDocument();
+  });
+
+  it('marks a bucket with one null and draws the other series', () => {
+    const { container } = render(chart({ points: [{ at: '2026-12-28T14:00:00Z', values: [null, 5] }] }));
+    expect(marks(container, 'text', NO_DATA)).toHaveLength(1);
+    expect(marks(container, 'bar', DANGER)).toHaveLength(1);
+    expect(marks(container, 'bar', FIRST)).toHaveLength(0);
+  });
+
+  it('makes a small value visible', () => {
+    const { container } = render(
+      chart({
+        series: [{ label: 's' }],
+        points: [
+          { at: '2026-12-28T13:00:00Z', values: [1_000_000] },
+          { at: '2026-12-28T14:00:00Z', values: [1] },
+        ],
+      }),
+    );
+    const height = num(bar(container, FIRST, 1), 'height');
+    expect(height).toBeGreaterThanOrEqual(1);
+    expect(height).toBeLessThanOrEqual(2);
+    // The table shows the true value.
+    expect(within(screen.getByRole('row', { name: /14:00/ })).getByRole('cell')).toHaveTextContent(/^1$/);
+  });
+
+  it('shows both axis texts and the bucket labels', () => {
+    const { container } = render(chart());
+    const texts = axisTexts(container);
+    expect(texts).toEqual(expect.arrayContaining(['Requests', 'Hour (UTC)', '28 Dec 13:00', '14:00']));
+  });
+
+  it.each([
+    [undefined, 8],
+    [320, 4],
+  ])('shows few bucket labels at the width %s', (width, limit) => {
+    if (width !== undefined) restoreWidth = stubWidth(width);
+    const { container } = render(chart({ bucket: 'day', series: [{ label: 's' }], points: days(366) }));
+    const labels = axisTexts(container).filter((text) => /^\d{1,2} [A-Z][a-z]{2}$/.test(text));
+    expect(labels.length).toBeGreaterThan(0);
+    expect(labels.length).toBeLessThanOrEqual(limit);
+    expect(labels).toContain('1 Jan');
+    if (width !== undefined) expect(drawing(container).getAttribute('viewBox')).toBe('0 0 320 240');
+  });
+
+  it('shows the whole bucket in the tooltip', async () => {
+    const { container } = render(chart());
+    const tooltip = await hover(container, center(bar(container, FIRST, 1)), 100);
+    expect(tooltip).toHaveTextContent('28 Dec 2026, 14:00 UTC');
+    expect(tooltip).toHaveTextContent(/Succeeded600/);
+    expect(tooltip).toHaveTextContent(/Failed or refused300/);
+  });
+
+  it('shows the true value in the tooltip, not the raised one', async () => {
+    const { container } = render(
+      chart({
+        series: [{ label: 's' }],
+        points: [
+          { at: '2026-12-28T13:00:00Z', values: [1_000_000] },
+          { at: '2026-12-28T14:00:00Z', values: [1] },
+        ],
+      }),
+    );
+    const tooltip = await hover(container, center(bar(container, FIRST, 1)), 100);
+    expect(tooltip).toHaveTextContent(/s1$/);
+  });
+
+  it('opens the tooltip at a bucket with no value', async () => {
+    const { container } = render(chart());
+    const mark = marks(container, 'text', NO_DATA)[0]!;
+    const tooltip = await hover(container, num(mark, 'x'), 100);
+    expect(tooltip).toHaveTextContent('28 Dec 2026, 15:00 UTC');
+    expect(within(tooltip).getAllByText('No value', { ignore: false })).toHaveLength(2);
+  });
+
+  it('does not pin the tooltip and does not take the focus', async () => {
+    const user = userEvent.setup();
+    const { container } = render(chart());
+    const x = center(bar(container, FIRST, 1));
+    await hover(container, x, 100);
+    // The click is at the bucket, so a tooltip that can be pinned would be pinned.
+    await user.pointer({ keys: '[MouseLeft]', target: drawing(container), coords: { clientX: x, clientY: 100 } });
+    expect(screen.queryByRole('dialog', { hidden: true })).toBeNull();
+    expect(document.body).toHaveFocus();
+    await user.tab();
+    expect(screen.getByText('Show data').closest('summary')).toHaveFocus();
+  });
+
+  it('hides the drawing and its live region', async () => {
+    const { container } = render(chart());
+    const tooltip = await hover(container, center(bar(container, FIRST, 1)), 100);
+    expect(drawing(container).closest('[aria-hidden="true"]')).not.toBeNull();
+    expect(tooltip.closest('[aria-hidden="true"]')).not.toBeNull();
+    for (const live of container.querySelectorAll('[aria-live], [role="status"]')) expect(live.closest('[aria-hidden="true"]')).not.toBeNull();
+    expect(drawing(container)).toHaveAttribute('tabindex', '-1');
+  });
+
+  it('uses only colour tokens', () => {
+    const { container } = render(chart());
+    expect(drawing(container).outerHTML).not.toMatch(/#[0-9a-f]{3,8}\b|rgb\(|oklch\(/i);
+  });
+
+  it('keeps two series with the same label', () => {
+    const { container } = render(chart({ series: [{ label: 'Same' }, { label: 'Same' }] }));
+    expect(within(screen.getByRole('list')).getAllByText('Same')).toHaveLength(2);
+    expect(within(screen.getByRole('table')).getAllByRole('columnheader', { name: 'Same' })).toHaveLength(2);
+    const x = num(bar(container, FIRST, 1), 'x');
+    expect(marks(container, 'bar', 'var(--pgs-chart-2)').some((node) => num(node, 'x') === x && num(node, 'height') > 0)).toBe(true);
+  });
+
+  it('keeps HTML in a label as text', async () => {
+    const label = '<img src=x onerror=alert(1)>';
+    const { container } = render(chart({ series: [{ label }] }));
+    const tooltip = await hover(container, center(bar(container, FIRST, 1)), 100);
+    expect(tooltip).toHaveTextContent(label);
+    expect(container.querySelector('img')).toBeNull();
+  });
+
+  it('follows new data', () => {
+    const { container, rerender } = render(chart());
+    rerender(chart({ points: [{ at: '2026-12-28T16:00:00Z', values: [5, 0] }] }));
+    expect(marks(container, 'bar', FIRST)).toHaveLength(1);
+    expect(marks(container, 'text', NO_DATA)).toHaveLength(0);
+    expect(within(screen.getByRole('table')).getAllByRole('rowheader')).toHaveLength(1);
+    expect(screen.getByRole('table')).not.toHaveTextContent('13:00');
+  });
+
+  it('removes the tooltip text of old data', async () => {
+    const { container, rerender } = render(chart());
+    await hover(container, center(bar(container, FIRST, 1)), 100);
+    rerender(chart({ points: [{ at: '2026-12-28T16:00:00Z', values: [5, 0] }] }));
+    expect(container.querySelector('.ts-chart-tooltip')?.textContent ?? '').not.toContain('14:00');
+  });
+
+  it.each([
+    ['no points', [], 0],
+    ['zeros', [{ at: '2026-12-28T14:00:00Z', values: [0, 0] }], 2],
+    ['one value', [{ at: '2026-12-28T14:00:00Z', values: [5, null] }], 1],
+    ['not finite', [{ at: '2026-12-28T14:00:00Z', values: [Number.NaN, -1] }], 0],
+  ] as const)('draws no NaN with %s', (name, data, bars) => {
+    const { container } = render(chart({ points: data }));
+    expect(container.innerHTML).not.toMatch(/NaN|Infinity/);
+    expect(container.querySelectorAll('.ts-chart__bar rect')).toHaveLength(bars);
+    if (name === 'no points' || name === 'not finite') expect(screen.getByRole('heading', { name: 'No data' })).toBeInTheDocument();
+  });
+
+  it('draws on the server and hydrates with no error', async () => {
+    const html = renderToString(chart());
+    expect(html).toContain('ts-chart__bar');
+    expect(readFileSync(join(process.cwd(), 'src/charts/stacked-bars.tsx'), 'utf8')).toContain("'use client'");
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const host = document.createElement('div');
+    host.innerHTML = html;
+    document.body.append(host);
+    const root = await act(async () => {
+      await Promise.resolve();
+      return hydrateRoot(host, chart());
+    });
+    expect(error).not.toHaveBeenCalled();
+    act(() => root.unmount());
+    host.remove();
+    error.mockRestore();
+  });
+
+  it('has no axe violation', async () => {
+    const { container } = render(chart());
+    await expectNoAxeViolations(container);
+  });
+});
