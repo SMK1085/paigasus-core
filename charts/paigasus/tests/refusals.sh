@@ -861,7 +861,13 @@ for tag in 0.10.1 v0.10.1 0.10.0 0.9.12 0.10.1-rc.1 0.0.0; do
   expect_fail "agentHost R12 tag $tag" "agentHost.grpcTls.existingSecret is set, and the agent host image tag $tag $OLD_TAG" \
     "${ATLS[@]}" --set-string "agentHost.image.tag=$tag"
 done
-expect_fail "agentHost R12 an empty tag is the appVersion" "$OLD_TAG" "${ATLS[@]}" --set-string agentHost.image.tag=
+# The copy of the chart has a fixed appVersion, as in the R14 row. So Chart.yaml can move to any version.
+AT_TMP="$(mktemp -d)"
+cp -R "$CHART" "$AT_TMP/chart"
+sed 's/^appVersion:.*$/appVersion: "0.10.1"/' "$CHART/Chart.yaml" >"$AT_TMP/chart/Chart.yaml"
+CHART="$AT_TMP/chart" expect_fail "agentHost R12 an empty tag is the appVersion" "the agent host image tag 0.10.1 $OLD_TAG" \
+  "${ATLS[@]}" --set-string agentHost.image.tag=
+rm -rf "$AT_TMP"
 for tag in 0.10.2 v0.11.0 0.10.10 1.0.0 0.11.0-rc.1 dev 0.10 latest sha-0a1b2c3 0.10.1@sha256:0123; do
   expect_render "agentHost R12 tag $tag" "${ATLS[@]}" --set-string "agentHost.image.tag=$tag"
 done
