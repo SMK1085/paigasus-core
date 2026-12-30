@@ -11,8 +11,8 @@ import { decidePendingApprovalAction } from '../(console)/orgs/[org]/inboxes/[in
 import { inboxPath } from '../../lib/nav';
 import type { ApprovalHidden, PendingApprovalView } from '../../lib/operator-view';
 import { ApprovalDecision } from './approval-decision';
-import { Time } from './event-table';
 import { OWNER_ONLY_TEXT } from './private-field';
+import { Time } from './time';
 import { Untrusted } from './untrusted';
 
 export const APPROVER_CLIENT_TEXT = 'This console is not an approver client of the agent host. Ask your administrator.';

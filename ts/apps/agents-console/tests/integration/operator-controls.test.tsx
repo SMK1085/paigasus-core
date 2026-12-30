@@ -3,10 +3,11 @@
 // What the pages offer for the write actions (SMA-799 Task 11): the Replay button, and the decision form.
 // The host decides on access. The page only chooses what it offers: the button props come from the ACCESS
 // value of the answer and from the stored dead reason, never from a text or a client value.
-import { isValidElement, type ReactElement, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetDiscoveryForTest } from '@paigasus/console-core';
 import { EventDeadReason, InboxAccess, InboxEventStatus, PendingApprovalHidden } from '@paigasus/sdk/agents';
+import { elementsNamed } from '../support/elements';
 import { installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
 import { EVENT, INBOX, ORG, content, eventSummary, flightOf, hiddenPending, inZone, inboxPrnOf, operatedInbox, pending, resetHost, run } from './operator-support';
 
@@ -37,19 +38,6 @@ beforeEach(async () => {
 afterEach(() => {
   resetDiscoveryForTest();
 });
-
-/** Every element in the tree whose component is called `name`. It walks `children`, and calls no component. */
-function elementsNamed(node: ReactNode, name: string, out: ReactElement<Record<string, unknown>>[] = []): ReactElement<Record<string, unknown>>[] {
-  if (Array.isArray(node)) {
-    for (const child of node as ReactNode[]) elementsNamed(child, name, out);
-    return out;
-  }
-  if (!isValidElement(node)) return out;
-  const element = node as ReactElement<Record<string, unknown>>;
-  if (typeof element.type === 'function' && element.type.name === name) out.push(element);
-  elementsNamed(element.props['children'] as ReactNode, name, out);
-  return out;
-}
 
 const eventElement = async (): Promise<ReactNode> => await EventPage({ params: Promise.resolve({ org: ORG, inbox: INBOX, event: EVENT }) });
 const inboxElement = async (): Promise<ReactNode> => await InboxPage({ params: Promise.resolve({ org: ORG, inbox: INBOX }), searchParams: Promise.resolve({}) });

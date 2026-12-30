@@ -64,10 +64,17 @@ export function readModule(file: string, text: string): Module {
   return { client, server, valueImports };
 }
 
-/** Each module that a client module reaches through value imports, with an action import it makes. */
-export function clientActionImports(modules: ReadonlyMap<string, Module>, resolveImport: (from: string, specifier: string) => string | null): string[] {
+/** Every source module of the app, read from `SOURCE_DIRS`. */
+export function appModules(): Map<string, Module> {
+  const modules = new Map<string, Module>();
+  for (const dir of SOURCE_DIRS) for (const file of sourceFiles(path.join(APP_ROOT, dir))) modules.set(file, readModule(file, readFileSync(file, 'utf8')));
+  return modules;
+}
+
+/** `starts`, and each module of `modules` that they reach through value imports. */
+export function reachedModules(modules: ReadonlyMap<string, Module>, starts: readonly string[], resolveImport: (from: string, specifier: string) => string | null): Set<string> {
   const reached = new Set<string>();
-  const queue = [...modules].filter(([, module]) => module.client).map(([file]) => file);
+  const queue = [...starts];
   while (queue.length > 0) {
     const file = queue.pop() as string;
     if (reached.has(file)) continue;
@@ -77,6 +84,13 @@ export function clientActionImports(modules: ReadonlyMap<string, Module>, resolv
       if (target !== null && modules.has(target)) queue.push(target);
     }
   }
+  return reached;
+}
+
+/** Each module that a client module reaches through value imports, with an action import it makes. */
+export function clientActionImports(modules: ReadonlyMap<string, Module>, resolveImport: (from: string, specifier: string) => string | null): string[] {
+  const clients = [...modules].filter(([, module]) => module.client).map(([file]) => file);
+  const reached = reachedModules(modules, clients, resolveImport);
   const findings: string[] = [];
   for (const file of [...reached].sort()) {
     for (const specifier of modules.get(file)?.valueImports ?? []) {
@@ -110,9 +124,16 @@ export function chunksWithIds(chunks: ReadonlyMap<string, string>, ids: readonly
 
 describe('client modules and Server Actions (SMA-976)', () => {
   it('no module that a client module reaches imports an actions module as a value', () => {
-    const modules = new Map<string, Module>();
-    for (const dir of SOURCE_DIRS) for (const file of sourceFiles(path.join(APP_ROOT, dir))) modules.set(file, readModule(file, readFileSync(file, 'utf8')));
-    expect(clientActionImports(modules, resolve)).toEqual([]);
+    expect(clientActionImports(appModules(), resolve)).toEqual([]);
+  });
+
+  it.each(['time.tsx', 'run-parts.tsx', 'external-agent-state.tsx'])('the shared part %s is a plain module, and it reaches no action and no server-only module', (name) => {
+    const modules = appModules();
+    const file = path.join(APP_ROOT, 'app/_components', name);
+    expect(modules.get(file)?.client).toBe(false);
+    const reached = [...reachedModules(modules, [file], resolve)].map((entry) => modules.get(entry));
+    expect(reached.some((module) => module?.server === true)).toBe(false);
+    expect(reached.some((module) => module?.valueImports.includes('server-only') === true)).toBe(false);
   });
 
   it('no chunk of the build holds the id of a Server Action', () => {
