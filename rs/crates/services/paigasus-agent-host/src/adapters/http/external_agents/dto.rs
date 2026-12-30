@@ -7,6 +7,7 @@ use std::fmt;
 use paigasus_agent_host_core::external_agent::{ChangeCredential, ChangeRecord, EntryPath, ExternalAgentFields, ExternalAgentPatch, ExternalAgentProtocol};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
 use crate::adapters::http::agents::dto::org_prn;
 use crate::application::agents::AdminError;
@@ -127,10 +128,10 @@ impl UpdateBody {
         })
     }
 
-    /// What the caller says about the credential.
-    pub fn credential(self) -> CredentialIntent {
-        match self.credential {
-            Some(Some(value)) => CredentialIntent::Set(value),
+    /// What the caller says about the credential. It takes the value out of the body.
+    pub fn take_credential(&mut self) -> CredentialIntent {
+        match self.credential.take() {
+            Some(Some(value)) => CredentialIntent::Set(Zeroizing::new(value)),
             Some(None) => CredentialIntent::Remove,
             None => CredentialIntent::Nothing,
         }

@@ -18,6 +18,7 @@ use paigasus_proto::paigasus::agents::v1::external_agent_service_server::Externa
 use paigasus_proto::paigasus::agents::v1::update_external_agent_request::CredentialChange;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use super::agent_service::{agent_key, invalid, org_of};
 use super::slot::{GrpcAdmin, GrpcSlot};
@@ -90,7 +91,7 @@ fn health_path_of(raw: String) -> Option<String> {
 /// `remove_credential = false` says nothing, as an absent field.
 fn credential_of(change: Option<CredentialChange>) -> CredentialIntent {
     match change {
-        Some(CredentialChange::NewCredential(new)) => CredentialIntent::Set(new.bearer),
+        Some(CredentialChange::NewCredential(new)) => CredentialIntent::Set(Zeroizing::new(new.bearer)),
         Some(CredentialChange::RemoveCredential(true)) => CredentialIntent::Remove,
         Some(CredentialChange::RemoveCredential(false)) | None => CredentialIntent::Nothing,
     }
@@ -247,6 +248,8 @@ fn cursor_of(raw: &str) -> Result<Option<Uuid>, AdminError> {
 impl ExternalAgentService for ExternalAgentGrpcSlot {
     async fn register_external_agent(&self, request: Request<pb::RegisterExternalAgentRequest>) -> Result<Response<pb::RegisterExternalAgentResponse>, Status> {
         self.call("RegisterExternalAgent", request, |admin, caller, m| async move {
+            // An empty message is an empty value. The application service refuses it after the right.
+            let credential = m.credential.map(|c| Zeroizing::new(c.bearer));
             let org = org_of(&m.org_prn)?;
             let fields = ExternalAgentFields {
                 description: m.description,
@@ -258,8 +261,7 @@ impl ExternalAgentService for ExternalAgentGrpcSlot {
                 allow_system_messages: m.allow_system_messages,
                 health_path: health_path_of(m.health_path),
             };
-            // An empty message is an empty value. The application service refuses it after the right.
-            let view = admin.register(&caller, org, &m.label, fields, m.credential.map(|c| c.bearer)).await?;
+            let view = admin.register(&caller, org, &m.label, fields, credential).await?;
             Ok(pb::RegisterExternalAgentResponse { agent: Some(agent_message(view)) })
         })
         .await
@@ -289,6 +291,7 @@ impl ExternalAgentService for ExternalAgentGrpcSlot {
 
     async fn update_external_agent(&self, request: Request<pb::UpdateExternalAgentRequest>) -> Result<Response<pb::UpdateExternalAgentResponse>, Status> {
         self.call("UpdateExternalAgent", request, |admin, caller, m| async move {
+            let credential = credential_of(m.credential_change);
             let key = agent_key(&m.agent_prn)?;
             let version = u64::try_from(m.version).map_err(|_| invalid("version"))?;
             let patch = ExternalAgentPatch {
@@ -301,7 +304,7 @@ impl ExternalAgentService for ExternalAgentGrpcSlot {
                 allow_system_messages: m.allow_system_messages,
                 health_path: m.health_path.map(health_path_of),
             };
-            let view = admin.update(&caller, key, version, patch, credential_of(m.credential_change)).await?;
+            let view = admin.update(&caller, key, version, patch, credential).await?;
             Ok(pb::UpdateExternalAgentResponse { agent: Some(agent_message(view)) })
         })
         .await
@@ -339,10 +342,10 @@ impl ExternalAgentService for ExternalAgentGrpcSlot {
 
     async fn set_external_agent_credential(&self, request: Request<pb::SetExternalAgentCredentialRequest>) -> Result<Response<pb::SetExternalAgentCredentialResponse>, Status> {
         self.call("SetExternalAgentCredential", request, |admin, caller, m| async move {
+            // No message is an empty value. The application service refuses it after the right.
+            let bearer = Zeroizing::new(m.credential.unwrap_or_default().bearer);
             let key = agent_key(&m.agent_prn)?;
             let version = u64::try_from(m.version).map_err(|_| invalid("version"))?;
-            // No message is an empty value. The application service refuses it after the right.
-            let bearer = m.credential.unwrap_or_default().bearer;
             let view = admin.set_credential(&caller, key, version, bearer).await?;
             Ok(pb::SetExternalAgentCredentialResponse { agent: Some(agent_message(view)) })
         })

@@ -158,13 +158,11 @@ impl ExternalAgentAdmin {
 
     /// Register an agent in `org`, with or without a credential. The host checks the syntax of the URL
     /// and makes no call to it.
-    pub async fn register(&self, caller: &Caller, org: Uuid, label: &str, fields: ExternalAgentFields, credential: Option<String>) -> Result<ExternalAgentView, AdminError> {
-        // A refusal clears the value too.
-        let credential = credential.map(Zeroizing::new);
+    pub async fn register(&self, caller: &Caller, org: Uuid, label: &str, fields: ExternalAgentFields, credential: Option<Zeroizing<String>>) -> Result<ExternalAgentView, AdminError> {
         authorize_org(self.iam.as_ref(), caller, org, MANAGE_EXTERNAL_AGENTS_ACTION).await?;
         rules::check_label(label)?;
         let fields = rules::checked_fields(fields)?;
-        let secret = credential.map(|mut raw| ClearCredential::parse(std::mem::take(&mut *raw))).transpose()?;
+        let secret = credential.map(ClearCredential::parse).transpose()?;
         let id = AgentId::new(org, self.ids.new_uuid());
         let sealed = match &secret {
             // The generation of a new agent is 0, so the seal is for the generation 1.
@@ -196,25 +194,20 @@ impl ExternalAgentAdmin {
     /// A new or a removed credential needs a `url` in the patch (SMA-1045 spec 5.3). With a new URL,
     /// a stored credential and no decision, the registry refuses the update under its row lock.
     pub async fn update(&self, caller: &Caller, agent: ResourceKey, version: u64, patch: ExternalAgentPatch, credential: CredentialIntent) -> Result<ExternalAgentView, AdminError> {
-        let (raw, change) = match credential {
-            CredentialIntent::Nothing => (None, CredentialChange::Keep),
-            // A refusal clears the value too.
-            CredentialIntent::Set(raw) => (Some(Zeroizing::new(raw)), CredentialChange::Keep),
-            CredentialIntent::Remove => (None, CredentialChange::Remove),
-        };
         let row = self.writable(caller, agent).await?;
         let patch = rules::checked_patch(patch)?;
-        if patch.url.is_none() && (raw.is_some() || change == CredentialChange::Remove) {
+        if patch.url.is_none() && !matches!(credential, CredentialIntent::Nothing) {
             return Err(AdminError::InvalidField("credential"));
         }
         let (registry, id, patch, author) = (&self.registry, &row.id.clone(), &patch, &author(caller));
-        let record = match raw {
-            Some(mut raw) => {
-                let secret = ClearCredential::parse(std::mem::take(&mut *raw))?;
+        let record = match credential {
+            CredentialIntent::Nothing => registry.update(id, Some(version), patch, &CredentialChange::Keep, author).await?,
+            CredentialIntent::Remove => registry.update(id, Some(version), patch, &CredentialChange::Remove, author).await?,
+            CredentialIntent::Set(raw) => {
+                let secret = ClearCredential::parse(raw)?;
                 let write = |version, new: NewCredential| async move { registry.update(id, Some(version), patch, &CredentialChange::Set(new), author).await };
                 self.write_sealed(row, version, patch.url.as_deref(), &secret, write).await?
             }
-            None => registry.update(id, Some(version), patch, &change, author).await?,
         };
         Ok(written("UpdateExternalAgent", caller, record))
     }

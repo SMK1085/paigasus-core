@@ -2,8 +2,9 @@
 
 //! Set and clear the bearer credential of an external agent (SMA-1045 spec 5.3 and 5.4).
 //!
-//! The clear value stays in this module and in the sealer. The registry gets only the blob. No log
-//! line and no error holds the value.
+//! The transports, this module and its parent module hold the clear value as `Zeroizing<String>` or as
+//! [`ClearCredential`]. The sealer borrows it. The registry gets only the blob. No log line and no
+//! error holds the value.
 
 use std::fmt;
 
@@ -28,8 +29,7 @@ pub struct ClearCredential(Zeroizing<String>);
 impl ClearCredential {
     /// The value has 1 to 4096 bytes, each one from `0x21` to `0x7E`. So a space, a line end and the
     /// prefix `Bearer ` are refused. Nothing is trimmed.
-    pub fn parse(raw: String) -> Result<Self, AdminError> {
-        let raw = Zeroizing::new(raw);
+    pub fn parse(raw: Zeroizing<String>) -> Result<Self, AdminError> {
         if !(1..=MAX_CREDENTIAL_BYTES).contains(&raw.len()) || !raw.bytes().all(|b| b.is_ascii_graphic()) {
             return Err(AdminError::InvalidField("credential"));
         }
@@ -55,7 +55,7 @@ pub enum CredentialIntent {
     #[default]
     Nothing,
     /// The clear value, not checked yet.
-    Set(String),
+    Set(Zeroizing<String>),
     Remove,
 }
 
@@ -72,11 +72,9 @@ impl fmt::Debug for CredentialIntent {
 impl ExternalAgentAdmin {
     /// Set or replace the credential of an agent. `version` is the version that the caller read, so
     /// the credential never goes to a URL that the caller did not see.
-    pub async fn set_credential(&self, caller: &Caller, agent: ResourceKey, version: u64, raw: String) -> Result<ExternalAgentView, AdminError> {
-        // A refusal by IAM clears the value too.
-        let mut raw = Zeroizing::new(raw);
+    pub async fn set_credential(&self, caller: &Caller, agent: ResourceKey, version: u64, raw: Zeroizing<String>) -> Result<ExternalAgentView, AdminError> {
         let row = self.writable(caller, agent).await?;
-        let secret = ClearCredential::parse(std::mem::take(&mut *raw))?;
+        let secret = ClearCredential::parse(raw)?;
         let (registry, id, author) = (&self.registry, &row.id.clone(), &author(caller));
         let write = |version, new: NewCredential| async move { registry.set_credential(id, version, &new, author).await };
         let record = self.write_sealed(row, version, None, &secret, write).await?;
@@ -165,17 +163,17 @@ mod tests {
     #[test]
     fn the_value_has_1_to_4096_visible_ascii_bytes() {
         for ok in ["a", "!~", &"x".repeat(4096)] {
-            assert_eq!(ClearCredential::parse(ok.to_owned()).unwrap().expose(), ok);
+            assert_eq!(ClearCredential::parse(ok.to_owned().into()).unwrap().expose(), ok);
         }
         for bad in ["", " a", "a ", "Bearer x", "a\n", "a\u{7f}", "é", &"x".repeat(4097)] {
-            assert_eq!(ClearCredential::parse(bad.to_owned()).err(), Some(AdminError::InvalidField("credential")), "{bad:?}");
+            assert_eq!(ClearCredential::parse(bad.to_owned().into()).err(), Some(AdminError::InvalidField("credential")), "{bad:?}");
         }
-        assert!(!format!("{:?}", ClearCredential::parse("CANARY".into()).unwrap()).contains("CANARY"));
+        assert!(!format!("{:?}", ClearCredential::parse("CANARY".to_owned().into()).unwrap()).contains("CANARY"));
     }
 
     #[test]
     fn the_debug_text_of_an_intent_holds_no_value() {
-        let text = [CredentialIntent::default(), CredentialIntent::Set("CANARY".into()), CredentialIntent::Remove].map(|i| format!("{i:?}"));
+        let text = [CredentialIntent::default(), CredentialIntent::Set("CANARY".to_owned().into()), CredentialIntent::Remove].map(|i| format!("{i:?}"));
         assert_eq!(text, ["Nothing", "Set([REDACTED])", "Remove"]);
     }
 }

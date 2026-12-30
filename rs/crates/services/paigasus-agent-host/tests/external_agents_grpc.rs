@@ -650,10 +650,26 @@ fn gateway_keys() -> KeyRing {
     KeyRing::new(vec![Zeroizing::new([7; 32]), Zeroizing::new([8; 32])]).expect("two keys")
 }
 
-/// The public keys of [`gateway_keys`], in the same order.
+/// The public keys of [`gateway_keys`], in the same order. They are constants, so a double of the host
+/// builds no private key to get them.
+const PUBLIC_KEYS: [[u8; 32]; 2] = [
+    [
+        19, 190, 79, 234, 234, 242, 4, 199, 253, 51, 88, 252, 156, 0, 114, 24, 129, 209, 116, 39, 129, 40, 34, 126, 198, 116, 243, 127, 127, 233, 123, 109,
+    ],
+    [
+        49, 212, 171, 106, 206, 236, 150, 17, 55, 145, 112, 55, 147, 110, 96, 113, 111, 172, 87, 58, 254, 148, 217, 218, 132, 168, 2, 4, 72, 223, 193, 18,
+    ],
+];
+
 fn public_keys() -> Vec<RecipientPublicKey> {
+    PUBLIC_KEYS.map(RecipientPublicKey::from_bytes).to_vec()
+}
+
+#[test]
+fn the_public_keys_belong_to_the_gateway_keys() {
     let ring = gateway_keys();
-    ring.ids().iter().map(|id| ring.public_key(id).expect("a key of the ring").clone()).collect()
+    let derived: Vec<_> = ring.ids().iter().map(|id| ring.public_key(id).expect("a key of the ring").clone()).collect();
+    assert!(derived == public_keys());
 }
 
 /// Open a blob as the gateway does.
@@ -722,8 +738,8 @@ impl AgentCredentialSealer for PublicSealer {
 }
 
 /// A key file that holds a new key at each read of the key id.
-#[derive(Default)]
 struct RestlessSealer {
+    key: RecipientPublicKey,
     seals: AtomicUsize,
     reads: AtomicU64,
 }
@@ -732,7 +748,7 @@ struct RestlessSealer {
 impl AgentCredentialSealer for RestlessSealer {
     async fn seal(&self, aad: &AgentCredentialAad<'_>, secret: &str) -> Result<Vec<u8>, SealerError> {
         self.seals.fetch_add(1, Ordering::SeqCst);
-        seal_agent_credential(&public_keys()[0], aad, secret).map_err(|_| SealerError::Seal)
+        seal_agent_credential(&self.key, aad, secret).map_err(|_| SealerError::Seal)
     }
 
     async fn recipient_key_id(&self) -> Result<KeyId, SealerError> {
@@ -972,7 +988,11 @@ async fn a_key_that_changes_after_the_seal_is_used() {
 #[tokio::test]
 async fn a_key_that_changes_at_each_read_is_refused_after_three_seals() {
     let Some((_node, _url, db)) = migrated_postgres().await else { return };
-    let sealer = Arc::new(RestlessSealer::default());
+    let sealer = Arc::new(RestlessSealer {
+        key: public_keys().remove(0),
+        seals: AtomicUsize::new(0),
+        reads: AtomicU64::new(0),
+    });
     let mut c = serve_with(&db, key(MANAGE), sealer.clone()).await;
     let made = registered(&mut c, "support").await;
     let status = set(&mut c, &made.agent_prn, 1, "value").await.expect_err("a new key at each read");
