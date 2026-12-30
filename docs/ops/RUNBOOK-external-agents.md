@@ -312,6 +312,22 @@ An agent that you register with its credential has no such time.
 **A set, a removal and a new URL end the open runs of the agent** with `agent-route-changed`. A reseal
 (a rotation of the gateway key) does not end them.
 
+### Use the agents console
+
+A person with `ManageExternalAgents` can do this in the agents console. For scripts, use the HTTP API
+([The routes](#the-routes)).
+
+1. Prepare the agent as in item 1 of [Set or replace a credential](#set-or-replace-a-credential).
+2. Open the page of the agent. Make sure that the URL is correct: the gateway sends the credential to it.
+3. In the card **Credential**, click **Set credential** or **Replace credential**. Paste the value and confirm.
+4. Wait 300 s. Then do items 7 and 8 of [Set or replace a credential](#set-or-replace-a-credential). The console
+   makes no file `admin-header`.
+
+- To remove a credential, use **Remove credential**. First read [Remove a credential](#remove-a-credential).
+- A new URL needs a decision about the stored credential. Make the choice on the edit page.
+- The card can say that the operator did not set up credentials. Then do step 3 in
+  [`RUNBOOK-agent-host.md`, "The credentials of external agents"](RUNBOOK-agent-host.md#the-credentials-of-external-agents).
+
 ### Set or replace a credential
 
 1. Prepare the agent:

@@ -1265,7 +1265,7 @@ write and the reseal calls. Turn the credentials on in this order:
    `agentHost.externalAgents.recipientPublicKeySecret` in the Helm chart. The host then reports
    `agents.external.credential`, but only when `grpc_addr` is also set. The public key must belong to a
    private key that **each** gateway has.
-4. Deploy the agents console. The current agents console has no field for the credential.
+4. Deploy the agents console, 0.11.0 or later.
 
 **Errors of a write.** The answer holds the code. Only `agent-credential-sealing-failed` also writes a
 log line.
@@ -1676,7 +1676,8 @@ another answer as follows:
   `external_agents.recipient_public_key_file` is not set, `grpc_addr` is not set, or the host is too
   old. Do not send a credential to such a host. A host with no setting refuses a new or a resealed
   credential. It can still clear a credential. A host that is too old ignores the field in gRPC: it
-  registers the agent with no credential and gives no error.
+  registers the agent with no credential and gives no error. The console shows no credential field. It can
+  still remove a credential.
 - `agents.external.credential` is present, but a write of a credential fails with
   `agent-credential-sealing-failed`: the host cannot use the file of the public key, or the seal
   failed. Make sure that the file is at the path and holds the 32 bytes of the key.
