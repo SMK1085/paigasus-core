@@ -23,7 +23,7 @@
 - All prose, comments and docs are in ASD-STE100 Simplified Technical English.
 - Commits: conventional, with the scope `rs`, `contracts`, `ts` or `repo`. Lines have at most 100 characters. No `--no-verify`. End each message with `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`.
 - The clear value: 1 to 4096 bytes, each byte from `0x21` to `0x7E`. The host does not trim.
-- The blob: 58 to 4153 bytes. The page size of the reseal list: 0 means 50, maximum 100. At most 3 seal tries.
+- The blob: 58 to 4153 bytes. The page size of the reseal list: 0 means 50, maximum 100. At most 3 seal tries for each cause: a changed generation, and a changed key file. So one write seals at most 9 times.
 - Reason numbers: 949 `AGENT_CREDENTIAL_DECISION_REQUIRED`, 950 `AGENT_CREDENTIAL_NOT_CONFIGURED`, 951 `AGENT_CREDENTIAL_SEALING_FAILED`, 952 `AGENT_CREDENTIAL_CHANGED`. PR #768 takes 948. Capability number 22. Check the numbers against `main` before the merge.
 - The names `AdminError::CredentialChanged`, `InvalidCredentialField` and `CredentialConflict` belong to the vault of the hosted agents. The new names start with `AgentCredential`.
 - No log line, `Debug` text, error, metric or change row holds the clear value or the blob.
@@ -174,7 +174,7 @@ Add to `src/blob.rs` a unit test `the_info_alone_keeps_the_types_apart`: two pri
 - [ ] **Step 3: Run the tests**
 
 Run: `cd rs && cargo nextest run -p paigasus-model-seal`
-Expected: FAIL, `cannot find struct AgentCredentialAad`. Comment out all tests except the first one and run again. The first one passes on the old code.
+Expected: FAIL, `cannot find struct AgentCredentialAad`. Comment out all tests except the first one and run again. The first one passes on the old code. Then restore all tests. No test stays commented out in step 5 or in the commit.
 
 - [ ] **Step 4: Implement**
 
@@ -478,7 +478,7 @@ Expected: PASS. No expected set names only the users of the seal crate, so `run.
 
 ### Task 6: The routes with and without the flag
 
-This task comes before each write path. So no commit lets an old gateway call an agent without its credential.
+This task comes before each write path. So no commit gives an old gateway the route of an agent that has a stored credential. A route that the gateway already has stays for 30 s, or 300 s when it cannot load (spec 5.2).
 
 **Files:**
 - Modify: `AH/src/application/external_agents/mod.rs` (`AgentRoutes::list`), `AH/src/adapters/grpc/external_agent_service.rs` (`route_message`), `AH/src/main.rs:1295`, `rs/crates/libs/paigasus-observability/src/names.rs:233`, `docs/ops/RUNBOOK-agent-host.md:282`, `AH/README.md:921-925`
@@ -562,7 +562,7 @@ fn the_value_has_1_to_4096_visible_ascii_bytes() {
 }
 ```
 
-Service tests in `external_agents_grpc.rs`. `serve` gets a sealer argument. `OpenSealer` is a test sealer that holds a `KeyRing`, so a test can open the stored blob.
+Service tests in `external_agents_grpc.rs`. `serve` gets a sealer argument. `OpenSealer` is a test sealer that holds a `KeyRing`, so a test can open the stored blob. The host gets a sealer with public keys only. The `KeyRing` stays in a separate object of the test (spec 5.7).
 
 - `a_set_credential_opens_with_the_context_of_the_agent`: the stored blob opens with org, agent id, generation 1 and the stored form of the URL. Register the URL as `HTTPS://Agent.Example.com:443/run`, to prove the stored form. A second set has generation 2, and the first blob does not open with generation 2. The answer has `credential_set = true`.
 - `a_blob_of_one_agent_does_not_open_for_a_second_agent`: the second agent has the same URL.
@@ -862,7 +862,7 @@ Follow `iam.modelCredentials` in `backend-deployment.yaml` for the annotation, t
 
 - [ ] **Step 1: Write the docs**
 
-README: the two REST rows, the body of `PATCH`, the value rules, the table of spec 5.3, the four errors, `credential_set`, the three change actions, the reseal RPCs with the right at Root, and the flag of the routes. Say that a gateway older than PR 3 answers 404 for an agent with a credential. Runbook: how an operator finds each of the four errors, and the order IAM, agent host, gateway, public key setting, console. The rotation runbook and `RUNBOOK-external-agents.md` belong to PR 3. Say also that a removal is not a revocation: a person who can write in the database can put back an old blob, so an operator must revoke the credential at the agent.
+README: the two REST rows, the body of `PATCH`, the value rules, the table of spec 5.3, the four errors, `credential_set`, the three change actions, the reseal RPCs with the right at Root, and the flag of the routes. Say that a gateway older than PR 3 answers 404 for an agent with a credential. Runbook: how an operator finds each of the four errors, and the order IAM, agent host, gateway, public key setting, console. The rotation runbook and `RUNBOOK-external-agents.md` belong to PR 3. Say also that a removal is not a revocation: a person who can write in the database can put back an old blob, so an operator must revoke the credential at the agent. Say also that a write of a credential reaches the gateway after 30 s, or 300 s when the gateway cannot load the routes (spec 5.2).
 
 - [ ] **Step 2: Commit** `docs(repo): describe the credential of external agents (SMA-1045)`
 
