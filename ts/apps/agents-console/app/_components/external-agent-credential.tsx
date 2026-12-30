@@ -8,11 +8,15 @@
 // call only, and the field is empty after each submit. The page mounts this card for an archived agent
 // too, with no button, so the message of an old page stays through the refresh. A removal needs no public
 // key at the host, so a missing capability does not hide it.
-import { useEffect, type ReactElement } from 'react';
+//
+// The refresh after a change can arrive while the next dialog is open, with a URL of another admin. So the
+// dialog keeps the target from the moment when it opened. The host then refuses the old version, and it
+// never stores a credential for a URL that the user did not see.
+import { useEffect, useState, type ReactElement } from 'react';
 import { Button, ConfirmDialog, SectionCard } from '@paigasus/ui';
 import type { clearExternalAgentCredentialAction, setExternalAgentCredentialAction } from '../(console)/orgs/[org]/agents/external/actions';
 import { ExternalChangeOutcome } from './external-agent-change-view';
-import { EXTERNAL_FIELD_IDS, isPlainHttp, takeCredential } from './external-agent-submit';
+import { canEnterAgain, EXTERNAL_FIELD_IDS, isPlainHttp, takeCredential } from './external-agent-submit';
 import { EXTERNAL_CREDENTIAL_CHANGE_COPY, EXTERNAL_CREDENTIAL_COPY, EXTERNAL_FIELD_COPY, type ExternalCredentialChange } from './external-copy';
 import { ExternalCredentialField } from './external-credential-field';
 import { Untrusted } from './untrusted';
@@ -48,13 +52,17 @@ function focusAfter(): void {
 }
 
 export function ExternalAgentCredential(props: ExternalAgentCredentialProps): ReactElement {
-  const { agentPrn, version, archived, canSet, credentialSet } = props;
+  const { agentPrn, archived, canSet, credentialSet } = props;
+  /** The agent as it was when the dialog opened. The dialog and its call use only this copy. */
+  const [target, setTarget] = useState({ url: props.url, version: props.version, label: props.label });
+  /** The user typed after the last submit, so a text about an empty or a wrong field is false. */
+  const [typed, setTyped] = useState(false);
   const { hydrated, pending, open, change, outcome, message, messageRef, begin, close, confirm, closed } = useExternalChange<ExternalCredentialChange>({
     initial: 'set',
     call: async (name) => {
-      if (name === 'remove') return props.clearAction({ agentPrn, version });
+      if (name === 'remove') return props.clearAction({ agentPrn, version: target.version });
       const credential = takeCredential(credentialField());
-      return credential === '' ? { kind: 'invalid', field: 'credential' } : props.setAction({ agentPrn, version, credential });
+      return credential === '' ? { kind: 'invalid', field: 'credential' } : props.setAction({ agentPrn, version: target.version, credential });
     },
     doneText: (name) => EXTERNAL_CREDENTIAL_CHANGE_COPY[name].done,
     focusAfter,
@@ -62,6 +70,12 @@ export function ExternalAgentCredential(props: ExternalAgentCredentialProps): Re
   const sets = change !== 'remove';
   const refused = outcome !== null && outcome.kind !== 'done';
   const wrongValue = outcome?.kind === 'invalid' && outcome.field === 'credential';
+  const fieldError = sets && wrongValue && !typed;
+  const enterAgain = sets && !typed && outcome !== null && outcome.kind !== 'done' && canEnterAgain(outcome);
+  const submit = (): void => {
+    setTyped(false);
+    confirm();
+  };
 
   // The hook sets `outcome` to null before each call, so this runs for a second equal refusal too.
   useEffect(() => {
@@ -85,6 +99,8 @@ export function ExternalAgentCredential(props: ExternalAgentCredentialProps): Re
               aria-haspopup="dialog"
               data-testid={name === 'remove' ? 'external-credential-remove' : 'external-credential-set'}
               onClick={(event) => {
+                setTarget({ url: props.url, version: props.version, label: props.label });
+                setTyped(false);
                 begin(name, event.currentTarget);
               }}
             >
@@ -109,21 +125,21 @@ export function ExternalAgentCredential(props: ExternalAgentCredentialProps): Re
             <div role="alert" className="text-sm">
               {/* A wrong value shows at the field, so here it is only for a screen reader. */}
               <div {...(sets && wrongValue ? { className: 'sr-only' } : {})}>
-                <ExternalChangeOutcome outcome={outcome} returnTo={props.returnTo} />
+                <ExternalChangeOutcome outcome={sets && wrongValue && typed ? null : outcome} returnTo={props.returnTo} />
               </div>
-              {sets && refused ? <p>{EXTERNAL_CREDENTIAL_COPY.enterAgain}</p> : null}
+              {enterAgain ? <p>{EXTERNAL_CREDENTIAL_COPY.enterAgain}</p> : null}
             </div>
           }
-          onConfirm={confirm}
+          onConfirm={submit}
           onCloseAutoFocus={closed}
         >
           <div className="flex flex-col gap-1 text-sm wrap-anywhere">
             <p>
-              Agent: <Untrusted>{props.label}</Untrusted>
+              Agent: <Untrusted>{target.label}</Untrusted>
             </p>
             {sets ? (
               <p>
-                URL: <Untrusted>{props.url}</Untrusted>
+                URL: <Untrusted>{target.url}</Untrusted>
               </p>
             ) : null}
           </div>
@@ -133,15 +149,19 @@ export function ExternalAgentCredential(props: ExternalAgentCredentialProps): Re
               noValidate
               onSubmit={(event) => {
                 event.preventDefault();
-                confirm();
+                submit();
+              }}
+              // The field is the only control of the form. This keeps no value.
+              onInput={() => {
+                setTyped(true);
               }}
             >
               <ExternalCredentialField
                 label={EXTERNAL_CREDENTIAL_COPY.label}
                 required
                 busy={pending}
-                plainHttp={isPlainHttp(props.url)}
-                {...(wrongValue ? { error: EXTERNAL_FIELD_COPY.credential } : {})}
+                plainHttp={isPlainHttp(target.url)}
+                {...(fieldError ? { error: EXTERNAL_FIELD_COPY.credential } : {})}
               />
             </form>
           ) : null}

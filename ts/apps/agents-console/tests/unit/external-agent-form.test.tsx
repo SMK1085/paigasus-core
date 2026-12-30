@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
 import {
+  canEnterAgain,
   changedFields,
   credentialIntent,
   outcomeAfterChange,
@@ -25,7 +26,7 @@ import { ExternalChangeOutcome } from '../../app/_components/external-agent-chan
 import { ExternalCredentialField } from '../../app/_components/external-credential-field';
 import { PRESENTATION_COPY } from '../../app/_components/error-copy';
 import { EXTERNAL_CHANGE_COPY, EXTERNAL_FAILURE_COPY, EXTERNAL_FIELD_COPY, staleText } from '../../app/_components/external-copy';
-import type { ExternalAgentFields, ExternalFailure } from '../../app/(console)/orgs/[org]/agents/external/external-state';
+import type { ExternalAgentFields, ExternalFailure, ExternalRefusal } from '../../app/(console)/orgs/[org]/agents/external/external-state';
 
 const VALUES = { label: 'planner', url: 'https://agent.example.com/run', description: '', entryPaths: [], allowSystemMessages: false, healthPath: '' } as const;
 const failure = (name: ExternalFailure['failure']): ExternalFailure => ({ kind: 'failure', failure: name, presentation: 'conflict', correlationId: 'corr-1' });
@@ -224,6 +225,27 @@ describe('takeCredential', () => {
 
   it('gives an empty text for a missing field', () => {
     expect(takeCredential(null)).toBe('');
+  });
+});
+
+describe('canEnterAgain', () => {
+  it.each<[ExternalRefusal, boolean]>([
+    [{ kind: 'invalid', field: 'credential' }, true],
+    [{ kind: 'invalid', field: null }, true],
+    [{ kind: 'relogin' }, true],
+    [LOST, true],
+    [failure('other'), true],
+    [failure('name-taken'), true],
+    [failure('limit-reached'), true],
+    [failure('credential-decision-required'), true],
+    [failure('credential-sealing-failed'), true],
+    [failure('credential-changed'), true],
+    [failure('version-mismatch'), false],
+    [failure('archived'), false],
+    [failure('forbidden'), false],
+    [failure('credential-not-configured'), false],
+  ])('%j -> %s', (outcome, expected) => {
+    expect(canEnterAgain(outcome)).toBe(expected);
   });
 });
 

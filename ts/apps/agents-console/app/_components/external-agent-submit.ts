@@ -5,7 +5,7 @@
 //
 // One call at a time: a ref locks the form or the dialog at once, because the disabled button shows only
 // after the next render. After a success the lock stays, because the next page takes a moment to load.
-import type { CredentialChangeInput, ExternalAgentFields, ExternalField, ExternalRefusal } from '../(console)/orgs/[org]/agents/external/external-state';
+import type { CredentialChangeInput, ExternalAgentFields, ExternalFailure, ExternalField, ExternalRefusal } from '../(console)/orgs/[org]/agents/external/external-state';
 
 export const EXTERNAL_FIELD_IDS: Readonly<Record<ExternalField, string>> = {
   label: 'external-agent-label',
@@ -75,6 +75,13 @@ export function takeCredential(field: { value: string } | null): string {
   const value = field.value.trim();
   field.value = '';
   return value;
+}
+
+const NO_SECOND_TRY: readonly ExternalFailure['failure'][] = ['version-mismatch', 'archived', 'forbidden', 'credential-not-configured'];
+
+/** true when a second try with the same page can work, so the user must enter the credential again. */
+export function canEnterAgain(outcome: ExternalRefusal): boolean {
+  return outcome.kind !== 'failure' || !NO_SECOND_TRY.includes(outcome.failure);
 }
 
 /** true for an address that starts with http://, with no regard to case and to spaces around it. */
