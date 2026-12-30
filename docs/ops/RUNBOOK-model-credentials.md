@@ -409,10 +409,10 @@ the new key. The values do not change. Model calls and agent calls continue to w
 > database and to the agent host database. In that case, the admins must also replace each vendor
 > key at the vendor and each credential at its external agent.
 
-> **WARNING: an older gateway does not read the credentials of external agents.** Gateway 0.10.0 and
-> 0.11.0 have the command, but they cover only the vendor keys. Their exit code 0 is no proof for
-> the agent credentials. A gateway later than 0.11.0 covers both databases. "Before you start" shows
-> how to find out which one you have.
+> **WARNING: an older gateway does not read the credentials of external agents.** Gateway 0.10.0,
+> 0.11.0 and 0.12.0 have the command, but they cover only the vendor keys. Their exit code 0 is no
+> proof for the agent credentials. A gateway later than 0.12.0 covers both databases.
+> "Before you start" shows how to find out which one you have.
 
 **To stop.** You can stop before step 8 at any time. If you made an account of step 3, do step 7
 before you stop. No account of step 3 must stay. Always delete the token of the administrator with
@@ -457,8 +457,8 @@ Tell the admins this:
   | Service | Release | Why |
   |---|---|---|
   | IAM | later than 0.13.0 | It has the role `agent_credential_resealer`. |
-  | Agent host | later than 0.11.0 | It has the two reseal calls. |
-  | Gateway | later than 0.11.0 | Its command covers the two databases. |
+  | Agent host | later than 0.11.1 | It has the two reseal calls. |
+  | Gateway | later than 0.12.0 | Its command covers the two databases. |
 
   This call shows if the gateway has the correct command. It changes nothing:
 
@@ -469,8 +469,9 @@ Tell the admins this:
 
   The output must start with `usage: paigasus-gateway model-credentials reseal`, and it must contain
   `--agent-host-credential-file`. **If it does not contain this argument, the gateway is too old: do
-  not start.** Gateway 0.10.0 and 0.11.0 show `error: unknown argument` and an old usage text. An
-  older gateway shows `unknown argument "model-credentials"`.
+  not start.** Gateway 0.12.0 shows the usage text without this argument. Gateway 0.10.0 and 0.11.0
+  show `error: unknown argument` and an old usage text. An older gateway shows
+  `unknown argument "model-credentials"`.
 - **IAM must have a public key setting** (section 3.1), also when no organization has a vendor key.
   Without it, the part of the command for the vendor keys stops with exit code 2. The command can
   then never give exit code 0, and you cannot do step 8. If IAM has no setting, set it in step 2 to
@@ -693,13 +694,12 @@ Items 1 to 7 are for IAM. Item 8 is for the agent host.
    has no public key setting. Then make the Secret with the new `public-key` and set the value
    (section 3.1). Continue at item 3.
 
-2. Replace the content of this Secret:
+2. Replace the public key in this Secret. The command changes only this entry:
 
    ```bash
    [ "$(wc -c < public-key)" -eq 32 ] &&
-     kubectl -n <namespace> create secret generic paigasus-model-recipient \
-       --from-file=public-key=./public-key --dry-run=client -o yaml |
-     kubectl -n <namespace> apply -f -
+     kubectl -n <namespace> patch secret paigasus-model-recipient --type=merge \
+       -p "{\"data\":{\"public-key\":\"$(base64 < public-key | tr -d '\n')\"}}"
    ```
 
 3. Make sure that the Secret **in the cluster** has the new public key. The command shows the key id
