@@ -1,11 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 'use client';
 
+import type { Row } from '@tanstack/react-table';
+import type { LayerFeatures, LayerRow } from './features';
+import { textOf } from './sort';
 import type { GroupValue } from './types';
 
 /** True when the text contains the input. The input has no outer spaces, and case does not count. */
 export function filterMatches(text: string, input: string): boolean {
   return text.toLowerCase().includes(input.trim().toLowerCase());
+}
+
+/**
+ * The text filter of the library, for a row. The library calls it for one column at a time. It ignores
+ * that column and reads all columns with `filter: true`, so an input can span two columns.
+ */
+export function rowMatchesFilter(row: Row<LayerFeatures, LayerRow>, _columnId: string, input: string): boolean {
+  const texts = row.table.getAllLeafColumns().flatMap((column) => {
+    const options = column.columnDef.meta?.options;
+    if (options?.filter !== true) return [];
+    if (options.filterText !== undefined) return [options.filterText(row.original)];
+    const value: unknown = row.getValue(column.id);
+    return value === null || value === undefined ? [] : [textOf(value)];
+  });
+  return filterMatches(texts.join(' '), input);
 }
 
 /** An empty text and `null` are the same group value. */

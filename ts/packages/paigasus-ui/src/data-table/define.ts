@@ -3,6 +3,7 @@
 
 import type { ColumnDef } from '@tanstack/react-table';
 import { layerColumnHelper, type LayerFeatures, type LayerRow } from './features';
+import { compareRows } from './sort';
 import type { ColumnHelper, ColumnOptions, DataTableDefinition, DataTableDefinitionInput } from './types';
 
 type LayerColumn = ColumnDef<LayerFeatures, LayerRow>;
@@ -40,6 +41,9 @@ function accessorColumn(source: string | ((row: LayerRow) => unknown), options: 
   return helper.accessor(read, {
     ...sharedColumn(id, options),
     enableSorting: options.sort ?? false,
+    sortFn: compareRows,
+    // The library then gives `undefined` to `compareRows` too.
+    sortUndefined: false,
     enableGlobalFilter: options.filter ?? false,
     enableGrouping: options.group ?? false,
     ...(groupValue === undefined ? {} : { getGroupingValue: groupValue }),
