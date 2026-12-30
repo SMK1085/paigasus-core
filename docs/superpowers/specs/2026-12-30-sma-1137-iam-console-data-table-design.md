@@ -1,6 +1,6 @@
 # SMA-1137: the iam-console tables on the DataTable layer
 
-Status: draft, not approved. Date: 2026-12-30.
+Status: approved by the user on 2026-12-30, after the builder check and the adversarial challenge.
 Parent design: `2026-12-30-sma-1133-ui-data-table-design.md` ("the layer design"). This document is
 step 3 of its rollout. The model is `2026-12-30-sma-1136-agents-console-data-table-design.md`.
 
