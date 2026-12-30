@@ -76,6 +76,8 @@ pub struct ResponsesUsageScanner {
     split: Split,
     /// A record that reports a failure of the vendor arrived.
     failed: bool,
+    /// A terminal record or `[DONE]` arrived (SMA-1122).
+    ended: bool,
 }
 
 /// SMA-760: shows the line state, the counters and the totals, never `head` (the first bytes of
@@ -96,6 +98,7 @@ impl std::fmt::Debug for ResponsesUsageScanner {
             cached: _,
             split: _,
             failed: _,
+            ended: _,
         } = self;
         f.debug_struct("ResponsesUsageScanner")
             .field("line_started", line_started)
@@ -201,6 +204,11 @@ impl ResponsesUsageScanner {
         CacheTokens { read: self.cached, write: None }
     }
 
+    /// The stream reached its end marker: a terminal record, with or without usage, or `[DONE]`.
+    pub fn ended(&self) -> bool {
+        self.ended
+    }
+
     /// The token split of the last terminal record, or `None` when no final usage arrived.
     pub fn token_counts(&self) -> Option<TokenCounts> {
         self.split.token_counts()
@@ -268,8 +276,10 @@ impl ResponsesUsageScanner {
     fn end_record(&mut self) {
         if self.has_data {
             self.failed |= self.json.is_failure_record();
+            self.ended |= self.json.is_terminal_record();
             if self.data_len == self.head.len() && &self.head == b"[DONE]" {
                 // Not a completion record.
+                self.ended = true;
             } else if let Some(total) = self.json.terminal_total() {
                 self.reported = Some(total);
                 self.split = Split::new([self.json.terminal(self.json.input), self.json.terminal(self.json.output), self.json.terminal_cached()]);

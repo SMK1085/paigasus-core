@@ -216,6 +216,17 @@ impl StreamUsage {
         }
     }
 
+    /// The end marker of the stream arrived, so the answer is whole, with or without usage
+    /// (SMA-1122): `[DONE]` for a chat stream; a terminal record or `[DONE]` for Responses;
+    /// `message_stop`, or a `message_delta` with a stop reason, for Anthropic.
+    pub fn ended(&self) -> bool {
+        match self {
+            StreamUsage::Chat(s) => s.ended(),
+            StreamUsage::Responses(s) => s.ended(),
+            StreamUsage::Anthropic(s) => s.ended(),
+        }
+    }
+
     /// The vendor reported a failure inside the stream (SMA-1122). A `response.incomplete` is not
     /// one: the vendor stopped at a limit, as with the finish reason `length` of a chat answer.
     pub fn failed(&self) -> bool {
@@ -348,6 +359,11 @@ impl UsageScanner {
     /// The cached tokens of the last usage record. A record without them keeps the earlier value.
     pub fn cache_tokens(&self) -> CacheTokens {
         CacheTokens { read: self.cache_read, write: None }
+    }
+
+    /// `[DONE]` arrived, or the stream ended cleanly.
+    pub(super) fn ended(&self) -> bool {
+        self.complete
     }
 
     /// The token split of the last usage record so far, or `None` when no usage arrived.

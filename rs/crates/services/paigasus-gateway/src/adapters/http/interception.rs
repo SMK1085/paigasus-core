@@ -948,6 +948,38 @@ mod tests {
         assert_eq!(sink.only().outcome, UsageOutcome::Succeeded);
     }
 
+    /// The same with no final usage of the vendor: the end marker is the proof that the client has
+    /// the whole answer, and a held tool call still is not.
+    #[tokio::test]
+    async fn the_end_marker_counts_only_when_the_client_has_every_frame() {
+        use futures::FutureExt;
+
+        let records = [
+            r#"{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"claude-x","stop_reason":null,"usage":{"input_tokens":5,"output_tokens":1}}}"#,
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_0","name":"a","input":{}}}"#,
+            r#"{"type":"content_block_stop","index":0}"#,
+            r#"{"type":"message_stop"}"#,
+        ];
+        let answer = Bytes::from(records.map(|r| format!("data: {r}\n\n")).concat());
+        let never = Arc::new(ToolInterception {
+            limits: Limits::defaults(),
+            decider: Arc::new(NeverDecides),
+            recorder: None,
+            history: None,
+        });
+        for (ti, want) in [(allow_all(Limits::defaults()), UsageOutcome::Succeeded), (never, UsageOutcome::Cancelled)] {
+            let sink = Arc::new(crate::test_support::MemorySink::default());
+            let upstream = futures::stream::iter(vec![Ok(answer.clone())]).chain(futures::stream::pending()).boxed();
+            let mut stream = Box::pin(usage_relay_with(ti, upstream, &sink, Vec::new()));
+            while let Some(Some(chunk)) = stream.next().now_or_never() {
+                chunk.expect("infallible");
+            }
+            drop(stream);
+            let r = sink.only();
+            assert_eq!((r.outcome, r.usage_source), (want, crate::domain::usage::UsageSource::Estimated));
+        }
+    }
+
     /// A vendor error record with no hold open goes to the client, and the vendor then closes the
     /// stream cleanly.
     #[tokio::test]

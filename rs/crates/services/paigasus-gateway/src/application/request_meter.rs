@@ -99,6 +99,7 @@ impl UsageCapture {
             completion_estimate: 0,
             outcome: None,
             withheld: false,
+            ended: false,
         })
     }
 }
@@ -118,6 +119,8 @@ pub struct UsageDraft {
     outcome: Option<(UsageOutcome, Option<&'static str>)>,
     /// The relay still holds a part of the answer that the client did not get.
     withheld: bool,
+    /// The end marker of the stream arrived: no later record of the answer can follow.
+    ended: bool,
 }
 
 /// Shows no part of the record.
@@ -160,6 +163,12 @@ impl UsageDraft {
 
     pub fn set_tokens(&mut self, tokens: TokenCounts, is_final: bool) {
         self.tokens = Some((tokens, is_final));
+    }
+
+    /// Whether the end marker of the stream arrived. A client that leaves after it has the whole
+    /// answer, also when the vendor sent no usage.
+    pub fn set_ended(&mut self, ended: bool) {
+        self.ended = ended;
     }
 
     pub fn set_completion_estimate(&mut self, tokens: u64) {
@@ -221,10 +230,11 @@ impl Drop for UsageDraft {
         let (usage_source, tokens) = self.usage();
         let Some(mut record) = self.record.take() else { return };
         // A client can close the connection after the last record of the vendor and before the end
-        // of the stream. The answer was complete then. A non-stream answer has no such case: the
-        // handler ends the record when it has the answer for the client. An intercepting relay can
-        // have the final usage while it still holds a tool call.
-        let complete = record.stream && !self.withheld && matches!(self.tokens, Some((_, true)));
+        // of the stream. The answer was complete then: the end marker arrived, or the final usage
+        // did. A stream with no usage of the vendor stays an estimate. A non-stream answer has no
+        // such case: the handler ends the record when it has the answer for the client. An
+        // intercepting relay can have both while it still holds a tool call.
+        let complete = record.stream && !self.withheld && (self.ended || matches!(self.tokens, Some((_, true))));
         let (outcome, error_code) = self.outcome.unwrap_or((if complete { UsageOutcome::Succeeded } else { UsageOutcome::Cancelled }, None));
         record.outcome = outcome;
         record.error_code = error_code;
@@ -262,6 +272,7 @@ impl RequestMeter {
             if let Some(tokens) = scan.token_counts() {
                 usage.set_tokens(tokens, scan.is_final());
             }
+            usage.set_ended(scan.ended());
             // The vendor reported a failure in the stream. It counts from here on: the stream can
             // still end cleanly, and the client can leave before that.
             if scan.failed() {

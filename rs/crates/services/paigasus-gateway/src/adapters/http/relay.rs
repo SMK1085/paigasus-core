@@ -294,6 +294,49 @@ mod tests {
         }
     }
 
+    /// A client can close after the end marker of the stream and before the relay reads the end of
+    /// the vendor body. The client has the whole answer then, also with no usage of the vendor, and
+    /// the tokens stay an estimate. A close before the marker is a cancel.
+    #[tokio::test]
+    async fn a_client_that_leaves_after_the_end_marker_is_succeeded() {
+        use crate::adapters::http::anthropic_usage::AnthropicUsageScanner;
+        use crate::adapters::http::responses_usage::ResponsesUsageScanner;
+
+        const DELTA: &str = r#"data: {"choices":[{"delta":{"content":"a"}}]}"#;
+        const START: &str = r#"data: {"type":"message_start","message":{"usage":{"input_tokens":5,"output_tokens":1}}}"#;
+        const TEXT: &str = r#"data: {"type":"content_block_delta","index":0}"#;
+        const OUTPUT: &str = r#"data: {"type":"response.output_text.delta","delta":"a"}"#;
+        let chat: fn() -> StreamUsage = || StreamUsage::Chat(UsageScanner::new());
+        let responses: fn() -> StreamUsage = || StreamUsage::Responses(ResponsesUsageScanner::new());
+        let anthropic: fn() -> StreamUsage = || StreamUsage::Anthropic(AnthropicUsageScanner::new());
+        let ended = |ty: &str| format!(r#"data: {{"type":"{ty}","response":{{}}}}"#);
+        let (ok, left) = (UsageOutcome::Succeeded, UsageOutcome::Cancelled);
+        let cases = vec![
+            (chat, vec![DELTA.to_owned(), "data: [DONE]".to_owned()], ok, 1),
+            (chat, vec![DELTA.to_owned()], left, 1),
+            (anthropic, vec![START.to_owned(), TEXT.to_owned(), r#"data: {"type":"message_stop"}"#.to_owned()], ok, 2),
+            (anthropic, vec![START.to_owned(), TEXT.to_owned()], left, 1),
+            (responses, vec![OUTPUT.to_owned(), ended("response.completed")], ok, 2),
+            (responses, vec![OUTPUT.to_owned(), ended("response.incomplete")], ok, 2),
+            (responses, vec![OUTPUT.to_owned(), "data: [DONE]".to_owned()], ok, 1),
+            (responses, vec![OUTPUT.to_owned()], left, 1),
+        ];
+        let mut wrong = Vec::new();
+        for (scan, records, want, output) in cases {
+            let sink = Arc::new(MemorySink::default());
+            let chunk: String = records.iter().map(|r| format!("{r}\n\n")).collect();
+            let inner = futures::stream::iter(vec![Ok(Bytes::from(chunk))]).chain(futures::stream::pending()).boxed();
+            let mut relay = Box::pin(terminal_sse_error_stream(inner, usage_meter(&sink), scan(), TERMINAL_SSE_ERROR));
+            relay.next().await.expect("one chunk").expect("infallible");
+            drop(relay);
+            let r = sink.only();
+            if (r.outcome, r.usage_source, r.tokens.output) != (want, UsageSource::Estimated, Some(output)) {
+                wrong.push((records, r.outcome, r.usage_source, r.tokens.output));
+            }
+        }
+        assert!(wrong.is_empty(), "wrong record for {wrong:#?}");
+    }
+
     /// A vendor can report its failure inside a stream that then closes cleanly.
     #[tokio::test]
     async fn a_failure_inside_the_stream_is_an_upstream_error() {

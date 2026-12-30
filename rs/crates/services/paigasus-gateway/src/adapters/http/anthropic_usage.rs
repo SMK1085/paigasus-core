@@ -214,6 +214,12 @@ impl AnthropicUsageScanner {
         self.started && self.delta_seen && self.complete
     }
 
+    /// The answer is whole: a `message_delta` with a stop reason, a `message_stop`, or a clean
+    /// end of the stream.
+    pub(super) fn ended(&self) -> bool {
+        self.complete
+    }
+
     /// The vendor reported a failure inside the stream.
     pub(super) fn failed(&self) -> bool {
         self.failed
