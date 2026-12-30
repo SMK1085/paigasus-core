@@ -108,11 +108,12 @@ export const DEV_GATEWAY_DESCRIPTOR: GatewayDescriptorBody = { service: 'gateway
  * list and the agent page of the agents console. `agents.operations` turns on the inbox, event and run
  * pages. `agents.approvals` turns on the approval list. `agents.memory` turns on the Memory tab. `agents.timers` turns on the Timers tab.
  * `agents.authoring` turns on the Create agent page. `agents.external` turns on the external agents.
+ * `agents.external.credential` turns on the credential of an external agent.
  */
 export const DEV_AGENTS_DESCRIPTOR: GatewayDescriptorBody = {
   service: 'agents',
   version: '0.0.0-dev',
-  capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory', 'agents.timers', 'agents.authoring', 'agents.external'],
+  capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory', 'agents.timers', 'agents.authoring', 'agents.external', 'agents.external.credential'],
 };
 
 /** A parked outbox event, as IAM's DeadLetterEntry carries it. `''` means "none" (iam.proto:619-624). */
@@ -822,13 +823,14 @@ export function devAgentsWorld(options: DevAgentsOptions = {}): DevAgentsHandler
     if (options.archived === true && inboxPrn === INBOX_PRN) throw agentsError(Code.FailedPrecondition, 'agent-archived');
   };
   const timersOf = (inboxPrn: string): FakeTimers => (inboxPrn === INBOX_PRN ? timers : createFakeTimers([], clock));
-  // Two external agents (SMA-1041): one enabled, one disabled. Nothing answers at these addresses.
+  // Two external agents (SMA-1041): one enabled with a credential, one disabled with none. Nothing answers
+  // at these addresses.
   const external = createFakeExternalAgents({
     orgId: ORG_ID,
     mayManage: owner,
     hostedNames: () => agents.filter((agent) => agent['archiveTime'] === undefined).map((agent) => agent['name'] as string),
     seeds: [
-      { id: '0190a1f0-0000-7000-8000-00000000e101', label: 'travel-planner', description: 'Plans a trip.', url: 'https://travel.example.com/agent', healthPath: '/ping' },
+      { id: '0190a1f0-0000-7000-8000-00000000e101', label: 'travel-planner', description: 'Plans a trip.', url: 'https://travel.example.com/agent', healthPath: '/ping', credentialSet: true },
       { id: '0190a1f0-0000-7000-8000-00000000e102', label: 'price-watch', url: 'http://prices.example.com:8080/ag-ui', enabled: false, entryPaths: [] },
     ],
   });
