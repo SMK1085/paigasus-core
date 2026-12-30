@@ -1265,7 +1265,7 @@ write and the reseal calls. Turn the credentials on in this order:
    `agentHost.externalAgents.recipientPublicKeySecret` in the Helm chart. The host then reports
    `agents.external.credential`, but only when `grpc_addr` is also set. The public key must belong to a
    private key that **each** gateway has.
-4. Deploy the agents console, 0.11.0 or later.
+4. Deploy an agents console later than 0.11.0.
 
 **Errors of a write.** The answer holds the code. Only `agent-credential-sealing-failed` also writes a
 log line.
