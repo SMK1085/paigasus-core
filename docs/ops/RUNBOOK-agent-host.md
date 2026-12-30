@@ -1354,8 +1354,9 @@ gateway cannot open a credential that the agent host seals to the new key.
    ```
 
    The output must be `<new key id>`. If it is different, wait until your tool changes the Secret, and
-   look again. **Do not do item 4 before the output is correct.** Then write down the time:
-   `date -u +%Y-%m-%dT%H:%M:%SZ`.
+   look again. The output `e3b0c44298fc1c14` is the hash of empty input: the command did not find the
+   entry. Then check the two names. **Do not do item 4 before the output is correct.** Then write down
+   the time: `date -u +%Y-%m-%dT%H:%M:%SZ`.
 
 4. Change `agentHost.externalAgents.secretVersion` to a value that it did not have before. The agent host
    pods then restart. The chart stops the old pods first, so the agent host does not answer for a short
