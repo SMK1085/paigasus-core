@@ -1319,6 +1319,20 @@ async fn rows_as_text(db: &sea_orm::DatabaseConnection, sql: &str) -> String {
     rows.iter().map(|row| row.try_get::<String>("", "v").expect("a text") + "\n").collect()
 }
 
+/// The texts that show some bytes of a blob: hex, a list of numbers, the text of `Bytes`, and that text
+/// in a JSON string, as a log line holds it.
+fn blob_texts(part: &[u8]) -> [(&'static str, String); 4] {
+    let debug = format!("{:?}", prost::bytes::Bytes::copy_from_slice(part));
+    let escaped = debug.strip_prefix("b\"").and_then(|text| text.strip_suffix('"')).expect("the text of `Bytes`");
+    let json = serde_json::Value::from(escaped).to_string();
+    [
+        ("a blob as hex", part.iter().map(|b| format!("{b:02x}")).collect()),
+        ("a blob as numbers", format!("{part:?}").trim_matches(['[', ']']).to_owned()),
+        ("a blob as escaped bytes", escaped.to_owned()),
+        ("a blob as escaped bytes in JSON", json[1..json.len() - 1].to_owned()),
+    ]
+}
+
 /// SMA-1045, criterion 2: a credential that goes through the real binary is in no answer, no change
 /// row, no agent row, no metric and no output of the process. The host gets public keys only.
 #[tokio::test]
@@ -1356,15 +1370,13 @@ async fn the_credential_canary_is_nowhere() {
     let key_file = dir.path().join("public-key");
     std::fs::write(&key_file, OLD_KEY).expect("write the public key");
     let grpc_port = support::free_port();
-    let (mut child, port) = support::spawn_service_with(
+    let (mut child, port) = support::spawn_service_with_default_log(
         &url,
         &[
             ("AGENT_HOST_IAM__GRPC_ADDR", format!("http://{iam}")),
             ("AGENT_HOST_IAM__TLS__MODE", "loopback_insecure".to_owned()),
             ("AGENT_HOST_GRPC_ADDR", format!("127.0.0.1:{grpc_port}")),
             ("AGENT_HOST_EXTERNAL_AGENTS__RECIPIENT_PUBLIC_KEY_FILE", key_file.display().to_string()),
-            // The harness keeps only the first 16 KiB of the log, and the SQL lines fill it.
-            ("RUST_LOG", "info,sqlx=warn".to_owned()),
         ],
     );
     support::wait_for_status(&mut child, port, "/readyz", 200, READY_BUDGET).await;
@@ -1443,11 +1455,12 @@ async fn the_credential_canary_is_nowhere() {
         generation: sealed.generation + 1,
         url: NEW_URL,
     };
+    let resealed_blob = seal_agent_credential(&RecipientPublicKey::from_bytes(NEW_KEY), &aad, &canary).expect("a seal");
     let reseal = pb::ResealExternalAgentCredentialRequest {
         agent_prn: agent_prn.clone(),
         expected_generation: sealed.generation,
         expected_key_id: RecipientPublicKey::from_bytes(OLD_KEY).id().as_bytes().to_vec().into(),
-        sealed_blob: seal_agent_credential(&RecipientPublicKey::from_bytes(NEW_KEY), &aad, &canary).expect("a seal").into(),
+        sealed_blob: resealed_blob.clone().into(),
     };
     let answer = grpc.reseal_external_agent_credential(signed(OPERATOR, reseal)).await;
     assert_eq!(answers.rpc("Reseal", answer).expect("reseal").generation, sealed.generation + 1);
@@ -1523,12 +1536,15 @@ async fn the_credential_canary_is_nowhere() {
     };
     let (unknown, credential) = (format!("{all}/{}", uuid::Uuid::from_u128(0xdead)), format!("{kept}/credential"));
     let mut refused = vec![(Method::POST, all.clone(), post("refused", &with_space).to_string(), field)];
-    for (method, path, body) in [
-        (Method::POST, &all, post("refused", "x")),
-        (Method::PATCH, &kept, patch(1, "x")),
-        (Method::PUT, &credential, put(1, "x")),
+    for (method, path, body, typed) in [
+        (Method::POST, &all, post("refused", "x"), "enabled"),
+        (Method::PATCH, &kept, patch(1, "x"), "version"),
+        (Method::PUT, &credential, put(1, "x"), "version"),
     ] {
-        // A wrong type, an unknown field and a body that ends too early.
+        // The error of serde repeats a string that is at the place of a different type.
+        refused.push((method.clone(), path.clone(), with(body.clone(), typed, json!(canary)), schema));
+        refused.push((method.clone(), path.clone(), json!(canary).to_string(), schema));
+        // A wrong type of the credential, an unknown field and a body that ends too early.
         refused.push((method.clone(), path.clone(), with(body.clone(), "credential", json!([canary])), schema));
         refused.push((method.clone(), path.clone(), with(body.clone(), "credentialx", json!(canary)), schema));
         refused.push((method, path.clone(), format!("{{\"credential\":\"{canary}"), "invalid-request-body"));
@@ -1551,10 +1567,13 @@ async fn the_credential_canary_is_nowhere() {
     let (_, answer) = answers.rest(ADMIN, Method::PUT, credential, Some(put(1, &canary).to_string())).await;
     assert_eq!(answer["error"]["code"], "agent-credential-sealing-failed", "{answer}");
 
-    // The places. The two last calls each log one line. A thread copies the log, so wait for both.
+    // The places. A thread copies the log. So one more write comes last, and its line is the only one
+    // with the action and this agent. When the log holds it, the lines of all calls before are there.
+    let (status, answer) = answers.rest(ADMIN, Method::PUT, format!("{kept}/enabled"), Some(json!({ "enabled": false }).to_string())).await;
+    assert_eq!(status, 200, "{answer}");
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while child.tail().matches("cannot read the recipient public key file").count() < 2 {
-        assert!(std::time::Instant::now() < deadline, "the log of the last calls is missing; log:\n{}", child.tail());
+    while !child.tail().lines().any(|line| line.contains("SetExternalAgentEnabled") && line.contains(kept_prn)) {
+        assert!(std::time::Instant::now() < deadline, "the log of the last call is missing; log:\n{}", child.tail());
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let log = child.tail();
@@ -1587,12 +1606,14 @@ async fn the_credential_canary_is_nowhere() {
     ];
 
     // The controls, so that a green result means something.
-    assert!(log.len() < 16 * 1024, "the log is cut at the cap, so the scan proves nothing");
+    assert!(log.len() < support::DEFAULT_LOG_CAP, "the log is cut at the cap, so the scan proves nothing");
     assert!(log.contains("the registry of external agents answered a write") && log.contains("SetExternalAgentCredential"), "{log}");
+    assert!(log.contains("\"target\":\"sqlx::query\""), "the log has the SQL lines of the default filter");
+    assert_eq!(log.matches("cannot read the recipient public key file").count(), 2, "{log}");
     assert!(metrics.contains("agent_host_agent_routes_skipped_total"));
     let stored_blobs = support::scalar_i64(&db, "SELECT count(credential_blob) AS n FROM agent_external").await;
     assert_eq!(stored_blobs, 1, "a credential was stored");
-    assert_eq!((changes.lines().count(), agents.lines().count()), (14, 3), "the rows of three agents:\n{changes}");
+    assert_eq!((changes.lines().count(), agents.lines().count()), (15, 3), "the rows of three agents:\n{changes}");
     let bytea = rows_as_text(&db, &format!("SELECT row_to_json(t)::text AS v FROM (SELECT convert_to('x{canary}x', 'UTF8') AS b) t")).await;
     let controls = [format!("x{canary}x"), bytea, format!("{:?}", format!("x{canary}x").as_bytes())];
     for (secret, text) in secrets.iter().zip(&controls) {
@@ -1600,6 +1621,21 @@ async fn the_credential_canary_is_nowhere() {
     }
 
     assert_eq!(scan(&secrets, &places), Vec::new());
+
+    // No blob is in the log, the metrics or the change rows. The other places hold a blob correctly. The
+    // first 9 bytes are the version and the key id, which are not secret.
+    let stmt = sea_orm::Statement::from_string(sea_orm::DatabaseBackend::Postgres, "SELECT credential_blob AS v FROM agent_external WHERE credential_blob IS NOT NULL");
+    let kept_blob: Vec<u8> = db.query_one_raw(stmt).await.expect("read the blob").expect("a row").try_get("", "v").expect("a blob");
+    for blob in [&kept_blob, &resealed_blob] {
+        let controls = blob_texts(blob);
+        for part in blob[9..].as_chunks::<8>().0 {
+            for ((label, value), (_, control)) in blob_texts(part).into_iter().zip(&controls) {
+                let needle = [Secret { label, value }];
+                assert!(!scan(&needle, &[("control", control)]).is_empty(), "the scan finds {label}");
+                assert_eq!(scan(&needle, &places[..3]), Vec::new());
+            }
+        }
+    }
 }
 
 /// A gRPC request with the bearer token of a user.

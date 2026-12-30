@@ -30,7 +30,10 @@ fn words(text: &str) -> Vec<String> {
 fn violations(text: &str) -> Vec<String> {
     let mut found: Vec<String> = words(text).into_iter().filter(|word| word == OPEN_FN).collect();
     for (at, _) in text.match_indices(CRATE) {
-        let statement = text[at..].split(';').next().unwrap_or_default();
+        // A comment in the list of a `use` can hold a `;`.
+        let code: Vec<&str> = text[at..].lines().map(|line| line.split("//").next().unwrap_or_default()).collect();
+        let code = code.join("\n");
+        let statement = code.split(';').next().unwrap_or_default();
         found.extend(
             words(statement)
                 .into_iter()
@@ -73,11 +76,25 @@ fn the_agent_host_never_names_the_open_side_of_the_seal_library() {
     );
 }
 
+/// A dependency with a new name hides the name of the crate from the test above.
+#[test]
+fn no_manifest_gives_the_seal_library_a_new_name() {
+    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    // A dependency of the workspace can have a new name too.
+    for manifest in [crate_dir.join("Cargo.toml"), crate_dir.join("../../../Cargo.toml")] {
+        let text = std::fs::read_to_string(&manifest).unwrap_or_else(|e| panic!("read {}: {e}", manifest.display()));
+        assert!(text.contains("\npaigasus-model-seal = "), "{} does not name the seal library", manifest.display());
+        let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect::<String>().replace('\'', "\"");
+        assert!(!compact.contains("package=\"paigasus-model-seal\""), "{} gives the seal library a new name", manifest.display());
+    }
+}
+
 #[test]
 fn each_form_of_the_open_side_is_found() {
     for bad in [
         "use paigasus_model_seal::KeyRing;",
         "use paigasus_model_seal::{\n    KeyId,\n    open,\n};",
+        "use paigasus_model_seal::{\n    KeyId, // the id; not a key\n    open,\n};",
         "use paigasus_model_seal::*;",
         "use paigasus_model_seal as s;",
         "let x = paigasus_model_seal::open_agent_credential(&r, &a, b);",
