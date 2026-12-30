@@ -1,6 +1,6 @@
 # SMA-1136: the agents-console tables on the DataTable layer
 
-Status: draft for approval, after the builder check and the adversarial challenge. Parent design: `2026-12-30-sma-1133-ui-data-table-design.md` ("the layer
+Status: approved by the user on 2026-12-30, after the builder check and the adversarial challenge. Parent design: `2026-12-30-sma-1133-ui-data-table-design.md` ("the layer
 design"). This document is step 2 of its rollout.
 
 Short names: `AC` = `ts/apps/agents-console`, `C` = `AC/app/_components`,

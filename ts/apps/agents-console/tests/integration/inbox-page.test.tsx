@@ -160,7 +160,7 @@ describe('the inbox page: the events tab', () => {
     env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listInboxEvents: () => ({ events: [] }) });
     const html = await renderPage({ pageToken: 'abc' });
     expect(html).toContain('No more rows.');
-    expect(html).toContain('First page');
+    expect(html).toMatch(new RegExp(`<a [^>]*href="/agents/orgs/${ORG}/inboxes/${INBOX}\\?tab=events&amp;status=dead"[^>]*>First page</a>`));
     expect(html).not.toContain('No event has this status.');
   });
 

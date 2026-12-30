@@ -165,7 +165,7 @@ The shared parts come from `@paigasus/ui`. Do not copy one.
 - A success shows a toast when the form, the dialog or the row goes away. The console calls the toast where the answer arrives, never in an effect. An error stays on the page.
 - A time is a `DateTime` (`22 Dec 2026, 08:00 UTC`). The timer texts use `formatDateTime`.
 - The memory file list sorts by path, and has a filter when it has more than 10 files.
-- A table is a `DataTable`. `app/_components/<name>-table.tsx` is a server component that makes the view rows. `<name>-table-definition.tsx` is the client file with the columns. A row holds only the fields that the table reads, because each field goes to the browser.
+- A table is a `DataTable`. For a server-paged table, `app/_components/<name>-table.tsx` is a server component that makes the view rows. `<name>-table-definition.tsx` is the client file with the columns. `memory-files-table.tsx` is the exception: it is a `'use client'` definition file, and `memory-files.tsx` is its parent. A row holds only the fields that the table reads, because each field goes to the browser.
 - A table shows its own pager (`tablePager`). The approvals are not a table, so their pager is in the footer of the card (`listPager`).
 
 ## Rules that the code depends on
@@ -321,5 +321,5 @@ No task needs Docker or a live service. `test-e2e` needs the Chromium of Playwri
 - The Agents page pages with an opaque `pageToken`. It has a Next link and a First page link, and no previous link.
 - The organization list comes from `myScopes()`, which reads at most 50 scopes. An archived organization is not in the list.
 - `lib/auth.ts`, `lib/console.ts`, `proxy.ts` and the adapters of the error views are per-app copies. Nothing compares them with the copies of the other zones. The markup of the error views is in `@paigasus/app-shell`.
-- A page after the end of a list shows "No more rows." and a First page link.
+- A page after the end of a table shows "No more rows." and a First page link.
 - The state `absent` of the agent host does not occur in a deployment: `lib/config.ts` refuses a service map with no `agents` entry.

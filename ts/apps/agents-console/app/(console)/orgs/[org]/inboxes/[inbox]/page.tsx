@@ -98,6 +98,7 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
   // The approvals tab has its pager in the footer of the card. The events tab and the runs tab have their
   // pager below the table. The timers tab has its pager in TimerPanel, and the memory tab has none.
   const footer = links !== null && content.tab === 'approvals' ? listPager(links) : undefined;
+  const pager = links === null ? null : tablePager(links);
   const actions = content.tab === 'events' ? <EventStatusFilter path={path} filter={content.filter} /> : content.tab === 'timers' ? <TimerFilterNav path={path} filter={content.filter} /> : undefined;
   const pageHeader = (
     <div className="flex flex-col gap-4">
@@ -161,10 +162,10 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
             labels={labels}
             reloadHref={pageToken === '' ? first : (nextHref(path, pageToken, keep) ?? first)}
             replay={{ inboxPrn: inboxPrn(orgId, inboxId), owner: header.access.owner, archived: header.agentArchived, canApprove: header.canApprove }}
-            pager={links === null ? null : tablePager(links)}
+            pager={pager}
           />
         ) : null}
-        {content.tab === 'runs' && content.section.kind === 'ok' ? <RunTable runs={content.section.value} pager={links === null ? null : tablePager(links)} /> : null}
+        {content.tab === 'runs' && content.section.kind === 'ok' ? <RunTable runs={content.section.value} pager={pager} /> : null}
         {content.tab === 'approvals' && content.section.kind === 'ok' ? (
           content.section.value.length === 0 ? (
             <EmptyState title="No approval waits for a decision." headingLevel={3} />
