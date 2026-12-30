@@ -107,6 +107,12 @@ test('R5: mayI says yes and IAM denies, so the 403 renders inline in the section
 });
 
 test('R6: mayI says no, so the button hides, the reads render, and a POST from the form still reaches IAM (AC 2)', async ({ page, harness }) => {
+  // The organizations table is a client table with a definition from the server page (SMA-1133). A
+  // hydration error or a render error of it goes to the console.
+  const consoleErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
   await signIn(page, harness);
   await page.getByRole('button', { name: 'Add organization' }).click();
   const form = page.getByRole('dialog').getByRole('form', { name: 'Create organization' });
@@ -132,7 +138,17 @@ test('R6: mayI says no, so the button hides, the reads render, and a POST from t
   // organization is in "All organizations" (the world's ListOrganizations now returns it). Delete
   // the revalidatePath call and the old list stays, so this fails. A WRONG path fails here only
   // when Next matches the path to the page: Next 16.3.4 still refreshes the page for any path.
-  await expect(page.getByRole('region', { name: 'All organizations' }).getByRole('link', { name: 'E2E Org' })).toBeVisible();
+  const createdLink = page.getByRole('region', { name: 'All organizations' }).getByRole('link', { name: 'E2E Org' });
+  await expect(createdLink).toBeVisible();
+  expect(consoleErrors).toEqual([]);
+
+  // The name link of the table goes to the organization page.
+  const href = await createdLink.getAttribute('href');
+  expect(href).toMatch(/^\/iam\/orgs\/[0-9a-f-]+$/);
+  await createdLink.click();
+  await expect(page).toHaveURL((url) => url.pathname === href);
+  await page.goBack();
+  await expect(page).toHaveURL((url) => url.pathname === '/iam/orgs');
 
   await page.reload();
   await expect(page.getByRole('form', { name: 'Create organization' })).toHaveCount(0);
