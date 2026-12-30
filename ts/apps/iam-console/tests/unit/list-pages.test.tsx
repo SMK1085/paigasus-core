@@ -68,6 +68,8 @@ vi.mock('next/link', () => ({
 const USER_ID = '0198c0de-0000-7000-8000-0000000000a1';
 const USER_PRN = `prn:pgs:iam:::principal/${USER_ID}`;
 
+const CAPTION = 'Newest events first. With a parked-time filter set, an event with no parked time is not listed.';
+
 type SearchParams = Record<string, string | string[] | undefined>;
 type PageFunction = (props: { searchParams: Promise<SearchParams> }) => Promise<ReactElement>;
 
@@ -242,17 +244,61 @@ describe('the cards of the other lists', () => {
     expect(within(screen.getByRole('region', { name: 'User directory' })).getByRole('search')).toBeTruthy();
   });
 
-  it.each<[string, PageFunction, string, string, string]>([
-    ['users', UsersPage, 'User directory', 'No users found', '/users'],
-    ['audit', AuditPage, 'Entries', 'No audit entries', '/audit'],
-  ])('%s: a cursor page with no rows says so, and keeps both links', async (_name, page, title, empty, first) => {
+  it.each<[string, PageFunction, string, string, string, string]>([
+    ['users', UsersPage, 'User directory', 'No users found', '/users', '/users?cursor=c2'],
+    ['audit', AuditPage, 'Entries', 'No audit entries', '/audit', '/audit?cursor=c2'],
+  ])('%s: a cursor page with no rows says so, and keeps both links', async (_name, page, title, empty, first, next) => {
     mocks.searchUsers.mockResolvedValue({ users: [], nextCursor: 'c2' });
     mocks.listAuditEntries.mockResolvedValue({ entries: [], nextCursor: 'c2' });
     const card = within((await mount(page, { cursor: 'c1' })).getByRole('region', { name: title }));
     expect(card.getByText('No more rows.')).toBeTruthy();
     expect(card.getByRole('link', { name: 'First page' }).getAttribute('href')).toBe(first);
-    expect(card.getByRole('link', { name: 'Next' })).toBeTruthy();
+    expect(card.getByRole('link', { name: 'Next' }).getAttribute('href')).toBe(next);
     expect(card.queryByRole('heading', { name: empty })).toBeNull();
+  });
+
+  it('users: the paging links keep the search text', async () => {
+    mocks.searchUsers.mockResolvedValue({ users: [{ prn: 'prn:u/1', email: 'ada@example.com', displayName: 'Ada', status: 'active' }], nextCursor: 'c2' });
+    const card = within((await mount(UsersPage, { q: 'ada', cursor: 'c1' })).getByRole('region', { name: 'User directory' }));
+    expect(card.getByRole('link', { name: 'First page' }).getAttribute('href')).toBe('/users?q=ada');
+    expect(card.getByRole('link', { name: 'Next' }).getAttribute('href')).toBe('/users?q=ada&cursor=c2');
+  });
+
+  it('dead letters: a cursor page with no rows says so, and keeps both links', async () => {
+    mocks.listDeadLetters.mockResolvedValue({ entries: [], nextCursor: 'c2' });
+    const card = within((await mount(DeadLettersPage, { cursor: 'c1' })).getByRole('region', { name: 'Parked events' }));
+    expect(card.getByText('No more rows.')).toBeTruthy();
+    expect(card.getByRole('link', { name: 'First page' }).getAttribute('href')).toBe('/dead-letters');
+    expect(card.getByRole('link', { name: 'Next' }).getAttribute('href')).toBe('/dead-letters?cursor=c2');
+    expect(card.queryByRole('heading', { name: 'No dead letters' })).toBeNull();
+  });
+
+  it('dead letters: the page passes only the fields of the view type', async () => {
+    mocks.listDeadLetters.mockResolvedValue({
+      entries: [
+        {
+          id: '0190a1f0-0000-7000-8000-0000000000d1',
+          occurredAt: { seconds: 1_788_000_000n, nanos: 0 },
+          eventType: 'orders',
+          schemaVersion: 1,
+          aggregatePrn: 'prn:pgs:iam:::organization/0190a100-0000-7000-8000-00000000000a',
+          actorPrn: '',
+          payload: '{}',
+          correlationId: '',
+          attempts: 3,
+          parkedAt: { seconds: 1_788_000_060n, nanos: 0 },
+          lastError: '',
+          secret: 'x',
+        },
+      ],
+      nextCursor: '',
+    });
+    const screen = await mount(DeadLettersPage);
+    expect(screen.getByRole('table', { name: CAPTION })).toBeTruthy();
+    const [props] = mocks.dataTable.mock.calls[0] as [{ readonly rows: readonly Record<string, unknown>[] }];
+    expect(props.rows.map((row) => Object.keys(row).sort())).toEqual([
+      ['actorPrn', 'aggregatePrn', 'attempts', 'correlationId', 'eventType', 'id', 'lastError', 'occurredAt', 'parkedAt', 'payload', 'schemaVersion'],
+    ]);
   });
 
   it('users: the page passes only the fields of the view type', async () => {
