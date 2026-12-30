@@ -5,7 +5,7 @@
 - Related: SMA-427 (the wasm binding), SMA-634 and ADR-0022 (`.` is the wasm entry; the five
   committed wasm artifacts), SMA-579 (the wasm release staging), SMA-435 (`wasm-opt`), SMA-536 and
   its A12/A13 gates, SMA-742 (seven FFI functions remain), ADR-0005 (kernel once)
-- Status: **IN REVIEW (Gate 1).** Drafted 2026-09-27, parked 2026-10-04, un-parked 2026-12-30.
+- Status: **APPROVED by Sven on 2026-12-30.** Drafted 2026-09-27, parked 2026-10-04, un-parked 2026-12-30.
   Revised on 2026-12-30 against `main` `af3eaeb6d`. §12 holds the history. The parked version is in
   git at `507a5b47e`.
 
