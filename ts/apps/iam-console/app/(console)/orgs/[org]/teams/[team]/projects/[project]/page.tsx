@@ -2,6 +2,7 @@
 //
 // /iam/orgs/[org]/teams/[team]/projects/[project] (SMA-931 spec § 7.1): the overview. A navigation is a user
 // action, so this page always asks IAM; mayI() only hides a tab or a card. It reads no query string.
+import type { Metadata } from 'next';
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
@@ -11,6 +12,8 @@ import { NodeHeader } from '../../../../../node-header';
 import { NodeTabs } from '../../../../../node-tabs';
 import { NodeStats } from '../../../../../node-stats';
 import { loadProject, loadProjectAccess, loadProjectOverview } from './load';
+
+export const metadata: Metadata = { title: 'Project' };
 
 type Props = { params: Promise<{ org: string; team: string; project: string }> };
 

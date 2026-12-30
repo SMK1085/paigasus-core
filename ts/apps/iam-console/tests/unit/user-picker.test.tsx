@@ -4,6 +4,7 @@
 // The user picker of "Add member" (SMA-928 spec § 6.2). `search` and `lookup` are fakes, and the
 // 250 ms debounce runs on fake timers. The label test renders the real form, so it proves the
 // label is wired to the field in both modes.
+import { ToastProvider } from '@paigasus/ui';
 import type { ReactNode } from 'react';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -56,7 +57,9 @@ type Lookup = (nodePrn: string, email: string) => Promise<IamResult<PickerUser>>
 function mount(search: Search, lookup: Lookup, canSearchAll = false, inviteAvailable = false) {
   return render(
     <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-      <AttachMembershipForm nodePrn={TEAM_PRN} action={() => Promise.resolve({ ok: true })} canSearchAll={canSearchAll} search={search} lookup={lookup} inviteAvailable={inviteAvailable} />
+      <ToastProvider>
+        <AttachMembershipForm nodePrn={TEAM_PRN} action={() => Promise.resolve({ ok: true })} canSearchAll={canSearchAll} search={search} lookup={lookup} inviteAvailable={inviteAvailable} />
+      </ToastProvider>
     </ZoneProvider>,
   );
 }
@@ -497,7 +500,9 @@ describe('AttachMembershipForm after a refused attach', () => {
     const search = vi.fn<Search>((_node, text) => ok(text === 'ann' ? [ANN] : [ANNA]));
     render(
       <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-        <AttachMembershipForm nodePrn={TEAM_PRN} action={action} canSearchAll={false} search={search} lookup={vi.fn<Lookup>()} roleChoice={{ level: 'team' }} />
+        <ToastProvider>
+          <AttachMembershipForm nodePrn={TEAM_PRN} action={action} canSearchAll={false} search={search} lookup={vi.fn<Lookup>()} roleChoice={{ level: 'team' }} />
+        </ToastProvider>
       </ZoneProvider>,
     );
     return action;

@@ -2,6 +2,7 @@
 //
 // /iam/orgs/[org]/teams/[team]/projects/[project]/general (SMA-931 spec § 7.1): the Settings tab, with
 // rename, archive and restore.
+import type { Metadata } from 'next';
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
@@ -12,6 +13,8 @@ import { NodeHeader } from '../../../../../../node-header';
 import { NodeTabs } from '../../../../../../node-tabs';
 import { archiveProjectAction, renameProjectAction, restoreProjectAction } from '../actions';
 import { loadProject, loadProjectAccess, loadProjectGeneral } from '../load';
+
+export const metadata: Metadata = { title: 'General · Project' };
 
 type Props = { params: Promise<{ org: string; team: string; project: string }> };
 
