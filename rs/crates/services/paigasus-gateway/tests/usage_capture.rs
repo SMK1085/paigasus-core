@@ -686,6 +686,27 @@ async fn a_failure_before_the_request_was_sent_has_no_tokens() {
     assert!(mock.recorded().is_none(), "no request reached the vendor");
 }
 
+/// A model name that no model can have does not reach the record.
+#[tokio::test]
+async fn an_invalid_model_name_is_a_placeholder() {
+    let mock = Ep::Chat.ok(false).await;
+    for ep in ENDPOINTS {
+        let long = "x".repeat(10 * 1024);
+        for (name, want) in [
+            ("gpt\u{202E}o4", "(invalid name)"),
+            ("gpt\u{200B}-4o", "(invalid name)"),
+            ("=cmd|' /C calc'!A0", "(invalid name)"),
+            (long.as_str(), "(invalid name)"),
+            ("gpt-4o-minni", "gpt-4o-minni"),
+        ] {
+            let (world, sink) = World::new(&mock.base_url);
+            send(&world.app(), ep.path(), &ep.body_for(name, false)).await;
+            let r = only(&sink);
+            assert_eq!((r.outcome, r.model_name.as_str()), (UsageOutcome::Refused, want), "{ep:?}");
+        }
+    }
+}
+
 /// With usage off, the vendor gets the same bytes, the client gets the same bytes, and the limits
 /// get the same charges.
 #[tokio::test]

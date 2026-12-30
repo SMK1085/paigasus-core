@@ -12,13 +12,14 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use async_trait::async_trait;
-use paigasus_iam_core::model_registry::Prices;
+use paigasus_iam_core::model_registry::{Prices, validate_model_name};
 use uuid::Uuid;
 
 use super::usage_cost::{CostStatus, CostUsd};
 
-/// The longest model name that a record holds, in characters.
-const MAX_MODEL_NAME_CHARS: usize = 256;
+/// The model name of a record whose request had a name that no model can have. The parentheses and
+/// the space make it impossible as the name of a model.
+const INVALID_MODEL_NAME: &str = "(invalid name)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UsageKind {
@@ -175,9 +176,13 @@ pub trait UsageBackend: Send + Sync {
     async fn write(&self, batch: &[Arc<UsageRecord>]) -> Result<(), UsageBackendError>;
 }
 
-/// The model name of a client: no control characters, at most 256 characters.
+/// The model name of a client. A name that the model registry accepts (ASCII letters, digits and
+/// `._:/@-`, a letter or digit first, at most 128 bytes) stays, so that the Logs page can show a
+/// wrong name. Of any other text nothing stays: no model can have such a name. The error message
+/// `model-not-configured` follows the same rule.
 pub fn clean_model_name(name: &str) -> String {
-    name.chars().filter(|c| !c.is_control()).take(MAX_MODEL_NAME_CHARS).collect()
+    let name = if validate_model_name(name).is_ok() { name } else { INVALID_MODEL_NAME };
+    name.to_owned()
 }
 
 #[cfg(test)]
@@ -241,8 +246,24 @@ mod tests {
 
     #[test]
     fn a_model_name_is_cleaned() {
-        assert_eq!(clean_model_name("gpt\n-4\u{7}o"), "gpt-4o");
-        assert_eq!(clean_model_name(&"é".repeat(300)).chars().count(), 256);
+        for name in ["gpt-4o", "team/Fast_1.5:beta@eu", &"a".repeat(128)] {
+            assert_eq!(clean_model_name(name), name);
+        }
+        for name in [
+            "",
+            "gpt\n-4\u{7}o",
+            "gpt\u{202E}-4o",
+            "gpt\u{200B}-4o",
+            "=HYPERLINK(1)",
+            "@SUM(1)",
+            "-gpt",
+            "gpt 4o",
+            "é",
+            &"a".repeat(129),
+            &"a".repeat(10 * 1024),
+        ] {
+            assert_eq!(clean_model_name(name), "(invalid name)", "{name:?}");
+        }
     }
 
     #[test]

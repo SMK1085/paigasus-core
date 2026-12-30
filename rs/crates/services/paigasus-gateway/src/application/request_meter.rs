@@ -135,6 +135,8 @@ impl UsageDraft {
     pub fn set_route(&mut self, selected: &Selected) {
         let Some(record) = self.record.as_mut() else { return };
         let (model, credential) = (&selected.route.model, &selected.route.credential);
+        // The name of the configured model. It is the name that the client sent.
+        record.model_name = model.name.clone();
         record.model_id = Some(model.id);
         record.model_credential_id = Some(credential.id);
         record.credential_generation = Some(credential.generation);
