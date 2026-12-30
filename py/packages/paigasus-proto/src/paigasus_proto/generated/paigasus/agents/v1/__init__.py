@@ -2758,7 +2758,7 @@ class ListExternalAgentCredentialsToResealRequest(betterproto2.Message):
 
     limit: "int" = betterproto2.field(2, betterproto2.TYPE_UINT32)
     """
-    Zero means 50. At most 100.
+    Zero means 50. A value above 100 means 100.
     """
 
 
@@ -5134,9 +5134,10 @@ class ExternalAgentServiceStub(betterproto2_grpclib.ServiceStub):
     ) -> "ListExternalAgentCredentialsToResealResponse":
         """
         The credentials that are not sealed to the current public key, of all organizations, also of
-        disabled agents. It is for the reseal command of the gateway only. The caller needs the IAM
-        action `ResealAgentCredentials` at the Root node. Errors: `forbidden`, `invalid-cursor` and
-        `agent-credential-sealing-failed`.
+        disabled agents. When the host has no public key setting, the list holds each credential. It is
+        for the reseal command of the gateway only. The caller needs the IAM action
+        `ResealAgentCredentials` at the Root node. Errors: `forbidden`, `invalid-cursor` and
+        `agent-credential-sealing-failed` (the public key file cannot be used).
         """
 
         return await self._unary_unary(
@@ -5158,10 +5159,12 @@ class ExternalAgentServiceStub(betterproto2_grpclib.ServiceStub):
     ) -> "ResealExternalAgentCredentialResponse":
         """
         Writes a credential that the gateway sealed again. It needs the same action. It does not change
-        `version` or `route_generation`. Errors: `forbidden`, `invalid-agent-field`,
-        `agent-credential-not-configured`, `agent-credential-sealing-failed` and
-        `agent-credential-changed` (the stored generation or key id is not the expected one, or the new
-        blob is not sealed to the current public key).
+        `version` or `route_generation`. Errors: `forbidden`, `invalid-agent-field` (the field
+        `agent_prn`, `expected_key_id` or `sealed_blob`: the new blob has a wrong length or version, or it
+        is not sealed to the current public key), `agent-credential-not-configured`,
+        `agent-credential-sealing-failed` (the public key file cannot be used) and
+        `agent-credential-changed` (the stored generation or key id is not the expected one, or the agent
+        is unknown or has no credential).
         """
 
         return await self._unary_unary(

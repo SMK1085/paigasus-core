@@ -4629,7 +4629,7 @@ export type ListExternalAgentCredentialsToResealRequest = Message<"paigasus.agen
   cursor: string;
 
   /**
-   * Zero means 50. At most 100.
+   * Zero means 50. A value above 100 means 100.
    *
    * @generated from field: uint32 limit = 2;
    */
@@ -6024,9 +6024,10 @@ export const ExternalAgentService: GenService<{
   },
   /**
    * The credentials that are not sealed to the current public key, of all organizations, also of
-   * disabled agents. It is for the reseal command of the gateway only. The caller needs the IAM
-   * action `ResealAgentCredentials` at the Root node. Errors: `forbidden`, `invalid-cursor` and
-   * `agent-credential-sealing-failed`.
+   * disabled agents. When the host has no public key setting, the list holds each credential. It is
+   * for the reseal command of the gateway only. The caller needs the IAM action
+   * `ResealAgentCredentials` at the Root node. Errors: `forbidden`, `invalid-cursor` and
+   * `agent-credential-sealing-failed` (the public key file cannot be used).
    *
    * @generated from rpc paigasus.agents.v1.ExternalAgentService.ListExternalAgentCredentialsToReseal
    */
@@ -6037,10 +6038,12 @@ export const ExternalAgentService: GenService<{
   },
   /**
    * Writes a credential that the gateway sealed again. It needs the same action. It does not change
-   * `version` or `route_generation`. Errors: `forbidden`, `invalid-agent-field`,
-   * `agent-credential-not-configured`, `agent-credential-sealing-failed` and
-   * `agent-credential-changed` (the stored generation or key id is not the expected one, or the new
-   * blob is not sealed to the current public key).
+   * `version` or `route_generation`. Errors: `forbidden`, `invalid-agent-field` (the field
+   * `agent_prn`, `expected_key_id` or `sealed_blob`: the new blob has a wrong length or version, or it
+   * is not sealed to the current public key), `agent-credential-not-configured`,
+   * `agent-credential-sealing-failed` (the public key file cannot be used) and
+   * `agent-credential-changed` (the stored generation or key id is not the expected one, or the agent
+   * is unknown or has no credential).
    *
    * @generated from rpc paigasus.agents.v1.ExternalAgentService.ResealExternalAgentCredential
    */
