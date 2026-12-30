@@ -885,11 +885,15 @@ every build.
 No later push repairs a release: a push starts an image chain only when that push changes the
 version.
 
-1. Re-run the failed jobs of the same run. For a cancelled run, or when the build artifacts have
-   expired (7 days), re-run all jobs. A re-run makes the same decision and builds the release
-   commit. This is the preferred way.
-2. If you cannot re-run it, dispatch the workflow: `gh workflow run release.yml --ref main`. A
-   dispatch starts every chain whose version has no tag.
+1. Re-run the same run. This is the preferred way, because a re-run builds the release commit.
+   - Re-run only the failed jobs when the `plan` job shows no warning.
+   - Re-run ALL jobs when `plan` shows a `::warning::`, when the run was cancelled, or when the
+     build artifacts have expired (7 days). A re-run of the failed jobs keeps the old outputs of
+     `plan`, for example an empty version.
+2. Dispatch the workflow when a re-run is not possible, or when the release commit itself needed a
+   repair: `gh workflow run release.yml --ref main`. The push of the repair does not start the
+   chain, because it does not change the version. A dispatch starts every chain whose version has
+   no tag.
 
 **Warning: a dispatch builds the current `main`, not the release commit.** `main` can hold newer
 content that the release pull request did not have. Before you approve, read
