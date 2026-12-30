@@ -670,7 +670,7 @@ describe('the inbox page: the facts of a run, an approval and an inbox', () => {
   it('shows the creation time and the access of a pending approval', async () => {
     env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listPendingApprovals: () => ({ approvals: [pending()] }) });
     const html = await renderPage({ tab: 'approvals' });
-    expect(html).toContain('data-testid="pending-created">Created <time dateTime="2023-11-14T22:13:20Z">');
+    expect(html).toContain('data-testid="pending-created">Created <time dateTime="2023-11-14T22:13:20Z" title="2023-11-14T22:13:20Z">');
     expect(html).toContain('data-testid="pending-access">Your access: Owner<');
   });
 
@@ -918,7 +918,7 @@ describe('the inbox page: the timers tab', () => {
     expect(html).toContain(`data-timer-id="${T1}"`);
     expect(html).toContain(`data-timer-id="${T2}"`);
     expect(html).not.toContain(`data-timer-id="${T3}"`);
-    expect(html).toContain('Next 2099-01-01 00:00 UTC');
+    expect(html).toContain('Next 1 Jan 2099, 00:00 UTC');
     expect(html).toContain('It fires at once when you resume it.');
     expect(html).toContain('A pause stops this timer.');
   });
@@ -983,7 +983,7 @@ describe('the inbox page: the timers tab', () => {
       timers: [{ inboxPrn: inboxPrnOf(), seed: { timerId: T3, kind: 'schedule', status: 'failed', createdAt: 3n, scheduledAt: PAST, cron: '0 9 * * *', tz: 'Mars/Olympus', fireAttempts: 2 } }],
     });
     const html = await renderPage({ tab: 'timers', timers: 'failed' });
-    expect(html).toContain('Due 2020-01-01 00:00 UTC');
+    expect(html).toContain('Due 1 Jan 2020, 00:00 UTC');
     expect(html).toContain('The console does not know this zone. The times are in UTC.');
     expect(html).toContain('Mars/Olympus');
   });

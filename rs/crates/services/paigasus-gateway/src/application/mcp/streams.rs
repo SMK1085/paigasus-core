@@ -3,7 +3,8 @@
 //! The caps on open MCP streams (SMA-756 § 5.10): at most `max_streams_per_org` for each org and
 //! at most `max_streams_per_principal` for each principal. A stream holds its slot through a
 //! [`StreamGuard`]; dropping the guard frees the slot. `gateway_mcp_streams_open` counts the open
-//! streams over every org and principal, with no label.
+//! streams over every org and principal, with no label. The agent route has a counter of its own with
+//! its own gauge (SMA-1043).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -23,6 +24,8 @@ struct Open {
 struct Inner {
     max_org: u32,
     max_principal: u32,
+    /// The name of the gauge.
+    gauge: &'static str,
     open: Mutex<Open>,
 }
 
@@ -41,10 +44,17 @@ impl StreamCounter {
     /// A counter with the two caps of `[mcp]`.
     #[must_use]
     pub fn new(max_streams_per_org: u32, max_streams_per_principal: u32) -> Self {
+        Self::with_gauge(names::GATEWAY_MCP_STREAMS_OPEN, max_streams_per_org, max_streams_per_principal)
+    }
+
+    /// A counter that reports its open streams in `gauge`.
+    #[must_use]
+    pub fn with_gauge(gauge: &'static str, max_streams_per_org: u32, max_streams_per_principal: u32) -> Self {
         StreamCounter {
             inner: Arc::new(Inner {
                 max_org: max_streams_per_org,
                 max_principal: max_streams_per_principal,
+                gauge,
                 open: Mutex::new(Open::default()),
             }),
         }
@@ -72,7 +82,7 @@ impl StreamCounter {
         *open.orgs.entry(org).or_insert(0) += 1;
         *open.principals.entry(principal.to_owned()).or_insert(0) += 1;
         drop(open);
-        gauge!(names::GATEWAY_MCP_STREAMS_OPEN).increment(1.0);
+        gauge!(self.inner.gauge).increment(1.0);
         Some(StreamGuard {
             inner: Arc::clone(&self.inner),
             org,
@@ -111,7 +121,7 @@ impl Drop for StreamGuard {
             }
         }
         drop(open);
-        gauge!(names::GATEWAY_MCP_STREAMS_OPEN).decrement(1.0);
+        gauge!(self.inner.gauge).decrement(1.0);
     }
 }
 

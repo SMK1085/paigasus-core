@@ -3,6 +3,7 @@
 // /agents/orgs/[org]/agents/external/[agent]/edit: change an external agent (SMA-1041). The label cannot
 // change. A caller without ManageExternalAgents gets the 403 page: the host gives such a caller an address
 // with no path, so a form with that address could write it back and lose the path.
+import type { Metadata } from 'next';
 import type { ReactElement } from 'react';
 import { forbidden, notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
@@ -13,12 +14,14 @@ import { EditExternalAgentForm } from '../../../../../../../_components/external
 import { EXTERNAL_FAILURE_COPY } from '../../../../../../../_components/external-copy';
 import { PageError } from '../../../../../../../_components/page-error';
 import { myScopes } from '../../../../../../../../lib/console';
-import { agentsCrumbs, orgNameOf } from '../../../../../../../../lib/crumbs';
+import { agentLabel, agentsCrumbs, orgNameOf } from '../../../../../../../../lib/crumbs';
 import { editExternalAgentPath, externalAgentPath } from '../../../../../../../../lib/nav';
 import { updateExternalAgentAction } from '../../actions';
 import { loadExternalAgent } from '../../load';
 
 type Props = { params: Promise<{ org: string; agent: string }> };
+
+export const metadata: Metadata = { title: 'Edit external agent' };
 
 export default async function EditExternalAgentPage({ params }: Props): Promise<ReactElement> {
   const { org, agent: segment } = await params;
@@ -51,10 +54,10 @@ export default async function EditExternalAgentPage({ params }: Props): Promise<
       </SectionCard>
     );
   }
-  const title = agent === null ? 'Edit external agent' : `Edit ${agent.label}`;
+  const title = agent === null ? 'Edit external agent' : `Edit ${agentLabel(agent.label)}`;
   return (
     <ConsolePage
-      crumbs={[...agentsCrumbs(orgId, orgNameOf(scopes, orgId)), ...(agent === null ? [] : [{ label: agent.label, href: externalAgentPath(orgId, agentId) }]), { label: 'Edit' }]}
+      crumbs={[...agentsCrumbs(orgId, orgNameOf(scopes, orgId)), ...(agent === null ? [] : [{ label: agentLabel(agent.label), href: externalAgentPath(orgId, agentId) }]), { label: 'Edit' }]}
       className="gap-6"
       data-testid="edit-external-agent"
       header={<PageHeader title={title} className="wrap-anywhere" />}

@@ -650,7 +650,8 @@ enum ErrorReason {
   ERROR_REASON_AGENT_NOT_FOUND = 941;
   // In the shared range (900-999). Emitted by the gateway (SMA-1040).
   // "agent-registry-unavailable" — the gateway cannot read the registry of the external agents.
-  // HTTP 503. Retryable.
+  // HTTP 503. Retryable. In a run that started, it is the code of a RUN_ERROR event: the route of
+  // the agent is older than the maximum stale time (SMA-1043).
   ERROR_REASON_AGENT_REGISTRY_UNAVAILABLE = 942;
   // In the shared range (900-999). Emitted by the gateway (SMA-1040).
   // "agent-input-refused" — the run input breaks a rule of the gateway. The message names the rule.
@@ -666,11 +667,16 @@ enum ErrorReason {
   ERROR_REASON_AGENT_UNAVAILABLE = 945;
   // In the shared range (900-999). Emitted by the gateway (SMA-1040), only as the code of a
   // RUN_ERROR event.
-  // "agent-stream-limit" — the run reached the time limit of the gateway.
+  // "agent-stream-limit" — the run reached a time limit of the gateway: the total time, or the time
+  // with no event of the agent.
   ERROR_REASON_AGENT_STREAM_LIMIT = 946;
   // In the shared range (900-999). Emitted by the gateway (SMA-1040), only as the code of a
   // RUN_ERROR event.
   // "agent-event-refused" — an event of the agent is too large, it is malformed, or it uses a name
   // that belongs to the platform.
   ERROR_REASON_AGENT_EVENT_REFUSED = 947;
+  // In the shared range (900-999). Emitted by the gateway (SMA-1043), only as the code of a
+  // RUN_ERROR event.
+  // "agent-route-changed" — the agent was disabled, archived or changed during the run.
+  ERROR_REASON_AGENT_ROUTE_CHANGED = 948;
 }

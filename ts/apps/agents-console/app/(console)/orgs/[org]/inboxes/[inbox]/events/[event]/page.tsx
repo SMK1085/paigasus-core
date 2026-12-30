@@ -11,6 +11,7 @@
 // The body of an event is untrusted text from outside. It is plain text in a <pre>: no HTML, no
 // Markdown, no link. The host cuts a large body and says so: the page shows its note. A body that is not
 // JSON shows as the host sent it.
+import type { Metadata } from 'next';
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
@@ -35,6 +36,8 @@ import { loadEvent } from './load';
 type Props = { params: Promise<{ org: string; inbox: string; event: string }> };
 
 const STATUS_TEXT = { pending: 'Pending', done: 'Done', dead: 'Dead', unknown: 'Unknown' } as const;
+
+export const metadata: Metadata = { title: 'Event' };
 
 export default async function EventPage({ params }: Props): Promise<ReactElement> {
   const { org, inbox, event } = await params;
