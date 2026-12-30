@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Code } from '@connectrpc/connect';
 import { ZoneProvider } from '@paigasus/app-shell';
+import { ToastProvider } from '@paigasus/ui';
 import { createMayI, organizationPrn, projectPrn, resetDiscoveryForTest, teamPrn } from '@paigasus/console-core';
 import type { IamAction } from '@paigasus/console-core';
 import { denial, modelWorldHandlers, type FakeIamHandlers, type FakeIamMethod, type ModelWorldSeed } from '@paigasus/console-core/testing';
@@ -550,7 +551,7 @@ function pageWorld(lifecycle = ACTIVE, overrides: FakeIamHandlers = {}): FakeIam
 }
 
 function render(element: ReactElement): string {
-  return renderToStaticMarkup(createElement(ZoneProvider, { zone: 'gateway', zones: zones.current, children: element }));
+  return renderToStaticMarkup(createElement(ToastProvider, null, createElement(ZoneProvider, { zone: 'gateway', zones: zones.current, children: element })));
 }
 
 const PAGES = {
@@ -677,7 +678,8 @@ describe('the Models pages', () => {
     expect(count(html, 'model-key-row')).toBe(1);
     expect(count(html, 'granted-row')).toBe(LISTS[level].granted);
     expect(count(html, 'model-row')).toBeGreaterThan(0);
-    expect(html).not.toContain('<button');
+    // A sort button in a column header changes nothing in IAM, so it is not a control here.
+    expect(html.replace(/<th[\s\S]*?<\/th>/g, '')).not.toContain('<button');
   });
 
   it('shows no keys of an archived team to a person who cannot restore it', async () => {

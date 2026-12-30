@@ -10,6 +10,7 @@ import userEvent from '@testing-library/user-event';
 import type { ReactElement, ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
+import { ToastProvider } from '@paigasus/ui';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { serviceAccountsBlock } from '../../app/(console)/service-accounts/block';
 import type { SectionOk, SectionView } from '../../app/(console)/service-accounts/view';
@@ -68,12 +69,12 @@ const OK_VIEW: SectionOk = {
   kind: 'ok',
   ownerPrn: OWNER,
   readOnly: null,
-  rows: [{ prn: SA_PRN, id: SA_ID, name: 'ci-bot', created: '2026-09-18', active: true }],
+  rows: [{ prn: SA_PRN, id: SA_ID, name: 'ci-bot', created: Date.parse('2026-09-18T10:00:00Z'), active: true }],
   page: { offset: 0, nextOffset: null },
   canCreate: true,
   selected: {
     kind: 'ok',
-    account: { prn: SA_PRN, id: SA_ID, name: 'ci-bot', created: '2026-09-18', active: true },
+    account: { prn: SA_PRN, id: SA_ID, name: 'ci-bot', created: Date.parse('2026-09-18T10:00:00Z'), active: true },
     modelCalls: 'yes',
     keys: { kind: 'ok', rows: [], page: { offset: 0, nextOffset: null } },
     controls: { allow: false, issue: true, revoke: true, archive: true },
@@ -86,9 +87,11 @@ const OK_VIEW: SectionOk = {
 
 async function block(view: SectionView, ownerPrn: string = OWNER): Promise<ReactElement> {
   return (
-    <ZoneProvider zone="gateway" zones={{ gateway: '/gateway' }}>
-      {await serviceAccountsBlock({ view, ownerKind: 'organization', ownerPrn, path: PATH })}
-    </ZoneProvider>
+    <ToastProvider>
+      <ZoneProvider zone="gateway" zones={{ gateway: '/gateway' }}>
+        {await serviceAccountsBlock({ view, ownerKind: 'organization', ownerPrn, path: PATH })}
+      </ZoneProvider>
+    </ToastProvider>
   );
 }
 
@@ -170,7 +173,7 @@ describe('serviceAccountsBlock puts the tool grant actions in their positions', 
       ...OK_VIEW,
       selected: {
         kind: 'ok',
-        account: { prn: SA_PRN, id: SA_ID, name: 'ci-bot', created: '2026-09-18', active: true },
+        account: { prn: SA_PRN, id: SA_ID, name: 'ci-bot', created: Date.parse('2026-09-18T10:00:00Z'), active: true },
         modelCalls: 'yes',
         keys: {
           kind: 'ok',

@@ -5,6 +5,7 @@
 // and nothing else runs. A section failure never fails the page. This page never redirects: the
 // organization page sends an old `?sa=` link here.
 import type { ReactElement } from 'react';
+import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
 import { isUuid } from '@paigasus/console-core';
@@ -17,6 +18,8 @@ import { serviceAccountsBlock } from '../../../service-accounts/block';
 import { parseAccountParam, parseKeyParam } from '../../../service-accounts/service-account-id';
 import { loadSettingsPrelude } from '../../../settings-prelude';
 import { loadOrganizationKeys } from './load';
+
+export const metadata: Metadata = { title: 'API keys' };
 
 type Props = {
   params: Promise<{ org: string }>;

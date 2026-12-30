@@ -60,7 +60,7 @@ test('R35: an admin adds a key, a model and a grant', async ({ page, harness }) 
   const before = harness.mock.modelListRequests.length;
 
   await addKey(page, 'team-openai', E2E_TYPED_KEY);
-  await expect(page.getByTestId('key-result')).toContainText('Key saved.');
+  await expect(page.getByTestId('toast-region')).toContainText('Key saved.');
   await expect(keyRow(page, 'team-openai')).toContainText(ANSWERED);
   // The gateway sent the typed key: it opened the sealed blob of this key.
   expect(harness.mock.modelListRequests.slice(before).map((request) => request.authorization)).toEqual([`Bearer ${E2E_TYPED_KEY}`]);
@@ -74,7 +74,7 @@ test('R35: an admin adds a key, a model and a grant', async ({ page, harness }) 
   await form.getByLabel('Max output tokens').fill('4096');
   await form.getByLabel('Context window tokens').fill('128000');
   await form.getByRole('button', { name: 'Save' }).click();
-  await expect(page.getByTestId('model-result')).toContainText('Model saved.');
+  await expect(page.getByTestId('toast-region')).toContainText('Model saved.');
 
   const row = page.getByTestId('model-row').filter({ has: page.getByText('gpt-team', { exact: true }) });
   await expect(row).toContainText('Chat Completions');
@@ -98,7 +98,7 @@ test('R36: a wrong key shows the vendor refusal, and the key stays saved', async
   const before = harness.mock.modelListRequests.length;
 
   await addKey(page, 'wrong-openai', E2E_WRONG_KEY);
-  await expect(page.getByTestId('key-result')).toContainText('Key saved.');
+  await expect(page.getByTestId('toast-region')).toContainText('Key saved.');
   await expect(keyRow(page, 'wrong-openai')).toContainText(REJECTED);
   expect(harness.mock.modelListRequests.slice(before).map((request) => request.authorization)).toEqual([`Bearer ${E2E_WRONG_KEY}`]);
 
@@ -131,7 +131,7 @@ test('R38: a key test that runs does not hold back other changes', async ({ page
   const before = harness.mock.modelListRequests.length;
 
   await addKey(page, 'slow-openai', E2E_TYPED_KEY);
-  await expect(page.getByTestId('key-result')).toContainText('Key saved.');
+  await expect(page.getByTestId('toast-region')).toContainText('Key saved.');
   await expect(keyRow(page, 'slow-openai')).toContainText('Test: The test runs now.');
   // The test is at the vendor now.
   await expect.poll(() => harness.mock.modelListRequests.length).toBe(before + 1);

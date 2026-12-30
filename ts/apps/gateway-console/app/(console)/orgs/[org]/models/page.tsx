@@ -3,6 +3,7 @@
 // /gateway/orgs/[org]/models — the Models page of an organization (SMA-1019 spec § 5.1, § 5.2).
 // GetOrganization first: a denial is the 403 view through PageError, and nothing else runs.
 import type { ReactElement } from 'react';
+import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
 import { isUuid } from '@paigasus/console-core';
@@ -17,6 +18,8 @@ import { loadModels } from '../../../models/load';
 import { isArchivedView, lifecycleView, statusColumnLabel } from '../../../node-status';
 import { loadSettingsPrelude } from '../../../settings-prelude';
 import { loadOrganizationHead } from '../load';
+
+export const metadata: Metadata = { title: 'Models · Organization' };
 
 type Props = { params: Promise<{ org: string }> };
 

@@ -115,7 +115,7 @@ describe('loadServiceAccountSection: the list', () => {
       ['ArchiveServiceAccount', 'CreateServiceAccount', 'GrantRole', 'IssueApiKey', 'RevokeApiKey'].map((action) => `${action}@${OWNER}`),
     );
     expect(view.rows.map((row) => row.name)).toEqual(['bot-0', 'bot-1']);
-    expect(view.rows[0]).toMatchObject({ id: '0190a1e5-0000-7000-8000-000000000000', created: '2026-09-18', active: true });
+    expect(view.rows[0]).toMatchObject({ id: '0190a1e5-0000-7000-8000-000000000000', created: NOW, active: true });
     expect(view.canCreate).toBe(true);
     expect(view.selected).toEqual({ kind: 'none' });
     expect(calls('serviceAccounts.getServiceAccount')).toHaveLength(0);
@@ -194,10 +194,10 @@ describe('loadServiceAccountSection: the selected account (D14)', () => {
       kind: 'ok',
       page: { offset: 50, nextOffset: null },
       rows: [
-        { id: 'k-active', prefix: 'pgs_a', status: 'active', created: '2026-09-17', expires: '2026-09-19', lastUsed: null, otherScope: null, scopePrn: OWNER, tools: false },
+        { id: 'k-active', prefix: 'pgs_a', status: 'active', created: NOW - DAY, expires: NOW + DAY, lastUsed: null, otherScope: null, scopePrn: OWNER, tools: false },
         { id: 'k-revoked', prefix: 'pgs_r', status: 'revoked', created: null, expires: null, lastUsed: null, otherScope: null, scopePrn: OWNER, tools: false },
-        { id: 'k-expired', prefix: 'pgs_e', status: 'expired', created: null, expires: '2026-09-17', lastUsed: null, otherScope: null, scopePrn: OWNER, tools: false },
-        { id: 'k-other', prefix: 'pgs_o', status: 'active', created: null, expires: null, lastUsed: '2026-09-18', otherScope: PROJECT, scopePrn: PROJECT, tools: false },
+        { id: 'k-expired', prefix: 'pgs_e', status: 'expired', created: null, expires: NOW - DAY, lastUsed: null, otherScope: null, scopePrn: OWNER, tools: false },
+        { id: 'k-other', prefix: 'pgs_o', status: 'active', created: null, expires: null, lastUsed: NOW, otherScope: PROJECT, scopePrn: PROJECT, tools: false },
       ],
     });
     expect(selected.controls).toEqual({ allow: true, issue: true, revoke: true, archive: true });
