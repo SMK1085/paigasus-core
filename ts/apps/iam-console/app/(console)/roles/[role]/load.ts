@@ -5,6 +5,7 @@
 import 'server-only';
 import { callIam, ROOT_PRN, type IamClients, type IamResult } from '@paigasus/console-core';
 import { PAGE_SIZE } from '../../../../lib/paging';
+import { personName } from '../../../../lib/person-name';
 
 /** name and email are null for a principal that is not a user. */
 export type Holder = { readonly grantId: string; readonly principalPrn: string; readonly name: string | null; readonly email: string | null };
@@ -31,7 +32,7 @@ export async function loadRoleHolders(
     return {
       grantId: grant.id,
       principalPrn: grant.principalPrn,
-      name: user === undefined ? null : user.displayName === '' ? user.email : user.displayName,
+      name: user === undefined ? null : personName(user, grant.principalPrn),
       email: user === undefined ? null : user.email,
     };
   });
