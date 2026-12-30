@@ -16,6 +16,7 @@ import {
   credentialIntent,
   EXTERNAL_FIELD_IDS,
   externalFocusTarget,
+  isNewUrl,
   needsCredentialChoice,
   outcomeAfterChange,
   owedAfter,
@@ -25,6 +26,7 @@ import {
   type CredentialChoice,
   type ExternalFormResult,
 } from './external-agent-submit';
+import { EXTERNAL_CREDENTIAL_COPY } from './external-copy';
 import { ExternalAgentFormView, type CredentialPart, type ExternalAgentFormViewProps, type ExternalFormValues } from './external-agent-view';
 
 type Links = Pick<ExternalAgentFormViewProps, 'backHref' | 'returnTo'>;
@@ -104,6 +106,7 @@ function ExternalAgentForm({ initial, credentialPart, submit, ...view }: FormPro
       outcome={outcome}
       busy={pending || outcome?.kind === 'saved'}
       hydrated={hydrated}
+      urlChange={view.mode === 'edit' && isNewUrl(initial.url, values.url)}
       credential={credentialPart(values.url, choice)}
       enterAgain={enterAgain}
       onChange={(change) => {
@@ -161,7 +164,7 @@ export function RegisterExternalAgentForm({ action, orgId, canSetCredential, ...
         const result = await action({ orgId, ...values, ...(credential === '' ? {} : { credential }) });
         // The form goes away after a success, so the message is a toast.
         if (result.kind === 'registered') {
-          toast(result.credentialMissing === true ? 'External agent registered, but the agent host did not store the credential. Set it on this page.' : 'External agent registered.');
+          toast(result.credentialMissing === true ? `External agent registered, but ${EXTERNAL_CREDENTIAL_COPY.missing}` : 'External agent registered.');
         }
         return result.kind === 'registered' ? { kind: 'saved', path: `/orgs/${orgId}/agents/external/${result.agentId}` } : result;
       }}
@@ -204,7 +207,7 @@ export function EditExternalAgentForm({ action, orgId, agentId, agentPrn, versio
         // The host takes a decision about the credential only together with the URL.
         const result = await action({ agentPrn, version: agent.version, changes: intent === null ? changes : { ...changes, url: values.url, credential: intent } });
         if (result.kind !== 'done') return result;
-        toast(result.credentialMissing === true ? 'External agent saved, but the agent host did not store the credential. Set it on this page.' : 'External agent saved.');
+        toast(result.credentialMissing === true ? `External agent saved, but ${EXTERNAL_CREDENTIAL_COPY.missing}` : 'External agent saved.');
         return saved;
       }}
     />

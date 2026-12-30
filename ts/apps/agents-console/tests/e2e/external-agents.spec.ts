@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The external agents (SMA-1041): register, edit, disable, enable and archive, against the fake IAM and
-// the fake host. The same for the credential of an agent (SMA-1045). This app has no jsdom, so these tests are the only proof of the mounted wiring: the
-// locks, the focus, the dialogs and the one refresh after a change. agent-setup.spec.ts explains
-// `clickTwice`.
+// the fake host. The same for the credential of an agent (SMA-1045).
+//
+// This app has no jsdom, so these tests are the only proof of the mounted wiring: the locks, the focus, the
+// dialogs and the one refresh after a change. agent-setup.spec.ts explains `clickTwice`.
 import { Code } from '@connectrpc/connect';
 import { agentsError, createFakeExternalAgents } from '@paigasus/console-core/testing';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
@@ -282,6 +283,7 @@ test('the form permits a submit in the first state that shows a refusal', async 
   expect(await submitDisabled()).toBe(false);
 });
 
+const ENTER_AGAIN = 'The credential field is empty. Enter the credential again.';
 const credentialDialog = (page: Page): Locator => page.getByTestId('external-credential-confirm');
 // Not getByLabel('Credential'): the card has that name too.
 const credentialField = (page: Page): Locator => page.locator('#external-agent-credential');
@@ -336,14 +338,17 @@ test('a refused credential leaves an empty field', async ({ page, harness }) => 
   await signIn(page, harness, AGENT_PATH);
   await setButton(page).click();
   // The second refusal is equal to the first one. The focus goes to the field again.
-  for (const value of ['Bearer abc', 'Bearer abc', '']) {
+  for (const value of ['Bearer abc', 'Bearer abc', '', 'Bearer abc']) {
     await credentialField(page).fill(value);
     await inDialog(page, 'Set credential').click();
     await expect(credentialField(page)).toBeFocused();
     await expect(credentialField(page)).toHaveValue('');
     await expect(credentialField(page)).toHaveAttribute('aria-invalid', 'true');
     await expect(credentialField(page)).toHaveAccessibleDescription(/Do not add the word Bearer\./);
-    await expect(credentialDialog(page).getByRole('alert')).toContainText('The credential field is empty. Enter the credential again.');
+    // An empty submit took no value, so it shows only the error at the field.
+    const alert = credentialDialog(page).getByRole('alert');
+    if (value === '') await expect(alert).not.toContainText(ENTER_AGAIN);
+    else await expect(alert).toContainText(ENTER_AGAIN);
     // The first character makes both texts false. The next refusal shows them again.
     await credentialField(page).press('x');
     await expect(credentialField(page)).toHaveValue('x');
@@ -356,6 +361,92 @@ test('a refused credential leaves an empty field', async ({ page, harness }) => 
   await expect(credentialDialog(page)).toHaveCount(0);
   await expect(setButton(page)).toBeFocused();
 });
+
+test('Enter pressed two times while a set runs makes one request', async ({ page, harness }) => {
+  const fake = createFakeExternalAgents({ orgId: ORG_ID, seeds: [{ id: EXTERNAL_AGENT_ID, label: EXTERNAL_AGENT_LABEL, url: EXTERNAL_AGENT_URL }] });
+  let release = (): void => undefined;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  harness.useWorld({
+    agents: {
+      ...fake,
+      setExternalAgentCredential: async (req) => {
+        await released;
+        return fake.setExternalAgentCredential(req);
+      },
+    },
+  });
+  let posts = 0;
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && request.headers()['next-action'] !== undefined) posts += 1;
+  });
+  await signIn(page, harness, AGENT_PATH);
+  posts = 0;
+  await setButton(page).click();
+  await credentialField(page).fill('first-credential-1');
+  await credentialField(page).press('Enter');
+  await expect.poll(() => requests(harness, 'SetExternalAgentCredential')).toHaveLength(1);
+
+  // The submit emptied the field, and an empty field makes no request. So the test puts a value into it.
+  await credentialField(page).evaluate((field: HTMLInputElement) => {
+    field.value = 'second-credential-2';
+  });
+  await credentialField(page).press('Enter');
+  await credentialField(page).press('Enter');
+  // No submit took the value.
+  await expect(credentialField(page)).toHaveValue('second-credential-2');
+  release();
+  await expect(credentialDialog(page)).toHaveCount(0);
+  await expect(toasts(page)).toContainText('The credential is set.');
+  await expect(credentialState(page)).toHaveText('Set');
+  expect(posts).toBe(1);
+  expect(requests(harness, 'SetExternalAgentCredential')).toHaveLength(1);
+  expect(requests(harness, 'SetExternalAgentCredential')[0]).toMatchObject({ credential: { bearer: 'first-credential-1' } });
+});
+
+for (const change of ['Set', 'Archive'] as const) {
+  test(`after a lost answer, Cancel shows the current state of the agent: ${change}`, async ({ page, harness }) => {
+    await signIn(page, harness, AGENT_PATH);
+    // The host does the change, and the browser does not get the answer.
+    await page.route('**/*', async (route) => {
+      if (route.request().method() !== 'POST' || route.request().headers()['next-action'] === undefined) {
+        await route.fallback();
+        return;
+      }
+      await route.fetch();
+      await route.abort();
+    });
+    let refreshes = 0;
+    page.on('request', (request) => {
+      if (request.method() === 'GET' && request.headers()['rsc'] !== undefined && new URL(request.url()).pathname === AGENT_PATH) refreshes += 1;
+    });
+    const dialog = page.getByRole('alertdialog');
+    if (change === 'Set') {
+      await setButton(page).click();
+      await credentialField(page).fill('first-credential-1');
+      await inDialog(page, 'Set credential').click();
+    } else {
+      await page.getByTestId('external-agent-archive').click();
+      await confirm(page).click();
+    }
+    await expect(dialog.getByRole('alert')).toContainText('The change may be complete. Reload the page to see the state of the agent.');
+    expect(refreshes).toBe(0);
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(dialog).toHaveCount(0);
+    if (change === 'Set') {
+      await expect(credentialState(page)).toHaveText('Set');
+      await expect(setButton(page)).toHaveText('Replace credential');
+      await expect(setButton(page)).toBeFocused();
+    } else {
+      await expect(page.getByTestId('external-agent-state')).toHaveText('Archived');
+      // The button is gone, so the focus is at the heading.
+      await expect(page.getByTestId('external-agent-archive')).toHaveCount(0);
+      await expect(page.getByTestId('external-agent-registration').getByRole('heading', { name: 'Registration' })).toBeFocused();
+    }
+    expect(refreshes).toBe(1);
+  });
+}
 
 test('a closed dialog does not send the credential', async ({ page, harness }) => {
   await signIn(page, harness, AGENT_PATH);
@@ -484,7 +575,6 @@ const save = (page: Page): Locator => page.getByRole('button', { name: 'Save cha
 const choices = (page: Page): Locator => page.getByRole('radiogroup', { name: 'The stored credential' });
 const newChoice = (page: Page): Locator => page.getByRole('radio', { name: 'Enter a new credential' });
 const removeChoice = (page: Page): Locator => page.getByRole('radio', { name: 'Remove the credential' });
-const ENTER_AGAIN = 'The credential field is empty. Enter the credential again.';
 
 test('an admin registers an agent with a credential', async ({ page, harness }) => {
   await signIn(page, harness, NEW_PATH);
@@ -580,6 +670,36 @@ test('a new URL needs a decision', async ({ page, harness }) => {
   expect(requests(harness, 'UpdateExternalAgent')[0]).toMatchObject({ version: 1n, url: OTHER_URL, credentialChange: { case: 'newCredential', value: { bearer: 'second-credential-2' } } });
 });
 
+test('the edit form says what a new URL does, also with no stored credential', async ({ page, harness }) => {
+  const text = /A new URL ends the open runs of this agent\. A change can need 30 seconds, and at most 300 seconds\./;
+  const url = page.getByLabel('URL');
+  await signIn(page, harness, EDIT_PATH);
+  await expect(url).not.toHaveAccessibleDescription(text);
+  await url.fill(OTHER_URL);
+  await expect(url).toHaveAccessibleDescription(text);
+  await expect(page.getByRole('radio')).toHaveCount(0);
+  await url.fill(` ${EXTERNAL_AGENT_URL} `);
+  await expect(url).not.toHaveAccessibleDescription(text);
+
+  // The register form has no old URL.
+  await page.goto(harness.url(NEW_PATH));
+  await url.fill(OTHER_URL);
+  await expect(url).not.toHaveAccessibleDescription(text);
+});
+
+test('the choice of a removal says what it does', async ({ page, harness }) => {
+  const text = 'The gateway then calls this agent with no credential. To revoke the credential, revoke it at the agent.';
+  harness.useWorld({ externalCredentialSet: true });
+  await signIn(page, harness, EDIT_PATH);
+  await page.getByLabel('URL').fill(OTHER_URL);
+  await expect(choices(page)).not.toContainText(text);
+  await removeChoice(page).check();
+  await expect(choices(page)).toContainText(text);
+  await expect(removeChoice(page)).toHaveAccessibleDescription(text);
+  await newChoice(page).check();
+  await expect(choices(page)).not.toContainText(text);
+});
+
 test('the admin removes the credential with a new URL', async ({ page, harness }) => {
   harness.useWorld({ externalCredentialSet: true });
   await signIn(page, harness, EDIT_PATH);
@@ -645,7 +765,9 @@ for (const mode of ['register', 'edit'] as const) {
     await credentialField(page).fill('first-credential-1');
     await (register ? submit(page) : save(page)).click();
     await page.waitForURL(harness.url(register ? NEW_AGENT_PATH : AGENT_PATH));
-    await expect(toasts(page)).toContainText(`External agent ${register ? 'registered' : 'saved'}, but the agent host did not store the credential. Set it on this page.`);
+    await expect(toasts(page)).toContainText(
+      `External agent ${register ? 'registered' : 'saved'}, but the agent host did not store the credential. Set it on the page of the agent when the host supports credentials.`,
+    );
     await expect(credentialState(page)).toHaveText('Not set');
   });
 }

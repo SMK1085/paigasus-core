@@ -317,7 +317,7 @@ describe('the page of an external agent', () => {
     const without = await detail();
     expect(without).toMatch(/data-testid="external-credential-set"[^>]*>Set credential</);
     expect(without).not.toContain('data-testid="external-credential-remove"');
-    expect(without).toContain('No credential is set. The gateway calls this agent with no credential.');
+    expect(without).toContain('No credential is set. A call of the gateway to this agent has no credential.');
     credentialWorld(true);
     const stored = await detail();
     expect(stored).toMatch(/data-testid="external-credential-set"[^>]*>Replace credential</);

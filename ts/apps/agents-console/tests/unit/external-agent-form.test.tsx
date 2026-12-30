@@ -14,6 +14,7 @@ import {
   EXTERNAL_FIELD_IDS,
   EXTERNAL_MESSAGE_ID,
   externalFocusTarget,
+  isNewUrl,
   isPlainHttp,
   LOST,
   needsCredentialChoice,
@@ -27,7 +28,7 @@ import { ExternalAgentFormView, type CredentialPart, type ExternalAgentFormViewP
 import { ExternalChangeOutcome } from '../../app/_components/external-agent-change-view';
 import { ExternalCredentialField } from '../../app/_components/external-credential-field';
 import { PRESENTATION_COPY } from '../../app/_components/error-copy';
-import { EXTERNAL_CHANGE_COPY, EXTERNAL_CREDENTIAL_COPY, EXTERNAL_FAILURE_COPY, EXTERNAL_FIELD_COPY, staleText } from '../../app/_components/external-copy';
+import { EXTERNAL_CHANGE_COPY, EXTERNAL_CREDENTIAL_COPY, EXTERNAL_FAILURE_COPY, EXTERNAL_FIELD_COPY, EXTERNAL_FORM_COPY, staleText } from '../../app/_components/external-copy';
 import type { ExternalAgentFields, ExternalFailure, ExternalRefusal } from '../../app/(console)/orgs/[org]/agents/external/external-state';
 
 const VALUES = { label: 'planner', url: 'https://agent.example.com/run', description: '', entryPaths: [], allowSystemMessages: false, healthPath: '' } as const;
@@ -50,6 +51,7 @@ function render(over: Partial<ExternalAgentFormViewProps> = {}): string {
       outcome={null}
       busy={false}
       hydrated
+      urlChange={false}
       credential={{ kind: 'none' }}
       enterAgain={false}
       onChange={vi.fn()}
@@ -165,6 +167,22 @@ describe('ExternalAgentFormView', () => {
     expect(html).toContain('New credential');
     expect(render({ mode: 'edit', credential: choiceOf({ choice: 'new' }), hydrated: false })).not.toContain('type="password"');
     expect(render({ mode: 'edit', credential: choiceOf({ choice: 'remove' }) })).not.toContain('type="password"');
+  });
+
+  it('says at the URL field that a new URL ends the open runs', () => {
+    const text = 'A new URL ends the open runs of this agent. A change can need 30 seconds, and at most 300 seconds.';
+    const description = (html: string): string => new RegExp(`<[^>]*id="${EXTERNAL_FIELD_IDS.url}-description"[^>]*>([^<]*)<`).exec(html)?.[1] ?? '';
+    const changed = description(render({ mode: 'edit', urlChange: true }));
+    expect(changed).toContain(text);
+    expect(changed).toContain(EXTERNAL_FORM_COPY.urlHint);
+    expect(description(render({ mode: 'edit' }))).toBe(EXTERNAL_FORM_COPY.urlHint);
+  });
+
+  it('says what a removal does, only for the choice of a removal', () => {
+    const text = 'The gateway then calls this agent with no credential. To revoke the credential, revoke it at the agent.';
+    const html = render({ mode: 'edit', credential: choiceOf({ choice: 'remove' }) });
+    expect(html.indexOf(text)).toBeGreaterThan(html.lastIndexOf('type="radio"'));
+    for (const choice of [null, 'new'] as const) expect(render({ mode: 'edit', credential: choiceOf({ choice }) })).not.toContain(text);
   });
 
   it('offers only the removal with no capability', () => {
@@ -314,6 +332,17 @@ describe('submitOnce', () => {
     submitOnce(lock, call, { run, settle: () => false });
     expect(call).not.toHaveBeenCalled();
     expect(lock.current).toBe(true);
+  });
+});
+
+describe('isNewUrl', () => {
+  it.each([
+    ['https://a.example.com/run', false],
+    [' https://a.example.com/run ', false],
+    ['https://a.example.com/', true],
+    ['', true],
+  ])('compares the trimmed text %j', (typed, expected) => {
+    expect(isNewUrl('https://a.example.com/run', typed)).toBe(expected);
   });
 });
 

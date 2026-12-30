@@ -57,11 +57,15 @@ export function ExternalAgentCredential(props: ExternalAgentCredentialProps): Re
   const [target, setTarget] = useState({ url: props.url, version: props.version, label: props.label });
   /** The user typed after the last submit, so a text about an empty or a wrong field is false. */
   const [typed, setTyped] = useState(false);
+  /** The last submit took a value that is not empty. It never holds the value. */
+  const [took, setTook] = useState(false);
   const { hydrated, pending, open, change, outcome, message, messageRef, begin, close, confirm, closed } = useExternalChange<ExternalCredentialChange>({
     initial: 'set',
     call: async (name) => {
       if (name === 'remove') return props.clearAction({ agentPrn, version: target.version });
       const credential = takeCredential(credentialField());
+      // Here and not in `submit`: a second Enter while a call runs takes nothing, and must not change this.
+      setTook(credential !== '');
       return credential === '' ? { kind: 'invalid', field: 'credential' } : props.setAction({ agentPrn, version: target.version, credential });
     },
     doneText: (name) => EXTERNAL_CREDENTIAL_CHANGE_COPY[name].done,
@@ -71,7 +75,7 @@ export function ExternalAgentCredential(props: ExternalAgentCredentialProps): Re
   const refused = outcome !== null && outcome.kind !== 'done';
   const wrongValue = outcome?.kind === 'invalid' && outcome.field === 'credential';
   const fieldError = sets && wrongValue && !typed;
-  const enterAgain = sets && !typed && outcome !== null && outcome.kind !== 'done' && canEnterAgain(outcome);
+  const enterAgain = sets && took && !typed && outcome !== null && outcome.kind !== 'done' && canEnterAgain(outcome);
   const submit = (): void => {
     setTyped(false);
     confirm();

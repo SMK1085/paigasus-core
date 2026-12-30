@@ -36,6 +36,8 @@ export type ExternalAgentFormViewProps = {
   readonly outcome: ExternalFormResult | null;
   readonly busy: boolean;
   readonly hydrated: boolean;
+  /** The edit form, and the typed URL is not the URL of the agent. */
+  readonly urlChange: boolean;
   readonly credential: CredentialPart;
   /** The last submit took the credential, and a second try can work. */
   readonly enterAgain: boolean;
@@ -53,6 +55,7 @@ const ENTRY_HINT_ID = 'external-agent-entry-hint';
 const CHOICE_LEGEND_ID = `${EXTERNAL_FIELD_IDS.credentialChoice}-legend`;
 const CHOICE_HINT_ID = `${EXTERNAL_FIELD_IDS.credentialChoice}-hint`;
 const CHOICE_SETUP_ID = `${EXTERNAL_FIELD_IDS.credentialChoice}-setup`;
+const CHOICE_REMOVE_ID = `${EXTERNAL_FIELD_IDS.credentialChoice}-remove-hint`;
 const CHOICE_ERROR_ID = `${EXTERNAL_FIELD_IDS.credentialChoice}-error`;
 
 function Message({ mode, outcome, backHref, returnTo }: Pick<ExternalAgentFormViewProps, 'mode' | 'outcome' | 'backHref' | 'returnTo'>): ReactElement | null {
@@ -126,6 +129,7 @@ function CredentialChoiceGroup({ busy, choice, canSet, error, onChoice }: Choice
             // Not `disabled`, as the checkboxes below.
             aria-disabled={busy}
             checked={choice === name}
+            {...(name === 'remove' && choice === 'remove' ? { 'aria-describedby': CHOICE_REMOVE_ID } : {})}
             onChange={() => {
               onChoice(name);
             }}
@@ -133,6 +137,11 @@ function CredentialChoiceGroup({ busy, choice, canSet, error, onChoice }: Choice
           {text}
         </label>
       ))}
+      {choice === 'remove' ? (
+        <p id={CHOICE_REMOVE_ID} className="text-muted-foreground text-sm">
+          {EXTERNAL_CREDENTIAL_COPY.choiceRemoveHint}
+        </p>
+      ) : null}
       {error === undefined ? null : (
         <p id={CHOICE_ERROR_ID} className="text-destructive text-sm">
           {error}
@@ -180,7 +189,12 @@ export function ExternalAgentFormView(props: ExternalAgentFormViewProps): ReactE
         {/* One value in the first version, so there is nothing to select. */}
         <span>AG-UI</span>
       </div>
-      <Field label="URL" htmlFor={EXTERNAL_FIELD_IDS.url} description={EXTERNAL_FORM_COPY.urlHint} {...errorOf('url')}>
+      <Field
+        label="URL"
+        htmlFor={EXTERNAL_FIELD_IDS.url}
+        description={props.urlChange ? `${EXTERNAL_FORM_COPY.urlHint} ${EXTERNAL_FORM_COPY.urlChange}` : EXTERNAL_FORM_COPY.urlHint}
+        {...errorOf('url')}
+      >
         <Input
           value={values.url}
           // Not type="url": the browser would trim and check the text in its own way.

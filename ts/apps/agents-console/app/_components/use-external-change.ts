@@ -5,7 +5,8 @@
 //
 // After a success the dialog closes, a toast says what happened, the focus moves, then router.refresh()
 // runs one time. A refusal that says that this page is old (staleText) stays in the dialog. When the user
-// closes it, the message shows on the page, gets the focus, and the page refreshes.
+// closes it, the message shows on the page, gets the focus, and the page refreshes. After a lost answer the
+// change can be complete, so the page refreshes too when the user closes the dialog. It shows no message.
 import { useRef, useState, useTransition, type RefObject } from 'react';
 import { useRouter } from 'next/navigation';
 import { useHydrated, useToast } from '@paigasus/ui';
@@ -18,7 +19,10 @@ export type ExternalChangeDeps<K extends string> = {
   readonly initial: K;
   readonly call: (change: K) => Promise<ChangeExternalResult>;
   readonly doneText: (change: K) => string;
-  /** The focus after a success, when the dialog is gone. */
+  /**
+   * The focus when the dialog is gone, after a success or a lost answer. The refresh can remove the button of
+   * the change, so the target must be an element that stays.
+   */
   readonly focusAfter: (change: K, trigger: HTMLElement | null) => void;
 };
 
@@ -89,7 +93,8 @@ export function useExternalChange<K extends string>(deps: ExternalChangeDeps<K>)
       settle: (result) => {
         if (result.kind !== 'done') {
           const text = staleText(result);
-          if (text !== null) refreshRef.current = true;
+          const lost = result.kind === 'failure' && result.failure === 'unknown';
+          if (text !== null || lost) refreshRef.current = true;
           // A state update after an `await` is not part of the transition. The second `startTransition` makes
           // the refusal show in the commit that ends the pending state, so the dialog controls are enabled then.
           startTransition(() => {
@@ -114,7 +119,7 @@ export function useExternalChange<K extends string>(deps: ExternalChangeDeps<K>)
     doneRef.current = false;
     closeFocus(refreshRef, {
       focusMessage: () => {
-        if (done) deps.focusAfter(change, triggerRef.current);
+        if (done || stale === null) deps.focusAfter(change, triggerRef.current);
         else messageRef.current?.focus();
       },
       focusTrigger: () => triggerRef.current?.focus(),

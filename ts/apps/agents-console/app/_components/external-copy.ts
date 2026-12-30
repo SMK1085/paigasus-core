@@ -49,6 +49,7 @@ export function staleText(outcome: ChangeExternalResult | null): string | null {
 export const EXTERNAL_FORM_COPY = {
   labelHint: 'The label is a part of the path at the gateway. It cannot change later.',
   urlHint: 'The full address of the AG-UI endpoint. Do not put a secret in it.',
+  urlChange: 'A new URL ends the open runs of this agent. A change can need 30 seconds, and at most 300 seconds.',
   healthHint: 'A path on the same host, for example /ping.',
   entryLegend: 'Entry paths',
   interactive: 'Interactive: a live call through the gateway',
@@ -88,14 +89,17 @@ export const EXTERNAL_CREDENTIAL_COPY = {
   notConfigured: 'The operator did not set up credentials for external agents.',
   enterAgain: 'The credential field is empty. Enter the credential again.',
   isSet: 'A credential is set. The gateway sends it with each call to this agent.',
-  isNotSet: 'No credential is set. The gateway calls this agent with no credential.',
+  isNotSet: 'No credential is set. A call of the gateway to this agent has no credential.',
   archived: 'An archived agent has no credential.',
+  /** The end of the message after a success. The card can have no button, so the text has the condition. */
+  missing: 'the agent host did not store the credential. Set it on the page of the agent when the host supports credentials.',
   optionalLabel: 'Credential (optional)',
   newLabel: 'New credential',
   choiceLegend: 'The stored credential',
   choiceHint: 'The stored credential does not move to a new URL. Select what happens to it.',
   choiceNew: 'Enter a new credential',
   choiceRemove: 'Remove the credential',
+  choiceRemoveHint: 'The gateway then calls this agent with no credential. To revoke the credential, revoke it at the agent.',
   owed: 'The credential field is empty. Enter the credential again, or select Register with no credential.',
   registerWithout: 'Register with no credential',
 } as const;

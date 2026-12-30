@@ -113,9 +113,14 @@ export function isPlainHttp(url: string): boolean {
   return url.trim().toLowerCase().startsWith('http://');
 }
 
-/** true when a credential is set and the trimmed typed URL is not the URL of the agent. */
+/** true when the trimmed typed URL is not the URL of the agent. */
+export function isNewUrl(initialUrl: string, typedUrl: string): boolean {
+  return typedUrl.trim() !== initialUrl;
+}
+
+/** true when a credential is set and the typed URL is a new one. */
 export function needsCredentialChoice(credentialSet: boolean, initialUrl: string, typedUrl: string): boolean {
-  return credentialSet && typedUrl.trim() !== initialUrl;
+  return credentialSet && isNewUrl(initialUrl, typedUrl);
 }
 
 export type CredentialChoice = 'new' | 'remove';
