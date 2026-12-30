@@ -265,6 +265,14 @@ fn user(text: &str) -> Value {
     json!([{"id": "m1", "role": "user", "content": text}])
 }
 
+/// The `toolCallId` of an event or of an interrupt. It is a text that is not empty.
+#[track_caller]
+fn call_id(value: &Value) -> &str {
+    let id = value["toolCallId"].as_str().expect("a toolCallId");
+    assert!(!id.is_empty(), "{value}");
+    id
+}
+
 /// The events of a stream, with no comment frame.
 #[track_caller]
 fn events(sent: &Sent) -> Vec<Value> {
@@ -312,7 +320,7 @@ async fn a_run_with_a_tool_call_streams_through_the_gateway_with_the_thread_id_o
     let args: String = of(&got, "TOOL_CALL_ARGS").iter().map(|e| e["delta"].as_str().expect("a delta")).collect();
     assert_eq!(serde_json::from_str::<Value>(&args).expect("JSON arguments"), json!({"numbers": [2, 3]}));
     assert_eq!(of(&got, "TOOL_CALL_END").len(), 1);
-    assert_eq!(result[0]["toolCallId"], start[0]["toolCallId"]);
+    assert_eq!(call_id(result[0]), call_id(start[0]));
     assert_eq!(result[0]["content"], "5");
 
     // The caller sees its own ids. The agent got the bound thread id, a UUID of version 8.
@@ -342,7 +350,7 @@ async fn a_tool_approval_reaches_the_client_and_the_gateway_refuses_the_resume()
     let id = interrupts[0]["id"].as_str().expect("an interrupt id");
     let call = of(&got, "TOOL_CALL_START");
     assert_eq!((call.len(), call[0]["toolCallName"].as_str()), (1, Some("reset")), "{got:?}");
-    assert_eq!(interrupts[0]["toolCallId"], call[0]["toolCallId"], "{finished}");
+    assert_eq!(call_id(&interrupts[0]), call_id(call[0]), "{finished}");
     assert!(of(&got, "TOOL_CALL_RESULT").is_empty(), "{got:?}");
     assert_eq!(agent.resets.load(Ordering::SeqCst), 0);
 
