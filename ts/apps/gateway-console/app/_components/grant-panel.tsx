@@ -21,7 +21,7 @@
 // message of a failed load, else to the heading.
 'use client';
 
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { startTransition, useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import { Button, ConfirmDialog, Input, SubmitButton, useToast } from '@paigasus/ui';
 import { MODELS_COPY } from '../(console)/models/copy';
 import type { GrantChangeState, GrantPanelData, GranteeChoice, WriteFailure } from '../(console)/models/view';
@@ -159,6 +159,8 @@ export function GrantPanel({
     setRunning(name);
     setResult(null);
     setAddFailure(null);
+    // Here, not in the work: an update in the work is part of the transition, so it shows only at the end.
+    setQuestion((current) => (current === null ? null : { ...current, failure: null }));
   };
 
   function formOf(granteePrn: string): FormData {
@@ -191,13 +193,17 @@ export function GrantPanel({
         setChoice('');
         setPrn('');
         setResult({ kind: 'done', message: MODELS_COPY.grantAdded });
-      } else if (state.unknownResult === true) {
-        // Not at the field: the form goes away when the grant was made after all.
-        setResult({ kind: 'failed', failure: state });
-      } else {
-        setAddFailure({ field, failure: state, text: null });
       }
       await reload();
+      // The refusal shows after the reload, because the action runs until then. `startTransition` makes it
+      // show in the commit that ends the pending state, so the form is enabled then.
+      if (!state.ok) {
+        startTransition(() => {
+          // An unknown result is not at the field: the form goes away when the grant was made after all.
+          if (state.unknownResult === true) setResult({ kind: 'failed', failure: state });
+          else setAddFailure({ field, failure: state, text: null });
+        });
+      }
       // A refusal goes to its field. A success goes back to "Grant", which a full list does not have.
       if (state.ok) requestFocus(() => submitRef.current ?? resultRef.current, from);
       else requestFocus(() => (state.unknownResult === true ? resultRef.current : (errorTarget(panelRef.current) ?? resultRef.current)), from);
@@ -206,17 +212,21 @@ export function GrantPanel({
 
   function revoke(entry: GranteeChoice): void {
     run(start('revoke'), async () => {
-      setQuestion((current) => (current === null ? null : { ...current, failure: null }));
       const state = await runAction(actions.remove, formOf(entry.prn));
       if (state === null) return;
       if (state.ok) {
         revokedRef.current = true;
         setQuestion((current) => (current === null ? null : { ...current, open: false }));
         toast(MODELS_COPY.grantRemoved);
-      } else {
-        setQuestion((current) => (current === null ? null : { ...current, failure: state }));
       }
       await reload();
+      if (state.ok) return;
+      // The refusal shows after the reload, because the action runs until then. A state update after an
+      // `await` is not part of the transition. `startTransition` makes the refusal show in the commit
+      // that ends the pending state, so the dialog controls are enabled then.
+      startTransition(() => {
+        setQuestion((current) => (current === null ? null : { ...current, failure: state }));
+      });
     });
   }
 

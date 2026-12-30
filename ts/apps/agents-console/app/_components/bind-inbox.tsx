@@ -139,7 +139,17 @@ export function BindInbox(props: BindInboxProps): ReactElement {
                   {
                     action: props.action,
                     run: startTransition,
-                    show: setOutcome,
+                    // A result comes after an `await`, which is not part of the transition. The second
+                    // `startTransition` makes the refusal show in the commit that ends the pending state,
+                    // so "Back" is enabled then. The clear comes before the call, and it must show at once:
+                    // in a transition it would wait for the answer, and the same refusal would change nothing.
+                    show: (result) => {
+                      if (result === null) setOutcome(null);
+                      else
+                        startTransition(() => {
+                          setOutcome(result);
+                        });
+                    },
                     succeed: (id) => {
                       boundRef.current = true;
                       setInboxId(id);

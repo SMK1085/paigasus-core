@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The Bind inbox dialog (SMA-1001). This app has no jsdom, so the steps render as static markup, and
+// The Bind inbox dialog (SMA-1001). This file uses no jsdom, so the steps render as static markup, and
 // the rules of the clicks run with plain stubs (bind-inbox-submit.ts). The real clicks and the focus
 // have browser tests.
 import type { ReactElement } from 'react';
