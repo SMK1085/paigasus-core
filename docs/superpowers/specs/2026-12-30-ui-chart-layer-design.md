@@ -11,8 +11,9 @@
 - **First consumers:** the Usage and Spend pages of
   `2026-12-29-sma-988-gateway-usage-record-design.md` ("the usage design").
 
-**[P*n*]** marks a proposal of the author. **[Spike]** marks a result of a throwaway spike with
-`@tanstack/charts` 1.6.1 on 2026-12-30. **[Not run]** marks a claim that nobody tested.
+**[P*n*]** marks a proposal of the author. **[Call]** marks a call of the author after a check by a
+builder. **[Spike]** marks a result of a throwaway spike with `@tanstack/charts` 1.6.1 on 2026-12-30.
+**[Run]** marks a result of a later throwaway test in jsdom. **[Not run]** marks a claim that nobody tested.
 
 Path short form: `UI/` = `ts/packages/paigasus-ui/`.
 
@@ -32,7 +33,8 @@ number formats, legend, tooltip and data table. One directory knows the library.
 ## Goals
 
 - Six wrappers: stacked bars, line, stacked area, donut, ranking and sparkline.
-- Each number of a chart is also in a table that a keyboard and a screen reader can reach.
+- Each number of a chart is also in a table that a keyboard and a screen reader can reach. `Sparkline` is
+  the one exception (section 4).
 - A page without a chart loads no chart code.
 - A change of the library changes no console and no public prop.
 
@@ -64,7 +66,9 @@ number formats, legend, tooltip and data table. One directory knows the library.
 | pnpm refuses a package version that is less than 24 hours old in CI | `ts/CLAUDE.md` |
 
 The usage design says that no library is used and that `BarChart` renders with no client code. The
-decisions of the user replace both statements. The first pull request corrects that text.
+decisions of the user replace both statements. The first pull request corrects these lines of the file
+(numbers at `2c0f66bb`): 116 (no chart component, no chart library), 970 to 974 (the paragraph "Charts"),
+1040 (the tests) and 1065 (row 3 of "Delivery").
 
 ## Approaches
 
@@ -84,8 +88,8 @@ decisions of the user replace both statements. The first pull request corrects t
 - The catalog in `ts/pnpm-workspace.yaml` gets `'@tanstack/charts': 1.6.1`: an exact version with a
   comment and no caret. `UI/package.json` uses `catalog:`.
 - **Refined:** `.github/dependabot.yml` gets a group `tanstack-charts`, like the group `napi-cli`. An
-  exact pin does not stop Dependabot. Without the group, a chart update arrives in the shared
-  `npm-minor-patch` pull request.
+  exact pin does not stop Dependabot. The group has the exact pattern `@tanstack/charts`, and
+  `npm-minor-patch` gets the same name in `exclude-patterns` **[Call]**.
 - The directory `UI/src/charts/` owns the library. An upgrade is one pull request that runs its tests
   and has new screenshots in light and in dark.
 
@@ -101,9 +105,12 @@ decisions of the user replace both statements. The first pull request corrects t
 - `@paigasus/app-shell` cannot import the new path. Its lint rule allows only `@paigasus/ui`, and a
   run of that rule refused `@paigasus/ui/charts`. The shell needs no chart, so the rule stays.
 
-**One open measurement.** The spike had one wrapper behind the subpath. It did not measure if a page
-with one wrapper also loads the code of the other wrappers. The second pull request measures this. If
-the page loads all of them, each wrapper gets its own subpath, such as `@paigasus/ui/charts/donut`.
+**The import path is fixed in pull request 1 [Call].** The spike had one wrapper behind the subpath. It did
+not measure if a page with one wrapper also loads the code of the other wrappers. Pull request 1 measures
+this with a second, temporary wrapper file (a donut, because the polar code is easy to find). If the page
+with bars loads the donut code, there is no shared `index.ts`. Each wrapper then gets its own subpath, such
+as `@paigasus/ui/charts/stacked-bars`. The temporary file is not merged. After pull request 1, no import
+path of a console changes.
 
 ### 3. Public props **[P3]**
 
@@ -113,7 +120,7 @@ export type ChartColor = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 'danger' | 'other';
 export type ChartFormat = 'number' | 'usd';
 
 export interface ChartFrameProps {
-  readonly title: string; // "Requests for each hour". The caption of the table
+  readonly title: string; // "Requests for each hour". The accessible name, not visible
   readonly valueLabel: string; // the unit: "Requests", "Tokens" or "USD"
   readonly format?: ChartFormat; // default 'number'
   readonly emptyTitle?: string; // default "No data"
@@ -123,7 +130,7 @@ export interface ChartFrameProps {
 }
 
 export interface ChartSeries {
-  readonly label: string; // unique in the chart
+  readonly label: string;
   readonly color?: ChartColor; // default: the position in the list
 }
 
@@ -140,7 +147,7 @@ export interface TimeSeriesProps extends ChartFrameProps {
 }
 
 export interface ChartItem {
-  readonly label: string; // unique in the chart
+  readonly label: string;
   readonly value: number | null;
   readonly color?: ChartColor;
 }
@@ -171,7 +178,7 @@ export function Sparkline(props: SparklineProps): ReactElement;
 | `LineChart` | a trend, and a comparison of series that do not add up | A UTC time scale |
 | `StackedAreaChart` | the share of series in a total over time | A UTC time scale |
 | `DonutChart` | the share of a few parts | The legend shows each share in percent |
-| `RankingChart` | a breakdown, such as spend by model | One colour, the order of the caller, height from the number of rows |
+| `RankingChart` | a breakdown, such as spend by model | The order of the caller, height from the number of rows. All bars have colour 1. An item colour has an effect only for `'danger'` and `'other'` **[Call]** |
 | `Sparkline` | a small trend beside a number | No axis, legend, tooltip or table |
 
 Example, in a server page:
@@ -197,6 +204,12 @@ sends money as a decimal string. The page converts it to a number for the chart.
 The frame is a `<figure>`. From top to bottom it has the legend, the drawing, the disclosure and the
 table.
 
+- **Texts [Call].** `title` is not visible. It is the caption of the table and the label that the library
+  needs. The card around the chart shows the visible title, for example with `SectionCard`. `valueLabel`
+  stands at the value axis, and the table has the line "Unit: Requests". The text below the time axis and
+  the head of the time column are "Hour (UTC)" or "Day (UTC)", from `bucket`. This agrees with the usage
+  design: a label for each axis, and all times with the label "UTC". `RankingChart` has no text at its item
+  axis. `itemLabel` is the head of the item column.
 - **Legend.** HTML, drawn by the frame. The library legend stays off. One series with no missing value
   needs no legend.
 - **Table.** One table for all users, as in PR 786. It is a sibling of a native `<details>` with the
@@ -210,7 +223,9 @@ table.
   page can show a loading state. The first chart that gets its data in the browser adds the prop.
 - **Changed: `Sparkline` does not use the frame.** It stands beside its number, for example in a
   `StatCard`. That card can be one link, and a link must not contain a disclosure. The prop `summary`
-  is necessary, and it is the text for a screen reader.
+  is necessary, and it is the text for a screen reader. The drawing is `aria-hidden`, 32 CSS pixels high and
+  as wide as its container. With no value, it is an empty box of the same height, and `summary` stays
+  **[Call]**.
 
 ### 5. Colours **[P5]**
 
@@ -244,7 +259,13 @@ series.
 - **Refined: the drawing is no tab stop, and it is `aria-hidden`.** The first idea was "one tab stop or
   none". A focusable drawing with no keys has no use. PR 786 has the same rule: a screen reader reads
   each number one time. The library puts the tooltip into the chart container, so the wrapper hides
-  its live region too. A test proves this.
+  its live region too **[Run]**.
+- **A click does not pin the tooltip and does not move the focus [Call].** Each definition has
+  `tooltip.sticky: false`. By default, a click pins the tooltip, and a pinned tooltip with a custom body
+  gets `role="dialog"` **[Run]**. A dialog must not be inside an `aria-hidden` parent.
+  - This option alone is not sufficient. The `<svg>` has `tabindex="-1"`, so a click still moves the focus
+    into it **[Run]**. The frame calls `preventDefault` on `mousedown` in the drawing. Then the focus stays
+    outside **[Run]**.
 - The disclosure "Show data" is the only tab stop of a chart. The table is the accessible way to read
   a value.
 - The frame draws no motion.
@@ -254,15 +275,18 @@ series.
 - The wrappers use `Chart` from `@tanstack/charts/react/tooltip` with `renderTooltipBody`. The same
   prop on `@tanstack/charts/react` does nothing **[Spike]**.
 - In a time chart, the tooltip shows the whole bucket: the full date and one line for each series. The
-  frame reads the lines from its own data, so a missing value shows as "No value". A bucket with no
-  value at all has no point, so it has no tooltip.
+  frame reads the lines from its own data, so a missing value shows as "No value". The mark for `null` is
+  a point too. So the tooltip also opens at a bucket with no value at all **[Run]**.
 - Known limit: a custom body is one frame late (library issue #239, open).
 
 | Place | `number` | `usd` | Date |
 |---|---|---|---|
-| Axis | `1.2M` | `$1.2K`, with as many digits as the axis step needs | `14:00` for an hour, `28 Dec` for a day |
-| Tooltip and table | `1,234,567` | `$1,234.56`, and `< $0.01` below one cent | `28 Dec 2026, 14:00 UTC` or `28 Dec 2026` |
+| Axis | `1.2M` | `$1.2K` | `14:00` for an hour, `28 Dec` for a day |
+| Tooltip and table | `1,234,567`, at most 2 fraction digits | `$1,234.56`, always 2 fraction digits | `28 Dec 2026, 14:00 UTC` or `28 Dec 2026` |
 
+- **Small values [Call].** Zero is `0` and `$0.00`. A value above zero and below 0.01 is `< 0.01` or
+  `< $0.01`, so it never looks like zero. A negative one is `> -0.01` or `> -$0.01`. An axis has as many
+  digits as its step needs.
 - **Changed: there is no separate token-count format.** A token count is a whole number, and
   `valueLabel` gives the unit. Two names for one result can only drift.
 - The full dates use `formatDateTime` and `formatDate`. The two short forms are new functions in
@@ -270,8 +294,11 @@ series.
 - The numbers use the fixed locale `en-US`. The suffixes K, M, B and T come from a table in the code.
   **[Spike]** A difference between the server and the client in the SVG gives no React warning, so a
   default locale is not safe.
-- The horizontal axis has at most 8 labels, at equal steps, and the first bucket has one. The wrapper
-  passes exact tick values. The present function `labelIndexes` selects them.
+- The time axis has at most 8 labels, at equal steps, and the first bucket has one. In a drawing that is
+  less than 420 pixels wide, it has at most 4 **[Call]**. The wrapper passes exact tick values. The function
+  `labelIndexes` from the branch of PR 786 selects them.
+- An hour label also has the date at the first label of each day, for example `28 Dec 14:00` **[Call]**. So
+  the first label of an hour chart always has a date.
 
 ### 8. Edge data **[P8]**
 
@@ -283,19 +310,26 @@ negative value becomes `null` in all charts except `LineChart` and `Sparkline`.
 | No points or items | The empty state. No axes, no disclosure |
 | All values `null` | The empty state. The disclosure and the table stay |
 | Zero in all buckets | The axes and no bars. Zero is a value |
-| `null` in bars | No bar, a short mark at the base line, and the legend entry "No value" |
-| `null` in a line or an area | A gap, and the legend entry "No value" |
+| `null` in bars | No bar, a short mark below the base line, and the legend entry "No value" |
+| `null` in a line or an area | A gap, the same mark, and the same legend entry **[Call]** |
 | A point with no neighbour | A dot. Without it, a line or an area draws nothing **[Spike]** |
 | A very small value in a bar | A bar at least 1 pixel high. The tooltip and the table show the true value |
 | A value of zero or `null` in a donut | Not in the ring. It is in the table |
 | A donut with no positive value | The empty state, and the table |
+| Too few or too many `values` in a point | A missing one is `null`. An extra one is ignored **[Call]** |
+| An invalid `at` | An error in development and in tests. In production the point is not drawn, and the table shows its raw text and values **[Call]** |
+| A duplicate `at` | An error in development and in tests. In production the first one is drawn, and the table has both rows **[Call]** |
+| Duplicate labels of items or series | Allowed. Each one has its own bar, part or line, and its own table entry **[Call]** |
 
 - **Refined:** the legend says "No value", not "No data". PR 786 uses this text. "No data" is the title
   of the empty state.
 - **[Spike]** `pie` throws on a negative value. The clean step runs first, so the donut never throws.
 - The library has no option for a minimum bar height. The wrapper raises the drawn value, not the shown
-  one. The mark for `null` is a second mark in the definition. Both are **[Not run]**, and the first
-  pull request proves them.
+  one. This is **[Not run]**, and the first pull request proves it.
+- The mark for `null` is a second mark in the definition: a `text` mark with an offset. It draws below the
+  base line **[Run]**.
+- **Why duplicate labels are no error.** A label is a name that a user can choose, and two projects can have
+  the same name. The wrapper uses the position as the key, so no number is lost.
 
 ### 9. Guards **[P9]**
 
@@ -305,6 +339,12 @@ negative value becomes `null` in all charts except `LineChart` and `Sparkline`.
   - The rule is a custom rule in `ts/packages/paigasus-next-config/src/eslint.mjs`, next to
     `no-js-relative-specifier`. A second `no-restricted-imports` block replaces the options of the
     first one and switches off a boundary with no error.
+  - **A new export `libraryRules` holds it [Call].** Its scope is `apps/**` and `packages/**`, tests
+    included. It ignores only `packages/paigasus-ui/src/charts/**`. `ts/eslint.config.js` spreads it, and a
+    test in `boundaries.test.ts` pins the spread, as for `sourceRules`.
+  - It registers the same plugin object `paigasusPlugin`. The test that `sourceRules` has one block stays
+    unchanged, because the new block is not in that array.
+  - So the tests of `paigasus-ui` do not import the library. They test the wrappers.
   - It covers `@tanstack/charts`, its subpaths and `@tanstack/react-charts`: static, type-only and
     dynamic imports, and re-exports. pnpm already makes the package unresolvable in an app, but only
     as a side effect.
@@ -313,9 +353,11 @@ negative value becomes `null` in all charts except `LineChart` and `Sparkline`.
   import through a different component.
 - **(c) No library type in a public prop.** A test fails when `types.ts` imports the library, or when
   `index.ts` exports a type from a different file.
-- **(d) Wrapper tests in jsdom.** The stable selectors are `.ts-chart__bar`, `.ts-chart__line`,
-  `.ts-chart__area`, `.ts-chart__arc`, `.ts-chart__dot` and `.ts-chart-tooltip`. No test uses
-  `data-ts-key`, because its format is internal.
+- **(d) Wrapper tests in jsdom.** The bar, line, area, dot and text marks have no option for a class
+  name. So a test selects a mark by its library class and its colour token **[Call]**. An example is
+  `.ts-chart__marks .ts-chart__bar rect[fill="var(--pgs-chart-1)"]`. A line has the token in `stroke`. The
+  "No value" mark is the only one with `--pgs-chart-no-data`. The tooltip is `.ts-chart-tooltip`. No test
+  uses `data-ts-key`, because its format is internal.
 
 Each guard has a negative control: a fixture that breaks the rule and must fail.
 
@@ -324,10 +366,14 @@ Each guard has a negative control: a fixture that breaks the rule and must fail.
 PR 786 does not merge. The first pull request of this design replaces it, and PR 786 closes with a link.
 No console uses `BarChart` yet, so nothing needs a migration.
 
+**The code is not on `main` [Call].** It is on the branch `feature/sma-1123-ui-bar-chart`. The builder
+ports `labelIndexes` (from `src/lib/bar-scale.ts`), its test, the contrast test and the frame tests. The
+new work uses a new branch, `feature/sma-1123-ui-chart-layer`.
+
 | Tests of PR 786 | What happens |
 |---|---|
 | Table content, zero against "No value", unit, one reading for each number, disclosure, `dataLabel`, no scroll container, legend rules, axe | Move to the frame with the same assertions |
-| Stack order, small value, no `NaN`, mark for `null` | Move to `StackedBarChart`. The selectors change from `rect[data-series]` and `data-slot` to the `.ts-chart__*` classes |
+| Stack order, small value, no `NaN`, mark for `null` | Move to `StackedBarChart`. The selectors change from `rect[data-series]` and `data-slot` to the selectors of section 9 |
 | "No points" shows axes | Changes: it shows the empty state |
 | One tab stop, at most 8 labels, the test of `labelIndexes` | Stay. The drawing now has `tabindex="-1"` and an `aria-hidden` parent |
 | Token classes such as `fill-primary` | Changes: the attributes contain `var(--pgs-…)` and no raw colour |
@@ -341,12 +387,12 @@ No console uses `BarChart` yet, so nothing needs a migration.
 
 | Cost or risk | What is known | Answer |
 |---|---|---|
-| Page weight | **[Spike]** +40,776 bytes gzip for a page with stacked bars, +50,657 with most chart types. The base page has 253,130. The spike did not use the React tooltip entry | Subpath export. Each pull request reports the new number |
+| Page weight | **[Spike]** +40,776 bytes gzip for a page with stacked bars, +50,657 with most chart types. The base page has 253,130. The spike did not use the React tooltip entry | Subpath export. Each pull request reports the new number, with the method of the spike: the gzip sum of all script responses of a throwaway page |
 | Lockfile | 42 new packages: MIT, ISC or BSD-3-Clause. No install script | `repo:osv` checks them. No npm licence gate exists |
 | Young library | 1.0.0 on 2026-10-03. 1.7.0, 1.7.1 and 1.7.2 all on 2026-12-30 | Exact pin, own update group, wrappers |
 | pnpm notice | **[Spike]** Each install prints "Packages awaiting approval: @tanstack/charts skills". A frozen install with `CI=true` exits 0. The real CI is not proven | Do not approve. The first pull request proves CI |
 | Types | A definition with the type `ChartDefinition` does not fit `Chart`. One array of different definitions does not type-check | The type is inferred in each wrapper. No shared "any chart" helper |
-| Pointer speed | Library issues #186, #187 and #188 are open | The first pull request tests 366 buckets in a browser |
+| Pointer speed | Library issues #186, #187 and #188 are open | The browser check with 366 buckets ("Test plan") |
 | Open drawing defects | Issue #197: a radius distorts narrow bars. Issue #228: a printed chart keeps the screen width | Bars have square corners. The print defect is accepted |
 
 **Content Security Policy.** The server HTML of the library has `style=` attributes on two `div`
@@ -372,20 +418,29 @@ In jsdom, in `paigasus-ui`:
 - The frame: each assertion of the table in section 10, the empty state and the fixed height.
 - Each wrapper: normal data, each row of the table in section 8, new data after a rerender, and axe.
 - The donut: 11 parts give 8 arcs, and the table has 11 rows.
-- The tooltip: the text for a bucket, "No value" for `null`, and no readable live region.
+- The tooltip: the text for a bucket, "No value" for `null` and for a bucket with no value at all, and no
+  readable live region. A click does not pin it, and the focus does not move into the drawing.
+- The texts: both axes, the unit line, the column heads, and the date at the first hour label of a day.
 - A label with HTML text, such as `<img onerror=…>`, stays text in the axis, the tooltip and the table.
   A model name comes from a user.
 - The formats: fixed expected texts, also with `TZ=America/New_York`. A spend below one cent does not
   show as `$0.00`, and an axis below one cent has different labels.
-- The server: `renderToString` gives the SVG, and hydration gives no error.
-- The contrast of each chart token, in the three theme blocks.
+- The server: `renderToString` gives the SVG, and hydration gives no error. React cannot report a different
+  text in the SVG. So the fixed-text tests with `TZ` are the control for that **[Call]**.
+- The contrast of each chart token, in the three theme blocks. No test can prove "does not look like the
+  destructive red" and "neighbours differ in lightness". The review of the palette by the user is the only
+  check **[Call]**.
 
-**Lint rule, in `paigasus-next-config`:** each import form, allowed and refused, and the spread in
-`ts/eslint.config.js`.
+**Lint rule, in `paigasus-next-config`:** each import form, allowed and refused. The paths are an app, a
+package, a test file and `src/charts/`. One more test pins the spread in `ts/eslint.config.js`.
 
 **Browser.** No page uses a chart in the first pull requests. So the builder uses a throwaway page that
 is not committed. The pull request gets screenshots: light, dark, `[data-theme]`, 420 pixels wide, and
-the tooltip. The first permanent Playwright test comes with the Usage page.
+the tooltip.
+
+The builder also tests `StackedBarChart` with 366 buckets **[Call]**. The check passes when all bars are
+visible and the tooltip follows the pointer with no visible delay. The pull request records the result, the
+browser and the width. The first permanent Playwright test comes with the Usage page.
 
 **Not covered:** a real screen reader, Safari, Firefox and `next dev`. A manual check with VoiceOver is useful
 before the Usage page merges.
@@ -395,8 +450,9 @@ before the Usage page merges.
 Each pull request can merge alone.
 
 1. **Base and stacked bars** (SMA-1123): dependency, Dependabot group, tokens, frame, formats, guards,
-   `StackedBarChart`, README, and the correction of the usage design. Closes PR 786.
-2. **`LineChart` and `Sparkline`**, with the measurement of section 2.
+   `StackedBarChart`, README, the measurement of section 2, and the correction of the usage design. Closes
+   PR 786.
+2. **`LineChart` and `Sparkline`**.
 3. **`RankingChart`**.
 4. **`StackedAreaChart` and `DonutChart`**. The donut adds the polar code.
 
@@ -411,8 +467,8 @@ names it merges. So numbers 2 to 4 need their own sub-issues.
 2. **Does this need an ADR?** The repository rule asks for a Notion ADR for a significant choice. The
    chart library adds 42 packages and a client boundary. Recommendation: one short ADR before pull
    request 1.
-3. **Does a deployment set a CSP outside this repository?** If its `style-src` is strict, the charts
-   lose their layout styles until the library issue #281 is closed.
+3. **Does a deployment set a CSP outside this repository?** A strict `style-src` removes the layout
+   styles of the charts until the library issue #281 is closed.
 
 ## Left to the builder
 
