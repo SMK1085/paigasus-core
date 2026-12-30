@@ -28,6 +28,11 @@ allowBuilds:
   protobufjs: false
   sharp: true
   ssh2: false
+  # miniflare (SMA-432) depends on workerd, and workerd declares a postinstall. Measured (SMA-432
+  # spec §4, S3): without this entry pnpm stops with ERR_PNPM_IGNORED_BUILDS. With `false`, the
+  # install passes and workerd runs, because the binary comes from a per-platform optional package.
+  # The script is not necessary.
+  workerd: false
 
 # Make the `engines.node` floor a hard error instead of a warning. Every workspace
 # package declares `engines.node: >=26` (Active LTS, matching the 26.13.1 pin in
@@ -152,6 +157,8 @@ catalog:
   # SSR-render a real-Chromium fixture — pinned to the version vitest already resolves, so this
   # adds no new package to the lockfile, only a direct dependency edge onto one already there.
   vite: ^8.4.6
+  # SMA-432: runs the kernel on the real workerd binary, in @paigasus/kernel-workerd-smoke only.
+  miniflare: ^5.20261217.1
   # Runtime env validation for @paigasus/next-config (SMA-502). zod 4 semantics are assumed
   # throughout that package: unknown object keys are stripped by default, z.record takes
   # (keyType, valueType), and errors surface as error.issues[]. The runtime formats messages from

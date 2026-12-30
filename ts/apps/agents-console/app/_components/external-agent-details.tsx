@@ -7,7 +7,7 @@ import type { ReactElement, ReactNode } from 'react';
 import { DateTime, SectionCard } from '@paigasus/ui';
 import type { EntryPathName } from '../(console)/orgs/[org]/agents/external/external-state';
 import type { ExternalAgentView } from '../../lib/external-view';
-import { ExternalAgentState, UNKNOWN_FRAMEWORK } from './external-agent-table';
+import { ExternalAgentState, UNKNOWN_FRAMEWORK } from './external-agent-state';
 import { Untrusted } from './untrusted';
 
 const ENTRY_PATH_TEXT: Readonly<Record<EntryPathName, string>> = { interactive: 'Interactive', 'agent-call': 'Call of a different agent', inbox: 'Inbox' };

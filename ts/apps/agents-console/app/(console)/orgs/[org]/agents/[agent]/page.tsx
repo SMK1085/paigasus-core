@@ -13,13 +13,13 @@ import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
 import { toSessionView } from '@paigasus/auth/server';
 import { isUuid } from '@paigasus/console-core';
-import { EmptyState, PageHeader, SectionCard } from '@paigasus/ui';
+import { PageHeader, SectionCard } from '@paigasus/ui';
 import { AgentsUnavailable } from '../../../../../_components/agents-unavailable';
 import { AgentDefinition } from '../../../../../_components/agent-definition';
 import { BadToken } from '../../../../../_components/bad-token';
 import { BindInbox } from '../../../../../_components/bind-inbox';
 import { InboxTable } from '../../../../../_components/inbox-table';
-import { listPager } from '../../../../../_components/list-pager';
+import { tablePager } from '../../../../../_components/list-pager';
 import { PageError } from '../../../../../_components/page-error';
 import { SectionError } from '../../../../../_components/section-error';
 import { agentsPath, orgPath } from '../../../../../../lib/nav';
@@ -82,18 +82,13 @@ export default async function AgentDetailPage({ params, searchParams }: Props): 
       header={<PageHeader title={agentLabel(data.agent.name)} className="wrap-anywhere" />}
     >
       <AgentDefinition agent={data.agent} />
-      <SectionCard
-        title="Inboxes"
-        data-testid="agent-inboxes"
-        actions={bind}
-        footer={inboxes.ok ? listPager({ label: 'Inboxes pages', firstHref: pageToken === '' ? null : path, nextHref: nextHref(path, inboxes.value.nextPageToken) }) : undefined}
-      >
+      <SectionCard title="Inboxes" data-testid="agent-inboxes" actions={bind}>
         {inboxes.ok ? (
-          inboxes.value.inboxes.length === 0 ? (
-            <EmptyState title="This agent has no inboxes." headingLevel={3} />
-          ) : (
-            <InboxTable inboxes={inboxes.value.inboxes} {...(data.operations ? { linkOrgId: orgId, openable: data.openable } : {})} />
-          )
+          <InboxTable
+            inboxes={inboxes.value.inboxes}
+            {...(data.operations ? { linkOrgId: orgId, openable: data.openable } : {})}
+            pager={tablePager({ label: 'Inboxes pages', firstHref: pageToken === '' ? null : path, nextHref: nextHref(path, inboxes.value.nextPageToken) })}
+          />
         ) : inboxes.error.rawReason === 'invalid-cursor' ? (
           <BadToken first={path} />
         ) : (
