@@ -7,6 +7,7 @@
 import { Code } from '@connectrpc/connect';
 import { agentsError } from '@paigasus/console-core/testing';
 import type { Locator, Page } from '@playwright/test';
+import { disabledAtFirstText } from './support/first-show';
 import { expect, test, type Harness } from './support/harness';
 import { signIn } from './support/login';
 import { AGENTS_PATH } from './support/ops-page';
@@ -23,6 +24,10 @@ const message = (page: Page): Locator => page.getByTestId('external-agent-change
 const confirm = (page: Page): Locator => page.getByRole('alertdialog').getByRole('button', { name: /^(Enable|Disable|Archive)$/ });
 const toasts = (page: Page): Locator => page.getByTestId('toast-region');
 const submit = (page: Page): Locator => page.getByRole('button', { name: 'Register agent' });
+const refuse = (): never => {
+  throw agentsError(Code.PermissionDenied, 'forbidden');
+};
+const DIALOG_CANCEL = { alert: '[role="alertdialog"] [role="alert"]', button: '[role="alertdialog"] button', name: 'Cancel' } as const;
 
 async function clickTwice(button: Locator): Promise<void> {
   await expect(button).toBeEnabled();
@@ -210,9 +215,6 @@ test('after an answer that the page is old, the dialog closes to the current sta
 });
 
 test('a later refusal of another kind does not cancel the refresh of an old page', async ({ page, harness }) => {
-  const refuse = (): never => {
-    throw agentsError(Code.PermissionDenied, 'forbidden');
-  };
   const dialog = page.getByRole('alertdialog');
   await signIn(page, harness, AGENT_PATH);
   await page.getByTestId('external-agent-disable').click();
@@ -241,4 +243,39 @@ test('a later refusal of another kind does not cancel the refresh of an old page
   await dialog.getByRole('button', { name: 'Cancel' }).click();
   await expect(page.getByTestId('external-agent-disable')).toBeFocused();
   await expect(message(page)).toBeEmpty();
+});
+
+test('the dialog permits Cancel in the first state that shows a refusal', async ({ page, harness }) => {
+  harness.useWorld({ agents: { setExternalAgentEnabled: refuse } });
+  await signIn(page, harness, AGENT_PATH);
+  await page.getByTestId('external-agent-disable').click();
+  const cancelDisabled = await disabledAtFirstText(page, DIALOG_CANCEL);
+  await confirm(page).click();
+  await expect(page.getByRole('alertdialog').getByRole('alert')).not.toBeEmpty();
+  expect(await cancelDisabled()).toBe(false);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
+});
+
+test('the dialog permits Cancel in the first state that shows a lost answer', async ({ page, harness }) => {
+  await signIn(page, harness, AGENT_PATH);
+  await page.route('**/*', (route) => (route.request().method() === 'POST' && route.request().headers()['next-action'] !== undefined ? route.abort() : route.fallback()));
+  await page.getByTestId('external-agent-disable').click();
+  const cancelDisabled = await disabledAtFirstText(page, DIALOG_CANCEL);
+  await confirm(page).click();
+  await expect(page.getByRole('alertdialog').getByRole('alert')).not.toBeEmpty();
+  expect(await cancelDisabled()).toBe(false);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
+});
+
+test('the form permits a submit in the first state that shows a refusal', async ({ page, harness }) => {
+  harness.useWorld({ agents: { registerExternalAgent: refuse } });
+  await signIn(page, harness, NEW_PATH);
+  await page.getByLabel('Label').fill('price-watch');
+  await page.getByLabel('URL').fill('https://prices.example.com/run');
+  const submitDisabled = await disabledAtFirstText(page, { alert: '#external-agent-message', button: 'button[type="submit"]', name: 'Register agent' });
+  await submit(page).click();
+  await expect(page.locator('#external-agent-message')).not.toBeEmpty();
+  expect(await submitDisabled()).toBe(false);
 });

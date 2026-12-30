@@ -8,12 +8,16 @@ import { describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
 import {
   changedFields,
+  credentialIntent,
   outcomeAfterChange,
   EXTERNAL_FIELD_IDS,
   EXTERNAL_MESSAGE_ID,
   externalFocusTarget,
+  isPlainHttp,
   LOST,
+  needsCredentialChoice,
   submitOnce,
+  takeCredential,
   type ExternalFormResult,
 } from '../../app/_components/external-agent-submit';
 import { ExternalAgentFormView, type ExternalAgentFormViewProps } from '../../app/_components/external-agent-view';
@@ -160,6 +164,60 @@ describe('submitOnce', () => {
       expect(settle).toHaveBeenCalledWith(LOST);
     });
     expect(lock.current).toBe(true);
+  });
+
+  it('does not run a locked call', () => {
+    const lock = { current: true };
+    const call = vi.fn((): Promise<ExternalFormResult> => Promise.resolve({ kind: 'invalid', field: 'url' }));
+    submitOnce(lock, call, { run, settle: () => false });
+    expect(call).not.toHaveBeenCalled();
+    expect(lock.current).toBe(true);
+  });
+});
+
+describe('takeCredential', () => {
+  it('gives the trimmed value and empties the field', () => {
+    const field = { value: ' a\n' };
+    expect(takeCredential(field)).toBe('a');
+    expect(field.value).toBe('');
+  });
+
+  it('gives an empty text for a missing field', () => {
+    expect(takeCredential(null)).toBe('');
+  });
+});
+
+describe('isPlainHttp', () => {
+  it.each([
+    ['http://a', true],
+    [' HTTP://a', true],
+    ['https://a', false],
+    ['', false],
+    ['http:a', false],
+  ])('%j -> %s', (url, expected) => {
+    expect(isPlainHttp(url)).toBe(expected);
+  });
+});
+
+describe('needsCredentialChoice', () => {
+  it.each([
+    [true, ' https://a/x ', false],
+    [true, 'https://b/x', true],
+    [false, 'https://b/x', false],
+  ])('credential set: %s, typed URL: %j -> %s', (credentialSet, typed, expected) => {
+    expect(needsCredentialChoice(credentialSet, 'https://a/x', typed)).toBe(expected);
+  });
+});
+
+describe('credentialIntent', () => {
+  it('refuses a missing choice and an empty new credential', () => {
+    expect(credentialIntent(null, 'x')).toEqual({ kind: 'invalid', field: 'credentialChoice' });
+    expect(credentialIntent('new', '')).toEqual({ kind: 'invalid', field: 'credential' });
+  });
+
+  it('gives the change of a permitted choice', () => {
+    expect(credentialIntent('new', 'x')).toEqual({ kind: 'set', value: 'x' });
+    expect(credentialIntent('remove', '')).toEqual({ kind: 'remove' });
   });
 });
 

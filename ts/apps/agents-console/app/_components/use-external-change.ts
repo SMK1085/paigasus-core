@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: Apache-2.0
+'use client';
+
+// The state of the dialog that confirms one change of an external agent (SMA-1041, SMA-1045).
+//
+// After a success the dialog closes, a toast says what happened, the focus moves, then router.refresh()
+// runs one time. A refusal that says that this page is old (staleText) stays in the dialog. When the user
+// closes it, the message shows on the page, gets the focus, and the page refreshes.
+import { useRef, useState, useTransition, type RefObject } from 'react';
+import { useRouter } from 'next/navigation';
+import { useHydrated, useToast } from '@paigasus/ui';
+import type { ChangeExternalResult } from '../(console)/orgs/[org]/agents/external/external-state';
+import { closeFocus } from './bind-inbox-submit';
+import { submitOnce } from './external-agent-submit';
+import { staleText } from './external-copy';
+
+export type ExternalChangeDeps<K extends string> = {
+  readonly initial: K;
+  readonly call: (change: K) => Promise<ChangeExternalResult>;
+  readonly doneText: (change: K) => string;
+  /** The focus after a success, when the dialog is gone. */
+  readonly focusAfter: (change: K, trigger: HTMLElement | null) => void;
+};
+
+export type ExternalChangeState<K extends string> = {
+  readonly hydrated: boolean;
+  readonly pending: boolean;
+  readonly open: boolean;
+  /** It stays after a close, so the text does not change while the dialog goes away. */
+  readonly change: K;
+  /** The refusal that the open dialog shows. */
+  readonly outcome: ChangeExternalResult | null;
+  /** The message on the page after the user closed the dialog of an old page. */
+  readonly message: string | null;
+  readonly messageRef: RefObject<HTMLDivElement | null>;
+  /** Opens the dialog for `change`. `trigger` gets the focus back. */
+  readonly begin: (change: K, trigger: HTMLButtonElement) => void;
+  /** Does nothing while a change runs. */
+  readonly close: () => void;
+  readonly confirm: () => void;
+  /** The `onCloseAutoFocus` of the dialog. */
+  readonly closed: (event: Event) => void;
+};
+
+export function useExternalChange<K extends string>(deps: ExternalChangeDeps<K>): ExternalChangeState<K> {
+  const router = useRouter();
+  const hydrated = useHydrated();
+  const toast = useToast();
+  const [pending, startTransition] = useTransition();
+  const [open, setOpen] = useState(false);
+  const [change, setChange] = useState<K>(deps.initial);
+  const [outcome, setOutcome] = useState<ChangeExternalResult | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  /** The message of an answer that says that this page is old. A later answer of another kind keeps it. */
+  const [stale, setStale] = useState<string | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const messageRef = useRef<HTMLDivElement>(null);
+  const lockRef = useRef(false);
+  /** The page must refresh when the dialog is gone. */
+  const refreshRef = useRef(false);
+  /** The change worked. */
+  const doneRef = useRef(false);
+
+  const begin = (next: K, trigger: HTMLButtonElement): void => {
+    triggerRef.current = trigger;
+    lockRef.current = false;
+    refreshRef.current = false;
+    doneRef.current = false;
+    setChange(next);
+    setOutcome(null);
+    setMessage(null);
+    setStale(null);
+    setOpen(true);
+  };
+
+  const close = (): void => {
+    if (pending) return;
+    setMessage(stale);
+    setOpen(false);
+  };
+
+  const confirm = (): void => {
+    setOutcome(null);
+    submitOnce<ChangeExternalResult>(lockRef, () => deps.call(change), {
+      run: startTransition,
+      settle: (result) => {
+        if (result.kind !== 'done') {
+          const text = staleText(result);
+          if (text !== null) refreshRef.current = true;
+          // A state update after an `await` is not part of the transition. The second `startTransition` makes
+          // the refusal show in the commit that ends the pending state, so the dialog controls are enabled then.
+          startTransition(() => {
+            setOutcome(result);
+            if (text !== null) setStale(text);
+          });
+          return false;
+        }
+        refreshRef.current = true;
+        doneRef.current = true;
+        // Called where the answer arrives, not in an effect.
+        toast(deps.doneText(change));
+        setOpen(false);
+        return true;
+      },
+    });
+  };
+
+  const closed = (event: Event): void => {
+    event.preventDefault();
+    const done = doneRef.current;
+    doneRef.current = false;
+    closeFocus(refreshRef, {
+      focusMessage: () => {
+        if (done) deps.focusAfter(change, triggerRef.current);
+        else messageRef.current?.focus();
+      },
+      focusTrigger: () => triggerRef.current?.focus(),
+      refresh: () => {
+        router.refresh();
+      },
+    });
+  };
+
+  return { hydrated, pending, open, change, outcome, message, messageRef, begin, close, confirm, closed };
+}

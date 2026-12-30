@@ -5,7 +5,7 @@
 //
 // One call at a time: a ref locks the form or the dialog at once, because the disabled button shows only
 // after the next render. After a success the lock stays, because the next page takes a moment to load.
-import type { ExternalAgentFields, ExternalField, ExternalRefusal } from '../(console)/orgs/[org]/agents/external/external-state';
+import type { CredentialChangeInput, ExternalAgentFields, ExternalField, ExternalRefusal } from '../(console)/orgs/[org]/agents/external/external-state';
 
 export const EXTERNAL_FIELD_IDS: Readonly<Record<ExternalField, string>> = {
   label: 'external-agent-label',
@@ -67,4 +67,31 @@ export function externalFocusTarget(result: ExternalFormResult | null): string |
   if (result.kind === 'invalid' && result.field !== null) return EXTERNAL_FIELD_IDS[result.field];
   if (result.kind === 'failure' && result.failure === 'name-taken') return EXTERNAL_FIELD_IDS.label;
   return EXTERNAL_MESSAGE_ID;
+}
+
+/** Gives the trimmed value and empties the field. A missing field gives ''. */
+export function takeCredential(field: { value: string } | null): string {
+  if (field === null) return '';
+  const value = field.value.trim();
+  field.value = '';
+  return value;
+}
+
+/** true for an address that starts with http://, with no regard to case and to spaces around it. */
+export function isPlainHttp(url: string): boolean {
+  return url.trim().toLowerCase().startsWith('http://');
+}
+
+/** true when a credential is set and the trimmed typed URL is not the URL of the agent. */
+export function needsCredentialChoice(credentialSet: boolean, initialUrl: string, typedUrl: string): boolean {
+  return credentialSet && typedUrl.trim() !== initialUrl;
+}
+
+export type CredentialChoice = 'new' | 'remove';
+
+/** The intent of the edit form, or a refusal that makes no call. */
+export function credentialIntent(choice: CredentialChoice | null, value: string): CredentialChangeInput | ExternalRefusal {
+  if (choice === null) return { kind: 'invalid', field: 'credentialChoice' };
+  if (choice === 'remove') return { kind: 'remove' };
+  return value === '' ? { kind: 'invalid', field: 'credential' } : { kind: 'set', value };
 }
