@@ -1008,6 +1008,9 @@ class GetUsageReportRequest(betterproto2.Message):
     filter: "UsageFilter | None" = betterproto2.field(
         4, betterproto2.TYPE_MESSAGE, optional=True
     )
+    """
+    Applied on top of the view of the caller. It never makes the result larger. See UsageFilter.
+    """
 
     breakdowns: "list[UsageDimension]" = betterproto2.field(
         5, betterproto2.TYPE_ENUM, repeated=True
@@ -1157,6 +1160,9 @@ class ListUsageRecordsRequest(betterproto2.Message):
     filter: "UsageFilter | None" = betterproto2.field(
         4, betterproto2.TYPE_MESSAGE, optional=True
     )
+    """
+    Applied on top of the view of the caller. It never makes the result larger. See UsageFilter.
+    """
 
     outcome: "UsageOutcome" = betterproto2.field(
         5, betterproto2.TYPE_ENUM, default_factory=lambda: UsageOutcome(0)
@@ -1448,7 +1454,12 @@ default_message_pool.register_message("paigasus.gateway.v1", "UsageFacet", Usage
 @dataclass(eq=False, repr=False)
 class UsageFilter(betterproto2.Message):
     """
-    Filters that a report, the facets and the record list share. An empty string means "no filter".
+    Filters that a report and the record list share. An empty string means "no filter".
+    A filter does not select the view. The gateway applies it with AND on top of the view of the
+    caller, so it can only make the result smaller. For a caller that has only ReadOwnUsage, the
+    gateway always adds the principal of the caller. Then a principal_prn of another principal gives an
+    empty result, and it is not an error. An api_key_id gives an empty result too, because a call of
+    an API key is not an own call.
     """
 
     calls: "UsageCalls" = betterproto2.field(
