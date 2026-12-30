@@ -18,7 +18,7 @@ import type { clearExternalAgentCredentialAction, setExternalAgentCredentialActi
 import { ExternalChangeOutcome } from './external-agent-change-view';
 import { canEnterAgain, EXTERNAL_FIELD_IDS, isPlainHttp, takeCredential } from './external-agent-submit';
 import { EXTERNAL_CREDENTIAL_CHANGE_COPY, EXTERNAL_CREDENTIAL_COPY, externalInvalidText, type ExternalCredentialChange } from './external-copy';
-import { ExternalCredentialField } from './external-credential-field';
+import { credentialField, ExternalCredentialField } from './external-credential-field';
 import { Untrusted } from './untrusted';
 import { useExternalChange } from './use-external-change';
 
@@ -36,8 +36,6 @@ export type ExternalAgentCredentialProps = {
   /** This page, for the sign-in link. */
   readonly returnTo: string;
 };
-
-const credentialField = (): HTMLInputElement | null => document.querySelector<HTMLInputElement>(`#${EXTERNAL_FIELD_IDS.credential}`);
 
 /** The error at the field, else the alert of the dialog. */
 const refusalText = (): HTMLElement | null =>

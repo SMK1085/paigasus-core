@@ -14,7 +14,6 @@ import {
   canEnterAgain,
   changedFields,
   credentialIntent,
-  EXTERNAL_FIELD_IDS,
   externalFocusTarget,
   isNewUrl,
   markEmptyCredential,
@@ -28,6 +27,7 @@ import {
   type ExternalFormResult,
 } from './external-agent-submit';
 import { EXTERNAL_CREDENTIAL_COPY } from './external-copy';
+import { credentialField } from './external-credential-field';
 import { ExternalAgentFormView, type CredentialPart, type ExternalAgentFormViewProps, type ExternalFormValues } from './external-agent-view';
 
 type Links = Pick<ExternalAgentFormViewProps, 'backHref' | 'returnTo'>;
@@ -38,8 +38,6 @@ type FormProps = Links &
     /** `credential` is '' when the field is empty or absent. */
     readonly submit: (values: ExternalFormValues, choice: CredentialChoice | null, credential: string) => Promise<ExternalFormResult>;
   };
-
-const credentialField = (): HTMLInputElement | null => document.querySelector<HTMLInputElement>(`#${EXTERNAL_FIELD_IDS.credential}`);
 
 function ExternalAgentForm({ initial, credentialPart, submit, ...view }: FormProps): ReactElement {
   const router = useRouter();

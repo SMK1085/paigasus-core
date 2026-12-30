@@ -299,7 +299,6 @@ describe('the dialogs', () => {
     const time = 'The change takes effect after at most 30 seconds. If the gateway cannot load its routes, it can take 300 seconds.';
     for (const { body } of [set, replace, remove]) {
       expect(body).toContain(time);
-      expect(body).not.toContain('can need 30 seconds');
     }
     expect(set.body).toContain(`${time} Until then, calls can have no credential.`);
     expect(replace.body).toContain('Before you continue, set up the agent to accept the old and the new credential. Keep both for at least 300 seconds.');

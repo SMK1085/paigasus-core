@@ -5,6 +5,7 @@
 import type { CallFailure, CallFailureCode } from './agent-call-failure';
 import type { RunEnd } from './agent-call-model';
 import { PRESENTATION_COPY } from './error-copy';
+import { TAKES_EFFECT } from './external-copy';
 import { isolated } from './untrusted';
 
 const MAY_HAVE_STARTED = 'The agent may have the message. Check its effects before you send it again.';
@@ -23,8 +24,7 @@ export const CALL_FAILURE_COPY: Readonly<Record<Exclude<CallFailureCode, 'other'
   'agents-off': 'The gateway has no route for external agents. The feature is off, or the gateway is too old. Ask an operator.',
   'input-refused': 'The gateway did not accept the messages of this conversation. Start a new conversation.',
   'registry-unavailable': 'The gateway cannot read the list of the agents now. Try again in a moment.',
-  'credential-refused':
-    'The agent refused the authentication of the gateway. The credential is missing or wrong. A change of the credential takes effect after at most 30 seconds. If the gateway cannot load its routes, it can take 300 seconds. Ask the administrator of the agent.',
+  'credential-refused': `The agent refused the authentication of the gateway. The credential is missing or wrong. A change of the credential ${TAKES_EFFECT} Ask the administrator of the agent.`,
   'credential-unavailable': 'The gateway could not open the credential of this agent. The agent did not get the message. Ask an operator.',
   'agent-unavailable': `The gateway got no valid answer from the agent. ${MAY_HAVE_STARTED}`,
   'rate-limited': 'Too many requests, or too many calls to agents that are open at the same time. Stop a call that you do not need, or wait a moment. Then send the message again.',

@@ -131,7 +131,13 @@ The clear value has a short life:
 3. The value goes to the Server Action as an argument.
 4. The action sends it to the agent host with gRPC. No result and no log line holds it.
 
-A new control for a secret must use `ExternalCredentialField`.
+A new field for a secret must have these properties:
+
+- It is uncontrolled.
+- It has no `name` and no value.
+- It exists only after hydration.
+- It has `autoComplete="new-password"`.
+- The submit empties it.
 
 - After a refused submit, the page says "Enter the credential again" only when the submit took a value and a second
   try can work (`canEnterAgain`).

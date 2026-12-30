@@ -8,6 +8,9 @@ import { Field, Input } from '@paigasus/ui';
 import { EXTERNAL_FIELD_IDS } from './external-agent-submit';
 import { EXTERNAL_CREDENTIAL_COPY } from './external-copy';
 
+/** The mounted input, or null. */
+export const credentialField = (): HTMLInputElement | null => document.querySelector<HTMLInputElement>(`#${EXTERNAL_FIELD_IDS.credential}`);
+
 export type ExternalCredentialFieldProps = {
   readonly label: string;
   readonly required: boolean;

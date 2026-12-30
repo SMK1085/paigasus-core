@@ -52,10 +52,13 @@ export function staleText(outcome: ChangeExternalResult | null): string | null {
   return null;
 }
 
+/** The end of each sentence that says when a change at an external agent takes effect. */
+export const TAKES_EFFECT = 'takes effect after at most 30 seconds. If the gateway cannot load its routes, it can take 300 seconds.';
+
 export const EXTERNAL_FORM_COPY = {
   labelHint: 'The label is a part of the path at the gateway. It cannot change later.',
   urlHint: 'The full address of the AG-UI endpoint. Do not put a secret in it.',
-  urlChange: 'A new URL ends the open runs of this agent. The change takes effect after at most 30 seconds. If the gateway cannot load its routes, it can take 300 seconds.',
+  urlChange: `A new URL ends the open runs of this agent. The change ${TAKES_EFFECT}`,
   healthHint: 'A path on the same host, for example /ping.',
   entryLegend: 'Entry paths',
   interactive: 'Interactive: a live call through the gateway',
@@ -118,19 +121,19 @@ export const EXTERNAL_CREDENTIAL_CHANGE_COPY: Readonly<Record<ExternalCredential
   set: {
     button: 'Set credential',
     title: 'Set the credential?',
-    body: 'The agent must accept the credential before you set it. The change takes effect after at most 30 seconds. If the gateway cannot load its routes, it can take 300 seconds. Until then, calls can have no credential. The change ends the open runs of this agent.',
+    body: `The agent must accept the credential before you set it. The change ${TAKES_EFFECT} Until then, calls can have no credential. The change ends the open runs of this agent.`,
     done: 'The credential is set.',
   },
   replace: {
     button: 'Replace credential',
     title: 'Replace the credential?',
-    body: 'Before you continue, set up the agent to accept the old and the new credential. Keep both for at least 300 seconds. The change takes effect after at most 30 seconds. If the gateway cannot load its routes, it can take 300 seconds. The change ends the open runs of this agent.',
+    body: `Before you continue, set up the agent to accept the old and the new credential. Keep both for at least 300 seconds. The change ${TAKES_EFFECT} The change ends the open runs of this agent.`,
     done: 'The credential is replaced.',
   },
   remove: {
     button: 'Remove credential',
     title: 'Remove the credential?',
-    body: 'The gateway then calls this agent with no credential. The change takes effect after at most 30 seconds. If the gateway cannot load its routes, it can take 300 seconds. The change ends the open runs of this agent. To revoke the credential, revoke it at the agent.',
+    body: `The gateway then calls this agent with no credential. The change ${TAKES_EFFECT} The change ends the open runs of this agent. To revoke the credential, revoke it at the agent.`,
     done: 'The credential is removed.',
   },
 };

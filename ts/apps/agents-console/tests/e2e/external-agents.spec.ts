@@ -8,7 +8,7 @@
 import { Code } from '@connectrpc/connect';
 import { agentsError, createFakeExternalAgents } from '@paigasus/console-core/testing';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
-import type { Locator, Page } from '@playwright/test';
+import type { Locator, Page, Request } from '@playwright/test';
 import { disabledAtFirstText } from './support/first-show';
 import { expect, test, type Harness } from './support/harness';
 import { ORG_ID } from './support/ids';
@@ -31,6 +31,20 @@ const refuse = (): never => {
   throw agentsError(Code.PermissionDenied, 'forbidden');
 };
 const DIALOG_CANCEL = { alert: '[role="alertdialog"] [role="alert"]', button: '[role="alertdialog"] button', name: 'Cancel' } as const;
+
+const isServerAction = (request: Request): boolean => request.method() === 'POST' && request.headers()['next-action'] !== undefined;
+
+/** The host then reports no capability for a credential. */
+function withoutCredentialCapability(harness: Harness): void {
+  harness.agentsHttp.setServiceInfo({ ...AGENTS_DESCRIPTOR, capabilities: AGENTS_DESCRIPTOR.capabilities.filter((capability) => capability !== 'agents.external.credential') });
+}
+
+/** For a page with no refresh of its own: the test starts one. */
+async function refreshPage(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    (window as unknown as { next: { router: { refresh: () => void } } }).next.router.refresh();
+  });
+}
 
 async function clickTwice(button: Locator): Promise<void> {
   await expect(button).toBeEnabled();
@@ -262,7 +276,7 @@ test('the dialog permits Cancel in the first state that shows a refusal', async 
 
 test('the dialog permits Cancel in the first state that shows a lost answer', async ({ page, harness }) => {
   await signIn(page, harness, AGENT_PATH);
-  await page.route('**/*', (route) => (route.request().method() === 'POST' && route.request().headers()['next-action'] !== undefined ? route.abort() : route.fallback()));
+  await page.route('**/*', (route) => (isServerAction(route.request()) ? route.abort() : route.fallback()));
   await page.getByTestId('external-agent-disable').click();
   const cancelDisabled = await disabledAtFirstText(page, DIALOG_CANCEL);
   await confirm(page).click();
@@ -479,7 +493,7 @@ test('Enter pressed two times while a set runs makes one request', async ({ page
   });
   let posts = 0;
   page.on('request', (request) => {
-    if (request.method() === 'POST' && request.headers()['next-action'] !== undefined) posts += 1;
+    if (isServerAction(request)) posts += 1;
   });
   await signIn(page, harness, AGENT_PATH);
   posts = 0;
@@ -510,7 +524,7 @@ for (const change of ['Set', 'Archive'] as const) {
     await signIn(page, harness, AGENT_PATH);
     // The host does the change, and the browser does not get the answer.
     await page.route('**/*', async (route) => {
-      if (route.request().method() !== 'POST' || route.request().headers()['next-action'] === undefined) {
+      if (!isServerAction(route.request())) {
         await route.fallback();
         return;
       }
@@ -645,7 +659,7 @@ for (const change of ['Set', 'Remove'] as const) {
 
 test('Remove works on a host with no public key', async ({ page, harness }) => {
   harness.useWorld({ externalCredentialSet: true, externalCredentialsConfigured: false });
-  harness.agentsHttp.setServiceInfo({ ...AGENTS_DESCRIPTOR, capabilities: AGENTS_DESCRIPTOR.capabilities.filter((capability) => capability !== 'agents.external.credential') });
+  withoutCredentialCapability(harness);
   await signIn(page, harness, AGENT_PATH);
   await expect(page.getByTestId('external-credential')).toContainText('The operator did not set up credentials for external agents.');
   await expect(setButton(page)).toHaveCount(0);
@@ -882,7 +896,7 @@ for (const mode of ['register', 'edit'] as const) {
 
 test('the form has no credential field on a host with no public key', async ({ page, harness }) => {
   harness.useWorld({ externalCredentialSet: true, externalCredentialsConfigured: false });
-  harness.agentsHttp.setServiceInfo({ ...AGENTS_DESCRIPTOR, capabilities: AGENTS_DESCRIPTOR.capabilities.filter((capability) => capability !== 'agents.external.credential') });
+  withoutCredentialCapability(harness);
   const text = 'The operator did not set up credentials for external agents.';
   await signIn(page, harness, NEW_PATH);
   await expect(page.getByTestId('external-agent-form')).toContainText(text);
@@ -915,9 +929,7 @@ test('a late refresh does not change the target of an open edit form', async ({ 
   // Another admin changes the agent, and the page refreshes. The new label in the title shows that the new
   // values are in the page. The console has no refresh of its own on this page, so the test starts one.
   harness.useWorld({ agents: createFakeExternalAgents({ orgId: ORG_ID, seeds: [{ ...seed, label: 'new-label' }] }) });
-  await page.evaluate(() => {
-    (window as unknown as { next: { router: { refresh: () => void } } }).next.router.refresh();
-  });
+  await refreshPage(page);
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Edit new-label');
   await expect(page.getByLabel('Description (optional)')).toHaveValue('Plans a long trip.');
   await expect(page.getByLabel('URL')).toHaveValue(EXTERNAL_AGENT_URL);
@@ -1000,7 +1012,7 @@ for (const way of ['a new credential', 'no credential'] as const) {
 test('a lost answer of a registration does not drop the credential', async ({ page, harness }) => {
   await signIn(page, harness, NEW_PATH);
   let lose = true;
-  await page.route('**/*', (route) => (lose && route.request().method() === 'POST' && route.request().headers()['next-action'] !== undefined ? route.abort() : route.fallback()));
+  await page.route('**/*', (route) => (lose && isServerAction(route.request()) ? route.abort() : route.fallback()));
   await page.getByLabel('Label').fill('price-watch');
   await page.getByLabel('URL').fill('https://prices.example.com/run');
   await credentialField(page).fill('first-credential-1');
@@ -1045,15 +1057,13 @@ test('the edit form asks for the credential again after a refusal that permits a
 test('a late refresh does not remove the credential field of the register form', async ({ page, harness }) => {
   await signIn(page, harness, NEW_PATH);
   await credentialField(page).fill('first-credential-1');
-  harness.agentsHttp.setServiceInfo({ ...AGENTS_DESCRIPTOR, capabilities: AGENTS_DESCRIPTOR.capabilities.filter((capability) => capability !== 'agents.external.credential') });
+  withoutCredentialCapability(harness);
   // The new name in the breadcrumb shows that the refreshed page is there.
   harness.iam.setHandlers({
     ...iamHandlers(),
     'tenancy.getOrganization': () => ({ organization: { prn: ORG_PRN, slug: 'acme', name: 'New Name', status: NodeStatus.ACTIVE, effectiveStatus: NodeStatus.ACTIVE } }),
   });
-  await page.evaluate(() => {
-    (window as unknown as { next: { router: { refresh: () => void } } }).next.router.refresh();
-  });
+  await refreshPage(page);
   await expect(page.getByText('New Name').first()).toBeVisible();
   await expect(credentialField(page)).toHaveValue('first-credential-1');
 });
