@@ -16,6 +16,7 @@ import { columnFocus } from './column-focus';
 import { BAND_PADDING, focusBand } from './focus-band';
 import { formatAxisValue } from './format';
 import { ChartFrame, chartHeight } from './frame';
+import { MARGIN } from './margin';
 import { fittingAxisLabels, prepareTimeSeries, type PreparedTimeSeries } from './time-series';
 import { TooltipCard } from './tooltip-card';
 import type { ChartFormat, TimeSeriesProps } from './types';
@@ -31,11 +32,6 @@ interface Datum {
   readonly drawn: number;
 }
 
-/*
- * The space above and below the plot, in CSS pixels. It is fixed, so the plot height is exact. The axis
- * texts have a fixed size of 11 px, so the space does not depend on the data.
- */
-const MARGIN = { top: 10, bottom: 42 };
 const NARROW = 420;
 
 interface DefinitionInput {
