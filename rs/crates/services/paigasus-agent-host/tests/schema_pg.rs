@@ -1690,6 +1690,34 @@ async fn m0017_limits_the_length_of_a_credential_blob() {
     }
 }
 
+/// The `down` of m0017 deletes the change rows of the credential operations and keeps the other
+/// rows. It drops the two columns.
+#[tokio::test]
+async fn m0017_down_deletes_the_credential_change_rows_and_drops_the_columns() {
+    let Some((_node, _url, db)) = migrated_postgres().await else {
+        eprintln!("skipping schema test: Docker unavailable");
+        return;
+    };
+    insert_external_agent(&db, id(100), id(12)).await;
+    for action in ["register", "set_credential", "clear_credential", "reseal_credential"] {
+        db.execute_unprepared(&format!(
+            "INSERT INTO agent_change (org_id, agent_id, action, caller_principal_id, credential_type, version) VALUES ('{}', '{}', '{action}', '{}', 'oidc', 1)",
+            id(100),
+            id(12),
+            id(7)
+        ))
+        .await
+        .expect("a change row");
+    }
+
+    Migrator::down(&db, Some(1)).await.expect("down of m0017");
+
+    let kept = "SELECT count(*) = 1 AND bool_and(action = 'register') AS v FROM agent_change";
+    assert!(support::scalar_bool(&db, kept).await, "only the register row stays");
+    let columns = "SELECT count(*) AS n FROM information_schema.columns WHERE table_name = 'agent_external' AND column_name IN ('credential_blob', 'credential_generation')";
+    assert_eq!(support::scalar_i64(&db, columns).await, 0, "the two columns must be gone");
+}
+
 /// The README section about the rollback of m0017. The test runs its SQL block on a database with an
 /// external agent that has a credential and one change row of each word. After it, m0017 is as if it
 /// was never applied.
