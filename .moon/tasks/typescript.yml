@@ -30,13 +30,14 @@ tasks:
     # typescript-eslint 8.72.1 (#12988) builds one standalone Program per tsconfig in single-run
     # mode (CI, non-TTY). That path reads `extends` through pnpm symlinks without a realpath
     # (TS5012 on the next-config preset) and duplicates Program memory (upstream #13109, open).
-    # Forcing the project-service path restores the 8.72.0 behaviour. Remove once #13109 is fixed.
+    # Forcing the project-service path restores the 8.72.0 behaviour. Remove TSESTREE_SINGLE_RUN once
+    # #13109 is fixed. That note does not apply to NODE_OPTIONS.
     env:
       TSESTREE_SINGLE_RUN: 'false'
       # SMA-1133: the lint ran out of heap at the Node default limit of 4192 MB. The heap near the
       # end of the lint was about 3870 to 3945 MB at the merge base and about 4000 to 4055 MB with
-      # the table layer. With a limit of 8192 MB the lint passed, with a maximum resident set of
-      # 5.2 GB.
+      # the table layer. With the limit of 6144 MB the lint passed in two forced runs, with a maximum
+      # resident set of 5.47 GB and 5.39 GB.
       NODE_OPTIONS: '--max-old-space-size=6144'
     inputs:
       - '@group(sources)'
