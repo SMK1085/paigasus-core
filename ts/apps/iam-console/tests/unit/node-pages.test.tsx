@@ -12,6 +12,7 @@ import { organizationPrn, projectPrn, teamPrn } from '@paigasus/console-core';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
 import type { NodeLevel } from '../../app/(console)/orgs/_members/roles';
 import type { NodeTabId } from '../../app/(console)/orgs/node-tabs';
+import { ToastProvider } from '@paigasus/ui';
 
 type May = (action: string, resourcePrn: string) => Promise<boolean>;
 
@@ -276,7 +277,7 @@ async function framed(page: ListPage): Promise<ReactElement> {
   const root = await visit(ROWS.find((row) => row.name === page.row) as Row);
   return (
     <Providers zone="iam" zones={{ iam: '/iam' }} session={null}>
-      {root}
+      <ToastProvider>{root}</ToastProvider>
     </Providers>
   );
 }
