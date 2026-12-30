@@ -216,7 +216,10 @@ the client is actually configured to use that exact prefix. `PublisherConfig.inb
 left unset, the client falls back to the library default `_INBOX`, which does not match any grant
 in this account and will not be denied at connect time. **The failure mode is a hang, not an
 error**: every publish (or pull) times out waiting for a reply the broker silently refuses to
-deliver, with nothing at the call site distinguishing it from a slow or unreachable broker. When
+deliver, with nothing at the call site distinguishing it from a slow or unreachable broker. The only
+direct sign is an asynchronous `Permissions Violation for Subscription to "_INBOX.…"` on the
+connection, which IAM logs once as `nats server error` (`RUNBOOK-nats.md` §2). At boot, IAM fails
+instead of hanging (`RUNBOOK-nats.md` §3). When
 provisioning SMA-492's `gateway-consumer` identity, its client config **must** set
 `custom_inbox_prefix` to `_INBOX_GW` — matching `CONSUMER_INBOX_PREFIX` in `subjects.env` exactly,
 including the trailing behavior of the `.>` wildcard in the grant (the configured prefix should
