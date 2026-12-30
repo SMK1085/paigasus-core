@@ -22,6 +22,8 @@ import {
 } from '../../app/_components/external-agent-submit';
 import { ExternalAgentFormView, type ExternalAgentFormViewProps } from '../../app/_components/external-agent-view';
 import { ExternalChangeOutcome } from '../../app/_components/external-agent-change-view';
+import { ExternalCredentialField } from '../../app/_components/external-credential-field';
+import { PRESENTATION_COPY } from '../../app/_components/error-copy';
 import { EXTERNAL_CHANGE_COPY, EXTERNAL_FAILURE_COPY, EXTERNAL_FIELD_COPY, staleText } from '../../app/_components/external-copy';
 import type { ExternalAgentFields, ExternalFailure } from '../../app/(console)/orgs/[org]/agents/external/external-state';
 
@@ -105,6 +107,39 @@ describe('ExternalAgentFormView', () => {
   });
 });
 
+describe('ExternalCredentialField', () => {
+  const HTTP = 'This URL starts with http. The credential goes over the network with no encryption.';
+  const field = (over: Partial<Parameters<typeof ExternalCredentialField>[0]> = {}): string => markup(<ExternalCredentialField label="Credential" required busy={false} plainHttp={false} {...over} />);
+
+  it('is a password field with no name, no value and no autocomplete', () => {
+    const html = field();
+    expect(html).toContain('type="password"');
+    expect(html).toContain('autoComplete="off"');
+    expect(html).toContain('spellCheck="false"');
+    expect(html).toContain(`id="${EXTERNAL_FIELD_IDS.credential}"`);
+    expect(html).not.toMatch(/ name="/);
+    expect(html).not.toMatch(/ value="/);
+  });
+
+  it('has the hint, and the http text only for an http URL', () => {
+    expect(field()).toContain('The console never shows it again.');
+    expect(field()).not.toContain(HTTP);
+    expect(field({ plainHttp: true })).toContain('The console never shows it again.');
+    expect(field({ plainHttp: true })).toContain(HTTP);
+  });
+
+  it('says if it is required, busy or wrong', () => {
+    expect(field()).toContain('aria-required="true"');
+    expect(field({ required: false })).not.toContain('aria-required');
+    expect(field()).not.toContain('readOnly');
+    expect(field({ busy: true })).toContain('readOnly=""');
+    expect(field()).not.toContain('aria-invalid');
+    const wrong = field({ error: EXTERNAL_FIELD_COPY.credential });
+    expect(wrong).toContain('aria-invalid="true"');
+    expect(wrong).toContain(`id="${EXTERNAL_FIELD_IDS.credential}-error"`);
+  });
+});
+
 describe('the dialogs', () => {
   it('say that a disable and an archive do not stop a tool that runs', () => {
     expect(EXTERNAL_CHANGE_COPY.disable.body).toContain('It does not stop a tool that runs now.');
@@ -116,6 +151,11 @@ describe('the dialogs', () => {
     expect(markup(<ExternalChangeOutcome outcome={failure('version-mismatch')} returnTo="/x" />)).toContain(EXTERNAL_FAILURE_COPY['version-mismatch']);
     expect(markup(<ExternalChangeOutcome outcome={{ kind: 'relogin' }} returnTo="/x" />)).toContain('Sign in again');
     expect(markup(<ExternalChangeOutcome outcome={{ kind: 'done' }} returnTo="/x" />)).toBe('');
+  });
+
+  it('show the text of a wrong field, and the general text with no field', () => {
+    expect(markup(<ExternalChangeOutcome outcome={{ kind: 'invalid', field: 'credential' }} returnTo="/x" />)).toContain(EXTERNAL_FIELD_COPY.credential);
+    expect(markup(<ExternalChangeOutcome outcome={{ kind: 'invalid', field: null }} returnTo="/x" />)).toContain(PRESENTATION_COPY['invalid-input'].title);
   });
 });
 

@@ -80,6 +80,9 @@ export function useExternalChange<K extends string>(deps: ExternalChangeDeps<K>)
   };
 
   const confirm = (): void => {
+    // Enter in a form of the dialog does not go through the checks of the confirm button. The form stays in
+    // the page for the close animation, so a closed dialog can get a submit too.
+    if (!open || pending) return;
     setOutcome(null);
     submitOnce<ChangeExternalResult>(lockRef, () => deps.call(change), {
       run: startTransition,

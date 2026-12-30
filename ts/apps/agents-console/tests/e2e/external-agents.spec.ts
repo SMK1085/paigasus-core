@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The external agents (SMA-1041): register, edit, disable, enable and archive, against the fake IAM and
-// the fake host. This app has no jsdom, so these tests are the only proof of the mounted wiring: the
+// the fake host. The same for the credential of an agent (SMA-1045). This app has no jsdom, so these tests are the only proof of the mounted wiring: the
 // locks, the focus, the dialogs and the one refresh after a change. agent-setup.spec.ts explains
 // `clickTwice`.
 import { Code } from '@connectrpc/connect';
@@ -11,7 +11,7 @@ import { disabledAtFirstText } from './support/first-show';
 import { expect, test, type Harness } from './support/harness';
 import { signIn } from './support/login';
 import { AGENTS_PATH } from './support/ops-page';
-import { agentPrn, EXTERNAL_AGENT_ID, EXTERNAL_AGENT_LABEL, EXTERNAL_AGENT_URL, NEW_EXTERNAL_AGENT_ID, ORG_NAME, ORG_PRN } from './support/world';
+import { AGENTS_DESCRIPTOR, agentPrn, EXTERNAL_AGENT_ID, EXTERNAL_AGENT_LABEL, EXTERNAL_AGENT_URL, NEW_EXTERNAL_AGENT_ID, ORG_NAME, ORG_PRN } from './support/world';
 
 const NEW_PATH = `${AGENTS_PATH}/external/new`;
 const AGENT_PATH = `${AGENTS_PATH}/external/${EXTERNAL_AGENT_ID}`;
@@ -278,4 +278,138 @@ test('the form permits a submit in the first state that shows a refusal', async 
   await submit(page).click();
   await expect(page.locator('#external-agent-message')).not.toBeEmpty();
   expect(await submitDisabled()).toBe(false);
+});
+
+const credentialDialog = (page: Page): Locator => page.getByTestId('external-credential-confirm');
+// Not getByLabel('Credential'): the card has that name too.
+const credentialField = (page: Page): Locator => page.locator('#external-agent-credential');
+const credentialState = (page: Page): Locator => page.getByTestId('external-agent-credential-state');
+const setButton = (page: Page): Locator => page.getByTestId('external-credential-set');
+const removeButton = (page: Page): Locator => page.getByTestId('external-credential-remove');
+const inDialog = (page: Page, name: string): Locator => credentialDialog(page).getByRole('button', { name, exact: true });
+
+test('an admin sets, replaces and removes the credential', async ({ page, harness }) => {
+  await signIn(page, harness, AGENT_PATH);
+  await expect(credentialState(page)).toHaveText('Not set');
+  await setButton(page).click();
+  await expect(credentialDialog(page)).toContainText('Set the credential?');
+  await expect(credentialDialog(page)).toContainText(`Agent: ${EXTERNAL_AGENT_LABEL}`);
+  await expect(credentialDialog(page)).toContainText(`URL: ${EXTERNAL_AGENT_URL}`);
+  await credentialField(page).fill('first-credential-1 ');
+  await clickTwice(inDialog(page, 'Set credential'));
+  await expect(credentialDialog(page)).toHaveCount(0);
+  await expect(toasts(page)).toContainText('The credential is set.');
+  await expect(credentialState(page)).toHaveText('Set');
+  await expect(setButton(page)).toHaveText('Replace credential');
+  await expect(setButton(page)).toBeFocused();
+  expect(requests(harness, 'SetExternalAgentCredential')).toHaveLength(1);
+  expect(requests(harness, 'SetExternalAgentCredential')[0]).toMatchObject({ agentPrn: agentPrn(EXTERNAL_AGENT_ID), version: 1n, credential: { bearer: 'first-credential-1' } });
+
+  // Enter in the field submits the dialog.
+  await setButton(page).click();
+  await expect(credentialDialog(page)).toContainText('Replace the credential?');
+  await expect(credentialField(page)).toHaveValue('');
+  await credentialField(page).fill('second-credential-2');
+  await credentialField(page).press('Enter');
+  await expect(credentialDialog(page)).toHaveCount(0);
+  await expect(toasts(page)).toContainText('The credential is replaced.');
+  expect(requests(harness, 'SetExternalAgentCredential')).toHaveLength(2);
+  expect(requests(harness, 'SetExternalAgentCredential')[1]).toMatchObject({ version: 2n, credential: { bearer: 'second-credential-2' } });
+  await expect(page.getByTestId('external-agent-registration').locator('dt', { hasText: 'Version' }).locator('+ dd')).toHaveText('3');
+
+  await removeButton(page).click();
+  await expect(credentialDialog(page)).toContainText('The gateway then calls this agent with no credential.');
+  await expect(credentialField(page)).toHaveCount(0);
+  await inDialog(page, 'Remove credential').click();
+  await expect(toasts(page)).toContainText('The credential is removed.');
+  await expect(credentialState(page)).toHaveText('Not set');
+  await expect(removeButton(page)).toHaveCount(0);
+  await expect(setButton(page)).toHaveText('Set credential');
+  await expect(setButton(page)).toBeFocused();
+  expect(requests(harness, 'ClearExternalAgentCredential')).toHaveLength(1);
+  expect(requests(harness, 'ClearExternalAgentCredential')[0]).toMatchObject({ agentPrn: agentPrn(EXTERNAL_AGENT_ID), version: 3n });
+});
+
+test('a refused credential leaves an empty field', async ({ page, harness }) => {
+  await signIn(page, harness, AGENT_PATH);
+  await setButton(page).click();
+  // The second refusal is equal to the first one. The focus goes to the field again.
+  for (const value of ['Bearer abc', 'Bearer abc', '']) {
+    await credentialField(page).fill(value);
+    await inDialog(page, 'Set credential').click();
+    await expect(credentialField(page)).toBeFocused();
+    await expect(credentialField(page)).toHaveValue('');
+    await expect(credentialField(page)).toHaveAttribute('aria-invalid', 'true');
+    await expect(credentialField(page)).toHaveAccessibleDescription(/Do not add the word Bearer\./);
+    await expect(credentialDialog(page).getByRole('alert')).toContainText('The credential field is empty. Enter the credential again.');
+  }
+  expect(requests(harness, 'SetExternalAgentCredential')).toHaveLength(0);
+  await inDialog(page, 'Cancel').click();
+  await expect(credentialDialog(page)).toHaveCount(0);
+  await expect(setButton(page)).toBeFocused();
+});
+
+test('a closed dialog does not send the credential', async ({ page, harness }) => {
+  await signIn(page, harness, AGENT_PATH);
+  await setButton(page).click();
+  await credentialField(page).fill('first-credential-1');
+  // The form stays in the page for the close animation. A submit in that time must do nothing.
+  const submitted = await credentialDialog(page).evaluate(async (dialog) => {
+    const form = dialog.querySelector('form');
+    const cancel = [...dialog.querySelectorAll('button')].find((button) => button.textContent === 'Cancel');
+    cancel?.click();
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+    if (dialog.getAttribute('data-state') !== 'closed' || form?.isConnected !== true) return false;
+    form.requestSubmit();
+    return true;
+  });
+  expect(submitted).toBe(true);
+  await expect(credentialDialog(page)).toHaveCount(0);
+  await expect(setButton(page)).toBeFocused();
+  await page.reload();
+  await expect(credentialState(page)).toHaveText('Not set');
+  expect(requests(harness, 'SetExternalAgentCredential')).toHaveLength(0);
+});
+
+test('an old page does not send the credential to a new URL', async ({ page, harness }) => {
+  const newUrl = 'https://other.example.com/run';
+  await signIn(page, harness, AGENT_PATH);
+  await setButton(page).click();
+  // Another admin changes the URL while the dialog is open.
+  harness.useWorld({ externalUrl: newUrl, externalVersion: 2n });
+  await credentialField(page).fill('first-credential-1');
+  await inDialog(page, 'Set credential').click();
+  await expect(credentialDialog(page).getByRole('alert')).toContainText('The agent changed after this page loaded.');
+  expect(requests(harness, 'SetExternalAgentCredential')).toHaveLength(1);
+  expect(requests(harness, 'SetExternalAgentCredential')[0]).toMatchObject({ version: 1n });
+  await inDialog(page, 'Cancel').click();
+  await expect(page.getByTestId('external-agent-url')).toHaveText(newUrl);
+  await expect(credentialState(page)).toHaveText('Not set');
+  await expect(page.getByTestId('external-credential-message')).toContainText('This page now shows its current state.');
+  await expect(page.getByTestId('external-credential-message')).toBeFocused();
+});
+
+test('Remove works on a host with no public key', async ({ page, harness }) => {
+  harness.useWorld({ externalCredentialSet: true, externalCredentialsConfigured: false });
+  harness.agentsHttp.setServiceInfo({ ...AGENTS_DESCRIPTOR, capabilities: AGENTS_DESCRIPTOR.capabilities.filter((capability) => capability !== 'agents.external.credential') });
+  await signIn(page, harness, AGENT_PATH);
+  await expect(page.getByTestId('external-credential')).toContainText('The operator did not set up credentials for external agents.');
+  await expect(setButton(page)).toHaveCount(0);
+  await removeButton(page).click();
+  await inDialog(page, 'Remove credential').click();
+  await expect(toasts(page)).toContainText('The credential is removed.');
+  await expect(credentialState(page)).toHaveText('Not set');
+  await expect(page.getByTestId('external-credential').getByRole('heading', { name: 'Credential' })).toBeFocused();
+});
+
+test('the http text shows for an http URL', async ({ page, harness }) => {
+  const text = /This URL starts with http\. The credential goes over the network with no encryption\./;
+  await signIn(page, harness, AGENT_PATH);
+  await setButton(page).click();
+  await expect(credentialField(page)).toHaveAccessibleDescription(/The console never shows it again\./);
+  await expect(credentialField(page)).not.toHaveAccessibleDescription(text);
+  harness.useWorld({ externalUrl: 'http://travel.example.com/run' });
+  await page.goto(harness.url(AGENT_PATH));
+  await setButton(page).click();
+  await expect(credentialField(page)).toHaveAccessibleDescription(text);
 });

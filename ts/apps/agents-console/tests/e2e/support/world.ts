@@ -44,7 +44,7 @@ export const IAM_DESCRIPTOR: Descriptor = { service: 'iam', version: '0.0.0-e2e'
 export const AGENTS_DESCRIPTOR: Descriptor = {
   service: 'agents',
   version: '0.0.0-e2e',
-  capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory', 'agents.timers', 'agents.authoring', 'agents.external'],
+  capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory', 'agents.timers', 'agents.authoring', 'agents.external', 'agents.external.credential'],
 };
 
 /** What a new agent can use on the fake host (SMA-1001). */
@@ -79,6 +79,14 @@ export type WorldOptions = {
   readonly rights?: 'registrar' | 'none';
   /** The external agent of the world is archived. */
   readonly externalArchived?: boolean;
+  /** The external agent of the world has a stored credential. */
+  readonly externalCredentialSet?: boolean;
+  /** The host has the public key setting. The default is true. */
+  readonly externalCredentialsConfigured?: boolean;
+  /** The URL of the external agent, in its parsed form. The default is EXTERNAL_AGENT_URL. */
+  readonly externalUrl?: string;
+  /** The version of the external agent. The default is 1. */
+  readonly externalVersion?: bigint;
   /** Replace single handlers of the agent host, for example with one that throws agentsError(). */
   readonly agents?: FakeAgentsHandlers;
   /** The operator side of the host: inboxes, events, runs and approvals (ops-world.ts). */
@@ -143,7 +151,19 @@ export function agentsHandlers(options: WorldOptions = {}, ops: Ops = createOps(
     hostedNames: () => agents.map((agent) => agent.name),
     newId: () => NEW_EXTERNAL_AGENT_ID,
     now: () => CREATED.seconds,
-    seeds: [{ id: EXTERNAL_AGENT_ID, label: EXTERNAL_AGENT_LABEL, description: 'Plans a trip.', url: EXTERNAL_AGENT_URL, healthPath: '/ping', archived: options.externalArchived === true }],
+    credentialsConfigured: options.externalCredentialsConfigured ?? true,
+    seeds: [
+      {
+        id: EXTERNAL_AGENT_ID,
+        label: EXTERNAL_AGENT_LABEL,
+        description: 'Plans a trip.',
+        url: options.externalUrl ?? EXTERNAL_AGENT_URL,
+        healthPath: '/ping',
+        archived: options.externalArchived === true,
+        credentialSet: options.externalCredentialSet === true,
+        version: options.externalVersion ?? 1n,
+      },
+    ],
   });
   return {
     ...external,

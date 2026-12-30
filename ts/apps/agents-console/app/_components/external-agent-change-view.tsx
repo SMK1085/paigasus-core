@@ -6,11 +6,11 @@ import type { ReactElement } from 'react';
 import type { ChangeExternalResult } from '../(console)/orgs/[org]/agents/external/external-state';
 import { PRESENTATION_COPY } from './error-copy';
 import { CorrelationReference, SignInAgain } from './error-reference';
-import { EXTERNAL_CHANGE_UNKNOWN, externalFailureText } from './external-copy';
+import { EXTERNAL_CHANGE_UNKNOWN, EXTERNAL_FIELD_COPY, externalFailureText } from './external-copy';
 
 export function ExternalChangeOutcome({ outcome, returnTo }: { readonly outcome: ChangeExternalResult | null; readonly returnTo: string }): ReactElement | null {
   if (outcome === null || outcome.kind === 'done') return null;
-  if (outcome.kind === 'invalid') return <p>{PRESENTATION_COPY['invalid-input'].title}</p>;
+  if (outcome.kind === 'invalid') return <p>{outcome.field === null ? PRESENTATION_COPY['invalid-input'].title : EXTERNAL_FIELD_COPY[outcome.field]}</p>;
   if (outcome.kind === 'relogin') {
     return (
       <>

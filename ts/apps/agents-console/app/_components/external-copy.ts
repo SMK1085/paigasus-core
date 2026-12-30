@@ -79,3 +79,39 @@ export const EXTERNAL_CHANGE_COPY: Readonly<Record<ExternalChange, { readonly bu
   },
 };
 export const EXTERNAL_CHANGE_UNKNOWN = 'The change may be complete. Reload the page to see the state of the agent.';
+
+/** The texts of the credential of an external agent (SMA-1045). The console never shows a stored credential. */
+export const EXTERNAL_CREDENTIAL_COPY = {
+  label: 'Credential',
+  hint: 'The gateway sends it to the URL of the agent as a bearer token. The console never shows it again.',
+  plainHttp: 'This URL starts with http. The credential goes over the network with no encryption.',
+  notConfigured: 'The operator did not set up credentials for external agents.',
+  enterAgain: 'The credential field is empty. Enter the credential again.',
+  isSet: 'A credential is set. The gateway sends it with each call to this agent.',
+  isNotSet: 'No credential is set. The gateway calls this agent with no credential.',
+  archived: 'An archived agent has no credential.',
+} as const;
+
+export type ExternalCredentialChange = 'set' | 'replace' | 'remove';
+
+/** The dialogs of the three changes of a credential. */
+export const EXTERNAL_CREDENTIAL_CHANGE_COPY: Readonly<Record<ExternalCredentialChange, { readonly button: string; readonly title: string; readonly body: string; readonly done: string }>> = {
+  set: {
+    button: 'Set credential',
+    title: 'Set the credential?',
+    body: 'The agent must accept the credential before you set it. A change can need 30 seconds, and at most 300 seconds. Until then, calls can have no credential. The change ends the open runs of this agent.',
+    done: 'The credential is set.',
+  },
+  replace: {
+    button: 'Replace credential',
+    title: 'Replace the credential?',
+    body: 'Let the agent accept the old and the new credential for 300 seconds. A change can need 30 seconds, and at most 300 seconds. The change ends the open runs of this agent.',
+    done: 'The credential is replaced.',
+  },
+  remove: {
+    button: 'Remove credential',
+    title: 'Remove the credential?',
+    body: 'The gateway then calls this agent with no credential. A change can need 30 seconds, and at most 300 seconds. The change ends the open runs of this agent. To revoke the credential, revoke it at the agent.',
+    done: 'The credential is removed.',
+  },
+};

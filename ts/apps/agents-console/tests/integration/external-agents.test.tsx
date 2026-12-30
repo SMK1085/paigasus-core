@@ -47,6 +47,7 @@ const AGENT = '0190a100-0000-7000-8000-0000000000b1';
 const DISABLED = '0190a100-0000-7000-8000-0000000000b2';
 const NEW = '0190a100-0000-7000-8000-0000000000b9';
 const CAPS = ['agents.registry', 'agents.external'];
+const CAPS_CREDENTIAL = [...CAPS, 'agents.external.credential'];
 const AGENTS = `/agents/orgs/${ORG}/agents`;
 const PRN = agentPrn(ORG, AGENT);
 
@@ -289,8 +290,55 @@ describe('the page of an external agent', () => {
     const html = await detail();
     expect(html).toContain('Archived at');
     expect(html).not.toMatch(/data-testid="external-agent-(enable|disable|archive)"/);
+    expect(html).toContain('An archived agent has no credential.');
+    expect(html).not.toMatch(/data-testid="external-credential-(set|remove)"/);
     expect(html).not.toContain('/edit"');
     expect(await edit()).toContain('This agent is archived. It cannot change.');
+  });
+
+  const credentialWorld = (credentialSet: boolean, options: Partial<FakeExternalAgentsOptions> = {}): void => {
+    world({ seeds: [{ id: AGENT, label: 'planner', url: 'https://a.example.com/', credentialSet }], ...options });
+  };
+  const credentialRow = (html: string): string | undefined => /data-testid="external-agent-credential-state"[^>]*>([^<]*)</.exec(html)?.[1];
+
+  it('shows to each reader if a credential is set', async () => {
+    env.agentsHttp.setServiceInfo({ service: 'agents', version: '1', capabilities: CAPS_CREDENTIAL });
+    credentialWorld(true, { mayManage: false });
+    const html = await detail();
+    expect(credentialRow(html)).toBe('Set');
+    expect(html).not.toContain('data-testid="external-credential"');
+    credentialWorld(false, { mayManage: false });
+    expect(credentialRow(await detail())).toBe('Not set');
+  });
+
+  it('offers Set, or Replace and Remove', async () => {
+    env.agentsHttp.setServiceInfo({ service: 'agents', version: '1', capabilities: CAPS_CREDENTIAL });
+    credentialWorld(false);
+    const without = await detail();
+    expect(without).toMatch(/data-testid="external-credential-set"[^>]*>Set credential</);
+    expect(without).not.toContain('data-testid="external-credential-remove"');
+    expect(without).toContain('No credential is set. The gateway calls this agent with no credential.');
+    credentialWorld(true);
+    const stored = await detail();
+    expect(stored).toMatch(/data-testid="external-credential-set"[^>]*>Replace credential</);
+    expect(stored).toMatch(/data-testid="external-credential-remove"[^>]*>Remove credential</);
+    expect(stored).toContain('A credential is set. The gateway sends it with each call to this agent.');
+    expect(stored).not.toContain('The operator did not set up credentials for external agents.');
+  });
+
+  it('says that credentials are not set up, and keeps Remove', async () => {
+    credentialWorld(true);
+    const html = await detail();
+    expect(html).toContain('The operator did not set up credentials for external agents.');
+    expect(html).not.toContain('data-testid="external-credential-set"');
+    expect(html).toContain('data-testid="external-credential-remove"');
+  });
+
+  it('has no password field in the server markup', async () => {
+    env.agentsHttp.setServiceInfo({ service: 'agents', version: '1', capabilities: CAPS_CREDENTIAL });
+    const html = await detail();
+    expect(html).toContain('data-testid="external-credential-set"');
+    expect(html).not.toMatch(/type="password"/);
   });
 
   it('shows the text of an agent as text only', async () => {

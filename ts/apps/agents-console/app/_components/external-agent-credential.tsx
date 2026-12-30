@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: Apache-2.0
+'use client';
+
+// The credential of an external agent (SMA-1045): set, replace and remove, each with a confirmation. The
+// server page passes the Server Actions: a client module never imports one (SMA-976).
+//
+// use-external-change.ts holds the state of the dialog. The credential goes from the DOM field into the
+// call only, and the field is empty after each submit. The page mounts this card for an archived agent
+// too, with no button, so the message of an old page stays through the refresh. A removal needs no public
+// key at the host, so a missing capability does not hide it.
+import { useEffect, type ReactElement } from 'react';
+import { Button, ConfirmDialog, SectionCard } from '@paigasus/ui';
+import type { clearExternalAgentCredentialAction, setExternalAgentCredentialAction } from '../(console)/orgs/[org]/agents/external/actions';
+import { ExternalChangeOutcome } from './external-agent-change-view';
+import { EXTERNAL_FIELD_IDS, isPlainHttp, takeCredential } from './external-agent-submit';
+import { EXTERNAL_CREDENTIAL_CHANGE_COPY, EXTERNAL_CREDENTIAL_COPY, EXTERNAL_FIELD_COPY, type ExternalCredentialChange } from './external-copy';
+import { ExternalCredentialField } from './external-credential-field';
+import { Untrusted } from './untrusted';
+import { useExternalChange } from './use-external-change';
+
+export type ExternalAgentCredentialProps = {
+  readonly setAction: typeof setExternalAgentCredentialAction;
+  readonly clearAction: typeof clearExternalAgentCredentialAction;
+  readonly agentPrn: string;
+  readonly label: string;
+  readonly url: string;
+  readonly version: string;
+  readonly credentialSet: boolean;
+  /** The host can store a credential. */
+  readonly canSet: boolean;
+  readonly archived: boolean;
+  /** This page, for the sign-in link. */
+  readonly returnTo: string;
+};
+
+const credentialField = (): HTMLInputElement | null => document.querySelector<HTMLInputElement>(`#${EXTERNAL_FIELD_IDS.credential}`);
+
+/** The set button, or the heading of the card when the host cannot store a credential. */
+function focusAfter(): void {
+  const button = document.querySelector<HTMLElement>('[data-testid="external-credential-set"]');
+  if (button !== null) {
+    button.focus();
+    return;
+  }
+  const heading = document.querySelector<HTMLElement>('[data-testid="external-credential"] h2');
+  heading?.setAttribute('tabindex', '-1');
+  heading?.focus();
+}
+
+export function ExternalAgentCredential(props: ExternalAgentCredentialProps): ReactElement {
+  const { agentPrn, version, archived, canSet, credentialSet } = props;
+  const { hydrated, pending, open, change, outcome, message, messageRef, begin, close, confirm, closed } = useExternalChange<ExternalCredentialChange>({
+    initial: 'set',
+    call: async (name) => {
+      if (name === 'remove') return props.clearAction({ agentPrn, version });
+      const credential = takeCredential(credentialField());
+      return credential === '' ? { kind: 'invalid', field: 'credential' } : props.setAction({ agentPrn, version, credential });
+    },
+    doneText: (name) => EXTERNAL_CREDENTIAL_CHANGE_COPY[name].done,
+    focusAfter,
+  });
+  const sets = change !== 'remove';
+  const refused = outcome !== null && outcome.kind !== 'done';
+  const wrongValue = outcome?.kind === 'invalid' && outcome.field === 'credential';
+
+  // The hook sets `outcome` to null before each call, so this runs for a second equal refusal too.
+  useEffect(() => {
+    if (sets && refused) credentialField()?.focus();
+  }, [sets, refused, outcome]);
+
+  const changes: readonly ExternalCredentialChange[] = archived ? [] : [...(canSet ? ([credentialSet ? 'replace' : 'set'] as const) : []), ...(credentialSet ? (['remove'] as const) : [])];
+  const copy = EXTERNAL_CREDENTIAL_CHANGE_COPY[change];
+  const state = archived ? 'archived' : credentialSet ? 'isSet' : 'isNotSet';
+  return (
+    <SectionCard title="Credential" data-testid="external-credential">
+      <div className="flex flex-col items-start gap-2">
+        <p className="text-sm">{EXTERNAL_CREDENTIAL_COPY[state]}</p>
+        {archived || canSet ? null : <p className="text-sm">{EXTERNAL_CREDENTIAL_COPY.notConfigured}</p>}
+        <div className="flex flex-wrap gap-2">
+          {changes.map((name) => (
+            <Button
+              // One key for "Set" and "Replace", so the button keeps the focus through the refresh.
+              key={name === 'remove' ? 'remove' : 'set'}
+              disabled={!hydrated}
+              aria-haspopup="dialog"
+              data-testid={name === 'remove' ? 'external-credential-remove' : 'external-credential-set'}
+              onClick={(event) => {
+                begin(name, event.currentTarget);
+              }}
+            >
+              {EXTERNAL_CREDENTIAL_CHANGE_COPY[name].button}
+            </Button>
+          ))}
+        </div>
+        <ConfirmDialog
+          data-testid="external-credential-confirm"
+          open={open}
+          onOpenChange={(next) => {
+            // While a change runs, the dialog does not call this.
+            if (!next) close();
+          }}
+          title={copy.title}
+          description={copy.body}
+          confirmLabel={copy.button}
+          tone={sets ? 'primary' : 'danger'}
+          pending={pending}
+          error={
+            // Always mounted, so a screen reader announces the text that comes into it.
+            <div role="alert" className="text-sm">
+              {/* A wrong value shows at the field, so here it is only for a screen reader. */}
+              <div {...(sets && wrongValue ? { className: 'sr-only' } : {})}>
+                <ExternalChangeOutcome outcome={outcome} returnTo={props.returnTo} />
+              </div>
+              {sets && refused ? <p>{EXTERNAL_CREDENTIAL_COPY.enterAgain}</p> : null}
+            </div>
+          }
+          onConfirm={confirm}
+          onCloseAutoFocus={closed}
+        >
+          <div className="flex flex-col gap-1 text-sm wrap-anywhere">
+            <p>
+              Agent: <Untrusted>{props.label}</Untrusted>
+            </p>
+            {sets ? (
+              <p>
+                URL: <Untrusted>{props.url}</Untrusted>
+              </p>
+            ) : null}
+          </div>
+          {sets ? (
+            // No `action` and no `name`: the credential never goes into a form post or a URL.
+            <form
+              noValidate
+              onSubmit={(event) => {
+                event.preventDefault();
+                confirm();
+              }}
+            >
+              <ExternalCredentialField
+                label={EXTERNAL_CREDENTIAL_COPY.label}
+                required
+                busy={pending}
+                plainHttp={isPlainHttp(props.url)}
+                {...(wrongValue ? { error: EXTERNAL_FIELD_COPY.credential } : {})}
+              />
+            </form>
+          ) : null}
+        </ConfirmDialog>
+        {/* Always mounted, so a screen reader announces the text, and the focus has a place to go. */}
+        <div ref={messageRef} tabIndex={-1} role="status" data-testid="external-credential-message">
+          {message === null ? null : <p className="text-sm">{message}</p>}
+        </div>
+      </div>
+    </SectionCard>
+  );
+}
