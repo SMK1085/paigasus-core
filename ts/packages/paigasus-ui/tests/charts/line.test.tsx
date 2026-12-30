@@ -182,6 +182,39 @@ describe('LineChart', () => {
     expect(drawing(container).outerHTML).not.toMatch(/#[0-9a-f]{3,8}\b|rgb\(|oklch\(|Canvas/i);
   });
 
+  /* The first and the last point are on the edges of the plot. So the pointer area is wider by the ring radius. */
+  describe('the pointer beside the plot', () => {
+    function view() {
+      const result = render(chart({ points: hours([1, 2, 3]) }));
+      const { left, right, top, base } = plot(result.container);
+      return { ...result, left, right, y: (top + base) / 2 };
+    }
+
+    it.each([2, 6])('opens the first and the last bucket %s px outside', async (distance) => {
+      const { container, left, right, y } = view();
+      expect(await hover(container, left - distance, y)).toHaveTextContent('28 Dec 2026, 20:00 UTC');
+      expect(await hover(container, right + distance, y)).toHaveTextContent('28 Dec 2026, 22:00 UTC');
+    });
+
+    it('has no tooltip 7 px outside', async () => {
+      const { container, left, right, y } = view();
+      for (const x of [left - 7, right + 7]) {
+        await hover(container, left + 1, y);
+        await movePointer(container, x, y);
+        expect(openTooltip(container)).toBeNull();
+      }
+    });
+
+    it('has no wider area above or below the plot', async () => {
+      const { container, left } = view();
+      const { top, base } = plot(container);
+      for (const y of [top - 2, base + 2]) {
+        await movePointer(container, left + 1, y);
+        expect(openTooltip(container)).toBeNull();
+      }
+    });
+  });
+
   it('shows the soft band behind the line with the tooltip', async () => {
     const { container } = render(chart());
     const band = (): SVGRectElement | null => {

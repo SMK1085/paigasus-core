@@ -36,6 +36,8 @@ interface Datum {
 }
 
 const NARROW = 420;
+/** The radius of the focus ring. The first and the last point are on the edges of the plot. */
+const RING_RADIUS = 6;
 
 /**
  * The focus of a column, where the first point is the nearest one with a value. The first point gets the
@@ -78,7 +80,7 @@ function definitionOf({ data, bucket, format, valueLabel }: DefinitionInput) {
   // The position of a row on the time scale. A caller can leave out a bucket, so the distances can differ.
   const place = (row: TimeRow): number => (last > first ? (row.time!.getTime() - first) / (last - first) : 0.5);
 
-  const column = columnFocus();
+  const column = columnFocus(RING_RADIUS);
 
   return defineChart(
     ({ width, height }) => {
@@ -95,7 +97,7 @@ function definitionOf({ data, bucket, format, valueLabel }: DefinitionInput) {
           text(missing, { x: (datum) => datum.time, y: () => low, text: () => '–', dy: 6, fill: NO_VALUE_COLOR }),
           // The focus ring of each series. It shows only at the focused value: the library finds that value
           // by its datum, so these marks take the data of the lines. The "No value" mark gets no ring.
-          ...lines.map((line, position) => whenFocused(dot(line, { x: (datum) => datum.time, y: 'value', r: 6, fill: 'none', stroke: data.series[position]!.color, strokeWidth: 2 }))),
+          ...lines.map((line, position) => whenFocused(dot(line, { x: (datum) => datum.time, y: 'value', r: RING_RADIUS, fill: 'none', stroke: data.series[position]!.color, strokeWidth: 2 }))),
         ],
         scales: {
           x: {
