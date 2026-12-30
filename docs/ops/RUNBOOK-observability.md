@@ -1833,6 +1833,13 @@ first". The count is stricter there. Another holder counts only when it is a **u
 has a linked identity. A service account does not count, also when it holds `platform_admin`. The count
 does not read custom policies: a `forbid` policy can take the rights of a holder who counts.
 
+**Rotate a service account that holds `platform_admin`.** If no person holds the role, IAM refuses the
+revoke with `last-admin`, also when a second service account holds the role. First grant
+`platform_admin` to a user with a linked identity. Then revoke the grant of the service account. Use the
+steps of "Replace an admin" below. To stop a compromised service account at once, archive it: IAM
+permits the archive, and then also the revoke, because a disabled holder does not count. A rotation of
+only the API key needs no revoke.
+
 The first direct `team_admin` or `project_admin` can be replaced, not removed. While that holder
 is active, IAM refuses the revoke until another active principal holds the role.
 

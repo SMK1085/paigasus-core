@@ -512,6 +512,33 @@ async fn who_counts_as_another_platform_administrator() {
     }
 }
 
+/// The rule of the design (4.3): "If only a service account holds the role, its revoke is refused until a
+/// person holds the role." A second service account does not change this. The actor is the first account.
+#[tokio::test]
+async fn a_service_account_cannot_lose_platform_admin_while_no_person_holds_it() {
+    let Some((_pg, db)) = support::start_migrated_postgres().await else { return };
+    let (_app, state, _idp) = support::app_with_state(db.clone()).await;
+    let store = PgRoleGrantStore::new(db.clone(), Generations::memory());
+    seed_principal(&db, u(1), "service_account", "active").await;
+    seed_principal(&db, u(2), "service_account", "active").await;
+    seed_principal(&db, u(3), "user", "active").await;
+    seed_identity(&db, u(3)).await;
+    insert_grant(&store, 0xa1, u(1), "platform_admin", GrantScope::Root).await;
+    let second = insert_grant(&store, 0xa2, u(2), "platform_admin", GrantScope::Root).await;
+    state.snapshot().reload_if_stale().await.unwrap();
+    let actor = pid(u(1));
+
+    let refused = state.roles.revoke(actor.prn(), second.id).await.unwrap_err();
+    assert_eq!(refused, TenancyError::LastPlatformAdmin);
+    assert_eq!(refused.code(), "last-admin");
+    assert_eq!(platform_admins(&db).await, [u(1), u(2)]);
+
+    // The way of the runbook: first give the role to a person with a linked identity.
+    insert_grant(&store, 0xa3, u(3), "platform_admin", GrantScope::Root).await;
+    assert_eq!(state.roles.revoke(actor.prn(), second.id).await, Ok(()));
+    assert_eq!(platform_admins(&db).await, [u(1), u(3)]);
+}
+
 /// A grant that a different revoke already removed is not the last one.
 #[tokio::test]
 async fn a_platform_admin_grant_that_is_gone_is_never_the_last_one() {
