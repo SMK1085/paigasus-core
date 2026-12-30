@@ -25,6 +25,8 @@ use paigasus_iam_core::{Action, GrantScope, PlatformAccessGuard, PolicyDocument,
 use paigasus_kernel::Prn;
 use sea_orm::{ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, Statement};
 use serde_json::json;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use uuid::Uuid;
 
 /// One harmless statement. It permits an action that no test here relies on.
@@ -118,6 +120,20 @@ async fn fixture() -> Option<Fixture<impl Sized>> {
         admin,
         admin_grant,
     })
+}
+
+/// Gives the user a linked identity, so that it counts as a platform administrator.
+async fn give_identity(db: &DatabaseConnection, holder: &PrincipalId) {
+    let id = holder.uuid();
+    db.execute_raw(Statement::from_string(
+        DbBackend::Postgres,
+        format!(
+            r#"INSERT INTO "external_identity" (id, principal_id, issuer, subject, created_at, updated_at)
+               VALUES ('{id}', '{id}', 'https://idp.example', 'subject-{id}', now(), now())"#
+        ),
+    ))
+    .await
+    .unwrap();
 }
 
 async fn grant_platform_admin(state: &AppState, id: Uuid, holder: &PrincipalId) {
@@ -407,42 +423,88 @@ async fn two_deletes_at_the_same_time_cannot_lock_out_their_caller() {
 /// (`outbox_retention_concurrency_pg.rs`). Without the limit each call below waits for ever.
 const LOCK_TIMEOUT_BUDGET: std::time::Duration = std::time::Duration::from_secs(45);
 
-/// An operator has a transaction open that deletes the row `x`. A put of `x` takes the platform access lock
-/// and waits for the row. It must give up, so that a write of a different policy can go on.
+/// The longest time for an unrelated change while a write of a blocked row is sent again and again. A
+/// change that waited behind one full [`PLATFORM_ACCESS_LOCK_TIMEOUT`] does not meet it.
+const UNRELATED_BOUND: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// An operator has a transaction open that deletes the row `x`. Each write of `x` fails with the error that
+/// the client can send again, and changes nothing. The same applies to the create of an id that an open
+/// transaction inserts: there the wait is in the INSERT, not in the row lock.
 #[tokio::test]
-async fn a_policy_write_that_waits_for_a_row_gives_up_and_does_not_stop_the_others() {
+async fn a_policy_write_of_a_blocked_row_is_refused_and_changes_nothing() {
     let Some(f) = fixture().await else { return };
     f.state.policies.put(f.admin.prn(), static_doc("x", PERMIT)).await.unwrap();
     let before = traces(&f.db).await;
 
     let operator = begin(&f.db).await;
+    recover_txn(&*operator)
+        .unwrap()
+        .execute_unprepared(&format!(
+            "DELETE FROM policy WHERE policy_id = 'x'; \
+             INSERT INTO policy (policy_id, kind, source, system, created_at, updated_at) VALUES ('z', 'static', '{PERMIT}', false, now(), now())"
+        ))
+        .await
+        .unwrap();
+
+    let (update, delete, create) = tokio::time::timeout(LOCK_TIMEOUT_BUDGET, async {
+        (
+            f.state.policies.put(f.admin.prn(), static_doc("x", PERMIT)).await,
+            f.state.policies.delete(f.admin.prn(), "x").await,
+            f.state.policies.put(f.admin.prn(), static_doc("z", PERMIT)).await,
+        )
+    })
+    .await
+    .expect("a wait for a row has no limit");
+    assert_eq!([update, delete, create], [const { Err(TenancyError::PlatformAccessBusy) }; 3]);
+
+    drop(operator);
+    assert_eq!(traces(&f.db).await, before, "a refused write leaves no trace");
+}
+
+/// Two clients send a write of the blocked row `x` again as soon as it fails. Each try takes the platform
+/// access lock. It must not keep that lock for the time of a normal lock wait: then the revoke of a platform
+/// administrator, which takes the same lock, can fail again and again.
+#[tokio::test]
+async fn a_blocked_row_does_not_delay_a_root_revoke_or_a_write_of_a_different_policy() {
+    let Some(f) = fixture().await else { return };
+    f.state.policies.put(f.admin.prn(), static_doc("x", PERMIT)).await.unwrap();
+    give_identity(&f.db, &f.admin).await;
+    seed_user(&f.db, 8).await;
+    grant_platform_admin(&f.state, u(0xae), &principal(8)).await;
+
+    let operator = begin(&f.db).await;
     let pid_operator = pid_of(&*operator).await;
     recover_txn(&*operator).unwrap().execute_unprepared("DELETE FROM policy WHERE policy_id = 'x'").await.unwrap();
 
-    let put = |id: &'static str| {
-        let (state, admin) = (f.state.clone(), f.admin.clone());
-        tokio::spawn(async move { state.policies.put(admin.prn(), static_doc(id, PERMIT)).await })
+    let stop = Arc::new(AtomicBool::new(false));
+    let retry = || {
+        let (state, admin, stop) = (f.state.clone(), f.admin.clone(), stop.clone());
+        tokio::spawn(async move {
+            let mut results = Vec::new();
+            while !stop.load(Ordering::Relaxed) {
+                results.push(state.policies.put(admin.prn(), static_doc("x", PERMIT)).await);
+            }
+            results
+        })
     };
-    let mut waits_for_the_row = put("x");
-    support::race::expect_racer_blocked(&f.db, pid_operator, &mut waits_for_the_row, "select \"policy\"%", |r| format!("{r:?}")).await;
-    let waits_for_the_lock = put("other");
+    let mut first = retry();
+    // The race is real: a write of `x` holds the platform access lock and waits for the operator.
+    support::race::expect_racer_blocked(&f.db, pid_operator, &mut first, "select \"policy\"%", |r| format!("{r:?}")).await;
+    let second = retry();
 
-    let refused = tokio::time::timeout(LOCK_TIMEOUT_BUDGET, waits_for_the_row).await.expect("the row lock wait has no limit").unwrap();
-    assert_eq!(refused, Err(TenancyError::PlatformAccessBusy));
-    let unrelated = tokio::time::timeout(LOCK_TIMEOUT_BUDGET, waits_for_the_lock).await.expect("the lock wait has no limit").unwrap();
-    // It started later, so it normally gets the lock. On a slow host it can reach its own limit.
-    assert!(matches!(unrelated, Ok(()) | Err(TenancyError::PlatformAccessBusy)), "{unrelated:?}");
+    let unrelated = tokio::time::timeout(UNRELATED_BOUND, async {
+        tokio::join!(f.state.roles.revoke(f.admin.prn(), u(0xae)), f.state.policies.put(f.admin.prn(), static_doc("y", PERMIT)),)
+    })
+    .await;
+    stop.store(true, Ordering::Relaxed);
 
-    // The operator still has the transaction open, and a different policy write succeeds.
-    let next = tokio::time::timeout(LOCK_TIMEOUT_BUDGET, put("next")).await.expect("the write waits").unwrap();
-    assert_eq!(next, Ok(()));
-    let deleted = f.state.policies.delete(f.admin.prn(), "x");
-    let deleted = tokio::time::timeout(LOCK_TIMEOUT_BUDGET, deleted).await.expect("the delete has no limit");
-    assert_eq!(deleted, Err(TenancyError::PlatformAccessBusy));
-
-    drop(operator);
-    let written = 1 + u64::from(unrelated.is_ok());
-    assert_eq!(traces(&f.db).await, (before.0 + written, before.1 + written, before.2 + written), "a refused write leaves no trace");
+    let (revoke, put) = unrelated.expect("the unrelated changes waited for the blocked row");
+    assert_eq!(revoke, Ok(()));
+    assert_eq!(put, Ok(()));
+    for writer in [first, second] {
+        let results = writer.await.unwrap();
+        assert!(results.iter().all(|r| *r == Err(TenancyError::PlatformAccessBusy)), "{results:?}");
+    }
 }
 
 /// The other wait: a transaction holds the platform access lock and does not end.

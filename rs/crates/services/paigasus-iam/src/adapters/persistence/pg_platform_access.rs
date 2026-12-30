@@ -6,10 +6,10 @@
 //! transactions in series: `PutPolicy`, `DeletePolicy`, and `RevokeRole` of `platform_admin` at Root
 //! (`pg_role_grants.rs`). A second one waits for the first, and then reads its result.
 //!
-//! No wait is without a limit. The holder of the lock can wait for the row of a policy, for example when an
-//! operator has a transaction open in `psql`. Without a limit, every other taker would then wait too, each
-//! one with a pool connection. So [`lock_platform_access`] sets a `lock_timeout` first, and
-//! [`map_lock_err`] turns the timeout into an error that the client can try again.
+//! No wait is without a limit. The holder of the lock can meet a row that an operator holds with an open
+//! transaction in `psql`. Each other taker waits for the holder, so the holder must not wait long there. So
+//! [`lock_platform_access`] sets one `lock_timeout` for the wait for the lock and a much shorter one for each
+//! wait after it, and [`map_lock_err`] turns a timeout into an error that the client can try again.
 //!
 //! `GrantRole` and the bootstrap grant do not take the lock. They can only add a right.
 
@@ -18,10 +18,11 @@ use super::map_err;
 use super::pg_policies::model_to_doc;
 use super::pg_role_grants::{KNOWN_SCOPE_KINDS, model_to_grant};
 use super::uow::recover_txn;
-use crate::application::policies::PLATFORM_ACCESS_LOCK_TIMEOUT;
+use crate::application::policies::{PLATFORM_ACCESS_HELD_LOCK_TIMEOUT, PLATFORM_ACCESS_LOCK_TIMEOUT};
 use async_trait::async_trait;
 use paigasus_iam_core::{AuthzError, PlatformAccess, PlatformAccessGuard, PrincipalId, RepositoryError, Transaction};
 use sea_orm::{ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter, RuntimeErr, Statement};
+use std::time::Duration;
 
 /// The SQLSTATE `lock_not_available`: the `lock_timeout` ended a wait.
 const LOCK_NOT_AVAILABLE: &str = "55P03";
@@ -57,14 +58,20 @@ pub(super) fn map_record_err(e: DbErr) -> RepositoryError {
 /// READ COMMITTED a statement that waits keeps the snapshot from before the wait (rs/CLAUDE.md, "Postgres
 /// fences").
 ///
-/// The `lock_timeout` is `SET LOCAL`, so it also covers each later lock of the transaction, such as the row
-/// locks of `put_in`, `delete_in` and `revoke_in`, and it ends with the transaction.
+/// Each `lock_timeout` is `SET LOCAL`, so it ends with the transaction. The second one covers each later wait
+/// of the transaction: the row locks of `put_in`, `delete_in` and `revoke_in`, the insert of an id that a
+/// different transaction inserts, and the event and audit inserts.
 pub(super) async fn lock_platform_access(txn: &impl ConnectionTrait) -> Result<(), AuthzError> {
-    let millis = PLATFORM_ACCESS_LOCK_TIMEOUT.as_millis();
-    txn.execute_unprepared(&format!("SET LOCAL lock_timeout = '{millis}ms';")).await.map_err(map_lock_err)?;
+    set_lock_timeout(txn, PLATFORM_ACCESS_LOCK_TIMEOUT).await?;
     txn.execute_raw(Statement::from_string(DbBackend::Postgres, "SELECT pg_advisory_xact_lock(hashtextextended('platform_access', 0))"))
         .await
         .map_err(map_lock_err)?;
+    set_lock_timeout(txn, PLATFORM_ACCESS_HELD_LOCK_TIMEOUT).await
+}
+
+async fn set_lock_timeout(txn: &impl ConnectionTrait, limit: Duration) -> Result<(), AuthzError> {
+    let millis = limit.as_millis();
+    txn.execute_unprepared(&format!("SET LOCAL lock_timeout = '{millis}ms';")).await.map_err(map_lock_err)?;
     Ok(())
 }
 

@@ -1980,7 +1980,7 @@ stop IAM, or that would take away the control from its caller. A refusal changes
 | `policy-invalid` | `400`, `INVALID_ARGUMENT` | The policy load cannot compile the text. Examples: two statements in one policy, an empty text, a syntax error, or an id of the form `grant:<uuid>`, which IAM keeps for role grants. | Send one statement in each policy. Use a different id. |
 | `policy-self-lockout` | `409`, `FAILED_PRECONDITION` | After the change, **you** could not call `PutPolicy` or `DeletePolicy` at Root. Examples: a `forbid` that covers you, or the delete of the only `permit` that gives you the right. | Make the `forbid` narrower, or ask another platform administrator to make the change. |
 | `system-immutable` | `409`, `FAILED_PRECONDITION` | The stored policy is a system policy, or `PutPolicy` names an id that IAM keeps for its own policies. | Do not change it. For a new policy, use a different id. `DeletePolicy` can delete a row at such an id when the row has `system = false`. |
-| `store-unavailable` | `503`, `UNAVAILABLE`, with a retry time of 5 s | A different transaction held a lock for more than 5 s. `RevokeRole` of `platform_admin` at Root can give it too. | Send the request again. If the error stays, look for a database session with an open transaction. |
+| `store-unavailable` | `503`, `UNAVAILABLE`, with a retry time of 5 s | A different transaction holds a lock that the change needs. IAM waits up to 5 s for a different policy change or revoke that runs now. Then it waits only 100 ms for each other lock, for example the row of the policy. `RevokeRole` of `platform_admin` at Root can give it too. | Send the request again. If the error stays, look for a database session with an open transaction. |
 
 The check protects only the caller. A policy can still lock out all **other** platform administrators.
 Then the author of the policy is the only one who can delete it.
@@ -1997,8 +1997,9 @@ do this. No API call can then delete it.
    SELECT policy_id, source, updated_at FROM policy WHERE system = false ORDER BY updated_at DESC;
    ```
 2. Save the row. Then delete exactly this one: `DELETE FROM policy WHERE policy_id = '<policy-id>';`.
-   Commit at once: while your transaction is open, a policy write of the same row fails after 5 s with
-   the retryable error `store-unavailable`.
+   Commit at once: while your transaction is open, a policy write of the same row fails after 100 ms
+   with the retryable error `store-unavailable`. It does not delay a write of a different policy or a
+   revoke.
 3. Restart IAM. The change with SQL does not tell a running IAM to load the policies again.
 
 #### Before the upgrade to the version with these guards
