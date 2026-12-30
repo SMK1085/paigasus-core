@@ -4,7 +4,8 @@
 # repo:release-plan — decide whether a push to `main` has anything to release, so the release
 # workflow's `plan` job can skip its ~15-minute build matrix when it does not. The decision is
 # TAG EXISTENCE, not a `release-plz release --dry-run` read: see release_plan.py's module
-# docstring for why the dry-run reading is silently, permanently wrong (measurement M6).
+# docstring for why the dry-run reading is silently, permanently wrong (measurement M6). On a push,
+# an image chain also needs a version change inside that push (narrow_to_push_range there).
 #
 # Exit codes: 0 pass | 1 the repo is wrong | 2 infrastructure failed — EXCEPT --github-output,
 # which exits 0 on every run that can name the chain keys, and 2 only when neither
@@ -138,7 +139,7 @@ github_output() {
     write_failsafe "$keys_rc" "$keys"
   fi
   out="$(bash "$REPO_ROOT/ci/python-env/run.sh" run ci/release-plan python3 \
-    "$HERE/release_plan.py" --event-name "${GITHUB_EVENT_NAME:-}" "$REPO_ROOT" 2>&1)" || rc=$?
+    "$HERE/release_plan.py" --event-name "${GITHUB_EVENT_NAME:-}" --event-path "${GITHUB_EVENT_PATH:-}" "$REPO_ROOT" 2>&1)" || rc=$?
   printf '%s\n' "$out"
   # SMA-658 fix round 2, widened by SMA-688 to every key. Under `set -euo pipefail`, each
   # `grep -E ... | tail -n 1` pipeline below exits 1 (aborting this function before its
@@ -585,6 +586,47 @@ PYEOF
   _keys_branch_row 11 "'iam\\nIAM_X\\n'" 0 copy
   _keys_branch_row 12 "''" 3 missing
   _keys_branch_row 13 "''" 3 empty
+
+  # Row 14 — the push range, through the wrapper. The self-test gives --event-path to the checker
+  # itself, so only this row proves that the wrapper passes GITHUB_EVENT_PATH on. Without it the
+  # before-commit is unknown and every untagged chain runs, which looks like a normal release.
+  # The tree is a copy of this directory (the row-9 technique) with one chain, iam, never tagged:
+  # the commit that bumps it must run, and the next commit must skip.
+  local push_root push_out push_sha0 push_sha1
+  push_root="$tmp/push-range"
+  _build_synthetic_tree "$push_root"
+  git -C "$push_root" tag "a-v1.0.0"
+  mkdir -p "$push_root/ci/release-plan" "$push_root/ci/python-env" "$push_root/ci/images" \
+    "$push_root/rs/crates/services/paigasus-iam"
+  cp -R "$HERE/." "$push_root/ci/release-plan/"
+  cp -R "$REPO_ROOT/ci/python-env/." "$push_root/ci/python-env/"
+  sed -n '/^\[chain\.iam\]$/,/^$/p' "$REPO_ROOT/ci/images/chains.toml" > "$push_root/ci/images/chains.toml"
+  _push_range_step() { # $1 the iam version, $2 a commit label
+    printf '[package]\nname = "paigasus-iam"\nversion = "%s"\npublish = false\n' "$1" \
+      > "$push_root/rs/crates/services/paigasus-iam/Cargo.toml"
+    git -C "$push_root" add rs ci/images
+    git -C "$push_root" commit -q --allow-empty -m "$2"
+  }
+  _push_range_expect() { # $1 the before-commit, $2 the expected skip_iam line
+    printf '{"before": "%s"}\n' "$1" > "$tmp/push-event.json"
+    push_out="$(mktemp)"
+    GITHUB_OUTPUT="$push_out" GITHUB_EVENT_NAME=push GITHUB_EVENT_PATH="$tmp/push-event.json" \
+      bash "$push_root/ci/release-plan/run.sh" --github-output >/dev/null 2>&1 || true
+    if ! grep -qx "$2" "$push_out"; then
+      printf '  FAIL row 14: GITHUB_OUTPUT does not hold %s\n' "$2" >&2
+      printf '  --- %s contents ---\n' "$push_out" >&2
+      cat "$push_out" >&2
+      failures=$((failures + 1))
+    fi
+    rm -f "$push_out"
+  }
+  _push_range_step 0.13.0 "before the release"
+  push_sha0="$(git -C "$push_root" rev-parse HEAD)"
+  _push_range_step 0.14.0 "the release"
+  push_sha1="$(git -C "$push_root" rev-parse HEAD)"
+  _push_range_expect "$push_sha0" "skip_iam=false"
+  _push_range_step 0.14.0 "the next push"
+  _push_range_expect "$push_sha1" "skip_iam=true"
 
   rm -rf "$tmp"
   if [ "$failures" -gt 0 ]; then

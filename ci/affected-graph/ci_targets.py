@@ -1377,6 +1377,11 @@ RELEASE_PLAN_SH_CALL_SITES = (
     "if ! grep -qE \"^skip_${key}=(true|false)\\$\" < <(printf '%s\\n' \"$out\") \\",
     "|| ! grep -qE \"^version_${key}=\" < <(printf '%s\\n' \"$out\"); then",
     'write_failsafe "$rc" "$keys"',
+    # The push range. Without --event-path every untagged chain runs on every push. Row 14 of the
+    # negative control proves the effect, and its second call is pinned so that it stays.
+    "\"$HERE/release_plan.py\" --event-name \"${GITHUB_EVENT_NAME:-}\" --event-path \"${GITHUB_EVENT_PATH:-}\" \"$REPO_ROOT\" 2>&1)\" || rc=$?",
+    '_push_range_expect "$push_sha1" "skip_iam=true"',
+    'if ! grep -qx "$2" "$push_out"; then',
     "printf 'nothing_to_release=false\\n' >> \"${GITHUB_OUTPUT:-/dev/stdout}\"",
     "printf 'skip_%s=false\\nversion_%s=\\n' \"$key\" \"$key\" >> \"${GITHUB_OUTPUT:-/dev/stdout}\"",
     "printf '%s\\n' \"$out\" | grep -E \"^skip_${key}=(true|false)\\$\" | tail -n 1 \\",
