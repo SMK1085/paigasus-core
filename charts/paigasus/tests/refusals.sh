@@ -509,12 +509,18 @@ expect_render "R13 the key file only in configToml" "${AH[@]}" --set-json "$AC_T
 # R14: an agent host up to 0.11.0 refuses the unknown setting and does not start.
 AC_OLD="does not know the setting"
 AC_KEY=(--set agentHost.externalAgents.recipientPublicKeySecret=k)
-expect_fail "agentHost R14 the default tag" "$AC_OLD" "${AH[@]}" "${AC_KEY[@]}"
 for tag in 0.11.0 v0.11.0 0.10.1 0.11.0-rc.1 0.0.0; do
   expect_fail "agentHost R14 tag $tag" "agentHost.externalAgents.recipientPublicKeySecret is set, and the agent host image tag $tag $AC_OLD" \
     "${AC[@]}" --set-string "agentHost.image.tag=$tag"
 done
-expect_fail "agentHost R14 an empty tag is the appVersion" "$AC_OLD" "${AC[@]}" --set-string agentHost.image.tag=
+# An empty tag is the appVersion. The row uses a copy of the chart with a fixed appVersion, so it does not
+# change when Chart.yaml moves to a version later than 0.11.0.
+AC_TMP="$(mktemp -d)"
+cp -R "$CHART" "$AC_TMP/chart"
+sed 's/^appVersion:.*$/appVersion: "0.11.0"/' "$CHART/Chart.yaml" >"$AC_TMP/chart/Chart.yaml"
+CHART="$AC_TMP/chart" expect_fail "agentHost R14 an empty tag is the appVersion" "the agent host image tag 0.11.0 $AC_OLD" \
+  "${AC[@]}" --set-string agentHost.image.tag=
+rm -rf "$AC_TMP"
 for tag in 0.11.1 v0.12.0 0.11.10 1.0.0 0.12.0-rc.1 dev 0.11 latest sha-0a1b2c3 0.11.0@sha256:0123; do
   expect_render "agentHost R14 tag $tag" "${AC[@]}" --set-string "agentHost.image.tag=$tag"
 done
