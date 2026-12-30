@@ -12,6 +12,7 @@
 // hide the hosted agents. The archive filter is for both sections.
 //
 // PageError is called as a function, so forbidden() and notFound() throw before the page renders.
+import type { Metadata } from 'next';
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
@@ -37,6 +38,8 @@ type Props = {
 
 /** The query parameter of the page token of the external agents. */
 const EXTERNAL_TOKEN = 'externalPageToken';
+
+export const metadata: Metadata = { title: 'Agents' };
 
 export default async function AgentsPage({ params, searchParams }: Props): Promise<ReactElement> {
   const [{ org }, query] = await Promise.all([params, searchParams]);

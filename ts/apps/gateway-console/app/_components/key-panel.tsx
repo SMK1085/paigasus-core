@@ -7,6 +7,10 @@
 // ONE ACTION AT A TIME, run as ./panel-action.tsx says. A row result goes to one result region,
 // because a row can go away with its action.
 //
+// MESSAGES (SMA-1107 spec § 3.1, § 5). A save closes the form and a delete removes the row, so each
+// shows a toast. "Enable" and "Disable" keep the row, so their text stays in the result region.
+// "Delete" asks in ONE ConfirmDialog of the panel. A refusal stays in the dialog.
+//
 // THE FOCUS follows each action of the person (./focus.ts): into the form that opens, to an error,
 // back to the button, or to the result region. The key test moves it at no time, so "Test" is
 // `aria-disabled` while its test runs: a `disabled` button loses the focus.
@@ -21,12 +25,11 @@
 'use client';
 
 import { useEffect, useRef, useState, type ReactElement } from 'react';
-import { PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS, SectionCard, useHydrated } from '@paigasus/ui';
+import { Button, ConfirmDialog, SectionCard, useHydrated, useToast } from '@paigasus/ui';
 import { MODELS_COPY } from '../(console)/models/copy';
 import { KEY_TEST_COPY, keyTestErrorMessage, type KeyTestState } from '../(console)/models/key-test';
 import { requestKeyTest } from '../(console)/models/key-test-request';
 import type { KeyChangeState, KeyFailure, KeyRow, KeySaveState } from '../(console)/models/view';
-import { ConfirmButton } from './confirm-button';
 import { FIRST_FIELD, errorTarget, useFocusRequest, type FocusTarget } from './focus';
 import { FormError } from './form-error';
 import { KeyForm } from './key-form';
@@ -43,6 +46,9 @@ type KeyTest = 'running' | Exclude<KeyTestState, null>;
 
 /** The open form. A replace keeps the row as it was when the form opened. */
 type OpenForm = { readonly target: KeyRow | null; readonly failure: KeyFailure | null } | null;
+
+/** The delete question. The row stays here while the dialog closes, so its text does not change. */
+type Question = { readonly open: boolean; readonly row: KeyRow; readonly failure: KeyFailure | null } | null;
 
 function TestMessage({ test }: { readonly test: KeyTest | undefined }): ReactElement | null {
   if (test === undefined) return null;
@@ -82,6 +88,13 @@ export function KeyPanel({
   const [open, setOpen] = useState<OpenForm>(null);
   const [result, setResult] = useState<PanelResult>(null);
   const { busy, run: runOne } = useOneAction();
+  const toast = useToast();
+  /** The action that runs, so only its button shows that it waits. */
+  const [running, setRunning] = useState('');
+  const [question, setQuestion] = useState<Question>(null);
+  /** The "Delete" button that asked, and true after its key was deleted. */
+  const deleteButtonRef = useRef<HTMLButtonElement | null>(null);
+  const deletedRef = useRef(false);
   const requestFocus = useFocusRequest(!busy);
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const formRef = useRef<HTMLDivElement>(null);
@@ -130,8 +143,9 @@ export function KeyPanel({
     setTests((current) => new Map(current).set(keyId, answer));
   }
 
-  function run(work: () => Promise<void>): void {
+  function run(name: string, work: () => Promise<void>): void {
     runOne(() => {
+      setRunning(name);
       setResult(null);
       setOpen((current) => (current === null ? null : { ...current, failure: null }));
     }, work);
@@ -142,14 +156,14 @@ export function KeyPanel({
 
   function save(target: KeyRow | null, form: FormData): void {
     const from = document.activeElement;
-    run(async () => {
+    run('save', async () => {
       const state = await runAction(target === null ? actions.add : actions.replace, form);
       if (state === null) return;
       if (state.ok) {
         forgetTest(state.keyId);
         requestFocus(openerTarget, from);
         setOpen(null);
-        setResult({ kind: 'done', message: MODELS_COPY.keySaved });
+        toast(MODELS_COPY.keySaved);
         // Not awaited: the save is complete now.
         if (testable && state.active) void runTest(state.keyId);
       } else {
@@ -161,14 +175,34 @@ export function KeyPanel({
   }
 
   /** `back` is where the focus goes after a success. An error goes to the result region. */
-  function change(keyId: string, action: ChangeAction, message: string, form: FormData, back: FocusTarget, subject?: string): void {
+  function change(keyId: string, action: ChangeAction, message: string, form: FormData, back: FocusTarget): void {
     const from = document.activeElement;
-    run(async () => {
+    run(`state:${keyId}`, async () => {
       const state = await runAction(action, form);
       if (state === null) return;
       if (state.ok || changedKey(state)) forgetTest(keyId);
       requestFocus(state.ok ? back : () => resultRef.current, from);
-      setResult(state.ok ? { kind: 'done', message } : { kind: 'failed', failure: state, ...(subject !== undefined && { subject }) });
+      setResult(state.ok ? { kind: 'done', message } : { kind: 'failed', failure: state });
+    });
+  }
+
+  function remove(row: KeyRow): void {
+    const form = new FormData();
+    form.set('scopePrn', scopePrn);
+    form.set('keyId', row.id);
+    form.set('name', row.name);
+    run('remove', async () => {
+      setQuestion((current) => (current === null ? null : { ...current, failure: null }));
+      const state = await runAction(actions.remove, form);
+      if (state === null) return;
+      if (state.ok || changedKey(state)) forgetTest(row.id);
+      if (state.ok) {
+        deletedRef.current = true;
+        setQuestion((current) => (current === null ? null : { ...current, open: false }));
+        toast(MODELS_COPY.keyDeleted);
+      } else {
+        setQuestion((current) => (current === null ? null : { ...current, failure: state }));
+      }
     });
   }
 
@@ -182,26 +216,23 @@ export function KeyPanel({
   const controls = (row: KeyRow): ReactElement => (
     <div className="flex flex-wrap items-start gap-2 pt-1">
       {testable && row.active ? (
-        <button
-          type="button"
+        <Button
           aria-disabled={tests.get(row.id) === 'running' || undefined}
           aria-label={MODELS_COPY.rowAction(MODELS_COPY.testKey, row.name)}
-          className={`${SECONDARY_BUTTON_CLASS} aria-disabled:opacity-50`}
           onClick={() => {
             if (tests.get(row.id) !== 'running') void runTest(row.id);
           }}
         >
           {MODELS_COPY.testKey}
-        </button>
+        </Button>
       ) : null}
-      <button type="button" disabled={busy} aria-label={MODELS_COPY.rowAction(MODELS_COPY.replaceKey, row.name)} className={SECONDARY_BUTTON_CLASS} onClick={(event) => show(row, event.currentTarget)}>
+      <Button disabled={busy} aria-label={MODELS_COPY.rowAction(MODELS_COPY.replaceKey, row.name)} onClick={(event) => show(row, event.currentTarget)}>
         {MODELS_COPY.replaceKey}
-      </button>
-      <button
-        type="button"
+      </Button>
+      <Button
         disabled={busy}
+        pending={busy && running === `state:${row.id}`}
         aria-label={MODELS_COPY.rowAction(row.active ? MODELS_COPY.disableKey : MODELS_COPY.enableKey, row.name)}
-        className={SECONDARY_BUTTON_CLASS}
         onClick={(event) => {
           const button = event.currentTarget;
           const form = new FormData();
@@ -212,19 +243,18 @@ export function KeyPanel({
         }}
       >
         {row.active ? MODELS_COPY.disableKey : MODELS_COPY.enableKey}
-      </button>
-      <ConfirmButton
-        testId="delete-model-key"
-        label={MODELS_COPY.deleteKey}
-        accessibleName={MODELS_COPY.rowAction(MODELS_COPY.deleteKey, row.name)}
-        confirmLabel={MODELS_COPY.confirmDeleteKey}
-        confirmation={MODELS_COPY.deleteKeyQuestion(row.name)}
-        hidden={{ scopePrn, keyId: row.id, name: row.name }}
+      </Button>
+      <Button
         disabled={busy}
-        onConfirm={(form) => {
-          change(row.id, actions.remove, MODELS_COPY.keyDeleted, form, () => resultRef.current, row.name);
+        aria-label={MODELS_COPY.rowAction(MODELS_COPY.deleteKey, row.name)}
+        onClick={(event) => {
+          deleteButtonRef.current = event.currentTarget;
+          deletedRef.current = false;
+          setQuestion({ open: true, row, failure: null });
         }}
-      />
+      >
+        {MODELS_COPY.deleteKey}
+      </Button>
       <div className="flex w-full flex-col gap-1">
         {testable && !row.active ? <p className="text-muted-foreground text-sm">{MODELS_COPY.testDisabledKey}</p> : null}
         <TestMessage test={testOf(row, tests.get(row.id))} />
@@ -234,9 +264,9 @@ export function KeyPanel({
 
   const add =
     hydrated && open === null ? (
-      <button ref={addButtonRef} type="button" disabled={busy} className={PRIMARY_BUTTON_CLASS} onClick={() => show(null, null)}>
+      <Button ref={addButtonRef} variant="primary" disabled={busy} onClick={() => show(null, null)}>
         {MODELS_COPY.addKey}
-      </button>
+      </Button>
     ) : null;
 
   return (
@@ -248,6 +278,7 @@ export function KeyPanel({
             scopePrn={scopePrn}
             target={open.target}
             busy={busy}
+            saving={busy && running === 'save'}
             failure={open.failure}
             onSubmit={(form) => {
               save(open.target, form);
@@ -266,6 +297,29 @@ export function KeyPanel({
         <ResultMessage result={result} />
       </div>
       <KeysSection rows={rows} showUsedBy={showUsedBy} {...(hydrated && { controls })} />
+      {question === null ? null : (
+        <ConfirmDialog
+          data-testid="delete-model-key"
+          open={question.open}
+          onOpenChange={(next) => {
+            setQuestion((current) => (current === null ? null : { ...current, open: next }));
+          }}
+          title={MODELS_COPY.deleteKeyTitle}
+          description={MODELS_COPY.deleteKeyQuestion(question.row.name)}
+          confirmLabel={MODELS_COPY.confirmDeleteKey}
+          pending={busy && running === 'remove'}
+          error={question.failure === null ? undefined : <ResultMessage result={{ kind: 'failed', failure: question.failure, subject: question.row.name }} />}
+          onConfirm={() => {
+            remove(question.row);
+          }}
+          onCloseAutoFocus={(event) => {
+            // After a delete the row and its button are gone, so the focus goes to the result region.
+            if (!deletedRef.current && deleteButtonRef.current?.isConnected === true) return;
+            event.preventDefault();
+            resultRef.current?.focus();
+          }}
+        />
+      )}
     </SectionCard>
   );
 }

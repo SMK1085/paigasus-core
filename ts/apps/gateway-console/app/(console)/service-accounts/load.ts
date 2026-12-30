@@ -14,7 +14,7 @@ import type { ServiceState } from '@paigasus/discovery/types';
 import { callIam, cedarCapabilityOf, loadToolGrant, toolPoliciesCapabilityOf, type IamClients, type MayI, type ToolGrantDeps } from '@paigasus/console-core';
 import { REQUEST_LIMIT, pageOf } from '../../../lib/paging';
 import { lifecycleView, type NodeLifecycle } from '../node-status';
-import { formatDate, keyStatus, timestampMs } from './keys';
+import { keyStatus, timestampMs } from './keys';
 import { modelCallState } from './model-call-state';
 import { serviceAccountIdOf, serviceAccountPrn } from './service-account-id';
 import type { ApiKeyRowView, KeysView, KeyToolsView, ReadOnlyView, SectionView, SelectedView, ServiceAccountRowView } from './view';
@@ -59,7 +59,7 @@ type Affordances = { readonly issue: boolean; readonly revoke: boolean; readonly
 type Flags = { readonly writable: boolean; readonly apiKeys: boolean; readonly cedar: boolean; readonly can: Affordances };
 
 function accountRow(account: AccountMessage): ServiceAccountRowView {
-  return { prn: account.prn, id: serviceAccountIdOf(account.prn), name: account.name, created: formatDate(timestampMs(account.audit?.createdAt)), active: account.status === 'active' };
+  return { prn: account.prn, id: serviceAccountIdOf(account.prn), name: account.name, created: timestampMs(account.audit?.createdAt), active: account.status === 'active' };
 }
 
 /** § 5.8: read-only unless the owner node itself and every ancestor are active. */
@@ -74,9 +74,9 @@ function keyRow(key: KeyMessage, ownerPrn: string, accountActive: boolean, now: 
     id: key.id,
     prefix: key.prefix,
     status: keyStatus({ status: key.status, expiresAtMs }, accountActive, now),
-    created: formatDate(timestampMs(key.audit?.createdAt)),
-    expires: formatDate(expiresAtMs),
-    lastUsed: formatDate(timestampMs(key.lastUsedAt)),
+    created: timestampMs(key.audit?.createdAt),
+    expires: expiresAtMs,
+    lastUsed: timestampMs(key.lastUsedAt),
     otherScope: key.scopePrn === ownerPrn ? null : key.scopePrn,
     scopePrn: key.scopePrn,
   };

@@ -99,6 +99,8 @@ pub enum Action {
     ReadModelRoutes,
     /// Seal the stored model credentials to a new gateway key (SMA-994). A non-restore write. A holder can replace a vendor key, so only `model_credential_resealer`, a Root role, and `platform_admin` have it.
     ResealModelCredentials,
+    /// Seal the stored credentials of the external agents to a new gateway key (SMA-1045). A non-restore write. Ask it at `Root` only: `forbid-archived-writes` refuses it on an archived organization. A holder can replace a credential, so only `agent_credential_resealer`, a Root role, and `platform_admin` have it.
+    ResealAgentCredentials,
     /// Mint a user principal (SMA-584). Authorized at `Root` only: a user principal has no
     /// owner tenancy node (users attach to orgs/teams later, via memberships), so there is no
     /// narrower resource to scope against. Checked in `adapters::http::users` and
@@ -223,6 +225,7 @@ impl Action {
         Action::ManageModelGrants,
         Action::ReadModelRoutes,
         Action::ResealModelCredentials,
+        Action::ResealAgentCredentials,
         Action::CreateUser,
         Action::GetUser,
         Action::LinkExternalIdentity,
@@ -272,6 +275,7 @@ impl Action {
         Action::ManageModels,
         Action::ManageModelGrants,
         Action::ResealModelCredentials,
+        Action::ResealAgentCredentials,
         Action::ManageExternalAgents,
         Action::ReadAgentRoutes,
         Action::ReportAgentObservations,
@@ -337,6 +341,7 @@ impl Action {
             Action::ManageModelGrants => "ManageModelGrants",
             Action::ReadModelRoutes => "ReadModelRoutes",
             Action::ResealModelCredentials => "ResealModelCredentials",
+            Action::ResealAgentCredentials => "ResealAgentCredentials",
             Action::CreateUser => "CreateUser",
             Action::GetUser => "GetUser",
             Action::LinkExternalIdentity => "LinkExternalIdentity",
@@ -467,6 +472,7 @@ impl Action {
             | Action::ManageModels
             | Action::ManageModelGrants
             | Action::ResealModelCredentials
+            | Action::ResealAgentCredentials
             | Action::ManageToolGrants => true,
         }
     }
@@ -487,6 +493,7 @@ impl Action {
             | Action::ManageModels
             | Action::ManageModelGrants
             | Action::ResealModelCredentials
+            | Action::ResealAgentCredentials
             | Action::ManageExternalAgents
             | Action::ReadAgentRoutes
             | Action::ReportAgentObservations
@@ -602,6 +609,7 @@ mod tests {
                 Action::ManageModels,
                 Action::ManageModelGrants,
                 Action::ResealModelCredentials,
+                Action::ResealAgentCredentials,
                 Action::ManageExternalAgents,
                 Action::ReadAgentRoutes,
                 Action::ReportAgentObservations,
@@ -712,6 +720,7 @@ mod tests {
                 | Action::ManageModelGrants
                 | Action::ReadModelRoutes
                 | Action::ResealModelCredentials
+                | Action::ResealAgentCredentials
                 | Action::ExportToolDecisions
                 | Action::ScreenToolCalls
                 | Action::CheckAgentPrincipals
@@ -728,8 +737,8 @@ mod tests {
         }
         assert_eq!(
             Action::ALL.len(),
-            79,
-            "2 SMA-793 agent permissions + 27 pre-existing + 7 M4 + 1 audit + 1 invoke-model + 3 outbox dead-letter + 1 SMA-481 RetireSystemPolicy + 1 SMA-584 CreateUser + 4 SMA-712 user identity + 6 SMA-774 tool policies + 2 SMA-775 tool policy settings + 1 SMA-781 tool policy re-compile + 1 SMA-787 WriteInboxEvent + 2 SMA-852 agent registry + 1 SMA-802 ExportToolDecisions + 3 MCP gateway + 2 SMA-794 credentials + 1 SearchUsers + 2 SMA-917 tool grants + 4 BYOK models + 1 SMA-994 reseal + 3 SMA-1039 external agents + 1 SMA-1073 InvokeAgent + 2 SMA-1121 usage reads"
+            80,
+            "2 SMA-793 agent permissions + 27 pre-existing + 7 M4 + 1 audit + 1 invoke-model + 3 outbox dead-letter + 1 SMA-481 RetireSystemPolicy + 1 SMA-584 CreateUser + 4 SMA-712 user identity + 6 SMA-774 tool policies + 2 SMA-775 tool policy settings + 1 SMA-781 tool policy re-compile + 1 SMA-787 WriteInboxEvent + 2 SMA-852 agent registry + 1 SMA-802 ExportToolDecisions + 3 MCP gateway + 2 SMA-794 credentials + 1 SearchUsers + 2 SMA-917 tool grants + 4 BYOK models + 1 SMA-994 reseal + 3 SMA-1039 external agents + 1 SMA-1073 InvokeAgent + 1 SMA-1045 agent credential reseal + 2 SMA-1121 usage reads"
         );
     }
     /// SMA-793: the two agent permission actions are reads (spec 5.14) and round-trip.
@@ -951,6 +960,18 @@ mod tests {
         assert!(a.refused_for_agent_egress());
         assert_eq!(a.as_wire(), "ResealModelCredentials");
         assert_eq!(Action::parse(a.as_wire()), Some(a));
+        assert!(Action::ALL.contains(&a));
+    }
+
+    /// SMA-1045: a holder can replace the credential of an external agent, so the reseal is a
+    /// non-restore write that an agent egress request must not perform.
+    #[test]
+    fn the_agent_reseal_action_is_a_non_restore_write_refused_for_agent_egress() {
+        let a = Action::ResealAgentCredentials;
+        assert!(a.is_write() && !a.is_restore());
+        assert!(a.refused_for_agent_egress());
+        assert_eq!(a.as_wire(), "ResealAgentCredentials");
+        assert_eq!(Action::parse("ResealAgentCredentials"), Some(a));
         assert!(Action::ALL.contains(&a));
     }
 }

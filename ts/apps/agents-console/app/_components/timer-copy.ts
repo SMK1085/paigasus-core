@@ -36,6 +36,8 @@ export const TIMER_COPY = {
   changedPaused: 'The timer is paused.',
   changedResumed: 'The timer is active again.',
   changedCancelled: 'The timer is cancelled.',
+  /** For an answer that comes after the user left the dialog of that timer. */
+  cancelledNamed: (timer: string): string => `The timer is cancelled: ${timer}`,
   changedResumeFailed: 'The schedule of this timer cannot be computed. The timer is failed now.',
   reloadedNotActive: 'The timer could not change. The list shows its current state.',
   reloadedNotFound: 'The timer does not exist any more. The list shows the current timers.',

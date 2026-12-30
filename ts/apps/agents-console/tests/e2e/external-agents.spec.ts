@@ -20,7 +20,8 @@ const requests = (harness: Harness, method: string): Record<string, unknown>[] =
   harness.agents.externalCalls.filter((call) => call.method === method).map((call) => call.request as Record<string, unknown>);
 const table = (page: Page): Locator => page.getByTestId('external-agent-table');
 const message = (page: Page): Locator => page.getByTestId('external-agent-change-message');
-const confirm = (page: Page): Locator => page.getByTestId('external-agent-confirm-button');
+const confirm = (page: Page): Locator => page.getByRole('alertdialog').getByRole('button', { name: /^(Enable|Disable|Archive)$/ });
+const toasts = (page: Page): Locator => page.getByTestId('toast-region');
 const submit = (page: Page): Locator => page.getByRole('button', { name: 'Register agent' });
 
 async function clickTwice(button: Locator): Promise<void> {
@@ -45,6 +46,7 @@ test('an admin registers an agent, disables it, enables it and archives it', asy
   await clickTwice(submit(page));
 
   await page.waitForURL(harness.url(NEW_AGENT_PATH));
+  await expect(toasts(page)).toContainText('External agent registered.');
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('price-watch');
   expect(requests(harness, 'RegisterExternalAgent')).toHaveLength(1);
   expect(requests(harness, 'RegisterExternalAgent')[0]).toMatchObject({ orgPrn: ORG_PRN, label: 'price-watch', url: 'https://prices.example.com/team-a/ag-ui', entryPaths: [1] });
@@ -53,12 +55,13 @@ test('an admin registers an agent, disables it, enables it and archives it', asy
 
   // Disable: the text says what a disable does not do. One call for two clicks, with no version.
   await page.getByTestId('external-agent-disable').click();
-  await expect(page.getByRole('dialog')).toContainText('It does not stop a tool that runs now.');
-  await expect(page.getByRole('dialog').getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await expect(page.getByRole('alertdialog')).toContainText('It does not stop a tool that runs now.');
+  await expect(page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' })).toBeFocused();
   await clickTwice(confirm(page));
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(message(page)).toHaveText('The agent is disabled.');
-  await expect(message(page)).toBeFocused();
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
+  await expect(toasts(page)).toContainText('The agent is disabled.');
+  // The button of the next change has the focus.
+  await expect(page.getByTestId('external-agent-enable')).toBeFocused();
   await expect(page.getByTestId('external-agent-state')).toHaveText('Disabled');
   expect(requests(harness, 'SetExternalAgentEnabled')).toHaveLength(1);
   expect(requests(harness, 'SetExternalAgentEnabled')[0]).toMatchObject({ agentPrn: agentPrn(NEW_EXTERNAL_AGENT_ID), enabled: false });
@@ -67,19 +70,20 @@ test('an admin registers an agent, disables it, enables it and archives it', asy
   // Enable: with the version that the refresh read.
   await page.getByTestId('external-agent-enable').click();
   await confirm(page).click();
-  await expect(message(page)).toHaveText('The agent is enabled.');
+  await expect(toasts(page)).toContainText('The agent is enabled.');
   await expect(page.getByTestId('external-agent-state')).toHaveText('Enabled');
   expect(requests(harness, 'SetExternalAgentEnabled')[1]).toMatchObject({ enabled: true, version: 2n });
 
   // Archive: Cancel makes no call and gives the focus back. After the archive no control is left.
   await page.getByTestId('external-agent-archive').click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
-  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByRole('alertdialog')).toHaveCount(0);
   await expect(page.getByTestId('external-agent-archive')).toBeFocused();
   expect(requests(harness, 'ArchiveExternalAgent')).toHaveLength(0);
   await page.getByTestId('external-agent-archive').click();
   await confirm(page).click();
-  await expect(message(page)).toHaveText('The agent is archived.');
+  await expect(toasts(page)).toContainText('The agent is archived.');
+  await expect(page.getByTestId('external-agent-registration').getByRole('heading', { name: 'Registration' })).toBeFocused();
   await expect(page.getByTestId('external-agent-state')).toHaveText('Archived');
   await expect(page.getByTestId('external-agent-archive')).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Edit' })).toHaveCount(0);
@@ -123,6 +127,7 @@ test('an edit sends only the changed field, and an old version shows the reason'
   await page.getByLabel('Description (optional)').fill('Plans a long trip.');
   await page.getByRole('button', { name: 'Save changes' }).click();
   await page.waitForURL(harness.url(AGENT_PATH));
+  await expect(toasts(page)).toContainText('External agent saved.');
   await expect(page.getByTestId('external-agent-registration')).toContainText('Plans a long trip.');
   const [sent] = requests(harness, 'UpdateExternalAgent');
   expect(sent).toMatchObject({ version: 1n, description: 'Plans a long trip.' });
@@ -186,8 +191,8 @@ test('after an answer that the page is old, the dialog closes to the current sta
   harness.useWorld();
   await page.getByTestId('external-agent-enable').click();
   await confirm(page).click();
-  await expect(page.getByRole('dialog')).toContainText('The agent changed after this page loaded.');
-  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByRole('alertdialog')).toContainText('The agent changed after this page loaded.');
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Cancel' }).click();
   await expect(page.getByTestId('external-agent-state')).toHaveText('Enabled');
   await expect(page.getByTestId('external-agent-disable')).toBeVisible();
   await expect(message(page)).toContainText('This page now shows its current state.');
@@ -197,7 +202,7 @@ test('after an answer that the page is old, the dialog closes to the current sta
   harness.useWorld({ externalArchived: true });
   await page.getByTestId('external-agent-disable').click();
   await confirm(page).click();
-  await expect(page.getByRole('dialog')).toContainText('This agent is archived.');
+  await expect(page.getByRole('alertdialog')).toContainText('This agent is archived.');
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('external-agent-state')).toHaveText('Archived');
   await expect(page.getByTestId('external-agent-archive')).toHaveCount(0);
@@ -208,7 +213,7 @@ test('a later refusal of another kind does not cancel the refresh of an old page
   const refuse = (): never => {
     throw agentsError(Code.PermissionDenied, 'forbidden');
   };
-  const dialog = page.getByRole('dialog');
+  const dialog = page.getByRole('alertdialog');
   await signIn(page, harness, AGENT_PATH);
   await page.getByTestId('external-agent-disable').click();
   await confirm(page).click();

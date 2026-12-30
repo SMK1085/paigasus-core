@@ -3,6 +3,7 @@
 //
 // The invite dialog (SMA-974 spec § 9.1). At the org level it holds only the invite form. At a team or project
 // an org admin also gets "Someone in this organization". After "Make invite" the dialog shows the link view.
+import { ToastProvider } from '@paigasus/ui';
 import type { ReactNode } from 'react';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -13,6 +14,7 @@ import { ErrorDomain, ErrorReason, type PaigasusError } from '@paigasus/sdk/erro
 import type { InviteLinkState } from '../../app/(console)/orgs/_members/commands';
 import { InviteDialog } from '../../app/(console)/orgs/_members/invite-dialog';
 import type { PickerUser } from '../../app/(console)/orgs/commands';
+import { readAtFirstShow } from '../support/first-show';
 
 vi.mock('next/link', () => ({
   default: ({ href, children }: { href: string; children?: ReactNode }) => <a href={href}>{children}</a>,
@@ -69,7 +71,9 @@ function mount(options: { readonly invite?: ReturnType<typeof inviteStub>; reado
   const orgPicker = picker === null ? null : { add, search: picker.search ?? NEVER_SEARCH, lookup: NEVER_LOOKUP };
   render(
     <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-      <InviteDialog nodePrn={level === 'organization' ? ORG_PRN : TEAM_PRN} level={level} invite={invite} orgPicker={orgPicker} />
+      <ToastProvider>
+        <InviteDialog nodePrn={level === 'organization' ? ORG_PRN : TEAM_PRN} level={level} invite={invite} orgPicker={orgPicker} />
+      </ToastProvider>
     </ZoneProvider>,
   );
   return { invite, add };
@@ -241,5 +245,53 @@ describe('InviteDialog', () => {
 
     await waitFor(() => expect(invite).toHaveBeenCalledTimes(2));
     expect(invite.mock.calls.map((call) => call[0])).toEqual([null, null]);
+  });
+
+  it('cannot_close_or_change_the_mode_while_an_org_member_is_added', async () => {
+    const user = userEvent.setup();
+    let finish: (state: ActionState) => void = () => undefined;
+    const { add } = mount({ picker: {} });
+    add.mockImplementation(() => new Promise<ActionState>((resolve) => (finish = resolve)));
+    await open(user);
+    await user.click(screen.getByRole('radio', { name: 'Someone in this organization' }));
+    await user.click(screen.getByRole('button', { name: 'Enter a PRN' }));
+    await user.type(screen.getByLabelText('User'), 'prn:pgs:iam:::principal/x');
+    await user.click(screen.getByRole('button', { name: 'Add member' }));
+    await waitFor(() => expect(add).toHaveBeenCalledTimes(1));
+    const dialog = screen.getByRole('dialog', { name: 'Invite a person' });
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBe(dialog);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Close' }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Invite by email' }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Someone in this organization' }).disabled).toBe(true);
+
+    // The first DOM state that shows the refusal must already have the controls enabled.
+    const atRefusal = readAtFirstShow('form-error', () => ({
+      close: screen.getByRole<HTMLButtonElement>('button', { name: 'Close' }).disabled,
+      byEmail: screen.getByRole<HTMLInputElement>('radio', { name: 'Invite by email' }).disabled,
+      inOrg: screen.getByRole<HTMLInputElement>('radio', { name: 'Someone in this organization' }).disabled,
+    }));
+    finish({ ok: false, error: conflict() });
+    const error = await screen.findByTestId('form-error');
+    expect(dialog.contains(error)).toBe(true);
+    expect(atRefusal()).toEqual({ close: false, byEmail: false, inOrg: false });
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('disables_the_invite_fields_while_an_invite_runs', async () => {
+    const user = userEvent.setup();
+    let release: (state: InviteLinkState) => void = () => undefined;
+    const invite = vi.fn<Invite>(() => new Promise<InviteLinkState>((resolve) => (release = resolve)));
+    mount({ invite });
+    await open(user);
+    await fill(user);
+    await user.click(makeInvite());
+    await waitFor(() => expect(invite).toHaveBeenCalledTimes(1));
+    expect(screen.getByLabelText('Email').matches(':disabled')).toBe(true);
+    expect(screen.getByLabelText('Role').matches(':disabled')).toBe(true);
+    release(MADE);
+    expect(await screen.findByRole('button', { name: 'Done' })).toBeTruthy();
   });
 });

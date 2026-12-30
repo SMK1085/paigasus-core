@@ -4,6 +4,7 @@
 // The "Invited" section of the Members page (SMA-930 spec § 9.2). The section holds the cancel state at its
 // own root. A cancel that gives `not-found` removes the row with the refresh, so the text must live above the
 // row: a row-level state would unmount with the row, and the admin would read nothing.
+import { formatDate, ToastProvider } from '@paigasus/ui';
 import type { ReactNode } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -72,7 +73,9 @@ function renewStub(result: InviteLinkState = MADE) {
 function tree(invites: Invites, cancel: Cancel, renew: Renew = renewStub()) {
   return (
     <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-      <InvitedSection invites={invites} cancel={cancel} renew={renew} />
+      <ToastProvider>
+        <InvitedSection invites={invites} cancel={cancel} renew={renew} />
+      </ToastProvider>
     </ZoneProvider>
   );
 }
@@ -102,7 +105,7 @@ describe('InvitedSection', () => {
     render(tree(OPEN, stub()));
 
     expect(within(screen.getByRole('row', { name: /new@example.com/ })).getByText('No link yet')).toBeTruthy();
-    expect(within(screen.getByRole('row', { name: /bob@example.com/ })).getByText('Made today')).toBeTruthy();
+    expect(within(screen.getByRole('row', { name: /bob@example.com/ })).getByText(`Made ${formatDate(LINKED.linkCreatedAt ?? '') ?? ''}`)).toBeTruthy();
     expect(within(screen.getByRole('row', { name: /old@example.com/ })).getByText('—')).toBeTruthy();
   });
 
@@ -128,14 +131,14 @@ describe('InvitedSection', () => {
     render(tree(OPEN, cancel));
 
     await user.click(screen.getByRole('button', { name: 'Cancel invite for new@example.com' }));
-    const dialog = screen.getByRole('dialog');
+    const dialog = screen.getByRole('alertdialog');
     expect(dialog.textContent).toContain('Cancel the invite for new@example.com?');
     expect(cancel).not.toHaveBeenCalled();
     await user.click(within(dialog).getByRole('button', { name: 'Cancel invite' }));
 
     await waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
     expect(cancel.mock.calls[0]?.[1].get('invitationId')).toBe('inv-1');
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
   });
 
   it('asks_a_remove_confirmation_for_an_expired_row', async () => {
@@ -144,7 +147,7 @@ describe('InvitedSection', () => {
     render(tree(OPEN, cancel));
 
     await user.click(screen.getByRole('button', { name: 'Remove invite for old@example.com' }));
-    const dialog = screen.getByRole('dialog');
+    const dialog = screen.getByRole('alertdialog');
     expect(dialog.textContent).toContain('Remove the invite for old@example.com?');
     await user.click(within(dialog).getByRole('button', { name: 'Remove' }));
 
@@ -158,9 +161,9 @@ describe('InvitedSection', () => {
     render(tree(OPEN, cancel));
 
     await user.click(screen.getByRole('button', { name: 'Cancel invite for new@example.com' }));
-    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Keep invite' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Keep invite' }));
 
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(cancel).not.toHaveBeenCalled();
   });
 
@@ -170,7 +173,7 @@ describe('InvitedSection', () => {
 
     const button = screen.getByRole('button', { name: 'Cancel invite for new@example.com' });
     await user.click(button);
-    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Keep invite' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Keep invite' }));
 
     await waitFor(() => expect(document.activeElement).toBe(button));
   });
@@ -183,7 +186,7 @@ describe('InvitedSection', () => {
     await user.click(screen.getByRole('button', { name: 'Cancel invite for new@example.com' }));
     // The refresh removes the row while the dialog is open.
     rerender(tree({ ...OPEN, rows: [EXPIRED, LINKED] }, cancel));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
 
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Invited' })));
   });
@@ -194,8 +197,8 @@ describe('InvitedSection', () => {
     const { rerender } = render(tree(OPEN, cancel));
 
     await user.click(screen.getByRole('button', { name: 'Cancel invite for new@example.com' }));
-    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel invite' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel invite' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(screen.getByRole('alert').textContent).toContain(GONE);
 
     // The refresh: the server renders the section again, now without the row.
@@ -210,8 +213,8 @@ describe('InvitedSection', () => {
     const { rerender } = render(tree({ ...OPEN, rows: [PENDING] }, cancel));
 
     await user.click(screen.getByRole('button', { name: 'Cancel invite for new@example.com' }));
-    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel invite' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel invite' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
 
     rerender(tree({ ...OPEN, rows: [] }, cancel));
 
@@ -225,12 +228,12 @@ describe('InvitedSection', () => {
     render(tree(OPEN, cancel));
 
     await user.click(screen.getByRole('button', { name: 'Cancel invite for new@example.com' }));
-    const dialog = screen.getByRole('dialog');
+    const dialog = screen.getByRole('alertdialog');
     await user.click(within(dialog).getByRole('button', { name: 'Cancel invite' }));
 
     const alert = await within(dialog).findByTestId('form-error');
     expect(alert.textContent).not.toContain('IAM message');
-    expect(screen.getByRole('dialog')).toBe(dialog);
+    expect(screen.getByRole('alertdialog')).toBe(dialog);
   });
 
   it('a_second_dialog_after_a_not_found_does_not_close_at_once', async () => {
@@ -238,12 +241,12 @@ describe('InvitedSection', () => {
     const cancel = stub({ ok: false, error: goneError() });
     render(tree(OPEN, cancel));
     await user.click(screen.getByRole('button', { name: 'Cancel invite for new@example.com' }));
-    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel invite' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel invite' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
 
     await user.click(screen.getByRole('button', { name: 'Remove invite for old@example.com' }));
 
-    expect(screen.getByRole('dialog').textContent).toContain('Remove the invite for old@example.com?');
+    expect(screen.getByRole('alertdialog').textContent).toContain('Remove the invite for old@example.com?');
   });
 
   it('does_not_show_the_error_of_one_invite_in_the_dialog_of_another', async () => {
@@ -253,14 +256,14 @@ describe('InvitedSection', () => {
     render(tree(OPEN, cancel));
 
     await user.click(screen.getByRole('button', { name: 'Cancel invite for new@example.com' }));
-    const first = screen.getByRole('dialog');
+    const first = screen.getByRole('alertdialog');
     await user.click(within(first).getByRole('button', { name: 'Cancel invite' }));
     expect(await within(first).findByTestId('form-error')).toBeTruthy();
     await user.click(within(first).getByRole('button', { name: 'Keep invite' }));
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
 
     await user.click(screen.getByRole('button', { name: 'Remove invite for old@example.com' }));
-    const second = screen.getByRole('dialog');
+    const second = screen.getByRole('alertdialog');
     expect(second.textContent).toContain('Remove the invite for old@example.com?');
     expect(within(second).queryByTestId('form-error')).toBeNull();
     // An error of this dialog's own cancel still shows.
@@ -275,18 +278,18 @@ describe('InvitedSection', () => {
     render(tree(OPEN, cancel));
 
     await user.click(screen.getByRole('button', { name: 'Cancel invite for new@example.com' }));
-    const dialog = screen.getByRole('dialog');
+    const dialog = screen.getByRole('alertdialog');
     await user.click(within(dialog).getByRole('button', { name: 'Cancel invite' }));
     await waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
 
     expect(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Keep invite' }).disabled).toBe(true);
     await user.keyboard('{Escape}');
-    expect(screen.getByRole('dialog')).toBe(dialog);
+    expect(screen.getByRole('alertdialog')).toBe(dialog);
     expect(dialog.textContent).toContain('Cancel the invite for new@example.com?');
 
     // End the cancel, so that no action stays pending after the test.
     finish({ ok: true });
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
   });
 
   it('does_not_open_the_dialog_of_a_removed_invite_when_a_new_row_comes', async () => {
@@ -294,16 +297,16 @@ describe('InvitedSection', () => {
     const cancel = stub();
     const { rerender } = render(tree({ ...OPEN, rows: [PENDING] }, cancel));
     await user.click(screen.getByRole('button', { name: 'Cancel invite for new@example.com' }));
-    expect(screen.getByRole('dialog')).toBeTruthy();
+    expect(screen.getByRole('alertdialog')).toBeTruthy();
 
     // The refresh removes the last row while the dialog is open. The section renders nothing.
     rerender(tree({ ...OPEN, rows: [] }, cancel));
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     // A new invite arrives later.
     rerender(tree({ ...OPEN, rows: [LINKED] }, cancel));
 
     expect(screen.getByRole('row', { name: /bob@example.com/ })).toBeTruthy();
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
   it('shows_make_link_for_a_row_without_a_link_and_no_confirmation', async () => {
@@ -327,7 +330,7 @@ describe('InvitedSection', () => {
     render(tree({ ...OPEN, rows: [LINKED] }, stub(), renew));
 
     await user.click(screen.getByRole('button', { name: 'Make new link for bob@example.com' }));
-    const confirm = screen.getByRole('dialog');
+    const confirm = screen.getByRole('alertdialog');
     expect(confirm.textContent).toContain('The old link stops working.');
     expect(renew).not.toHaveBeenCalled();
     await user.click(within(confirm).getByRole('button', { name: 'Make new link' }));
@@ -345,9 +348,9 @@ describe('InvitedSection', () => {
     render(tree({ ...OPEN, rows: [LINKED] }, stub(), renew));
 
     await user.click(screen.getByRole('button', { name: 'Make new link for bob@example.com' }));
-    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }));
 
-    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(renew).not.toHaveBeenCalled();
   });
 
@@ -361,6 +364,22 @@ describe('InvitedSection', () => {
 
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(document.body.textContent).not.toContain(LINK);
+  });
+
+  it('returns_the_focus_to_the_button_of_the_direct_Make_link_and_not_to_an_earlier_row', async () => {
+    const user = userEvent.setup();
+    render(tree(OPEN, stub()));
+
+    await user.click(screen.getByRole('button', { name: 'Remove invite for old@example.com' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Keep invite' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+
+    const make = screen.getByRole('button', { name: 'Make link for new@example.com' });
+    await user.click(make);
+    await user.click(await screen.findByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    await waitFor(() => expect(document.activeElement).toBe(make));
   });
 
   it('keeps_the_link_view_open_for_a_click_outside_and_for_Escape_until_Done', async () => {
@@ -390,7 +409,7 @@ describe('InvitedSection', () => {
 
     expect(screen.getByRole('button', { name: 'Remove invite for old@example.com' })).toBeTruthy();
     await user.click(screen.getByRole('button', { name: 'Make new link for old@example.com' }));
-    const confirm = screen.getByRole('dialog');
+    const confirm = screen.getByRole('alertdialog');
     expect(confirm.textContent).toContain('The old link stops working.');
     expect(renew).not.toHaveBeenCalled();
     await user.click(within(confirm).getByRole('button', { name: 'Make new link' }));
@@ -410,7 +429,7 @@ describe('InvitedSection', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(document.body.textContent).not.toContain(LINK);
     await user.click(screen.getByRole('button', { name: 'Make new link for bob@example.com' }));
-    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Make new link' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Make new link' }));
 
     await waitFor(() => expect(renew).toHaveBeenCalledTimes(2));
     expect(renew.mock.calls.map((call) => call[0])).toEqual([null, null]);
@@ -440,6 +459,68 @@ describe('InvitedSection', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
+  it('shows_a_toast_after_a_cancel_and_moves_the_focus_to_the_heading', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(tree(OPEN, stub()));
+
+    await user.click(screen.getByRole('button', { name: 'Cancel invite for new@example.com' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel invite' }));
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(screen.getByTestId('toast-region').textContent).toContain('Invite cancelled.');
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Invited' })));
+    rerender(tree({ ...OPEN, rows: [EXPIRED, LINKED] }, stub()));
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Invited' }));
+  });
+
+  it('shows_a_refused_new_link_in_the_dialog_and_no_toast', async () => {
+    const user = userEvent.setup();
+    const renew = renewStub({ ok: false, error: error({ presentation: 'forbidden', transport: { kind: 'http', status: 403 } }) });
+    render(tree({ ...OPEN, rows: [LINKED] }, stub(), renew));
+
+    await user.click(screen.getByRole('button', { name: 'Make new link for bob@example.com' }));
+    const dialog = screen.getByRole('alertdialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Make new link' }));
+
+    expect(await within(dialog).findByTestId('form-error')).toBeTruthy();
+    expect(screen.getByTestId('toast-region').textContent).toBe('');
+  });
+
+  it('puts_no_link_in_a_toast', async () => {
+    const user = userEvent.setup();
+    render(tree({ ...OPEN, rows: [PENDING] }, stub(), renewStub()));
+
+    await user.click(screen.getByRole('button', { name: 'Make link for new@example.com' }));
+    await screen.findByRole('textbox', { name: 'Invite link' });
+
+    expect(screen.getByTestId('toast-region').textContent).not.toContain('/invite/');
+  });
+
+  it('sorts_by_email_and_by_expiry', async () => {
+    const user = userEvent.setup();
+    render(tree(OPEN, stub()));
+    const emails = (): string[] =>
+      screen
+        .getAllByRole('row')
+        .slice(1)
+        .map((row) => row.querySelector('td')?.textContent ?? '');
+
+    await user.click(screen.getByRole('button', { name: 'Email' }));
+    expect(emails()).toEqual(['bob@example.com', 'new@example.com', 'old@example.com']);
+    expect(screen.getByRole('columnheader', { name: 'Email' }).getAttribute('aria-sort')).toBe('ascending');
+
+    await user.click(screen.getByRole('button', { name: 'Status' }));
+    expect(emails()[0]).toBe('old@example.com');
+    expect(screen.getByRole('columnheader', { name: 'Status' }).getAttribute('aria-sort')).toBe('ascending');
+    expect(screen.getByRole('columnheader', { name: 'Email' }).getAttribute('aria-sort')).toBeNull();
+  });
+
+  it('has_no_sort_button_when_the_list_is_cut', () => {
+    render(tree({ ...OPEN, truncated: true }, stub()));
+    expect(screen.queryByRole('button', { name: 'Email' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Status' })).toBeNull();
+  });
+
   it('shows_the_notices', () => {
     render(tree({ rows: [], unavailable: true, truncated: false, canCancel: true, canRenew: true }, stub()));
     expect(screen.getByRole('status').textContent).toBe('Invites are not available.');
@@ -447,5 +528,77 @@ describe('InvitedSection', () => {
 
     render(tree({ ...OPEN, truncated: true }, stub()));
     expect(screen.getByRole('status').textContent).toBe('This list shows the first 1000 invites.');
+  });
+
+  // The answer comes while the dialog is open. Radix then hides the page from a screen reader, except
+  // the elements with an explicit aria-live attribute. So the region of the answer must exist before.
+  it.each([
+    ['Cancel invite for new@example.com', 'Cancel invite'],
+    ['Make new link for bob@example.com', 'Make new link'],
+  ])('keeps_the_not_found_text_visible_to_a_screen_reader_after_%s', async (rowButton, confirm) => {
+    const user = userEvent.setup();
+    let finish: () => void = () => {};
+    const gone = new Promise<{ ok: false; error: PaigasusError }>((resolve) => (finish = () => resolve({ ok: false, error: goneError() })));
+    render(
+      tree(
+        OPEN,
+        vi.fn<Cancel>(() => gone),
+        vi.fn<Renew>(() => gone),
+      ),
+    );
+
+    await user.click(screen.getByRole('button', { name: rowButton }));
+    const region = screen.getByTestId('invited-results');
+    expect(region.getAttribute('aria-live')).toBe('polite');
+    expect(region.closest('[aria-hidden="true"]')).toBeNull();
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: confirm }));
+    finish();
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(within(region).getByRole('alert').textContent).toContain(GONE);
+  });
+
+  it('starts_no_second_action_while_a_direct_make_link_runs', async () => {
+    const user = userEvent.setup();
+    let finish: (result: InviteLinkState) => void = () => {};
+    const renew = vi.fn<Renew>(() => new Promise<InviteLinkState>((resolve) => (finish = resolve)));
+    render(tree(OPEN, stub(), renew));
+
+    await user.click(screen.getByRole('button', { name: 'Make link for new@example.com' }));
+    await waitFor(() => expect(renew).toHaveBeenCalledTimes(1));
+
+    for (const name of ['Cancel invite for new@example.com', 'Cancel invite for bob@example.com', 'Remove invite for old@example.com', 'Make new link for bob@example.com']) {
+      expect(screen.getByRole<HTMLButtonElement>('button', { name }).disabled, name).toBe(true);
+    }
+
+    // End the action, so that no action stays pending after the test.
+    finish(null);
+    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Cancel invite for new@example.com' }).disabled).toBe(false));
+  });
+
+  it.each([
+    ['Cancel invite for bob@example.com', 'Cancel invite'],
+    ['Make new link for bob@example.com', 'Make new link'],
+  ])('gives_the_combined_pending_to_the_dialog_of_%s', async (rowButton, confirm) => {
+    const user = userEvent.setup();
+    let finish: (result: InviteLinkState) => void = () => {};
+    const renew = vi.fn<Renew>(() => new Promise<InviteLinkState>((resolve) => (finish = resolve)));
+    const cancel = stub();
+    render(tree(OPEN, cancel, renew));
+    // The dialog is modal, so the direct button is reached only by its element.
+    const direct = screen.getByRole('button', { name: 'Make link for new@example.com' });
+
+    await user.click(screen.getByRole('button', { name: rowButton }));
+    fireEvent.click(direct);
+    await waitFor(() => expect(renew).toHaveBeenCalledTimes(1));
+
+    const button = within(screen.getByRole('alertdialog')).getByRole('button', { name: confirm });
+    fireEvent.click(button);
+    expect(renew).toHaveBeenCalledTimes(1);
+    expect(cancel).not.toHaveBeenCalled();
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+
+    finish(null);
+    await waitFor(() => expect(button.getAttribute('aria-busy')).not.toBe('true'));
   });
 });

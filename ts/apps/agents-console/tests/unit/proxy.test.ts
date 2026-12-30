@@ -49,7 +49,7 @@ function forwarded(res: Response, name: string): string | null {
 }
 
 describe('proxy', () => {
-  it.each(['/agents', '/agents/healthz', '/agents/readyz', '/agents/auth/login', '/agents/auth/callback', '/agents/auth/logout', '/agents/auth/logout/callback'])(
+  it.each(['/agents', '/agents/healthz', '/agents/readyz', '/agents/auth/login', '/agents/auth/callback', '/agents/auth/logout', '/agents/auth/logout/callback', '/agents/api/agent-run'])(
     'lets %s through with no cookie',
     (path) => {
       const res = proxy(request(path));
@@ -58,7 +58,7 @@ describe('proxy', () => {
   );
 
   // publicPaths is an EXACT-match set (@paigasus/auth middleware.ts): an open path opens no other path.
-  it.each(['/agents/healthz/x', '/agents/api/anything', '/agents/orgs/0190a100-0000-7000-8000-00000000000a'])('sends a visitor with no cookie on %s to login', (path) => {
+  it.each(['/agents/healthz/x', '/agents/api/anything', '/agents/api/agent-run/x', '/agents/orgs/0190a100-0000-7000-8000-00000000000a'])('sends a visitor with no cookie on %s to login', (path) => {
     const res = proxy(request(path));
     expect(new URL(res.headers.get('location') ?? '', ORIGIN).pathname).toBe('/agents/auth/login');
   });
@@ -151,6 +151,17 @@ describe('Cache-Control: no-store (SMA-799)', () => {
   it('is on the response for an action POST', () => {
     const res = proxy(request('/agents/orgs/0190a100-0000-7000-8000-0000000000e1', { cookie: true, method: 'POST', headers: { 'next-action': 'x' } }));
     expect(res.headers.get('cache-control')).toBe('no-store');
+  });
+
+  // The call route (SMA-1069): its stream needs `no-cache, no-transform`, and it sets `no-store` itself on each
+  // other answer. A GET and a refusal of the proxy do not get to that handler.
+  it('is NOT set for a POST to the call route, and is set for a GET and for a marked POST', () => {
+    const post = (headers: Record<string, string> = {}): Response => proxy(request('/agents/api/agent-run', { cookie: true, method: 'POST', headers }));
+    expect(post().headers.has('cache-control')).toBe(false);
+    expect(proxy(request('/agents/api/agent-run', { cookie: true })).headers.get('cache-control')).toBe('no-store');
+    const marked = post({ 'paigasus-agent-egress': '1' });
+    expect(marked.status).toBe(403);
+    expect(marked.headers.get('cache-control')).toBe('no-store');
   });
 
   it.each(['/agents/healthz', '/agents/readyz'])('is NOT set for the probe %s: the route keeps its own header', (path) => {

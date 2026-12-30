@@ -9,7 +9,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
-import { Input, Label, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
+import { Button, Input, Label, SubmitButton } from '@paigasus/ui';
 import { createChatStreamParser, type ChatStreamError } from '../../lib/chat-stream';
 import type { ComposerNotice } from './playground-notice';
 
@@ -187,12 +187,12 @@ export function Playground({ orgId, notice }: { readonly orgId: string; readonly
         <Label htmlFor="playground-message">Message</Label>
         <textarea id="playground-message" className="rounded border p-2" rows={3} value={draft} onChange={(event) => setDraft(event.target.value)} disabled={disabled} />
         <div className="flex gap-2">
-          <button type="submit" className={PRIMARY_BUTTON_CLASS} disabled={disabled || running || model.trim() === ''}>
+          <SubmitButton disabled={disabled || running || model.trim() === ''} pending={running}>
             Send
-          </button>
-          <button type="button" className={SECONDARY_BUTTON_CLASS} disabled={!running} onClick={() => controllerRef.current?.abort()}>
+          </SubmitButton>
+          <Button disabled={!running} onClick={() => controllerRef.current?.abort()}>
             Stop
-          </button>
+          </Button>
         </div>
       </form>
     </section>

@@ -6,6 +6,7 @@ import { createElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
+import { ToastProvider } from '@paigasus/ui';
 import { organizationPrn, projectPrn, resetDiscoveryForTest, teamPrn } from '@paigasus/console-core';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
 import { denial, type FakeIamHandlers } from '@paigasus/console-core/testing';
@@ -59,7 +60,7 @@ function world(overrides: FakeIamHandlers = {}): FakeIamHandlers {
 }
 
 function render(element: ReactElement): string {
-  return renderToStaticMarkup(createElement(ZoneProvider, { zone: 'gateway', zones: { gateway: '/gateway' }, children: element }));
+  return renderToStaticMarkup(createElement(ToastProvider, null, createElement(ZoneProvider, { zone: 'gateway', zones: { gateway: '/gateway' }, children: element })));
 }
 
 /** The text of the header's `data-testid="node-status"` span, or null when the span is absent. */

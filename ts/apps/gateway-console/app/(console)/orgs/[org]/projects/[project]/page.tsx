@@ -10,6 +10,7 @@
 //
 // Rename and archive of the project stay in the IAM zone (D10).
 import type { ReactElement } from 'react';
+import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { ConsolePage, TabNav } from '@paigasus/app-shell';
 import { isUuid } from '@paigasus/console-core';
@@ -26,6 +27,8 @@ import { loadSettingsPrelude } from '../../../../settings-prelude';
 import { serviceAccountsBlock } from '../../../../service-accounts/block';
 import { parseAccountParam, parseKeyParam } from '../../../../service-accounts/service-account-id';
 import { loadProjectSettings } from './load';
+
+export const metadata: Metadata = { title: 'Project' };
 
 type Props = {
   params: Promise<{ org: string; project: string }>;
