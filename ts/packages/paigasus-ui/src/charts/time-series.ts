@@ -98,3 +98,38 @@ export function axisLabels(rows: readonly TimeRow[], bucket: 'hour' | 'day', lim
   }
   return labels;
 }
+
+/*
+ * The estimated sizes of the time axis in CSS pixels. The axis text is 11 px high. A wide system font
+ * needs less than 7 px for each character of a label. The space beside the plot holds the value axis
+ * and the half of a label that is wider than the last bucket.
+ */
+const CHARACTER = 7;
+const GAP = 4;
+const BESIDE_PLOT = 100;
+
+/**
+ * The labels of `axisLabels` that fit in a drawing of `width` pixels, at most `limit`.
+ *
+ * The library hides a label that collides with a different one. Only the first label of a day has the
+ * date, and it is the longest one. A hidden date label would give the next hours no day. So the chart
+ * shows each label that it gets, and this function gives only labels with space between them.
+ */
+export function fittingAxisLabels(rows: readonly TimeRow[], bucket: 'hour' | 'day', width: number, limit: number): ReadonlyMap<number, string> {
+  const drawn = rows.filter((row) => row.drawn);
+  const positions = new Map(drawn.map((row, position) => [row.index, position]));
+  const bucketWidth = (width - BESIDE_PLOT) / drawn.length;
+  const fits = (labels: ReadonlyMap<number, string>): boolean => {
+    const entries = [...labels];
+    return entries.slice(1).every(([index, label], at) => {
+      const [before, text] = entries[at]!;
+      const distance = (positions.get(index)! - positions.get(before)!) * bucketWidth;
+      return distance >= ((text.length + label.length) / 2) * CHARACTER + GAP;
+    });
+  };
+  for (let count = limit; count > 1; count -= 1) {
+    const labels = axisLabels(rows, bucket, count);
+    if (fits(labels)) return labels;
+  }
+  return axisLabels(rows, bucket, 1);
+}

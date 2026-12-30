@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { axisLabels, cleanValue, prepareTimeSeries } from '../../src/charts/time-series';
+import { axisLabels, cleanValue, fittingAxisLabels, prepareTimeSeries } from '../../src/charts/time-series';
 import type { TimePoint, TimeSeriesProps } from '../../src/charts/types';
 
 const series = [{ label: 'Succeeded' }, { label: 'Failed or refused', color: 'danger' }] as const;
@@ -116,5 +116,29 @@ describe('axisLabels', () => {
     vi.stubEnv('NODE_ENV', 'production');
     const { rows } = prepare([at('soon', 1), at('2026-12-28T14:00:00Z', 2)]);
     expect([...axisLabels(rows, 'hour', 8)]).toEqual([[1, '28 Dec 14:00']]);
+  });
+});
+
+describe('fittingAxisLabels', () => {
+  const hours = (count: number) =>
+    prepareTimeSeries(
+      { series: [{ label: 's' }], bucket: 'hour', points: Array.from({ length: count }, (_, index) => ({ at: new Date(Date.UTC(2026, 11, 28, 14) + index * 3_600_000).toISOString(), values: [1] })) },
+      { allowNegative: false },
+    ).rows;
+
+  it('takes all labels of the limit in a wide drawing', () => {
+    expect([...fittingAxisLabels(hours(48), 'hour', 1000, 8)]).toEqual([...axisLabels(hours(48), 'hour', 8)]);
+  });
+
+  it('takes fewer labels in a narrow drawing', () => {
+    expect([...fittingAxisLabels(hours(48), 'hour', 420, 8).values()]).toEqual(['28 Dec 14:00', '29 Dec 06:00', '22:00']);
+  });
+
+  it('keeps the first label when no two labels fit', () => {
+    expect([...fittingAxisLabels(hours(48), 'hour', 50, 4).values()]).toEqual(['28 Dec 14:00']);
+  });
+
+  it('has no label with no drawn row', () => {
+    expect(fittingAxisLabels([], 'hour', 640, 8).size).toBe(0);
   });
 });

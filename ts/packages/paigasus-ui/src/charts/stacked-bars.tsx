@@ -15,7 +15,7 @@ import { NO_VALUE_COLOR } from './colors';
 import { columnFocus } from './column-focus';
 import { formatAxisValue } from './format';
 import { ChartFrame, chartHeight } from './frame';
-import { axisLabels, prepareTimeSeries, type PreparedTimeSeries } from './time-series';
+import { fittingAxisLabels, prepareTimeSeries, type PreparedTimeSeries } from './time-series';
 import { TooltipCard } from './tooltip-card';
 import type { ChartFormat, TimeSeriesProps } from './types';
 import { stackDomain } from './value-domain';
@@ -58,7 +58,7 @@ function definitionOf({ data, bucket, format, valueLabel }: DefinitionInput) {
       const bars: Datum[] = drawn.flatMap((row) =>
         row.values.flatMap((value, position) => (value === null ? [] : [{ index: row.index, series: String(position), drawn: value > 0 ? Math.max(value, floor) : 0 }])),
       );
-      const labels = axisLabels(data.rows, bucket, width < NARROW ? 4 : 8);
+      const labels = fittingAxisLabels(data.rows, bucket, width, width < NARROW ? 4 : 8);
       return {
         marks: [
           barY(bars, {
@@ -73,7 +73,8 @@ function definitionOf({ data, bucket, format, valueLabel }: DefinitionInput) {
         scales: {
           x: {
             scale: scaleBand<string>().domain(ids).padding(0.2),
-            axis: { label: data.timeLabel, ticks: { values: [...labels.keys()].map(String), format: (id: string) => labels.get(Number(id)) ?? '' } },
+            // No thinning: see `fittingAxisLabels`.
+            axis: { label: data.timeLabel, ticks: { values: [...labels.keys()].map(String), format: (id: string) => labels.get(Number(id)) ?? '' }, tickLabels: { thin: false } },
           },
           y: {
             scale: scaleLinear().domain([0, top]),

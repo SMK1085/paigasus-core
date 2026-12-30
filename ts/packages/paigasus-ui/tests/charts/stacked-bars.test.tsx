@@ -372,3 +372,29 @@ describe('StackedBarChart, a very small value', () => {
     expect(drawn([[100], [1]], height).view).toBe(view);
   });
 });
+
+/*
+ * The hour axis (SMA-1123). Only the first label of each day has the date. So a label that the library
+ * hides must not take the date from the labels after it.
+ */
+describe('StackedBarChart, the day of each hour label', () => {
+  const starts = [Date.UTC(2026, 11, 28, 14), Date.UTC(2027, 4, 30, 23)];
+  const cases = starts.flatMap((start) => [320, 420, 470, 640, 1000].flatMap((width) => [24, 48, 72].map((count) => [new Date(start).toISOString(), width, count] as const)));
+
+  it.each(cases)('from %s at %s px with %s buckets', (start, width, count) => {
+    restoreWidth = stubWidth(width);
+    const times = Array.from({ length: count }, (_, index) => new Date(Date.parse(start) + index * 3_600_000));
+    const { container } = render(chart({ series: [{ label: 's' }], points: times.map((at, index) => ({ at: at.toISOString(), values: [index + 1] })) }));
+    const centres = marks(container, 'bar', FIRST).map(center);
+    let day: number | undefined;
+    const labels = [...drawing(container).querySelectorAll('[data-ts-key^="x-tick-label"]')];
+    expect(labels.length).toBeGreaterThan(1);
+    for (const label of labels) {
+      const x = num(label, 'x');
+      const index = centres.reduce((best, centre, at) => (Math.abs(centre - x) < Math.abs(centres[best]! - x) ? at : best), 0);
+      const dated = /^(\d{1,2}) [A-Z][a-z]{2} /.exec(label.textContent ?? '');
+      if (dated) day = Number(dated[1]);
+      expect(day, `"${label.textContent ?? ''}"`).toBe(times[index]!.getUTCDate());
+    }
+  });
+});
