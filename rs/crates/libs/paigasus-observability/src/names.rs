@@ -199,7 +199,7 @@ pub const GATEWAY_MCP_TOOL_EXPORTS_TOTAL: &str = "gateway_mcp_tool_exports_total
 pub const GATEWAY_USAGE_RECORDS_TOTAL: &str = "gateway_usage_records_total";
 /// Usage records that a backend accepted; `sink` = `store`.
 pub const GATEWAY_USAGE_WRITTEN_TOTAL: &str = "gateway_usage_written_total";
-/// Usage records that were lost; `sink` = `store`, `reason` = `queue_full` | `refusal_shed` | `system_shed` | `rejected` | `shutdown`.
+/// Usage records that were lost; `sink` = `store`, `reason` = `queue_full` | `refusal_shed` | `system_shed` | `rejected` | `backend_panic` | `worker_dead` | `shutdown`.
 pub const GATEWAY_USAGE_DROPPED_TOTAL: &str = "gateway_usage_dropped_total";
 /// Usage records that wait in the queue and in the batch of the worker; `sink` = `store`.
 pub const GATEWAY_USAGE_QUEUE_DEPTH: &str = "gateway_usage_queue_depth";

@@ -31,7 +31,7 @@ async fn every_usage_series_reads_zero_after_boot() {
         series.push(("gateway_usage_records_total", vec![("kind", kind)]));
     }
     series.push(("gateway_usage_written_total", vec![("sink", "store")]));
-    for reason in ["queue_full", "refusal_shed", "system_shed", "rejected", "shutdown"] {
+    for reason in ["queue_full", "refusal_shed", "system_shed", "rejected", "backend_panic", "worker_dead", "shutdown"] {
         series.push(("gateway_usage_dropped_total", vec![("sink", "store"), ("reason", reason)]));
     }
     series.push(("gateway_usage_queue_depth", vec![("sink", "store")]));

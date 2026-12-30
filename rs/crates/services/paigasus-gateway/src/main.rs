@@ -595,7 +595,7 @@ fn describe_gateway_metrics() {
     describe_counter!(names::GATEWAY_USAGE_WRITTEN_TOTAL, "Usage records that a backend accepted, labeled by sink (store).");
     describe_counter!(
         names::GATEWAY_USAGE_DROPPED_TOTAL,
-        "Usage records that were lost, labeled by sink (store) and reason (queue_full, refusal_shed, system_shed, rejected, shutdown)."
+        "Usage records that were lost, labeled by sink (store) and reason (queue_full, refusal_shed, system_shed, rejected, backend_panic, worker_dead, shutdown)."
     );
     describe_gauge!(
         names::GATEWAY_USAGE_QUEUE_DEPTH,

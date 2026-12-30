@@ -8,11 +8,15 @@
 //! another one.
 //!
 //! The depth counts each record that the sink accepted and the worker did not yet write or drop.
+//!
+//! A backend that panics loses the batch of that call only. The worker goes on.
 
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use futures::FutureExt;
 use metrics::{counter, gauge};
 use paigasus_observability::names;
 use tokio::sync::mpsc;
@@ -37,11 +41,23 @@ enum Lost {
     RefusalShed,
     SystemShed,
     Rejected,
+    /// The backend panicked during the write of the record.
+    BackendPanic,
+    /// The worker ended while the gateway runs.
+    WorkerDead,
     Shutdown,
 }
 
 impl Lost {
-    const ALL: [Lost; 5] = [Lost::QueueFull, Lost::RefusalShed, Lost::SystemShed, Lost::Rejected, Lost::Shutdown];
+    const ALL: [Lost; 7] = [
+        Lost::QueueFull,
+        Lost::RefusalShed,
+        Lost::SystemShed,
+        Lost::Rejected,
+        Lost::BackendPanic,
+        Lost::WorkerDead,
+        Lost::Shutdown,
+    ];
 
     fn as_label(self) -> &'static str {
         match self {
@@ -49,6 +65,8 @@ impl Lost {
             Lost::RefusalShed => "refusal_shed",
             Lost::SystemShed => "system_shed",
             Lost::Rejected => "rejected",
+            Lost::BackendPanic => "backend_panic",
+            Lost::WorkerDead => "worker_dead",
             Lost::Shutdown => "shutdown",
         }
     }
@@ -74,10 +92,12 @@ impl Default for UsageQueueSettings {
     }
 }
 
-/// What the sink and the worker share: the depth and the warn limit.
+/// What the sink and the worker share: the depth and the warn limits.
 struct Losses {
     depth: AtomicUsize,
     warns: WarnLimiter<()>,
+    /// Its own limit, so that a warn of another drop cannot hide the first panic.
+    panics: WarnLimiter<()>,
 }
 
 impl Losses {
@@ -86,6 +106,13 @@ impl Losses {
             return;
         }
         counter!(names::GATEWAY_USAGE_DROPPED_TOTAL, "sink" => STORE, "reason" => reason.as_label()).increment(count);
+        if reason == Lost::BackendPanic {
+            if let Some(suppressed) = self.panics.admit((), Instant::now()) {
+                // Not the text of the panic: it can hold a part of a record.
+                tracing::error!(sink = STORE, count, suppressed, "the usage backend panicked; its records are lost");
+            }
+            return;
+        }
         if let Some(suppressed) = self.warns.admit((), Instant::now()) {
             // The reason and the number only: no organization and no part of a record.
             tracing::warn!(sink = STORE, reason = reason.as_label(), count, suppressed, "usage records were dropped");
@@ -105,6 +132,8 @@ pub struct UsageFanout {
     store: mpsc::Sender<Arc<UsageRecord>>,
     capacity: usize,
     losses: Arc<Losses>,
+    /// Cancelled when the shutdown starts.
+    stop: CancellationToken,
 }
 
 impl UsageFanout {
@@ -116,6 +145,7 @@ impl UsageFanout {
         let losses = Arc::new(Losses {
             depth: AtomicUsize::new(0),
             warns: WarnLimiter::new(WARN_WINDOW),
+            panics: WarnLimiter::new(WARN_WINDOW),
         });
         let stop = CancellationToken::new();
         let worker = Worker {
@@ -126,11 +156,12 @@ impl UsageFanout {
             stop: stop.clone(),
         };
         let tasks = UsageTasks {
-            stop,
+            stop: stop.clone(),
             worker: tokio::spawn(worker.run()),
             losses: Arc::clone(&losses),
         };
-        (Arc::new(UsageFanout { store: tx, capacity, losses }), tasks)
+        let fanout = UsageFanout { store: tx, capacity, losses, stop };
+        (Arc::new(fanout), tasks)
     }
 }
 
@@ -167,12 +198,22 @@ impl UsageSink for UsageFanout {
             self.losses.leave(1);
             let reason = match refused {
                 mpsc::error::TrySendError::Full(_) => Lost::QueueFull,
-                // The worker stopped.
-                mpsc::error::TrySendError::Closed(_) => Lost::Shutdown,
+                mpsc::error::TrySendError::Closed(_) if self.stop.is_cancelled() => Lost::Shutdown,
+                mpsc::error::TrySendError::Closed(_) => Lost::WorkerDead,
             };
             self.losses.drop_records(reason, 1);
         }
     }
+}
+
+/// The end of one write.
+enum Wrote {
+    Done,
+    /// The backend refused the data.
+    Rejected,
+    /// The backend panicked. Whether it wrote the records is not known. They do not go out again,
+    /// because the same records can cause the same panic.
+    Panicked,
 }
 
 struct Worker {
@@ -227,18 +268,23 @@ impl Worker {
     /// Writes one batch. A rejected batch goes out record by record, and a record that is rejected
     /// alone is dropped.
     async fn write(&self, batch: &[Arc<UsageRecord>]) {
-        if self.write_until_answered(batch).await {
-            self.written(batch.len());
-            return;
+        match self.write_until_answered(batch).await {
+            Wrote::Done => return self.written(batch.len()),
+            Wrote::Panicked => return self.lost(Lost::BackendPanic, batch.len()),
+            Wrote::Rejected => {}
         }
         for record in batch.chunks(1) {
-            if self.write_until_answered(record).await {
-                self.written(1);
-            } else {
-                self.losses.leave(1);
-                self.losses.drop_records(Lost::Rejected, 1);
+            match self.write_until_answered(record).await {
+                Wrote::Done => self.written(1),
+                Wrote::Panicked => self.lost(Lost::BackendPanic, 1),
+                Wrote::Rejected => self.lost(Lost::Rejected, 1),
             }
         }
+    }
+
+    fn lost(&self, reason: Lost, count: usize) {
+        self.losses.leave(count);
+        self.losses.drop_records(reason, count as u64);
     }
 
     fn written(&self, count: usize) {
@@ -246,15 +292,17 @@ impl Worker {
         counter!(names::GATEWAY_USAGE_WRITTEN_TOTAL, "sink" => STORE).increment(count as u64);
     }
 
-    /// `true`: written. `false`: rejected. `Retry` and `Refused` keep the batch and try again,
-    /// without an end; [`UsageTasks::drain`] bounds that at shutdown.
-    async fn write_until_answered(&self, batch: &[Arc<UsageRecord>]) -> bool {
+    /// `Retry` and `Refused` keep the batch and try again, without an end; [`UsageTasks::drain`]
+    /// bounds that at shutdown.
+    async fn write_until_answered(&self, batch: &[Arc<UsageRecord>]) -> Wrote {
         let mut delay = FIRST_RETRY_DELAY;
         loop {
-            match self.backend.write(batch).await {
-                Ok(()) => return true,
-                Err(UsageBackendError::Rejected) => return false,
-                Err(UsageBackendError::Retry | UsageBackendError::Refused) => {}
+            // The `async` block also catches a panic before the first `await` of the backend.
+            match AssertUnwindSafe(async { self.backend.write(batch).await }).catch_unwind().await {
+                Ok(Ok(())) => return Wrote::Done,
+                Ok(Err(UsageBackendError::Rejected)) => return Wrote::Rejected,
+                Ok(Err(UsageBackendError::Retry | UsageBackendError::Refused)) => {}
+                Err(_) => return Wrote::Panicked,
             }
             if self.stop.is_cancelled() {
                 // The drain has a short budget: the delay does not grow past the first one.
@@ -278,13 +326,19 @@ pub struct UsageTasks {
 }
 
 impl UsageTasks {
-    /// Writes what is in the queue for at most `budget`. Counts the rest as `shutdown`.
+    /// Writes what is in the queue for at most `budget`. Counts the rest as `shutdown`, or as
+    /// `worker_dead` when the worker did not end by itself.
     pub async fn drain(self, budget: Duration) {
         let Self { stop, mut worker, losses } = self;
         stop.cancel();
+        let mut reason = Lost::Shutdown;
         match tokio::time::timeout(budget, &mut worker).await {
             Ok(Ok(())) => {}
-            Ok(Err(e)) => tracing::error!(error = %e, "the usage worker ended with a panic"),
+            Ok(Err(e)) => {
+                reason = Lost::WorkerDead;
+                // Not the error itself: its text can hold the text of the panic.
+                tracing::error!(panic = e.is_panic(), "the usage worker ended before the shutdown");
+            }
             Err(_) => {
                 worker.abort();
                 // Wait for the abort, so that the depth does not change after it is read.
@@ -294,7 +348,7 @@ impl UsageTasks {
         let rest = losses.depth.load(Ordering::SeqCst);
         if rest > 0 {
             losses.leave(rest);
-            losses.drop_records(Lost::Shutdown, rest as u64);
+            losses.drop_records(reason, rest as u64);
         }
     }
 }
@@ -317,6 +371,7 @@ mod tests {
         Retry,
         Refused,
         Never,
+        Panic,
     }
 
     /// Keeps the batches that it accepted. It follows its script, then it accepts. A batch that
@@ -361,6 +416,7 @@ mod tests {
                 Step::Retry => return Err(UsageBackendError::Retry),
                 Step::Refused => return Err(UsageBackendError::Refused),
                 Step::Never => std::future::pending().await,
+                Step::Panic => panic!("canary-panic"),
                 Step::Ok => {}
             }
             if batch.iter().any(|r| r.model_name == "bad") {
@@ -509,6 +565,72 @@ mod tests {
         assert_eq!(backend.batch_sizes(), [1, 1]);
         let seen = Seen::take(&snapshotter);
         assert_eq!((seen.dropped("rejected"), seen.written(), seen.depth()), (Some(1.0), Some(2.0), Some(0.0)));
+    }
+
+    /// A panic of the backend loses its batch only. The worker goes on.
+    #[tokio::test(start_paused = true)]
+    async fn a_backend_that_panics_does_not_stop_the_worker() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let (logs, _capture) = paigasus_logging::test_support::capture_logs();
+        let backend = MemoryBackend::scripted(&[Step::Panic, Step::Panic]);
+        let (fanout, _tasks) = UsageFanout::start(backend.clone(), UsageQueueSettings::default());
+        for count in [3, 1, 2] {
+            for _ in 0..count {
+                fanout.record(record());
+            }
+            sleep(Duration::from_millis(1_500)).await;
+        }
+        assert_eq!(backend.batch_sizes(), [2]);
+        let seen = Seen::take(&snapshotter);
+        assert_eq!((seen.dropped("backend_panic"), seen.dropped("shutdown")), (Some(4.0), Some(0.0)));
+        assert_eq!((seen.written(), seen.depth()), (Some(2.0), Some(0.0)));
+        let text = logs.text();
+        assert_eq!(text.lines().filter(|l| l.contains("the usage backend panicked")).count(), 1, "one line in the window: {text}");
+        assert!(!text.contains("canary-panic"), "the text of a panic can hold a part of a record: {text}");
+    }
+
+    /// The same when the records of a rejected batch go out one by one.
+    #[tokio::test(start_paused = true)]
+    async fn a_panic_on_one_record_of_a_rejected_batch_loses_that_record() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        // The whole batch is rejected, the first record alone panics.
+        let backend = MemoryBackend::scripted(&[Step::Ok, Step::Panic]);
+        let (fanout, _tasks) = UsageFanout::start(backend.clone(), UsageQueueSettings::default());
+        for name in ["fast", "bad", "fast"] {
+            fanout.record(UsageRecord {
+                model_name: name.to_owned(),
+                ..record()
+            });
+        }
+        sleep(Duration::from_secs(2)).await;
+        assert_eq!(backend.batch_sizes(), [1]);
+        let seen = Seen::take(&snapshotter);
+        assert_eq!(
+            (seen.dropped("backend_panic"), seen.dropped("rejected"), seen.written(), seen.depth()),
+            (Some(1.0), Some(1.0), Some(1.0), Some(0.0))
+        );
+    }
+
+    /// A worker that ends while the gateway runs is a fault, and not a shutdown.
+    #[tokio::test(start_paused = true)]
+    async fn a_dead_worker_is_not_a_shutdown() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let (fanout, tasks) = UsageFanout::start(MemoryBackend::never(), UsageQueueSettings::default());
+        for _ in 0..2 {
+            fanout.record(record());
+        }
+        tasks.worker.abort();
+        settle().await;
+        fanout.record(record());
+        tasks.drain(Duration::from_secs(5)).await;
+        let seen = Seen::take(&snapshotter);
+        assert_eq!((seen.dropped("worker_dead"), seen.dropped("shutdown"), seen.depth()), (Some(3.0), Some(0.0), Some(0.0)));
     }
 
     /// The test has no `await`: `record` cannot wait for anything.
