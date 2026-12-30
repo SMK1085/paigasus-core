@@ -17,12 +17,12 @@ import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
 import { isUuid } from '@paigasus/console-core';
-import { EmptyState, Link, PageHeader, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS, SectionCard } from '@paigasus/ui';
+import { Link, PageHeader, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS, SectionCard } from '@paigasus/ui';
 import { AgentTable } from '../../../../_components/agent-table';
 import { AgentsUnavailable } from '../../../../_components/agents-unavailable';
 import { BadToken } from '../../../../_components/bad-token';
 import { ExternalAgentTable } from '../../../../_components/external-agent-table';
-import { listPager, tablePager } from '../../../../_components/list-pager';
+import { tablePager } from '../../../../_components/list-pager';
 import { PageError } from '../../../../_components/page-error';
 import { SectionError } from '../../../../_components/section-error';
 import { myScopes } from '../../../../../lib/console';
@@ -106,28 +106,21 @@ export default async function AgentsPage({ params, searchParams }: Props): Promi
         </SectionCard>
       )}
       {external.kind === 'absent' ? null : (
-        <SectionCard
-          title="External agents"
-          data-testid="external-agents-section"
-          actions={registerLink}
-          footer={
-            external.kind === 'ok'
-              ? listPager({
-                  label: 'External agents pages',
-                  firstHref: externalPageToken === '' ? null : externalFirst,
-                  nextHref: nextHref(path, external.nextPageToken, externalKeep, EXTERNAL_TOKEN),
-                })
-              : undefined
-          }
-        >
+        <SectionCard title="External agents" data-testid="external-agents-section" actions={registerLink}>
           {external.kind === 'error' ? (
             await SectionError({ error: external.error })
           ) : external.kind === 'bad-token' ? (
             <BadToken first={externalFirst} />
-          ) : external.agents.length === 0 ? (
-            <EmptyState title="This organization has no external agents." headingLevel={3} />
           ) : (
-            <ExternalAgentTable orgId={orgId} agents={external.agents} />
+            <ExternalAgentTable
+              orgId={orgId}
+              agents={external.agents}
+              pager={tablePager({
+                label: 'External agents pages',
+                firstHref: externalPageToken === '' ? null : externalFirst,
+                nextHref: nextHref(path, external.nextPageToken, externalKeep, EXTERNAL_TOKEN),
+              })}
+            />
           )}
         </SectionCard>
       )}

@@ -7,7 +7,9 @@ import { describe, expect, it } from 'vitest';
 import type { PagerProps } from '@paigasus/ui';
 import type { Agent } from '@paigasus/sdk/agents';
 import { AgentTable } from '../../app/_components/agent-table';
+import { ExternalAgentTable } from '../../app/_components/external-agent-table';
 import { agentPrn } from '../../lib/agent-prn';
+import type { ExternalAgentRow } from '../../lib/external-view';
 import { dataTableProps } from '../support/elements';
 
 const ORG = '0190a100-0000-7000-8000-00000000000a';
@@ -62,5 +64,45 @@ describe('AgentTable', () => {
     expect(props.mode).toStrictEqual({ kind: 'server', pager: PAGER });
     expect(props.empty).toStrictEqual({ title: 'This organization has no agents.', headingLevel: 3 });
     expect(dataTableProps(AgentTable({ orgId: ORG, agents: [] })).mode).toStrictEqual({ kind: 'server', pager: null });
+  });
+});
+
+describe('ExternalAgentTable', () => {
+  const EXTERNAL: ExternalAgentRow = {
+    id: '0190a100-0000-7000-8000-0000000000b1',
+    label: RTL,
+    origin: 'https://agent.example.com:8443',
+    protocol: 'AG-UI',
+    enabled: true,
+    archived: false,
+    health: 'Not checked',
+  };
+  const wide = { ...EXTERNAL, address: { url: 'https://agent.example.com:8443/private-name/run', healthPath: '/ping' } };
+  const unknown = { ...EXTERNAL, id: '0190a100-0000-7000-8000-0000000000b2', label: 'old', origin: null, enabled: false, archived: true };
+
+  it('sends exactly the fields of the view row, also when the input has more fields', () => {
+    expect(dataTableProps(ExternalAgentTable({ orgId: ORG, agents: [wide, unknown] })).rows).toStrictEqual([
+      { ...EXTERNAL, href: `/agents/orgs/${ORG}/agents/external/${EXTERNAL.id}` },
+      { ...unknown, href: `/agents/orgs/${ORG}/agents/external/${unknown.id}` },
+    ]);
+  });
+
+  it('has its name, its test id, its columns and its cells', () => {
+    const html = renderToStaticMarkup(<ExternalAgentTable orgId={ORG} agents={[EXTERNAL, unknown]} />);
+    expect(html).toMatch(/<table [^>]*data-testid="external-agent-table"[^>]*aria-label="External agents"/);
+    expect(headers(html)).toEqual(['Label', 'URL', 'Protocol', 'State', 'Framework', 'Health']);
+    expect(html).toContain(`<bdi>${RTL}</bdi></a>`);
+    expect(html).toContain('>Unknown</td>');
+    expect(html).toContain('Enabled');
+    expect(html).toContain('Archived');
+    expect(html).not.toContain('Disabled');
+    expect(html.match(/>unknown</g)).toHaveLength(2);
+    expect(html).not.toContain('href="http');
+  });
+
+  it('passes the pager and the empty text', () => {
+    const props = dataTableProps(ExternalAgentTable({ orgId: ORG, agents: [], pager: PAGER }));
+    expect(props.mode).toStrictEqual({ kind: 'server', pager: PAGER });
+    expect(props.empty).toStrictEqual({ title: 'This organization has no external agents.', headingLevel: 3 });
   });
 });

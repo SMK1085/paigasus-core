@@ -136,7 +136,7 @@ describe('client modules and Server Actions (SMA-976)', () => {
     expect(reached.some((module) => module?.valueImports.includes('server-only') === true)).toBe(false);
   });
 
-  it.each(['agent'])('the definition of the %s table is a client module, and it reaches no action and no server-only module', (name) => {
+  it.each(['agent', 'external-agent'])('the definition of the %s table is a client module, and it reaches no action and no server-only module', (name) => {
     const modules = appModules();
     const file = path.join(APP_ROOT, 'app/_components', `${name}-table-definition.tsx`);
     expect(modules.get(file)?.client).toBe(true);
