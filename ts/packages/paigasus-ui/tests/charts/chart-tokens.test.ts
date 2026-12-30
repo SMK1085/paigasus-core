@@ -135,9 +135,47 @@ describe.each([
   });
 });
 
+/** The band colour in each theme block: an oklch colour and its opacity. */
+const bands = [...css.matchAll(/--pgs-chart-band: oklch\(([\d.]+) ([\d.]+) ([\d.]+) \/ ([\d.]+)%\);/g)].map((m) => ({
+  color: [Number(m[1]), Number(m[2]), Number(m[3])] as Oklch,
+  alpha: Number(m[4]) / 100,
+}));
+
+/** The sRGB parts of a colour, as a browser mixes them. */
+const encoded = (color: Oklch): number[] => linear(color).map((v) => (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055));
+const decoded = (v: number): number => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+
+/*
+ * The band of the focused bucket is behind the bars. So each bar colour also needs 3:1 against the band
+ * over each surface.
+ */
+describe.each([
+  [0, 'light'],
+  [1, 'system dark'],
+  [2, 'explicit dark'],
+])('the band of the focused bucket, theme block %d (%s)', (block) => {
+  it('has a low opacity', () => {
+    expect(bands).toHaveLength(3);
+    expect(bands[block]!.alpha).toBeGreaterThan(0);
+    expect(bands[block]!.alpha).toBeLessThanOrEqual(0.1);
+  });
+
+  it.each([...TOKENS, 'destructive'])('%s can be seen on the band over each surface', (token) => {
+    const { color, alpha } = bands[block]!;
+    for (const surface of ['background', 'card', 'popover']) {
+      const under = encoded(values(surface)[block]!);
+      const [red, green, blue] = encoded(color).map((v, part) => decoded(alpha * v + (1 - alpha) * under[part]!)) as [number, number, number];
+      const behind = 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+      const [low, high] = [luminance(values(token)[block]!), behind].sort((p, q) => p - q) as [number, number];
+      expect((high + 0.05) / (low + 0.05), `${token} on the band over ${surface}`).toBeGreaterThanOrEqual(3);
+    }
+  });
+});
+
 describe('the token layer', () => {
   it('has the same values in the two dark blocks', () => {
     for (const token of TOKENS) expect(values(token)[1], token).toEqual(values(token)[2]);
+    expect(bands[1]).toEqual(bands[2]);
   });
 
   it('gives the chart tokens no Tailwind alias', () => {

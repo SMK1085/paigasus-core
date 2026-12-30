@@ -13,6 +13,7 @@ import { tooltip } from '@tanstack/charts/tooltip';
 import { useMemo, type ReactElement } from 'react';
 import { NO_VALUE_COLOR } from './colors';
 import { columnFocus } from './column-focus';
+import { BAND_PADDING, focusBand } from './focus-band';
 import { formatAxisValue } from './format';
 import { ChartFrame, chartHeight } from './frame';
 import { fittingAxisLabels, prepareTimeSeries, type PreparedTimeSeries } from './time-series';
@@ -61,6 +62,8 @@ function definitionOf({ data, bucket, format, valueLabel }: DefinitionInput) {
       const labels = fittingAxisLabels(data.rows, bucket, width, width < NARROW ? 4 : 8);
       return {
         marks: [
+          // First, so that it paints behind the bars.
+          focusBand('x', ids.length),
           barY(bars, {
             x: (datum) => String(datum.index),
             y: 'drawn',
@@ -72,7 +75,7 @@ function definitionOf({ data, bucket, format, valueLabel }: DefinitionInput) {
         ],
         scales: {
           x: {
-            scale: scaleBand<string>().domain(ids).padding(0.2),
+            scale: scaleBand<string>().domain(ids).padding(BAND_PADDING),
             // No thinning: see `fittingAxisLabels`.
             axis: { label: data.timeLabel, ticks: { values: [...labels.keys()].map(String), format: (id: string) => labels.get(Number(id)) ?? '' }, tickLabels: { thin: false } },
           },

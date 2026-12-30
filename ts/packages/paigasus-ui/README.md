@@ -174,6 +174,8 @@ import { StackedBarChart } from '@paigasus/ui/charts';
 - The disclosure is the only tab stop. The drawing is hidden from a screen reader and takes no focus, also
   on a click. A screen reader reads the legend, the unit and the table. The table is the keyboard path to
   a value. The tooltip does not pin.
+- The pointer on a column shows the tooltip and a soft band behind the column. The band is at least 6
+  pixels wide.
 - A chart with no value shows an `EmptyState`. The table stays if there are buckets.
 - There is no loading state. The server draws the chart at a width of 640 pixels, and the client draws it
   again at the real width. The height is fixed (`height`, default 240). The smallest height is 120 pixels.

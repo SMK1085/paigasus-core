@@ -96,8 +96,8 @@ export function ChartFrame({
         </div>
       ) : (
         // No focus for a click: the library gives its SVG a tabindex of -1, and a hidden element
-        // must not have the focus.
-        <div aria-hidden="true" onMouseDown={(event) => event.preventDefault()}>
+        // must not have the focus. The band of the focused bucket takes no pointer.
+        <div aria-hidden="true" className="[&_[data-ts-focus-guide-layer]]:pointer-events-none" onMouseDown={(event) => event.preventDefault()}>
           {children}
         </div>
       )}

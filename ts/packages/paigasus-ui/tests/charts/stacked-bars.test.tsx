@@ -398,3 +398,79 @@ describe('StackedBarChart, the day of each hour label', () => {
     }
   });
 });
+
+/* The soft band behind the focused column (SMA-1123). */
+describe('StackedBarChart, the band of the focused bucket', () => {
+  /** The band that the reader can see. The library hides its layer with `visibility`. */
+  function band(container: HTMLElement): SVGRectElement | null {
+    const rect = container.querySelector<SVGRectElement>('rect.ts-chart__crosshair-band');
+    return rect === null || rect.closest('[visibility="hidden"]') !== null ? null : rect;
+  }
+  const values = [500, 0, null, 200];
+  const rows: TimePoint[] = values.map((value, index) => ({ at: new Date(Date.UTC(2026, 0, 1 + index, 12)).toISOString(), values: [value] }));
+
+  function view(points: TimePoint[] = rows) {
+    restoreWidth = stubWidth(1000);
+    const result = render(chart({ bucket: 'day', series: [{ label: 'Requests' }], points }));
+    const grid = [...drawing(result.container).querySelectorAll('.ts-chart__grid line')];
+    const heights = grid.map((line) => num(line, 'y1'));
+    const bars = marks(result.container, 'bar', FIRST).sort((a, b) => num(a, 'x') - num(b, 'x'));
+    return {
+      container: result.container,
+      bars,
+      step: (num(grid[0]!, 'x2') - num(grid[0]!, 'x1')) / (points.length + 0.2),
+      left: num(grid[0]!, 'x1'),
+      right: num(grid[0]!, 'x2'),
+      top: Math.min(...heights),
+      base: Math.max(...heights),
+    };
+  }
+
+  it('has no band before a hover', () => {
+    expect(band(view().container)).toBeNull();
+  });
+
+  it.each([
+    ['a bar', 0],
+    ['the value 0', 1],
+    ['no value', 2],
+  ])('covers the whole column of a bucket with %s, behind the bars', async (_name, index) => {
+    const { container, step, left, top, base } = view();
+    const column = left + step * (index + 0.6);
+    await hover(container, column, (top + base) / 2);
+    const rect = band(container)!;
+    expect(num(rect, 'width')).toBeCloseTo(step);
+    expect(center(rect)).toBeCloseTo(column);
+    expect(num(rect, 'y')).toBeCloseTo(top);
+    expect(num(rect, 'height')).toBeCloseTo(base - top);
+    expect(rect).toHaveAttribute('fill', 'var(--pgs-chart-band)');
+    // It paints below the marks, and it takes no pointer, no focus and no place for a screen reader.
+    const firstMark = drawing(container).querySelector('.ts-chart__marks')!;
+    expect(rect.compareDocumentPosition(firstMark) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    // The library sets no pointer rule, so the frame does. jsdom applies no Tailwind class.
+    expect(rect.closest('[data-ts-focus-guide-layer]')).not.toBeNull();
+    expect(container.querySelector('figure > div[aria-hidden="true"]')).toHaveClass('[&_[data-ts-focus-guide-layer]]:pointer-events-none');
+    expect(rect.closest('[aria-hidden="true"]')).not.toBeNull();
+    expect(rect.closest('[tabindex="0"]')).toBeNull();
+    // The library clips the band to the plot.
+    expect(rect.closest('[clip-path]')).not.toBeNull();
+  });
+
+  it.each(['above the plot', 'below the axis', 'left of the axis'])('goes away with the tooltip %s', async (place) => {
+    const { container, step, left, top, base } = view();
+    await hover(container, left + step / 2, (top + base) / 2);
+    expect(band(container)).not.toBeNull();
+    const [x, y] = { 'above the plot': [left + step / 2, top - 4], 'below the axis': [left + step / 2, base + 12], 'left of the axis': [left - 4, (top + base) / 2] }[place]! as [number, number];
+    await movePointer(container, x, y);
+    expect(openTooltip(container)).toBeNull();
+    expect(band(container)).toBeNull();
+  });
+
+  it('is at least 6 px wide with 366 buckets', async () => {
+    const points: TimePoint[] = days(366);
+    const { container, left, top, base, step } = view(points);
+    expect(step).toBeLessThan(3);
+    await hover(container, left + step * 100.6, (top + base) / 2);
+    expect(num(band(container)!, 'width')).toBeCloseTo(6);
+  });
+});

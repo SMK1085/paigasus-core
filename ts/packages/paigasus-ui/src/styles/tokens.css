@@ -132,6 +132,8 @@
   --pgs-chart-8: oklch(0.614 0.119 227);
   --pgs-chart-other: oklch(0.62 0.015 286.1);
   --pgs-chart-no-data: oklch(0.552 0.016 285.9);
+  /* The band behind the focused column of a chart: the foreground at a low opacity. */
+  --pgs-chart-band: oklch(0.21 0.006 285.9 / 6%);
 }
 
 /* The viewer's system setting, unless an explicit light choice overrides it. */
@@ -164,6 +166,7 @@
     --pgs-chart-8: oklch(0.583 0.091 227);
     --pgs-chart-other: oklch(0.6 0.015 286.1);
     --pgs-chart-no-data: oklch(0.705 0.015 286.1);
+    --pgs-chart-band: oklch(0.985 0 0 / 6%);
   }
 }
 
@@ -196,4 +199,5 @@
   --pgs-chart-8: oklch(0.583 0.091 227);
   --pgs-chart-other: oklch(0.6 0.015 286.1);
   --pgs-chart-no-data: oklch(0.705 0.015 286.1);
+  --pgs-chart-band: oklch(0.985 0 0 / 6%);
 }
