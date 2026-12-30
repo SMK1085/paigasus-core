@@ -271,7 +271,7 @@ describe('Cancel in a dialog whose button went away', () => {
     rerender(card(true));
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => {
-      expect(document.activeElement?.textContent).toBe('Registration');
+      expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Registration' }));
     });
   });
 });
