@@ -7,7 +7,7 @@ import type { ReactNode } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetDiscoveryForTest } from '@paigasus/console-core';
 import { EventDeadReason, InboxAccess, InboxEventStatus, PendingApprovalHidden } from '@paigasus/sdk/agents';
-import { elementsNamed } from '../support/elements';
+import { dataTableProps, elementsNamed } from '../support/elements';
 import { installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
 import { EVENT, INBOX, ORG, content, eventSummary, flightOf, hiddenPending, inZone, inboxPrnOf, operatedInbox, pending, resetHost, run } from './operator-support';
 
@@ -124,7 +124,7 @@ describe('the Replay button in the events tab', () => {
     expect(html.match(/data-testid="replay-button"/g)).toHaveLength(1);
   });
 
-  it('keys each button by the event id, the replay count and the status, and keeps the page token in the reload link', async () => {
+  it('gives the table the values of the key of each button, and keeps the page token in the reload link', async () => {
     env.agents.setHandlers({
       getOperatedInbox: () => ({ inbox: operatedInbox() }),
       listInboxEvents: () => ({ events: [eventSummary({ replayCount: 2 })], access: InboxAccess.OWNER }),
@@ -134,10 +134,10 @@ describe('the Replay button in the events tab', () => {
     expect(table).toBeDefined();
     const { EventTable } = await import('../../app/_components/event-table');
     const rendered = EventTable(table?.props as never);
-    const [button] = elementsNamed(rendered, 'ReplayButton');
-    expect(button?.key).toBe(`${EVENT}:2:dead`);
-    expect(String(button?.props['reloadHref'])).toContain('pageToken=tok-1');
-    expect(String(button?.props['reloadHref'])).toContain('tab=events');
+    const props = dataTableProps(rendered);
+    expect(props.rows).toMatchObject([{ eventId: EVENT, replayCount: 2, status: 'dead' }]);
+    expect(String(props.context?.['reloadHref'])).toContain('pageToken=tok-1');
+    expect(String(props.context?.['reloadHref'])).toContain('tab=events');
   });
 
   // `canApprove`: the field `callerCanApprove` of GetOperatedInbox. `undefined`: an older host that does not set it.
@@ -153,8 +153,7 @@ describe('the Replay button in the events tab', () => {
     const page = await InboxPage({ params: Promise.resolve({ org: ORG, inbox: INBOX }), searchParams: Promise.resolve({}) });
     const [table] = elementsNamed(page, 'EventTable');
     const { EventTable } = await import('../../app/_components/event-table');
-    const [button] = elementsNamed(EventTable(table?.props as never), 'ReplayButton');
-    expect(button?.props['approvalsHref']).toBe(expected);
+    expect(dataTableProps(EventTable(table?.props as never)).context?.['approvalsHref']).toBe(expected);
   });
 
   it('passes the archived flag from the inbox header', async () => {

@@ -1,18 +1,40 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The events of one inbox as a table. An event has no body here: the body is on the page of the event.
-// The type and the source come from the sender of the event, so they are React text children.
-// A server component: it passes the Server Actions to the client ReplayButton (SMA-976).
+// A server component: it makes each href, and it passes the Server Actions to the client table (SMA-976).
+// The definition of the table is in `event-table-definition.tsx`.
 import type { ReactElement } from 'react';
-import { Badge, Link, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
+import type { PagerProps } from '@paigasus/ui';
+import { DataTable } from '@paigasus/ui/data-table';
 import { eventProgressAction, replayEventAction } from '../(console)/orgs/[org]/inboxes/[inbox]/actions';
 import { eventPath, inboxPath } from '../../lib/nav';
 import type { EventSummaryView } from '../../lib/operator-view';
-import { ReplayButton } from './replay-button';
-import { Time } from './time';
-import { Untrusted } from './untrusted';
+import { eventsTable, type EventTableRow } from './event-table-definition';
 
-const STATUS_TEXT = { pending: 'Pending', done: 'Done', dead: 'Dead', unknown: 'Unknown' } as const;
+/** The person of the last replay, or `null` when there was no replay or the host gives no person. */
+function replayedByLabel(event: EventSummaryView, labels: ReadonlyMap<string, string>): string | null {
+  if (event.replayedAt === null || event.replayedBy === '') return null;
+  return labels.get(event.replayedBy) ?? event.replayedBy;
+}
+
+function rowOf(orgId: string, inboxId: string, event: EventSummaryView, labels: ReadonlyMap<string, string>): EventTableRow {
+  return {
+    eventId: event.eventId,
+    href: eventPath(orgId, inboxId, event.eventId.toLowerCase()),
+    openEventHref: eventPath(orgId, inboxId, event.eventId),
+    type: event.type,
+    source: event.source,
+    receivedAt: event.receivedAt,
+    status: event.status,
+    attempts: event.attempts,
+    deadReason: event.deadReason,
+    screened: event.screened,
+    waitingOnApproval: event.waitingOnApproval,
+    replayCount: event.replayCount,
+    replayedAt: event.replayedAt,
+    replayedByLabel: replayedByLabel(event, labels),
+  };
+}
 
 export function EventTable({
   orgId,
@@ -21,6 +43,7 @@ export function EventTable({
   labels,
   replay,
   reloadHref,
+  pager = null,
 }: {
   readonly orgId: string;
   readonly inboxId: string;
@@ -33,79 +56,25 @@ export function EventTable({
   readonly replay: { readonly inboxPrn: string; readonly owner: boolean; readonly archived: boolean; readonly canApprove: boolean };
   /** The link to this very page, with its page token, for the Reload links of the replay. */
   readonly reloadHref: string;
+  readonly pager?: PagerProps | null;
 }): ReactElement {
   return (
-    <Table data-testid="event-table">
-      <caption className="sr-only">Events of the inbox</caption>
-      <TableHeader>
-        <TableRow>
-          <TableHead>Received</TableHead>
-          <TableHead>Type</TableHead>
-          <TableHead>Source</TableHead>
-          <TableHead>Status</TableHead>
-          <TableHead>Attempts</TableHead>
-          <TableHead>Replays</TableHead>
-          <TableHead>Action</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {events.map((event) => (
-          <TableRow key={event.eventId}>
-            <TableCell id={`event-received-${event.eventId}`}>
-              <Link prefetch={false} href={eventPath(orgId, inboxId, event.eventId.toLowerCase())}>
-                {event.receivedAt === null ? 'Event' : <Time value={event.receivedAt} />}
-              </Link>
-            </TableCell>
-            <TableCell id={`event-type-${event.eventId}`} className="min-w-32 wrap-anywhere">
-              <Untrusted>{event.type}</Untrusted>
-            </TableCell>
-            <TableCell className="min-w-32 wrap-anywhere">
-              <Untrusted>{event.source}</Untrusted>
-            </TableCell>
-            <TableCell>
-              {STATUS_TEXT[event.status]}
-              {event.deadReason === null ? null : <span data-testid="dead-reason"> ({event.deadReason})</span>}
-              {event.waitingOnApproval ? (
-                <>
-                  {' '}
-                  <Badge tone="warning">Waits for an approval</Badge>
-                </>
-              ) : null}
-            </TableCell>
-            <TableCell>{String(event.attempts)}</TableCell>
-            <TableCell data-testid="replays">
-              {String(event.replayCount)}
-              {event.replayedAt === null ? null : (
-                <>
-                  {' '}
-                  (last <Time value={event.replayedAt} />
-                  {event.replayedBy === '' ? '' : ` by ${labels.get(event.replayedBy) ?? event.replayedBy}`})
-                </>
-              )}
-            </TableCell>
-            <TableCell className="min-w-40">
-              {event.status === 'dead' ? (
-                <ReplayButton
-                  replayAction={replayEventAction}
-                  progressAction={eventProgressAction}
-                  key={`${event.eventId}:${String(event.replayCount)}:${event.status}`}
-                  inboxPrn={replay.inboxPrn}
-                  eventId={event.eventId.toLowerCase()}
-                  screened={event.screened}
-                  owner={replay.owner}
-                  archived={replay.archived}
-                  approvalsHref={replay.canApprove ? `${inboxPath(orgId, inboxId)}?tab=approvals` : null}
-                  reloadHref={reloadHref}
-                  openEventHref={eventPath(orgId, inboxId, event.eventId)}
-                  describedBy={`event-type-${event.eventId} event-received-${event.eventId}`}
-                  eventType={event.type}
-                  receivedAt={event.receivedAt}
-                />
-              ) : null}
-            </TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+    <DataTable
+      table={eventsTable}
+      rows={events.map((event) => rowOf(orgId, inboxId, event, labels))}
+      context={{
+        replayAction: replayEventAction,
+        progressAction: eventProgressAction,
+        inboxPrn: replay.inboxPrn,
+        owner: replay.owner,
+        archived: replay.archived,
+        approvalsHref: replay.canApprove ? `${inboxPath(orgId, inboxId)}?tab=approvals` : null,
+        reloadHref,
+      }}
+      label="Events of the inbox"
+      mode={{ kind: 'server', pager }}
+      empty={{ title: 'No event has this status.', headingLevel: 3 }}
+      data-testid="event-table"
+    />
   );
 }

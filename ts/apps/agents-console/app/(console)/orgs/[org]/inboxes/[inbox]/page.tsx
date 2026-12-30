@@ -95,9 +95,9 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
           nextHref: nextHref(path, content.section.nextPageToken, keep),
         }
       : null;
-  // The events tab and the approvals tab have their pager in the footer of the card. The runs tab has its
+  // The approvals tab has its pager in the footer of the card. The events tab and the runs tab have their
   // pager below the table. The timers tab has its pager in TimerPanel, and the memory tab has none.
-  const footer = links !== null && content.tab !== 'runs' ? listPager(links) : undefined;
+  const footer = links !== null && content.tab === 'approvals' ? listPager(links) : undefined;
   const actions = content.tab === 'events' ? <EventStatusFilter path={path} filter={content.filter} /> : content.tab === 'timers' ? <TimerFilterNav path={path} filter={content.filter} /> : undefined;
   const pageHeader = (
     <div className="flex flex-col gap-4">
@@ -154,18 +154,15 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
       >
         {content.tab === 'memory' ? null : problem}
         {content.tab === 'events' && content.section.kind === 'ok' ? (
-          content.section.value.length === 0 ? (
-            <EmptyState title="No event has this status." headingLevel={3} />
-          ) : (
-            <EventTable
-              orgId={orgId}
-              inboxId={inboxId}
-              events={content.section.value}
-              labels={labels}
-              reloadHref={pageToken === '' ? first : (nextHref(path, pageToken, keep) ?? first)}
-              replay={{ inboxPrn: inboxPrn(orgId, inboxId), owner: header.access.owner, archived: header.agentArchived, canApprove: header.canApprove }}
-            />
-          )
+          <EventTable
+            orgId={orgId}
+            inboxId={inboxId}
+            events={content.section.value}
+            labels={labels}
+            reloadHref={pageToken === '' ? first : (nextHref(path, pageToken, keep) ?? first)}
+            replay={{ inboxPrn: inboxPrn(orgId, inboxId), owner: header.access.owner, archived: header.agentArchived, canApprove: header.canApprove }}
+            pager={links === null ? null : tablePager(links)}
+          />
         ) : null}
         {content.tab === 'runs' && content.section.kind === 'ok' ? <RunTable runs={content.section.value} pager={links === null ? null : tablePager(links)} /> : null}
         {content.tab === 'approvals' && content.section.kind === 'ok' ? (

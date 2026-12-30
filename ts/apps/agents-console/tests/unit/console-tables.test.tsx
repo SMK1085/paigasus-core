@@ -9,6 +9,8 @@ import type { PagerProps } from '@paigasus/ui';
 import type { Agent, Inbox } from '@paigasus/sdk/agents';
 import { AgentTable } from '../../app/_components/agent-table';
 import { AttentionTable } from '../../app/_components/attention-table';
+import { EventTable } from '../../app/_components/event-table';
+import { replayCell, type EventTableContext, type EventTableRow } from '../../app/_components/event-table-definition';
 import { ExternalAgentTable } from '../../app/_components/external-agent-table';
 import { InboxTable } from '../../app/_components/inbox-table';
 import { RunTable } from '../../app/_components/run-table';
@@ -16,7 +18,7 @@ import type { InboxTableRow } from '../../app/_components/inbox-table-definition
 import { agentPrn } from '../../lib/agent-prn';
 import type { ExternalAgentRow } from '../../lib/external-view';
 import { inboxPrn } from '../../lib/inbox-prn';
-import type { AttentionRow, RunView } from '../../lib/operator-view';
+import type { AttentionRow, EventSummaryView, RunView } from '../../lib/operator-view';
 import { dataTableProps } from '../support/elements';
 
 const ORG = '0190a100-0000-7000-8000-00000000000a';
@@ -260,5 +262,92 @@ describe('RunTable', () => {
     const props = dataTableProps(RunTable({ runs: [], pager: PAGER }));
     expect(props.mode).toStrictEqual({ kind: 'server', pager: PAGER });
     expect(props.empty).toStrictEqual({ title: 'This inbox has no runs.', headingLevel: 3 });
+  });
+});
+
+describe('EventTable', () => {
+  const EVENT_A: EventSummaryView = {
+    eventId: '0190A1E1-0000-7000-8000-0000000000C1',
+    type: RTL,
+    source: RTL,
+    receivedAt: null,
+    status: 'dead',
+    attempts: 0,
+    deadReason: 'unknown',
+    screened: true,
+    waitingOnApproval: true,
+    replayCount: 1,
+    replayedAt: ISO,
+    replayedBy: 'prn:p1',
+  };
+  const EVENT_B: EventSummaryView = { ...EVENT_A, eventId: '0190a1e1-0000-7000-8000-0000000000c2', screened: false, replayCount: 0, replayedAt: null };
+  const PROPS = {
+    orgId: ORG,
+    inboxId: 'i1',
+    labels: new Map([['prn:p1', 'owner@example.test']]),
+    reloadHref: '/reload',
+    replay: { inboxPrn: 'prn:inbox', owner: true, archived: false, canApprove: true },
+  };
+  const path = `/agents/orgs/${ORG}/inboxes/i1`;
+  const rows = (events: readonly EventSummaryView[]): EventTableRow[] => dataTableProps(EventTable({ ...PROPS, events })).rows as EventTableRow[];
+  const context = (): EventTableContext => dataTableProps(EventTable({ ...PROPS, events: [EVENT_A] })).context as unknown as EventTableContext;
+  const button = (row: EventTableRow) => replayCell({ row: { id: row.eventId, original: row }, getValue: () => undefined, context: context() });
+
+  it('sends exactly the fields of the view row', () => {
+    const { replayedBy, ...shown } = EVENT_A;
+    expect(replayedBy).toBe('prn:p1');
+    expect(rows([EVENT_A])).toStrictEqual([
+      { ...shown, href: `${path}/events/${EVENT_A.eventId.toLowerCase()}`, openEventHref: `${path}/events/${EVENT_A.eventId}`, replayedByLabel: 'owner@example.test' },
+    ]);
+  });
+
+  it('gives no name when there was no replay or the host gives no person, and the PRN when there is no label', () => {
+    const labels = (events: readonly EventSummaryView[]): unknown[] => rows(events).map((row) => row.replayedByLabel);
+    expect(labels([EVENT_B, { ...EVENT_A, replayedBy: '' }, { ...EVENT_A, replayedBy: 'prn:p2' }])).toEqual([null, null, 'prn:p2']);
+  });
+
+  it('gives the replay its context, with no organization id and no inbox id', () => {
+    expect(Object.keys(context()).sort()).toEqual(['approvalsHref', 'archived', 'inboxPrn', 'owner', 'progressAction', 'reloadHref', 'replayAction']);
+    expect(context()).toMatchObject({ inboxPrn: 'prn:inbox', owner: true, archived: false, approvalsHref: `${path}?tab=approvals`, reloadHref: '/reload' });
+  });
+
+  it('keys the Replay button by the event id, the replay count and the status', () => {
+    const [row] = rows([EVENT_A]) as [EventTableRow];
+    expect(button(row)?.key).toBe(`${EVENT_A.eventId}:1:dead`);
+    expect(button({ ...row, replayCount: 2 })?.key).toBe(`${EVENT_A.eventId}:2:dead`);
+    expect(button({ ...row, status: 'pending' })).toBeNull();
+  });
+
+  it('gives each of two dead events the values of its own row', () => {
+    const [a, b] = rows([EVENT_A, EVENT_B]).map((row) => button(row)?.props);
+    expect(a).toMatchObject({
+      eventId: EVENT_A.eventId.toLowerCase(),
+      screened: true,
+      eventType: RTL,
+      receivedAt: null,
+      openEventHref: `${path}/events/${EVENT_A.eventId}`,
+      describedBy: `event-type-${EVENT_A.eventId} event-received-${EVENT_A.eventId}`,
+    });
+    expect(b).toMatchObject({ eventId: EVENT_B.eventId, screened: false, describedBy: `event-type-${EVENT_B.eventId} event-received-${EVENT_B.eventId}` });
+  });
+
+  it('has its name, its test id, its columns and its cells', () => {
+    const html = renderToStaticMarkup(<EventTable {...PROPS} events={[EVENT_A]} />);
+    expect(html).toMatch(/<table [^>]*data-testid="event-table"[^>]*aria-label="Events of the inbox"/);
+    expect(headers(html)).toEqual(['Received', 'Type', 'Source', 'Status', 'Attempts', 'Replays', 'Action']);
+    // The host gave no time, so the link has the text "Event".
+    expect(html).toContain(`<a href="${path}/events/${EVENT_A.eventId.toLowerCase()}">Event</a>`);
+    for (const id of [`event-received-${EVENT_A.eventId}`, `event-type-${EVENT_A.eventId}`]) expect(html).toContain(`id="${id}"`);
+    expect(html.match(new RegExp(`<bdi>${RTL}</bdi>`, 'g'))?.length).toBeGreaterThanOrEqual(2);
+    expect(html).toContain('Dead<span data-testid="dead-reason"> (unknown)</span>');
+    expect(html).toContain('Waits for an approval');
+    expect(html).toContain('>0</td>');
+    expect(html).toMatch(/data-testid="replays">1 \(last <time [^>]*>[^<]*<\/time> by owner@example\.test\)<\/td>/);
+  });
+
+  it('passes the pager and the empty text', () => {
+    const props = dataTableProps(EventTable({ ...PROPS, events: [], pager: PAGER }));
+    expect(props.mode).toStrictEqual({ kind: 'server', pager: PAGER });
+    expect(props.empty).toStrictEqual({ title: 'No event has this status.', headingLevel: 3 });
   });
 });

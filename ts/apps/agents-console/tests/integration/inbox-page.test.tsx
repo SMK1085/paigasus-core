@@ -129,7 +129,7 @@ describe('the inbox page: the events tab', () => {
     expect(html).toMatch(/<a[^>]*aria-current="page"[^>]*data-testid="tab-events"|<a[^>]*data-testid="tab-events"[^>]*aria-current="page"/);
     expect(html).not.toMatch(/aria-current="page"[^>]*data-testid="tab-runs"/);
     expect(html.match(/<h1[ >]/g)).toHaveLength(1);
-    expect(html).toContain('<caption');
+    expect(html).toMatch(/<table [^>]*aria-label="Events of the inbox"/);
   });
 
   it('has the pager of the runs below the table, and no footer of the card', async () => {
@@ -145,14 +145,23 @@ describe('the inbox page: the events tab', () => {
     expect(divWith(card, 'data-slot="card-footer"')).toContain('aria-label="Approvals pages"');
   });
 
-  it('puts the filter into the actions of the card, and the pager into its footer', async () => {
+  it('puts the filter into the actions of the card, and the pager below the table', async () => {
     env.agents.setHandlers({
       getOperatedInbox: () => ({ inbox: operatedInbox() }),
       listInboxEvents: () => ({ events: [eventSummary()], nextPageToken: 'next-1', access: InboxAccess.OWNER }),
     });
     const card = divWith(await renderPage(), 'data-testid="inbox-tab-content"');
     expect(divWith(card, 'data-slot="section-card-actions"')).toContain('data-testid="event-filter"');
-    expect(divWith(card, 'data-slot="card-footer"')).toContain('aria-label="Events pages"');
+    expect(card).toMatch(/<\/table><\/div><div><nav aria-label="Events pages"/);
+    expect(card).not.toContain('data-slot="card-footer"');
+  });
+
+  it('says that there are no more rows on a page after the end of the events, and links the first page', async () => {
+    env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listInboxEvents: () => ({ events: [] }) });
+    const html = await renderPage({ pageToken: 'abc' });
+    expect(html).toContain('No more rows.');
+    expect(html).toContain('First page');
+    expect(html).not.toContain('No event has this status.');
   });
 
   it('shows "unknown" for a dead event with no reason, and no reason for an event that is not dead', async () => {
