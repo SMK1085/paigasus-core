@@ -8,7 +8,7 @@ import { focusBand } from '../../src/charts/focus-band';
  */
 function bandOf(axis: 'x' | 'y', count: number, bandwidth: number) {
   const mark = focusBand(axis, count);
-  const initialized = mark.initialize({ markIndex: 0 } as Parameters<typeof mark.initialize>[0]);
+  const initialized = mark.initialize({ markIndex: 0 });
   const context = { chart: { x: 0, y: 0, width: 400, height: 112 }, surface: {}, scales: { [axis]: { bandwidth } }, theme: { foreground: 'none' }, layout: {} };
   const band = initialized.render(context as unknown as Parameters<typeof initialized.render>[0]).focusGuides![0]![axis]!.band!;
   // The library paints a band of `bandwidth - 2 * inset`.
