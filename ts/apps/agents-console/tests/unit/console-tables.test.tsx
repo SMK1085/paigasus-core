@@ -2,14 +2,18 @@
 //
 // The six tables of the console on the DataTable layer (SMA-1136): the view rows, the columns, the
 // accessible names and the test ids. Each table has one `describe`.
+import type { ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { PagerProps } from '@paigasus/ui';
-import type { Agent } from '@paigasus/sdk/agents';
+import type { Agent, Inbox } from '@paigasus/sdk/agents';
 import { AgentTable } from '../../app/_components/agent-table';
 import { ExternalAgentTable } from '../../app/_components/external-agent-table';
+import { InboxTable } from '../../app/_components/inbox-table';
+import type { InboxTableRow } from '../../app/_components/inbox-table-definition';
 import { agentPrn } from '../../lib/agent-prn';
 import type { ExternalAgentRow } from '../../lib/external-view';
+import { inboxPrn } from '../../lib/inbox-prn';
 import { dataTableProps } from '../support/elements';
 
 const ORG = '0190a100-0000-7000-8000-00000000000a';
@@ -104,5 +108,40 @@ describe('ExternalAgentTable', () => {
     const props = dataTableProps(ExternalAgentTable({ orgId: ORG, agents: [], pager: PAGER }));
     expect(props.mode).toStrictEqual({ kind: 'server', pager: PAGER });
     expect(props.empty).toStrictEqual({ title: 'This organization has no external agents.', headingLevel: 3 });
+  });
+});
+
+describe('InboxTable', () => {
+  const [OWN, FOREIGN] = ['0190a1e0-0000-7000-8000-000000000001', '0190a1e0-0000-7000-8000-000000000002'];
+  const inbox = (prn: string, principalPrn: string, createTime?: typeof T): Inbox => ({ inboxPrn: prn, principalPrn, agentPrn: 'prn:agent', createTime }) as unknown as Inbox;
+  const own = inbox(inboxPrn(ORG, OWN), 'prn:own', T);
+  const foreign = inbox(inboxPrn(ORG, FOREIGN), 'prn:foreign');
+  const otherOrg = inbox(inboxPrn('0190a100-0000-7000-8000-00000000000b', OWN), 'prn:other', T);
+
+  it('sends exactly the fields of the view row, and links only an inbox that the caller may open', () => {
+    const openable = { all: false, prns: [own.inboxPrn] };
+    expect(dataTableProps(InboxTable({ inboxes: [own, foreign], linkOrgId: ORG, openable })).rows).toStrictEqual([
+      { inboxPrn: own.inboxPrn, principalPrn: 'prn:own', href: `/agents/orgs/${ORG}/inboxes/${OWN}`, created: ISO },
+      { inboxPrn: foreign.inboxPrn, principalPrn: 'prn:foreign', href: null, created: null },
+    ]);
+  });
+
+  it('links no inbox of a different organization, no text that is not a PRN, and nothing on a host with no operations', () => {
+    const all = { all: true, prns: [] };
+    const hrefs = (node: ReactElement): unknown[] => dataTableProps(node).rows.map((row) => (row as InboxTableRow).href);
+    expect(hrefs(InboxTable({ inboxes: [otherOrg, inbox('junk', 'p')], linkOrgId: ORG, openable: all }))).toEqual([null, null]);
+    expect(hrefs(InboxTable({ inboxes: [own], openable: all }))).toEqual([null]);
+  });
+
+  it('has its name, its test id, its columns and its texts', () => {
+    const html = renderToStaticMarkup(<InboxTable inboxes={[own, foreign]} linkOrgId={ORG} openable={{ all: true, prns: [] }} />);
+    expect(html).toMatch(/<table [^>]*data-testid="inbox-table"[^>]*aria-label="Inboxes"/);
+    expect(headers(html)).toEqual(['Principal', 'Created']);
+    expect(html).toContain(`<a href="/agents/orgs/${ORG}/inboxes/${OWN}">prn:own</a>`);
+    expect(html.match(/<time /g)).toHaveLength(1);
+    expect(html).not.toContain('—');
+    const props = dataTableProps(InboxTable({ inboxes: [], pager: PAGER }));
+    expect(props.mode).toStrictEqual({ kind: 'server', pager: PAGER });
+    expect(props.empty).toStrictEqual({ title: 'This agent has no inboxes.', headingLevel: 3 });
   });
 });
