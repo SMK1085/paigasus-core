@@ -54,6 +54,8 @@ export function RemoveMemberDialog({ node, remove, children }: { readonly node: 
     form.set('nodePrn', node.prn);
     form.set('membershipId', member.membershipId ?? '');
     const action = saves === null ? remove : saves.forgetOnSuccess(member.principalPrn, remove);
+    // A state update after an `await` is not part of the transition. The second `startWork` makes the
+    // refusal show in the commit that ends the pending state, so the dialog controls are enabled then.
     startWork(async () => {
       try {
         const state = await action(null, form);
@@ -61,9 +63,9 @@ export function RemoveMemberDialog({ node, remove, children }: { readonly node: 
           removedRef.current = true;
           toast('Member removed.');
           close();
-        } else if (state !== null) setError(state.error);
+        } else if (state !== null) startWork(() => setError(state.error));
       } catch {
-        setError(unreachedError());
+        startWork(() => setError(unreachedError()));
       }
     });
   }
