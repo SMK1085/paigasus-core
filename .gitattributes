@@ -5,9 +5,9 @@
 # Windows checkout safe without git's NUL heuristic — prebuild.yml checks the tree out on
 # windows-latest.
 #
-# A rebase or merge conflict in these five files is NEVER resolved by hand: take either side, run
-# `moon run paigasus-kernel-ts:generate-wasm`, and commit its result. The drift gate then proves
-# that the five files agree with the Rust source.
+# A rebase or merge conflict in the five GENERATED files is NEVER resolved by hand: take either
+# side, run `moon run paigasus-kernel-ts:generate-wasm`, and commit its result. The drift gate then
+# proves that the five files agree with the Rust source. The SMA-432 files below are hand-written.
 #
 # The four glue files carry `text eol=lf`, not `linguist-generated` alone. wasm-pack writes LF, and
 # the drift gate compares the WORKING-TREE bytes against a fresh build's. A Windows developer with
@@ -19,6 +19,12 @@ rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.js text eol=lf linguist-genera
 rs/crates/bindings/paigasus-wasm/paigasus_wasm.js text eol=lf linguist-generated=true
 rs/crates/bindings/paigasus-wasm/paigasus_wasm.d.ts text eol=lf linguist-generated=true
 rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.wasm.d.ts text eol=lf linguist-generated=true
+#
+# SMA-432. The two workerd files are hand-written, so they are not `linguist-generated`, and a person
+# resolves a conflict in them by hand. They keep LF, so that the published bytes do not depend on the
+# host.
+rs/crates/bindings/paigasus-wasm/workerd-entry.js text eol=lf
+rs/crates/bindings/paigasus-wasm/workerd-entry.d.ts text eol=lf
 #
 # SMA-667. The two committed napi glue files. The drift gate (tests/committed-napi-glue.test.ts)
 # compares WORKING-TREE bytes with a fresh build, so a CRLF checkout must not change them. A rebase
