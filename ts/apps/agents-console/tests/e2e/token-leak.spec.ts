@@ -8,7 +8,8 @@
 // load. The fake host holds private text there for the owner, and the page shows it, so these pages are the
 // ones where a token could end up next to agent text. It also covers the setup of an agent (SMA-1001): the
 // create page, the Bind inbox dialog and their three actions. It covers an external agent (SMA-1041): the
-// register page, the agent page and two actions.
+// register page, the agent page and two actions. It covers the call page (SMA-1069) with the answers of its
+// route: a stream, an error before the stream and an answer with no session.
 //
 // The second test is the positive control. It walks the same pages with the same needles, and the fake
 // host puts the needles into the instructions of an agent. The scan must find them in the HTML document
@@ -18,10 +19,11 @@ import { describeUnread } from '@paigasus/console-core/testing';
 import { holding } from './support/leak';
 import { signIn, waitForHydration } from './support/login';
 import { QUIESCE_TIMEOUT_MS, scanned, startResponseScan, type Seen } from '@paigasus/console-core/testing/playwright';
+import { callTool, FINISHED, gatewayError, RAW_GATEWAY_TEXT, say, sse, STARTED, toolResult } from '../support/fake-agent-gateway';
 import { expect, test, type Harness } from './support/harness';
 import { INBOX_A_AGENT_NAME } from './support/ops-world';
 import { AGENTS_PATH, APPROVALS_TAB_PATH, EVENT_PATH, INBOX_A_PATH, INBOXES_PATH, MEMORY_TAB_PATH, openFromMenu, ORG_APPROVALS_PATH, TIMERS_TAB_PATH } from './support/ops-page';
-import { AGENT_COUNT, agentId, agentName, EXTERNAL_AGENT_ID, NEW_AGENT_ID, NEW_EXTERNAL_AGENT_ID, ORG_ID, ORG_NAME, UNKNOWN_AGENT_ID } from './support/world';
+import { AGENT_COUNT, agentId, agentName, EXTERNAL_AGENT_ID, EXTERNAL_AGENT_URL, NEW_AGENT_ID, NEW_EXTERNAL_AGENT_ID, ORG_ID, ORG_NAME, UNKNOWN_AGENT_ID } from './support/world';
 
 const ORG_PATH = `/agents/orgs/${ORG_ID}`;
 /** One open approval to decide, and a replay that ends after one read. */
@@ -35,6 +37,43 @@ const NEW_EXTERNAL_PATH = `${ORG_PATH}/agents/external/new`;
 /** The two addresses of the fake agent host as `<host>:<port>`, so a needle also matches with no scheme. */
 function hostAddresses(harness: Harness): string[] {
   return [harness.agents.grpcUrl, harness.agentsHttp.url].map((url) => new URL(url).host);
+}
+
+const CALL_PATH = `${ORG_PATH}/agents/external/${EXTERNAL_AGENT_ID}/call`;
+const RUN_PATH = '/agents/api/agent-run';
+
+/**
+ * The needles of the call page: the address of the gateway, and the host and the path of the agent. The
+ * agent page shows the address of the agent to an admin by design, so these needles apply to the call page
+ * and its route only.
+ */
+function callNeedles(harness: Harness): string[] {
+  const agent = new URL(EXTERNAL_AGENT_URL);
+  return [new URL(harness.gateway.url).host, agent.host, agent.pathname, RAW_GATEWAY_TEXT];
+}
+const isCall = (response: Seen): boolean => [CALL_PATH, RUN_PATH].includes(new URL(response.url).pathname);
+
+/**
+ * Sends one text, and returns the answer of the route as the browser got it. The scan cannot read this
+ * answer from the page: the page can cancel its reader after the terminal event. So the route handler of
+ * Playwright reads the whole body, and then gives it to the page.
+ */
+async function callAgent(page: Page, text: string): Promise<{ readonly status: number; readonly text: string }> {
+  let answer: { status: number; text: string } | null = null;
+  const isRun = (url: URL): boolean => url.pathname === RUN_PATH;
+  await page.route(isRun, async (route) => {
+    const response = await route.fetch();
+    const body = await response.text();
+    answer = { status: response.status(), text: `${JSON.stringify(response.headersArray())}\n${body}` };
+    await route.fulfill({ response, body });
+  });
+  await page.getByLabel('Message', { exact: true }).fill(text);
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(page.getByTestId('call-run').last()).not.toHaveAttribute('data-end', 'running');
+  await expect(page.getByTestId('call-run').last().getByTestId('question-text')).toHaveText(text);
+  await page.unroute(isRun);
+  if (answer === null) throw new Error(`no answer of ${RUN_PATH} was read`);
+  return answer;
 }
 
 const isHtml = (response: Seen): boolean => response.contentType.startsWith('text/html');
@@ -152,6 +191,7 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
     NEW_PATH,
     NEW_EXTERNAL_PATH,
     EXTERNAL_PATH,
+    CALL_PATH,
     `${ORG_PATH}/agents/external/${EXTERNAL_AGENT_ID}/edit`,
     `${ORG_PATH}/agents/${UNKNOWN_AGENT_ID}`,
     INBOX_A_PATH,
@@ -163,6 +203,7 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   ]) {
     await page.goto(harness.url(path));
     await waitForHydration(page);
+    await settled();
   }
 
   const { seen, quiesced } = await scan.finish();
@@ -206,6 +247,41 @@ test('no response holds a token or the address of the agent host (ADR-0017)', as
 
   const leaks = [...tokens, ...hostAddresses(harness)].flatMap((needle) => holding(seen, needle).map((response) => `${response.method} ${response.url}`));
   expect(leaks).toEqual([]);
+  const callPage = seen.filter(isCall);
+  expect(callPage.some((response) => isHtml(response) && scanned(response))).toBe(true);
+  expect(callNeedles(harness).flatMap((needle) => holding(callPage, needle).map((response) => response.url))).toEqual([]);
+});
+
+test('no answer of the call route holds a token, an address or a text of the gateway (SMA-1069)', async ({ page, harness }) => {
+  harness.gateway.setAnswer({ kind: 'stream', steps: [sse(STARTED), say('m1', 'Checking.'), callTool('t1', 'lookup', '{}'), toolResult('t1', 'found'), sse(FINISHED)] });
+  const { accessToken, refreshToken } = await signIn(page, harness, CALL_PATH);
+  await waitForHydration(page);
+  const stream = await callAgent(page, 'first');
+  harness.gateway.setAnswer(gatewayError(404, 'agent-not-found'));
+  const refused = await callAgent(page, 'second');
+  harness.gateway.setAnswer({ kind: 'error', status: 500, body: `<html>${RAW_GATEWAY_TEXT} ${EXTERNAL_AGENT_URL}</html>` });
+  const broken = await callAgent(page, 'third');
+  // The gateway got the token. So the needle is the real one, and the answers are the ones of a real call.
+  expect(harness.gateway.runs.map((run) => run.headers.authorization)).toEqual(Array(3).fill(`Bearer ${accessToken}`));
+  await page.context().clearCookies();
+  const noSession = await callAgent(page, 'fourth');
+
+  expect([stream, refused, broken, noSession].map((answer) => answer.status)).toEqual([200, 404, 500, 401]);
+  expect(stream.text).toContain('RUN_FINISHED');
+  for (const needle of [accessToken, refreshToken, ...hostAddresses(harness), ...callNeedles(harness)]) {
+    expect(needle.length).toBeGreaterThanOrEqual(8);
+    for (const answer of [stream, refused, broken, noSession]) expect(answer.text).not.toContain(needle);
+  }
+  for (const needle of [accessToken, refreshToken]) expect(harness.serverOutput()).not.toContain(needle);
+
+  // The positive control of this read: an agent that writes the needles into its text. The relay does not
+  // change the text of an agent, so the read must find each needle.
+  await signIn(page, harness, CALL_PATH);
+  await waitForHydration(page);
+  const planted = [accessToken, ...callNeedles(harness)];
+  harness.gateway.setAnswer({ kind: 'stream', steps: [say('m1', planted.join(' ')), sse(FINISHED)] });
+  const found = await callAgent(page, 'fifth');
+  for (const needle of planted) expect(found.text).toContain(needle);
 });
 
 test('the scan finds a token and the address of the agent host that a page shows (positive control)', async ({ page, harness }) => {
