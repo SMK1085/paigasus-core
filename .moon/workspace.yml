@@ -5,6 +5,9 @@ projects:
     - 'contracts'
     - 'rs/crates/libs/*'
     - 'rs/crates/bindings/*'
+    # `napi build` writes lock files (`.napi-rs-filesystem-reconciliation.*.swp`) directly into this
+    # directory. When a glob matches a file, Moon makes the parent directory a project (`bindings`).
+    - '!rs/crates/bindings/.*'
     - 'rs/crates/services/*'
     # SMA-774: a separate cargo workspace, not a member of rs/ (spec 2026-11-15 section 5.1).
     - 'rs/tools/paigasus-policy-compiler'
