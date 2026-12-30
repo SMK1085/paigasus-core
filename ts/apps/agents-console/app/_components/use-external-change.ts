@@ -46,6 +46,13 @@ export type ExternalChangeState<K extends string> = {
   readonly closed: (event: Event) => void;
 };
 
+/** Moves the focus to the heading of a section, for when no button is left. */
+export function focusHeading(testId: string): void {
+  const heading = document.querySelector<HTMLElement>(`[data-testid="${testId}"] h2`);
+  heading?.setAttribute('tabindex', '-1');
+  heading?.focus();
+}
+
 export function useExternalChange<K extends string>(deps: ExternalChangeDeps<K>): ExternalChangeState<K> {
   const router = useRouter();
   const hydrated = useHydrated();

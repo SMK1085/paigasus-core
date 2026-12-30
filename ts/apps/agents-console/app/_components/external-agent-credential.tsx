@@ -20,7 +20,7 @@ import { canEnterAgain, EXTERNAL_FIELD_IDS, isPlainHttp, takeCredential } from '
 import { EXTERNAL_CREDENTIAL_CHANGE_COPY, EXTERNAL_CREDENTIAL_COPY, externalInvalidText, type ExternalCredentialChange } from './external-copy';
 import { credentialField, ExternalCredentialField } from './external-credential-field';
 import { Untrusted } from './untrusted';
-import { useExternalChange } from './use-external-change';
+import { focusHeading, useExternalChange } from './use-external-change';
 
 export type ExternalAgentCredentialProps = {
   readonly setAction: typeof setExternalAgentCredentialAction;
@@ -48,9 +48,7 @@ function focusAfter(): void {
     button.focus();
     return;
   }
-  const heading = document.querySelector<HTMLElement>('[data-testid="external-credential"] h2');
-  heading?.setAttribute('tabindex', '-1');
-  heading?.focus();
+  focusHeading('external-credential');
 }
 
 export function ExternalAgentCredential(props: ExternalAgentCredentialProps): ReactElement {
