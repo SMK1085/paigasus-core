@@ -2549,7 +2549,7 @@ credential. The label `reason` of the alert is the same word.
 
 | Reason | Cause | What to do |
 |---|---|---|
-| `unknown_key_id` | This gateway does not have the private key. | Do not make a new key. Do ["Add a missing private key to a gateway"](./RUNBOOK-model-credentials.md#add-a-missing-private-key-to-a-gateway). It also says when a reseal is necessary, and what to do when no copy of the key exists. |
+| `unknown_key_id` | This gateway does not have the private key. | Do not make a new key while a copy of the missing key exists. Do ["Add a missing private key to a gateway"](./RUNBOOK-model-credentials.md#add-a-missing-private-key-to-a-gateway). It also says when a reseal is necessary, and what to do when no copy of the key exists. |
 | `aad_mismatch` | The blob is not for this organization, agent, URL or generation. A normal write cannot cause it: look for a manual change in the database or a wrong restore. | An admin sets the credential again. |
 | `format` | The blob or its value is not valid. | An admin sets the credential again. |
 | `internal` | The cryptographic library failed. | Call again. If it occurs again, report it. |
