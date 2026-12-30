@@ -81,6 +81,7 @@ impl Iam for FakeIam {
                 memberships: Vec::new(),
                 role_grants: Vec::new(),
                 scope_prn: scope.to_owned(),
+                ..Default::default()
             }),
             _ => Err(IamError::Rpc(Status::unauthenticated("no"))),
         }

@@ -442,6 +442,9 @@ export function toolGrantHandlers(state: ToolGrantWorld): FakeIamHandlers {
  */
 const ACTIVE = { status: NodeStatus.ACTIVE, effectiveStatus: NodeStatus.ACTIVE };
 
+const E2E_USER = { prn: PRINCIPAL_PRN, email: 'e2e-user@paigasus.test', displayName: 'E2E User', status: 'active' };
+const E2E_USER_CREATED = { seconds: 1_788_000_000n, nanos: 0 };
+
 // Named constants, not `Map.get()` results, where a response lists them: the handlers are typed per
 // method (Task 11), and a repeated field must not hold `undefined`.
 const ORGANIZATION = { prn: ORG_PRN, slug: 'acme', name: ORG_NAME, ...ACTIVE };
@@ -559,12 +562,23 @@ export function worldHandlers(options: WorldOptions = {}): FakeIamHandlers {
       memberships:
         req.principalKind === PrincipalKind.SERVICE_ACCOUNT
           ? []
-          : [{ id: '0190a1d4-0000-7000-8000-0000000000f4', principalPrn: PRINCIPAL_PRN, nodePrn: req.filter.case === 'nodePrn' ? req.filter.value : '' }],
+          : [{ id: '0190a1d4-0000-7000-8000-0000000000f4', principalPrn: PRINCIPAL_PRN, nodePrn: req.filter.case === 'nodePrn' ? req.filter.value : ORG_PRN }],
     }),
     // SMA-931: the members page asks for the names of its rows.
     'users.batchGetUsers': (req) => ({
-      users: [{ prn: PRINCIPAL_PRN, email: 'e2e-user@paigasus.test', displayName: 'E2E User', status: 'active' }].filter((user) => req.principalPrns.includes(user.prn)),
+      users: [E2E_USER].filter((user) => req.principalPrns.includes(user.prn)),
     }),
+    // SMA-1118: the user page reads the identities of a user by email.
+    'users.findUserByEmail': (req: { email: string }) => {
+      if (req.email !== E2E_USER.email) throw notFound();
+      return {
+        user: {
+          ...E2E_USER,
+          audit: { createdAt: E2E_USER_CREATED },
+          externalIdentities: [{ id: '0190a1d4-0000-7000-8000-0000000000f8', issuer: 'https://idp.paigasus.test', subject: 'e2e-user', audit: { createdAt: E2E_USER_CREATED } }],
+        },
+      };
+    },
     'authz.grantRole': (req) => ({ grant: { id: '0190a1d4-0000-7000-8000-0000000000f7', principalPrn: req.principalPrn, roleKey: req.roleKey, scopePrn: req.scopePrn } }),
     'authz.revokeRole': () => ({}),
     'tenancy.createOrganization': (req: { slug: string; name: string }) => {

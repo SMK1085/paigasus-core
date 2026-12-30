@@ -310,6 +310,10 @@ message IntrospectApiKeyResponse {
   repeated Membership memberships = 5; // reuse tenancy message
   repeated RoleGrantRef role_grants = 6;
   string scope_prn = 7; // PRN of the key's tenancy scope node (gateway authorizes against it)
+  // The name of the service account. Empty when IAM cannot read it, or when an older IAM answers.
+  string principal_name = 8;
+  // The display prefix of the key, never the token. Empty when an older IAM answers.
+  string key_prefix = 9;
 }
 
 service TenancyService {

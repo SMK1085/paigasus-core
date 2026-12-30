@@ -483,6 +483,7 @@ impl StaticRoutes {
             models,
             grants: Vec::new(),
             project_teams: HashMap::new(),
+            scope_names: Default::default(),
         }
     }
 }
@@ -755,6 +756,7 @@ impl RoutesBuilder {
                 models: Vec::new(),
                 grants: Vec::new(),
                 project_teams: HashMap::new(),
+                scope_names: Default::default(),
             },
             blobs: HashMap::new(),
             next: 1,
@@ -866,6 +868,7 @@ impl RoutesBuilder {
         pb::GetScopeModelRoutesResponse {
             models: resolved.values().map(|r| self.model_pb(r.model)).collect(),
             credentials: used.values().map(|c| self.credential_pb(c)).collect(),
+            ..Default::default()
         }
     }
 

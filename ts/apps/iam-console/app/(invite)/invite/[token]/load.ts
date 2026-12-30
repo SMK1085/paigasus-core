@@ -76,7 +76,8 @@ export async function loadInvitePage(
       nodeName: answer.nodeName,
       orgName: level === 'organization' ? null : nonEmpty(answer.orgName),
       roleKey: answer.roleKey,
-      inviterName: nonEmpty(answer.inviterName),
+      // A display name can be only spaces (lib/person-name.ts). The text then names no person.
+      inviterName: nonEmpty(answer.inviterName.trim()),
       email: answer.email,
       expiresAt: timestampIso(answer.expiresAt) ?? '',
       emailMatches: answer.emailMatches,

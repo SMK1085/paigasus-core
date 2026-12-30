@@ -205,6 +205,9 @@ catalog:
   # ^2.7.0, which the entry above satisfies.
   '@connectrpc/connect': ^2.4.2
   '@connectrpc/connect-node': ^2.4.2
+  # The chart library (SMA-1123, ADR-0037). The pin is exact, with no caret. Dependabot updates it
+  # in its own group `tanstack-charts` (.github/dependabot.yml). Only paigasus-ui/src/charts/ imports it.
+  '@tanstack/charts': 1.6.1
   # napi-rs CLI — drives `napi build --platform` for the Node FFI binding (SMA-420).
   # It is a devDependency of @paigasus/node-bindings, but that crate is reached via a `file:`
   # specifier (not a workspace member), and pnpm does NOT install a dependency's devDeps — so

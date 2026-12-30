@@ -333,10 +333,17 @@ fn route_model_json(m: &pb::RouteModel) -> Value {
 
 /// The routes of one caller scope.
 fn scope_routes_json(r: &pb::GetScopeModelRoutesResponse) -> Value {
-    json!({
+    let mut object = json!({
         "credentials": r.credentials.iter().map(route_credential_json).collect::<Vec<_>>(),
         "models": r.models.iter().map(route_model_json).collect::<Vec<_>>(),
-    })
+    });
+    // A name that does not apply has no key.
+    for (key, value) in [("team_id", &r.team_id), ("team_name", &r.team_name), ("project_name", &r.project_name)] {
+        if !value.is_empty() {
+            object[key] = json!(value);
+        }
+    }
+    object
 }
 
 /// One stored credential, in the same shape as an entry of `credentials` of the scope routes.
