@@ -11,7 +11,9 @@ export type AccessRow = {
   /** The email of a person, the name of a service account, or the PRN. */
   readonly name: string;
   readonly principal: 'person' | 'service-account';
-  /** The grant at this agent. `null`: the principal has the role at the organization only. */
+  /** `null`: the list of this agent is cut, and it does not show if the principal has a grant there. */
+  readonly atAgent: boolean | null;
+  /** The grant at this agent. It is `null` unless `atAgent` is true. */
   readonly grantId: string | null;
   /** `null`: the console could not read the complete list of the organization. */
   readonly atOrganization: boolean | null;

@@ -18,7 +18,8 @@ export type AccessTableContext = {
 };
 
 function scopeText(row: AccessRow): string {
-  if (row.grantId === null) return 'Organization';
+  if (row.atAgent === null) return 'Organization (this agent: not known)';
+  if (!row.atAgent) return 'Organization';
   return row.atOrganization === true ? 'This agent and organization' : 'This agent';
 }
 

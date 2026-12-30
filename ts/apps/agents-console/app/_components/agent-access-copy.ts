@@ -12,6 +12,7 @@ export const ACCESS_COPY = {
   give: 'Give access',
   remove: 'Remove',
   empty: 'Nobody has the role Agent user for this agent.',
+  emptyAtAgent: 'Nobody has the role Agent user at this agent. The roles at the organization are not known.',
   filter: 'Filter by name or PRN',
   disabled: 'Role administration is not enabled in IAM, so the console cannot show who can call this agent.',
   unavailable: 'IAM is not available now, so the console cannot show who can call this agent. Try again in a moment.',

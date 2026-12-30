@@ -4,7 +4,7 @@
 // The access card of an external agent (SMA-1073) in the browser: the choice of a principal, the texts of
 // each result, and the search for a person.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ToastProvider } from '@paigasus/ui';
 import type { AccessFailure, AccessOk, AccessResult, AccessRow, PeopleAnswer } from '../../app/(console)/orgs/[org]/agents/external/access/access-state';
@@ -23,7 +23,7 @@ vi.mock('@paigasus/app-shell', async (importOriginal) => ({
 
 const ann = { prn: 'prn:ann', name: 'Ann Lee', email: 'ann@example.test' };
 const bot = { prn: 'prn:bot', name: 'build-bot' };
-const row = (over: Partial<AccessRow> = {}): AccessRow => ({ principalPrn: ann.prn, name: ann.email, principal: 'person', grantId: 'g1', atOrganization: false, ...over });
+const row = (over: Partial<AccessRow> = {}): AccessRow => ({ principalPrn: ann.prn, name: ann.email, principal: 'person', atAgent: true, grantId: 'g1', atOrganization: false, ...over });
 const VIEW: AccessOk = { kind: 'ok', rows: [], canGrant: true, canRevoke: true, readOnly: false, truncated: false, organizationKnown: true };
 
 const grant = vi.fn<(input: unknown) => Promise<AccessResult>>();
@@ -31,8 +31,8 @@ const revoke = vi.fn<(input: unknown) => Promise<AccessResult>>();
 const searchPeople = vi.fn<(input: unknown) => Promise<PeopleAnswer>>();
 const listServiceAccounts = vi.fn<(orgId: string) => Promise<ServiceAccountChoices>>();
 
-function mount(view: Partial<AccessOk> = {}): void {
-  render(
+function ui(view: Partial<AccessOk>): ReactElement {
+  return (
     <ToastProvider>
       <AgentAccess
         view={{ ...VIEW, ...view }}
@@ -45,8 +45,11 @@ function mount(view: Partial<AccessOk> = {}): void {
         membersHref="/iam/orgs/o/members"
         returnTo="/agents"
       />
-    </ToastProvider>,
+    </ToastProvider>
   );
+}
+function mount(view: Partial<AccessOk> = {}): void {
+  render(ui(view));
 }
 
 beforeAll(() => {
@@ -266,9 +269,22 @@ describe('the dialog that removes access', () => {
   });
 
   it('has no button for a role at the organization', () => {
-    mount({ rows: [row({ grantId: null, atOrganization: true })] });
+    mount({ rows: [row({ atAgent: false, grantId: null, atOrganization: true })] });
     expect(screen.queryByTestId('access-remove')).toBeNull();
     expect(screen.getByRole('link', { name: ACCESS_COPY.members }).getAttribute('href')).toBe('/iam/orgs/o/members');
+  });
+});
+
+describe('a dialog whose button went away', () => {
+  it.each(['access-give', 'access-remove'])('gives the focus to the heading of the card after Cancel: %s', async (button) => {
+    const { rerender } = render(ui({ rows: [row()] }));
+    fireEvent.click(screen.getByTestId(button));
+    // A refresh arrives while the dialog is open, and the caller has lost the right.
+    rerender(ui({ canGrant: false, canRevoke: false }));
+    press('Cancel');
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByRole('heading', { name: ACCESS_COPY.title }));
+    });
   });
 });
 

@@ -103,7 +103,7 @@ const rows = (html: string): unknown[] =>
   [...html.matchAll(/<tr[^>]*data-testid="access-row".*?<\/tr>/gs)].map(([row]) => [
     /<bdi>(.*?)<\/bdi>/.exec(row)?.[1],
     /Person|Service account/.exec(row)?.[0],
-    /This agent and organization|This agent|Organization/.exec(row)?.[0],
+    /This agent and organization|Organization \(this agent: not known\)|This agent|Organization/.exec(row)?.[0],
     row.includes('data-testid="access-remove"'),
   ]);
 
@@ -159,6 +159,25 @@ describe('the access card', () => {
     const html = await card();
     expect(rows(html)).toEqual([['ann@example.test', 'Person', 'This agent', true]]);
     expect(html).toContain(ACCESS_COPY.organizationUnknown);
+  });
+
+  it('does not say that nobody has access when the roles at the organization are not known', async () => {
+    env.iam.setHandlers({
+      ...access.handlers,
+      'authz.listRoleGrants': (req) => {
+        if (req.scopePrn === ORG_PRN) throw denial();
+        return { grants: [] };
+      },
+    });
+    const html = await card();
+    expect(html).toContain(ACCESS_COPY.emptyAtAgent);
+    expect(html).not.toContain(ACCESS_COPY.empty);
+  });
+
+  it('does not say "Organization" only for a person whose grant at the agent can be after the cut', async () => {
+    const many: FakeGrant[] = Array.from({ length: 1000 }, (_, index) => agentUser(index, principalPrn(`0190a1e5-0000-7000-9000-${String(index).padStart(12, '0')}`), PRN));
+    world({ grants: [...many, agentUser(5000, ann, PRN), agentUser(5001, ann, ORG_PRN)] });
+    expect(rows(await card())).toContainEqual(['ann@example.test', 'Person', 'Organization (this agent: not known)', false]);
   });
 
   it('shows an error in the card only, with no text of IAM', async () => {

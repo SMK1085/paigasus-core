@@ -104,7 +104,7 @@ describe('ExternalAgentTable', () => {
 });
 
 describe('accessTable', () => {
-  const row = (over: Partial<AccessRow>): AccessRow => ({ principalPrn: 'prn:a', name: 'ann@example.test', principal: 'person', grantId: 'g', atOrganization: false, ...over });
+  const row = (over: Partial<AccessRow>): AccessRow => ({ principalPrn: 'prn:a', name: 'ann@example.test', principal: 'person', atAgent: true, grantId: 'g', atOrganization: false, ...over });
   const markup = (canRevoke: boolean, rows: AccessRow[]): string =>
     renderToStaticMarkup(<DataTable table={accessTable} rows={rows} context={{ canRevoke, enabled: true, onRemove: () => undefined }} label="Access" mode={{ kind: 'complete', truncated: false }} />);
 
@@ -115,7 +115,7 @@ describe('accessTable', () => {
     const html = markup(true, [
       row({ name: RTL }),
       row({ principalPrn: 'prn:b', name: 'prn:b', principal: 'service-account', atOrganization: null }),
-      row({ principalPrn: 'prn:c', grantId: null, atOrganization: true }),
+      row({ principalPrn: 'prn:c', atAgent: false, grantId: null, atOrganization: true }),
     ]);
     expect(columns(html)).toEqual(['Name', 'Type', 'Role at', 'Change']);
     expect(html).toContain(`<bdi>${RTL}</bdi>`);

@@ -67,10 +67,10 @@ function Refusal({ outcome, missing, returnTo }: { readonly outcome: AccessResul
   );
 }
 
-/** The button of a removed row is gone after the refresh, so the heading of the card gets the focus. */
+/** The heading of the card gets the focus when the button is gone, or goes away with the row after the refresh. */
 function focusAfter(change: AccessChange, trigger: HTMLElement | null): void {
-  if (change === 'grant') {
-    trigger?.focus();
+  if (change === 'grant' && trigger?.isConnected === true) {
+    trigger.focus();
     return;
   }
   const heading = document.querySelector<HTMLElement>('[data-testid="external-agent-access"] h2');
@@ -173,7 +173,7 @@ export function AgentAccess(props: AgentAccessProps): ReactElement {
           }}
           label={ACCESS_COPY.title}
           mode={{ kind: 'complete', truncated: view.truncated || !view.organizationKnown, filterLabel: ACCESS_COPY.filter }}
-          empty={{ title: ACCESS_COPY.empty, headingLevel: 3 }}
+          empty={{ title: view.organizationKnown ? ACCESS_COPY.empty : ACCESS_COPY.emptyAtAgent, headingLevel: 3 }}
           data-testid="access-table"
         />
         <div className="text-muted-foreground flex flex-col items-start gap-1 text-sm">

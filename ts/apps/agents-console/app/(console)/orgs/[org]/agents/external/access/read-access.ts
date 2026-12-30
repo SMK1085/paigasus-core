@@ -58,29 +58,32 @@ export async function readAccess(deps: ReadAccessDeps, params: ReadAccessParams)
   const { orgId, orgArchived } = params;
   const orgPrn = organizationPrn(orgId);
   const prn = agentPrn(orgId, params.agentId);
-  const [atAgent, atOrg, mayGrant, mayRevoke] = await Promise.all([grantsAt(deps.authz, prn), grantsAt(deps.authz, orgPrn), deps.mayI('GrantRole', prn), deps.mayI('RevokeRole', prn)]);
-  if (!atAgent.ok) return atAgent.error.presentation === 'forbidden' ? { kind: 'denied' } : { kind: 'error', error: atAgent.error };
+  const [agentList, atOrg, mayGrant, mayRevoke] = await Promise.all([grantsAt(deps.authz, prn), grantsAt(deps.authz, orgPrn), deps.mayI('GrantRole', prn), deps.mayI('RevokeRole', prn)]);
+  if (!agentList.ok) return agentList.error.presentation === 'forbidden' ? { kind: 'denied' } : { kind: 'error', error: agentList.error };
 
   const organizationKnown = atOrg.ok && !atOrg.value.truncated;
   const orgGrants = atOrg.ok ? atOrg.value.rows : [];
   const orgPrincipals = new Set(orgGrants.map((grant) => grant.principalPrn));
-  const agentPrincipals = new Set(atAgent.value.rows.map((grant) => grant.principalPrn));
+  const agentPrincipals = new Set(agentList.value.rows.map((grant) => grant.principalPrn));
+  // After a cut, a principal of the organization can have a grant at the agent that this read did not get.
+  const atAgent = agentList.value.truncated ? null : false;
   const found = [
-    ...atAgent.value.rows.map((grant) => ({ ...grant, grantId: grant.id, atOrganization: orgPrincipals.has(grant.principalPrn) ? true : organizationKnown ? false : null })),
-    ...orgGrants.filter((grant) => !agentPrincipals.has(grant.principalPrn)).map((grant) => ({ ...grant, grantId: null, atOrganization: true })),
+    ...agentList.value.rows.map((grant) => ({ ...grant, atAgent: true, grantId: grant.id, atOrganization: orgPrincipals.has(grant.principalPrn) ? true : organizationKnown ? false : null })),
+    ...orgGrants.filter((grant) => !agentPrincipals.has(grant.principalPrn)).map((grant) => ({ ...grant, atAgent, grantId: null, atOrganization: true })),
   ];
   const [people, accounts] = await Promise.all([
     deps.personLabels(found.filter((row) => row.principal === 'person').map((row) => row.principalPrn)),
     found.some((row) => row.principal === 'service-account') ? accountNames(deps, orgPrn) : new Map<string, string>(),
   ]);
   const rows = found
-    .map(({ principalPrn, principal, grantId, atOrganization }): AccessRow => ({
+    .map(({ principalPrn, principal, atAgent, grantId, atOrganization }): AccessRow => ({
       principalPrn,
       name: (principal === 'person' ? people : accounts).get(principalPrn) ?? principalPrn,
       principal,
+      atAgent,
       grantId,
       atOrganization,
     }))
     .sort((a, b) => compare(a.name, b.name) || compare(a.principalPrn, b.principalPrn));
-  return { kind: 'ok', rows, canGrant: mayGrant && !orgArchived, canRevoke: mayRevoke && !orgArchived, readOnly: orgArchived, truncated: atAgent.value.truncated, organizationKnown };
+  return { kind: 'ok', rows, canGrant: mayGrant && !orgArchived, canRevoke: mayRevoke && !orgArchived, readOnly: orgArchived, truncated: agentList.value.truncated, organizationKnown };
 }
