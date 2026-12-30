@@ -24,12 +24,12 @@ export type IntegrationEnv = {
 /**
  * Starts the fakes and stubs the environment. Call it in `beforeAll`: getRuntimeConfig() keeps its first
  * successful parse. The three PAIGASUS_DISCOVERY_*_MS values make each render probe again, so no case
- * reads a descriptor of an earlier case.
+ * reads a descriptor of an earlier case. There is no `gateway` entry without `gatewayUrl`.
  */
-export async function startIntegrationEnv(): Promise<IntegrationEnv> {
+export async function startIntegrationEnv(options: { readonly gatewayUrl?: string } = {}): Promise<IntegrationEnv> {
   const [iam, agents, agentsHttp] = await Promise.all([startFakeIam(), startFakeAgents(), startFakeGateway()]);
   stubConsoleEnv({
-    PAIGASUS_SERVICES: JSON.stringify({ iam: iam.httpUrl, agents: agentsHttp.url }),
+    PAIGASUS_SERVICES: JSON.stringify({ iam: iam.httpUrl, agents: agentsHttp.url, ...(options.gatewayUrl === undefined ? {} : { gateway: options.gatewayUrl }) }),
     PAIGASUS_IAM_GRPC_URL: iam.grpcUrl,
     PAIGASUS_AGENTS_GRPC_URL: agents.grpcUrl,
     PAIGASUS_DISCOVERY_NEGATIVE_MS: '1',

@@ -19,6 +19,7 @@ const TITLES: Readonly<Record<string, string>> = {
   '(console)/orgs/[org]/agents/[agent]/page.tsx': 'Agent',
   '(console)/orgs/[org]/agents/external/new/page.tsx': 'Register external agent',
   '(console)/orgs/[org]/agents/external/[agent]/page.tsx': 'External agent',
+  '(console)/orgs/[org]/agents/external/[agent]/call/page.tsx': 'Call external agent',
   '(console)/orgs/[org]/agents/external/[agent]/edit/page.tsx': 'Edit external agent',
   '(console)/orgs/[org]/inboxes/page.tsx': 'Inboxes',
   '(console)/orgs/[org]/inboxes/[inbox]/page.tsx': 'Inbox',
