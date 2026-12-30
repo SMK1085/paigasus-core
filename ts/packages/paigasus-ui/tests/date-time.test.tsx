@@ -2,7 +2,7 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { DateTime } from '../src/components/date-time';
-import { formatDate, formatDateTime } from '../src/lib/date-time';
+import { formatAxisDay, formatAxisHour, formatDate, formatDateTime } from '../src/lib/date-time';
 
 describe('formatDateTime and formatDate', () => {
   it.each([
@@ -24,6 +24,19 @@ describe('formatDateTime and formatDate', () => {
   it.each(['', 'soon', '2026-12-29T15:24:00', '2026-13-01', '2026-02-30', '2026-02-29T12:00:00Z', Number.NaN, 8.7e15, Date.UTC(10000, 0, 1)])('gives null for %s', (value) => {
     expect(formatDateTime(value)).toBeNull();
     expect(formatDate(value)).toBeNull();
+  });
+});
+
+describe('formatAxisHour and formatAxisDay', () => {
+  it('gives the short texts of a chart axis', () => {
+    expect(formatAxisHour('2026-12-28T14:00:00Z')).toBe('14:00');
+    expect(formatAxisHour('2026-12-28T00:05:00+02:00')).toBe('22:05');
+    expect(formatAxisDay('2026-09-05T00:00:00Z')).toBe('5 Sep');
+  });
+
+  it('gives null for a bad value', () => {
+    expect(formatAxisHour('soon')).toBeNull();
+    expect(formatAxisDay('soon')).toBeNull();
   });
 });
 
