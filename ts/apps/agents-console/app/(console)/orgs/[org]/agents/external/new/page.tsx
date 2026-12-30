@@ -40,7 +40,13 @@ export default async function NewExternalAgentPage({ params }: Props): Promise<R
     >
       {available ? (
         <SectionCard title="Registration">
-          <RegisterExternalAgentForm action={registerExternalAgentAction} orgId={orgId} backHref={agentsPath(orgId)} returnTo={newExternalAgentPath(orgId)} />
+          <RegisterExternalAgentForm
+            action={registerExternalAgentAction}
+            orgId={orgId}
+            canSetCredential={caps.externalCredential}
+            backHref={agentsPath(orgId)}
+            returnTo={newExternalAgentPath(orgId)}
+          />
         </SectionCard>
       ) : (
         <AgentsUnavailable />

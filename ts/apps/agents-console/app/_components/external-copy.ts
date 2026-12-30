@@ -90,6 +90,12 @@ export const EXTERNAL_CREDENTIAL_COPY = {
   isSet: 'A credential is set. The gateway sends it with each call to this agent.',
   isNotSet: 'No credential is set. The gateway calls this agent with no credential.',
   archived: 'An archived agent has no credential.',
+  optionalLabel: 'Credential (optional)',
+  newLabel: 'New credential',
+  choiceLegend: 'The stored credential',
+  choiceHint: 'The stored credential does not move to a new URL. Select what happens to it.',
+  choiceNew: 'Enter a new credential',
+  choiceRemove: 'Remove the credential',
 } as const;
 
 export type ExternalCredentialChange = 'set' | 'replace' | 'remove';

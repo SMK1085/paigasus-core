@@ -54,9 +54,15 @@ export function changedFields(initial: ExternalAgentFields, values: ExternalAgen
   };
 }
 
-/** The outcome after the user changes a field: an error of that field is no longer the answer. */
+/**
+ * The outcome after the user changes a field: an error of that field is no longer the answer. A new URL
+ * also changes the question about the credential, so the errors of both credential fields go away.
+ */
 export function outcomeAfterChange(outcome: ExternalFormResult | null, change: Partial<Record<ExternalField | 'allowSystemMessages', unknown>>): ExternalFormResult | null {
-  if (outcome?.kind === 'invalid' && outcome.field !== null && outcome.field in change) return null;
+  if (outcome?.kind === 'invalid' && outcome.field !== null) {
+    if (outcome.field in change) return null;
+    if ('url' in change && (outcome.field === 'credential' || outcome.field === 'credentialChoice')) return null;
+  }
   if (outcome?.kind === 'failure' && outcome.failure === 'name-taken' && 'label' in change) return null;
   return outcome;
 }

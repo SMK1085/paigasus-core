@@ -5,10 +5,11 @@
 // locks, the focus, the dialogs and the one refresh after a change. agent-setup.spec.ts explains
 // `clickTwice`.
 import { Code } from '@connectrpc/connect';
-import { agentsError } from '@paigasus/console-core/testing';
+import { agentsError, createFakeExternalAgents } from '@paigasus/console-core/testing';
 import type { Locator, Page } from '@playwright/test';
 import { disabledAtFirstText } from './support/first-show';
 import { expect, test, type Harness } from './support/harness';
+import { ORG_ID } from './support/ids';
 import { signIn } from './support/login';
 import { AGENTS_PATH } from './support/ops-page';
 import { AGENTS_DESCRIPTOR, agentPrn, EXTERNAL_AGENT_ID, EXTERNAL_AGENT_LABEL, EXTERNAL_AGENT_URL, NEW_EXTERNAL_AGENT_ID, ORG_NAME, ORG_PRN } from './support/world';
@@ -473,4 +474,244 @@ test('the http text shows for an http URL', async ({ page, harness }) => {
   await page.goto(harness.url(AGENT_PATH));
   await setButton(page).click();
   await expect(credentialField(page)).toHaveAccessibleDescription(text);
+});
+
+const EDIT_PATH = `${AGENT_PATH}/edit`;
+const OTHER_URL = 'https://other.example.com/run';
+const formMessage = (page: Page): Locator => page.locator('#external-agent-message');
+const save = (page: Page): Locator => page.getByRole('button', { name: 'Save changes' });
+const choices = (page: Page): Locator => page.getByRole('radiogroup', { name: 'The stored credential' });
+const newChoice = (page: Page): Locator => page.getByRole('radio', { name: 'Enter a new credential' });
+const removeChoice = (page: Page): Locator => page.getByRole('radio', { name: 'Remove the credential' });
+const ENTER_AGAIN = 'The credential field is empty. Enter the credential again.';
+
+test('an admin registers an agent with a credential', async ({ page, harness }) => {
+  await signIn(page, harness, NEW_PATH);
+  await page.getByLabel('Label').fill('price-watch');
+  await page.getByLabel('URL').fill('https://prices.example.com/run');
+  await expect(page.getByLabel('Credential (optional)')).toHaveAccessibleDescription(/The console never shows it again\./);
+  await credentialField(page).fill(' first-credential-1');
+  await clickTwice(submit(page));
+  await page.waitForURL(harness.url(NEW_AGENT_PATH));
+  await expect(toasts(page)).toContainText('External agent registered.');
+  await expect(credentialState(page)).toHaveText('Set');
+  expect(requests(harness, 'RegisterExternalAgent')).toHaveLength(1);
+  expect(requests(harness, 'RegisterExternalAgent')[0]).toMatchObject({ credential: { bearer: 'first-credential-1' } });
+});
+
+test('a failed registration empties only the credential', async ({ page, harness }) => {
+  await signIn(page, harness, NEW_PATH);
+  await page.getByLabel('Label').fill('agent-01');
+  await page.getByLabel('URL').fill('https://prices.example.com/run');
+  await credentialField(page).fill('first-credential-1');
+  await submit(page).click();
+  await expect(page.getByLabel('Label')).toBeFocused();
+  await expect(page.getByLabel('Label')).toHaveValue('agent-01');
+  await expect(page.getByLabel('URL')).toHaveValue('https://prices.example.com/run');
+  await expect(credentialField(page)).toHaveValue('');
+  await expect(formMessage(page)).toContainText(ENTER_AGAIN);
+
+  // The text stays while the field is empty, also after the user corrects the label.
+  await page.getByLabel('Label').fill('agent-01b');
+  await expect(formMessage(page)).toHaveText(ENTER_AGAIN);
+  await credentialField(page).press('x');
+  await expect(credentialField(page)).toHaveValue('x');
+  await expect(formMessage(page)).toBeEmpty();
+});
+
+test('a refused credential shows at the field of the register form, and the first character hides it', async ({ page, harness }) => {
+  await signIn(page, harness, NEW_PATH);
+  await page.getByLabel('Label').fill('price-watch');
+  await page.getByLabel('URL').fill('https://prices.example.com/run');
+  // The second refusal is equal to the first one.
+  for (const value of ['Bearer abc', 'Bearer abc']) {
+    await credentialField(page).fill(value);
+    await submit(page).click();
+    await expect(credentialField(page)).toBeFocused();
+    await expect(credentialField(page)).toHaveValue('');
+    await expect(credentialField(page)).toHaveAccessibleDescription(/Do not add the word Bearer\./);
+    await expect(formMessage(page)).toContainText(ENTER_AGAIN);
+    await credentialField(page).press('x');
+    await expect(credentialField(page)).toHaveValue('x');
+    await expect(credentialField(page)).not.toHaveAttribute('aria-invalid', 'true');
+    await expect(formMessage(page)).toBeEmpty();
+  }
+  expect(requests(harness, 'RegisterExternalAgent')).toHaveLength(0);
+});
+
+test('a new URL needs a decision', async ({ page, harness }) => {
+  harness.useWorld({ externalCredentialSet: true });
+  await signIn(page, harness, EDIT_PATH);
+  await expect(page.getByRole('radio')).toHaveCount(0);
+  await page.getByLabel('URL').fill(OTHER_URL);
+  await expect(choices(page)).toHaveAccessibleDescription('The stored credential does not move to a new URL. Select what happens to it.');
+  await expect(newChoice(page)).not.toBeChecked();
+  await expect(removeChoice(page)).not.toBeChecked();
+  await save(page).click();
+  await expect(newChoice(page)).toBeFocused();
+  await expect(choices(page)).toHaveAttribute('aria-invalid', 'true');
+  await expect(choices(page)).toHaveAccessibleDescription(/Select what happens to the stored credential\./);
+  expect(requests(harness, 'UpdateExternalAgent')).toHaveLength(0);
+
+  // With the keyboard: Space selects, and Tab goes through the second radio button to the field.
+  await page.keyboard.press('Space');
+  await expect(newChoice(page)).toBeChecked();
+  await expect(choices(page)).not.toHaveAttribute('aria-invalid', 'true');
+  await expect(formMessage(page)).toBeEmpty();
+  await page.keyboard.press('Tab');
+  await expect(removeChoice(page)).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(credentialField(page)).toBeFocused();
+  await expect(credentialField(page)).toHaveAccessibleName('New credential');
+
+  await save(page).click();
+  await expect(credentialField(page)).toBeFocused();
+  await expect(credentialField(page)).toHaveAttribute('aria-invalid', 'true');
+  // The submit took no value.
+  await expect(formMessage(page)).not.toContainText(ENTER_AGAIN);
+  expect(requests(harness, 'UpdateExternalAgent')).toHaveLength(0);
+
+  await credentialField(page).fill('second-credential-2');
+  await credentialField(page).press('Enter');
+  await page.waitForURL(harness.url(AGENT_PATH));
+  await expect(credentialState(page)).toHaveText('Set');
+  expect(requests(harness, 'UpdateExternalAgent')).toHaveLength(1);
+  expect(requests(harness, 'UpdateExternalAgent')[0]).toMatchObject({ version: 1n, url: OTHER_URL, credentialChange: { case: 'newCredential', value: { bearer: 'second-credential-2' } } });
+});
+
+test('the admin removes the credential with a new URL', async ({ page, harness }) => {
+  harness.useWorld({ externalCredentialSet: true });
+  await signIn(page, harness, EDIT_PATH);
+  await page.getByLabel('URL').fill(OTHER_URL);
+  await newChoice(page).check();
+  await credentialField(page).fill('second-credential-2');
+  await removeChoice(page).check();
+  await expect(newChoice(page)).not.toBeChecked();
+  await expect(credentialField(page)).toHaveCount(0);
+  // The field does not keep the old value.
+  await newChoice(page).check();
+  await expect(credentialField(page)).toHaveValue('');
+  await removeChoice(page).check();
+  await save(page).click();
+  await page.waitForURL(harness.url(AGENT_PATH));
+  await expect(credentialState(page)).toHaveText('Not set');
+  expect(requests(harness, 'UpdateExternalAgent')).toHaveLength(1);
+  expect(requests(harness, 'UpdateExternalAgent')[0]).toMatchObject({ url: OTHER_URL, credentialChange: { case: 'removeCredential', value: true } });
+});
+
+test('the old URL again removes the choice', async ({ page, harness }) => {
+  harness.useWorld({ externalCredentialSet: true });
+  await signIn(page, harness, EDIT_PATH);
+  await page.getByLabel('URL').fill(OTHER_URL);
+  await newChoice(page).check();
+  await credentialField(page).fill('second-credential-2');
+  await page.getByLabel('URL').fill(EXTERNAL_AGENT_URL);
+  await expect(page.getByRole('radio')).toHaveCount(0);
+  await expect(credentialField(page)).toHaveCount(0);
+  await page.getByLabel('Description (optional)').fill('Plans a long trip.');
+  await page.getByLabel('URL').fill(OTHER_URL);
+  await expect(page.getByRole('radio')).toHaveCount(2);
+  await expect(page.getByRole('radio', { checked: true })).toHaveCount(0);
+  await page.getByLabel('URL').fill(EXTERNAL_AGENT_URL);
+  await save(page).click();
+  await page.waitForURL(harness.url(AGENT_PATH));
+  const [sent] = requests(harness, 'UpdateExternalAgent');
+  expect(sent).toMatchObject({ description: 'Plans a long trip.' });
+  expect(sent?.['url']).toBeUndefined();
+  expect((sent?.['credentialChange'] as { case?: string } | undefined)?.case).toBeUndefined();
+  await expect(credentialState(page)).toHaveText('Set');
+});
+
+for (const mode of ['register', 'edit'] as const) {
+  test(`a host that ignores the credential: ${mode}`, async ({ page, harness }) => {
+    const fake = createFakeExternalAgents({
+      orgId: ORG_ID,
+      newId: () => NEW_EXTERNAL_AGENT_ID,
+      seeds: [{ id: EXTERNAL_AGENT_ID, label: EXTERNAL_AGENT_LABEL, url: EXTERNAL_AGENT_URL, credentialSet: true }],
+    });
+    harness.useWorld({
+      agents: {
+        ...fake,
+        registerExternalAgent: (req) => fake.registerExternalAgent({ ...req, credential: undefined }),
+        updateExternalAgent: (req) => fake.updateExternalAgent({ ...req, credentialChange: { case: 'removeCredential', value: true } }),
+      },
+    });
+    const register = mode === 'register';
+    await signIn(page, harness, register ? NEW_PATH : EDIT_PATH);
+    if (register) await page.getByLabel('Label').fill('price-watch');
+    await page.getByLabel('URL').fill(OTHER_URL);
+    if (!register) await newChoice(page).check();
+    await credentialField(page).fill('first-credential-1');
+    await (register ? submit(page) : save(page)).click();
+    await page.waitForURL(harness.url(register ? NEW_AGENT_PATH : AGENT_PATH));
+    await expect(toasts(page)).toContainText(`External agent ${register ? 'registered' : 'saved'}, but the agent host did not store the credential. Set it on this page.`);
+    await expect(credentialState(page)).toHaveText('Not set');
+  });
+}
+
+test('the form has no credential field on a host with no public key', async ({ page, harness }) => {
+  harness.useWorld({ externalCredentialSet: true, externalCredentialsConfigured: false });
+  harness.agentsHttp.setServiceInfo({ ...AGENTS_DESCRIPTOR, capabilities: AGENTS_DESCRIPTOR.capabilities.filter((capability) => capability !== 'agents.external.credential') });
+  const text = 'The operator did not set up credentials for external agents.';
+  await signIn(page, harness, NEW_PATH);
+  await expect(page.getByTestId('external-agent-form')).toContainText(text);
+  await page.getByLabel('Label').fill('price-watch');
+  await page.getByLabel('URL').fill('https://prices.example.com/run');
+  await expect(credentialField(page)).toHaveCount(0);
+  await submit(page).click();
+  await page.waitForURL(harness.url(NEW_AGENT_PATH));
+  await expect(credentialState(page)).toHaveText('Not set');
+
+  // The edit form offers only the removal.
+  await page.goto(harness.url(EDIT_PATH));
+  await page.getByLabel('URL').fill(OTHER_URL);
+  await expect(choices(page)).toContainText(text);
+  await expect(page.getByRole('radio')).toHaveCount(1);
+  await save(page).click();
+  await expect(removeChoice(page)).toBeFocused();
+  expect(requests(harness, 'UpdateExternalAgent')).toHaveLength(0);
+  await removeChoice(page).check();
+  await save(page).click();
+  await page.waitForURL(harness.url(AGENT_PATH));
+  await expect(credentialState(page)).toHaveText('Not set');
+});
+
+test('a late refresh does not change the target of an open edit form', async ({ page, harness }) => {
+  const seed = { id: EXTERNAL_AGENT_ID, url: OTHER_URL, credentialSet: true, version: 2n };
+  harness.useWorld({ externalCredentialSet: true });
+  await signIn(page, harness, EDIT_PATH);
+  await page.getByLabel('Description (optional)').fill('Plans a long trip.');
+  // Another admin changes the agent, and the page refreshes. The new label in the title shows that the new
+  // values are in the page. The console has no refresh of its own on this page, so the test starts one.
+  harness.useWorld({ agents: createFakeExternalAgents({ orgId: ORG_ID, seeds: [{ ...seed, label: 'new-label' }] }) });
+  await page.evaluate(() => {
+    (window as unknown as { next: { router: { refresh: () => void } } }).next.router.refresh();
+  });
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Edit new-label');
+  await expect(page.getByLabel('Description (optional)')).toHaveValue('Plans a long trip.');
+  await expect(page.getByLabel('URL')).toHaveValue(EXTERNAL_AGENT_URL);
+  await expect(page.getByRole('radio')).toHaveCount(0);
+
+  // This is the URL of the agent now, but the form shows the old one. So it is a new URL for this admin.
+  await page.getByLabel('URL').fill(OTHER_URL);
+  await newChoice(page).check();
+  await credentialField(page).fill('second-credential-2');
+  await save(page).click();
+  await expect(formMessage(page)).toContainText('The agent changed after this page loaded.');
+  await expect(formMessage(page)).toBeFocused();
+  // A second try with this page cannot work.
+  await expect(formMessage(page)).not.toContainText('Enter the credential again.');
+  await expect(credentialField(page)).toHaveValue('');
+  expect(requests(harness, 'UpdateExternalAgent')).toHaveLength(1);
+  expect(requests(harness, 'UpdateExternalAgent')[0]).toMatchObject({ version: 1n, url: OTHER_URL });
+});
+
+test('the edit form permits a submit in the first state that shows a refusal', async ({ page, harness }) => {
+  harness.useWorld({ agents: { updateExternalAgent: refuse } });
+  await signIn(page, harness, EDIT_PATH);
+  await page.getByLabel('Description (optional)').fill('Plans a long trip.');
+  const saveDisabled = await disabledAtFirstText(page, { alert: '#external-agent-message', button: 'button[type="submit"]', name: 'Save changes' });
+  await save(page).click();
+  await expect(formMessage(page)).not.toBeEmpty();
+  expect(await saveDisabled()).toBe(false);
 });

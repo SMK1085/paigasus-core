@@ -21,11 +21,11 @@ import {
   takeCredential,
   type ExternalFormResult,
 } from '../../app/_components/external-agent-submit';
-import { ExternalAgentFormView, type ExternalAgentFormViewProps } from '../../app/_components/external-agent-view';
+import { ExternalAgentFormView, type CredentialPart, type ExternalAgentFormViewProps } from '../../app/_components/external-agent-view';
 import { ExternalChangeOutcome } from '../../app/_components/external-agent-change-view';
 import { ExternalCredentialField } from '../../app/_components/external-credential-field';
 import { PRESENTATION_COPY } from '../../app/_components/error-copy';
-import { EXTERNAL_CHANGE_COPY, EXTERNAL_FAILURE_COPY, EXTERNAL_FIELD_COPY, staleText } from '../../app/_components/external-copy';
+import { EXTERNAL_CHANGE_COPY, EXTERNAL_CREDENTIAL_COPY, EXTERNAL_FAILURE_COPY, EXTERNAL_FIELD_COPY, staleText } from '../../app/_components/external-copy';
 import type { ExternalAgentFields, ExternalFailure, ExternalRefusal } from '../../app/(console)/orgs/[org]/agents/external/external-state';
 
 const VALUES = { label: 'planner', url: 'https://agent.example.com/run', description: '', entryPaths: [], allowSystemMessages: false, healthPath: '' } as const;
@@ -48,12 +48,19 @@ function render(over: Partial<ExternalAgentFormViewProps> = {}): string {
       outcome={null}
       busy={false}
       hydrated
+      credential={{ kind: 'none' }}
+      enterAgain={false}
       onChange={vi.fn()}
+      onChoice={vi.fn()}
+      onCredentialInput={vi.fn()}
       onSubmit={vi.fn()}
       {...over}
     />,
   );
 }
+
+const FIELD: CredentialPart = { kind: 'field' };
+const choiceOf = (over: Partial<Extract<CredentialPart, { kind: 'choice' }>> = {}): CredentialPart => ({ kind: 'choice', choice: null, canSet: true, ...over });
 
 describe('ExternalAgentFormView', () => {
   it('has no default entry path, and says what that means', () => {
@@ -72,6 +79,7 @@ describe('ExternalAgentFormView', () => {
   it('locks each control while a submit runs, and keeps the checkboxes focusable', () => {
     const html = render({ busy: true });
     expect(html.match(/readOnly=""/g)).toHaveLength(4);
+    expect(render({ busy: true, credential: FIELD }).match(/readOnly=""/g)).toHaveLength(5);
     expect(html.match(/type="checkbox"[^>]*aria-disabled="true"/g)).toHaveLength(2);
     expect(html).not.toMatch(/type="checkbox"[^>]* disabled=""/);
     expect(render()).not.toContain('aria-disabled="true"');
@@ -83,8 +91,14 @@ describe('ExternalAgentFormView', () => {
     expect(html).toContain('Save changes');
   });
 
-  it.each(['label', 'url', 'description', 'entryPaths', 'healthPath'] as const)('shows the error of the field %s at the field', (field) => {
-    const html = render({ outcome: { kind: 'invalid', field } });
+  it('locks the radio buttons while a submit runs, and keeps them focusable', () => {
+    const html = render({ mode: 'edit', busy: true, credential: choiceOf() });
+    expect(html.match(/type="radio"[^>]*aria-disabled="true"/g)).toHaveLength(2);
+    expect(html).not.toMatch(/type="radio"[^>]* disabled=""/);
+  });
+
+  it.each(['label', 'url', 'description', 'entryPaths', 'healthPath', 'credential', 'credentialChoice'] as const)('shows the error of the field %s at the field', (field) => {
+    const html = render({ outcome: { kind: 'invalid', field }, credential: field === 'credentialChoice' ? choiceOf() : FIELD });
     expect(html).toMatch(/aria-invalid="true"/);
     // At the field, and in the live region for a screen reader.
     expect(html.split(EXTERNAL_FIELD_COPY[field])).toHaveLength(3);
@@ -96,15 +110,85 @@ describe('ExternalAgentFormView', () => {
     expect(html).toContain('hosted or external, has this name.');
   });
 
-  it.each(['limit-reached', 'version-mismatch', 'archived', 'forbidden'] as const)('shows the text and the reference of %s', (name) => {
-    const html = render({ outcome: failure(name) });
-    expect(html).toContain(EXTERNAL_FAILURE_COPY[name]);
-    expect(html).toContain('corr-1');
-  });
+  it.each(['limit-reached', 'version-mismatch', 'archived', 'forbidden', 'credential-decision-required', 'credential-not-configured', 'credential-sealing-failed', 'credential-changed'] as const)(
+    'shows the text and the reference of %s',
+    (name) => {
+      const html = render({ outcome: failure(name) });
+      expect(html).toContain(EXTERNAL_FAILURE_COPY[name]);
+      expect(html).toContain('corr-1');
+    },
+  );
 
   it('links to the list after a lost answer, and to a new tab for a sign-in', () => {
     expect(render({ outcome: failure('unknown') })).toMatch(/href="\/agents\/orgs\/o\/agents"[^>]*>Show the agents</);
     expect(render({ outcome: { kind: 'relogin' } })).toContain('target="_blank"');
+  });
+
+  it('asks for the credential only after hydration', () => {
+    expect(render({ credential: FIELD, hydrated: false })).not.toContain('type="password"');
+    const html = render({ credential: FIELD });
+    const input = /<input[^>]*type="password"[^>]*>/.exec(html)?.[0] ?? '';
+    expect(input).not.toBe('');
+    expect(input).not.toMatch(/ (name|value)="/);
+    expect(input).not.toContain('aria-required');
+    expect(html).toContain('Credential (optional)');
+    // Directly after the URL.
+    expect(html.indexOf(EXTERNAL_FIELD_IDS.url)).toBeLessThan(html.indexOf('type="password"'));
+    expect(html.indexOf('type="password"')).toBeLessThan(html.indexOf(`id="${EXTERNAL_FIELD_IDS.description}"`));
+  });
+
+  it('says that credentials are not set up, with no field', () => {
+    const html = render({ credential: { kind: 'not-configured' } });
+    expect(html).toContain(EXTERNAL_CREDENTIAL_COPY.notConfigured);
+    expect(html).not.toContain('type="password"');
+  });
+
+  it('gives no default choice', () => {
+    const html = render({ mode: 'edit', credential: choiceOf() });
+    expect(html.match(/type="radio"/g)).toHaveLength(2);
+    expect(html).not.toContain('checked=""');
+    expect(html).not.toContain('type="password"');
+    expect(html).toContain('The stored credential does not move to a new URL. Select what happens to it.');
+    expect(html).toMatch(/<fieldset[^>]*role="radiogroup"/);
+    // The first radio button has the id that gets the focus, and no radio button has a name.
+    expect(html.indexOf(`id="${EXTERNAL_FIELD_IDS.credentialChoice}"`)).toBeLessThan(html.indexOf('Enter a new credential'));
+    expect(html).not.toMatch(/ name="/);
+  });
+
+  it('shows the field only for a new credential', () => {
+    const html = render({ mode: 'edit', credential: choiceOf({ choice: 'new' }) });
+    expect(html.match(/checked=""/g)).toHaveLength(1);
+    expect(html).toMatch(/<input[^>]*type="password"[^>]*aria-required="true"/);
+    expect(html).toContain('New credential');
+    expect(render({ mode: 'edit', credential: choiceOf({ choice: 'new' }), hydrated: false })).not.toContain('type="password"');
+    expect(render({ mode: 'edit', credential: choiceOf({ choice: 'remove' }) })).not.toContain('type="password"');
+  });
+
+  it('offers only the removal with no capability', () => {
+    const html = render({ mode: 'edit', credential: choiceOf({ canSet: false }) });
+    expect(html.match(/type="radio"/g)).toHaveLength(1);
+    expect(html).toContain('Remove the credential');
+    expect(html).toContain(`id="${EXTERNAL_FIELD_IDS.credentialChoice}"`);
+    expect(html).toContain(EXTERNAL_CREDENTIAL_COPY.notConfigured);
+  });
+
+  it.each<[string, CredentialPart]>([
+    ['field', FIELD],
+    ['choice: new', choiceOf({ choice: 'new' })],
+  ])('shows the http text only for an http URL: %s', (_name, credential) => {
+    const withUrl = (url: string): string => render({ credential, values: { ...VALUES, entryPaths: [], url } });
+    expect(withUrl('http://agent.example.com/run')).toContain(EXTERNAL_CREDENTIAL_COPY.plainHttp);
+    expect(withUrl('https://agent.example.com/run')).not.toContain(EXTERNAL_CREDENTIAL_COPY.plainHttp);
+  });
+
+  it('asks for the credential again', () => {
+    const text = 'The credential field is empty. Enter the credential again.';
+    const outcome = failure('name-taken');
+    const html = render({ credential: FIELD, outcome, enterAgain: true });
+    expect(html.slice(html.indexOf(`id="${EXTERNAL_MESSAGE_ID}"`))).toContain(text);
+    expect(render({ credential: FIELD, outcome })).not.toContain(text);
+    // The user corrected the label, so the outcome is gone. The field is still empty.
+    expect(render({ credential: FIELD, enterAgain: true })).toContain(text);
   });
 });
 
@@ -289,12 +373,20 @@ describe('outcomeAfterChange', () => {
     expect(outcomeAfterChange(failure('name-taken'), { label: 'b' })).toBeNull();
   });
 
-  it.each<[ExternalFormResult]>([[{ kind: 'invalid', field: 'url' }], [{ kind: 'invalid', field: null }], [failure('name-taken')], [failure('version-mismatch')]])(
-    'keeps %j when another field changes',
-    (outcome) => {
-      expect(outcomeAfterChange(outcome, { description: 'b' })).toBe(outcome);
-    },
-  );
+  it('clears the error of the choice when the choice changes, and both credential errors when the URL changes', () => {
+    expect(outcomeAfterChange({ kind: 'invalid', field: 'credentialChoice' }, { credentialChoice: 'new' })).toBeNull();
+    for (const field of ['credential', 'credentialChoice'] as const) expect(outcomeAfterChange({ kind: 'invalid', field }, { url: 'https://b.example.com' })).toBeNull();
+  });
+
+  it.each<[ExternalFormResult]>([
+    [{ kind: 'invalid', field: 'credential' }],
+    [{ kind: 'invalid', field: 'url' }],
+    [{ kind: 'invalid', field: null }],
+    [failure('name-taken')],
+    [failure('version-mismatch')],
+  ])('keeps %j when another field changes', (outcome) => {
+    expect(outcomeAfterChange(outcome, { description: 'b' })).toBe(outcome);
+  });
 });
 
 describe('externalFocusTarget', () => {

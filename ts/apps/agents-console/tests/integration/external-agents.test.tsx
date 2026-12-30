@@ -383,6 +383,26 @@ describe('the edit page and the register page', () => {
     expect(html).not.toContain('id="external-agent-label"');
   });
 
+  it('has the credential part of the register form only as a text, before hydration', async () => {
+    const text = 'The operator did not set up credentials for external agents.';
+    expect(await register()).toContain(text);
+    env.agentsHttp.setServiceInfo({ service: 'agents', version: '1', capabilities: CAPS_CREDENTIAL });
+    resetDiscoveryForTest();
+    const html = await register();
+    expect(html).toContain('data-testid="external-agent-form"');
+    expect(html).not.toContain(text);
+    expect(html).not.toContain('type="password"');
+  });
+
+  it('says nothing about the credential in the edit form before a change of the URL', async () => {
+    env.agentsHttp.setServiceInfo({ service: 'agents', version: '1', capabilities: CAPS_CREDENTIAL });
+    world({ seeds: [{ id: AGENT, label: 'planner', url: 'https://a.example.com/', credentialSet: true }] });
+    const html = await edit();
+    expect(html).toContain('data-testid="external-agent-form"');
+    expect(html).not.toMatch(/type="(password|radio)"/);
+    expect(html).not.toMatch(/credential/i);
+  });
+
   it('gives the 403 page, and never a form with a redacted address, to a caller with only ReadAgents', async () => {
     world({ mayManage: false });
     await expect(edit()).rejects.toThrow('called forbidden()');

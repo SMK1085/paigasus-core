@@ -16,13 +16,24 @@ export type ExternalCredentialFieldProps = {
   /** The URL of the agent starts with http://. */
   readonly plainHttp: boolean;
   readonly error?: string;
+  /** The user typed. It gets no value. */
+  readonly onInput?: () => void;
 };
 
-export function ExternalCredentialField({ label, required, busy, plainHttp, error }: ExternalCredentialFieldProps): ReactElement {
+export function ExternalCredentialField({ label, required, busy, plainHttp, error, onInput }: ExternalCredentialFieldProps): ReactElement {
   const { hint, plainHttp: httpText } = EXTERNAL_CREDENTIAL_COPY;
   return (
     <Field label={label} htmlFor={EXTERNAL_FIELD_IDS.credential} description={plainHttp ? `${hint} ${httpText}` : hint} {...(error === undefined ? {} : { error })}>
-      <Input type="password" autoComplete="off" spellCheck={false} readOnly={busy} {...(required ? { 'aria-required': true } : {})} />
+      <Input
+        type="password"
+        autoComplete="off"
+        spellCheck={false}
+        readOnly={busy}
+        {...(required ? { 'aria-required': true } : {})}
+        onInput={() => {
+          onInput?.();
+        }}
+      />
     </Field>
   );
 }
