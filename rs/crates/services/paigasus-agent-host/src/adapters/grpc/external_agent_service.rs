@@ -8,13 +8,16 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use paigasus_agent_host_core::external_agent::{
-    ChangeAction, ChangeCredential, ChangeRecord, EntryPath, ExternalAgentFields, ExternalAgentPatch, ExternalAgentProtocol, ExternalAgentRecord, Reachability, UrlChange,
+    ChangeAction, ChangeCredential, ChangeRecord, EntryPath, ExternalAgentFields, ExternalAgentPatch, ExternalAgentProtocol, ExternalAgentRecord, Reachability, ResealCandidate, ResealWrite,
+    SealedBlob, UrlChange,
 };
+use paigasus_agent_host_core::ids::AgentId;
 use paigasus_proto::paigasus::agents::v1 as pb;
 use paigasus_proto::paigasus::agents::v1::agent_route_service_server::AgentRouteService;
 use paigasus_proto::paigasus::agents::v1::external_agent_service_server::ExternalAgentService;
 use paigasus_proto::paigasus::agents::v1::update_external_agent_request::CredentialChange;
 use tonic::{Request, Response, Status};
+use uuid::Uuid;
 
 use super::agent_service::{agent_key, invalid, org_of};
 use super::slot::{GrpcAdmin, GrpcSlot};
@@ -220,9 +223,24 @@ fn route_message(record: ExternalAgentRecord) -> pb::AgentRoute {
     }
 }
 
-/// SMA-1045: the answer of the reseal RPCs until the host serves them.
-fn reseal_unimplemented() -> Status {
-    Status::unimplemented("the agent host does not serve the reseal of external agent credentials yet")
+/// SMA-1045: one blob that the gateway must seal again.
+fn candidate_message(candidate: ResealCandidate) -> pb::ExternalAgentCredentialToReseal {
+    pb::ExternalAgentCredentialToReseal {
+        agent_prn: candidate.agent.as_prn().canonical(),
+        url: candidate.url,
+        sealed: Some(pb::SealedAgentCredential {
+            blob: candidate.blob.as_bytes().to_vec().into(),
+            generation: candidate.generation,
+        }),
+    }
+}
+
+/// The cursor of the reseal list: the id of the last agent. An empty text is the first page.
+fn cursor_of(raw: &str) -> Result<Option<Uuid>, AdminError> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    Uuid::parse_str(raw).map(Some).map_err(|_| AdminError::InvalidPageToken)
 }
 
 #[tonic::async_trait]
@@ -343,13 +361,31 @@ impl ExternalAgentService for ExternalAgentGrpcSlot {
 
     async fn list_external_agent_credentials_to_reseal(
         &self,
-        _: Request<pb::ListExternalAgentCredentialsToResealRequest>,
+        request: Request<pb::ListExternalAgentCredentialsToResealRequest>,
     ) -> Result<Response<pb::ListExternalAgentCredentialsToResealResponse>, Status> {
-        Err(reseal_unimplemented())
+        self.call("ListExternalAgentCredentialsToReseal", request, |admin, caller, m| async move {
+            let page = admin.reseal_candidates(&caller, cursor_of(&m.cursor)?, m.limit).await?;
+            Ok(pb::ListExternalAgentCredentialsToResealResponse {
+                recipient_key_id: page.recipient_key_id.map(|id| id.as_bytes().to_vec()).unwrap_or_default().into(),
+                credentials: page.candidates.into_iter().map(candidate_message).collect(),
+                next_cursor: page.next_cursor.map(|id| id.to_string()).unwrap_or_default(),
+            })
+        })
+        .await
     }
 
-    async fn reseal_external_agent_credential(&self, _: Request<pb::ResealExternalAgentCredentialRequest>) -> Result<Response<pb::ResealExternalAgentCredentialResponse>, Status> {
-        Err(reseal_unimplemented())
+    async fn reseal_external_agent_credential(&self, request: Request<pb::ResealExternalAgentCredentialRequest>) -> Result<Response<pb::ResealExternalAgentCredentialResponse>, Status> {
+        self.call("ResealExternalAgentCredential", request, |admin, caller, m| async move {
+            let write = ResealWrite {
+                agent: AgentId::parse(&m.agent_prn).map_err(|_| invalid("agent_prn"))?,
+                expected_generation: m.expected_generation,
+                expected_key_id: m.expected_key_id.as_ref().try_into().map_err(|_| invalid("expected_key_id"))?,
+                blob: SealedBlob::new(m.sealed_blob.into()),
+            };
+            let generation = admin.reseal_credential(&caller, write).await?;
+            Ok(pb::ResealExternalAgentCredentialResponse { generation })
+        })
+        .await
     }
 }
 

@@ -8,7 +8,9 @@ use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 use paigasus_agent_host::adapters::persistence::agent_registry::PgAgentRegistry;
 use paigasus_agent_host::adapters::persistence::external_agents::PgExternalAgentRegistry;
 use paigasus_agent_host_core::context::{ContextPolicy, ContextPolicyPatch};
-use paigasus_agent_host_core::external_agent::{ChangeAction, ChangeAuthor, ChangeCredential, CredentialChange, EntryPath, ExternalAgentPatch, ExternalAgentRecord, NewCredential, Reachability};
+use paigasus_agent_host_core::external_agent::{
+    ChangeAction, ChangeAuthor, ChangeCredential, CredentialChange, EntryPath, ExternalAgentPatch, ExternalAgentRecord, NewCredential, Reachability, ResealWrite,
+};
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::ports::{AgentRegistry, ExternalAgentRegistry};
 use paigasus_agent_host_core::registry::{AgentFields, AgentWrite, PageRequest, RegistryError};
@@ -574,6 +576,46 @@ async fn parallel_credential_writes_pass_one_time() {
     assert_eq!(passed, 1);
     let after = registry.get(u(1)).await.expect("get").expect("the agent");
     assert_eq!(numbers(&after), (2, 2, 2, true));
+    assert_eq!(change_count(&registry, &agent(1)).await, 2, "the registration and one write");
+}
+
+/// Resealed blobs and new credentials at the same time, all with the same view: exactly one passes. So
+/// a reseal never replaces a newer credential. The row lock makes each write read the agent after the
+/// write before it.
+#[tokio::test]
+async fn parallel_reseals_and_sets_pass_one_time() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let registry = PgExternalAgentRegistry::new(db.clone());
+    // A blob of the version 1 with the key id 01..01.
+    registry.register(&agent(1), "a", &external_fields(), Some(&blob(1)), 500, &key_author()).await.expect("register");
+    let tasks: Vec<_> = (2..10_u8)
+        .map(|n| {
+            let registry = PgExternalAgentRegistry::new(db.clone());
+            tokio::spawn(async move {
+                if n % 2 == 0 {
+                    return registry.set_credential(&agent(1), 1, &new_credential(n, 1), &key_author()).await.map(drop);
+                }
+                // The version byte is 1, so a second reseal fails only because of the generation.
+                let write = ResealWrite {
+                    agent: agent(1),
+                    expected_generation: 1,
+                    expected_key_id: [1; 8],
+                    blob: blob(1),
+                };
+                registry.reseal_credential(&write, &key_author()).await.map(drop)
+            })
+        })
+        .collect();
+    let mut passed = 0;
+    for task in tasks {
+        match task.await.expect("the task") {
+            Ok(()) => passed += 1,
+            Err(e) => assert!(matches!(e, RegistryError::AgentCredentialChanged | RegistryError::VersionMismatch { current: 2 }), "{e:?}"),
+        }
+    }
+    assert_eq!(passed, 1);
+    let after = registry.get(u(1)).await.expect("get").expect("the agent");
+    assert_eq!(after.credential_generation, 2);
     assert_eq!(change_count(&registry, &agent(1)).await, 2, "the registration and one write");
 }
 

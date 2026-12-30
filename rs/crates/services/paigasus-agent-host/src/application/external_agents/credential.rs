@@ -18,7 +18,7 @@ use crate::application::agents::{AdminError, ResourceKey};
 use crate::application::auth::Caller;
 
 /// The longest clear value, in bytes.
-const MAX_CREDENTIAL_BYTES: usize = 4096;
+pub(super) const MAX_CREDENTIAL_BYTES: usize = 4096;
 /// The most tries of each loop that seals again: a different generation, or a different key.
 const MAX_SEAL_TRIES: usize = 3;
 

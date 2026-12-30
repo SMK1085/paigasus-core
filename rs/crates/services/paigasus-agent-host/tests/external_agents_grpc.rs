@@ -15,7 +15,9 @@ use paigasus_agent_host::adapters::grpc::{AgentRouteGrpcSlot, ExternalAgentGrpcS
 use paigasus_agent_host::adapters::persistence::external_agents::PgExternalAgentRegistry;
 use paigasus_agent_host::application::external_agents::sealer::{AgentCredentialSealer, SealerError};
 use paigasus_agent_host::application::external_agents::{AgentRoutes, ExternalAgentAdmin};
-use paigasus_agent_host_core::external_agent::{ChangeAuthor, ChangeRecord, CredentialChange, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, NewCredential, SealedBlob};
+use paigasus_agent_host_core::external_agent::{
+    ChangeAction, ChangeAuthor, ChangeCredential, ChangeRecord, CredentialChange, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, NewCredential, ResealCandidate, ResealWrite, SealedBlob,
+};
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::ports::{ExternalAgentRegistry, IdSource};
 use paigasus_agent_host_core::registry::{Page, PageRequest, RegistryError};
@@ -30,7 +32,7 @@ use paigasus_proto::paigasus::common::v1::ErrorReason;
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 use support::external::{blob, external_fields, key_author, register as register_external};
 use support::inbox::{insert_agent, migrated_postgres};
-use support::stub_iam::{StubIam, TOKEN, org_prn, principal_prn};
+use support::stub_iam::{ROOT_PRN, StubIam, TOKEN, org_prn, principal_prn};
 use tonic::metadata::MetadataValue;
 use tonic::transport::Channel;
 use tonic::{Code, Request, Status};
@@ -153,6 +155,7 @@ async fn call_all(c: &mut Clients, agent_prn: &str) -> Vec<(&'static str, bool, 
     };
     let set = set_request(agent_prn, 1, "value");
     let clear = clear_request(agent_prn, 1);
+    let reseal = reseal_request(agent_prn, 1, old_key(), &[0; 58]);
     vec![
         ("Get", false, code(c.admin.get_external_agent(req(pb::GetExternalAgentRequest { agent_prn: prn() })).await.map(drop))),
         ("List", false, code(c.admin.list_external_agents(req(list)).await.map(drop))),
@@ -173,6 +176,9 @@ async fn call_all(c: &mut Clients, agent_prn: &str) -> Vec<(&'static str, bool, 
         ("SetEnabled", true, code(c.admin.set_external_agent_enabled(req(enabled)).await.map(drop))),
         ("SetCredential", true, code(c.admin.set_external_agent_credential(req(set)).await.map(drop))),
         ("ClearCredential", true, code(c.admin.clear_external_agent_credential(req(clear)).await.map(drop))),
+        // An operator call. No right on an organization permits it, so it counts as a write here.
+        ("ListToReseal", true, code(to_reseal(c, "", 0).await.map(drop))),
+        ("Reseal", true, code(c.admin.reseal_external_agent_credential(req(reseal)).await.map(drop))),
         ("Register", true, code(c.admin.register_external_agent(req(register("second"))).await.map(drop))),
         (
             "Archive",
@@ -822,6 +828,14 @@ impl ExternalAgentRegistry for SpyRegistry {
     async fn routes(&self, org: Uuid) -> Result<Vec<ExternalAgentRecord>, RegistryError> {
         self.inner.routes(org).await
     }
+
+    async fn reseal_candidates(&self, header: Option<[u8; 9]>, after: Option<Uuid>, limit: u32) -> Result<Vec<ResealCandidate>, RegistryError> {
+        self.inner.reseal_candidates(header, after, limit).await
+    }
+
+    async fn reseal_credential(&self, write: &ResealWrite, author: &ChangeAuthor) -> Result<i64, RegistryError> {
+        self.inner.reseal_credential(write, author).await
+    }
 }
 
 fn set_request(agent_prn: &str, version: i64, bearer: &str) -> pb::SetExternalAgentCredentialRequest {
@@ -1393,4 +1407,436 @@ async fn a_reseal_during_a_url_change_is_not_lost() {
     let row = stored(&db, &made.agent_prn).await;
     assert_eq!((sealer.seals(), row.credential_generation, row.version), (2, 2, 2));
     assert_eq!(open(&row, 2, OTHER_URL, &blob_of(&row)).as_deref(), Some("value"));
+}
+
+/// The action of the two reseal RPCs.
+const RESEAL_ACTION: &[&str] = &["ResealAgentCredentials"];
+
+/// The key id of the key that the tests rotate away. [`PublicSealer`] seals to the other key.
+fn old_key() -> KeyId {
+    public_keys()[1].id()
+}
+
+/// The key id of the current public key of the host.
+fn new_key() -> KeyId {
+    public_keys()[0].id()
+}
+
+/// The gateway operator. The scope of the key is one organization, because no API key has the Root
+/// scope.
+fn operator() -> StubIam {
+    StubIam::api_key(u(0x20)).granting_at_root(RESEAL_ACTION).with_key_scope(&org_prn(org()))
+}
+
+/// A blob for `id` at the test URL. `key` is the index of a key of [`public_keys`].
+fn sealed_to(key: usize, id: &AgentId, generation: i64, secret: &str) -> Vec<u8> {
+    let aad = AgentCredentialAad {
+        org: id.org(),
+        agent_id: id.uuid(),
+        generation,
+        url: support::external::URL,
+    };
+    seal_agent_credential(&public_keys()[key], &aad, secret).expect("a seal")
+}
+
+/// Register the agent `id` with `blob` as its stored credential.
+async fn with_blob(db: &DatabaseConnection, id: &AgentId, blob: Option<Vec<u8>>) -> ExternalAgentRecord {
+    PgExternalAgentRegistry::new(db.clone())
+        .register(
+            id,
+            &format!("agent-{}", id.uuid().as_u128()),
+            &external_fields(),
+            blob.map(SealedBlob::new).as_ref(),
+            500,
+            &key_author(),
+        )
+        .await
+        .expect("register an agent")
+}
+
+/// As [`with_blob`], with a blob for the old key.
+async fn with_old_blob(db: &DatabaseConnection, id: &AgentId) -> ExternalAgentRecord {
+    with_blob(db, id, Some(sealed_to(1, id, 1, "value"))).await
+}
+
+fn prn_of(id: &AgentId) -> String {
+    id.as_prn().canonical()
+}
+
+async fn to_reseal(c: &mut Clients, cursor: &str, limit: u32) -> Result<pb::ListExternalAgentCredentialsToResealResponse, Status> {
+    let request = pb::ListExternalAgentCredentialsToResealRequest { cursor: cursor.to_owned(), limit };
+    Ok(c.admin.list_external_agent_credentials_to_reseal(req(request)).await?.into_inner())
+}
+
+/// The PRNs of a page.
+fn prns(page: &pb::ListExternalAgentCredentialsToResealResponse) -> Vec<String> {
+    page.credentials.iter().map(|c| c.agent_prn.clone()).collect()
+}
+
+fn reseal_request(agent_prn: &str, expected_generation: i64, expected_key_id: KeyId, blob: &[u8]) -> pb::ResealExternalAgentCredentialRequest {
+    pb::ResealExternalAgentCredentialRequest {
+        agent_prn: agent_prn.to_owned(),
+        expected_generation,
+        expected_key_id: expected_key_id.as_bytes().to_vec().into(),
+        sealed_blob: blob.to_vec().into(),
+    }
+}
+
+async fn reseal(c: &mut Clients, request: pb::ResealExternalAgentCredentialRequest) -> Result<i64, Status> {
+    Ok(c.admin.reseal_external_agent_credential(req(request)).await?.into_inner().generation)
+}
+
+/// SMA-1045 spec 8.2 and 14: IAM refuses `ResealAgentCredentials` at an archived organization. So the
+/// host asks only at Root, and the scope of the key is not a rule.
+#[tokio::test]
+async fn the_reseal_asks_only_at_root() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let ids = [AgentId::new(org(), u(1)), AgentId::new(u(0x600), u(2))];
+    for id in &ids {
+        with_old_blob(&db, id).await;
+    }
+    let mut c = serve_with(&db, operator(), Arc::new(PublicSealer::new(&db))).await;
+    let page = to_reseal(&mut c, "", 0).await.expect("the list");
+    assert_eq!(prns(&page), ids.each_ref().map(prn_of));
+    for id in &ids {
+        // The work of the gateway: open, seal for the next generation, write.
+        let row = stored(&db, &prn_of(id)).await;
+        let clear = open(&row, 1, &row.fields.url, &blob_of(&row)).expect("the old key opens it");
+        let new = sealed_to(0, id, 2, &clear);
+        assert_eq!(reseal(&mut c, reseal_request(&prn_of(id), 1, old_key(), &new)).await.expect("a reseal"), 2);
+        let row = stored(&db, &prn_of(id)).await;
+        assert_eq!(open(&row, 2, &row.fields.url, &blob_of(&row)).as_deref(), Some("value"));
+    }
+    assert_eq!(prns(&to_reseal(&mut c, "", 0).await.expect("the last list")), Vec::<String>::new());
+
+    let asked: Vec<_> = c.iam.self_query_args().into_iter().map(|(_, action, node)| (action, node)).collect();
+    assert_eq!(asked.len(), 4);
+    assert!(asked.iter().all(|q| *q == ("ResealAgentCredentials".to_owned(), ROOT_PRN.to_owned())), "{asked:?}");
+}
+
+/// The right of the model credentials and the right of an agent admin do not permit a reseal.
+#[tokio::test]
+async fn the_reseal_needs_its_own_right() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = AgentId::new(org(), u(1));
+    let before = with_old_blob(&db, &id).await;
+    let new = sealed_to(0, &id, 2, "value");
+    let model = StubIam::api_key(u(0x20)).granting_at_root(&["ResealModelCredentials"]);
+    for iam in [key(MANAGE), key(RESEAL_ACTION), model] {
+        let mut c = serve_with(&db, iam, Arc::new(PublicSealer::new(&db))).await;
+        let list = to_reseal(&mut c, "", 0).await.map(drop);
+        let write = reseal(&mut c, reseal_request(&prn_of(&id), 1, old_key(), &new)).await.map(drop);
+        for answer in [list, write] {
+            let status = answer.expect_err("no right");
+            assert_eq!((status.code(), info(&status, "").0), (Code::PermissionDenied, reason(ErrorReason::Forbidden)));
+        }
+    }
+    assert_eq!(stored(&db, &prn_of(&id)).await, before);
+}
+
+/// An IAM of an older release. The other calls continue.
+#[tokio::test]
+async fn an_iam_that_does_not_know_the_action_stops_only_the_reseal() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = AgentId::new(org(), u(1));
+    with_old_blob(&db, &id).await;
+    let iam = key(MANAGE).not_knowing("ResealAgentCredentials");
+    let mut c = serve_with(&db, iam, Arc::new(PublicSealer::new(&db))).await;
+    let list = to_reseal(&mut c, "", 0).await.map(drop);
+    let write = reseal(&mut c, reseal_request(&prn_of(&id), 1, old_key(), &sealed_to(0, &id, 2, "value"))).await.map(drop);
+    for answer in [list, write] {
+        let status = answer.expect_err("an unknown action");
+        assert_eq!((status.code(), info(&status, "").0), (Code::Unavailable, reason(ErrorReason::IamUnavailable)));
+    }
+    let get = pb::GetExternalAgentRequest { agent_prn: prn_of(&id) };
+    assert!(c.admin.get_external_agent(req(get)).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_marked_reseal_call_is_refused_before_iam() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = AgentId::new(org(), u(1));
+    let before = with_old_blob(&db, &id).await;
+    let mut c = serve_with(&db, operator(), Arc::new(PublicSealer::new(&db))).await;
+    let list = pb::ListExternalAgentCredentialsToResealRequest::default();
+    let write = reseal_request(&prn_of(&id), 1, old_key(), &sealed_to(0, &id, 2, "value"));
+    let answers = [
+        c.admin.list_external_agent_credentials_to_reseal(marked(list)).await.map(drop),
+        c.admin.reseal_external_agent_credential(marked(write)).await.map(drop),
+    ];
+    for answer in answers {
+        assert_eq!(answer.expect_err("a marked call").code(), Code::PermissionDenied);
+    }
+    assert!(c.iam.calls().is_empty(), "{:?}", c.iam.calls());
+    assert_eq!(stored(&db, &prn_of(&id)).await, before);
+}
+
+/// Spec 8.2. An operator removes the old key when this list is empty.
+#[tokio::test]
+async fn the_reseal_list_holds_each_blob_that_is_not_for_the_current_key() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let registry = PgExternalAgentRegistry::new(db.clone());
+    let ids: Vec<_> = (1..=6).map(|n| AgentId::new(org(), u(n))).collect();
+    let mut other_version = sealed_to(0, &ids[2], 1, "value");
+    other_version[0] = 2;
+    let blobs = [
+        Some(sealed_to(1, &ids[0], 1, "value")),
+        Some(sealed_to(0, &ids[1], 1, "value")),
+        Some(other_version.clone()),
+        Some(sealed_to(1, &ids[3], 1, "value")),
+        Some(sealed_to(1, &ids[4], 1, "value")),
+        None,
+    ];
+    // The last id first, so the order of the list is not the order of the rows.
+    for (id, blob) in ids.iter().zip(&blobs).rev() {
+        with_blob(&db, id, blob.clone()).await;
+    }
+    let off = ExternalAgentPatch {
+        enabled: Some(false),
+        ..Default::default()
+    };
+    registry.update(&ids[3], None, &off, &CredentialChange::Keep, &key_author()).await.expect("a disable");
+    registry.archive(&ids[4], &key_author()).await.expect("an archive");
+
+    let mut c = serve_with(&db, operator(), Arc::new(PublicSealer::new(&db))).await;
+    let page = to_reseal(&mut c, "", 0).await.expect("the list");
+    let want: Vec<_> = [0, 2, 3]
+        .map(|n| pb::ExternalAgentCredentialToReseal {
+            agent_prn: prn_of(&ids[n]),
+            url: support::external::URL.to_owned(),
+            sealed: Some(pb::SealedAgentCredential {
+                blob: blobs[n].clone().expect("a blob").into(),
+                generation: 1,
+            }),
+        })
+        .into();
+    assert_eq!(page.credentials, want);
+    assert_eq!((page.recipient_key_id.as_ref(), page.next_cursor.as_str()), (new_key().as_bytes().as_slice(), ""));
+
+    // A blob of a different version has no key id, so no expected key id is correct.
+    let write = reseal_request(&prn_of(&ids[2]), 1, new_key(), &sealed_to(0, &ids[2], 2, "value"));
+    let status = reseal(&mut c, write).await.expect_err("a blob with no key id");
+    assert_eq!((status.code(), info(&status, "").0), (Code::Aborted, reason(ErrorReason::AgentCredentialChanged)));
+    assert_eq!(blob_of(&stored(&db, &prn_of(&ids[2])).await), other_version);
+}
+
+/// A newer release can store a word that this binary does not know. The blob needs the reseal too.
+#[tokio::test]
+async fn the_reseal_list_holds_a_row_with_an_unknown_word() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = AgentId::new(org(), u(1));
+    with_old_blob(&db, &id).await;
+    for sql in ["ALTER TABLE agent_external DROP CONSTRAINT agent_external_protocol_words", "UPDATE agent_external SET protocol = 'new'"] {
+        db.execute_unprepared(sql).await.expect("a word of a newer release");
+    }
+    let mut c = serve_with(&db, operator(), Arc::new(PublicSealer::new(&db))).await;
+    assert_eq!(prns(&to_reseal(&mut c, "", 0).await.expect("the list")), [prn_of(&id)]);
+    let write = reseal_request(&prn_of(&id), 1, old_key(), &sealed_to(0, &id, 2, "value"));
+    assert_eq!(reseal(&mut c, write).await.expect("a reseal"), 2);
+    assert!(to_reseal(&mut c, "", 0).await.expect("the last list").credentials.is_empty());
+}
+
+#[tokio::test]
+async fn the_reseal_list_has_pages() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let ids = [1, 2, 3].map(|n| AgentId::new(org(), u(n)));
+    for id in &ids {
+        with_old_blob(&db, id).await;
+    }
+    let mut c = serve_with(&db, operator(), Arc::new(PublicSealer::new(&db))).await;
+    let first = to_reseal(&mut c, "", 2).await.expect("the first page");
+    assert_eq!(prns(&first), ids[..2].iter().map(prn_of).collect::<Vec<_>>());
+    assert!(!first.next_cursor.is_empty());
+    let second = to_reseal(&mut c, &first.next_cursor, 2).await.expect("the second page");
+    assert_eq!((prns(&second), second.next_cursor.as_str()), (vec![prn_of(&ids[2])], ""));
+    let exact = to_reseal(&mut c, "", 3).await.expect("a full last page");
+    assert_eq!((exact.credentials.len(), exact.next_cursor.as_str()), (3, ""));
+
+    let status = to_reseal(&mut c, "no cursor", 0).await.expect_err("a bad cursor");
+    assert_eq!((status.code(), info(&status, "").0), (Code::InvalidArgument, reason(ErrorReason::InvalidCursor)));
+}
+
+/// Spec 8.3. An empty list means that the part is complete, so a missing key file is an error.
+#[tokio::test]
+async fn with_no_setting_each_blob_is_a_row() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let mut c = serve(&db, operator()).await;
+    let none = to_reseal(&mut c, "", 0).await.expect("no agent");
+    assert_eq!(none, pb::ListExternalAgentCredentialsToResealResponse::default());
+
+    let ids = [1, 2].map(|n| AgentId::new(org(), u(n)));
+    for (key, id) in ids.iter().enumerate() {
+        with_blob(&db, id, Some(sealed_to(key, id, 1, "value"))).await;
+    }
+    let page = to_reseal(&mut c, "", 0).await.expect("the list");
+    assert!(page.recipient_key_id.is_empty());
+    assert_eq!(prns(&page), ids.each_ref().map(prn_of));
+    let write = || reseal_request(&prn_of(&ids[1]), 1, old_key(), &sealed_to(0, &ids[1], 2, "value"));
+    let status = reseal(&mut c, write()).await.expect_err("no setting");
+    assert_eq!((status.code(), info(&status, "").0), (Code::FailedPrecondition, reason(ErrorReason::AgentCredentialNotConfigured)));
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut no_file = serve_with(&db, operator(), Arc::new(FileSealer::new(dir.path().join("missing")))).await;
+    let answers = [to_reseal(&mut no_file, "", 0).await.map(drop), reseal(&mut no_file, write()).await.map(drop)];
+    for answer in answers {
+        let status = answer.expect_err("no key file");
+        assert_eq!((status.code(), info(&status, "").0), (Code::Unavailable, reason(ErrorReason::AgentCredentialSealingFailed)));
+    }
+    assert_eq!(stored(&db, &prn_of(&ids[1])).await.credential_generation, 1);
+}
+
+/// Spec 5.6 and 8.2. A reseal is not a change of the agent for an admin or for the route.
+#[tokio::test]
+async fn a_reseal_changes_only_the_blob_and_its_generation() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = AgentId::new(org(), u(1));
+    with_old_blob(&db, &id).await;
+    db.execute_unprepared(
+        "UPDATE agent SET version = 5, updated_at = now() - interval '1 day'; UPDATE agent_external SET route_generation = 4; \
+         UPDATE agent_observation SET reachability = 'not_reachable', reachability_reason = 'timeout', last_check_at = now(), last_success_at = now()",
+    )
+    .await
+    .expect("an agent with a history");
+    let before = stored(&db, &prn_of(&id)).await;
+    let mut c = serve_with(&db, operator(), Arc::new(PublicSealer::new(&db))).await;
+    let new = sealed_to(0, &id, 2, "value");
+    assert_eq!(reseal(&mut c, reseal_request(&prn_of(&id), 1, old_key(), &new)).await.expect("a reseal"), 2);
+    let want = ExternalAgentRecord {
+        credential_blob: Some(SealedBlob::new(new)),
+        credential_generation: 2,
+        ..before
+    };
+    assert_eq!(stored(&db, &prn_of(&id)).await, want);
+
+    let changes = PgExternalAgentRegistry::new(db.clone())
+        .changes(&id, PageRequest { size: 10, after: None })
+        .await
+        .expect("the changes")
+        .items;
+    assert_eq!(changes.len(), 2, "the registration and the reseal");
+    let row = &changes[0];
+    assert_eq!((row.action, row.version, &row.url), (ChangeAction::ResealCredential, 5, &None));
+    assert_eq!((row.changed_fields.len(), row.author.principal.uuid()), (0, u(0x20)));
+    assert_eq!(row.author.credential, ChangeCredential::ApiKey { key_id: "key-1".to_owned() });
+    let sql = "SELECT count(*) AS n FROM agent_change c WHERE row_to_json(c)::text LIKE '%";
+    for key in [old_key(), new_key()] {
+        assert_eq!(support::scalar_i64(&db, &format!("{sql}{}%'", key.to_hex())).await, 0, "a key id in a change row");
+    }
+}
+
+/// Spec 8.2: a write with an old view, and a request with a bad value, write nothing.
+#[tokio::test]
+async fn a_reseal_refuses_an_old_view() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let registry = PgExternalAgentRegistry::new(db.clone());
+    let [id, archived, cleared, unknown] = [1, 2, 3, 4].map(|n| AgentId::new(org(), u(n)));
+    for id in [&id, &archived, &cleared] {
+        with_old_blob(&db, id).await;
+    }
+    registry.archive(&archived, &key_author()).await.expect("an archive");
+    registry.clear_credential(&cleared, 1, &key_author()).await.expect("a clear");
+    let changes = "SELECT count(*) AS n FROM agent_change";
+    let (count, mut before) = (support::scalar_i64(&db, changes).await, Vec::new());
+    for id in [&id, &archived, &cleared] {
+        before.push(stored(&db, &prn_of(id)).await);
+    }
+
+    let mut c = serve_with(&db, operator(), Arc::new(PublicSealer::new(&db))).await;
+    let blob = |id: &AgentId| sealed_to(0, id, 2, "value");
+    let other_org = AgentId::new(u(0x600), id.uuid());
+    for (what, request) in [
+        ("an old generation", reseal_request(&prn_of(&id), 0, old_key(), &blob(&id))),
+        ("a new generation", reseal_request(&prn_of(&id), 2, old_key(), &blob(&id))),
+        ("a different key id", reseal_request(&prn_of(&id), 1, new_key(), &blob(&id))),
+        ("an archived agent", reseal_request(&prn_of(&archived), 1, old_key(), &blob(&archived))),
+        ("a cleared credential", reseal_request(&prn_of(&cleared), 1, old_key(), &blob(&cleared))),
+        ("an unknown agent", reseal_request(&prn_of(&unknown), 1, old_key(), &blob(&unknown))),
+        ("a different org", reseal_request(&prn_of(&other_org), 1, old_key(), &blob(&other_org))),
+    ] {
+        let status = reseal(&mut c, request).await.expect_err(what);
+        assert_eq!((status.code(), info(&status, "").0), (Code::Aborted, reason(ErrorReason::AgentCredentialChanged)), "{what}");
+    }
+
+    // The header of the current key, with a length of the test.
+    let long = |len: usize| {
+        let mut bytes = blob(&id);
+        bytes.resize(len, 7);
+        bytes
+    };
+    let mut version = blob(&id);
+    version[0] = 2;
+    let good = || reseal_request(&prn_of(&id), 1, old_key(), &blob(&id));
+    let bad_key = |len: usize| pb::ResealExternalAgentCredentialRequest {
+        expected_key_id: vec![1; len].into(),
+        ..good()
+    };
+    for (field, request) in [
+        ("sealed_blob", reseal_request(&prn_of(&id), 1, old_key(), &[])),
+        ("sealed_blob", reseal_request(&prn_of(&id), 1, old_key(), &long(57))),
+        ("sealed_blob", reseal_request(&prn_of(&id), 1, old_key(), &long(4154))),
+        ("sealed_blob", reseal_request(&prn_of(&id), 1, old_key(), &sealed_to(1, &id, 2, "value"))),
+        ("sealed_blob", reseal_request(&prn_of(&id), 1, old_key(), &version)),
+        ("expected_key_id", bad_key(0)),
+        ("expected_key_id", bad_key(7)),
+        ("expected_key_id", bad_key(9)),
+        ("agent_prn", pb::ResealExternalAgentCredentialRequest { agent_prn: "x".to_owned(), ..good() }),
+    ] {
+        let status = reseal(&mut c, request).await.expect_err(field);
+        assert_eq!(status.code(), Code::InvalidArgument, "{field}");
+        assert_eq!(info(&status, "field"), (reason(ErrorReason::InvalidAgentField), Some(field.to_owned())));
+    }
+    for (id, before) in [&id, &archived, &cleared].into_iter().zip(before) {
+        assert_eq!(stored(&db, &prn_of(id)).await, before);
+    }
+    assert_eq!(support::scalar_i64(&db, changes).await, count, "no refused call wrote a change row");
+
+    // The two limits of the length are valid.
+    for (generation, key, len) in [(1, old_key(), 58), (2, new_key(), 4153)] {
+        let request = reseal_request(&prn_of(&id), generation, key, &long(len));
+        assert_eq!(reseal(&mut c, request).await.expect("a valid length"), generation + 1);
+    }
+}
+
+/// A reseal never replaces the newer value of an admin, and it does not stop the set of an admin.
+#[tokio::test]
+async fn a_set_and_a_reseal_in_each_order() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let [first, second] = [1, 2].map(|n| AgentId::new(org(), u(n)));
+    for id in [&first, &second] {
+        with_old_blob(&db, id).await;
+    }
+    let mut admin = serve_with(&db, key(MANAGE), Arc::new(PublicSealer::new(&db))).await;
+    let mut c = serve_with(&db, operator(), Arc::new(PublicSealer::new(&db))).await;
+    let request = |id: &AgentId| reseal_request(&prn_of(id), 1, old_key(), &sealed_to(0, id, 2, "value"));
+
+    set(&mut admin, &prn_of(&first), 1, "newer").await.expect("a set");
+    let status = reseal(&mut c, request(&first)).await.expect_err("the old view");
+    assert_eq!((status.code(), info(&status, "").0), (Code::Aborted, reason(ErrorReason::AgentCredentialChanged)));
+    let row = stored(&db, &prn_of(&first)).await;
+    assert_eq!(open(&row, 2, &row.fields.url, &blob_of(&row)).as_deref(), Some("newer"));
+
+    assert_eq!(reseal(&mut c, request(&second)).await.expect("a reseal"), 2);
+    set(&mut admin, &prn_of(&second), 1, "newer").await.expect("a set with the version from before the reseal");
+    let row = stored(&db, &prn_of(&second)).await;
+    assert_eq!((row.version, row.credential_generation), (2, 3));
+    assert_eq!(open(&row, 3, &row.fields.url, &blob_of(&row)).as_deref(), Some("newer"));
+}
+
+/// The two messages hold a blob. No log line holds it, also at TRACE.
+#[tokio::test]
+async fn no_log_line_of_a_reseal_holds_the_blob() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let id = AgentId::new(org(), u(1));
+    let old = blob_of(&with_old_blob(&db, &id).await);
+    let new = sealed_to(0, &id, 2, "value");
+    let mut c = serve_with(&db, operator(), Arc::new(PublicSealer::new(&db))).await;
+    let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+    to_reseal(&mut c, "", 0).await.expect("the list");
+    reseal(&mut c, reseal_request(&prn_of(&id), 1, old_key(), &new)).await.expect("a reseal");
+    reseal(&mut c, reseal_request(&prn_of(&id), 1, old_key(), &new)).await.expect_err("an old view");
+    let text = logs.text();
+    assert!(text.contains("ResealExternalAgentCredential") && text.contains("credential_generation=2"), "{text}");
+    for blob in [old, new] {
+        assert_no_blob(&text, &blob);
+    }
 }

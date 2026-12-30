@@ -12,8 +12,11 @@
 //!
 //! An unknown id, the id of a hosted agent and the id of another org all give the probe answer of
 //! `AgentAdmin`, so the answer does not tell which ids exist.
+//!
+//! The two reseal calls of the gateway operator have a different right. See [`reseal`].
 
 pub mod credential;
+pub mod reseal;
 pub mod rules;
 pub mod sealer;
 

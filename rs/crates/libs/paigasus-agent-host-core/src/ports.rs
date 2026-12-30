@@ -14,7 +14,7 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::claim::{Claim, ClaimConfig};
-use crate::external_agent::{ChangeAuthor, ChangeRecord, CredentialChange, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, NewCredential, SealedBlob};
+use crate::external_agent::{ChangeAuthor, ChangeRecord, CredentialChange, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, NewCredential, ResealCandidate, ResealWrite, SealedBlob};
 pub use crate::fault::FaultPoint;
 use crate::ids::{AgentId, EventId, InboxId, PrincipalId, ThreadId, TimerId};
 use crate::inbox::{Inbox, NewInboxEvent};
@@ -327,6 +327,17 @@ pub trait ExternalAgentRegistry: Send + Sync {
     async fn changes(&self, id: &AgentId, page: PageRequest) -> Result<Page<ChangeRecord>, RegistryError>;
     /// The active and enabled agents of an organization, in order of the label.
     async fn routes(&self, org: Uuid) -> Result<Vec<ExternalAgentRecord>, RegistryError>;
+    /// The stored blobs of all organizations whose first 9 bytes are not `header`, in order of the
+    /// agent id, after the agent `after`. `header` is the version byte and the current key id. `None`
+    /// selects each blob. It gives at most `limit` rows.
+    ///
+    /// An operator removes the old key when this list is empty. So a row that cannot be read is an
+    /// error, and never a row that the list leaves out.
+    async fn reseal_candidates(&self, header: Option<[u8; 9]>, after: Option<Uuid>, limit: u32) -> Result<Vec<ResealCandidate>, RegistryError>;
+    /// Replace the stored blob, and return the new generation. It changes no version, no route
+    /// generation and no time of the agent. An unknown agent, no stored blob, and a stored generation
+    /// or key id that is not the expected one are all [`RegistryError::AgentCredentialChanged`].
+    async fn reseal_credential(&self, write: &ResealWrite, author: &ChangeAuthor) -> Result<i64, RegistryError>;
 }
 
 /// What this host can run. The registry checks the model and the tools of an agent against it.

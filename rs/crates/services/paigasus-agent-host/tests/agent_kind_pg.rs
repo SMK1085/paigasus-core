@@ -19,7 +19,7 @@ use paigasus_agent_host::adapters::persistence::external_agents::{self, PgExtern
 use paigasus_agent_host::adapters::persistence::lease_store::{PgInboxSampler, PgLeaseStore};
 use paigasus_agent_host::application::inbox_sampler::InboxSampler;
 use paigasus_agent_host_core::context::ContextPolicy;
-use paigasus_agent_host_core::external_agent::{CredentialChange, ExternalAgentPatch, NewCredential};
+use paigasus_agent_host_core::external_agent::{CredentialChange, ExternalAgentPatch, NewCredential, ResealWrite};
 use paigasus_agent_host_core::ids::{AgentId, InboxId, PrincipalId};
 use paigasus_agent_host_core::ports::{AgentRegistry, ExternalAgentRegistry, LeaseRepository};
 use paigasus_agent_host_core::registry::{AgentFields, GatewayModels, PageRequest, RegistryError};
@@ -250,6 +250,22 @@ async fn the_routes_do_not_hold_a_hosted_agent() {
     assert_eq!(routes.iter().map(|a| a.id.clone()).collect::<Vec<_>>(), [external()]);
 }
 
+/// The two agents have a blob in the side table, so only the filter keeps the hosted agent out.
+#[tokio::test]
+async fn the_reseal_does_not_read_a_hosted_agent() {
+    let Some((_node, db)) = hosted_with_side_rows().await else { return };
+    db.execute_unprepared("UPDATE agent_external SET credential_blob = decode(repeat('01', 58), 'hex'), credential_generation = 1")
+        .await
+        .expect("the blobs");
+    let registry = PgExternalAgentRegistry::new(db.clone());
+    for header in [None, Some([9; 9])] {
+        let found = registry.reseal_candidates(header, None, 100).await.expect("the candidates");
+        assert_eq!(found.iter().map(|c| c.agent.clone()).collect::<Vec<_>>(), [external()], "{header:?}");
+    }
+    assert_eq!(rows(&db, external_agents::RESEAL_READ_SQL, key(&hosted())).await, 0);
+    assert_eq!(rows(&db, external_agents::RESEAL_READ_SQL, key(&external())).await, 1);
+}
+
 #[tokio::test]
 async fn the_row_lock_of_an_external_write_does_not_take_a_hosted_agent() {
     let Some((_node, db)) = two_kinds().await else { return };
@@ -311,4 +327,12 @@ async fn an_external_write_on_a_hosted_id_is_not_found() {
     assert_eq!(registry.set_credential(&hosted(), 1, &credential, &key_author()).await, Err(RegistryError::NotFound));
     assert_eq!(registry.clear_credential(&hosted(), 1, &key_author()).await, Err(RegistryError::NotFound));
     assert_eq!(registry.archive(&hosted(), &key_author()).await, Err(RegistryError::NotFound));
+    // A reseal has one answer for each agent that it cannot write.
+    let write = ResealWrite {
+        agent: hosted(),
+        expected_generation: 0,
+        expected_key_id: [1; 8],
+        blob: blob(1),
+    };
+    assert_eq!(registry.reseal_credential(&write, &key_author()).await, Err(RegistryError::AgentCredentialChanged));
 }

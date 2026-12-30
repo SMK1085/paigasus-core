@@ -181,6 +181,26 @@ pub struct NewCredential {
     pub expected_generation: i64,
 }
 
+/// A stored blob that the gateway must seal again, with the values to which the blob is bound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResealCandidate {
+    pub agent: AgentId,
+    pub url: String,
+    pub blob: SealedBlob,
+    pub generation: i64,
+}
+
+/// A blob that the gateway sealed again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResealWrite {
+    pub agent: AgentId,
+    /// The generation of the blob that the gateway opened. The seal of `blob` holds the next one.
+    pub expected_generation: i64,
+    /// The key id of the blob that the gateway opened.
+    pub expected_key_id: [u8; 8],
+    pub blob: SealedBlob,
+}
+
 /// What an update does with the stored credential.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum CredentialChange {

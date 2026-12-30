@@ -13,11 +13,12 @@ use async_trait::async_trait;
 use jiff::Timestamp;
 use paigasus_agent_host_core::external_agent::{
     ChangeAction, ChangeAuthor, ChangeCredential, ChangeRecord, CredentialChange, EntryPath, ExternalAgentFields, ExternalAgentPatch, ExternalAgentProtocol, ExternalAgentRecord, NewCredential,
-    Observation, Reachability, SealedBlob, UrlChange, UrlMark,
+    Observation, Reachability, ResealCandidate, ResealWrite, SealedBlob, UrlChange, UrlMark,
 };
 use paigasus_agent_host_core::ids::{AgentId, PrincipalId};
 use paigasus_agent_host_core::ports::ExternalAgentRegistry;
 use paigasus_agent_host_core::registry::{Page, PageRequest, RegistryError};
+use paigasus_model_seal::{KeyId, blob_key_id};
 use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, QueryResult, TransactionTrait};
 use uuid::Uuid;
 
@@ -105,6 +106,19 @@ const CHANGES_SQL: &str = "SELECT id, org_id, agent_id, (EXTRACT(EPOCH FROM crea
      old_origin, old_url_sha256, new_origin, new_url_sha256 \
      FROM agent_change WHERE org_id = $1 AND agent_id = $2 \
      AND ($3::uuid IS NULL OR seq < (SELECT c.seq FROM agent_change c WHERE c.id = $3 AND c.org_id = $1 AND c.agent_id = $2)) ORDER BY seq DESC LIMIT $4";
+
+/// `$1` = the version byte and the key id of the current public key, or NULL for each blob. `$2` = the
+/// last agent of the page before. It covers all organizations, so it has no filter on the org, on
+/// `enabled` or on `archived_at`. It reads no word, because a newer release can store one that this
+/// binary does not know, and the blob of that row needs the reseal too.
+const RESEAL_CANDIDATES_SQL: &str = "SELECT x.org_id, x.agent_id, x.url, x.credential_blob, x.credential_generation \
+     FROM agent_external x JOIN agent a ON a.org_id = x.org_id AND a.id = x.agent_id \
+     WHERE a.kind = 'external' AND x.credential_blob IS NOT NULL AND ($1::bytea IS NULL OR substring(x.credential_blob FROM 1 FOR 9) <> $1) \
+     AND ($2::uuid IS NULL OR x.agent_id > $2) ORDER BY x.agent_id LIMIT $3";
+
+/// `$1` = org, `$2` = agent. It reads no word, for the reason of [`RESEAL_CANDIDATES_SQL`].
+pub const RESEAL_READ_SQL: &str = "SELECT a.version, x.credential_blob, x.credential_generation \
+     FROM agent a JOIN agent_external x ON x.org_id = a.org_id AND x.agent_id = a.id WHERE a.org_id = $1 AND a.id = $2 AND a.kind = 'external'";
 
 /// The registry of external agents on a Postgres pool.
 #[derive(Debug, Clone)]
@@ -231,10 +245,15 @@ async fn read_locked(tx: &DatabaseTransaction, id: &AgentId) -> Result<ExternalA
         .ok_or_else(|| RegistryError::Store("a locked external agent has no row in a side table".to_owned()))
 }
 
+/// Lock the row of an external agent. It is `false` when there is no such agent.
+async fn lock_row(tx: &DatabaseTransaction, id: &AgentId) -> Result<bool, RegistryError> {
+    let locked = tx.query_one_raw(stmt(LOCK_SQL, vec![id.org().into(), id.uuid().into()])).await.map_err(store)?;
+    Ok(locked.is_some())
+}
+
 /// Lock the row of an external agent and read it.
 async fn lock(tx: &DatabaseTransaction, id: &AgentId) -> Result<ExternalAgentRecord, RegistryError> {
-    let locked = tx.query_one_raw(stmt(LOCK_SQL, vec![id.org().into(), id.uuid().into()])).await.map_err(store)?;
-    if locked.is_none() {
+    if !lock_row(tx, id).await? {
         return Err(RegistryError::NotFound);
     }
     read_locked(tx, id).await
@@ -289,14 +308,16 @@ async fn change_credential(tx: &DatabaseTransaction, id: &AgentId, blob: Option<
     write_credential(tx, id, blob, RouteStep::Count).await?;
     let record = read_locked(tx, id).await?;
     let action = if blob.is_some() { ChangeAction::SetCredential } else { ChangeAction::ClearCredential };
-    record_change(tx, &record, action, &[], None, author).await?;
+    record_change(tx, id, record.version, action, &[], None, author).await?;
     Ok(record)
 }
 
-/// Add one row to the change record, in the transaction of the change.
+/// Add one row to the change record, in the transaction of the change. `version` is the version of
+/// the agent after the change.
 async fn record_change(
     tx: &DatabaseTransaction,
-    agent: &ExternalAgentRecord,
+    id: &AgentId,
+    version: u64,
     action: ChangeAction,
     changed: &[&'static str],
     url: Option<UrlChange>,
@@ -310,13 +331,13 @@ async fn record_change(
     let (old_origin, old_sha256) = old.map(|m| (m.origin, m.sha256)).unzip();
     let (new_origin, new_sha256) = new.map(|m| (m.origin, m.sha256)).unzip();
     let values = vec![
-        agent.id.org().into(),
-        agent.id.uuid().into(),
+        id.org().into(),
+        id.uuid().into(),
         action.as_str().into(),
         author.principal.uuid().into(),
         credential_type.into(),
         key_id.into(),
-        i64::try_from(agent.version).map_err(store)?.into(),
+        i64::try_from(version).map_err(store)?.into(),
         changed.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>().into(),
         old_origin.into(),
         old_sha256.into(),
@@ -385,7 +406,7 @@ impl ExternalAgentRegistry for PgExternalAgentRegistry {
             new: url_mark(&fields.url),
         };
         let changed: &[_] = if credential.is_some() { &["credential"] } else { &[] };
-        record_change(&tx, &record, ChangeAction::Register, changed, Some(url), author).await?;
+        record_change(&tx, id, record.version, ChangeAction::Register, changed, Some(url), author).await?;
         tx.commit().await.map_err(store)?;
         Ok(record)
     }
@@ -460,7 +481,7 @@ impl ExternalAgentRegistry for PgExternalAgentRegistry {
             (["enabled"], false) => ChangeAction::Disable,
             _ => ChangeAction::Update,
         };
-        record_change(&tx, &record, action, &changed, url, author).await?;
+        record_change(&tx, id, record.version, action, &changed, url, author).await?;
         tx.commit().await.map_err(store)?;
         Ok(record)
     }
@@ -494,7 +515,7 @@ impl ExternalAgentRegistry for PgExternalAgentRegistry {
         tx.execute_raw(stmt(ARCHIVE_SQL, vec![id.org().into(), id.uuid().into()])).await.map_err(store)?;
         write_credential(&tx, id, None, RouteStep::Keep).await?;
         let record = read_locked(&tx, id).await?;
-        record_change(&tx, &record, ChangeAction::Archive, &[], None, author).await?;
+        record_change(&tx, id, record.version, ChangeAction::Archive, &[], None, author).await?;
         tx.commit().await.map_err(store)?;
         Ok(record)
     }
@@ -523,5 +544,45 @@ impl ExternalAgentRegistry for PgExternalAgentRegistry {
             }
         }
         Ok(routes)
+    }
+
+    async fn reseal_candidates(&self, header: Option<[u8; 9]>, after: Option<Uuid>, limit: u32) -> Result<Vec<ResealCandidate>, RegistryError> {
+        let values = vec![header.map(|h| h.to_vec()).into(), after.into(), i64::from(limit).into()];
+        let rows = self.db.query_all_raw(stmt(RESEAL_CANDIDATES_SQL, values)).await.map_err(store)?;
+        // One row that cannot be read stops the page. A row must never be left out.
+        rows.iter()
+            .map(|row| {
+                Ok(ResealCandidate {
+                    agent: AgentId::new(row.try_get("", "org_id").map_err(store)?, row.try_get("", "agent_id").map_err(store)?),
+                    url: row.try_get("", "url").map_err(store)?,
+                    blob: SealedBlob::new(row.try_get("", "credential_blob").map_err(store)?),
+                    generation: row.try_get("", "credential_generation").map_err(store)?,
+                })
+            })
+            .collect()
+    }
+
+    async fn reseal_credential(&self, write: &ResealWrite, author: &ChangeAuthor) -> Result<i64, RegistryError> {
+        let id = &write.agent;
+        let tx = self.db.begin().await.map_err(store)?;
+        // The lock first. The comparison must see each earlier write of an admin.
+        if !lock_row(&tx, id).await? {
+            return Err(RegistryError::AgentCredentialChanged);
+        }
+        let row = tx
+            .query_one_raw(stmt(RESEAL_READ_SQL, vec![id.org().into(), id.uuid().into()]))
+            .await
+            .map_err(store)?
+            .ok_or_else(|| RegistryError::Store("a locked external agent has no row in a side table".to_owned()))?;
+        let stored: Option<Vec<u8>> = row.try_get("", "credential_blob").map_err(store)?;
+        let generation: i64 = row.try_get("", "credential_generation").map_err(store)?;
+        let key_id = stored.as_deref().and_then(blob_key_id);
+        if generation != write.expected_generation || key_id != Some(KeyId::from_bytes(write.expected_key_id)) {
+            return Err(RegistryError::AgentCredentialChanged);
+        }
+        write_credential(&tx, id, Some(&write.blob), RouteStep::Keep).await?;
+        record_change(&tx, id, counter(&row, "version")?, ChangeAction::ResealCredential, &[], None, author).await?;
+        tx.commit().await.map_err(store)?;
+        Ok(generation + 1)
     }
 }
