@@ -16,7 +16,7 @@ afterEach(() => {
 
 const list = (names: readonly string[]): string => `permit(principal == ?principal, action in [${names.map((name) => `Pgs::Iam::Action::"${name}"`).join(', ')}], resource in ?resource);`;
 
-/** 17 roles. Each role has a different number of actions, so a sort by "Actions" has one result. */
+/** One row for each role of ROLE_SCOPES. Each role has a different number of actions, so a sort by "Actions" has one result. */
 const ROLES = toRoles(
   Object.keys(ROLE_SCOPES).map((id, index) => ({
     id,

@@ -85,8 +85,8 @@ describe('ROLE_SCOPES against the Rust role catalog', () => {
     for (const key of Object.keys(ROLE_SCOPES)) expect(roleLabel(key)).not.toBe(key);
   });
 
-  it('names the four roles that exist only at Root', () => {
-    expect(Object.keys(ROLE_SCOPES).filter(isRootOnly).sort()).toEqual(['agent_gateway', 'model_credential_resealer', 'platform_admin', 'tool_policy_reader']);
+  it('names the five roles that exist only at Root', () => {
+    expect(Object.keys(ROLE_SCOPES).filter(isRootOnly).sort()).toEqual(['agent_credential_resealer', 'agent_gateway', 'model_credential_resealer', 'platform_admin', 'tool_policy_reader']);
   });
 
   it('shows a role that it does not know as Unknown', () => {
