@@ -18,7 +18,7 @@ export interface ReplayRequest extends Corpora {
 export interface ReplayResponse {
   /** The number of rows that the Worker compared, for each corpus. */
   checked: Record<keyof ReplayRequest, number>;
-  /** One `<label>#<row index>` for each comparison that failed. */
+  /** One `<label>#<row index>` for each comparison that failed. A throw adds `!throw`. */
   mismatches: string[];
   mint: string;
 }

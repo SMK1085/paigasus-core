@@ -132,6 +132,11 @@ describe('on workerd', () => {
       prn_parse: [
         { ...first(corpora.prn_parse), service: 'x' },
         { input: 'nonsense', error_kind: 'x', ...NO_FIELDS },
+        // One wrong field per row. prn_fields.parse uses the same five-field comparison.
+        { ...first(corpora.prn_parse), region: 'x' },
+        { ...first(corpora.prn_parse), org: 'x' },
+        { ...first(corpora.prn_parse), resource_type: 'x' },
+        { ...first(corpora.prn_parse), resource_id: 'x' },
       ],
       bad_rand_hex: [{ rand_hex: 'zz', error: 'x' }],
     });
@@ -147,6 +152,10 @@ describe('on workerd', () => {
       'prn_fields.build#0',
       'prn_parse.ok#0',
       'prn_parse.error#1',
+      'prn_parse.ok#2',
+      'prn_parse.ok#3',
+      'prn_parse.ok#4',
+      'prn_parse.ok#5',
       'bad_rand_hex#0',
     ]);
   });

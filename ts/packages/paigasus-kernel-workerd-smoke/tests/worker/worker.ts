@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The Worker under test (SMA-432). It replays the parity corpora through the public API of
-// @paigasus/kernel. Each comparison has a label, and a failed one is recorded as `<label>#<row>`.
+// @paigasus/kernel. Each comparison has a label. A failed one is recorded as `<label>#<row>`, with
+// `!throw` after it for a throw.
 import { mint, mintUuid7, prnBuild, prnCanonicalize, prnCedarEntityId, prnCedarEntityType, prnParse, sum } from '@paigasus/kernel';
 import type { ReplayRequest, ReplayResponse } from './protocol';
 
@@ -38,11 +39,12 @@ function replay(request: ReplayRequest): ReplayResponse {
   function each<K extends keyof ReplayRequest>(name: K, rows: ReplayRequest[K][number][], body: (row: ReplayRequest[K][number], check: (label: string, compare: () => boolean) => void) => void): void {
     rows.forEach((row, index) => {
       body(row, (label, compare) => {
-        // An unexpected throw is a mismatch too.
+        // An unexpected throw is a mismatch with its own suffix. A test that expects a wrong value
+        // then does not accept a trap or a throw.
         try {
           if (!compare()) mismatches.push(`${label}#${index}`);
         } catch {
-          mismatches.push(`${label}#${index}`);
+          mismatches.push(`${label}#${index}!throw`);
         }
       });
       checked[name] += 1;
