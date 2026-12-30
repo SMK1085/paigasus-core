@@ -260,7 +260,7 @@ route_coupling "route, iam and gateway" "iam,gateway" "" --set zones.gateway.ena
 # SMA-799 follow-up. The agents zone is a third zone: one more HTTPRoute, to the agents console Service,
 # on /agents. AGZ is defined above. The agents zone has no timeouts by default.
 route_coupling "route, iam, gateway and agents" "agents,gateway,iam" "" --set zones.gateway.enabled=true "${AGZ[@]}"
-route_shape "route, agents zone has no timeouts and no annotations" 'agents:-:- gateway:{"request":"10m"}:- iam:-:-' \
+route_shape "route, agents zone has a 10m request timeout and no annotations" 'agents:{"request":"10m"}:- gateway:{"request":"10m"}:- iam:-:-' \
   "${ROUTE[@]}" --set zones.gateway.enabled=true "${AGZ[@]}"
 # H3 (D3, AC7). Route mode with the Ingress off needs no TLS Secret.
 route_coupling "route, ingress disabled, no TLS Secret" "iam,gateway" "" --set zones.gateway.enabled=true \
@@ -275,7 +275,7 @@ route_shape "route, annotations" \
   'gateway:{"request":"10m"}:{"example.test/owner":"team"} iam:-:{"example.test/owner":"team"}' \
   "${ROUTE[@]}" --set zones.gateway.enabled=true --set 'httpRoute.annotations.example\.test/owner=team'
 route_shape "route, no annotations" 'gateway:{"request":"10m"}:- iam:-:-' "${ROUTE[@]}" --set zones.gateway.enabled=true
-# H5-H7 (AC9). The gateway zone has a 10m request default; the iam zone has none. A zone key wins
+# H5-H7 (AC9). The gateway zone (and the agents zone, above) has a 10m request default; the iam zone has none. A zone key wins
 # over the same chart key, per key. With no key set, no rule has a timeouts key.
 route_shape "route, default timeouts" 'gateway:{"request":"10m"}:- iam:-:-' \
   "${ROUTE[@]}" --set zones.gateway.enabled=true

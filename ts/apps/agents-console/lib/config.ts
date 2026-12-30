@@ -44,7 +44,8 @@ const grpcUrl = z.string().transform((value, ctx) => {
 
 /**
  * The services that this zone cannot run without. It calls IAM for every session, and the
- * console pages call the agent host. A `gateway` entry is optional: only the console switcher reads it.
+ * console pages call the agent host. A `gateway` entry is optional: the console switcher and the call page
+ * of an external agent read it, and without it the call page shows an explanation.
  */
 const REQUIRED_SERVICES = ['iam', 'agents'] as const;
 

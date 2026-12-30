@@ -299,6 +299,8 @@ tasks:
       - 'lib/**/*'
       - 'proxy.ts'
       - 'tests/**/*'
+      # The recorded AG-UI streams (SMA-1065) that the tests of the call page read.
+      - '/docs/spikes/sma-1065/fixtures/**/*'
       - 'vitest.config.ts'
       # tests/unit/hydration.test.ts compares its limit with the timeouts of this config, and
       # tests/unit/e2e-read-only.test.ts reads its globalSetup. `merge: replace` below removes the

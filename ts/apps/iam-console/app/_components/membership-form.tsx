@@ -65,8 +65,9 @@ export function AttachMembershipForm({
   const [role, setRole] = useState<LevelRole>('member');
   const handledRef = useRef<unknown>(null);
   const roleRef = useRef<HTMLSelectElement>(null);
-  // Before the effect of `onAdded`: the dialog must not be pending when it closes.
-  useEffect(() => {
+  // A layout effect runs in the commit that shows the result, so the dialog and the result change together. With
+  // a passive effect, the error shows first while the dialog is still pending: it refuses Escape and Close.
+  useLayoutEffect(() => {
     onPendingChange?.(pending);
   }, [pending, onPendingChange]);
   const onAddedRef = useRef(onAdded);
