@@ -3,10 +3,11 @@
 // What the pages offer for the write actions (SMA-799 Task 11): the Replay button, and the decision form.
 // The host decides on access. The page only chooses what it offers: the button props come from the ACCESS
 // value of the answer and from the stored dead reason, never from a text or a client value.
-import { isValidElement, type ReactElement, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetDiscoveryForTest } from '@paigasus/console-core';
 import { EventDeadReason, InboxAccess, InboxEventStatus, PendingApprovalHidden } from '@paigasus/sdk/agents';
+import { dataTableProps, elementsNamed } from '../support/elements';
 import { installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
 import { EVENT, INBOX, ORG, content, eventSummary, flightOf, hiddenPending, inZone, inboxPrnOf, operatedInbox, pending, resetHost, run } from './operator-support';
 
@@ -37,19 +38,6 @@ beforeEach(async () => {
 afterEach(() => {
   resetDiscoveryForTest();
 });
-
-/** Every element in the tree whose component is called `name`. It walks `children`, and calls no component. */
-function elementsNamed(node: ReactNode, name: string, out: ReactElement<Record<string, unknown>>[] = []): ReactElement<Record<string, unknown>>[] {
-  if (Array.isArray(node)) {
-    for (const child of node as ReactNode[]) elementsNamed(child, name, out);
-    return out;
-  }
-  if (!isValidElement(node)) return out;
-  const element = node as ReactElement<Record<string, unknown>>;
-  if (typeof element.type === 'function' && element.type.name === name) out.push(element);
-  elementsNamed(element.props['children'] as ReactNode, name, out);
-  return out;
-}
 
 const eventElement = async (): Promise<ReactNode> => await EventPage({ params: Promise.resolve({ org: ORG, inbox: INBOX, event: EVENT }) });
 const inboxElement = async (): Promise<ReactNode> => await InboxPage({ params: Promise.resolve({ org: ORG, inbox: INBOX }), searchParams: Promise.resolve({}) });
@@ -136,7 +124,7 @@ describe('the Replay button in the events tab', () => {
     expect(html.match(/data-testid="replay-button"/g)).toHaveLength(1);
   });
 
-  it('keys each button by the event id, the replay count and the status, and keeps the page token in the reload link', async () => {
+  it('gives the table the values of the key of each button, and keeps the page token in the reload link', async () => {
     env.agents.setHandlers({
       getOperatedInbox: () => ({ inbox: operatedInbox() }),
       listInboxEvents: () => ({ events: [eventSummary({ replayCount: 2 })], access: InboxAccess.OWNER }),
@@ -146,10 +134,10 @@ describe('the Replay button in the events tab', () => {
     expect(table).toBeDefined();
     const { EventTable } = await import('../../app/_components/event-table');
     const rendered = EventTable(table?.props as never);
-    const [button] = elementsNamed(rendered, 'ReplayButton');
-    expect(button?.key).toBe(`${EVENT}:2:dead`);
-    expect(String(button?.props['reloadHref'])).toContain('pageToken=tok-1');
-    expect(String(button?.props['reloadHref'])).toContain('tab=events');
+    const props = dataTableProps(rendered);
+    expect(props.rows).toMatchObject([{ eventId: EVENT, replayCount: 2, status: 'dead' }]);
+    expect(String(props.context?.['reloadHref'])).toContain('pageToken=tok-1');
+    expect(String(props.context?.['reloadHref'])).toContain('tab=events');
   });
 
   // `canApprove`: the field `callerCanApprove` of GetOperatedInbox. `undefined`: an older host that does not set it.
@@ -165,8 +153,7 @@ describe('the Replay button in the events tab', () => {
     const page = await InboxPage({ params: Promise.resolve({ org: ORG, inbox: INBOX }), searchParams: Promise.resolve({}) });
     const [table] = elementsNamed(page, 'EventTable');
     const { EventTable } = await import('../../app/_components/event-table');
-    const [button] = elementsNamed(EventTable(table?.props as never), 'ReplayButton');
-    expect(button?.props['approvalsHref']).toBe(expected);
+    expect(dataTableProps(EventTable(table?.props as never)).context?.['approvalsHref']).toBe(expected);
   });
 
   it('passes the archived flag from the inbox header', async () => {

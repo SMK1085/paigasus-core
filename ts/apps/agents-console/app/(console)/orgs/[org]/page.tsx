@@ -19,7 +19,7 @@ import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
 import { isUuid } from '@paigasus/console-core';
-import { EmptyState, Link, PageHeader, SectionCard } from '@paigasus/ui';
+import { Link, PageHeader, SectionCard } from '@paigasus/ui';
 import { AgentsUnavailable } from '../../../_components/agents-unavailable';
 import { AttentionTable } from '../../../_components/attention-table';
 import { BadToken } from '../../../_components/bad-token';
@@ -76,10 +76,8 @@ export default async function OrgPage({ params }: Props): Promise<ReactElement> 
                 <BadToken first={orgPath(orgId)} />
               ) : attention.kind === 'error' ? (
                 await SectionError({ error: attention.error })
-              ) : attention.rows.length === 0 ? (
-                <EmptyState title="No inbox needs attention." headingLevel={3} />
               ) : (
-                <AttentionTable orgId={orgId} rows={attention.rows} labels={attention.labels} />
+                <AttentionTable orgId={orgId} rows={attention.rows} labels={attention.labels} label="Inboxes that need attention" emptyTitle="No inbox needs attention." pager={null} />
               )}
             </SectionCard>
           )}
