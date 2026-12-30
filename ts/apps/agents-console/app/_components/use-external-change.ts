@@ -122,7 +122,11 @@ export function useExternalChange<K extends string>(deps: ExternalChangeDeps<K>)
         if (done || stale === null) deps.focusAfter(change, triggerRef.current);
         else messageRef.current?.focus();
       },
-      focusTrigger: () => triggerRef.current?.focus(),
+      focusTrigger: () => {
+        // A refresh can remove the button while its dialog is open.
+        if (triggerRef.current?.isConnected === true) triggerRef.current.focus();
+        else deps.focusAfter(change, triggerRef.current);
+      },
       refresh: () => {
         router.refresh();
       },

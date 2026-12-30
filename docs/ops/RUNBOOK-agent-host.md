@@ -1677,8 +1677,8 @@ another answer as follows:
   `external_agents.recipient_public_key_file` is not set, `grpc_addr` is not set, or the host is too
   old. Do not send a credential to such a host. A host with no setting refuses a new or a resealed
   credential. It can still clear a credential. A host that is too old ignores the field in gRPC: it
-  registers the agent with no credential and gives no error. The console shows no credential field. It can
-  still remove a credential.
+  registers the agent with no credential and gives no error. The console shows no credential field for the
+  two hosts. A host that is too old has no route to remove a credential either: upgrade it first.
 - `agents.external.credential` is present, but a write of a credential fails with
   `agent-credential-sealing-failed`: the host cannot use the file of the public key, or the seal
   failed. Make sure that the file is at the path and holds the 32 bytes of the key.

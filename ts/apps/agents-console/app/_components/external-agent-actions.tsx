@@ -29,8 +29,8 @@ export type ExternalAgentActionsProps = {
 };
 
 function focusAfter(change: ExternalChange, trigger: HTMLElement | null): void {
-  if (change !== 'archive') {
-    trigger?.focus();
+  if (change !== 'archive' && trigger?.isConnected === true) {
+    trigger.focus();
     return;
   }
   const heading = document.querySelector<HTMLElement>('[data-testid="external-agent-registration"] h2');

@@ -320,8 +320,10 @@ use the HTTP API ([The routes](#the-routes)).
 1. Prepare the agent as in item 1 of [Set or replace a credential](#set-or-replace-a-credential).
 2. Open the page of the agent. Make sure that the URL is correct: the gateway sends the credential to it.
 3. In the card **Credential**, click **Set credential** or **Replace credential**. Paste the value and confirm.
-4. Wait 300 s. Then do items 7 and 8 of [Set or replace a credential](#set-or-replace-a-credential). The console
-   makes no file `admin-header`.
+4. Wait 300 s. Then do item 7 of [Set or replace a credential](#set-or-replace-a-credential).
+5. Send one run with the command of section 2, item 6. Set `GATEWAY` to the URL of the gateway and `TOKEN` to the
+   token of a caller with the role `agent_user`. Replace `support` with the label of the agent. The stream must
+   end with `RUN_FINISHED`.
 
 - To remove a credential, use **Remove credential**. First read the warnings in
   [Remove a credential](#remove-a-credential). Only the warnings apply to the console, not the commands.
