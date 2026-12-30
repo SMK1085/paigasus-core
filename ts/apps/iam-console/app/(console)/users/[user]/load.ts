@@ -5,7 +5,8 @@
 // Four reads then run in parallel. Each one has its own result, so a failure stays in its card. The
 // number of calls does not depend on the number of rows that the page shows.
 import 'server-only';
-import { callIam, parsePrincipalPrn, parseTenancyPrn, principalPrn, type IamClients, type IamResult } from '@paigasus/console-core';
+import { callIam, cedarCapabilityOf, parsePrincipalPrn, parseTenancyPrn, principalPrn, type IamClients, type IamResult } from '@paigasus/console-core';
+import type { ServiceState } from '@paigasus/discovery/types';
 import { readBounded } from '../../../../lib/bounded-read';
 import { timestampIso } from '../../../../lib/time';
 import { toUserRow, type UserRow } from '../../../../lib/users';
@@ -19,7 +20,8 @@ export type Cut<T> = { readonly rows: readonly T[]; readonly truncated: boolean 
 export type UserPageData = {
   readonly user: UserRow;
   readonly identities: IamResult<Identities>;
-  readonly grants: IamResult<readonly GrantRow[]>;
+  /** null when IAM does not report `iam.authz.cedar`: it then has no ListRoleGrants. */
+  readonly grants: IamResult<readonly GrantRow[] | null>;
   readonly memberships: IamResult<Cut<MembershipRow>>;
   /** Organization id to name. */
   readonly orgNames: IamResult<ReadonlyMap<string, string>>;
@@ -28,6 +30,7 @@ export type UserPageDeps = {
   readonly users: Pick<IamClients['users'], 'batchGetUsers' | 'findUserByEmail'>;
   readonly authz: Pick<IamClients['authz'], 'listRoleGrants'>;
   readonly tenancy: Pick<IamClients['tenancy'], 'listMemberships' | 'listOrganizations'>;
+  readonly iam: ServiceState;
 };
 
 async function readIdentities(users: UserPageDeps['users'], email: string, id: string): Promise<IamResult<Identities>> {
@@ -47,7 +50,9 @@ async function readIdentities(users: UserPageDeps['users'], email: string, id: s
 }
 
 /** A request with only a principal returns every grant (authz proto, ListRoleGrantsRequest, D6). */
-async function readGrants(authz: UserPageDeps['authz'], prn: string): Promise<IamResult<readonly GrantRow[]>> {
+async function readGrants(authz: UserPageDeps['authz'], iam: ServiceState, prn: string): Promise<IamResult<readonly GrantRow[] | null>> {
+  // As on the Members pages: with no capability, or with a degraded IAM, the console makes no call.
+  if (!cedarCapabilityOf(iam)) return { ok: true, value: null };
   const result = await callIam(() => authz.listRoleGrants({ principalPrn: prn }));
   if (!result.ok) return result;
   return { ok: true, value: result.value.grants.map((grant) => ({ id: grant.id, roleKey: grant.roleKey, scopePrn: grant.scopePrn })) };
@@ -87,7 +92,7 @@ export async function loadUserPage(deps: UserPageDeps, userId: string): Promise<
 
   const [identities, grants, memberships, orgNames] = await Promise.all([
     readIdentities(deps.users, user.email, id),
-    readGrants(deps.authz, prn),
+    readGrants(deps.authz, deps.iam, prn),
     readMemberships(deps.tenancy, prn),
     readOrgNames(deps.tenancy),
   ]);

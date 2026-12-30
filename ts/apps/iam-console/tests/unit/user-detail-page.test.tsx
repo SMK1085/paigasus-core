@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   listRoleGrants: vi.fn(),
   listMemberships: vi.fn(),
   listOrganizations: vi.fn(),
+  getServiceState: vi.fn(),
 }));
 
 vi.mock('server-only', () => ({}));
@@ -28,7 +29,11 @@ vi.mock('next/link', () => ({
     </a>
   ),
 }));
-vi.mock('../../lib/console', () => ({ iamClients: mocks.iamClients }));
+vi.mock('../../lib/console', () => ({
+  iamClients: mocks.iamClients,
+  sessionToken: () => Promise.resolve('token'),
+  discovery: () => ({ getServiceState: mocks.getServiceState }),
+}));
 
 const { default: UserPage, metadata } = await import('../../app/(console)/users/[user]/page');
 const { PageError } = await import('../../app/_components/page-error');
@@ -44,6 +49,8 @@ const ROOT = 'prn:pgs:iam:::root/00000000-0000-0000-0000-000000000000';
 const ISSUER = 'https://idp.example.com';
 const at = { seconds: 1_788_000_000n, nanos: 0 };
 const summary = { prn: PRN, email: 'ada@example.com', displayName: 'Ada Lovelace', status: 'active' };
+
+const iamWith = (capabilities: string[]) => ({ state: 'available', service: 'iam', descriptor: { service: 'iam', version: '1.0.0', capabilities }, capabilities });
 
 const page = (user: string = USER_ID): Promise<ReactElement> => UserPage({ params: Promise.resolve({ user }) });
 
@@ -74,6 +81,7 @@ const headings = (): string[] => [...document.body.querySelectorAll('h1')].map((
 
 beforeEach(() => {
   for (const mock of Object.values(mocks)) mock.mockReset();
+  mocks.getServiceState.mockResolvedValue(iamWith(['iam.authz.cedar']));
   mocks.iamClients.mockResolvedValue({
     users: { batchGetUsers: mocks.batchGetUsers, findUserByEmail: mocks.findUserByEmail },
     authz: { listRoleGrants: mocks.listRoleGrants },
@@ -206,6 +214,24 @@ describe('the roles card', () => {
     const roles = card(await mount(), 'Roles');
     expect(within(roles).getByRole('heading', { level: 3, name: 'No roles' })).toBeTruthy();
     expect(within(roles).getByText('Custom policies can also permit or forbid access.')).toBeTruthy();
+  });
+});
+
+describe('an IAM without iam.authz.cedar', () => {
+  // IAM answers UNIMPLEMENTED to ListRoleGrants then, and the role page of platform_admin is a 404.
+  it.each([
+    ['without the capability', iamWith([])],
+    ['degraded', { state: 'degraded', service: 'iam', reason: 'unavailable', descriptor: null, capabilities: [] }],
+  ])('%s: says that roles are not available, with no error, no link and no call', async (_case, state) => {
+    mocks.getServiceState.mockResolvedValue(state);
+    mocks.listRoleGrants.mockRejectedValue(new ConnectError('nope', Code.Unimplemented));
+    const roles = card(await mount(), 'Roles');
+    expect(within(roles).getByText('Roles are not available')).toBeTruthy();
+    expect(roles.querySelector('[data-presentation]')).toBeNull();
+    expect(within(roles).queryAllByRole('link')).toEqual([]);
+    expect(mocks.listRoleGrants).not.toHaveBeenCalled();
+    // The other cards do not need the capability.
+    expect(tableOf(card(await mount(), 'Memberships'))).toHaveLength(2);
   });
 });
 

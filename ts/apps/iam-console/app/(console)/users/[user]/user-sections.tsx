@@ -8,7 +8,7 @@ import { DateTime, EmptyState, SectionCard, Table, TableBody, TableCell, TableHe
 import { SectionError } from '../../../_components/section-error';
 import { LIST_ROW_CAP } from '../../../../lib/bounded-read';
 import type { UserRow } from '../../../../lib/users';
-import { userStatusLabel } from '../../orgs/_members/roles';
+import { MEMBERS_COPY, userStatusLabel } from '../../orgs/_members/roles';
 import { groupRoles, nodeCells } from './model';
 import type { UserPageData } from './load';
 
@@ -88,6 +88,8 @@ export function IdentitiesSection({ identities }: { readonly identities: UserPag
 
 function rolesBody(grants: UserPageData['grants'], orgNames: UserPageData['orgNames']): ReactElement {
   if (!grants.ok) return <SectionError error={grants.error} />;
+  // With no role there is also no link to the role page, which is a 404 without the capability.
+  if (grants.value === null) return <Muted>{MEMBERS_COPY.rolesUnavailable}</Muted>;
   const groups = groupRoles(grants.value, orgNames.ok ? orgNames.value : NO_NAMES);
   return (
     <div className="flex flex-col gap-4">

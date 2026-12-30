@@ -4,6 +4,7 @@
 // row), the 404 for an id that is no user, and one result for each card.
 import { denial, startFakeIam, type FakeIam, type FakeIamHandlers } from '@paigasus/console-core/testing';
 import { disposeTransports } from '@paigasus/sdk/iam';
+import type { ServiceState } from '@paigasus/discovery/types';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { loadUserPage } from '../../app/(console)/users/[user]/load';
 import { callsSince, clientsFor, IDS } from './support';
@@ -25,6 +26,9 @@ const summary = { prn: PRN, email: 'ada@example.com', displayName: 'Ada Lovelace
 const at = { seconds: 1_788_000_000n, nanos: 0 };
 const METHODS = ['users.batchGetUsers', 'users.findUserByEmail', 'authz.listRoleGrants', 'tenancy.listMemberships', 'tenancy.listOrganizations'] as const;
 
+const iamWith = (capabilities: string[]): ServiceState => ({ state: 'available', service: 'iam', descriptor: { service: 'iam', version: '1.0.0', capabilities }, capabilities });
+const deps = (state: ServiceState = iamWith(['iam.authz.cedar'])) => ({ ...clientsFor(iam), iam: state });
+
 function script(overrides: FakeIamHandlers = {}): void {
   iam.setHandlers({
     'users.batchGetUsers': () => ({ users: [summary] }),
@@ -42,7 +46,7 @@ describe('loadUserPage', () => {
   it('makes exactly five calls and joins the answers', async () => {
     script();
     const calls = callsSince(iam);
-    const result = await loadUserPage(clientsFor(iam), USER_ID);
+    const result = await loadUserPage(deps(), USER_ID);
     if (!result.ok || result.value === null) throw new Error('expected a user');
     const iso = new Date(Number(at.seconds) * 1000).toISOString();
     expect(result.value.user.displayName).toBe('Ada Lovelace');
@@ -57,16 +61,25 @@ describe('loadUserPage', () => {
     expect(calls('tenancy.listMemberships')[0]?.request).toMatchObject({ filter: { case: 'principalPrn', value: PRN }, limit: 200 });
   });
 
+  it('does not ask for the roles of an IAM without iam.authz.cedar', async () => {
+    script();
+    const calls = callsSince(iam);
+    const result = await loadUserPage(deps(iamWith([])), USER_ID);
+    if (!result.ok || result.value === null) throw new Error('expected a user');
+    expect(result.value.grants).toEqual({ ok: true, value: null });
+    expect(METHODS.map((method) => calls(method).length)).toEqual([1, 1, 0, 1, 1]);
+  });
+
   it('gives null and stops when no user has the id', async () => {
     script({ 'users.batchGetUsers': () => ({ users: [] }) });
     const calls = callsSince(iam);
-    expect(await loadUserPage(clientsFor(iam), USER_ID)).toEqual({ ok: true, value: null });
+    expect(await loadUserPage(deps(), USER_ID)).toEqual({ ok: true, value: null });
     expect(METHODS.map((method) => calls(method).length)).toEqual([1, 0, 0, 0, 0]);
   });
 
   it('does not show the identities of another person', async () => {
     script({ 'users.findUserByEmail': () => ({ user: { ...summary, prn: IDS.principalPrn, externalIdentities: [] } }) });
-    const result = await loadUserPage(clientsFor(iam), USER_ID);
+    const result = await loadUserPage(deps(), USER_ID);
     if (!result.ok || result.value === null) throw new Error('expected a user');
     expect(result.value.identities).toEqual({ ok: true, value: null });
   });
@@ -74,7 +87,7 @@ describe('loadUserPage', () => {
   it('does not search by an empty email', async () => {
     script({ 'users.batchGetUsers': () => ({ users: [{ ...summary, email: '' }] }) });
     const calls = callsSince(iam);
-    const result = await loadUserPage(clientsFor(iam), USER_ID);
+    const result = await loadUserPage(deps(), USER_ID);
     if (!result.ok || result.value === null) throw new Error('expected a user');
     expect(result.value.identities).toEqual({ ok: true, value: null });
     expect(calls('users.findUserByEmail')).toHaveLength(0);
@@ -91,7 +104,7 @@ describe('loadUserPage', () => {
         throw denial();
       },
     });
-    const result = await loadUserPage(clientsFor(iam), USER_ID);
+    const result = await loadUserPage(deps(), USER_ID);
     if (!result.ok || result.value === null) throw new Error('expected a user');
     const value = result.value;
     expect((['identities', 'grants', 'memberships', 'orgNames'] as const).filter((key) => !value[key].ok)).toEqual([section]);
@@ -104,7 +117,7 @@ describe('loadUserPage', () => {
       },
     });
     const calls = callsSince(iam);
-    const result = await loadUserPage(clientsFor(iam), USER_ID);
+    const result = await loadUserPage(deps(), USER_ID);
     if (result.ok) throw new Error('expected a denial');
     expect(result.error.presentation).toBe('forbidden');
     expect(METHODS.map((method) => calls(method).length)).toEqual([1, 0, 0, 0, 0]);
