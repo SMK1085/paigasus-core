@@ -1289,14 +1289,49 @@ the gateway opens it. To revoke a credential, revoke it at the agent.
 
 **A change of the gateway key.** Each replica compares the blobs with the public key that it reads.
 First, give each gateway the new private key (`RUNBOOK-model-credentials.md`, section 5, step 1). Then
-give the agent host the new public key. Make sure that each agent host replica has the new key, and that
+give the agent host the new public key (see "Rotate a Secret" and
+`agentHost.externalAgents.secretVersion`). Make sure that each agent host replica has the new key, and that
 no agent host pod with the old key runs. Only a reseal list that you read after that counts. An empty
 list before that is no proof that nobody needs the old key.
 
-`ListExternalAgentCredentialsToReseal` gives the reseal list, in pages. No release has a reseal command
-yet. Until then, an admin sets each listed credential again. Exit code 0 of the command
-`model-credentials reseal` does not cover these credentials. Remove the old key only when that list is
-empty.
+The reseal list is gRPC only, on `grpc_addr`: service `paigasus.agents.v1.ExternalAgentService`, method
+`ListExternalAgentCredentialsToReseal`. The caller needs the action `ResealAgentCredentials` at Root
+(role `agent_credential_resealer` or `platform_admin`). The host has no gRPC reflection, so give
+`grpcurl` the proto files. Make the file `admin-header` as `RUNBOOK-model-credentials.md`, section 5,
+"The administrator token", says. Start a port forward in a second terminal:
+
+```bash
+kubectl -n <namespace> port-forward deployment/<agent host deployment> 9096:<gRPC port>
+```
+
+Then read the list. With TLS on the gRPC port, replace `-plaintext` with `-cacert <CA file>` and
+`-authority <name in the certificate>`.
+
+```bash
+ADMIN_TOKEN="$(sed 's/^Authorization: Bearer //' admin-header)" \
+  grpcurl -plaintext -expand-headers -H 'authorization: Bearer ${ADMIN_TOKEN}' \
+  -import-path <repository>/contracts/proto -proto paigasus/agents/v1/agents.proto \
+  -d '{"limit":100}' 127.0.0.1:9096 \
+  paigasus.agents.v1.ExternalAgentService/ListExternalAgentCredentialsToReseal > reseal-list.json
+jq -r '.recipientKeyId // ""' reseal-list.json | base64 -d | od -An -v -tx1 | tr -d ' \n'; echo
+jq -r '.credentials[]?.agentPrn' reseal-list.json
+jq -r '.nextCursor // empty' reseal-list.json
+```
+
+**The first line must be `<new key id>`,** the 16 hex characters of step 1. It is the field
+`recipient_key_id`, which `grpcurl` shows in base64.
+
+- A different id: **stop**. The host does not read the new public key. Do not remove the old key.
+- An empty line: **stop**. The call failed, or the host has no public key setting.
+
+The next lines are the agents of the list. A last line that is a UUID is the cursor of the next page. Then
+read that page with `-d '{"cursor":"<cursor>","limit":100}'`. One answer comes from one replica only, so
+also do the check of each replica above.
+
+No release has a reseal command yet. Until then, an admin sets each listed credential again. Exit code 0
+of the command `model-credentials reseal` does not cover these credentials. Remove the old key only when
+the id is correct and the list is empty. Remove it only with step 8 of section 5 of
+`RUNBOOK-model-credentials.md`, which has more conditions.
 
 #### Rollout order
 

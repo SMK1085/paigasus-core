@@ -407,10 +407,11 @@ vendor keys do not change, and model calls continue to work during the run.
 
 > **WARNING: the credentials of external agents use the same key.** The agent host seals them to the
 > public key of the gateway. `model-credentials reseal` does not read them, so its exit code 0 does
-> not cover them. If the agent host has `external_agents.recipient_public_key_file`, or had it
-> before, first do "A change of the gateway key" in `RUNBOOK-agent-host.md`. Do not remove the old
-> key while `ListExternalAgentCredentialsToReseal` gives a row. If you do, each such credential is
-> lost.
+> not cover them. If the agent host has `external_agents.recipient_public_key_file` (chart value
+> `agentHost.externalAgents.recipientPublicKeySecret`), or had it before, first do "A change of the
+> gateway key" in `RUNBOOK-agent-host.md`. Do not remove the old key while
+> `ListExternalAgentCredentialsToReseal` gives a row, or while its `recipient_key_id` is not the new
+> key id. If you do, you can lose each such credential.
 
 **To stop.** You can stop before step 8 at any time. If you made the account of step 3, do step 7
 before you stop. That account must not stay. Always delete the token of the administrator with
@@ -1085,9 +1086,11 @@ Do this step only when all of these are true:
 - No IAM pod has the old key.
 - The IAM key check directly before this step showed `<new key id>`.
 - The agent host does not need the old key. Exit code 0 does not cover the credentials of external
-  agents. If the agent host has `external_agents.recipient_public_key_file`, or had it before, do "A
-  change of the gateway key" in `RUNBOOK-agent-host.md`. `ListExternalAgentCredentialsToReseal` must
-  give no row.
+  agents. This applies when the agent host has `external_agents.recipient_public_key_file` (chart
+  value `agentHost.externalAgents.recipientPublicKeySecret`), or had it before. Then do "A change of
+  the gateway key" in `RUNBOOK-agent-host.md`. The `recipient_key_id` of
+  `ListExternalAgentCredentialsToReseal` must be `<new key id>`. That section shows how to compare
+  it. A different id: **stop**. Do not remove the old key. The list must also give no row.
 
 Do step 8 directly after step 7. If you waited, make `admin-header` again, do the IAM key check, and
 do steps 3, 6 and 7 again.
@@ -1171,7 +1174,9 @@ start the next item.
    **replace** the path of the missing file, and its entry in a volume, with the new one. Do not keep
    that path: a gateway does not start without a file of its list. In step 1, items 8 and 9, the boot
    logs cannot show the id of the lost key. They must show the id of each other key and the id of the
-   new key. After step 2, the admins must enter each vendor key again.
+   new key. After step 2, the admins must enter each vendor key again. If the agent host seals agent
+   credentials, also give it the new public key. Then the admins must set each agent credential again
+   (see "A change of the gateway key" in `RUNBOOK-agent-host.md`).
 
 6. Make sure that the working directory has no private key and no token. Then delete the directory.
 
