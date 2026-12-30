@@ -6,9 +6,9 @@
  * only the direction, so the axis does not include zero. A screen reader gets `summary`.
  */
 import { defineChart, dot, lineY } from '@tanstack/charts';
-import { Chart } from '@tanstack/charts/react';
+import { createChartAdapter } from '@tanstack/charts/adapter';
 import { scaleLinear } from '@tanstack/charts/scales/linear';
-import { useMemo, type ReactElement } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { cn } from '../lib/cn';
 import { chartColor } from './colors';
 import { isolatedIndexes } from './isolated-indexes';
@@ -49,17 +49,45 @@ function definitionOf(values: readonly (number | null)[], color: string) {
   );
 }
 
+/*
+ * The drawing in a <span>. The React component of the library renders two <div> elements, and a <p> or
+ * an inline <a> permits no <div>. So this component uses the adapter below that component. The adapter
+ * draws only the <svg> into its container.
+ */
+function Drawing({ definition, label }: { readonly definition: ReturnType<typeof definitionOf>; readonly label: string }): ReactElement {
+  const id = useId().replaceAll(/[^a-zA-Z0-9_-]/g, '');
+  const options = useMemo(() => ({ definition, ariaLabel: label, height: HEIGHT, initialWidth: 160, idPrefix: `pgs-sparkline-${id}` }), [definition, label, id]);
+  // The markup of the server and of the first client render. React writes it one time only, because the
+  // object stays the same. After the mount, the library owns the content.
+  const [markup] = useState(() => {
+    const adapter = createChartAdapter(options);
+    const html = adapter.prerender();
+    adapter.destroy();
+    return { __html: html };
+  });
+  const containerRef = useRef<HTMLSpanElement>(null);
+  // It draws at the width of the container, and it follows a change of that width.
+  useLayoutEffect(() => {
+    const adapter = createChartAdapter(options);
+    adapter.mount(containerRef.current!);
+    return () => adapter.destroy();
+  }, [options]);
+  // The markup is the SVG of the library. The library escapes the label, the only text of a caller.
+  // eslint-disable-next-line @eslint-react/dom-no-dangerously-set-innerhtml
+  return <span ref={containerRef} className="block h-full w-full" dangerouslySetInnerHTML={markup} />;
+}
+
 export function Sparkline({ values, summary, color, className }: SparklineProps): ReactElement {
   const cleaned = useMemo(() => values.map((value) => cleanValue(value, true)), [values]);
   const stroke = chartColor(color, 0);
   const definition = useMemo(() => (cleaned.some((value) => value !== null) ? definitionOf(cleaned, stroke) : null), [cleaned, stroke]);
   return (
-    // A span, so that it is valid inside a link.
+    // Only <span> and <svg> elements, so it is valid inside a link and inside a paragraph.
     <span className={cn('block', className)}>
       <span className="sr-only">{summary}</span>
       {/* No focus for a click: the library gives its SVG a tabindex of -1. */}
       <span aria-hidden="true" className="block" style={{ height: HEIGHT }} onMouseDown={(event) => event.preventDefault()}>
-        {definition === null ? null : <Chart definition={definition} ariaLabel={summary} height={HEIGHT} initialWidth={160} />}
+        {definition === null ? null : <Drawing definition={definition} label={summary} />}
       </span>
     </span>
   );

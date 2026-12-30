@@ -205,7 +205,7 @@ import { Sparkline } from '@paigasus/ui/charts';
 - It has no axis, legend, tooltip, table or focus. So show its number beside it.
 - `summary` is the text for a screen reader. The drawing is hidden from it.
 - Its vertical axis goes from the smallest to the largest value. It does not include zero.
-- It is valid inside a link.
+- It has only `<span>` and `<svg>` elements. So it is valid inside a link and inside a paragraph.
 
 To upgrade the library, change the exact version in the catalog of `ts/pnpm-workspace.yaml`. Dependabot
 opens a separate pull request for it. Run the tests of this package, and add new screenshots of a chart in

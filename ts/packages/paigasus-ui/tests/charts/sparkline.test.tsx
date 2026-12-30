@@ -164,6 +164,57 @@ describe('Sparkline', () => {
     error.mockRestore();
   });
 
+  /* A <p> and an inline <a> allow only phrasing content, so no <div> can be in a sparkline. */
+  it.each([
+    ['a paragraph', 'p'],
+    ['a link', 'a'],
+  ] as const)('has no div in %s, on the server and in the browser', async (_name, Parent) => {
+    const tree = <Parent>Requests {chart()}</Parent>;
+    const html = renderToString(tree);
+    expect(html).toContain('ts-chart__line');
+    expect(html).not.toContain('<div');
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const view = render(tree);
+    expect(drawing(view.container)).not.toBeNull();
+    expect(view.container.querySelectorAll('div div, p div, a div')).toHaveLength(0);
+    view.unmount();
+    // The HTML parser closes a <p> at a <div>. So parse the server text, then hydrate it.
+    const host = document.createElement('div');
+    host.innerHTML = html;
+    document.body.append(host);
+    expect(host.firstElementChild!.querySelector('svg.ts-chart')).not.toBeNull();
+    const root = await act(async () => {
+      await Promise.resolve();
+      return hydrateRoot(host, tree);
+    });
+    expect(host.querySelectorAll('div')).toHaveLength(0);
+    expect(error).not.toHaveBeenCalled();
+    act(() => root.unmount());
+    host.remove();
+    error.mockRestore();
+  });
+
+  it('keeps HTML in the summary as text', () => {
+    const summary = '"><img src=x onerror=alert(1)>';
+    const html = renderToString(chart({ summary }));
+    const host = document.createElement('div');
+    host.innerHTML = html;
+    expect(host.querySelector('img')).toBeNull();
+    expect(host.querySelector('svg')).toHaveAttribute('aria-label', summary);
+    const { container } = render(chart({ summary }));
+    expect(container.querySelector('img')).toBeNull();
+  });
+
+  it('follows new data, and removes the drawing with no value', () => {
+    const { container, rerender } = render(chart({ values: [1, 4, 2] }));
+    rerender(chart({ values: [1, null, 2] }));
+    expect(marks(container, 'dot', FIRST)).toHaveLength(2);
+    rerender(chart({ values: [null] }));
+    expect(container.querySelector('svg')).toBeNull();
+    rerender(chart({ values: [1, 4, 2] }));
+    expect(marks(container, 'line', FIRST)).toHaveLength(1);
+  });
+
   it('draws on the server and hydrates with no error', async () => {
     const html = renderToString(chart());
     expect(html).toContain('ts-chart__line');
