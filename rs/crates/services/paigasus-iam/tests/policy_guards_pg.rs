@@ -359,7 +359,10 @@ async fn a_row_at_a_starter_id_that_is_not_a_system_row_can_be_deleted() {
     let delete = || f.state.policies.delete(f.admin.prn(), "project_member");
     assert_eq!(delete().await, Err(TenancyError::SystemImmutable("project_member".to_string())));
 
-    f.db.execute_unprepared("UPDATE policy SET system = false WHERE policy_id = 'project_member'").await.unwrap();
+    // The older version does not have the role either. With the role row, `fk_role_template` stops the delete.
+    f.db.execute_unprepared("DELETE FROM role WHERE key = 'project_member'; UPDATE policy SET system = false WHERE policy_id = 'project_member'")
+        .await
+        .unwrap();
     assert_eq!(delete().await, Ok(()));
     assert!(policy::Entity::find_by_id("project_member").one(&f.db).await.unwrap().is_none());
 

@@ -523,10 +523,10 @@ async fn a_service_account_cannot_lose_platform_admin_while_no_person_holds_it()
     seed_principal(&db, u(2), "service_account", "active").await;
     seed_principal(&db, u(3), "user", "active").await;
     seed_identity(&db, u(3)).await;
-    insert_grant(&store, 0xa1, u(1), "platform_admin", GrantScope::Root).await;
-    let second = insert_grant(&store, 0xa2, u(2), "platform_admin", GrantScope::Root).await;
-    state.snapshot().reload_if_stale().await.unwrap();
     let actor = pid(u(1));
+    // Through the state, so that its authorizer sees the grant.
+    support::seed_platform_admin(&state, &actor.canonical()).await;
+    let second = insert_grant(&store, 0xa2, u(2), "platform_admin", GrantScope::Root).await;
 
     let refused = state.roles.revoke(actor.prn(), second.id).await.unwrap_err();
     assert_eq!(refused, TenancyError::LastPlatformAdmin);
