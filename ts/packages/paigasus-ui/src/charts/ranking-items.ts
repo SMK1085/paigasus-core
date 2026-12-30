@@ -37,11 +37,16 @@ export function prepareRanking(items: readonly ChartItem[]): readonly RankingRow
 
 /*
  * The estimated widths of the characters of an 11 px axis text, in CSS pixels. They are high, for a wide
- * system font.
+ * system font. A browser check with the macOS system font measured a digit at 7.05, an ellipsis at 8.9, an em dash at 9.6 and an emoji at 14.5.
+ * Some rare characters are wider than the estimate.
  */
 function characterWidth(character: string): number {
-  if (character.codePointAt(0)! > 0x2e7f) return 14;
-  if ('mwMW@%&'.includes(character)) return 11;
+  const code = character.codePointAt(0)!;
+  if (code >= 0x1f000) return 15;
+  if (code > 0x2e7f) return 14;
+  if ('mwMW@%&—'.includes(character)) return 11;
+  if (character === ELLIPSIS) return 9;
+  if (character >= '0' && character <= '9') return 7.1;
   return /\p{Lu}/u.test(character) ? 8 : 7;
 }
 

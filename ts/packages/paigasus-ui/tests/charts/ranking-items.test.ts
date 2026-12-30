@@ -30,28 +30,34 @@ describe('prepareRanking', () => {
 
 describe('textWidth', () => {
   it.each([
-    ['gpt-6', 35],
+    ['gpt-6', 35.1],
+    // A digit of a system font is a little wider than 7 pixels.
+    ['400', 21.3],
+    ['——', 22],
+    // The last character of a cut label.
+    ['…', 9],
     ['MW', 22],
     ['AB', 16],
     ['', 0],
     ['模型', 28],
+    ['😀', 15],
   ])('estimates the width of "%s"', (text, width) => {
-    expect(textWidth(text)).toBe(width);
+    expect(textWidth(text)).toBeCloseTo(width);
   });
 });
 
 describe('fitLabel', () => {
   it('keeps a label that fits', () => {
-    expect(fitLabel('gpt-6', 35)).toBe('gpt-6');
+    expect(fitLabel('gpt-6', 36)).toBe('gpt-6');
   });
 
   it('cuts a long label', () => {
-    expect(fitLabel('a'.repeat(60), 70)).toBe(`${'a'.repeat(9)}…`);
+    expect(fitLabel('a'.repeat(60), 72)).toBe(`${'a'.repeat(9)}…`);
   });
 
   it('does not cut an emoji in the middle', () => {
-    // Each emoji is two UTF-16 code units and 14 pixels wide.
-    expect(fitLabel('😀'.repeat(5), 36)).toBe('😀😀…');
+    // Each emoji is two UTF-16 code units and 15 pixels wide.
+    expect(fitLabel('😀'.repeat(5), 40)).toBe('😀😀…');
   });
 
   it.each([0, 6, 7, 20, 33, 100])('is never wider than %s pixels', (pixels) => {
