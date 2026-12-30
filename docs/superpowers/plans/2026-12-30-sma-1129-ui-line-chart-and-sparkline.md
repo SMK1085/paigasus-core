@@ -27,7 +27,7 @@ on SMA-1130. The second of the two to merge must rebase, because both change the
 - Comments, documents and UI texts are in Simplified Technical English.
 - Only `src/charts/` imports `@tanstack/charts`. Tests do not import it. No new dependency and no new token.
 - No console page changes in a commit.
-- The state of `src/charts/` in this plan is `d56ef241c` (pull request 799). Read `src/charts/` first. If a name differs
+- The state of `src/charts/` in this plan is `4c6f9c0f2` (pull request 799). Read `src/charts/` first. If a name differs
   from "Consumes" below, use the name in the code and report it.
 - The import path is `@paigasus/ui/charts`. Add the export to `src/charts/index.ts`. `package.json` does not change.
 
@@ -81,6 +81,9 @@ prepareTimeSeries(input: Pick<TimeSeriesProps, 'series' | 'points' | 'bucket'>,
 fittingAxisLabels(rows: readonly TimeRow[], bucket: 'hour' | 'day', width: number, limit: number): ReadonlyMap<number, string>;
 // column-focus.ts. Call it one time for each definition.
 columnFocus(): { focus; spatialIndex; maxFocusDistance };
+// focus-band.ts. The band behind the hovered bucket. It must be the first entry in `marks`.
+focusBand(axis: 'x' | 'y', count: number);
+BAND_PADDING; // 0.2, the padding of a band scale
 // format.ts
 formatAxisValue(value: number, format: ChartFormat): string;
 // frame.tsx
@@ -118,6 +121,8 @@ export function LineChart(props: TimeSeriesProps): ReactElement;
 
 The definition:
 - Data: `prepareTimeSeries(…, { allowNegative: true })`, drawn rows only, one long row for each series and time.
+- `focusBand('x', number of drawn rows)` is the first entry in `marks`. A UTC scale has no band width. So the band has the
+  plot width divided by this number, and at least 6 pixels. At the first and the last time, the plot cuts one half of it.
 - `lineY` with `x` = the `Date`, `z` and `color` = the position of the series as text. `points` stays off.
 - `dot` with radius 2 for `isolatedIndexes` of each series, in the colour of the series.
 - Horizontal scale: `scaleUtc().domain([first, last])`, with the smallest and the largest time of the drawn rows. **The
@@ -172,6 +177,8 @@ it('opens the tooltip far from a point, and only in the plot area', …) // stub
 it('uses only colour tokens during a hover', …) // read `fill` and `stroke` of the drawing and of all its elements; each one
 //   matches /^(none|currentColor|var\(--pgs-[a-z0-9-]+\))$/, as in stacked-bars.test.tsx. Hover a value,
 //   a dot and a bucket with no value
+it('shows the soft band behind the line with the tooltip', …) // rect.ts-chart__crosshair-band in var(--pgs-chart-band), before
+//   the marks in the DOM, centred on the time; none before a hover; at least 6 px wide with 366 days
 it('keeps the "No value" mark visible in the focus ring', …) // the ring at that bucket has fill 'none'
 it('shows the correct day for each hour label', …) // widths 320, 420, 470, 640, 1000 with 24, 48 and 72 hours
 it('draws extreme values inside the drawing', …) // [1e-9, 4.2e9], [-4.2e9, 1], [0.001, 0.002]: no NaN, different axis labels
@@ -209,7 +216,7 @@ The definition:
   `value + step`, with `step = Math.max(1, Math.abs(value) * 0.01)`.
 - The axis does not include zero, because a sparkline shows only the direction. `lineDomain` is not used.
 - **No focus and no tooltip:** `focus: false`, `focusRing: false`, `pointer: false`, `keyboard: false`, `tooltip: false`. A
-  hover changes nothing. `columnFocus()` is not used.
+  hover changes nothing. `columnFocus()` and `focusBand()` are not used.
 - The height is always 32. `chartHeight()` is not used, because its lower limit is 120.
 
 Use `Chart` from `@tanstack/charts/react`, `height={32}` and `initialWidth={160}`. The root is a `<span>` with
@@ -249,7 +256,7 @@ it('has no axe violation', …)
 
 - [ ] **Step 1: Throwaway page.** Change `ts/apps/gateway-console/app/(public)/page.tsx` temporarily, as Task 6 of the
   SMA-1123 plan describes. Measure the gzip sum of the script responses for: no chart, `StackedBarChart`, and `LineChart`
-  with `Sparkline`. Compare them with SMA-1123: 253,130 for no chart, and +43,997 for stacked bars. Make screenshots: light,
+  with `Sparkline`. Compare them with SMA-1123: 253,910 for no chart, and +46,725 for stacked bars. Make screenshots: light,
   dark, 420 pixels wide, and a hover in light and in dark. One hover is at a bucket with no value. Check that its mark is
   visible in the ring, and that the ring covers no tick label. Change the radius if necessary.
 - [ ] **Step 2: Remove each temporary file.** `git status --short` shows no file below `ts/apps/`.

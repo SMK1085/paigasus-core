@@ -1,5 +1,7 @@
 # Chart layer: frame and stacked bars (SMA-1123) Implementation Plan
 
+> **This plan is done (PR 799).** The design `docs/superpowers/specs/2026-12-30-ui-chart-layer-design.md` holds the built state.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Add the chart layer to `@paigasus/ui`: the library, the shared frame, the colours, the guards and

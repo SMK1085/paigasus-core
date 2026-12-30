@@ -16,7 +16,7 @@
 **[P*n*]** marks a proposal of the author. **[Call]** marks a call of the author after a check by a
 builder. **[Spike]** marks a result of a throwaway spike with `@tanstack/charts` 1.6.1 on 2026-12-30.
 **[Run]** marks a result of a later throwaway test in jsdom or in Node. **[Built]** marks a fact of the first
-build: the branch `feature/sma-1123-ui-chart-layer` at `d56ef241c`, with its tests and its browser checks.
+build: the branch `feature/sma-1123-ui-chart-layer` at `4c6f9c0f2`, with its tests and its browser checks.
 **[Not run]** marks a claim that nobody tested.
 
 Path short form: `UI/` = `ts/packages/paigasus-ui/`.
@@ -82,7 +82,7 @@ decisions of the user replace both statements. The first pull request corrects t
 
 | Approach | For | Against |
 |---|---|---|
-| **Interactive wrappers (chosen by the user)** | Tooltips, and a redraw at the real width. One way to build each chart | About 44 kB gzip on a page with a chart. A client boundary. The SVG is drawn again after mount |
+| **Interactive wrappers (chosen by the user)** | Tooltips, and a redraw at the real width. One way to build each chart | About 47 kB gzip on a page with a chart. A client boundary. The SVG is drawn again after mount |
 | Static server SVG from the library | No client code, and the page is complete at the first byte | No tooltip and no resize, so the text scales with the width. Text sizes are estimates. [Not run] |
 | Both forms of each wrapper | A small page can stay static | Two code paths, two sets of tests, and two results that can differ |
 | Keep the hand-made SVG of PR 786 | It exists and has tests, no dependency, no client code | Each new chart type needs its own scales, axes and layout code. It has no tooltip |
@@ -105,7 +105,7 @@ decisions of the user replace both statements. The first pull request corrects t
 
 - The directory is `UI/src/charts/`. It has one file for each wrapper, and `index.ts` (the public surface,
   no `'use client'`) and `types.ts` (the public types). The shared parts are `frame.tsx`, `legend-mark.tsx`,
-  `tooltip-card.tsx`, `column-focus.ts`, `value-domain.ts`, `time-series.ts`, `label-indexes.ts`, `format.ts` and
+  `tooltip-card.tsx`, `column-focus.ts`, `focus-band.ts`, `value-domain.ts`, `time-series.ts`, `label-indexes.ts`, `format.ts` and
   `colors.ts` **[Built]**.
 - `UI/package.json` gets one more export: `"./charts": "./src/charts/index.ts"`.
 - `UI/src/index.ts` never exports a chart. **[Spike]** A root export moved the chart code into a chunk
@@ -239,8 +239,8 @@ table.
 
 ### 5. Colours **[P5]**
 
-- `tokens.css` gets `--pgs-chart-1` to `--pgs-chart-8`, `--pgs-chart-other` and
-  `--pgs-chart-no-data`, in all three theme blocks.
+- `tokens.css` gets `--pgs-chart-1` to `--pgs-chart-8`, `--pgs-chart-other`, `--pgs-chart-no-data` and
+  `--pgs-chart-band` (section 7), in all three theme blocks.
 - The wrappers use `var(--pgs-chart-…)` in SVG attributes. **[Spike]** The browser resolves such
   variables, and dark mode works with CSS only. The test used the system preference, not
   `[data-theme]`.
@@ -254,6 +254,27 @@ table.
   in each theme block. None of the eight looks like the destructive red. Neighbours in the list differ in
   lightness too: at least 0.1 in `oklch`. The hue is at least 45 degrees from the red. The present theme has no hue except the red, so the user looks at the palette in the
   first pull request.
+- **The palette [Built].** It replaces the first palette, because two pairs looked alike. The tokens are `oklch` values.
+  The table shows them as rounded sRGB values. The two dark blocks are the same.
+
+| Token | Hue | Light | Dark |
+|---|---|---|---|
+| `--pgs-chart-1` | blue | `#2256bb` | `#5e8fed` |
+| `--pgs-chart-2` | amber | `#b07b22` | `#ecbe7d` |
+| `--pgs-chart-3` | olive | `#676707` | `#979824` |
+| `--pgs-chart-4` | green | `#115119` | `#b8eeb8` |
+| `--pgs-chart-5` | teal | `#008070` | `#15bfa8` |
+| `--pgs-chart-6` | violet | `#521797` | `#895ed8` |
+| `--pgs-chart-7` | magenta | `#99338f` | `#fe8ef0` |
+| `--pgs-chart-8` | cyan | `#0092bb` | `#3486a5` |
+
+- **Distance of any two of the eight [Built].** The measure is the distance in OKLab. A test requires at least 0.11 for
+  normal vision, and 0.06 for deuteranopia, protanopia and tritanopia. The hues are at least 35 degrees apart. The
+  smallest distance for normal vision is 0.117 in light and 0.120 in dark. For the three deficiencies it is 0.0647 in light
+  and 0.0709 in dark **[Run]**.
+- **Open point for the user: amber beside the destructive red.** In light, with deuteranopia, their distance is only
+  0.028. With protanopia, olive and green have 0.047 and 0.050 to the red **[Run]**. No test covers the distance to the
+  red. The user has not decided on this.
 - Colour is never the only carrier. The legend, the tooltip and the table name each series.
 
 **Refined: more parts than colours.** A breakdown can have 11 rows, and there are 8 colours. A donut
@@ -295,17 +316,22 @@ series.
   system colour `Canvas`. The first build showed it white in the dark theme. A filled ring also hides the mark for
   `null` **[Built]**.
 
-| Wrapper | Focus and tooltip | Focus ring |
-|---|---|---|
-| `StackedBarChart` | `columnFocus()` | Off **[Built]** |
-| `LineChart`, `StackedAreaChart` | `columnFocus()` | On, with the fill `none` and the stroke of the series. It covers no mark **[Call]** |
-| `RankingChart` | The row form of the helper | Off |
-| `DonutChart` | The part below the pointer | Off **[Call]** |
-| `Sparkline` | None: `focus: false`, `pointer: false`, no tooltip | Off |
+| Wrapper | Focus and tooltip | Focus ring | Band |
+|---|---|---|---|
+| `StackedBarChart` | `columnFocus()` | Off **[Built]** | `focusBand('x', …)` **[Built]** |
+| `LineChart`, `StackedAreaChart` | `columnFocus()` | On, with the fill `none` and the stroke of the series. It covers no mark **[Call]** | `focusBand('x', …)` **[Call]** |
+| `RankingChart` | The row form of the helper | Off | `focusBand('y', …)` **[Call]** |
+| `DonutChart` | The part below the pointer | Off **[Call]** | None |
+| `Sparkline` | None: `focus: false`, `pointer: false`, no tooltip | Off | None |
 
-- **Open point for the user:** the hovered column has no mark of its own. A soft highlight of the column is
-  possible. It is not in the three pull requests.
-- Known limit: a custom body is one frame late (library issue #239, open).
+- **A soft band shows the hovered column [Built].** `focusBand(axis, count)` in `focus-band.ts` makes it, with `'x'` for
+  columns and `'y'` for rows. `count` is the number of buckets or rows. The band is the crosshair mark of the library, so
+  it shows in the same cases as the tooltip.
+  - The colour is the token `--pgs-chart-band`: the foreground at 6 % opacity, in all three theme blocks. Each chart
+    colour and the destructive red have at least 3:1 contrast on the band.
+  - The mark must be the first entry in `marks`. Then it paints behind the bars.
+  - It has the full step of a column, and at least 6 pixels. The library clips it to the plot area. The frame lets it take
+    no pointer.
 
 | Place | `number` | `usd` | Date |
 |---|---|---|---|
@@ -425,12 +451,12 @@ new work uses a new branch, `feature/sma-1123-ui-chart-layer`.
 
 | Cost or risk | What is known | Answer |
 |---|---|---|
-| Page weight | **[Built]** +43,997 bytes gzip for a page with stacked bars, on a base of 253,130. The measurement is from `7cb261dcf`, before the review corrections. The spike gave +40,776 without the React tooltip entry, and +50,657 with most chart types | Subpath export. Each pull request reports the new number, with the same method: the gzip sum of all script responses of a throwaway page |
+| Page weight | **[Built]** +46,725 bytes gzip for a page with stacked bars: from 253,910 to 300,635. This includes the band. The spike gave +40,776 without the React tooltip entry, and +50,657 with most chart types | Subpath export. Each pull request reports the new number, with the same method: the gzip sum of all script responses of a throwaway page |
 | Lockfile | 42 new packages **[Built]**: 25 ISC, 10 MIT, 6 BSD-3-Clause and 1 Unlicense. The last one is `robust-predicates` (public domain), from `d3-delaunay`. No install script | `repo:osv` checks them. No npm licence gate exists |
 | Young library | 1.0.0 on 2026-10-03. 1.7.0, 1.7.1 and 1.7.2 all on 2026-12-30 | Exact pin, own update group, wrappers |
 | pnpm notice | **[Spike]** Each install prints "Packages awaiting approval: @tanstack/charts skills". A frozen install with `CI=true` exits 0. The real CI passes with it **[Built]** | Do not approve |
 | Types | A definition with the type `ChartDefinition` does not fit `Chart`. One array of different definitions does not type-check | The type is inferred in each wrapper. No shared "any chart" helper |
-| Pointer speed | Library issues #186, #187 and #188 are open. With 366 buckets, the tooltip text changed within 21 ms **[Built]** | The browser check of each wrapper |
+| Pointer speed | Library issues #186, #187 and #188 are open. With 366 buckets, the tooltip text changed within 21 ms **[Built]**. This measurement is from before the band | The browser check of each wrapper |
 | Library defaults | Three review rounds of the first build found four faults. All were in the area where the library has its own default | Each plan lists each default that the wrapper does not set, with one reason for each ("Test plan") |
 | Open drawing defects | Issue #197: a radius distorts narrow bars. Issue #228: a printed chart keeps the screen width | Bars have square corners. The print defect is accepted |
 
@@ -465,7 +491,7 @@ In jsdom, in `paigasus-ui`:
   show as `$0.00`, and an axis below one cent has different labels.
 - The server: `renderToString` gives the SVG, and hydration gives no error. React cannot report a different
   text in the SVG. So the fixed-text tests with `TZ` are the control for that **[Call]**.
-- Each chart token, in the three theme blocks: the contrast, the lightness step and the hue distance of
+- Each chart token, in the three theme blocks: the contrast, the lightness step and the distances of
   section 5. These numbers do not prove that the palette looks right. The review by the user decides that
   **[Call]**.
 
@@ -502,7 +528,6 @@ names it.
 
 ## Left to the builder
 
-- Changes of the colour values, within the rules of section 5. The user looks at them in pull request 1. In light,
-  colours 4 and 7 are both violet, and colours 5 and 8 are both green. They differ in lightness **[Built]**.
+- Changes of the colour values, within the rules of section 5, for example after a decision on its open point.
 - The radius of the focus ring of `LineChart`, if the mark for `null` stays visible in it.
 - A newer version than 1.6.1. Read the release notes, and run the edge data and hover tests again.

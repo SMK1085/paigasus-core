@@ -29,7 +29,7 @@ SMA-1129. The second of the two to merge must rebase, because both change the ex
 - Only `src/charts/` imports `@tanstack/charts`. Tests do not import it. No new dependency and no new token.
 - The chart does not sort. The order of the caller is the order from top to bottom.
 - No console page changes in a commit.
-- The state of `src/charts/` in this plan is `d56ef241c` (pull request 799). Read `src/charts/` first. If a name differs
+- The state of `src/charts/` in this plan is `4c6f9c0f2` (pull request 799). Read `src/charts/` first. If a name differs
   from "Consumes" below, use the name in the code and report it.
 - The import path is `@paigasus/ui/charts`. Add the export to `src/charts/index.ts`. `package.json` does not change.
 
@@ -117,6 +117,9 @@ it('calculates the height', …) // 1: 80; 11: 360; 51: 1480
 ```ts
 // types.ts: ItemChartProps. colors.ts: NO_VALUE_COLOR. margin.ts: MARGIN (Task 1)
 // column-focus.ts: columnFocus(): { focus; spatialIndex; maxFocusDistance }. It uses focusGroupX.
+// focus-band.ts. The band behind the hovered bucket. It must be the first entry in `marks`.
+focusBand(axis: 'x' | 'y', count: number);
+BAND_PADDING; // 0.2, the padding of a band scale
 // value-domain.ts
 stackDomain(stacks: readonly (readonly number[])[], pixels: number): { top: number; floor: number; ticks: readonly number[] };
 // format.ts
@@ -143,13 +146,14 @@ call it. `columnFocus()` keeps its behaviour, and the tests of `StackedBarChart`
 whole row, and only inside the plot area. The item labels are outside the plot area, so they do not open it.
 
 The definition:
+- `focusBand('y', rows.length)` is the first entry in `marks`. It is a soft band behind the hovered row, 28 pixels high.
 - `barX` with `y: String(row.index)`, `x` = the drawn value and `fill` = `row.color`. Square corners.
 - **Four fixed margins.** Above and below: `MARGIN`. The plot width is then exact, and the smallest bar needs it.
   - Left: the label space and 12 pixels (tick 4, gap 4, edge 4). The label space is the largest `textWidth` of all labels,
     but at most 40 % of the drawing width.
   - Right: half of the `textWidth` of the top tick text, and 4 pixels. The ticks need the plot width. So calculate with a
     first right margin of 0, and then again with the result.
-- Vertical: a band scale over all rows (also rows with no value) with a padding of 0.2. The tick values are all row ids.
+- Vertical: a band scale over all rows (also rows with no value) with the padding `BAND_PADDING`. The tick values are all row ids.
   The format gives `fitLabel(label, label space)`. `tickLabels: { thin: false }`: the row height gives each label its space,
   so the library must hide none.
 - Horizontal: `stackDomain(rows.map((row) => [row.value ?? 0]), plot width)` gives `top`, `floor` and `ticks`. The scale is
@@ -193,6 +197,8 @@ it('shows a label for each of 51 items', …) // 51 item labels; the height of t
 it('shows the item in the tooltip, also with no value', …)
 it('opens the tooltip in the whole row, and only in the plot area', …) // stubWidth(1000): far to the right of a short bar, at
 //   the upper and the lower edge of a row; not on an item label, above the plot or below the axis
+it('shows the soft band behind the hovered row with the tooltip', …) // rect.ts-chart__crosshair-band in var(--pgs-chart-band),
+//   before the marks in the DOM; it covers the row and the plot width; none before a hover; also for an item with no value
 it('uses only colour tokens during a hover', …) // read `fill` and `stroke` of the drawing and of all its elements; each one
 //   matches /^(none|currentColor|var\(--pgs-[a-z0-9-]+\))$/, as in stacked-bars.test.tsx. Hover a bar
 //   and an item with no value. No focus ring shows
@@ -217,7 +223,7 @@ it('follows new data, draws on the server, hydrates with no error, and has no ax
 - [ ] **Step 1: Throwaway page.** Change `ts/apps/gateway-console/app/(public)/page.tsx` temporarily, as Task 6 of the
   SMA-1123 plan describes. Measure the gzip sum of the script responses for no chart, and for `RankingChart`. Make
   screenshots with 11 items and one long name: light, dark, 420 pixels wide, and a hover in light and in dark.
-  Compare the size with SMA-1123: 253,130 for no chart, and +43,997 for stacked bars. Read the real width of each axis
+  Compare the size with SMA-1123: 253,910 for no chart, and +46,725 for stacked bars. Read the real width of each axis
   text with `getBBox()`. No text is wider than its `textWidth`. If one is, correct the numbers of `textWidth`.
 - [ ] **Step 2: Remove each temporary file.** `git status --short` shows no file below `ts/apps/`.
 - [ ] **Step 3: Full verification.** Record each command and its real result.
