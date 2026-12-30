@@ -53,15 +53,15 @@ test('R13: create an account that can call models, issue a key once, revoke it, 
   await expect(key).toHaveAttribute('data-status', 'active');
 
   await key.getByRole('button', { name: 'Revoke', exact: true }).click();
-  await key.getByRole('button', { name: 'Confirm revoke' }).click();
-  await expect(result.getByText('Key revoked.')).toBeVisible();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Revoke' }).click();
+  await expect(page.getByTestId('toast-region').getByText('Key revoked.')).toBeVisible();
   await expect(key).toHaveAttribute('data-status', 'revoked');
   // F17c: the row's own status text, not only the data attribute.
   await expect(key).toContainText('Revoked');
 
   await panel.getByRole('button', { name: 'Archive', exact: true }).click();
-  await panel.getByRole('button', { name: 'Confirm archive' }).click();
-  await expect(result.getByText('Service account archived.')).toBeVisible();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Archive' }).click();
+  await expect(page.getByTestId('toast-region').getByText('Service account archived.')).toBeVisible();
   await expect(panel.getByTestId('sa-panel-archived')).toHaveText('Archived');
   await expect(panel.getByTestId('model-calls')).toHaveAttribute('data-state', 'archived');
   await expect(key).toHaveAttribute('data-status', 'inactive');
@@ -87,7 +87,7 @@ test('R14: a failed grant leaves the account unable to call models, and "Allow m
   await expect(panel.getByTestId('model-calls')).toHaveAttribute('data-state', 'no');
 
   await panel.getByRole('button', { name: 'Allow model calls' }).click();
-  await expect(result.getByText('Model calls allowed.')).toBeVisible();
+  await expect(page.getByTestId('toast-region').getByText('Model calls allowed.')).toBeVisible();
   await expect(panel.getByTestId('model-calls')).toHaveAttribute('data-state', 'yes');
 });
 

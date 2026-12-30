@@ -12,6 +12,8 @@
 import { useId, useState, type ReactElement } from 'react';
 import { ZoneLink } from '@paigasus/app-shell';
 import {
+  Button,
+  DateTime,
   Dialog,
   DialogContent,
   DialogHeader,
@@ -21,8 +23,8 @@ import {
   Field,
   Input,
   Pager,
-  PRIMARY_BUTTON_CLASS,
   SectionCard,
+  SubmitButton,
   Table,
   TableBody,
   TableCell,
@@ -87,8 +89,10 @@ function CreateServiceAccountDialog({
         if (!(next && disabled)) setOpen(next);
       }}
     >
-      <DialogTrigger aria-disabled={disabled || undefined} className={`${PRIMARY_BUTTON_CLASS} aria-disabled:opacity-50`}>
-        {CREATE_TITLE}
+      <DialogTrigger asChild>
+        <Button variant="primary" aria-disabled={disabled || undefined}>
+          {CREATE_TITLE}
+        </Button>
       </DialogTrigger>
       <DialogContent aria-describedby={undefined}>
         <DialogHeader>
@@ -118,9 +122,7 @@ function CreateServiceAccountDialog({
               }}
             />
           </Field>
-          <button type="submit" disabled={disabled} className={PRIMARY_BUTTON_CLASS}>
-            Create
-          </button>
+          <SubmitButton disabled={disabled}>Create</SubmitButton>
         </form>
       </DialogContent>
     </Dialog>
@@ -141,7 +143,9 @@ export function ServiceAccountRow({
   return (
     <TableRow data-testid="sa-row" data-selected={String(selected)}>
       <TableCell>{row.name}</TableCell>
-      <TableCell>{row.created ?? ''}</TableCell>
+      <TableCell>
+        <DateTime dateOnly value={row.created} fallback="" />
+      </TableCell>
       <TableCell>
         {row.active ? (
           'Active'
@@ -230,16 +234,17 @@ export function ServiceAccountSection({ ownerKind, path, view, actions }: Servic
         sa={view.sa}
         hydrated={hydrated}
         disabled={busy}
+        running={runner.running}
         tokenVisible={runner.tokenVisible}
         tools={actions.tools}
         onAllow={(form) => {
           runner.run('allow', actions.allow, form);
         }}
-        onRevoke={(form) => {
-          runner.run('revoke', actions.revoke, form);
+        onRevoke={(ask, opener) => {
+          runner.confirm({ ...ask, control: 'revoke', action: actions.revoke }, opener);
         }}
-        onArchive={(form) => {
-          runner.run('archive', actions.archive, form);
+        onArchive={(ask, opener) => {
+          runner.confirm({ ...ask, control: 'archive', action: actions.archive }, opener);
         }}
         onIssue={(form) => {
           runner.runIssue(actions.issue, form);

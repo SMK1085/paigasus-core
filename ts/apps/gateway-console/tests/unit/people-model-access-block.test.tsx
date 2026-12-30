@@ -11,11 +11,12 @@
 // - Remount: a `revalidatePath` follows every grant and revoke result, an error included. The error
 //   text must stay visible after that revalidated render, because the form keeping it is not
 //   remounted when its key (the grant id, or the candidate set) is unchanged.
-import { act, cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ReactElement } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
+import { ToastProvider } from '@paigasus/ui';
 import type { ActionState } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { peopleModelAccessBlock } from '../../app/(console)/people-model-access/block';
@@ -65,11 +66,14 @@ const ERROR: PaigasusError = {
   transport: { kind: 'grpc', code: 14, codeName: 'Unavailable' },
 };
 
-/** The revoke control needs its confirm step (§ 4.6 pattern, ConfirmButton): Revoke, then Confirm revoke. */
+/** The revoke control asks in the dialog. */
 async function revoke(user: ReturnType<typeof userEvent.setup>, row: HTMLElement): Promise<void> {
-  await user.click(within(row).getByRole('button', { name: PEOPLE_COPY.revoke }));
-  await user.click(within(row).getByRole('button', { name: 'Confirm revoke' }));
+  await user.click(within(row).getByRole('button', { name: /^Revoke / }));
+  await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: PEOPLE_COPY.revoke }));
 }
+
+const people = (): (string | null)[] => screen.getAllByRole('rowheader').map((cell) => cell.textContent);
+const holders = (length: number) => Array.from({ length }, (_, index) => ({ grantId: `g${String(index)}`, principalPrn: `prn:p${String(index)}`, member: true }));
 
 function ok(patch: Partial<PeopleModelAccessOk> = {}): PeopleModelAccessOk {
   return {
@@ -89,7 +93,7 @@ function ok(patch: Partial<PeopleModelAccessOk> = {}): PeopleModelAccessOk {
 async function block(view: PeopleModelAccessView): Promise<ReactElement> {
   return (
     <ZoneProvider zone="gateway" zones={{ gateway: '/gateway' }}>
-      {await peopleModelAccessBlock({ view })}
+      <ToastProvider>{await peopleModelAccessBlock({ view })}</ToastProvider>
     </ZoneProvider>
   );
 }
@@ -130,7 +134,7 @@ describe('peopleModelAccessBlock', () => {
     expect(rows.map((row) => row.getAttribute('data-principal'))).toEqual([HOLDER, OUTSIDER]);
     expect(within(rows[0] as HTMLElement).queryByTestId('people-not-member')).toBeNull();
     expect(within(rows[1] as HTMLElement).getByTestId('people-not-member').textContent).toBe(PEOPLE_COPY.notMember);
-    expect(within(rows[0] as HTMLElement).getByRole('button', { name: PEOPLE_COPY.revoke })).toBeDefined();
+    expect(within(rows[0] as HTMLElement).getByRole('button', { name: `${PEOPLE_COPY.revoke} ${HOLDER}` })).toBeDefined();
   });
 
   it('hides the mark when the member list is truncated (member: null), and shows both truncation lines', async () => {
@@ -150,7 +154,7 @@ describe('peopleModelAccessBlock', () => {
   it('is read-only: a note, and no control', async () => {
     render(await block(ok({ readOnly: true, flags: { canGrant: false, canRevoke: false, grantsTruncated: false, membersTruncated: false } })));
     expect(screen.getByTestId('people-read-only').textContent).toBe(PEOPLE_COPY.readOnly);
-    expect(screen.queryByRole('button', { name: PEOPLE_COPY.revoke })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Revoke / })).toBeNull();
     expect(screen.queryByRole('button', { name: PEOPLE_COPY.grant })).toBeNull();
   });
 
@@ -169,10 +173,58 @@ describe('peopleModelAccessBlock', () => {
   it('needs the confirm step before it revokes (a single click does not call the action)', async () => {
     const user = userEvent.setup();
     render(await block(ok()));
-    const row = screen.getAllByTestId('people-holder-row')[0] as HTMLElement;
-    await user.click(within(row).getByRole('button', { name: PEOPLE_COPY.revoke }));
+    await user.click(screen.getByRole('button', { name: `${PEOPLE_COPY.revoke} ${HOLDER}` }));
     expect(actions.revoke).not.toHaveBeenCalled();
-    expect(within(row).getByRole('button', { name: 'Confirm revoke' })).toBeDefined();
+    expect(screen.getByRole('alertdialog').textContent).toContain(HOLDER);
+  });
+
+  it('closes the dialog, shows a toast and moves the focus to the section after a revoke', async () => {
+    const user = userEvent.setup();
+    render(await block(ok()));
+    await revoke(user, screen.getAllByTestId('people-holder-row')[0] as HTMLElement);
+    await waitFor(() => {
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+    });
+    expect(screen.getByTestId('toast-region').textContent).toContain(PEOPLE_COPY.revoked);
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it('shows an unknown result in the dialog', async () => {
+    const user = userEvent.setup();
+    actions.revoke.mockRejectedValueOnce(new Error('network'));
+    render(await block(ok()));
+    await revoke(user, screen.getAllByTestId('people-holder-row')[0] as HTMLElement);
+    expect(await within(screen.getByRole('alertdialog')).findByRole('alert')).toBeDefined();
+    expect(screen.getByTestId('toast-region').textContent).toBe('');
+  });
+
+  it('sorts by person and filters a long list', async () => {
+    const user = userEvent.setup();
+    render(await block(ok({ holders: holders(11).reverse() })));
+    expect(people()[0]).toBe('prn:p10');
+    await user.click(screen.getByRole('button', { name: PEOPLE_COPY.columnPerson }));
+    expect(people()[0]).toBe('prn:p0');
+    await user.type(screen.getByRole('searchbox', { name: PEOPLE_COPY.filter }), 'p10');
+    expect(people()).toEqual(['prn:p10']);
+  });
+
+  it('has no sort and no filter for a cut list', async () => {
+    render(await block(ok({ holders: holders(11), flags: { canGrant: true, canRevoke: true, grantsTruncated: true, membersTruncated: false } })));
+    expect(screen.queryByRole('searchbox')).toBeNull();
+    expect(screen.queryByRole('button', { name: PEOPLE_COPY.columnPerson })).toBeNull();
+  });
+
+  it('keeps the chosen person after a refused grant', async () => {
+    const user = userEvent.setup();
+    actions.grant.mockResolvedValueOnce({ ok: false, error: ERROR });
+    render(await block(ok()));
+    await user.click(screen.getByRole('combobox'));
+    await user.click(await screen.findByRole('option', { name: CANDIDATE }));
+    await user.click(screen.getByRole('button', { name: PEOPLE_COPY.grant }));
+    await screen.findByTestId('form-error');
+    expect(screen.getByRole<HTMLInputElement>('combobox').value).toBe(CANDIDATE);
+    await user.click(screen.getByRole('button', { name: PEOPLE_COPY.grant }));
+    expect(actions.grant.mock.calls[1]?.[1].get('principalPrn')).toBe(CANDIDATE);
   });
 
   it('revokes with the principal, the org and the grant id of the row', async () => {
@@ -199,7 +251,7 @@ describe('peopleModelAccessBlock', () => {
     actions.revoke.mockResolvedValueOnce({ ok: false, error: { ...ERROR, message: 'MARKER-REVOKE-DO-NOT-SHOW' } });
     render(await block(ok()));
     await revoke(user, screen.getAllByTestId('people-holder-row')[0] as HTMLElement);
-    expect(await within(screen.getAllByTestId('people-holder-row')[0] as HTMLElement).findByTestId('form-error')).toBeDefined();
+    expect(await within(screen.getByRole('alertdialog')).findByTestId('form-error')).toBeDefined();
     expect(screen.queryByText('MARKER-REVOKE-DO-NOT-SHOW')).toBeNull();
   });
 
@@ -221,19 +273,17 @@ describe('peopleModelAccessBlock', () => {
     expect(screen.getByTestId('form-error')).toBeDefined();
   });
 
-  it('keeps the revoke form error across a revalidated render with the same holder row (remount ruling)', async () => {
+  it('keeps the revoke refusal across a revalidated render (the dialog is outside the rows)', async () => {
     const user = userEvent.setup();
     actions.revoke.mockResolvedValueOnce({ ok: false, error: ERROR });
     const { rerender } = render(await block(ok()));
     await revoke(user, screen.getAllByTestId('people-holder-row')[0] as HTMLElement);
-    expect(await within(screen.getAllByTestId('people-holder-row')[0] as HTMLElement).findByTestId('form-error')).toBeDefined();
+    expect(await within(screen.getByRole('alertdialog')).findByTestId('form-error')).toBeDefined();
 
-    // The revoke failed, so the grant is still there: the row's key (its grantId) is unchanged,
-    // and its useActionState result survives the revalidated render.
     await act(async () => {
       rerender(await block(ok()));
     });
 
-    expect(within(screen.getAllByTestId('people-holder-row')[0] as HTMLElement).getByTestId('form-error')).toBeDefined();
+    expect(within(screen.getByRole('alertdialog')).getByTestId('form-error')).toBeDefined();
   });
 });

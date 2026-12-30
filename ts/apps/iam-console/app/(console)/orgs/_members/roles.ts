@@ -32,6 +32,7 @@ const ROLE_LABELS: Readonly<Record<string, string>> = {
   external_agent_registrar: 'External agent registrar',
   mcp_user: 'MCP user',
   model_credential_resealer: 'Model credential resealer',
+  agent_credential_resealer: 'Agent credential resealer',
   tool_policy_reader: 'Tool policy reader',
   agent_event_writer: 'Agent event writer',
 };
