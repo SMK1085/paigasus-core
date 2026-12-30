@@ -135,6 +135,8 @@ fn agent_message(view: ExternalAgentView) -> pb::ExternalAgent {
         update_time: None,
         archive_time: None,
         observation: Some(observation),
+        // SMA-1045: the host stores no credential yet.
+        credential_set: false,
     };
     set_time!(agent.create_time, record.created_at);
     set_time!(agent.update_time, record.updated_at);
@@ -193,13 +195,24 @@ fn route_message(record: ExternalAgentRecord) -> pb::AgentRoute {
         route_generation: number(record.route_generation),
         entry_paths: entry_path_numbers(&record.fields.entry_paths),
         allow_system_messages: record.fields.allow_system_messages,
+        // SMA-1045: the host stores no credential yet.
+        sealed_credential: None,
     }
+}
+
+/// SMA-1045: the answer of the credential RPCs until the host can seal and store a credential.
+fn credential_unimplemented() -> Status {
+    Status::unimplemented("the agent host does not serve the credential of external agents yet")
 }
 
 #[tonic::async_trait]
 impl ExternalAgentService for ExternalAgentGrpcSlot {
     async fn register_external_agent(&self, request: Request<pb::RegisterExternalAgentRequest>) -> Result<Response<pb::RegisterExternalAgentResponse>, Status> {
         self.call("RegisterExternalAgent", request, |admin, caller, m| async move {
+            // SMA-1045: the host cannot store a credential yet. Refuse it, and do not drop it.
+            if m.credential.is_some() {
+                return Err(invalid("credential"));
+            }
             let org = org_of(&m.org_prn)?;
             let fields = ExternalAgentFields {
                 description: m.description,
@@ -241,6 +254,10 @@ impl ExternalAgentService for ExternalAgentGrpcSlot {
 
     async fn update_external_agent(&self, request: Request<pb::UpdateExternalAgentRequest>) -> Result<Response<pb::UpdateExternalAgentResponse>, Status> {
         self.call("UpdateExternalAgent", request, |admin, caller, m| async move {
+            // SMA-1045: see the registration.
+            if m.credential_change.is_some() {
+                return Err(invalid("credential"));
+            }
             let key = agent_key(&m.agent_prn)?;
             let version = u64::try_from(m.version).map_err(|_| invalid("version"))?;
             let patch = ExternalAgentPatch {
@@ -287,6 +304,25 @@ impl ExternalAgentService for ExternalAgentGrpcSlot {
             })
         })
         .await
+    }
+
+    async fn set_external_agent_credential(&self, _: Request<pb::SetExternalAgentCredentialRequest>) -> Result<Response<pb::SetExternalAgentCredentialResponse>, Status> {
+        Err(credential_unimplemented())
+    }
+
+    async fn clear_external_agent_credential(&self, _: Request<pb::ClearExternalAgentCredentialRequest>) -> Result<Response<pb::ClearExternalAgentCredentialResponse>, Status> {
+        Err(credential_unimplemented())
+    }
+
+    async fn list_external_agent_credentials_to_reseal(
+        &self,
+        _: Request<pb::ListExternalAgentCredentialsToResealRequest>,
+    ) -> Result<Response<pb::ListExternalAgentCredentialsToResealResponse>, Status> {
+        Err(credential_unimplemented())
+    }
+
+    async fn reseal_external_agent_credential(&self, _: Request<pb::ResealExternalAgentCredentialRequest>) -> Result<Response<pb::ResealExternalAgentCredentialResponse>, Status> {
+        Err(credential_unimplemented())
     }
 }
 

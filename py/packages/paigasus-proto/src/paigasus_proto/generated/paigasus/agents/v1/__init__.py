@@ -8,6 +8,7 @@ __all__ = (
     "AgentChange",
     "AgentChangeAction",
     "AgentChangeCredentialType",
+    "AgentCredentialSecret",
     "AgentEntryPath",
     "AgentEntryPaths",
     "AgentReachability",
@@ -30,6 +31,8 @@ __all__ = (
     "CancelTimerResponse",
     "Channel",
     "ChannelKind",
+    "ClearExternalAgentCredentialRequest",
+    "ClearExternalAgentCredentialResponse",
     "ClientAuth",
     "Compaction",
     "ContextPolicy",
@@ -61,6 +64,7 @@ __all__ = (
     "EgressDomains",
     "EventDeadReason",
     "ExternalAgent",
+    "ExternalAgentCredentialToReseal",
     "ExternalAgentObservation",
     "ExternalAgentProtocol",
     "ExternalAgentServiceStub",
@@ -101,6 +105,8 @@ __all__ = (
     "ListCredentialsResponse",
     "ListDeadDeliveriesRequest",
     "ListDeadDeliveriesResponse",
+    "ListExternalAgentCredentialsToResealRequest",
+    "ListExternalAgentCredentialsToResealResponse",
     "ListExternalAgentsRequest",
     "ListExternalAgentsResponse",
     "ListInboxEventsRequest",
@@ -146,10 +152,15 @@ __all__ = (
     "ReplaceCredentialSecretResponse",
     "ReplayInboxEventRequest",
     "ReplayInboxEventResponse",
+    "ResealExternalAgentCredentialRequest",
+    "ResealExternalAgentCredentialResponse",
     "ResumeTimerRequest",
     "ResumeTimerResponse",
     "RotateWebhookSecretRequest",
     "RotateWebhookSecretResponse",
+    "SealedAgentCredential",
+    "SetExternalAgentCredentialRequest",
+    "SetExternalAgentCredentialResponse",
     "SetExternalAgentEnabledRequest",
     "SetExternalAgentEnabledResponse",
     "StaticHeaderKind",
@@ -196,6 +207,12 @@ class AgentChangeAction(betterproto2.Enum):
 
     ARCHIVE = 5
 
+    SET_CREDENTIAL = 6
+
+    CLEAR_CREDENTIAL = 7
+
+    RESEAL_CREDENTIAL = 8
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -205,6 +222,9 @@ class AgentChangeAction(betterproto2.Enum):
             3: "AGENT_CHANGE_ACTION_ENABLE",
             4: "AGENT_CHANGE_ACTION_DISABLE",
             5: "AGENT_CHANGE_ACTION_ARCHIVE",
+            6: "AGENT_CHANGE_ACTION_SET_CREDENTIAL",
+            7: "AGENT_CHANGE_ACTION_CLEAR_CREDENTIAL",
+            8: "AGENT_CHANGE_ACTION_RESEAL_CREDENTIAL",
         }
 
     @classmethod
@@ -216,6 +236,9 @@ class AgentChangeAction(betterproto2.Enum):
             "AGENT_CHANGE_ACTION_ENABLE": 3,
             "AGENT_CHANGE_ACTION_DISABLE": 4,
             "AGENT_CHANGE_ACTION_ARCHIVE": 5,
+            "AGENT_CHANGE_ACTION_SET_CREDENTIAL": 6,
+            "AGENT_CHANGE_ACTION_CLEAR_CREDENTIAL": 7,
+            "AGENT_CHANGE_ACTION_RESEAL_CREDENTIAL": 8,
         }
 
 
@@ -992,8 +1015,8 @@ class AgentChange(betterproto2.Message):
         9, betterproto2.TYPE_STRING, repeated=True
     )
     """
-    The names of the changed fields of `ExternalAgent`, sorted. Empty for a registration and for an
-    archive.
+    The names of the changed fields of `ExternalAgent`, sorted. Empty for an archive, for the three
+    credential actions, and for a registration with no credential.
     """
 
     url_change: "AgentUrlChange | None" = betterproto2.field(
@@ -1005,6 +1028,24 @@ class AgentChange(betterproto2.Message):
 
 
 default_message_pool.register_message("paigasus.agents.v1", "AgentChange", AgentChange)
+
+
+@dataclass(eq=False, repr=False)
+class AgentCredentialSecret(betterproto2.Message):
+    """
+    The credential of an external agent. A request carries it. No response returns it.
+    """
+
+    bearer: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    """
+    1 to 4096 bytes, each byte from 0x21 to 0x7E. So a space, a line end and the prefix `Bearer `
+    are refused. The host does not trim the value.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "AgentCredentialSecret", AgentCredentialSecret
+)
 
 
 @dataclass(eq=False, repr=False)
@@ -1064,6 +1105,13 @@ class AgentRoute(betterproto2.Message):
     """
 
     allow_system_messages: "bool" = betterproto2.field(9, betterproto2.TYPE_BOOL)
+
+    sealed_credential: "SealedAgentCredential | None" = betterproto2.field(
+        10, betterproto2.TYPE_MESSAGE, optional=True
+    )
+    """
+    Not set for an agent with no credential.
+    """
 
 
 default_message_pool.register_message("paigasus.agents.v1", "AgentRoute", AgentRoute)
@@ -1350,6 +1398,37 @@ class Channel(betterproto2.Message):
 
 
 default_message_pool.register_message("paigasus.agents.v1", "Channel", Channel)
+
+
+@dataclass(eq=False, repr=False)
+class ClearExternalAgentCredentialRequest(betterproto2.Message):
+    agent_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    version: "int" = betterproto2.field(2, betterproto2.TYPE_INT64)
+    """
+    The version that the caller read. It is necessary.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1",
+    "ClearExternalAgentCredentialRequest",
+    ClearExternalAgentCredentialRequest,
+)
+
+
+@dataclass(eq=False, repr=False)
+class ClearExternalAgentCredentialResponse(betterproto2.Message):
+    agent: "ExternalAgent | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1",
+    "ClearExternalAgentCredentialResponse",
+    ClearExternalAgentCredentialResponse,
+)
 
 
 @dataclass(eq=False, repr=False)
@@ -1988,9 +2067,36 @@ class ExternalAgent(betterproto2.Message):
         18, betterproto2.TYPE_MESSAGE, optional=True
     )
 
+    credential_set: "bool" = betterproto2.field(19, betterproto2.TYPE_BOOL)
+    """
+    True when a credential is stored. Each reader of the agent sees it. No response returns the
+    credential.
+    """
+
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "ExternalAgent", ExternalAgent
+)
+
+
+@dataclass(eq=False, repr=False)
+class ExternalAgentCredentialToReseal(betterproto2.Message):
+    agent_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    url: "str" = betterproto2.field(2, betterproto2.TYPE_STRING)
+    """
+    The URL to which the blob is bound.
+    """
+
+    sealed: "SealedAgentCredential | None" = betterproto2.field(
+        3, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1",
+    "ExternalAgentCredentialToReseal",
+    ExternalAgentCredentialToReseal,
 )
 
 
@@ -2524,6 +2630,12 @@ default_message_pool.register_message(
 class ListAgentRoutesRequest(betterproto2.Message):
     org_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
 
+    accepts_sealed_credentials: "bool" = betterproto2.field(2, betterproto2.TYPE_BOOL)
+    """
+    True when the caller can open a sealed credential and send it. When it is false, the answer has
+    no agent with a credential, so the caller never calls such an agent without it.
+    """
+
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "ListAgentRoutesRequest", ListAgentRoutesRequest
@@ -2634,6 +2746,50 @@ class ListDeadDeliveriesResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "ListDeadDeliveriesResponse", ListDeadDeliveriesResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class ListExternalAgentCredentialsToResealRequest(betterproto2.Message):
+    cursor: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+    """
+    Empty for the first page. Else the `next_cursor` of the previous page.
+    """
+
+    limit: "int" = betterproto2.field(2, betterproto2.TYPE_UINT32)
+    """
+    Zero means 50. At most 100.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1",
+    "ListExternalAgentCredentialsToResealRequest",
+    ListExternalAgentCredentialsToResealRequest,
+)
+
+
+@dataclass(eq=False, repr=False)
+class ListExternalAgentCredentialsToResealResponse(betterproto2.Message):
+    recipient_key_id: "bytes" = betterproto2.field(1, betterproto2.TYPE_BYTES)
+    """
+    8 bytes. Empty when the host has no public key setting.
+    """
+
+    credentials: "list[ExternalAgentCredentialToReseal]" = betterproto2.field(
+        2, betterproto2.TYPE_MESSAGE, repeated=True
+    )
+
+    next_cursor: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+    """
+    Empty on the last page.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1",
+    "ListExternalAgentCredentialsToResealResponse",
+    ListExternalAgentCredentialsToResealResponse,
 )
 
 
@@ -3664,6 +3820,13 @@ class RegisterExternalAgentRequest(betterproto2.Message):
     character or dot segment.
     """
 
+    credential: "AgentCredentialSecret | None" = betterproto2.field(
+        11, betterproto2.TYPE_MESSAGE, optional=True
+    )
+    """
+    An absent value registers an agent with no credential.
+    """
+
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "RegisterExternalAgentRequest", RegisterExternalAgentRequest
@@ -3773,6 +3936,45 @@ default_message_pool.register_message(
 
 
 @dataclass(eq=False, repr=False)
+class ResealExternalAgentCredentialRequest(betterproto2.Message):
+    agent_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    expected_generation: "int" = betterproto2.field(2, betterproto2.TYPE_INT64)
+    """
+    The generation of the blob that the caller opened.
+    """
+
+    expected_key_id: "bytes" = betterproto2.field(3, betterproto2.TYPE_BYTES)
+    """
+    The key id of the blob that the caller opened.
+    """
+
+    sealed_blob: "bytes" = betterproto2.field(4, betterproto2.TYPE_BYTES)
+    """
+    The new blob, sealed with `expected_generation + 1`.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1",
+    "ResealExternalAgentCredentialRequest",
+    ResealExternalAgentCredentialRequest,
+)
+
+
+@dataclass(eq=False, repr=False)
+class ResealExternalAgentCredentialResponse(betterproto2.Message):
+    generation: "int" = betterproto2.field(1, betterproto2.TYPE_INT64)
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1",
+    "ResealExternalAgentCredentialResponse",
+    ResealExternalAgentCredentialResponse,
+)
+
+
+@dataclass(eq=False, repr=False)
 class ResumeTimerRequest(betterproto2.Message):
     """
     The request of ResumeTimer.
@@ -3833,6 +4035,61 @@ class RotateWebhookSecretResponse(betterproto2.Message):
 
 default_message_pool.register_message(
     "paigasus.agents.v1", "RotateWebhookSecretResponse", RotateWebhookSecretResponse
+)
+
+
+@dataclass(eq=False, repr=False)
+class SealedAgentCredential(betterproto2.Message):
+    """
+    A credential that only the gateway can open (SMA-1045). The agent host cannot open it.
+    """
+
+    blob: "bytes" = betterproto2.field(1, betterproto2.TYPE_BYTES)
+
+    generation: "int" = betterproto2.field(2, betterproto2.TYPE_INT64)
+    """
+    It increases with each write of a blob: set, replace and reseal. A removal keeps the number.
+    """
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1", "SealedAgentCredential", SealedAgentCredential
+)
+
+
+@dataclass(eq=False, repr=False)
+class SetExternalAgentCredentialRequest(betterproto2.Message):
+    agent_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
+
+    version: "int" = betterproto2.field(2, betterproto2.TYPE_INT64)
+    """
+    The version that the caller read. It is necessary, so that a credential never goes to a URL that
+    the caller did not see.
+    """
+
+    credential: "AgentCredentialSecret | None" = betterproto2.field(
+        3, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1",
+    "SetExternalAgentCredentialRequest",
+    SetExternalAgentCredentialRequest,
+)
+
+
+@dataclass(eq=False, repr=False)
+class SetExternalAgentCredentialResponse(betterproto2.Message):
+    agent: "ExternalAgent | None" = betterproto2.field(
+        1, betterproto2.TYPE_MESSAGE, optional=True
+    )
+
+
+default_message_pool.register_message(
+    "paigasus.agents.v1",
+    "SetExternalAgentCredentialResponse",
+    SetExternalAgentCredentialResponse,
 )
 
 
@@ -4031,6 +4288,10 @@ class UpdateExternalAgentRequest(betterproto2.Message):
     """
     An absent field keeps the stored value. A request that changes no value is accepted and does not
     increase `version`.
+
+    Oneofs:
+        - credential_change: Absent keeps the stored credential. A change of the URL of an agent with a credential needs one
+            of the two values. With a value, the request must also hold `url`.
     """
 
     agent_prn: "str" = betterproto2.field(1, betterproto2.TYPE_STRING)
@@ -4070,6 +4331,17 @@ class UpdateExternalAgentRequest(betterproto2.Message):
     )
     """
     An empty value clears the path.
+    """
+
+    new_credential: "AgentCredentialSecret | None" = betterproto2.field(
+        10, betterproto2.TYPE_MESSAGE, optional=True, group="credential_change"
+    )
+
+    remove_credential: "bool | None" = betterproto2.field(
+        11, betterproto2.TYPE_BOOL, optional=True, group="credential_change"
+    )
+    """
+    False is the same as absent.
     """
 
 
@@ -4665,7 +4937,8 @@ class ExternalAgentServiceStub(betterproto2_grpclib.ServiceStub):
     ) -> "RegisterExternalAgentResponse":
         """
         Errors: `invalid-agent-field` (the metadata `field` names the field), `agent-name-taken` (the
-        label is taken by an active agent of either kind) and `external-agent-limit-reached`.
+        label is taken by an active agent of either kind) and `external-agent-limit-reached`. With a
+        credential also `agent-credential-not-configured` and `agent-credential-sealing-failed`.
         """
 
         return await self._unary_unary(
@@ -4726,7 +4999,10 @@ class ExternalAgentServiceStub(betterproto2_grpclib.ServiceStub):
     ) -> "UpdateExternalAgentResponse":
         """
         Changes the fields that the request holds. The label cannot change. Errors:
-        `invalid-agent-field`, `agent-version-mismatch` and `agent-archived`.
+        `invalid-agent-field`, `agent-version-mismatch`, `agent-archived` and
+        `agent-credential-decision-required` (the URL changes, a credential is stored and the request
+        does not say what to do with it). With a new credential also `agent-credential-not-configured`,
+        `agent-credential-sealing-failed` and `agent-credential-changed`.
         """
 
         return await self._unary_unary(
@@ -4797,6 +5073,101 @@ class ExternalAgentServiceStub(betterproto2_grpclib.ServiceStub):
             "/paigasus.agents.v1.ExternalAgentService/ListAgentChanges",
             message,
             ListAgentChangesResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def set_external_agent_credential(
+        self,
+        message: "SetExternalAgentCredentialRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "SetExternalAgentCredentialResponse":
+        """
+        Sets or replaces the credential that the gateway sends to the agent (SMA-1045). Errors:
+        `invalid-agent-field` (the field `credential`), `agent-version-mismatch`, `agent-archived`,
+        `agent-credential-not-configured`, `agent-credential-sealing-failed` and
+        `agent-credential-changed`.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.ExternalAgentService/SetExternalAgentCredential",
+            message,
+            SetExternalAgentCredentialResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def clear_external_agent_credential(
+        self,
+        message: "ClearExternalAgentCredentialRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "ClearExternalAgentCredentialResponse":
+        """
+        Removes the credential. It needs no public key setting. With no stored credential, it changes
+        nothing and writes no change record. Errors: `agent-version-mismatch` and `agent-archived`.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.ExternalAgentService/ClearExternalAgentCredential",
+            message,
+            ClearExternalAgentCredentialResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def list_external_agent_credentials_to_reseal(
+        self,
+        message: "ListExternalAgentCredentialsToResealRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "ListExternalAgentCredentialsToResealResponse":
+        """
+        The credentials that are not sealed to the current public key, of all organizations, also of
+        disabled agents. It is for the reseal command of the gateway only. The caller needs the IAM
+        action `ResealAgentCredentials` at the Root node. Errors: `forbidden`, `invalid-cursor` and
+        `agent-credential-sealing-failed`.
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.ExternalAgentService/ListExternalAgentCredentialsToReseal",
+            message,
+            ListExternalAgentCredentialsToResealResponse,
+            timeout=timeout,
+            deadline=deadline,
+            metadata=metadata,
+        )
+
+    async def reseal_external_agent_credential(
+        self,
+        message: "ResealExternalAgentCredentialRequest",
+        *,
+        timeout: "float | None" = None,
+        deadline: "Deadline | None" = None,
+        metadata: "MetadataLike | None" = None,
+    ) -> "ResealExternalAgentCredentialResponse":
+        """
+        Writes a credential that the gateway sealed again. It needs the same action. It does not change
+        `version` or `route_generation`. Errors: `forbidden`, `invalid-agent-field`,
+        `agent-credential-not-configured`, `agent-credential-sealing-failed` and
+        `agent-credential-changed` (the stored generation or key id is not the expected one, or the new
+        blob is not sealed to the current public key).
+        """
+
+        return await self._unary_unary(
+            "/paigasus.agents.v1.ExternalAgentService/ResealExternalAgentCredential",
+            message,
+            ResealExternalAgentCredentialResponse,
             timeout=timeout,
             deadline=deadline,
             metadata=metadata,

@@ -1197,13 +1197,17 @@ message DecidePendingApprovalResponse {
 // reason `forbidden`, as `AgentService` does.
 service ExternalAgentService {
   // Errors: `invalid-agent-field` (the metadata `field` names the field), `agent-name-taken` (the
-  // label is taken by an active agent of either kind) and `external-agent-limit-reached`.
+  // label is taken by an active agent of either kind) and `external-agent-limit-reached`. With a
+  // credential also `agent-credential-not-configured` and `agent-credential-sealing-failed`.
   rpc RegisterExternalAgent(RegisterExternalAgentRequest) returns (RegisterExternalAgentResponse);
   rpc GetExternalAgent(GetExternalAgentRequest) returns (GetExternalAgentResponse);
   // The external agents of one organization, in the order of their ids.
   rpc ListExternalAgents(ListExternalAgentsRequest) returns (ListExternalAgentsResponse);
   // Changes the fields that the request holds. The label cannot change. Errors:
-  // `invalid-agent-field`, `agent-version-mismatch` and `agent-archived`.
+  // `invalid-agent-field`, `agent-version-mismatch`, `agent-archived` and
+  // `agent-credential-decision-required` (the URL changes, a credential is stored and the request
+  // does not say what to do with it). With a new credential also `agent-credential-not-configured`,
+  // `agent-credential-sealing-failed` and `agent-credential-changed`.
   rpc UpdateExternalAgent(UpdateExternalAgentRequest) returns (UpdateExternalAgentResponse);
   // Errors: `agent-version-mismatch` and `agent-archived`.
   rpc SetExternalAgentEnabled(SetExternalAgentEnabledRequest) returns (SetExternalAgentEnabledResponse);
@@ -1212,6 +1216,25 @@ service ExternalAgentService {
   rpc ArchiveExternalAgent(ArchiveExternalAgentRequest) returns (ArchiveExternalAgentResponse);
   // The change record of one external agent, newest first.
   rpc ListAgentChanges(ListAgentChangesRequest) returns (ListAgentChangesResponse);
+  // Sets or replaces the credential that the gateway sends to the agent (SMA-1045). Errors:
+  // `invalid-agent-field` (the field `credential`), `agent-version-mismatch`, `agent-archived`,
+  // `agent-credential-not-configured`, `agent-credential-sealing-failed` and
+  // `agent-credential-changed`.
+  rpc SetExternalAgentCredential(SetExternalAgentCredentialRequest) returns (SetExternalAgentCredentialResponse);
+  // Removes the credential. It needs no public key setting. With no stored credential, it changes
+  // nothing and writes no change record. Errors: `agent-version-mismatch` and `agent-archived`.
+  rpc ClearExternalAgentCredential(ClearExternalAgentCredentialRequest) returns (ClearExternalAgentCredentialResponse);
+  // The credentials that are not sealed to the current public key, of all organizations, also of
+  // disabled agents. It is for the reseal command of the gateway only. The caller needs the IAM
+  // action `ResealAgentCredentials` at the Root node. Errors: `forbidden`, `invalid-cursor` and
+  // `agent-credential-sealing-failed`.
+  rpc ListExternalAgentCredentialsToReseal(ListExternalAgentCredentialsToResealRequest) returns (ListExternalAgentCredentialsToResealResponse);
+  // Writes a credential that the gateway sealed again. It needs the same action. It does not change
+  // `version` or `route_generation`. Errors: `forbidden`, `invalid-agent-field`,
+  // `agent-credential-not-configured`, `agent-credential-sealing-failed` and
+  // `agent-credential-changed` (the stored generation or key id is not the expected one, or the new
+  // blob is not sealed to the current public key).
+  rpc ResealExternalAgentCredential(ResealExternalAgentCredentialRequest) returns (ResealExternalAgentCredentialResponse);
 }
 
 // The protocol that an external agent serves at its URL. A reader must accept a value that it does
@@ -1295,6 +1318,16 @@ message ExternalAgent {
   // Not set while the agent is active.
   google.protobuf.Timestamp archive_time = 17;
   ExternalAgentObservation observation = 18;
+  // True when a credential is stored. Each reader of the agent sees it. No response returns the
+  // credential.
+  bool credential_set = 19;
+}
+
+// The credential of an external agent. A request carries it. No response returns it.
+message AgentCredentialSecret {
+  // 1 to 4096 bytes, each byte from 0x21 to 0x7E. So a space, a line end and the prefix `Bearer `
+  // are refused. The host does not trim the value.
+  string bearer = 1;
 }
 
 message RegisterExternalAgentRequest {
@@ -1317,6 +1350,8 @@ message RegisterExternalAgentRequest {
   // Empty, or a path that starts with one `/`, of at most 256 bytes, with no `\`, `?`, `#`, control
   // character or dot segment.
   string health_path = 10;
+  // An absent value registers an agent with no credential.
+  optional AgentCredentialSecret credential = 11;
 }
 
 message RegisterExternalAgentResponse {
@@ -1358,6 +1393,13 @@ message UpdateExternalAgentRequest {
   optional bool allow_system_messages = 8;
   // An empty value clears the path.
   optional string health_path = 9;
+  // Absent keeps the stored credential. A change of the URL of an agent with a credential needs one
+  // of the two values. With a value, the request must also hold `url`.
+  oneof credential_change {
+    AgentCredentialSecret new_credential = 10;
+    // False is the same as absent.
+    bool remove_credential = 11;
+  }
 }
 
 message UpdateExternalAgentResponse {
@@ -1391,6 +1433,9 @@ enum AgentChangeAction {
   AGENT_CHANGE_ACTION_ENABLE = 3;
   AGENT_CHANGE_ACTION_DISABLE = 4;
   AGENT_CHANGE_ACTION_ARCHIVE = 5;
+  AGENT_CHANGE_ACTION_SET_CREDENTIAL = 6;
+  AGENT_CHANGE_ACTION_CLEAR_CREDENTIAL = 7;
+  AGENT_CHANGE_ACTION_RESEAL_CREDENTIAL = 8;
 }
 
 // The type of the credential that made a change.
@@ -1425,8 +1470,8 @@ message AgentChange {
   string api_key_id = 7;
   // The version of the agent after the change.
   int64 version = 8;
-  // The names of the changed fields of `ExternalAgent`, sorted. Empty for a registration and for an
-  // archive.
+  // The names of the changed fields of `ExternalAgent`, sorted. Empty for an archive, for the three
+  // credential actions, and for a registration with no credential.
   repeated string changed_fields = 9;
   // Set for a registration and for a change of the URL.
   AgentUrlChange url_change = 10;
@@ -1469,13 +1514,83 @@ message AgentRoute {
   // The permitted entry paths. An empty list permits no call.
   repeated AgentEntryPath entry_paths = 8;
   bool allow_system_messages = 9;
+  // Not set for an agent with no credential.
+  SealedAgentCredential sealed_credential = 10;
+}
+
+// A credential that only the gateway can open (SMA-1045). The agent host cannot open it.
+message SealedAgentCredential {
+  bytes blob = 1;
+  // It increases with each write of a blob: set, replace and reseal. A removal keeps the number.
+  int64 generation = 2;
 }
 
 message ListAgentRoutesRequest {
   string org_prn = 1;
+  // True when the caller can open a sealed credential and send it. When it is false, the answer has
+  // no agent with a credential, so the caller never calls such an agent without it.
+  bool accepts_sealed_credentials = 2;
 }
 
 message ListAgentRoutesResponse {
   // In the order of the labels.
   repeated AgentRoute routes = 1;
+}
+
+message SetExternalAgentCredentialRequest {
+  string agent_prn = 1;
+  // The version that the caller read. It is necessary, so that a credential never goes to a URL that
+  // the caller did not see.
+  int64 version = 2;
+  AgentCredentialSecret credential = 3;
+}
+
+message SetExternalAgentCredentialResponse {
+  ExternalAgent agent = 1;
+}
+
+message ClearExternalAgentCredentialRequest {
+  string agent_prn = 1;
+  // The version that the caller read. It is necessary.
+  int64 version = 2;
+}
+
+message ClearExternalAgentCredentialResponse {
+  ExternalAgent agent = 1;
+}
+
+message ListExternalAgentCredentialsToResealRequest {
+  // Empty for the first page. Else the `next_cursor` of the previous page.
+  string cursor = 1;
+  // Zero means 50. At most 100.
+  uint32 limit = 2;
+}
+
+message ExternalAgentCredentialToReseal {
+  string agent_prn = 1;
+  // The URL to which the blob is bound.
+  string url = 2;
+  SealedAgentCredential sealed = 3;
+}
+
+message ListExternalAgentCredentialsToResealResponse {
+  // 8 bytes. Empty when the host has no public key setting.
+  bytes recipient_key_id = 1;
+  repeated ExternalAgentCredentialToReseal credentials = 2;
+  // Empty on the last page.
+  string next_cursor = 3;
+}
+
+message ResealExternalAgentCredentialRequest {
+  string agent_prn = 1;
+  // The generation of the blob that the caller opened.
+  int64 expected_generation = 2;
+  // The key id of the blob that the caller opened.
+  bytes expected_key_id = 3;
+  // The new blob, sealed with `expected_generation + 1`.
+  bytes sealed_blob = 4;
+}
+
+message ResealExternalAgentCredentialResponse {
+  int64 generation = 1;
 }

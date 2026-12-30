@@ -1230,7 +1230,10 @@ async fn a_host_with_no_worker_serves_the_external_agents() {
         .agents;
     assert_eq!(agents.len(), 1);
     let mut client = AgentRouteServiceClient::connect(addr).await.expect("connect to grpc_addr");
-    let mut request = tonic::Request::new(ListAgentRoutesRequest { org_prn });
+    let mut request = tonic::Request::new(ListAgentRoutesRequest {
+        org_prn,
+        accepts_sealed_credentials: false,
+    });
     auth(request.metadata_mut());
     let routes = client.list_agent_routes(request).await.unwrap_or_else(|e| panic!("{e:?}; log:\n{}", child.tail())).into_inner().routes;
     assert_eq!(routes.len(), 1);

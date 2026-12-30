@@ -476,6 +476,41 @@ async fn a_registration_refuses_a_bad_value() {
     assert_eq!(support::scalar_i64(&db, "SELECT count(*) AS n FROM agent").await, 0);
 }
 
+/// SMA-1045: the host cannot store a credential yet. It refuses one, and it does not drop it. Tasks
+/// 7 and 8 of the plan replace this test.
+#[tokio::test]
+async fn a_credential_is_refused_and_not_dropped() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let mut c = serve(&db, key(MANAGE)).await;
+    let secret = || pb::AgentCredentialSecret { bearer: "CANARY-VALUE".to_owned() };
+    let refused = |status: Status| {
+        assert_eq!(status.code(), Code::InvalidArgument);
+        assert_eq!(info(&status, "field"), (reason(ErrorReason::InvalidAgentField), Some("credential".to_owned())));
+        assert!(!status.message().contains("CANARY"), "{}", status.message());
+    };
+    let request = pb::RegisterExternalAgentRequest {
+        credential: Some(secret()),
+        ..register("support")
+    };
+    refused(c.admin.register_external_agent(req(request)).await.expect_err("a registration with a credential"));
+    assert_eq!(support::scalar_i64(&db, "SELECT count(*) AS n FROM agent").await, 0);
+
+    let made = registered(&mut c, "support").await;
+    use pb::update_external_agent_request::CredentialChange::{NewCredential, RemoveCredential};
+    for change in [NewCredential(secret()), RemoveCredential(true)] {
+        let request = pb::UpdateExternalAgentRequest {
+            agent_prn: made.agent_prn.clone(),
+            version: 1,
+            description: Some("changed".to_owned()),
+            credential_change: Some(change),
+            ..Default::default()
+        };
+        refused(c.admin.update_external_agent(req(request)).await.expect_err("an update with a credential"));
+    }
+    let read = c.admin.get_external_agent(req(pb::GetExternalAgentRequest { agent_prn: made.agent_prn.clone() }));
+    assert_eq!(read.await.unwrap().into_inner().agent, Some(made), "no refused update changed the agent");
+}
+
 /// Criterion 3 at the API, and the limit of the org.
 #[tokio::test]
 async fn a_taken_label_and_the_limit_have_their_own_answers() {
@@ -494,7 +529,10 @@ async fn a_taken_label_and_the_limit_have_their_own_answers() {
 
 async fn routes(c: &mut Clients) -> Result<Vec<pb::AgentRoute>, Status> {
     c.routes
-        .list_agent_routes(req(pb::ListAgentRoutesRequest { org_prn: org_prn(org()) }))
+        .list_agent_routes(req(pb::ListAgentRoutesRequest {
+            org_prn: org_prn(org()),
+            accepts_sealed_credentials: false,
+        }))
         .await
         .map(|r| r.into_inner().routes)
 }
@@ -530,6 +568,7 @@ async fn the_routes_need_read_agent_routes_and_no_key_scope() {
         route_generation: 1,
         entry_paths: made.entry_paths,
         allow_system_messages: false,
+        sealed_credential: None,
     };
     assert_eq!(found, [want], "the disabled agent is not there");
 
@@ -555,5 +594,7 @@ fn a_route_has_no_field_for_the_instructions_the_model_or_the_framework() {
         route_generation: _,
         entry_paths: _,
         allow_system_messages: _,
+        // SMA-1045: a blob that only the gateway can open.
+        sealed_credential: _,
     } = pb::AgentRoute::default();
 }
