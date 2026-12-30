@@ -20,6 +20,7 @@ import { bulkReplayedText, DeadLettersFrame, discardConfirmation, UNREACHED_TEXT
 import { BulkReplayForm } from '../../app/(console)/dead-letters/bulk-replay-form';
 import type { BulkReplayAction, BulkReplayState } from '../../app/(console)/dead-letters/commands';
 import type { DeadLetterRow } from '../../app/(console)/dead-letters/load';
+import { readAtFirstShow } from '../support/first-show';
 
 vi.mock('next/link', () => ({
   default: ({ href, children }: { href: string; children?: ReactNode }) => <a href={href}>{children}</a>,
@@ -276,20 +277,24 @@ describe('discard', () => {
     const user = userEvent.setup();
     render(frame(<DeadLetterTable rows={[ROW_A]} />, actions({ discard: () => Promise.resolve({ ok: false, error: errorWith('not-found') }) })));
 
+    const cancelDisabledAtRefusal = readAtFirstShow('form-error', () => screen.getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled);
     const dialog = await askAndConfirm(user, A);
 
     expect(await within(dialog).findByText(DEAD_LETTER_GONE)).toBeDefined();
     expect(within(dialog).getByTestId('correlation-id').textContent).toBe('corr-unit-dead-letters');
     expect(toasts().textContent).toBe('');
+    expect(cancelDisabledAtRefusal()).toBe(false);
   });
 
   it('shows the unknown result in the dialog when the action rejects', async () => {
     const user = userEvent.setup();
     render(frame(<DeadLetterTable rows={[ROW_A]} />, actions({ discard: () => Promise.reject(new TypeError('Failed to fetch')) })));
 
+    const cancelDisabledAtRefusal = readAtFirstShow('form-error', () => screen.getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled);
     const dialog = await askAndConfirm(user, A);
 
     expect(await within(dialog).findByText(UNREACHED_TEXT)).toBeDefined();
+    expect(cancelDisabledAtRefusal()).toBe(false);
   });
 });
 

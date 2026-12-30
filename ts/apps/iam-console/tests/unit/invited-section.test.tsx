@@ -15,6 +15,8 @@ import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { InvitedSection } from '../../app/(console)/orgs/_members/invited-section';
 import type { InviteRow } from '../../app/(console)/orgs/_members/invites';
 import type { InviteLinkState } from '../../app/(console)/orgs/_members/commands';
+import { roleLabel } from '../../app/(console)/orgs/_members/roles';
+import { readAtFirstShow } from '../support/first-show';
 
 vi.mock('next/link', () => ({
   default: ({ href, children }: { href: string; children?: ReactNode }) => <a href={href}>{children}</a>,
@@ -229,11 +231,14 @@ describe('InvitedSection', () => {
 
     await user.click(screen.getByRole('button', { name: 'Cancel invite for new@example.com' }));
     const dialog = screen.getByRole('alertdialog');
+    // The first DOM state that shows the refusal must already let the user close the dialog.
+    const closeDisabledAtRefusal = readAtFirstShow('form-error', () => within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Keep invite' }).disabled);
     await user.click(within(dialog).getByRole('button', { name: 'Cancel invite' }));
 
     const alert = await within(dialog).findByTestId('form-error');
     expect(alert.textContent).not.toContain('IAM message');
     expect(screen.getByRole('alertdialog')).toBe(dialog);
+    expect(closeDisabledAtRefusal()).toBe(false);
   });
 
   it('a_second_dialog_after_a_not_found_does_not_close_at_once', async () => {
@@ -480,10 +485,30 @@ describe('InvitedSection', () => {
 
     await user.click(screen.getByRole('button', { name: 'Make new link for bob@example.com' }));
     const dialog = screen.getByRole('alertdialog');
+    // The first DOM state that shows the refusal must already let the user close the dialog.
+    const closeDisabledAtRefusal = readAtFirstShow('form-error', () => within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled);
     await user.click(within(dialog).getByRole('button', { name: 'Make new link' }));
 
     expect(await within(dialog).findByTestId('form-error')).toBeTruthy();
     expect(screen.getByTestId('toast-region').textContent).toBe('');
+    expect(closeDisabledAtRefusal()).toBe(false);
+  });
+
+  it.each([
+    ['cancel', 'Cancel invite for new@example.com', 'Cancel invite', 'Keep invite'],
+    ['renew', 'Make new link for bob@example.com', 'Make new link', 'Cancel'],
+  ])('enables_the_dialog_with_the_failure_of_a_rejected_%s', async (_label, opener, confirm, close) => {
+    const user = userEvent.setup();
+    const reject = (): Promise<never> => Promise.reject(new Error('network'));
+    render(tree(OPEN, vi.fn<Cancel>(reject), vi.fn<Renew>(reject)));
+
+    await user.click(screen.getByRole('button', { name: opener }));
+    const dialog = screen.getByRole('alertdialog');
+    const closeDisabledAtFailure = readAtFirstShow('form-error', () => within(dialog).getByRole<HTMLButtonElement>('button', { name: close }).disabled);
+    await user.click(within(dialog).getByRole('button', { name: confirm }));
+
+    expect(await within(dialog).findByTestId('form-error')).toBeTruthy();
+    expect(closeDisabledAtFailure()).toBe(false);
   });
 
   it('puts_no_link_in_a_toast', async () => {
@@ -515,10 +540,85 @@ describe('InvitedSection', () => {
     expect(screen.getByRole('columnheader', { name: 'Email' }).getAttribute('aria-sort')).toBeNull();
   });
 
-  it('has_no_sort_button_when_the_list_is_cut', () => {
+  const emailsInOrder = (): string[] => screen.getAllByRole('row').flatMap((row) => row.querySelector('td')?.textContent ?? []);
+  const sortButtons = (): (HTMLElement | null)[] => ['Email', 'Role', 'Status'].map((name) => screen.queryByRole('button', { name }));
+  const groupBy = async (user: ReturnType<typeof userEvent.setup>, name: string): Promise<void> => {
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Group by' }), name);
+  };
+
+  it('a complete list has sort buttons for Email, Role and Status and a group select with Role and Status', () => {
+    render(tree(OPEN, stub()));
+
+    expect(sortButtons()).not.toContain(null);
+    expect(screen.queryByRole('button', { name: 'Link' })).toBeNull();
+    const select = screen.getByRole('combobox', { name: 'Group by' });
+    expect(
+      within(select)
+        .getAllByRole('option')
+        .map((option) => option.textContent),
+    ).toEqual(['No grouping', 'Role', 'Status']);
+  });
+
+  it('a cut list has no sort button and no group select', () => {
     render(tree({ ...OPEN, truncated: true }, stub()));
-    expect(screen.queryByRole('button', { name: 'Email' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Status' })).toBeNull();
+
+    expect(screen.getByRole('table', { name: 'Invited' })).toBeTruthy();
+    expect(sortButtons()).toEqual([null, null, null]);
+    expect(screen.queryByRole('combobox', { name: 'Group by' })).toBeNull();
+  });
+
+  it('a grouping by Status gives the groups "Status: Pending (n)" and "Status: Expired (n)"', async () => {
+    const user = userEvent.setup();
+    render(tree(OPEN, stub()));
+
+    await groupBy(user, 'Status');
+
+    expect(screen.getByRole('button', { name: 'Status: Pending (2)' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Status: Expired (1)' })).toBeTruthy();
+  });
+
+  it('a grouping by Role uses the role label', async () => {
+    const user = userEvent.setup();
+    render(tree(OPEN, stub()));
+
+    await groupBy(user, 'Role');
+
+    expect(screen.getByRole('button', { name: `Role: ${roleLabel('org_admin')} (1)` })).toBeTruthy();
+    expect(screen.getByRole('button', { name: `Role: ${roleLabel('org_member')} (2)` })).toBeTruthy();
+    expect(screen.queryByText(/org_admin/)).toBeNull();
+  });
+
+  it('an invite with no expiry date sorts last in both directions', async () => {
+    const user = userEvent.setup();
+    // The row with no date is first in the server order, so only a sort puts it last.
+    const undated: InviteRow = { ...PENDING, id: 'inv-4', email: 'undated@example.com', expiresAt: '' };
+    render(tree({ ...OPEN, rows: [undated, PENDING, EXPIRED] }, stub()));
+
+    await user.click(screen.getByRole('button', { name: 'Status' }));
+    expect(emailsInOrder()).toEqual(['old@example.com', 'new@example.com', 'undated@example.com']);
+    await user.click(screen.getByRole('button', { name: 'Status' }));
+    expect(emailsInOrder()).toEqual(['new@example.com', 'old@example.com', 'undated@example.com']);
+  });
+
+  it('the table has no filter input', () => {
+    // More rows than the limit at which a table with a filter column shows its input.
+    const rows = Array.from({ length: 12 }, (_, index): InviteRow => ({ ...PENDING, id: `inv-${String(index)}`, email: `person${String(index)}@example.com` }));
+    render(tree({ ...OPEN, rows }, stub()));
+
+    expect(screen.getAllByRole('row')).toHaveLength(13);
+    expect(screen.queryByRole('searchbox')).toBeNull();
+  });
+
+  it('the focus returns to the opener of a row after a cancel dialog closes while the table is grouped', async () => {
+    const user = userEvent.setup();
+    render(tree(OPEN, stub()));
+    await groupBy(user, 'Status');
+
+    const button = screen.getByRole('button', { name: 'Cancel invite for bob@example.com' });
+    await user.click(button);
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Keep invite' }));
+
+    await waitFor(() => expect(document.activeElement).toBe(button));
   });
 
   it('shows_the_notices', () => {

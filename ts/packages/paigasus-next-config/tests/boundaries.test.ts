@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { ESLint, type Linter } from 'eslint';
 import tseslint from 'typescript-eslint';
 import { describe, expect, it } from 'vitest';
-import { BOUNDARY_SCOPES, boundaryRules, sourceRules } from '../src/eslint.mjs';
+import { BOUNDARY_SCOPES, boundaryRules, libraryRules, sourceRules } from '../src/eslint.mjs';
 
 /**
  * A TypeScript-aware parser, with no type-checked rules attached. `boundaryRules` on its own
@@ -377,6 +377,31 @@ describe('the workspace eslint config actually applies the preset', () => {
     expect(messages.filter((m) => m.fatal === true)).toEqual([]);
     expect(messages.filter((m) => m.ruleId === 'paigasus/no-js-relative-specifier')).toHaveLength(1);
   }, 120_000);
+
+  // SMA-1133. The library rules are a SEPARATE export too, so neither check above sees them.
+  it('carries every libraryRules entry in its EXPORTED array', async () => {
+    const shipped = (await import('../../../eslint.config.js')).default as Array<{ files?: string[]; ignores?: string[] }>;
+    for (const entry of libraryRules) {
+      expect(shipped, `ts/eslint.config.js dropped the ${entry.name} block`).toContainEqual(expect.objectContaining({ files: entry.files, ignores: entry.ignores }));
+    }
+  });
+
+  // Lints through the REAL config, so a global `ignores` entry or a later block that turns the rule
+  // off fails here. The path need not exist: the real config lints every `.mjs` path.
+  it(
+    'lints a table library import in an app through the REAL config',
+    async () => {
+      const eslint = new ESLint({ cwd: TS_ROOT });
+      const [result] = await eslint.lintText("import { useTable } from '@tanstack/react-table';\nexport const x = useTable;\n", {
+        filePath: 'apps/iam-console/app/probe.mjs',
+        warnIgnored: false,
+      });
+      const messages = result?.messages ?? [];
+      expect(messages.filter((m) => m.fatal === true)).toEqual([]);
+      expect(messages.filter((m) => m.ruleId === 'paigasus/no-table-library-import')).toHaveLength(1);
+    },
+    REAL_CONFIG_TIMEOUT,
+  );
 
   // SMA-511 spec § 7.4 — the app test-double exemption (`ignores: ['apps/*/tests/support/**']`),
   // through the REAL config. Not an ALLOWED row: through `boundaryRules` alone no block matches a

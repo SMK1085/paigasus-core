@@ -22,7 +22,7 @@ describe('EmptyState', () => {
     expect(screen.queryByRole('heading', { level: 2 })).toBeNull();
   });
 
-  it.each([1, 2, 3] as const)('renders a heading of level %i', (level) => {
+  it.each([1, 2, 3, 4] as const)('renders a heading of level %i', (level) => {
     render(<EmptyState title="Could not load" headingLevel={level} />);
     expect(screen.getByRole('heading', { level, name: 'Could not load' })).toHaveClass('text-foreground', 'text-sm', 'font-medium');
   });
