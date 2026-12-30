@@ -179,17 +179,26 @@ pub struct Config {
 }
 
 /// The `[external_agents]` section (SMA-1039).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ExternalAgentsConfig {
     /// The most active external agents of one organization. Range 1 to 500. The list of routes for
-    /// the gateway has no pages, and 500 routes stay below the 4 MiB limit of a gRPC message.
+    /// the gateway has no pages. 500 routes with the longest credential, URL and description can
+    /// exceed the 4 MiB limit of a gRPC message, so the client must permit more.
     pub max_per_org: u32,
+    /// The file with the public key of the gateway, 32 bytes (SMA-1045). The host seals the
+    /// credential of an external agent to it. The path must be absolute. The host reads the file on
+    /// each seal, so a missing file does not stop the start. With no setting, the host refuses each
+    /// write of a credential.
+    pub recipient_public_key_file: Option<PathBuf>,
 }
 
 impl Default for ExternalAgentsConfig {
     fn default() -> Self {
-        Self { max_per_org: 50 }
+        Self {
+            max_per_org: 50,
+            recipient_public_key_file: None,
+        }
     }
 }
 
@@ -1386,6 +1395,8 @@ pub enum ConfigError {
     MaxBodyBytesOutOfRange(usize),
     #[error("external_agents.max_per_org must be between 1 and 500 (got {0})")]
     ExternalAgentsLimitOutOfRange(u32),
+    #[error("external_agents.recipient_public_key_file must be an absolute path")]
+    ExternalAgentsKeyFileRelative,
     #[error("iam.call_timeout_ms must be between 100 and 30000 (got {0})")]
     IamCallTimeoutOutOfRange(u64),
     #[error("iam.tls = \"loopback_insecure\" needs iam.grpc_addr to be a loopback host (127.0.0.0/8, localhost or ::1): the link carries raw credentials")]
@@ -1924,6 +1935,9 @@ impl Config {
         }
         if !(1..=500).contains(&self.external_agents.max_per_org) {
             return Err(ConfigError::ExternalAgentsLimitOutOfRange(self.external_agents.max_per_org));
+        }
+        if self.external_agents.recipient_public_key_file.as_ref().is_some_and(|path| !path.is_absolute()) {
+            return Err(ConfigError::ExternalAgentsKeyFileRelative);
         }
         if let Some(iam) = &self.iam {
             if !(100..=30_000).contains(&iam.call_timeout_ms) {
@@ -3898,6 +3912,27 @@ mod tests {
             fields.sort_unstable();
             known.sort_unstable();
             assert_eq!(fields, known);
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn the_recipient_public_key_file_must_be_absolute() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("AGENT_HOST_DATABASE_URL", "postgres://u:p@localhost/db");
+            let mut cfg = with_url();
+            assert_eq!(cfg.external_agents.recipient_public_key_file, None);
+            for bad in ["relative.pub", ""] {
+                cfg.external_agents.recipient_public_key_file = Some(PathBuf::from(bad));
+                let error = cfg.validate().expect_err("a path that is not absolute").to_string();
+                assert!(error.contains("external_agents.recipient_public_key_file"), "{error}");
+                assert!(bad.is_empty() || !error.contains(bad), "the text names no value: {error}");
+            }
+            // A missing file does not stop the start: hosted agents do not need it.
+            cfg.external_agents.recipient_public_key_file = Some(PathBuf::from("/no/such/public-key"));
+            assert_eq!(cfg.validate(), Ok(()));
+            jail.set_env("AGENT_HOST_EXTERNAL_AGENTS__RECIPIENT_PUBLIC_KEY_FILE", "/etc/paigasus/public-key");
+            assert_eq!(with_url().external_agents.recipient_public_key_file, Some(PathBuf::from("/etc/paigasus/public-key")));
             Ok(())
         });
     }

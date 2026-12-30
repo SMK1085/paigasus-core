@@ -14,6 +14,7 @@
 //! `AgentAdmin`, so the answer does not tell which ids exist.
 
 pub mod rules;
+pub mod sealer;
 
 use std::sync::Arc;
 

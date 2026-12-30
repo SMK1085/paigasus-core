@@ -73,6 +73,8 @@
 # The external agents (SMA-1039). The API needs [iam], and the gRPC services need grpc_addr too.
 # [external_agents]
 # max_per_org = 50          # 1 to 500, the most active external agents of one organization
+# The public key of the gateway (32 bytes), to seal the credential of an external agent.
+# recipient_public_key_file = "/etc/paigasus/model-credentials/public-key"
 
 # The HTTP event ingress is on only when this section is set.
 # The routes POST /v1/inboxes/{inbox}/events and GET /v1/service-info need it.
