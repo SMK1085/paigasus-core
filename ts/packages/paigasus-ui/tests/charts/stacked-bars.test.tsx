@@ -171,6 +171,17 @@ describe('StackedBarChart', () => {
     expect(drawing(container).outerHTML).not.toMatch(/#[0-9a-f]{3,8}\b|rgb\(|oklch\(/i);
   });
 
+  it.each([
+    ['a bar', 1],
+    ['the mark of a missing value', 2],
+  ])('uses only colour tokens during a hover over %s', async (_name, bucket) => {
+    const { container } = render(chart());
+    const x = bucket === 2 ? num(marks(container, 'text', NO_DATA)[0]!, 'x') : center(bar(container, FIRST, bucket));
+    await hover(container, x, 100);
+    const paints = [drawing(container), ...drawing(container).querySelectorAll('*')].flatMap((node) => ['fill', 'stroke'].flatMap((name) => node.getAttribute(name) ?? []));
+    expect(paints.filter((paint) => !/^(none|currentColor|var\(--pgs-[a-z0-9-]+\))$/.test(paint))).toEqual([]);
+  });
+
   it('keeps two series with the same label', () => {
     const { container } = render(chart({ series: [{ label: 'Same' }, { label: 'Same' }] }));
     expect(within(screen.getByRole('list')).getAllByText('Same')).toHaveLength(2);

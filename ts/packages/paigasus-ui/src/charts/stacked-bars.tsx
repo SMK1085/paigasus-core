@@ -82,7 +82,9 @@ function definitionOf({ data, bucket, format, valueLabel }: DefinitionInput) {
         color: { domain: positions, range: data.series.map((entry) => entry.color) },
       };
     },
-    { ...columnFocus(), keyboard: false, tooltip: { use: tooltip, sticky: false } },
+    // No focus ring: its default fill is white also in the dark theme, and it hides the mark of a
+    // missing value. A bar needs no point marker.
+    { ...columnFocus(), focusRing: false, keyboard: false, tooltip: { use: tooltip, sticky: false } },
   );
 }
 
