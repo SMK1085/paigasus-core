@@ -60,6 +60,8 @@ pub struct StubIam {
     /// When set, the self-query answers from this table and not from `allowed`. An error leg of
     /// `allowed` still wins, so an outage stays an outage.
     grants: Option<Grants>,
+    /// The action that this IAM does not know, as an IAM of an older release.
+    unknown_action: Option<&'static str>,
     calls: Mutex<Vec<&'static str>>,
     self_queries: Mutex<Vec<SelfQuery>>,
     /// The answer of `caller_email`. Empty by default.
@@ -106,11 +108,15 @@ pub fn available(name: &str, provider: AvailableProvider) -> AvailableModel {
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 pub type SelfQuery = (CallerCredential, String, String, String);
 
-/// The actions that a self-query is granted on one org.
+/// The PRN of the Root node.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub const ROOT_PRN: &str = "prn:pgs:iam:::root/00000000-0000-0000-0000-000000000000";
+
+/// The actions that a self-query is granted on one node: an org or Root.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 #[derive(Clone)]
 struct Grants {
-    org_prn: String,
+    node_prn: String,
     actions: &'static [&'static str],
 }
 
@@ -136,6 +142,7 @@ impl StubIam {
             bind: Leg::Ok(true),
             bind_queries: Mutex::new(Vec::new()),
             grants: None,
+            unknown_action: None,
             calls: Mutex::new(Vec::new()),
             self_queries: Mutex::new(Vec::new()),
             email: String::new(),
@@ -207,7 +214,24 @@ impl StubIam {
     /// Grant `actions` on `org` only. Every other action or org is denied. An outage set by
     /// [`StubIam::self_query_outage`] still wins.
     pub fn granting(mut self, org: Uuid, actions: &'static [&'static str]) -> Self {
-        self.grants = Some(Grants { org_prn: org_prn(org), actions });
+        self.grants = Some(Grants { node_prn: org_prn(org), actions });
+        self
+    }
+
+    /// Grant `actions` at the Root node only. Each question about an org is denied, as the answer of
+    /// IAM for an archived organization.
+    pub fn granting_at_root(mut self, actions: &'static [&'static str]) -> Self {
+        self.grants = Some(Grants {
+            node_prn: ROOT_PRN.to_owned(),
+            actions,
+        });
+        self
+    }
+
+    /// A self-query for `action` gets the answer of an IAM that does not know it: `InvalidArgument`
+    /// with the reason `invalid-action`.
+    pub fn not_knowing(mut self, action: &'static str) -> Self {
+        self.unknown_action = Some(action);
         self
     }
 
@@ -273,9 +297,12 @@ impl Iam for StubIam {
             .lock()
             .unwrap()
             .push((caller.clone(), principal_prn.to_owned(), action.to_owned(), resource_prn.to_owned()));
+        if self.unknown_action == Some(action) {
+            return Leg::Rpc(Code::InvalidArgument, Some(ErrorReason::InvalidAction)).answer();
+        }
         let allowed = self.allowed.answer()?;
         match &self.grants {
-            Some(g) => Ok(g.actions.contains(&action) && g.org_prn == resource_prn),
+            Some(g) => Ok(g.actions.contains(&action) && g.node_prn == resource_prn),
             None => Ok(allowed),
         }
     }

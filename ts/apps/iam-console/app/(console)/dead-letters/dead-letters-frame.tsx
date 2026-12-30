@@ -164,13 +164,19 @@ export function DeadLettersFrame({ actions, children }: { readonly actions: Dead
       const mine = generationRef.current;
       setResult(null);
       startWork(async () => {
+        let answer: FrameResult = null;
         try {
           const state = await actions.bulkReplay(null, form);
-          if (state !== null && generationRef.current === mine) setResult({ kind: 'bulk-answer', state });
+          if (state !== null) answer = { kind: 'bulk-answer', state };
         } catch {
-          if (generationRef.current === mine) setResult({ kind: 'unreached', error: unreachedError(UNREACHED_TEXT) });
+          answer = { kind: 'unreached', error: unreachedError(UNREACHED_TEXT) };
         }
-        onAnswer?.();
+        // A state update after an `await` is not part of the transition. The second `startWork` closes the
+        // dialog in the commit that ends the pending state. Then "Bulk replay…" can take the focus back.
+        startWork(() => {
+          if (answer !== null && generationRef.current === mine) setResult(answer);
+          onAnswer?.();
+        });
       });
     },
   };

@@ -82,6 +82,7 @@ async fn serve(db: &DatabaseConnection, iam: &Arc<dyn Iam>, approvers: Option<Ap
             grpc: true,
             approvals: true,
             memory: true,
+            external_credential: false,
         },
         &slot,
     )

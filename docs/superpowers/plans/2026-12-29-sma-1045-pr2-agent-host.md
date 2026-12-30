@@ -901,7 +901,15 @@ Expected: each `rc` is 0. `moon ci` runs under one bash, so it can fail for the 
 - [ ] **Step 4: Check the numbers against `main`**
 
 Run: `git fetch origin main && git show origin/main:contracts/proto/paigasus/common/v1/error.proto | grep -E "= 9(4[7-9]|5[0-9]);"`
-Expected: no reason with 949 to 952. If #768 is merged, merge `main`, regenerate, and set the reason counts to 191. If a later migration or capability 22 is there, stop and report it.
+Expected: no reason with 949 to 952. If #768 is merged, merge `main`, regenerate, and set the reason counts to 191.
+
+Run: `git ls-tree --name-only origin/main rs/crates/services/paigasus-agent-host/src/adapters/persistence/migration/`
+Expected: no migration file after `m0016_create_external_agent.rs`.
+
+Run: `git show origin/main:contracts/proto/paigasus/common/v1/service_info.proto | grep -E "= 22;"`
+Expected: no output. Capability 22 is not used.
+
+If a later migration or capability 22 is there, stop and report it.
 
 - [ ] **Step 5: Text for the PR body**
 
