@@ -10,9 +10,12 @@ import { readDefinition, type ResolvedDefinition } from './define';
 import { NoMatch, NoRows } from './empty';
 import { useLayerTable, type LayerRow } from './features';
 import { Header } from './header';
+import { Pagination } from './pagination';
 import { Toolbar } from './toolbar';
 import type { DataTableMode, DataTableProps } from './types';
-import { rowMatchesFilter } from './view';
+import { clampPage, rowMatchesFilter } from './view';
+
+const DEFAULT_PAGE_SIZE = 50;
 
 /** True when `rows` is the full list. Only then a sort or a filter in the browser gives a correct result. */
 function hasFullList(mode: DataTableMode): mode is DataTableMode & { readonly kind: 'complete' } {
@@ -20,17 +23,26 @@ function hasFullList(mode: DataTableMode): mode is DataTableMode & { readonly ki
 }
 
 /**
+ * The number of rows of a browser page, or `null` when the table shows all its rows. This is the one
+ * condition for the pages: the cut of the rows and the page controls both read it.
+ */
+function browserPageSize(mode: DataTableMode): number | null {
+  return hasFullList(mode) ? (mode.pageSize ?? DEFAULT_PAGE_SIZE) : null;
+}
+
+/**
  * The one place that changes `mode` into options of the library. A `manual*` option tells the library
  * that the rows already have this step, so the library does not change them.
  */
-function modeOptions(mode: DataTableMode) {
+function modeOptions(mode: DataTableMode, pageSize: number | null) {
   const partial = !hasFullList(mode);
   return {
     manualFiltering: partial,
     manualSorting: partial,
     manualGrouping: partial,
-    // Complete mode has no page controls yet, so the library must not cut the rows there either.
-    manualPagination: true,
+    manualPagination: pageSize === null,
+    // The library would also go to page 1 for new rows. The layer sets the page itself.
+    autoResetPageIndex: false,
   };
 }
 
@@ -73,28 +85,42 @@ export function DataTable<Row, Context>(props: DataTableProps<Row, Context>): Re
   // At most one column sorts the table.
   const [sorting, setSorting] = useState<SortingState>([]);
   const [filter, setFilter] = useState('');
+  const [pageIndex, setPageIndex] = useState(0);
+  const pageSize = browserPageSize(mode);
   // A hidden column cannot sort the table, so the table drops that sort.
-  if (sorting.some(({ id }) => visibility[id] === false)) setSorting([]);
+  if (sorting.some(({ id }) => visibility[id] === false)) {
+    setSorting([]);
+    setPageIndex(0);
+  }
   const table = useLayerTable({
-    ...modeOptions(mode),
+    ...modeOptions(mode, pageSize),
     columns,
     data,
     getRowId: definition.rowId,
     meta: { context },
     globalFilterFn: rowMatchesFilter,
-    state: { columnVisibility: visibility, sorting, globalFilter: filter },
+    state: { columnVisibility: visibility, sorting, globalFilter: filter, pagination: { pageIndex, pageSize: pageSize ?? DEFAULT_PAGE_SIZE } },
   });
   const visibleColumns = table.getVisibleLeafColumns();
   const controls = hasFullList(mode) ? mode : null;
   const onSort = (columnId: string): void => {
     setSorting(([current]) => [{ id: columnId, desc: current?.id === columnId && !current.desc }]);
-    table.setPageIndex(0);
+    setPageIndex(0);
   };
   const onFilterChange = (value: string): void => {
     setFilter(value);
-    table.setPageIndex(0);
+    setPageIndex(0);
   };
   const matchCount = table.getFilteredRowModel().rows.length;
+  const pageCount = pageSize === null ? 1 : Math.ceil(matchCount / pageSize);
+  // The rows can become fewer. The table then shows the last page that exists.
+  if (pageSize !== null) {
+    const existing = clampPage(pageIndex, matchCount, pageSize);
+    if (existing !== pageIndex) setPageIndex(existing);
+  }
+  const pagesName = label === undefined ? { 'aria-labelledby': labelledBy } : { 'aria-label': `${label} pages` };
+  const serverPager = mode.kind === 'server' && mode.pager !== null ? <Pager {...mode.pager} /> : null;
+  const footer = pageCount > 1 ? <Pagination name={pagesName} pageIndex={pageIndex} pageCount={pageCount} onPageChange={setPageIndex} /> : serverPager;
   // A caption is the name of the table. An aria attribute would replace it.
   const name = caption === undefined ? { 'aria-label': label, 'aria-labelledby': labelledBy } : {};
 
@@ -119,12 +145,8 @@ export function DataTable<Row, Context>(props: DataTableProps<Row, Context>): Re
           <Body definition={definition} context={context} rows={table.getRowModel().rows} columnCount={visibleColumns.length} />
         </Table>
       )}
-      {mode.kind === 'server' && mode.pager !== null ? (
-        // The pager is null with no href. The empty footer must then take no space.
-        <div className="empty:hidden">
-          <Pager {...mode.pager} />
-        </div>
-      ) : null}
+      {/* The pager is null with no href. The empty footer must then take no space. */}
+      {footer === null ? null : <div className="empty:hidden">{footer}</div>}
     </div>
   );
 }

@@ -68,3 +68,11 @@ export const lettersTable = defineDataTable<Letter, LettersContext>({
   recordProps: (row, context) => ({ 'data-testid': 'record', 'data-id': row.id, 'data-org': context.org }),
   columnVisible: (columnId, context) => columnId !== 'owner' || context.showOwner,
 });
+
+/** Generated rows in the order of their names. The first 70 rows are in the team "Search", the others in "Billing". */
+export function makePeople(count: number): readonly Person[] {
+  return Array.from({ length: count }, (_, index) => {
+    const number = String(index + 1).padStart(3, '0');
+    return { id: `g${number}`, name: `Person ${number}`, team: index < 70 ? 'Search' : 'Billing', age: 20 + (index % 50), joined: '2024-01-01' };
+  });
+}
