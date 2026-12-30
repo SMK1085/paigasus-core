@@ -2,7 +2,7 @@
 //
 // The inboxes of one agent as a table: the principal of each inbox and its creation time. A row links to the page of its inbox when the host has operations.
 import type { ReactElement } from 'react';
-import { Link, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
+import { DateTime, Link, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
 import type { Inbox } from '@paigasus/sdk/agents';
 import { parseInboxPrn } from '../../lib/inbox-prn';
 import { inboxPath } from '../../lib/nav';
@@ -32,7 +32,6 @@ export function InboxTable({
       </TableHeader>
       <TableBody>
         {inboxes.map((inbox) => {
-          const created = timeOf(inbox.createTime);
           const ref = linkOrgId === undefined ? null : parseInboxPrn(inbox.inboxPrn);
           return (
             <TableRow key={inbox.inboxPrn}>
@@ -45,7 +44,9 @@ export function InboxTable({
                   </Link>
                 )}
               </TableCell>
-              <TableCell>{created === null ? '' : <time dateTime={created.iso}>{created.text}</time>}</TableCell>
+              <TableCell>
+                <DateTime value={timeOf(inbox.createTime)} fallback="" />
+              </TableCell>
             </TableRow>
           );
         })}

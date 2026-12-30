@@ -9,6 +9,7 @@
 //
 // The private fields of an event, a run and an approval come only through the views of
 // lib/operator-view.ts. For an admin the host sends none of them, and the views carry none.
+import type { Metadata } from 'next';
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
@@ -30,7 +31,7 @@ import { SectionError } from '../../../../../_components/section-error';
 import { OperationsNotConfigured } from '../../../../../_components/operations-not-configured';
 import { inboxPath, orgPath } from '../../../../../../lib/nav';
 import { myScopes } from '../../../../../../lib/console';
-import { inboxesCrumbs, inboxLabel, orgNameOf } from '../../../../../../lib/crumbs';
+import { agentLabel, inboxesCrumbs, inboxLabel, orgNameOf } from '../../../../../../lib/crumbs';
 import { inboxPrn } from '../../../../../../lib/inbox-prn';
 import { nextHref, parsePageToken, pathWith, singleParam } from '../../../../../../lib/page-token';
 import { changeTimerAction, deleteMemoryFileAction, getMemoryFileAction, listMemoryFilesAction, listTimersAction, putMemoryFileAction } from './actions';
@@ -54,6 +55,8 @@ async function sectionProblem(section: Section<unknown>, first: string): Promise
   if (section.kind === 'error') return await SectionError({ error: section.error });
   return null;
 }
+
+export const metadata: Metadata = { title: 'Inbox' };
 
 export default async function InboxPage({ params, searchParams }: Props): Promise<ReactElement> {
   const [{ org, inbox }, query] = await Promise.all([params, searchParams]);
@@ -97,7 +100,7 @@ export default async function InboxPage({ params, searchParams }: Props): Promis
   const pageHeader = (
     <div className="flex flex-col gap-4">
       <PageHeader
-        title={header.agentName}
+        title={agentLabel(header.agentName)}
         data-testid="inbox-title"
         className="wrap-anywhere"
         badge={

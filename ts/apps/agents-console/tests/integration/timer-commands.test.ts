@@ -97,7 +97,7 @@ describe('changeTimerAction', () => {
     const result = await changeTimerAction(change(ID_SCHEDULE, 'resume'));
     expect(result).toMatchObject({ kind: 'changed', timer: { status: 'active', kind: 'schedule', tz: 'Europe/Berlin' } });
     // 1767312000 is 2026-01-02T00:00:00Z, which is 01:00 in Berlin.
-    expect(JSON.stringify(result)).toContain('2026-01-02 01:00');
+    expect(JSON.stringify(result)).toContain('2 Jan 2026, 00:00 UTC (2 Jan 2026, 01:00 Europe/Berlin)');
   });
 
   it.each(rows)('maps %s to a failure', async (reason, code, expected) => {

@@ -5,7 +5,7 @@
 // renderToStaticMarkup. The rules of create-agent-view.tsx hold: no `action`, no `name`, `aria-required`,
 // and a field error that the live region says too.
 import type { ReactElement } from 'react';
-import { Field, Input, Link, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
+import { Field, Input, Link, SECONDARY_BUTTON_CLASS, SubmitButton } from '@paigasus/ui';
 import type { ExternalAgentFields, ExternalField } from '../(console)/orgs/[org]/agents/external/external-state';
 import { PRESENTATION_COPY } from './error-copy';
 import { CorrelationReference, SignInAgain } from './error-reference';
@@ -183,9 +183,9 @@ export function ExternalAgentFormView(props: ExternalAgentFormViewProps): ReactE
         <Link prefetch={false} href={props.backHref} className={`${SECONDARY_BUTTON_CLASS} inline-block`}>
           Cancel
         </Link>
-        <button type="submit" className={PRIMARY_BUTTON_CLASS} disabled={!props.hydrated || props.busy}>
+        <SubmitButton pending={props.busy} disabled={!props.hydrated}>
           {mode === 'register' ? 'Register agent' : 'Save changes'}
-        </button>
+        </SubmitButton>
       </div>
     </form>
   );

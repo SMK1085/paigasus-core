@@ -5,9 +5,10 @@
 // The instructions keep their line breaks with `whitespace-pre-wrap`, and a long word breaks with
 // `break-words`. No other element holds agent text.
 import type { ReactElement, ReactNode } from 'react';
-import { Badge, SectionCard } from '@paigasus/ui';
+import { Badge, DateTime, SectionCard } from '@paigasus/ui';
 import { Compaction, PromptCache, type Agent, type ContextPolicy } from '@paigasus/sdk/agents';
 import { timeOf } from '../../lib/time';
+import { Untrusted } from './untrusted';
 
 const DEFAULT = 'Default';
 
@@ -47,9 +48,8 @@ function numberText(value: number | undefined): string {
   return value === undefined ? DEFAULT : String(value);
 }
 
-function Time({ value }: { readonly value: { readonly seconds: bigint } | undefined }): ReactElement | null {
-  const time = timeOf(value);
-  return time === null ? null : <time dateTime={time.iso}>{time.text}</time>;
+function Time({ value }: { readonly value: { readonly seconds: bigint } | undefined }): ReactElement {
+  return <DateTime value={timeOf(value)} fallback={null} />;
 }
 
 function Row({ label, testId, children }: { readonly label: string; readonly testId?: string; readonly children: ReactNode }): ReactElement {
@@ -82,7 +82,7 @@ export function AgentDefinition({ agent }: { readonly agent: Agent }): ReactElem
       <div className="flex flex-col gap-4">
         <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 text-sm">
           <Row label="Name">
-            {agent.name}
+            <Untrusted>{agent.name}</Untrusted>
             {agent.archiveTime === undefined ? null : (
               <>
                 {' '}

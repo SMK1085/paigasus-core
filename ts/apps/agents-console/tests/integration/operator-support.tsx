@@ -5,6 +5,7 @@
 import { isValidElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ZoneProvider } from '@paigasus/app-shell';
+import { ToastProvider } from '@paigasus/ui';
 import { EventDeadReason, InboxAccess, InboxEventStatus, PendingApprovalHidden, ApprovalState } from '@paigasus/sdk/agents';
 import { agentPrn } from '../../lib/agent-prn';
 import type { IntegrationEnv } from './support';
@@ -143,7 +144,8 @@ export const operatorMethods = (env: IntegrationEnv): string[] => env.agents.ope
 export function inZone(element: ReactNode): string {
   return renderToStaticMarkup(
     <ZoneProvider zone="agents" zones={{ agents: '/agents' }}>
-      {element}
+      {/* AppShell mounts it in the app. */}
+      <ToastProvider>{element}</ToastProvider>
     </ZoneProvider>,
   );
 }
