@@ -117,7 +117,8 @@ third row comes from the source; the others were measured on nats-server 2.15.3.
 | `jetstream request timed out` | `Permissions Violation for Publish to "$JS.API.STREAM.…"` | A missing grant: the remediation below |
 | `jetstream request timed out` | `Permissions Violation for Subscription to "_INBOX…"` | `inbox_prefix` does not match the `subscribe` grant: the remediation of §2 |
 | `jetstream request timed out` | none | The broker did not answer within `publish_timeout_secs`: check the health of the broker |
-| `jetstream unavailable` | none | JetStream is not enabled on the server: enable it |
+| `jetstream unavailable` | none | Nothing answers the JetStream API: check that JetStream is enabled on the server |
+| `jetstream error: … (code …, error code …)` | none | The broker names the reason, e.g. `JetStream not enabled for account` or `insufficient storage resources available`: check the JetStream limits of the account (§7) |
 
 **Remediation for a missing grant.** Confirm the connecting identity's `publish` grant carries **both**
 `$JS.API.STREAM.INFO.IAM_EVENTS` and `$JS.API.STREAM.CREATE.IAM_EVENTS` — for `iam-publisher` this

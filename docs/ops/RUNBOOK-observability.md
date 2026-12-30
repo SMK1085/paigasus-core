@@ -703,8 +703,10 @@ line, the failure is in step 1 or 2, before NATS.
   migration is complete. So `migrating` here does not prove that the migration is the problem.
 - `/metrics` is live if metrics are enabled, and `iam_grpc_health_serving` is `0`. The pod has no
   `iam_nats_connected` series, because its sampler starts only after `connect` succeeds. Read that
-  gauge on the replicas that already run. `0` there also points to the broker. `1` there points to
-  the config, the credentials or the network path of the new pod, or to stream drift.
+  gauge on the replicas that already run. `0` there also points to a shared cause: the broker, or a
+  bad credential or CA rotation (`RUNBOOK-nats.md` §5 and §6). `1` there makes the config, the
+  credentials or the network path of the new pod more likely, but it shows only the connection. It
+  does not rule out stream drift or a JetStream fault on the broker.
 - The window is short. After the migration it is usually less than 2 s, plus about 5 s for each
   broker address that does not answer, plus `publish_timeout_secs` (default 2 s) if a JetStream
   request gets no answer. A scrape can miss it, so do not use a missing series as evidence.

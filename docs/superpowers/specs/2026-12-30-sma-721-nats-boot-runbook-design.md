@@ -130,8 +130,10 @@ Non-goals:
 >   migration is complete. So `migrating` here does not prove that the migration is the problem.
 > - `/metrics` is live if metrics are enabled, and `iam_grpc_health_serving` is `0`. The pod has no
 >   `iam_nats_connected` series, because its sampler starts only after `connect` succeeds. Read that
->   gauge on the replicas that already run. `0` there also points to the broker. `1` there points to
->   the config, the credentials or the network path of the new pod, or to stream drift.
+>   gauge on the replicas that already run. `0` there also points to a shared cause: the broker, or a
+>   bad credential or CA rotation (`RUNBOOK-nats.md` §5 and §6). `1` there makes the config, the
+>   credentials or the network path of the new pod more likely, but it shows only the connection. It
+>   does not rule out stream drift or a JetStream fault on the broker.
 > - The window is short. After the migration it is usually less than 2 s, plus about 5 s for each
 >   broker address that does not answer, plus `publish_timeout_secs` (default 2 s) if a JetStream
 >   request gets no answer. A scrape can miss it, so do not use a missing series as evidence.
@@ -208,6 +210,11 @@ Code review round 2 found that section 2 then contradicts the new table: it says
 line for an inbox mismatch. A measurement on a running IAM showed the line `nats server error: …
 Permissions Violation for Subscription to "_INBOX.…"`, once, when the broker refused the
 subscription. Correct section 2, and add the sign to `ops/nats/permissions.md` section 7.
+
+Code review round 3 found two more points. The `iam_nats_connected` advice in 5.1 now names a bad
+rotation, and says that `1` does not rule out a JetStream fault. The table has a row for errors that
+the broker names. Measured: an account without JetStream gives `JetStream not enabled for account`,
+and an account with zero storage gives `insufficient storage resources available`.
 
 ### 5.7 `RUNBOOK-nats.md` section 4, "Symptom"
 
