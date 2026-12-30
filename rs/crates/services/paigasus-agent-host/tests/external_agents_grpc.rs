@@ -6,20 +6,26 @@
 mod support;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use async_trait::async_trait;
 use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+use paigasus_agent_host::adapters::agent_credential::{FileSealer, UnconfiguredSealer};
 use paigasus_agent_host::adapters::grpc::{AgentRouteGrpcSlot, ExternalAgentGrpcSlot};
 use paigasus_agent_host::adapters::persistence::external_agents::PgExternalAgentRegistry;
+use paigasus_agent_host::application::external_agents::sealer::{AgentCredentialSealer, SealerError};
 use paigasus_agent_host::application::external_agents::{AgentRoutes, ExternalAgentAdmin};
+use paigasus_agent_host_core::external_agent::ExternalAgentRecord;
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::ports::{ExternalAgentRegistry, IdSource};
+use paigasus_model_seal::{AgentCredentialAad, KeyId, KeyRing, blob_key_id, open_agent_credential, seal_agent_credential};
 use paigasus_proto::paigasus::agents::v1 as pb;
 use paigasus_proto::paigasus::agents::v1::agent_route_service_client::AgentRouteServiceClient;
 use paigasus_proto::paigasus::agents::v1::agent_route_service_server::AgentRouteServiceServer;
 use paigasus_proto::paigasus::agents::v1::external_agent_service_client::ExternalAgentServiceClient;
 use paigasus_proto::paigasus::agents::v1::external_agent_service_server::ExternalAgentServiceServer;
 use paigasus_proto::paigasus::common::v1::ErrorReason;
-use sea_orm::DatabaseConnection;
+use sea_orm::{ConnectionTrait, DatabaseConnection};
 use support::external::{blob, external_fields, key_author, register as register_external};
 use support::inbox::{insert_agent, migrated_postgres};
 use support::stub_iam::{StubIam, TOKEN, org_prn, principal_prn};
@@ -28,6 +34,7 @@ use tonic::transport::Channel;
 use tonic::{Code, Request, Status};
 use tonic_types::StatusExt;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 const MANAGE: &[&str] = &["ManageExternalAgents"];
 const READ: &[&str] = &["ReadAgents"];
@@ -56,12 +63,17 @@ struct Clients {
     iam: Arc<StubIam>,
 }
 
-/// One server with the two services over `db`, for a caller with the rights of `iam`.
+/// As [`serve_with`], for a host with no public key setting.
 async fn serve(db: &DatabaseConnection, iam: StubIam) -> Clients {
+    serve_with(db, iam, Arc::new(UnconfiguredSealer)).await
+}
+
+/// One server with the two services over `db`, for a caller with the rights of `iam`.
+async fn serve_with(db: &DatabaseConnection, iam: StubIam, sealer: Arc<dyn AgentCredentialSealer>) -> Clients {
     let iam = Arc::new(iam);
     let registry = Arc::new(PgExternalAgentRegistry::new(db.clone()));
     let (admin, routes) = (ExternalAgentGrpcSlot::default(), AgentRouteGrpcSlot::default());
-    admin.install(Arc::new(ExternalAgentAdmin::new(registry.clone(), iam.clone(), Arc::new(RandomIds), 2))).unwrap();
+    admin.install(Arc::new(ExternalAgentAdmin::new(registry.clone(), iam.clone(), Arc::new(RandomIds), sealer, 2))).unwrap();
     routes.install(Arc::new(AgentRoutes::new(registry, iam.clone()))).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = format!("http://{}", listener.local_addr().unwrap());
@@ -133,6 +145,8 @@ async fn call_all(c: &mut Clients, agent_prn: &str) -> Vec<(&'static str, bool, 
         org_prn: org_prn(org()),
         ..Default::default()
     };
+    let set = set_request(agent_prn, 1, "value");
+    let clear = clear_request(agent_prn, 1);
     vec![
         ("Get", false, code(c.admin.get_external_agent(req(pb::GetExternalAgentRequest { agent_prn: prn() })).await.map(drop))),
         ("List", false, code(c.admin.list_external_agents(req(list)).await.map(drop))),
@@ -151,6 +165,8 @@ async fn call_all(c: &mut Clients, agent_prn: &str) -> Vec<(&'static str, bool, 
         ),
         ("Update", true, code(c.admin.update_external_agent(req(update)).await.map(drop))),
         ("SetEnabled", true, code(c.admin.set_external_agent_enabled(req(enabled)).await.map(drop))),
+        ("SetCredential", true, code(c.admin.set_external_agent_credential(req(set)).await.map(drop))),
+        ("ClearCredential", true, code(c.admin.clear_external_agent_credential(req(clear)).await.map(drop))),
         ("Register", true, code(c.admin.register_external_agent(req(register("second"))).await.map(drop))),
         (
             "Archive",
@@ -478,8 +494,8 @@ async fn a_registration_refuses_a_bad_value() {
     assert_eq!(support::scalar_i64(&db, "SELECT count(*) AS n FROM agent").await, 0);
 }
 
-/// SMA-1045: the host cannot store a credential yet. It refuses one, and it does not drop it. Tasks
-/// 7 and 8 of the plan replace this test.
+/// SMA-1045: a registration and an update cannot store a credential yet. They refuse one, and they do
+/// not drop it. Task 8 of the plan replaces this test.
 #[tokio::test]
 async fn a_credential_is_refused_and_not_dropped() {
     let Some((_node, _url, db)) = migrated_postgres().await else { return };
@@ -649,4 +665,301 @@ fn a_route_has_no_field_for_the_instructions_the_model_or_the_framework() {
         // SMA-1045: a blob that only the gateway can open.
         sealed_credential: _,
     } = pb::AgentRoute::default();
+}
+
+/// A sealer that also holds the private keys, so a test can open a stored blob. The host itself never
+/// holds one.
+struct OpenSealer {
+    db: DatabaseConnection,
+    ring: KeyRing,
+    seals: AtomicUsize,
+    /// SQL that runs during the first `times` seals: a different writer in the middle of a call.
+    during: Option<(&'static str, usize)>,
+    /// The number of seals after which the file holds the second key.
+    new_key_after: usize,
+}
+
+impl OpenSealer {
+    fn new(db: &DatabaseConnection) -> Self {
+        Self {
+            db: db.clone(),
+            ring: KeyRing::new(vec![Zeroizing::new([7; 32]), Zeroizing::new([8; 32])]).expect("two keys"),
+            seals: AtomicUsize::new(0),
+            during: None,
+            new_key_after: usize::MAX,
+        }
+    }
+
+    fn during(mut self, sql: &'static str, times: usize) -> Self {
+        self.during = Some((sql, times));
+        self
+    }
+
+    fn seals(&self) -> usize {
+        self.seals.load(Ordering::SeqCst)
+    }
+
+    fn key(&self) -> KeyId {
+        self.ring.ids()[usize::from(self.seals() >= self.new_key_after)]
+    }
+
+    fn open(&self, agent: &ExternalAgentRecord, generation: i64, url: &str, blob: &[u8]) -> Option<String> {
+        let aad = AgentCredentialAad {
+            org: agent.id.org(),
+            agent_id: agent.id.uuid(),
+            generation,
+            url,
+        };
+        open_agent_credential(&self.ring, &aad, blob).ok().map(|clear| clear.to_string())
+    }
+}
+
+#[async_trait]
+impl AgentCredentialSealer for OpenSealer {
+    async fn seal(&self, aad: &AgentCredentialAad<'_>, secret: &str) -> Result<Vec<u8>, SealerError> {
+        let key = self.key();
+        let n = self.seals.fetch_add(1, Ordering::SeqCst);
+        if let Some((sql, times)) = self.during
+            && n < times
+        {
+            self.db.execute_unprepared(sql).await.expect("the write in between");
+        }
+        seal_agent_credential(self.ring.public_key(&key).expect("a key of the ring"), aad, secret).map_err(|_| SealerError::Seal)
+    }
+
+    async fn recipient_key_id(&self) -> Result<KeyId, SealerError> {
+        Ok(self.key())
+    }
+}
+
+fn set_request(agent_prn: &str, version: i64, bearer: &str) -> pb::SetExternalAgentCredentialRequest {
+    pb::SetExternalAgentCredentialRequest {
+        agent_prn: agent_prn.to_owned(),
+        version,
+        credential: Some(pb::AgentCredentialSecret { bearer: bearer.to_owned() }),
+    }
+}
+
+fn clear_request(agent_prn: &str, version: i64) -> pb::ClearExternalAgentCredentialRequest {
+    pb::ClearExternalAgentCredentialRequest {
+        agent_prn: agent_prn.to_owned(),
+        version,
+    }
+}
+
+async fn set(c: &mut Clients, agent_prn: &str, version: i64, bearer: &str) -> Result<pb::ExternalAgent, Status> {
+    let answer = c.admin.set_external_agent_credential(req(set_request(agent_prn, version, bearer))).await?;
+    Ok(answer.into_inner().agent.expect("the agent"))
+}
+
+async fn clear(c: &mut Clients, agent_prn: &str, version: i64) -> Result<pb::ExternalAgent, Status> {
+    let answer = c.admin.clear_external_agent_credential(req(clear_request(agent_prn, version))).await?;
+    Ok(answer.into_inner().agent.expect("the agent"))
+}
+
+/// The stored row, with the blob.
+async fn stored(db: &DatabaseConnection, agent_prn: &str) -> ExternalAgentRecord {
+    let id = agent_prn.rsplit('/').next().unwrap().parse().unwrap();
+    PgExternalAgentRegistry::new(db.clone()).get(id).await.expect("a read").expect("the agent")
+}
+
+fn blob_of(record: &ExternalAgentRecord) -> Vec<u8> {
+    record.credential_blob.as_ref().expect("a stored blob").as_bytes().to_vec()
+}
+
+/// SMA-1045 spec 5.1 and 5.4: the blob is bound to the org, the agent, the generation and the stored
+/// form of the URL.
+#[tokio::test]
+async fn a_set_credential_opens_with_the_context_of_the_agent() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let sealer = Arc::new(OpenSealer::new(&db));
+    let mut c = serve_with(&db, key(MANAGE), sealer.clone()).await;
+    let request = pb::RegisterExternalAgentRequest {
+        url: "HTTPS://Agent.Example.com:443/run".to_owned(),
+        ..register("support")
+    };
+    let made = c.admin.register_external_agent(req(request)).await.unwrap().into_inner().agent.unwrap();
+    assert!(!made.credential_set);
+
+    let agent = set(&mut c, &made.agent_prn, 1, "first").await.expect("a set");
+    assert_eq!((agent.credential_set, agent.version, agent.route_generation), (true, 2, 2));
+    let row = stored(&db, &made.agent_prn).await;
+    let first = blob_of(&row);
+    assert_eq!(row.credential_generation, 1);
+    assert_eq!(sealer.open(&row, 1, "https://agent.example.com/run", &first).as_deref(), Some("first"));
+    assert_eq!(sealer.open(&row, 1, "HTTPS://Agent.Example.com:443/run", &first), None, "the text of the caller");
+
+    let agent = set(&mut c, &made.agent_prn, 2, "second").await.expect("a second set");
+    assert_eq!((agent.credential_set, agent.version), (true, 3));
+    let row = stored(&db, &made.agent_prn).await;
+    assert_eq!(row.credential_generation, 2);
+    assert_eq!(sealer.open(&row, 2, &row.fields.url, &blob_of(&row)).as_deref(), Some("second"));
+    assert_eq!(sealer.open(&row, 2, &row.fields.url, &first), None, "the old blob");
+}
+
+#[tokio::test]
+async fn a_blob_of_one_agent_does_not_open_for_a_second_agent() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let sealer = Arc::new(OpenSealer::new(&db));
+    let mut c = serve_with(&db, key(MANAGE), sealer.clone()).await;
+    let made = [registered(&mut c, "a").await, registered(&mut c, "b").await];
+    for agent in &made {
+        set(&mut c, &agent.agent_prn, 1, "value").await.expect("a set");
+    }
+    let (a, b) = (stored(&db, &made[0].agent_prn).await, stored(&db, &made[1].agent_prn).await);
+    assert_eq!((a.fields.url.as_str(), a.credential_generation), (b.fields.url.as_str(), b.credential_generation));
+    assert_eq!(sealer.open(&a, 1, URL, &blob_of(&a)).as_deref(), Some("value"));
+    assert_eq!(sealer.open(&b, 1, URL, &blob_of(&a)), None);
+}
+
+/// Spec 5.4: a reseal raises only the generation of the credential.
+#[tokio::test]
+async fn a_reseal_between_the_read_and_the_write_is_not_lost() {
+    const RESEAL: &str = "UPDATE agent_external SET credential_generation = credential_generation + 1";
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let sealer = Arc::new(OpenSealer::new(&db).during(RESEAL, 1));
+    let mut c = serve_with(&db, key(MANAGE), sealer.clone()).await;
+    let made = registered(&mut c, "support").await;
+    set(&mut c, &made.agent_prn, 1, "value").await.expect("a set");
+    let row = stored(&db, &made.agent_prn).await;
+    assert_eq!((sealer.seals(), row.credential_generation), (2, 2));
+    assert_eq!(sealer.open(&row, 2, URL, &blob_of(&row)).as_deref(), Some("value"));
+
+    let sealer = Arc::new(OpenSealer::new(&db).during(RESEAL, usize::MAX));
+    let mut c = serve_with(&db, key(MANAGE), sealer.clone()).await;
+    let status = set(&mut c, &made.agent_prn, 2, "other").await.expect_err("a reseal in each try");
+    assert_eq!((status.code(), info(&status, "").0), (Code::Aborted, reason(ErrorReason::AgentCredentialChanged)));
+    let after = stored(&db, &made.agent_prn).await;
+    assert_eq!((sealer.seals(), after.version, blob_of(&after)), (3, 2, blob_of(&row)), "nothing is stored");
+}
+
+/// The write sends the version of the caller, so a credential never goes to a URL that the caller did
+/// not see.
+#[tokio::test]
+async fn a_url_change_during_a_set_is_a_version_mismatch() {
+    const NEW_URL: &str = "UPDATE agent_external SET url = 'https://other.example.com/', credential_generation = credential_generation + 1; UPDATE agent SET version = version + 1";
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let sealer = Arc::new(OpenSealer::new(&db).during(NEW_URL, 1));
+    let mut c = serve_with(&db, key(MANAGE), sealer.clone()).await;
+    let made = registered(&mut c, "support").await;
+    let status = set(&mut c, &made.agent_prn, 1, "value").await.expect_err("a new URL");
+    assert_eq!(info(&status, "version"), (reason(ErrorReason::AgentVersionMismatch), Some("2".to_owned())));
+    assert_eq!((sealer.seals(), stored(&db, &made.agent_prn).await.credential_blob), (1, None));
+}
+
+/// Spec 5.4: the key file changes after the seal and before the write.
+#[tokio::test]
+async fn a_key_that_changes_after_the_seal_is_used() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let sealer = Arc::new(OpenSealer {
+        new_key_after: 1,
+        ..OpenSealer::new(&db)
+    });
+    let mut c = serve_with(&db, key(MANAGE), sealer.clone()).await;
+    let made = registered(&mut c, "support").await;
+    set(&mut c, &made.agent_prn, 1, "value").await.expect("a set");
+    let row = stored(&db, &made.agent_prn).await;
+    assert_eq!((sealer.seals(), blob_key_id(&blob_of(&row))), (2, Some(sealer.ring.ids()[1])));
+    assert_eq!(sealer.open(&row, 1, URL, &blob_of(&row)).as_deref(), Some("value"));
+}
+
+#[tokio::test]
+async fn a_set_needs_the_setting_and_a_clear_does_not() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let made = {
+        let mut c = serve_with(&db, key(MANAGE), Arc::new(OpenSealer::new(&db))).await;
+        let made = registered(&mut c, "support").await;
+        set(&mut c, &made.agent_prn, 1, "value").await.expect("a set")
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut no_file = serve_with(&db, key(MANAGE), Arc::new(FileSealer::new(dir.path().join("missing")))).await;
+    let status = set(&mut no_file, &made.agent_prn, 2, "other").await.expect_err("no key file");
+    assert_eq!((status.code(), info(&status, "").0), (Code::Unavailable, reason(ErrorReason::AgentCredentialSealingFailed)));
+
+    let mut c = serve(&db, key(MANAGE)).await;
+    let status = set(&mut c, &made.agent_prn, 2, "other").await.expect_err("no setting");
+    assert_eq!((status.code(), info(&status, "").0), (Code::FailedPrecondition, reason(ErrorReason::AgentCredentialNotConfigured)));
+    for status in [set(&mut c, &made.agent_prn, 1, "other").await, clear(&mut c, &made.agent_prn, 1).await] {
+        let status = status.expect_err("an old version");
+        assert_eq!(info(&status, "version"), (reason(ErrorReason::AgentVersionMismatch), Some("2".to_owned())));
+    }
+    assert!(stored(&db, &made.agent_prn).await.credential_blob.is_some(), "no refused call changed the credential");
+
+    let cleared = clear(&mut c, &made.agent_prn, 2).await.expect("a clear");
+    assert_eq!((cleared.credential_set, cleared.version), (false, 3));
+    let row = stored(&db, &made.agent_prn).await;
+    assert_eq!((row.credential_blob, row.credential_generation), (None, 1));
+
+    c.admin
+        .archive_external_agent(req(pb::ArchiveExternalAgentRequest { agent_prn: made.agent_prn.clone() }))
+        .await
+        .unwrap();
+    for status in [set(&mut c, &made.agent_prn, 3, "other").await, clear(&mut c, &made.agent_prn, 3).await] {
+        let status = status.expect_err("an archived agent");
+        assert_eq!((status.code(), info(&status, "").0), (Code::FailedPrecondition, reason(ErrorReason::AgentArchived)));
+    }
+}
+
+/// Spec 5.3. The refusal comes before the seal, and a request with no credential message is one.
+#[tokio::test]
+async fn a_set_refuses_a_bad_value() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let sealer = Arc::new(OpenSealer::new(&db));
+    let mut c = serve_with(&db, key(MANAGE), sealer.clone()).await;
+    let made = registered(&mut c, "support").await;
+    let none = pb::SetExternalAgentCredentialRequest {
+        credential: None,
+        ..set_request(&made.agent_prn, 1, "")
+    };
+    for request in [none, set_request(&made.agent_prn, 1, ""), set_request(&made.agent_prn, 1, "Bearer CANARY-1045")] {
+        let status = c.admin.set_external_agent_credential(req(request)).await.expect_err("a bad value");
+        assert_eq!(status.code(), Code::InvalidArgument);
+        assert_eq!(info(&status, "field"), (reason(ErrorReason::InvalidAgentField), Some("credential".to_owned())));
+        assert!(!format!("{status:?}").contains("CANARY"), "{status:?}");
+    }
+    assert_eq!((sealer.seals(), stored(&db, &made.agent_prn).await.version), (0, 1));
+}
+
+/// No log line holds the value or the blob, also at TRACE. The server and the client run on this
+/// thread, so the capture sees each line of both.
+#[tokio::test]
+async fn no_log_line_of_a_set_holds_the_value_or_the_blob() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let mut c = serve_with(&db, key(MANAGE), Arc::new(OpenSealer::new(&db))).await;
+    let made = registered(&mut c, "support").await;
+    let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+    set(&mut c, &made.agent_prn, 1, "CANARY-1045").await.expect("a set");
+    set(&mut c, &made.agent_prn, 2, "CANARY 1045").await.expect_err("a bad value");
+    let row = stored(&db, &made.agent_prn).await;
+    let text = logs.text();
+    assert!(text.contains("SetExternalAgentCredential") && text.contains("credential_generation=1"), "{text}");
+    assert!(!text.contains("CANARY"), "{text}");
+    // 8 bytes of the ciphertext, as a byte list and as hex.
+    let part = &blob_of(&row)[42..50];
+    let list = format!("{part:?}");
+    let hex: String = part.iter().map(|b| format!("{b:02x}")).collect();
+    assert!(!text.contains(list.trim_matches(['[', ']'])) && !text.contains(&hex), "{text}");
+}
+
+/// The agent egress sidecar marks each request of a sandbox. The refusal comes before IAM.
+#[tokio::test]
+async fn a_marked_credential_write_is_refused_before_iam() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let sealer = Arc::new(OpenSealer::new(&db));
+    let made = {
+        let mut c = serve_with(&db, key(MANAGE), sealer.clone()).await;
+        let made = registered(&mut c, "support").await;
+        set(&mut c, &made.agent_prn, 1, "value").await.expect("a set")
+    };
+    let before = stored(&db, &made.agent_prn).await;
+    let mut c = serve_with(&db, key(MANAGE), sealer).await;
+    let answers = [
+        c.admin.set_external_agent_credential(marked(set_request(&made.agent_prn, 2, "other"))).await.map(drop),
+        c.admin.clear_external_agent_credential(marked(clear_request(&made.agent_prn, 2))).await.map(drop),
+    ];
+    for answer in answers {
+        assert_eq!(answer.expect_err("a marked write").code(), Code::PermissionDenied);
+    }
+    assert!(c.iam.calls().is_empty(), "{:?}", c.iam.calls());
+    assert_eq!(stored(&db, &made.agent_prn).await, before);
 }

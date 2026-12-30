@@ -11,6 +11,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use axum::http::{Method, Request, StatusCode};
+use paigasus_agent_host::adapters::agent_credential::FileSealer;
 use paigasus_agent_host::adapters::http::{AppState, app_router};
 use paigasus_agent_host::adapters::memory_commit::MemoryCommit;
 use paigasus_agent_host::adapters::persistence::external_agents::PgExternalAgentRegistry;
@@ -28,9 +29,24 @@ fn org() -> Uuid {
     Uuid::from_u128(0x500)
 }
 
+/// The file of the public key of the gateway in these tests.
+fn key_file() -> std::path::PathBuf {
+    static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    let dir = DIR.get_or_init(|| {
+        let dir = tempfile::tempdir().expect("a directory");
+        // The base point of X25519. Each value of 32 bytes that is not of low order is a valid key.
+        let mut key = [0u8; 32];
+        key[0] = 9;
+        std::fs::write(dir.path().join("public-key"), key).expect("a key file");
+        dir
+    });
+    dir.path().join("public-key")
+}
+
 fn router(db: &DatabaseConnection, actions: &'static [&'static str], mounted: bool) -> Router {
     let iam = Arc::new(StubIam::api_key(Uuid::from_u128(0x10)).granting(org(), actions));
-    let admin = ExternalAgentAdmin::new(Arc::new(PgExternalAgentRegistry::new(db.clone())), iam, Arc::new(CountingIds::default()), 50);
+    let sealer = Arc::new(FileSealer::new(key_file()));
+    let admin = ExternalAgentAdmin::new(Arc::new(PgExternalAgentRegistry::new(db.clone())), iam, Arc::new(CountingIds::default()), sealer, 50);
     app_router(
         AppState {
             db: DatabaseConnection::default(),
@@ -200,4 +216,84 @@ async fn with_no_iam_there_is_no_route() {
     let app = router(&DatabaseConnection::default(), &[], false);
     let (status, _) = send(&app, Method::GET, "/v1/external-agents", None, &[]).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// Register an agent. The answer is its path and its JSON form.
+async fn registered(app: &Router) -> (String, Value) {
+    let (status, made) = send(app, Method::POST, "/v1/external-agents", Some(body("support")), &[]).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    let id = made["agent"].as_str().and_then(|prn| prn.rsplit('/').next()).expect("the id");
+    (format!("/v1/external-agents/{id}"), made)
+}
+
+#[tokio::test]
+async fn put_and_delete_of_the_credential() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let app = router(&db, &["ManageExternalAgents"], true);
+    let (agent, made) = registered(&app).await;
+    let path = format!("{agent}/credential");
+    assert_eq!(made["credential_set"], json!(false));
+
+    let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+    let (status, set) = send(&app, Method::PUT, &path, Some(json!({ "version": 1, "credential": "CANARY-1045" })), &[]).await;
+    assert_eq!((status, &set["credential_set"], &set["version"]), (StatusCode::OK, &json!(true), &json!(2)), "{set}");
+    assert!(!set.to_string().contains("CANARY"), "{set}");
+    let text = logs.text();
+    assert!(text.contains("SetExternalAgentCredential") && !text.contains("CANARY"), "{text}");
+
+    for query in ["", "?version=", "?version=x", "?version=-1"] {
+        let (status, answer) = send(&app, Method::DELETE, &format!("{path}{query}"), None, &[]).await;
+        assert_eq!((status, &answer["error"]["code"]), (StatusCode::BAD_REQUEST, &json!("invalid-query-parameter")), "{query}: {answer}");
+    }
+    let (status, stale) = send(&app, Method::DELETE, &format!("{path}?version=1"), None, &[]).await;
+    assert_eq!((status, &stale["error"]["code"]), (StatusCode::CONFLICT, &json!("agent-version-mismatch")));
+    let (_, read) = send(&app, Method::GET, &agent, None, &[]).await;
+    assert_eq!(read, set, "no refused call changed the agent");
+
+    let (status, cleared) = send(&app, Method::DELETE, &format!("{path}?version=2"), None, &[]).await;
+    assert_eq!((status, &cleared["credential_set"], &cleared["version"]), (StatusCode::OK, &json!(false), &json!(3)), "{cleared}");
+}
+
+#[tokio::test]
+async fn a_marked_credential_write_is_refused() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let app = router(&db, &["ManageExternalAgents"], true);
+    let (agent, _) = registered(&app).await;
+    let path = format!("{agent}/credential");
+    let (_, set) = send(&app, Method::PUT, &path, Some(json!({ "version": 1, "credential": "value" })), &[]).await;
+    let marker = [("paigasus-agent-egress", "1")];
+    for (method, path, body) in [
+        (Method::PUT, path.clone(), Some(json!({ "version": 2, "credential": "other" }))),
+        (Method::DELETE, format!("{path}?version=2"), None),
+    ] {
+        let (status, _) = send(&app, method.clone(), &path, body, &marker).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method}");
+    }
+    let (_, read) = send(&app, Method::GET, &agent, None, &[]).await;
+    assert_eq!((&read, &read["credential_set"]), (&set, &json!(true)));
+}
+
+/// Spec 5.2: a body that serde refuses does not repeat the value, in the answer or in the log.
+#[tokio::test]
+async fn a_refused_body_does_not_repeat_the_value() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let app = router(&db, &["ManageExternalAgents"], true);
+    let (agent, made) = registered(&app).await;
+    let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+    for bad in [
+        json!({ "version": 1, "credential": ["CANARY-1045"] }),
+        json!({ "version": 1, "credentialx": "CANARY-1045" }),
+        json!({ "version": "CANARY-1045", "credential": "x" }),
+        json!({ "version": 1, "credential": "Bearer CANARY-1045" }),
+    ] {
+        let (status, answer) = send(&app, Method::PUT, &format!("{agent}/credential"), Some(bad.clone()), &[]).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+        assert!(answer["error"]["code"].is_string() && !answer.to_string().contains("CANARY"), "{answer}");
+    }
+    let text = logs.text();
+    assert!(!text.contains("CANARY"), "{text}");
+    let (_, read) = send(&app, Method::GET, &agent, None, &[]).await;
+    assert_eq!(read, made);
+    // The capture works: the log of this thread has lines.
+    assert!(!logs.text().is_empty());
 }

@@ -2,6 +2,8 @@
 
 //! The bodies and the answers of the REST routes of the external agents (SMA-1039 spec 6.1).
 
+use std::fmt;
+
 use paigasus_agent_host_core::external_agent::{ChangeCredential, ChangeRecord, EntryPath, ExternalAgentFields, ExternalAgentPatch, ExternalAgentProtocol};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -88,6 +90,26 @@ pub struct EnabledBody {
     pub version: Option<u64>,
 }
 
+/// The body of `PUT /v1/external-agents/{agent}/credential`. `Debug` shows no value.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialBody {
+    pub version: u64,
+    pub credential: String,
+}
+
+impl fmt::Debug for CredentialBody {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CredentialBody").field("version", &self.version).field("credential", &"[REDACTED]").finish()
+    }
+}
+
+/// The query of `DELETE /v1/external-agents/{agent}/credential`. The version is necessary.
+#[derive(Debug, Deserialize)]
+pub struct VersionQuery {
+    pub version: u64,
+}
+
 fn protocol_of(raw: &str) -> Result<ExternalAgentProtocol, AdminError> {
     ExternalAgentProtocol::parse(raw).ok_or(AdminError::InvalidField("protocol"))
 }
@@ -119,6 +141,7 @@ pub fn agent_json(view: &ExternalAgentView) -> Value {
         "health_path": fields.health_path,
         "version": record.version,
         "route_generation": record.route_generation,
+        "credential_set": view.credential_set,
         "created_at": record.created_at.to_string(),
         "updated_at": record.updated_at.to_string(),
         "archived_at": record.archived_at.map(|t| t.to_string()),
@@ -155,4 +178,16 @@ pub fn change_json(change: &ChangeRecord) -> Value {
             "new_url_sha256": url.new.sha256,
         })),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_debug_text_of_a_credential_body_holds_no_value() {
+        let body: CredentialBody = serde_json::from_value(json!({ "version": 3, "credential": "CANARY" })).expect("a body");
+        let text = format!("{body:?}");
+        assert!(text.contains('3') && !text.contains("CANARY"), "{text}");
+    }
 }

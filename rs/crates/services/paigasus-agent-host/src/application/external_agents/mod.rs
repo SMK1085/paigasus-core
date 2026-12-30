@@ -13,6 +13,7 @@
 //! An unknown id, the id of a hosted agent and the id of another org all give the probe answer of
 //! `AgentAdmin`, so the answer does not tell which ids exist.
 
+pub mod credential;
 pub mod rules;
 pub mod sealer;
 
@@ -24,6 +25,7 @@ use paigasus_agent_host_core::ports::{ExternalAgentRegistry, IdSource};
 use paigasus_agent_host_core::registry::PageRequest;
 use uuid::Uuid;
 
+use self::sealer::AgentCredentialSealer;
 use crate::adapters::iam::Iam;
 use crate::application::agents::{AdminError, ResourceKey, in_org, page_size_of, page_token};
 use crate::application::auth::{
@@ -126,14 +128,21 @@ pub struct ExternalAgentAdmin {
     registry: Arc<dyn ExternalAgentRegistry>,
     iam: Arc<dyn Iam>,
     ids: Arc<dyn IdSource>,
+    sealer: Arc<dyn AgentCredentialSealer>,
     /// The most active external agents of one org.
     max_per_org: u32,
 }
 
 impl ExternalAgentAdmin {
     #[must_use]
-    pub fn new(registry: Arc<dyn ExternalAgentRegistry>, iam: Arc<dyn Iam>, ids: Arc<dyn IdSource>, max_per_org: u32) -> Self {
-        Self { registry, iam, ids, max_per_org }
+    pub fn new(registry: Arc<dyn ExternalAgentRegistry>, iam: Arc<dyn Iam>, ids: Arc<dyn IdSource>, sealer: Arc<dyn AgentCredentialSealer>, max_per_org: u32) -> Self {
+        Self {
+            registry,
+            iam,
+            ids,
+            sealer,
+            max_per_org,
+        }
     }
 
     /// The IAM link. The transports authenticate the caller through it.
@@ -170,7 +179,7 @@ impl ExternalAgentAdmin {
 
     /// Change an agent. `version` is the version that the caller read.
     pub async fn update(&self, caller: &Caller, agent: ResourceKey, version: u64, patch: ExternalAgentPatch) -> Result<ExternalAgentView, AdminError> {
-        let id = self.writable(caller, agent).await?;
+        let id = self.writable(caller, agent).await?.id;
         let patch = rules::checked_patch(patch)?;
         let record = self.registry.update(&id, Some(version), &patch, &CredentialChange::Keep, &author(caller)).await?;
         Ok(written("UpdateExternalAgent", caller, record))
@@ -179,7 +188,7 @@ impl ExternalAgentAdmin {
     /// Enable or disable an agent. With no `version` there is no version check, so a caller can
     /// disable an agent at once.
     pub async fn set_enabled(&self, caller: &Caller, agent: ResourceKey, enabled: bool, version: Option<u64>) -> Result<ExternalAgentView, AdminError> {
-        let id = self.writable(caller, agent).await?;
+        let id = self.writable(caller, agent).await?.id;
         let patch = ExternalAgentPatch {
             enabled: Some(enabled),
             ..Default::default()
@@ -190,7 +199,7 @@ impl ExternalAgentAdmin {
 
     /// Archive an agent. It frees the label.
     pub async fn archive(&self, caller: &Caller, agent: ResourceKey) -> Result<ExternalAgentView, AdminError> {
-        let id = self.writable(caller, agent).await?;
+        let id = self.writable(caller, agent).await?.id;
         let record = self.registry.archive(&id, &author(caller)).await?;
         Ok(written("ArchiveExternalAgent", caller, record))
     }
@@ -223,12 +232,12 @@ impl ExternalAgentAdmin {
         Ok((row, Access::of(action)))
     }
 
-    async fn writable(&self, caller: &Caller, agent: ResourceKey) -> Result<AgentId, AdminError> {
+    async fn writable(&self, caller: &Caller, agent: ResourceKey) -> Result<ExternalAgentRecord, AdminError> {
         let Some(row) = self.row(agent).await? else {
             return Err(deny_unknown(self.iam.as_ref(), caller, MANAGE_EXTERNAL_AGENTS_ACTION).await.into());
         };
         authorize_org(self.iam.as_ref(), caller, row.id.org(), MANAGE_EXTERNAL_AGENTS_ACTION).await?;
-        Ok(row.id)
+        Ok(row)
     }
 }
 
@@ -289,7 +298,8 @@ fn author(caller: &Caller) -> ChangeAuthor {
     }
 }
 
-/// The info log and the answer of a write. The log never holds the address.
+/// The info log and the answer of a write. The log never holds the address or the
+/// credential.
 fn written(action: &'static str, caller: &Caller, record: ExternalAgentRecord) -> ExternalAgentView {
     tracing::info!(
         action,
@@ -297,6 +307,7 @@ fn written(action: &'static str, caller: &Caller, record: ExternalAgentRecord) -
         agent = %record.id.as_prn().canonical(),
         version = record.version,
         route_generation = record.route_generation,
+        credential_generation = record.credential_generation,
         "the registry of external agents answered a write"
     );
     ExternalAgentView::new(record, Access::Full)

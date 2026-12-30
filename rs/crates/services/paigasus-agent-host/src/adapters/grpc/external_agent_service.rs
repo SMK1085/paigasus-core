@@ -209,9 +209,9 @@ fn route_message(record: ExternalAgentRecord) -> pb::AgentRoute {
     }
 }
 
-/// SMA-1045: the answer of the credential RPCs until the host can seal and store a credential.
-fn credential_unimplemented() -> Status {
-    Status::unimplemented("the agent host does not serve the credential of external agents yet")
+/// SMA-1045: the answer of the reseal RPCs until the host serves them.
+fn reseal_unimplemented() -> Status {
+    Status::unimplemented("the agent host does not serve the reseal of external agent credentials yet")
 }
 
 #[tonic::async_trait]
@@ -315,23 +315,37 @@ impl ExternalAgentService for ExternalAgentGrpcSlot {
         .await
     }
 
-    async fn set_external_agent_credential(&self, _: Request<pb::SetExternalAgentCredentialRequest>) -> Result<Response<pb::SetExternalAgentCredentialResponse>, Status> {
-        Err(credential_unimplemented())
+    async fn set_external_agent_credential(&self, request: Request<pb::SetExternalAgentCredentialRequest>) -> Result<Response<pb::SetExternalAgentCredentialResponse>, Status> {
+        self.call("SetExternalAgentCredential", request, |admin, caller, m| async move {
+            let key = agent_key(&m.agent_prn)?;
+            let version = u64::try_from(m.version).map_err(|_| invalid("version"))?;
+            // No message is an empty value. The application service refuses it after the right.
+            let bearer = m.credential.unwrap_or_default().bearer;
+            let view = admin.set_credential(&caller, key, version, bearer).await?;
+            Ok(pb::SetExternalAgentCredentialResponse { agent: Some(agent_message(view)) })
+        })
+        .await
     }
 
-    async fn clear_external_agent_credential(&self, _: Request<pb::ClearExternalAgentCredentialRequest>) -> Result<Response<pb::ClearExternalAgentCredentialResponse>, Status> {
-        Err(credential_unimplemented())
+    async fn clear_external_agent_credential(&self, request: Request<pb::ClearExternalAgentCredentialRequest>) -> Result<Response<pb::ClearExternalAgentCredentialResponse>, Status> {
+        self.call("ClearExternalAgentCredential", request, |admin, caller, m| async move {
+            let key = agent_key(&m.agent_prn)?;
+            let version = u64::try_from(m.version).map_err(|_| invalid("version"))?;
+            let view = admin.clear_credential(&caller, key, version).await?;
+            Ok(pb::ClearExternalAgentCredentialResponse { agent: Some(agent_message(view)) })
+        })
+        .await
     }
 
     async fn list_external_agent_credentials_to_reseal(
         &self,
         _: Request<pb::ListExternalAgentCredentialsToResealRequest>,
     ) -> Result<Response<pb::ListExternalAgentCredentialsToResealResponse>, Status> {
-        Err(credential_unimplemented())
+        Err(reseal_unimplemented())
     }
 
     async fn reseal_external_agent_credential(&self, _: Request<pb::ResealExternalAgentCredentialRequest>) -> Result<Response<pb::ResealExternalAgentCredentialResponse>, Status> {
-        Err(credential_unimplemented())
+        Err(reseal_unimplemented())
     }
 }
 

@@ -23,6 +23,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use paigasus_agent_host::adapters::agent_credential::sealer_of;
 use paigasus_agent_host::adapters::agents::PgAgentResolver;
 use paigasus_agent_host::adapters::approvals::issuer::{HmacApprovalIssuer, SystemNonces};
 use paigasus_agent_host::adapters::approvals::metrics::prime_approval_metrics;
@@ -1050,7 +1051,13 @@ async fn boot(
         Some(iam) => {
             let registry = Arc::new(PgExternalAgentRegistry::new(db.clone()));
             route_slot.install(Arc::new(AgentRoutes::new(registry.clone(), Arc::clone(iam))))?;
-            let admin = Arc::new(ExternalAgentAdmin::new(registry, Arc::clone(iam), Arc::new(MintIds), config.external_agents.max_per_org));
+            let admin = Arc::new(ExternalAgentAdmin::new(
+                registry,
+                Arc::clone(iam),
+                Arc::new(MintIds),
+                sealer_of(&config.external_agents),
+                config.external_agents.max_per_org,
+            ));
             external_slot.install(Arc::clone(&admin))?;
             Some(admin)
         }
