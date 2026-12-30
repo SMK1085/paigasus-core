@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: Apache-2.0
+'use client';
+
+import { defineDataTable } from '../../src/data-table/index';
+
+export type Person = {
+  readonly id: string;
+  readonly name: string;
+  readonly team: string | null;
+  readonly age: number | null;
+  /** An ISO date. */
+  readonly joined: string;
+};
+
+/** Three teams and two rows with no team, one row with no age, and two names that differ only in case. */
+export const PEOPLE: readonly Person[] = [
+  { id: 'p01', name: 'Mira', team: 'Search', age: 34, joined: '2024-03-11' },
+  { id: 'p02', name: 'Adam', team: 'Billing', age: 52, joined: '2021-07-01' },
+  { id: 'p03', name: 'noor', team: 'Search', age: 29, joined: '2025-01-20' },
+  { id: 'p04', name: 'Tariq', team: null, age: 41, joined: '2022-11-05' },
+  { id: 'p05', name: 'Bea', team: 'Identity', age: 9, joined: '2023-05-17' },
+  { id: 'p06', name: 'Noor', team: 'Billing', age: 38, joined: '2020-02-29' },
+  { id: 'p07', name: 'Lena', team: 'Identity', age: null, joined: '2024-09-02' },
+  { id: 'p08', name: 'Oskar', team: 'Search', age: 60, joined: '2019-12-31' },
+  { id: 'p09', name: 'Chen', team: 'Billing', age: 27, joined: '2025-06-08' },
+  { id: 'p10', name: 'Ruth', team: null, age: 45, joined: '2018-04-23' },
+  { id: 'p11', name: 'Ines', team: 'Identity', age: 31, joined: '2022-08-14' },
+  { id: 'p12', name: 'Paul', team: 'Search', age: 100, joined: '2023-10-30' },
+];
+
+export const peopleTable = defineDataTable<Person>({
+  rowId: (row) => row.id,
+  columns: (col) => [
+    col.accessor('name', { header: 'Name', sort: true, filter: true, rowHeader: true }),
+    col.accessor('team', { header: 'Team', sort: true, filter: true, group: true }),
+    col.accessor('age', { header: 'Age', sort: true, align: 'end' }),
+    col.accessor('joined', { header: 'Joined', sort: true }),
+    col.display({ id: 'actions', header: 'Actions', headerHidden: true, cell: ({ row }) => <button type="button">Edit {row.original.name}</button> }),
+  ],
+});
