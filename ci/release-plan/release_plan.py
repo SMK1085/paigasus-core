@@ -533,12 +533,27 @@ def _git(repo_root: Path, *args: str) -> str:
         raise InconclusiveError(f"git {args[0]} failed: {exc}") from exc
 
 
-def version_at(repo_root: Path, entry: dict[str, str], commit: str) -> str | None:
-    """The chain's version in `commit`, or None when that commit has no version file (a new chain)."""
-    path = entry["version_file"]
+def text_at(repo_root: Path, path: str, commit: str) -> str | None:
+    """The text of `path` in `commit`, or None when that commit has no such file."""
     if not _git(repo_root, "ls-tree", "--name-only", commit, "--", path).strip():
         return None
-    text = _git(repo_root, "show", f"{commit}:{path}")
+    return _git(repo_root, "show", f"{commit}:{path}")
+
+
+def version_at(repo_root: Path, key: str, commit: str) -> str | None:
+    """The chain's version in `commit`, or None when the chain is new after that commit.
+
+    The registry comes from `commit` too. A push that adds a chain for an app that already has its
+    release version changes no version file, and it is still the first release of that chain.
+    """
+    registry = text_at(repo_root, CHAIN_REGISTRY.as_posix(), commit)
+    entry = tomllib.loads(registry or "").get("chain", {}).get(key)
+    if entry is None:
+        return None
+    path = entry["version_file"]
+    text = text_at(repo_root, path, commit)
+    if text is None:
+        return None
     doc = tomllib.loads(text).get("package") if entry["kind"] == "cargo" else json.loads(text)
     version = doc.get("version") if isinstance(doc, dict) else None
     if not isinstance(version, str):
@@ -563,7 +578,6 @@ def narrow_to_push_range(repo_root: Path, state: dict[str, tuple[bool, str]],
     try:
         before = push_before(event_path)
         _git(repo_root, "cat-file", "-e", f"{before}^{{commit}}")
-        registry = chain_registry(repo_root)
     except Exception as exc:  # deliberately broad; an unknown before-commit runs.
         print(f"::warning::release-plan: the before-commit of this push is unknown ({str(exc)!r}). "
               "Each image chain with an untagged version runs. Before you approve, check that this "
@@ -575,7 +589,7 @@ def narrow_to_push_range(repo_root: Path, state: dict[str, tuple[bool, str]],
         if skip or not version:
             continue
         try:
-            old = version_at(repo_root, registry[key], before)
+            old = version_at(repo_root, key, before)
         except Exception as exc:  # deliberately broad; one unreadable chain runs, alone.
             print(f"::warning::release-plan: the version of {key} before this push is unknown "
                   f"({str(exc)!r}) — run. Before you approve, check that this push is the release.")
@@ -1929,6 +1943,29 @@ def _push_range_one_unreadable_chain_runs() -> str | None:
         shutil.rmtree(tmp)
 
 
+def _push_range_new_chain_runs() -> str | None:
+    """A push that only adds a chain to the registry runs that chain, although its app already had
+    this version. An untagged chain that was registered before still skips.
+
+    Mutation: read the registry of the head in version_at, and iam-console skips.
+    """
+    tmp = tempfile.mkdtemp()
+    try:
+        root, _ = _replay_tree(tmp)
+        registry = root / CHAIN_REGISTRY
+        full = registry.read_text()
+        registry.write_text(full.replace("[chain.iam-console]", "[other.iam-console]"))
+        before = _commit_change(root, _REPLAY_NEW)
+        registry.write_text(full)
+        _commit_change(root, {})
+        got, _ = _plan(root, before)
+        if got != {**_ALL_SKIP, "iam-console": False}:
+            return f"a push that adds the iam-console chain gave {got!r}, want only it to run"
+        return None
+    finally:
+        shutil.rmtree(tmp)
+
+
 def _cargo_version_file_mismatch_is_inconclusive() -> str | None:
     """The cargo reader finds the crate through the workspace members. The registry's
     version_file must name that same manifest, because ci/helm-render reads version_file directly.
@@ -2140,6 +2177,7 @@ COLLECTION_ROWS: tuple[tuple[str, Callable[[], str | None]], ...] = (
     ("push range: an unknown before-commit runs, with a warning", _push_range_unknown_before_runs),
     ("push range: a chain with no readable version before the push runs, alone",
      _push_range_one_unreadable_chain_runs),
+    ("push range: a push that only registers a chain runs it", _push_range_new_chain_runs),
 )
 
 
@@ -2180,8 +2218,8 @@ def self_test() -> int:
     # The floor tracks the table (SMA-709). When the row count changes, in either direction, set
     # the floor to one below `--collection-count`. Change the twin in ci/actionlint/run.sh
     # check 11 in the same commit.
-    if len(COLLECTION_ROWS) < 44:
-        print(f"FAIL COLLECTION_ROWS has only {len(COLLECTION_ROWS)} row(s); the floor is 44 — "
+    if len(COLLECTION_ROWS) < 45:
+        print(f"FAIL COLLECTION_ROWS has only {len(COLLECTION_ROWS)} row(s); the floor is 45 — "
               "something emptied or gutted the collection-layer table; if the removal is "
               "intended, lower both floors in the same commit (SMA-709)", file=sys.stderr)
         rc = 3

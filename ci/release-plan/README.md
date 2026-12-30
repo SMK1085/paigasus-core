@@ -38,12 +38,12 @@ images again. An approval of the second run would publish content that is not th
 
 So on a push, an image chain also needs a version change in that push. `narrow_to_push_range`
 reads `before` from the event payload (`$GITHUB_EVENT_PATH`) and compares the chain's version file
-in that commit with the checked-out head.
+in that commit with the checked-out head. The chain registry of that commit is read too.
 
 | Event | Tag | Version, `before` to head | Chain |
 |---|---|---|---|
 | push | exists | any | skip |
-| push | missing | changed, or the version file is new | run |
+| push | missing | changed, or the chain is new in `ci/images/chains.toml` | run |
 | push | missing | the same | skip |
 | push | missing | unknown | run, with a `::warning::` |
 | `workflow_dispatch` | exists | not read | skip |
@@ -131,9 +131,9 @@ refuses to guess and builds instead.
 `run.sh` has four modes, and one of them is required:
 
 - `--self-test` — runs `release_plan.py --self-test` in-process: the pure `decide()` fixture
-  table (nine rows) plus forty-five collection-layer rows (SMA-688 raised this from fifteen;
+  table (nine rows) plus forty-six collection-layer rows (SMA-688 raised this from fifteen;
   SMA-708 added one; SMA-774 added three, for the `[workspace] exclude` branches; the push range
-  added four, one of them a replay of the case of 2026-12-30).
+  added five, one of them a replay of the case of 2026-12-30).
   Most collection rows build a throwaway tree under `tempfile.mkdtemp()` to exercise a path the
   pure `decide()` fixture cannot reach. The first fifteen rows are the original set. The original
   six: a missing `release-plz.toml`, a `version.workspace = true` inheritance, a `git_tag_name` override,

@@ -604,7 +604,7 @@ PYEOF
   _push_range_step() { # $1 the iam version, $2 a commit label
     printf '[package]\nname = "paigasus-iam"\nversion = "%s"\npublish = false\n' "$1" \
       > "$push_root/rs/crates/services/paigasus-iam/Cargo.toml"
-    git -C "$push_root" add rs
+    git -C "$push_root" add rs ci/images
     git -C "$push_root" commit -q --allow-empty -m "$2"
   }
   _push_range_expect() { # $1 the before-commit, $2 the expected skip_iam line
