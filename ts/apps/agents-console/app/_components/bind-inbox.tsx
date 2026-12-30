@@ -12,7 +12,7 @@
 // This component stays mounted through the refresh, so the message stays.
 import { useRef, useState, useTransition, type ReactElement } from 'react';
 import { useRouter } from 'next/navigation';
-import { Dialog, DialogContent, DialogTrigger, SECONDARY_BUTTON_CLASS, useHydrated } from '@paigasus/ui';
+import { Button, Dialog, DialogContent, DialogTrigger, useHydrated } from '@paigasus/ui';
 import type { bindInboxAction, listBindableServiceAccountsAction } from '../(console)/orgs/[org]/agents/actions';
 import type { BindInboxResult, ServiceAccountChoices } from '../(console)/orgs/[org]/agents/setup-state';
 import { closeFocus, loadChoices, principalLabel, submitBind, targetOf, type BindChoice } from './bind-inbox-submit';
@@ -79,9 +79,9 @@ export function BindInbox(props: BindInboxProps): ReactElement {
     <div className="flex flex-col items-start gap-2">
       <Dialog open={open} onOpenChange={change}>
         <DialogTrigger asChild>
-          <button ref={triggerRef} type="button" className={SECONDARY_BUTTON_CLASS} disabled={!hydrated} data-testid="bind-inbox">
+          <Button ref={triggerRef} disabled={!hydrated} data-testid="bind-inbox">
             Bind inbox
-          </button>
+          </Button>
         </DialogTrigger>
         <DialogContent
           closeDisabled={pending}
@@ -139,7 +139,17 @@ export function BindInbox(props: BindInboxProps): ReactElement {
                   {
                     action: props.action,
                     run: startTransition,
-                    show: setOutcome,
+                    // A result comes after an `await`, which is not part of the transition. The second
+                    // `startTransition` makes the refusal show in the commit that ends the pending state,
+                    // so "Back" is enabled then. The clear comes before the call, and it must show at once:
+                    // in a transition it would wait for the answer, and the same refusal would change nothing.
+                    show: (result) => {
+                      if (result === null) setOutcome(null);
+                      else
+                        startTransition(() => {
+                          setOutcome(result);
+                        });
+                    },
                     succeed: (id) => {
                       boundRef.current = true;
                       setInboxId(id);

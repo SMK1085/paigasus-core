@@ -5,6 +5,7 @@
 // so a client component can import this file. IAM computes `state`. The console does not read `expiresAt`
 // to decide a state: it only prints the date.
 import { InvitationState } from '@paigasus/sdk/iam/types';
+import { formatDate } from '@paigasus/ui';
 import type { RoleFilter } from './model';
 
 export type InviteRow = {
@@ -62,32 +63,18 @@ export function filterInvites(rows: readonly InviteRow[], q: string, role: RoleF
   });
 }
 
-const DATE = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
-
-/** A date as the admin reads it, for example "2 Jan 2027". An empty or unusable value gives null. */
-export function inviteDateText(iso: string): string | null {
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? null : DATE.format(date);
-}
-
 export function inviteStatusText(row: InviteRow): string {
   if (row.status === 'expired') return 'Expired';
-  // A pending row with no usable date must not throw: `format` raises a RangeError on an invalid date.
-  const expires = inviteDateText(row.expiresAt);
+  // A pending row with no usable date gives null here, not an error.
+  const expires = formatDate(row.expiresAt);
   return expires === null ? 'Pending' : `Expires ${expires}`;
 }
 
-const DAY_MS = 86_400_000;
-
-/** The "Link" column: the age of the link in whole UTC calendar days. An expired invite has no link to show. */
-export function linkText(row: InviteRow, now: Date): string {
+/** The "Link" column: the day the link was made. An expired invite has no link to show. */
+export function linkText(row: InviteRow): string {
   if (row.status === 'expired') return '—';
-  if (row.linkCreatedAt === null) return 'No link yet';
-  const made = new Date(row.linkCreatedAt);
-  if (Number.isNaN(made.getTime())) return 'No link yet';
-  const days = Math.max(0, Math.floor(now.getTime() / DAY_MS) - Math.floor(made.getTime() / DAY_MS));
-  if (days === 0) return 'Made today';
-  return days === 1 ? 'Made 1 day ago' : `Made ${days} days ago`;
+  const made = row.linkCreatedAt === null ? null : formatDate(row.linkCreatedAt);
+  return made === null ? 'No link yet' : `Made ${made}`;
 }
 
 export function linkButtonText(row: InviteRow): 'Make link' | 'Make new link' {

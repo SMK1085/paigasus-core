@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 'use client';
 
-import { useActionState, useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement } from 'react';
-import { Field, PRIMARY_BUTTON_CLASS } from '@paigasus/ui';
+import { useActionState, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement } from 'react';
+import { Field, SubmitButton, useToast } from '@paigasus/ui';
 import type { ActionState } from '@paigasus/console-core';
 import { FormError } from './form-error';
 import { UserPicker, type UserPickerProps } from './user-picker';
@@ -24,6 +24,7 @@ export function AttachMembershipForm({
   inviteAvailable = false,
   roleChoice = null,
   onAdded,
+  onPendingChange,
 }: {
   readonly nodePrn: string;
   readonly action: MembershipAction;
@@ -36,20 +37,39 @@ export function AttachMembershipForm({
   readonly roleChoice?: { readonly level: NodeLevel } | null;
   /** Called once per `{ ok: true }` result. */
   readonly onAdded?: () => void;
+  /** Called when a submit starts and when it ends. The dialog stays open while it is pending. */
+  readonly onPendingChange?: (pending: boolean) => void;
 }): ReactElement {
   // What the last submit posted, and what the picker holds now. An error belongs to the submitted selection only.
   const [submitted, setSubmitted] = useState<string | null>(null);
   const [selection, setSelection] = useState('');
-  const [state, formAction, pending] = useActionState<ActionState, FormData>((previous, data) => {
+  // The text that names the selection. The success toast uses it.
+  const nameRef = useRef('');
+  const onSelectionChange = useCallback((key: string, name: string) => {
+    setSelection(key);
+    nameRef.current = name;
+  }, []);
+  const toast = useToast();
+  const [state, formAction, pending] = useActionState<ActionState, FormData>(async (previous, data) => {
     const posted = data.get('principalPrn');
     setSubmitted(typeof posted === 'string' ? posted : '');
-    return action(previous, data);
+    // Read it before the await: it must be the name of THIS request.
+    const name = nameRef.current;
+    const result = await action(previous, data);
+    // Here, not in an effect: the form is in a dialog, and the dialog closes after a success.
+    if (result?.ok === true) toast(`Member added: ${name}.`);
+    return result;
   }, null);
   const id = useId();
   // Controlled: React 19 resets a form before every action, so a refused action must not reset the role.
   const [role, setRole] = useState<LevelRole>('member');
   const handledRef = useRef<unknown>(null);
   const roleRef = useRef<HTMLSelectElement>(null);
+  // A layout effect runs in the commit that shows the result, so the dialog and the result change together. With
+  // a passive effect, the error shows first while the dialog is still pending: it refuses Escape and Close.
+  useLayoutEffect(() => {
+    onPendingChange?.(pending);
+  }, [pending, onPendingChange]);
   const onAddedRef = useRef(onAdded);
   useEffect(() => {
     onAddedRef.current = onAdded;
@@ -74,40 +94,36 @@ export function AttachMembershipForm({
   return (
     <form action={formAction} aria-label="Add member" data-testid="attach-membership" className="flex max-w-md flex-col gap-3">
       <input type="hidden" name="nodePrn" value={nodePrn} />
-      <Field label="User" htmlFor={`${id}-principal`} description="Search by name or email, or enter a PRN for a service account.">
-        <UserPicker
-          nodePrn={nodePrn}
-          canSearchAll={canSearchAll}
-          search={search}
-          lookup={lookup}
-          inviteAvailable={inviteAvailable}
-          inputId={`${id}-principal`}
-          onReadyChange={setReady}
-          onSelectionChange={setSelection}
-        />
-      </Field>
-      {roleChoice === null ? null : (
-        <Field label="Role" htmlFor={`${id}-role`}>
-          <select
-            ref={roleRef}
-            name="role"
-            value={role}
-            onChange={(event) => setRole(event.target.value === 'admin' ? 'admin' : 'member')}
-            className="border-input bg-background text-foreground h-9 w-full border px-3 text-sm rounded-pgs"
-          >
-            <option value="member">Member</option>
-            <option value="admin">Admin</option>
-          </select>
+      {/* No control changes while the request runs. */}
+      <fieldset disabled={pending} className="m-0 flex min-w-0 flex-col gap-3 border-0 p-0">
+        <Field label="User" htmlFor={`${id}-principal`} description="Search by name or email, or enter a PRN for a service account.">
+          <UserPicker
+            nodePrn={nodePrn}
+            canSearchAll={canSearchAll}
+            search={search}
+            lookup={lookup}
+            inviteAvailable={inviteAvailable}
+            inputId={`${id}-principal`}
+            onReadyChange={setReady}
+            onSelectionChange={onSelectionChange}
+          />
         </Field>
-      )}
-      <button type="submit" disabled={pending || !ready} className={PRIMARY_BUTTON_CLASS}>
-        Add member
-      </button>
-      {state?.ok === true ? (
-        <p role="status" className="text-sm">
-          Added.
-        </p>
-      ) : null}
+        {roleChoice === null ? null : (
+          <Field label="Role" htmlFor={`${id}-role`}>
+            <select
+              ref={roleRef}
+              name="role"
+              value={role}
+              onChange={(event) => setRole(event.target.value === 'admin' ? 'admin' : 'member')}
+              className="border-input bg-background text-foreground h-9 w-full border px-3 text-sm rounded-pgs"
+            >
+              <option value="member">Member</option>
+              <option value="admin">Admin</option>
+            </select>
+          </Field>
+        )}
+      </fieldset>
+      <SubmitButton disabled={pending || !ready}>Add member</SubmitButton>
       <div data-testid="attach-membership-error">
         <FormError error={shownError} message={errorMessage} />
       </div>

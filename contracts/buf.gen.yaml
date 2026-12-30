@@ -40,6 +40,17 @@ plugins:
       # SMA-919 — the secret message gets no derived Debug. lib.rs has a redacting impl. A message
       # that holds a CredentialSecret then prints it as [REDACTED] through its derived Debug.
       - 'skip_debug=.paigasus.agents.v1.CredentialSecret'
+      # SMA-1121 — the messages that hold a display name get no derived Debug. lib.rs has the impls.
+      - 'skip_debug=.paigasus.iam.v1.IntrospectApiKeyResponse'
+      - 'skip_debug=.paigasus.iam.v1.GetScopeModelRoutesResponse'
+      - 'skip_debug=.paigasus.gateway.v1.UsageRecord'
+      - 'skip_debug=.paigasus.gateway.v1.UsageBreakdownRow'
+      - 'skip_debug=.paigasus.gateway.v1.UsageFacet'
+      # SMA-1045 — the same for the credential of an external agent and for its blob. lib.rs has
+      # the redacting impls.
+      - 'skip_debug=.paigasus.agents.v1.AgentCredentialSecret'
+      - 'skip_debug=.paigasus.agents.v1.SealedAgentCredential'
+      - 'skip_debug=.paigasus.agents.v1.ResealExternalAgentCredentialRequest'
   - remote: buf.build/community/neoeinstein-tonic:v0.5.0
     out: ../rs/crates/libs/paigasus-proto/src/generated
     opt:

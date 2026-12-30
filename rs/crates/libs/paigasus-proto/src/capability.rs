@@ -66,7 +66,7 @@ mod tests {
     /// Every registered capability. Deliberately explicit: prost generates no
     /// variant iterator. `adding_a_capability_forces_updating_these_tests`
     /// below is what stops this list going stale.
-    const ALL: [Capability; 20] = [
+    const ALL: [Capability; 22] = [
         Capability::IamAuthzCedar,
         Capability::IamApikeys,
         Capability::IamAudit,
@@ -86,7 +86,9 @@ mod tests {
         Capability::AgentsAuthoring,
         Capability::GatewayCredentialTest,
         Capability::AgentsExternal,
+        Capability::GatewayUsage,
         Capability::IamAuthzGuards,
+        Capability::AgentsExternalCredential,
     ];
 
     #[test]
@@ -133,8 +135,12 @@ mod tests {
         assert_eq!(Capability::GatewayCredentialTest.as_wire_key().unwrap(), "gateway.credential.test");
         // SMA-1039. Pins the two-segment spelling.
         assert_eq!(Capability::AgentsExternal.as_wire_key().unwrap(), "agents.external");
+        // SMA-1121. Pins the two-segment spelling.
+        assert_eq!(Capability::GatewayUsage.as_wire_key().unwrap(), "gateway.usage");
         // SMA-1120. Pins the three-segment spelling.
         assert_eq!(Capability::IamAuthzGuards.as_wire_key().unwrap(), "iam.authz.guards");
+        // SMA-1045. Pins the three-segment spelling.
+        assert_eq!(Capability::AgentsExternalCredential.as_wire_key().as_deref(), Some("agents.external.credential"));
     }
 
     #[test]
@@ -200,9 +206,8 @@ mod tests {
 
     #[test]
     fn adding_a_capability_forces_updating_these_tests() {
-        // ALL covers discriminants 1..=19 and 21. Registering the value 20 or 22 fails here,
-        // which is the signal to extend ALL and the literals test above.
-        assert!(Capability::try_from(20).is_err());
-        assert!(Capability::try_from(22).is_err());
+        // ALL covers discriminants 1..=22. Registering 23 fails here: extend ALL and the literals
+        // test.
+        assert!(Capability::try_from(23).is_err());
     }
 }

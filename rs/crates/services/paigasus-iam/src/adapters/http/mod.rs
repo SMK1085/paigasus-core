@@ -866,6 +866,7 @@ impl AppState {
             api_key_cache.clone(),
             PgMembershipRepository::new(db.clone()),
             cfg.api_keys.clone(),
+            Arc::new(PgServiceAccountRepository::new(db.clone())),
         );
         // SMA-446 Task B7 (copies Task B4-B6's UoW-wiring pattern above): `service_accounts`
         // drives its create/archive mutation + outbox event through its OWN `SeaOrmUnitOfWork`

@@ -51,7 +51,8 @@ export function accessOf(access: InboxAccess): AccessView {
   }
 }
 
-export type TimeView = { readonly iso: string; readonly text: string } | null;
+/** The ISO text of whole seconds (lib/time.ts), or null. */
+export type TimeView = string | null;
 
 export type EventStatusName = 'pending' | 'done' | 'dead' | 'unknown';
 

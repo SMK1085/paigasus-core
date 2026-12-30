@@ -4,7 +4,7 @@
 // every case is exact.
 import { describe, expect, it } from 'vitest';
 import { ApiKeyStatus } from '@paigasus/sdk/iam/types';
-import { expiresAtFor, formatDate, keyStatus, timestampMs } from '../../app/(console)/service-accounts/keys';
+import { expiresAtFor, keyStatus, timestampMs } from '../../app/(console)/service-accounts/keys';
 import { EXPIRY_CHOICES, EXPIRY_LABEL, KEY_STATUS_LABEL } from '../../app/(console)/service-accounts/view';
 
 const NOW = Date.UTC(2026, 8, 18, 12, 0, 0);
@@ -49,15 +49,10 @@ describe('expiresAtFor (§ 5.4, D7)', () => {
   });
 });
 
-describe('timestamps and dates', () => {
+describe('timestamps', () => {
   it('reads a Timestamp as milliseconds, and an unset one as null', () => {
     expect(timestampMs({ seconds: 1_788_000_000n, nanos: 500_000_000 })).toBe(1_788_000_000_500);
     expect(timestampMs(undefined)).toBeNull();
-  });
-
-  it('formats a date as YYYY-MM-DD in UTC, so the server and the client never disagree', () => {
-    expect(formatDate(NOW)).toBe('2026-09-18');
-    expect(formatDate(null)).toBeNull();
   });
 });
 

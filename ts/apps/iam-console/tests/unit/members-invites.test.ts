@@ -67,25 +67,15 @@ describe('inviteStatusText', () => {
 });
 
 describe('linkText and linkButtonText', () => {
-  const NOW = new Date('2027-01-01T00:01:00.000Z');
-
   it('prints_the_link_column_for_each_state', () => {
-    expect(linkText(row(), NOW)).toBe('No link yet');
-    expect(linkText(row({ linkCreatedAt: '2027-01-01T00:00:30.000Z' }), NOW)).toBe('Made today');
-    expect(linkText(row({ linkCreatedAt: '2026-12-30T23:00:00.000Z' }), NOW)).toBe('Made 2 days ago');
-    expect(linkText(row({ status: 'expired', linkCreatedAt: '2026-12-30T23:00:00.000Z' }), NOW)).toBe('—');
-    expect(linkText(row({ status: 'expired' }), NOW)).toBe('—');
+    expect(linkText(row())).toBe('No link yet');
+    expect(linkText(row({ linkCreatedAt: '2026-12-30T23:00:00.000Z' }))).toBe('Made 30 Dec 2026');
+    expect(linkText(row({ status: 'expired', linkCreatedAt: '2026-12-30T23:00:00.000Z' }))).toBe('—');
+    expect(linkText(row({ status: 'expired' }))).toBe('—');
   });
 
-  it('counts_link_age_in_whole_UTC_days', () => {
-    // Made at 23:59 yesterday, now 00:01: two minutes old, one calendar day ago.
-    expect(linkText(row({ linkCreatedAt: '2026-12-31T23:59:00.000Z' }), NOW)).toBe('Made 1 day ago');
-    expect(linkText(row({ linkCreatedAt: '2026-12-31T00:00:00.000Z' }), NOW)).toBe('Made 1 day ago');
-    expect(linkText(row({ linkCreatedAt: '2026-12-30T23:59:59.000Z' }), NOW)).toBe('Made 2 days ago');
-  });
-
-  it('says_today_for_a_link_time_in_the_future', () => {
-    expect(linkText(row({ linkCreatedAt: '2027-01-03T10:00:00.000Z' }), NOW)).toBe('Made today');
+  it('says_no_link_for_a_link_time_that_is_not_a_time', () => {
+    expect(linkText(row({ linkCreatedAt: 'x' }))).toBe('No link yet');
   });
 
   it('names_the_button_by_the_link_state', () => {

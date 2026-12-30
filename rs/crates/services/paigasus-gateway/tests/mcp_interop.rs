@@ -67,6 +67,7 @@ impl Iam for OneCaller {
             memberships: Vec::new(),
             role_grants: Vec::new(),
             scope_prn: ORG_PRN.to_owned(),
+            ..Default::default()
         })
     }
 

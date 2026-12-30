@@ -3,8 +3,10 @@
 // The members view of a node page (SMA-931 spec § 7.2). A SERVER component: it passes the Server Actions
 // to the client dialogs as props. It renders only from a loaded `MembersPageView`.
 import type { ReactElement } from 'react';
-import { Badge, EmptyState, SECONDARY_BUTTON_CLASS, SectionCard, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
+import { ZoneLink } from '@paigasus/app-shell';
+import { Badge, Button, EmptyState, SectionCard, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
 import { listHref, MAX_SEARCH_TEXT, PAGE_SIZE } from '../../../../lib/paging';
+import { userHref } from '../../../../lib/users';
 import { pagerFooter } from '../../../_components/pager-footer';
 import { addMemberAction, cancelInviteAction, editRolesAction, inviteMemberAction, lookupUserAction, removeMemberAction, renewLinkAction, searchUsersAction } from '../actions';
 import type { MemberRowView, MembersPageView } from './load';
@@ -12,6 +14,7 @@ import { AddMemberDialog } from './add-member-dialog';
 import { InviteDialog } from './invite-dialog';
 import { InvitedSection } from './invited-section';
 import { MemberRowActions } from './member-row-actions';
+import { RemoveMemberDialog } from './remove-member';
 import { RoleBadges } from './role-badges';
 import { RoleSaveFailures } from './role-save-failures';
 import { MEMBERS_COPY, displayName, roleLabel, userStatusLabel } from './roles';
@@ -30,11 +33,24 @@ function emailCell(row: MemberRowView): string {
   return row.user?.kind === 'unknown' ? MEMBERS_COPY.unknownUser : '';
 }
 
-function NameCell({ row }: { row: MemberRowView }): ReactElement {
+// The user page answers only a caller who can search all users, and only for a user (SMA-1118). A
+// service account also has a principal PRN, so the kind of the row decides, not the PRN.
+function MemberName({ row, linked }: { row: MemberRowView; linked: boolean }): ReactElement {
+  if (!linked || row.user?.kind !== 'found') return <span>{displayName(row)}</span>;
+  const href = userHref(row.principalPrn);
+  if (href === null) return <span>{displayName(row)}</span>;
+  return (
+    <ZoneLink href={href} prefetch={false} className="hover:underline">
+      {displayName(row)}
+    </ZoneLink>
+  );
+}
+
+function NameCell({ row, linked }: { row: MemberRowView; linked: boolean }): ReactElement {
   const status = row.user?.kind === 'found' ? userStatusLabel(row.user.user.status) : null;
   return (
     <span className="flex items-center gap-2">
-      <span>{displayName(row)}</span>
+      <MemberName row={row} linked={linked} />
       {status === null ? null : <Badge tone="muted">{status}</Badge>}
     </span>
   );
@@ -91,9 +107,7 @@ export function MembersView({ view }: { readonly view: MembersPageView }): React
               </select>
             </label>
           ) : null}
-          <button type="submit" className={SECONDARY_BUTTON_CLASS}>
-            Search
-          </button>
+          <Button type="submit">Search</Button>
         </form>
         <div className="flex flex-col gap-1">
           {noticeTexts.map((text) => (
@@ -106,42 +120,44 @@ export function MembersView({ view }: { readonly view: MembersPageView }): React
         <InvitedSection invites={view.invites} cancel={cancelInviteAction} renew={renewLinkAction} />
         {/* Outside the rows and always mounted: the error of a save must outlive its row. */}
         <RoleSaveFailures>
-          {view.rows.length === 0 ? (
-            <EmptyState headingLevel={3} title={view.total === 0 ? MEMBERS_COPY.noMembers : MEMBERS_COPY.noMatch} />
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Name</TableHead>
-                  <TableHead>Email</TableHead>
-                  {rolesKnown ? <TableHead>Role</TableHead> : null}
-                  <TableHead>
-                    <span className="sr-only">Actions</span>
-                  </TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {view.rows.map((row) => (
-                  <TableRow key={row.principalPrn}>
-                    <TableCell>
-                      <NameCell row={row} />
-                    </TableCell>
-                    <TableCell>{emailCell(row)}</TableCell>
-                    {rolesKnown ? (
-                      <TableCell>
-                        <RoleBadges roleKeys={row.grants.map((grant) => grant.roleKey)} level={node.level} />
-                      </TableCell>
-                    ) : null}
-                    <TableCell>
-                      {row.actions.editRoles || row.actions.remove ? (
-                        <MemberRowActions key={row.principalPrn} row={row} node={{ prn: node.prn, name: node.name, level: node.level }} editRoles={editRolesAction} remove={removeMemberAction} />
-                      ) : null}
-                    </TableCell>
+          <RemoveMemberDialog node={{ prn: node.prn, name: node.name, level: node.level }} remove={removeMemberAction}>
+            {view.rows.length === 0 ? (
+              <EmptyState headingLevel={3} title={view.total === 0 ? MEMBERS_COPY.noMembers : MEMBERS_COPY.noMatch} />
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Name</TableHead>
+                    <TableHead>Email</TableHead>
+                    {rolesKnown ? <TableHead>Role</TableHead> : null}
+                    <TableHead>
+                      <span className="sr-only">Actions</span>
+                    </TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
+                </TableHeader>
+                <TableBody>
+                  {view.rows.map((row) => (
+                    <TableRow key={row.principalPrn}>
+                      <TableCell>
+                        <NameCell row={row} linked={view.canSearchAll} />
+                      </TableCell>
+                      <TableCell>{emailCell(row)}</TableCell>
+                      {rolesKnown ? (
+                        <TableCell>
+                          <RoleBadges roleKeys={row.grants.map((grant) => grant.roleKey)} level={node.level} />
+                        </TableCell>
+                      ) : null}
+                      <TableCell>
+                        {row.actions.editRoles || row.actions.remove ? (
+                          <MemberRowActions key={row.principalPrn} row={row} node={{ prn: node.prn, name: node.name, level: node.level }} editRoles={editRolesAction} />
+                        ) : null}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+          </RemoveMemberDialog>
         </RoleSaveFailures>
       </div>
     </SectionCard>

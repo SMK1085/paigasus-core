@@ -2,18 +2,34 @@
 //
 // /iam/users (SMA-928): the Root-only user directory. The nav entry is the affordance and mayI()
 // hides it; a typed URL is a user action, and IAM answers it. Hrefs are full paths, as for /iam/audit.
+import type { Metadata } from 'next';
 import type { ReactElement } from 'react';
-import { ConsolePage } from '@paigasus/app-shell';
-import { EmptyState, PageHeader, SectionCard, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
+import { ConsolePage, ZoneLink } from '@paigasus/app-shell';
+import { Button, EmptyState, PageHeader, SectionCard, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
 import { PageError } from '../../_components/page-error';
 import { pagerFooter } from '../../_components/pager-footer';
 import { iamClients } from '../../../lib/console';
 import { listHref, MAX_SEARCH_TEXT, parseCursor, parseSearchText } from '../../../lib/paging';
+import { personName } from '../../../lib/person-name';
+import { userHref, type UserRow } from '../../../lib/users';
 import { loadUsersPage } from './load';
+
+export const metadata: Metadata = { title: 'Users' };
 
 type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> };
 
 const PATH = '/iam/users';
+
+function NameCell({ user }: { readonly user: UserRow }): ReactElement {
+  const href = userHref(user.prn);
+  const name = personName(user, user.prn);
+  if (href === null) return <>{name}</>;
+  return (
+    <ZoneLink href={href} prefetch={false} className="hover:underline">
+      {name}
+    </ZoneLink>
+  );
+}
 
 export default async function UsersPage({ searchParams }: Props): Promise<ReactElement> {
   const query = await searchParams;
@@ -49,9 +65,9 @@ export default async function UsersPage({ searchParams }: Props): Promise<ReactE
               placeholder="Name or email"
               className="w-80 rounded border px-2 py-1 text-sm"
             />
-            <button type="submit" className="rounded border px-3 py-1 text-sm">
+            <Button type="submit" variant="secondary">
               Search
-            </button>
+            </Button>
           </form>
           {users.length === 0 ? (
             <EmptyState headingLevel={3} title="No users found" />
@@ -68,7 +84,9 @@ export default async function UsersPage({ searchParams }: Props): Promise<ReactE
               <TableBody>
                 {users.map((user) => (
                   <TableRow key={user.prn}>
-                    <TableCell>{user.displayName}</TableCell>
+                    <TableCell>
+                      <NameCell user={user} />
+                    </TableCell>
                     <TableCell>{user.email}</TableCell>
                     <TableCell>{user.status}</TableCell>
                     <TableCell>

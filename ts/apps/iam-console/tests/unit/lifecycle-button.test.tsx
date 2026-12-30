@@ -12,6 +12,8 @@ import type { ActionState } from '@paigasus/console-core';
 import { ErrorDomain, ErrorReason, type PaigasusError } from '@paigasus/sdk/errors/types';
 import { ArchiveButton, archiveConfirmation, RestoreButton } from '../../app/_components/lifecycle-button';
 import { FORM_REASON_COPY } from '../../app/_components/error-copy';
+import { UNKNOWN_RESULT_TEXT } from '../../app/_components/unreached';
+import { readAtFirstShow } from '../support/first-show';
 
 vi.mock('next/link', () => ({
   default: ({ href, children }: { href: string; children?: ReactNode }) => <a href={href}>{children}</a>,
@@ -56,6 +58,11 @@ function renderInZone(element: ReactElement) {
   });
 }
 
+async function confirmArchive(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+  await user.click(screen.getByRole('button', { name: 'Archive' }));
+  await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Archive' }));
+}
+
 describe('ArchiveButton', () => {
   it('shows no form and no submit button before the first click', () => {
     const { container } = renderInZone(<ArchiveButton testId="archive-team" prn={TEAM_PRN} name="Platform Team" action={actionAnswering({ ok: true })} />);
@@ -65,55 +72,69 @@ describe('ArchiveButton', () => {
     expect(container.querySelector('button[type="submit"]')).toBeNull();
   });
 
-  it('asks with the exact spec text, and Cancel returns to the first state', async () => {
-    const user = userEvent.setup();
-    const { container } = renderInZone(<ArchiveButton testId="archive-team" prn={TEAM_PRN} name="Platform Team" action={actionAnswering({ ok: true })} />);
-
-    await user.click(screen.getByRole('button', { name: 'Archive' }));
-
-    expect(archiveConfirmation('Platform Team')).toBe(CONFIRMATION);
-    expect(screen.getByText(CONFIRMATION).textContent).toBe(CONFIRMATION);
-    expect(screen.getByRole('button', { name: 'Confirm archive' }).getAttribute('type')).toBe('submit');
-    expect(screen.getByRole('button', { name: 'Cancel' }).getAttribute('type')).toBe('button');
-    expect(screen.queryByRole('button', { name: 'Archive' })).toBeNull();
-
-    await user.click(screen.getByRole('button', { name: 'Cancel' }));
-
-    expect(screen.getByRole('button', { name: 'Archive' }).getAttribute('type')).toBe('button');
-    expect(screen.queryByText(CONFIRMATION)).toBeNull();
-    expect(container.querySelector('button[type="submit"]')).toBeNull();
-  });
-
-  // The Manage section's result region shows "Archived." and "Restored." (spec § 6.4,
-  // manage-controls.test.tsx). The controls show no success text, so the text never shows twice.
-  it('posts the node PRN on confirm and shows no success text of its own', async () => {
+  it('asks in a dialog with the exact spec text, and Cancel closes it with no call', async () => {
     const user = userEvent.setup();
     const action = actionAnswering({ ok: true });
     renderInZone(<ArchiveButton testId="archive-team" prn={TEAM_PRN} name="Platform Team" action={action} />);
 
     await user.click(screen.getByRole('button', { name: 'Archive' }));
-    const confirm = screen.getByRole<HTMLButtonElement>('button', { name: 'Confirm archive' });
-    await user.click(confirm);
+
+    expect(archiveConfirmation('Platform Team')).toBe(CONFIRMATION);
+    const dialog = screen.getByRole('alertdialog', { name: 'Archive Platform Team?' });
+    expect(dialog.textContent).toContain(CONFIRMATION.slice('Archive Platform Team? '.length));
+    expect(action).not.toHaveBeenCalled();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
 
     await waitFor(() => {
-      expect(action).toHaveBeenCalledTimes(1);
-      expect(confirm.disabled).toBe(false);
+      expect(screen.queryByRole('alertdialog')).toBeNull();
     });
+    expect(action).not.toHaveBeenCalled();
+  });
+
+  // The Manage section shows "Archived." as a toast (manage-controls.test.tsx). The control shows no
+  // success text of its own.
+  it('posts the node PRN on confirm, closes the dialog and shows no success text of its own', async () => {
+    const user = userEvent.setup();
+    const action = actionAnswering({ ok: true });
+    renderInZone(<ArchiveButton testId="archive-team" prn={TEAM_PRN} name="Platform Team" action={action} />);
+
+    await confirmArchive(user);
+
+    await waitFor(() => {
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+    });
+    expect(action).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('Archived.')).toBeNull();
     expect(screen.queryByRole('status')).toBeNull();
     expect(action.mock.calls[0]?.[1].get('prn')).toBe(TEAM_PRN);
   });
 
-  it('shows a refusal with its copy and the correlation id in its error area', async () => {
+  it('keeps the dialog open and shows a refusal with its copy and the correlation id', async () => {
     const user = userEvent.setup();
     renderInZone(<ArchiveButton testId="archive-team" prn={TEAM_PRN} name="Platform Team" action={actionAnswering({ ok: false, error: FORBIDDEN })} />);
 
-    await user.click(screen.getByRole('button', { name: 'Archive' }));
-    await user.click(screen.getByRole('button', { name: 'Confirm archive' }));
+    // The first DOM state that shows the refusal must already let the user close the dialog.
+    const cancelDisabledAtRefusal = readAtFirstShow('form-error', () => screen.getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled);
+    await confirmArchive(user);
 
-    const area = screen.getByTestId('archive-team-error');
+    const area = await screen.findByTestId('archive-team-error');
     expect(await within(area).findByText(FORM_REASON_COPY[ErrorReason.FORBIDDEN] ?? '')).toBeDefined();
     expect(within(area).getByTestId('correlation-id').textContent).toBe('corr-unit-archive');
+    expect(screen.getByRole('alertdialog')).toBeDefined();
+    expect(cancelDisabledAtRefusal()).toBe(false);
+  });
+
+  it('shows an unknown result in the dialog when the action rejects', async () => {
+    const user = userEvent.setup();
+    const action = vi.fn<(previous: ActionState, form: FormData) => Promise<ActionState>>(() => Promise.reject(new Error('network')));
+    renderInZone(<ArchiveButton testId="archive-team" prn={TEAM_PRN} name="Platform Team" action={action} />);
+
+    const cancelDisabledAtFailure = readAtFirstShow('form-error', () => screen.getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled);
+    await confirmArchive(user);
+
+    expect((await within(screen.getByRole('alertdialog')).findByRole('alert')).textContent).toContain(UNKNOWN_RESULT_TEXT);
+    expect(cancelDisabledAtFailure()).toBe(false);
   });
 });
 

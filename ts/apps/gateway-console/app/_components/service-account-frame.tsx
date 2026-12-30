@@ -14,6 +14,12 @@
 // its Revoke button, an archived account loses every control. So every result, success or error,
 // goes to this region, and no control holds the only copy of its result.
 //
+// TOASTS AND THE CONFIRM STEP (SMA-1107 spec § 3.1, § 5). "Revoke", "Archive" and "Allow model
+// calls" succeed by removing their control, so their success text is a toast. A create and an issue
+// keep their result here: it holds a link or a token. "Revoke" and "Archive" ask first, in ONE
+// ConfirmDialog. The frame holds it, so it stays when the body turns into an error or a denial. A
+// refusal and an unknown result stay in the dialog. A token is never in a toast.
+//
 // HOW AN ACTION RUNS. A control hands its form to the section, which calls a runner of this frame.
 // The runner calls the action DIRECTLY in a transition, with `null` as the previous state. § 5.4
 // rule 2 requires that for the issue action, because useActionState sends the previous state — the
@@ -28,6 +34,7 @@
 'use client';
 
 import { createContext, use, useCallback, useRef, useState, useTransition, type ReactElement, type ReactNode } from 'react';
+import { ConfirmDialog, useToast } from '@paigasus/ui';
 import { ZoneLink } from '@paigasus/app-shell';
 import type { FormAction } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
@@ -117,19 +124,30 @@ function ResultMessage({ result, path, saOffset }: { readonly result: SectionRes
     );
   }
   if (result.control === 'issue') return <FormError error={result.state.error} message={overrideFor('issue', result.state.error)} />;
-  if (result.state.ok) {
-    return (
-      <p role="status" className="text-sm">
-        {SUCCESS_TEXT[result.control]}
-      </p>
-    );
-  }
-  return <FormError error={result.state.error} message={overrideFor(result.control, result.state.error)} />;
+  // A success is a toast, so only a failure shows here.
+  return result.state.ok ? null : <FormError error={result.state.error} message={overrideFor(result.control, result.state.error)} />;
 }
+
+/** The question before "Revoke" or "Archive". The form holds the fields of the action. */
+export type Confirmation = {
+  readonly control: Extract<SuccessControl, 'revoke' | 'archive'>;
+  readonly testId: string;
+  readonly title: string;
+  readonly description: string;
+  readonly confirmLabel: string;
+  readonly form: FormData;
+  readonly action: FormAction;
+};
+
+/** The action of the section that runs, or ran last. Only its button shows that it waits. */
+export type RunningControl = 'create' | SimpleControl | null;
 
 export type SectionRunner = {
   /** True while any action of the section runs. Every submit in the section is disabled then. */
   readonly busy: boolean;
+  readonly running: RunningControl;
+  /** Opens the confirm dialog. `opener` gets the focus back when the person cancels. */
+  confirm(question: Confirmation, opener: HTMLButtonElement): void;
   /**
    * True while an issued token is visible in the TokenPanel (Finding B). Only the Issue key
    * submit reads this — revoke, archive, allow and create stay enabled, so key rotation (issue,
@@ -164,6 +182,17 @@ export function ServiceAccountFrame({ path, saOffset, children }: ServiceAccount
   const [working, startWork] = useTransition();
   const [issuing, startIssue] = useTransition();
   const [tokenVisible, setTokenVisible] = useState(false);
+  const [running, setRunning] = useState<RunningControl>(null);
+  const toast = useToast();
+  /** The question stays here while the dialog closes, so its text does not change. */
+  const [question, setQuestion] = useState<{
+    readonly open: boolean;
+    readonly ask: Confirmation;
+    readonly failure: { readonly error: PaigasusError; readonly message?: string | undefined } | null;
+  } | null>(null);
+  const openerRef = useRef<HTMLButtonElement | null>(null);
+  const confirmedRef = useRef(false);
+  const resultRef = useRef<HTMLDivElement>(null);
   const generationRef = useRef(0);
   const tokenPanelRef = useRef<TokenPanelHandle>(null);
 
@@ -173,6 +202,8 @@ export function ServiceAccountFrame({ path, saOffset, children }: ServiceAccount
     setTokenVisible(false);
   }, []);
 
+  // A state update after an `await` is not part of the transition. So each runner puts a refusal into a
+  // second transition: it shows in the commit that ends `busy`. A token does not wait (§ 5.4 rule 4).
   function next(): number {
     generationRef.current += 1;
     setResult(null);
@@ -182,31 +213,57 @@ export function ServiceAccountFrame({ path, saOffset, children }: ServiceAccount
   const runner: SectionRunner = {
     busy: working || issuing,
     tokenVisible,
+    running,
+    confirm(ask, opener) {
+      openerRef.current = opener;
+      confirmedRef.current = false;
+      setQuestion({ open: true, ask, failure: null });
+    },
     runCreate(action, form, onCreated) {
       const mine = next();
+      setRunning('create');
       startWork(async () => {
         try {
           const state = await action(null, form);
           if (state !== null && state.kind !== 'failed') onCreated?.();
-          if (state !== null && generationRef.current === mine) setResult({ control: 'create', state });
+          if (state !== null && generationRef.current === mine) {
+            startWork(() => {
+              setResult({ control: 'create', state });
+            });
+          }
         } catch {
-          if (generationRef.current === mine) setResult({ control: 'unreached', error: unreachedError() });
+          if (generationRef.current === mine) {
+            startWork(() => {
+              setResult({ control: 'unreached', error: unreachedError() });
+            });
+          }
         }
       });
     },
     run(control, action, form) {
       const mine = next();
+      setRunning(control);
       startWork(async () => {
         try {
           const state = await action(null, form);
-          if (state !== null && generationRef.current === mine) setResult({ control, state });
+          if (state?.ok === true) toast(SUCCESS_TEXT[control]);
+          else if (state !== null && generationRef.current === mine) {
+            startWork(() => {
+              setResult({ control, state });
+            });
+          }
         } catch {
-          if (generationRef.current === mine) setResult({ control: 'unreached', error: unreachedError() });
+          if (generationRef.current === mine) {
+            startWork(() => {
+              setResult({ control: 'unreached', error: unreachedError() });
+            });
+          }
         }
       });
     },
     runIssue(action, form) {
       next();
+      setRunning('issue');
       startIssue(async () => {
         // NO generation check anywhere here (§ 5.4 rule 4): a token that IAM minted is always
         // shown, and a rejected issue may still have minted a key, so the user must hear of it.
@@ -214,12 +271,16 @@ export function ServiceAccountFrame({ path, saOffset, children }: ServiceAccount
         try {
           state = await action(null, form);
         } catch {
-          setResult({ control: 'unreached', error: unreachedError() });
+          startIssue(() => {
+            setResult({ control: 'unreached', error: unreachedError() });
+          });
           return;
         }
         if (state === null) return;
         if (!state.ok) {
-          setResult({ control: 'issue', state });
+          startIssue(() => {
+            setResult({ control: 'issue', state });
+          });
           return;
         }
         const panel = tokenPanelRef.current;
@@ -235,15 +296,66 @@ export function ServiceAccountFrame({ path, saOffset, children }: ServiceAccount
     },
   };
 
+  function runConfirmed(ask: Confirmation): void {
+    next();
+    setRunning(ask.control);
+    setQuestion((current) => (current === null ? null : { ...current, failure: null }));
+    const fail = (error: PaigasusError, message: string | undefined): void => {
+      // A state update after an `await` is not part of the transition. The second `startWork` makes the
+      // refusal show in the commit that ends the pending state, so the dialog controls are enabled then.
+      startWork(() => {
+        setQuestion((current) => (current === null ? null : { ...current, failure: { error, message } }));
+      });
+    };
+    startWork(async () => {
+      try {
+        const state = await ask.action(null, ask.form);
+        if (state === null) return;
+        if (!state.ok) {
+          fail(state.error, overrideFor(ask.control, state.error));
+          return;
+        }
+        confirmedRef.current = true;
+        setQuestion((current) => (current === null ? null : { ...current, open: false }));
+        toast(SUCCESS_TEXT[ask.control]);
+      } catch {
+        fail(unreachedError(), UNREACHED_TEXT);
+      }
+    });
+  }
+
   return (
     <RunnerContext value={runner}>
       <div className="flex flex-col gap-4">
-        <div data-testid="sa-result" className="flex flex-col gap-2">
+        <div ref={resultRef} tabIndex={-1} data-testid="sa-result" className="flex flex-col gap-2">
           <ResultMessage result={result} path={path} saOffset={saOffset} />
           <TokenPanel ref={tokenPanelRef} onClosed={onTokenClosed} />
         </div>
         {children}
       </div>
+      {question === null ? null : (
+        <ConfirmDialog
+          data-testid={question.ask.testId}
+          open={question.open}
+          onOpenChange={(open) => {
+            setQuestion((current) => (current === null ? null : { ...current, open }));
+          }}
+          title={question.ask.title}
+          description={question.ask.description}
+          confirmLabel={question.ask.confirmLabel}
+          pending={working}
+          error={question.failure === null ? undefined : <FormError error={question.failure.error} message={question.failure.message} />}
+          onConfirm={() => {
+            runConfirmed(question.ask);
+          }}
+          onCloseAutoFocus={(event) => {
+            // After a success the button that asked is gone, so the focus goes to the result region.
+            if (!confirmedRef.current && openerRef.current?.isConnected === true) return;
+            event.preventDefault();
+            resultRef.current?.focus();
+          }}
+        />
+      )}
     </RunnerContext>
   );
 }

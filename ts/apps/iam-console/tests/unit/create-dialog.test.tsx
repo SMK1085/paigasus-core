@@ -8,15 +8,17 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
+import { ToastProvider } from '@paigasus/ui';
 import type { ActionState } from '@paigasus/console-core';
 import { CreateDialog } from '../../app/_components/create-dialog';
+import { readAtFirstShow } from '../support/first-show';
 
 vi.mock('next/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/navigation')>()), usePathname: () => '/orgs' }));
 
 function zoned(child: ReactElement): ReactElement {
   return (
     <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-      {child}
+      <ToastProvider>{child}</ToastProvider>
     </ZoneProvider>
   );
 }
@@ -37,7 +39,7 @@ function stubAction(state: ActionState) {
 }
 
 function view(action: ReturnType<typeof stubAction>): void {
-  render(zoned(<CreateDialog label="Create team" testId="create-team" formTitle="Create team" action={action} hidden={{ orgPrn: 'prn:x' }} />));
+  render(zoned(<CreateDialog label="Create team" testId="create-team" formTitle="Create team" createdMessage="Team created." action={action} hidden={{ orgPrn: 'prn:x' }} />));
 }
 
 async function openAndSubmit(user: ReturnType<typeof userEvent.setup>): Promise<void> {
@@ -106,38 +108,54 @@ describe('CreateDialog', () => {
     await user.keyboard('{Escape}');
     expect(screen.getByRole('dialog', { name: 'Create team' })).toBeTruthy();
 
+    // The first DOM state that shows the refusal must already let the user close the dialog.
+    const closeDisabledAtRefusal = readAtFirstShow('form-error', () => close().hasAttribute('disabled'));
     answer(refused);
     expect(await screen.findByRole('alert')).toBeTruthy();
-    // The form reports the end of the submit in an effect, one render after the alert.
-    await waitFor(() => {
-      expect(close().hasAttribute('disabled')).toBe(false);
-    });
+    expect(closeDisabledAtRefusal()).toBe(false);
     await user.keyboard('{Escape}');
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).toBeNull();
     });
   });
 
-  it('has an empty status element before a success', () => {
-    view(stubAction({ ok: true }));
-    expect(screen.getByRole('status').textContent).toBe('');
-  });
-
-  it('shows "Created." outside the dialog after a success, and clears it on the next open', async () => {
+  it('shows the toast after a success, and no toast before it', async () => {
     const user = userEvent.setup();
     view(stubAction({ ok: true }));
-    const status = screen.getByRole('status');
+    expect(screen.getByTestId('toast-region').textContent).toBe('');
 
     await openAndSubmit(user);
 
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).toBeNull();
     });
-    // The same element, so the live region announces the change.
-    expect(screen.getByRole('status')).toBe(status);
-    expect(status.textContent).toBe('Created.');
+    expect(screen.getByTestId('toast-region').textContent).toContain('Team created.');
+  });
+
+  it('keeps the typed values when IAM refuses them', async () => {
+    const refused = { ok: false, error: { presentation: 'conflict', message: 'No', correlationId: null, metadata: {}, transport: { kind: 'http', status: 409 } } } as unknown as ActionState;
+    const user = userEvent.setup();
+    view(stubAction(refused));
+
+    await openAndSubmit(user);
+
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(screen.getByLabelText<HTMLInputElement>('Slug').value).toBe('core');
+    expect(screen.getByLabelText<HTMLInputElement>('Name').value).toBe('Core');
+    expect(screen.getByTestId('toast-region').textContent).toBe('');
+  });
+
+  it('starts empty when the dialog opens again after a success', async () => {
+    const user = userEvent.setup();
+    view(stubAction({ ok: true }));
+    await openAndSubmit(user);
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
 
     await user.click(screen.getByRole('button', { name: 'Create team' }));
-    expect(status.textContent).toBe('');
+
+    expect(screen.getByLabelText<HTMLInputElement>('Slug').value).toBe('');
+    expect(screen.getByLabelText<HTMLInputElement>('Name').value).toBe('');
   });
 });

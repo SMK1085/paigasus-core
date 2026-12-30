@@ -6,7 +6,7 @@
 'use client';
 
 import { startTransition, useActionState, useEffect, useState, type ReactElement } from 'react';
-import { ChecklistPicker, DialogContent, DialogDescription, DialogHeader, DialogTitle, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS, type ChecklistItem } from '@paigasus/ui';
+import { Button, ChecklistPicker, DialogContent, DialogDescription, DialogHeader, DialogTitle, SubmitButton, useToastAction, type ChecklistItem } from '@paigasus/ui';
 import type { ActionState, FormAction } from '@paigasus/console-core';
 import { FormError } from '../../../_components/form-error';
 import type { MemberRowView } from './load';
@@ -75,7 +75,8 @@ export function EditRolesDialog({ opening, row, node, action, onClose, onCloseAu
   const saves = useRoleSaves();
   useEffect(() => saves?.show(opening), [saves, opening]);
   const name = displayName(row);
-  const [state, formAction, pending] = useActionState(saves === null ? action : saves.keep(opening, { principalPrn: row.principalPrn, name }, action), null);
+  const save = useToastAction(saves === null ? action : saves.keep(opening, { principalPrn: row.principalPrn, name }, action), (result) => (result?.ok === true ? 'Roles saved.' : null));
+  const [state, formAction, pending] = useActionState(save, null);
   // The roles of the opening. A refresh of the page under the dialog must not change them: a newer list
   // would revoke a role that another admin gave and that the user never saw.
   const [draft, setDraft] = useState<Draft>(() => draftOf(row, node.level, null, null));
@@ -146,12 +147,12 @@ export function EditRolesDialog({ opening, row, node, action, onClose, onCloseAu
           {stuck ? <p>{MEMBERS_COPY.closeDialog}</p> : null}
         </div>
         <div className="flex justify-end gap-2">
-          <button type="button" onClick={onClose} disabled={pending} className={SECONDARY_BUTTON_CLASS}>
+          <Button onClick={onClose} disabled={pending}>
             Cancel
-          </button>
-          <button type="submit" disabled={locked} className={PRIMARY_BUTTON_CLASS}>
+          </Button>
+          <SubmitButton disabled={locked} pending={pending}>
             Save roles
-          </button>
+          </SubmitButton>
         </div>
         <FormError error={error} message={error === null ? undefined : roleSaveErrorText(error)} />
       </form>

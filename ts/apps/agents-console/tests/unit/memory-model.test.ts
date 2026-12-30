@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The model of the memory editor (SMA-799 PR 3, Task 8): the size rules, the reducer and the only source
-// of a write. This app has no jsdom, so the decisions are tested here, not in a component.
+// of a write. This file uses no jsdom, so the decisions are tested here, not in a component.
 import { describe, expect, it } from 'vitest';
 import {
   byteLength,
@@ -20,6 +20,8 @@ import {
   viewOnlyReason,
   type EditorEvent,
   type EditorState,
+  listConfirmsDelete,
+  newDeleteAnnouncer,
 } from '../../app/_components/memory-model';
 import type { MemoryFileView } from '../../lib/operator-view';
 import type { MemoryDeleteResult } from '../../app/(console)/orgs/[org]/inboxes/[inbox]/memory-state';
@@ -896,5 +898,20 @@ describe('the decisions on a lost write (follow-up sweep)', () => {
     // A write that lands late makes the next create a conflict. It never overwrites, so no text is lost.
     const kept = memoryReducer(none, { type: 'kept' });
     expect(saveRequest(kept, PRN, LIMIT)).toMatchObject({ path: '/n.md', content: 'mine', expected: { kind: 'absent' } });
+  });
+});
+
+describe('the confirmation of a delete (SMA-1114)', () => {
+  const list = (...paths: string[]) => ({ kind: 'ok' as const, list: { files: paths.map((path) => ({ path, sizeBytes: 1 })), canEdit: true, runActive: false, maxFileBytes: 10 } });
+
+  it('a list without the path confirms the delete; a list with it, or a failed read, does not', () => {
+    expect(listConfirmsDelete(list('/b'), '/a')).toBe(true);
+    expect(listConfirmsDelete(list('/a', '/b'), '/a')).toBe(false);
+    expect(listConfirmsDelete({ kind: 'unavailable', correlationId: null }, '/a')).toBe(false);
+  });
+
+  it('gives one message for each delete, from the answer or from the list read', () => {
+    const first = newDeleteAnnouncer();
+    expect([first(1), first(1), first(2), first(1)]).toEqual([true, false, true, false]);
   });
 });

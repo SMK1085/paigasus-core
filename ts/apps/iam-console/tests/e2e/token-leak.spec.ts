@@ -219,7 +219,7 @@ test('R11: no response body, header, RSC payload or action result contains a fak
   await page.goto(harness.url('/iam/dead-letters'));
   await waitForHydration(page);
   await page.getByTestId(`dead-letter-controls-${DEAD_LETTER_A_ID}`).getByRole('button', { name: 'Replay' }).click();
-  await expect(page.getByTestId('dead-letters-result')).toContainText(`Replayed event ${DEAD_LETTER_A_ID}.`);
+  await expect(page.getByTestId('toast-region')).toContainText(`Replayed event ${DEAD_LETTER_A_ID}.`);
   await page.waitForLoadState('networkidle');
 
   const seen = await Promise.all(pending);

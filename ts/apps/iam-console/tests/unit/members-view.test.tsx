@@ -3,6 +3,7 @@
 //
 // The members view (SMA-931 spec § 7.2). A server component, rendered here as a plain function with a fixed
 // view. There is no axe case: iam-console has no axe-core and the plan adds no dependency (pre-flight M5).
+import { ToastProvider } from '@paigasus/ui';
 import type { ReactElement, ReactNode } from 'react';
 import type { ActionState } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
@@ -14,10 +15,15 @@ import { editRolesAction, removeMemberAction } from '../../app/(console)/orgs/ac
 import { MembersView } from '../../app/(console)/orgs/_members/members-view';
 import type { MemberRowView, MembersPageView } from '../../app/(console)/orgs/_members/load';
 import { MEMBERS_COPY } from '../../app/(console)/orgs/_members/roles';
+import { readAtFirstShow } from '../support/first-show';
 
 vi.mock('server-only', () => ({}));
 vi.mock('next/link', () => ({
-  default: ({ href, children }: { href: string; children?: ReactNode }) => <a href={href}>{children}</a>,
+  default: ({ href, prefetch, children }: { href: string; prefetch?: boolean; children?: ReactNode }) => (
+    <a href={href} data-prefetch={String(prefetch)}>
+      {children}
+    </a>
+  ),
 }));
 vi.mock('next/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/navigation')>()), usePathname: () => '/orgs' }));
 vi.mock('../../app/(console)/orgs/actions', () => ({
@@ -70,7 +76,7 @@ function page(over: Partial<MembersPageView> = {}): MembersPageView {
 function mount(view: MembersPageView) {
   return render(
     <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-      {MembersView({ view })}
+      <ToastProvider>{MembersView({ view })}</ToastProvider>
     </ZoneProvider>,
   );
 }
@@ -298,7 +304,7 @@ describe('MembersView, a failed role save', () => {
 
   const element = (view: MembersPageView) => (
     <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-      {MembersView({ view })}
+      <ToastProvider>{MembersView({ view })}</ToastProvider>
     </ZoneProvider>
   );
   const failed = (): Promise<ActionState> => Promise.resolve({ ok: false, error: PARTIAL });
@@ -463,7 +469,7 @@ describe('MembersView, a failed role save', () => {
   async function removeAnn(user: ReturnType<typeof userEvent.setup>): Promise<void> {
     await user.click(screen.getByRole('button', { name: 'Actions for Ann Lee' }));
     await user.click(screen.getByRole('menuitem', { name: 'Remove' }));
-    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }));
   }
 
   it('removes_the_message_when_the_member_is_removed', async () => {
@@ -474,7 +480,7 @@ describe('MembersView, a failed role save', () => {
       .mockClear()
       .mockImplementation(() => Promise.resolve({ ok: true }));
     await removeAnn(user);
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(alerts()).toEqual([]);
   });
 
@@ -483,10 +489,30 @@ describe('MembersView, a failed role save', () => {
     const { rerender } = render(element(WITH_ANN));
     await failTheSaveOfAnn(user, rerender);
     vi.mocked(removeMemberAction).mockClear().mockImplementation(failed);
+    // The first DOM state that shows the refusal must already let the user close the dialog. The message of
+    // Ann is also a `form-error`, so the search stays in the alert dialog.
+    const cancelDisabledAtRefusal = readAtFirstShow(
+      'form-error',
+      () => within(screen.getByRole('alertdialog')).getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled,
+      () => screen.queryByRole('alertdialog'),
+    );
     await removeAnn(user);
-    await waitFor(() => expect(within(screen.getByRole('dialog')).getByTestId('form-error')).toBeTruthy());
+    await waitFor(() => expect(within(screen.getByRole('alertdialog')).getByTestId('form-error')).toBeTruthy());
+    expect(cancelDisabledAtRefusal()).toBe(false);
     await user.keyboard('{Escape}');
     await waitFor(expectTheErrorOfAnn);
+  });
+
+  it('enables_the_removal_dialog_with_the_failure_of_a_rejected_removal', async () => {
+    const user = userEvent.setup();
+    render(element(WITH_ANN));
+    vi.mocked(removeMemberAction)
+      .mockClear()
+      .mockImplementation(() => Promise.reject(new Error('network')));
+    const cancelDisabledAtFailure = readAtFirstShow('form-error', () => within(screen.getByRole('alertdialog')).getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled);
+    await removeAnn(user);
+    await waitFor(() => expect(within(screen.getByRole('alertdialog')).getByTestId('form-error')).toBeTruthy());
+    expect(cancelDisabledAtFailure()).toBe(false);
   });
 
   it('keeps_the_message_of_one_member_when_the_user_closes_the_dialog_of_another_member', async () => {
@@ -497,5 +523,54 @@ describe('MembersView, a failed role save', () => {
     await waitFor(() => expect(within(screen.getByRole('dialog')).getByTestId('form-error')).toBeTruthy());
     await user.keyboard('{Escape}');
     await waitFor(expectTheErrorOfAnn);
+  });
+});
+
+describe('the links from the member list to the user page', () => {
+  const USER_ID = '0198c0de-0000-7000-8000-0000000000a1';
+  const USER_PRN = `prn:pgs:iam:::principal/${USER_ID}`;
+  const found = (displayName: string): MemberRowView => row({ principalPrn: USER_PRN, user: { kind: 'found', user: { prn: USER_PRN, email: 'ann@example.com', displayName, status: 'active' } } });
+
+  it.each([
+    [true, 1],
+    [false, 0],
+  ])('links a member name only for a caller who can search all users: %s', (canSearchAll, links) => {
+    mount(page({ rows: [found('Ann Lee')], canSearchAll }));
+    expect(screen.queryAllByRole('link', { name: 'Ann Lee' })).toHaveLength(links);
+    expect(screen.getByRole('row', { name: /Ann Lee/ })).toBeTruthy();
+  });
+
+  it('points at the user page, without prefetch', () => {
+    mount(page({ rows: [found('Ann Lee')], canSearchAll: true }));
+    const link = screen.getByRole('link', { name: 'Ann Lee' });
+    expect(link.getAttribute('href')).toBe(`/users/${USER_ID}`);
+    expect(link.getAttribute('data-prefetch')).toBe('false');
+  });
+
+  it.each(['', '   ', '\t', '\u00a0'])('shows the email as the link of a user with no visible name: %j', (displayName) => {
+    mount(page({ rows: [found(displayName)], canSearchAll: true }));
+    expect(screen.getByRole('link', { name: 'ann@example.com' }).getAttribute('href')).toBe(`/users/${USER_ID}`);
+  });
+
+  it('shows the email of a user with no visible name also when there is no link', () => {
+    mount(page({ rows: [found('  ')], canSearchAll: false }));
+    const cells = within(screen.getByRole('row', { name: /ann@example.com/ })).getAllByRole('cell');
+    expect(cells[0]?.textContent).toBe('ann@example.com');
+  });
+
+  it('gives no link to a row that is not a found user', () => {
+    // A service account also has a principal PRN. The user page gives a 404 for it.
+    mount(
+      page({
+        rows: [
+          row({ principalPrn: USER_PRN, kind: 'service-account', user: null }),
+          row({ principalPrn: 'prn:pgs:iam:::principal/0198c0de-0000-7000-8000-0000000000a2', membershipId: 'm2', user: { kind: 'unknown' } }),
+          row({ principalPrn: 'prn:pgs:iam:::principal/0198c0de-0000-7000-8000-0000000000a3', membershipId: 'm3', user: { kind: 'unavailable' } }),
+        ],
+        total: 3,
+        canSearchAll: true,
+      }),
+    );
+    expect(screen.queryAllByRole('link')).toHaveLength(0);
   });
 });

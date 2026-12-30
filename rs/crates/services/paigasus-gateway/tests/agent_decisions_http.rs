@@ -84,6 +84,7 @@ impl Iam for FakeIam {
             memberships: Vec::new(),
             role_grants: Vec::new(),
             scope_prn: self.key_scope.to_owned(),
+            ..Default::default()
         })
     }
     async fn is_authorized_self(&self, _c: &CallerCredential, _p: &str, _a: &str, _r: &str) -> Result<bool, IamError> {

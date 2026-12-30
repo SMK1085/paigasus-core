@@ -6,7 +6,7 @@
 // React escapes them, and the page never parses the payload and never renders it as HTML. The payload
 // has no size bound (only last_error has one, 1 KB), so each <pre> has a maximum height and scrolls.
 import { Fragment, type ReactElement } from 'react';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
+import { DateTime, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
 import { DeadLetterRowControls } from './dead-letters-frame';
 import type { DeadLetterRow } from './load';
 
@@ -44,7 +44,9 @@ export function DeadLetterTable({ rows, canReplay = true }: { readonly rows: rea
               <TableCell>
                 <Code value={row.id} />
               </TableCell>
-              <TableCell>{row.parkedAt ?? NONE}</TableCell>
+              <TableCell>
+                <DateTime value={row.parkedAt} />
+              </TableCell>
               <TableCell>{row.eventType}</TableCell>
               <TableCell>
                 <Code value={row.aggregatePrn} />
@@ -63,7 +65,9 @@ export function DeadLetterTable({ rows, canReplay = true }: { readonly rows: rea
                   <summary className="cursor-pointer text-sm">{`Details of event ${row.id}`}</summary>
                   <dl className="mt-2 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
                     <dt>Occurred</dt>
-                    <dd>{row.occurredAt ?? NONE}</dd>
+                    <dd>
+                      <DateTime value={row.occurredAt} />
+                    </dd>
                     <dt>Schema version</dt>
                     <dd>{row.schemaVersion}</dd>
                     <dt>Actor</dt>

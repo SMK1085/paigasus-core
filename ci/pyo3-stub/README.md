@@ -55,7 +55,9 @@ non-goals:
   re-export of a function that passes both of this gate's arms, is not covered here at all —
   different workspace, different task, and (for `__all__`) a legitimate curation point rather
   than a mirror, since it already carries names that are not `#[pyfunction]`s.
-* **N2 — the napi/wasm glue.** That is SMA-434's regenerate-and-diff shape, not this one.
+* **N2 — the napi/wasm glue.** That glue is generated, so a comparison with a fresh build checks
+  it. `paigasus-kernel-ts:test` does this in `tests/committed-napi-glue.test.ts` (SMA-667) and
+  `tests/committed-wasm.test.ts` (SMA-634).
 * **N3 — semantics.** Both arms prove the stub *describes* the Rust. Neither proves either is
   *correct*; the parity corpus covers that.
 * **N4 — PyO3 macro behaviour.** Arm 1 reads source text and cannot see what the macros emit — a

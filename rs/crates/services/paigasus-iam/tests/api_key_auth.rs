@@ -93,6 +93,7 @@ fn new_service(
         cache,
         PgMembershipRepository::new(db.clone()),
         ApiKeyConfig::default(),
+        Arc::new(PgServiceAccountRepository::new(db.clone())),
     )
 }
 
@@ -114,7 +115,15 @@ async fn valid_key_resolves_to_sa_principal() {
     assert_eq!(resolved.kind, paigasus_iam_core::PrincipalKind::ServiceAccount);
     assert_eq!(resolved.status, PrincipalStatus::Active);
     match resolved.credential {
-        paigasus_iam_core::Credential::ApiKey { key_id, expires_at: None, scope_prn } => {
+        paigasus_iam_core::Credential::ApiKey {
+            key_id,
+            expires_at: None,
+            scope_prn,
+            key_prefix,
+            principal_name,
+        } => {
+            // SMA-1121: the prefix of the key and the name of the service account.
+            assert_eq!((key_prefix.as_str(), principal_name.as_str()), (key.prefix.as_str(), "ci-bot"));
             assert_eq!(key_id, key.id);
             // SMA-446: the resolved credential carries the key's tenancy scope PRN — exactly the
             // scope the key was issued for (`owner`, == `key.scope`).

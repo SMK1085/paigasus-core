@@ -386,8 +386,6 @@ impl Interceptor {
                 return;
             }
             SseItem::Record(r) => r,
-            // This splitter gives no comments.
-            SseItem::Comment => return,
         };
         if self.mode == Mode::PassThrough {
             let b = self.proto.unframed(rec);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // /iam/orgs/[org]/teams/[team]/projects (SMA-931 spec § 7.1): the project list and "Create project".
+import type { Metadata } from 'next';
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage, ZoneLink } from '@paigasus/app-shell';
@@ -16,6 +17,8 @@ import { NodeHeader } from '../../../../node-header';
 import { NodeTabs } from '../../../../node-tabs';
 import { createProjectAction } from '../actions';
 import { loadProjectList, loadTeam, loadTeamAccess, type ProjectList } from '../load';
+
+export const metadata: Metadata = { title: 'Projects · Team' };
 
 type Props = {
   params: Promise<{ org: string; team: string }>;
@@ -76,7 +79,11 @@ export default async function TeamProjectsPage({ params, searchParams }: Props):
     >
       <SectionCard
         title="Projects"
-        actions={canCreateProject ? <CreateDialog label="Create project" testId="create-project" formTitle="Create project" action={createProjectAction} hidden={{ teamPrn: node.prn }} /> : undefined}
+        actions={
+          canCreateProject ? (
+            <CreateDialog label="Create project" testId="create-project" formTitle="Create project" createdMessage="Project created." action={createProjectAction} hidden={{ teamPrn: node.prn }} />
+          ) : undefined
+        }
         footer={projects.ok ? pagerFooter({ label: 'Project pages', ...offsetPagerHrefs(`${base}/projects`, 'offset', projects.value.offset, projects.value.nextOffset) }) : undefined}
       >
         {projects.ok ? <ProjectTable base={base} list={projects.value} /> : <SectionError headingLevel={3} error={projects.error} />}

@@ -172,6 +172,10 @@ catalog:
   # Per-package add-ons (catalog-listed so they bump centrally even when used in only one app)
   '@next/eslint-plugin-next': ^16.5.3
   '@tanstack/eslint-plugin-query': ^5.100.14
+  # The table layer of @paigasus/ui (SMA-1133, ADR-0038). Only src/data-table/ of that package
+  # imports it. The version is exact, with no caret: the major version is new, and an upgrade must
+  # run the tests of the layer and of the consoles.
+  '@tanstack/react-table': 9.3.8
   # Commit tooling (SMA-371)
   '@commitlint/cli': ^21.3.0
   '@commitlint/config-conventional': ^21.3.0
@@ -194,6 +198,9 @@ catalog:
   # ^2.7.0, which the entry above satisfies.
   '@connectrpc/connect': ^2.4.2
   '@connectrpc/connect-node': ^2.4.2
+  # The chart library (SMA-1123, ADR-0037). The pin is exact, with no caret. Dependabot updates it
+  # in its own group `tanstack-charts` (.github/dependabot.yml). Only paigasus-ui/src/charts/ imports it.
+  '@tanstack/charts': 1.6.1
   # napi-rs CLI — drives `napi build --platform` for the Node FFI binding (SMA-420).
   # It is a devDependency of @paigasus/node-bindings, but that crate is reached via a `file:`
   # specifier (not a workspace member), and pnpm does NOT install a dependency's devDeps — so

@@ -120,10 +120,16 @@ pub const GATEWAY_AGENT_ROUTE_LOADS_TOTAL: &str = "gateway_agent_route_loads_tot
 pub const GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS: &str = "gateway_agent_routes_oldest_entry_age_seconds";
 /// Calls that the gateway sent to an external agent and that ended (SMA-1040). `outcome` = `completed` |
 /// `agent_error` | `client_closed` | `address` | `connect` | `timeout` | `redirect` | `credential` | `status` | `not_sse` |
-/// `broken` | `stream_limit` | `event_refused`. No label carries an org or an agent. Primed at 0 for all thirteen.
+/// `broken` | `stream_limit` | `event_refused` | `idle_limit` | `route_changed` | `registry_unavailable` (the last three:
+/// SMA-1043). No label carries an org or an agent. Primed at 0 for all sixteen.
 pub const GATEWAY_AGENT_RUNS_TOTAL: &str = "gateway_agent_runs_total";
 /// Seconds from the start of a call to an external agent to its end, with the stream (SMA-1040). `outcome` as above.
 pub const GATEWAY_AGENT_RUN_DURATION_SECONDS: &str = "gateway_agent_run_duration_seconds";
+/// Runs of external agents that hold a slot of the stream caps now, over every org and principal (SMA-1043). No label.
+/// Primed at 0.
+pub const GATEWAY_AGENT_STREAMS_OPEN: &str = "gateway_agent_streams_open";
+/// Events that the gateway read from external agents (SMA-1043). `result` = `passed` | `dropped`. Primed at 0 for both.
+pub const GATEWAY_AGENT_EVENTS_TOTAL: &str = "gateway_agent_events_total";
 /// Tool-history store calls that failed or ran past the request budget (SMA-753 D13). `op` = `lookup` |
 /// `write` | `reserve` | `settle` | `append`; `kind` = `io` | `server` | `decode` | `deadline`. Primed at 0
 /// for all twenty pairs.
@@ -230,8 +236,9 @@ pub const AGENT_HOST_TIMER_FIRE_ERRORS_TOTAL: &str = "agent_host_timer_fire_erro
 pub const AGENT_HOST_TIMER_FAILED_TOTAL: &str = "agent_host_timer_failed_total";
 /// Buffered timer cancels that found the timer not live.
 pub const AGENT_HOST_TIMER_CANCEL_NOT_ACTIVE_TOTAL: &str = "agent_host_timer_cancel_not_active_total";
-/// External agents that a route answer left out, because the row holds a word that this binary does
-/// not know (SMA-1039). It counts one for each agent and each answer. No label.
+/// External agents that a route answer left out. There are two causes: the row holds a word that this
+/// binary does not know (SMA-1039), or the agent has a credential and the gateway does not accept a
+/// sealed credential (SMA-1045). It counts one for each agent and each answer. No label.
 pub const AGENT_HOST_AGENT_ROUTES_SKIPPED_TOTAL: &str = "agent_host_agent_routes_skipped_total";
 /// The duration of one scheduler pass, in seconds.
 pub const AGENT_HOST_SCHEDULER_PASS_DURATION_SECONDS: &str = "agent_host_scheduler_pass_duration_seconds";
@@ -1129,6 +1136,8 @@ pub const ALL: &[&str] = &[
     GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS,
     GATEWAY_AGENT_RUNS_TOTAL,
     GATEWAY_AGENT_RUN_DURATION_SECONDS,
+    GATEWAY_AGENT_STREAMS_OPEN,
+    GATEWAY_AGENT_EVENTS_TOTAL,
     GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL,
     GATEWAY_TOOL_HISTORY_IDS_CAPPED_TOTAL,
     GATEWAY_TOOL_HISTORY_EVENTS_TRIMMED_TOTAL,
@@ -1415,6 +1424,8 @@ mod tests {
     fn the_gateway_agent_route_families_are_registered() {
         assert!(ALL.contains(&GATEWAY_AGENT_ROUTE_LOADS_TOTAL));
         assert!(ALL.contains(&GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS));
+        assert!(ALL.contains(&GATEWAY_AGENT_STREAMS_OPEN));
+        assert!(ALL.contains(&GATEWAY_AGENT_EVENTS_TOTAL));
     }
 
     #[test]

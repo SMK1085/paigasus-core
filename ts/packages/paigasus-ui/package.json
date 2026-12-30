@@ -10,12 +10,16 @@
   "license": "Apache-2.0",
   "exports": {
     ".": "./src/index.ts",
+    "./charts": "./src/charts/index.ts",
+    "./data-table": "./src/data-table/index.ts",
     "./styles.css": "./src/styles/tokens.css"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@tanstack/charts": "catalog:",
+    "@tanstack/react-table": "catalog:",
     "clsx": "catalog:",
     "cmdk": "catalog:",
     "radix-ui": "catalog:",

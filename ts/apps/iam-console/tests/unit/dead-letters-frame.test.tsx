@@ -10,14 +10,17 @@ import userEvent from '@testing-library/user-event';
 import type { ReactElement, ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
+import { ToastProvider } from '@paigasus/ui';
 import type { ActionState } from '@paigasus/console-core';
 import type { PaigasusError, Presentation } from '@paigasus/sdk/errors/types';
 import { DEAD_LETTER_GONE, PRESENTATION_COPY } from '../../app/_components/error-copy';
 import { SectionError } from '../../app/_components/section-error';
 import { DeadLetterTable } from '../../app/(console)/dead-letters/dead-letter-table';
 import { bulkReplayedText, DeadLettersFrame, discardConfirmation, UNREACHED_TEXT, useRunner, type DeadLetterActions } from '../../app/(console)/dead-letters/dead-letters-frame';
+import { BulkReplayForm } from '../../app/(console)/dead-letters/bulk-replay-form';
 import type { BulkReplayAction, BulkReplayState } from '../../app/(console)/dead-letters/commands';
 import type { DeadLetterRow } from '../../app/(console)/dead-letters/load';
+import { readAtFirstShow } from '../support/first-show';
 
 vi.mock('next/link', () => ({
   default: ({ href, children }: { href: string; children?: ReactNode }) => <a href={href}>{children}</a>,
@@ -100,7 +103,9 @@ function BulkProbe(): ReactElement {
 function frame(children: ReactNode, a: DeadLetterActions): ReactNode {
   return (
     <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-      <DeadLettersFrame actions={a}>{children}</DeadLettersFrame>
+      <ToastProvider>
+        <DeadLettersFrame actions={a}>{children}</DeadLettersFrame>
+      </ToastProvider>
     </ZoneProvider>
   );
 }
@@ -114,32 +119,45 @@ async function refresh(rerender: (ui: ReactNode) => void, ui: ReactNode): Promis
 }
 
 const region = (): HTMLElement => screen.getByTestId('dead-letters-result');
+const toasts = (): HTMLElement => screen.getByTestId('toast-region');
 const controlsOf = (id: string): HTMLElement => screen.getByTestId(`dead-letter-controls-${id}`);
-const rowButtons = (): HTMLButtonElement[] => screen.getAllByRole<HTMLButtonElement>('button', { name: /^(Replay|Discard)$/ });
+const rowButtons = (): HTMLButtonElement[] => screen.getAllByRole<HTMLButtonElement>('button', { name: /^(Replay|Discard event .*)$/ });
 
-describe('one result region: a result survives every refresh (§ 6.4)', () => {
+describe('dates of a row (SMA-1112)', () => {
+  it('shows the parked time and the occurred time in the shared format', () => {
+    const { container } = render(frame(<DeadLetterTable rows={[row(A, { parkedAt: '2026-09-19T00:00:00.000Z', occurredAt: '2026-09-19T00:00:00.000Z' })]} />, actions()));
+    const times = [...container.querySelectorAll('time')];
+    expect(times.map((time) => [time.getAttribute('dateTime'), time.textContent])).toEqual([
+      ['2026-09-19T00:00:00Z', '19 Sep 2026, 00:00 UTC'],
+      ['2026-09-19T00:00:00Z', '19 Sep 2026, 00:00 UTC'],
+    ]);
+  });
+});
+
+describe('a replay success is a toast that survives every refresh (§ 6.4, SMA-1112)', () => {
   it('keeps "Replayed event A." after the row goes, the list empties, and the table becomes an error', async () => {
     const user = userEvent.setup();
     const a = actions();
     const { rerender } = render(frame(<DeadLetterTable rows={[ROW_A, ROW_B]} />, a));
 
     await user.click(within(controlsOf(A)).getByRole('button', { name: 'Replay' }));
-    await within(region()).findByText(`Replayed event ${A}.`);
+    await within(toasts()).findByText(`Replayed event ${A}.`);
     expect(a.replay).toHaveBeenCalledTimes(1);
     expect(a.replay.mock.calls[0]?.[0]).toBeNull();
     expect(a.replay.mock.calls[0]?.[1].get('id')).toBe(A);
+    expect(region().textContent).toBe('');
 
     await refresh(rerender, frame(<DeadLetterTable rows={[ROW_B]} />, a));
     expect(screen.queryByTestId(`dead-letter-controls-${A}`)).toBeNull();
-    expect(within(region()).getByText(`Replayed event ${A}.`)).toBeDefined();
+    expect(within(toasts()).getByText(`Replayed event ${A}.`)).toBeDefined();
 
     await refresh(rerender, frame(<p>No dead letters</p>, a));
-    expect(within(region()).getByText(`Replayed event ${A}.`)).toBeDefined();
+    expect(within(toasts()).getByText(`Replayed event ${A}.`)).toBeDefined();
 
     const sectionError = await SectionError({ error: errorWith('degraded') });
     await refresh(rerender, frame(sectionError, a));
     expect(screen.getByTestId('section-error')).toBeDefined();
-    expect(within(region()).getByText(`Replayed event ${A}.`)).toBeDefined();
+    expect(within(toasts()).getByText(`Replayed event ${A}.`)).toBeDefined();
   });
 });
 
@@ -182,7 +200,7 @@ describe('the runner', () => {
     expect(within(region()).queryByText(DEAD_LETTER_GONE)).toBeNull();
   });
 
-  it('disables every Replay and Discard button while an action runs, and a confirming row’s Confirm discard and Cancel too', async () => {
+  it('disables every Replay and Discard button while an action runs, and marks only the pressed Replay', async () => {
     const user = userEvent.setup();
     let finish: (state: ActionState) => void = () => undefined;
     render(
@@ -197,66 +215,86 @@ describe('the runner', () => {
       ),
     );
 
-    // Row B opens its discard confirmation BEFORE row A's replay starts, so its Confirm discard
-    // and Cancel buttons already exist when the frame goes busy.
-    await user.click(within(controlsOf(B)).getByRole('button', { name: 'Discard' }));
-    const confirmDiscard = within(controlsOf(B)).getByRole<HTMLButtonElement>('button', { name: 'Confirm discard' });
-    const cancel = within(controlsOf(B)).getByRole<HTMLButtonElement>('button', { name: 'Cancel' });
-
     await user.click(within(controlsOf(A)).getByRole('button', { name: 'Replay' }));
 
     await waitFor(() => {
-      // Row B is confirming, so its own "Discard" button is replaced by Confirm discard and
-      // Cancel: row A's Replay and Discard plus row B's Replay is 3, not 4.
-      expect(rowButtons()).toHaveLength(3);
+      expect(rowButtons()).toHaveLength(4);
       for (const button of rowButtons()) expect(button.disabled).toBe(true);
-      expect(confirmDiscard.disabled).toBe(true);
-      expect(cancel.disabled).toBe(true);
     });
+    expect(rowButtons().filter((button) => button.getAttribute('aria-busy') === 'true')).toEqual([within(controlsOf(A)).getByRole('button', { name: 'Replay' })]);
     await act(async () => {
       finish({ ok: true });
       await Promise.resolve();
     });
     await waitFor(() => {
       for (const button of rowButtons()) expect(button.disabled).toBe(false);
-      expect(confirmDiscard.disabled).toBe(false);
-      expect(cancel.disabled).toBe(false);
     });
   });
 });
 
 describe('discard', () => {
-  it('asks first with the exact text; Cancel returns, and Confirm discard submits the id', async () => {
+  async function askAndConfirm(user: ReturnType<typeof userEvent.setup>, id: string): Promise<HTMLElement> {
+    await user.click(within(controlsOf(id)).getByRole('button', { name: `Discard event ${id}` }));
+    const dialog = screen.getByRole('alertdialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Discard' }));
+    return dialog;
+  }
+
+  it('asks first with the exact text; Cancel returns the focus to the button and calls nothing', async () => {
     const user = userEvent.setup();
     const a = actions();
     render(frame(<DeadLetterTable rows={[ROW_A, ROW_B]} />, a));
 
     expect(discardConfirmation(A)).toBe(`Discard event ${A}? IAM deletes it from the dead-letter queue, and it is not published again. The audit log keeps a copy of the event.`);
-    expect(within(controlsOf(A)).getByRole('button', { name: 'Discard' }).getAttribute('type')).toBe('button');
+    const button = within(controlsOf(A)).getByRole('button', { name: `Discard event ${A}` });
+    expect(button.getAttribute('type')).toBe('button');
 
-    await user.click(within(controlsOf(A)).getByRole('button', { name: 'Discard' }));
-    expect(within(controlsOf(A)).getByText(discardConfirmation(A))).toBeDefined();
-    await user.click(within(controlsOf(A)).getByRole('button', { name: 'Cancel' }));
-    expect(within(controlsOf(A)).queryByText(discardConfirmation(A))).toBeNull();
+    await user.click(button);
+    expect(screen.getByRole('alertdialog').textContent).toContain(discardConfirmation(A));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancel' }));
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(a.discard).not.toHaveBeenCalled();
-
-    await user.click(within(controlsOf(A)).getByRole('button', { name: 'Discard' }));
-    await user.click(within(controlsOf(A)).getByRole('button', { name: 'Confirm discard' }));
-
-    await within(region()).findByText(`Discarded event ${A}.`);
-    expect(a.discard).toHaveBeenCalledTimes(1);
-    expect(a.discard.mock.calls[0]?.[1].get('id')).toBe(A);
+    await waitFor(() => expect(document.activeElement).toBe(button));
   });
 
-  it('shows DEAD_LETTER_GONE and the correlation id for a not-found answer', async () => {
+  it('submits the id, closes the dialog and shows the toast', async () => {
+    const user = userEvent.setup();
+    const a = actions();
+    render(frame(<DeadLetterTable rows={[ROW_A, ROW_B]} />, a));
+
+    await askAndConfirm(user, A);
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(toasts().textContent).toContain('Event discarded.');
+    expect(a.discard).toHaveBeenCalledTimes(1);
+    expect(a.discard.mock.calls[0]?.[1].get('id')).toBe(A);
+    // No list heading in this render: the focus goes to the result region, not to the body.
+    await waitFor(() => expect(document.activeElement).toBe(region()));
+  });
+
+  it('keeps the dialog open with DEAD_LETTER_GONE and the correlation id for a not-found answer', async () => {
     const user = userEvent.setup();
     render(frame(<DeadLetterTable rows={[ROW_A]} />, actions({ discard: () => Promise.resolve({ ok: false, error: errorWith('not-found') }) })));
 
-    await user.click(within(controlsOf(A)).getByRole('button', { name: 'Discard' }));
-    await user.click(within(controlsOf(A)).getByRole('button', { name: 'Confirm discard' }));
+    const cancelDisabledAtRefusal = readAtFirstShow('form-error', () => screen.getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled);
+    const dialog = await askAndConfirm(user, A);
 
-    expect(await within(region()).findByText(DEAD_LETTER_GONE)).toBeDefined();
-    expect(within(region()).getByTestId('correlation-id').textContent).toBe('corr-unit-dead-letters');
+    expect(await within(dialog).findByText(DEAD_LETTER_GONE)).toBeDefined();
+    expect(within(dialog).getByTestId('correlation-id').textContent).toBe('corr-unit-dead-letters');
+    expect(toasts().textContent).toBe('');
+    expect(cancelDisabledAtRefusal()).toBe(false);
+  });
+
+  it('shows the unknown result in the dialog when the action rejects', async () => {
+    const user = userEvent.setup();
+    render(frame(<DeadLetterTable rows={[ROW_A]} />, actions({ discard: () => Promise.reject(new TypeError('Failed to fetch')) })));
+
+    const cancelDisabledAtRefusal = readAtFirstShow('form-error', () => screen.getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled);
+    const dialog = await askAndConfirm(user, A);
+
+    expect(await within(dialog).findByText(UNREACHED_TEXT)).toBeDefined();
+    expect(cancelDisabledAtRefusal()).toBe(false);
   });
 });
 
@@ -284,7 +322,7 @@ describe('the table', () => {
 
     expect(within(controlsOf(A)).queryByRole('button', { name: 'Replay' })).toBeNull();
     expect(screen.queryByRole('form', { name: `Replay event ${A}` })).toBeNull();
-    expect(within(controlsOf(A)).getByRole('button', { name: 'Discard' })).toBeDefined();
+    expect(within(controlsOf(A)).getByRole('button', { name: /^Discard event/ })).toBeDefined();
   });
 });
 
@@ -410,5 +448,54 @@ describe('bulk replay through the runner (SMA-661 spec § 6.1, § 6.7)', () => {
     await waitFor(() => {
       for (const button of rowButtons()) expect(button.disabled).toBe(false);
     });
+  });
+});
+
+describe('the announcement of a bulk answer (SMA-1112)', () => {
+  // The answer comes while the confirm dialog is open. Radix then hides the page from a screen reader,
+  // except the elements with an explicit aria-live attribute.
+  // The dialog gives the focus to its button when it closes. A disabled button cannot take it, so the
+  // dialog must close in the commit that ends the pending state.
+  it.each<[string, BulkReplayAction]>([
+    ['an answer', () => Promise.resolve({ ok: true, replayed: 2 })],
+    ['a refusal', () => Promise.resolve({ ok: false, error: errorWith('degraded') })],
+    ['a rejected action', () => Promise.reject(new Error('network'))],
+  ])('gives the focus back to "Bulk replay…" after %s', async (_label, bulkReplay) => {
+    const user = userEvent.setup();
+    render(frame(<BulkReplayForm scope={{ eventType: '', parkedFrom: '', parkedTo: '' }} ceiling={100} />, actions({ bulkReplay })));
+    await user.type(screen.getByRole('textbox', { name: /Max rows/ }), '5');
+    const trigger = screen.getByRole<HTMLButtonElement>('button', { name: 'Bulk replay…' });
+    await user.click(trigger);
+
+    // Read at the first DOM state with no dialog.
+    let disabledAtClose: boolean | undefined;
+    const observer = new MutationObserver(() => {
+      if (screen.queryByRole('alertdialog') !== null) return;
+      observer.disconnect();
+      disabledAtClose = trigger.disabled;
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+
+    await user.click(screen.getByRole('button', { name: 'Confirm bulk replay' }));
+
+    await waitFor(() => {
+      expect(disabledAtClose).toBeDefined();
+    });
+    expect(disabledAtClose).toBe(false);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(trigger);
+    });
+  });
+
+  it('keeps the result region visible to a screen reader while the confirm dialog is open', async () => {
+    const user = userEvent.setup();
+    render(frame(<BulkReplayForm scope={{ eventType: '', parkedFrom: '', parkedTo: '' }} ceiling={100} />, actions()));
+    await user.type(screen.getByRole('textbox', { name: 'Max rows' }), '5');
+    await user.click(screen.getByRole('button', { name: 'Bulk replay…' }));
+    expect(screen.getByRole('alertdialog')).toBeTruthy();
+
+    const region = screen.getByTestId('dead-letters-result');
+    expect(region.getAttribute('aria-live')).toBe('polite');
+    expect(region.closest('[aria-hidden="true"]')).toBeNull();
   });
 });

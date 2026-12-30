@@ -12,8 +12,12 @@
 //
 // HOW AN ACTION RUNS. A row form hands its FormData to the runner, which calls the Server Action
 // DIRECTLY in a transition, with `null` as the previous state (not through useActionState). It
-// records the id from the FormData, so the result can name it. A generation counter makes the newest
+// records the id from the FormData, so the toast can name it. A generation counter makes the newest
 // submission's result win. While any action runs, EVERY Replay and Discard button is disabled.
+//
+// WHERE A RESULT SHOWS (SMA-1112). A replay or a discard removes its row, so its success is a toast.
+// A replay error and each bulk answer show in the result region. A discard is asked in ONE confirm
+// dialog, which the frame holds above the rows: a discard error shows in it, and it stays open.
 //
 // BULK REPLAY (SMA-661 spec § 6.1). The bulk form (bulk-replay-form.tsx) hands its FormData to the
 // runner's SECOND method, runBulk. It shares the generation counter and the busy lock with `run`, and
@@ -31,11 +35,13 @@
 'use client';
 
 import { createContext, use, useRef, useState, useTransition, type FormEvent, type ReactElement, type ReactNode } from 'react';
-import { PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
-import type { ActionResult, FormAction } from '@paigasus/console-core';
+import { Button, ConfirmDialog, SubmitButton, useToast } from '@paigasus/ui';
+import type { FormAction } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { DEAD_LETTER_GONE } from '../../_components/error-copy';
+import { focusCardHeading } from '../../_components/focus-card-heading';
 import { FormError } from '../../_components/form-error';
+import { unreachedError } from '../../_components/unreached';
 import type { BulkReplayAction, BulkReplayResult } from './commands';
 
 export type DeadLetterControl = 'replay' | 'discard';
@@ -44,15 +50,16 @@ export type DeadLetterActions = { readonly replay: FormAction; readonly discard:
 
 type FrameResult =
   | null
-  | { readonly kind: 'answer'; readonly control: DeadLetterControl; readonly id: string; readonly state: ActionResult }
+  | { readonly kind: 'refused'; readonly error: PaigasusError }
   | { readonly kind: 'bulk-answer'; readonly state: BulkReplayResult }
   | { readonly kind: 'unreached'; readonly error: PaigasusError };
 
 /** The action's promise rejected: no answer came back. The action can still have run on the server. */
 export const UNREACHED_TEXT = 'No answer came back from the server, so the result is unknown. Reload the page to see the current queue.';
 
+/** The toast after a success. A replay names its event, because the user did not confirm it. */
 export function successText(control: DeadLetterControl, id: string): string {
-  return control === 'replay' ? `Replayed event ${id}.` : `Discarded event ${id}.`;
+  return control === 'replay' ? `Replayed event ${id}.` : 'Event discarded.';
 }
 
 /** SMA-661 spec § 6.7. Zero is a real and useful answer, not a failure. */
@@ -66,21 +73,9 @@ export function discardConfirmation(id: string): string {
   return `Discard event ${id}? IAM deletes it from the dead-letter queue, and it is not published again. The audit log keeps a copy of the event.`;
 }
 
-/** A client-built error for a rejected action. It never reached IAM, so it has no correlation id. */
-function unreachedError(): PaigasusError {
-  return {
-    presentation: 'generic',
-    domain: null,
-    reason: null,
-    rawReason: null,
-    rawDomain: null,
-    message: UNREACHED_TEXT,
-    correlationId: null,
-    requestId: null,
-    retryable: null,
-    metadata: {},
-    transport: { kind: 'transport', cause: 'network' },
-  };
+/** § 6.5: only a not-found answer of the two row actions gets the dead-letter sentence. */
+function rowError(error: PaigasusError): ReactElement {
+  return <FormError error={error} message={error.presentation === 'not-found' ? DEAD_LETTER_GONE : undefined} />;
 }
 
 function ResultMessage({ result }: { readonly result: FrameResult }): ReactElement | null {
@@ -88,18 +83,22 @@ function ResultMessage({ result }: { readonly result: FrameResult }): ReactEleme
   if (result.kind === 'unreached') return <FormError error={result.error} message={UNREACHED_TEXT} />;
   // SMA-661 § 6.7: bulk replay cannot answer not-found, so DEAD_LETTER_GONE stays on the two row actions.
   if (result.kind === 'bulk-answer') return result.state.ok ? <p className="text-sm">{bulkReplayedText(result.state.replayed)}</p> : <FormError error={result.state.error} />;
-  if (result.state.ok) return <p className="text-sm">{successText(result.control, result.id)}</p>;
-  const error = result.state.error;
-  // § 6.5: only a not-found answer of these two actions gets the dead-letter sentence.
-  return <FormError error={error} message={error.presentation === 'not-found' ? DEAD_LETTER_GONE : undefined} />;
+  return rowError(result.error);
 }
 
 export type Runner = {
   /** True while any action of the frame runs. Every Replay, Discard and bulk-replay button is disabled then. */
   readonly busy: boolean;
-  run(control: DeadLetterControl, form: FormData): void;
-  /** The bulk form's submission (SMA-661 § 6.1). It reads no id: the scope and the budget are in the FormData. */
-  runBulk(form: FormData): void;
+  /** The id of the last replay. Its button shows the spinner while the frame is busy. */
+  readonly replaying: string | null;
+  replay(form: FormData): void;
+  /** Opens the confirm dialog of a discard. `opener` gets the focus back when the user cancels. */
+  askDiscard(id: string, opener: HTMLElement): void;
+  /**
+   * The bulk form's submission (SMA-661 § 6.1). It reads no id: the scope and the budget are in the
+   * FormData. `onAnswer` runs when the answer is in the result region.
+   */
+  runBulk(form: FormData, onAnswer?: () => void): void;
 };
 
 const RunnerContext = createContext<Runner | null>(null);
@@ -111,116 +110,165 @@ export function useRunner(): Runner {
   return runner;
 }
 
+function idOf(form: FormData): string {
+  const raw = form.get('id');
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
 export function DeadLettersFrame({ actions, children }: { readonly actions: DeadLetterActions; readonly children: ReactNode }): ReactElement {
+  const toast = useToast();
   const [result, setResult] = useState<FrameResult>(null);
   const [busy, startWork] = useTransition();
   const generationRef = useRef(0);
+  const [replaying, setReplaying] = useState<string | null>(null);
+  // The discard dialog. The id stays while the dialog closes, so its text does not change.
+  const [discard, setDiscard] = useState<{ readonly open: boolean; readonly id: string }>({ open: false, id: '' });
+  const [discardError, setDiscardError] = useState<PaigasusError | null>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
+  const discardedRef = useRef(false);
+  const childrenRef = useRef<HTMLDivElement>(null);
+  const regionRef = useRef<HTMLDivElement>(null);
+  const closeDiscard = (): void => setDiscard((current) => ({ ...current, open: false }));
 
   const runner: Runner = {
     busy,
-    run(control, form) {
+    replaying,
+    replay(form) {
       generationRef.current += 1;
       const mine = generationRef.current;
-      const raw = form.get('id');
-      const id = typeof raw === 'string' ? raw.trim() : '';
+      const id = idOf(form);
       setResult(null);
+      // Outside the transition: the spinner must show while the action runs.
+      setReplaying(id);
       startWork(async () => {
         try {
-          const state = await actions[control](null, form);
-          if (state !== null && generationRef.current === mine) setResult({ kind: 'answer', control, id, state });
+          const state = await actions.replay(null, form);
+          if (state === null) return;
+          // The toast is for each success, also for one that a later submission replaced.
+          if (state.ok) toast(successText('replay', id));
+          else if (generationRef.current === mine) setResult({ kind: 'refused', error: state.error });
         } catch {
-          if (generationRef.current === mine) setResult({ kind: 'unreached', error: unreachedError() });
+          if (generationRef.current === mine) setResult({ kind: 'unreached', error: unreachedError(UNREACHED_TEXT) });
         }
       });
     },
-    runBulk(form) {
+    askDiscard(id, opener) {
+      openerRef.current = opener;
+      discardedRef.current = false;
+      setDiscardError(null);
+      setDiscard({ open: true, id });
+    },
+    runBulk(form, onAnswer) {
+      setReplaying(null);
       generationRef.current += 1;
       const mine = generationRef.current;
       setResult(null);
       startWork(async () => {
+        let answer: FrameResult = null;
         try {
           const state = await actions.bulkReplay(null, form);
-          if (state !== null && generationRef.current === mine) setResult({ kind: 'bulk-answer', state });
+          if (state !== null) answer = { kind: 'bulk-answer', state };
         } catch {
-          if (generationRef.current === mine) setResult({ kind: 'unreached', error: unreachedError() });
+          answer = { kind: 'unreached', error: unreachedError(UNREACHED_TEXT) };
         }
+        // A state update after an `await` is not part of the transition. The second `startWork` closes the
+        // dialog in the commit that ends the pending state. Then "Bulk replay…" can take the focus back.
+        startWork(() => {
+          if (answer !== null && generationRef.current === mine) setResult(answer);
+          onAnswer?.();
+        });
       });
     },
   };
 
+  function confirmDiscard(): void {
+    generationRef.current += 1;
+    setReplaying(null);
+    const form = new FormData();
+    form.set('id', discard.id);
+    setResult(null);
+    setDiscardError(null);
+    // A state update after an `await` is not part of the transition. The second `startWork` makes the
+    // refusal show in the commit that ends the pending state, so the dialog controls are enabled then.
+    startWork(async () => {
+      try {
+        const state = await actions.discard(null, form);
+        if (state?.ok === true) {
+          discardedRef.current = true;
+          toast(successText('discard', discard.id));
+          closeDiscard();
+        } else if (state !== null) startWork(() => setDiscardError(state.error));
+      } catch {
+        startWork(() => setDiscardError(unreachedError(UNREACHED_TEXT)));
+      }
+    });
+  }
+
   return (
     <RunnerContext value={runner}>
       <div className="flex flex-col gap-4">
-        <div role="status" data-testid="dead-letters-result" className="flex flex-col gap-2">
+        {/* `aria-live`: the bulk answer comes while the confirm dialog is open. Radix then sets `aria-hidden` on the
+            page, but not on an element with an explicit `aria-live`. */}
+        <div ref={regionRef} tabIndex={-1} role="status" aria-live="polite" data-testid="dead-letters-result" className="flex flex-col gap-2">
           <ResultMessage result={result} />
         </div>
-        {children}
+        <div ref={childrenRef} className="contents">
+          {children}
+        </div>
       </div>
+      <ConfirmDialog
+        open={discard.open}
+        onOpenChange={(next) => (next ? undefined : closeDiscard())}
+        title="Discard event"
+        description={discardConfirmation(discard.id)}
+        confirmLabel="Discard"
+        pending={busy}
+        error={discardError === null ? null : discardError.message === UNREACHED_TEXT ? <FormError error={discardError} message={UNREACHED_TEXT} /> : rowError(discardError)}
+        onConfirm={confirmDiscard}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          const opener = openerRef.current;
+          // After a success the row goes away. The focus goes to the heading of the list, or to the result region.
+          if (!discardedRef.current && opener?.isConnected === true) {
+            opener.focus();
+            return;
+          }
+          const list = childrenRef.current?.querySelector('[role="region"]') ?? null;
+          if (list === null) regionRef.current?.focus();
+          else focusCardHeading(list);
+        }}
+      />
     </RunnerContext>
   );
 }
 
 /**
- * Replay (one step: it is the normal recovery path) and Discard (two steps, the ArchiveButton
- * pattern of app/_components/lifecycle-button.tsx:42-80). No result of their own: the frame shows it.
- * Replay renders only when `canReplay` (SMA-661 D4): the page asks mayI() about ReplayOutboxDeadLetter.
- * It defaults to true, so a caller that does not ask shows Replay. Discard is a separate permission,
- * and the console asks nothing about it.
+ * Replay (one step: it is the normal recovery path) and Discard (it asks in the frame's dialog). No
+ * result of their own: the frame shows it. Replay renders only when `canReplay` (SMA-661 D4): the page
+ * asks mayI() about ReplayOutboxDeadLetter. It defaults to true, so a caller that does not ask shows
+ * Replay. Discard is a separate permission, and the console asks nothing about it.
  */
 export function DeadLetterRowControls({ id, canReplay = true }: { readonly id: string; readonly canReplay?: boolean }): ReactElement {
   const runner = useRunner();
-  const [confirming, setConfirming] = useState(false);
 
-  function submit(control: DeadLetterControl) {
-    return (event: FormEvent<HTMLFormElement>): void => {
-      event.preventDefault();
-      runner.run(control, new FormData(event.currentTarget));
-      if (control === 'discard') setConfirming(false);
-    };
+  function replay(event: FormEvent<HTMLFormElement>): void {
+    event.preventDefault();
+    runner.replay(new FormData(event.currentTarget));
   }
 
   return (
     <div data-testid={`dead-letter-controls-${id}`} className="flex flex-col gap-2">
       {canReplay ? (
-        <form aria-label={`Replay event ${id}`} onSubmit={submit('replay')}>
+        <form aria-label={`Replay event ${id}`} onSubmit={replay}>
           <input type="hidden" name="id" value={id} />
-          <button type="submit" disabled={runner.busy} className={PRIMARY_BUTTON_CLASS}>
+          <SubmitButton disabled={runner.busy} pending={runner.busy && runner.replaying === id}>
             Replay
-          </button>
+          </SubmitButton>
         </form>
       ) : null}
-      {confirming ? (
-        <form aria-label={`Confirm the discard of event ${id}`} className="flex flex-col gap-2" onSubmit={submit('discard')}>
-          <p className="text-sm">{discardConfirmation(id)}</p>
-          <input type="hidden" name="id" value={id} />
-          <div className="flex flex-wrap gap-2">
-            <button type="submit" disabled={runner.busy} className={PRIMARY_BUTTON_CLASS}>
-              Confirm discard
-            </button>
-            <button
-              type="button"
-              disabled={runner.busy}
-              className={SECONDARY_BUTTON_CLASS}
-              onClick={() => {
-                setConfirming(false);
-              }}
-            >
-              Cancel
-            </button>
-          </div>
-        </form>
-      ) : (
-        <button
-          type="button"
-          disabled={runner.busy}
-          className={SECONDARY_BUTTON_CLASS}
-          onClick={() => {
-            setConfirming(true);
-          }}
-        >
-          Discard
-        </button>
-      )}
+      <Button aria-label={`Discard event ${id}`} disabled={runner.busy} onClick={(event) => runner.askDiscard(id, event.currentTarget)}>
+        Discard
+      </Button>
     </div>
   );
 }

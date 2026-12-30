@@ -4,6 +4,7 @@
 // The user picker of "Add member" (SMA-928 spec § 6.2). `search` and `lookup` are fakes, and the
 // 250 ms debounce runs on fake timers. The label test renders the real form, so it proves the
 // label is wired to the field in both modes.
+import { ToastProvider } from '@paigasus/ui';
 import type { ReactNode } from 'react';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -56,7 +57,9 @@ type Lookup = (nodePrn: string, email: string) => Promise<IamResult<PickerUser>>
 function mount(search: Search, lookup: Lookup, canSearchAll = false, inviteAvailable = false) {
   return render(
     <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-      <AttachMembershipForm nodePrn={TEAM_PRN} action={() => Promise.resolve({ ok: true })} canSearchAll={canSearchAll} search={search} lookup={lookup} inviteAvailable={inviteAvailable} />
+      <ToastProvider>
+        <AttachMembershipForm nodePrn={TEAM_PRN} action={() => Promise.resolve({ ok: true })} canSearchAll={canSearchAll} search={search} lookup={lookup} inviteAvailable={inviteAvailable} />
+      </ToastProvider>
     </ZoneProvider>,
   );
 }
@@ -98,6 +101,24 @@ describe('UserPicker', () => {
     await enter(user, 'a');
     await settle();
     expect(search).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['   ', 'ann@example.com'],
+    ['  Ann Lee ', 'Ann Lee <ann@example.com>'],
+  ])('labels a user with the name %j as %j, and keeps the choice', async (displayName, label) => {
+    const user = typer();
+    mount(
+      vi.fn<Search>(() => ok([{ ...ANN, displayName }])),
+      vi.fn<Lookup>(),
+    );
+    await enter(user, 'an');
+    await settle();
+    const option = screen.getByRole('option');
+    expect(option.textContent).toBe(label);
+    await user.click(option);
+    expect(screen.getByLabelText<HTMLInputElement>('User').value).toBe(label);
+    expect(hidden()).toBe(ANN.prn);
   });
 
   it('searches with all=true for a Root caller and all=false otherwise', async () => {
@@ -497,7 +518,9 @@ describe('AttachMembershipForm after a refused attach', () => {
     const search = vi.fn<Search>((_node, text) => ok(text === 'ann' ? [ANN] : [ANNA]));
     render(
       <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-        <AttachMembershipForm nodePrn={TEAM_PRN} action={action} canSearchAll={false} search={search} lookup={vi.fn<Lookup>()} roleChoice={{ level: 'team' }} />
+        <ToastProvider>
+          <AttachMembershipForm nodePrn={TEAM_PRN} action={action} canSearchAll={false} search={search} lookup={vi.fn<Lookup>()} roleChoice={{ level: 'team' }} />
+        </ToastProvider>
       </ZoneProvider>,
     );
     return action;

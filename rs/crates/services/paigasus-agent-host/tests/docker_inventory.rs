@@ -47,6 +47,8 @@ const NON_DOCKER: &[&str] = &[
     "trace_log_stack",
     // The `.enter()` ban reads the source files of `src/`.
     "no_span_enter",
+    // The seal library test reads the source files of `src/`.
+    "no_credential_open",
     // It reads the test files as text.
     "server_wide_sql",
     // The scanner proof runs in memory.
