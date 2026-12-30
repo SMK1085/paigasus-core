@@ -17,6 +17,11 @@ const htmlEscape = (text: string): string => text.replaceAll('&', '&amp;').repla
  */
 const domTextEscape = (text: string): string => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 const domAttributeEscape = (text: string): string => text.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
+/**
+ * The forms of a raw value in a URL, so of code that does not call `encodeURIComponent`. The URL parser of
+ * the browser and `encodeURI` keep `&`. `URLSearchParams` writes a space as `+`.
+ */
+const urlForms = (text: string): string[] => [encodeURI(text), new URLSearchParams([['', text]]).toString().slice(1)];
 /** The text as the inside of a JSON string. */
 const jsonInner = (text: string): string => JSON.stringify(text).slice(1, -1);
 /** JSON that writes every non-ASCII character and `<`, `>`, `&` as \uXXXX. Next's inline script does NOT do this for non-ASCII; `inlineScriptForm` is that form. */
@@ -45,6 +50,13 @@ export function variants(needle: string): string[] {
     forms.add(unicodeEscape(base));
     forms.add(inlineScriptForm(base));
     forms.add(Buffer.from(base, 'utf8').toString('base64'));
+    // A URL form keeps `&`, so a script or an HTML page escapes it.
+    for (const url of urlForms(base)) {
+      forms.add(url);
+      forms.add(htmlEscape(url));
+      forms.add(domTextEscape(url));
+      forms.add(unicodeEscape(url));
+    }
   }
   // `htmlEscape` writes `'` in two ways because React and other renderers differ. A form that equals the raw text is already in.
   forms.add(htmlEscape(needle).replaceAll('&#x27;', '&#39;'));

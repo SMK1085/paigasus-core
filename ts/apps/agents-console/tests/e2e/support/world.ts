@@ -39,9 +39,9 @@ export const NEW_EXTERNAL_AGENT_ID = agentId(2001);
 
 /**
  * The credentials that the leak scan gives to an external agent (SMA-1045). The characters `<&">` prove
- * the escaped forms of `variants()` (leak.ts). The third value has spaces, so the console refuses it.
+ * the escaped forms of `variants()` (leak.ts). The `refused` value has spaces, so the console refuses it.
  */
-export const AGENT_CREDENTIAL_CANARIES = { registered: 'canary-<&">-registered-81c2', replaced: 'canary-<&">-replaced-93d4', refused: 'canary refused 5b7e' } as const;
+export const AGENT_CREDENTIAL_CANARIES = { registered: 'canary-<&">-registered-81c2', replaced: 'canary-<&">-replaced-93d4', moved: 'canary-<&">-moved-a5e6', refused: 'canary refused 5b7e' } as const;
 
 const CREATED = { seconds: 1_788_000_000n, nanos: 0 };
 

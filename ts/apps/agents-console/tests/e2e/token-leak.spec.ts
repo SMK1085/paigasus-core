@@ -12,7 +12,7 @@
 // route: a stream, an error before the stream and an answer with no session.
 //
 // The walk also gives a credential to an external agent (SMA-1045): at the registration, then a refused
-// value, a replacement and a removal. The third test searches each response, each URL, the console, the
+// value, a replacement, a new URL in the edit form and a removal. The third test searches each response, each URL, the console, the
 // browser storage, the page, the input fields and the server log for each of these values.
 //
 // The last test is the positive control. It walks the same pages with the same needles, and the fake
@@ -97,6 +97,8 @@ async function callAgent(page: Page, text: string): Promise<{ readonly status: n
 const isHtml = (response: Seen): boolean => response.contentType.startsWith('text/html');
 const isFlight = (response: Seen): boolean => response.contentType.startsWith('text/x-component');
 
+/** The URL that the edit form gives to the registered agent. */
+const MOVED_URL = 'https://leak-scan.example.com/moved';
 const CANARIES: readonly string[] = Object.values(AGENT_CREDENTIAL_CANARIES);
 /** Between the name of a place and its text, in one entry of `browser`. */
 const PLACE_END = ' => ';
@@ -145,16 +147,25 @@ type Scan = {
 async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken: string) => void | Promise<void> = () => undefined): Promise<Scan> {
   const browser: string[] = [];
   const posted: string[] = [];
+  const addUrl = (place: string, url: string): void => {
+    browser.push(`${place}${PLACE_END}${url}`);
+    // A query can write a value in one more form. So the decoded values are searched too.
+    for (const value of new URL(url).searchParams.values()) browser.push(`${place} query${PLACE_END}${value}`);
+  };
   page.on('request', (request) => {
-    const url = request.url();
-    browser.push(`request URL${PLACE_END}${url}`);
-    // A query writes a space as `+`, which `variants()` does not do. So the decoded values are searched too.
-    for (const value of new URL(url).searchParams.values()) browser.push(`request URL query${PLACE_END}${value}`);
+    addUrl('request URL', request.url());
     const body = request.postData();
     if (body !== null) posted.push(body);
   });
+  // Each URL of the page, also one that the History API wrote. The router can replace it again before a read.
+  page.on('framenavigated', (frame) => {
+    addUrl('page URL', frame.url());
+  });
   page.on('console', (message) => {
     browser.push(`console${PLACE_END}${message.text()}`);
+  });
+  page.on('pageerror', (error) => {
+    browser.push(`page error${PLACE_END}${error.message}\n${error.stack ?? ''}`);
   });
   // Every response of this origin is read: the documents, the RSC GETs, the static files and the POST of each
   // Server Action (the replay, the progress ask and the decision).
@@ -163,6 +174,8 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   const settled = async (): Promise<void> => {
     expect(await scan.settle(), 'the page did not go quiet before a full navigation').toBe(true);
   };
+  // The output of the server is that of the worker, so it also holds the lines of earlier tests.
+  const outputBefore = harness.serverOutput().length;
   const issuedBefore = harness.idp.issued.length;
   const idTokensBefore = harness.idp.idTokens.length;
 
@@ -261,7 +274,7 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   await expect(page.getByTestId('external-agent-state')).toHaveText('Disabled');
   await settled();
   // The credential of the agent (SMA-1045): a value that the console refuses, then a replacement, then a
-  // removal. Each read of the browser comes after the result, when a copy of the value could be there.
+  // new URL with a new credential in the edit form, then a removal. Each read of the browser comes after the result, when a copy of the value could be there.
   const dialog = page.getByTestId('external-credential-confirm');
   /** Fills the field of the open dialog and sends it. */
   const sendCredential = async (value: string): Promise<void> => {
@@ -280,6 +293,19 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   await expect(page.getByTestId('toast-region')).toContainText('The credential is replaced.');
   await settled();
   browser.push(...(await browserTexts(page, 'after the replacement')));
+  // The edit form: a new URL needs a decision about the stored credential.
+  await page.getByRole('link', { name: 'Edit' }).click();
+  await page.waitForURL(harness.url(`${EXTERNAL_PATH}/edit`));
+  await page.getByLabel('URL').fill(MOVED_URL);
+  await page.getByRole('radio', { name: 'Enter a new credential' }).check();
+  await credential.fill(AGENT_CREDENTIAL_CANARIES.moved);
+  expect(placesHolding(await browserTexts(page, 'filled'), AGENT_CREDENTIAL_CANARIES.moved)).toContain('filled: input value');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await page.waitForURL(harness.url(EXTERNAL_PATH));
+  await expect(page.getByTestId('toast-region')).toContainText('External agent saved.');
+  await expect(page.getByTestId('external-agent-registration')).toContainText(MOVED_URL);
+  await settled();
+  browser.push(...(await browserTexts(page, 'after the edit')));
   await page.getByTestId('external-credential-remove').click();
   await dialog.getByRole('button', { name: 'Remove credential', exact: true }).click();
   await expect(page.getByTestId('toast-region')).toContainText('The credential is removed.');
@@ -309,6 +335,8 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
     await waitForHydration(page);
     await settled();
   }
+  // The log line of the agent that the host does not know. The walk visits it after each credential step.
+  await expect.poll(() => harness.serverOutput().slice(outputBefore)).toMatch(/"event":"agents\.call_failed","fields":\{"method":"GetAgent"/);
   browser.push(...(await browserTexts(page, 'at the end')));
 
   const { seen, quiesced } = await scan.finish();
@@ -318,7 +346,7 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   const tokens = [...harness.idp.issued.slice(issuedBefore).flatMap((issued) => [issued.accessToken, issued.refreshToken]), ...harness.idp.idTokens.slice(idTokensBefore)];
   expect(tokens).toContain(accessToken);
   // The answers of the Server Actions are in the scan, with a body each.
-  expect(seen.filter((response) => response.action && response.method === 'POST' && response.buffered && scanned(response)).length, 'no Server Action answer was scanned').toBeGreaterThanOrEqual(8);
+  expect(seen.filter((response) => response.action && response.method === 'POST' && response.buffered && scanned(response)).length, 'no Server Action answer was scanned').toBeGreaterThanOrEqual(12);
   expect(tokens.length).toBeGreaterThanOrEqual(3);
   for (const token of tokens) expect(token.length).toBeGreaterThanOrEqual(16);
 
@@ -410,12 +438,12 @@ test('no response, URL, storage or log holds the credential of an agent (SMA-104
   expect(answers(NEW_EXTERNAL_PATH)).toBeGreaterThanOrEqual(1);
   // The disable, the refused value, the replacement and the removal.
   expect(answers(EXTERNAL_PATH)).toBeGreaterThanOrEqual(4);
-  for (const step of ['after the registration', 'after the refused value', 'after the replacement', 'after the removal', 'at the end']) {
+  expect(answers(`${EXTERNAL_PATH}/edit`)).toBeGreaterThanOrEqual(1);
+  for (const step of ['after the registration', 'after the refused value', 'after the replacement', 'after the edit', 'after the removal', 'at the end']) {
     expect(browser.some((entry) => entry.startsWith(`${step}: page.content()`) && entry.includes('<html'))).toBe(true);
   }
   expect(browser.some((entry) => entry.startsWith('request URL') && entry.includes(EXTERNAL_PATH))).toBe(true);
   expect(browser.some((entry) => entry.startsWith('after the refused value: input value'))).toBe(true);
-  expect(log.join('').length).toBeGreaterThan(0);
 
   // The proof that the values were sent. The browser sent the refused value to the console, and the console
   // did not send it to the host.
@@ -429,6 +457,8 @@ test('no response, URL, storage or log holds the credential of an agent (SMA-104
     harness.agents.externalCalls.filter((call) => call.method === method).map((call) => (call.request as { credential?: { bearer: string } }).credential?.bearer);
   expect(bearers('RegisterExternalAgent')).toEqual([AGENT_CREDENTIAL_CANARIES.registered]);
   expect(bearers('SetExternalAgentCredential')).toEqual([AGENT_CREDENTIAL_CANARIES.replaced]);
+  const updates = harness.agents.externalCalls.filter((call) => call.method === 'UpdateExternalAgent').map((call) => call.request);
+  expect(updates).toMatchObject([{ url: MOVED_URL, credentialChange: { case: 'newCredential', value: { bearer: AGENT_CREDENTIAL_CANARIES.moved } } }]);
   expect(inspect(harness.agents.externalCalls, { depth: null, maxArrayLength: null, maxStringLength: null })).not.toContain(AGENT_CREDENTIAL_CANARIES.refused);
 });
 
@@ -455,10 +485,16 @@ test('the scan finds a token and the address of the agent host that a page shows
     const input = document.createElement('input');
     input.value = value;
     document.body.append(text, input);
+    // A raw value in the URL, with no `encodeURIComponent`: the URL parser keeps the `&`.
+    history.replaceState(history.state, '', `?x=${value}`);
   }, AGENT_CREDENTIAL_CANARIES.replaced);
+  await page.waitForURL((url) => url.searchParams.has('x'));
   const now = placesHolding(await browserTexts(page, 'planted'), AGENT_CREDENTIAL_CANARIES.replaced);
   expect(now).toContain('planted: page.content()');
   expect(now).toContain('planted: input value');
+  expect(now).toContain('planted: page.url()');
+  // The record of each URL change. The listener still writes into `browser`.
+  expect(placesHolding(browser, AGENT_CREDENTIAL_CANARIES.replaced)).toContain('page URL');
 
   expect(planted).toHaveLength(4);
   for (const needle of planted) {
