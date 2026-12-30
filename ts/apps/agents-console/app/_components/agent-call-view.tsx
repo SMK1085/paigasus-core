@@ -10,7 +10,7 @@
 // The live region says only the state of the run, not each part of the text: a screen reader cannot follow
 // a text that grows many times each second. A problem goes into the alert.
 import type { ReactElement, ReactNode, Ref } from 'react';
-import { Badge, Label, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS, SectionCard } from '@paigasus/ui';
+import { Badge, Button, Label, SectionCard, SubmitButton } from '@paigasus/ui';
 import { CALL_COPY, runProblemText, runStateText } from './agent-call-copy';
 import { isBlocked, shownText, type Part, type Run, type ToolPart } from './agent-call-model';
 import { CorrelationReference, SignInAgain } from './error-reference';
@@ -26,6 +26,7 @@ export type AgentCallViewProps = {
   readonly onDraft: (text: string) => void;
   readonly onSend: () => void;
   readonly onStop: () => void;
+  /** Opens the question: a new conversation removes this one. */
   readonly onNew: () => void;
 };
 
@@ -160,9 +161,9 @@ export function AgentCallView(props: AgentCallViewProps): ReactElement {
       description={CALL_COPY.memoryHint}
       data-testid="agent-call"
       actions={
-        <button type="button" className={SECONDARY_BUTTON_CLASS} disabled={!hydrated || runs.length === 0} onClick={onNew}>
+        <Button aria-haspopup="dialog" disabled={!hydrated || runs.length === 0} onClick={onNew}>
           New conversation
-        </button>
+        </Button>
       }
     >
       <div className="flex min-w-0 flex-col gap-4">
@@ -201,12 +202,12 @@ export function AgentCallView(props: AgentCallViewProps): ReactElement {
             {CALL_COPY.stopHint}
           </p>
           <div className="flex flex-wrap gap-2">
-            <button type="submit" className={PRIMARY_BUTTON_CLASS} disabled={!hydrated || running || blocked || draft.trim() === ''}>
+            <SubmitButton pending={running} disabled={!hydrated || blocked || draft.trim() === ''}>
               Send
-            </button>
-            <button type="button" className={SECONDARY_BUTTON_CLASS} disabled={!hydrated || !running} onClick={onStop}>
+            </SubmitButton>
+            <Button disabled={!hydrated || !running} onClick={onStop}>
               Stop
-            </button>
+            </Button>
           </div>
         </form>
       </div>

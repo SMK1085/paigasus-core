@@ -8,7 +8,7 @@ import { callTool, FINISHED, gatewayError, RAW_GATEWAY_TEXT, say, sse, STARTED, 
 import { expect, test, type Harness } from './support/harness';
 import { signIn } from './support/login';
 import { AGENTS_PATH } from './support/ops-page';
-import { EXTERNAL_AGENT_ID, EXTERNAL_AGENT_LABEL, ORG_ID } from './support/world';
+import { EXTERNAL_AGENT_ID, EXTERNAL_AGENT_LABEL, NEW_EXTERNAL_AGENT_ID, ORG_ID } from './support/world';
 
 const AGENT_PATH = `${AGENTS_PATH}/external/${EXTERNAL_AGENT_ID}`;
 const CALL_PATH = `${AGENT_PATH}/call`;
@@ -31,6 +31,14 @@ const HOLD = { hold: true } as const;
 async function send(page: Page, text: string): Promise<void> {
   await field(page).fill(text);
   await button(page, 'Send').click();
+}
+const question = (page: Page): Locator => page.getByRole('alertdialog', { name: 'Start a new conversation?' });
+const toasts = (page: Page): Locator => page.getByTestId('toast-region');
+
+async function startAgain(page: Page): Promise<void> {
+  await button(page, 'New conversation').click();
+  await question(page).getByRole('button', { name: 'Remove and start new' }).click();
+  await expect(question(page)).toHaveCount(0);
 }
 async function expectEnd(page: Page, end: string): Promise<void> {
   await expect(lastRun(page)).toHaveAttribute('data-end', end);
@@ -155,7 +163,8 @@ test('a new conversation has a new thread id and no old message, also while an a
   harness.gateway.setAnswer(stream(say('m1', 'Wait'), HOLD, say('m2', 'late'), sse(FINISHED)));
   await send(page, 'two');
   await expect(lastRun(page).getByTestId('answer-text')).toHaveText('Wait');
-  await button(page, 'New conversation').click();
+  await startAgain(page);
+  await expect(toasts(page)).toContainText(`New conversation with \u2068${EXTERNAL_AGENT_LABEL}\u2069.`);
   await expect(page.getByTestId('call-run')).toHaveCount(0);
   await expect.poll(() => harness.gateway.closed()).toBe(1);
   await expect(field(page)).toBeFocused();
@@ -168,6 +177,100 @@ test('a new conversation has a new thread id and no old message, also while an a
   expect(two?.threadId).toBe(one?.threadId);
   expect(three?.threadId).not.toBe(one?.threadId);
   expect(three?.messages.map((message) => message.content)).toEqual(['three']);
+});
+
+test('the end of an answer does not close the question about a new conversation, and Cancel keeps all messages', async ({ page, harness }) => {
+  harness.gateway.setAnswer(stream(say('m1', 'Wait'), HOLD, say('m2', 'late'), sse(FINISHED)));
+  await signIn(page, harness, CALL_PATH);
+  await send(page, 'one');
+  await expect(lastRun(page).getByTestId('answer-text')).toHaveText('Wait');
+  await button(page, 'New conversation').click();
+  await expect(question(page)).toContainText(EXTERNAL_AGENT_LABEL);
+  await expect(question(page)).toContainText('a tool can still run in the agent');
+  harness.gateway.release();
+  await expectEnd(page, 'done');
+  await expect(question(page)).toBeVisible();
+  await question(page).getByRole('button', { name: 'Cancel' }).click();
+  await expect(question(page)).toHaveCount(0);
+  await expect(button(page, 'New conversation')).toBeFocused();
+  await expect(lastRun(page).getByTestId('answer-text').last()).toHaveText('late');
+  await expect(toasts(page)).not.toContainText('New conversation');
+});
+
+test('a late event of a removed run changes neither the new run nor its dialog', async ({ page, harness }) => {
+  // The browser keeps the first answer open after the abort, so its late events really arrive in the page.
+  await page.addInitScript(() => {
+    const real = window.fetch.bind(window);
+    const late: ReadableStreamDefaultController<Uint8Array>[] = [];
+    const text = (event: unknown): Uint8Array => new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`);
+    Object.assign(window, {
+      sendLate: () => {
+        for (const controller of late) {
+          controller.enqueue(text({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'LATE' }));
+          controller.enqueue(text({ type: 'RUN_ERROR', message: 'x', code: 'LATE' }));
+        }
+      },
+    });
+    let first = true;
+    window.fetch = (input, init) => {
+      if (!first || input !== '/agents/api/agent-run') return real(input, init);
+      first = false;
+      const body = new ReadableStream<Uint8Array>({
+        start: (controller) => {
+          late.push(controller);
+          controller.enqueue(text({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'm1', delta: 'Old' }));
+        },
+      });
+      return Promise.resolve(new Response(body, { headers: { 'content-type': 'text/event-stream' } }));
+    };
+  });
+  await signIn(page, harness, CALL_PATH);
+  await send(page, 'old');
+  await expect(lastRun(page).getByTestId('answer-text')).toHaveText('Old');
+  await startAgain(page);
+
+  harness.gateway.setAnswer(stream(say('m1', 'New'), HOLD, sse(FINISHED)));
+  await send(page, 'new');
+  await expect(lastRun(page).getByTestId('answer-text')).toHaveText('New');
+  await button(page, 'New conversation').click();
+  await page.evaluate(() => (window as unknown as { sendLate: () => void }).sendLate());
+  await expect(question(page)).toBeVisible();
+  await question(page).getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByTestId('call-run')).toHaveCount(1);
+  await expect(lastRun(page)).toHaveAttribute('data-end', 'running');
+  await expect(lastRun(page).getByTestId('answer-text')).toHaveText('New');
+  await expect(problem(page)).toHaveCount(0);
+  // The lock and Stop belong to the new run.
+  await expect(button(page, 'Stop')).toBeEnabled();
+  harness.gateway.release();
+  await expectEnd(page, 'done');
+});
+
+test('an open answer of one agent does not show on the page of another agent', async ({ page, harness }) => {
+  harness.gateway.setAnswer(stream(say('m1', 'Wait'), HOLD, say('m2', 'late'), sse(FINISHED)));
+  await signIn(page, harness, CALL_PATH);
+  await send(page, 'first');
+  await expect(page.getByTestId('answer-text')).toHaveText('Wait');
+  // Only links from here on, so the browser keeps the same document.
+  await page.evaluate(() => Object.assign(window, { sameDocument: true }));
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Agents', exact: true }).click();
+  await page.getByRole('link', { name: 'Register external agent' }).click();
+  await page.getByLabel('Label').fill('price-watch');
+  await page.getByLabel('URL').fill('https://prices.example.com/ag-ui');
+  await page.getByRole('checkbox', { name: 'Interactive: a live call through the gateway' }).check();
+  await page.getByRole('button', { name: 'Register agent' }).click();
+  const other = `${AGENTS_PATH}/external/${NEW_EXTERNAL_AGENT_ID}`;
+  await page.waitForURL(harness.url(other));
+  await page.getByRole('link', { name: 'Call', exact: true }).click();
+  await page.waitForURL(harness.url(`${other}/call`));
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Call price-watch');
+  expect(await page.evaluate(() => 'sameDocument' in window)).toBe(true);
+  await expect.poll(() => harness.gateway.closed()).toBe(1);
+  harness.gateway.release();
+  await field(page).fill('x');
+  await expect(page.getByTestId('call-run')).toHaveCount(0);
+  await expect(page.getByTestId('call-state')).toBeEmpty();
+  await expect(problem(page)).toHaveCount(0);
 });
 
 test('a person with no role gets a clear text, and the message comes back into the field', async ({ page, harness }) => {
@@ -195,7 +298,7 @@ test('each other answer of the gateway has its own text', async ({ page, harness
   const cases: readonly [GatewayAnswer, string][] = [
     [{ kind: 'error', status: 404, body: '' }, 'The gateway has no route for external agents.'],
     [gatewayError(403, 'insufficient-permissions'), 'The gateway did not permit this call. The right to read or to manage an agent does not include the right to call it.'],
-    [gatewayError(429, 'rate-limited'), 'Too many requests.'],
+    [gatewayError(429, 'rate-limited'), 'Too many requests, or too many calls to agents that are open at the same time.'],
     [gatewayError(502, 'agent-unavailable'), 'The gateway got no valid answer from the agent.'],
     [gatewayError(502, 'agent-credential-refused'), 'The agent refused the credential of the gateway.'],
     [gatewayError(503, 'agent-registry-unavailable'), 'The gateway cannot read the list of the agents now.'],
@@ -232,7 +335,7 @@ test('an unknown event does not break the page, a cut stream says it, and an err
 
   harness.gateway.setAnswer(stream(sse({ type: 'RUN_ERROR', message: RAW_GATEWAY_TEXT, code: 'agent-stream-limit' })));
   await send(page, 'limit');
-  await expect(problem(page)).toContainText('The answer reached a limit of the gateway.');
+  await expect(problem(page)).toContainText('The answer reached a time limit of the gateway');
   await expect(problem(page).getByTestId('problem-code')).toHaveText('agent-stream-limit');
   expect(await page.content()).not.toContain(RAW_GATEWAY_TEXT);
 });
@@ -290,7 +393,7 @@ test('an interrupt says that the page cannot answer, and only a new conversation
   await expect(problem(page)).toContainText('The agent waits for an approval. This page cannot answer it.');
   await expect(button(page, 'Send')).toBeDisabled();
   await expect(field(page)).toHaveAttribute('readonly', '');
-  await button(page, 'New conversation').click();
+  await startAgain(page);
   await expect(problem(page)).toHaveCount(0);
   await field(page).fill('Hello.');
   await expect(button(page, 'Send')).toBeEnabled();

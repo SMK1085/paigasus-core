@@ -7,20 +7,26 @@
 'use client';
 
 import { useEffect, useRef, useState, type ReactElement } from 'react';
-import { useHydrated } from '@paigasus/ui';
+import { ConfirmDialog, useHydrated, useToast } from '@paigasus/ui';
+import { CALL_COPY, newConversationText } from './agent-call-copy';
 import { AgentCallView } from './agent-call-view';
 import { historyOf, isBlocked, newRun, type Run } from './agent-call-model';
 import { runAgentCall } from './agent-call-run';
+import { Untrusted } from './untrusted';
 
 export function AgentCall({ orgId, label, returnTo }: { readonly orgId: string; readonly label: string; readonly returnTo: string }): ReactElement {
   const [runs, setRuns] = useState<readonly Run[]>([]);
   const [draft, setDraft] = useState('');
+  const [asking, setAsking] = useState(false);
   const hydrated = useHydrated();
+  const toast = useToast();
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   // The lock of a send. A ref, because two clicks can come before React renders the disabled button.
   const activeRef = useRef<AbortController | null>(null);
   // Made at the first send, so the server render holds no random id. A new conversation clears it.
   const threadIdRef = useRef<string | null>(null);
+  /** The dialog closes because of its confirm button. */
+  const confirmedRef = useRef(false);
 
   // A navigation away closes the request, so the gateway closes its request to the agent.
   useEffect(() => () => activeRef.current?.abort(), []);
@@ -69,21 +75,48 @@ export function AgentCall({ orgId, label, returnTo }: { readonly orgId: string; 
     activeRef.current = null;
     threadIdRef.current = null;
     setRuns([]);
-    fieldRef.current?.focus();
+    confirmedRef.current = true;
+    toast(newConversationText(label));
+    setAsking(false);
   }
 
   return (
-    <AgentCallView
-      runs={runs}
-      draft={draft}
-      running={running}
-      hydrated={hydrated}
-      returnTo={returnTo}
-      fieldRef={fieldRef}
-      onDraft={setDraft}
-      onSend={() => void send()}
-      onStop={stop}
-      onNew={startAgain}
-    />
+    <>
+      <AgentCallView
+        runs={runs}
+        draft={draft}
+        running={running}
+        hydrated={hydrated}
+        returnTo={returnTo}
+        fieldRef={fieldRef}
+        onDraft={setDraft}
+        onSend={() => void send()}
+        onStop={stop}
+        onNew={() => {
+          confirmedRef.current = false;
+          setAsking(true);
+        }}
+      />
+      {/* The question is about the conversation, not about one run. So it stays when a run ends below it. */}
+      <ConfirmDialog
+        data-testid="new-conversation-confirm"
+        open={asking}
+        onOpenChange={setAsking}
+        title={CALL_COPY.newTitle}
+        description={CALL_COPY.newBody}
+        confirmLabel={CALL_COPY.newConfirm}
+        onConfirm={startAgain}
+        onCloseAutoFocus={(event) => {
+          // After a cancel, the focus goes back to the button. After a confirm, that button is disabled.
+          if (!confirmedRef.current) return;
+          event.preventDefault();
+          fieldRef.current?.focus();
+        }}
+      >
+        <p className="text-sm wrap-anywhere">
+          Agent: <Untrusted>{label}</Untrusted>
+        </p>
+      </ConfirmDialog>
+    </>
   );
 }

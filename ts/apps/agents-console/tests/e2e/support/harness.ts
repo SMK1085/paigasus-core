@@ -230,6 +230,7 @@ async function startStack(): Promise<{ harness: Harness; close: () => Promise<vo
             // The call lists of the fake belong to the worker, so each test starts with empty ones.
             agents.operatorCalls.length = 0;
             agents.registryCalls.length = 0;
+            agents.externalCalls.length = 0;
             agents.calls.length = 0;
             gateway.reset();
             current = createOps(options.ops);

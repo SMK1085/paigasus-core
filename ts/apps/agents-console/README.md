@@ -121,9 +121,12 @@ and shows the answer while it arrives. Each tool call shows with its name, its a
   `docs/spikes/sma-1065/fixtures`.
 - The conversation is only in the memory of the tab. Each request sends all messages. A tool call with no result
   gets an error text as its result, because the gateway refuses a history without it. The text is only in `content`,
-  because some agents give `content` and `error` to the model. "New conversation" makes a new thread id.
+  because some agents give `content` and `error` to the model. "New conversation" asks in a dialog,
+  because it removes all messages. Then it makes a new thread id.
 - **Stop** closes the request of the browser, and the server closes its request to the gateway. It does not stop a
   tool that runs in the agent now.
+- An event or an answer of a removed run, or of a page that is gone, changes nothing: `agent-call.tsx` changes a run
+  only by its id, and the page of each agent has its own state (`key`).
 - The page cannot answer an interrupt. It then permits only a new conversation.
 - The page shows the first 20 000 characters of a text, and each text has a maximum height with a scroll bar. It
   ends a run that is longer than 4 Mi characters.
@@ -137,8 +140,8 @@ and shows the answer while it arrives. Each tool call shows with its name, its a
 - The page needs a gateway release later than 0.11.0 with `[agents]` on. Gateway 0.11.0 does not have the route
   (SMA-1040), and a call then gives the text "The gateway has no route for external agents."
 - The gateway sends a keep-alive comment while the agent is silent. The console needs it: the `fetch` of Node.js ends
-  an answer after 300 s with no byte. The gateway ends a run after 600 s with no event of the agent, and the page
-  then says that the answer reached a limit of the gateway. The chart ends an answer after 10 minutes, also when the
+  an answer after 300 s with no byte. The gateway ends a run after 600 s with no event of the agent, and after
+  3600 s in total. The page then says that the answer reached a time limit of the gateway. The chart ends an answer after 10 minutes, also when the
   agent sends events (`zones.agents.console.httpRouteTimeouts.request`).
 
 ## Patterns of the pages

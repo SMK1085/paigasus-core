@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
 import { CALL_FAILURE_CODES, readCallFailure, type CallFailure } from '../../app/_components/agent-call-failure';
-import { CALL_FAILURE_COPY, notCallable, runProblemText, runStateText } from '../../app/_components/agent-call-copy';
+import { CALL_FAILURE_COPY, newConversationText, notCallable, runProblemText, runStateText } from '../../app/_components/agent-call-copy';
 import { applyEvents, endRun, newRun, type Run, type RunEnd } from '../../app/_components/agent-call-model';
 import { DRAIN_MS, runAgentCall } from '../../app/_components/agent-call-run';
 import { AgentCallView, type AgentCallViewProps } from '../../app/_components/agent-call-view';
@@ -19,7 +19,7 @@ function render(runs: readonly Run[], over: Partial<AgentCallViewProps> = {}): s
     </ZoneProvider>,
   );
 }
-const button = (html: string, name: string): string => new RegExp(`<button[^>]*>${name}</button>`).exec(html)?.[0] ?? '';
+const button = (html: string, name: string): string => new RegExp(`<button[^>]*>(?:<span[^>]*aria-hidden="true"[^>]*></span>)?${name}</button>`).exec(html)?.[0] ?? '';
 const ended = (end: RunEnd, correlationId: string | null = 'corr-1'): Run => endRun({ ...newRun('r', 'question'), correlationId }, end);
 const refused = (code: CallFailure['code'], presentation: CallFailure['presentation'] = 'generic'): Run => ended({ kind: 'refused', failure: { code, presentation, correlationId: 'corr-2' } });
 
@@ -93,6 +93,7 @@ describe('AgentCallView', () => {
     expect(button(render([], { draft: ' ' }), 'Send')).toContain('disabled=""');
     const active = render([newRun('r', 'q')], { draft: 'a', running: true });
     expect(button(active, 'Send')).toContain('disabled=""');
+    expect(button(active, 'Send')).toContain('aria-busy="true"');
     expect(button(active, 'Stop')).not.toContain('disabled=""');
     const interrupted = render([ended({ kind: 'interrupted' })], { draft: 'a' });
     expect(button(interrupted, 'Send')).toContain('disabled=""');
@@ -131,7 +132,8 @@ describe('the texts', () => {
   });
 
   it.each(['agent-unavailable', 'agent-stream-limit', 'agent-event-refused', 'agent-route-changed', 'agent-registry-unavailable'])('has an own text for the stream code %s', (code) => {
-    expect(runProblemText({ kind: 'failed', code })).toContain('The answer is not complete.');
+    // The end of a stream does not stop a tool that runs.
+    expect(runProblemText({ kind: 'failed', code })).toContain('The answer is not complete. A tool can still run in the agent.');
   });
 
   it('gives a state or a problem for each end', () => {
@@ -141,6 +143,14 @@ describe('the texts', () => {
     }
     for (const end of [{ kind: 'cut' }, { kind: 'unreadable' }, { kind: 'too-long' }, { kind: 'interrupted' }, { kind: 'failed', code: null }] as const) expect(runProblemText(end)).not.toBeNull();
     expect(runStateText(null)).toBe('The agent answers.');
+  });
+
+  it('names the open calls for a 429: the gateway gives it for the rate and for the open runs', () => {
+    expect(CALL_FAILURE_COPY['rate-limited']).toContain('too many calls to agents that are open at the same time');
+  });
+
+  it('names the agent in the toast, with no control of the text direction', () => {
+    expect(newConversationText('a\u202Eb')).toBe('New conversation with \u2068ab\u2069.');
   });
 
   it('reads an error body of the console, and nothing else', () => {

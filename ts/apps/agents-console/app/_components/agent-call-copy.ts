@@ -5,6 +5,7 @@
 import type { CallFailure, CallFailureCode } from './agent-call-failure';
 import type { RunEnd } from './agent-call-model';
 import { PRESENTATION_COPY } from './error-copy';
+import { isolated } from './untrusted';
 
 const MAY_HAVE_STARTED = 'The agent may have the message. Check its effects before you send it again.';
 
@@ -24,7 +25,7 @@ export const CALL_FAILURE_COPY: Readonly<Record<Exclude<CallFailureCode, 'other'
   'registry-unavailable': 'The gateway cannot read the list of the agents now. Try again in a moment.',
   'credential-refused': 'The agent refused the credential of the gateway. Ask the administrator of the agent.',
   'agent-unavailable': `The gateway got no valid answer from the agent. ${MAY_HAVE_STARTED}`,
-  'rate-limited': 'Too many requests. Wait a moment, then send the message again.',
+  'rate-limited': 'Too many requests, or too many calls to agents that are open at the same time. Stop a call that you do not need, or wait a moment. Then send the message again.',
   timeout: `The agent did not answer in time. ${MAY_HAVE_STARTED}`,
   'gateway-unreachable': `The console lost the connection to the gateway. ${MAY_HAVE_STARTED}`,
   'no-stream': `The gateway gave an answer that this page cannot read. ${MAY_HAVE_STARTED}`,
@@ -37,13 +38,16 @@ export function callFailureText(failure: CallFailure): string {
   return `${title}. ${body}`;
 }
 
+/** The end of a stream does not stop a tool: it can run to its end in the agent. */
+const NOT_COMPLETE = 'The answer is not complete. A tool can still run in the agent.';
+
 /** The codes that the gateway writes into a stream that it ends (spec 8.8). */
 const STREAM_FAILURE_COPY: ReadonlyMap<string, string> = new Map([
-  ['agent-unavailable', 'The connection to the agent ended before the end of the run. The answer is not complete.'],
-  ['agent-stream-limit', 'The answer reached a limit of the gateway. The answer is not complete.'],
-  ['agent-event-refused', 'The gateway stopped the answer, because the agent sent data that is not permitted. The answer is not complete.'],
-  ['agent-route-changed', 'The registration of the agent changed during the call. The answer is not complete.'],
-  ['agent-registry-unavailable', 'The gateway cannot read the list of the agents now. The answer is not complete.'],
+  ['agent-unavailable', `The connection to the agent ended before the end of the run. ${NOT_COMPLETE}`],
+  ['agent-stream-limit', `The answer reached a time limit of the gateway: the agent sent nothing for too long, or the call was too long. ${NOT_COMPLETE}`],
+  ['agent-event-refused', `The gateway ended the answer, because the agent sent data that is not permitted. ${NOT_COMPLETE}`],
+  ['agent-route-changed', `The agent was disabled, archived or changed during the call. ${NOT_COMPLETE}`],
+  ['agent-registry-unavailable', `The gateway cannot read the list of the agents now. ${NOT_COMPLETE}`],
 ]);
 
 /** The text of a run that ended with a problem, or `null` for an end that is no problem. */
@@ -55,13 +59,13 @@ export function runProblemText(end: RunEnd): string | null {
     case 'interrupted':
       return 'The agent waits for an approval. This page cannot answer it. Start a new conversation.';
     case 'cut':
-      return 'The answer ended before it was complete.';
+      return 'The answer ended before it was complete. A tool can still run in the agent.';
     case 'failed':
       return STREAM_FAILURE_COPY.get(end.code ?? '') ?? 'The agent reported an error.';
     case 'unreadable':
-      return 'The agent sent an event that this page cannot read. The answer is not complete.';
+      return `The agent sent an event that this page cannot read. ${NOT_COMPLETE}`;
     case 'too-long':
-      return 'The answer is too long for this page. The page stopped the call.';
+      return `The answer is too long for this page, so the page closed the connection. ${NOT_COMPLETE}`;
     case 'refused':
       return callFailureText(end.failure);
   }
@@ -83,7 +87,15 @@ export const CALL_COPY = {
   shownStart: 'The page shows only the first 20,000 characters.',
   noResult: 'No result.',
   waiting: 'The tool gave no result yet.',
+  newTitle: 'Start a new conversation?',
+  newBody: 'The page removes all messages of this conversation. It closes a call that is open now, but a tool can still run in the agent.',
+  newConfirm: 'Remove and start new',
 } as const;
+
+/** The toast after the dialog. It names the agent, because the person can leave the page while it shows. */
+export function newConversationText(label: string): string {
+  return `New conversation with ${isolated(label)}.`;
+}
 
 /** Why the page has no input field. */
 export type NotCallable = 'no-gateway' | 'archived' | 'disabled' | 'protocol' | 'entry-path';
