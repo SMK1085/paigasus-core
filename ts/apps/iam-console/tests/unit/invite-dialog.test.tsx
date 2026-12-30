@@ -14,6 +14,7 @@ import { ErrorDomain, ErrorReason, type PaigasusError } from '@paigasus/sdk/erro
 import type { InviteLinkState } from '../../app/(console)/orgs/_members/commands';
 import { InviteDialog } from '../../app/(console)/orgs/_members/invite-dialog';
 import type { PickerUser } from '../../app/(console)/orgs/commands';
+import { readAtFirstShow } from '../support/first-show';
 
 vi.mock('next/link', () => ({
   default: ({ href, children }: { href: string; children?: ReactNode }) => <a href={href}>{children}</a>,
@@ -265,10 +266,16 @@ describe('InviteDialog', () => {
     expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Invite by email' }).disabled).toBe(true);
     expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Someone in this organization' }).disabled).toBe(true);
 
+    // The first DOM state that shows the refusal must already have the controls enabled.
+    const atRefusal = readAtFirstShow('form-error', () => ({
+      close: screen.getByRole<HTMLButtonElement>('button', { name: 'Close' }).disabled,
+      byEmail: screen.getByRole<HTMLInputElement>('radio', { name: 'Invite by email' }).disabled,
+      inOrg: screen.getByRole<HTMLInputElement>('radio', { name: 'Someone in this organization' }).disabled,
+    }));
     finish({ ok: false, error: conflict() });
     const error = await screen.findByTestId('form-error');
     expect(dialog.contains(error)).toBe(true);
-    expect(screen.getByRole<HTMLInputElement>('radio', { name: 'Invite by email' }).disabled).toBe(false);
+    expect(atRefusal()).toEqual({ close: false, byEmail: false, inOrg: false });
     await user.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });

@@ -10,6 +10,7 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
+import { ToastProvider } from '@paigasus/ui';
 import type { FormAction } from '@paigasus/console-core';
 import { ErrorReason, type PaigasusError, type Presentation } from '@paigasus/sdk/errors/types';
 import { FORM_REASON_COPY } from '../../app/_components/error-copy';
@@ -41,9 +42,19 @@ const SA_ID = '0190a1e5-0000-7000-8000-0000000000a1';
 const SA_PRN = `prn:pgs:iam:::principal/${SA_ID}`;
 const TOKEN = 'pgs_unit_0123456789abcdef0123456789abcdef';
 
-const ACCOUNT: ServiceAccountRowView = { prn: SA_PRN, id: SA_ID, name: 'ci-bot', created: '2026-09-18', active: true };
+const ACCOUNT: ServiceAccountRowView = { prn: SA_PRN, id: SA_ID, name: 'ci-bot', created: Date.parse('2026-09-18T10:00:00Z'), active: true };
 const ARCHIVED_ACCOUNT: ServiceAccountRowView = { ...ACCOUNT, active: false };
-const KEY: ApiKeyRowView = { id: 'key-1', prefix: 'pgs_unit_old', status: 'active', created: '2026-09-18', expires: null, lastUsed: null, otherScope: null, scopePrn: OWNER, tools: false };
+const KEY: ApiKeyRowView = {
+  id: 'key-1',
+  prefix: 'pgs_unit_old',
+  status: 'active',
+  created: Date.parse('2026-09-18T10:00:00Z'),
+  expires: null,
+  lastUsed: null,
+  otherScope: null,
+  scopePrn: OWNER,
+  tools: false,
+};
 const ALL_CONTROLS = { allow: true, issue: true, revoke: true, archive: true };
 const NO_CONTROLS = { allow: false, issue: false, revoke: false, archive: false };
 
@@ -99,11 +110,13 @@ function actions(overrides: Partial<ServiceAccountActions> = {}): ServiceAccount
 
 function section(v: SectionOk, a: ServiceAccountActions): ReactNode {
   return (
-    <ZoneProvider zone="gateway" zones={{ gateway: '/gateway' }}>
-      <ServiceAccountFrame key={v.ownerPrn} path={PATH} saOffset={v.saOffset}>
-        <ServiceAccountSection ownerKind="organization" path={PATH} view={v} actions={a} />
-      </ServiceAccountFrame>
-    </ZoneProvider>
+    <ToastProvider>
+      <ZoneProvider zone="gateway" zones={{ gateway: '/gateway' }}>
+        <ServiceAccountFrame key={v.ownerPrn} path={PATH} saOffset={v.saOffset}>
+          <ServiceAccountSection ownerKind="organization" path={PATH} view={v} actions={a} />
+        </ServiceAccountFrame>
+      </ZoneProvider>
+    </ToastProvider>
   );
 }
 
@@ -139,7 +152,22 @@ async function createAccount(user: ReturnType<typeof userEvent.setup>, name = 'c
 async function revokeFirstKey(user: ReturnType<typeof userEvent.setup>): Promise<void> {
   const row = within(panel()).getByTestId('api-key-row');
   await user.click(within(row).getByRole('button', { name: 'Revoke' }));
-  await user.click(within(row).getByRole('button', { name: 'Confirm revoke' }));
+  await confirmIn(user, 'Revoke');
+}
+
+const question = (): HTMLElement => screen.getByRole('alertdialog');
+const toasts = (): HTMLElement => screen.getByTestId('toast-region');
+
+/** Presses the confirm button of the open question. */
+async function confirmIn(user: ReturnType<typeof userEvent.setup>, label: 'Archive' | 'Revoke'): Promise<void> {
+  await user.click(within(question()).getByRole('button', { name: label }));
+}
+
+/** Starts "Allow model calls" also while the section disables its button. */
+function submitAllow(): void {
+  const form = within(panel()).getByText('Allow model calls').closest('form');
+  if (form === null) throw new Error('no allow form');
+  fireEvent.submit(form);
 }
 
 describe('the empty states are one level below the card title', () => {
@@ -154,19 +182,19 @@ describe('the empty states are one level below the card title', () => {
   });
 });
 
-describe('one result region: a result survives the refresh that unmounts its control (§ 4.6)', () => {
+describe('a result survives the refresh that unmounts its control (§ 4.6)', () => {
   it('keeps "Service account archived." after the archived account loses every control', async () => {
     const user = userEvent.setup();
     const a = actions();
     const { rerender } = render(section(view(), a));
 
     await user.click(within(panel()).getByRole('button', { name: 'Archive' }));
-    await user.click(within(panel()).getByRole('button', { name: 'Confirm archive' }));
-    await within(region()).findByText('Service account archived.');
+    await confirmIn(user, 'Archive');
+    await within(toasts()).findByText('Service account archived.');
     await refresh(rerender, section(view({ rows: [ARCHIVED_ACCOUNT], selected: selected({ account: ARCHIVED_ACCOUNT, modelCalls: 'archived', controls: NO_CONTROLS }) }), a));
 
     expect(within(panel()).queryByRole('button', { name: 'Archive' })).toBeNull();
-    expect(within(region()).getByText('Service account archived.')).toBeDefined();
+    expect(within(toasts()).getByText('Service account archived.')).toBeDefined();
   });
 
   it('keeps "Key revoked." after the revoked key loses its Revoke button', async () => {
@@ -175,11 +203,11 @@ describe('one result region: a result survives the refresh that unmounts its con
     const { rerender } = render(section(view(), a));
 
     await revokeFirstKey(user);
-    await within(region()).findByText('Key revoked.');
+    await within(toasts()).findByText('Key revoked.');
     await refresh(rerender, section(view({ selected: selected({ keys: { kind: 'ok', rows: [{ ...KEY, status: 'revoked' }], page: { offset: 0, nextOffset: null } } }) }), a));
 
     expect(within(panel()).queryByRole('button', { name: 'Revoke' })).toBeNull();
-    expect(within(region()).getByText('Key revoked.')).toBeDefined();
+    expect(within(toasts()).getByText('Key revoked.')).toBeDefined();
   });
 
   it('keeps "Model calls allowed." after the Allow control goes away', async () => {
@@ -188,11 +216,11 @@ describe('one result region: a result survives the refresh that unmounts its con
     const { rerender } = render(section(view(), a));
 
     await user.click(within(panel()).getByRole('button', { name: 'Allow model calls' }));
-    await within(region()).findByText('Model calls allowed.');
+    await within(toasts()).findByText('Model calls allowed.');
     await refresh(rerender, section(view({ selected: selected({ modelCalls: 'yes', controls: { ...ALL_CONTROLS, allow: false } }) }), a));
 
     expect(within(panel()).queryByRole('button', { name: 'Allow model calls' })).toBeNull();
-    expect(within(region()).getByText('Model calls allowed.')).toBeDefined();
+    expect(within(toasts()).getByText('Model calls allowed.')).toBeDefined();
   });
 
   it('says "may already be allowed" for a generic answer to Allow (§ 5.3)', async () => {
@@ -306,17 +334,15 @@ describe('the create dialog (SMA-1095)', () => {
         };
       });
     render(section(view(), actions({ create })));
-    const row = within(panel()).getByTestId('api-key-row');
-    // Open the revoke confirmation BEFORE the create starts.
-    await user.click(within(row).getByRole('button', { name: 'Revoke' }));
     await createAccount(user);
-    fireEvent.submit(within(row).getByRole('form', { name: 'Confirm revoke' }));
+    // Rule 5 disables the submit, so the later action is started past it, as a stale page could.
+    submitAllow();
     await act(async () => {
       finish();
       await Promise.resolve();
     });
 
-    await within(region()).findByText('Key revoked.');
+    await within(toasts()).findByText('Model calls allowed.');
     expect(within(region()).queryByRole('link', { name: 'Select it' })).toBeNull();
     expect(nameField(await openCreate(user))).toBe('');
   });
@@ -327,7 +353,9 @@ describe('the create dialog (SMA-1095)', () => {
     // The double is never busy: with the real runner nobody can type while a create runs.
     runnerDouble.current = {
       busy: false,
+      running: null,
       tokenVisible: false,
+      confirm: () => undefined,
       run: () => undefined,
       runIssue: () => undefined,
       runCreate: (_action, _form, onCreated) => {
@@ -530,7 +558,7 @@ describe('the token (§ 5.4)', () => {
       expect(screen.getByTestId('token-value').textContent).toBe(TOKEN);
     });
     await revokeFirstKey(user);
-    await within(region()).findByText('Key revoked.');
+    await within(toasts()).findByText('Key revoked.');
 
     expect(screen.getByTestId('token-value').textContent).toBe(TOKEN);
   });
@@ -543,14 +571,11 @@ describe('the token (§ 5.4)', () => {
         finishIssue = resolve;
       });
     render(section(view(), actions({ issue })));
-    const row = within(panel()).getByTestId('api-key-row');
-    // Open the revoke confirmation BEFORE the issue starts.
-    await user.click(within(row).getByRole('button', { name: 'Revoke' }));
     await user.click(within(panel()).getByRole('button', { name: 'Issue key' }));
 
     // Rule 5 disables the submit, so the later action is started past it, as a stale page could.
-    fireEvent.submit(within(row).getByRole('form', { name: 'Confirm revoke' }));
-    await within(region()).findByText('Key revoked.');
+    submitAllow();
+    await within(toasts()).findByText('Model calls allowed.');
     await act(async () => {
       finishIssue({ ok: true, token: TOKEN, prefix: 'pgs_unit_new' });
       await Promise.resolve();
@@ -627,11 +652,11 @@ describe('a rejected action (§ 5.4 rule 6)', () => {
     });
     await revokeFirstKey(user);
 
-    expect(await within(region()).findByText(UNREACHED)).toBeDefined();
+    expect(await within(question()).findByText(UNREACHED)).toBeDefined();
     expect(screen.getByTestId('token-value').textContent).toBe(TOKEN);
   });
 
-  it.each(['create', 'issue', 'allow', 'archive'] as const)('shows the error in the result region when %s rejects', async (control) => {
+  it.each(['create', 'issue', 'allow', 'archive'] as const)('shows the error when %s rejects', async (control) => {
     const user = userEvent.setup();
     const reject = (): Promise<never> => Promise.reject(new TypeError('Failed to fetch'));
     render(section(view(), actions({ [control]: reject })));
@@ -644,11 +669,70 @@ describe('a rejected action (§ 5.4 rule 6)', () => {
       await user.click(within(panel()).getByRole('button', { name: 'Allow model calls' }));
     } else {
       await user.click(within(panel()).getByRole('button', { name: 'Archive' }));
-      await user.click(within(panel()).getByRole('button', { name: 'Confirm archive' }));
+      await confirmIn(user, 'Archive');
     }
 
-    expect(await within(region()).findByText(UNREACHED)).toBeDefined();
-    expect(within(region()).getByTestId('form-error').getAttribute('data-presentation')).toBe('generic');
+    // "Archive" shows it in its dialog. The other actions show it in the result region.
+    const place = control === 'archive' ? question : region;
+    expect(await within(place()).findByText(UNREACHED)).toBeDefined();
+    expect(within(place()).getByTestId('form-error').getAttribute('data-presentation')).toBe('generic');
+  });
+});
+
+describe('the question before "Archive" and "Revoke" (SMA-1107 spec § 5)', () => {
+  it('asks in one dialog, and Cancel runs nothing and returns the focus', async () => {
+    const user = userEvent.setup();
+    const revoke = vi.fn<FormAction>(() => Promise.resolve({ ok: true }));
+    render(section(view(), actions({ revoke })));
+    const opener = within(panel()).getByRole('button', { name: 'Revoke' });
+
+    await user.click(opener);
+    expect(within(question()).getByText('Revoke the key pgs_unit_old? A client that sends it can no longer call models.')).toBeDefined();
+    await user.click(within(question()).getByRole('button', { name: 'Cancel' }));
+
+    expect(revoke).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+    });
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it('sends the account and the key, shows a toast and moves the focus to the result region', async () => {
+    const user = userEvent.setup();
+    const revoke = vi.fn<FormAction>(() => Promise.resolve({ ok: true }));
+    render(section(view(), actions({ revoke })));
+
+    await revokeFirstKey(user);
+
+    expect(await within(toasts()).findByText('Key revoked.')).toBeDefined();
+    expect(revoke.mock.calls[0]?.[1].get('saPrn')).toBe(SA_PRN);
+    expect(revoke.mock.calls[0]?.[1].get('keyId')).toBe('key-1');
+    await waitFor(() => {
+      expect(document.activeElement).toBe(region());
+    });
+  });
+
+  it('stays in the dialog after a refused archive', async () => {
+    const user = userEvent.setup();
+    render(section(view(), actions({ archive: () => Promise.resolve({ ok: false, error: errorWith('generic') }) })));
+
+    await user.click(within(panel()).getByRole('button', { name: 'Archive' }));
+    await confirmIn(user, 'Archive');
+
+    expect(await within(question()).findByTestId('form-error')).toBeDefined();
+    expect(screen.queryByText('Service account archived.')).toBeNull();
+  });
+
+  it('shows the dates of a key, and a toast never holds a token', async () => {
+    const user = userEvent.setup();
+    render(section(view(), actions()));
+
+    expect(within(within(panel()).getByTestId('api-key-row')).getByText('18 Sep 2026')).toBeDefined();
+    await user.click(within(panel()).getByRole('button', { name: 'Issue key' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('token-value').textContent).toBe(TOKEN);
+    });
+    expect(toasts().textContent).toBe('');
   });
 });
 

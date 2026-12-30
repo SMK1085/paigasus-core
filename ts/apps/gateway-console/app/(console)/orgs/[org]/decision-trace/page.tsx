@@ -5,6 +5,7 @@
 // not-found or 403 view. There is NO mayI check (D23): the gateway decides who may export. Discovery
 // decides only whether the form exists. The page shows no limit number before an export.
 import type { ReactElement } from 'react';
+import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
 import { isUuid } from '@paigasus/console-core';
@@ -16,6 +17,8 @@ import { GATEWAY_BASE_PATH, HOME_CRUMB } from '../../../../../lib/nav';
 import { NOT_AVAILABLE_MESSAGE } from '../../../../../lib/decision-trace-route';
 import { loadSettingsPrelude } from '../../../settings-prelude';
 import { loadOrganizationHead } from '../load';
+
+export const metadata: Metadata = { title: 'Decision trace' };
 
 type Props = { params: Promise<{ org: string }> };
 

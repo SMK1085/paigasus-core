@@ -7,7 +7,7 @@
 'use client';
 
 import { useState, type FormEvent, type ReactElement } from 'react';
-import { Input, Label, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
+import { Button, Input, Label, SubmitButton } from '@paigasus/ui';
 import { FORBIDDEN_MESSAGE, fromUtcInput, saveBlob, traceFileName } from './decision-trace-file';
 
 /** The route under the zone's basePath: a browser fetch does not add the basePath. */
@@ -121,9 +121,9 @@ export function DecisionTraceForm({ orgId }: { readonly orgId: string }): ReactE
         <Label htmlFor="decision-trace-api-key">API key ID (optional)</Label>
         <Input id="decision-trace-api-key" value={apiKey} onChange={(event) => setApiKey(event.target.value)} />
         <div className="flex gap-2">
-          <button type="submit" className={PRIMARY_BUTTON_CLASS} disabled={running || since === '' || until === ''}>
+          <SubmitButton disabled={running || since === '' || until === ''} pending={running}>
             Export trace
-          </button>
+          </SubmitButton>
         </div>
       </form>
       {error === null ? null : (
@@ -165,9 +165,7 @@ export function DecisionTraceForm({ orgId }: { readonly orgId: string }): ReactE
             </ul>
           )}
           <div>
-            <button type="button" className={SECONDARY_BUTTON_CLASS} onClick={() => saveBlob(result.blob, result.fileName)}>
-              Save again
-            </button>
+            <Button onClick={() => saveBlob(result.blob, result.fileName)}>Save again</Button>
           </div>
         </div>
       )}

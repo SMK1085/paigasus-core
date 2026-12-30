@@ -7,6 +7,7 @@
 //                                                    |  \--http--> fake IAM (GET /v1/service-info)
 //                                                    |  \--h2/TLS-> fake agent host (gRPC, SMA-1064)
 //                                                    |  \--http--> fake agent host (GET /v1/service-info)
+//                                                    |  \--http--> fake gateway (POST /agents/{label}/ag-ui)
 //                                                    \--https--> fake IdP (NODE_EXTRA_CA_CERTS)
 //
 // The terminator forwards Host and sets X-Forwarded-Proto: https, so PAIGASUS_PUBLIC_ORIGIN is a real
@@ -29,9 +30,11 @@ import {
   type FakeIam,
   type FakeIdp,
 } from '@paigasus/console-core/testing';
+import { startFakeAgentGateway, type FakeAgentGateway } from '../../support/fake-agent-gateway';
+import { ORG_ID } from './ids';
 import { STANDALONE_APP_DIR } from './paths';
 import { createOps, type Ops } from './ops-world';
-import { AGENTS_DESCRIPTOR, agentsHandlers, IAM_DESCRIPTOR, iamHandlers, type WorldOptions } from './world';
+import { AGENTS_DESCRIPTOR, agentsHandlers, EXTERNAL_AGENT_LABEL, IAM_DESCRIPTOR, iamHandlers, type WorldOptions } from './world';
 
 // A longer limit in CI ONLY: the load of other tasks makes the start of the server slow there. The
 // `timeout` of the worker fixture below covers MAX_START_ATTEMPTS waits of this length.
@@ -51,6 +54,8 @@ export type Harness = {
   readonly agents: FakeAgents;
   /** The HTTP side of the agent host: a plain `GET /v1/service-info` server. */
   readonly agentsHttp: FakeGateway;
+  /** The gateway that the call page uses (SMA-1069). */
+  readonly gateway: FakeAgentGateway;
   /** `origin + path`. `path` is the full path that the browser sees, for example `/agents/overview`. */
   url(path: string): string;
   /** Everything that the server wrote to stdout and stderr since it started. */
@@ -162,6 +167,8 @@ async function startStack(): Promise<{ harness: Harness; close: () => Promise<vo
     // The fake gateway is a plain service-info server, so it also plays the HTTP side of the agent host.
     const agentsHttp = await startFakeGateway({ descriptor: AGENTS_DESCRIPTOR });
     started.unshift(() => agentsHttp.close());
+    const gateway = await startFakeAgentGateway({ org: ORG_ID, label: EXTERNAL_AGENT_LABEL });
+    started.unshift(() => gateway.close());
 
     let output = '';
     const failures: string[] = [];
@@ -187,7 +194,7 @@ async function startStack(): Promise<{ harness: Harness; close: () => Promise<vo
           PAIGASUS_OIDC_CLIENT_SECRET: idp.clientSecret,
           PAIGASUS_PUBLIC_ORIGIN: terminator.origin,
           PAIGASUS_SESSION_STORE: 'memory',
-          PAIGASUS_SERVICES: JSON.stringify({ iam: iam.httpUrl, agents: agentsHttp.url }),
+          PAIGASUS_SERVICES: JSON.stringify({ iam: iam.httpUrl, agents: agentsHttp.url, gateway: gateway.url }),
           PAIGASUS_IAM_GRPC_URL: iam.grpcUrl,
           PAIGASUS_AGENTS_GRPC_URL: agents.grpcUrl,
           PAIGASUS_AGENTS_GRPC_CA_PATH: agentsTls.certPath,
@@ -214,6 +221,7 @@ async function startStack(): Promise<{ harness: Harness; close: () => Promise<vo
           idp,
           agents,
           agentsHttp,
+          gateway,
           url: (fullPath) => `${terminator.origin}${fullPath}`,
           serverOutput: () => output,
           useWorld: (options = {}) => {
@@ -222,7 +230,9 @@ async function startStack(): Promise<{ harness: Harness; close: () => Promise<vo
             // The call lists of the fake belong to the worker, so each test starts with empty ones.
             agents.operatorCalls.length = 0;
             agents.registryCalls.length = 0;
+            agents.externalCalls.length = 0;
             agents.calls.length = 0;
+            gateway.reset();
             current = createOps(options.ops);
             iam.setHandlers(iamHandlers());
             agents.setHandlers(agentsHandlers(options, current));

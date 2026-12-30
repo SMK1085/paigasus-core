@@ -57,13 +57,15 @@ export function ArchiveButton({ testId, prn, name, action }: LifecycleButtonProp
     setError(null);
     const form = new FormData();
     form.set('prn', prn);
+    // A state update after an `await` is not part of the transition. The second `startWork` makes the
+    // refusal show in the commit that ends the pending state, so the dialog controls are enabled then.
     startWork(async () => {
       try {
         const state = await action(null, form);
         if (state?.ok === true) setOpen(false);
-        else if (state !== null) setError(state.error);
+        else if (state !== null) startWork(() => setError(state.error));
       } catch {
-        setError(unreachedError());
+        startWork(() => setError(unreachedError()));
       }
     });
   }

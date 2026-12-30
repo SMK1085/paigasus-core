@@ -5,6 +5,7 @@
 // Home › <org> › <team>. A failed GetOrganization shows the UUID instead of the name. A denial
 // of GetTeam is the 403 view. A failed ListProjects is the Projects section's own error.
 import type { ReactElement } from 'react';
+import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { ConsolePage, TabNav } from '@paigasus/app-shell';
 import { isUuid } from '@paigasus/console-core';
@@ -19,6 +20,8 @@ import { nodePath, nodeTabs } from '../../../../../../lib/node-tabs';
 import { statusColumnLabel } from '../../../../node-status';
 import { ProjectList } from '../../projects-block';
 import { loadTeamHead, loadTeamProjects } from './load';
+
+export const metadata: Metadata = { title: 'Team' };
 
 type Props = { params: Promise<{ org: string; team: string }> };
 

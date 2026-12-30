@@ -7,8 +7,8 @@
 //    and requireSession() in the (console) layout rejects it.
 // 2. A correlation id for each request. The proxy puts it into the REQUEST headers, so
 //    @paigasus/console-core can send it to IAM and log it, and forbidden.tsx can show it.
-// 3. `Cache-Control: no-store` on each response that it makes, except the two probes. A page depends on
-//    the session and can show the text of an agent, so no cache may keep it.
+// 3. `Cache-Control: no-store` on each response that it makes, except the two probes and the call route.
+//    A page depends on the session and can show the text of an agent, so no cache may keep it.
 //
 // Public paths are RELATIVE to the basePath: Next strips the basePath from req.nextUrl.pathname
 // before the proxy sees it.
@@ -22,10 +22,14 @@ import { authRoutePaths, createAuthMiddleware } from '@paigasus/auth/middleware'
 const CORRELATION_HEADER = 'paigasus-correlation-id';
 const REQUEST_PATH_HEADER = 'x-paigasus-request-path';
 
+// The route of the call page (SMA-1069). It is public here because it answers its own 401: a `fetch` cannot
+// use a login redirect. It checks the Origin and the session before it calls the gateway.
+const AGENT_RUN_PATH = '/api/agent-run';
+
 const authMiddleware = createAuthMiddleware({
   // '/healthz' and '/readyz': the probes of the kubelet send no session cookie. Without these two
   // entries the proxy redirects a probe to the login route.
-  publicPaths: [...authRoutePaths(), '/', '/healthz', '/readyz'],
+  publicPaths: [...authRoutePaths(), '/', '/healthz', '/readyz', AGENT_RUN_PATH],
   loginPath: '/auth/login',
 });
 
@@ -37,8 +41,16 @@ export function proxy(req: NextRequest): NextResponse {
   const response = decide(req);
   // `no-store` on each response of the proxy: an allow, a login redirect, the 403 and an action POST.
   // The browser tests read the header on the real response too, because Next can replace it.
-  if (!PROBE_PATHS.has(req.nextUrl.pathname)) response.headers.set('cache-control', 'no-store');
+  if (!PROBE_PATHS.has(req.nextUrl.pathname) && !isAgentRun(req, response)) response.headers.set('cache-control', 'no-store');
   return response;
+}
+
+/**
+ * A POST that goes on to the call route. Its stream needs `no-cache, no-transform`, and the route sets
+ * `no-store` itself on each other answer. A refusal of the proxy and a GET do not get to that handler.
+ */
+function isAgentRun(req: NextRequest, response: NextResponse): boolean {
+  return req.nextUrl.pathname === AGENT_RUN_PATH && req.method === 'POST' && response.headers.has('x-middleware-next');
 }
 
 function decide(req: NextRequest): NextResponse {

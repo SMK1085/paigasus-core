@@ -13,6 +13,7 @@
 // Rename and archive of the organization stay in the IAM zone (D10): the page links there when the
 // zone map has an IAM zone (§ 4.4).
 import type { ReactElement } from 'react';
+import type { Metadata } from 'next';
 import { notFound, redirect } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
 import { isUuid } from '@paigasus/console-core';
@@ -29,6 +30,8 @@ import { keysRedirectPath } from './keys/load';
 import { loadOrganizationSettings } from './load';
 import { projectsBlock } from './projects-block';
 import { statsBlock } from './stats-block';
+
+export const metadata: Metadata = { title: 'Organization' };
 
 type Props = {
   params: Promise<{ org: string }>;

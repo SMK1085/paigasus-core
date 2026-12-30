@@ -143,6 +143,53 @@ function checkActionsSource(file: string, text: string): { names: string[]; viol
   return { names: values.map((value) => value.name).sort(), violations };
 }
 
+// The call page (SMA-1069) has no action: a Server Action cannot give a stream that a Stop button ends. Its
+// route handler is the one other way to a write in this zone, so it has the same strict list and the same
+// rules. proxy.ts lists it as public, so the handler must read the session itself.
+const ROUTE_HANDLERS: readonly string[] = ['api/agent-run/route.ts', 'auth/[...auth]/route.ts', 'healthz/route.ts', 'readyz/route.ts'];
+
+function checkCallRoute(text: string): string[] {
+  const source = ts.createSourceFile('route.ts', text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
+  const violations: string[] = [];
+  const names = exportedValues(source)
+    .map((value) => value.name)
+    .sort();
+  if (names.join() !== 'POST,dynamic') violations.push(`exports ${names.join()}`);
+  if (!/session: \(\) => optionalSession\(\)/.test(text)) violations.push('does not read the session');
+  if (!/publicOrigin: async \(\) => \(await authRuntime\(\)\)\.publicOrigin/.test(text)) violations.push('does not check the Origin of the console');
+  // Each one redirects or replaces the page, and a `fetch` cannot use that.
+  for (const name of [...NAVIGATION_HELPERS, 'currentSession', 'currentPrincipal', 'iamClients', 'agentClient', 'externalAgentClient', 'mayI']) {
+    if (namesIdentifier(source, name)) violations.push(`names ${name}()`);
+  }
+  return violations;
+}
+
+describe('the route handler of the call page', () => {
+  const read = (): string => readFileSync(path.join(APP_DIR, 'api/agent-run/route.ts'), 'utf8');
+
+  it('is the only route handler next to the login and the probes', () => {
+    const find = (dir: string, prefix = ''): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+        const relative = prefix === '' ? entry.name : `${prefix}/${entry.name}`;
+        if (entry.isDirectory()) return find(path.join(dir, entry.name), relative);
+        return /^route\.tsx?$/.test(entry.name) ? [relative] : [];
+      });
+    expect(find(APP_DIR).sort()).toEqual([...ROUTE_HANDLERS].sort());
+  });
+
+  it('has only POST, and gives the factory the session and the public origin', () => {
+    expect(checkCallRoute(read())).toEqual([]);
+  });
+
+  it.each([
+    ['a GET', (text: string) => `${text}\nexport async function GET(): Promise<Response> { return new Response(); }`, 'exports GET,POST,dynamic'],
+    ['no session', (text: string) => text.replace('session: () => optionalSession()', 'session: () => Promise.resolve({ accessToken: "x" })'), 'does not read the session'],
+    ['a redirecting session', (text: string) => text.replaceAll('optionalSession', 'currentSession'), 'names currentSession()'],
+  ])('the checker fails on %s (negative control)', (_name, change, expected) => {
+    expect(checkCallRoute(change(read()))).toContain(expected);
+  });
+});
+
 describe('every Server Action gets its client through iamClientsForAction()', () => {
   const files = findActionFiles(APP_DIR);
 

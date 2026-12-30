@@ -182,6 +182,10 @@ zones:
         # repo:helm-render row 8a fails when the two differ.
         tag: "0.10.0"
       replicas: 2
+      # The same reason as for the gateway zone above: the call page of an external agent (SMA-1069)
+      # streams text/event-stream for longer than the 15 s default route timeout of Envoy.
+      httpRouteTimeouts:
+        request: 10m
     backend:
       deploy: false
 
