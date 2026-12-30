@@ -24,8 +24,7 @@ pub struct RoutesCall {
     pub authorization: Option<String>,
 }
 
-/// One call that reached `ResealExternalAgentCredential`. It has no `Debug`, because the request shows
-/// the blob there.
+/// One call that reached `ResealExternalAgentCredential`. The `Debug` of the request hides the blob.
 #[derive(Clone)]
 pub struct AgentResealCall {
     pub request: pb::ResealExternalAgentCredentialRequest,

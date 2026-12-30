@@ -681,6 +681,27 @@ async fn the_start_warns_when_a_forwarder_can_hide_a_platform_service() {
     }
 }
 
+/// `reqwest` makes a second `Authorization` header of the user info in a URL.
+#[tokio::test]
+async fn a_url_with_user_info_gets_no_call() {
+    let agent = TestAgent::start(echo).await;
+    for user_info in ["canary-user:canary-password", "canary-user", ":canary-password"] {
+        let url = agent.url().replacen("http://", &format!("http://{user_info}@"), 1);
+        for route in [route_to(ORG, "bot", 1, &url), sealed_route("bot", 1, &url)] {
+            let gateway = gateway_with(Setup::default(), vec![route]).await;
+            let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+            let sent = run(&gateway, "key-a", &input("t")).await;
+            refused(&sent, 502, "agent-unavailable");
+            assert!(agent.seen().is_empty(), "{user_info}");
+            let text = logs.text();
+            assert_eq!(field(run_lines(&text)[0], "outcome"), "address");
+            for needle in ["canary-user", "canary-password"] {
+                assert!(!text.contains(needle) && !sent.text().contains(needle), "{needle}: {text}");
+            }
+        }
+    }
+}
+
 // ---- The failures of the agent ----------------------------------------------------------------------
 
 #[tokio::test]
@@ -1077,7 +1098,7 @@ async fn a_reseal_keeps_the_open_stream_and_the_next_call_uses_the_new_blob() {
         }
     })
     .await
-    .expect("the refresh reads the new blob");
+    .expect("the cache gets the new blob");
 
     let second = gateway.app.clone().oneshot(call("bot", &input("t2"))).await.unwrap();
     assert_eq!(second.status(), StatusCode::OK);
@@ -1086,7 +1107,7 @@ async fn a_reseal_keeps_the_open_stream_and_the_next_call_uses_the_new_blob() {
     assert_eq!(values, [AGENT_HEADER, "Bearer canary-resealed-credential"]);
 
     // The first stream has no end and no new event, only the comments of the 31 s. `second` holds the body of
-    // the second run.
+    // the second run. The second call lets the relay task of the first stream see the route change first.
     while let std::task::Poll::Ready(frame) = futures::poll!(body.next()) {
         assert_eq!(frame.expect("the stream is open").unwrap(), ":\n\n");
     }
@@ -1445,8 +1466,11 @@ async fn a_redirect_does_not_get_the_credential() {
 }
 
 /// The agent repeats the credential in the headers and in the body of each answer that is no event stream.
+/// `reqwest` logs through the crate `log`. The bridge brings these lines into the capture, as the logger of
+/// the process does.
 #[tokio::test]
 async fn the_credential_is_in_no_output() {
+    tracing_log::LogTracer::init().expect("no other logger");
     let (logs, _guard) = paigasus_logging::test_support::capture_logs();
     let repeat = |status: u16| {
         TestAgent::start(move |_| {
@@ -1505,6 +1529,7 @@ async fn the_credential_is_in_no_output() {
         }
     }
     let text = logs.text();
+    assert!(text.contains("starting new connection"), "the capture has the lines of reqwest");
     for needle in &needles {
         let lines: Vec<&str> = text.lines().filter(|l| l.contains(needle.as_str())).collect();
         assert!(lines.is_empty(), "the log holds {needle}: {lines:?}");

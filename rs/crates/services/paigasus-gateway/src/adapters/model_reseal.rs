@@ -10,8 +10,8 @@
 //!
 //! The command sends the tokens of the operators, each one only to its own service. It never sends
 //! `iam.service_credential_file` or `agents.host.service_credential_file`. It opens no port and starts
-//! no logger, because the logger writes to stdout. The generated types of the reseal calls and of the
-//! sealed credentials show the blob in their `Debug`, so no code here formats them.
+//! no logger, because the logger writes to stdout. The generated types of IAM show the blob in their
+//! `Debug`, so no code here formats them. The types of the agent host hide it.
 
 use std::io::Write;
 use std::time::Duration;
@@ -36,11 +36,12 @@ use crate::adapters::http::auth::reason_quiet;
 use crate::adapters::iam::client::{build_channel, build_link_channel};
 use crate::adapters::model_source::iam::provider_of;
 use crate::adapters::policy_source::iam::{MAX_CREDENTIAL_BYTES, bearer_from, bearer_of, read_secret, read_service_bearer};
+use crate::adapters::upstream::build_extra_ca_client;
 use crate::application::model_reseal::{
     AGENT_STORE, AgentArgs, AgentCandidate, AgentPart, BadRow, Candidate, Exit, MODEL_STORE, Page, ResealArgs, ResealStore, Stop, StoreText, TokenSource, USAGE, Written, agent_row_name, combined,
-    model_row_name, parse_args, reseal, split_stdin_tokens,
+    model_row_name, no_target_key, parse_args, reseal, split_stdin_tokens,
 };
-use crate::config::GatewayConfig;
+use crate::config::{GatewayConfig, IamTlsConfig};
 
 /// How often one call is sent when the service does not answer.
 const TRIES: u32 = 3;
@@ -379,7 +380,12 @@ async fn connect(args: &ResealArgs, stdin: impl AsyncRead + Unpin) -> Result<Con
     };
     // This error names the path of a key file and never its bytes.
     let ring = KeyRing::load(&config.model_credentials.private_key_files).map_err(|e| format!("model_credentials.private_key_files: {e}"))?;
+    ring.public_key(&args.to).ok_or_else(|| no_target_key(args.to))?;
     let (iam_bearer, agent_bearer) = read_tokens(&args.token, agent_token, stdin).await?;
+    check_ca("iam", &config.iam.tls, config.iam.call_timeout_ms)?;
+    if let Some(host) = host {
+        check_ca("agents.host", &host.tls, host.call_timeout_ms)?;
+    }
     let channel = build_channel(&config.iam).map_err(|_| "the connection settings of [iam] are not valid (the values are not shown)")?;
     let iam = Link {
         client: ModelServiceClient::new(channel),
@@ -400,6 +406,19 @@ async fn connect(args: &ResealArgs, stdin: impl AsyncRead + Unpin) -> Result<Con
         None => None,
     };
     Ok(Connected { iam, agents, ring })
+}
+
+/// Check the CA file of the link `table`. tonic takes a file with no certificate and then trusts nothing,
+/// so a trial build of a client finds a bad file before the first call. The error has no path.
+fn check_ca(table: &str, tls: &IamTlsConfig, timeout_ms: u64) -> Result<(), String> {
+    let IamTlsConfig::Tls { ca_cert_path: Some(path), .. } = tls else { return Ok(()) };
+    let key = format!("{table}.tls ca_cert_path");
+    match build_extra_ca_client(&key, Some(path), Duration::from_millis(timeout_ms), |b| b) {
+        Ok(_) => Ok(()),
+        Err(_) => Err(format!(
+            "the file of {key} cannot be used (the path is not shown): it must be readable and have a certificate in PEM form"
+        )),
+    }
 }
 
 /// The bearer values for IAM and for the agent host. It reads stdin one time at most. Two equal

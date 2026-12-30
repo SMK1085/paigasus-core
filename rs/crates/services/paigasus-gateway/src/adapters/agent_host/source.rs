@@ -175,7 +175,6 @@ fn agent_id_of(org: Uuid, text: &str) -> Result<Uuid, AgentSourceError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::agent_routes::SealedAgentCredential;
 
     const ORG: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000a1);
     const AGENT: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000b2);

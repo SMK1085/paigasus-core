@@ -5,7 +5,8 @@
 //! It is built with [`EgressGuard`], as the MCP client is: no proxy, no redirect, `https` to global
 //! addresses only, and private addresses only through `[[agents.private_target]]`. It refuses each address
 //! of the [`DenyList`], and it makes no call before that list is complete. It keeps no idle connection, so
-//! each call makes a new connection and the address check runs each time.
+//! each call makes a new connection and the address check runs each time. It never sends a call again: by
+//! default, `reqwest` does this for some HTTP/2 errors.
 //!
 //! The request holds only what [`AgentClients::start`] sets. The `authorization` header holds the credential of
 //! the agent from the registry (SMA-1045), and an agent with no credential gets no such header. The header goes
@@ -41,7 +42,7 @@ const EVENT_STREAM: &str = "text/event-stream";
 /// before the call, when the credential of the agent does not open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentCallError {
-    /// The scheme or the address is not permitted for the org.
+    /// The scheme or the address is not permitted for the org, or the URL has user info.
     Address,
     Connect,
     /// No answer headers in `agents.first_byte_timeout_ms`.
@@ -92,7 +93,9 @@ impl AgentClients {
         let connect = Duration::from_millis(cfg.connect_timeout_ms);
         let no_deps: Vec<IpAddr> = Vec::new();
         let clients = EgressGuard::new(no_deps, lookup).with_deny_list(Some(Arc::clone(&denied))).build(&cfg.private_target, |guard| {
-            build_extra_ca_client(CA_KEY, cfg.extra_ca_bundle_path.as_deref(), connect, |b| guard(b).pool_max_idle_per_host(0))
+            build_extra_ca_client(CA_KEY, cfg.extra_ca_bundle_path.as_deref(), connect, |b| {
+                guard(b).pool_max_idle_per_host(0).retry(reqwest::retry::never())
+            })
         })?;
         Ok(Self {
             clients,
@@ -108,6 +111,10 @@ impl AgentClients {
     /// The class of the failure.
     pub async fn start(&self, org: Uuid, url: &str, bearer: Option<&AgentBearer>, body: Vec<u8>) -> Result<AgentStream, AgentCallError> {
         let url = Url::parse(url).map_err(|_| AgentCallError::Address)?;
+        // `reqwest` makes a second `Authorization` header of the user info.
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(AgentCallError::Address);
+        }
         let (guarded, _) = self.clients.pick(org, url.scheme()).map_err(|_| AgentCallError::Address)?;
         // The route checks this first. An incomplete list must refuse here too.
         if !self.denied.ready() {

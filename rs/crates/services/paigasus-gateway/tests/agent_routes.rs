@@ -16,6 +16,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::http::StatusCode;
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 use futures::future::BoxFuture;
 use paigasus_gateway::adapters::agent_host::AGENT_ROUTES_DECODE_LIMIT;
 use paigasus_gateway::application::agent_routes::AgentRegistryUnavailable;
@@ -181,6 +183,8 @@ async fn an_answer_with_500_routes_of_the_maximum_size_decodes() {
     let last = routes[499].label.clone();
     assert_eq!((routes[499].agent_prn.len(), last.len(), routes[499].url.len()), (95, 64, 2048));
     let answer = pb::ListAgentRoutesResponse { routes };
+    // The number in the comment of `AGENT_ROUTES_DECODE_LIMIT`.
+    assert_eq!(answer.encoded_len(), 4_228_000);
     assert!(answer.encoded_len() > 4 * 1024 * 1024, "{}", answer.encoded_len());
     assert!(answer.encoded_len() < AGENT_ROUTES_DECODE_LIMIT, "{}", answer.encoded_len());
 
@@ -533,8 +537,12 @@ async fn with_the_agents_off_the_gateway_opens_no_connection_to_the_agent_host()
     assert!(!gateway.log().contains("the external agents are on"));
 }
 
-/// SMA-1045: no output of the process shows the credential of an agent. Loopback is a refused address here, so the
-/// run of `bot` ends after the open and before the connection.
+/// SMA-1045: no output of the process shows the credential of an agent or its blob. Loopback is a refused address
+/// here, so the run of `bot` ends after the open and before the connection.
+///
+/// Limit: the real log filter never sees a credential that the gateway sent. IAM and the agent host are on
+/// loopback, so the gateway refuses the whole loopback range, and no private target permits it again.
+/// `the_credential_is_in_no_output` in `tests/agent_ag_ui.rs` covers the send, in the test process.
 #[tokio::test]
 async fn the_process_shows_no_credential() {
     const SECRET: &str = "canary-sealed-secret-3d8b";
@@ -544,6 +552,15 @@ async fn the_process_shows_no_credential() {
     bot.sealed_credential = Some(sealed_for(ORG, 1, URL, 7, SECRET));
     let mut bad = route_to(ORG, "bad", 2, URL);
     bad.sealed_credential = bot.sealed_credential.clone();
+    let blob = bot.sealed_credential.as_ref().expect("a credential").blob.clone();
+    let needles = [
+        SECRET.to_owned(),
+        STANDARD_NO_PAD.encode(&blob),
+        URL_SAFE_NO_PAD.encode(&blob),
+        blob.iter().map(|b| format!("{b:02x}")).collect(),
+        format!("{blob:?}"),
+        format!("{:?}", blob.to_vec()),
+    ];
     host.serve(vec![bot, bad]);
     let (iam, upstream) = (fake_iam().await, upstream().await);
     let mut gateway = Gateway::spawn_at("trace", true, &format!("http://{}", host.addr), &iam, &upstream.base_url).await;
@@ -581,7 +598,10 @@ async fn the_process_shows_no_credential() {
     outputs.push(text);
 
     // The same process with a blob of a different agent: the counter works, and the answer is a different one.
-    let text = run("bad").await.text().await.unwrap();
+    let answer = run("bad").await;
+    assert_eq!(answer.status(), StatusCode::BAD_GATEWAY);
+    outputs.push(format!("{:?}", answer.headers()));
+    let text = answer.text().await.unwrap();
     assert!(text.contains("agent-credential-unavailable"), "{text}");
     outputs.push(text);
     let text = metrics().await;
@@ -596,6 +616,8 @@ async fn the_process_shows_no_credential() {
     assert!(log.contains("TRACE"), "the log level is trace");
     outputs.push(log);
     for output in outputs {
-        assert!(!output.contains(SECRET), "{output}");
+        for needle in &needles {
+            assert!(!output.contains(needle), "{needle}: {output}");
+        }
     }
 }

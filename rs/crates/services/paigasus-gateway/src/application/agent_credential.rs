@@ -11,9 +11,9 @@
 //! - A failure counts `gateway_agent_credential_open_failures_total{reason}` and logs the org, the
 //!   agent id and the reason. For `unknown_key_id` it also logs the key id. Never the blob, never the
 //!   credential, never the URL.
-//! - Known limit: the clear value stays in zeroized memory until the header is made. `reqwest` and
-//!   `hyper` then copy the header into buffers that nobody zeroizes. The model credentials have the
-//!   same limit.
+//! - Known limit: the clear value stays in zeroized memory until [`AgentBearer::header_value`] makes
+//!   the header. The returned `HeaderValue` is itself a copy that nobody zeroizes, and `reqwest` and
+//!   `hyper` copy it into more such buffers. The model credentials have the same limit.
 
 use std::fmt;
 use std::sync::Arc;
@@ -44,7 +44,8 @@ impl AgentBearer {
         valid.then_some(Self(secret))
     }
 
-    /// The value of the `Authorization` header, marked as sensitive.
+    /// The value of the `Authorization` header, marked as sensitive. It is a copy of the credential that
+    /// nobody zeroizes. Make it directly before the request, and do not keep it.
     #[must_use]
     pub fn header_value(&self) -> HeaderValue {
         // The full capacity at the start: a buffer that grows leaves a copy that is not zeroized.
@@ -141,7 +142,6 @@ mod tests {
 
     use super::*;
     use crate::domain::agent_routes::AgentProtocol;
-    use crate::test_support::counter;
 
     // Two X25519 key pairs from RFC 7748 section 6.1 (Alice and Bob).
     const SK1: &str = "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a";
@@ -225,15 +225,20 @@ mod tests {
         let recorder = DebuggingRecorder::new();
         let snapshotter = recorder.snapshotter();
         let err = metrics::with_local_recorder(&recorder, || opener.open(ORG, &route(AGENT, URL), sealed)).unwrap_err();
-        assert_eq!(counter(&snapshotter, names::GATEWAY_AGENT_CREDENTIAL_OPEN_FAILURES_TOTAL, &[("reason", reason)]), Some(1), "{reason}");
+        assert_eq!(failures(&snapshotter), BTreeMap::from([(reason.to_owned(), 1)]));
         err
     }
 
     #[test]
     fn a_credential_opens_with_the_values_of_its_route() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
         let opener = SealedAgentOpener::new(ring());
-        let bearer = opener.open(ORG, &route(AGENT, URL), &sealed_for(PK1, CANARY)).expect("opens");
-        let header = bearer.header_value();
+        let sealed = sealed_for(PK1, CANARY);
+        let header = metrics::with_local_recorder(&recorder, || opener.open(ORG, &route(AGENT, URL), &sealed).expect("opens").header_value());
+        assert_eq!(failures(&snapshotter), BTreeMap::new());
+        assert!(!logs.text().contains(CANARY), "{}", logs.text());
         assert_eq!(header, format!("Bearer {CANARY}").as_str());
         assert!(header.is_sensitive());
     }

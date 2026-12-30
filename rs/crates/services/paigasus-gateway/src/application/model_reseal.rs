@@ -61,15 +61,18 @@ pub enum AgentPart {
 }
 
 /// The exit code of the command. It is [`Exit::Done`] only when no store can still need the old key.
-/// [`Exit::Stopped`] has priority over [`Exit::Remain`].
+/// The two parts have the same priorities. The first rule that is true for one part or for both gives
+/// the code:
+///
+/// 1. A run stopped early, or nobody checked the agent host: [`Exit::Stopped`].
+/// 2. Bad arguments, or no target key: [`Exit::BadArgs`].
+/// 3. Credentials remain: [`Exit::Remain`].
 #[must_use]
 pub fn combined(model: Exit, agents: AgentPart) -> Exit {
     match (model, agents) {
-        (Exit::Stopped, _) => Exit::Stopped,
-        (Exit::BadArgs, _) => Exit::BadArgs,
-        (Exit::Done | Exit::Remain, AgentPart::Ran(Exit::Stopped) | AgentPart::NotChecked) => Exit::Stopped,
-        (Exit::Done | Exit::Remain, AgentPart::Ran(Exit::BadArgs)) => Exit::BadArgs,
-        (Exit::Remain, AgentPart::Ran(Exit::Done | Exit::Remain) | AgentPart::NoAgentHost) | (Exit::Done, AgentPart::Ran(Exit::Remain)) => Exit::Remain,
+        (Exit::Stopped, _) | (_, AgentPart::Ran(Exit::Stopped) | AgentPart::NotChecked) => Exit::Stopped,
+        (Exit::BadArgs, _) | (_, AgentPart::Ran(Exit::BadArgs)) => Exit::BadArgs,
+        (Exit::Remain, _) | (_, AgentPart::Ran(Exit::Remain)) => Exit::Remain,
         (Exit::Done, AgentPart::Ran(Exit::Done) | AgentPart::NoAgentHost) => Exit::Done,
     }
 }
@@ -463,13 +466,19 @@ impl fmt::Display for Summary {
     }
 }
 
+/// The error text for a ring without the target key.
+#[must_use]
+pub fn no_target_key(to: KeyId) -> String {
+    format!("the key ring does not have the target key {to}")
+}
+
 /// Reseal each credential of `store` to the key `to`. A dry run opens each blob and writes nothing.
 /// Each problem goes to `err` when it occurs.
 pub async fn reseal<S: ResealStore>(store: &S, ring: &KeyRing, to: KeyId, dry_run: bool, err: &mut (dyn Write + Send)) -> (Summary, Exit) {
     let mut summary = Summary::new(to, dry_run);
     // A failed write to `err` has no other place to go.
     let Some(target) = ring.public_key(&to) else {
-        let _ = writeln!(err, "the key ring does not have the target key {to}");
+        let _ = writeln!(err, "{}", no_target_key(to));
         return (summary, Exit::BadArgs);
     };
     let exit = match run(store, ring, target, &mut summary, err).await {
@@ -955,10 +964,12 @@ mod tests {
             (Stopped, Ran(Remain), Stopped),
             (Stopped, NoAgentHost, Stopped),
             (Stopped, NotChecked, Stopped),
-            // The two stores use one key ring, so a missing target key is bad for both.
+            (BadArgs, Ran(Done), BadArgs),
+            (BadArgs, Ran(Remain), BadArgs),
+            (BadArgs, Ran(Stopped), Stopped),
             (BadArgs, Ran(BadArgs), BadArgs),
             (BadArgs, NoAgentHost, BadArgs),
-            (BadArgs, NotChecked, BadArgs),
+            (BadArgs, NotChecked, Stopped),
             (Done, Ran(BadArgs), BadArgs),
             (Remain, Ran(BadArgs), BadArgs),
         ];

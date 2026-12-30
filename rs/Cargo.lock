@@ -3936,6 +3936,7 @@ dependencies = [
  "tonic-types",
  "tower",
  "tracing",
+ "tracing-log",
  "uuid",
  "zeroize",
 ]

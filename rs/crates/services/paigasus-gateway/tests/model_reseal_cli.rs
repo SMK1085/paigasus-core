@@ -194,6 +194,16 @@ impl Env {
         self.file("gateway.toml", &text);
     }
 
+    /// Change the link of `table` to the mode `tls` with the CA file `ca`.
+    fn tls(&self, table: &str, ca: &str) {
+        let text = std::fs::read_to_string(self.dir.path().join("gateway.toml")).expect("read");
+        let (before, link) = text.split_once(&format!("[{table}]\n")).expect("the table");
+        let link = link
+            .replacen("http://", "https://", 1)
+            .replacen("mode = \"loopback_insecure\"", &format!("mode = \"tls\", ca_cert_path = {:?}", self.path(ca)), 1);
+        self.file("gateway.toml", &format!("{before}[{table}]\n{link}"));
+    }
+
     /// Run the binary with `args` as they are.
     async fn command(&self, args: &[&str], stdin: &str) -> Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_paigasus-gateway"));
@@ -483,9 +493,8 @@ async fn a_missing_file_a_bad_config_and_a_missing_target_key_are_exit_1() {
 
     env.config(LONG_MS, &[OLD]);
     let out = env.reseal(&[]).await;
-    assert_eq!(out.code, Some(1), "{}", out.stderr);
-    assert!(out.stderr.contains(&to), "{}", out.stderr);
-    assert_eq!(out.stdout, alone(&summary(0, 0, 0, 0, "unknown")));
+    assert_eq!((out.code, out.stdout.as_str()), (Some(1), ""), "{}", out.stderr);
+    assert_eq!(out.stderr, format!("error: the key ring does not have the target key {to}\n"));
 
     // The key file does not exist.
     env.config(LONG_MS, &[OLD, NEW, 9]);
@@ -880,8 +889,15 @@ async fn a_token_that_is_too_large_on_a_shared_stdin_is_exit_1_with_no_call() {
 async fn a_labelled_line_with_one_stdin_file_is_exit_1_with_no_call() {
     let env = Env::with_host().await;
     let (iam, agents) = (env.path("token"), env.path("agent-token"));
-    env.assert_no_call(&env.reseal_tokens("-", &agents, &[], "iam operator-token\n").await, "--iam-credential-file");
-    env.assert_no_call(&env.reseal_tokens(&iam, "-", &[], "agent-host agent-operator-token\n").await, "--agent-host-credential-file");
+    const SPACE: &str = "invalid data (it has a space)";
+    env.assert_no_call(
+        &env.reseal_tokens("-", &agents, &[], "iam operator-token\n").await,
+        &format!("the token of --iam-credential-file: {SPACE}"),
+    );
+    env.assert_no_call(
+        &env.reseal_tokens(&iam, "-", &[], "agent-host agent-operator-token\n").await,
+        &format!("the token of --agent-host-credential-file: {SPACE}"),
+    );
 
     let env = Env::new().await;
     env.script(vec![list(vec![])], vec![]);
@@ -921,7 +937,27 @@ async fn a_bad_agent_token_or_a_missing_target_key_is_exit_1_with_no_call() {
     env.file("agent-token", "agent-operator-token\n");
     env.config(LONG_MS, &[OLD]);
     let out = env.reseal_both(&[]).await;
-    assert_eq!((out.code, env.calls(), env.agent_calls()), (Some(1), (0, 0), (0, 0)), "{}", out.stderr);
+    env.assert_no_call(&out, "the key ring does not have the target key");
+    assert_eq!(out.stderr.lines().count(), 1, "{}", out.stderr);
+}
+
+/// tonic takes a CA file with no certificate and then trusts nothing. So the command must find it before
+/// the model part writes.
+#[tokio::test]
+async fn a_ca_file_that_cannot_be_used_is_exit_1_with_no_call() {
+    for table in ["iam", "agents.host"] {
+        let env = Env::with_host().await;
+        env.script(vec![list(vec![org_row(1)]), list(vec![])], vec![written(GENERATION + 1)]);
+        env.tls(table, "canary-ca.pem");
+        // The file does not exist. Then it has no certificate.
+        env.assert_no_call(&env.reseal_both(&[]).await, &format!("{table}.tls ca_cert_path"));
+        for text in ["", "not a certificate"] {
+            env.file("canary-ca.pem", text);
+            let out = env.reseal_both(&[]).await;
+            env.assert_no_call(&out, &format!("{table}.tls ca_cert_path"));
+            assert!(!out.stderr.contains(&env.path("")), "{}", out.stderr);
+        }
+    }
 }
 
 /// Exit code 0 lets the operator remove the old key. So it needs an answer about the agent host.
