@@ -279,7 +279,7 @@ These families exist only when `[grpc_tls]` is set (SMA-1064). Each replica repo
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `agent_host_agent_routes_skipped_total` | counter | none | External agents that an answer of `ListAgentRoutes` left out, because the row holds a word that this binary does not know. It counts one for each agent and each answer. The warning in the log names the agent. The usual cause is an old replica next to a newer release: replace the old replica. |
+| `agent_host_agent_routes_skipped_total` | counter | none | External agents that an answer of `ListAgentRoutes` left out. It counts one for each agent and each answer. The warning in the log names the agent and the cause. Cause 1: the row holds a word that this binary does not know. The usual reason is an old replica next to a newer release: replace the old replica. Cause 2: the agent has a credential, and the request did not set `accepts_sealed_credentials`. The gateway then answers 404 for this agent. No gateway release sends the credential yet. A later gateway release sends it. Until then, remove the credential if the gateway must call the agent. The gateway then calls it with no credential. |
 
 ---
 
@@ -1214,7 +1214,8 @@ timers. Run the m0015 block before the m0014 block.
 
 Migration `m0016_create_external_agent` adds a column to `agent` and to `inbox`, and three tables for
 the external agents (SMA-1039). Each hosted agent and each inbox keeps its values. The egress sidecar
-waits for this migration, because it is the last one. Do the upgrade in this order:
+of this release waits for the last migration, `m0017_add_agent_credential` (see the next section). Do
+the upgrade in this order:
 
 1. Deploy the IAM that knows the actions `ManageExternalAgents` and `ReadAgentRoutes`. An older IAM
    makes the new API answer 503. The other APIs do not change.
@@ -1231,12 +1232,114 @@ waits for this migration, because it is the last one. Do the upgrade in this ord
 **Rollback.** See the README of the agent host, section "Rollback", `#### m0016`. The block deletes the
 external agents and their change record. Run the m0016 block before the m0015 block.
 
+#### Upgrade order for migration m0017
+
+Migration `m0017_add_agent_credential` adds the columns for the credential of an external agent to
+`agent_external` (SMA-1045). Each existing external agent has no credential. The egress sidecar waits
+for this migration, because it is the last one. Do the upgrade in this order:
+
+1. Deploy the IAM that knows the action `ResealAgentCredentials` before the host. With an older IAM, only
+   the two reseal calls fail: `ListExternalAgentCredentialsToReseal` and
+   `ResealExternalAgentCredential`. They answer `UNAVAILABLE` with the reason `iam-unavailable`. A set
+   and a clear of a credential work.
+2. Deploy the new agent host. Its boot applies the migration.
+3. Deploy the new egress sidecar after the host, or together with it. A new sidecar next to an old
+   host waits with no time limit.
+4. Replace ALL replicas before you set the first credential. An old replica does not know the new change
+   actions, so `ListAgentChanges` of that agent fails with `store-unavailable`. An old replica also gives
+   the route with no credential, so the gateway calls the agent without it.
+
+**Rollback.** See the README of the agent host, section "Rollback", `#### m0017`. The block loses the
+credentials of the external agents. An admin must set them again. Run the m0017 block before the m0016
+block.
+
+#### The credentials of external agents
+
+The README of the agent host, "The credential of an external agent", holds the routes, the rules of a
+write and the reseal calls. Turn the credentials on in this order:
+
+1. Deploy IAM, and then the agent host on ALL replicas (see the section before this one).
+2. Deploy a gateway that can send the credential. No gateway release sends it yet. A later gateway
+   release sends it. An older gateway answers 404 `agent-not-found` for each agent with a credential.
+3. Set the public key of the gateway: `external_agents.recipient_public_key_file`, or
+   `agentHost.externalAgents.recipientPublicKeySecret` in the Helm chart. The host then reports
+   `agents.external.credential`, but only when `grpc_addr` is also set.
+4. Deploy the agents console. The current agents console has no field for the credential.
+
+**Errors of a write.** The answer holds the code. Only `agent-credential-sealing-failed` also writes a
+log line.
+
+| Code | How to find the cause | What to do |
+|---|---|---|
+| `agent-credential-decision-required` (400) | `GET /v1/external-agents/{agent}` has `credential_set: true`, and the request changes the URL. | Send the new URL again with a new credential, or with `null` to remove the stored one. |
+| `agent-credential-not-configured` (400) | `/v1/service-info` has no `agents.external.credential`. | Set the public key (step 3). A clear works without it. |
+| `agent-credential-sealing-failed` (503) | Read the `error` lines of the host. `cannot read the recipient public key file of the agent credentials` has the `path` and the `kind`. `io` means that the host cannot read the file. `length` means that the file does not hold exactly 32 bytes. `the seal of an agent credential failed` has the `key_id`. | Correct the file or the Secret. Then do the write again. The host reads the file on each seal, so a restart is not necessary. |
+| `agent-credential-changed` (409) | For a set: the state changed in each of 3 tries. A reseal ran, or the host read a new public key. `GET /v1/external-agents/{agent}/changes` shows `reseal_credential` rows. For the reseal call: the stored generation or key id is not the expected one. | Do the write again after the reseal ends. For the reseal call, read the list again. |
+
+**Replace a credential at the agent.** A write reaches the gateway at the latest after 30 s. When the
+gateway cannot load the routes, it uses the old state for at most 300 s. Then it answers 503
+(`agent-registry-unavailable`) until a load is successful. Do these steps:
+
+1. Let the agent accept the old and the new credential.
+2. Set the new credential with `PUT /v1/external-agents/{agent}/credential`. This ends the open runs of
+   the agent.
+3. Wait 300 s. Then revoke the old credential at the agent.
+
+**A removal is not a revocation.** A person who can write in the database can put back an old blob, and
+the gateway opens it. To revoke a credential, revoke it at the agent.
+
+**A change of the gateway key.** Each replica compares the blobs with the public key that it reads.
+First, give each gateway the new private key (`RUNBOOK-model-credentials.md`, section 5, step 1). Then
+give the agent host the new public key (see "Rotate a Secret" and
+`agentHost.externalAgents.secretVersion`). Make sure that each agent host replica has the new key, and that
+no agent host pod with the old key runs. Only a reseal list that you read after that counts. An empty
+list before that is no proof that nobody needs the old key.
+
+The reseal list is gRPC only, on `grpc_addr`: service `paigasus.agents.v1.ExternalAgentService`, method
+`ListExternalAgentCredentialsToReseal`. The caller needs the action `ResealAgentCredentials` at Root
+(role `agent_credential_resealer` or `platform_admin`). The host has no gRPC reflection, so give
+`grpcurl` the proto files. Make the file `admin-header` as `RUNBOOK-model-credentials.md`, section 5,
+"The administrator token", says. Start a port forward in a second terminal:
+
+```bash
+kubectl -n <namespace> port-forward deployment/<agent host deployment> 9096:<gRPC port>
+```
+
+Then read the list. With TLS on the gRPC port, replace `-plaintext` with `-cacert <CA file>` and
+`-authority <name in the certificate>`.
+
+```bash
+ADMIN_TOKEN="$(sed 's/^Authorization: Bearer //' admin-header)" \
+  grpcurl -plaintext -expand-headers -H 'authorization: Bearer ${ADMIN_TOKEN}' \
+  -import-path <repository>/contracts/proto -proto paigasus/agents/v1/agents.proto \
+  -d '{"limit":100}' 127.0.0.1:9096 \
+  paigasus.agents.v1.ExternalAgentService/ListExternalAgentCredentialsToReseal > reseal-list.json
+jq -r '.recipientKeyId // ""' reseal-list.json | base64 -d | od -An -v -tx1 | tr -d ' \n'; echo
+jq -r '.credentials[]?.agentPrn' reseal-list.json
+jq -r '.nextCursor // empty' reseal-list.json
+```
+
+**The first line must be `<new key id>`,** the 16 hex characters of step 1. It is the field
+`recipient_key_id`, which `grpcurl` shows in base64.
+
+- A different id: **stop**. The host does not read the new public key. Do not remove the old key.
+- An empty line: **stop**. The call failed, or the host has no public key setting.
+
+The next lines are the agents of the list. A last line that is a UUID is the cursor of the next page. Then
+read that page with `-d '{"cursor":"<cursor>","limit":100}'`. One answer comes from one replica only, so
+also do the check of each replica above.
+
+No release has a reseal command yet. Until then, an admin sets each listed credential again. Exit code 0
+of the command `model-credentials reseal` does not cover these credentials. Remove the old key only when
+the id is correct and the list is empty. Remove it only with step 8 of section 5 of
+`RUNBOOK-model-credentials.md`, which has more conditions.
+
 #### Rollout order
 
 1. Deploy IAM and the gateway first. An older IAM makes every Defer a Deny. This is safe. An older
    IAM also sends an empty `authorized_party` (SMA-954), so every approval is 403.
 2. Deploy the agent host with no `[approvals]` section. The boot runs all migrations.
-   The egress sidecar of the same release waits for the last migration, `m0016_create_external_agent`. Deploy
+   The egress sidecar of the same release waits for the last migration, `m0017_add_agent_credential`. Deploy
    the sidecar and the host together. A new sidecar next to an old host waits with no time limit.
 3. Deploy the gateway-console confirmation page of the second release (PR 2). With the Helm chart,
    set `agentHost.grpcPort` and put `grpc_addr` with the same port in `configToml`. The chart then
@@ -1319,6 +1422,8 @@ by default. Read `charts/paigasus/README.md` (section "The agent host") for the 
 | `agentHost.gateway.apiKeySecret` | Optional. A Secret with the key `api-key`. |
 | `agentHost.secretFiles` | Optional. A list of `{name, secretName, key}`. |
 | `agentHost.secretsVersion` | Optional. Change it to restart the pod. |
+| `agentHost.externalAgents.recipientPublicKeySecret` | Optional. A Secret with the key `public-key`: 32 raw bytes, the X25519 public key of the gateway. The chart refuses it with an image tag of `0.11.1` or earlier. |
+| `agentHost.externalAgents.secretVersion` | Optional. Change it after an in-place rotation of that Secret, so the pod restarts. |
 | `agentHost.configToml` | Required. The text of `agent-host.toml`. The chart writes it as given. The file always ends with one newline. This does not change the TOML. |
 | `agentHost.grpcPort` | Optional. The port of the gRPC listener. The agents console and the approval page need it. Set `grpc_addr` in `configToml` to the same port. |
 | `agentHost.resources` | Optional. Kubernetes resource requests and limits. |
@@ -1423,6 +1528,7 @@ The host reports these capabilities on `/v1/service-info`:
 | `agents.timers` | 14 | `grpc_addr` is set. The timer RPCs use Postgres only, so a replica with no scheduler also reports it. |
 | `agents.authoring` | 17 | `grpc_addr` is set. It shows that the host serves `GetAgentOptions`. |
 | `agents.external` | 19 | `grpc_addr` is set. It shows that the host serves `ExternalAgentService` and `AgentRouteService`. |
+| `agents.external.credential` | 22 | `grpc_addr` and `external_agents.recipient_public_key_file` are set. It shows that the host can seal a credential of an external agent. The host reports it also when the file is missing. |
 
 Each console page makes no gRPC call without the capability of its section. The Memory tab of an
 inbox needs `agents.memory`. The Timers tab needs `agents.timers`. Without
@@ -1437,7 +1543,8 @@ kubectl port-forward svc/<agent host Service name> 8086:8086
 curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8086/v1/service-info
 ```
 
-The answer of a host with `grpc_addr`, `[approvals]` and Postgres memory holds
+The answer of a host with `grpc_addr`, `[approvals]`, Postgres memory and no
+`external_agents.recipient_public_key_file` holds
 `"capabilities":["agents.registry","agents.operations","agents.approvals","agents.memory","agents.timers","agents.authoring","agents.external"]`. Read
 another answer as follows:
 
@@ -1452,6 +1559,14 @@ another answer as follows:
 - No `agents.authoring`: the host is too old. It does not serve `GetAgentOptions`. The console hides
   **Create agent**. **Bind inbox** still works.
 - No `agents.external`: the host is too old. It has no registry of external agents.
+- No `agents.external.credential`: the host cannot seal a credential.
+  `external_agents.recipient_public_key_file` is not set, `grpc_addr` is not set, or the host is too
+  old. Do not send a credential to such a host. A host with no setting refuses a new or a resealed
+  credential. It can still clear a credential. A host that is too old ignores the field in gRPC: it
+  registers the agent with no credential and gives no error.
+- `agents.external.credential` is present, but a write of a credential fails with
+  `agent-credential-sealing-failed`: the host cannot use the file of the public key, or the seal
+  failed. Make sure that the file is at the path and holds the 32 bytes of the key.
 - 404: `configToml` has no `[iam]` section. The route is then off.
 - 401: the host refuses the token.
 
@@ -1464,15 +1579,15 @@ organization in the agents console. It does not show that a user may read an inb
 
 #### Upgrade order for the operator API
 
-Do the upgrade in this order. Section 5, "Upgrade order for migration m0014" and the two sections after it, give the order for
+Do the upgrade in this order. Section 5, "Upgrade order for migration m0014" and the three sections after it, give the order for
 the migration and the sidecar. Follow it.
 
-1. Deploy the new agent host. Its boot applies m0014, m0015 and m0016. The new capabilities appear on
+1. Deploy the new agent host. Its boot applies m0014, m0015, m0016 and m0017. The new capabilities appear on
    `/v1/service-info`.
 2. Deploy the new egress sidecar after the host, or together with it.
 3. Check the host after the upgrade. `GET /v1/service-info` must list `agents.operations`. The
-   table `agent_host_migrations` must hold the rows `m0014_add_replay`, `m0015_add_timer_paused` and
-   `m0016_create_external_agent`.
+   table `agent_host_migrations` must hold the rows `m0014_add_replay`, `m0015_add_timer_paused`,
+   `m0016_create_external_agent` and `m0017_add_agent_credential`.
    No pod may wait for them.
 4. Deploy the new agents console after the host. An older host has no `agents.operations`, and the
    console hides the inbox pages for it.
@@ -1694,6 +1809,11 @@ The agent host reads every secret once at boot. Kubernetes updates a mounted fil
 changes, but the process does not read it again. After you change a Secret in place, change
 `agentHost.secretsVersion`. The pod then restarts. The chart cannot see the content of an external
 Secret.
+
+The one exception is the public key of `agentHost.externalAgents.recipientPublicKeySecret`. The agent
+host reads it again for each seal, so a new key needs no restart. Kubernetes updates the mounted file
+after a delay. To use the new key at once, change `agentHost.externalAgents.secretVersion`. Before you
+remove the old gateway key, read "The credentials of external agents", "A change of the gateway key".
 
 ### Roll back
 

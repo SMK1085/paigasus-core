@@ -192,8 +192,8 @@ pub async fn http_status(port: u16, path: &str) -> Option<(u16, String)> {
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 pub struct Child {
     pub child: std::process::Child,
-    /// Stdout and stderr of the child, capped at 16 KiB. The reader threads must run: a full
-    /// pipe blocks the child on its next write.
+    /// Stdout and stderr of the child, up to the cap: 16 KiB, or [`DEFAULT_LOG_CAP`]. The reader
+    /// threads must run: a full pipe blocks the child on its next write.
     log: Arc<Mutex<String>>,
 }
 
@@ -228,6 +228,25 @@ pub fn spawn_service_with(url: &str, extra_env: &[(&str, String)]) -> (Child, u1
 /// reads `agent-host.toml` from its working directory, so a test puts its config file there.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 pub fn spawn_service_in(url: &str, dir: Option<&std::path::Path>, extra_env: &[(&str, String)]) -> (Child, u16) {
+    let (cmd, port) = service_command(url, dir, extra_env);
+    (start(cmd, 16 * 1024), port)
+}
+
+/// The log cap of [`spawn_service_with_default_log`].
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub const DEFAULT_LOG_CAP: usize = 4 * 1024 * 1024;
+
+/// Like [`spawn_service_with`], for a test that reads the whole log of the default filter. The child
+/// does not get a `RUST_LOG` of the shell, and the cap is [`DEFAULT_LOG_CAP`].
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub fn spawn_service_with_default_log(url: &str, extra_env: &[(&str, String)]) -> (Child, u16) {
+    let (mut cmd, port) = service_command(url, None, extra_env);
+    cmd.env_remove("RUST_LOG");
+    (start(cmd, DEFAULT_LOG_CAP), port)
+}
+
+/// The command of the built service, and its HTTP port.
+fn service_command(url: &str, dir: Option<&std::path::Path>, extra_env: &[(&str, String)]) -> (std::process::Command, u16) {
     let port = free_port();
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_paigasus-agent-host"));
     if let Some(dir) = dir {
@@ -242,6 +261,11 @@ pub fn spawn_service_in(url: &str, dir: Option<&std::path::Path>, extra_env: &[(
     for (key, value) in extra_env {
         cmd.env(key, value);
     }
+    (cmd, port)
+}
+
+/// Starts `cmd` and keeps its output up to `cap` bytes.
+fn start(mut cmd: std::process::Command, cap: usize) -> Child {
     let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("spawn paigasus-agent-host");
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
@@ -252,13 +276,13 @@ pub fn spawn_service_in(url: &str, dir: Option<&std::path::Path>, extra_env: &[(
             use std::io::BufRead;
             for line in std::io::BufReader::new(reader).lines().map_while(Result::ok) {
                 let mut buf = writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                if buf.len() < 16 * 1024 {
+                if buf.len() < cap {
                     buf.push_str(&format!("[{name}] {line}\n"));
                 }
             }
         });
     }
-    (Child { child, log }, port)
+    Child { child, log }
 }
 
 /// Polls `path` until it answers `want`. It panics with the log of the child when the child

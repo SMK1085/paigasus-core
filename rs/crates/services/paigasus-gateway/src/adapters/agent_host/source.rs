@@ -83,6 +83,9 @@ impl AgentRouteSource for GrpcAgentRouteSource {
         let bearer = self.credential.read().await.map_err(AgentSourceError::Unavailable)?;
         let mut req = with_correlation(Request::new(pb::ListAgentRoutesRequest {
             org_prn: format!("prn:pgs:iam:::organization/{}", org.hyphenated()),
+            // SMA-1045: the gateway cannot open a sealed credential yet, so the host leaves out each
+            // agent that has one. PR 3 of SMA-1045 sends true.
+            accepts_sealed_credentials: false,
         }));
         req.metadata_mut().insert("authorization", bearer);
         // The timer covers the complete call: the connection, the headers, the message and the trailers.
@@ -173,6 +176,7 @@ mod tests {
             route_generation: 7,
             entry_paths: vec![pb::AgentEntryPath::Interactive as i32],
             allow_system_messages: true,
+            sealed_credential: None,
         }
     }
 

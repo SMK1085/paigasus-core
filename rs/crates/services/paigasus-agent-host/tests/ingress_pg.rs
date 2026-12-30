@@ -46,6 +46,7 @@ fn app_with(db: &DatabaseConnection, iam: StubIam) -> Router {
                     grpc: false,
                     approvals: false,
                     memory: false,
+                    external_credential: false,
                 }),
             })),
             agents: None,

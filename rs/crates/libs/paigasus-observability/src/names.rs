@@ -236,8 +236,9 @@ pub const AGENT_HOST_TIMER_FIRE_ERRORS_TOTAL: &str = "agent_host_timer_fire_erro
 pub const AGENT_HOST_TIMER_FAILED_TOTAL: &str = "agent_host_timer_failed_total";
 /// Buffered timer cancels that found the timer not live.
 pub const AGENT_HOST_TIMER_CANCEL_NOT_ACTIVE_TOTAL: &str = "agent_host_timer_cancel_not_active_total";
-/// External agents that a route answer left out, because the row holds a word that this binary does
-/// not know (SMA-1039). It counts one for each agent and each answer. No label.
+/// External agents that a route answer left out. There are two causes: the row holds a word that this
+/// binary does not know (SMA-1039), or the agent has a credential and the gateway does not accept a
+/// sealed credential (SMA-1045). It counts one for each agent and each answer. No label.
 pub const AGENT_HOST_AGENT_ROUTES_SKIPPED_TOTAL: &str = "agent_host_agent_routes_skipped_total";
 /// The duration of one scheduler pass, in seconds.
 pub const AGENT_HOST_SCHEDULER_PASS_DURATION_SECONDS: &str = "agent_host_scheduler_pass_duration_seconds";

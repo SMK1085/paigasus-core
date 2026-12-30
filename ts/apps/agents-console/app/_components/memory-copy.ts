@@ -22,7 +22,6 @@ export const MEMORY_COPY = {
   discard: 'Discard text',
   keepEditing: 'Keep editing',
   filterFiles: 'Filter files',
-  noMatch: 'Nothing matches this filter.',
   overLimit: 'The text is too long. Remove text to save the file.',
   carriageReturn: 'This file contains CR line ends. The editor would change them, so it only shows the file.',
   tooLarge: `This file is larger than ${String(EDITOR_MAX_BYTES)} bytes. The editor only shows the file.`,

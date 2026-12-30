@@ -555,6 +555,21 @@ never sends it to the browser. The chart does not set the listener address. Put 
 the first table header, and add the `[iam]` section that the listener needs. R10 refuses a
 different port. Without `grpcPort` the render does not change.
 
+`agentHost.externalAgents.recipientPublicKeySecret` (SMA-1045) is optional and empty by default. It is
+the name of an existing Secret with the key `public-key`: 32 raw bytes, the X25519 public key of the
+gateway. The agent host seals the bearer credential of each external agent with this key.
+
+- The chart mounts the key in the agent-host pod at
+  `/etc/paigasus/agent-credential-recipient/public-key`, with mode `0440` and no `subPath`. It sets
+  `AGENT_HOST_EXTERNAL_AGENTS__RECIPIENT_PUBLIC_KEY_FILE` to this path.
+- The value is separate from `iam.modelCredentials.recipientPublicKeySecret`. The chart does not copy
+  the IAM value. To use one key for both, give the same Secret name to both values.
+- An agent host up to 0.11.1 does not start with this value, because it refuses an unknown setting.
+  The chart refuses such an image tag (R14). Set `agentHost.image.tag` to a later version first.
+- Change `agentHost.externalAgents.secretVersion` after an in-place rotation of the Secret. The
+  agent-host pod then restarts.
+- R13 refuses the value when `configToml` also sets `external_agents.recipient_public_key_file`.
+
 `agentHost.grpcTls` (SMA-1064) is optional and off by default. It turns on TLS on that port. The
 operator steps are in `docs/ops/RUNBOOK-chart.md` § 14.
 
@@ -593,7 +608,8 @@ Rules for the templates:
 The agent-host refusals live in `paigasus.validateAgentHost`. `tests/refusals.sh` checks each one.
 
 - R0. `agentHost` is not a map, or `enabled`, `metrics.serviceMonitor.enabled` or
-  `metrics.prometheusRule.enabled` is not a boolean. This refusal also applies when the block is off.
+  `metrics.prometheusRule.enabled` is not a boolean, or `externalAgents` is not a map. This refusal
+  also applies when the block is off.
 - R1. `database.existingSecret` is empty.
 - R2. `configToml` is empty, is not a string, or is not valid TOML.
 - R3. `configToml` sets `http_addr` or `database_url`.
@@ -626,8 +642,12 @@ The agent-host refusals live in `paigasus.validateAgentHost`. `tests/refusals.sh
   It fails for a near name too, for example `[grpc-tls]`, `[grpcTls]` or `[grpc_tsl]`: the host ignores such
   a section and serves plain text. With `existingSecret` set, it fails for an `agentHost.image.tag` up to
   `0.10.1`, because that agent host has no TLS listener. A tag that is not a version `X.Y.Z` passes.
+- R13. `externalAgents.recipientPublicKeySecret` is set, and `configToml` sets
+  `external_agents.recipient_public_key_file`.
+- R14. `externalAgents.recipientPublicKeySecret` is set, and `agentHost.image.tag` is `0.11.1` or
+  earlier. An empty tag is the `appVersion`. A tag that is not a version `X.Y.Z` passes.
 
-R1 to R12 apply only when `agentHost.enabled` is true.
+R1 to R14 apply only when `agentHost.enabled` is true.
 
 ## The agents zone (`zones.agents`)
 

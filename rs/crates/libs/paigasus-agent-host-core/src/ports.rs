@@ -14,7 +14,7 @@ use jiff::Timestamp;
 use uuid::Uuid;
 
 use crate::claim::{Claim, ClaimConfig};
-use crate::external_agent::{ChangeAuthor, ChangeRecord, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord};
+use crate::external_agent::{ChangeAuthor, ChangeRecord, CredentialChange, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, NewCredential, ResealCandidate, ResealWrite, SealedBlob};
 pub use crate::fault::FaultPoint;
 use crate::ids::{AgentId, EventId, InboxId, PrincipalId, ThreadId, TimerId};
 use crate::inbox::{Inbox, NewInboxEvent};
@@ -287,12 +287,23 @@ pub trait AgentRegistry: Send + Sync {
 /// Every method sees external agents only. A hosted agent is [`RegistryError::NotFound`] or `None`.
 /// Each write that changes a value adds one row to the change record, in the transaction of the
 /// write. A write that changes no value writes nothing and returns the stored agent.
+///
+/// A write that can change the credential checks in this order: archived, version, credential.
 #[async_trait]
 pub trait ExternalAgentRegistry: Send + Sync {
     /// Store a new agent, its observation and its first change row. `max_active` is the most active
     /// external agents of the organization. At the limit the answer is
-    /// [`RegistryError::ExternalAgentLimit`], also when two registrations run at the same time.
-    async fn register(&self, id: &AgentId, label: &str, fields: &ExternalAgentFields, max_active: u32, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError>;
+    /// [`RegistryError::ExternalAgentLimit`], also when two registrations run at the same time. A
+    /// `credential` gets the generation 1.
+    async fn register(
+        &self,
+        id: &AgentId,
+        label: &str,
+        fields: &ExternalAgentFields,
+        credential: Option<&SealedBlob>,
+        max_active: u32,
+        author: &ChangeAuthor,
+    ) -> Result<ExternalAgentRecord, RegistryError>;
     /// Read an agent by id. It returns `None` when no external agent has the id.
     async fn get(&self, id: Uuid) -> Result<Option<ExternalAgentRecord>, RegistryError>;
     /// List the agents of an organization, in order of id.
@@ -300,13 +311,33 @@ pub trait ExternalAgentRegistry: Send + Sync {
     /// Apply `patch` to the stored values. `version` is the version that the caller read, or `None`
     /// for no check. A new URL resets the observation. A patch of only `enabled` is an enable or a
     /// disable in the change record.
-    async fn update(&self, id: &AgentId, version: Option<u64>, patch: &ExternalAgentPatch, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError>;
-    /// Archive an agent. A second archive changes nothing.
+    ///
+    /// A new URL with a stored credential and [`CredentialChange::Keep`] is
+    /// [`RegistryError::AgentCredentialDecisionRequired`]. A new credential with a wrong expected
+    /// generation is [`RegistryError::AgentCredentialChanged`].
+    async fn update(&self, id: &AgentId, version: Option<u64>, patch: &ExternalAgentPatch, credential: &CredentialChange, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError>;
+    /// Store or replace the credential. A wrong expected generation is
+    /// [`RegistryError::AgentCredentialChanged`]. The observation stays.
+    async fn set_credential(&self, id: &AgentId, version: u64, credential: &NewCredential, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError>;
+    /// Remove the credential. With no stored credential it changes nothing. The observation stays.
+    async fn clear_credential(&self, id: &AgentId, version: u64, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError>;
+    /// Archive an agent and remove its credential. A second archive changes nothing.
     async fn archive(&self, id: &AgentId, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError>;
     /// List the change record of an agent, newest first. The caller of the port checks the agent.
     async fn changes(&self, id: &AgentId, page: PageRequest) -> Result<Page<ChangeRecord>, RegistryError>;
     /// The active and enabled agents of an organization, in order of the label.
     async fn routes(&self, org: Uuid) -> Result<Vec<ExternalAgentRecord>, RegistryError>;
+    /// The stored blobs of all organizations whose first 9 bytes are not `header`, in order of the
+    /// agent id, after the agent `after`. `header` is the version byte and the current key id. `None`
+    /// selects each blob. It gives at most `limit` rows.
+    ///
+    /// An operator removes the old key when this list is empty. So a row that cannot be read is an
+    /// error, and never a row that the list leaves out.
+    async fn reseal_candidates(&self, header: Option<[u8; 9]>, after: Option<Uuid>, limit: u32) -> Result<Vec<ResealCandidate>, RegistryError>;
+    /// Replace the stored blob, and return the new generation. It changes no version, no route
+    /// generation and no time of the agent. An unknown agent, no stored blob, and a stored generation
+    /// or key id that is not the expected one are all [`RegistryError::AgentCredentialChanged`].
+    async fn reseal_credential(&self, write: &ResealWrite, author: &ChangeAuthor) -> Result<i64, RegistryError>;
 }
 
 /// What this host can run. The registry checks the model and the tools of an agent against it.

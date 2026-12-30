@@ -253,6 +253,13 @@ pub enum RegistryError {
     /// Another organization has an active agent on a gateway model (SMA-851 D3).
     #[error("gateway organization taken")]
     GatewayOrgTaken,
+    /// The URL of an external agent changes, a credential is stored, and the write does not say what
+    /// to do with it (SMA-1045).
+    #[error("agent credential decision required")]
+    AgentCredentialDecisionRequired,
+    /// The stored credential generation is not the expected one (SMA-1045).
+    #[error("agent credential changed")]
+    AgentCredentialChanged,
     #[error("store error")]
     Store(String),
 }

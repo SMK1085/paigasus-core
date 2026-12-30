@@ -249,6 +249,13 @@ impl FakeIam {
             .push((format!("prn:pgs:iam:::principal/{principal}"), action.to_owned(), format!("prn:pgs:iam:::organization/{org}")));
     }
 
+    /// Grant `action` to `principal` at the Root node only. As with [`FakeIam::grant_action_in_org`],
+    /// the self-query then refuses that action for that principal in every other resource.
+    pub fn grant_action_at_root(&self, principal: Uuid, action: &str) {
+        let grant = (format!("prn:pgs:iam:::principal/{principal}"), action.to_owned(), super::stub_iam::ROOT_PRN.to_owned());
+        self.grants.lock().expect("the grants lock").push(grant);
+    }
+
     /// Make `IsAuthorized` fail with `unavailable`, or stop failing. `Introspect` is not affected.
     pub fn fail_authorizations(&self, fail: bool) {
         self.authorization_fails.store(fail, Ordering::SeqCst);

@@ -3,7 +3,7 @@
 //! Helpers for the tests of the external agents (SMA-1039).
 
 use paigasus_agent_host::adapters::persistence::external_agents::PgExternalAgentRegistry;
-use paigasus_agent_host_core::external_agent::{ChangeAuthor, ChangeCredential, ExternalAgentFields, ExternalAgentProtocol, ExternalAgentRecord};
+use paigasus_agent_host_core::external_agent::{ChangeAuthor, ChangeCredential, ExternalAgentFields, ExternalAgentProtocol, ExternalAgentRecord, SealedBlob};
 use paigasus_agent_host_core::ids::{AgentId, PrincipalId};
 use paigasus_agent_host_core::ports::ExternalAgentRegistry;
 use sea_orm::DatabaseConnection;
@@ -27,6 +27,12 @@ pub fn external_fields() -> ExternalAgentFields {
     }
 }
 
+/// A blob of the shortest valid length. Each byte is `n`. No key opens it, and the host never tries.
+#[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
+pub fn blob(n: u8) -> SealedBlob {
+    SealedBlob::new(vec![n; 58])
+}
+
 /// An API key caller.
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 pub fn key_author() -> ChangeAuthor {
@@ -40,7 +46,7 @@ pub fn key_author() -> ChangeAuthor {
 #[allow(dead_code, reason = "each test binary compiles this file and uses a part of it")]
 pub async fn register(db: &DatabaseConnection, id: &AgentId, label: &str) -> ExternalAgentRecord {
     PgExternalAgentRegistry::new(db.clone())
-        .register(id, label, &external_fields(), 500, &key_author())
+        .register(id, label, &external_fields(), None, 500, &key_author())
         .await
         .expect("register an external agent")
 }

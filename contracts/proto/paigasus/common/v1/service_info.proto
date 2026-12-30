@@ -206,6 +206,11 @@ enum Capability {
   // agents can be registered, and the gateway can read their routes (SMA-1039). Present when the
   // gRPC listener is served, also with the worker off.
   CAPABILITY_AGENTS_EXTERNAL = 19;
+
+  // "agents.external.credential" — the agent host can seal a credential of an external agent
+  // (SMA-1045). Present when the public key setting is present. A client must not send a credential
+  // without it: an older host ignores the field. 20 and 21 are reserved for other capabilities.
+  CAPABILITY_AGENTS_EXTERNAL_CREDENTIAL = 22;
 }
 
 message GetServiceInfoRequest {}

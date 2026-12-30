@@ -35,6 +35,8 @@ export default defineConfig({
     environment: 'jsdom',
     setupFiles: ['./tests/setup.ts'],
     include: ['tests/**/*.test.{ts,tsx}'],
+    // The type tests (*.test-d.ts). vitest runs them only when `enabled` is true.
+    typecheck: { enabled: true, include: ['tests/**/*.test-d.ts'] },
     // React Testing Library registers its automatic cleanup only when a global afterEach
     // exists, and vitest defaults globals to false. Without this the DOM accumulates between
     // tests and axe then reports duplicate-id and duplicate-landmark violations belonging to
