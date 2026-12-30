@@ -117,17 +117,19 @@
   /*
    * The chart colours (SMA-1123). Each one has 3:1 or more on the background, the card and the
    * popover. Neighbours differ in lightness, and no one of the eight looks like the destructive red.
+   * Any two of the eight differ in hue and in perceived distance, also with a colour vision
+   * deficiency. In the order of the series: blue, amber, olive, green, teal, violet, magenta, cyan.
    * tests/charts/chart-tokens.test.ts holds these rules. The tokens have no Tailwind alias: the
    * charts use var(--pgs-chart-...) in SVG attributes.
    */
   --pgs-chart-1: oklch(0.48 0.17 262);
-  --pgs-chart-2: oklch(0.64 0.12 75);
-  --pgs-chart-3: oklch(0.5 0.09 180);
-  --pgs-chart-4: oklch(0.62 0.17 310);
-  --pgs-chart-5: oklch(0.46 0.11 145);
-  --pgs-chart-6: oklch(0.64 0.11 225);
-  --pgs-chart-7: oklch(0.45 0.17 295);
-  --pgs-chart-8: oklch(0.62 0.12 120);
+  --pgs-chart-2: oklch(0.622 0.119 75);
+  --pgs-chart-3: oklch(0.498 0.106 110);
+  --pgs-chart-4: oklch(0.383 0.108 145);
+  --pgs-chart-5: oklch(0.537 0.098 180);
+  --pgs-chart-6: oklch(0.382 0.186 297);
+  --pgs-chart-7: oklch(0.504 0.173 332);
+  --pgs-chart-8: oklch(0.614 0.119 227);
   --pgs-chart-other: oklch(0.62 0.015 286.1);
   --pgs-chart-no-data: oklch(0.552 0.016 285.9);
 }
@@ -153,13 +155,13 @@
     /* See the :root block's comment — the scrim intentionally does not vary by theme. */
     --pgs-overlay: oklch(0 0 0 / 50%);
     --pgs-chart-1: oklch(0.66 0.15 262);
-    --pgs-chart-2: oklch(0.82 0.13 80);
-    --pgs-chart-3: oklch(0.64 0.1 180);
-    --pgs-chart-4: oklch(0.78 0.13 310);
-    --pgs-chart-5: oklch(0.66 0.14 145);
-    --pgs-chart-6: oklch(0.83 0.09 225);
-    --pgs-chart-7: oklch(0.62 0.17 295);
-    --pgs-chart-8: oklch(0.82 0.14 120);
+    --pgs-chart-2: oklch(0.828 0.098 75);
+    --pgs-chart-3: oklch(0.659 0.132 110);
+    --pgs-chart-4: oklch(0.899 0.092 145);
+    --pgs-chart-5: oklch(0.721 0.128 180);
+    --pgs-chart-6: oklch(0.586 0.18 297);
+    --pgs-chart-7: oklch(0.798 0.179 332);
+    --pgs-chart-8: oklch(0.583 0.091 227);
     --pgs-chart-other: oklch(0.6 0.015 286.1);
     --pgs-chart-no-data: oklch(0.705 0.015 286.1);
   }
@@ -185,13 +187,13 @@
   /* See the :root block's comment — the scrim intentionally does not vary by theme. */
   --pgs-overlay: oklch(0 0 0 / 50%);
   --pgs-chart-1: oklch(0.66 0.15 262);
-  --pgs-chart-2: oklch(0.82 0.13 80);
-  --pgs-chart-3: oklch(0.64 0.1 180);
-  --pgs-chart-4: oklch(0.78 0.13 310);
-  --pgs-chart-5: oklch(0.66 0.14 145);
-  --pgs-chart-6: oklch(0.83 0.09 225);
-  --pgs-chart-7: oklch(0.62 0.17 295);
-  --pgs-chart-8: oklch(0.82 0.14 120);
+  --pgs-chart-2: oklch(0.828 0.098 75);
+  --pgs-chart-3: oklch(0.659 0.132 110);
+  --pgs-chart-4: oklch(0.899 0.092 145);
+  --pgs-chart-5: oklch(0.721 0.128 180);
+  --pgs-chart-6: oklch(0.586 0.18 297);
+  --pgs-chart-7: oklch(0.798 0.179 332);
+  --pgs-chart-8: oklch(0.583 0.091 227);
   --pgs-chart-other: oklch(0.6 0.015 286.1);
   --pgs-chart-no-data: oklch(0.705 0.015 286.1);
 }

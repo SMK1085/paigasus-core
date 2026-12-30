@@ -18,23 +18,77 @@ function values(name: string): Oklch[] {
   return [...css.matchAll(new RegExp(`--pgs-${name}: oklch\\(([\\d.]+) ([\\d.]+) ([\\d.]+)\\);`, 'g'))].map((m) => [Number(m[1]), Number(m[2]), Number(m[3])]);
 }
 
-/** The relative luminance of an oklch colour. */
-function luminance([l, c, h]: Oklch): number {
+const clip = (v: number): number => Math.min(1, Math.max(0, v));
+
+/** The linear sRGB parts of an oklch colour, in the gamut of sRGB. */
+function linear([l, c, h]: Oklch): [number, number, number] {
   const a = c * Math.cos((h * Math.PI) / 180);
   const b = c * Math.sin((h * Math.PI) / 180);
   const long = (l + 0.3963377774 * a + 0.2158037573 * b) ** 3;
   const medium = (l - 0.1055613458 * a - 0.0638541728 * b) ** 3;
   const short = (l - 0.0894841775 * a - 1.291485548 * b) ** 3;
-  const clip = (v: number): number => Math.min(1, Math.max(0, v));
-  const red = clip(4.0767416621 * long - 3.3077115913 * medium + 0.2309699292 * short);
-  const green = clip(-1.2684380046 * long + 2.6097574011 * medium - 0.3413193965 * short);
-  const blue = clip(-0.0041960863 * long - 0.7034186147 * medium + 1.707614701 * short);
+  return [
+    clip(4.0767416621 * long - 3.3077115913 * medium + 0.2309699292 * short),
+    clip(-1.2684380046 * long + 2.6097574011 * medium - 0.3413193965 * short),
+    clip(-0.0041960863 * long - 0.7034186147 * medium + 1.707614701 * short),
+  ];
+}
+
+/** The relative luminance of an oklch colour. */
+function luminance(color: Oklch): number {
+  const [red, green, blue] = linear(color);
   return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
 }
 
 function contrast(x: Oklch, y: Oklch): number {
   const [low, high] = [luminance(x), luminance(y)].sort((p, q) => p - q) as [number, number];
   return (high + 0.05) / (low + 0.05);
+}
+
+/*
+ * The difference between two of the eight colours. The measure is the Euclidean distance in OKLab
+ * (deltaE-OK). For a colour vision deficiency, the colour goes first through the matrix of Machado,
+ * Oliveira and Fernandes (2009) at severity 1.0, in linear sRGB.
+ */
+const VISION = {
+  normal: [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ],
+  deuteranopia: [
+    [0.367322, 0.860646, -0.227968],
+    [0.280085, 0.672501, 0.047413],
+    [-0.01182, 0.04294, 0.968881],
+  ],
+  protanopia: [
+    [0.152286, 1.052583, -0.204868],
+    [0.114503, 0.786281, 0.099216],
+    [-0.003882, -0.048116, 1.051998],
+  ],
+  tritanopia: [
+    [1.255528, -0.076749, -0.178779],
+    [-0.078411, 0.930809, 0.147602],
+    [0.004733, 0.691367, 0.3039],
+  ],
+} as const;
+
+/** The smallest permitted distance between any two of the eight colours. */
+const SMALLEST = { normal: 0.11, deuteranopia: 0.06, protanopia: 0.06, tritanopia: 0.06 } as const;
+/** The smallest permitted angle between the hues of any two of the eight. */
+const SMALLEST_HUE = 35;
+
+function seen(color: Oklch, matrix: (typeof VISION)[keyof typeof VISION]): [number, number, number] {
+  const rgb = linear(color);
+  const [r, g, b] = matrix.map((row) => clip(row[0] * rgb[0] + row[1] * rgb[1] + row[2] * rgb[2])) as [number, number, number];
+  const long = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const medium = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const short = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return [
+    0.2104542553 * long + 0.793617785 * medium - 0.0040720468 * short,
+    1.9779984951 * long - 2.428592205 * medium + 0.4505937099 * short,
+    0.0259040371 * long + 0.7827717662 * medium - 0.808675766 * short,
+  ];
 }
 
 /** The angle between two hues, 0 to 180 degrees. */
@@ -56,6 +110,20 @@ describe.each([
   it.each(TOKENS)('%s has one value in each theme block and can be seen on each surface', (token) => {
     expect(values(token)).toHaveLength(3);
     for (const surface of ['background', 'card', 'popover']) expect(contrast(of(token), of(surface)), `${token} on ${surface}`).toBeGreaterThanOrEqual(3);
+  });
+
+  it.each(Object.keys(VISION) as (keyof typeof VISION)[])('gives any two of the eight a distance with %s vision', (vision) => {
+    const points = NUMBERS.map((n) => seen(of(`chart-${String(n)}`), VISION[vision]));
+    for (const [first, a] of points.entries())
+      for (const [second, b] of points.entries())
+        if (first < second) expect(Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]), `chart-${String(first + 1)} and chart-${String(second + 1)}`).toBeGreaterThanOrEqual(SMALLEST[vision]);
+  });
+
+  it('gives any two of the eight a different hue', () => {
+    for (const first of NUMBERS)
+      for (const second of NUMBERS)
+        if (first < second)
+          expect(hueDistance(of(`chart-${String(first)}`)[2], of(`chart-${String(second)}`)[2]), `chart-${String(first)} and chart-${String(second)}`).toBeGreaterThanOrEqual(SMALLEST_HUE);
   });
 
   it('gives each neighbour a different lightness', () => {
