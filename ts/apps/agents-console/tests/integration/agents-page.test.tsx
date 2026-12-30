@@ -13,7 +13,8 @@ import { organizationPrn, resetDiscoveryForTest } from '@paigasus/console-core';
 import { agentsError } from '@paigasus/console-core/testing';
 import { agentPrn } from '../../lib/agent-prn';
 import { installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
-import { operatorMethods, resetHost } from './operator-support';
+import { flightOf, operatorMethods, resetHost } from './operator-support';
+import { elementsNamed } from '../support/elements';
 
 const { forbiddenMock, notFoundMock } = vi.hoisted(() => ({
   forbiddenMock: vi.fn(() => {
@@ -148,6 +149,33 @@ describe('the agent list page', () => {
   it('says so when the organization has no agents', async () => {
     env.agents.setHandlers({ listAgents: () => ({ agents: [] }) });
     expect(await renderPage()).toMatch(/<h3[^>]*>This organization has no agents\.<\/h3>/);
+  });
+
+  it('says that there are no more rows on a page after the end of the list, and links the first page', async () => {
+    env.agents.setHandlers({ listAgents: () => ({ agents: [] }) });
+    const html = await renderPage(ORG, { pageToken: 'xyz' });
+    expect(html).toContain('No more rows.');
+    expect(html).toContain('First page');
+    expect(html).not.toContain('This organization has no agents.');
+  });
+
+  it('sends no instructions, no tool and no egress domain of an agent to the browser', async () => {
+    const markers = ['MARKER-INSTRUCTIONS-4711', 'MARKER-TOOL-4711', 'marker-egress-4711.example'] as const;
+    env.agents.setHandlers({ listAgents: () => ({ agents: [agent(AGENT_1, { instructions: markers[0], tools: [markers[1]], egressDomains: [markers[2]] })] }) });
+    const page = await AgentListPage({ params: Promise.resolve({ org: ORG }), searchParams: Promise.resolve({}) });
+    const [table] = elementsNamed(page, 'AgentTable');
+    // Control: the server component has the markers, so an absent marker below is a result of the view row.
+    const input = JSON.stringify(table?.props['agents'], (_key, value: unknown) => (typeof value === 'bigint' ? String(value) : value));
+    const { AgentTable } = await import('../../app/_components/agent-table');
+    const flight = await flightOf(AgentTable(table?.props as never));
+    const html = await renderPage();
+    expect(flight.text).toContain('support');
+    expect(flight.protoMessages).toBe(0);
+    for (const marker of markers) {
+      expect(input).toContain(marker);
+      expect(flight.text).not.toContain(marker);
+      expect(html).not.toContain(marker);
+    }
   });
 
   it('renders the text of an agent as text only', async () => {

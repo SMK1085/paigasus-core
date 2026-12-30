@@ -22,7 +22,7 @@ import { AgentTable } from '../../../../_components/agent-table';
 import { AgentsUnavailable } from '../../../../_components/agents-unavailable';
 import { BadToken } from '../../../../_components/bad-token';
 import { ExternalAgentTable } from '../../../../_components/external-agent-table';
-import { listPager } from '../../../../_components/list-pager';
+import { listPager, tablePager } from '../../../../_components/list-pager';
 import { PageError } from '../../../../_components/page-error';
 import { SectionError } from '../../../../_components/section-error';
 import { myScopes } from '../../../../../lib/console';
@@ -91,16 +91,17 @@ export default async function AgentsPage({ params, searchParams }: Props): Promi
               {includeArchived ? 'Hide archived agents' : 'Show archived agents'}
             </Link>
           }
-          footer={agents.kind === 'ok' ? listPager({ label: 'Agents pages', firstHref: pageToken === '' ? null : first, nextHref: nextHref(path, agents.nextPageToken, keep) }) : undefined}
         >
           {agents.kind === 'error' ? (
             await SectionError({ error: agents.error })
           ) : agents.kind === 'bad-token' ? (
             <BadToken first={first} />
-          ) : agents.agents.length === 0 ? (
-            <EmptyState title="This organization has no agents." headingLevel={3} />
           ) : (
-            <AgentTable orgId={orgId} agents={agents.agents} />
+            <AgentTable
+              orgId={orgId}
+              agents={agents.agents}
+              pager={tablePager({ label: 'Agents pages', firstHref: pageToken === '' ? null : first, nextHref: nextHref(path, agents.nextPageToken, keep) })}
+            />
           )}
         </SectionCard>
       )}
