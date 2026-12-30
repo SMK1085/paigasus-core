@@ -11,6 +11,7 @@ import { ZoneProvider } from '@paigasus/app-shell';
 import { ToastProvider } from '@paigasus/ui';
 import type { ActionState } from '@paigasus/console-core';
 import { CreateDialog } from '../../app/_components/create-dialog';
+import { readAtFirstShow } from '../support/first-show';
 
 vi.mock('next/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/navigation')>()), usePathname: () => '/orgs' }));
 
@@ -107,12 +108,11 @@ describe('CreateDialog', () => {
     await user.keyboard('{Escape}');
     expect(screen.getByRole('dialog', { name: 'Create team' })).toBeTruthy();
 
+    // The first DOM state that shows the refusal must already let the user close the dialog.
+    const closeDisabledAtRefusal = readAtFirstShow('form-error', () => close().hasAttribute('disabled'));
     answer(refused);
     expect(await screen.findByRole('alert')).toBeTruthy();
-    // The form reports the end of the submit in an effect, one render after the alert.
-    await waitFor(() => {
-      expect(close().hasAttribute('disabled')).toBe(false);
-    });
+    expect(closeDisabledAtRefusal()).toBe(false);
     await user.keyboard('{Escape}');
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).toBeNull();

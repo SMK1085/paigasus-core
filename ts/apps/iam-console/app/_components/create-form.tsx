@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 'use client';
 
-import { useActionState, useEffect, useId, useRef, useState, type ReactElement } from 'react';
+import { useActionState, useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement } from 'react';
 import { Field, Input, SubmitButton } from '@paigasus/ui';
 // A TYPE import: verbatimModuleSyntax erases it, so no server-only module reaches the client bundle.
 import type { ActionState } from '@paigasus/console-core';
@@ -33,7 +33,9 @@ export function CreateForm({ testId, title, submitLabel, action, hidden = {}, on
   const id = useId();
   const [slug, setSlug] = useState('');
   const [name, setName] = useState('');
-  useEffect(() => {
+  // A layout effect runs in the commit that shows the result, so the dialog and the result change together. With
+  // a passive effect, the error shows first while the dialog is still pending: it refuses Escape and Close.
+  useLayoutEffect(() => {
     onPendingChange?.(pending);
   }, [pending, onPendingChange]);
   // React 19 resets a form before every action, so the result is read from the state, once per result object.

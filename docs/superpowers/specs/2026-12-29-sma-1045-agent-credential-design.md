@@ -30,7 +30,7 @@ the stored credential result (SMA-1047), the OBO token (part 2).
 
 **Anti-goals** (the work is a failure if one of these occurs)
 
-- The gateway calls an agent without the credential, when a credential is stored.
+- The gateway calls an agent without the credential, when its route says that a credential is stored.
 - A person who can change a URL can make the gateway send the old credential to the new URL.
 - An operator removes the old gateway key while an agent blob still needs it, and the command said
   that nothing remains.
@@ -127,8 +127,15 @@ message ClearExternalAgentCredentialRequest {
 
 - **`accepts_sealed_credentials`.** When it is false, the host leaves out each agent that has a blob
   and counts it in the existing metric for skipped routes. So an old gateway answers 404 for this
-  agent. It never calls the agent with no credential. The gateway sends true from PR 3 on. In PR 2 it
-  sends false, because it cannot send a credential yet.
+  agent after its next load of the routes. The gateway sends true from PR 3 on. In PR 2 it sends
+  false, because it cannot send a credential yet.
+- **A write of a credential reaches the gateway with a delay.** The gateway keeps the routes for 30 s,
+  and for at most 300 s when it cannot load them. This is the rule for each change of an agent
+  (ADR-0034). So after a set, calls can go out with no credential for this time, as they did before
+  the set. After a replacement or a removal, calls can use the old credential for this time, at the
+  old URL only. An agent that is registered with its credential has no such time.
+- The runbook of PR 3 says what an operator does: keep the old credential valid at the agent until
+  the time is over, and let the agent refuse calls with no credential.
 - `AgentCredentialSecret`, `SealedAgentCredential` and the reseal messages get a `Debug` that shows no
   value and no blob, as `CredentialSecret` has.
 - `credential_set` is visible to each reader of the agent. It is not a secret.
@@ -195,7 +202,8 @@ a stream, and it must not make the open form of an admin stale.
   the expected `version` and the expected `credential_generation`. The repository checks the two
   numbers under its row lock.
 - If only `credential_generation` is different, a reseal ran in between. The service reads and seals
-  again, at most 3 times. Then it answers `agent-credential-changed`.
+  again, at most 3 times. Then it answers `agent-credential-changed`. The check of the key id in the
+  next point has its own limit of 3. So one write seals at most 9 times.
 - Directly before the write, the service reads the key id of the public key file again. If it is not
   the key of the blob, the service seals again. A very small time window stays. The runbook closes it:
   no old pod of the agent host may run (8.4).
@@ -232,7 +240,8 @@ The numbers come after the ones of #768. Clear needs no key, so it works with no
 
 ### 5.7 The proof that the host cannot open a blob
 
-- The write tests of the crate hold a public key only.
+- In the write tests of the crate, the host gets public keys only. A test that opens a stored blob
+  holds the private key in a separate object, which the host never gets.
 - A source test fails when `src/` of the agent host uses `KeyRing` or an open function of
   `paigasus_model_seal`. The credential vault has a different type with the name `KeyRing`, which is
   permitted.
@@ -466,7 +475,8 @@ More tests:
 4. **PR 4:** the console. It starts from `main` after #783 and #765.
 
 PR 1 and PR 2 can start now. A release between two of these PRs is safe: an agent with a credential
-is then not reachable, but it is never called without the credential.
+is then not reachable after the next load of the routes (5.2), and the gateway does not call it without
+the credential from then on.
 
 ## 13. Not verified
 
@@ -485,6 +495,9 @@ The planning found these points. They do not change the design.
 - The Root check with a real IAM is in PR 1. The test "a reseal does not end an open stream" is in
   PR 3, because it needs #768.
 - The reseal RPCs ask at the Root node only. IAM refuses the same question at an archived org.
+- The review of PR 1 found that "never called without the credential" was wrong for the time in which
+  the gateway still has the old route (30 s, or 300 s). The text of 2, 5.2 and 12 now says this. The
+  limits are the ones of ADR-0034 for each change of an agent.
 
 ## 15. Left to the builder
 
