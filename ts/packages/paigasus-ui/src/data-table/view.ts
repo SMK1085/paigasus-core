@@ -2,7 +2,7 @@
 'use client';
 
 import type { Row } from '@tanstack/react-table';
-import type { LayerFeatures, LayerRow } from './features';
+import type { LayerColumnMeta, LayerFeatures, LayerRow } from './features';
 import { textOf } from './sort';
 import type { GroupValue } from './types';
 
@@ -24,6 +24,20 @@ export function rowMatchesFilter(row: Row<LayerFeatures, LayerRow>, _columnId: s
     return value === null || value === undefined ? [] : [textOf(value)];
   });
   return filterMatches(texts.join(' '), input);
+}
+
+/** The group value of a row: `groupValue` of the column, or else the accessor value. */
+export function groupValueOf(row: Row<LayerFeatures, LayerRow>, columnId: string, options: LayerColumnMeta['options']): GroupValue {
+  if (options.groupValue !== undefined) return options.groupValue(row.original);
+  const value: unknown = row.getValue(columnId);
+  if (value === null || value === undefined) return null;
+  return typeof value === 'number' ? value : textOf(value);
+}
+
+/** The text of the header of a group, for example "Role: Admin (3)". */
+export function groupHeaderText(options: LayerColumnMeta['options'], value: GroupValue, count: number): string {
+  const label = value === null ? 'None' : (options.groupLabel?.(value) ?? String(value));
+  return `${options.header}: ${label} (${String(count)})`;
 }
 
 /** An empty text and `null` are the same group value. */

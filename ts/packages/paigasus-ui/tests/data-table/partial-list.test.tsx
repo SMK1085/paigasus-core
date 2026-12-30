@@ -38,6 +38,7 @@ describe('a partial list', () => {
     render(people(COMPLETE));
     expect(headerButtons().map((button) => button.textContent)).toEqual(['Name', 'Team', 'Age', 'Joined']);
     expect(screen.getByRole('searchbox')).toBeInTheDocument();
+    expect(screen.getByRole('combobox', { name: 'Group by' })).toBeInTheDocument();
   });
 
   it('a list that becomes partial loses its active sort and filter', async () => {
@@ -49,5 +50,18 @@ describe('a partial list', () => {
     rerender(people(TRUNCATED));
     expectNoControls();
     expect(document.querySelector('[aria-sort]')).toBeNull();
+  });
+
+  it('a list that becomes partial loses its active grouping and gets its pages', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(people({ ...COMPLETE, pageSize: 5 }));
+    await user.selectOptions(screen.getByRole('combobox'), 'Team');
+    expect(document.querySelectorAll('tbody')).toHaveLength(4);
+    expect(screen.queryByRole('navigation')).toBeNull();
+    rerender(people({ ...TRUNCATED, pageSize: 5 }));
+    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(document.querySelectorAll('tbody')).toHaveLength(1);
+    expect(names()).toEqual(INPUT_ORDER.slice(0, 5));
+    expect(screen.getByText('Page 1 of 3')).toBeInTheDocument();
   });
 });

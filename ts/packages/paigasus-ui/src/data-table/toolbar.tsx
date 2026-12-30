@@ -15,50 +15,94 @@ export type TextFilterProps = {
   readonly total: number;
 };
 
+export type GroupSelectProps = {
+  readonly label: string;
+  /** The id of the group column, or `null` for no grouping. */
+  readonly value: string | null;
+  readonly columns: readonly { readonly id: string; readonly header: string }[];
+  readonly onValueChange: (columnId: string | null) => void;
+};
+
 export type ToolbarProps = {
   /** The controls of the page: the `toolbar` prop of `DataTable`. */
   readonly page: ReactNode;
   /** `null` when the table has no text filter. */
   readonly filter: TextFilterProps | null;
+  /** `null` when the user cannot group the table. */
+  readonly group: GroupSelectProps | null;
 };
 
 /**
- * The text filter. It has the rules of `TableFilter`, which has a different count text. The input is
- * absent while the table is short and the value is empty. After the input showed, it stays, so it
- * never goes away under the focus of the user.
+ * True when the text filter shows. It has the rules of `TableFilter`, which has a different count text.
+ * The input is absent while the table is short and the value is empty. After the input showed, it
+ * stays, so it never goes away under the focus of the user.
  */
-function TextFilter({ label, value, onValueChange, shown, total }: TextFilterProps): ReactElement | null {
-  const id = useId();
+function useFilterShows(filter: TextFilterProps | null): boolean {
   const [wasShown, setWasShown] = useState(false);
-  const visible = wasShown || total > FILTER_MIN_ROWS || value !== '';
+  if (filter === null) return false;
+  const visible = wasShown || filter.total > FILTER_MIN_ROWS || filter.value !== '';
   if (visible && !wasShown) setWasShown(true);
-  if (!visible) return null;
+  return visible;
+}
+
+function FilterInput({ label, value, onValueChange }: TextFilterProps): ReactElement {
+  const id = useId();
   return (
-    <div className="flex flex-wrap items-end gap-3">
-      <div className="flex w-full max-w-xs flex-col gap-1.5">
-        <Label htmlFor={id}>{label}</Label>
-        <Input
-          id={id}
-          type="search"
-          value={value}
-          onChange={(event) => {
-            onValueChange(event.target.value);
-          }}
-        />
-      </div>
-      <p aria-live="polite" className="text-muted-foreground text-sm">
-        {value === '' ? '' : `${String(shown)} of ${String(total)} match`}
-      </p>
+    <div className="flex w-full max-w-xs flex-col gap-1.5">
+      <Label htmlFor={id}>{label}</Label>
+      <Input
+        id={id}
+        type="search"
+        value={value}
+        onChange={(event) => {
+          onValueChange(event.target.value);
+        }}
+      />
     </div>
   );
 }
 
-/** The controls above the table. */
-export function Toolbar({ page, filter }: ToolbarProps): ReactElement {
+function GroupSelect({ label, value, columns, onValueChange }: GroupSelectProps): ReactElement {
+  const id = useId();
+  return (
+    <div className="flex max-w-full flex-col gap-1.5">
+      <Label htmlFor={id}>{label}</Label>
+      <select
+        id={id}
+        value={value ?? ''}
+        onChange={(event) => {
+          onValueChange(event.target.value === '' ? null : event.target.value);
+        }}
+        className="border-input bg-background text-foreground focus-visible:ring-ring rounded-pgs h-9 max-w-full border px-2 text-sm shadow-sm focus-visible:ring-1 focus-visible:outline-hidden"
+      >
+        <option value="">No grouping</option>
+        {columns.map((column) => (
+          <option key={column.id} value={column.id}>
+            {column.header}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
+/** The controls above the table. The text filter and the group select are in one row. */
+export function Toolbar({ page, filter, group }: ToolbarProps): ReactElement {
+  const shownFilter = useFilterShows(filter) ? filter : null;
   return (
     <>
       {page}
-      {filter === null ? null : <TextFilter {...filter} />}
+      {shownFilter === null && group === null ? null : (
+        <div className="flex flex-wrap items-end gap-3">
+          {shownFilter === null ? null : <FilterInput {...shownFilter} />}
+          {group === null ? null : <GroupSelect {...group} />}
+          {shownFilter === null ? null : (
+            <p aria-live="polite" className="text-muted-foreground text-sm">
+              {shownFilter.value === '' ? '' : `${String(shownFilter.shown)} of ${String(shownFilter.total)} match`}
+            </p>
+          )}
+        </div>
+      )}
     </>
   );
 }

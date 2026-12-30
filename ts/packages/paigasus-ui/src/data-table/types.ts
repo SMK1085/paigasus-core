@@ -41,7 +41,7 @@ export type ColumnOptions<Row, Context, Value> = {
   readonly group?: boolean;
   /** The value that makes the groups. The default is the accessor value. */
   readonly groupValue?: (row: Row) => GroupValue;
-  /** The text of a group value. The default is the value as text. */
+  /** The text of a group value. The default is the value as text. A `null` or empty value always has the text 'None'. */
   readonly groupLabel?: (value: GroupValue) => string;
   /** The header text is only for assistive technology. */
   readonly headerHidden?: boolean;

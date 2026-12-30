@@ -37,7 +37,6 @@ function accessorColumn(source: string | ((row: LayerRow) => unknown), options: 
   const read = typeof source === 'string' ? (row: LayerRow) => row[source] : source;
   const id = options.id ?? (typeof source === 'string' ? source : undefined);
   if (id === undefined) throw new Error(`The column "${options.header}" has a function accessor, so it needs an id.`);
-  const { groupValue } = options;
   return helper.accessor(read, {
     ...sharedColumn(id, options),
     enableSorting: options.sort ?? false,
@@ -45,8 +44,6 @@ function accessorColumn(source: string | ((row: LayerRow) => unknown), options: 
     // The library then gives `undefined` to `compareRows` too.
     sortUndefined: false,
     enableGlobalFilter: options.filter ?? false,
-    enableGrouping: options.group ?? false,
-    ...(groupValue === undefined ? {} : { getGroupingValue: groupValue }),
   });
 }
 

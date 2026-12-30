@@ -34,7 +34,7 @@ export const peopleTable = defineDataTable<Person>({
     col.accessor('name', { header: 'Name', sort: true, filter: true, rowHeader: true }),
     col.accessor('team', { header: 'Team', sort: true, filter: true, group: true }),
     col.accessor('age', { header: 'Age', sort: true, align: 'end' }),
-    col.accessor('joined', { header: 'Joined', sort: true }),
+    col.accessor('joined', { header: 'Joined', sort: true, group: true, groupValue: (row) => Number(row.joined.slice(0, 4)), groupLabel: (value) => `Year ${String(value)}` }),
     col.display({ id: 'actions', header: 'Actions', headerHidden: true, cell: ({ row }) => <button type="button">Edit {row.original.name}</button> }),
   ],
 });
@@ -60,7 +60,7 @@ export const lettersTable = defineDataTable<Letter, LettersContext>({
   rowId: (row) => row.id,
   columns: (col) => [
     col.accessor('eventType', { header: 'Event type', cellProps: (row, context) => ({ className: 'font-mono', id: `event-${row.id}`, 'data-org': context.org, 'aria-label': `Event ${row.id}` }) }),
-    col.accessor('owner', { header: 'Owner' }),
+    col.accessor('owner', { header: 'Owner', group: true }),
     col.display({ id: 'org', header: 'Organization', cell: ({ context }) => context.org }),
   ],
   rowProps: (row) => ({ 'data-testid': 'letter-row', 'data-id': row.id }),

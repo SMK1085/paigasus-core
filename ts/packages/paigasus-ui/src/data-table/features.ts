@@ -3,17 +3,13 @@
 
 import {
   columnFilteringFeature,
-  columnGroupingFeature,
   columnVisibilityFeature,
-  createExpandedRowModel,
   createFilteredRowModel,
-  createGroupedRowModel,
   createPaginatedRowModel,
   createSortedRowModel,
   createTableHook,
   globalFilteringFeature,
   metaHelper,
-  rowExpandingFeature,
   rowPaginationFeature,
   rowSortingFeature,
   tableFeatures,
@@ -32,19 +28,17 @@ export type LayerColumnMeta = { readonly options: ColumnOptions<LayerRow, unknow
 /** `DataTable` puts its `context` prop here. The cells read it on each render. */
 export type LayerTableMeta = { readonly context: unknown };
 
+// The grouping feature of the library is absent. The library groups before it sorts, and the layer must
+// group the sorted rows. `groupsInOrder` in view.ts does it.
 const features = tableFeatures({
   // The library requires the column filter feature for the global filter and for the filtered rows.
   columnFilteringFeature,
   globalFilteringFeature,
   rowSortingFeature,
-  columnGroupingFeature,
-  rowExpandingFeature,
   rowPaginationFeature,
   columnVisibilityFeature,
   filteredRowModel: createFilteredRowModel(),
   sortedRowModel: createSortedRowModel(),
-  groupedRowModel: createGroupedRowModel(),
-  expandedRowModel: createExpandedRowModel(),
   paginatedRowModel: createPaginatedRowModel(),
   columnMeta: metaHelper<LayerColumnMeta>(),
   tableMeta: metaHelper<LayerTableMeta>(),
