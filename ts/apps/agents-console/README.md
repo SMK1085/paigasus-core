@@ -34,7 +34,8 @@ An admin sees the row and never the prompt, and has no button. The text of a los
 known. Reload to see the state." It never says that nothing happened.
 
 A page needs the capability of its section: `agents.registry` for the agents, `agents.operations` for the inboxes,
-events and runs, `agents.approvals` for the approvals, `agents.memory` for the Memory tab, `agents.timers` for the Timers tab, and `agents.external` for the external agents. To set the credential of an external agent also needs
+events and runs, `agents.approvals` for the approvals, `agents.memory` for the Memory tab, `agents.timers` for the
+Timers tab, and `agents.external` for the external agents. A new credential of an external agent also needs
 `agents.external.credential`. A host that does not answer is a different state from a
 host that lacks a capability. A host with only `agents.registry` shows the agent pages, and no page
 calls `OperatorService` on it.
@@ -96,7 +97,9 @@ no call to that service.
   checked" until the gateway reports a probe.
 - An active hosted agent and an active external agent cannot have the same name. The case counts between the
   two kinds. It does not count between two external agents.
-- When a change fails because the page is old, the page refreshes as soon as the user closes the dialog.
+- When a change fails because the page is old, the page refreshes as soon as the user closes the dialog. The same
+  applies when the browser loses the answer, because the change can be complete.
+- The edit form says at a new URL that the change ends the open runs of the agent and needs time.
 
 ### The credential of an external agent
 
@@ -130,8 +133,8 @@ The clear value has a short life:
 
 A new control for a secret must use `ExternalCredentialField`.
 
-- After a refused submit, the page says "Enter the credential again" only when a second try can work
-  (`canEnterAgain`).
+- After a refused submit, the page says "Enter the credential again" only when the submit took a value and a second
+  try can work (`canEnterAgain`).
 - A registration can take a credential and then fail. A submit with an empty field then makes no call. Enter the
   credential again, or select **Register with no credential**.
 - An agent host that is too old ignores the credential field, and gives no error. So the action compares
