@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The command `paigasus-gateway model-credentials reseal` (SMA-994 § 5.5): the IAM client behind
-//! the port [`ResealIam`], and [`run`], which reads the configuration, the keys and the token.
+//! the port [`ResealStore`], and [`run`], which reads the configuration, the keys and the token.
+//!
+//! This command does not reach the agent host yet (SMA-1045 § 8.1). So a run without `--no-agent-host`
+//! never exits with 0, and `--agent-host-credential-file` is an error.
 //!
 //! The operator removes the old private key when the command exits with 0. So this client drops no
 //! row: a row that it cannot read is a [`BadRow`]. A cursor or a key id that it cannot read is a
@@ -31,7 +34,9 @@ use crate::adapters::http::auth::iam_reason_quiet;
 use crate::adapters::iam::client::build_channel;
 use crate::adapters::model_source::iam::provider_of;
 use crate::adapters::policy_source::iam::{bearer_from, read_service_bearer};
-use crate::application::model_reseal::{BadRow, Candidate, Exit, Page, ResealArgs, ResealIam, Stop, TokenSource, USAGE, Written, parse_args, reseal};
+use crate::application::model_reseal::{
+    AgentArgs, AgentPart, BadRow, Candidate, Exit, MODEL_STORE, Page, ResealArgs, ResealStore, Stop, StoreText, TokenSource, USAGE, Written, combined, model_row_name, parse_args, reseal,
+};
 use crate::config::GatewayConfig;
 
 /// How often one call is sent when IAM does not answer.
@@ -76,8 +81,14 @@ impl IamReseal {
 }
 
 #[async_trait]
-impl ResealIam for IamReseal {
-    async fn list(&self, cursor: Option<Uuid>) -> Result<Page, Stop> {
+impl ResealStore for IamReseal {
+    type Row = Candidate;
+
+    fn text(&self) -> StoreText {
+        MODEL_STORE
+    }
+
+    async fn list(&self, cursor: Option<Uuid>) -> Result<Page<Candidate>, Stop> {
         let message = pb::ListResealCandidatesRequest {
             cursor: cursor.map(|c| c.to_string()).unwrap_or_default(),
             limit: 0,
@@ -134,7 +145,7 @@ fn stop(call: &str, status: &Status) -> Stop {
     Stop(format!("the IAM call {call} failed{tries} with {code:?}{reason}{hint}"))
 }
 
-fn page_of(answer: pb::ListResealCandidatesResponse) -> Result<Page, Stop> {
+fn page_of(answer: pb::ListResealCandidatesResponse) -> Result<Page<Candidate>, Stop> {
     let recipient = <[u8; 8]>::try_from(answer.recipient_key_id.as_ref()).map_err(|_| Stop("the recipient key id of IAM is not 8 bytes: the command stops".to_owned()))?;
     let next = match answer.next_cursor.as_str() {
         "" => None,
@@ -142,13 +153,13 @@ fn page_of(answer: pb::ListResealCandidatesResponse) -> Result<Page, Stop> {
         text => Some(Uuid::try_parse(text).map_err(|_| Stop("the page cursor of IAM is not a UUID: the command stops".to_owned()))?),
     };
     Ok(Page {
-        recipient: KeyId::from_bytes(recipient),
+        recipient: Some(KeyId::from_bytes(recipient)),
         rows: answer.candidates.into_iter().map(row_of).collect(),
         next,
     })
 }
 
-/// The candidate of one row. A [`BadRow`] has the texts as IAM sent them.
+/// The candidate of one row.
 fn row_of(row: pb::ResealCandidate) -> Result<Candidate, BadRow> {
     match (Uuid::try_parse(&row.credential_id), owner_of(&row.scope_prn), provider_of(row.provider), row.sealed) {
         (Ok(credential_id), Some((org, scope)), Ok(provider), Some(sealed)) => Ok(Candidate {
@@ -162,8 +173,7 @@ fn row_of(row: pb::ResealCandidate) -> Result<Candidate, BadRow> {
             blob: sealed.blob.to_vec(),
         }),
         _ => Err(BadRow {
-            scope_prn: row.scope_prn,
-            credential_id: row.credential_id,
+            name: model_row_name(&row.credential_id, &row.scope_prn),
         }),
     }
 }
@@ -201,7 +211,16 @@ pub async fn run(args: Vec<String>, stdin: impl AsyncRead + Unpin, out: &mut (dy
     };
     let (summary, exit) = reseal(&iam, &ring, args.to, args.dry_run, err).await;
     let _ = write!(out, "{summary}").and_then(|()| out.flush());
-    exit
+    let agents = if args.agents == AgentArgs::NoAgentHost {
+        AgentPart::NoAgentHost
+    } else {
+        let _ = writeln!(
+            err,
+            "nobody checked the credentials of the external agents: this command cannot do it yet. Give --no-agent-host only when no agent host exists"
+        );
+        AgentPart::NotChecked
+    };
+    combined(exit, agents)
 }
 
 /// Read the configuration, the private keys and the token, and make the client. It sends nothing.
@@ -212,6 +231,11 @@ async fn connect(args: &ResealArgs, stdin: impl AsyncRead + Unpin) -> Result<(Ia
     config
         .validate()
         .map_err(|_| "the gateway configuration is not valid (the values are not shown; the gateway shows the reason when it starts)")?;
+    match &args.agents {
+        AgentArgs::Token(_) => return Err("--agent-host-credential-file: this command cannot reseal the credentials of the external agents yet".to_owned()),
+        AgentArgs::NoAgentHost if config.agents.host.is_some() => return Err("--no-agent-host is wrong: this gateway has [agents.host]".to_owned()),
+        AgentArgs::NoAgentHost | AgentArgs::NotGiven => {}
+    }
     // This error names the path of a key file and never its bytes.
     let ring = KeyRing::load(&config.model_credentials.private_key_files).map_err(|e| format!("model_credentials.private_key_files: {e}"))?;
     let bearer = match &args.token {

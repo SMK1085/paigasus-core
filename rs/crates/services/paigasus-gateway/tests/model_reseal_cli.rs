@@ -189,18 +189,19 @@ impl Env {
         output
     }
 
-    /// Run `model-credentials reseal` to the new key, with the token file.
+    /// Run `model-credentials reseal` to the new key, with the token file and no agent host.
     async fn reseal(&self, more: &[&str]) -> Output {
         let (to, token) = (key_id(NEW).to_hex(), self.path("token"));
-        let mut args = vec!["model-credentials", "reseal", "--to-key-id", &to, "--iam-credential-file", &token];
+        let mut args = vec!["model-credentials", "reseal", "--to-key-id", &to, "--iam-credential-file", &token, "--no-agent-host"];
         args.extend(more);
         self.command(&args, "").await
     }
 
-    /// Run `model-credentials reseal` to the new key, with the token on stdin.
+    /// Run `model-credentials reseal` to the new key, with the token on stdin and no agent host.
     async fn reseal_with_stdin(&self, stdin: &str) -> Output {
         let to = key_id(NEW).to_hex();
-        self.command(&["model-credentials", "reseal", "--to-key-id", &to, "--iam-credential-file", "-"], stdin).await
+        self.command(&["model-credentials", "reseal", "--to-key-id", &to, "--iam-credential-file", "-", "--no-agent-host"], stdin)
+            .await
     }
 
     fn script(&self, lists: Lists, writes: Writes) {
@@ -289,9 +290,60 @@ async fn the_summary_shows_the_target_key_of_a_run_to_the_old_key() {
     };
     env.script(vec![Scripted::Answer(old_iam)], vec![]);
     let (to, token) = (key_id(OLD).to_hex(), env.path("token"));
-    let out = env.command(&["model-credentials", "reseal", "--to-key-id", &to, "--iam-credential-file", &token], "").await;
+    let args = ["model-credentials", "reseal", "--to-key-id", &to, "--iam-credential-file", &token, "--no-agent-host"];
+    let out = env.command(&args, "").await;
     assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
     assert_eq!(out.stdout.lines().next(), Some(format!("target key: {to}").as_str()), "{}", out.stdout);
+}
+
+/// Exit code 0 lets the operator remove the old key. So it needs an answer about the agent host.
+#[tokio::test]
+async fn without_an_answer_about_the_agent_host_the_exit_is_2() {
+    let env = Env::new().await;
+    env.script(vec![list(vec![org_row(1)]), list(vec![])], vec![written(GENERATION + 1)]);
+    let (to, token) = (key_id(NEW).to_hex(), env.path("token"));
+    let out = env.command(&["model-credentials", "reseal", "--to-key-id", &to, "--iam-credential-file", &token], "").await;
+    assert_eq!((out.code, env.calls()), (Some(2), (2, 1)), "{}", out.stderr);
+    assert_eq!(out.stdout, summary(1, 0, 0, 0, "0") + &old_keys(1));
+    assert!(out.stderr.contains("nobody checked the credentials of the external agents"), "{}", out.stderr);
+}
+
+#[tokio::test]
+async fn no_agent_host_with_a_configured_agent_host_is_exit_1() {
+    let env = Env::new().await;
+    env.script(vec![list(vec![])], vec![]);
+    let agents = format!(
+        "[agents.host]\ngrpc_addr = \"http://127.0.0.1:1\"\nservice_credential_file = {:?}\ntls = {{ mode = \"loopback_insecure\" }}\n",
+        env.path("agent-link-key")
+    );
+    let config = std::fs::read_to_string(env.dir.path().join("gateway.toml")).expect("a config");
+    env.file("gateway.toml", &(config + &agents));
+    let out = env.reseal(&[]).await;
+    assert_eq!((out.code, out.stdout.as_str(), env.calls()), (Some(1), "", (0, 0)), "{}", out.stderr);
+    assert!(out.stderr.contains("--no-agent-host") && out.stderr.contains("[agents.host]"), "{}", out.stderr);
+}
+
+/// This gateway cannot reseal the agent credentials yet. It must not read a token for them.
+#[tokio::test]
+async fn an_agent_host_token_is_exit_1_with_no_call() {
+    let env = Env::new().await;
+    env.script(vec![list(vec![])], vec![]);
+    let (to, token) = (key_id(NEW).to_hex(), env.path("token"));
+    for agent_token in ["canary-path", "-"] {
+        let args = [
+            "model-credentials",
+            "reseal",
+            "--to-key-id",
+            &to,
+            "--iam-credential-file",
+            &token,
+            "--agent-host-credential-file",
+            agent_token,
+        ];
+        let out = env.command(&args, "canary-token\n").await;
+        assert_eq!((out.code, out.stdout.as_str(), env.calls()), (Some(1), "", (0, 0)), "{}", out.stderr);
+        assert!(out.stderr.contains("--agent-host-credential-file"), "{}", out.stderr);
+    }
 }
 
 #[tokio::test]
