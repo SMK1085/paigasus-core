@@ -12,7 +12,7 @@
 import type { ReactElement, ReactNode, Ref } from 'react';
 import { Badge, Button, Label, SectionCard, SubmitButton } from '@paigasus/ui';
 import { CALL_COPY, runProblemText, runStateText } from './agent-call-copy';
-import { isBlocked, shownText, type Part, type Run, type ToolPart } from './agent-call-model';
+import { isBlocked, isLeftOut, shownText, type Part, type Run, type ToolPart } from './agent-call-model';
 import { CorrelationReference, SignInAgain } from './error-reference';
 import { ISOLATE, Untrusted } from './untrusted';
 
@@ -111,13 +111,14 @@ function RunItem({ run }: { readonly run: Run }): ReactElement {
         <p className="text-muted-foreground text-xs">You</p>
         <PlainText text={run.question} label="Your message" testId="question-text" />
         {shownText(run.question).cut ? <ConsoleNote>{CALL_COPY.shownStart}</ConsoleNote> : null}
+        {isLeftOut(run) ? <ConsoleNote testId="left-out">{CALL_COPY.leftOut}</ConsoleNote> : null}
       </div>
       <div className="flex min-w-0 flex-col gap-2">
         <p className="text-muted-foreground text-xs">Agent</p>
         {run.parts.map((part) => (
           <AnswerPart key={part.key} part={part} running={running} />
         ))}
-        {run.unassigned ? <ConsoleNote>{CALL_COPY.unassigned}</ConsoleNote> : null}
+        {run.unassigned ? <ConsoleNote testId="unassigned">{isEmpty ? CALL_COPY.unassigned : CALL_COPY.partMissing}</ConsoleNote> : null}
         {isEmpty && !run.unassigned && run.end?.kind === 'done' ? <ConsoleNote>{CALL_COPY.noText}</ConsoleNote> : null}
         {run.end?.kind === 'stopped' ? <ConsoleNote>Stopped</ConsoleNote> : null}
         {problem === null ? null : <ConsoleNote testId="run-problem">{problem}</ConsoleNote>}
@@ -176,7 +177,7 @@ export function AgentCallView(props: AgentCallViewProps): ReactElement {
         )}
         {/* Both regions are always mounted: a screen reader does not read a region that appears with its text. */}
         <p role="status" className="text-muted-foreground text-sm" data-testid="call-state">
-          {last === undefined ? '' : runStateText(last.end)}
+          {last === undefined ? '' : runStateText(last.end, last.unassigned)}
         </p>
         <div role="alert">{last === undefined ? null : <Problem run={last} returnTo={returnTo} />}</div>
         <form

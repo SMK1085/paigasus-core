@@ -5,10 +5,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyEvents,
+  draftAfter,
   endOfStream,
   endRun,
   historyOf,
   isBlocked,
+  isLeftOut,
   MAX_RUN_CHARS,
   newRun,
   NO_RESULT_TEXT,
@@ -99,6 +101,32 @@ describe('the state of a run', () => {
     expect(isBlocked([])).toBe(false);
   });
 
+  it('stays interrupted when an error, an event that it cannot read or a too long answer follows the interrupt', () => {
+    const interrupt: AguiEvent = { type: 'interrupt' };
+    const long = text('x'.repeat(MAX_RUN_CHARS + 1));
+    const ends = [
+      run('r', tool('t'), interrupt, { type: 'failed', code: 'agent-unavailable' }),
+      run('r', tool('t'), interrupt, { type: 'unreadable' }),
+      run('r', tool('t'), interrupt, long),
+      run(
+        'r',
+        {
+          type: 'snapshot',
+          messages: [
+            { role: 'user', id: 'r-user', content: 'x' },
+            { role: 'assistant', id: 'a', content: 'x'.repeat(MAX_RUN_CHARS + 1), calls: [] },
+          ],
+        },
+        { type: 'finished', interrupted: true },
+      ),
+      endRun(run('r', interrupt), { kind: 'stopped' }),
+    ];
+    for (const state of ends) {
+      expect(state.end).toEqual({ kind: 'interrupted' });
+      expect(isBlocked([state])).toBe(true);
+    }
+  });
+
   it('keeps the code of an error, and ends on an event that it cannot read', () => {
     expect(run('r', { type: 'failed', code: 'THREAD_BUSY' }).end).toEqual({ kind: 'failed', code: 'THREAD_BUSY' });
     expect(run('r', { type: 'unreadable' }, text('x'))).toMatchObject({ end: { kind: 'unreadable' }, parts: [] });
@@ -171,6 +199,22 @@ describe('the history of the next request', () => {
     expect(history(run('r3', text('part'), { type: 'failed', code: null }))).toHaveLength(3);
     expect(history(endRun(newRun('r4', 'a'), { kind: 'stopped' }))).toHaveLength(2);
   });
+
+  it('gives the text back only for a run that ended and that the history leaves out', () => {
+    const refused = endRun(newRun('r', 'a'), { kind: 'refused', failure: { code: 'rate-limited', presentation: 'rate-limited', correlationId: null } });
+    const failed = run('r', { type: 'failed', code: null });
+    for (const state of [refused, failed]) {
+      expect(isLeftOut(state)).toBe(true);
+      expect(draftAfter('', state)).toBe(state.question);
+      // The person typed a new text while the agent worked.
+      expect(draftAfter('new text', state)).toBe('new text');
+      expect(draftAfter(' ', state)).toBe(' ');
+    }
+    for (const state of [newRun('r', 'a'), run('r', DONE), run('r', text('a'), { type: 'failed', code: null }), endOfStream(newRun('r', 'a')), endRun(newRun('r', 'a'), { kind: 'stopped' })]) {
+      expect(isLeftOut(state)).toBe(false);
+      expect(draftAfter('', state)).toBe('');
+    }
+  });
 });
 
 describe('an answer that is only in a snapshot', () => {
@@ -230,15 +274,122 @@ describe('an answer that is only in a snapshot', () => {
     expect(state.parts).toMatchObject([{ text: 'Checking.' }, { callId: 't', result: 'x' }, { text: 'Done.' }]);
   });
 
-  it('does not use the snapshot when the agent streamed a text', () => {
-    expect(run('r', text('Hi.'), snapshot(user('question r'), assistant('Other.')), DONE).parts).toMatchObject([{ text: 'Hi.' }]);
+  const texts = (state: Run) => state.parts.map((part) => (part.kind === 'text' ? part.text : part.callId));
+  const request = (...messages: readonly (readonly [HistoryMessage['role'], string, string])[]): HistoryMessage[] =>
+    messages.map(([role, id, content]) => (role === 'tool' ? { id, role, content, toolCallId: 't' } : { id, role, content }));
+
+  it('shows a final message that comes only in the snapshot after a streamed text, and the next request holds it', () => {
+    const state = run('r', text('Checking.', 'm1'), snapshot(user('question r', 'r-user'), assistant('Checking.', 'm1'), assistant('Order cancelled.', 'm2')), DONE);
+    expect(texts(state)).toEqual(['Checking.', 'Order cancelled.']);
+    expect(state).toMatchObject({ unassigned: false, end: { kind: 'done' } });
+    expect(history(state).map((message) => [message.id, message.content])).toEqual([
+      ['r-user', 'question r'],
+      ['m1', 'Checking.'],
+      ['m2', 'Order cancelled.'],
+      ['next-user', 'and now?'],
+    ]);
   });
+
+  it('puts each new message at its place in the snapshot', () => {
+    const state = run(
+      'r',
+      text('One.', 'm1'),
+      tool('t', 'm1'),
+      result('t', 'found'),
+      text('Three.', 'm3'),
+      snapshot(user('question r'), assistant('Zero.', 'm0'), assistant('One.', 'm1', 't'), found('t'), assistant('Two.', 'm2', 'u'), found('u'), assistant('Three.', 'm3'), assistant('Four.', 'm4')),
+      DONE,
+    );
+    expect(texts(state)).toEqual(['Zero.', 'One.', 't', 'Two.', 'u', 'Three.', 'Four.']);
+    expect(state.parts.map((part) => part.key)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    expect(state.unassigned).toBe(false);
+    expect(history(state).map((message) => message.role)).toEqual(['user', 'assistant', 'assistant', 'tool', 'assistant', 'tool', 'assistant', 'assistant', 'user']);
+  });
+
+  it('shows no text two times when the snapshot has other ids or no id', () => {
+    for (const id of ['x', null]) {
+      const state = run(
+        'r',
+        text('Checking.', 'm1'),
+        text('Done.', 'm2'),
+        snapshot(user('question r'), assistant('Checking.', id && `${id}1`), assistant('Done.', id && `${id}2`), assistant('More.', id && `${id}3`)),
+        DONE,
+      );
+      expect(texts(state)).toEqual(['Checking.', 'Done.', 'More.']);
+      expect(state.unassigned).toBe(false);
+    }
+  });
+
+  it('shows the same text two times only when the snapshot has it two times', () => {
+    const state = run('r', text('Done.', 'm1'), snapshot(user('question r'), assistant('Done.', 'x1'), assistant('Done.', 'x2')), DONE);
+    expect(texts(state)).toEqual(['Done.', 'Done.']);
+  });
+
+  it('does not guess when a text of the snapshot can be a changed form of a streamed one: it says that a part can be missing', () => {
+    const otherId = run('r', text('Hi.', 'm'), snapshot(user('question r'), assistant('Hi, all.', 'a')), DONE);
+    const sameId = run('r', text('Hi.', 'm'), snapshot(user('question r'), assistant('Other.', 'm')), DONE);
+    const otherCall = run('r', text('Hi.', 'm'), tool('t'), snapshot(user('question r'), assistant('Hi.', 'm', 'u')), DONE);
+    const unknown = run('r', text('Hi.', 'm'), { type: 'snapshot', messages: null }, DONE);
+    for (const state of [otherId, sameId, unknown]) expect(texts(state)).toEqual(['Hi.']);
+    expect(texts(otherCall)).toEqual(['Hi.', 't']);
+    for (const state of [otherId, sameId, otherCall, unknown]) expect(state).toMatchObject({ unassigned: true, end: { kind: 'done' } });
+  });
+
+  it('completes a text and a call that the agent streamed only in part', () => {
+    const state = run('r', text('Check', 'm'), tool('t', 'm'), snapshot(user('question r'), assistant('Checking.', 'm', 't'), found('t')), DONE);
+    expect(state.parts).toMatchObject([{ text: 'Checking.' }, { callId: 't', args: '{}', result: 'found' }]);
+    expect(state.unassigned).toBe(false);
+  });
+
+  it('keeps a text that the agent streamed after its last snapshot', () => {
+    const state = run('r', snapshot(user('question r'), assistant('First.', 'm0')), text('Done.', 'm1'), DONE);
+    expect(texts(state)).toEqual(['First.', 'Done.']);
+    expect(state.unassigned).toBe(false);
+  });
+
+  it('never shows an older message of the conversation as new, also with a streamed text', () => {
+    const before = request(['user', 'q0', 'yes'], ['assistant', 'a0', 'Old.'], ['user', 'r-user', 'yes']);
+    // The agent has ids of its own, and sends the state from before this question. The older question has the same text.
+    const stale = applyEvents(newRun('r', 'yes', before), [snapshot(user('yes', 'x0'), assistant('Old.', 'x1')), text('New.', 'm'), DONE]);
+    expect(stale).toMatchObject({ unassigned: false, parts: [{ text: 'New.' }] });
+    const other = applyEvents(newRun('r', 'yes', before), [snapshot(user('yes', 'x0'), assistant('Not known.', 'x1')), text('New.', 'm'), DONE]);
+    expect(other).toMatchObject({ unassigned: true, parts: [{ text: 'New.' }] });
+    const whole = applyEvents(newRun('r', 'yes', before), [
+      text('New.', 'm'),
+      snapshot(user('yes', 'x0'), assistant('Old.', 'x1'), user('yes', 'x2'), assistant('New.', 'x3'), assistant('More.', 'x4')),
+      DONE,
+    ]);
+    expect(texts(whole)).toEqual(['New.', 'More.']);
+    expect(whole.unassigned).toBe(false);
+    // The ids of the old messages are known, so nothing is missing.
+    const known = applyEvents(newRun('r', 'yes', before), [snapshot(user('yes', 'q0'), assistant('Old.', 'a0')), text('New.', 'm'), DONE]);
+    expect(known).toMatchObject({ unassigned: false, parts: [{ text: 'New.' }] });
+  });
+
+  it.each<RecordName>(['strands', 'strandsTool', 'strandsInterrupt', 'langgraph', 'langgraphLong', 'langgraphInterrupt'])(
+    'changes nothing for the recorded stream %s, whose snapshot has only streamed messages',
+    (name) => {
+      const events = createAguiParser().push(recordedStream(name));
+      const question = events.flatMap((event) => (event.type === 'snapshot' ? (event.messages ?? []) : [])).find((message) => message.role === 'user')?.content ?? '';
+      const state = applyEvents(newRun('r', question), events);
+      expect(state.unassigned).toBe(false);
+      expect(state.parts).toEqual(
+        applyEvents(
+          newRun('r', question),
+          events.filter((event) => event.type !== 'snapshot'),
+        ).parts,
+      );
+    },
+  );
 
   it('never shows an old answer as the new one, and says that the answer is not shown', () => {
     // The last message of the person is not the question of this run.
     const old = run('r', snapshot(user('something else'), assistant('Old answer.')), DONE);
     // The same question two times: the id of the answer was in the request.
-    const sent = applyEvents(newRun('r', 'question r', ['q0', 'a0', 'r-user']), [snapshot(user('question r', 'q0'), assistant('Old answer.', 'a0')), DONE]);
+    const sent = applyEvents(newRun('r', 'question r', request(['user', 'q0', 'question r'], ['assistant', 'a0', 'Old answer.'], ['user', 'r-user', 'question r'])), [
+      snapshot(user('question r', 'q0'), assistant('Old answer.', 'a0')),
+      DONE,
+    ]);
     const unknown = run('r', { type: 'snapshot', messages: null }, DONE);
     for (const state of [old, sent, unknown]) expect(state).toMatchObject({ parts: [], unassigned: true, end: { kind: 'done' } });
     expect(run('r', snapshot(user('question r')), DONE).unassigned).toBe(false);

@@ -10,8 +10,8 @@ import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { ConfirmDialog, useHydrated, useToast } from '@paigasus/ui';
 import { CALL_COPY, newConversationText } from './agent-call-copy';
 import { AgentCallView } from './agent-call-view';
-import { historyOf, isBlocked, newRun, type Run } from './agent-call-model';
-import { runAgentCall } from './agent-call-run';
+import { draftAfter, historyOf, isBlocked, newRun, type Run } from './agent-call-model';
+import { createDrains, runAgentCall } from './agent-call-run';
 import { Untrusted } from './untrusted';
 
 export function AgentCall({ orgId, label, returnTo }: { readonly orgId: string; readonly label: string; readonly returnTo: string }): ReactElement {
@@ -23,13 +23,21 @@ export function AgentCall({ orgId, label, returnTo }: { readonly orgId: string; 
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   // The lock of a send. A ref, because two clicks can come before React renders the disabled button.
   const activeRef = useRef<AbortController | null>(null);
+  // The calls whose run is over, while the page still reads the rest of the answer.
+  const [drains] = useState(createDrains);
   // Made at the first send, so the server render holds no random id. A new conversation clears it.
   const threadIdRef = useRef<string | null>(null);
   /** The dialog closes because of its confirm button. */
   const confirmedRef = useRef(false);
 
   // A navigation away closes the request, so the gateway closes its request to the agent.
-  useEffect(() => () => activeRef.current?.abort(), []);
+  useEffect(
+    () => () => {
+      activeRef.current?.abort();
+      drains.closeAll();
+    },
+    [drains],
+  );
 
   const last = runs.at(-1);
   const running = last !== undefined && last.end === null;
@@ -42,26 +50,23 @@ export function AgentCall({ orgId, label, returnTo }: { readonly orgId: string; 
     threadIdRef.current ??= crypto.randomUUID();
     const id = crypto.randomUUID();
     const messages = historyOf(runs, { id, question });
-    const run = newRun(
-      id,
-      question,
-      messages.map((message) => message.id),
-    );
+    const run = newRun(id, question, messages);
     setRuns((all) => [...all, run]);
     setDraft('');
     // The Send button is now disabled, and a disabled button drops the focus.
     fieldRef.current?.focus();
-    await runAgentCall({
+    const { closed } = await runAgentCall({
       run,
       body: { org: orgId, agent: label, threadId: threadIdRef.current, runId: run.id, messages },
       signal: controller.signal,
       // After "New conversation" the run is not in the list, so a late event has no effect.
       onChange: (next) => {
         setRuns((all) => all.map((item) => (item.id === next.id ? next : item)));
-        // The agent did not get the message, or nobody knows. The text goes back, if the field is still empty.
-        if (next.end?.kind === 'refused' && activeRef.current === controller) setDraft((text) => (text === '' ? question : text));
+        // The next request does not hold this message. The text goes back, if the field is still empty.
+        if (activeRef.current === controller) setDraft((text) => draftAfter(text, next));
       },
     });
+    drains.add(controller, closed);
     if (activeRef.current === controller) activeRef.current = null;
   }
 
@@ -72,6 +77,7 @@ export function AgentCall({ orgId, label, returnTo }: { readonly orgId: string; 
 
   function startAgain(): void {
     activeRef.current?.abort();
+    drains.closeAll();
     activeRef.current = null;
     threadIdRef.current = null;
     setRuns([]);

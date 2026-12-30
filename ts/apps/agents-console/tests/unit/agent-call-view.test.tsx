@@ -8,7 +8,7 @@ import { ZoneProvider } from '@paigasus/app-shell';
 import { CALL_FAILURE_CODES, readCallFailure, type CallFailure } from '../../app/_components/agent-call-failure';
 import { CALL_FAILURE_COPY, newConversationText, notCallable, runProblemText, runStateText } from '../../app/_components/agent-call-copy';
 import { applyEvents, endRun, newRun, type Run, type RunEnd } from '../../app/_components/agent-call-model';
-import { DRAIN_MS, runAgentCall } from '../../app/_components/agent-call-run';
+import { createDrains, DRAIN_MS, MAX_DRAINS, runAgentCall } from '../../app/_components/agent-call-run';
 import { AgentCallView, type AgentCallViewProps } from '../../app/_components/agent-call-view';
 import { callTool, FINISHED, say, sse, toolResult } from '../support/fake-agent-gateway';
 
@@ -65,6 +65,27 @@ describe('AgentCallView', () => {
     const html = render([{ ...ended({ kind: 'done' }), unassigned: true }]);
     expect(html).toContain('The agent sent its answer in a form that this page cannot show.');
     expect(html).not.toContain('The agent gave no text.');
+    expect(html).not.toContain('The answer is complete.');
+  });
+
+  it('says that a part can be missing when the page shows a part of the answer', () => {
+    const run = applyEvents(newRun('r', 'q'), [
+      { type: 'text', messageId: 'm', delta: 'Hi.', start: false },
+      { type: 'snapshot', messages: null },
+      { type: 'finished', interrupted: false },
+    ]);
+    const html = render([run]);
+    expect(html).toContain('A part of the answer can be missing here.');
+    expect(html).not.toContain('The answer is complete.');
+  });
+
+  it('says at a message that the next request does not hold, that it does not hold it', () => {
+    const note = 'The next message does not hold this message.';
+    const answered = ended({ kind: 'done' });
+    // Also when the run is no longer the last one.
+    expect(render([refused('rate-limited'), answered])).toContain(note);
+    expect(render([ended({ kind: 'failed', code: null }), answered])).toContain(note);
+    expect(render([answered, ended({ kind: 'cut' }), ended({ kind: 'stopped' }), newRun('r', 'q')])).not.toContain(note);
   });
 
   it('limits the height of each text, and makes a long one reachable with the keyboard', () => {
@@ -154,9 +175,20 @@ describe('the texts', () => {
   });
 
   it('reads an error body of the console, and nothing else', () => {
-    expect(readCallFailure({ error: { code: 'timeout', presentation: 'degraded', correlationId: 'c' } }, 'h')).toEqual({ code: 'timeout', presentation: 'degraded', correlationId: 'c' });
+    expect(readCallFailure({ error: { code: 'timeout', presentation: 'degraded', correlationId: 'c' } }, 'h', 504)).toEqual({ code: 'timeout', presentation: 'degraded', correlationId: 'c' });
     for (const body of [null, 'x', {}, { error: null }, { error: { code: 'x', presentation: 'toString', message: 'raw' } }])
-      expect(readCallFailure(body, 'h')).toEqual({ code: 'other', presentation: 'generic', correlationId: 'h' });
+      expect(readCallFailure(body, 'h', 403)).toEqual({ code: 'other', presentation: 'generic', correlationId: 'h' });
+  });
+
+  it.each([500, 502, 503, 504, 204])('warns that the agent can have the message for an answer %i that is not from the console', (status) => {
+    for (const body of [null, 'x', {}, { error: 'bad gateway' }, { error: { code: 'x', presentation: 'degraded' } }]) {
+      const failure = readCallFailure(body, 'h', status);
+      expect(failure).toMatchObject({ code: 'lost', correlationId: 'h' });
+      expect(runProblemText({ kind: 'refused', failure })).toContain('The agent may have the message. Check its effects before you send it again.');
+    }
+    // An answer of the console keeps its code.
+    for (const code of ['registry-unavailable', 'other'] as const)
+      expect(readCallFailure({ error: { code, presentation: 'degraded', correlationId: 'c' } }, 'h', status)).toMatchObject({ code, presentation: 'degraded' });
   });
 
   it('gives the reason why nobody can call an agent', () => {
@@ -216,7 +248,36 @@ describe('runAgentCall', () => {
     expect(states).toHaveLength(5);
     expect(last).toMatchObject({ end: { kind: 'done' }, correlationId: 'corr-1', dropped: 'a,b', parts: [{ text: 'a' }, { name: 'find', result: 'x' }] });
     expect(onCancel).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(DRAIN_MS);
+    // The gateway gives the agent 5 s after the final event (AFTER_END in its agent_run.rs).
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(onCancel).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(DRAIN_MS - 6_000);
+    expect(onCancel).toHaveBeenCalledOnce();
+  });
+
+  it.each(['before', 'after'])('closes a request that reads the rest at once for an abort %s its return', async (when) => {
+    const onCancel = vi.fn();
+    const controller = new AbortController();
+    const answer = new Response(stream([sse(FINISHED)], { open: true, onCancel }), { headers: HEADERS });
+    const { closed } = await runAgentCall({
+      run: newRun('r', 'q'),
+      body: BODY,
+      signal: controller.signal,
+      onChange: (run) => {
+        if (when === 'before' && run.end !== null) controller.abort();
+      },
+      fetch: () => Promise.resolve(answer),
+    });
+    controller.abort();
+    await closed;
+    expect(onCancel).toHaveBeenCalledOnce();
+  });
+
+  it('closes the request at once when an unreadable event follows an interrupt', async () => {
+    const onCancel = vi.fn();
+    const chunks = [sse({ type: 'CUSTOM', name: 'on_interrupt', value: 'x' }), 'data: x\n\n'];
+    const { last } = await call(() => Promise.resolve(new Response(stream(chunks, { open: true, onCancel }), { headers: HEADERS })));
+    expect(last?.end).toEqual({ kind: 'interrupted' });
     expect(onCancel).toHaveBeenCalledOnce();
   });
 
@@ -231,7 +292,7 @@ describe('runAgentCall', () => {
   it('reads a refusal, also with a body that is no JSON', async () => {
     const error = { code: 'agents-off', presentation: 'not-found', correlationId: 'c' };
     expect((await call(() => Promise.resolve(Response.json({ error }, { status: 404 })))).last?.end).toEqual({ kind: 'refused', failure: error });
-    expect((await call(() => Promise.resolve(new Response('<html>', { status: 502 })))).last?.end).toMatchObject({ kind: 'refused', failure: { code: 'other' } });
+    expect((await call(() => Promise.resolve(new Response('<html>', { status: 502 })))).last?.end).toMatchObject({ kind: 'refused', failure: { code: 'lost' } });
   });
 
   it('is lost when the console does not answer, and stopped after an abort', async () => {
@@ -239,5 +300,40 @@ describe('runAgentCall', () => {
     const controller = new AbortController();
     controller.abort();
     expect((await call(() => Promise.reject(new DOMException('x', 'AbortError')), controller.signal)).last?.end).toEqual({ kind: 'stopped' });
+  });
+});
+
+describe('the calls that read the rest of an answer', () => {
+  const open = () => {
+    const controller = new AbortController();
+    let close = (): void => undefined;
+    const closed = new Promise<void>((resolve) => {
+      close = resolve;
+    });
+    return { controller, closed, close: () => close() };
+  };
+
+  it('keeps some calls open, and closes the oldest one for a new one: the gateway counts them as open runs', async () => {
+    const drains = createDrains();
+    const calls = Array.from({ length: MAX_DRAINS + 1 }, open);
+    for (const call of calls.slice(0, MAX_DRAINS)) drains.add(call.controller, call.closed);
+    expect(calls.map((call) => call.controller.signal.aborted)).not.toContain(true);
+    // A call that is over needs no place.
+    calls[1]?.close();
+    await calls[1]?.closed;
+    const next = open();
+    drains.add(next.controller, next.closed);
+    expect(calls[0]?.controller.signal.aborted).toBe(false);
+    const last = calls[MAX_DRAINS];
+    if (last !== undefined) drains.add(last.controller, last.closed);
+    expect(calls.map((call) => call.controller.signal.aborted)).toEqual([true, ...calls.slice(1).map(() => false)]);
+  });
+
+  it('closes all of them at once', () => {
+    const drains = createDrains();
+    const calls = [open(), open()];
+    for (const call of calls) drains.add(call.controller, call.closed);
+    drains.closeAll();
+    expect(calls.map((call) => call.controller.signal.aborted)).toEqual([true, true]);
   });
 });

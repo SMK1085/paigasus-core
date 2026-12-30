@@ -113,7 +113,9 @@ and shows the answer while it arrives. Each tool call shows with its name, its a
   type, the session, the size (4 MiB) and the form of the body, in this order. Then it calls
   `POST /agents/{label}/ag-ui` of the gateway with the access token of the person.
 - An error answer of the route holds a code of `app/_components/agent-call-failure.ts`, a presentation and the
-  correlation id. It never holds a text or an unknown code of the gateway.
+  correlation id. It never holds a text or an unknown code of the gateway. An answer with no such code is not from the
+  console, for example the error page of a proxy. Unless its status is 4xx, the page then warns that the agent may have
+  the message.
 - The stream passes unchanged. The text of the agent is thus as the agent sent it. If an agent writes its own
   address into a text, the person sees it.
 - The reader (`app/_components/agui-stream.ts`) ignores an event type that it does not know. It reads the old forms
@@ -127,16 +129,24 @@ and shows the answer while it arrives. Each tool call shows with its name, its a
   tool that runs in the agent now.
 - An event or an answer of a removed run, or of a page that is gone, changes nothing: `agent-call.tsx` changes a run
   only by its id, and the page of each agent has its own state (`key`).
-- The page cannot answer an interrupt. It then permits only a new conversation.
+- The page cannot answer an interrupt. It then permits only a new conversation, also when an error, an unreadable
+  event, a too long answer or a Stop follows the interrupt.
+- The next request does not hold the message of a refused call, or of a failed run with no output. The page says so at
+  that message. The text goes back into the field when the field is empty, and never over a text of the person.
 - The page shows the first 20 000 characters of a text, and each text has a maximum height with a scroll bar. It
   ends a run that is longer than 4 Mi characters.
 - Each text of the agent has a side line, and each text of the console in a message has the badge "Console". So an
   agent cannot imitate a text of the console. Put a new text of the agent into `AgentFrame`, and a new text of the
   console into `ConsoleNote` (`app/_components/agent-call-view.tsx`).
-- An agent can send its answer only in `MESSAGES_SNAPSHOT`. When a run ends with no streamed text, the page uses the
-  messages of the last snapshot that come after the question of this run. If the page cannot find the question
-  there, it shows no old answer as a new one: it says that it cannot show the answer.
-- After the last event of a run, the page reads on for 2 s at most and drops the rest. Then it closes the request.
+- An agent can send some or all of its messages only in `MESSAGES_SNAPSHOT`. At the end of a run, the page adds the
+  messages of the last snapshot that come after the question of this run and that were not streamed. It finds a streamed
+  text by its id, or by its words when the agent uses other ids there. It never shows an older message as a new one.
+  When it cannot tell if a message is new, it adds nothing and says that a part can be missing
+  (`app/_components/agent-call-snapshot.ts`).
+- After the last event of a run, the page reads on for 7 s at most and drops the rest. The gateway gives the agent 5 s
+  after that event, for example to store its state, so the gateway ends the answer first. The next message does not
+  wait. The gateway counts such a call as an open run, so the page keeps 3 of them at most and closes the oldest one. A
+  new conversation and a page that goes away close all of them at once.
 - The page needs a gateway release later than 0.11.0 with `[agents]` on. Gateway 0.11.0 does not have the route
   (SMA-1040), and a call then gives the text "The gateway has no route for external agents."
 - The gateway sends a keep-alive comment while the agent is silent. The console needs it: the `fetch` of Node.js ends

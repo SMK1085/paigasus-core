@@ -23,7 +23,7 @@ export const CALL_FAILURE_CODES = [
   'timeout',
   'gateway-unreachable',
   'no-stream',
-  /** The browser got no answer of the console. The page makes this code itself. */
+  /** The browser got no answer of the console, or a proxy answered in its place. The page makes this code itself. */
   'lost',
   /** No own text: the page uses the words of the presentation. */
   'other',
@@ -44,12 +44,17 @@ const PRESENTATIONS: Readonly<Record<Presentation, true>> = {
   generic: true,
 };
 
-/** The failure in an error body of the console. A body that is not one (a proxy page, for example) gives `other`. */
-export function readCallFailure(body: unknown, correlationId: string | null): CallFailure {
+/**
+ * The failure in an answer that is no stream. The console always sends a code of the list. An answer with no
+ * such code is of something else, for example of a proxy that lost the console. The agent can then have the
+ * message, so the failure is `lost`. For a 4xx the request did not get through, so it is `other`.
+ */
+export function readCallFailure(body: unknown, correlationId: string | null, status: number): CallFailure {
   const error = (typeof body === 'object' && body !== null ? (body as { error?: unknown }).error : null) ?? {};
   const { code, presentation, correlationId: id } = error as { code?: unknown; presentation?: unknown; correlationId?: unknown };
+  const known = CALL_FAILURE_CODES.find((item) => item === code);
   return {
-    code: CALL_FAILURE_CODES.find((known) => known === code) ?? 'other',
+    code: known ?? (status >= 400 && status < 500 ? 'other' : 'lost'),
     presentation: typeof presentation === 'string' && Object.hasOwn(PRESENTATIONS, presentation) ? (presentation as Presentation) : 'generic',
     correlationId: typeof id === 'string' ? id : correlationId,
   };
