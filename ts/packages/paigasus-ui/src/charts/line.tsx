@@ -5,7 +5,8 @@
  * One line for each series over time (SMA-1129), on a UTC time scale. A null breaks the line. A value
  * with no neighbour is a dot.
  */
-import { defineChart, dot, lineY, text } from '@tanstack/charts';
+import { defineChart, dot, lineY, text, type ChartFocusResolveContext, type ChartPoint, type ChartValue } from '@tanstack/charts';
+import { whenFocused } from '@tanstack/charts/focus/mark';
 import { Chart } from '@tanstack/charts/react/tooltip';
 import { scaleLinear } from '@tanstack/charts/scales/linear';
 import { scaleUtc } from '@tanstack/charts/scales/time';
@@ -36,6 +37,26 @@ interface Datum {
 
 const NARROW = 420;
 
+/**
+ * The focus of a column, where the first point is the nearest one with a value. The first point gets the
+ * focus ring.
+ *
+ * The "No value" mark is a point too, at the lowest value of the axis. So the tooltip opens at a bucket
+ * with no value. Without this function, that mark gets the ring when the pointer is near the base line.
+ */
+function valuesFirst(focus: ReturnType<typeof columnFocus>['focus']) {
+  return {
+    ...focus,
+    resolve<TDatum, TXValue extends ChartValue, TYValue extends ChartValue>(points: readonly ChartPoint<TDatum, TXValue, TYValue>[], context: ChartFocusResolveContext) {
+      const column = focus.resolve(points, context);
+      const present = column.filter((point) => (point.datum as Datum).value !== null);
+      const distance = (point: (typeof present)[number]): number => Math.abs(point.y - context.y);
+      const nearest = present.reduce<(typeof present)[number] | undefined>((best, point) => (best === undefined || distance(point) < distance(best) ? point : best), undefined);
+      return nearest === undefined ? column : [nearest, ...present.filter((point) => point !== nearest)];
+    },
+  };
+}
+
 interface DefinitionInput {
   readonly data: PreparedTimeSeries;
   readonly bucket: 'hour' | 'day';
@@ -57,6 +78,8 @@ function definitionOf({ data, bucket, format, valueLabel }: DefinitionInput) {
   // The position of a row on the time scale. A caller can leave out a bucket, so the distances can differ.
   const place = (row: TimeRow): number => (last > first ? (row.time!.getTime() - first) / (last - first) : 0.5);
 
+  const column = columnFocus();
+
   return defineChart(
     ({ width, height }) => {
       const { low, high, ticks } = lineDomain(values, height - MARGIN.top - MARGIN.bottom);
@@ -70,6 +93,9 @@ function definitionOf({ data, bucket, format, valueLabel }: DefinitionInput) {
           lineY(lines.flat(), { x: (datum) => datum.time, y: 'value', z: 'series', color: 'series' }),
           dot(dots, { x: (datum) => datum.time, y: 'value', z: 'series', color: 'series', r: 2 }),
           text(missing, { x: (datum) => datum.time, y: () => low, text: () => '–', dy: 6, fill: NO_VALUE_COLOR }),
+          // The focus ring of each series. It shows only at the focused value: the library finds that value
+          // by its datum, so these marks take the data of the lines. The "No value" mark gets no ring.
+          ...lines.map((line, position) => whenFocused(dot(line, { x: (datum) => datum.time, y: 'value', r: 6, fill: 'none', stroke: data.series[position]!.color, strokeWidth: 2 }))),
         ],
         scales: {
           x: {
@@ -92,9 +118,8 @@ function definitionOf({ data, bucket, format, valueLabel }: DefinitionInput) {
         margin: MARGIN,
       };
     },
-    // The ring has no fill: the library default is white in the dark theme, and a filled ring hides the
-    // mark of a missing value. Its stroke is the colour of the point.
-    { ...columnFocus(), focusRing: { radius: 6, strokeWidth: 2, fill: 'none' }, keyboard: false, tooltip: { use: tooltip, sticky: false } },
+    // No library ring: it shows also on the "No value" mark. The marks above draw the ring.
+    { ...column, focus: valuesFirst(column.focus), focusRing: false, keyboard: false, tooltip: { use: tooltip, sticky: false } },
   );
 }
 

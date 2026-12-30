@@ -25,7 +25,8 @@ export function marks(container: HTMLElement, type: 'bar' | 'line' | 'dot' | 'te
     return fill === undefined || fill === null || fill === 'none' ? node.getAttribute('stroke') : fill;
   };
   const shape = { bar: 'rect', line: 'path', dot: 'circle', text: 'text' }[type];
-  return all.filter((node) => node.localName === shape && colorOf(node) === color) as SVGElement[];
+  // A focus layer is not a mark of the data. It holds the focus rings, hidden until a focus.
+  return all.filter((node) => node.localName === shape && node.closest('.ts-chart__focus-layer') === null && colorOf(node) === color) as SVGElement[];
 }
 
 /** The texts of the drawing that are not marks: the tick labels and the axis labels. */

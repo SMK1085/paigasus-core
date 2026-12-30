@@ -207,14 +207,78 @@ describe('LineChart', () => {
     expect(num(drawing(container).querySelector('rect.ts-chart__crosshair-band')!, 'width')).toBeCloseTo(6);
   });
 
-  it('keeps the "No value" mark visible in the focus ring', async () => {
+  /** The focus rings that the reader can see. A ring is a circle with the radius 6. */
+  const rings = (container: HTMLElement): SVGCircleElement[] =>
+    [...drawing(container).querySelectorAll('circle')].filter((circle) => num(circle, 'r') === 6 && circle.closest('[visibility="hidden"]') === null);
+
+  /** Two series. The second one has no value in the second bucket, and no series has one in the third. */
+  function gaps() {
+    const view = render(
+      chart({
+        series: [{ label: 'a' }, { label: 'b' }],
+        points: hours([
+          [2, 8],
+          [4, null],
+          [null, null],
+          [6, 6],
+        ]),
+      }),
+    );
+    const { left, right, top, base } = plot(view.container);
+    const column = (index: number): number => left + ((right - left) * index) / 3;
+    return { ...view, column, top, base };
+  }
+
+  it('has no focus ring before a hover', () => {
+    expect(rings(gaps().container)).toEqual([]);
+  });
+
+  it('draws no focus ring at a bucket with no value, and keeps the band and the tooltip', async () => {
+    const { container, column, top, base } = gaps();
+    for (const y of [top + 1, (top + base) / 2, base - 1]) {
+      const tooltip = await hover(container, column(2), y);
+      expect(tooltip).toHaveTextContent('28 Dec 2026, 22:00 UTC');
+      expect(within(tooltip).getAllByText('No value')).toHaveLength(2);
+      expect(drawing(container).querySelector('rect.ts-chart__crosshair-band')!.closest('[visibility="hidden"]')).toBeNull();
+      expect(rings(container)).toEqual([]);
+    }
+  });
+
+  it('puts the ring on the point that has a value, also with the pointer at the base line', async () => {
+    const { container, column, top, base } = gaps();
+    const point = vertices(container, FIRST).find(([x]) => Math.abs(x - column(1)) < 0.1)!;
+    for (const y of [top + 1, base - 1]) {
+      await hover(container, column(1), y);
+      const found = rings(container);
+      expect(found).toHaveLength(1);
+      expect(found[0]).toHaveAttribute('stroke', FIRST);
+      expect(found[0]).toHaveAttribute('fill', 'none');
+      expect([num(found[0]!, 'cx'), num(found[0]!, 'cy')]).toEqual([expect.closeTo(point[0], 1), expect.closeTo(point[1], 1)]);
+    }
+  });
+
+  it('puts one ring on the nearest series where all series have a value', async () => {
+    const { container, column, base } = gaps();
+    for (const color of [FIRST, SECOND]) {
+      const point = vertices(container, color).find(([x]) => Math.abs(x - column(0)) < 0.1)!;
+      await hover(container, column(0) + 2, point[1]);
+      const found = rings(container);
+      expect(found).toHaveLength(1);
+      expect(found[0]).toHaveAttribute('stroke', color);
+      expect(found[0]).toHaveAttribute('stroke-width', '2');
+      expect(found[0]).toHaveAttribute('fill', 'none');
+      expect(num(found[0]!, 'cy')).toBeCloseTo(point[1], 1);
+      expect(num(found[0]!, 'cy')).toBeLessThan(base);
+    }
+  });
+
+  it('puts one ring on a single value', async () => {
     const { container } = render(chart());
-    const mark = marks(container, 'text', NO_DATA)[0]!;
-    const { top, base } = plot(container);
-    await hover(container, num(mark, 'x'), (top + base) / 2);
-    const rings = [...drawing(container).querySelectorAll('circle')].filter((circle) => num(circle, 'r') === 6);
-    expect(rings.length).toBeGreaterThan(0);
-    for (const ring of rings) expect(ring.closest('[fill]')!.getAttribute('fill')).toBe('none');
+    const dot = marks(container, 'dot', FIRST)[0]!;
+    const [x, y] = [num(dot, 'cx'), num(dot, 'cy')];
+    await hover(container, x + 2, y);
+    expect(rings(container)).toHaveLength(1);
+    expect(rings(container)[0]).toHaveAttribute('stroke', FIRST);
   });
 
   const cases = [320, 420, 470, 640, 1000].flatMap((width) => [24, 48, 72].map((count) => [width, count] as const));
