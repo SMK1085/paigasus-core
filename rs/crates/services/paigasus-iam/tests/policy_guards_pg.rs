@@ -106,12 +106,22 @@ struct Fixture<P> {
 
 async fn fixture() -> Option<Fixture<impl Sized>> {
     let (pg, db) = support::start_migrated_postgres().await?;
+    Some(fixture_on(pg, db).await)
+}
+
+/// As [`fixture`], on a server of this test only. For a test that changes the server.
+async fn fixture_with_own_server() -> Option<Fixture<impl Sized>> {
+    let (pg, db) = support::start_own_migrated_postgres().await?;
+    Some(fixture_on(pg, db).await)
+}
+
+async fn fixture_on<P>(pg: P, db: DatabaseConnection) -> Fixture<P> {
     let (app, state, idp) = support::app_with_state(db.clone()).await;
     seed_user(&db, 9).await;
     let admin = principal(9);
     let admin_grant = u(0xad);
     grant_platform_admin(&state, admin_grant, &admin).await;
-    Some(Fixture {
+    Fixture {
         _pg: pg,
         app,
         idp,
@@ -119,7 +129,7 @@ async fn fixture() -> Option<Fixture<impl Sized>> {
         state,
         admin,
         admin_grant,
-    })
+    }
 }
 
 /// Gives the user a linked identity, so that it counts as a platform administrator.
@@ -538,6 +548,123 @@ async fn a_blocked_row_does_not_delay_a_root_revoke_or_a_write_of_a_different_po
         let results = writer.await.unwrap();
         assert!(results.iter().all(|r| *r == Err(TenancyError::PlatformAccessBusy)), "{results:?}");
     }
+}
+
+/// The lock of the notification queue, held until [`NotifyQueue::release`]. The setting and the lock
+/// belong to the whole server, so a test that uses it needs a server of its own.
+///
+/// A COMMIT of a transaction that ran `NOTIFY` takes this lock and keeps it until its commit record is
+/// durable. With a synchronous standby that does not exist, that moment does not come.
+struct NotifyQueue {
+    db: DatabaseConnection,
+    holder: tokio::task::JoinHandle<()>,
+}
+
+/// The backends that wait for the setting above, or for the lock of the notification queue at COMMIT.
+async fn backends(db: &DatabaseConnection, predicate: &str) -> i64 {
+    let sql = format!("SELECT count(*)::bigint AS n FROM pg_stat_activity WHERE datname = current_database() AND {predicate}");
+    let row = db.query_one_raw(Statement::from_string(DbBackend::Postgres, sql)).await.unwrap().unwrap();
+    row.try_get::<i64>("", "n").unwrap()
+}
+
+const COMMIT_WAITS_FOR_THE_QUEUE: &str = "wait_event_type = 'Lock' AND wait_event = 'object' AND btrim(query) ILIKE 'commit%'";
+
+impl NotifyQueue {
+    async fn hold(db: &DatabaseConnection) -> Self {
+        db.execute_unprepared("CREATE TABLE notify_holder (n int)").await.unwrap();
+        db.execute_unprepared("ALTER SYSTEM SET synchronous_standby_names = 'no_such_standby'").await.unwrap();
+        db.execute_unprepared("SELECT pg_reload_conf()").await.unwrap();
+        let spawn = || {
+            let db = db.clone();
+            tokio::spawn(async move {
+                let tx = begin(&db).await;
+                recover_txn(&*tx)
+                    .unwrap()
+                    .execute_unprepared("INSERT INTO notify_holder VALUES (1); SELECT pg_notify('holder', '')")
+                    .await
+                    .unwrap();
+                tx.commit().await.unwrap();
+            })
+        };
+        // The reload is not instant, so a first commit can end before the setting has an effect.
+        let mut holder = spawn();
+        tokio::time::timeout(LOCK_TIMEOUT_BUDGET, async {
+            while backends(db, "wait_event = 'SyncRep'").await == 0 {
+                if holder.is_finished() {
+                    holder = spawn();
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("no commit waits for the standby");
+        NotifyQueue { db: db.clone(), holder }
+    }
+
+    async fn release(self) {
+        self.db.execute_unprepared("ALTER SYSTEM RESET synchronous_standby_names").await.unwrap();
+        self.db.execute_unprepared("SELECT pg_reload_conf()").await.unwrap();
+        self.holder.await.unwrap();
+    }
+}
+
+/// A different transaction that commits a `NOTIFY` holds the queue lock for a short time. A guarded change
+/// must wait for it at COMMIT as each other change does, not give up after the short limit of the row locks.
+#[tokio::test]
+async fn a_guarded_change_waits_at_commit_for_the_notification_queue() {
+    let Some(f) = fixture_with_own_server().await else { return };
+    give_identity(&f.db, &f.admin).await;
+    seed_user(&f.db, 8).await;
+    grant_platform_admin(&f.state, u(0xae), &principal(8)).await;
+
+    let queue = NotifyQueue::hold(&f.db).await;
+    let (state, admin) = (f.state.clone(), f.admin.clone());
+    let changes = tokio::spawn(async move {
+        let put = state.policies.put(admin.prn(), static_doc("y", PERMIT)).await;
+        (put, state.roles.revoke(admin.prn(), u(0xae)).await)
+    });
+    tokio::time::timeout(LOCK_TIMEOUT_BUDGET, async {
+        while backends(&f.db, COMMIT_WAITS_FOR_THE_QUEUE).await == 0 {
+            assert!(!changes.is_finished(), "the change ended before it waited at COMMIT");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("no COMMIT waits for the queue");
+    // Longer than the limit of a row lock, and shorter than the limit of the platform access lock.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    queue.release().await;
+
+    let (put, revoke) = changes.await.unwrap();
+    assert_eq!((put, revoke), (Ok(()), Ok(())));
+}
+
+/// The queue lock stays held. The COMMIT of each guarded change then fails with the error that the client
+/// can send again, and changes nothing.
+#[tokio::test]
+async fn a_lock_timeout_at_commit_is_store_unavailable() {
+    let Some(f) = fixture_with_own_server().await else { return };
+    give_identity(&f.db, &f.admin).await;
+    seed_user(&f.db, 8).await;
+    grant_platform_admin(&f.state, u(0xae), &principal(8)).await;
+    f.state.policies.put(f.admin.prn(), static_doc("x", PERMIT)).await.unwrap();
+    let before = traces(&f.db).await;
+
+    let queue = NotifyQueue::hold(&f.db).await;
+    let refused = tokio::time::timeout(LOCK_TIMEOUT_BUDGET, async {
+        [
+            f.state.policies.put(f.admin.prn(), static_doc("y", PERMIT)).await,
+            f.state.policies.delete(f.admin.prn(), "x").await,
+            f.state.roles.revoke(f.admin.prn(), u(0xae)).await,
+        ]
+    })
+    .await
+    .expect("a wait at COMMIT has no limit");
+    queue.release().await;
+
+    assert_eq!(refused, [const { Err(TenancyError::PlatformAccessBusy) }; 3]);
+    assert_eq!(traces(&f.db).await, before, "a refused change leaves no trace");
+    f.state.roles.revoke(f.admin.prn(), u(0xae)).await.unwrap();
 }
 
 /// The other wait: a transaction holds the platform access lock and does not end.

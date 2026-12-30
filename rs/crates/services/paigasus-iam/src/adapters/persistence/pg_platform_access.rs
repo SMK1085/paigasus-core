@@ -9,7 +9,8 @@
 //! No wait is without a limit. The holder of the lock can meet a row that an operator holds with an open
 //! transaction in `psql`. Each other taker waits for the holder, so the holder must not wait long there. So
 //! [`lock_platform_access`] sets one `lock_timeout` for the wait for the lock and a much shorter one for each
-//! wait after it, and [`map_lock_err`] turns a timeout into an error that the client can try again.
+//! wait of the writes. The COMMIT gets the longer one again ([`set_commit_lock_timeout`]).
+//! [`map_lock_err`] turns a timeout into an error that the client can try again.
 //!
 //! `GrantRole` and the bootstrap grant do not take the lock. They can only add a right.
 
@@ -17,12 +18,12 @@ use super::entities::{policy, role_grant};
 use super::map_err;
 use super::pg_policies::model_to_doc;
 use super::pg_role_grants::{KNOWN_SCOPE_KINDS, model_to_grant};
-use super::uow::recover_txn;
+use super::uow::SeaOrmTransaction;
 use crate::application::policies::{PLATFORM_ACCESS_HELD_LOCK_TIMEOUT, PLATFORM_ACCESS_LOCK_TIMEOUT};
 use async_trait::async_trait;
 use paigasus_iam_core::authz::engine::GRANT_POLICY_ID_PREFIX;
 use paigasus_iam_core::{AuthzError, PlatformAccess, PlatformAccessGuard, PrincipalId, RepositoryError, RoleGrant, Transaction};
-use sea_orm::{ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter, RuntimeErr, Statement};
+use sea_orm::{ColumnTrait, ConnectionTrait, DatabaseTransaction, DbBackend, DbErr, EntityTrait, QueryFilter, RuntimeErr, Statement};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -47,7 +48,7 @@ pub(super) fn map_lock_err(e: DbErr) -> AuthzError {
     if is_lock_timeout(&e) { AuthzError::LockTimeout } else { AuthzError::Backend(Box::new(e)) }
 }
 
-/// The same for the event and the audit entry, which are the last writes of the transaction. Each other
+/// The same for the event, the audit entry and the COMMIT, which come last in the transaction. Each other
 /// error is mapped as in every repository.
 pub(super) fn map_record_err(e: DbErr) -> RepositoryError {
     if is_lock_timeout(&e) { RepositoryError::LockTimeout } else { map_err(e) }
@@ -55,25 +56,41 @@ pub(super) fn map_record_err(e: DbErr) -> RepositoryError {
 
 /// Takes the platform access lock until the transaction ends.
 ///
+/// Returns the connection of `tx`, and marks `tx` so that its commit replaces the short limit.
+///
 /// It must be the first lock of the transaction. If a transaction held a row lock and then waited here,
 /// it could deadlock with a holder that waits for that row. Read in a NEW statement after this one: in
 /// READ COMMITTED a statement that waits keeps the snapshot from before the wait (rs/CLAUDE.md, "Postgres
 /// fences").
 ///
 /// Each `lock_timeout` is `SET LOCAL`, so it ends with the transaction. The second one covers each later wait
-/// of the transaction: the row locks of `put_in`, `delete_in` and `revoke_in`, the insert of an id that a
-/// different transaction inserts, and the event and audit inserts.
-pub(super) async fn lock_platform_access(txn: &impl ConnectionTrait) -> Result<(), AuthzError> {
-    set_lock_timeout(txn, PLATFORM_ACCESS_LOCK_TIMEOUT).await?;
+/// of the statements: the row locks of `put_in`, `delete_in` and `revoke_in`, the insert of an id that a
+/// different transaction inserts, and the event and audit inserts. It does not cover the COMMIT:
+/// [`set_commit_lock_timeout`] sets the longer limit again first.
+pub(super) async fn lock_platform_access(tx: &dyn Transaction) -> Result<&DatabaseTransaction, AuthzError> {
+    let tx = tx
+        .as_any()
+        .downcast_ref::<SeaOrmTransaction>()
+        .ok_or_else(|| AuthzError::Backend(Box::new(std::io::Error::other("Transaction is not a SeaOrmTransaction"))))?;
+    let txn = &tx.txn;
+    tx.mark_platform_access();
+    set_lock_timeout(txn, PLATFORM_ACCESS_LOCK_TIMEOUT).await.map_err(map_lock_err)?;
     txn.execute_raw(Statement::from_string(DbBackend::Postgres, "SELECT pg_advisory_xact_lock(hashtextextended('platform_access', 0))"))
         .await
         .map_err(map_lock_err)?;
-    set_lock_timeout(txn, PLATFORM_ACCESS_HELD_LOCK_TIMEOUT).await
+    set_lock_timeout(txn, PLATFORM_ACCESS_HELD_LOCK_TIMEOUT).await.map_err(map_lock_err)?;
+    Ok(txn)
 }
 
-async fn set_lock_timeout(txn: &impl ConnectionTrait, limit: Duration) -> Result<(), AuthzError> {
+/// Sets the limit of the COMMIT of a transaction that holds the platform access lock. It is the limit of
+/// the lock itself: each other taker gives up after that time, so a longer wait helps nobody.
+pub(super) async fn set_commit_lock_timeout(txn: &impl ConnectionTrait) -> Result<(), RepositoryError> {
+    set_lock_timeout(txn, PLATFORM_ACCESS_LOCK_TIMEOUT).await.map_err(map_record_err)
+}
+
+async fn set_lock_timeout(txn: &impl ConnectionTrait, limit: Duration) -> Result<(), DbErr> {
     let millis = limit.as_millis();
-    txn.execute_unprepared(&format!("SET LOCAL lock_timeout = '{millis}ms';")).await.map_err(map_lock_err)?;
+    txn.execute_unprepared(&format!("SET LOCAL lock_timeout = '{millis}ms';")).await?;
     Ok(())
 }
 
@@ -85,8 +102,7 @@ pub struct PgPlatformAccessGuard;
 #[async_trait]
 impl PlatformAccessGuard for PgPlatformAccessGuard {
     async fn lock_and_load_in(&self, tx: &dyn Transaction, caller: &PrincipalId) -> Result<PlatformAccess, AuthzError> {
-        let txn = recover_txn(tx).map_err(|e| AuthzError::Backend(Box::new(e)))?;
-        lock_platform_access(txn).await?;
+        let txn = lock_platform_access(tx).await?;
 
         let policy_rows = policy::Entity::find().all(txn).await.map_err(map_lock_err)?;
         let mut policies = Vec::with_capacity(policy_rows.len());
@@ -135,6 +151,7 @@ fn known_grants(rows: Vec<role_grant::Model>) -> Result<Vec<RoleGrant>, AuthzErr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapters::persistence::uow::map_uow_err;
     use sea_orm::sqlx::error::{DatabaseError, ErrorKind};
     use std::borrow::Cow;
     use std::error::Error;
@@ -181,6 +198,14 @@ mod tests {
 
     fn runtime_err(code: &'static str) -> RuntimeErr {
         RuntimeErr::SqlxError(Arc::new(sea_orm::sqlx::Error::Database(Box::new(Coded(code)))))
+    }
+
+    /// The COMMIT can wait for a lock, so its `55P03` must be the error that the client can try again.
+    #[test]
+    fn a_lock_timeout_at_commit_is_a_lock_timeout() {
+        let commit = DbErr::Exec(runtime_err("55P03"));
+        assert!(matches!(map_uow_err(commit), RepositoryError::LockTimeout));
+        assert!(matches!(map_uow_err(DbErr::Exec(runtime_err("40001"))), RepositoryError::Backend(_)));
     }
 
     #[test]

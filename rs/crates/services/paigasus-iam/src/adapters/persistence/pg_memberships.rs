@@ -214,7 +214,7 @@ impl MembershipRepository for PgMembershipRepository {
         // `PgMembershipRepository` has no `gens` field and has never bumped one (`detach_in`'s
         // own doc comment states why), so this wrapper has no post-commit step beyond `commit`.
         let txn = self.db.begin().await.map_err(map_err)?;
-        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction { txn });
+        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction::new(txn));
         let out = self.attach_in(&*tx, membership, stamp).await?;
         tx.commit().await?;
         Ok(out)
@@ -338,7 +338,7 @@ impl MembershipRepository for PgMembershipRepository {
 
     async fn detach(&self, id: Uuid) -> Result<(), RepositoryError> {
         let txn = self.db.begin().await.map_err(map_err)?;
-        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction { txn });
+        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction::new(txn));
         self.detach_in(&*tx, id).await?;
         tx.commit().await?;
         Ok(())

@@ -102,7 +102,7 @@ impl SystemRowRetirer for PgSystemRowRetirer {
         // ends keeps every `Duration` a caller can construct mapping to a legal statement.
         let millis = lock_timeout.as_millis().clamp(1, u128::from(i32::MAX.unsigned_abs()));
         txn.execute_unprepared(&format!("SET LOCAL lock_timeout = '{millis}ms';")).await.map_err(map_db_err)?;
-        Ok(Box::new(SeaOrmTransaction { txn }))
+        Ok(Box::new(SeaOrmTransaction::new(txn)))
     }
 
     async fn lock_policy_in(&self, tx: &dyn Transaction, policy_id: &str) -> Result<Option<StoredPolicy>, AuthzError> {

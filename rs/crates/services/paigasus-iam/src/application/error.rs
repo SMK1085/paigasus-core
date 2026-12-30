@@ -311,6 +311,7 @@ pub enum TenancyError {
     PolicySelfLockout,
     /// SMA-1120. A policy change, or the revoke of `platform_admin` at Root, waited too long for a lock.
     /// The retirement of a system row can give it too, when its event or its audit entry waits too long.
+    /// The same applies to a COMMIT that waits too long, for example for the notification queue.
     /// It changed nothing.
     #[error("a different change holds the lock; nothing changed, try again later")]
     PlatformAccessBusy,

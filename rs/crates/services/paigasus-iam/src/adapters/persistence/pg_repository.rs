@@ -50,7 +50,7 @@ impl PrincipalRepository for PgPrincipalRepository {
         // Thin one-shot-`UnitOfWork` wrapper (module docs), mirroring `PgRoleGrantStore::
         // grant`/`grant_in`: open a `SeaOrmTransaction`, insert via `create_user_in`, commit.
         let txn = self.db.begin().await.map_err(map_err)?;
-        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction { txn });
+        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction::new(txn));
         // Both inserts must commit-or-rollback together: a lone `principal` row left behind
         // by a failed `user` insert (e.g. duplicate email) would orphan permanently and turn
         // a caller's retry into a spurious `Conflict` on the principal insert.

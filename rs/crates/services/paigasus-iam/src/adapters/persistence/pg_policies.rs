@@ -253,7 +253,7 @@ impl PolicyStore for PgPolicyStore {
         // `put_in`, commit, then best-effort bump — skipped entirely when the outcome is an
         // idempotent absorb (module docs: the winning writer already bumped for this row).
         let txn = self.db.begin().await.map_err(map_db_err)?;
-        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction { txn });
+        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction::new(txn));
         let outcome = self.put_in(&*tx, doc).await?;
         tx.commit().await.map_err(map_txn_err)?;
         if !matches!(outcome, PutOutcome::AbsorbedIdempotent) {
@@ -266,7 +266,7 @@ impl PolicyStore for PgPolicyStore {
         // Thin one-shot-`UnitOfWork` wrapper, mirroring `put` above / `PgRoleGrantStore::
         // revoke`.
         let txn = self.db.begin().await.map_err(map_db_err)?;
-        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction { txn });
+        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction::new(txn));
         let existed = self.delete_in(&*tx, policy_id).await?;
         tx.commit().await.map_err(map_txn_err)?;
         if existed {

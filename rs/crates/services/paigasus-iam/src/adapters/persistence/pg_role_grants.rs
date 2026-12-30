@@ -246,7 +246,7 @@ impl RoleGrantStore for PgRoleGrantStore {
         // before Slice B, just re-expressed over the txn-scoped primitive so the insert
         // logic lives in exactly one place.
         let txn = self.db.begin().await.map_err(map_err)?;
-        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction { txn });
+        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction::new(txn));
         // A `uq_role_grant_principal_role_scope` violation surfaces here as
         // `AuthzError::DuplicateGrant` (SMA-676 D9; `map_grant_err`). A
         // `uq_role_grant_linked_policy` violation stays `AuthzError::Backend`. Either way
@@ -260,7 +260,7 @@ impl RoleGrantStore for PgRoleGrantStore {
     async fn revoke(&self, id: Uuid) -> Result<(), AuthzError> {
         // Thin one-shot-`UnitOfWork` wrapper, mirroring `grant`'s above.
         let txn = self.db.begin().await.map_err(map_err)?;
-        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction { txn });
+        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction::new(txn));
         let existed = self.revoke_in(&*tx, id).await?;
         tx.commit().await.map_err(map_txn_err)?;
         // Idempotent: revoking an id that was never granted (or already revoked) is a no-op
@@ -358,7 +358,7 @@ const LAST_PLATFORM_ADMIN_SQL: &str = r#"SELECT EXISTS (SELECT 1 FROM "role_gran
 
 /// The `last` column of a last-admin statement.
 async fn is_last(txn: &impl ConnectionTrait, stmt: Statement) -> Result<bool, AuthzError> {
-    let row = txn.query_one_raw(stmt).await.map_err(map_err)?;
+    let row = txn.query_one_raw(stmt).await.map_err(map_lock_err)?;
     let Some(row) = row else { return Err(backend_err("last-admin check returned no row")) };
     row.try_get::<bool>("", "last").map_err(map_err)
 }
@@ -376,7 +376,7 @@ impl LastAdminGuard for PgRoleGrantStore {
             // Root has no row to lock, so the lock is the platform access lock. The count is a NEW
             // statement for the reason below.
             GrantScope::Root => {
-                lock_platform_access(txn).await?;
+                lock_platform_access(tx).await?;
                 let values = [grant.id.into(), grant.principal.uuid().into(), grant.role_key.clone().into()];
                 return is_last(txn, Statement::from_sql_and_values(DbBackend::Postgres, LAST_PLATFORM_ADMIN_SQL, values)).await;
             }

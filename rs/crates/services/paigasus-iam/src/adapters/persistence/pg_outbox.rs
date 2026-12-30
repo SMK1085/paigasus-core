@@ -14,7 +14,6 @@
 //! lossless, `u16::MAX` fits `i32`.
 
 use super::entities::event_outbox;
-use super::map_err;
 use super::pg_platform_access::map_record_err;
 use super::uow::recover_txn;
 use async_trait::async_trait;
@@ -91,7 +90,7 @@ impl Outbox for PgOutbox {
             // `[outbox].wake_on_commit` gates this writer and not only the listener.
             txn.execute_raw(Statement::from_string(DbBackend::Postgres, format!("SELECT pg_notify('{WAKE_CHANNEL}', '')")))
                 .await
-                .map_err(map_err)?;
+                .map_err(map_record_err)?;
             // SMA-495. AFTER the `?`, so a `pg_notify` that failed to execute is never counted.
             // This is the control term `IamOutboxNotificationsAbsent` gates on: it means "a nudge
             // was emitted", which `iam_outbox_relay_drained_total` only approximated — a drain
