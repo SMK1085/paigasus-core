@@ -89,6 +89,7 @@ impl Iam for CallerIam {
             memberships: Vec::new(),
             role_grants: Vec::new(),
             scope_prn: org_prn(ORG),
+            ..Default::default()
         })
     }
     async fn introspect_token(&self, token: &str, _: Option<DpopContext>) -> Result<IntrospectResponse, IamError> {

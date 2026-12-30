@@ -110,7 +110,9 @@ pub const FORBID_ARCHIVED_WRITES_ID: &str = "forbid-archived-writes";
 /// a pull request of its own, so a deployment can already hold it.
 ///
 /// `20`: SMA-1045 added `ResealAgentCredentials` (a non-restore write) and the `agent_credential_resealer` role.
-pub const STARTER_POLICY_REVISION: u32 = 20;
+///
+/// `21`: SMA-1121 added `ReadUsage` (administrators) and `ReadOwnUsage` (`org_member`).
+pub const STARTER_POLICY_REVISION: u32 = 21;
 
 /// Every `policy_id` [`starter_policies`] produces, in the order it produces them. A `const`
 /// so the reserved-namespace check in `PolicyStore::put_in` is a slice scan rather than nine
@@ -148,7 +150,7 @@ pub fn is_starter_policy_id(id: &str) -> bool {
 
 /// The pinned content hash guarding [`STARTER_POLICY_REVISION`] — see the test that reads it.
 #[cfg(test)]
-const EXPECTED_STARTER_CONTENT_HASH: &str = "8bc460ca62ba6b0eb626d9918f21a9f9ac01e5fdeb65765d48ff3518ea271fa6";
+const EXPECTED_STARTER_CONTENT_HASH: &str = "0c7a6140d614ccada485d24fce1ce644ebdac25fbb255b82ea21c3cda60e4889";
 
 /// `platform_admin`'s role key — also its template's `policy_id` (see module docs).
 const PLATFORM_ADMIN_KEY: &str = "platform_admin";
@@ -208,6 +210,7 @@ const ORG_ADMIN_ACTIONS: &[Action] = &[
     Action::ManageModels,
     Action::ReadModels,
     Action::ManageModelGrants,
+    Action::ReadUsage,
 ];
 
 /// `org_member`: org/team/project reads only (design §3.2), with the tool catalog and the models
@@ -221,6 +224,7 @@ const ORG_MEMBER_ACTIONS: &[Action] = &[
     Action::ListProjects,
     Action::ReadToolCatalog,
     Action::ReadModels,
+    Action::ReadOwnUsage,
 ];
 
 /// `team_admin`: team + project writes/reads, membership, and grant management within the
@@ -256,6 +260,7 @@ const TEAM_ADMIN_ACTIONS: &[Action] = &[
     Action::ManageModels,
     Action::ReadModels,
     Action::ManageModelGrants,
+    Action::ReadUsage,
 ];
 
 /// `team_member`: team/project reads only (design §3.2).
@@ -288,6 +293,7 @@ const PROJECT_ADMIN_ACTIONS: &[Action] = &[
     Action::ReadToolGrants,
     Action::ManageModels,
     Action::ReadModels,
+    Action::ReadUsage,
 ];
 
 /// `project_member`: project reads only (design §3.2).
@@ -1799,6 +1805,98 @@ mod tests {
                 resource: uni.org_o.prn().clone(),
                 expect: Effect::Deny,
             },
+            // -- SMA-1121: the two usage read actions.
+            Case {
+                name: "org_admin allows ReadUsage on its own org (SMA-1121)",
+                grants: vec![grant(1121, &uni.principal, "org_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ReadUsage,
+                resource: uni.org_o.prn().clone(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "org_admin allows ReadUsage on a team of its org (SMA-1121)",
+                grants: vec![grant(1122, &uni.principal, "org_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ReadUsage,
+                resource: uni.team_o.prn().clone(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "org_admin allows ReadUsage on a project of its org (SMA-1121)",
+                grants: vec![grant(1123, &uni.principal, "org_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ReadUsage,
+                resource: uni.project_in_o.prn().clone(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "org_admin denies ReadUsage on another org (SMA-1121)",
+                grants: vec![grant(1124, &uni.principal, "org_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ReadUsage,
+                resource: uni.org_other.prn().clone(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "team_admin allows ReadUsage on its own team (SMA-1121)",
+                grants: vec![grant(1125, &uni.principal, "team_admin", GrantScope::Node(TenancyNodeRef::Team(uni.team_o.clone())))],
+                action: Action::ReadUsage,
+                resource: uni.team_o.prn().clone(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "team_admin denies ReadUsage on the org (SMA-1121)",
+                grants: vec![grant(1126, &uni.principal, "team_admin", GrantScope::Node(TenancyNodeRef::Team(uni.team_o.clone())))],
+                action: Action::ReadUsage,
+                resource: uni.org_o.prn().clone(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "project_admin allows ReadUsage on its own project (SMA-1121)",
+                grants: vec![grant(1127, &uni.principal, "project_admin", GrantScope::Node(TenancyNodeRef::Project(uni.project_in_o.clone())))],
+                action: Action::ReadUsage,
+                resource: uni.project_in_o.prn().clone(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "project_admin denies ReadUsage on the team (SMA-1121)",
+                grants: vec![grant(1128, &uni.principal, "project_admin", GrantScope::Node(TenancyNodeRef::Project(uni.project_in_o.clone())))],
+                action: Action::ReadUsage,
+                resource: uni.team_o.prn().clone(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "org_member allows ReadOwnUsage on its org (SMA-1121)",
+                grants: vec![grant(1129, &uni.principal, "org_member", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ReadOwnUsage,
+                resource: uni.org_o.prn().clone(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "org_member denies ReadUsage on its org (SMA-1121)",
+                grants: vec![grant(1130, &uni.principal, "org_member", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ReadUsage,
+                resource: uni.org_o.prn().clone(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "gateway_user denies ReadUsage on its org (SMA-1121)",
+                grants: vec![grant(1131, &uni.principal, "gateway_user", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ReadUsage,
+                resource: uni.org_o.prn().clone(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "gateway_user denies ReadOwnUsage on its org (SMA-1121)",
+                grants: vec![grant(1132, &uni.principal, "gateway_user", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ReadOwnUsage,
+                resource: uni.org_o.prn().clone(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "org_admin allows ReadUsage on an archived org, because it is a read (SMA-1121)",
+                grants: vec![grant(1133, &uni.principal, "org_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.archived_org.clone())))],
+                action: Action::ReadUsage,
+                resource: uni.archived_org.prn().clone(),
+                expect: Effect::Allow,
+            },
         ];
 
         for case in cases {
@@ -1953,8 +2051,21 @@ mod tests {
                 Action::ListProjects,
                 Action::ReadToolCatalog,
                 Action::ReadModels,
+                Action::ReadOwnUsage,
             ]
         );
+    }
+
+    #[test]
+    fn only_administrators_read_the_usage_of_a_scope() {
+        for (role, actions) in [("org_admin", ORG_ADMIN_ACTIONS), ("team_admin", TEAM_ADMIN_ACTIONS), ("project_admin", PROJECT_ADMIN_ACTIONS)] {
+            assert!(actions.contains(&Action::ReadUsage), "{role}");
+            assert!(!actions.contains(&Action::ReadOwnUsage), "{role}");
+        }
+        assert!(ORG_MEMBER_ACTIONS.contains(&Action::ReadOwnUsage) && !ORG_MEMBER_ACTIONS.contains(&Action::ReadUsage));
+        for actions in [TEAM_MEMBER_ACTIONS, PROJECT_MEMBER_ACTIONS, GATEWAY_USER_ACTIONS] {
+            assert!(!actions.contains(&Action::ReadUsage) && !actions.contains(&Action::ReadOwnUsage));
+        }
     }
 
     #[test]

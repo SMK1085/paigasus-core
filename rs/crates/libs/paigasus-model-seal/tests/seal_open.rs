@@ -339,6 +339,18 @@ fn open_error_reasons_are_stable() {
 }
 
 #[test]
+fn all_has_each_open_error_one_time() {
+    // No wildcard: a new variant does not compile here. Give it the next number, and add it to `ALL`.
+    let number = |e| match e {
+        OpenError::UnknownKeyId => 0,
+        OpenError::AadMismatch => 1,
+        OpenError::Format => 2,
+        OpenError::Internal => 3,
+    };
+    assert_eq!(OpenError::ALL.map(number), [0, 1, 2, 3]);
+}
+
+#[test]
 fn debug_of_a_key_ring_shows_ids_only() {
     let ring = ring(&[SK1, SK2]);
     let debug = format!("{ring:?}");

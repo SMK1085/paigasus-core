@@ -10,8 +10,8 @@ use chrono::Utc;
 use paigasus_iam::adapters::persistence::{Migrator, PgModelRegistryRepository, SeaOrmUnitOfWork};
 use paigasus_iam_core::UnitOfWork;
 use paigasus_iam_core::model_registry::{
-    ApiSupport, CallerScope, CredentialRow, GrantFilter, GrantRow, GrantedModelRow, Grantee, ModelProvider, ModelRegistryRepository, ModelRow, OwnerScope, Prices, RecordState, RouteSet, SealedBlobs,
-    SourceKind, parse_price, resolve,
+    ApiSupport, CallerScope, CredentialRow, GrantFilter, GrantRow, GrantedModelRow, Grantee, ModelProvider, ModelRegistryRepository, ModelRow, OwnerScope, Prices, RecordState, RouteSet, ScopeNames,
+    SealedBlobs, SourceKind, parse_price, resolve,
 };
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, DbErr, RuntimeErr, Statement};
 use sea_orm_migration::MigratorTrait;
@@ -899,6 +899,7 @@ fn empty_set(org: Uuid) -> RouteSet {
         models: vec![],
         grants: vec![],
         project_teams: HashMap::new(),
+        scope_names: ScopeNames::default(),
     }
 }
 
@@ -969,6 +970,31 @@ async fn scope_route_set_resolves_as_the_full_route_set() {
 }
 
 #[tokio::test]
+async fn scope_route_set_names_the_team_and_the_project() {
+    let Some((_node, db)) = support::start_migrated_postgres().await else {
+        return;
+    };
+    let repo = PgModelRegistryRepository::new(db.clone());
+    seed_scopes(&db, &repo).await;
+
+    let (project_set, _) = scoped(&repo, org_id(), CallerScope::Project(id(0x41))).await;
+    assert_eq!(project_set.scope_names, names(0x31, "core", Some("Svc")));
+    let (team_set, _) = scoped(&repo, org_id(), CallerScope::Team(id(0x31))).await;
+    assert_eq!(team_set.scope_names, names(0x31, "core", None));
+    let (org_set, _) = scoped(&repo, org_id(), CallerScope::Org).await;
+    assert_eq!(org_set.scope_names, ScopeNames::default());
+    assert_eq!(repo.route_set(org_id()).await.unwrap().0.scope_names, ScopeNames::default());
+}
+
+fn names(team: u32, team_name: &str, project_name: Option<&str>) -> ScopeNames {
+    ScopeNames {
+        team_id: Some(id(team)),
+        team_name: Some(team_name.to_owned()),
+        project_name: project_name.map(str::to_owned),
+    }
+}
+
+#[tokio::test]
 async fn scope_route_set_is_empty_for_a_scope_that_is_not_live() {
     let Some((_node, db)) = support::start_migrated_postgres().await else {
         return;
@@ -1017,6 +1043,7 @@ async fn scope_route_set_follows_a_project_to_its_new_team() {
     let (set, _) = scoped(&repo, org_id(), caller).await;
     assert_eq!(model_ids(&set), ids(&[0xa1, 0xa3, 0xa6, 0xa7]));
     assert_eq!(set.project_teams, HashMap::from([(id(0x41), id(0x32))]));
+    assert_eq!(set.scope_names, names(0x32, "ops", Some("Svc")));
 }
 
 #[tokio::test]

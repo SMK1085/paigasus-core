@@ -1226,30 +1226,17 @@ mod tests {
         }
     }
 
-    /// SMA-1045 spec section 7.4: the two 502 answers for the credential of an external agent. The
-    /// second text is also correct for an agent with no credential.
+    /// SMA-1045 spec section 7.4: the texts of the two 502 answers for the credential of an external
+    /// agent. The second text is also correct for an agent with no credential. The status, the code and
+    /// the retry header are in the table above.
     #[tokio::test]
     async fn the_agent_credential_errors_have_their_envelope() {
-        for (err, code, retryable, message) in [
-            (
-                GatewayError::AgentCredentialUnavailable,
-                "agent-credential-unavailable",
-                "unknown",
-                "The credential of the agent is not available. Ask an administrator.",
-            ),
-            (
-                GatewayError::AgentCredentialRefused,
-                "agent-credential-refused",
-                "false",
-                "The agent refused the authentication of the gateway.",
-            ),
+        for (err, message) in [
+            (GatewayError::AgentCredentialUnavailable, "The credential of the agent is not available. Ask an administrator."),
+            (GatewayError::AgentCredentialRefused, "The agent refused the authentication of the gateway."),
         ] {
-            let resp = err.into_response();
-            assert_eq!(resp.status(), StatusCode::BAD_GATEWAY, "{err:?}");
-            assert_eq!(resp.headers()["paigasus-retryable"], retryable, "{err:?}");
-            let body = body_json(resp).await;
+            let body = body_json(err.into_response()).await;
             assert_eq!(body["error"]["type"], "api_error", "{err:?}");
-            assert_eq!(body["error"]["code"], code, "{err:?}");
             assert_eq!(body["error"]["message"], message, "{err:?}");
             assert!(body["error"]["param"].is_null(), "{err:?}");
         }

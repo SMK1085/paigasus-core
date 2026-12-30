@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The two replay dialogs, and the replay after a result that the page cannot see (SMA-799 Task 11). The
-// client components have no DOM test (this app has no jsdom), so these tests are the only proof of the
+// client components have no DOM test (no unit test mounts them), so these tests are the only proof of the
 // dialogs. Each test has its own world. The calls of the fake host are the record of what the browser
 // sent: `replayFlags()` lists the `confirm_end_approval` value of each ReplayInboxEvent, in order.
 import { Code } from '@connectrpc/connect';

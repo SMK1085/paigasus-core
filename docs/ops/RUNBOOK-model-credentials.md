@@ -34,6 +34,11 @@ An IAM event on `iam.policy.>` (for example `iam.policy.models.changed`) marks t
 scopes as old, when the gateway has `[iam_events.nats]`. This event is a flush. The next request or
 the next refresh then loads each scope again.
 
+**The team and the names of the scope.** The answer also holds the team of the scope and the names
+of the team and the project. The fields are `team_id`, `team_name` and `project_name`. An
+organization scope has none of them. A team scope has no `project_name`. An older gateway ignores
+these fields.
+
 **IAM outage.** A scope that is in the cache uses its old entry for at most 300 s. A scope that is
 not in the cache gets 503 `model-registry-unavailable`.
 
@@ -69,7 +74,7 @@ outage. Look for a high number of active scopes or for repeated flushes.
 
 **The size of one answer.** One answer holds the routes of at most three owner scopes: the
 organization, one team and one project. The largest answer, for a project caller at the `[models]`
-ceilings, is 41142000 bytes. At the defaults it is about 2 MB. The gateway decodes at most 64 MiB,
+ceilings, is 41174092 bytes. At the defaults it is about 2 MB. The gateway decodes at most 64 MiB,
 so each answer within the limits fits. The number of teams and projects of an organization does not
 change the size.
 
@@ -438,8 +443,8 @@ code 0.
 
 Also look for backups and volume snapshots that a person made. A retention rule possibly does not
 delete them, so they can exist for much longer. If you restore such a backup of IAM or of the agent
-host, add the old key again ("To add an old private key again" in step 5). Then do steps 3 to 8
-again.
+host, add the old key again: do ["Add a missing private key to a
+gateway"](#add-a-missing-private-key-to-a-gateway). It also says how to do steps 3 to 8 again.
 
 Tell the admins this:
 
@@ -707,12 +712,13 @@ Items 1 to 7 are for IAM. Item 8 is for the agent host.
 
    ```bash
    kubectl -n <namespace> get secret paigasus-model-recipient -o json |
-     jq -er '.data["public-key"]' | base64 -d | openssl dgst -sha256 -r | cut -c1-16
+     jq -er '.data["public-key"] // empty' | base64 -d | openssl dgst -sha256 -r | cut -c1-16
    ```
 
    The output must be `<new key id>`. If it is different, wait until your tool changes the Secret,
-   and look again. **Do not do item 4 before the output is correct.** Then write down the time:
-   `date -u +%Y-%m-%dT%H:%M:%SZ`.
+   and look again. The output `e3b0c44298fc1c14` is the hash of empty input: the command did not find
+   the Secret or its entry `public-key`. **Do not do item 4 before the output is correct.** Then write
+   down the time: `date -u +%Y-%m-%dT%H:%M:%SZ`.
 4. Change `iam.modelCredentials.secretVersion` to a value that it did not have before. The IAM pod
    then restarts. See "The Helm chart" in section 4.5 for `<chart>` and `--version`.
 
@@ -1153,32 +1159,9 @@ A line `cannot read the credential of the external agent <agent PRN>` also has n
 gateway does not understand the row. Deploy the gateway of the same release as the agent host, and
 run again. If the line stays, keep all private keys and report the problem.
 
-**To add an old private key again.** The summary shows the old key ids. `<old key id>` is the id of
-the key that is missing.
-
-1. Find the private key. Look in the Secrets of the other gateways and in the copies of step 8 of
-   earlier rotations. The commands of step 8, item 1 make a copy from a Secret.
-2. Put a copy into the working directory with the name `model-key-<old key id>`. Never use the name
-   of an existing Secret entry.
-3. Calculate the key id of the file. The 16 bytes of `printf` are the DER header of an X25519 key.
-
-   ```bash
-   KEY_ENTRY="model-key-<old key id>"
-   (printf '\060\056\002\001\000\060\005\006\003\053\145\156\004\042\004\040' &&
-     cat "$KEY_ENTRY") |
-     openssl pkey -inform DER -pubout -outform DER | tail -c 32 |
-     openssl dgst -sha256 -r | cut -c1-16
-   ```
-
-   The output must be `<old key id>`. If it is different, this is not the correct key. Find the
-   correct file.
-
-4. Do items 4 to 8 of step 1 for each Secret and each Deployment that does not have the key. In
-   these items, use `<old key id>` in place of `<new key id>`. Keep all other entries and paths. Do
-   not do items 1 to 3 of step 1, because they make a new key pair.
-5. Run the command of step 4 again. The `--to-key-id` stays the new key id.
-6. When each boot log shows `<old key id>`, delete the copy in the working directory. Keep the
-   original.
+**To add an old private key again.** The summary shows the old key ids. Do items 1 to 5 of ["Add a
+missing private key to a gateway"](#add-a-missing-private-key-to-a-gateway) for the old key that is
+missing. Then run the command of step 4 again. The `--to-key-id` stays the new key id.
 
 **To replace a vendor key, or to delete it.** The last part of the scope PRN is
 `organization/<id>`, `team/<id>` or `project/<id>`. In the HTTP paths, `<level>` is
@@ -1339,11 +1322,9 @@ If one of them is not true, or if you are not sure, **stop** and keep the old ke
 with the two keys. Then do this:
 
 - **Only condition 6 is not true:** wait until the 300 s are over.
-- **Condition 1 is not true:** give the new private key to this gateway. Do items 4 to 8 of step 1.
-  If you deleted the local file of the key, first get it from the Secret of a different gateway. Use
-  "To add an old private key again" in step 5, with `<new key id>` in place of `<old key id>`. Do
-  only its items 1 to 3 before items 4 to 8 of step 1, and its item 6 after them. Do not run the
-  command now: step 7 removed its accounts. If the boot log is no longer available, restart the
+- **Condition 1 is not true:** give the new private key to this gateway. Do ["Add a missing private
+  key to a gateway"](#add-a-missing-private-key-to-a-gateway) for the new key. Do not run the command
+  of step 4 now: step 7 removed its accounts. If the boot log is no longer available, restart the
   gateway (step 1, item 7), and read it again. Then do the next point.
 - **In each other case:** correct the problem. Then make `admin-header` again, because step 7
   deleted it. Start the port forward, and set `IAM_URL` again. Do the IAM key check and the hard
@@ -1371,7 +1352,7 @@ start the next item.
    GATEWAY_SECRET="paigasus-gateway-model-key"
    [ ! -e "$OLD_COPY" ] &&
      (umask 077 && kubectl -n <namespace> get secret "$GATEWAY_SECRET" -o json |
-       jq -er --arg entry "$OLD_ENTRY" '.data[$entry]' | base64 -d > "$OLD_COPY") &&
+       jq -er --arg entry "$OLD_ENTRY" '.data[$entry] // empty' | base64 -d > "$OLD_COPY") &&
      wc -c "$OLD_COPY"
    ```
 
@@ -1380,9 +1361,9 @@ start the next item.
    not, delete the file, and do the command again.
 
    **`wc -c` must show 32. If it does not, stop.** The copy is not good, and item 5 deletes the
-   original. Also calculate the key id of the copy (step 5, "To add an old private key again", item
-   3). It must be `<old key id>`. If it is different, `<old entry>` is the name of another key:
-   stop.
+   original. Also calculate the key id of the copy: do item 3 of ["Add a missing private key to a
+   gateway"](#add-a-missing-private-key-to-a-gateway). It must be `<old key id>`. If it is different,
+   `<old entry>` is the name of another key: stop.
 
    Put the copy in a safe place, for example a password manager or a secret store that only the
    operators can read. It must not be in the same place as the database backups: the key and a
@@ -1446,9 +1427,132 @@ start the next item.
 | A vendor key | 503 `model-credential-unavailable` | `gateway_model_credential_open_failures_total{reason="unknown_key_id"}` |
 | An agent credential | 502 `agent-credential-unavailable` | `gateway_agent_credential_open_failures_total{reason="unknown_key_id"}` |
 
-Then add the old key again (see step 5), and do steps 3 to 8 again. **This recovery needs the copy
-of item 1.** With no copy, the value is lost, and an admin must enter it again. This also occurs
-after a restore of an old backup of one of the two databases.
+Then add the old key again, and do steps 3 to 8 again, as the next section says. **This recovery
+needs the copy of item 1.** With no copy, the value is lost, and an admin must enter it
+again. This also occurs after a restore of an old backup of one of the two databases.
+
+### Add a missing private key to a gateway
+
+Use this procedure when a gateway does not have a private key that a stored blob needs. The old key
+or the new key can be missing. In both cases, add the key that exists. **Do not make a new key while
+a copy of the missing key exists.** Items 1 to 5 do not run the reseal.
+
+**Preparation.** First read ["Before you start"](#before-you-start). You need OpenSSL 3 or later,
+`kubectl` and `jq`. The rules for a GitOps tool and for more than one gateway Deployment also apply
+here. Go into the working directory. Step 8 deletes it, so make it again if it does not exist.
+
+`<missing key id>` is the id of the key that the gateway does not have. For an agent credential, the
+field `key_id` of the gateway log line shows it. The summary of step 4 shows the old key ids.
+
+During a rotation, the **new key** is the key of step 1, with the `<new key id>`. When no rotation
+runs, it is the key to which IAM and the agent host seal now. Each other key is an old key. If you do
+not know the new key id, make `admin-header` ("Before you start"), and do items 6 and 7 of
+[step 2](#step-2-give-iam-and-the-agent-host-the-new-public-key). Item 7 shows the key id that IAM
+uses now. This is the new key id only when step 2 is complete.
+
+1. Find the private key. If the working directory still has the file `model-key-<missing key id>`, go
+   to item 3. If not, look in the Secrets of the other gateways. With Sealed Secrets, an earlier Git
+   commit can have the encrypted entry. For an old key, also look in the copies of step 8 of earlier
+   rotations. The commands of step 8, item 1 make a copy from a Secret. If you find no copy, go to
+   "If no copy of the key exists" below.
+2. Put a copy into the working directory with the name `model-key-<missing key id>`. Never use the
+   name of an existing Secret entry.
+3. Calculate the key id of the file. The 16 bytes of `printf` are the DER header of an X25519 key.
+
+   ```bash
+   KEY_ENTRY="model-key-<missing key id>"
+   [ "$(wc -c < "$KEY_ENTRY")" -eq 32 ] &&
+     (printf '\060\056\002\001\000\060\005\006\003\053\145\156\004\042\004\040' &&
+       cat "$KEY_ENTRY") |
+     openssl pkey -inform DER -pubout -outform DER | tail -c 32 |
+     openssl dgst -sha256 -r | cut -c1-16
+   ```
+
+   The output must be `<missing key id>`.
+
+   - `e3b0c44298fc1c14`: **this is no key id, and the key can be good.** It is the hash of empty
+     input: `openssl` failed. Look at `openssl version`. On macOS, `/usr/bin/openssl` is LibreSSL and
+     does not know X25519 (section 2). Use OpenSSL 3 or later, and do this item again.
+   - No output: the file does not exist, or it does not have 32 bytes. A copy in base64 form is
+     longer: decode it first.
+   - A different id: this is not the correct key. Find the correct file.
+
+4. Do items 4 to 8 of [step 1](#step-1-add-the-new-private-key-to-each-gateway) for each Secret and
+   each Deployment that does not have the key. In these items, use `<missing key id>` in place of
+   `<new key id>`. Keep all other entries and paths. If the list has a path for this key and its file
+   does not exist any more, replace this path in item 6: a gateway does not start without a file of
+   its list. Do not do items 1 to 3 of step 1, because they make a new key pair.
+5. When each boot log shows `<missing key id>`, delete the copy in the working directory. Keep the
+   original.
+
+Then do one of these:
+
+- **The new key was missing.** No reseal is necessary. If a step of this section sent you here, go
+  back to it.
+- **An old key was missing, and step 5 sent you here.** Go back to step 5.
+- **An old key was missing, in each other case.** Now do the reseal, also when the rotation ended
+  some time ago:
+  1. Do "To continue later" in [section 5](#5-rotate-the-gateway-key). It makes `admin-header`, the
+     port forward and the shell variables again. It also completes step 2, or does its checks again.
+  2. The checks of the pods need the time that you wrote down in step 2. If you do not have it any
+     more, do items 3 to 7 of step 2 again. If an agent host with a public key setting exists, also do
+     items 3 to 5 of [its key change](RUNBOOK-agent-host.md#a-change-of-the-gateway-key) again.
+  3. Do [step 3](#step-3-make-two-new-service-accounts-for-the-run) to
+     [step 8](#step-8-remove-the-old-private-key-from-the-gateways). Do not start with step 4: it
+     needs the accounts and the token files of step 3.
+
+**If no copy of the key exists**, each value that is sealed to this key is lost, and an admin must
+enter it again ([step 5](#step-5-handle-each-credential-that-failed)). These rules apply:
+
+- **Do not replace a value while IAM or the agent host still seals to the lost key.** The new value
+  would also be lost.
+- **Do not restart a gateway before the items below tell you.** Read the boot log of each pod that
+  runs (step 1, item 8). A pod that shows the lost key id in `key_ids` has the key in memory, and it
+  opens the values until it stops. If a boot log is not available, assume that the pod has the key.
+- A gateway does not start without a file of its list. So in step 1, item 6, **replace** the path of
+  the lost file, and its entry in a volume. In step 1, items 8 and 9, the boot logs cannot show the
+  lost key id.
+
+**An old key is lost:**
+
+1. Use one row:
+
+   | State | What you do |
+   |---|---|
+   | No pod has the lost key in memory. | Do item 2. |
+   | A pod has it, and step 2 is complete. | The admins first replace each value that they know. Then do item 2. |
+   | A pod has it, step 2 is not complete, and each gateway has the new key. | Complete step 2 first. It restarts no gateway. Then use the row before this one. |
+   | A pod has it, and a gateway does not have the new key. | Do item 2. The restart is necessary. The lost values do not work until an admin replaces them after step 2. |
+
+2. Correct each gateway that has the path of the lost file in its list:
+   - The list has a different key: remove the path, and its entry in a volume. Then do items 7 and 8
+     of step 1.
+   - The lost file is the only path: an empty list also stops the boot. If the new key exists, do
+     items 1 to 5 of this section for it. If not, do step 1. Replace the path as the rule says.
+3. Use one row:
+
+   | State | What you do |
+   |---|---|
+   | Step 5 sent you here. | Go back to step 5, and replace the lost values. The accounts and the token files of step 3 still exist: do not make new ones. |
+   | Each other case | Do items 1 and 2 of the reseal of an old key (see above). Then do steps 3 to 8. The command reports `unknown_key_id` for each lost value that remains. An admin replaces it in step 5. Do step 8 only for the old keys that the gateways still have. If they have none, stop after step 7. |
+
+**The new key is lost.** The lost values are the ones that an admin entered after IAM or the agent
+host got its public key, and the ones that step 4 resealed. A value that is still sealed to an old
+key is not lost while the gateways have that old private key. So keep all old keys. The restart in
+item 1 is necessary, and the lost values do not work from then until an admin replaces them. So first
+ask the admins to have the values ready.
+
+1. Do [step 1](#step-1-add-the-new-private-key-to-each-gateway) with another new key. Replace the path
+   as the rule says.
+2. Do [step 2](#step-2-give-iam-and-the-agent-host-the-new-public-key) with this key, for IAM and for
+   the agent host. "Before you start" shows how to make `admin-header`.
+3. Use one row. If the accounts and the token files of step 3 still exist, use them and do not do step
+   3 again:
+
+   | State | What you do |
+   |---|---|
+   | The gateways have an old key. | Do steps 3 to 8. The command reports `unknown_key_id` for each lost value. An admin replaces it in step 5. |
+   | The gateways have no old key, for example because step 8 is complete. | Each stored value is lost. An admin replaces each vendor key and sets each agent credential again. To find a value that you forgot, do steps 3 to 7: step 6 must give exit code 0. |
 
 ---
 
@@ -1880,6 +1984,16 @@ console does not show the member the vendor keys, and does not read them. This i
 console only. IAM lets each person with `ReadModels` read the name, the provider, the base URL and
 the last 4 characters of a key with the API (section 10). No person can read the clear key.
 If IAM does not answer the question about the rights, the page does not show the keys.
+
+**The usage rights.** IAM has two read actions for the usage records of the gateway.
+
+| Action | Roles | Gives |
+|---|---|---|
+| `ReadUsage` | `org_admin`, `team_admin`, `project_admin`, in their scope. `platform_admin` everywhere | All records of the scope |
+| `ReadOwnUsage` | `org_member`, in its organization. `platform_admin` everywhere | The records of the caller only |
+
+No page reads these actions yet. A rollback of IAM does not remove the actions from the stored
+policies.
 
 On an archived level, or below one, the page shows the lists with no controls. A person with the
 restore right of that level still sees the list of keys.

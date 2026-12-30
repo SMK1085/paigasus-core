@@ -64,6 +64,8 @@ function ExternalAgentForm({ initial, credentialPart, submit, ...view }: FormPro
   const send = (without: boolean): void => {
     if (lockRef.current) return;
     // Not in the call: React shows a state update of the transition only when the call ends.
+    // The old refusal goes at once. Else the same refusal changes nothing, and a screen reader says nothing.
+    setOutcome(null);
     setEnterAgain(false);
     let took = false;
     const call = (): Promise<ExternalFormResult> => {

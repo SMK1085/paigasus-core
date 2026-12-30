@@ -3,8 +3,8 @@
 // The external agents (SMA-1041): register, edit, disable, enable and archive, against the fake IAM and
 // the fake host. The same for the credential of an agent (SMA-1045).
 //
-// This app has no jsdom, so these tests are the only proof of the mounted wiring: the locks, the focus, the
-// dialogs and the one refresh after a change. agent-setup.spec.ts explains `clickTwice`.
+// These tests are the proof of the mounted wiring: the locks, the focus, the dialogs and the one refresh
+// after a change. agent-setup.spec.ts explains `clickTwice`.
 import { Code } from '@connectrpc/connect';
 import { agentsError, createFakeExternalAgents } from '@paigasus/console-core/testing';
 import { NodeStatus } from '@paigasus/sdk/iam/types';

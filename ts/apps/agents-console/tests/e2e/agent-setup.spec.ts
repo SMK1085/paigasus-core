@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The setup of an agent (SMA-1001): Create agent and Bind inbox, against the fake IAM and the fake host.
-// This app has no jsdom, so these tests are the only proof of the mounted wiring: the locks, the focus,
+// No unit test proves this, so these tests are the only proof of the mounted wiring: the locks, the focus,
 // the steps of the dialog and the one refresh after a bind.
 //
 // TWO CLICKS. A real double click is two events, and React renders between them, so a disabled button

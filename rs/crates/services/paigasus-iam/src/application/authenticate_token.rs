@@ -1451,6 +1451,8 @@ mod tests {
                 key_id: ApiKeyId::from_uuid(Uuid::from_u128(2)),
                 expires_at: None,
                 scope_prn: org_prn.to_string(),
+                key_prefix: String::new(),
+                principal_name: String::new(),
             },
         };
 

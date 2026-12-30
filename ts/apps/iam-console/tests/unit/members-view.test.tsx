@@ -19,7 +19,11 @@ import { readAtFirstShow } from '../support/first-show';
 
 vi.mock('server-only', () => ({}));
 vi.mock('next/link', () => ({
-  default: ({ href, children }: { href: string; children?: ReactNode }) => <a href={href}>{children}</a>,
+  default: ({ href, prefetch, children }: { href: string; prefetch?: boolean; children?: ReactNode }) => (
+    <a href={href} data-prefetch={String(prefetch)}>
+      {children}
+    </a>
+  ),
 }));
 vi.mock('next/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/navigation')>()), usePathname: () => '/orgs' }));
 vi.mock('../../app/(console)/orgs/actions', () => ({
@@ -519,5 +523,54 @@ describe('MembersView, a failed role save', () => {
     await waitFor(() => expect(within(screen.getByRole('dialog')).getByTestId('form-error')).toBeTruthy());
     await user.keyboard('{Escape}');
     await waitFor(expectTheErrorOfAnn);
+  });
+});
+
+describe('the links from the member list to the user page', () => {
+  const USER_ID = '0198c0de-0000-7000-8000-0000000000a1';
+  const USER_PRN = `prn:pgs:iam:::principal/${USER_ID}`;
+  const found = (displayName: string): MemberRowView => row({ principalPrn: USER_PRN, user: { kind: 'found', user: { prn: USER_PRN, email: 'ann@example.com', displayName, status: 'active' } } });
+
+  it.each([
+    [true, 1],
+    [false, 0],
+  ])('links a member name only for a caller who can search all users: %s', (canSearchAll, links) => {
+    mount(page({ rows: [found('Ann Lee')], canSearchAll }));
+    expect(screen.queryAllByRole('link', { name: 'Ann Lee' })).toHaveLength(links);
+    expect(screen.getByRole('row', { name: /Ann Lee/ })).toBeTruthy();
+  });
+
+  it('points at the user page, without prefetch', () => {
+    mount(page({ rows: [found('Ann Lee')], canSearchAll: true }));
+    const link = screen.getByRole('link', { name: 'Ann Lee' });
+    expect(link.getAttribute('href')).toBe(`/users/${USER_ID}`);
+    expect(link.getAttribute('data-prefetch')).toBe('false');
+  });
+
+  it.each(['', '   ', '\t', '\u00a0'])('shows the email as the link of a user with no visible name: %j', (displayName) => {
+    mount(page({ rows: [found(displayName)], canSearchAll: true }));
+    expect(screen.getByRole('link', { name: 'ann@example.com' }).getAttribute('href')).toBe(`/users/${USER_ID}`);
+  });
+
+  it('shows the email of a user with no visible name also when there is no link', () => {
+    mount(page({ rows: [found('  ')], canSearchAll: false }));
+    const cells = within(screen.getByRole('row', { name: /ann@example.com/ })).getAllByRole('cell');
+    expect(cells[0]?.textContent).toBe('ann@example.com');
+  });
+
+  it('gives no link to a row that is not a found user', () => {
+    // A service account also has a principal PRN. The user page gives a 404 for it.
+    mount(
+      page({
+        rows: [
+          row({ principalPrn: USER_PRN, kind: 'service-account', user: null }),
+          row({ principalPrn: 'prn:pgs:iam:::principal/0198c0de-0000-7000-8000-0000000000a2', membershipId: 'm2', user: { kind: 'unknown' } }),
+          row({ principalPrn: 'prn:pgs:iam:::principal/0198c0de-0000-7000-8000-0000000000a3', membershipId: 'm3', user: { kind: 'unavailable' } }),
+        ],
+        total: 3,
+        canSearchAll: true,
+      }),
+    );
+    expect(screen.queryAllByRole('link')).toHaveLength(0);
   });
 });

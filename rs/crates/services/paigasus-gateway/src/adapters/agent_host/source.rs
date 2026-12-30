@@ -25,6 +25,7 @@ use super::AgentHostAddress;
 use crate::adapters::iam::client::with_correlation;
 use crate::adapters::policy_source::iam::read_service_bearer;
 use crate::domain::agent_routes::{AgentProtocol, AgentRoute, AgentRouteSource, AgentSourceError, EntryPath, OrgAgentRoutes, SealedAgentCredential};
+use crate::domain::model_routes::SealedSecret;
 
 /// The largest `ListAgentRoutes` answer that the gateway decodes: 8 MiB. The answer has no pages, and
 /// the tonic default of 4 MiB is too small (SMA-1045).
@@ -140,7 +141,7 @@ fn routes_from_response(org: Uuid, answer: pb::ListAgentRoutesResponse) -> Resul
             allow_system_messages: r.allow_system_messages,
             // A present message is a credential, also with a bad blob. The open refuses that blob.
             sealed_credential: r.sealed_credential.map(|s| SealedAgentCredential {
-                blob: s.blob.into(),
+                blob: SealedSecret::new(s.blob.into()),
                 generation: s.generation,
             }),
         });
@@ -220,7 +221,10 @@ mod tests {
                 generation: 7,
                 entry_paths: BTreeSet::from([EntryPath::Interactive]),
                 allow_system_messages: true,
-                sealed_credential: Some(SealedAgentCredential { blob: vec![0x5a; 60], generation: 3 }),
+                sealed_credential: Some(SealedAgentCredential {
+                    blob: SealedSecret::new(vec![0x5a; 60]),
+                    generation: 3
+                }),
             }
         );
         assert!(route.permits(EntryPath::Interactive));
@@ -236,10 +240,19 @@ mod tests {
         short.sealed_credential = sealed(vec![7; 5], 2);
         let routes = read(vec![empty, short]).expect("the answer is good");
         assert_eq!(routes.iter().count(), 2);
-        assert_eq!(routes.get("bot").expect("the route").sealed_credential, Some(SealedAgentCredential { blob: Vec::new(), generation: 1 }));
+        assert_eq!(
+            routes.get("bot").expect("the route").sealed_credential,
+            Some(SealedAgentCredential {
+                blob: SealedSecret::new(Vec::new()),
+                generation: 1
+            })
+        );
         assert_eq!(
             routes.get("other").expect("the route").sealed_credential,
-            Some(SealedAgentCredential { blob: vec![7; 5], generation: 2 })
+            Some(SealedAgentCredential {
+                blob: SealedSecret::new(vec![7; 5]),
+                generation: 2
+            })
         );
     }
 

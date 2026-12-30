@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The call page of an external agent (SMA-1069) in a real browser, against the built server and a fake
-// gateway with the contract of SMA-1040. This app has no jsdom, so these tests are the only proof of the
+// gateway with the contract of SMA-1040. No unit test proves this, so these tests are the only proof of the
 // mounted wiring: the answer in parts, Stop, two sends, the focus and the thread id.
 import type { Locator, Page } from '@playwright/test';
 import { callTool, FINISHED, gatewayError, RAW_GATEWAY_TEXT, say, sse, STARTED, toolResult, type GatewayAnswer } from '../support/fake-agent-gateway';

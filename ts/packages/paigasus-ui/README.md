@@ -139,6 +139,57 @@ cuts. A sort of one part of the data gives a wrong picture.
   visible.
 - The filter does not change the URL. A reload removes it.
 
+## Charts (SMA-1123)
+
+Charts have their own import path, `@paigasus/ui/charts`. The package root exports no chart. So a page
+with no chart loads no chart code. Only `src/charts/` imports the chart library, TanStack Charts
+(ADR-0037). The lint rule `paigasus/no-chart-library-import` holds this rule for all of `ts/`.
+`@paigasus/app-shell` cannot import the chart path.
+
+`StackedBarChart` shows numbers over time as vertical bars. The first series is at the bottom. One series
+gives plain bars.
+
+```tsx
+import { StackedBarChart } from '@paigasus/ui/charts';
+
+<StackedBarChart
+  title="Requests for each hour"
+  valueLabel="Requests"
+  bucket="hour"
+  series={[{ label: 'Succeeded' }, { label: 'Failed or refused', color: 'danger' }]}
+  points={[{ at: '2026-12-28T14:00:00Z', values: [600, 300] }]}
+/>;
+```
+
+- A chart is a client component. A server page can use it, because no prop is a function.
+- `title` is not visible. It is the name of the table and of the drawing. The card around the chart shows
+  the visible title, for example with `SectionCard`.
+- `format` is `'number'` (default) or `'usd'`. `bucket` is `'hour'` or `'day'`. All times are UTC.
+- `null` is not zero. The table and the tooltip show "No value" for `null`. The drawing has a short mark
+  below the base line, and the legend has the entry "No value". A negative or non-finite value counts as
+  `null`.
+- The caller gives all buckets in time order. The chart fills no gap. `at` is an ISO text with a zone,
+  and it is unique. An invalid or a repeated time is an error in development and in tests.
+- There are 8 series colours. `color` can name a number from 1 to 8, `'danger'` or `'other'`. A series
+  after the eighth gets the colour `'other'`. Group such series before the call.
+- A value above zero and below 0.01 shows as `< 0.01`. The drawing shows a very small value as a bar of
+  at least 1 pixel, also with up to 30 series. The table and the tooltip show the true value.
+- A disclosure below the chart shows a table with each number. Its default name is "Show data" (prop
+  `dataLabel`). It is a native `<details>` element.
+- The disclosure is the only tab stop. The drawing is hidden from a screen reader and takes no focus, also
+  on a click. A screen reader reads the legend, the unit and the table. The table is the keyboard path to
+  a value. The tooltip does not pin.
+- The pointer on a column shows the tooltip and a soft band behind the column. The band is at least 6
+  pixels wide.
+- A chart with no value shows an `EmptyState`. The table stays if there are buckets.
+- There is no loading state. The server draws the chart at a width of 640 pixels, and the client draws it
+  again at the real width. The height is fixed (`height`, default 240). The smallest height is 120 pixels.
+  The chart draws a smaller value as 120.
+
+To upgrade the library, change the exact version in the catalog of `ts/pnpm-workspace.yaml`. Dependabot
+opens a separate pull request for it. Run the tests of this package, and add new screenshots of a chart in
+light and in dark to that pull request.
+
 ## Tables (SMA-1133)
 
 Use `DataTable` for a console table. It has one look for the header, the sort, the filter, the group

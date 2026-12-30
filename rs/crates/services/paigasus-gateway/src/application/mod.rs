@@ -9,6 +9,7 @@ pub mod agent_decision_export;
 pub mod agent_routes;
 pub mod agent_run;
 pub mod agent_screen;
+pub(crate) mod bearer;
 pub mod charge_guard;
 pub mod credential_test;
 pub mod decision_export;
