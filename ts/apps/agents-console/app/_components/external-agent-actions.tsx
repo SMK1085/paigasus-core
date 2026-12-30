@@ -73,12 +73,15 @@ export function ExternalAgentActions(props: ExternalAgentActionsProps): ReactEle
       run: startTransition,
       settle: (result) => {
         if (result.kind !== 'done') {
-          setOutcome(result);
           const text = staleText(result);
-          if (text !== null) {
-            setStale(text);
-            refreshRef.current = true;
-          }
+          if (text !== null) refreshRef.current = true;
+          // A state update after an `await` is not part of the transition. The second `startTransition`
+          // makes the refusal show in the commit that ends the pending state, so the dialog controls are
+          // enabled then.
+          startTransition(() => {
+            setOutcome(result);
+            if (text !== null) setStale(text);
+          });
           return false;
         }
         refreshRef.current = true;

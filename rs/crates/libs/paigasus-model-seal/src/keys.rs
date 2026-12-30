@@ -185,13 +185,13 @@ impl fmt::Debug for KeyRing {
 /// A key ring that cannot be built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum KeyRingError {
-    #[error("the model credential key ring holds no key")]
+    #[error("the sealed credential key ring holds no key")]
     Empty,
-    #[error("two keys of the model credential key ring have the same key id")]
+    #[error("two keys of the sealed credential key ring have the same key id")]
     DuplicateKey,
     /// aws-lc refused a private key. Every 32-byte string is a valid X25519 private key, so this
     /// is an aws-lc failure (for example an allocation), not a bad file.
-    #[error("aws-lc refused a key of the model credential key ring")]
+    #[error("aws-lc refused a key of the sealed credential key ring")]
     InvalidKey,
 }
 

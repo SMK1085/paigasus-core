@@ -122,6 +122,15 @@ pub enum AdminError {
     MemoryLimit(MemoryLimit),
     /// The timer is not in a status that allows the change. The answer holds no timer text.
     TimerNotActive,
+    /// The URL of an external agent changes, a credential is stored, and the request does not say
+    /// what to do with it (SMA-1045).
+    AgentCredentialDecisionRequired,
+    /// The host has no public key setting, so it cannot seal the credential of an external agent.
+    AgentCredentialNotConfigured,
+    /// The public key file cannot be used, or the seal failed. The client can retry.
+    AgentCredentialSealingFailed,
+    /// The credential of an external agent changed during the call.
+    AgentCredentialChanged,
 }
 
 impl From<AuthError> for AdminError {
@@ -176,6 +185,8 @@ impl From<RegistryError> for AdminError {
             RegistryError::UnknownModel(model) => AdminError::UnknownModel(model),
             RegistryError::UnknownTool(tool) => AdminError::UnknownTool(tool),
             RegistryError::GatewayOrgTaken => AdminError::GatewayOrgTaken,
+            RegistryError::AgentCredentialDecisionRequired => AdminError::AgentCredentialDecisionRequired,
+            RegistryError::AgentCredentialChanged => AdminError::AgentCredentialChanged,
         }
     }
 }
@@ -210,6 +221,8 @@ mod tests {
             (RegistryError::UnknownModel("m".to_owned()), AdminError::UnknownModel("m".to_owned())),
             (RegistryError::UnknownTool("t".to_owned()), AdminError::UnknownTool("t".to_owned())),
             (RegistryError::GatewayOrgTaken, AdminError::GatewayOrgTaken),
+            (RegistryError::AgentCredentialDecisionRequired, AdminError::AgentCredentialDecisionRequired),
+            (RegistryError::AgentCredentialChanged, AdminError::AgentCredentialChanged),
         ];
         for (from, want) in cases {
             assert_eq!(AdminError::from(from), want);

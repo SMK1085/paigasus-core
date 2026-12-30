@@ -18,8 +18,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
 use serde_json::Value;
+use zeroize::Zeroizing;
 
-use self::dto::{EnabledBody, RegisterBody, UpdateBody, agent_json, change_json};
+use self::dto::{CredentialBody, EnabledBody, RegisterBody, UpdateBody, VersionQuery, agent_json, change_json};
 use super::agents::dto::{JsonBody, ListQuery, PageQuery, include_archived, page_json, page_size, parse_org_prn};
 use super::agents::error::AgentApiError;
 use super::auth::{authenticate_request, read_source, refuses_marked_write};
@@ -41,6 +42,7 @@ pub fn external_agent_routes(admin: Arc<ExternalAgentAdmin>) -> Router {
         .route("/v1/external-agents", post(register).get(list))
         .route("/v1/external-agents/{agent}", get(get_agent).patch(update).delete(archive))
         .route("/v1/external-agents/{agent}/enabled", put(set_enabled))
+        .route("/v1/external-agents/{agent}/credential", put(set_credential).delete(clear_credential))
         .route("/v1/external-agents/{agent}/changes", get(changes))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(admin.clone())
@@ -61,9 +63,11 @@ fn key(id: uuid::Uuid) -> ResourceKey {
     ResourceKey { id, org: None }
 }
 
-async fn register(State(admin): Admin, Extension(caller): Extension<Caller>, JsonBody(body): JsonBody<RegisterBody>) -> Answer {
+async fn register(State(admin): Admin, Extension(caller): Extension<Caller>, JsonBody(mut body): JsonBody<RegisterBody>) -> Answer {
+    let credential = body.credential.take().map(Zeroizing::new);
     let org = parse_org_prn(&body.org)?;
-    let view = admin.register(&caller, org, &body.label, body.fields().map_err(AgentApiError)?).await.map_err(AgentApiError)?;
+    let fields = body.fields().map_err(AgentApiError)?;
+    let view = admin.register(&caller, org, &body.label, fields, credential).await.map_err(AgentApiError)?;
     Ok((StatusCode::CREATED, Json(agent_json(&view))))
 }
 
@@ -83,13 +87,25 @@ async fn get_agent(State(admin): Admin, Extension(caller): Extension<Caller>, he
     Ok((StatusCode::OK, Json(agent_json(&view))))
 }
 
-async fn update(State(admin): Admin, Extension(caller): Extension<Caller>, UuidPath { id, .. }: UuidPath<AgentIdField>, JsonBody(body): JsonBody<UpdateBody>) -> Answer {
-    let view = admin.update(&caller, key(id), body.version, body.patch().map_err(AgentApiError)?).await.map_err(AgentApiError)?;
+async fn update(State(admin): Admin, Extension(caller): Extension<Caller>, UuidPath { id, .. }: UuidPath<AgentIdField>, JsonBody(mut body): JsonBody<UpdateBody>) -> Answer {
+    let credential = body.take_credential();
+    let patch = body.patch().map_err(AgentApiError)?;
+    let view = admin.update(&caller, key(id), body.version, patch, credential).await.map_err(AgentApiError)?;
     Ok((StatusCode::OK, Json(agent_json(&view))))
 }
 
 async fn set_enabled(State(admin): Admin, Extension(caller): Extension<Caller>, UuidPath { id, .. }: UuidPath<AgentIdField>, JsonBody(body): JsonBody<EnabledBody>) -> Answer {
     let view = admin.set_enabled(&caller, key(id), body.enabled, body.version).await.map_err(AgentApiError)?;
+    Ok((StatusCode::OK, Json(agent_json(&view))))
+}
+
+async fn set_credential(State(admin): Admin, Extension(caller): Extension<Caller>, UuidPath { id, .. }: UuidPath<AgentIdField>, JsonBody(body): JsonBody<CredentialBody>) -> Answer {
+    let view = admin.set_credential(&caller, key(id), body.version, Zeroizing::new(body.credential)).await.map_err(AgentApiError)?;
+    Ok((StatusCode::OK, Json(agent_json(&view))))
+}
+
+async fn clear_credential(State(admin): Admin, Extension(caller): Extension<Caller>, UuidPath { id, .. }: UuidPath<AgentIdField>, EnvelopeQuery(q): EnvelopeQuery<VersionQuery>) -> Answer {
+    let view = admin.clear_credential(&caller, key(id), q.version).await.map_err(AgentApiError)?;
     Ok((StatusCode::OK, Json(agent_json(&view))))
 }
 

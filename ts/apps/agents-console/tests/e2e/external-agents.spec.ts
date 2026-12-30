@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The external agents (SMA-1041): register, edit, disable, enable and archive, against the fake IAM and
-// the fake host. This app has no jsdom, so these tests are the only proof of the mounted wiring: the
+// the fake host. No unit test proves this, so these tests are the only proof of the mounted wiring: the
 // locks, the focus, the dialogs and the one refresh after a change. agent-setup.spec.ts explains
 // `clickTwice`.
 import { Code } from '@connectrpc/connect';

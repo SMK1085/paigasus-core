@@ -122,7 +122,23 @@ an empty dict when configToml is not a string, and holds the key "Error" when it
 {{- end -}}
 
 {{/*
-paigasus.validateAgentHost (spec 5.5). R0 runs always. R1 to R12 run only when agentHost.enabled
+paigasus.agentHostTagUpTo takes (list $root $agentHost $floor). It gives the agent-host image tag when
+that tag is $floor or earlier, else "". An empty tag is the appVersion. It reads a tag X.Y.Z, with or
+without "v" and a suffix. Each other tag gives "", because the chart cannot know its version. A tag with
+a digest is such a tag. R12 and R14 use it.
+*/}}
+{{- define "paigasus.agentHostTagUpTo" -}}
+{{- $tag := dig "image" "tag" "" (index . 1) | default (index . 0).Chart.AppVersion | toString -}}
+{{- if regexMatch "^v?(0|[1-9][0-9]{0,8})[.](0|[1-9][0-9]{0,8})[.](0|[1-9][0-9]{0,8})(-[0-9A-Za-z.-]+)?$" $tag -}}
+{{- $version := semver (regexFind "[0-9]+[.][0-9]+[.][0-9]+" $tag) -}}
+{{- if le ($version.Compare (semver (index . 2))) 0 -}}
+{{- $tag -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+paigasus.validateAgentHost (spec 5.5). R0 runs always. R1 to R14 run only when agentHost.enabled
 is true.
 */}}
 {{- define "paigasus.validateAgentHost" -}}
@@ -133,6 +149,11 @@ is true.
 {{- end -}}
 {{- $o := dict -}}{{- include "paigasus.agentHostInto" (list . $o) -}}
 {{- $a := $o.v -}}
+{{- /* R0, externalAgents (SMA-1045). Its own text: the map has no key "enabled". */ -}}
+{{- $ew := dict -}}{{- include "paigasus.agentHostWalk" (list $ew $a (list "externalAgents") dict) -}}
+{{- if not (kindIs "map" $ew.v) -}}
+{{- fail (printf "agentHost.externalAgents must be a map, got %s %q; set agentHost.externalAgents.recipientPublicKeySecret" (kindOf $ew.v) (toString $ew.v)) -}}
+{{- end -}}
 {{- /* R0, maps. A typo such as metrics.prometheusRule=true would render nothing, and a string additionalLabels stops merge. */ -}}
 {{- range $p := list (list "metrics") (list "metrics" "serviceMonitor") (list "metrics" "prometheusRule") (list "metrics" "serviceMonitor" "additionalLabels") (list "metrics" "prometheusRule" "additionalLabels") -}}
 {{- $w := dict -}}{{- include "paigasus.agentHostWalk" (list $w $a $p dict) -}}
@@ -197,6 +218,18 @@ is true.
 {{- $w := dict -}}{{- include "paigasus.agentHostWalk" (list $w $cfg (list "gateway" "base_url") "") -}}
 {{- if not $w.v -}}
 {{- fail "agentHost.gateway.apiKeySecret is set, and agentHost.configToml has no gateway.base_url; the agent host refuses a key with no gateway" -}}
+{{- end -}}
+{{- end -}}
+{{- /* R13 (SMA-1045). */ -}}
+{{- $rw := dict -}}{{- include "paigasus.agentHostWalk" (list $rw $a (list "externalAgents" "recipientPublicKeySecret") "") -}}
+{{- if $rw.v -}}
+{{- $w := dict -}}{{- include "paigasus.agentHostWalk" (list $w $cfg (list "external_agents" "recipient_public_key_file") "") -}}
+{{- if $w.v -}}
+{{- fail "agentHost.externalAgents.recipientPublicKeySecret is set, and agentHost.configToml also sets external_agents.recipient_public_key_file; the chart's AGENT_HOST_EXTERNAL_AGENTS__RECIPIENT_PUBLIC_KEY_FILE overrides it in silence. Remove one of the two" -}}
+{{- end -}}
+{{- /* R14 (SMA-1045). An agent host up to 0.11.1 refuses the unknown setting at boot. */ -}}
+{{- with include "paigasus.agentHostTagUpTo" (list $ $a "0.11.1") -}}
+{{- fail (printf "agentHost.externalAgents.recipientPublicKeySecret is set, and the agent host image tag %s does not know the setting: it refuses an unknown key and does not start. Set agentHost.image.tag to a version later than 0.11.1, or remove agentHost.externalAgents.recipientPublicKeySecret" .) -}}
 {{- end -}}
 {{- end -}}
 {{- /* R6b. SMA-986: the agent host reads its models from IAM. Its Config::validate refuses [[models]]. A TOML comment is not parsed, so only a real table is refused. */ -}}

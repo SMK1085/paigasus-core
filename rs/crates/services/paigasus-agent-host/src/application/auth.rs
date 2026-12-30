@@ -44,6 +44,9 @@ pub const MANAGE_CREDENTIALS_ACTION: &str = "ManageCredentials";
 /// The IAM action of a read of the credential vault on the admin path. It is the wire form of
 /// `Action::ReadCredentials`.
 pub const READ_CREDENTIALS_ACTION: &str = "ReadCredentials";
+/// The IAM action of the gateway operator that seals the credentials of the external agents again
+/// (SMA-1045). It is the wire form of `Action::ResealAgentCredentials`.
+pub(crate) const RESEAL_AGENT_CREDENTIALS_ACTION: &str = "ResealAgentCredentials";
 
 /// The PRN parts of the IAM tenancy nodes.
 pub(crate) const IAM_SERVICE: &str = "iam";
@@ -159,8 +162,24 @@ pub(crate) async fn deny_unknown(iam: &dyn Iam, caller: &Caller, action: &'stati
 /// The self-query `IsAuthorized(caller principal, action, org PRN)` with the caller's own
 /// credential. Denied gives [`AuthError::Forbidden`]. An error maps through [`authz_error`].
 pub(crate) async fn self_query(iam: &dyn Iam, caller: &Caller, org: Uuid, action: &'static str) -> Result<(), AuthError> {
-    let (org_prn, principal_prn) = self_query_prns(caller, org);
-    match iam.is_authorized_self(&caller.credential, &principal_prn, action, &org_prn).await {
+    let (org_prn, _) = self_query_prns(caller, org);
+    self_query_on(iam, caller, &org_prn, action).await
+}
+
+/// Asks IAM about the Root node. The scope of an API key is not a rule here: no API key has the Root
+/// scope, so the grant of the action at Root is the control.
+///
+/// It is for a call over all organizations. Such a call never asks at the organization of a row. IAM
+/// refuses each write at an archived organization, and a row of that organization needs the call too.
+pub(crate) async fn authorize_root(iam: &dyn Iam, caller: &Caller, action: &'static str) -> Result<(), AuthError> {
+    let root_prn = Prn::build(IAM_SERVICE, "", None, ROOT, Uuid::nil()).expect("static Root PRN parts are valid").canonical();
+    self_query_on(iam, caller, &root_prn, action).await
+}
+
+/// The common part of [`self_query`] and [`authorize_root`], for the node `resource_prn`.
+async fn self_query_on(iam: &dyn Iam, caller: &Caller, resource_prn: &str, action: &'static str) -> Result<(), AuthError> {
+    let principal_prn = caller.principal.as_prn().canonical();
+    match iam.is_authorized_self(&caller.credential, &principal_prn, action, resource_prn).await {
         Ok(true) => Ok(()),
         Ok(false) => Err(AuthError::Forbidden),
         Err(err) => {
@@ -255,5 +274,81 @@ pub(crate) fn authz_error(err: IamError) -> AuthError {
             Code::Unauthenticated => AuthError::InvalidToken,
             _ => AuthError::IamUnavailable,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use async_trait::async_trait;
+    use paigasus_agent_host_core::permission::PrincipalStanding;
+    use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
+
+    use super::*;
+    use crate::adapters::iam::{AvailableModel, CompiledAgentSet};
+
+    /// An IAM that gives one answer to each self-query and records the action and the node.
+    struct FakeIam {
+        answer: fn() -> Result<bool, IamError>,
+        asked: Mutex<Vec<(String, String)>>,
+    }
+
+    #[async_trait]
+    impl Iam for FakeIam {
+        async fn introspect_api_key(&self, _token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
+            panic!("not used");
+        }
+        async fn introspect_token(&self, _token: &str) -> Result<IntrospectResponse, IamError> {
+            panic!("not used");
+        }
+        async fn is_authorized_self(&self, _caller: &CallerCredential, _principal_prn: &str, action: &str, resource_prn: &str) -> Result<bool, IamError> {
+            self.asked.lock().unwrap().push((action.to_owned(), resource_prn.to_owned()));
+            (self.answer)()
+        }
+        async fn get_compiled_agent_policies(&self, _caller: &CallerCredential, _org_prn: &str) -> Result<CompiledAgentSet, IamError> {
+            panic!("not used");
+        }
+        async fn check_agent_principal(&self, _caller: &CallerCredential, _principal_prn: &str, _org_prn: &str) -> Result<PrincipalStanding, IamError> {
+            panic!("not used");
+        }
+        async fn check_principal_bind(&self, _caller: &CallerCredential, _principal_prn: &str, _org_prn: &str) -> Result<bool, IamError> {
+            panic!("not used");
+        }
+        async fn caller_email(&self, _caller: &CallerCredential) -> Result<String, IamError> {
+            panic!("not used");
+        }
+        async fn list_available_models(&self, _caller: &CallerCredential) -> Result<Vec<AvailableModel>, IamError> {
+            panic!("not used");
+        }
+    }
+
+    /// Each scope of a key gives one question about Root, and the answer of IAM decides.
+    #[tokio::test]
+    async fn the_root_check_asks_only_about_root_for_each_key_scope() {
+        const ROOT_PRN: &str = "prn:pgs:iam:::root/00000000-0000-0000-0000-000000000000";
+        type Answer = fn() -> Result<bool, IamError>;
+        let answers: [(Answer, Result<(), AuthError>); 4] = [
+            (|| Ok(true), Ok(())),
+            (|| Ok(false), Err(AuthError::Forbidden)),
+            (|| Err(IamError::Connect("down".to_owned())), Err(AuthError::IamUnavailable)),
+            // An IAM of an older release does not know the action.
+            (|| Err(IamError::Rpc(Status::invalid_argument("invalid action"))), Err(AuthError::IamUnavailable)),
+        ];
+        for scope in [ROOT_PRN, "prn:pgs:iam:::organization/00000000-0000-0000-0000-000000000500", "not a PRN"] {
+            for (answer, want) in answers {
+                let iam = FakeIam { answer, asked: Mutex::default() };
+                let caller = Caller {
+                    principal: PrincipalId::from_uuid(Uuid::from_u128(0x10)),
+                    credential: CallerCredential::ApiKey("key".to_owned()),
+                    kind: CallerKind::ApiKey {
+                        scope_prn: scope.to_owned(),
+                        key_id: "key-1".to_owned(),
+                    },
+                };
+                assert_eq!(authorize_root(&iam, &caller, RESEAL_AGENT_CREDENTIALS_ACTION).await, want, "{scope}");
+                assert_eq!(*iam.asked.lock().unwrap(), [("ResealAgentCredentials".to_owned(), ROOT_PRN.to_owned())], "{scope}");
+            }
+        }
     }
 }

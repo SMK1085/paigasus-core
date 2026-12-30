@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The create form (SMA-1001). This app has no jsdom, so the view renders as static markup, and the
+// The create form (SMA-1001). This file uses no jsdom, so the view renders as static markup, and the
 // submit rules run with plain stubs (create-agent-submit.ts). A real click and the focus have browser
 // tests.
 import { renderToStaticMarkup } from 'react-dom/server';

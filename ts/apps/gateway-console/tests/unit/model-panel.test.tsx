@@ -15,6 +15,7 @@ import { FORM_REASON_COPY } from '../../app/_components/error-copy';
 import { ModelPanel, type ModelActions } from '../../app/_components/model-panel';
 import { modelsBlock } from '../../app/(console)/models/block';
 import type { KeyRow, ModelRowView, ModelSaveState, ModelsView } from '../../app/(console)/models/view';
+import { readAtFirstShow } from '../support/first-show';
 
 vi.mock('next/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/navigation')>()), usePathname: () => '/orgs/o/models' }));
 
@@ -784,6 +785,44 @@ describe('the focus', () => {
     await waitFor(() => {
       expect(focusedElement()).toBe(screen.getByTestId('model-result'));
     });
+  });
+});
+
+describe('the first DOM state that shows a refusal', () => {
+  it('has an enabled form after a refused save', async () => {
+    const user = userEvent.setup();
+    panel({ add: () => Promise.resolve({ ok: false, error: errorWith('degraded'), unknownResult: true }) });
+    await fillAdd(user);
+    const cancelDisabled = readAtFirstShow('form-error', () => screen.getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled);
+    await save(user);
+    await screen.findByRole('alert');
+    expect(cancelDisabled()).toBe(false);
+  });
+
+  it('clears the old refusal of the form at once on a second save', async () => {
+    const user = userEvent.setup();
+    let release: () => void = () => undefined;
+    const refusal = { ok: false as const, error: errorWith('degraded'), unknownResult: true as const };
+    let calls = 0;
+    panel({
+      add: () => {
+        calls += 1;
+        if (calls === 1) return Promise.resolve(refusal);
+        return new Promise((resolve) => {
+          release = () => resolve(refusal);
+        });
+      },
+    });
+    await fillAdd(user);
+    await save(user);
+    await screen.findByRole('alert');
+    await save(user);
+    expect(screen.queryByTestId('form-error')).toBeNull();
+    await act(async () => {
+      release();
+      await Promise.resolve();
+    });
+    await screen.findByTestId('form-error');
   });
 });
 

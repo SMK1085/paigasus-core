@@ -2,7 +2,7 @@
 //
 // The first render of the replay progress (SMA-799 Task 11): the text while the poller runs, and the
 // link to the approvals. The poller itself has its own test (progress-poller.test.ts). A DOM test of the
-// effects is not possible here: this app has no jsdom.
+// effects is not possible here: this file uses no jsdom.
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ZoneProvider } from '@paigasus/app-shell';
 import { describe, expect, it, vi } from 'vitest';

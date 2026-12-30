@@ -12,17 +12,25 @@
 //!
 //! An unknown id, the id of a hosted agent and the id of another org all give the probe answer of
 //! `AgentAdmin`, so the answer does not tell which ids exist.
+//!
+//! The two reseal calls of the gateway operator have a different right. See [`reseal`].
 
+pub mod credential;
+pub mod reseal;
 pub mod rules;
+pub mod sealer;
 
 use std::sync::Arc;
 
-use paigasus_agent_host_core::external_agent::{ChangeAuthor, ChangeCredential, ChangeRecord, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, UrlMark};
+use paigasus_agent_host_core::external_agent::{ChangeAuthor, ChangeCredential, ChangeRecord, CredentialChange, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, NewCredential, UrlMark};
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::ports::{ExternalAgentRegistry, IdSource};
 use paigasus_agent_host_core::registry::PageRequest;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
+use self::credential::{ClearCredential, CredentialIntent};
+use self::sealer::AgentCredentialSealer;
 use crate::adapters::iam::Iam;
 use crate::application::agents::{AdminError, ResourceKey, in_org, page_size_of, page_token};
 use crate::application::auth::{
@@ -86,19 +94,27 @@ impl Access {
 /// show too much.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExternalAgentView {
+    /// `credential_blob` is always `None` here.
     pub record: ExternalAgentRecord,
     /// `true` when `record` holds the address without its path and no health path.
     pub address_redacted: bool,
+    /// `true` when the agent has a credential. Each reader of the agent may see it.
+    pub credential_set: bool,
 }
 
 impl ExternalAgentView {
     fn new(mut record: ExternalAgentRecord, access: Access) -> Self {
+        let credential_set = record.credential_blob.take().is_some();
         let address_redacted = access == Access::Redacted;
         if address_redacted {
             record.fields.url = rules::origin(&record.fields.url);
             record.fields.health_path = None;
         }
-        Self { record, address_redacted }
+        Self {
+            record,
+            address_redacted,
+            credential_set,
+        }
     }
 }
 
@@ -117,14 +133,21 @@ pub struct ExternalAgentAdmin {
     registry: Arc<dyn ExternalAgentRegistry>,
     iam: Arc<dyn Iam>,
     ids: Arc<dyn IdSource>,
+    sealer: Arc<dyn AgentCredentialSealer>,
     /// The most active external agents of one org.
     max_per_org: u32,
 }
 
 impl ExternalAgentAdmin {
     #[must_use]
-    pub fn new(registry: Arc<dyn ExternalAgentRegistry>, iam: Arc<dyn Iam>, ids: Arc<dyn IdSource>, max_per_org: u32) -> Self {
-        Self { registry, iam, ids, max_per_org }
+    pub fn new(registry: Arc<dyn ExternalAgentRegistry>, iam: Arc<dyn Iam>, ids: Arc<dyn IdSource>, sealer: Arc<dyn AgentCredentialSealer>, max_per_org: u32) -> Self {
+        Self {
+            registry,
+            iam,
+            ids,
+            sealer,
+            max_per_org,
+        }
     }
 
     /// The IAM link. The transports authenticate the caller through it.
@@ -133,13 +156,20 @@ impl ExternalAgentAdmin {
         &self.iam
     }
 
-    /// Register an agent in `org`. The host checks the syntax of the URL and makes no call to it.
-    pub async fn register(&self, caller: &Caller, org: Uuid, label: &str, fields: ExternalAgentFields) -> Result<ExternalAgentView, AdminError> {
+    /// Register an agent in `org`, with or without a credential. The host checks the syntax of the URL
+    /// and makes no call to it.
+    pub async fn register(&self, caller: &Caller, org: Uuid, label: &str, fields: ExternalAgentFields, credential: Option<Zeroizing<String>>) -> Result<ExternalAgentView, AdminError> {
         authorize_org(self.iam.as_ref(), caller, org, MANAGE_EXTERNAL_AGENTS_ACTION).await?;
         rules::check_label(label)?;
         let fields = rules::checked_fields(fields)?;
+        let secret = credential.map(ClearCredential::parse).transpose()?;
         let id = AgentId::new(org, self.ids.new_uuid());
-        let record = self.registry.register(&id, label, &fields, self.max_per_org, &author(caller)).await?;
+        let sealed = match &secret {
+            // The generation of a new agent is 0, so the seal is for the generation 1.
+            Some(secret) => Some(self.seal_for(&id, &fields.url, 0, secret).await?.blob),
+            None => None,
+        };
+        let record = self.registry.register(&id, label, &fields, sealed.as_ref(), self.max_per_org, &author(caller)).await?;
         Ok(written("RegisterExternalAgent", caller, record))
     }
 
@@ -160,28 +190,43 @@ impl ExternalAgentAdmin {
     }
 
     /// Change an agent. `version` is the version that the caller read.
-    pub async fn update(&self, caller: &Caller, agent: ResourceKey, version: u64, patch: ExternalAgentPatch) -> Result<ExternalAgentView, AdminError> {
-        let id = self.writable(caller, agent).await?;
+    ///
+    /// A new or a removed credential needs a `url` in the patch (SMA-1045 spec 5.3). With a new URL,
+    /// a stored credential and no decision, the registry refuses the update under its row lock.
+    pub async fn update(&self, caller: &Caller, agent: ResourceKey, version: u64, patch: ExternalAgentPatch, credential: CredentialIntent) -> Result<ExternalAgentView, AdminError> {
+        let row = self.writable(caller, agent).await?;
         let patch = rules::checked_patch(patch)?;
-        let record = self.registry.update(&id, Some(version), &patch, &author(caller)).await?;
+        if patch.url.is_none() && !matches!(credential, CredentialIntent::Nothing) {
+            return Err(AdminError::InvalidField("credential"));
+        }
+        let (registry, id, patch, author) = (&self.registry, &row.id.clone(), &patch, &author(caller));
+        let record = match credential {
+            CredentialIntent::Nothing => registry.update(id, Some(version), patch, &CredentialChange::Keep, author).await?,
+            CredentialIntent::Remove => registry.update(id, Some(version), patch, &CredentialChange::Remove, author).await?,
+            CredentialIntent::Set(raw) => {
+                let secret = ClearCredential::parse(raw)?;
+                let write = |version, new: NewCredential| async move { registry.update(id, Some(version), patch, &CredentialChange::Set(new), author).await };
+                self.write_sealed(row, version, patch.url.as_deref(), &secret, write).await?
+            }
+        };
         Ok(written("UpdateExternalAgent", caller, record))
     }
 
     /// Enable or disable an agent. With no `version` there is no version check, so a caller can
     /// disable an agent at once.
     pub async fn set_enabled(&self, caller: &Caller, agent: ResourceKey, enabled: bool, version: Option<u64>) -> Result<ExternalAgentView, AdminError> {
-        let id = self.writable(caller, agent).await?;
+        let id = self.writable(caller, agent).await?.id;
         let patch = ExternalAgentPatch {
             enabled: Some(enabled),
             ..Default::default()
         };
-        let record = self.registry.update(&id, version, &patch, &author(caller)).await?;
+        let record = self.registry.update(&id, version, &patch, &CredentialChange::Keep, &author(caller)).await?;
         Ok(written("SetExternalAgentEnabled", caller, record))
     }
 
     /// Archive an agent. It frees the label.
     pub async fn archive(&self, caller: &Caller, agent: ResourceKey) -> Result<ExternalAgentView, AdminError> {
-        let id = self.writable(caller, agent).await?;
+        let id = self.writable(caller, agent).await?.id;
         let record = self.registry.archive(&id, &author(caller)).await?;
         Ok(written("ArchiveExternalAgent", caller, record))
     }
@@ -214,12 +259,12 @@ impl ExternalAgentAdmin {
         Ok((row, Access::of(action)))
     }
 
-    async fn writable(&self, caller: &Caller, agent: ResourceKey) -> Result<AgentId, AdminError> {
+    async fn writable(&self, caller: &Caller, agent: ResourceKey) -> Result<ExternalAgentRecord, AdminError> {
         let Some(row) = self.row(agent).await? else {
             return Err(deny_unknown(self.iam.as_ref(), caller, MANAGE_EXTERNAL_AGENTS_ACTION).await.into());
         };
         authorize_org(self.iam.as_ref(), caller, row.id.org(), MANAGE_EXTERNAL_AGENTS_ACTION).await?;
-        Ok(row.id)
+        Ok(row)
     }
 }
 
@@ -243,13 +288,30 @@ impl AgentRoutes {
 
     /// The active and enabled agents of `org`, in order of the label.
     ///
+    /// With `accepts_sealed` false, the answer leaves out each agent that has a credential, and counts
+    /// it (SMA-1045 spec 5.2). So a gateway that cannot send a credential gets no new route of such an
+    /// agent. After a write, the gateway can use its old route, with no credential, until it loads the
+    /// routes again. This takes at most 30 s, or 300 s when it cannot load them.
+    ///
     /// The scope of an API key is not a rule here (spec 6.2): only the IAM decision counts. An API
     /// key cannot have the Root scope, so with the scope rule one gateway could read one org only.
     /// The grant of `ReadAgentRoutes` at Root is the control. So this calls [`self_query`] and not
     /// [`authorize_org`].
-    pub async fn list(&self, caller: &Caller, org: Uuid) -> Result<Vec<ExternalAgentRecord>, AdminError> {
+    pub async fn list(&self, caller: &Caller, org: Uuid, accepts_sealed: bool) -> Result<Vec<ExternalAgentRecord>, AdminError> {
         self_query(self.iam.as_ref(), caller, org, READ_AGENT_ROUTES_ACTION).await?;
-        Ok(self.registry.routes(org).await?)
+        let mut routes = self.registry.routes(org).await?;
+        if !accepts_sealed {
+            routes.retain(|record| {
+                let sealed = record.credential_blob.is_some();
+                if sealed {
+                    let agent = record.id.uuid();
+                    tracing::warn!(%org, %agent, "the routes leave out an external agent, because the gateway does not accept a sealed credential");
+                    metrics::counter!(paigasus_observability::names::AGENT_HOST_AGENT_ROUTES_SKIPPED_TOTAL).increment(1);
+                }
+                !sealed
+            });
+        }
+        Ok(routes)
     }
 }
 
@@ -264,7 +326,8 @@ fn author(caller: &Caller) -> ChangeAuthor {
     }
 }
 
-/// The info log and the answer of a write. The log never holds the address.
+/// The info log and the answer of a write. The log never holds the address or the
+/// credential.
 fn written(action: &'static str, caller: &Caller, record: ExternalAgentRecord) -> ExternalAgentView {
     tracing::info!(
         action,
@@ -272,6 +335,7 @@ fn written(action: &'static str, caller: &Caller, record: ExternalAgentRecord) -
         agent = %record.id.as_prn().canonical(),
         version = record.version,
         route_generation = record.route_generation,
+        credential_generation = record.credential_generation,
         "the registry of external agents answered a write"
     );
     ExternalAgentView::new(record, Access::Full)
@@ -279,7 +343,48 @@ fn written(action: &'static str, caller: &Caller, record: ExternalAgentRecord) -
 
 #[cfg(test)]
 mod tests {
+    use jiff::Timestamp;
+    use paigasus_agent_host_core::external_agent::{ExternalAgentProtocol, Observation, Reachability, SealedBlob};
+
     use super::*;
+
+    /// SMA-1045: a transport gets the view, so the view holds no blob. Each reader sees the flag.
+    #[test]
+    fn a_view_says_that_a_credential_is_set_and_holds_no_blob() {
+        for blob in [None, Some(SealedBlob::new(vec![7; 58]))] {
+            for access in [Access::Full, Access::Redacted] {
+                let record = ExternalAgentRecord {
+                    id: AgentId::new(Uuid::from_u128(1), Uuid::from_u128(2)),
+                    label: "a".to_owned(),
+                    fields: ExternalAgentFields {
+                        description: String::new(),
+                        url: "https://agent.example.com/run".to_owned(),
+                        protocol: ExternalAgentProtocol::AgUi,
+                        protocol_version: String::new(),
+                        enabled: true,
+                        entry_paths: Vec::new(),
+                        allow_system_messages: false,
+                        health_path: None,
+                    },
+                    version: 1,
+                    route_generation: 1,
+                    credential_generation: 1,
+                    credential_blob: blob.clone(),
+                    created_at: Timestamp::UNIX_EPOCH,
+                    updated_at: Timestamp::UNIX_EPOCH,
+                    archived_at: None,
+                    observation: Observation {
+                        reachability: Reachability::NotChecked,
+                        reason: String::new(),
+                        last_check_at: None,
+                        last_success_at: None,
+                    },
+                };
+                let view = ExternalAgentView::new(record, access);
+                assert_eq!((view.credential_set, view.record.credential_blob), (blob.is_some(), None), "{access:?}");
+            }
+        }
+    }
 
     #[test]
     fn a_page_token_is_valid_only_for_its_own_list() {

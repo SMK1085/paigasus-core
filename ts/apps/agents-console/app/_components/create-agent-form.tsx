@@ -54,7 +54,16 @@ export function CreateAgentForm({ action, orgId, ...view }: CreateAgentFormProps
               router.push(path);
             },
             run: startTransition,
-            show: setOutcome,
+            // A refusal comes after an `await`, which is not part of the transition. The second
+            // `startTransition` makes it show in the commit that ends the pending state, so the form takes
+            // input then. The clear comes before the call, and it must show at once.
+            show: (result) => {
+              if (result === null || result.kind === 'created') setOutcome(result);
+              else
+                startTransition(() => {
+                  setOutcome(result);
+                });
+            },
           },
         );
       }}
