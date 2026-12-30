@@ -13,6 +13,7 @@ import { ErrorDomain, ErrorReason, type PaigasusError } from '@paigasus/sdk/erro
 import { ArchiveButton, archiveConfirmation, RestoreButton } from '../../app/_components/lifecycle-button';
 import { FORM_REASON_COPY } from '../../app/_components/error-copy';
 import { UNKNOWN_RESULT_TEXT } from '../../app/_components/unreached';
+import { readAtFirstShow } from '../support/first-show';
 
 vi.mock('next/link', () => ({
   default: ({ href, children }: { href: string; children?: ReactNode }) => <a href={href}>{children}</a>,
@@ -113,12 +114,15 @@ describe('ArchiveButton', () => {
     const user = userEvent.setup();
     renderInZone(<ArchiveButton testId="archive-team" prn={TEAM_PRN} name="Platform Team" action={actionAnswering({ ok: false, error: FORBIDDEN })} />);
 
+    // The first DOM state that shows the refusal must already let the user close the dialog.
+    const cancelDisabledAtRefusal = readAtFirstShow('form-error', () => screen.getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled);
     await confirmArchive(user);
 
     const area = await screen.findByTestId('archive-team-error');
     expect(await within(area).findByText(FORM_REASON_COPY[ErrorReason.FORBIDDEN] ?? '')).toBeDefined();
     expect(within(area).getByTestId('correlation-id').textContent).toBe('corr-unit-archive');
     expect(screen.getByRole('alertdialog')).toBeDefined();
+    expect(cancelDisabledAtRefusal()).toBe(false);
   });
 
   it('shows an unknown result in the dialog when the action rejects', async () => {
@@ -126,9 +130,11 @@ describe('ArchiveButton', () => {
     const action = vi.fn<(previous: ActionState, form: FormData) => Promise<ActionState>>(() => Promise.reject(new Error('network')));
     renderInZone(<ArchiveButton testId="archive-team" prn={TEAM_PRN} name="Platform Team" action={action} />);
 
+    const cancelDisabledAtFailure = readAtFirstShow('form-error', () => screen.getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled);
     await confirmArchive(user);
 
     expect((await within(screen.getByRole('alertdialog')).findByRole('alert')).textContent).toContain(UNKNOWN_RESULT_TEXT);
+    expect(cancelDisabledAtFailure()).toBe(false);
   });
 });
 

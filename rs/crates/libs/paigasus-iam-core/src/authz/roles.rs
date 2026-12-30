@@ -108,7 +108,9 @@ pub const FORBID_ARCHIVED_WRITES_ID: &str = "forbid-archived-writes";
 ///
 /// `19`: SMA-1073 added `InvokeAgent` (a non-restore write) and the `agent_user` role. Revision 18 was
 /// a pull request of its own, so a deployment can already hold it.
-pub const STARTER_POLICY_REVISION: u32 = 19;
+///
+/// `20`: SMA-1045 added `ResealAgentCredentials` (a non-restore write) and the `agent_credential_resealer` role.
+pub const STARTER_POLICY_REVISION: u32 = 20;
 
 /// Every `policy_id` [`starter_policies`] produces, in the order it produces them. A `const`
 /// so the reserved-namespace check in `PolicyStore::put_in` is a slice scan rather than nine
@@ -133,6 +135,7 @@ pub const STARTER_POLICY_IDS: &[&str] = &[
     "external_agent_registrar",
     "agent_gateway",
     "agent_user",
+    "agent_credential_resealer",
 ];
 
 /// Whether `id` is one of the code-owned starter policy ids. The public `PutPolicy` API
@@ -145,7 +148,7 @@ pub fn is_starter_policy_id(id: &str) -> bool {
 
 /// The pinned content hash guarding [`STARTER_POLICY_REVISION`] — see the test that reads it.
 #[cfg(test)]
-const EXPECTED_STARTER_CONTENT_HASH: &str = "b44ea5ed3823b64319a29edfd168cfd54b7d637ad849bc948ec97523cf419939";
+const EXPECTED_STARTER_CONTENT_HASH: &str = "8bc460ca62ba6b0eb626d9918f21a9f9ac01e5fdeb65765d48ff3518ea271fa6";
 
 /// `platform_admin`'s role key — also its template's `policy_id` (see module docs).
 const PLATFORM_ADMIN_KEY: &str = "platform_admin";
@@ -302,6 +305,12 @@ const MCP_USER_ACTIONS: &[Action] = &[Action::InvokeMcpTool];
 /// command (SMA-994). A holder can replace a vendor key, so no other listed role has the action,
 /// and the gateway role `tool_policy_reader` must never have it.
 const MODEL_CREDENTIAL_RESEALER_ACTIONS: &[Action] = &[Action::ResealModelCredentials];
+
+/// `agent_credential_resealer`: only [ResealAgentCredentials], at Root, for the operator's reseal
+/// command (SMA-1045). It is a separate role from `model_credential_resealer`. The operator token
+/// goes to the agent host. With the model right in that token, a compromised agent host can replace
+/// the vendor keys of all organizations (spec 8.2).
+const AGENT_CREDENTIAL_RESEALER_ACTIONS: &[Action] = &[Action::ResealAgentCredentials];
 
 /// `tool_policy_reader`: [ReadCompiledToolPolicies] and [ReadMcpServers], at Root, for the
 /// gateway's service identity (SMA-775). Of the Root roles, only this one and `platform_admin`
@@ -496,6 +505,13 @@ pub fn system_roles() -> Vec<Role> {
             description: "Call the agents of an organization, or one agent, through the gateway.".to_string(),
             system: true,
         },
+        Role {
+            key: "agent_credential_resealer".to_string(),
+            template_id: "agent_credential_resealer".to_string(),
+            scope_kinds: vec![NodeKind::Root],
+            description: "Seal the stored credentials of the external agents to a new gateway key (the operator's reseal command).".to_string(),
+            system: true,
+        },
     ]
 }
 
@@ -574,6 +590,7 @@ fn template_source(key: &str) -> String {
         "external_agent_registrar" => EXTERNAL_AGENT_REGISTRAR_ACTIONS,
         "agent_gateway" => AGENT_GATEWAY_ACTIONS,
         "agent_user" => AGENT_USER_ACTIONS,
+        "agent_credential_resealer" => AGENT_CREDENTIAL_RESEALER_ACTIONS,
         other => panic!("template_source: unknown system role key {other:?}"),
     };
     format!("permit(principal == ?principal, action in [{}], resource in ?resource);", action_refs(actions))
@@ -1549,6 +1566,77 @@ mod tests {
                 resource: uni.org_o.prn().clone(),
                 expect: Effect::Deny,
             },
+            // -- SMA-1045: the reseal of the agent credentials and its Root role.
+            Case {
+                name: "agent_credential_resealer at Root allows ResealAgentCredentials at Root (SMA-1045)",
+                grants: vec![grant(1030, &uni.principal, "agent_credential_resealer", GrantScope::Root)],
+                action: Action::ResealAgentCredentials,
+                resource: root_prn(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "platform_admin at Root allows ResealAgentCredentials at Root (SMA-1045)",
+                grants: vec![grant(1031, &uni.principal, "platform_admin", GrantScope::Root)],
+                action: Action::ResealAgentCredentials,
+                resource: root_prn(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "agent_credential_resealer at Root allows ResealAgentCredentials on an active org (SMA-1045)",
+                grants: vec![grant(1032, &uni.principal, "agent_credential_resealer", GrantScope::Root)],
+                action: Action::ResealAgentCredentials,
+                resource: uni.org_o.prn().clone(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "agent_credential_resealer at Root denies ResealAgentCredentials on an archived org (SMA-1045)",
+                grants: vec![grant(1033, &uni.principal, "agent_credential_resealer", GrantScope::Root)],
+                action: Action::ResealAgentCredentials,
+                resource: uni.archived_org.prn().clone(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "platform_admin at Root denies ResealAgentCredentials on an archived org (SMA-1045)",
+                grants: vec![grant(1034, &uni.principal, "platform_admin", GrantScope::Root)],
+                action: Action::ResealAgentCredentials,
+                resource: uni.archived_org.prn().clone(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "agent_credential_resealer at Root denies ResealModelCredentials at Root (SMA-1045)",
+                grants: vec![grant(1035, &uni.principal, "agent_credential_resealer", GrantScope::Root)],
+                action: Action::ResealModelCredentials,
+                resource: root_prn(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "model_credential_resealer at Root denies ResealAgentCredentials at Root (SMA-1045)",
+                grants: vec![grant(1036, &uni.principal, "model_credential_resealer", GrantScope::Root)],
+                action: Action::ResealAgentCredentials,
+                resource: root_prn(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "agent_gateway at Root denies ResealAgentCredentials at Root (SMA-1045)",
+                grants: vec![grant(1037, &uni.principal, "agent_gateway", GrantScope::Root)],
+                action: Action::ResealAgentCredentials,
+                resource: root_prn(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "org_admin of an organization denies ResealAgentCredentials at Root (SMA-1045)",
+                grants: vec![grant(1038, &uni.principal, "org_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ResealAgentCredentials,
+                resource: root_prn(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "agent_credential_resealer at Root denies ManageExternalAgents on an org (SMA-1045)",
+                grants: vec![grant(1039, &uni.principal, "agent_credential_resealer", GrantScope::Root)],
+                action: Action::ManageExternalAgents,
+                resource: uni.org_o.prn().clone(),
+                expect: Effect::Deny,
+            },
             // -- SMA-1039: the external agent actions and their two roles.
             Case {
                 name: "external_agent_registrar allows ManageExternalAgents on its org (SMA-1039)",
@@ -2048,6 +2136,19 @@ mod tests {
             );
         }
         assert!(forbid_archived_writes_source().contains(r#"Pgs::Iam::Action::"ResealModelCredentials""#));
+    }
+
+    /// SMA-1045: a holder can replace the credential of each external agent. So the action is on this
+    /// Root-only role and on no other listed role. `platform_admin` has it through its every-action template.
+    #[test]
+    fn agent_credential_resealer_is_root_only_and_holds_one_action() {
+        assert_eq!(role("agent_credential_resealer").unwrap().scope_kinds, vec![NodeKind::Root]);
+        assert_eq!(AGENT_CREDENTIAL_RESEALER_ACTIONS, &[Action::ResealAgentCredentials]);
+        for r in system_roles() {
+            let holds = template_source(&r.key).contains(r#"Pgs::Iam::Action::"ResealAgentCredentials""#);
+            assert_eq!(holds, r.key == "agent_credential_resealer", "{}", r.key);
+        }
+        assert!(forbid_archived_writes_source().contains(r#"Pgs::Iam::Action::"ResealAgentCredentials""#));
     }
 
     /// SMA-787: `agent_event_writer` is an Organization-only role. A team grant must not exist.
