@@ -280,20 +280,82 @@ async fn a_refused_body_does_not_repeat_the_value() {
     let app = router(&db, &["ManageExternalAgents"], true);
     let (agent, made) = registered(&app).await;
     let (logs, _guard) = paigasus_logging::test_support::capture_logs();
-    for bad in [
-        json!({ "version": 1, "credential": ["CANARY-1045"] }),
-        json!({ "version": 1, "credentialx": "CANARY-1045" }),
-        json!({ "version": "CANARY-1045", "credential": "x" }),
-        json!({ "version": 1, "credential": "Bearer CANARY-1045" }),
-    ] {
-        let (status, answer) = send(&app, Method::PUT, &format!("{agent}/credential"), Some(bad.clone()), &[]).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
-        assert!(answer["error"]["code"].is_string() && !answer.to_string().contains("CANARY"), "{answer}");
+    let (schema, field) = ("invalid-request-schema", "invalid-agent-field");
+    let bodies = [
+        (schema, json!({ "version": 1, "credential": ["CANARY-1045"] })),
+        (schema, json!({ "version": 1, "credentialx": "CANARY-1045" })),
+        (schema, json!({ "version": "CANARY-1045", "credential": "x" })),
+        (field, json!({ "version": 1, "credential": "Bearer CANARY-1045" })),
+    ];
+    let with = |mut base: Value, bad: &Value| {
+        base.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
+        base
+    };
+    let credential = format!("{agent}/credential");
+    let mut calls = Vec::new();
+    for (code, bad) in &bodies {
+        calls.push((Method::PUT, credential.as_str(), *code, bad.clone()));
+        calls.push((Method::PATCH, agent.as_str(), *code, with(json!({ "url": "https://other.example.com/" }), bad)));
+        // A registration has no version. `enabled` is its field with the wrong type.
+        let mut post = with(body("second"), bad);
+        if let Some(version) = post.as_object_mut().unwrap().remove("version").filter(Value::is_string) {
+            post["enabled"] = version;
+        }
+        calls.push((Method::POST, "/v1/external-agents", *code, post));
+    }
+    for (method, path, code, bad) in calls {
+        let (status, answer) = send(&app, method.clone(), path, Some(bad.clone()), &[]).await;
+        assert_eq!((status, &answer["error"]["code"]), (StatusCode::BAD_REQUEST, &json!(code)), "{method} {bad}");
+        assert!(!answer.to_string().contains("CANARY"), "{answer}");
     }
     let text = logs.text();
     assert!(!text.contains("CANARY"), "{text}");
     let (_, read) = send(&app, Method::GET, &agent, None, &[]).await;
     assert_eq!(read, made);
+    let (_, list) = send(&app, Method::GET, &format!("/v1/external-agents?org={}", org_prn(org())), None, &[]).await;
+    assert_eq!(list["items"], json!([made]), "no refused body made an agent");
     // The capture works: the log of this thread has lines.
     assert!(!logs.text().is_empty());
+}
+
+/// Spec 5.2: a string sets the credential, `null` removes it, and an absent field says nothing.
+#[tokio::test]
+async fn the_patch_body_has_three_credential_states() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let app = router(&db, &["ManageExternalAgents"], true);
+    let (agent, _) = registered(&app).await;
+    let url = |n: u8| format!("https://agent-{n}.example.com/run");
+
+    let set = json!({ "version": 1, "url": url(1), "credential": "CANARY-1045" });
+    let (status, set) = send(&app, Method::PATCH, &agent, Some(set), &[]).await;
+    assert_eq!((status, &set["credential_set"], &set["url"]), (StatusCode::OK, &json!(true), &json!(url(1))), "{set}");
+    assert!(!set.to_string().contains("CANARY"), "{set}");
+
+    let (status, answer) = send(&app, Method::PATCH, &agent, Some(json!({ "version": 2, "url": url(2) })), &[]).await;
+    assert_eq!((status, &answer["error"]["code"]), (StatusCode::BAD_REQUEST, &json!("agent-credential-decision-required")), "{answer}");
+    for credential in [json!("other"), Value::Null] {
+        let no_url = json!({ "version": 2, "description": "changed", "credential": credential });
+        let (status, answer) = send(&app, Method::PATCH, &agent, Some(no_url), &[]).await;
+        assert_eq!((status, &answer["error"]["code"]), (StatusCode::BAD_REQUEST, &json!("invalid-agent-field")), "{answer}");
+    }
+    let (_, read) = send(&app, Method::GET, &agent, None, &[]).await;
+    assert_eq!(read, set, "no refused call changed the agent");
+
+    let remove = json!({ "version": 2, "url": url(2), "credential": null });
+    let (status, removed) = send(&app, Method::PATCH, &agent, Some(remove), &[]).await;
+    assert_eq!((status, &removed["credential_set"], &removed["url"]), (StatusCode::OK, &json!(false), &json!(url(2))), "{removed}");
+}
+
+/// In a registration, `null` is the same as an absent field.
+#[tokio::test]
+async fn the_register_body_takes_a_credential() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let app = router(&db, &["ManageExternalAgents"], true);
+    for (label, credential, credential_set) in [("a", Value::Null, false), ("b", json!("CANARY-1045"), true)] {
+        let mut request = body(label);
+        request["credential"] = credential;
+        let (status, made) = send(&app, Method::POST, "/v1/external-agents", Some(request), &[]).await;
+        assert_eq!((status, &made["credential_set"], &made["version"]), (StatusCode::CREATED, &json!(credential_set), &json!(1)), "{made}");
+        assert!(!made.to_string().contains("CANARY"), "{made}");
+    }
 }

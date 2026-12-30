@@ -64,7 +64,8 @@ fn key(id: uuid::Uuid) -> ResourceKey {
 
 async fn register(State(admin): Admin, Extension(caller): Extension<Caller>, JsonBody(body): JsonBody<RegisterBody>) -> Answer {
     let org = parse_org_prn(&body.org)?;
-    let view = admin.register(&caller, org, &body.label, body.fields().map_err(AgentApiError)?).await.map_err(AgentApiError)?;
+    let fields = body.fields().map_err(AgentApiError)?;
+    let view = admin.register(&caller, org, &body.label, fields, body.credential).await.map_err(AgentApiError)?;
     Ok((StatusCode::CREATED, Json(agent_json(&view))))
 }
 
@@ -85,7 +86,8 @@ async fn get_agent(State(admin): Admin, Extension(caller): Extension<Caller>, he
 }
 
 async fn update(State(admin): Admin, Extension(caller): Extension<Caller>, UuidPath { id, .. }: UuidPath<AgentIdField>, JsonBody(body): JsonBody<UpdateBody>) -> Answer {
-    let view = admin.update(&caller, key(id), body.version, body.patch().map_err(AgentApiError)?).await.map_err(AgentApiError)?;
+    let patch = body.patch().map_err(AgentApiError)?;
+    let view = admin.update(&caller, key(id), body.version, patch, body.credential()).await.map_err(AgentApiError)?;
     Ok((StatusCode::OK, Json(agent_json(&view))))
 }
 

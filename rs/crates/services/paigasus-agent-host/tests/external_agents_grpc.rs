@@ -25,6 +25,7 @@ use paigasus_proto::paigasus::agents::v1::agent_route_service_client::AgentRoute
 use paigasus_proto::paigasus::agents::v1::agent_route_service_server::AgentRouteServiceServer;
 use paigasus_proto::paigasus::agents::v1::external_agent_service_client::ExternalAgentServiceClient;
 use paigasus_proto::paigasus::agents::v1::external_agent_service_server::ExternalAgentServiceServer;
+use paigasus_proto::paigasus::agents::v1::update_external_agent_request::CredentialChange::{self as WireChange, NewCredential as New, RemoveCredential as Remove};
 use paigasus_proto::paigasus::common::v1::ErrorReason;
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 use support::external::{blob, external_fields, key_author, register as register_external};
@@ -497,41 +498,6 @@ async fn a_registration_refuses_a_bad_value() {
         assert!(!status.message().contains("secret") && !status.message().contains("pw"), "{}", status.message());
     }
     assert_eq!(support::scalar_i64(&db, "SELECT count(*) AS n FROM agent").await, 0);
-}
-
-/// SMA-1045: a registration and an update cannot store a credential yet. They refuse one, and they do
-/// not drop it. Task 8 of the plan replaces this test.
-#[tokio::test]
-async fn a_credential_is_refused_and_not_dropped() {
-    let Some((_node, _url, db)) = migrated_postgres().await else { return };
-    let mut c = serve(&db, key(MANAGE)).await;
-    let secret = || pb::AgentCredentialSecret { bearer: "CANARY-VALUE".to_owned() };
-    let refused = |status: Status| {
-        assert_eq!(status.code(), Code::InvalidArgument);
-        assert_eq!(info(&status, "field"), (reason(ErrorReason::InvalidAgentField), Some("credential".to_owned())));
-        assert!(!status.message().contains("CANARY"), "{}", status.message());
-    };
-    let request = pb::RegisterExternalAgentRequest {
-        credential: Some(secret()),
-        ..register("support")
-    };
-    refused(c.admin.register_external_agent(req(request)).await.expect_err("a registration with a credential"));
-    assert_eq!(support::scalar_i64(&db, "SELECT count(*) AS n FROM agent").await, 0);
-
-    let made = registered(&mut c, "support").await;
-    use pb::update_external_agent_request::CredentialChange::{NewCredential, RemoveCredential};
-    for change in [NewCredential(secret()), RemoveCredential(true)] {
-        let request = pb::UpdateExternalAgentRequest {
-            agent_prn: made.agent_prn.clone(),
-            version: 1,
-            description: Some("changed".to_owned()),
-            credential_change: Some(change),
-            ..Default::default()
-        };
-        refused(c.admin.update_external_agent(req(request)).await.expect_err("an update with a credential"));
-    }
-    let read = c.admin.get_external_agent(req(pb::GetExternalAgentRequest { agent_prn: made.agent_prn.clone() }));
-    assert_eq!(read.await.unwrap().into_inner().agent, Some(made), "no refused update changed the agent");
 }
 
 /// Criterion 3 at the API, and the limit of the org.
@@ -1021,23 +987,28 @@ async fn the_last_refused_try_does_not_read_the_agent_again() {
 
 /// Spec 5.3: a second try sends the version of the caller, not the version of the row that the
 /// service read again. With the version of the row, the credential goes to a URL that the caller did
-/// not see.
+/// not see, or the update removes the URL of the second admin.
 #[tokio::test]
 async fn a_second_try_sends_the_version_of_the_caller() {
     let Some((_node, _url, db)) = migrated_postgres().await else { return };
-    let registry = Arc::new(SpyRegistry {
-        second_admin: true,
-        ..SpyRegistry::new(&db)
-    });
-    let sealer = Arc::new(PublicSealer::new(&db).during(RESEAL, 1));
-    let mut c = serve_registry(registry.clone(), key(MANAGE), sealer).await;
-    let made = registered(&mut c, "support").await;
-    let answer = set(&mut c, &made.agent_prn, 1, "value").await;
-    assert_eq!(*registry.versions.lock().unwrap(), [Some(1), Some(1)]);
-    let status = answer.expect_err("the version of the second admin");
-    assert_eq!(info(&status, "version"), (reason(ErrorReason::AgentVersionMismatch), Some("2".to_owned())));
-    let row = stored(&db, &made.agent_prn).await;
-    assert_eq!((row.fields.url.as_str(), row.credential_blob), ("https://second-admin.example.com/", None));
+    for (label, url) in [("set", None), ("update", Some(OTHER_URL))] {
+        let registry = Arc::new(SpyRegistry {
+            second_admin: true,
+            ..SpyRegistry::new(&db)
+        });
+        let sealer = Arc::new(PublicSealer::new(&db).during(RESEAL, 1));
+        let mut c = serve_registry(registry.clone(), key(MANAGE), sealer).await;
+        let made = registered(&mut c, label).await;
+        let answer = match url {
+            Some(_) => update(&mut c, url_request(&made.agent_prn, 1, url, Some(New(secret("value"))))).await,
+            None => set(&mut c, &made.agent_prn, 1, "value").await,
+        };
+        assert_eq!(*registry.versions.lock().unwrap(), [Some(1), Some(1)], "{label}");
+        let status = answer.expect_err("the version of the second admin");
+        assert_eq!(info(&status, "version"), (reason(ErrorReason::AgentVersionMismatch), Some("2".to_owned())), "{label}");
+        let row = stored(&db, &made.agent_prn).await;
+        assert_eq!((row.fields.url.as_str(), row.credential_blob), ("https://second-admin.example.com/", None), "{label}");
+    }
 }
 
 #[tokio::test]
@@ -1161,4 +1132,265 @@ async fn a_marked_credential_write_is_refused_before_iam() {
     }
     assert!(c.iam.calls().is_empty(), "{:?}", c.iam.calls());
     assert_eq!(stored(&db, &made.agent_prn).await, before);
+}
+
+fn secret(bearer: &str) -> pb::AgentCredentialSecret {
+    pb::AgentCredentialSecret { bearer: bearer.to_owned() }
+}
+
+/// An update of the URL and of the credential.
+fn url_request(agent_prn: &str, version: i64, url: Option<&str>, credential_change: Option<WireChange>) -> pb::UpdateExternalAgentRequest {
+    pb::UpdateExternalAgentRequest {
+        agent_prn: agent_prn.to_owned(),
+        version,
+        url: url.map(str::to_owned),
+        credential_change,
+        ..Default::default()
+    }
+}
+
+async fn update(c: &mut Clients, request: pb::UpdateExternalAgentRequest) -> Result<pb::ExternalAgent, Status> {
+    Ok(c.admin.update_external_agent(req(request)).await?.into_inner().agent.expect("the agent"))
+}
+
+/// The change record of an agent: the action and the changed fields, newest first.
+async fn change_rows(c: &mut Clients, agent_prn: &str) -> Vec<(i32, Vec<String>)> {
+    let request = pb::ListAgentChangesRequest {
+        agent_prn: agent_prn.to_owned(),
+        ..Default::default()
+    };
+    let changes = c.admin.list_agent_changes(req(request)).await.expect("the changes").into_inner().changes;
+    changes.into_iter().map(|c| (c.action, c.changed_fields)).collect()
+}
+
+/// A URL that no test agent has at its registration.
+const OTHER_URL: &str = "https://other.example.com/run";
+
+/// SMA-1045 spec 5.3: the table of an update with a URL change, and the effect on the numbers.
+#[tokio::test]
+async fn each_row_of_the_url_change_table() {
+    /// The result of a row.
+    enum Want {
+        Refused(ErrorReason),
+        /// The clear value after the write, the credential generation, and the changed fields. No
+        /// field means that the write changed nothing.
+        Stored(Option<&'static str>, i64, &'static [&'static str]),
+    }
+    use Want::{Refused, Stored};
+    const SAME_URL: &str = "HTTPS://AGENT.example.com:443/run";
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let mut c = serve_with(&db, key(MANAGE), Arc::new(PublicSealer::new(&db))).await;
+    let new = || Some(New(secret("new")));
+    let decide = || Refused(ErrorReason::AgentCredentialDecisionRequired);
+    let invalid = || Refused(ErrorReason::InvalidAgentField);
+    let rows = [
+        ("1", true, Some(OTHER_URL), None, decide()),
+        ("1, remove = false", true, Some(OTHER_URL), Some(Remove(false)), decide()),
+        ("2", true, Some(OTHER_URL), new(), Stored(Some("new"), 2, &["credential", "url"])),
+        ("3", true, Some(OTHER_URL), Some(Remove(true)), Stored(None, 1, &["credential", "url"])),
+        ("4, nothing", false, Some(OTHER_URL), None, Stored(None, 0, &["url"])),
+        ("4, remove", false, Some(OTHER_URL), Some(Remove(true)), Stored(None, 0, &["url"])),
+        ("5", false, Some(OTHER_URL), new(), Stored(Some("new"), 1, &["credential", "url"])),
+        ("6, replace", true, Some(SAME_URL), new(), Stored(Some("new"), 2, &["credential"])),
+        ("6, set", false, Some(SAME_URL), new(), Stored(Some("new"), 1, &["credential"])),
+        ("6, clear", true, Some(SAME_URL), Some(Remove(true)), Stored(None, 1, &["credential"])),
+        ("6, nothing to clear", false, Some(SAME_URL), Some(Remove(true)), Stored(None, 0, &[])),
+        ("7, new, stored", true, None, new(), invalid()),
+        ("7, new", false, None, new(), invalid()),
+        ("7, remove, stored", true, None, Some(Remove(true)), invalid()),
+        ("7, remove", false, None, Some(Remove(true)), invalid()),
+    ];
+    for (n, (row, had, url, change, want)) in (0x100_u128..).zip(rows) {
+        let id = AgentId::new(org(), u(n));
+        let prn = id.as_prn().canonical();
+        register_external(&db, &id, &format!("agent-{n}")).await;
+        if had {
+            set(&mut c, &prn, 1, "old").await.expect("a set");
+        }
+        let before = stored(&db, &prn).await;
+        let changes = change_rows(&mut c, &prn).await;
+        let version = i64::try_from(before.version).unwrap();
+        let answer = update(&mut c, url_request(&prn, version, url, change)).await;
+        let after = stored(&db, &prn).await;
+        let (clear, generation, changed) = match want {
+            Refused(want) => {
+                let status = answer.expect_err(row);
+                assert_eq!((status.code(), info(&status, "").0), (Code::InvalidArgument, reason(want)), "{row}");
+                assert_eq!(after, before, "{row}");
+                assert_eq!(change_rows(&mut c, &prn).await, changes, "{row}");
+                continue;
+            }
+            Stored(clear, generation, changed) => (clear, generation, changed),
+        };
+        let answer = answer.unwrap_or_else(|status| panic!("{row}: {status:?}"));
+        let step = u64::from(!changed.is_empty());
+        assert_eq!((after.version, after.route_generation), (before.version + step, before.route_generation + step), "{row}");
+        assert_eq!((after.credential_generation, answer.credential_set), (generation, clear.is_some()), "{row}");
+        let url = if url == Some(OTHER_URL) { OTHER_URL } else { support::external::URL };
+        assert_eq!((after.fields.url.as_str(), answer.url.as_str()), (url, url), "{row}");
+        assert_eq!(after.credential_blob.is_some(), clear.is_some(), "{row}");
+        if clear.is_some() {
+            let blob = blob_of(&after);
+            assert_eq!(open(&after, generation, url, &blob).as_deref(), clear, "{row}");
+            if url == OTHER_URL {
+                assert_eq!(open(&after, generation, support::external::URL, &blob), None, "{row}: the old URL");
+            }
+        }
+        let mut rows = change_rows(&mut c, &prn).await;
+        if step == 1 {
+            let changed = changed.iter().map(|f| (*f).to_owned()).collect();
+            assert_eq!(rows.remove(0), (pb::AgentChangeAction::Update.into(), changed), "{row}");
+        }
+        assert_eq!(rows, changes, "{row}: no other new row");
+    }
+}
+
+/// Spec 5.3: the console compares the typed text, and the host compares the parsed form.
+#[tokio::test]
+async fn the_same_url_in_a_different_case_is_a_set() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let mut c = serve_with(&db, key(MANAGE), Arc::new(PublicSealer::new(&db))).await;
+    let made = registered(&mut c, "support").await;
+    let request = url_request(&made.agent_prn, 1, Some("HTTPS://AGENT.example.com:8443/run"), Some(New(secret("value"))));
+    let agent = update(&mut c, request).await.expect("an update");
+    assert_eq!((agent.version, agent.route_generation, agent.url.as_str(), agent.credential_set), (2, 2, URL, true));
+    let rows = change_rows(&mut c, &made.agent_prn).await;
+    assert_eq!(
+        rows,
+        [
+            (pb::AgentChangeAction::Update.into(), vec!["credential".to_owned()]),
+            (pb::AgentChangeAction::Register.into(), Vec::new())
+        ]
+    );
+    let row = stored(&db, &made.agent_prn).await;
+    assert_eq!(open(&row, 1, URL, &blob_of(&row)).as_deref(), Some("value"));
+}
+
+/// Spec 5.3: the two credential RPCs change a credential with no URL in the request.
+#[tokio::test]
+async fn an_update_with_no_url_does_not_take_a_credential() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let sealer = Arc::new(PublicSealer::new(&db));
+    let mut c = serve_with(&db, key(MANAGE), sealer.clone()).await;
+    let made = registered(&mut c, "support").await;
+    set(&mut c, &made.agent_prn, 1, "value").await.expect("a set");
+    let before = stored(&db, &made.agent_prn).await;
+    let request = |change| pb::UpdateExternalAgentRequest {
+        description: Some("changed".to_owned()),
+        ..url_request(&made.agent_prn, 2, None, Some(change))
+    };
+    for change in [New(secret("CANARY-1045")), Remove(true)] {
+        let status = update(&mut c, request(change)).await.expect_err("no URL");
+        assert_eq!(status.code(), Code::InvalidArgument);
+        assert_eq!(info(&status, "field"), (reason(ErrorReason::InvalidAgentField), Some("credential".to_owned())));
+        assert!(!format!("{status:?}").contains("CANARY"), "{status:?}");
+        assert_eq!(stored(&db, &made.agent_prn).await, before);
+    }
+    assert_eq!(sealer.seals(), 1, "no refused update made a seal");
+
+    let agent = update(&mut c, request(Remove(false))).await.expect("a false flag says nothing");
+    assert_eq!((agent.description.as_str(), agent.version, agent.credential_set), ("changed", 3, true));
+    assert_eq!(stored(&db, &made.agent_prn).await.credential_blob, before.credential_blob);
+}
+
+/// The order of the checks of an update and of a registration with a credential: the right, the
+/// value, archived, the version, and then the seal. So a host with no setting gives the correct
+/// answer.
+#[tokio::test]
+async fn the_checks_come_before_the_seal() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let mut c = serve(&db, key(MANAGE)).await;
+    let made = registered(&mut c, "support").await;
+    let request = |version, bearer: &str| url_request(&made.agent_prn, version, Some(OTHER_URL), Some(New(secret(bearer))));
+
+    let mut reader = serve(&db, key(READ)).await;
+    let status = update(&mut reader, request(7, "a b")).await.expect_err("no right");
+    assert_eq!(status.code(), Code::PermissionDenied);
+    let second = pb::RegisterExternalAgentRequest {
+        credential: Some(secret("a b")),
+        ..register("second")
+    };
+    let status = reader.admin.register_external_agent(req(second)).await.expect_err("no right");
+    assert_eq!(status.code(), Code::PermissionDenied);
+
+    for (version, bearer, want) in [
+        (7, "a b", ErrorReason::InvalidAgentField),
+        (7, "value", ErrorReason::AgentVersionMismatch),
+        (1, "value", ErrorReason::AgentCredentialNotConfigured),
+    ] {
+        let status = update(&mut c, request(version, bearer)).await.expect_err("a refusal");
+        assert_eq!(info(&status, "").0, reason(want));
+    }
+    let archive = pb::ArchiveExternalAgentRequest { agent_prn: made.agent_prn.clone() };
+    c.admin.archive_external_agent(req(archive)).await.unwrap();
+    let status = update(&mut c, request(7, "value")).await.expect_err("an archived agent");
+    assert_eq!(info(&status, "").0, reason(ErrorReason::AgentArchived));
+}
+
+/// Spec 5.3 and 5.4.
+#[tokio::test]
+async fn a_register_with_a_credential() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let request = |bearer: &str| pb::RegisterExternalAgentRequest {
+        credential: Some(secret(bearer)),
+        ..register("support")
+    };
+    let mut c = serve(&db, key(MANAGE)).await;
+    let status = c.admin.register_external_agent(req(request("value"))).await.expect_err("no setting");
+    assert_eq!((status.code(), info(&status, "").0), (Code::FailedPrecondition, reason(ErrorReason::AgentCredentialNotConfigured)));
+
+    let mut c = serve_with(&db, key(MANAGE), Arc::new(PublicSealer::new(&db))).await;
+    for bad in ["", "Bearer CANARY-1045"] {
+        let status = c.admin.register_external_agent(req(request(bad))).await.expect_err("a bad value");
+        assert_eq!(status.code(), Code::InvalidArgument);
+        assert_eq!(info(&status, "field"), (reason(ErrorReason::InvalidAgentField), Some("credential".to_owned())));
+        assert!(!format!("{status:?}").contains("CANARY"), "{status:?}");
+    }
+    assert_eq!(support::scalar_i64(&db, "SELECT count(*) AS n FROM agent").await, 0);
+
+    let made = c.admin.register_external_agent(req(request("value"))).await.expect("a registration").into_inner().agent.unwrap();
+    assert_eq!((made.credential_set, made.version, made.route_generation), (true, 1, 1));
+    let row = stored(&db, &made.agent_prn).await;
+    assert_eq!(row.credential_generation, 1);
+    assert_eq!(open(&row, 1, URL, &blob_of(&row)).as_deref(), Some("value"));
+    assert_eq!(change_rows(&mut c, &made.agent_prn).await, [(pb::AgentChangeAction::Register.into(), vec!["credential".to_owned()])]);
+}
+
+/// As `no_log_line_of_a_set_holds_the_value_or_the_blob`, for the registration and the update.
+#[tokio::test]
+async fn no_log_line_of_a_register_or_an_update_holds_the_value_or_the_blob() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let mut c = serve_with(&db, key(MANAGE), Arc::new(PublicSealer::new(&db))).await;
+    let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+    let request = pb::RegisterExternalAgentRequest {
+        credential: Some(secret("CANARY-1045")),
+        ..register("support")
+    };
+    let made = c.admin.register_external_agent(req(request)).await.expect("a registration").into_inner().agent.unwrap();
+    let first = blob_of(&stored(&db, &made.agent_prn).await);
+    for (bearer, ok) in [("CANARY-1046", true), ("CANARY 1047", false)] {
+        let request = url_request(&made.agent_prn, 1, Some(OTHER_URL), Some(New(secret(bearer))));
+        assert_eq!(update(&mut c, request).await.is_ok(), ok);
+    }
+    let text = logs.text();
+    assert!(text.contains("RegisterExternalAgent") && text.contains("UpdateExternalAgent"), "{text}");
+    assert!(!text.contains("CANARY"), "{text}");
+    for blob in [first, blob_of(&stored(&db, &made.agent_prn).await)] {
+        assert_no_blob(&text, &blob);
+    }
+}
+
+/// Spec 5.4: a reseal in the middle of a URL change. The second seal has the new URL and the next
+/// generation.
+#[tokio::test]
+async fn a_reseal_during_a_url_change_is_not_lost() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let sealer = Arc::new(PublicSealer::new(&db).during(RESEAL, 1));
+    let mut c = serve_with(&db, key(MANAGE), sealer.clone()).await;
+    let made = registered(&mut c, "support").await;
+    let request = url_request(&made.agent_prn, 1, Some(OTHER_URL), Some(New(secret("value"))));
+    update(&mut c, request).await.expect("an update");
+    let row = stored(&db, &made.agent_prn).await;
+    assert_eq!((sealer.seals(), row.credential_generation, row.version), (2, 2, 2));
+    assert_eq!(open(&row, 2, OTHER_URL, &blob_of(&row)).as_deref(), Some("value"));
 }

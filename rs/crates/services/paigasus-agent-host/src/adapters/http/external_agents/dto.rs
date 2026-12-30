@@ -5,15 +5,16 @@
 use std::fmt;
 
 use paigasus_agent_host_core::external_agent::{ChangeCredential, ChangeRecord, EntryPath, ExternalAgentFields, ExternalAgentPatch, ExternalAgentProtocol};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
 use crate::adapters::http::agents::dto::org_prn;
 use crate::application::agents::AdminError;
 use crate::application::external_agents::ExternalAgentView;
+use crate::application::external_agents::credential::CredentialIntent;
 
-/// The body of `POST /v1/external-agents`.
-#[derive(Debug, Deserialize)]
+/// The body of `POST /v1/external-agents`. `Debug` shows no credential.
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RegisterBody {
     pub org: String,
@@ -32,6 +33,26 @@ pub struct RegisterBody {
     pub allow_system_messages: bool,
     #[serde(default)]
     pub health_path: String,
+    /// `null` is the same as absent.
+    pub credential: Option<String>,
+}
+
+impl fmt::Debug for RegisterBody {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RegisterBody")
+            .field("org", &self.org)
+            .field("label", &self.label)
+            .field("description", &self.description)
+            .field("url", &self.url)
+            .field("protocol", &self.protocol)
+            .field("protocol_version", &self.protocol_version)
+            .field("enabled", &self.enabled)
+            .field("entry_paths", &self.entry_paths)
+            .field("allow_system_messages", &self.allow_system_messages)
+            .field("health_path", &self.health_path)
+            .field("credential", &self.credential.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 impl RegisterBody {
@@ -50,8 +71,9 @@ impl RegisterBody {
     }
 }
 
-/// The body of `PATCH /v1/external-agents/{agent}`. An absent field keeps the stored value.
-#[derive(Debug, Deserialize)]
+/// The body of `PATCH /v1/external-agents/{agent}`. An absent field keeps the stored value. `Debug`
+/// shows no credential.
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateBody {
     pub version: u64,
@@ -64,6 +86,30 @@ pub struct UpdateBody {
     pub allow_system_messages: Option<bool>,
     /// An empty text clears the path.
     pub health_path: Option<String>,
+    /// A string sets the credential, and `null` (`Some(None)`) removes it.
+    #[serde(default, deserialize_with = "present")]
+    pub credential: Option<Option<String>>,
+}
+
+/// A value that is present gives `Some`, also when it is `null`.
+fn present<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::deserialize(value).map(Some)
+}
+
+impl fmt::Debug for UpdateBody {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UpdateBody")
+            .field("version", &self.version)
+            .field("description", &self.description)
+            .field("url", &self.url)
+            .field("protocol", &self.protocol)
+            .field("protocol_version", &self.protocol_version)
+            .field("entry_paths", &self.entry_paths)
+            .field("allow_system_messages", &self.allow_system_messages)
+            .field("health_path", &self.health_path)
+            .field("credential", &self.credential.as_ref().map(|c| c.as_ref().map(|_| "[REDACTED]")))
+            .finish()
+    }
 }
 
 impl UpdateBody {
@@ -79,6 +125,15 @@ impl UpdateBody {
             allow_system_messages: self.allow_system_messages,
             health_path: self.health_path.as_deref().map(health_path_of),
         })
+    }
+
+    /// What the caller says about the credential.
+    pub fn credential(self) -> CredentialIntent {
+        match self.credential {
+            Some(Some(value)) => CredentialIntent::Set(value),
+            Some(None) => CredentialIntent::Remove,
+            None => CredentialIntent::Nothing,
+        }
     }
 }
 
@@ -185,9 +240,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_debug_text_of_a_credential_body_holds_no_value() {
+    fn the_debug_text_of_a_body_holds_no_credential() {
         let body: CredentialBody = serde_json::from_value(json!({ "version": 3, "credential": "CANARY" })).expect("a body");
         let text = format!("{body:?}");
         assert!(text.contains('3') && !text.contains("CANARY"), "{text}");
+
+        let body: RegisterBody = serde_json::from_value(json!({ "org": "o", "label": "l", "url": "u", "protocol": "p", "credential": "CANARY" })).expect("a body");
+        let text = format!("{body:?}");
+        assert!(text.contains("[REDACTED]") && !text.contains("CANARY"), "{text}");
+        let body: UpdateBody = serde_json::from_value(json!({ "version": 3, "credential": "CANARY" })).expect("a body");
+        let text = format!("{body:?}");
+        assert!(text.contains("[REDACTED]") && !text.contains("CANARY"), "{text}");
     }
 }

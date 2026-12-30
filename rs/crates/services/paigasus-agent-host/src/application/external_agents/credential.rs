@@ -48,35 +48,76 @@ impl fmt::Debug for ClearCredential {
     }
 }
 
+/// What an update says about the credential. `Debug` shows no value.
+#[derive(Default)]
+pub enum CredentialIntent {
+    /// The request says nothing.
+    #[default]
+    Nothing,
+    /// The clear value, not checked yet.
+    Set(String),
+    Remove,
+}
+
+impl fmt::Debug for CredentialIntent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Nothing => "Nothing",
+            Self::Set(_) => "Set([REDACTED])",
+            Self::Remove => "Remove",
+        })
+    }
+}
+
 impl ExternalAgentAdmin {
     /// Set or replace the credential of an agent. `version` is the version that the caller read, so
     /// the credential never goes to a URL that the caller did not see.
-    ///
-    /// The checks for an archived agent and for the version run before the seal too. So a host with no
-    /// public key setting gives the correct answer.
     pub async fn set_credential(&self, caller: &Caller, agent: ResourceKey, version: u64, raw: String) -> Result<ExternalAgentView, AdminError> {
         // A refusal by IAM clears the value too.
         let mut raw = Zeroizing::new(raw);
-        let mut row = self.writable(caller, agent).await?;
+        let row = self.writable(caller, agent).await?;
         let secret = ClearCredential::parse(std::mem::take(&mut *raw))?;
+        let (registry, id, author) = (&self.registry, &row.id.clone(), &author(caller));
+        let write = |version, new: NewCredential| async move { registry.set_credential(id, version, &new, author).await };
+        let record = self.write_sealed(row, version, None, &secret, write).await?;
+        Ok(written("SetExternalAgentCredential", caller, record))
+    }
+
+    /// Seals `secret` and calls `write` with the version for the write and the sealed credential.
+    /// `version` is the version that the caller of the API read. `new_url` is the checked URL that the
+    /// write stores, or `None` when the write keeps the URL.
+    ///
+    /// The checks for an archived agent and for the version run before the seal too. So a host with no
+    /// public key setting gives the correct answer. The registry checks them again under its lock.
+    pub(super) async fn write_sealed<F>(
+        &self,
+        mut row: ExternalAgentRecord,
+        version: u64,
+        new_url: Option<&str>,
+        secret: &ClearCredential,
+        write: impl Fn(u64, NewCredential) -> F,
+    ) -> Result<ExternalAgentRecord, AdminError>
+    where
+        F: Future<Output = Result<ExternalAgentRecord, RegistryError>>,
+    {
         if row.archived_at.is_some() {
             return Err(AdminError::Archived);
         }
         if row.version != version {
             return Err(AdminError::VersionMismatch { current: row.version });
         }
-        let author = author(caller);
         let mut tries = 1;
         loop {
-            let new = self.seal_for(&row.id, &row.fields.url, row.credential_generation, &secret).await?;
+            let url = new_url.unwrap_or(&row.fields.url);
+            let new = self.seal_for(&row.id, url, row.credential_generation, secret).await?;
             // The version of the caller, never the version of a row that was read again.
-            match self.registry.set_credential(&row.id, version, &new, &author).await {
+            match write(version, new).await {
                 // A reseal ran after the read. Read again only when a try is left.
                 Err(RegistryError::AgentCredentialChanged) if tries < MAX_SEAL_TRIES => {
                     tries += 1;
                     row = self.current(&row.id).await?;
                 }
-                done => return Ok(written("SetExternalAgentCredential", caller, done?)),
+                done => return Ok(done?),
             }
         }
     }
@@ -91,7 +132,7 @@ impl ExternalAgentAdmin {
 
     /// Seals for the generation after `stored_generation`, to the key that the file holds now. `url` is
     /// the stored form.
-    async fn seal_for(&self, id: &AgentId, url: &str, stored_generation: i64, secret: &ClearCredential) -> Result<NewCredential, AdminError> {
+    pub(super) async fn seal_for(&self, id: &AgentId, url: &str, stored_generation: i64, secret: &ClearCredential) -> Result<NewCredential, AdminError> {
         let aad = AgentCredentialAad {
             org: id.org(),
             agent_id: id.uuid(),
@@ -130,5 +171,11 @@ mod tests {
             assert_eq!(ClearCredential::parse(bad.to_owned()).err(), Some(AdminError::InvalidField("credential")), "{bad:?}");
         }
         assert!(!format!("{:?}", ClearCredential::parse("CANARY".into()).unwrap()).contains("CANARY"));
+    }
+
+    #[test]
+    fn the_debug_text_of_an_intent_holds_no_value() {
+        let text = [CredentialIntent::default(), CredentialIntent::Set("CANARY".into()), CredentialIntent::Remove].map(|i| format!("{i:?}"));
+        assert_eq!(text, ["Nothing", "Set([REDACTED])", "Remove"]);
     }
 }
