@@ -18,6 +18,7 @@ const {
   approvalsPath,
   buildConsoleEntries,
   buildNavEntries,
+  callExternalAgentPath,
   editExternalAgentPath,
   eventPath,
   externalAgentPath,
@@ -126,5 +127,6 @@ describe('the paths of an external agent (SMA-1041)', () => {
     expect(newExternalAgentPath('o')).toBe('/agents/orgs/o/agents/external/new');
     expect(externalAgentPath('o', 'a')).toBe('/agents/orgs/o/agents/external/a');
     expect(editExternalAgentPath('o', 'a')).toBe('/agents/orgs/o/agents/external/a/edit');
+    expect(callExternalAgentPath('o', 'a')).toBe('/agents/orgs/o/agents/external/a/call');
   });
 });

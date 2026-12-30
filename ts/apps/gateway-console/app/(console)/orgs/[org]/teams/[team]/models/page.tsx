@@ -4,6 +4,7 @@
 // The head is that of the Overview tab, so a URL that pairs one organization with another
 // organization's team never shows the team.
 import type { ReactElement } from 'react';
+import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { ConsolePage, TabNav } from '@paigasus/app-shell';
 import { isUuid, organizationPrn } from '@paigasus/console-core';
@@ -17,6 +18,8 @@ import { loadModels } from '../../../../../models/load';
 import { isArchivedView, lifecycleView, statusColumnLabel } from '../../../../../node-status';
 import { loadSettingsPrelude } from '../../../../../settings-prelude';
 import { loadTeamHead } from '../load';
+
+export const metadata: Metadata = { title: 'Models · Team' };
 
 type Props = { params: Promise<{ org: string; team: string }> };
 

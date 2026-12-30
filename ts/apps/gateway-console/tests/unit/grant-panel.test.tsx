@@ -8,6 +8,7 @@ import userEvent from '@testing-library/user-event';
 import { StrictMode, type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
+import { ToastProvider } from '@paigasus/ui';
 import { ErrorReason, type PaigasusError, type Presentation } from '@paigasus/sdk/errors/types';
 import { FORM_REASON_COPY } from '../../app/_components/error-copy';
 import type { GrantActions } from '../../app/_components/grant-panel';
@@ -89,9 +90,13 @@ const MODEL_ACTIONS: ModelActions = {
   remove: () => Promise.resolve(null),
 };
 
+/** A button of the open confirm dialog. */
+const inDialog = (name: string): HTMLElement => within(screen.getByRole('alertdialog')).getByRole('button', { name });
+const toasts = (): HTMLElement => screen.getByTestId('toast-region');
+
 const zoned = (node: ReactNode) => (
   <ZoneProvider zone="gateway" zones={{ gateway: '/gateway' }}>
-    {node}
+    <ToastProvider>{node}</ToastProvider>
   </ZoneProvider>
 );
 
@@ -287,7 +292,7 @@ describe('the panel', () => {
     });
     await open(user, { load: () => Promise.resolve(data({ granted, choices: [], complete: false })), remove });
     await user.click(await screen.findByRole('button', { name: /^Revoke / }));
-    await user.click(screen.getByRole('button', { name: 'Confirm revoke' }));
+    await user.click(inDialog('Revoke'));
     await screen.findByText('Grant removed.');
     await screen.findByText(NO_GRANTS);
     expect(Object.fromEntries(remove.mock.calls[0]![1])).toEqual({ modelId: 'm1', granteePrn: NAMELESS.prn });
@@ -322,11 +327,14 @@ describe('the panel', () => {
     });
     await open(user, { load, remove });
     await user.click(await screen.findByRole('button', { name: /^Revoke / }));
-    expect(screen.getByRole('form', { name: 'Confirm revoke' }).textContent).toContain('Remove the grant to "Atlas (team Search)"?');
+    expect(screen.getByRole('alertdialog').textContent).toContain('Remove the grant to "Atlas (team Search)"?');
     expect(remove).not.toHaveBeenCalled();
-    await user.click(screen.getByRole('button', { name: 'Confirm revoke' }));
-    await screen.findByText('Grant removed.');
+    await user.click(inDialog('Revoke'));
     await screen.findByText(NO_GRANTS);
+    await waitFor(() => {
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+    });
+    expect(toasts().textContent).toContain('Grant removed.');
     expect(Object.fromEntries(remove.mock.calls[0]![1])).toEqual({ modelId: 'm1', granteePrn: PROJECT.prn });
     expect(load).toHaveBeenCalledTimes(2);
   });
@@ -457,6 +465,8 @@ describe('the block', () => {
     expect(
       within(section)
         .queryAllByRole('button')
+        // The sort headers of the table are not controls.
+        .filter((button) => button.closest('th') === null)
         .map((button) => button.textContent),
     ).toEqual(names);
     if (!canManage) expect(section.textContent).not.toContain('keys did not load');
@@ -552,7 +562,7 @@ describe('the focus of the panel', () => {
       },
     });
     await user.click(await screen.findByRole('button', { name: `Revoke ${PROJECT.label}` }));
-    await user.click(button('Confirm revoke'));
+    await user.click(inDialog('Revoke'));
     await screen.findByText('Grant removed.');
     await waitFor(() => {
       expect(focusedElement()).toBe(screen.getByTestId('grant-result'));
@@ -574,6 +584,17 @@ describe('the focus of the panel', () => {
     release();
     await tick();
     expect(focusedElement()).toBe(button('Close'));
+  });
+});
+
+describe('a refused revoke', () => {
+  it('stays in the dialog, and shows no toast', async () => {
+    const user = userEvent.setup();
+    await open(user, { load: () => Promise.resolve(data({ granted: [PROJECT] })), remove: () => Promise.resolve({ ok: false, error: errorWith('degraded') }) });
+    await user.click(await screen.findByRole('button', { name: `Revoke ${PROJECT.label}` }));
+    await user.click(inDialog('Revoke'));
+    expect(await within(screen.getByRole('alertdialog')).findByRole('alert')).toBeTruthy();
+    expect(toasts().textContent).toBe('');
   });
 });
 

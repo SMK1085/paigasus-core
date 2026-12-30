@@ -9,6 +9,7 @@ import userEvent from '@testing-library/user-event';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { TOOLS_COPY, ZoneProvider } from '@paigasus/app-shell';
+import { ToastProvider } from '@paigasus/ui';
 import type { ActionState, FormAction, ToolGrantOk, ToolGrantView } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { ServiceAccountFrame } from '../../app/_components/service-account-frame';
@@ -46,10 +47,10 @@ const PATH = `/gateway/orgs/${ORG_ID}`;
 const SA_ID = '0190a1e5-0000-7000-8000-0000000000a1';
 const SA_PRN = `prn:pgs:iam:::principal/${SA_ID}`;
 const TOKEN = 'pgs_unit_0123456789abcdef0123456789abcdef';
-const ACCOUNT: ServiceAccountRowView = { prn: SA_PRN, id: SA_ID, name: 'ci-bot', created: '2026-09-18', active: true };
+const ACCOUNT: ServiceAccountRowView = { prn: SA_PRN, id: SA_ID, name: 'ci-bot', created: Date.parse('2026-09-18T10:00:00Z'), active: true };
 
 function key(id: string, prefix: string, tools: boolean): ApiKeyRowView {
-  return { id, prefix, status: 'active', created: '2026-09-18', expires: null, lastUsed: null, otherScope: null, scopePrn: OWNER, tools };
+  return { id, prefix, status: 'active', created: Date.parse('2026-09-18T10:00:00Z'), expires: null, lastUsed: null, otherScope: null, scopePrn: OWNER, tools };
 }
 
 const KEY_A = key('key-a', 'pgs_unit_aaa', true);
@@ -130,11 +131,13 @@ function actions(save: FormAction = ok, inherit: FormAction = ok): ServiceAccoun
 
 function ui(v: SectionOk, a: ServiceAccountActions = actions()): ReactNode {
   return (
-    <ZoneProvider zone="gateway" zones={{ gateway: '/gateway' }}>
-      <ServiceAccountFrame key={v.ownerPrn} path={PATH} saOffset={v.saOffset}>
-        <ServiceAccountSection ownerKind="organization" path={PATH} view={v} actions={a} />
-      </ServiceAccountFrame>
-    </ZoneProvider>
+    <ToastProvider>
+      <ZoneProvider zone="gateway" zones={{ gateway: '/gateway' }}>
+        <ServiceAccountFrame key={v.ownerPrn} path={PATH} saOffset={v.saOffset}>
+          <ServiceAccountSection ownerKind="organization" path={PATH} view={v} actions={a} />
+        </ServiceAccountFrame>
+      </ZoneProvider>
+    </ToastProvider>
   );
 }
 

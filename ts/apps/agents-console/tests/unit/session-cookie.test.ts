@@ -39,6 +39,8 @@ describe('no zone hand-rolls the session cookie name', () => {
     expect(files.sort()).toEqual(
       [
         'lib/agent-prn.ts',
+        'lib/agent-run-client.ts',
+        'lib/agent-run-route.ts',
         'lib/agents.ts',
         'lib/auth.ts',
         'lib/capabilities.ts',
@@ -52,6 +54,7 @@ describe('no zone hand-rolls the session cookie name', () => {
         'lib/operator-view.ts',
         'lib/page-token.ts',
         'lib/principals.ts',
+        'lib/route-checks.ts',
         'lib/text.ts',
         'lib/time.ts',
         'proxy.ts',
