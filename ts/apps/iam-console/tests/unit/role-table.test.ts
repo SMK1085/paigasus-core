@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { GRANTABLE_ROLES, orderRoles } from '../../app/(console)/orgs/_members/role-table';
 import { roleLabel, type NodeLevel } from '../../app/(console)/orgs/_members/roles';
+import { isKnownRole, isRootOnly, ROLE_SCOPES, scopeText } from '../../app/(console)/roles/role-catalog';
 
 // tests/unit -> tests -> iam-console -> apps -> ts -> repo root: five `../`.
 const REPO_ROOT = new URL('../../../../../', import.meta.url);
@@ -72,6 +73,28 @@ describe('GRANTABLE_ROLES against the Rust role catalog', () => {
   it.each(LEVELS)('lists the roles of a %s in the order of orderRoles, with a label for each', (level) => {
     expect(orderRoles(GRANTABLE_ROLES[level], level)).toEqual(GRANTABLE_ROLES[level]);
     for (const key of GRANTABLE_ROLES[level]) expect(roleLabel(key)).not.toBe(key);
+  });
+});
+
+describe('ROLE_SCOPES against the Rust role catalog', () => {
+  it('holds each role with its scope kinds, in the same order', () => {
+    expect(Object.entries(ROLE_SCOPES)).toEqual(roles.map((role) => [role.key, role.scopeKinds.map((kind) => kind.toLowerCase())]));
+  });
+
+  it('has a label for each role', () => {
+    for (const key of Object.keys(ROLE_SCOPES)) expect(roleLabel(key)).not.toBe(key);
+  });
+
+  it('names the five roles that exist only at Root', () => {
+    expect(Object.keys(ROLE_SCOPES).filter(isRootOnly).sort()).toEqual(['agent_credential_resealer', 'agent_gateway', 'model_credential_resealer', 'platform_admin', 'tool_policy_reader']);
+  });
+
+  it('shows a role that it does not know as Unknown', () => {
+    expect(scopeText('zz_new')).toBe('Unknown');
+    expect(scopeText('constructor')).toBe('Unknown');
+    expect(isKnownRole('constructor')).toBe(false);
+    expect(isRootOnly('constructor')).toBe(false);
+    expect(scopeText('gateway_user')).toBe('Organization, team, project');
   });
 });
 

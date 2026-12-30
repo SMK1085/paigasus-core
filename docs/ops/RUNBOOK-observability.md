@@ -134,7 +134,7 @@ own bounded `route` template) so scrape/health traffic doesn't dominate the RED 
 | `iam_system_rows_retired_total` | counter | `outcome` | Retirements of orphaned system-owned `policy`/`role` rows via `POST /v1/authz/system-policies/{id}/retire` (SMA-481, §4 "Retiring an orphaned system-owned row"). `outcome` ∈ `retired` (the deletes, the `PolicyDeleted` event and the audit row all committed) / `blocked` (surviving grants stopped it — nothing written) / `refused` (`fleet-not-converged`, or a static policy retired without `acknowledge_decision_change` — nothing written). **Not one increment per call:** `403` (non-Root), `409 system-immutable` (the id is still code-defined), `404`, and `409 not-system-owned` all return WITHOUT touching this counter — none of them are the fleet-skew / decision-change / blast-radius concerns it exists to page on. **No alert rule ships for it today** — retirement is a rare, deliberate, Root-only action, so this is a signal you query rather than one that pages you. It is nevertheless the only *monitorable* trace of the action: the `RetireSystemPolicy` `audit_log` row written in the same transaction is durable evidence, but nothing polls `audit_log` for it, and durable is not the same as monitored. |
 | `iam_nats_publish_duplicates_total` | counter | — | Only emitted under `[outbox.publisher].backend = "nats"` (SMA-471). Every JetStream publish ack that came back `duplicate = true` — the `Nats-Msg-Id` dedup (D3) collapsing a relay redelivery of a row it already published once (the common case: the first publish's own ack was lost, so the relay retried a row JetStream already has). The adapter treats a duplicate ack as `Ok(())`, same as a fresh publish. Primed at zero in `NatsEventPublisher::connect`, before any publish, specifically so the *first* duplicate can still satisfy an `increase() > 0` query (a metrics-rs counter otherwise only appears at its first increment's value). A rising rate is not itself broken — it means acks are being lost somewhere in the round trip — but a rate that tracks the publish rate closely is worth investigating (§ D3 in the design doc: dedup covers a lost-ack retry, not a crash/DB-outage republish or an operator dead-letter replay, all of which are legitimately-intentional duplicates too). No dedicated alert ships for it (spec §7 — dashboard panels are out of scope); read it from `/metrics` or the dashboard panel. |
 | `iam_nats_publish_duration_seconds` | histogram | — | Only emitted under `backend = "nats"`. The JetStream publish-ack round trip (`send_publish` request leg **and** the ack await, both — D2), recorded around every `publish_ack` call regardless of outcome. This sits inside the outbox relay's single lock-holding transaction (§1.3 of the design doc), so a rising p99 here is not just "NATS is slow" — it is directly lengthening how long `event_outbox` row locks and a pool connection are held per tick. Compare against `[outbox.publisher].publish_timeout_secs` (default 2s): a p99 approaching that ceiling means publishes are close to timing out, which is a leading indicator for `IamOutboxPublishFailures` below. |
-| `iam_nats_connected` | gauge | — | Only emitted under `backend = "nats"`. `1` when the NATS client reports a live connection, `0` otherwise (`async_nats::connection::State::Disconnected`). Sampled by a **background task** (`spawn_connection_gauge_sampler`) on a 5s interval, deliberately **not** set inside `publish` — during a total outage every row eventually parks, `publish` stops being called at all, and a publish-driven gauge would freeze exactly when it matters most. **Per-replica, and the replicas genuinely disagree** — unlike `iam_outbox_parked_rows` (one global count every replica computes identically, where `max by (job)` is correct), this reports each replica's *own* connection state. `max by (job)` therefore reads `1` while any single replica is still connected, hiding exactly the partial outage worth investigating. Keep `instance` to identify which replica is down, or use `min by (job)` to ask "are **all** replicas connected". Never `sum`. This is the fastest-to-update of the three NATS signals — see "NATS backend: boot hard-fails…" below for what a `0` reading alongside a crash-looping *new* pod means versus a `0` on an already-running one. |
+| `iam_nats_connected` | gauge | — | Only emitted under `backend = "nats"`. `1` when the NATS client reports a live connection, `0` otherwise (`async_nats::connection::State::Disconnected`). Sampled by a **background task** (`spawn_connection_gauge_sampler`) on a 5s interval, deliberately **not** set inside `publish` — during a total outage every row eventually parks, `publish` stops being called at all, and a publish-driven gauge would freeze exactly when it matters most. **Per-replica, and the replicas genuinely disagree** — unlike `iam_outbox_parked_rows` (one global count every replica computes identically, where `max by (job)` is correct), this reports each replica's *own* connection state. `max by (job)` therefore reads `1` while any single replica is still connected, hiding exactly the partial outage worth investigating. Keep `instance` to identify which replica is down, or use `min by (job)` to ask "are **all** replicas connected". Never `sum`. This is the fastest-to-update of the three NATS signals — see "NATS backend: boot hard-fails…" below for how to read this gauge on the running replicas while a *new* pod crash-loops (the new pod has no series). |
 
 ### 2.3 `paigasus-gateway` — IAM dependency, OpenAI upstream
 
@@ -680,33 +680,64 @@ permission revoked), or an oversized payload past NATS's `max_payload`.
 
 ### NATS backend: boot hard-fails on an unreachable broker or a drifted stream (SMA-471)
 
-**What happens.** With `[outbox.publisher].backend = "nats"`, `NatsEventPublisher::connect` runs
-**before any listener is spawned** — before HTTP, gRPC, metrics, and before the outbox relay
-starts (D7). If it returns `Err`, `main.rs` propagates it straight out of `main()` via `?`: the
-process exits nonzero with **no port bound**, so this never shows up as a `/healthz`/`/readyz`
-failure, an `IamHighErrorRate` blip, or any Prometheus series at all — there is nothing scraping
-yet. Under an orchestrator this presents as **`CrashLoopBackOff`**, not a degraded-but-serving
-pod.
+**What happens.** IAM boots in this order (SMA-571; the line numbers are for
+`rs/crates/services/paigasus-iam/src/main.rs`):
+
+1. Validate the config, load the gRPC certificate and connect to Postgres (`:71`, `:133-141`).
+2. Bind the HTTP and gRPC listeners, and the metrics listener if metrics are enabled and
+   `metrics.addr` is set (`:158-173`). The log line is `paigasus-iam listeners bound; migrating`
+   (`:283`).
+3. Migrate the database (`boot_deferred`, `:460`) and build the application state (`:478`).
+4. With `[outbox.publisher].backend = "nats"`, call `NatsEventPublisher::connect` (D7,
+   `:563-565`).
+5. Start the outbox relay (`:645-669`), then install the application routes (`:799`). Only then
+   can `/readyz` answer `200`.
+
+If step 4 fails, IAM logs `boot failed after the listeners were bound; draining`, drains the
+listeners for at most 10 s (`:313-326`), and exits nonzero (`:33-41`). Under an orchestrator this
+presents as **`CrashLoopBackOff`**, not a degraded-but-serving pod. Every failure in steps 3 to 5
+writes the same log line, so read its `error` field. If the log has no `listeners bound; migrating`
+line, the failure is in step 1 or 2, before NATS.
+
+**What you see before the exit.** The ports are bound, but the replica never becomes ready:
+
+- `/healthz` answers `200`. `/readyz` answers `503 {"status":"migrating"}`, also after the
+  migration is complete. So `migrating` here does not prove that the migration is the problem.
+- `/metrics` is live if metrics are enabled, and `iam_grpc_health_serving` is `0`. The pod has no
+  `iam_nats_connected` series, because its sampler starts only after `connect` succeeds. Read that
+  gauge on the replicas that already run. `0` there also points to a shared cause: the broker, or a
+  bad credential or CA rotation (`RUNBOOK-nats.md` §5 and §6). `1` there makes the config, the
+  credentials or the network path of the new pod more likely, but it shows only the connection. It
+  does not rule out stream drift or a JetStream fault on the broker.
+- The window is short. After the migration it is usually less than 2 s, plus about 5 s for each
+  broker address that does not answer, plus `publish_timeout_secs` (default 2 s) if a JetStream
+  request gets no answer. A scrape can miss it, so do not use a missing series as evidence.
+- `TargetDown` can fire, because the port is closed between the restarts. If scrapes do hit the
+  window and no other replica serves, `IamGrpcHealthNotServing` can fire. The cause is then NATS,
+  not the database.
+- The migrations of step 3 stay applied. A crash loop on NATS does not roll back the schema.
 
 **Why boot-time rather than a background retry.** A NATS-backed deployment that started serving
 HTTP/gRPC traffic with no working delivery sink would look healthy on every existing check while
-silently accumulating an outbox backlog with no bound (D7's rationale). Failing fast, before
-anything binds, is the deliberate trade — see spec §3.3 and §7 for why `/readyz` does *not* also
-gate on NATS health post-boot (a broker outage on an already-running replica does not take it out
-of rotation; `IamOutboxPublishFailures` above, `IamOutboxBacklogAgeHigh`, and
-`iam_nats_connected` are that signal instead).
+silently accumulating an outbox backlog with no bound (D7's rationale). Failing the boot before the
+replica becomes ready is the deliberate trade: the listeners are bound at that time, but `/readyz`
+answers `503`, so the replica stays out of the Service's endpoints. See spec §3.3 and §7 for why
+`/readyz` does *not* also gate on NATS health post-boot (a broker outage on an already-running
+replica does not take it out of rotation; `IamOutboxPublishFailures` above,
+`IamOutboxBacklogAgeHigh`, and `iam_nats_connected` are that signal instead).
 
-**Two distinct causes, both fatal at boot, told apart by the log line and error text:**
+**The causes, all fatal at boot, told apart by the error text.** The `boot failed…` log line has
+only the outer message in its `error` field, e.g. `nats connect failed`. The cause follows on
+stderr when the process exits, as plain text: `Error: nats connect failed`, then a `Caused by:`
+list.
 
-- **Broker unreachable or credentials rejected.** `NatsPublisherError::Connect` /
-  `NatsPublisherError::Credentials`. The process log's final line before exit is the propagated
-  error's `Display` chain, e.g. `nats connect failed: IO error: connection refused: connection
-  refused` (upstream `async-nats` renders the cause in both its own `Display` and `source()`, so
-  the innermost text can appear twice — that duplication is upstream's rendering, not a bug here).
-  `NatsPublisherError::Credentials` names the unreadable `credentials_file` path directly.
-  **Remediation:** restore broker reachability (network, DNS, the `nats-server` process itself) or
-  fix the `url`/`credentials_file` config, then let the orchestrator restart the pod (or restart
-  it manually).
+- **Broker unreachable or credentials rejected.** `NatsPublisherError::Connect`, `nats connect
+  failed`. The `Caused by:` list tells them apart, e.g. `IO error: Connection refused`, `timed out`
+  or `authorization violation`. (Upstream `async-nats` renders the cause in both its own `Display`
+  and `source()`, so the innermost text can appear twice — that duplication is upstream's
+  rendering, not a bug here.) **Remediation:** restore broker reachability (network, DNS, the
+  `nats-server` process itself) or fix the `url`/`credentials_file` config, then let the
+  orchestrator restart the pod (or restart it manually).
 - **Stream config drift (D7).** `NatsPublisherError::StreamConfigDrift`. `connect` ensures the
   `IAM_EVENTS` stream exists (`get_or_create_stream`) but — deliberately — does **not** reconcile
   an already-existing stream's config, because this service must never silently reshape a stream
@@ -727,15 +758,19 @@ of rotation; `IamOutboxPublishFailures` above, `IamOutboxBacklogAgeHigh`, and
   stream's current config. Either way, an alternative is to relax `[outbox.publisher]`'s own config
   to match an intentionally different existing stream. This is never transient — restarting the pod
   without changing anything reproduces the identical failure every time.
+- **Credentials file or stream setup.** `nats credentials file <path> could not be loaded` or `could
+  not be parsed`: see [`RUNBOOK-nats.md`](./RUNBOOK-nats.md) §4. `jetstream stream IAM_EVENTS could
+  not be ensured` (a missing grant, a wrong `inbox_prefix`, or no JetStream): see its §3.
 
-**Confirm which case you're in** from the log line alone; no metrics exist to query for a pod that
-never finished booting. `kubectl logs` (or the platform-equivalent) on the crash-looping pod is
-the only signal.
+**Confirm which case you're in** from the log, not from metrics: no series names the cause. Read
+`kubectl logs --previous` (or the platform-equivalent) on the crash-looping pod. Do not filter for
+JSON, because the `Error:` and `Caused by:` lines are plain text.
 
 > **Permissions, TLS and credentials** have their own runbook: [`RUNBOOK-nats.md`](./RUNBOOK-nats.md)
-> (SMA-493). A denied publish does not fail its *request* with a permissions error — it times out,
-> so it never crash-loops like anything in this section. It is not silent, though: the broker's
-> permissions-violation text is still logged at `error` level (`RUNBOOK-nats.md` §1), and
+> (SMA-493). After the boot, a denied *event* publish does not fail its *request* with a permissions
+> error — it times out, so it never crash-loops like anything in this section. (A missing stream
+> grant or a wrong `inbox_prefix` does fail the boot: see its §3.) It is not silent, though: the
+> broker's permissions-violation text is still logged at `error` level (`RUNBOOK-nats.md` §1), and
 > `IamOutboxPublishFailures` (§4 above) still fires when publishes keep timing out for about 90 s or more.
 
 ### `IamOutboxRelayStalled` — the relay has stopped ticking (critical)
@@ -1246,7 +1281,8 @@ The gateway writes one line for each change of state, not one line for each poll
    The cause is in the IAM WARN log line `readiness check failed: database ping error`, field
    `error`.
 2. Check the database: is it up, reachable, and not paused or out of connections?
-3. Check whether IAM is migrating. A migration also gives `NOT_SERVING`.
+3. Check whether IAM is migrating. A migration also gives `NOT_SERVING`. A boot that fails on NATS
+   does too: see "NATS backend: boot hard-fails…" above.
 4. Check `iam_grpc_health_serving` for each `instance`.
 
 **Emergency switch.** If the monitor removes every gateway replica for a wrong reason, set

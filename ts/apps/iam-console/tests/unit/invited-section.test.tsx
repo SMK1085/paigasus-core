@@ -15,6 +15,7 @@ import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { InvitedSection } from '../../app/(console)/orgs/_members/invited-section';
 import type { InviteRow } from '../../app/(console)/orgs/_members/invites';
 import type { InviteLinkState } from '../../app/(console)/orgs/_members/commands';
+import { readAtFirstShow } from '../support/first-show';
 
 vi.mock('next/link', () => ({
   default: ({ href, children }: { href: string; children?: ReactNode }) => <a href={href}>{children}</a>,
@@ -229,11 +230,14 @@ describe('InvitedSection', () => {
 
     await user.click(screen.getByRole('button', { name: 'Cancel invite for new@example.com' }));
     const dialog = screen.getByRole('alertdialog');
+    // The first DOM state that shows the refusal must already let the user close the dialog.
+    const closeDisabledAtRefusal = readAtFirstShow('form-error', () => within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Keep invite' }).disabled);
     await user.click(within(dialog).getByRole('button', { name: 'Cancel invite' }));
 
     const alert = await within(dialog).findByTestId('form-error');
     expect(alert.textContent).not.toContain('IAM message');
     expect(screen.getByRole('alertdialog')).toBe(dialog);
+    expect(closeDisabledAtRefusal()).toBe(false);
   });
 
   it('a_second_dialog_after_a_not_found_does_not_close_at_once', async () => {
@@ -480,10 +484,30 @@ describe('InvitedSection', () => {
 
     await user.click(screen.getByRole('button', { name: 'Make new link for bob@example.com' }));
     const dialog = screen.getByRole('alertdialog');
+    // The first DOM state that shows the refusal must already let the user close the dialog.
+    const closeDisabledAtRefusal = readAtFirstShow('form-error', () => within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled);
     await user.click(within(dialog).getByRole('button', { name: 'Make new link' }));
 
     expect(await within(dialog).findByTestId('form-error')).toBeTruthy();
     expect(screen.getByTestId('toast-region').textContent).toBe('');
+    expect(closeDisabledAtRefusal()).toBe(false);
+  });
+
+  it.each([
+    ['cancel', 'Cancel invite for new@example.com', 'Cancel invite', 'Keep invite'],
+    ['renew', 'Make new link for bob@example.com', 'Make new link', 'Cancel'],
+  ])('enables_the_dialog_with_the_failure_of_a_rejected_%s', async (_label, opener, confirm, close) => {
+    const user = userEvent.setup();
+    const reject = (): Promise<never> => Promise.reject(new Error('network'));
+    render(tree(OPEN, vi.fn<Cancel>(reject), vi.fn<Renew>(reject)));
+
+    await user.click(screen.getByRole('button', { name: opener }));
+    const dialog = screen.getByRole('alertdialog');
+    const closeDisabledAtFailure = readAtFirstShow('form-error', () => within(dialog).getByRole<HTMLButtonElement>('button', { name: close }).disabled);
+    await user.click(within(dialog).getByRole('button', { name: confirm }));
+
+    expect(await within(dialog).findByTestId('form-error')).toBeTruthy();
+    expect(closeDisabledAtFailure()).toBe(false);
   });
 
   it('puts_no_link_in_a_toast', async () => {
