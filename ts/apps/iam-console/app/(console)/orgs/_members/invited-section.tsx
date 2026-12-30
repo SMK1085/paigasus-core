@@ -9,33 +9,19 @@
 // its next call, and that would send the old link back to the server. The action state holds only the error. The
 // link is in its own state, and Done clears it. It is never in a toast.
 import { useActionState, useRef, useState, useTransition, type ReactElement } from 'react';
-import {
-  Badge,
-  Button,
-  ConfirmDialog,
-  Dialog,
-  DialogContent,
-  SortableTableHead,
-  SubmitButton,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-  useTableView,
-  useToast,
-} from '@paigasus/ui';
+import { ConfirmDialog, Dialog, DialogContent, useToast } from '@paigasus/ui';
+import { DataTable } from '@paigasus/ui/data-table';
 import type { ActionState, FormAction } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { focusCardHeading } from '../../../_components/focus-card-heading';
 import { FormError } from '../../../_components/form-error';
 import { unknownResultMessage, unreachedError } from '../../../_components/unreached';
 import type { InviteLinkState } from './commands';
-import { INVITES_COPY, inviteStatusText, linkButtonText, linkText, type InviteRow } from './invites';
+import { INVITES_COPY, type InviteRow } from './invites';
+import { invitesTable } from './invites-table';
 import { LinkView } from './link-dialog';
 import type { InvitesView } from './load';
-import { consoleRuleMessage, consoleRuleOf, roleLabel } from './roles';
+import { consoleRuleMessage, consoleRuleOf } from './roles';
 
 type Made = Extract<InviteLinkState, { ok: true }>;
 /** The result of a direct "Make link", without the link. */
@@ -43,11 +29,6 @@ type RenewResult = { readonly error: PaigasusError | null } | null;
 type Target = { readonly open: boolean; readonly row: InviteRow | null };
 
 const CLOSED: Target = { open: false, row: null };
-
-const COLUMNS = {
-  email: (row: InviteRow) => row.email,
-  expires: (row: InviteRow) => (row.expiresAt === '' ? null : row.expiresAt),
-};
 
 /** The invite is gone: the admin reads the text above the table, after the dialog has closed. */
 function isGone(error: PaigasusError | null): boolean {
@@ -114,7 +95,6 @@ export function InvitedSection({
     else if (headingRef.current !== null) headingRef.current.focus();
     else focusCardHeading(anchorRef.current);
   };
-  const table = useTableView(invites?.rows ?? [], { columns: COLUMNS });
   // The row of an open dialog is gone from the refreshed list (a cancel, or another admin). Close the dialog.
   const isStale = (target: Target): boolean => target.open && !(invites?.rows ?? []).some((row) => row.id === target.row?.id);
   if (isStale(cancelling)) setCancelling({ ...cancelling, open: false });
@@ -179,8 +159,6 @@ export function InvitedSection({
   // An error of the direct "Make link" shows above the table: it has no dialog to hold it.
   const directError = isGone(linkError) ? null : linkError;
   const empty = invites.rows.length === 0 && notices.length === 0 && gone === null && renewedGone === null && directError === null;
-  // A list that IAM cut has no sort: the order of a part of the list is not the order of the list.
-  const sortable = !invites.truncated;
   const cancelRow = cancelling.row;
   const renewRow = renewing.row;
   return (
@@ -203,81 +181,33 @@ export function InvitedSection({
             {renewedGone === null ? null : <FormError error={renewedGone} message={renewedGone.message} />}
             {directError === null ? null : <FormError error={directError} message={consoleRuleMessage(directError)} />}
           </div>
-          {invites.rows.length === 0 ? null : (
-            <Table aria-labelledby="invited-heading">
-              <TableHeader>
-                <TableRow>
-                  {sortable ? <SortableTableHead label="Email" {...table.sortProps('email')} /> : <TableHead>Email</TableHead>}
-                  <TableHead>Role</TableHead>
-                  {sortable ? <SortableTableHead label="Status" {...table.sortProps('expires')} /> : <TableHead>Status</TableHead>}
-                  <TableHead>Link</TableHead>
-                  <TableHead>
-                    <span className="sr-only">Actions</span>
-                  </TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {table.rows.map((row) => (
-                  <TableRow key={row.id}>
-                    <TableCell>{row.email}</TableCell>
-                    <TableCell>
-                      <Badge>{roleLabel(row.roleKey)}</Badge>
-                    </TableCell>
-                    <TableCell>
-                      <span>{inviteStatusText(row)}</span>
-                    </TableCell>
-                    <TableCell>{linkText(row)}</TableCell>
-                    <TableCell>
-                      <div className="flex flex-wrap gap-2">
-                        {invites.canRenew ? (
-                          row.status === 'pending' && row.linkCreatedAt === null ? (
-                            // The first link needs no confirmation: nothing stops working.
-                            <form
-                              action={linkAction}
-                              onSubmit={(event) => {
-                                // The link view returns the focus to this button, not to the button of an earlier dialog.
-                                openerRef.current = event.nativeEvent.submitter;
-                                goneRef.current = false;
-                              }}
-                            >
-                              <input type="hidden" name="invitationId" value={row.id} />
-                              <SubmitButton variant="secondary" aria-label={`${linkButtonText(row)} for ${row.email}`} disabled={pending}>
-                                {linkButtonText(row)}
-                              </SubmitButton>
-                            </form>
-                          ) : (
-                            <Button
-                              aria-label={`${linkButtonText(row)} for ${row.email}`}
-                              disabled={pending}
-                              onClick={(event) => {
-                                setRenewError(null);
-                                open(setRenewing, row, event.currentTarget);
-                              }}
-                            >
-                              {linkButtonText(row)}
-                            </Button>
-                          )
-                        ) : null}
-                        {invites.canCancel ? (
-                          <Button
-                            aria-label={`${row.status === 'pending' ? 'Cancel invite' : 'Remove invite'} for ${row.email}`}
-                            disabled={pending}
-                            onClick={(event) => {
-                              // The error of an earlier cancel (another invite) is not the error of this dialog.
-                              setCancelState((current) => (current?.ok === false && isGone(current.error) ? current : null));
-                              open(setCancelling, row, event.currentTarget);
-                            }}
-                          >
-                            {row.status === 'pending' ? 'Cancel invite' : 'Remove'}
-                          </Button>
-                        ) : null}
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
+          {/* With no rows and no `empty` prop, the table shows nothing. A list that IAM cut has no sort and no grouping. */}
+          <DataTable
+            table={invitesTable}
+            rows={invites.rows}
+            labelledBy="invited-heading"
+            mode={{ kind: 'complete', truncated: invites.truncated }}
+            context={{
+              canRenew: invites.canRenew,
+              canCancel: invites.canCancel,
+              pending,
+              linkAction,
+              onDirectLink: (submitter) => {
+                // The link view returns the focus to this button, not to the button of an earlier dialog.
+                openerRef.current = submitter;
+                goneRef.current = false;
+              },
+              onNewLink: (row, opener) => {
+                setRenewError(null);
+                open(setRenewing, row, opener);
+              },
+              onCancelInvite: (row, opener) => {
+                // The error of an earlier cancel (another invite) is not the error of this dialog.
+                setCancelState((current) => (current?.ok === false && isGone(current.error) ? current : null));
+                open(setCancelling, row, opener);
+              },
+            }}
+          />
         </section>
       )}
       {cancelRow === null ? null : (
