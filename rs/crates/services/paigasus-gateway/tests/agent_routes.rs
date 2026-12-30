@@ -29,6 +29,7 @@ use paigasus_proto::paigasus::iam::v1 as iam_pb;
 use prost::Message as _;
 use support::MockOpenAi;
 use support::agent_host::{FakeAgentHost, route};
+use support::agent_proxy::{route_to, sealed_for};
 use support::model_iam::{FakeModelIam, RoutesBuilder, TEST_PRIVATE_KEY, org_prn};
 use tempfile::TempDir;
 use tokio::sync::watch;
@@ -419,9 +420,14 @@ impl Drop for Gateway {
 
 impl Gateway {
     async fn spawn(enabled: bool, agent_host: &str, iam: &FakeModelIam, upstream: &str) -> Self {
+        Self::spawn_at("debug", enabled, agent_host, iam, upstream).await
+    }
+
+    /// [`Gateway::spawn`] with a log level.
+    async fn spawn_at(log_level: &str, enabled: bool, agent_host: &str, iam: &FakeModelIam, upstream: &str) -> Self {
         let dir = TempDir::new().unwrap();
         let addr = closed_addr().await;
-        let extra = format!("http_addr = \"{addr}\"\nlog_level = \"debug\"\n[upstream.openai]\nbase_url = \"{upstream}\"");
+        let extra = format!("http_addr = \"{addr}\"\nlog_level = \"{log_level}\"\n[upstream.openai]\nbase_url = \"{upstream}\"");
         std::fs::write(dir.path().join("gateway.toml"), toml(dir.path(), enabled, agent_host, &format!("http://{}", iam.addr), &extra)).unwrap();
         let log = std::fs::File::create(dir.path().join("log")).unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_paigasus-gateway"))
@@ -525,4 +531,71 @@ async fn with_the_agents_off_the_gateway_opens_no_connection_to_the_agent_host()
     assert_eq!(gateway.chat().await, StatusCode::OK, "{}", gateway.log());
     assert!(tokio::time::timeout(Duration::from_secs(1), listener.accept()).await.is_err(), "a connection to the agent host");
     assert!(!gateway.log().contains("the external agents are on"));
+}
+
+/// SMA-1045: no output of the process shows the credential of an agent. Loopback is a refused address here, so the
+/// run of `bot` ends after the open and before the connection.
+#[tokio::test]
+async fn the_process_shows_no_credential() {
+    const SECRET: &str = "canary-sealed-secret-3d8b";
+    const URL: &str = "https://127.0.0.1:9/run";
+    let host = FakeAgentHost::start().await;
+    let mut bot = route_to(ORG, "bot", 1, URL);
+    bot.sealed_credential = Some(sealed_for(ORG, 1, URL, 7, SECRET));
+    let mut bad = route_to(ORG, "bad", 2, URL);
+    bad.sealed_credential = bot.sealed_credential.clone();
+    host.serve(vec![bot, bad]);
+    let (iam, upstream) = (fake_iam().await, upstream().await);
+    let mut gateway = Gateway::spawn_at("trace", true, &format!("http://{}", host.addr), &iam, &upstream.base_url).await;
+    gateway.wait_ready().await;
+    let metrics = async || gateway.http.get(format!("{}/metrics", gateway.url)).send().await.unwrap().text().await.unwrap();
+    let run = async |label: &str| {
+        gateway
+            .http
+            .post(format!("{}/agents/{label}/ag-ui", gateway.url))
+            .header("authorization", "Bearer caller-key")
+            .body(r#"{"threadId":"t","runId":"r","messages":[{"id":"m","role":"user","content":"hi"}],"tools":[],"context":[],"state":{}}"#)
+            .send()
+            .await
+            .expect("an answer")
+    };
+    let mut outputs = Vec::new();
+    // The name of the agent host resolves in the background.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let answer = loop {
+        let answer = run("bot").await;
+        if answer.status() != StatusCode::SERVICE_UNAVAILABLE {
+            break answer;
+        }
+        assert!(std::time::Instant::now() < deadline, "the agents are not ready: {}", gateway.log());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(answer.status(), StatusCode::BAD_GATEWAY);
+    outputs.push(format!("{:?}", answer.headers()));
+    let text = answer.text().await.unwrap();
+    assert!(text.contains("agent-unavailable"), "{text}");
+    outputs.push(text);
+    let text = metrics().await;
+    assert!(text.contains("gateway_agent_credential_open_failures_total{reason=\"internal\"} 0"), "{text}");
+    assert!(text.contains("gateway_agent_credential_open_failures_total{reason=\"aad_mismatch\"} 0"), "{text}");
+    outputs.push(text);
+
+    // The same process with a blob of a different agent: the counter works, and the answer is a different one.
+    let text = run("bad").await.text().await.unwrap();
+    assert!(text.contains("agent-credential-unavailable"), "{text}");
+    outputs.push(text);
+    let text = metrics().await;
+    assert!(text.contains("gateway_agent_credential_open_failures_total{reason=\"aad_mismatch\"} 1"), "{text}");
+    outputs.push(text);
+
+    let log = gateway.log();
+    let ended: Vec<&str> = log.lines().filter(|l| l.contains("agent run ended")).collect();
+    assert_eq!(ended.len(), 2, "{ended:?}");
+    assert!(ended[0].contains("\"address\""), "{ended:?}");
+    assert!(ended[1].contains("\"credential_unavailable\""), "{ended:?}");
+    assert!(log.contains("TRACE"), "the log level is trace");
+    outputs.push(log);
+    for output in outputs {
+        assert!(!output.contains(SECRET), "{output}");
+    }
 }

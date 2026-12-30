@@ -3,7 +3,8 @@
 //! A run on an external agent (SMA-1040, spec SMA-1038 section 8).
 //!
 //! [`AgentProxy::admit`] decides if the caller can use the agent. [`AgentProxy::run`] checks the body,
-//! binds the thread id, calls the agent and gives the event stream for the client.
+//! opens the credential of the agent, binds the thread id, calls the agent and gives the event stream for the client.
+//! When the credential does not open, the gateway does not call the agent.
 //!
 //! ## One answer for each refusal
 //! An unknown label, a disabled agent, a different org, a different protocol, a missing entry path and a
@@ -39,13 +40,14 @@ use crate::adapters::deny_list::DenyList;
 use crate::adapters::http::GatewayError;
 use crate::adapters::http::auth::authorize_agent_for;
 use crate::adapters::iam::{AgentAuthz, CallerCredential};
+use crate::application::agent_credential::AgentCredentialOpener;
 use crate::application::agent_routes::{AgentRouteCache, RouteEnd};
 use crate::application::mcp::streams::{StreamCounter, StreamGuard};
 use crate::domain::agent_routes::{AgentProtocol, AgentRoute, EntryPath};
 use crate::domain::{CallerContext, Credential};
 
 /// Each value of the label `outcome`.
-const OUTCOMES: [&str; 16] = [
+const OUTCOMES: [&str; 17] = [
     COMPLETED,
     AGENT_ERROR,
     CLIENT_CLOSED,
@@ -62,6 +64,7 @@ const OUTCOMES: [&str; 16] = [
     IDLE_LIMIT,
     ROUTE_CHANGED,
     REGISTRY_UNAVAILABLE,
+    CREDENTIAL_UNAVAILABLE,
 ];
 const COMPLETED: &str = "completed";
 /// The agent ended the run with `RUN_ERROR`.
@@ -74,6 +77,8 @@ const EVENT_REFUSED: &str = "event_refused";
 const IDLE_LIMIT: &str = "idle_limit";
 const ROUTE_CHANGED: &str = "route_changed";
 const REGISTRY_UNAVAILABLE: &str = "registry_unavailable";
+/// The credential of the agent did not open. The gateway made no call.
+const CREDENTIAL_UNAVAILABLE: &str = "credential_unavailable";
 
 /// The values of the label `result` of the events.
 const PASSED: &str = "passed";
@@ -143,6 +148,7 @@ pub struct AgentProxy {
     clients: AgentClients,
     denied: Arc<DenyList>,
     authz: Arc<dyn AgentAuthz>,
+    credentials: Arc<dyn AgentCredentialOpener>,
     thread_key: ThreadKey,
     streams: StreamCounter,
     settings: AgentRunSettings,
@@ -150,12 +156,21 @@ pub struct AgentProxy {
 
 impl AgentProxy {
     #[must_use]
-    pub fn new(routes: Arc<AgentRouteCache>, clients: AgentClients, denied: Arc<DenyList>, authz: Arc<dyn AgentAuthz>, thread_key: ThreadKey, settings: AgentRunSettings) -> Self {
+    pub fn new(
+        routes: Arc<AgentRouteCache>,
+        clients: AgentClients,
+        denied: Arc<DenyList>,
+        authz: Arc<dyn AgentAuthz>,
+        credentials: Arc<dyn AgentCredentialOpener>,
+        thread_key: ThreadKey,
+        settings: AgentRunSettings,
+    ) -> Self {
         Self {
             routes,
             clients,
             denied,
             authz,
+            credentials,
             thread_key,
             streams: StreamCounter::with_gauge(names::GATEWAY_AGENT_STREAMS_OPEN, settings.max_streams_per_org, settings.max_streams_per_principal),
             settings,
@@ -231,13 +246,30 @@ impl AgentProxy {
     /// Start a run of the caller on an agent that [`admit`](Self::admit) gave.
     ///
     /// # Errors
-    /// The body breaks a rule, the caller or the org has too many open streams, or the agent gave no event stream.
+    /// The body breaks a rule, the credential of the agent does not open, the caller or the org has too many open
+    /// streams, or the agent gave no event stream.
     pub async fn run(&self, caller: &AgentCaller, org: Uuid, route: &Arc<AgentRoute>, body: &[u8]) -> Result<AgentRun, RunRefusal> {
         let rules = InputRules {
             max_request_bytes: self.settings.max_request_bytes,
             allow_system_messages: route.allow_system_messages,
         };
         let input = parse_run_input(body, &rules).map_err(RunRefusal::Input)?;
+        let dropped_fields = input.dropped().header_value();
+        // Before the slot: a call that cannot start takes no slot. The blob, its generation and the URL are from
+        // the same route. An agent with a credential never gets a call without it.
+        let bearer = match &route.sealed_credential {
+            None => None,
+            Some(sealed) => match self.credentials.open(org, route, sealed) {
+                Ok(bearer) => Some(bearer),
+                Err(_) => {
+                    let refusal = GatewayError::AgentCredentialUnavailable;
+                    let mut record = RunRecord::new(caller, org, route, dropped_fields);
+                    record.outcome = CREDENTIAL_UNAVAILABLE;
+                    record.status = Some(refusal.status().as_u16());
+                    return Err(RunRefusal::Gateway(refusal));
+                }
+            },
+        };
         let Some(slot) = self.streams.try_open(org, &caller.context.principal_prn) else {
             tracing::info!(reason = "stream_cap", org = %org, principal = %caller.context.principal_prn, label = %route.label, "agent call refused");
             return Err(RunRefusal::Gateway(GatewayError::RateLimited { retry_after_secs: 1 }));
@@ -245,10 +277,12 @@ impl AgentProxy {
         // The service account of a key, or the user: never the id of the key.
         let principal = Prn::parse(&caller.context.principal_prn).map_err(|_| RunRefusal::Gateway(GatewayError::Internal))?.resource_id();
         let bound = self.bind(org, principal, route.agent_id, input.thread_id());
-        let dropped_fields = input.dropped().header_value();
         let mut record = RunRecord::new(caller, org, route, dropped_fields.clone());
         let deadline = record.started + self.settings.max_stream;
-        let upstream = match self.clients.start(org, &route.url, input.to_body(&bound)).await {
+        let started = self.clients.start(org, &route.url, bearer.as_ref(), input.to_body(&bound)).await;
+        // The clear value does not live as long as the stream.
+        drop(bearer);
+        let upstream = match started {
             Ok(upstream) => upstream,
             Err(e) => {
                 let refusal = match e {
