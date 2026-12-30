@@ -192,6 +192,8 @@ percentiles. Use `StackedBarChart` for sums. The props are the same as for `Stac
 
 - The value axis always includes zero. A line chart also takes negative values.
 - A `null` breaks the line. A value with no value before and after it shows as a dot.
+- Give each bucket, also a bucket with no data. Only a `null` breaks the line. If you leave out a bucket,
+  the line connects the values at each side of it, and the reader sees no gap.
 
 `Sparkline` is a small trend beside a number, for example in a `StatCard`. It is 32 pixels high and as wide
 as its container.

@@ -86,9 +86,14 @@ export function prepareTimeSeries(input: Pick<TimeSeriesProps, 'series' | 'point
  */
 export function axisLabels(rows: readonly TimeRow[], bucket: 'hour' | 'day', limit: number): ReadonlyMap<number, string> {
   const drawn = rows.filter((row) => row.drawn);
+  return labelsAt(drawn, labelIndexes(drawn.length, limit), bucket);
+}
+
+/** Row index to label for the drawn rows at `positions`, which are in time order. */
+function labelsAt(drawn: readonly TimeRow[], positions: readonly number[], bucket: 'hour' | 'day'): ReadonlyMap<number, string> {
   const labels = new Map<number, string>();
   let lastDay: string | null = null;
-  for (const position of labelIndexes(drawn.length, limit)) {
+  for (const position of positions) {
     const row = drawn[position];
     if (row === undefined || row.time === null) continue;
     const day = formatAxisDay(row.time) ?? '';
@@ -97,6 +102,28 @@ export function axisLabels(rows: readonly TimeRow[], bucket: 'hour' | 'day', lim
     lastDay = day;
   }
   return labels;
+}
+
+const BUCKET_MS = { hour: 3_600_000, day: 86_400_000 } as const;
+
+/** true if each drawn row is one bucket after the drawn row before it. */
+function isComplete(drawn: readonly TimeRow[], bucket: 'hour' | 'day'): boolean {
+  return drawn.every((row, position) => position === 0 || row.time!.getTime() - drawn[position - 1]!.time!.getTime() === BUCKET_MS[bucket]);
+}
+
+/**
+ * For left-out buckets: the positions of the rows that are nearest to equal steps of time, at most
+ * `limit`. A step of positions is not sufficient then, because many rows can be in a short time.
+ */
+function timedPositions(drawn: readonly TimeRow[], bucket: 'hour' | 'day', limit: number): readonly number[] {
+  const times = drawn.map((row) => row.time!.getTime());
+  const first = Math.min(...times);
+  const span = Math.max(...times) - first;
+  const step = Math.ceil((span / BUCKET_MS[bucket] + 1) / limit) * BUCKET_MS[bucket];
+  const nearest = (target: number): number => times.reduce((best, time, position) => (Math.abs(time - target) < Math.abs(times[best]! - target) ? position : best), 0);
+  // A count, not a loop over a sum of steps.
+  const positions = Array.from({ length: Math.floor(span / step) + 1 }, (_, index) => nearest(first + index * step));
+  return [...new Set(positions)];
 }
 
 /*
@@ -115,7 +142,9 @@ const BESIDE_PLOT = 100;
  * date, and it is the longest one. A hidden date label would give the next hours no day. So the chart
  * shows each label that it gets, and this function gives only labels with space between them.
  *
- * `place` is the position of a row in the plot, from 0 to 1. The default is equal distances.
+ * `place` is the position of a row in the plot, from 0 to 1. The default is equal distances. A caller
+ * with a time scale gives it. If that data leaves out buckets, the labels are at equal steps of time, and
+ * a label that does not fit is left out.
  */
 export function fittingAxisLabels(rows: readonly TimeRow[], bucket: 'hour' | 'day', width: number, limit: number, place?: (row: TimeRow) => number): ReadonlyMap<number, string> {
   const drawn = rows.filter((row) => row.drawn);
@@ -129,6 +158,13 @@ export function fittingAxisLabels(rows: readonly TimeRow[], bucket: 'hour' | 'da
       return distance >= ((text.length + label.length) / 2) * CHARACTER + GAP;
     });
   };
+  if (place !== undefined && !isComplete(drawn, bucket)) {
+    const kept: number[] = [];
+    for (const position of timedPositions(drawn, bucket, limit)) {
+      if (fits(labelsAt(drawn, [...kept, position], bucket))) kept.push(position);
+    }
+    return labelsAt(drawn, kept, bucket);
+  }
   for (let count = limit; count > 1; count -= 1) {
     const labels = axisLabels(rows, bucket, count);
     if (fits(labels)) return labels;

@@ -116,12 +116,13 @@ describe('LineChart', () => {
     expect(axisTexts(container)).toEqual(expect.arrayContaining(['28 Dec 20:00', '29 Dec 00:00', 'Seconds', 'Hour (UTC)']));
   });
 
-  it('gives no labels that touch when a bucket is missing', () => {
-    // 24 hours, then one hour 10 days later.
+  it.each([640, 1000])('labels both ends, with no labels that touch, when buckets are left out, at %s px', (width) => {
+    restoreWidth = stubWidth(width);
+    // 24 hours, then one hour 11 days later.
     const list = [...hours(Array.from({ length: 24 }, () => 1)), { at: '2027-01-08T20:00:00Z', values: [2] }];
     const { container } = render(chart({ points: list }));
     const labels = [...drawing(container).querySelectorAll('[data-ts-key^="x-tick-label"]')].map((node) => [num(node, 'x'), (node.textContent ?? '').length] as const);
-    expect(labels.length).toBeGreaterThan(0);
+    expect(labels.length).toBeGreaterThan(1);
     labels.slice(1).forEach(([x, length], at) => expect(x - labels[at]![0]).toBeGreaterThanOrEqual(((length + labels[at]![1]) / 2) * 7 + 4));
   });
 
