@@ -123,9 +123,11 @@ describe('the state of a run', () => {
       endRun(run('r', interrupt), { kind: 'stopped' }),
     ];
     for (const state of ends) {
-      expect(state.end).toEqual({ kind: 'interrupted' });
+      expect(state.end?.kind).toBe('interrupted');
       expect(isBlocked([state])).toBe(true);
     }
+    // The person must also see that the answer is not complete. A Stop is no surprise for them.
+    expect(ends.map((state) => state.end?.kind === 'interrupted' && state.end.incomplete === true)).toEqual([true, true, true, true, false]);
   });
 
   it('keeps the code of an error, and ends on an event that it cannot read', () => {
@@ -417,6 +419,50 @@ describe('an answer that is only in a snapshot', () => {
     expect(stale.unassigned).toBe(true);
     const whole = applyEvents(start, [snapshot(user(again.question, 'x0'), user(again.question, 'x2'), assistant('New.', 'x3')), DONE]);
     expect(whole).toMatchObject({ unassigned: false, parts: [{ text: 'New.' }] });
+  });
+
+  it('shows the answer after a second send of a question that the agent surely did not get', () => {
+    const sendAgain = (code: 'rate-limited' | 'lost'): Run => {
+      const refused = endRun(newRun('r0', 'order 17'), { kind: 'refused', failure: { code, presentation: 'generic', correlationId: null } });
+      const next = { id: 'r', question: 'order 17' };
+      return applyEvents(newRun('r', 'order 17', historyOf([refused], next), leftOutMessages([refused])), [snapshot(user('order 17', 'x1'), assistant('Done.', 'x2')), DONE]);
+    };
+    expect(sendAgain('rate-limited')).toMatchObject({ unassigned: false, parts: [{ text: 'Done.' }] });
+    // The agent can have the first one, so the answer can be the old one.
+    expect(sendAgain('lost')).toMatchObject({ unassigned: true, parts: [] });
+  });
+
+  it('keeps two calls with one id apart, and says when it cannot', () => {
+    const call = (content: string, k: number): SnapshotMessage => ({ role: 'assistant', id: `a${String(k)}`, content, calls: [{ id: 'c0', name: 'lookup', args: `{"k":${String(k)}}` }] });
+    const answer = (content: string): SnapshotMessage => ({ role: 'tool', id: null, callId: 'c0', content });
+    const snap = snapshot(user('question r'), assistant('Hi.', 'm'), call('First.', 1), answer('R1'), call('Second.', 2), answer('R2'));
+    const added = run('r', text('Hi.', 'm'), snap, DONE);
+    expect(added.parts).toMatchObject([{ text: 'Hi.' }, { text: 'First.' }, { args: '{"k":1}', result: 'R1' }, { text: 'Second.' }, { args: '{"k":2}', result: 'R2' }]);
+    history(added);
+    const both = run('r', text('Hi.', 'm'), tool('c0'), args('c0', '{"k":1}'), result('c0', 'R1'), tool('c0'), args('c0', '{"k":2}'), snap, DONE);
+    expect(both.parts.filter((part) => part.kind === 'tool')).toMatchObject([
+      { args: '{"k":1}', result: 'R1' },
+      { args: '{"k":2}', result: 'R2' },
+    ]);
+    expect(both.unassigned).toBe(false);
+    const one = run('r', text('Hi.', 'm'), tool('c0'), args('c0', '{"k":1}'), result('c0', 'R1'), snap, DONE);
+    expect(one.parts.filter((part) => part.kind === 'tool')).toMatchObject([{ args: '{"k":1}', result: 'R1' }]);
+    expect(one.unassigned).toBe(true);
+  });
+
+  it('does not take a text that came after the snapshot for the same one in the snapshot', () => {
+    const state = run('r', snapshot(user('question r'), assistant('Checking.', 'x1')), text('Checking.', 'm2'), DONE);
+    // It can be the same message with another id, or a new one with the same words.
+    expect(texts(state)).toEqual(['Checking.']);
+    expect(state.unassigned).toBe(true);
+  });
+
+  it('knows a text that was not complete when the snapshot came', () => {
+    for (const id of ['m1', 'x1']) {
+      const state = run('r', text('Check', 'm1'), snapshot(user('question r'), assistant('Zero.', 'm0'), assistant('Check', id)), text('ing.', 'm1'), DONE);
+      expect(texts(state)).toEqual(['Zero.', 'Checking.']);
+      expect(state.unassigned).toBe(false);
+    }
   });
 
   it.each<RecordName>(['strands', 'strandsTool', 'strandsInterrupt', 'langgraph', 'langgraphLong', 'langgraphInterrupt'])(

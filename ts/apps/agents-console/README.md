@@ -133,7 +133,7 @@ and shows the answer while it arrives. Each tool call shows with its name, its a
 - The page cannot answer an interrupt. It then permits only a new conversation, also when an error, an unreadable
   event, a too long answer or a Stop follows the interrupt.
 - The next request does not hold the message of a refused call, or of a failed run with no output. The page says so at
-  that message. The text goes back into the field when the field is empty, and never over a text of the person.
+  that message, and for a failed run it warns that the agent may have the message. The text goes back into the field when the field is empty, and never over a text of the person.
 - The page shows the first 20 000 characters of a text, and each text has a maximum height with a scroll bar. It
   ends a run that is longer than 4 Mi characters.
 - Each text of the agent has a side line, and each text of the console in a message has the badge "Console". So an

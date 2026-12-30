@@ -29,6 +29,8 @@ export const CALL_FAILURE_CODES = [
   'other',
 ] as const;
 export type CallFailureCode = (typeof CALL_FAILURE_CODES)[number];
+/** The agent can have the message although the call failed. For each other code, the call ended before the agent took it. */
+export const MAY_HAVE_MESSAGE: ReadonlySet<CallFailureCode> = new Set<CallFailureCode>(['agent-unavailable', 'timeout', 'gateway-unreachable', 'no-stream', 'lost']);
 export type CallFailure = { readonly code: CallFailureCode; readonly presentation: Presentation; readonly correlationId: string | null };
 
 const PRESENTATIONS: Readonly<Record<Presentation, true>> = {

@@ -111,7 +111,7 @@ function RunItem({ run }: { readonly run: Run }): ReactElement {
         <p className="text-muted-foreground text-xs">You</p>
         <PlainText text={run.question} label="Your message" testId="question-text" />
         {shownText(run.question).cut ? <ConsoleNote>{CALL_COPY.shownStart}</ConsoleNote> : null}
-        {isLeftOut(run) ? <ConsoleNote testId="left-out">{CALL_COPY.leftOut}</ConsoleNote> : null}
+        {isLeftOut(run) ? <ConsoleNote testId="left-out">{run.end?.kind === 'failed' ? CALL_COPY.leftOutFailed : CALL_COPY.leftOut}</ConsoleNote> : null}
       </div>
       <div className="flex min-w-0 flex-col gap-2">
         <p className="text-muted-foreground text-xs">Agent</p>

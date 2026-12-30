@@ -82,6 +82,10 @@ describe('AgentCallView', () => {
   it('says at a message that the next request does not hold, that it does not hold it', () => {
     const note = 'The next message does not hold this message.';
     const answered = ended({ kind: 'done' });
+    // A tool can have run before the error. For a refusal, the text of the refusal says if the agent may have the message.
+    const effects = 'Check its effects before you send it again.';
+    expect(render([ended({ kind: 'failed', code: null }), answered])).toContain(effects);
+    expect(render([refused('rate-limited'), answered])).not.toContain(effects);
     // Also when the run is no longer the last one.
     expect(render([refused('rate-limited'), answered])).toContain(note);
     expect(render([ended({ kind: 'failed', code: null }), answered])).toContain(note);
@@ -155,6 +159,13 @@ describe('the texts', () => {
   it.each(['agent-unavailable', 'agent-stream-limit', 'agent-event-refused', 'agent-route-changed', 'agent-registry-unavailable'])('has an own text for the stream code %s', (code) => {
     // The end of a stream does not stop a tool that runs.
     expect(runProblemText({ kind: 'failed', code })).toContain('The answer is not complete. A tool can still run in the agent.');
+  });
+
+  it('says after an interrupt that the answer is not complete, when the stream then failed', () => {
+    expect(runProblemText({ kind: 'interrupted' })).not.toContain('not complete');
+    const text = runProblemText({ kind: 'interrupted', incomplete: true });
+    expect(text).toContain('The agent waits for an approval.');
+    expect(text).toContain('The answer is not complete.');
   });
 
   it('gives a state or a problem for each end', () => {
@@ -286,7 +297,7 @@ describe('runAgentCall', () => {
     const onCancel = vi.fn();
     const chunks = [sse({ type: 'CUSTOM', name: 'on_interrupt', value: 'x' }), 'data: x\n\n'];
     const { last } = await call(() => Promise.resolve(new Response(stream(chunks, { open: true, onCancel }), { headers: HEADERS })));
-    expect(last?.end).toEqual({ kind: 'interrupted' });
+    expect(last?.end).toEqual({ kind: 'interrupted', incomplete: true });
     expect(onCancel).toHaveBeenCalledOnce();
   });
 

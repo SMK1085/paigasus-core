@@ -13,7 +13,7 @@
 // A SNAPSHOT. An agent can send some or all of its messages only in MESSAGES_SNAPSHOT, which holds the whole
 // thread. The run uses the last one at its end. The rules of what is new are in agent-call-snapshot.ts.
 import type { AguiEvent } from './agui-stream';
-import type { CallFailure } from './agent-call-failure';
+import { MAY_HAVE_MESSAGE, type CallFailure } from './agent-call-failure';
 import { mergeSnapshot, type HeldSnapshot, type LooseResult } from './agent-call-snapshot';
 
 export type TextPart = { readonly kind: 'text'; readonly key: number; readonly group: number; readonly messageId: string | null; readonly text: string };
@@ -34,7 +34,7 @@ export type Part = TextPart | ToolPart;
 export type RunEnd =
   | { readonly kind: 'done' }
   /** The agent waits for an approval. This page cannot answer it. */
-  | { readonly kind: 'interrupted' }
+  | { readonly kind: 'interrupted'; /** A problem of the stream followed, so a part of the answer can be missing. */ readonly incomplete?: true }
   | { readonly kind: 'stopped' }
   /** The stream ended with no terminal event. */
   | { readonly kind: 'cut' }
@@ -92,7 +92,11 @@ export function newRun(id: string, question: string, request: readonly HistoryMe
 }
 
 /** After an interrupt the agent waits for an answer, however the stream ends. So the conversation must be blocked. */
-const endAfter = (interrupt: boolean, end: RunEnd): RunEnd => (interrupt ? { kind: 'interrupted' } : end);
+function endAfter(interrupt: boolean, end: RunEnd): RunEnd {
+  if (!interrupt) return end;
+  const isProblem = end.kind === 'failed' || end.kind === 'unreadable' || end.kind === 'too-long';
+  return isProblem ? { kind: 'interrupted', incomplete: true } : { kind: 'interrupted' };
+}
 
 export function endRun(run: Run, end: RunEnd): Run {
   return run.end === null ? { ...run, end: endAfter(run.interrupt, end), snapshot: null } : run;
@@ -198,7 +202,7 @@ export function applyEvents(run: Run, events: readonly AguiEvent[]): Run {
         interrupt = true;
         break;
       case 'snapshot':
-        snapshot = { messages: event.messages, seen: parts.length };
+        snapshot = { messages: event.messages, seen: parts.slice() };
         break;
       case 'finished':
         interrupt ||= event.interrupted;
@@ -249,8 +253,11 @@ function isInHistory(run: Run): boolean {
 /** The run is over, and the next request does not hold its question. */
 export const isLeftOut = (run: Run): boolean => run.end !== null && !isInHistory(run);
 
-/** The questions that the next request does not hold, in the form in which the agent can have them. */
-export const leftOutMessages = (runs: readonly Run[]): HistoryMessage[] => runs.filter(isLeftOut).map((run) => ({ id: `${run.id}-user`, role: 'user', content: wellFormed(run.question) }));
+/** The questions that the next request does not hold, but that the agent can have. */
+export const leftOutMessages = (runs: readonly Run[]): HistoryMessage[] =>
+  runs
+    .filter((run) => isLeftOut(run) && (run.end?.kind !== 'refused' || MAY_HAVE_MESSAGE.has(run.end.failure.code)))
+    .map((run) => ({ id: `${run.id}-user`, role: 'user', content: wellFormed(run.question) }));
 
 /** The text of the field after a new state of the last run. A question that is left out goes back, but never over a text of the person. */
 export const draftAfter = (draft: string, run: Run): string => (draft === '' && isLeftOut(run) ? run.question : draft);
