@@ -221,21 +221,55 @@ describe('the empty state of a card', () => {
 });
 
 describe('the cards of the other lists', () => {
-  it('users: the card holds the search form and the table, and the footer holds the Next link', async () => {
+  it.each<[string, PageFunction, string, string, string]>([
+    ['users', UsersPage, 'User directory', 'User pages', '/users?cursor=c2'],
+    ['audit', AuditPage, 'Entries', 'Audit pages', '/audit?cursor=c2'],
+  ])('%s: the pager is below the table, not in the footer', async (_name, page, title, pager, next) => {
     mocks.searchUsers.mockResolvedValue({ users: [{ prn: 'prn:u/1', email: 'ada@example.com', displayName: 'Ada', status: 'active' }], nextCursor: 'c2' });
-    const screen = await mount(UsersPage);
-    const card = screen.getByRole('region', { name: 'User directory' });
-    expect(within(card).getByRole('search')).toBeTruthy();
-    expect(within(card).getByRole('table')).toBeTruthy();
-    expect(within(footerOf(card) as HTMLElement).getByRole('link', { name: 'Next' })).toBeTruthy();
+    mocks.listAuditEntries.mockResolvedValue({ entries: [{ id: 'audit-1', actorPrn: '', action: 'CreateTeam', resourcePrn: '', outcome: 'allow', correlationId: '' }], nextCursor: 'c2' });
+    const screen = await mount(page);
+    const card = screen.getByRole('region', { name: title });
+    const table = within(card).getByRole('table', { name: title });
+    const nav = within(card).getByRole('navigation', { name: pager });
+    expect(within(nav).getByRole('link', { name: 'Next' }).getAttribute('href')).toBe(next);
+    expect(within(nav).queryByRole('link', { name: 'First page' })).toBeNull();
+    expect(table.compareDocumentPosition(nav) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(footerOf(card)).toBeNull();
   });
 
-  it('audit: the card holds the table, and the footer holds the Next link', async () => {
-    mocks.listAuditEntries.mockResolvedValue({ entries: [{ id: 'audit-1', actorPrn: '', action: 'CreateTeam', resourcePrn: '', outcome: 'allow', correlationId: '' }], nextCursor: 'c2' });
-    const screen = await mount(AuditPage);
-    const card = screen.getByRole('region', { name: 'Entries' });
-    expect(within(card).getByRole('table')).toBeTruthy();
-    expect(within(footerOf(card) as HTMLElement).getByRole('link', { name: 'Next' })).toBeTruthy();
+  it('users: the card holds the search form', async () => {
+    const screen = await mount(UsersPage);
+    expect(within(screen.getByRole('region', { name: 'User directory' })).getByRole('search')).toBeTruthy();
+  });
+
+  it.each<[string, PageFunction, string, string, string]>([
+    ['users', UsersPage, 'User directory', 'No users found', '/users'],
+    ['audit', AuditPage, 'Entries', 'No audit entries', '/audit'],
+  ])('%s: a cursor page with no rows says so, and keeps both links', async (_name, page, title, empty, first) => {
+    mocks.searchUsers.mockResolvedValue({ users: [], nextCursor: 'c2' });
+    mocks.listAuditEntries.mockResolvedValue({ entries: [], nextCursor: 'c2' });
+    const card = within((await mount(page, { cursor: 'c1' })).getByRole('region', { name: title }));
+    expect(card.getByText('No more rows.')).toBeTruthy();
+    expect(card.getByRole('link', { name: 'First page' }).getAttribute('href')).toBe(first);
+    expect(card.getByRole('link', { name: 'Next' })).toBeTruthy();
+    expect(card.queryByRole('heading', { name: empty })).toBeNull();
+  });
+
+  it('users: the page passes only the fields of the view type', async () => {
+    mocks.searchUsers.mockResolvedValue({ users: [{ prn: USER_PRN, email: 'ada@example.com', displayName: 'Ada', status: 'active', createdBy: 'prn:u/secret' }], nextCursor: '' });
+    await mount(UsersPage);
+    const [props] = mocks.dataTable.mock.calls[0] as [{ readonly rows: unknown }];
+    expect(props.rows).toEqual([{ prn: USER_PRN, href: `/iam/users/${USER_ID}`, name: 'Ada', email: 'ada@example.com', status: 'active' }]);
+  });
+
+  it('audit: the page passes only the fields of the view type', async () => {
+    mocks.listAuditEntries.mockResolvedValue({
+      entries: [{ id: 'a1', actorPrn: 'prn:u/1', action: 'CreateTeam', resourcePrn: 'prn:o/1', outcome: 'allow', correlationId: 'corr-1', determiningPolicies: ['p'], detailJson: '{}' }],
+      nextCursor: '',
+    });
+    await mount(AuditPage);
+    const [props] = mocks.dataTable.mock.calls[0] as [{ readonly rows: readonly Record<string, unknown>[] }];
+    expect(props.rows.map((row) => Object.keys(row).sort())).toEqual([['action', 'actorPrn', 'correlationId', 'id', 'occurredAt', 'outcome', 'resourcePrn']]);
   });
 
   it.each<[string, PageFunction, string]>([
@@ -245,6 +279,7 @@ describe('the cards of the other lists', () => {
   ])('%s: a single page has no footer', async (_name, page, title) => {
     const screen = await mount(page);
     expect(footerOf(screen.getByRole('region', { name: title }))).toBeNull();
+    expect(within(screen.getByRole('region', { name: title })).queryByRole('navigation')).toBeNull();
   });
 });
 
