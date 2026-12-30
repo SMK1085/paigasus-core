@@ -59,6 +59,7 @@ pub fn anthropic_type(err: GatewayError) -> &'static str {
         | GatewayError::McpUpstreamUnauthorized
         | GatewayError::ModelRegistryUnavailable
         | GatewayError::ModelCredentialUnavailable
+        | GatewayError::AgentCredentialUnavailable
         | GatewayError::AgentRegistryUnavailable
         | GatewayError::AgentCredentialRefused
         | GatewayError::AgentUnavailable

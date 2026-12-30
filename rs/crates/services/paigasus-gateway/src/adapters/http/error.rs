@@ -328,6 +328,10 @@ pub enum GatewayError {
     /// The run input breaks a rule → 400. The route gives the text of the rule
     /// ([`GatewayError::into_response_with`]). Not retryable.
     AgentInputRefused,
+    /// The gateway could not open the sealed credential of the agent, so it did not call the agent
+    /// → 502 (SMA-1045). `Unknown`: the cause can be a key rotation in progress or a configuration
+    /// fault.
+    AgentCredentialUnavailable,
     /// The agent answered 401 or 403 to the gateway → 502. Not retryable.
     AgentCredentialRefused,
     /// The agent gave no usable answer → 502. One reason for each cause, so the caller cannot use
@@ -692,12 +696,19 @@ impl GatewayError {
                 "The agent registry is temporarily unavailable. Try again later.",
             ),
             GatewayError::AgentInputRefused => (StatusCode::BAD_REQUEST, "invalid_request_error", Some("agent-input-refused"), None, "The run input is not valid."),
+            GatewayError::AgentCredentialUnavailable => (
+                StatusCode::BAD_GATEWAY,
+                "api_error",
+                Some("agent-credential-unavailable"),
+                None,
+                "The credential of the agent is not available. Ask an administrator.",
+            ),
             GatewayError::AgentCredentialRefused => (
                 StatusCode::BAD_GATEWAY,
                 "api_error",
                 Some("agent-credential-refused"),
                 None,
-                "The agent refused the credential of the gateway.",
+                "The agent refused the authentication of the gateway.",
             ),
             GatewayError::AgentUnavailable => (StatusCode::BAD_GATEWAY, "api_error", Some("agent-unavailable"), None, "The agent is unavailable. Try again later."),
         }
@@ -749,7 +760,7 @@ impl GatewayError {
             | Self::McpRegistryUnavailable
             | Self::ModelRegistryUnavailable
             | Self::AgentRegistryUnavailable => Retryable::Yes,
-            Self::Internal | Self::MissingScope | Self::ToolInterceptionMalformedResponse | Self::ModelCredentialUnavailable => Retryable::Unknown,
+            Self::Internal | Self::MissingScope | Self::ToolInterceptionMalformedResponse | Self::ModelCredentialUnavailable | Self::AgentCredentialUnavailable => Retryable::Unknown,
             // A timed-out `tools/call` may already have run the tool upstream, so a retry is not
             // known to be safe. The reason has one value for every cause and method, so the
             // client cannot use the gateway to scan ports (spec section 5.2.5).
@@ -1178,6 +1189,7 @@ mod tests {
                 | GatewayError::ToolInterceptionMalformedResponse
                 | GatewayError::McpUpstreamUnavailable
                 | GatewayError::AgentUnavailable
+                | GatewayError::AgentCredentialUnavailable
                 | GatewayError::ModelCredentialUnavailable => Retryable::Unknown,
                 GatewayError::BudgetExhausted { .. } | GatewayError::UpstreamResponseTooLarge | GatewayError::ModelApiUnsupported { .. } => Retryable::No,
                 _ => Retryable::No,
@@ -1197,6 +1209,7 @@ mod tests {
             (GatewayError::AgentNotFound, 404, ErrorReason::AgentNotFound),
             (GatewayError::AgentRegistryUnavailable, 503, ErrorReason::AgentRegistryUnavailable),
             (GatewayError::AgentInputRefused, 400, ErrorReason::AgentInputRefused),
+            (GatewayError::AgentCredentialUnavailable, 502, ErrorReason::AgentCredentialUnavailable),
             (GatewayError::AgentCredentialRefused, 502, ErrorReason::AgentCredentialRefused),
             (GatewayError::AgentUnavailable, 502, ErrorReason::AgentUnavailable),
         ] {
@@ -1204,12 +1217,41 @@ mod tests {
             assert_eq!(resp.status().as_u16(), status, "{err:?}");
             let retryable = match err {
                 GatewayError::AgentRegistryUnavailable => "true",
-                GatewayError::AgentUnavailable => "unknown",
+                GatewayError::AgentUnavailable | GatewayError::AgentCredentialUnavailable => "unknown",
                 _ => "false",
             };
             assert_eq!(resp.headers()["paigasus-retryable"], retryable, "{err:?}");
             let body = body_json(resp).await;
             assert_eq!(ErrorReason::from_wire_reason(body["error"]["code"].as_str().expect("a code")), Some(reason), "{err:?}");
+        }
+    }
+
+    /// SMA-1045 spec section 7.4: the two 502 answers for the credential of an external agent. The
+    /// second text is also correct for an agent with no credential.
+    #[tokio::test]
+    async fn the_agent_credential_errors_have_their_envelope() {
+        for (err, code, retryable, message) in [
+            (
+                GatewayError::AgentCredentialUnavailable,
+                "agent-credential-unavailable",
+                "unknown",
+                "The credential of the agent is not available. Ask an administrator.",
+            ),
+            (
+                GatewayError::AgentCredentialRefused,
+                "agent-credential-refused",
+                "false",
+                "The agent refused the authentication of the gateway.",
+            ),
+        ] {
+            let resp = err.into_response();
+            assert_eq!(resp.status(), StatusCode::BAD_GATEWAY, "{err:?}");
+            assert_eq!(resp.headers()["paigasus-retryable"], retryable, "{err:?}");
+            let body = body_json(resp).await;
+            assert_eq!(body["error"]["type"], "api_error", "{err:?}");
+            assert_eq!(body["error"]["code"], code, "{err:?}");
+            assert_eq!(body["error"]["message"], message, "{err:?}");
+            assert!(body["error"]["param"].is_null(), "{err:?}");
         }
     }
 

@@ -706,6 +706,9 @@ async fn an_answer_that_is_no_event_stream_gives_a_fixed_error() {
         let gateway = TestGateway::with_agent(Setup::default(), &agent).await;
         let sent = run(&gateway, "key-a", &input("t")).await;
         refused(&sent, 502, code);
+        if code == "agent-credential-refused" {
+            assert_eq!(sent.json()["error"]["message"], "The agent refused the authentication of the gateway.", "{status}");
+        }
         assert!(!sent.text().contains(SECRET) && !format!("{:?}", sent.headers).contains(SECRET));
         assert_eq!(agent.seen().len(), 1, "no redirect and no second try");
         let text = logs.text();
