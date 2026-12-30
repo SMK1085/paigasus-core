@@ -140,3 +140,50 @@ describe.each(FORMS)('the form "$form"', ({ submit, message, field, render: form
     await shows(message);
   });
 });
+
+describe('a lost answer of a registration with a credential', () => {
+  const MAY_EXIST = 'The agent may exist.';
+  const credential = () => screen.getByLabelText<HTMLInputElement>('Credential', { exact: false });
+
+  it('keeps its warning and its link while the credential is owed, and after a later refusal', async () => {
+    const taken = { ...FAILURE, failure: 'name-taken' as const, presentation: 'conflict' as const };
+    const answers = [FAILURE, { kind: 'invalid' as const, field: 'url' as const }];
+    const action = vi.fn(() => Promise.resolve(answers.shift() ?? taken));
+    mount(<RegisterExternalAgentForm {...links} action={action} orgId="o" canSetCredential />);
+    fireEvent.input(credential(), { target: { value: 'first-credential-1' } });
+    press('Register agent');
+    await shows(EXTERNAL_MESSAGE_ID);
+
+    press('Register agent');
+    await waitFor(() => {
+      expect(document.activeElement).toBe(credential());
+    });
+    expect(action).toHaveBeenCalledTimes(1);
+    expect(textOf(EXTERNAL_MESSAGE_ID)).toContain('The credential field is empty.');
+    expect(textOf(EXTERNAL_MESSAGE_ID)).toContain(MAY_EXIST);
+    expect(screen.getByRole('link', { name: 'Show the agents' })).toBeDefined();
+
+    // The user types: the warning stays, and it does not take the focus.
+    fireEvent.input(credential(), { target: { value: 'second-credential-2' } });
+    expect(textOf(EXTERNAL_MESSAGE_ID)).not.toContain('The credential field is empty.');
+    expect(textOf(EXTERNAL_MESSAGE_ID)).toContain(MAY_EXIST);
+    expect(document.activeElement).toBe(credential());
+
+    press('Register agent');
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByLabelText('URL'));
+    });
+    expect(textOf(EXTERNAL_MESSAGE_ID)).not.toContain(MAY_EXIST);
+
+    // That refusal says nothing about the first registration, so the warning comes back with the next change.
+    fireEvent.change(screen.getByLabelText('URL'), { target: { value: 'https://agent.example.com/run' } });
+    expect(textOf(EXTERNAL_MESSAGE_ID)).toContain(MAY_EXIST);
+    fireEvent.input(credential(), { target: { value: 'third-credential-3' } });
+    press('Register agent');
+    await waitFor(() => {
+      expect(textOf(EXTERNAL_MESSAGE_ID)).toContain('has this name');
+    });
+    fireEvent.change(screen.getByLabelText('Label', { exact: false }), { target: { value: 'other' } });
+    expect(textOf(EXTERNAL_MESSAGE_ID)).toContain(MAY_EXIST);
+  });
+});

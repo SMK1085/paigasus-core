@@ -152,6 +152,7 @@ describe('AgentCallView', () => {
 describe('the texts', () => {
   it('names the role for a 404 of the gateway, and has a text for each code', () => {
     expect(CALL_FAILURE_COPY['agent-not-found']).toContain('agent_user');
+    expect(CALL_FAILURE_COPY['agent-not-found']).toMatch(/ A change of the agent takes effect after at most 30 seconds\. If the gateway cannot load its routes, it can take 300 seconds\.$/);
     expect(Object.keys(CALL_FAILURE_COPY).sort()).toEqual(CALL_FAILURE_CODES.filter((code) => code !== 'other').sort());
     expect(runProblemText({ kind: 'refused', failure: { code: 'other', presentation: 'forbidden', correlationId: null } })).toContain('You do not have access');
   });

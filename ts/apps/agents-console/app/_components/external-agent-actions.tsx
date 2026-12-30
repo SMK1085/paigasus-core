@@ -8,14 +8,14 @@
 // opened the dialog, or after an archive to the heading of the section, because the buttons go away. The
 // page mounts this component for an archived agent too, with no button, so the message of an old page
 // stays through the refresh.
-import type { ReactElement } from 'react';
+import { useState, type ReactElement } from 'react';
 import { Button, ConfirmDialog } from '@paigasus/ui';
 import type { archiveExternalAgentAction, setExternalAgentEnabledAction } from '../(console)/orgs/[org]/agents/external/actions';
 import type { ChangeExternalResult } from '../(console)/orgs/[org]/agents/external/external-state';
 import { ExternalChangeOutcome } from './external-agent-change-view';
 import { EXTERNAL_CHANGE_COPY, staleText, type ExternalChange } from './external-copy';
 import { Untrusted } from './untrusted';
-import { useExternalChange } from './use-external-change';
+import { focusHeading, useExternalChange } from './use-external-change';
 
 export type ExternalAgentActionsProps = {
   readonly setEnabledAction: typeof setExternalAgentEnabledAction;
@@ -34,19 +34,19 @@ function focusAfter(change: ExternalChange, trigger: HTMLElement | null): void {
     trigger.focus();
     return;
   }
-  const heading = document.querySelector<HTMLElement>('[data-testid="external-agent-registration"] h2');
-  heading?.setAttribute('tabindex', '-1');
-  heading?.focus();
+  focusHeading('external-agent-registration');
 }
 
 export function ExternalAgentActions(props: ExternalAgentActionsProps): ReactElement {
+  /** The version when the dialog opened. The host then refuses to enable a state that the user did not see. */
+  const [version, setVersion] = useState(props.version);
   const { hydrated, pending, open, change, outcome, message, messageRef, begin, close, confirm, closed } = useExternalChange<ExternalChange, ChangeExternalResult>({
     initial: 'disable',
     call: (name) => {
       if (name === 'archive') return props.archiveAction(props.agentPrn);
       // A disable has no version, so it works at once, also after a change of another admin.
       if (name === 'disable') return props.setEnabledAction({ agentPrn: props.agentPrn, enabled: false });
-      return props.setEnabledAction({ agentPrn: props.agentPrn, enabled: true, version: props.version });
+      return props.setEnabledAction({ agentPrn: props.agentPrn, enabled: true, version });
     },
     doneText: (name) => EXTERNAL_CHANGE_COPY[name].done,
     staleText,
@@ -64,6 +64,7 @@ export function ExternalAgentActions(props: ExternalAgentActionsProps): ReactEle
             aria-haspopup="dialog"
             data-testid={`external-agent-${name}`}
             onClick={(event) => {
+              setVersion(props.version);
               begin(name, event.currentTarget);
             }}
           >

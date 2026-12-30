@@ -17,8 +17,7 @@ export const CALL_FAILURE_COPY: Readonly<Record<Exclude<CallFailureCode, 'other'
   'too-large': 'The conversation is too large. Start a new conversation.',
   'invalid-request': 'The console did not accept the request. Start a new conversation.',
   'no-gateway': 'This console has no gateway. Ask an operator to add it.',
-  'agent-not-found':
-    'You cannot call this agent. The right to read or to manage an agent does not include the right to call it. You need the role agent_user on the organization or on this agent: ask an administrator. The gateway gives the same answer for an agent that is disabled or archived. A change of the agent can need 30 seconds.',
+  'agent-not-found': `You cannot call this agent. The right to read or to manage an agent does not include the right to call it. You need the role agent_user on the organization or on this agent: ask an administrator. The gateway gives the same answer for an agent that is disabled or archived. A change of the agent ${TAKES_EFFECT}`,
   forbidden:
     'The gateway did not permit this call. The right to read or to manage an agent does not include the right to call it. You need the role agent_user on the organization or on this agent: ask an administrator.',
   'agents-off': 'The gateway has no route for external agents. The feature is off, or the gateway is too old. Ask an operator.',

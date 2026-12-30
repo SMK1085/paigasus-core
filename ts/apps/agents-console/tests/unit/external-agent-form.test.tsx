@@ -58,6 +58,7 @@ function render(over: Partial<ExternalAgentFormViewProps> = {}): string {
       returnTo="/agents/orgs/o/agents/external/new"
       values={{ ...VALUES, entryPaths: [] }}
       outcome={null}
+      lost={null}
       busy={false}
       hydrated
       urlChange={false}

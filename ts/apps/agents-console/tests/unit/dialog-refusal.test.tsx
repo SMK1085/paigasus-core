@@ -275,3 +275,30 @@ describe('Cancel in a dialog whose button went away', () => {
     });
   });
 });
+
+describe('the dialog that enables an external agent', () => {
+  it('sends the version from the moment when it opened', async () => {
+    const setEnabled = vi.fn(() => Promise.resolve(FAILURE));
+    const card = (version: string) =>
+      zoned(
+        <ExternalAgentActions
+          setEnabledAction={setEnabled}
+          archiveAction={vi.fn()}
+          agentPrn="prn:pgs:agents::o:agent/a"
+          label="triage"
+          version={version}
+          enabled={false}
+          archived={false}
+          returnTo="/agents/orgs/o"
+        />,
+      );
+    const { rerender } = render(card('1'));
+    fireEvent.click(screen.getByTestId('external-agent-enable'));
+    rerender(card('2'));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Enable' }));
+    await waitFor(() => {
+      expect(dialogAlerts()).not.toBe('');
+    });
+    expect(setEnabled).toHaveBeenCalledExactlyOnceWith({ agentPrn: 'prn:pgs:agents::o:agent/a', enabled: true, version: '1' });
+  });
+});

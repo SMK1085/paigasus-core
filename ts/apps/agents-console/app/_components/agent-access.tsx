@@ -23,7 +23,7 @@ import { loadChoices } from './bind-inbox-submit';
 import { PRESENTATION_COPY } from './error-copy';
 import { CorrelationReference, SignInAgain } from './error-reference';
 import { Untrusted } from './untrusted';
-import { useExternalChange } from './use-external-change';
+import { focusHeading, useExternalChange } from './use-external-change';
 
 export type AgentAccessActions = {
   readonly grant: typeof grantAgentAccessAction;
@@ -73,9 +73,7 @@ function focusAfter(change: AccessChange, trigger: HTMLElement | null): void {
     trigger.focus();
     return;
   }
-  const heading = document.querySelector<HTMLElement>('[data-testid="external-agent-access"] h2');
-  heading?.setAttribute('tabindex', '-1');
-  heading?.focus();
+  focusHeading('external-agent-access');
 }
 
 export function AgentAccess(props: AgentAccessProps): ReactElement {

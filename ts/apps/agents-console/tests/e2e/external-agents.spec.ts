@@ -1025,6 +1025,8 @@ test('a lost answer of a registration does not drop the credential', async ({ pa
   await submit(page).click();
   await expect(credentialField(page)).toBeFocused();
   await expect(credentialField(page)).toHaveAccessibleDescription(OWED);
+  await expect(formMessage(page)).toContainText('The agent may exist.');
+  await expect(formMessage(page).getByRole('link', { name: 'Show the agents' })).toBeVisible();
   expect(requests(harness, 'RegisterExternalAgent')).toHaveLength(0);
 });
 
