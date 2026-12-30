@@ -105,10 +105,20 @@ updates:
         update-types:
           - minor
           - patch
+      # SMA-432: miniflare pins its own workerd, sharp and undici, and it releases often. Its own
+      # group keeps a red miniflare bump off the shared npm-minor-patch PR.
+      miniflare:
+        applies-to: version-updates
+        patterns:
+          - "miniflare"
+        update-types:
+          - minor
+          - patch
       npm-minor-patch:
         applies-to: version-updates
         exclude-patterns:
           - "@napi-rs/cli"
+          - "miniflare"
         update-types:
           - minor
           - patch
