@@ -5,6 +5,7 @@ import type { ComponentPropsWithoutRef, ReactElement, ReactNode } from 'react';
 import { cloneElement, Fragment, isValidElement } from 'react';
 import { Label as LabelPrimitive } from 'radix-ui';
 import { cn } from '../lib/cn';
+import { isAbsent } from '../lib/is-absent';
 
 /*
  * Hand-written, not shadcn-generated — see dialog.tsx and the package README for why. Same
@@ -30,7 +31,8 @@ export function Input({ className, ...props }: ComponentPropsWithoutRef<'input'>
 export interface FieldProps {
   label: string;
   htmlFor: string;
-  description?: string;
+  /** Phrasing content only (text, inline elements): it renders in a `p`. No `div`, `p` or list. */
+  description?: ReactNode;
   error?: string;
   children: ReactNode;
 }
@@ -115,7 +117,7 @@ export function Field({ label, htmlFor, description, error, children }: FieldPro
     );
   }
 
-  const descriptionId = description === undefined ? undefined : `${htmlFor}-description`;
+  const descriptionId = isAbsent(description) ? undefined : `${htmlFor}-description`;
   const errorId = error === undefined ? undefined : `${htmlFor}-error`;
 
   const existingDescribedBy = child.props['aria-describedby'];
@@ -147,7 +149,7 @@ export function Field({ label, htmlFor, description, error, children }: FieldPro
     <div className="flex flex-col gap-1.5">
       <Label htmlFor={htmlFor}>{label}</Label>
       {control}
-      {description === undefined ? null : (
+      {descriptionId === undefined ? null : (
         <p id={descriptionId} className="text-muted-foreground text-sm">
           {description}
         </p>

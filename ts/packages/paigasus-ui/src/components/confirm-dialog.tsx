@@ -39,6 +39,11 @@ export type ConfirmDialogProps = {
    */
   readonly onConfirm: () => unknown;
   /**
+   * Gives the element for the first focus, for example the only field of `children`. Omit it for Cancel. Cancel also
+   * gets the focus when this gives null. While the dialog is pending, the content gets the focus in all cases.
+   */
+  readonly initialFocus?: () => HTMLElement | null;
+  /**
    * Runs when the dialog closes, before the focus moves. With a trigger, the focus goes to the
    * trigger. With no trigger, it goes back to the element that had the focus when the dialog opened.
    * If that element can be gone after the action (a deleted row), call preventDefault and move the
@@ -56,6 +61,7 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
  * A question before a destructive action. It uses AlertDialog, so a click outside does not close it.
  * The confirm button is not AlertDialog.Action, because that part closes the dialog on each click.
  * The overlay and content classes are those of dialog.tsx. See the note there about `duration-200`.
+ * The content also has a maximum height and scrolls, so a tall dialog stays on a short screen.
  */
 export function ConfirmDialog({
   open,
@@ -70,6 +76,7 @@ export function ConfirmDialog({
   pending = false,
   error,
   onConfirm,
+  initialFocus,
   onCloseAutoFocus,
   'data-testid': testId,
 }: ConfirmDialogProps): ReactElement {
@@ -124,10 +131,12 @@ export function ConfirmDialog({
   }
 
   function handleOpenAutoFocus(event: Event): void {
-    // Cancel is disabled, so it cannot take the focus.
-    if (!busy) return;
+    // While the dialog is pending, Cancel is disabled, so it cannot take the focus.
+    const target = busy ? contentRef.current : (initialFocus?.() ?? null);
+    // Radix gives the focus to Cancel.
+    if (target === null) return;
     event.preventDefault();
-    contentRef.current?.focus();
+    target.focus();
   }
 
   function handleCloseAutoFocus(event: Event): void {
@@ -151,7 +160,7 @@ export function ConfirmDialog({
           ref={contentRef}
           tabIndex={-1}
           data-testid={testId}
-          className="bg-popover text-popover-foreground border-border data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 fixed top-1/2 left-1/2 z-50 grid w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 border p-6 shadow-lg duration-200 rounded-pgs"
+          className="bg-popover text-popover-foreground border-border data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto border p-6 shadow-lg duration-200 rounded-pgs"
           onEscapeKeyDown={(event) => {
             if (busy) event.preventDefault();
           }}

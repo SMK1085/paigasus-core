@@ -44,6 +44,14 @@ describe('variants', () => {
     expect(holding([response(`before ${written} after`)], NEEDLE)).toHaveLength(1);
   });
 
+  // `page.content()`: a text node keeps a quote, and an older attribute value keeps `<` and `>`.
+  it.each([
+    ['DOM text', `SECRET-&lt;b&gt;&amp;"x'-é`],
+    ['DOM attribute', `SECRET-<b>&amp;&quot;x'-é`],
+  ])('finds the %s form', (_name, written) => {
+    expect(holding([response(`before ${written} after`)], NEEDLE)).toHaveLength(1);
+  });
+
   it('says which form matched', () => {
     const [hit] = holdingBy([response('a SECRET-&lt;b&gt;&amp;&quot;x&#x27;-é b')], NEEDLE);
     expect(hit?.variant).not.toBe(NEEDLE);
@@ -51,6 +59,31 @@ describe('variants', () => {
 
   it('finds nothing in a text without the needle', () => {
     expect(holding([response('nothing of it')], NEEDLE)).toEqual([]);
+  });
+});
+
+/**
+ * A credential that code puts into a URL with no `encodeURIComponent`. The REAL URL parser writes each URL
+ * here: it encodes `<`, `>`, `"` and a space, and it keeps `&`.
+ */
+describe.each(['canary-<&">-url-1', 'canary refused url 2'])('a raw value %s in a URL', (needle) => {
+  const params = new URL('https://x/p');
+  params.searchParams.set('c', needle);
+  const urls: readonly (readonly [string, string])[] = [
+    ['a query', new URL(`https://x/p?c=${needle}`).href],
+    ['a path', new URL(`https://x/p/${needle}`).href],
+    ['a hash', new URL(`https://x/p#${needle}`).href],
+    ['encodeURI', encodeURI(`https://x/p?c=${needle}`)],
+    ['URLSearchParams', params.href],
+  ];
+
+  it.each(urls)('is found in %s', (_name, url) => {
+    expect(holding([response(url)], needle)).toHaveLength(1);
+  });
+
+  it.each(urls)('is found in %s that a script or an HTML page holds', (_name, url) => {
+    expect(holding([response(htmlEscapeJsonString(JSON.stringify(url)))], needle)).toHaveLength(1);
+    expect(holding([response(url.replaceAll('&', '&amp;'))], needle)).toHaveLength(1);
   });
 });
 

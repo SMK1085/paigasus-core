@@ -312,6 +312,28 @@ An agent that you register with its credential has no such time.
 **A set, a removal and a new URL end the open runs of the agent** with `agent-route-changed`. A reseal
 (a rotation of the gateway key) does not end them.
 
+### Use the agents console
+
+A person with `ManageExternalAgents` can set, replace and remove a credential in the agents console. For scripts,
+use the HTTP API ([The routes](#the-routes)).
+
+1. Prepare the agent as in item 1 of [Set or replace a credential](#set-or-replace-a-credential).
+2. Open the page of the agent. Make sure that the URL is correct: the gateway sends the credential to it.
+3. In the card **Credential**, click **Set credential** or **Replace credential**. Paste the value and confirm.
+4. Wait 300 s. Then do item 7 of [Set or replace a credential](#set-or-replace-a-credential).
+5. Send one run with the command of section 2, item 6. Set `GATEWAY` to the URL of the gateway and `TOKEN` to the
+   token of a caller with the role `agent_user`. Replace `support` with the label of the agent. The stream must
+   end with `RUN_FINISHED`.
+
+- To remove a credential, use **Remove credential**. First read the warnings in
+  [Remove a credential](#remove-a-credential). Only the warnings apply to the console, not the commands.
+- A new URL needs a decision about the stored credential. Make the choice on the edit page.
+- The card can say that the operator did not set up credentials. Then do step 3 in
+  [`RUNBOOK-agent-host.md`, "The credentials of external agents"](RUNBOOK-agent-host.md#the-credentials-of-external-agents).
+  The card also says this when the host is too old, or when `grpc_addr` is not set. To find the cause, read the
+  item "No `agents.external.credential`" in
+  [`RUNBOOK-agent-host.md`, "The agents console"](RUNBOOK-agent-host.md#the-agents-console).
+
 ### Set or replace a credential
 
 1. Prepare the agent:

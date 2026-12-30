@@ -157,6 +157,7 @@ describe('the call to the gateway', () => {
     [gatewayError(413, 'request-too-large'), 413, 'too-large'],
     [gatewayError(429, 'rate-limited'), 429, 'rate-limited'],
     [gatewayError(502, 'agent-credential-refused'), 502, 'credential-refused'],
+    [gatewayError(502, 'agent-credential-unavailable'), 502, 'credential-unavailable'],
     [gatewayError(502, 'agent-unavailable'), 502, 'agent-unavailable'],
     [gatewayError(503, 'agent-registry-unavailable'), 503, 'registry-unavailable'],
     [{ kind: 'error', status: 500, body: `<html>${RAW_GATEWAY_TEXT}</html>` }, 500, 'no-stream'],

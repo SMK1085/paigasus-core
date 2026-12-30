@@ -12,12 +12,13 @@ import { isUuid } from '@paigasus/console-core';
 import { Link, PageHeader, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
 import { AgentsUnavailable } from '../../../../../../_components/agents-unavailable';
 import { ExternalAgentActions } from '../../../../../../_components/external-agent-actions';
+import { ExternalAgentCredential } from '../../../../../../_components/external-agent-credential';
 import { ExternalAgentDetails } from '../../../../../../_components/external-agent-details';
 import { PageError } from '../../../../../../_components/page-error';
 import { myScopes } from '../../../../../../../lib/console';
 import { agentLabel, agentsCrumbs, orgNameOf } from '../../../../../../../lib/crumbs';
 import { callExternalAgentPath, editExternalAgentPath, externalAgentPath } from '../../../../../../../lib/nav';
-import { archiveExternalAgentAction, setExternalAgentEnabledAction } from '../actions';
+import { archiveExternalAgentAction, clearExternalAgentCredentialAction, setExternalAgentCredentialAction, setExternalAgentEnabledAction } from '../actions';
 import { loadExternalAgent } from '../load';
 
 type Props = { params: Promise<{ org: string; agent: string }> };
@@ -41,7 +42,7 @@ export default async function ExternalAgentPage({ params }: Props): Promise<Reac
     );
   }
 
-  const { agent, canManage } = data;
+  const { agent, canManage, canSetCredential } = data;
   const edit =
     canManage && !agent.archived ? (
       <Link prefetch={false} href={editExternalAgentPath(orgId, agentId)} className={`${SECONDARY_BUTTON_CLASS} inline-block`}>
@@ -77,6 +78,23 @@ export default async function ExternalAgentPage({ params }: Props): Promise<Reac
       returnTo={externalAgentPath(orgId, agentId)}
     />
   ) : undefined;
+  // `canManage` says that the host gave the address. The check of the address is for the type.
+  const credential =
+    canManage && agent.address !== null ? (
+      <ExternalAgentCredential
+        key={agent.prn}
+        setAction={setExternalAgentCredentialAction}
+        clearAction={clearExternalAgentCredentialAction}
+        agentPrn={agent.prn}
+        label={agent.label}
+        url={agent.address.url}
+        version={agent.version}
+        credentialSet={agent.credentialSet}
+        canSet={canSetCredential}
+        archived={agent.archived}
+        returnTo={externalAgentPath(orgId, agentId)}
+      />
+    ) : undefined;
   return (
     <ConsolePage
       crumbs={[...crumbs, { label: agentLabel(agent.label) }]}
@@ -84,7 +102,7 @@ export default async function ExternalAgentPage({ params }: Props): Promise<Reac
       data-testid="external-agent"
       header={<PageHeader title={agentLabel(agent.label)} className="wrap-anywhere" actions={links} />}
     >
-      <ExternalAgentDetails agent={agent} actions={actions} />
+      <ExternalAgentDetails agent={agent} actions={actions} credential={credential} />
     </ConsolePage>
   );
 }
