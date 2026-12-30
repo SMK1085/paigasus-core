@@ -172,6 +172,10 @@ catalog:
   # Per-package add-ons (catalog-listed so they bump centrally even when used in only one app)
   '@next/eslint-plugin-next': ^16.5.3
   '@tanstack/eslint-plugin-query': ^5.100.14
+  # The table layer of @paigasus/ui (SMA-1133, ADR-0038). Only src/data-table/ of that package
+  # imports it. The version is exact, with no caret: the major version is new, and an upgrade must
+  # run the tests of the layer and of the consoles.
+  '@tanstack/react-table': 9.3.8
   # Commit tooling (SMA-371)
   '@commitlint/cli': ^21.3.0
   '@commitlint/config-conventional': ^21.3.0
