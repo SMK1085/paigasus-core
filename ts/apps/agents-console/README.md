@@ -115,7 +115,8 @@ and shows the answer while it arrives. Each tool call shows with its name, its a
 - An error answer of the route holds a code of `app/_components/agent-call-failure.ts`, a presentation and the
   correlation id. It never holds a text or an unknown code of the gateway. An answer with no such code is not from the
   console, for example the error page of a proxy. Unless its status is 4xx, the page then warns that the agent may have
-  the message.
+  the message. The route has the same rule for the gateway: a 5xx with no code of the error registry gives `no-stream`,
+  which has this warning.
 - The stream passes unchanged. The text of the agent is thus as the agent sent it. If an agent writes its own
   address into a text, the person sees it.
 - The reader (`app/_components/agui-stream.ts`) ignores an event type that it does not know. It reads the old forms
