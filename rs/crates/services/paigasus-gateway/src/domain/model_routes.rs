@@ -10,7 +10,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use paigasus_iam_core::model_registry::{CallerScope, OwnerScope, RouteCredential, RouteModel};
+use paigasus_iam_core::model_registry::{CallerScope, OwnerScope, RouteCredential, RouteModel, ScopeNames};
 use paigasus_kernel::Prn;
 use uuid::Uuid;
 
@@ -93,6 +93,8 @@ pub struct ResolvedRoute {
 pub struct ScopeRoutes {
     pub models: BTreeMap<String, ResolvedRoute>,
     pub sealed: HashMap<Uuid, SealedSecret>,
+    /// The team and the display names of the caller scope (SMA-1122).
+    pub names: ScopeNames,
 }
 
 /// Why the routes of a scope could not be read.

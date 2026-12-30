@@ -395,7 +395,11 @@ mod tests {
                 (r.model.name.clone(), r)
             })
             .collect();
-        ScopeRoutes { models, sealed: HashMap::new() }
+        ScopeRoutes {
+            models,
+            sealed: HashMap::new(),
+            names: Default::default(),
+        }
     }
 
     /// A resolver whose open counts its calls.

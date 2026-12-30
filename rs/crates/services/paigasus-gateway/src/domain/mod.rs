@@ -38,8 +38,43 @@ pub struct CallerContext {
     pub scope_prn: String,
     /// Which credential authenticated the request.
     pub credential: Credential,
+    /// The display names of an API-key caller, for the usage record (SMA-1122).
+    pub labels: CallerLabels,
 }
 
+/// The display names that IAM gives for an API key. Each one is `None` when IAM sends none (an
+/// older IAM), and for a signed-in person.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct CallerLabels {
+    /// The name of the service account of the key.
+    pub principal_name: Option<String>,
+    pub key_prefix: Option<String>,
+}
+
+impl CallerLabels {
+    /// The names of an introspection answer. The empty text of an absent field is `None`.
+    #[must_use]
+    pub fn new(principal_name: String, key_prefix: String) -> Self {
+        let text = |value: String| (!value.is_empty()).then_some(value);
+        CallerLabels {
+            principal_name: text(principal_name),
+            key_prefix: text(key_prefix),
+        }
+    }
+}
+
+/// Manual, so that no `{:?}` of a caller prints the name of a service account.
+impl std::fmt::Debug for CallerLabels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let CallerLabels { principal_name, key_prefix } = self;
+        f.debug_struct("CallerLabels")
+            .field("principal_name", &principal_name.as_deref().map(redacted_name))
+            .field("key_prefix", key_prefix)
+            .finish()
+    }
+}
+
+use paigasus_iam_core::authn::redacted_name;
 use paigasus_iam_core::tenancy::AgentId;
 use paigasus_kernel::Prn;
 use uuid::Uuid;

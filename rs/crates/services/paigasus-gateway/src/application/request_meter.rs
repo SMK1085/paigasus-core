@@ -85,8 +85,8 @@ impl UsageCapture {
             correlation_id: ids.map(|ids| ids.correlation_id),
             team_name: None,
             project_name: None,
-            principal_name: None,
-            key_prefix: None,
+            principal_name: caller.labels.principal_name.clone(),
+            key_prefix: caller.labels.key_prefix.clone(),
         };
         Some(UsageDraft {
             sink: Arc::clone(&self.sink),
@@ -143,6 +143,10 @@ impl UsageDraft {
         record.provider = Some(credential.provider.as_str());
         record.vendor_model = Some(model.vendor_model.clone());
         record.prices = model.prices.clone();
+        // A project key names its team only here. A scope of a team has its own id already.
+        record.team_id = record.team_id.or(selected.names.team_id);
+        record.team_name = selected.names.team_name.clone();
+        record.project_name = selected.names.project_name.clone();
     }
 
     pub fn mark_sent(&mut self) {
@@ -476,6 +480,7 @@ mod tests {
             org: ORG_A,
             caller: CallerScope::Org,
             sealed: None,
+            names: Default::default(),
         };
         let sink = Arc::new(MemorySink::default());
         let mut d = draft(&sink);

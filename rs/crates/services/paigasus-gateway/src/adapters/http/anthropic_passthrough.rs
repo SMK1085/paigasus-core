@@ -339,6 +339,7 @@ mod tests {
             principal_prn: "prn:pgs:iam:::principal/p".to_owned(),
             scope_prn: "prn:pgs:iam:::organization/o".to_owned(),
             credential: Credential::Oidc,
+            labels: Default::default(),
         };
         let call = Call {
             route: AnthropicRoute::CountTokens,

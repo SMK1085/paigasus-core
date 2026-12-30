@@ -18,15 +18,17 @@ use paigasus_gateway::adapters::http::{AppState, MessagesSettings, ResponsesSett
 use paigasus_gateway::adapters::iam::{CallerCredential, DpopContext, Iam, IamError, IamHealth};
 use paigasus_gateway::adapters::policy_source::file::FilePolicySource;
 use paigasus_gateway::application::limits::Limits;
-use paigasus_gateway::application::model_routes::ModelRouteCache;
+use paigasus_gateway::application::model_routes::{ModelRouteCache, ModelRouteSettings, NoopObserver};
 use paigasus_gateway::application::tool_policy::{CacheSettings, PolicyCache, RequestToolPolicy};
 use paigasus_gateway::config::{AnthropicConfig, ToolPolicySettings};
+use paigasus_gateway::domain::limits::SystemClock;
+use paigasus_gateway::domain::model_routes::{ModelRouteSource, ScopeKey, ScopeRoutes, SourceError};
 use paigasus_gateway::domain::usage::{TokenCounts, UsageKind, UsageOutcome, UsageRecord, UsageSource};
 use paigasus_gateway::service_info::Capabilities;
 use paigasus_gateway_core::{AllowAll, DecideFuture, DecisionContext, Limits as CoreLimits, OnUnavailable, TenantMode, ToolCall, ToolCallDecider, ToolTurn};
-use paigasus_iam_core::model_registry::ModelProvider;
+use paigasus_iam_core::model_registry::{CallerScope, ModelProvider, ScopeNames};
 use paigasus_logging::test_support::capture_logs;
-use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
+use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse, Membership};
 use serde_json::json;
 use support::MockOpenAi;
 use support::limits::{CALLER_KEY, ORG_A, ORG_A_PRN, PRINCIPAL_1, RecordingStore, ScopedIam, limits, rules};
@@ -637,6 +639,147 @@ async fn an_incomplete_responses_answer_stays_succeeded() {
         limits: false,
     };
     case.expect(&world.app(), &sink, &case.ep.body(false), UsageOutcome::Succeeded, UsageSource::Reported).await;
+}
+
+const TEAM: Uuid = Uuid::from_u128(0x0190a1c3_0000_7000_8000_0000000000c3);
+const PROJECT: Uuid = Uuid::from_u128(0x0190a1c3_0000_7000_8000_0000000000d4);
+const USER_PRN: &str = "prn:pgs:iam:::user/0190a100-0000-7000-8000-0000000000f6";
+
+fn project_prn() -> String {
+    format!("prn:pgs:iam::{ORG_A}:project/{PROJECT}")
+}
+
+/// The org models, with the team and the names of one caller scope.
+struct Named(ScopeNames);
+
+#[async_trait::async_trait]
+impl ModelRouteSource for Named {
+    async fn routes(&self, key: ScopeKey) -> Result<ScopeRoutes, SourceError> {
+        let mut routes = StaticRoutes::for_tests()
+            .routes(ScopeKey {
+                org: key.org,
+                caller: CallerScope::Org,
+            })
+            .await?;
+        routes.names = self.0.clone();
+        Ok(routes)
+    }
+}
+
+/// An API key of a project, with the names of a new IAM (SMA-1122).
+struct NamedIam {
+    principal_name: &'static str,
+    key_prefix: &'static str,
+}
+
+#[async_trait::async_trait]
+impl Iam for NamedIam {
+    async fn health(&self) -> Result<IamHealth, IamError> {
+        unreachable!()
+    }
+    async fn introspect_api_key(&self, token: &str) -> Result<IntrospectApiKeyResponse, IamError> {
+        let mut answer = ScopedIam::arc(PRINCIPAL_1, &project_prn()).introspect_api_key(token).await?;
+        answer.principal_name = self.principal_name.to_owned();
+        answer.key_prefix = self.key_prefix.to_owned();
+        Ok(answer)
+    }
+    async fn introspect_token(&self, _: &str, _: Option<DpopContext>) -> Result<IntrospectResponse, IamError> {
+        unreachable!()
+    }
+    async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<paigasus_gateway::adapters::iam::client::CredentialSummary>, IamError> {
+        unreachable!()
+    }
+    async fn authorize_audited(&self, _: &CallerCredential, _: &str, _: &str, _: &str, _: &std::collections::BTreeMap<String, String>) -> Result<bool, IamError> {
+        unreachable!()
+    }
+    async fn is_authorized_self(&self, _: &CallerCredential, _: &str, _: &str, _: &str) -> Result<bool, IamError> {
+        Ok(true)
+    }
+}
+
+/// A signed-in person with a membership in the organization.
+struct PersonIam;
+
+#[async_trait::async_trait]
+impl Iam for PersonIam {
+    async fn health(&self) -> Result<IamHealth, IamError> {
+        unreachable!()
+    }
+    async fn introspect_api_key(&self, _: &str) -> Result<IntrospectApiKeyResponse, IamError> {
+        Err(IamError::Rpc(tonic::Status::unauthenticated("not an API key")))
+    }
+    async fn introspect_token(&self, _: &str, _: Option<DpopContext>) -> Result<IntrospectResponse, IamError> {
+        Ok(IntrospectResponse {
+            principal_prn: USER_PRN.to_owned(),
+            status: "active".to_owned(),
+            memberships: vec![Membership {
+                principal_prn: USER_PRN.to_owned(),
+                node_prn: ORG_A_PRN.to_owned(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+    }
+    async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<paigasus_gateway::adapters::iam::client::CredentialSummary>, IamError> {
+        unreachable!()
+    }
+    async fn authorize_audited(&self, _: &CallerCredential, _: &str, _: &str, _: &str, _: &std::collections::BTreeMap<String, String>) -> Result<bool, IamError> {
+        unreachable!()
+    }
+    async fn is_authorized_self(&self, _: &CallerCredential, _: &str, _: &str, _: &str) -> Result<bool, IamError> {
+        Ok(true)
+    }
+}
+
+/// One chat request of `iam` with the names `names`, and its record.
+async fn named_record(iam: Arc<dyn Iam>, names: ScopeNames) -> UsageRecord {
+    let mock = Ep::Chat.ok(false).await;
+    let (mut world, sink) = World::new(&mock.base_url);
+    world.iam = iam;
+    world.routes = Some(ModelRouteCache::new(
+        Arc::new(Named(names)),
+        ModelRouteSettings::default(),
+        Arc::new(SystemClock),
+        Arc::new(NoopObserver),
+    ));
+    let (status, _) = send(&world.app(), Ep::Chat.path(), &Ep::Chat.body(false)).await;
+    assert_eq!(status, StatusCode::OK);
+    only(&sink)
+}
+
+fn search_indexer() -> ScopeNames {
+    ScopeNames {
+        team_id: Some(TEAM),
+        team_name: Some("Search".to_owned()),
+        project_name: Some("Indexer".to_owned()),
+    }
+}
+
+#[tokio::test]
+async fn a_project_key_gives_its_team_and_the_names() {
+    let iam = Arc::new(NamedIam {
+        principal_name: "ci-runner",
+        key_prefix: "pgs_sk_0190a1b2",
+    });
+    let r = named_record(iam, search_indexer()).await;
+    assert_eq!((r.team_id, r.project_id), (Some(TEAM), Some(PROJECT)));
+    assert_eq!((r.team_name.as_deref(), r.project_name.as_deref()), (Some("Search"), Some("Indexer")));
+    assert_eq!((r.principal_name.as_deref(), r.key_prefix.as_deref()), (Some("ci-runner"), Some("pgs_sk_0190a1b2")));
+}
+
+#[tokio::test]
+async fn an_older_iam_gives_the_own_id_only() {
+    let iam = Arc::new(NamedIam { principal_name: "", key_prefix: "" });
+    let r = named_record(iam, ScopeNames::default()).await;
+    assert_eq!((r.team_id, r.project_id), (None, Some(PROJECT)));
+    assert_eq!((r.team_name, r.project_name, r.principal_name, r.key_prefix), (None, None, None, None));
+}
+
+#[tokio::test]
+async fn a_signed_in_person_has_no_name_in_the_record() {
+    let r = named_record(Arc::new(PersonIam), ScopeNames::default()).await;
+    assert_eq!((r.principal_prn.as_deref(), r.api_key_id), (Some(USER_PRN), None));
+    assert_eq!((r.principal_name, r.key_prefix, r.team_id), (None, None, None));
 }
 
 fn interception(decider: Arc<dyn ToolCallDecider>) -> Arc<ToolInterception> {

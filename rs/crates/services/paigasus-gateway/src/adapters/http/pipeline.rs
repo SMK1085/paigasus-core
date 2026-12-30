@@ -809,6 +809,7 @@ mod tests {
             Ok(ScopeRoutes {
                 models: BTreeMap::from([("fast".to_owned(), ResolvedRoute { model, credential })]),
                 sealed: HashMap::new(),
+                names: Default::default(),
             })
         }
     }

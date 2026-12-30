@@ -196,5 +196,6 @@ pub(crate) fn caller(scope: &str) -> CallerContext {
         principal_prn: "prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000e0".to_owned(),
         scope_prn: scope.to_owned(),
         credential: Credential::ApiKey { key_id: "key-1".to_owned() },
+        labels: Default::default(),
     }
 }
