@@ -66,16 +66,19 @@ impl ExternalAgentAdmin {
             return Err(AdminError::VersionMismatch { current: row.version });
         }
         let author = author(caller);
-        for _ in 0..MAX_SEAL_TRIES {
+        let mut tries = 1;
+        loop {
             let new = self.seal_for(&row.id, &row.fields.url, row.credential_generation, &secret).await?;
             // The version of the caller, never the version of a row that was read again.
             match self.registry.set_credential(&row.id, version, &new, &author).await {
-                // A reseal ran after the read.
-                Err(RegistryError::AgentCredentialChanged) => row = self.current(&row.id).await?,
+                // A reseal ran after the read. Read again only when a try is left.
+                Err(RegistryError::AgentCredentialChanged) if tries < MAX_SEAL_TRIES => {
+                    tries += 1;
+                    row = self.current(&row.id).await?;
+                }
                 done => return Ok(written("SetExternalAgentCredential", caller, done?)),
             }
         }
-        Err(AdminError::AgentCredentialChanged)
     }
 
     /// Remove the credential of an agent. It needs no public key. With no stored credential it changes

@@ -5,8 +5,8 @@
 
 mod support;
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use metrics_util::debugging::{DebugValue, DebuggingRecorder};
@@ -15,10 +15,11 @@ use paigasus_agent_host::adapters::grpc::{AgentRouteGrpcSlot, ExternalAgentGrpcS
 use paigasus_agent_host::adapters::persistence::external_agents::PgExternalAgentRegistry;
 use paigasus_agent_host::application::external_agents::sealer::{AgentCredentialSealer, SealerError};
 use paigasus_agent_host::application::external_agents::{AgentRoutes, ExternalAgentAdmin};
-use paigasus_agent_host_core::external_agent::ExternalAgentRecord;
+use paigasus_agent_host_core::external_agent::{ChangeAuthor, ChangeRecord, CredentialChange, ExternalAgentFields, ExternalAgentPatch, ExternalAgentRecord, NewCredential, SealedBlob};
 use paigasus_agent_host_core::ids::AgentId;
 use paigasus_agent_host_core::ports::{ExternalAgentRegistry, IdSource};
-use paigasus_model_seal::{AgentCredentialAad, KeyId, KeyRing, blob_key_id, open_agent_credential, seal_agent_credential};
+use paigasus_agent_host_core::registry::{Page, PageRequest, RegistryError};
+use paigasus_model_seal::{AgentCredentialAad, KeyId, KeyRing, RecipientPublicKey, blob_key_id, open_agent_credential, seal_agent_credential};
 use paigasus_proto::paigasus::agents::v1 as pb;
 use paigasus_proto::paigasus::agents::v1::agent_route_service_client::AgentRouteServiceClient;
 use paigasus_proto::paigasus::agents::v1::agent_route_service_server::AgentRouteServiceServer;
@@ -70,8 +71,12 @@ async fn serve(db: &DatabaseConnection, iam: StubIam) -> Clients {
 
 /// One server with the two services over `db`, for a caller with the rights of `iam`.
 async fn serve_with(db: &DatabaseConnection, iam: StubIam, sealer: Arc<dyn AgentCredentialSealer>) -> Clients {
+    serve_registry(Arc::new(PgExternalAgentRegistry::new(db.clone())), iam, sealer).await
+}
+
+/// As [`serve_with`], over a registry that the test gives.
+async fn serve_registry(registry: Arc<dyn ExternalAgentRegistry>, iam: StubIam, sealer: Arc<dyn AgentCredentialSealer>) -> Clients {
     let iam = Arc::new(iam);
-    let registry = Arc::new(PgExternalAgentRegistry::new(db.clone()));
     let (admin, routes) = (ExternalAgentGrpcSlot::default(), AgentRouteGrpcSlot::default());
     admin.install(Arc::new(ExternalAgentAdmin::new(registry.clone(), iam.clone(), Arc::new(RandomIds), sealer, 2))).unwrap();
     routes.install(Arc::new(AgentRoutes::new(registry, iam.clone()))).unwrap();
@@ -667,11 +672,33 @@ fn a_route_has_no_field_for_the_instructions_the_model_or_the_framework() {
     } = pb::AgentRoute::default();
 }
 
-/// A sealer that also holds the private keys, so a test can open a stored blob. The host itself never
-/// holds one.
-struct OpenSealer {
+/// The private keys of the test gateway. Only the tests hold them. No double that the host gets has
+/// one (SMA-1045 spec 5.7).
+fn gateway_keys() -> KeyRing {
+    KeyRing::new(vec![Zeroizing::new([7; 32]), Zeroizing::new([8; 32])]).expect("two keys")
+}
+
+/// The public keys of [`gateway_keys`], in the same order.
+fn public_keys() -> Vec<RecipientPublicKey> {
+    let ring = gateway_keys();
+    ring.ids().iter().map(|id| ring.public_key(id).expect("a key of the ring").clone()).collect()
+}
+
+/// Open a blob as the gateway does.
+fn open(agent: &ExternalAgentRecord, generation: i64, url: &str, blob: &[u8]) -> Option<String> {
+    let aad = AgentCredentialAad {
+        org: agent.id.org(),
+        agent_id: agent.id.uuid(),
+        generation,
+        url,
+    };
+    open_agent_credential(&gateway_keys(), &aad, blob).ok().map(|clear| clear.to_string())
+}
+
+/// The sealer that the host gets. It holds public keys only.
+struct PublicSealer {
     db: DatabaseConnection,
-    ring: KeyRing,
+    keys: Vec<RecipientPublicKey>,
     seals: AtomicUsize,
     /// SQL that runs during the first `times` seals: a different writer in the middle of a call.
     during: Option<(&'static str, usize)>,
@@ -679,11 +706,11 @@ struct OpenSealer {
     new_key_after: usize,
 }
 
-impl OpenSealer {
+impl PublicSealer {
     fn new(db: &DatabaseConnection) -> Self {
         Self {
             db: db.clone(),
-            ring: KeyRing::new(vec![Zeroizing::new([7; 32]), Zeroizing::new([8; 32])]).expect("two keys"),
+            keys: public_keys(),
             seals: AtomicUsize::new(0),
             during: None,
             new_key_after: usize::MAX,
@@ -699,23 +726,13 @@ impl OpenSealer {
         self.seals.load(Ordering::SeqCst)
     }
 
-    fn key(&self) -> KeyId {
-        self.ring.ids()[usize::from(self.seals() >= self.new_key_after)]
-    }
-
-    fn open(&self, agent: &ExternalAgentRecord, generation: i64, url: &str, blob: &[u8]) -> Option<String> {
-        let aad = AgentCredentialAad {
-            org: agent.id.org(),
-            agent_id: agent.id.uuid(),
-            generation,
-            url,
-        };
-        open_agent_credential(&self.ring, &aad, blob).ok().map(|clear| clear.to_string())
+    fn key(&self) -> &RecipientPublicKey {
+        &self.keys[usize::from(self.seals() >= self.new_key_after)]
     }
 }
 
 #[async_trait]
-impl AgentCredentialSealer for OpenSealer {
+impl AgentCredentialSealer for PublicSealer {
     async fn seal(&self, aad: &AgentCredentialAad<'_>, secret: &str) -> Result<Vec<u8>, SealerError> {
         let key = self.key();
         let n = self.seals.fetch_add(1, Ordering::SeqCst);
@@ -724,11 +741,120 @@ impl AgentCredentialSealer for OpenSealer {
         {
             self.db.execute_unprepared(sql).await.expect("the write in between");
         }
-        seal_agent_credential(self.ring.public_key(&key).expect("a key of the ring"), aad, secret).map_err(|_| SealerError::Seal)
+        seal_agent_credential(key, aad, secret).map_err(|_| SealerError::Seal)
     }
 
     async fn recipient_key_id(&self) -> Result<KeyId, SealerError> {
-        Ok(self.key())
+        Ok(self.key().id())
+    }
+}
+
+/// A key file that holds a new key at each read of the key id.
+#[derive(Default)]
+struct RestlessSealer {
+    seals: AtomicUsize,
+    reads: AtomicU64,
+}
+
+#[async_trait]
+impl AgentCredentialSealer for RestlessSealer {
+    async fn seal(&self, aad: &AgentCredentialAad<'_>, secret: &str) -> Result<Vec<u8>, SealerError> {
+        self.seals.fetch_add(1, Ordering::SeqCst);
+        seal_agent_credential(&public_keys()[0], aad, secret).map_err(|_| SealerError::Seal)
+    }
+
+    async fn recipient_key_id(&self) -> Result<KeyId, SealerError> {
+        Ok(KeyId::from_bytes(self.reads.fetch_add(1, Ordering::SeqCst).to_be_bytes()))
+    }
+}
+
+/// A second admin that changes the URL and the version of each agent.
+const SECOND_ADMIN: &str = "UPDATE agent_external SET url = 'https://second-admin.example.com/'; UPDATE agent SET version = version + 1";
+/// The effect of a reseal on the numbers.
+const RESEAL: &str = "UPDATE agent_external SET credential_generation = credential_generation + 1";
+
+/// The real registry, with a second admin and with a limit of the reads.
+struct SpyRegistry {
+    inner: PgExternalAgentRegistry,
+    db: DatabaseConnection,
+    /// When true, [`SECOND_ADMIN`] runs after each write that found a different generation. So the
+    /// service then reads a row with a version that the caller did not see.
+    second_admin: bool,
+    /// Each later read of an agent fails.
+    max_reads: usize,
+    reads: AtomicUsize,
+    /// The version of each write of a credential.
+    versions: Mutex<Vec<Option<u64>>>,
+}
+
+impl SpyRegistry {
+    fn new(db: &DatabaseConnection) -> Self {
+        Self {
+            inner: PgExternalAgentRegistry::new(db.clone()),
+            db: db.clone(),
+            second_admin: false,
+            max_reads: usize::MAX,
+            reads: AtomicUsize::new(0),
+            versions: Mutex::new(Vec::new()),
+        }
+    }
+
+    async fn after_write(&self, version: Option<u64>, result: Result<ExternalAgentRecord, RegistryError>) -> Result<ExternalAgentRecord, RegistryError> {
+        self.versions.lock().unwrap().push(version);
+        if self.second_admin && result == Err(RegistryError::AgentCredentialChanged) {
+            self.db.execute_unprepared(SECOND_ADMIN).await.expect("the write of the second admin");
+        }
+        result
+    }
+}
+
+#[async_trait]
+impl ExternalAgentRegistry for SpyRegistry {
+    async fn register(
+        &self,
+        id: &AgentId,
+        label: &str,
+        fields: &ExternalAgentFields,
+        credential: Option<&SealedBlob>,
+        max_active: u32,
+        author: &ChangeAuthor,
+    ) -> Result<ExternalAgentRecord, RegistryError> {
+        self.inner.register(id, label, fields, credential, max_active, author).await
+    }
+
+    async fn get(&self, id: Uuid) -> Result<Option<ExternalAgentRecord>, RegistryError> {
+        if self.reads.fetch_add(1, Ordering::SeqCst) >= self.max_reads {
+            return Err(RegistryError::Store("a read too many".to_owned()));
+        }
+        self.inner.get(id).await
+    }
+
+    async fn list(&self, org: Uuid, include_archived: bool, page: PageRequest) -> Result<Page<ExternalAgentRecord>, RegistryError> {
+        self.inner.list(org, include_archived, page).await
+    }
+
+    async fn update(&self, id: &AgentId, version: Option<u64>, patch: &ExternalAgentPatch, credential: &CredentialChange, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError> {
+        self.after_write(version, self.inner.update(id, version, patch, credential, author).await).await
+    }
+
+    async fn set_credential(&self, id: &AgentId, version: u64, credential: &NewCredential, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError> {
+        self.after_write(Some(version), self.inner.set_credential(id, version, credential, author).await).await
+    }
+
+    async fn clear_credential(&self, id: &AgentId, version: u64, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError> {
+        self.inner.clear_credential(id, version, author).await
+    }
+
+    async fn archive(&self, id: &AgentId, author: &ChangeAuthor) -> Result<ExternalAgentRecord, RegistryError> {
+        self.inner.archive(id, author).await
+    }
+
+    async fn changes(&self, id: &AgentId, page: PageRequest) -> Result<Page<ChangeRecord>, RegistryError> {
+        self.inner.changes(id, page).await
+    }
+
+    async fn routes(&self, org: Uuid) -> Result<Vec<ExternalAgentRecord>, RegistryError> {
+        self.inner.routes(org).await
     }
 }
 
@@ -772,7 +898,7 @@ fn blob_of(record: &ExternalAgentRecord) -> Vec<u8> {
 #[tokio::test]
 async fn a_set_credential_opens_with_the_context_of_the_agent() {
     let Some((_node, _url, db)) = migrated_postgres().await else { return };
-    let sealer = Arc::new(OpenSealer::new(&db));
+    let sealer = Arc::new(PublicSealer::new(&db));
     let mut c = serve_with(&db, key(MANAGE), sealer.clone()).await;
     let request = pb::RegisterExternalAgentRequest {
         url: "HTTPS://Agent.Example.com:443/run".to_owned(),
@@ -786,21 +912,21 @@ async fn a_set_credential_opens_with_the_context_of_the_agent() {
     let row = stored(&db, &made.agent_prn).await;
     let first = blob_of(&row);
     assert_eq!(row.credential_generation, 1);
-    assert_eq!(sealer.open(&row, 1, "https://agent.example.com/run", &first).as_deref(), Some("first"));
-    assert_eq!(sealer.open(&row, 1, "HTTPS://Agent.Example.com:443/run", &first), None, "the text of the caller");
+    assert_eq!(open(&row, 1, "https://agent.example.com/run", &first).as_deref(), Some("first"));
+    assert_eq!(open(&row, 1, "HTTPS://Agent.Example.com:443/run", &first), None, "the text of the caller");
 
     let agent = set(&mut c, &made.agent_prn, 2, "second").await.expect("a second set");
     assert_eq!((agent.credential_set, agent.version), (true, 3));
     let row = stored(&db, &made.agent_prn).await;
     assert_eq!(row.credential_generation, 2);
-    assert_eq!(sealer.open(&row, 2, &row.fields.url, &blob_of(&row)).as_deref(), Some("second"));
-    assert_eq!(sealer.open(&row, 2, &row.fields.url, &first), None, "the old blob");
+    assert_eq!(open(&row, 2, &row.fields.url, &blob_of(&row)).as_deref(), Some("second"));
+    assert_eq!(open(&row, 2, &row.fields.url, &first), None, "the old blob");
 }
 
 #[tokio::test]
 async fn a_blob_of_one_agent_does_not_open_for_a_second_agent() {
     let Some((_node, _url, db)) = migrated_postgres().await else { return };
-    let sealer = Arc::new(OpenSealer::new(&db));
+    let sealer = Arc::new(PublicSealer::new(&db));
     let mut c = serve_with(&db, key(MANAGE), sealer.clone()).await;
     let made = [registered(&mut c, "a").await, registered(&mut c, "b").await];
     for agent in &made {
@@ -808,24 +934,23 @@ async fn a_blob_of_one_agent_does_not_open_for_a_second_agent() {
     }
     let (a, b) = (stored(&db, &made[0].agent_prn).await, stored(&db, &made[1].agent_prn).await);
     assert_eq!((a.fields.url.as_str(), a.credential_generation), (b.fields.url.as_str(), b.credential_generation));
-    assert_eq!(sealer.open(&a, 1, URL, &blob_of(&a)).as_deref(), Some("value"));
-    assert_eq!(sealer.open(&b, 1, URL, &blob_of(&a)), None);
+    assert_eq!(open(&a, 1, URL, &blob_of(&a)).as_deref(), Some("value"));
+    assert_eq!(open(&b, 1, URL, &blob_of(&a)), None);
 }
 
 /// Spec 5.4: a reseal raises only the generation of the credential.
 #[tokio::test]
 async fn a_reseal_between_the_read_and_the_write_is_not_lost() {
-    const RESEAL: &str = "UPDATE agent_external SET credential_generation = credential_generation + 1";
     let Some((_node, _url, db)) = migrated_postgres().await else { return };
-    let sealer = Arc::new(OpenSealer::new(&db).during(RESEAL, 1));
+    let sealer = Arc::new(PublicSealer::new(&db).during(RESEAL, 1));
     let mut c = serve_with(&db, key(MANAGE), sealer.clone()).await;
     let made = registered(&mut c, "support").await;
     set(&mut c, &made.agent_prn, 1, "value").await.expect("a set");
     let row = stored(&db, &made.agent_prn).await;
     assert_eq!((sealer.seals(), row.credential_generation), (2, 2));
-    assert_eq!(sealer.open(&row, 2, URL, &blob_of(&row)).as_deref(), Some("value"));
+    assert_eq!(open(&row, 2, URL, &blob_of(&row)).as_deref(), Some("value"));
 
-    let sealer = Arc::new(OpenSealer::new(&db).during(RESEAL, usize::MAX));
+    let sealer = Arc::new(PublicSealer::new(&db).during(RESEAL, usize::MAX));
     let mut c = serve_with(&db, key(MANAGE), sealer.clone()).await;
     let status = set(&mut c, &made.agent_prn, 2, "other").await.expect_err("a reseal in each try");
     assert_eq!((status.code(), info(&status, "").0), (Code::Aborted, reason(ErrorReason::AgentCredentialChanged)));
@@ -833,13 +958,13 @@ async fn a_reseal_between_the_read_and_the_write_is_not_lost() {
     assert_eq!((sealer.seals(), after.version, blob_of(&after)), (3, 2, blob_of(&row)), "nothing is stored");
 }
 
-/// The write sends the version of the caller, so a credential never goes to a URL that the caller did
-/// not see.
+/// A second admin changes the URL during the seal. The first write finds the new version, so there is
+/// no second try. `a_second_try_sends_the_version_of_the_caller` tests the version of a second try.
 #[tokio::test]
 async fn a_url_change_during_a_set_is_a_version_mismatch() {
     const NEW_URL: &str = "UPDATE agent_external SET url = 'https://other.example.com/', credential_generation = credential_generation + 1; UPDATE agent SET version = version + 1";
     let Some((_node, _url, db)) = migrated_postgres().await else { return };
-    let sealer = Arc::new(OpenSealer::new(&db).during(NEW_URL, 1));
+    let sealer = Arc::new(PublicSealer::new(&db).during(NEW_URL, 1));
     let mut c = serve_with(&db, key(MANAGE), sealer.clone()).await;
     let made = registered(&mut c, "support").await;
     let status = set(&mut c, &made.agent_prn, 1, "value").await.expect_err("a new URL");
@@ -851,23 +976,75 @@ async fn a_url_change_during_a_set_is_a_version_mismatch() {
 #[tokio::test]
 async fn a_key_that_changes_after_the_seal_is_used() {
     let Some((_node, _url, db)) = migrated_postgres().await else { return };
-    let sealer = Arc::new(OpenSealer {
+    let sealer = Arc::new(PublicSealer {
         new_key_after: 1,
-        ..OpenSealer::new(&db)
+        ..PublicSealer::new(&db)
     });
     let mut c = serve_with(&db, key(MANAGE), sealer.clone()).await;
     let made = registered(&mut c, "support").await;
     set(&mut c, &made.agent_prn, 1, "value").await.expect("a set");
     let row = stored(&db, &made.agent_prn).await;
-    assert_eq!((sealer.seals(), blob_key_id(&blob_of(&row))), (2, Some(sealer.ring.ids()[1])));
-    assert_eq!(sealer.open(&row, 1, URL, &blob_of(&row)).as_deref(), Some("value"));
+    assert_eq!((sealer.seals(), blob_key_id(&blob_of(&row))), (2, Some(sealer.keys[1].id())));
+    assert_eq!(open(&row, 1, URL, &blob_of(&row)).as_deref(), Some("value"));
+}
+
+/// Spec 5.4: the limit of the seals for a key file that does not stop changing.
+#[tokio::test]
+async fn a_key_that_changes_at_each_read_is_refused_after_three_seals() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let sealer = Arc::new(RestlessSealer::default());
+    let mut c = serve_with(&db, key(MANAGE), sealer.clone()).await;
+    let made = registered(&mut c, "support").await;
+    let status = set(&mut c, &made.agent_prn, 1, "value").await.expect_err("a new key at each read");
+    assert_eq!((status.code(), info(&status, "").0), (Code::Aborted, reason(ErrorReason::AgentCredentialChanged)));
+    let row = stored(&db, &made.agent_prn).await;
+    assert_eq!((sealer.seals.load(Ordering::SeqCst), row.version, row.credential_blob), (3, 1, None));
+}
+
+/// Spec 5.4: after the last try there is no more read. So a failure of that read cannot hide the
+/// answer.
+#[tokio::test]
+async fn the_last_refused_try_does_not_read_the_agent_again() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    // One read for the right, and one before each of the two further tries.
+    let registry = Arc::new(SpyRegistry {
+        max_reads: 3,
+        ..SpyRegistry::new(&db)
+    });
+    let sealer = Arc::new(PublicSealer::new(&db).during(RESEAL, usize::MAX));
+    let mut c = serve_registry(registry.clone(), key(MANAGE), sealer.clone()).await;
+    let made = registered(&mut c, "support").await;
+    let status = set(&mut c, &made.agent_prn, 1, "value").await.expect_err("a reseal in each try");
+    assert_eq!((status.code(), info(&status, "").0), (Code::Aborted, reason(ErrorReason::AgentCredentialChanged)));
+    assert_eq!((sealer.seals(), registry.reads.load(Ordering::SeqCst)), (3, 3));
+}
+
+/// Spec 5.3: a second try sends the version of the caller, not the version of the row that the
+/// service read again. With the version of the row, the credential goes to a URL that the caller did
+/// not see.
+#[tokio::test]
+async fn a_second_try_sends_the_version_of_the_caller() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let registry = Arc::new(SpyRegistry {
+        second_admin: true,
+        ..SpyRegistry::new(&db)
+    });
+    let sealer = Arc::new(PublicSealer::new(&db).during(RESEAL, 1));
+    let mut c = serve_registry(registry.clone(), key(MANAGE), sealer).await;
+    let made = registered(&mut c, "support").await;
+    let answer = set(&mut c, &made.agent_prn, 1, "value").await;
+    assert_eq!(*registry.versions.lock().unwrap(), [Some(1), Some(1)]);
+    let status = answer.expect_err("the version of the second admin");
+    assert_eq!(info(&status, "version"), (reason(ErrorReason::AgentVersionMismatch), Some("2".to_owned())));
+    let row = stored(&db, &made.agent_prn).await;
+    assert_eq!((row.fields.url.as_str(), row.credential_blob), ("https://second-admin.example.com/", None));
 }
 
 #[tokio::test]
 async fn a_set_needs_the_setting_and_a_clear_does_not() {
     let Some((_node, _url, db)) = migrated_postgres().await else { return };
     let made = {
-        let mut c = serve_with(&db, key(MANAGE), Arc::new(OpenSealer::new(&db))).await;
+        let mut c = serve_with(&db, key(MANAGE), Arc::new(PublicSealer::new(&db))).await;
         let made = registered(&mut c, "support").await;
         set(&mut c, &made.agent_prn, 1, "value").await.expect("a set")
     };
@@ -904,7 +1081,7 @@ async fn a_set_needs_the_setting_and_a_clear_does_not() {
 #[tokio::test]
 async fn a_set_refuses_a_bad_value() {
     let Some((_node, _url, db)) = migrated_postgres().await else { return };
-    let sealer = Arc::new(OpenSealer::new(&db));
+    let sealer = Arc::new(PublicSealer::new(&db));
     let mut c = serve_with(&db, key(MANAGE), sealer.clone()).await;
     let made = registered(&mut c, "support").await;
     let none = pb::SetExternalAgentCredentialRequest {
@@ -918,6 +1095,32 @@ async fn a_set_refuses_a_bad_value() {
         assert!(!format!("{status:?}").contains("CANARY"), "{status:?}");
     }
     assert_eq!((sealer.seals(), stored(&db, &made.agent_prn).await.version), (0, 1));
+
+    // The right comes before the check of the value.
+    let mut reader = serve_with(&db, key(READ), sealer).await;
+    let status = set(&mut reader, &made.agent_prn, 1, "a b").await.expect_err("no right");
+    assert_eq!((status.code(), info(&status, "").0), (Code::PermissionDenied, reason(ErrorReason::Forbidden)));
+}
+
+/// `text` does not hold the ciphertext as a byte list, as hex, or as the `b"\x.."` text that the
+/// `Debug` of `Bytes` prints.
+fn assert_no_blob(text: &str, blob: &[u8]) {
+    let part = &blob[42..50];
+    let bytes_debug = |bytes: &[u8]| {
+        let message = pb::SealedAgentCredential {
+            blob: bytes.to_vec().into(),
+            generation: 0,
+        };
+        format!("{:?}", message.blob)
+    };
+    let escaped = bytes_debug(part);
+    let escaped = escaped.strip_prefix("b\"").and_then(|t| t.strip_suffix('"')).expect("the text of `Bytes`");
+    assert!(bytes_debug(blob).contains(escaped), "the search text is a part of the text of the full blob");
+    let list = format!("{part:?}");
+    let hex: String = part.iter().map(|b| format!("{b:02x}")).collect();
+    for form in [list.trim_matches(['[', ']']), &hex, escaped] {
+        assert!(!text.contains(form), "{form} in {text}");
+    }
 }
 
 /// No log line holds the value or the blob, also at TRACE. The server and the client run on this
@@ -925,7 +1128,7 @@ async fn a_set_refuses_a_bad_value() {
 #[tokio::test]
 async fn no_log_line_of_a_set_holds_the_value_or_the_blob() {
     let Some((_node, _url, db)) = migrated_postgres().await else { return };
-    let mut c = serve_with(&db, key(MANAGE), Arc::new(OpenSealer::new(&db))).await;
+    let mut c = serve_with(&db, key(MANAGE), Arc::new(PublicSealer::new(&db))).await;
     let made = registered(&mut c, "support").await;
     let (logs, _guard) = paigasus_logging::test_support::capture_logs();
     set(&mut c, &made.agent_prn, 1, "CANARY-1045").await.expect("a set");
@@ -934,18 +1137,14 @@ async fn no_log_line_of_a_set_holds_the_value_or_the_blob() {
     let text = logs.text();
     assert!(text.contains("SetExternalAgentCredential") && text.contains("credential_generation=1"), "{text}");
     assert!(!text.contains("CANARY"), "{text}");
-    // 8 bytes of the ciphertext, as a byte list and as hex.
-    let part = &blob_of(&row)[42..50];
-    let list = format!("{part:?}");
-    let hex: String = part.iter().map(|b| format!("{b:02x}")).collect();
-    assert!(!text.contains(list.trim_matches(['[', ']'])) && !text.contains(&hex), "{text}");
+    assert_no_blob(&text, &blob_of(&row));
 }
 
 /// The agent egress sidecar marks each request of a sandbox. The refusal comes before IAM.
 #[tokio::test]
 async fn a_marked_credential_write_is_refused_before_iam() {
     let Some((_node, _url, db)) = migrated_postgres().await else { return };
-    let sealer = Arc::new(OpenSealer::new(&db));
+    let sealer = Arc::new(PublicSealer::new(&db));
     let made = {
         let mut c = serve_with(&db, key(MANAGE), sealer.clone()).await;
         let made = registered(&mut c, "support").await;
