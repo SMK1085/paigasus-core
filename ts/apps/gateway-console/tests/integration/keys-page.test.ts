@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Code } from '@connectrpc/connect';
 import { ZoneProvider } from '@paigasus/app-shell';
+import { ToastProvider } from '@paigasus/ui';
 import { organizationPrn, resetDiscoveryForTest } from '@paigasus/console-core';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
 import { denial, type FakeIamHandlers, type FakeIamMethod } from '@paigasus/console-core/testing';
@@ -53,7 +54,7 @@ afterEach(() => {
 });
 
 function render(element: ReactElement): string {
-  return renderToStaticMarkup(createElement(ZoneProvider, { zone: 'gateway', zones: { gateway: '/gateway' }, children: element }));
+  return renderToStaticMarkup(createElement(ToastProvider, null, createElement(ZoneProvider, { zone: 'gateway', zones: { gateway: '/gateway' }, children: element })));
 }
 
 const ORG_A = organizationPrn(IDS.orgA);

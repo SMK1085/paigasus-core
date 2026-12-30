@@ -27,6 +27,7 @@ export const newAgentPath = (orgId: string): string => `${orgPath(orgId)}/agents
 export const newExternalAgentPath = (orgId: string): string => `${agentsPath(orgId)}/external/new`;
 export const externalAgentPath = (orgId: string, agentId: string): string => `${agentsPath(orgId)}/external/${agentId}`;
 export const editExternalAgentPath = (orgId: string, agentId: string): string => `${externalAgentPath(orgId, agentId)}/edit`;
+export const callExternalAgentPath = (orgId: string, agentId: string): string => `${externalAgentPath(orgId, agentId)}/call`;
 
 const startEntry = (label: string, agents: ServiceState): NavEntry => ({ zone: 'agents', href: `${AGENTS_BASE_PATH}/overview`, label, state: navStateOf(agents) });
 
