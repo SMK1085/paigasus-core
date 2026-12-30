@@ -795,8 +795,11 @@ run_suite() {
   # Expected set MEASURED with the same no-flag `moon query tasks --affected` traversal
   # `_assert_task_case_impl` uses:
   #   printf '%s\n' rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.wasm | moon query tasks --affected | ...
+  # SMA-432: the private package paigasus-kernel-workerd-smoke-ts joins this case and the four cases
+  # below (kernel source, napi glue, napi typings, wasm typings). It has no `dependsOn` edge on
+  # purpose, so its task inputs are the only thing that selects it.
   run_task_case_ci "wasm-artifact->console" "rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.wasm" \
-    "paigasus-console-core-ts:build,paigasus-console-core-ts:test,paigasus-console-core-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,paigasus-kernel-ts:test,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-console-core-ts:typecheck,agents-console-ts:build,agents-console-ts:test,agents-console-ts:test-e2e,agents-console-ts:typecheck"
+    "paigasus-console-core-ts:build,paigasus-console-core-ts:test,paigasus-console-core-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,paigasus-kernel-ts:test,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-console-core-ts:typecheck,agents-console-ts:build,agents-console-ts:test,agents-console-ts:test-e2e,agents-console-ts:typecheck,paigasus-kernel-workerd-smoke-ts:test"
   # Second anchor: `paigasus-kernel/src/wasm.ts`, the hand-written TS loader that wraps the
   # generated glue — the kernel SOURCE side of the same wiring, one step upstream of the artifact
   # above. `paigasus-kernel-ts:build` and `ts:lint` join the set here because this file sits under
@@ -804,7 +807,7 @@ run_suite() {
   # binary above triggers neither. Expected set MEASURED the same way:
   #   printf '%s\n' ts/packages/paigasus-kernel/src/wasm.ts | moon query tasks --affected | ...
   run_task_case_ci "kernel-wasm-src->console" "ts/packages/paigasus-kernel/src/wasm.ts" \
-    "paigasus-console-core-ts:build,paigasus-console-core-ts:test,paigasus-console-core-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,paigasus-kernel-ts:build,paigasus-kernel-ts:test,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-console-core-ts:typecheck,paigasus-kernel-ts:typecheck,agents-console-ts:build,agents-console-ts:test,agents-console-ts:test-e2e,agents-console-ts:typecheck"
+    "paigasus-console-core-ts:build,paigasus-console-core-ts:test,paigasus-console-core-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,paigasus-kernel-ts:build,paigasus-kernel-ts:test,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-console-core-ts:typecheck,paigasus-kernel-ts:typecheck,agents-console-ts:build,agents-console-ts:test,agents-console-ts:test-e2e,agents-console-ts:typecheck,paigasus-kernel-workerd-smoke-ts:build,paigasus-kernel-workerd-smoke-ts:test,paigasus-kernel-workerd-smoke-ts:typecheck"
   # SMA-667 — the two committed napi glue files. A PR that changes only one of them reaches the
   # drift gate (paigasus-kernel-ts:test, tests/committed-napi-glue.test.ts) through the `test`
   # task's two input lines alone; no `dependsOn` edge carries it. Without these cases, an edit that
@@ -816,14 +819,14 @@ run_suite() {
   # console-core's `test-e2e` (spec D6, R2). This case is A13's behavioural control. It was named
   # `napi-glue-js->kernel-test` until SMA-736.
   run_task_case_ci "napi-glue-js->vitest" "rs/crates/bindings/paigasus-node-bindings/index.js" \
-    "paigasus-kernel-ts:test,gateway-console-ts:test,iam-console-ts:test,paigasus-console-core-ts:test,paigasus-console-core-ts:test-e2e,agents-console-ts:test"
+    "paigasus-kernel-ts:test,gateway-console-ts:test,iam-console-ts:test,paigasus-console-core-ts:test,paigasus-console-core-ts:test-e2e,agents-console-ts:test,paigasus-kernel-workerd-smoke-ts:test"
   # SMA-536: index.d.ts is also an input of every `tsc` task whose package closure holds the napi
   # binding — the kernel's build and typecheck, console-core's build and typecheck, and each app's
   # typecheck — because the preflight holds the installed copy that `tsc` reads equal to this
   # file. Outside the kernel these rows are an accepted over-approximation (spec §3.4). The case
   # keeps its label, so existing references still find it.
   run_task_case_ci "napi-glue-dts->kernel-test" "rs/crates/bindings/paigasus-node-bindings/index.d.ts" \
-    "paigasus-kernel-ts:test,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-console-core-ts:build,paigasus-console-core-ts:typecheck,paigasus-kernel-ts:build,paigasus-kernel-ts:typecheck,agents-console-ts:typecheck"
+    "paigasus-kernel-ts:test,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-console-core-ts:build,paigasus-console-core-ts:typecheck,paigasus-kernel-ts:build,paigasus-kernel-ts:typecheck,agents-console-ts:typecheck,paigasus-kernel-workerd-smoke-ts:build,paigasus-kernel-workerd-smoke-ts:typecheck"
   # SMA-536 — the wasm TYPINGS. `tsc` reads the installed copy of paigasus_wasm.d.ts, and the
   # preflight (ts/scripts/check-installed-bindings.mjs) holds that copy equal to this committed
   # file, so this file is a real input of every `tsc` task whose package closure holds the wasm
@@ -831,7 +834,20 @@ run_suite() {
   # `typecheck` of the kernel, console-core and every console app. Expected set MEASURED with the same
   # no-flag `moon query tasks --affected` traversal `_assert_task_case_impl` uses.
   run_task_case_ci "wasm-typings->typecheck" "rs/crates/bindings/paigasus-wasm/paigasus_wasm.d.ts" \
-    "paigasus-kernel-ts:build,paigasus-kernel-ts:test,paigasus-kernel-ts:typecheck,paigasus-console-core-ts:build,paigasus-console-core-ts:test,paigasus-console-core-ts:test-e2e,paigasus-console-core-ts:typecheck,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,iam-console-ts:typecheck,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,gateway-console-ts:typecheck,agents-console-ts:build,agents-console-ts:test,agents-console-ts:test-e2e,agents-console-ts:typecheck"
+    "paigasus-kernel-ts:build,paigasus-kernel-ts:test,paigasus-kernel-ts:typecheck,paigasus-console-core-ts:build,paigasus-console-core-ts:test,paigasus-console-core-ts:test-e2e,paigasus-console-core-ts:typecheck,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,iam-console-ts:typecheck,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,gateway-console-ts:typecheck,agents-console-ts:build,agents-console-ts:test,agents-console-ts:test-e2e,agents-console-ts:typecheck,paigasus-kernel-workerd-smoke-ts:build,paigasus-kernel-workerd-smoke-ts:typecheck"
+  # SMA-432 — the two HAND-WRITTEN files of the wasm package, workerd-entry.js and its typings. No
+  # generator writes them, so no other case anchors on them. The glue selects each vitest task whose
+  # package closure holds the wasm binding (A13). The typings select each `tsc` task with that
+  # closure (A12), and the `test` tasks that compare the installed copies (check 4 of the wasm drift
+  # gate) or that list both files (paigasus-kernel-ts:test).
+  # The console `build` and `test-e2e` tasks are ABSENT on purpose (spec § 5.5): Next cannot select
+  # these files. Do not add them here to make a red case green. Remove the input line instead.
+  # Expected sets MEASURED with the same no-flag `moon query tasks --affected` traversal
+  # `_assert_task_case_impl` uses.
+  run_task_case_ci "workerd-glue->smoke" "rs/crates/bindings/paigasus-wasm/workerd-entry.js" \
+    "paigasus-kernel-workerd-smoke-ts:test,paigasus-kernel-ts:test,paigasus-console-core-ts:test,paigasus-console-core-ts:test-e2e,iam-console-ts:test,gateway-console-ts:test,agents-console-ts:test"
+  run_task_case_ci "workerd-typings->typecheck" "rs/crates/bindings/paigasus-wasm/workerd-entry.d.ts" \
+    "paigasus-kernel-workerd-smoke-ts:build,paigasus-kernel-workerd-smoke-ts:typecheck,paigasus-kernel-ts:build,paigasus-kernel-ts:test,paigasus-kernel-ts:typecheck,paigasus-console-core-ts:build,paigasus-console-core-ts:test,paigasus-console-core-ts:typecheck,iam-console-ts:test,iam-console-ts:typecheck,gateway-console-ts:test,gateway-console-ts:typecheck,agents-console-ts:test,agents-console-ts:typecheck"
   # SMA-625, spec § 8.4 and § 11.2 obligation 9 — a gateway chat.rs edit must select the SDK's
   # test. This is the ONLY control on the '/rs/.../chat.rs' entry in paigasus-sdk-ts:test's
   # `inputs`. tests/terminal-frame.test.ts reads TERMINAL_SSE_ERROR out of that Rust file by

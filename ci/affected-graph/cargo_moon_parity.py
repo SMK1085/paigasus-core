@@ -2322,6 +2322,7 @@ REQUIRED_TSC_TASKS = (
     "iam-console-ts:typecheck",
     "gateway-console-ts:typecheck",
     "agents-console-ts:typecheck",
+    "paigasus-kernel-workerd-smoke-ts:typecheck",
 )
 REQUIRED_TS_CLOSURE = {
     "@paigasus/kernel": {"@paigasus/node-bindings", "@paigasus/wasm"},
@@ -3096,6 +3097,7 @@ REQUIRED_VITEST_TASKS = (
     "gateway-console-ts:test",
     "agents-console-ts:test",
     "paigasus-auth-ts:test-e2e",
+    "paigasus-kernel-workerd-smoke-ts:test",
 )
 REQUIRED_VITEST_ALIASES = {"paigasus-kernel-ts:test": {"@paigasus/node-bindings", "@paigasus/wasm"}}
 
@@ -6632,6 +6634,7 @@ def self_test():
         ("ts/packages/paigasus-discovery/vitest.containers.config.ts", (
             ("server-only", "ts/packages/paigasus-discovery/tests/support/server-only-stub.ts"),
         ), False),
+        ("ts/packages/paigasus-kernel-workerd-smoke/vitest.config.ts", (), False),
         ("ts/packages/paigasus-kernel/vitest.config.ts", (
             ("@paigasus/node-bindings", "rs/crates/bindings/paigasus-node-bindings/index.js"),
             ("@paigasus/wasm", "rs/crates/bindings/paigasus-wasm/.wasmpack-test-out/paigasus_wasm.js"),

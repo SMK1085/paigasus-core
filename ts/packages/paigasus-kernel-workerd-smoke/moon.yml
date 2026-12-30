@@ -1,0 +1,54 @@
+$schema: 'https://moonrepo.dev/schemas/project.json'
+
+id: 'paigasus-kernel-workerd-smoke-ts'
+layer: 'library'
+language: 'typescript'
+
+# SMA-432. This package runs the `workerd` entry of @paigasus/kernel on the real workerd binary.
+# It is a package of its own so that miniflare and workerd stay out of the console images: no
+# application depends on it, so `pnpm install --filter "@paigasus/${APP}..."` does not install them.
+#
+# There is NO `dependsOn` and no `deps` on the kernel, as in ts/packages/paigasus-console-core. The
+# test reads the committed artifacts, not a build output. An edge would compile Rust for this test
+# and would change the strict expected sets of ci/affected-graph/run.sh.
+
+tasks:
+  # Both `tsc` tasks run the installed-typings preflight first: the package closure holds both
+  # `file:` bindings, through @paigasus/kernel (SMA-536).
+  build:
+    script: 'node ../../../ts/scripts/check-installed-bindings.mjs && pnpm exec tsc -p tsconfig.json --noEmit'
+    inputs: &tsc
+      - 'tests/**/*'
+      - 'vitest.config.ts'
+      - '/ts/packages/paigasus-kernel/src/**/*'
+      - '/ts/packages/paigasus-kernel/package.json'
+      - '/rs/crates/bindings/paigasus-wasm/package.json'
+      - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm.d.ts'
+      - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.wasm.d.ts'
+      - '/rs/crates/bindings/paigasus-wasm/workerd-entry.d.ts'
+      - '/rs/crates/bindings/paigasus-node-bindings/index.d.ts'
+      - '/rs/crates/bindings/paigasus-node-bindings/package.json'
+      - '/ts/scripts/check-installed-bindings.mjs'
+  typecheck:
+    script: 'node ../../../ts/scripts/check-installed-bindings.mjs && pnpm exec tsc -p tsconfig.json --noEmit'
+    inputs: *tsc
+  # No `--passWithNoTests`, which the inherited command has: a renamed test file would then give a
+  # green task that ran no test.
+  test:
+    command: 'pnpm exec vitest run'
+    inputs:
+      - 'vitest.config.ts'
+      - '/ts/packages/paigasus-kernel/src/**/*'
+      - '/ts/packages/paigasus-kernel/package.json'
+      - '/ts/packages/paigasus-kernel/tsconfig.json'
+      - '/rs/crates/bindings/paigasus-wasm/package.json'
+      - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm.js'
+      - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.js'
+      - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.wasm'
+      - '/rs/crates/bindings/paigasus-wasm/workerd-entry.js'
+      - '/rs/crates/bindings/paigasus-node-bindings/index.js'
+      - '/rs/crates/bindings/paigasus-node-bindings/package.json'
+      - '/rs/crates/libs/paigasus-kernel-parity/vectors/**/*'
+    options:
+      # The inherited command has arguments. Without this line moon appends them to this command.
+      mergeArgs: 'replace'

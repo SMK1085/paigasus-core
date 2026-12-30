@@ -1241,7 +1241,10 @@ jobs:
 
       # Assert the TARBALL, not the working tree: `files` membership is what npm actually ships.
       # A wasm-less package installs cleanly and fails at import.
-      - name: Assert the wasm tarball carries its binary
+      # SMA-432: a package without the workerd entry also installs cleanly. The import of
+      # `@paigasus/wasm/workerd-entry.js` then fails. prebuild.yml has the same check on the staged
+      # directory.
+      - name: Assert the wasm tarball carries its binary, its glue and the workerd entry
         if: steps.npmstate.outputs.wasm == 'publish'
         working-directory: wasm-dist
         run: |
@@ -1250,10 +1253,16 @@ jobs:
           python3 - <<'PY'
           import json, sys
           files = {f["path"] for f in json.load(open("/tmp/pack.json"))[0]["files"]}
-          if "paigasus_wasm_bg.wasm" not in files:
-              print("::error::the wasm tarball ships no binary:", sorted(files))
+          required = [
+              "paigasus_wasm.js", "paigasus_wasm.d.ts", "paigasus_wasm_bg.js", "paigasus_wasm_bg.wasm",
+              "paigasus_wasm_bg.wasm.d.ts", "workerd-entry.js", "workerd-entry.d.ts", "README.md",
+          ]
+          missing = [name for name in required if name not in files]
+          if missing:
+              print("::error::the wasm tarball does not contain:", ", ".join(missing))
+              print("the tarball contains:", sorted(files))
               sys.exit(1)
-          print("OK: tarball carries paigasus_wasm_bg.wasm")
+          print("OK: the wasm tarball contains", ", ".join(required))
           PY
 
       - name: Publish @paigasus/wasm
