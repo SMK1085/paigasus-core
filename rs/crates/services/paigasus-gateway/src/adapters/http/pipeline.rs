@@ -680,3 +680,212 @@ pub(crate) fn record_upstream_call(status: StatusCode, started: Instant, endpoin
     counter!(names::GATEWAY_UPSTREAM_REQUESTS_TOTAL, "status_class" => status_class, "endpoint" => endpoint).increment(1);
     histogram!(names::GATEWAY_UPSTREAM_REQUEST_DURATION_SECONDS).record(started.elapsed().as_secs_f64());
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, HashMap};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use bytes::Bytes;
+    use paigasus_iam_core::model_registry::{ModelProvider, OwnerScope, RecordState, RouteCredential, RouteModel};
+    use paigasus_proto::paigasus::iam::v1::{IntrospectApiKeyResponse, IntrospectResponse};
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::adapters::http::chat::CHAT;
+    use crate::adapters::http::chat::tests::admit;
+    use crate::adapters::http::usage;
+    use crate::adapters::iam::{CallerCredential, DpopContext, Iam, IamError, IamHealth};
+    use crate::adapters::upstream_pool::{ModelClients, UpstreamTimeouts};
+    use crate::application::model_routes::{ModelRouteCache, ModelRouteSettings, NoopObserver, ResolveError, ResolvedRoute, SecretResolver};
+    use crate::application::request_meter::UsageCapture;
+    use crate::config::OpenAiConfig;
+    use crate::domain::decision_log::OsEntropy;
+    use crate::domain::limits::{LimitRules, SystemClock};
+    use crate::domain::model_routes::{ModelRouteSource, ScopeRoutes, SealedSecret, SourceError};
+    use crate::test_support::{MemorySink, ORG_A_PRN, ScriptedStore, caller};
+
+    static USAGE_READS: AtomicUsize = AtomicUsize::new(0);
+    static CACHE_READS: AtomicUsize = AtomicUsize::new(0);
+    static TOKEN_READS: AtomicUsize = AtomicUsize::new(0);
+
+    /// The chat endpoint, with a count of each read of a non-stream answer.
+    static COUNTED: Endpoint = Endpoint {
+        name: CHAT.name,
+        upstream: Upstream::OpenAi(UpstreamRoute::ChatCompletions),
+        format: Format::OpenAiChat,
+        parse: |body, _| {
+            let model = serde_json::from_slice::<serde_json::Value>(body).map_err(|_| GatewayError::BadRequestBody)?["model"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            Ok(RequestFacts {
+                model,
+                stream: false,
+                request_estimate: 1,
+            })
+        },
+        strict_with_policy: false,
+        non_stream_usage: |body| {
+            USAGE_READS.fetch_add(1, Ordering::SeqCst);
+            usage::non_stream_usage(body)
+        },
+        non_stream_cache: |body| {
+            CACHE_READS.fetch_add(1, Ordering::SeqCst);
+            usage::non_stream_cache(body)
+        },
+        non_stream_tokens: |body| {
+            TOKEN_READS.fetch_add(1, Ordering::SeqCst);
+            usage::non_stream_tokens(body)
+        },
+        stream_usage: || unreachable!("no stream in this test"),
+        terminal: "",
+        limits: |ti, _state| ti.limits,
+        max_body_bytes: |s| Some(s.max_response_bytes),
+        cap_key: "max_response_bytes",
+    };
+
+    /// `proxy` runs after auth, so it never calls IAM.
+    struct UnusedIam;
+
+    #[async_trait::async_trait]
+    impl Iam for UnusedIam {
+        async fn health(&self) -> Result<IamHealth, IamError> {
+            unreachable!()
+        }
+        async fn introspect_api_key(&self, _: &str) -> Result<IntrospectApiKeyResponse, IamError> {
+            unreachable!()
+        }
+        async fn introspect_token(&self, _: &str, _: Option<DpopContext>) -> Result<IntrospectResponse, IamError> {
+            unreachable!()
+        }
+        async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<crate::adapters::iam::client::CredentialSummary>, IamError> {
+            unreachable!()
+        }
+        async fn authorize_audited(&self, _: &CallerCredential, _: &str, _: &str, _: &str, _: &BTreeMap<String, String>) -> Result<bool, IamError> {
+            unreachable!()
+        }
+        async fn is_authorized_self(&self, _: &CallerCredential, _: &str, _: &str, _: &str) -> Result<bool, IamError> {
+            unreachable!()
+        }
+    }
+
+    /// One model, `fast`.
+    struct OneModel;
+
+    #[async_trait::async_trait]
+    impl ModelRouteSource for OneModel {
+        async fn routes(&self, _: ScopeKey) -> Result<ScopeRoutes, SourceError> {
+            let credential = Arc::new(RouteCredential {
+                id: Uuid::from_u128(7),
+                owner: OwnerScope::Org,
+                provider: ModelProvider::OpenAi,
+                base_url: None,
+                state: RecordState::Active,
+                generation: 1,
+            });
+            let model = RouteModel {
+                id: Uuid::from_u128(8),
+                owner: OwnerScope::Org,
+                name: "fast".to_owned(),
+                vendor_model: "gpt-test".to_owned(),
+                credential_id: credential.id,
+                state: RecordState::Active,
+                max_output_tokens: 1,
+                context_window_tokens: 10,
+                prices: Default::default(),
+                api_support: None,
+                created_at: Default::default(),
+            };
+            Ok(ScopeRoutes {
+                models: BTreeMap::from([("fast".to_owned(), ResolvedRoute { model, credential })]),
+                sealed: HashMap::new(),
+            })
+        }
+    }
+
+    struct OneKey;
+
+    #[async_trait::async_trait]
+    impl SecretResolver for OneKey {
+        async fn resolve(&self, _: ScopeKey, _: &ResolvedRoute, _: Option<&SealedSecret>) -> Result<UpstreamKey, ResolveError> {
+            Ok(UpstreamKey::new(zeroize::Zeroizing::new("sk-test".to_owned())))
+        }
+        fn retain(&self, _: ScopeKey, _: &ScopeRoutes) {}
+    }
+
+    /// A vendor that answers each request with one completion with usage.
+    async fn vendor() -> String {
+        const ANSWER: &str = r#"{"choices":[{"message":{"content":"a"}}],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}"#;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let base_url = format!("http://{}", listener.local_addr().expect("addr"));
+        let app = axum::Router::new().fallback(|| async { ([(header::CONTENT_TYPE, "application/json")], ANSWER) });
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        base_url
+    }
+
+    /// The reads of one non-stream answer: with usage off they are those of before SMA-1122, so
+    /// none at all with `[limits]` off too. The token split is read only with usage on.
+    #[tokio::test]
+    async fn usage_off_reads_a_non_stream_answer_no_more_than_before() {
+        let base_url = vendor().await;
+        let clients = ModelClients::operator(
+            &OpenAiConfig { base_url, extra_ca_bundle_path: None },
+            None,
+            UpstreamTimeouts {
+                connect: Duration::from_secs(10),
+                first_byte: Duration::from_secs(30),
+                stream_idle: Duration::from_secs(30),
+            },
+        )
+        .expect("clients build");
+        let state = AppState {
+            decision_trace: None,
+            agent_export: None,
+            mcp: None,
+            agents: None,
+            model_routes: Some(ModelRouteCache::new(Arc::new(OneModel), ModelRouteSettings::default(), Arc::new(SystemClock), Arc::new(NoopObserver))),
+            secrets: Some(Arc::new(OneKey)),
+            credential_test: None,
+            agent_screen: None,
+            iam: Arc::new(UnusedIam),
+            clients: Arc::new(clients),
+            max_request_bytes: 1 << 20,
+            max_response_bytes: 1 << 20,
+            capabilities: crate::service_info::Capabilities {
+                chat_stream: true,
+                decision_trace_export: false,
+            },
+            limits: None,
+            dpop_enabled: false,
+            tool_interception: None,
+            tool_policy: None,
+            responses: None,
+            messages: None,
+            usage: None,
+        };
+        // (usage on, limits on) and the reads of (usage, cache, tokens).
+        for (usage_on, limits_on, want) in [(false, false, (0, 0, 0)), (false, true, (1, 1, 0)), (true, false, (0, 0, 1)), (true, true, (1, 1, 1))] {
+            for count in [&USAGE_READS, &CACHE_READS, &TOKEN_READS] {
+                count.store(0, Ordering::SeqCst);
+            }
+            let mut state = state.clone();
+            let sink = Arc::new(MemorySink::default());
+            state.usage = usage_on.then(|| {
+                Arc::new(UsageCapture {
+                    sink: sink.clone(),
+                    clock: Arc::new(SystemClock),
+                    entropy: Arc::new(OsEntropy),
+                })
+            });
+            state.limits = limits_on.then(|| Arc::new(crate::application::limits::Limits::new(LimitRules::default(), ScriptedStore::new(admit), Arc::new(SystemClock))));
+            let body = EnvelopeBytes(Bytes::from_static(br#"{"model":"fast","messages":[]}"#));
+            let resp = proxy(&COUNTED, state, caller(ORG_A_PRN), Forward::default(), body).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let reads = (USAGE_READS.load(Ordering::SeqCst), CACHE_READS.load(Ordering::SeqCst), TOKEN_READS.load(Ordering::SeqCst));
+            assert_eq!(reads, want, "usage {usage_on}, limits {limits_on}");
+            assert_eq!(sink.records().len(), usize::from(usage_on));
+        }
+    }
+}
