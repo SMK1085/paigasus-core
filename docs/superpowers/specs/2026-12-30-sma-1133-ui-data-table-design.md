@@ -359,7 +359,11 @@ library does and which steps `view.ts` does. The result must be this one:
   descending. There is no third state, and a click with the Shift key does the same as a click.
 - One column sorts at a time.
 - Text compares with `Intl.Collator('en', { numeric: true, sensitivity: 'base' })`. Two numbers compare
-  as numbers. `null` and `undefined` are last in both directions.
+  as numbers. `null`, `undefined` and an empty text are last in both directions. The empty text is a
+  difference from `useTableView` on purpose: an absent proto3 text is `''`, and a grouping already
+  shows it as "None" (decided in the whole-branch review, 2026-12-30).
+- The text filter reads visible columns only. A column that `columnVisible` hides gives no match, and
+  the input shows only when a visible column has `filter: true` (same review).
 - A date column gives its ISO text or its number as the value, never the visible text.
 
 **Filter.**
