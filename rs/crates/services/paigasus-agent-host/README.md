@@ -921,9 +921,15 @@ the two full URLs. No row holds a path.
 **Routes for the gateway.** The gRPC call `AgentRouteService.ListAgentRoutes` returns the enabled and
 active external agents of one organization. It has no REST route. It needs the IAM action
 `ReadAgentRoutes`, which the role `agent_gateway` holds at Root. The scope of the API key is not a
-rule for this call: only the IAM decision counts. If a row holds a word that this binary does not know,
-the answer leaves out that agent. The host logs a warning and adds 1 to
-`agent_host_agent_routes_skipped_total`.
+rule for this call: only the IAM decision counts. The answer leaves out an agent in two cases:
+
+- The row holds a word that this binary does not know.
+- The agent has a credential, and the request does not set `accepts_sealed_credentials`. So a gateway
+  that cannot send the credential never calls the agent with no credential.
+
+For each agent that it leaves out, the host logs a warning and adds 1 to
+`agent_host_agent_routes_skipped_total`. A route with a credential holds the sealed blob and its
+generation. The host cannot open the blob.
 
 IAM must know the three actions first. An older IAM gives `InvalidAction`, and the API answers 503.
 

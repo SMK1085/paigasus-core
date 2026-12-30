@@ -279,7 +279,7 @@ These families exist only when `[grpc_tls]` is set (SMA-1064). Each replica repo
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `agent_host_agent_routes_skipped_total` | counter | none | External agents that an answer of `ListAgentRoutes` left out, because the row holds a word that this binary does not know. It counts one for each agent and each answer. The warning in the log names the agent. The usual cause is an old replica next to a newer release: replace the old replica. |
+| `agent_host_agent_routes_skipped_total` | counter | none | External agents that an answer of `ListAgentRoutes` left out. It counts one for each agent and each answer. The warning in the log names the agent and the cause. Cause 1: the row holds a word that this binary does not know. The usual reason is an old replica next to a newer release: replace the old replica. Cause 2: the agent has a credential, and the request did not set `accepts_sealed_credentials`. The gateway then does not serve this agent. Use a gateway release that can send the credential. |
 
 ---
 

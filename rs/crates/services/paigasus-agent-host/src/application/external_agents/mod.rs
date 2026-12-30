@@ -252,13 +252,29 @@ impl AgentRoutes {
 
     /// The active and enabled agents of `org`, in order of the label.
     ///
+    /// With `accepts_sealed` false, the answer leaves out each agent that has a credential, and counts
+    /// it (SMA-1045 spec 5.2). So a gateway that cannot send a credential never calls such an agent
+    /// with none.
+    ///
     /// The scope of an API key is not a rule here (spec 6.2): only the IAM decision counts. An API
     /// key cannot have the Root scope, so with the scope rule one gateway could read one org only.
     /// The grant of `ReadAgentRoutes` at Root is the control. So this calls [`self_query`] and not
     /// [`authorize_org`].
-    pub async fn list(&self, caller: &Caller, org: Uuid) -> Result<Vec<ExternalAgentRecord>, AdminError> {
+    pub async fn list(&self, caller: &Caller, org: Uuid, accepts_sealed: bool) -> Result<Vec<ExternalAgentRecord>, AdminError> {
         self_query(self.iam.as_ref(), caller, org, READ_AGENT_ROUTES_ACTION).await?;
-        Ok(self.registry.routes(org).await?)
+        let mut routes = self.registry.routes(org).await?;
+        if !accepts_sealed {
+            routes.retain(|record| {
+                let sealed = record.credential_blob.is_some();
+                if sealed {
+                    let agent = record.id.uuid();
+                    tracing::warn!(%org, %agent, "the routes leave out an external agent, because the gateway does not accept a sealed credential");
+                    metrics::counter!(paigasus_observability::names::AGENT_HOST_AGENT_ROUTES_SKIPPED_TOTAL).increment(1);
+                }
+                !sealed
+            });
+        }
+        Ok(routes)
     }
 }
 

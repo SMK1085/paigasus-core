@@ -201,8 +201,11 @@ fn route_message(record: ExternalAgentRecord) -> pb::AgentRoute {
         route_generation: number(record.route_generation),
         entry_paths: entry_path_numbers(&record.fields.entry_paths),
         allow_system_messages: record.fields.allow_system_messages,
-        // SMA-1045: the host does not send the credential to the gateway yet.
-        sealed_credential: None,
+        // SMA-1045: only a gateway that asks for it gets a record with a blob (`AgentRoutes::list`).
+        sealed_credential: record.credential_blob.map(|blob| pb::SealedAgentCredential {
+            blob: blob.as_bytes().to_vec().into(),
+            generation: record.credential_generation,
+        }),
     }
 }
 
@@ -336,7 +339,7 @@ impl ExternalAgentService for ExternalAgentGrpcSlot {
 impl AgentRouteService for AgentRouteGrpcSlot {
     async fn list_agent_routes(&self, request: Request<pb::ListAgentRoutesRequest>) -> Result<Response<pb::ListAgentRoutesResponse>, Status> {
         self.call("ListAgentRoutes", request, |routes, caller, m| async move {
-            let items = routes.list(&caller, org_of(&m.org_prn)?).await?;
+            let items = routes.list(&caller, org_of(&m.org_prn)?, m.accepts_sealed_credentials).await?;
             Ok(pb::ListAgentRoutesResponse {
                 routes: items.into_iter().map(route_message).collect(),
             })

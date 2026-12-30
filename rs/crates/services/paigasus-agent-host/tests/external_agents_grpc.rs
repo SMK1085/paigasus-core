@@ -7,11 +7,12 @@ mod support;
 
 use std::sync::Arc;
 
+use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 use paigasus_agent_host::adapters::grpc::{AgentRouteGrpcSlot, ExternalAgentGrpcSlot};
 use paigasus_agent_host::adapters::persistence::external_agents::PgExternalAgentRegistry;
 use paigasus_agent_host::application::external_agents::{AgentRoutes, ExternalAgentAdmin};
 use paigasus_agent_host_core::ids::AgentId;
-use paigasus_agent_host_core::ports::IdSource;
+use paigasus_agent_host_core::ports::{ExternalAgentRegistry, IdSource};
 use paigasus_proto::paigasus::agents::v1 as pb;
 use paigasus_proto::paigasus::agents::v1::agent_route_service_client::AgentRouteServiceClient;
 use paigasus_proto::paigasus::agents::v1::agent_route_service_server::AgentRouteServiceServer;
@@ -19,6 +20,7 @@ use paigasus_proto::paigasus::agents::v1::external_agent_service_client::Externa
 use paigasus_proto::paigasus::agents::v1::external_agent_service_server::ExternalAgentServiceServer;
 use paigasus_proto::paigasus::common::v1::ErrorReason;
 use sea_orm::DatabaseConnection;
+use support::external::{blob, external_fields, key_author, register as register_external};
 use support::inbox::{insert_agent, migrated_postgres};
 use support::stub_iam::{StubIam, TOKEN, org_prn, principal_prn};
 use tonic::metadata::MetadataValue;
@@ -527,11 +529,11 @@ async fn a_taken_label_and_the_limit_have_their_own_answers() {
     registered(&mut c, "support").await;
 }
 
-async fn routes(c: &mut Clients) -> Result<Vec<pb::AgentRoute>, Status> {
+async fn routes(c: &mut Clients, accepts_sealed_credentials: bool) -> Result<Vec<pb::AgentRoute>, Status> {
     c.routes
         .list_agent_routes(req(pb::ListAgentRoutesRequest {
             org_prn: org_prn(org()),
-            accepts_sealed_credentials: false,
+            accepts_sealed_credentials,
         }))
         .await
         .map(|r| r.into_inner().routes)
@@ -556,7 +558,7 @@ async fn the_routes_need_read_agent_routes_and_no_key_scope() {
         .unwrap();
 
     let mut gateway = serve(&db, key(ROUTES).with_key_scope(&org_prn(u(0x600)))).await;
-    let found = routes(&mut gateway).await.expect("the grant is the control");
+    let found = routes(&mut gateway, false).await.expect("the grant is the control");
     assert_eq!(gateway.iam.self_query_args(), [(principal_prn(u(0x10)), "ReadAgentRoutes".to_owned(), org_prn(org()))]);
     let want = pb::AgentRoute {
         agent_prn: made.agent_prn,
@@ -573,11 +575,61 @@ async fn the_routes_need_read_agent_routes_and_no_key_scope() {
     assert_eq!(found, [want], "the disabled agent is not there");
 
     for actions in [MANAGE, READ, &["ManageAgents"]] {
-        let status = routes(&mut serve(&db, key(actions)).await).await.unwrap_err();
+        let status = routes(&mut serve(&db, key(actions)).await, false).await.unwrap_err();
         assert_eq!(status.code(), Code::PermissionDenied, "{actions:?}");
     }
-    let status = routes(&mut serve(&db, key(ROUTES).self_query_outage()).await).await.unwrap_err();
+    let status = routes(&mut serve(&db, key(ROUTES).self_query_outage()).await, false).await.unwrap_err();
     assert_eq!(status.code(), Code::Unavailable);
+}
+
+/// SMA-1045 spec 5.2: a gateway that does not ask for sealed credentials does not get an agent with a
+/// credential. So it never calls that agent with no credential. The host counts the agent that it
+/// leaves out.
+#[tokio::test]
+async fn a_route_with_a_credential_needs_the_flag() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    register_external(&db, &AgentId::new(org(), u(1)), "plain").await;
+    PgExternalAgentRegistry::new(db.clone())
+        .register(&AgentId::new(org(), u(2)), "sealed", &external_fields(), Some(&blob(9)), 500, &key_author())
+        .await
+        .expect("register an agent with a credential");
+    let mut c = serve(&db, key(ROUTES)).await;
+
+    // The server task runs on this thread, so the local recorder gets its counters.
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _guard = metrics::set_default_local_recorder(&recorder);
+    let mut total = 0;
+    // A snapshot takes the value of each counter, so keep the sum.
+    let mut skipped = move || {
+        total += snapshotter
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .filter(|(key, ..)| key.key().name() == paigasus_observability::names::AGENT_HOST_AGENT_ROUTES_SKIPPED_TOTAL)
+            .map(|(.., value)| match value {
+                DebugValue::Counter(n) => n,
+                other => panic!("not a counter: {other:?}"),
+            })
+            .sum::<u64>();
+        total
+    };
+    let labels = |routes: &[pb::AgentRoute]| routes.iter().map(|r| r.label.clone()).collect::<Vec<_>>();
+
+    let old = routes(&mut c, false).await.expect("an old gateway");
+    assert_eq!(labels(&old), ["plain"]);
+    assert_eq!(skipped(), 1, "one agent, one answer");
+    let new = routes(&mut c, true).await.expect("a new gateway");
+    assert_eq!(labels(&new), ["plain", "sealed"]);
+    assert_eq!(new[0].sealed_credential, None);
+    assert_eq!(
+        new[1].sealed_credential,
+        Some(pb::SealedAgentCredential {
+            blob: vec![9; 58].into(),
+            generation: 1
+        })
+    );
+    assert_eq!(skipped(), 1, "the new gateway loses no route");
 }
 
 /// Criterion 6: the message of a route has exactly these fields. A new field needs a change here, so
