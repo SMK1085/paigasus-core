@@ -9,7 +9,9 @@
 // The id then goes into the RSC answer of each request, not into a static chunk. A clause-level `import type` of
 // an actions module is safe: TypeScript removes it.
 //
-// Test 1 reads the sources. Test 2 reads the build that the Moon `test` task makes first.
+// The source tests read the sources. The chunk test reads the build that the Moon `test` task makes first.
+//
+// The same source walk makes sure that no client module reaches a module that imports `server-only`.
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -64,10 +66,17 @@ export function readModule(file: string, text: string): Module {
   return { client, server, valueImports };
 }
 
-/** Each module that a client module reaches through value imports, with an action import it makes. */
-export function clientActionImports(modules: ReadonlyMap<string, Module>, resolveImport: (from: string, specifier: string) => string | null): string[] {
+/** Every source module of the app, read from `SOURCE_DIRS`. */
+function appModules(): Map<string, Module> {
+  const modules = new Map<string, Module>();
+  for (const dir of SOURCE_DIRS) for (const file of sourceFiles(path.join(APP_ROOT, dir))) modules.set(file, readModule(file, readFileSync(file, 'utf8')));
+  return modules;
+}
+
+/** `starts`, and each module of `modules` that they reach through value imports. */
+function reachedModules(modules: ReadonlyMap<string, Module>, starts: readonly string[], resolveImport: (from: string, specifier: string) => string | null): Set<string> {
   const reached = new Set<string>();
-  const queue = [...modules].filter(([, module]) => module.client).map(([file]) => file);
+  const queue = [...starts];
   while (queue.length > 0) {
     const file = queue.pop() as string;
     if (reached.has(file)) continue;
@@ -77,6 +86,13 @@ export function clientActionImports(modules: ReadonlyMap<string, Module>, resolv
       if (target !== null && modules.has(target)) queue.push(target);
     }
   }
+  return reached;
+}
+
+/** Each module that a client module reaches through value imports, with an action import it makes. */
+export function clientActionImports(modules: ReadonlyMap<string, Module>, resolveImport: (from: string, specifier: string) => string | null): string[] {
+  const clients = [...modules].filter(([, module]) => module.client).map(([file]) => file);
+  const reached = reachedModules(modules, clients, resolveImport);
   const findings: string[] = [];
   for (const file of [...reached].sort()) {
     for (const specifier of modules.get(file)?.valueImports ?? []) {
@@ -110,9 +126,18 @@ export function chunksWithIds(chunks: ReadonlyMap<string, string>, ids: readonly
 
 describe('client modules and Server Actions (SMA-976)', () => {
   it('no module that a client module reaches imports an actions module as a value', () => {
-    const modules = new Map<string, Module>();
-    for (const dir of SOURCE_DIRS) for (const file of sourceFiles(path.join(APP_ROOT, dir))) modules.set(file, readModule(file, readFileSync(file, 'utf8')));
-    expect(clientActionImports(modules, resolve)).toEqual([]);
+    expect(clientActionImports(appModules(), resolve)).toEqual([]);
+  });
+
+  it('no client module reaches a module that imports server-only', () => {
+    const modules = appModules();
+    const clients = [...modules].filter(([, module]) => module.client).map(([file]) => file);
+    // An empty list would make the check below pass for nothing.
+    expect(clients.length).toBeGreaterThan(0);
+    const findings = clients.filter((file) => [...reachedModules(modules, [file], resolve)].some((entry) => modules.get(entry)?.valueImports.includes('server-only') === true));
+    expect(findings.map((file) => path.relative(APP_ROOT, file))).toEqual([]);
+    // These shared parts are plain modules: a server page and a client definition both import them.
+    for (const name of ['time.tsx', 'run-parts.tsx', 'external-agent-state.tsx']) expect(modules.get(path.join(APP_ROOT, 'app/_components', name))?.client, name).toBe(false);
   });
 
   it('no chunk of the build holds the id of a Server Action', () => {

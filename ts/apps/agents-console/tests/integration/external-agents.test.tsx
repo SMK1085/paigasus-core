@@ -246,7 +246,7 @@ describe('the section "External agents"', () => {
 
   it('shows an archived agent only with the filter', async () => {
     world({ seeds: [{ id: AGENT, label: 'gone', url: 'https://a.example.com/', archived: true }] });
-    expect(await list()).toContain('This organization has no external agents.');
+    expect(await list()).toMatch(/<h3[^>]*>This organization has no external agents\.<\/h3>/);
     expect(section(await list({ archived: '1' }))).toMatch(/gone[\s\S]*Archived/);
   });
 });
