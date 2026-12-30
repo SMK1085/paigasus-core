@@ -170,7 +170,7 @@ Obey these three import rules:
 
 - Do not import a Server Action. The action comes in through `context`.
 - Import only types from a module that imports `server-only`.
-- Use the link component that the table uses today, for example `ZoneLink`.
+- Use the link component of the console, for example `ZoneLink`.
 
 ### Columns
 
@@ -203,7 +203,13 @@ A definition also has these keys:
 - `detail(row, context)` renders an area below the row. `null` means no area.
 - `recordProps(row, context)` gives attributes of the `<tbody>` of a record. It needs `detail`.
 - `columnVisible(columnId, context)` hides a column on a condition. A hidden column does not sort or
-  group the table.
+  group the table, and the text filter does not read it.
+
+Obey these rules for a header and for the sort:
+
+- A hidden header (`headerHidden`) has no sort button, also with `sort: true`.
+- An empty text sorts last in both directions, like `null` and `undefined`. In `useTableView`, an empty
+  text is first in the ascending direction.
 
 The second type parameter of `defineDataTable` is the type of `context`. When you set it, `DataTable`
 needs the `context` prop. A server page passes only serializable values and Server Actions in
@@ -226,17 +232,26 @@ needs the `context` prop. A server page passes only serializable values and Serv
 - `truncated` is true when the server cut the list. The table then has pages, but no sort, no filter
   and no grouping. A sort of one part of the data gives a wrong picture. The page shows its own note
   about the cut.
-- With `truncated: false`, the table sorts, filters, groups and pages the rows. A page has 50 rows by
-  default. A grouped table has no pages.
-- The filter input shows when the table has more than `FILTER_MIN_ROWS` (10) rows.
+- With `truncated: false`, the table sorts, filters, groups and pages the rows. A grouped table has no
+  pages.
+- `mode` takes three optional keys in `complete`:
+  - `pageSize` is the number of rows of a page. The default is 50. It also replaces a number below 1.
+  - `filterLabel` is the label of the filter input. The default is `'Filter'`.
+  - `groupLabel` is the label of the group control. The default is `'Group by'`. It is not the column
+    option of the same name.
+- The filter input shows when the table has more than `FILTER_MIN_ROWS` (10) rows and a visible column
+  has `filter: true`. After it showed, it stays when the rows become fewer.
+- The filter reads only visible columns. When the last visible filter column hides, the input goes away
+  and the table removes the filter.
 - The sort, the filter and the grouping are not in the URL. A reload removes them.
 - Use `server` when the browser has one page. The table shows the `Pager` with the hrefs of the page.
   It ignores `sort`, `filter` and `group`. Use `pager: null` for a list with no pages.
 - A server-paged table gets sort when SMA-1134 is complete.
 
-With no rows and an `empty` prop, the table shows an `EmptyState`. With no rows and no `empty` prop, it
-shows only the toolbar and the pager. In server mode, a page after the end of the list has no rows and
-a `previousHref`. The table then shows "No more rows.".
+With no rows and an `empty` prop, the table shows an `EmptyState`. `empty` has the shape
+`{ title, description?, headingLevel? }`. `headingLevel` is 2, 3 or 4, and the default is 3. With no
+rows and no `empty` prop, the table shows only the toolbar and the pager. In server mode, a page after
+the end of the list has no rows and a `previousHref`. The table then shows "No more rows.".
 
 ### Rows
 
