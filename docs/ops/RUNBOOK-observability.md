@@ -706,8 +706,8 @@ line, the failure is in step 1 or 2, before NATS.
   gauge on the replicas that already run. `0` there also points to the broker. `1` there points to
   the config, the credentials or the network path of the new pod, or to stream drift.
 - The window is short. After the migration it is usually less than 2 s, plus about 5 s for each
-  broker address that does not answer. A scrape can miss it, so do not use a missing series as
-  evidence.
+  broker address that does not answer, plus `publish_timeout_secs` (default 2 s) if a JetStream
+  request gets no answer. A scrape can miss it, so do not use a missing series as evidence.
 - `TargetDown` can fire, because the port is closed between the restarts. If scrapes do hit the
   window and no other replica serves, `IamGrpcHealthNotServing` can fire. The cause is then NATS,
   not the database.
@@ -763,9 +763,10 @@ list.
 JSON, because the `Error:` and `Caused by:` lines are plain text.
 
 > **Permissions, TLS and credentials** have their own runbook: [`RUNBOOK-nats.md`](./RUNBOOK-nats.md)
-> (SMA-493). A denied publish does not fail its *request* with a permissions error — it times out,
-> so it never crash-loops like anything in this section. It is not silent, though: the broker's
-> permissions-violation text is still logged at `error` level (`RUNBOOK-nats.md` §1), and
+> (SMA-493). After the boot, a denied *event* publish does not fail its *request* with a permissions
+> error — it times out, so it never crash-loops like anything in this section. (A missing stream
+> grant does fail the boot: see its §3.) It is not silent, though: the broker's permissions-violation
+> text is still logged at `error` level (`RUNBOOK-nats.md` §1), and
 > `IamOutboxPublishFailures` (§4 above) still fires when publishes keep timing out for about 90 s or more.
 
 ### `IamOutboxRelayStalled` — the relay has stopped ticking (critical)

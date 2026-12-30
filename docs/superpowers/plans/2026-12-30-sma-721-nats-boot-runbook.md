@@ -33,7 +33,7 @@
 - [x] **Step 1: Run the search of spec section 6 item 1.** Expected: matches in all three files.
 - [x] **Step 2: Apply spec sections 5.1 to 5.5** to `RUNBOOK-observability.md`, verbatim, without the quote marks.
 - [x] **Step 3: Apply spec sections 5.6 and 5.7** to `RUNBOOK-nats.md`, and 5.8 to `RUNBOOK-containers.md`.
-- [x] **Step 4: Run the search again.** Expected: only `RUNBOOK-nats.md:156`.
+- [x] **Step 4: Run the search again.** Expected: only `RUNBOOK-nats.md:157`.
 - [x] **Step 5: Check the references.** Print each cited `main.rs` line and compare it with the text. Check that `RUNBOOK-nats.md` §3 and §4 cover the `could not be ensured`, `could not be loaded` and `could not be parsed` errors, and that `git diff` does not touch the heading.
-- [x] **Step 6: Run the gate.** `moon run repo:observability-drift --force`. Expected: pass.
+- [x] **Step 6: Run the gate.** Run `export PATH="$HOME/.proto/shims:$HOME/.proto/bin:$PATH"` first, then `moon run repo:observability-drift --force`. Expected: pass.
 - [x] **Step 7: Commit.** `docs(repo): correct the NATS boot order in the runbooks (SMA-721)`

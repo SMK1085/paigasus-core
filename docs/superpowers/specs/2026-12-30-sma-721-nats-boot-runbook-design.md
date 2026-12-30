@@ -130,8 +130,8 @@ Non-goals:
 >   gauge on the replicas that already run. `0` there also points to the broker. `1` there points to
 >   the config, the credentials or the network path of the new pod, or to stream drift.
 > - The window is short. After the migration it is usually less than 2 s, plus about 5 s for each
->   broker address that does not answer. A scrape can miss it, so do not use a missing series as
->   evidence.
+>   broker address that does not answer, plus `publish_timeout_secs` (default 2 s) if a JetStream
+>   request gets no answer. A scrape can miss it, so do not use a missing series as evidence.
 > - `TargetDown` can fire, because the port is closed between the restarts. If scrapes do hit the
 >   window and no other replica serves, `IamGrpcHealthNotServing` can fire. The cause is then NATS,
 >   not the database.
@@ -177,6 +177,9 @@ The stream-drift bullet does not change. After it, add:
 > `kubectl logs --previous` (or the platform-equivalent) on the crash-looping pod. Do not filter for
 > JSON, because the `Error:` and `Caused by:` lines are plain text.
 
+In the note after this paragraph, limit "a denied publish … never crash-loops" to an event publish
+after the boot, because a missing stream grant does fail the boot (found in the final review).
+
 ### 5.5 `RUNBOOK-observability.md`: two references
 
 - `:137` (F7): "for what a `0` reading alongside a crash-looping *new* pod means versus a `0` on an
@@ -206,7 +209,7 @@ complete (the migration, or a later step such as the NATS connection)".
 ## 6. Verification
 
 1. This search matches F1 to F6, F8 and F9 before the edit (measured). After the edit it matches only
-   `RUNBOOK-nats.md:156`, which is about another subject. It is multiline, because F2 breaks across
+   `RUNBOOK-nats.md:157`, which is about another subject. It is multiline, because F2 breaks across
    two lines:
    `rg -U 'before\s+anything\s+binds|before\s+any\s+listener|no\s+port\s+bound|no-listener|no\s+metrics\s+(exist|scrape)|final\s+line|Two\s+distinct\s+causes|schema\s+is\s+not\s+yet\s+applied' docs/ops`.
    For F7, read row `:137`.
