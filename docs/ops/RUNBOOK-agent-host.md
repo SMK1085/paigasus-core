@@ -1263,7 +1263,7 @@ write and the reseal calls. Turn the credentials on in this order:
    release sends it. An older gateway answers 404 `agent-not-found` for each agent with a credential.
 3. Set the public key of the gateway: `external_agents.recipient_public_key_file`, or
    `agentHost.externalAgents.recipientPublicKeySecret` in the Helm chart. The host then reports
-   `agents.external.credential`.
+   `agents.external.credential`, but only when `grpc_addr` is also set.
 4. Deploy the agents console. The current agents console has no field for the credential.
 
 **Errors of a write.** The answer holds the code. Only `agent-credential-sealing-failed` also writes a
@@ -1276,8 +1276,8 @@ log line.
 | `agent-credential-sealing-failed` (503) | Read the `error` lines of the host. `cannot read the recipient public key file of the agent credentials` has the `path` and the `kind`. `io` means that the host cannot read the file. `length` means that the file does not hold exactly 32 bytes. `the seal of an agent credential failed` has the `key_id`. | Correct the file or the Secret. Then do the write again. The host reads the file on each seal, so a restart is not necessary. |
 | `agent-credential-changed` (409) | For a set: the state changed in each of 3 tries. A reseal ran, or the host read a new public key. `GET /v1/external-agents/{agent}/changes` shows `reseal_credential` rows. For the reseal call: the stored generation or key id is not the expected one. | Do the write again after the reseal ends. For the reseal call, read the list again. |
 
-**Replace a credential at the agent.** A write reaches the gateway after 30 s, or after 300 s when the
-gateway cannot load the routes. Do these steps:
+**Replace a credential at the agent.** A write reaches the gateway at the latest after 30 s. When the
+gateway cannot load the routes, it reaches the gateway at the latest after 300 s. Do these steps:
 
 1. Let the agent accept the old and the new credential.
 2. Set the new credential with `PUT /v1/external-agents/{agent}/credential`. This ends the open runs of
@@ -1287,9 +1287,16 @@ gateway cannot load the routes. Do these steps:
 **A removal is not a revocation.** A person who can write in the database can put back an old blob, and
 the gateway opens it. To revoke a credential, revoke it at the agent.
 
-**A change of the gateway key.** Each replica compares the blobs with the public key that it reads. First,
-make sure that each replica has the new key and that no older pod runs. Only a reseal list that you read
-after that counts. An empty list before that is no proof that nobody needs the old key.
+**A change of the gateway key.** Each replica compares the blobs with the public key that it reads.
+First, give each gateway the new private key (`RUNBOOK-model-credentials.md`, section 5, step 1). Then
+give the agent host the new public key. Make sure that each agent host replica has the new key, and that
+no agent host pod with the old key runs. Only a reseal list that you read after that counts. An empty
+list before that is no proof that nobody needs the old key.
+
+`ListExternalAgentCredentialsToReseal` gives the reseal list, in pages. No release has a reseal command
+yet. Until then, an admin sets each listed credential again. Exit code 0 of the command
+`model-credentials reseal` does not cover these credentials. Remove the old key only when that list is
+empty.
 
 #### Rollout order
 

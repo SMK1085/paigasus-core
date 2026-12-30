@@ -980,8 +980,8 @@ one, and no field says nothing. In gRPC, the fields are `new_credential` and `re
 | yes or no | no, but the request holds a `url` | new credential or remove | The host sets or removes the credential. |
 | yes or no | the request holds no `url` | new credential or remove | Refused with `invalid-agent-field` for the field `credential`. Use `PUT` or `DELETE` on the credential route. |
 
-**A write reaches the gateway with a delay.** The gateway uses the new state after 30 s, or after 300 s
-when it cannot load the routes. Until then, it can call the agent with the state before the write. So
+**A write reaches the gateway with a delay.** The gateway uses the new state at the latest after 30 s.
+When it cannot load the routes, it uses the new state at the latest after 300 s. Until then, it can call the agent with the state before the write. So
 keep an old credential valid at the agent for this time.
 
 **A removal is not a revocation.** A person who can write in the database can put back an old blob, and

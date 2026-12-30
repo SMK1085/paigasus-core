@@ -644,7 +644,6 @@ The agent-host refusals live in `paigasus.validateAgentHost`. `tests/refusals.sh
   `0.10.1`, because that agent host has no TLS listener. A tag that is not a version `X.Y.Z` passes.
 - R13. `externalAgents.recipientPublicKeySecret` is set, and `configToml` sets
   `external_agents.recipient_public_key_file`.
-
 - R14. `externalAgents.recipientPublicKeySecret` is set, and `agentHost.image.tag` is `0.11.0` or
   earlier. An empty tag is the `appVersion`. A tag that is not a version `X.Y.Z` passes.
 
