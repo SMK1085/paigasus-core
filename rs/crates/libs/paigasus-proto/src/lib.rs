@@ -120,3 +120,60 @@ debug_without_names!(UsageRecord in gateway {
     request_id, correlation_id, key_prefix;
     names: team_name, project_name, principal_name
 });
+
+/// SMA-1045: the same rule for the credential of an external agent.
+impl ::core::fmt::Debug for paigasus::agents::v1::AgentCredentialSecret {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.write_str("AgentCredentialSecret([REDACTED])")
+    }
+}
+
+/// The blob is not printed. The generation is not a secret.
+impl ::core::fmt::Debug for paigasus::agents::v1::SealedAgentCredential {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("SealedAgentCredential").field("generation", &self.generation).finish_non_exhaustive()
+    }
+}
+
+/// The blob and the key id are not printed.
+impl ::core::fmt::Debug for paigasus::agents::v1::ResealExternalAgentCredentialRequest {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("ResealExternalAgentCredentialRequest")
+            .field("agent_prn", &self.agent_prn)
+            .field("expected_generation", &self.expected_generation)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::paigasus::agents::v1::{AgentCredentialSecret, ExternalAgentCredentialToReseal, ResealExternalAgentCredentialRequest, SealedAgentCredential, SetExternalAgentCredentialRequest};
+
+    #[test]
+    fn no_debug_text_holds_an_agent_credential_or_a_blob() {
+        let secret = AgentCredentialSecret { bearer: "CANARY-VALUE".into() };
+        // The blob fields are `bytes::Bytes`. Its Debug prints ASCII as text.
+        let blob = b"CANARY-BLOB".to_vec();
+        let sealed = SealedAgentCredential {
+            blob: blob.clone().into(),
+            generation: 7,
+        };
+        let row = ExternalAgentCredentialToReseal {
+            sealed: Some(sealed.clone()),
+            ..Default::default()
+        };
+        let write = ResealExternalAgentCredentialRequest {
+            sealed_blob: blob.into(),
+            expected_generation: 7,
+            ..Default::default()
+        };
+        let set = SetExternalAgentCredentialRequest {
+            credential: Some(secret.clone()),
+            ..Default::default()
+        };
+        for text in [format!("{secret:?}"), format!("{set:?}"), format!("{sealed:?}"), format!("{row:?}"), format!("{write:?}")] {
+            assert!(!text.contains("CANARY"), "{text}");
+        }
+        assert!(format!("{sealed:?}").contains("generation: 7"));
+    }
+}

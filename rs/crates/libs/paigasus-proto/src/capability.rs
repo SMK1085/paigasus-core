@@ -66,7 +66,7 @@ mod tests {
     /// Every registered capability. Deliberately explicit: prost generates no
     /// variant iterator. `adding_a_capability_forces_updating_these_tests`
     /// below is what stops this list going stale.
-    const ALL: [Capability; 20] = [
+    const ALL: [Capability; 21] = [
         Capability::IamAuthzCedar,
         Capability::IamApikeys,
         Capability::IamAudit,
@@ -87,6 +87,7 @@ mod tests {
         Capability::GatewayCredentialTest,
         Capability::AgentsExternal,
         Capability::GatewayUsage,
+        Capability::AgentsExternalCredential,
     ];
 
     #[test]
@@ -135,6 +136,8 @@ mod tests {
         assert_eq!(Capability::AgentsExternal.as_wire_key().unwrap(), "agents.external");
         // SMA-1121. Pins the two-segment spelling.
         assert_eq!(Capability::GatewayUsage.as_wire_key().unwrap(), "gateway.usage");
+        // SMA-1045. Pins the three-segment spelling.
+        assert_eq!(Capability::AgentsExternalCredential.as_wire_key().as_deref(), Some("agents.external.credential"));
     }
 
     #[test]
@@ -200,8 +203,10 @@ mod tests {
 
     #[test]
     fn adding_a_capability_forces_updating_these_tests() {
-        // ALL covers discriminants 1..=20. Registering the next value fails here,
-        // which is the signal to extend ALL and the literals test above.
-        assert!(Capability::try_from(21).is_err());
+        // ALL covers discriminants 1..=20 and 22. 21 is reserved for another open pull request.
+        // Registering it, or 23, fails here: extend ALL and the literals test.
+        for free in [21, 23] {
+            assert!(Capability::try_from(free).is_err(), "{free}");
+        }
     }
 }

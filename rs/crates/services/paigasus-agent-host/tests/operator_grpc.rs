@@ -673,6 +673,7 @@ async fn fixture() -> Option<Fixture> {
             grpc: true,
             approvals: true,
             memory: true,
+            external_credential: false,
         },
         &operator_slot,
     )

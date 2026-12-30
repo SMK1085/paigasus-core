@@ -57,7 +57,7 @@ export function runProblemText(end: RunEnd): string | null {
     case 'stopped':
       return null;
     case 'interrupted':
-      return 'The agent waits for an approval. This page cannot answer it. Start a new conversation.';
+      return `The agent waits for an approval. This page cannot answer it. ${end.incomplete === true ? 'The answer is not complete. ' : ''}Start a new conversation.`;
     case 'cut':
       return 'The answer ended before it was complete. A tool can still run in the agent.';
     case 'failed':
@@ -72,9 +72,9 @@ export function runProblemText(end: RunEnd): string | null {
 }
 
 /** The short state for the live region. It does not repeat the text of a problem: the alert says it. */
-export function runStateText(end: RunEnd | null): string {
+export function runStateText(end: RunEnd | null, unassigned = false): string {
   if (end === null) return 'The agent answers.';
-  if (end.kind === 'done') return 'The answer is complete.';
+  if (end.kind === 'done') return unassigned ? 'The answer ended. The page does not show all of it.' : 'The answer is complete.';
   if (end.kind === 'stopped') return 'You stopped the call.';
   return '';
 }
@@ -84,6 +84,9 @@ export const CALL_COPY = {
   memoryHint: 'The conversation is only in this tab. It is gone when you leave the page.',
   noText: 'The agent gave no text.',
   unassigned: 'The agent sent its answer in a form that this page cannot show. The next message does not hold that answer.',
+  partMissing: 'The agent sent a message in a form that this page cannot assign. A part of the answer can be missing here. The next message does not hold that part.',
+  leftOut: 'The next message does not hold this message.',
+  leftOutFailed: `The next message does not hold this message. ${MAY_HAVE_STARTED}`,
   shownStart: 'The page shows only the first 20,000 characters.',
   noResult: 'No result.',
   waiting: 'The tool gave no result yet.',

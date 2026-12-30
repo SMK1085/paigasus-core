@@ -1,6 +1,6 @@
 [package]
 name = "paigasus-agent-host"
-version = "0.11.0"
+version = "0.11.1"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -81,6 +81,9 @@ paigasus-helikon-providers-openai = "=0.6.19"
 # `adapters::egress::sidecar_sealer` — the length-delimited codec of the control socket.
 tokio-util = { workspace = true, features = ["codec"] }
 paigasus-agent-host-core = { workspace = true }
+# `adapters::agent_credential` — the seal of the bearer credential of an external agent
+# (SMA-1045). The host uses the public key only. `moon.yml` hand-declares the `dependsOn` edge.
+paigasus-model-seal = { workspace = true }
 # `adapters::persistence::credential_store` — the `CredentialVault` port, its rows and the host
 # overlap rule (SMA-919). A path dependency, as in the egress-proxy sidecar.
 paigasus-egress-core = { path = "../../libs/paigasus-egress-core", version = "0.0.0" }

@@ -56,7 +56,8 @@ The calls are the same as in `RUNBOOK-tool-policies.md` section 1, steps 1 to 4.
   before the grant also gets the right.
 - The role is separate from `model_credential_resealer`. Use a different service account for each role. A
   role belongs to the account and not to the API key.
-- No service asks for this action yet. The agent host will use it (SMA-1045).
+- The agent host asks for this action in its two reseal calls: `ListExternalAgentCredentialsToReseal` and
+  `ResealExternalAgentCredential` (SMA-1045).
 - Before you upgrade IAM, look for a policy of your own with the id `agent_credential_resealer`. IAM does
   not start when it finds one. See `operator_collision` in `RUNBOOK-observability.md`.
 
@@ -136,7 +137,7 @@ ids must be values that nobody can guess.
 | Answer | Cause |
 |---|---|
 | 404 with no body | `[agents]` is off. |
-| 404 `agent-not-found` | The label does not exist, the agent is disabled, it has no path `interactive`, or the caller has no `InvokeAgent` on it. The client cannot see which. The log line `agent call refused` has the `reason`. |
+| 404 `agent-not-found` | The label does not exist, the agent is disabled, it has no path `interactive`, or the caller has no `InvokeAgent` on it. The client cannot see which. The log line `agent call refused` has the `reason`. An agent with a credential also gives this answer with each current gateway, because no gateway release sends the credential yet. The metric `agent_host_agent_routes_skipped_total` of the agent host counts these agents. |
 | 503 `agent-registry-unavailable` | The agent host does not answer and the routes in memory are older than 300 s. Or a name in the list of refused addresses did not resolve since the start. Look for `does not resolve` in the log: it names the config key. |
 | 400 `agent-input-refused` | The run input breaks a rule, it is too large, or its `protocolVersion` has a major number that is not 1. The text names the rule. |
 | 502 `agent-credential-refused` | The agent answered 401 or 403. |

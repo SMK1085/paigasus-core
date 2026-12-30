@@ -210,6 +210,11 @@ enum Capability {
   // "gateway.usage" — the gateway keeps usage records and serves UsageService (SMA-1121). No
   // service advertises it yet.
   CAPABILITY_GATEWAY_USAGE = 20;
+
+  // "agents.external.credential" — the agent host can seal a credential of an external agent
+  // (SMA-1045). Present when the public key setting is present. A client must not send a credential
+  // without it: an older host ignores the field. 21 is reserved for another capability.
+  CAPABILITY_AGENTS_EXTERNAL_CREDENTIAL = 22;
 }
 
 message GetServiceInfoRequest {}

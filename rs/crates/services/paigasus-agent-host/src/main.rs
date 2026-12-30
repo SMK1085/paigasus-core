@@ -23,6 +23,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use paigasus_agent_host::adapters::agent_credential::sealer_of;
 use paigasus_agent_host::adapters::agents::PgAgentResolver;
 use paigasus_agent_host::adapters::approvals::issuer::{HmacApprovalIssuer, SystemNonces};
 use paigasus_agent_host::adapters::approvals::metrics::prime_approval_metrics;
@@ -1050,7 +1051,13 @@ async fn boot(
         Some(iam) => {
             let registry = Arc::new(PgExternalAgentRegistry::new(db.clone()));
             route_slot.install(Arc::new(AgentRoutes::new(registry.clone(), Arc::clone(iam))))?;
-            let admin = Arc::new(ExternalAgentAdmin::new(registry, Arc::clone(iam), Arc::new(MintIds), config.external_agents.max_per_org));
+            let admin = Arc::new(ExternalAgentAdmin::new(
+                registry,
+                Arc::clone(iam),
+                Arc::new(MintIds),
+                sealer_of(&config.external_agents),
+                config.external_agents.max_per_org,
+            ));
             external_slot.install(Arc::clone(&admin))?;
             Some(admin)
         }
@@ -1293,7 +1300,7 @@ fn describe_agent_host_metrics() {
     describe_counter!(names::AGENT_HOST_TIMER_CANCEL_NOT_ACTIVE_TOTAL, "Buffered timer cancels that found the timer not live.");
     describe_counter!(
         names::AGENT_HOST_AGENT_ROUTES_SKIPPED_TOTAL,
-        "External agents that a route answer left out, because the row holds a word that this binary does not know."
+        "External agents that a route answer left out, because the row holds a word that this binary does not know, or the agent has a credential and the gateway does not accept one."
     );
     describe_histogram!(names::AGENT_HOST_SCHEDULER_PASS_DURATION_SECONDS, "Duration of one scheduler pass in seconds.");
     describe_gauge!(

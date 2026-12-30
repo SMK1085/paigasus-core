@@ -410,6 +410,14 @@ vendor keys do not change, and model calls continue to work during the run.
 > key and an old copy of the IAM database can still read the vendor keys. In that case, the
 > admins must also replace each vendor key at the vendor.
 
+> **WARNING: the credentials of external agents use the same key.** The agent host seals them to the
+> public key of the gateway. `model-credentials reseal` does not read them, so its exit code 0 does
+> not cover them. If the agent host has `external_agents.recipient_public_key_file` (chart value
+> `agentHost.externalAgents.recipientPublicKeySecret`), or had it before, first do "A change of the
+> gateway key" in `RUNBOOK-agent-host.md`. Do not remove the old key while
+> `ListExternalAgentCredentialsToReseal` gives a row, or while its `recipient_key_id` is not the new
+> key id. If you do, you can lose each such credential.
+
 **To stop.** You can stop before step 8 at any time. If you made the account of step 3, do step 7
 before you stop. That account must not stay. Always delete the token of the administrator with
 `rm -f admin-header`. Each gateway must keep all its private keys until step 8.
@@ -426,11 +434,15 @@ port forward, and set the shell variables again.
 You can also start again at step 1. That makes a different new key with a different name. Each
 earlier key is then an old key, also the new key of the first try. Keep all of them until step 8.
 
-**Backups.** A database backup from before the run needs the old private key. Step 8 makes a copy of
-that key. **Keep the copy while one such backup exists.** Start to count the retention time of the
-backups on the day when step 6 gives exit code 0. Also look for backups and volume snapshots that a
-person made. A retention rule possibly does not delete them, so they can exist for much longer. If
-you restore such a backup, add the old key again (see step 5). Then do steps 3 to 8 again.
+**Backups.** A backup of the IAM database or of the agent host database from before the change needs
+the old private key. Step 8 makes a copy of that key. **Keep the copy while one such backup
+exists.** For the IAM database, start to count the retention time on the day when step 6 gives exit
+code 0. For the agent host database, start on the day when its reseal list is empty.
+
+Also look for backups and volume snapshots that a person made. A retention rule possibly does not
+delete them, so they can exist for much longer. If you restore such a backup, add the old key again
+(see step 5). For an IAM backup, then do steps 3 to 8 again. For an agent host backup, then do "A
+change of the gateway key" in `RUNBOOK-agent-host.md` again, before you remove the old key.
 
 Tell the admins this: a reseal increases the generation of a vendor key and changes its update
 time. The field `updated_by` then has the service account of step 3. The vendor key does not change.
@@ -1078,6 +1090,12 @@ Do this step only when all of these are true:
 - Step 6 gave exit code 0 for `<new key id>`.
 - No IAM pod has the old key.
 - The IAM key check directly before this step showed `<new key id>`.
+- The agent host does not need the old key. Exit code 0 does not cover the credentials of external
+  agents. This applies when the agent host has `external_agents.recipient_public_key_file` (chart
+  value `agentHost.externalAgents.recipientPublicKeySecret`), or had it before. Then do "A change of
+  the gateway key" in `RUNBOOK-agent-host.md`. The `recipient_key_id` of
+  `ListExternalAgentCredentialsToReseal` must be `<new key id>`. That section shows how to compare
+  it. A different id: **stop**. Do not remove the old key. The list must also give no row.
 
 Do step 8 directly after step 7. If you waited, make `admin-header` again, do the IAM key check, and
 do steps 3, 6 and 7 again.
@@ -1161,7 +1179,9 @@ start the next item.
    **replace** the path of the missing file, and its entry in a volume, with the new one. Do not keep
    that path: a gateway does not start without a file of its list. In step 1, items 8 and 9, the boot
    logs cannot show the id of the lost key. They must show the id of each other key and the id of the
-   new key. After step 2, the admins must enter each vendor key again.
+   new key. After step 2, the admins must enter each vendor key again. If the agent host seals agent
+   credentials, also give it the new public key. Then the admins must set each agent credential again
+   (see "A change of the gateway key" in `RUNBOOK-agent-host.md`).
 
 6. Make sure that the working directory has no private key and no token. Then delete the directory.
 

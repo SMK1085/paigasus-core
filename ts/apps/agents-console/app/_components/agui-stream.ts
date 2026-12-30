@@ -101,7 +101,7 @@ function snapshotMessage(value: unknown): SnapshotMessage[] {
   }
 }
 
-/** A snapshot matters only for an agent that streams no text. So a bad one does not end the run. */
+/** Most agents also stream each message of a snapshot. So a bad one does not end the run. */
 function snapshotOf(messages: unknown): readonly SnapshotMessage[] | null {
   try {
     return Array.isArray(messages) ? messages.flatMap(snapshotMessage) : null;
