@@ -263,7 +263,7 @@ Deploy in this order: IAM, the agent host, the gateway, the public key setting o
 console. The details are in
 [`RUNBOOK-agent-host.md`, "The credentials of external agents"](RUNBOOK-agent-host.md#the-credentials-of-external-agents).
 
-**Set the first credential only when each gateway is later than 0.11.0.** An older gateway answers 404
+**Set the first credential only when each gateway is later than 0.12.0.** An older gateway answers 404
 `agent-not-found` for each agent with a credential.
 
 **A rollback of the gateway has the same result.** After a rollback to an older gateway, each agent with a

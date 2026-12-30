@@ -939,7 +939,7 @@ rule for this call: only the IAM decision counts. The answer leaves out an agent
 - The row holds a word that this binary does not know.
 - The agent has a credential, and the request does not set `accepts_sealed_credentials`. So a gateway
   that cannot send the credential answers 404 `agent-not-found` for this agent after its next load of
-  the routes. A gateway later than 0.11.0 sets the field and sends the credential. An older gateway does
+  the routes. A gateway later than 0.12.0 sets the field and sends the credential. An older gateway does
   not.
 
 For each agent that it leaves out, the host logs a warning and adds 1 to

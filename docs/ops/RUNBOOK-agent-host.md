@@ -279,7 +279,7 @@ These families exist only when `[grpc_tls]` is set (SMA-1064). Each replica repo
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `agent_host_agent_routes_skipped_total` | counter | none | External agents that an answer of `ListAgentRoutes` left out. It counts one for each agent and each answer. The warning in the log names the agent and the cause. Cause 1: the row holds a word that this binary does not know. The usual reason is an old replica next to a newer release: replace the old replica. Cause 2: the agent has a credential, and the request did not set `accepts_sealed_credentials`. The gateway is then too old: it cannot send the credential, and it answers 404 for this agent. Deploy a gateway later than 0.11.0. |
+| `agent_host_agent_routes_skipped_total` | counter | none | External agents that an answer of `ListAgentRoutes` left out. It counts one for each agent and each answer. The warning in the log names the agent and the cause. Cause 1: the row holds a word that this binary does not know. The usual reason is an old replica next to a newer release: replace the old replica. Cause 2: the agent has a credential, and the request did not set `accepts_sealed_credentials`. The gateway is then too old: it cannot send the credential, and it answers 404 for this agent. Deploy a gateway later than 0.12.0. |
 
 ---
 
@@ -1259,7 +1259,7 @@ The README of the agent host, "The credential of an external agent", holds the r
 write and the reseal calls. Turn the credentials on in this order:
 
 1. Deploy IAM, and then the agent host on ALL replicas (see the section before this one).
-2. Deploy a gateway later than 0.11.0 on ALL replicas. It sends the credential. An older gateway answers
+2. Deploy a gateway later than 0.12.0 on ALL replicas. It sends the credential. An older gateway answers
    404 `agent-not-found` for each agent with a credential.
 3. Set the public key of the gateway: `external_agents.recipient_public_key_file`, or
    `agentHost.externalAgents.recipientPublicKeySecret` in the Helm chart. The host then reports
@@ -1413,7 +1413,7 @@ gateway cannot open a credential that the agent host seals to the new key.
      item 1 has the setting, restart the agent host, and do this check again. If a place has it, use the
      correct row of item 1.
    - No output, or an error: this is no proof. Check the port forward, the token and the release of the agent
-     host. The release must be later than 0.11.0. The agent host must also have the setting `grpc_addr`. In
+     host. The release must be later than 0.11.1. The agent host must also have the setting `grpc_addr`. In
      the chart, this is `agentHost.grpcPort`, and it is empty by default. Without it, the list of capabilities
      is empty, and the command of section 5 cannot call the agent host. Set it if it is missing. Then do this check again.
 
