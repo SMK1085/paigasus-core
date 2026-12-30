@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // The Worker under test (SMA-432). It replays the parity corpora through the public API of
 // @paigasus/kernel. Each comparison has a label. A failed one is recorded as `<label>#<row>`, with
-// `!throw` after it for an unexpected throw. The two error comparisons (`prn_canonical.error` and
-// `bad_rand_hex`) catch each throw. So a wrong throw there records the label without `!throw`.
+// `!throw` after it for an unexpected throw. The two comparisons that expect a thrown error
+// (`prn_canonical.error` and `bad_rand_hex`) catch each throw. So a wrong throw there records the
+// label without `!throw`.
 import { mint, mintUuid7, prnBuild, prnCanonicalize, prnCedarEntityId, prnCedarEntityType, prnParse, sum } from '@paigasus/kernel';
 import type { ReplayRequest, ReplayResponse } from './protocol';
 

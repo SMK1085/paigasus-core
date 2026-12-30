@@ -20,7 +20,8 @@ export interface ReplayResponse {
   checked: Record<keyof ReplayRequest, number>;
   /**
    * One `<label>#<row index>` for each comparison that failed. An unexpected throw adds `!throw`.
-   * The two comparisons that expect an error catch each throw, so they never add it.
+   * The two comparisons that expect a thrown error (`prn_canonical.error` and `bad_rand_hex`)
+   * catch each throw, so they never add it.
    */
   mismatches: string[];
   mint: string;

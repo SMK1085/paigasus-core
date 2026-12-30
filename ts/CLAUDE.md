@@ -128,7 +128,7 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   paigasus-kernel-ts:generate-wasm` is their only writer: run it after a Rust kernel or wasm-binding
   edit, and commit all five. The same directory holds two hand-written files, `workerd-entry.js` and
   `workerd-entry.d.ts` (SMA-432). The package ships them, and `generate-wasm` does not write them.
-  `paigasus-kernel-ts:test` holds them to the source with seven checks.
+  `paigasus-kernel-ts:test` holds the five generated artifacts to the source with seven checks.
   Check 1: the committed glue equals the glue of a fresh build.
   Check 2: the binary's import and export lists equal those of a fresh build.
   Check 3: the committed pair replays all six parity corpora.

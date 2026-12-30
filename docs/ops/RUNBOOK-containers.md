@@ -58,15 +58,17 @@ it too — a bad edit there already reds the ordinary `moon ci` build, so the im
 new coverage. The five committed wasm artifacts and `rs/crates/bindings/paigasus-wasm/package.json`
 are `inputs` of the console `build`/`test` tasks (`ts/apps/*/moon.yml`,
 `ts/packages/paigasus-console-core/moon.yml`) for this reason, and stay off the filter.
-The two hand-written files of that crate, `workerd-entry.js` and `workerd-entry.d.ts`, also stay
-off the filter (SMA-432). They are `inputs` of the console `test` tasks, and the `.d.ts` file is
-also an input of the console `typecheck` tasks. They are not inputs of the console `build` tasks,
-because the Next build does not select them.
 `rs/crates/bindings/paigasus-node-bindings/package.json` and its two siblings, `index.js` and
 `index.d.ts`, are `inputs` of `paigasus-kernel-ts:test` for the same reason, and stay off the
 filter. Since SMA-667 the build tasks do not write the two glue files, and
 `tests/committed-napi-glue.test.ts` reds the ordinary `moon ci` when the committed copy is not the
 generator's output.
+The two hand-written files of `rs/crates/bindings/paigasus-wasm`, `workerd-entry.js` and
+`workerd-entry.d.ts`, also stay off the filter (SMA-432). They are `inputs` of the console `test`
+tasks. The `.d.ts` file is also an input of the console `typecheck` tasks and of
+`paigasus-console-core-ts:build`. The `.js` file is also an input of
+`paigasus-console-core-ts:test-e2e`. They are not inputs of the `build` tasks of the three apps,
+because the Next build does not select them.
 
 A second clause covers the image SMOKE (SMA-675). A file is also on the filter when the console
 smoke depends on it at runtime, so that a change to it can red the smoke while the ordinary build
