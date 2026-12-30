@@ -115,6 +115,7 @@ impl Iam for FakeIam {
             memberships: Vec::new(),
             role_grants: Vec::new(),
             scope_prn: self.scope.to_owned(),
+            ..Default::default()
         })
     }
 

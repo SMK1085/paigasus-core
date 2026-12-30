@@ -1198,6 +1198,7 @@ mod tests {
             memberships: Vec::new(),
             role_grants: Vec::new(),
             scope_prn: CALLER_SCOPE.to_owned(),
+            ..Default::default()
         }
     }
 
