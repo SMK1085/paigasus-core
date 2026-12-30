@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// The markup, the server mode and the empty states of DataTable (SMA-1133).
+import { act, render, screen, within } from '@testing-library/react';
+import type { ReactElement } from 'react';
+import { hydrateRoot } from 'react-dom/client';
+import { renderToString } from 'react-dom/server';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { PagerProps } from '../../src/components/pager';
+import { DataTable, type DataTableMode } from '../../src/data-table/index';
+import { LinkProvider, type LinkProps } from '../../src/nav/link';
+import { expectNoAxeViolations } from '../axe';
+import { PEOPLE, peopleTable, type Person } from './support';
+
+const COMPLETE: DataTableMode = { kind: 'complete', truncated: false };
+const NO_PAGES: DataTableMode = { kind: 'server', pager: null };
+const NONE: readonly Person[] = [];
+
+const server = (hrefs: Partial<PagerProps> = {}): DataTableMode => ({ kind: 'server', pager: { label: 'People pages', previousHref: null, nextHref: null, ...hrefs } });
+
+/** The first cell of each record. It is the row header with the name. */
+const names = (): (string | null)[] => screen.getAllByRole('rowheader').map((cell) => cell.textContent);
+
+function ZoneLink({ href, children }: LinkProps): ReactElement {
+  return (
+    <a href={href} data-zone="yes">
+      {children}
+    </a>
+  );
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('the markup', () => {
+  it('renders a native table with the label', () => {
+    render(<DataTable table={peopleTable} rows={PEOPLE} mode={COMPLETE} label="People" />);
+    const table = screen.getByRole('table', { name: 'People' });
+    expect(table.tagName).toBe('TABLE');
+    expect(table).not.toHaveAttribute('role');
+    expect(screen.queryByRole('grid')).toBeNull();
+  });
+
+  it('uses labelledBy', () => {
+    render(
+      <>
+        <h2 id="people-title">All people</h2>
+        <DataTable table={peopleTable} rows={PEOPLE} mode={COMPLETE} labelledBy="people-title" />
+      </>,
+    );
+    expect(screen.getByRole('table', { name: 'All people' })).toHaveAttribute('aria-labelledby', 'people-title');
+  });
+
+  it('a caption names the table', () => {
+    render(<DataTable table={peopleTable} rows={PEOPLE} mode={COMPLETE} label="People" caption="Newest people first" />);
+    const table = screen.getByRole('table', { name: 'Newest people first' });
+    expect(table).not.toHaveAttribute('aria-label');
+    expect(table.querySelector('caption')).toHaveTextContent('Newest people first');
+  });
+
+  it.each([
+    ['complete', COMPLETE],
+    ['server', NO_PAGES],
+  ])('renders one tbody and one row for each record, in the input order, in %s mode', (_name, mode) => {
+    render(<DataTable table={peopleTable} rows={PEOPLE} mode={mode} label="People" />);
+    const table = screen.getByRole<HTMLTableElement>('table');
+    expect(table.tBodies).toHaveLength(1);
+    expect(table.tBodies[0]?.rows).toHaveLength(PEOPLE.length);
+    expect(names()).toEqual(PEOPLE.map((person) => person.name));
+  });
+
+  it('prints each value, and nothing for null', () => {
+    render(<DataTable table={peopleTable} rows={PEOPLE.slice(6, 7)} mode={NO_PAGES} label="People" />);
+    expect(screen.getAllByRole('cell').map((cell) => cell.textContent)).toEqual(['Identity', '', '2024-09-02', 'Edit Lena']);
+  });
+
+  it('a rowHeader column renders th scope=row', () => {
+    render(<DataTable table={peopleTable} rows={PEOPLE.slice(0, 1)} mode={NO_PAGES} label="People" />);
+    const cell = screen.getByText('Mira');
+    expect(cell.tagName).toBe('TH');
+    expect(cell).toHaveAttribute('scope', 'row');
+  });
+
+  it('a headerHidden column has an sr-only header text', () => {
+    render(<DataTable table={peopleTable} rows={PEOPLE} mode={NO_PAGES} label="People" />);
+    expect(within(screen.getByRole('columnheader', { name: 'Actions' })).getByText('Actions')).toHaveClass('sr-only');
+    expect(screen.getByRole('columnheader', { name: 'Name' }).querySelector('.sr-only')).toBeNull();
+  });
+
+  it('align end adds text-right to the header and the cells', () => {
+    render(<DataTable table={peopleTable} rows={PEOPLE.slice(0, 1)} mode={NO_PAGES} label="People" />);
+    expect(screen.getByRole('columnheader', { name: 'Age' })).toHaveClass('text-right');
+    expect(screen.getByRole('columnheader', { name: 'Age' })).not.toHaveClass('text-left');
+    expect(screen.getByRole('cell', { name: '34' })).toHaveClass('text-right');
+    expect(screen.getByRole('columnheader', { name: 'Team' })).not.toHaveClass('text-right');
+    expect(screen.getByRole('cell', { name: 'Search' })).not.toHaveClass('text-right');
+  });
+
+  it('data-testid is on the table element', () => {
+    render(<DataTable table={peopleTable} rows={PEOPLE} mode={NO_PAGES} label="People" data-testid="people" />);
+    expect(screen.getByTestId('people')).toBe(screen.getByRole('table'));
+  });
+
+  it('a cell value with HTML text stays text', () => {
+    const name = '<img src=x onerror=alert(1)>';
+    const { container } = render(<DataTable table={peopleTable} rows={[{ id: 'x', name, team: null, age: null, joined: '' }]} mode={NO_PAGES} label="People" />);
+    expect(container.querySelector('img')).toBeNull();
+    expect(names()).toEqual([name]);
+  });
+
+  it('two rows with the same id both render, and one console error names the id', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const twin = (name: string): Person => ({ id: 'the "same" id', name, team: null, age: null, joined: '' });
+    render(<DataTable table={peopleTable} rows={[twin('One'), twin('Two')]} mode={NO_PAGES} label="People" />);
+    expect(names()).toEqual(['One', 'Two']);
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(error.mock.calls[0]?.join(' ')).toContain('the "same" id');
+  });
+});
+
+describe('server mode', () => {
+  it.each([
+    ['both hrefs', '/p', '/n'],
+    ['only next', null, '/n'],
+    ['only previous', '/p', null],
+  ])('renders the Pager with the hrefs: %s', (_name, previousHref, nextHref) => {
+    render(
+      <LinkProvider link={ZoneLink}>
+        <DataTable table={peopleTable} rows={PEOPLE} mode={server({ previousHref, nextHref })} label="People" />
+      </LinkProvider>,
+    );
+    const links = within(screen.getByRole('navigation', { name: 'People pages' })).getAllByRole('link');
+    expect(links.map((link) => link.getAttribute('href'))).toEqual([previousHref, nextHref].filter((href) => href !== null));
+    for (const link of links) expect(link).toHaveAttribute('data-zone', 'yes');
+  });
+
+  it('puts the pager after the scroll container of the table', () => {
+    render(<DataTable table={peopleTable} rows={PEOPLE} mode={server({ nextHref: '/n' })} label="People" />);
+    const table = screen.getByRole('table');
+    const nav = screen.getByRole('navigation');
+    expect(table.parentElement).not.toContainElement(nav);
+    expect(table.parentElement?.nextElementSibling).toBe(nav.parentElement);
+  });
+
+  it('renders no nav with pager null', () => {
+    render(<DataTable table={peopleTable} rows={PEOPLE} mode={NO_PAGES} label="People" />);
+    expect(screen.queryByRole('navigation')).toBeNull();
+  });
+});
+
+describe('the states with no rows', () => {
+  it.each([
+    ['server', NO_PAGES],
+    ['complete', COMPLETE],
+  ])('%s mode with no rows and an empty prop shows the EmptyState at heading level 3 and no table', (_name, mode) => {
+    render(<DataTable table={peopleTable} rows={NONE} mode={mode} label="People" empty={{ title: 'No people', description: 'Invite one.' }} />);
+    expect(screen.getByRole('heading', { level: 3, name: 'No people' })).toBeInTheDocument();
+    expect(screen.getByText('Invite one.')).toBeInTheDocument();
+    expect(screen.queryByRole('table')).toBeNull();
+  });
+
+  it.each([2, 4] as const)('headingLevel: %i gives a heading of this level', (headingLevel) => {
+    render(<DataTable table={peopleTable} rows={NONE} mode={NO_PAGES} label="People" empty={{ title: 'No people', headingLevel }} />);
+    expect(screen.getByRole('heading', { name: 'No people' }).tagName).toBe(`H${String(headingLevel)}`);
+  });
+
+  it('no rows and no empty prop renders no table and no heading', () => {
+    const { container } = render(<DataTable table={peopleTable} rows={NONE} mode={NO_PAGES} label="People" />);
+    expect(screen.queryByRole('table')).toBeNull();
+    expect(screen.queryByRole('heading')).toBeNull();
+    expect(container).toHaveTextContent('');
+  });
+
+  it('server mode with no rows and a previousHref shows "No more rows." and the pager', () => {
+    render(<DataTable table={peopleTable} rows={NONE} mode={server({ previousHref: '/p' })} label="People" empty={{ title: 'No people' }} />);
+    expect(screen.getByText('No more rows.')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Previous' })).toHaveAttribute('href', '/p');
+    expect(screen.queryByText('No people')).toBeNull();
+    expect(screen.queryByRole('table')).toBeNull();
+  });
+
+  it('server mode with no rows and only a nextHref shows the empty state and the pager', () => {
+    render(<DataTable table={peopleTable} rows={NONE} mode={server({ nextHref: '/n' })} label="People" empty={{ title: 'No people' }} />);
+    expect(screen.getByRole('heading', { name: 'No people' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Next' })).toBeInTheDocument();
+  });
+
+  it('the toolbar renders with rows and with no rows', () => {
+    const toolbar = <button type="button">Server filter</button>;
+    const { rerender } = render(<DataTable table={peopleTable} rows={PEOPLE} mode={NO_PAGES} label="People" toolbar={toolbar} />);
+    expect(screen.getByRole('button', { name: 'Server filter' })).toBeInTheDocument();
+    rerender(<DataTable table={peopleTable} rows={NONE} mode={NO_PAGES} label="People" toolbar={toolbar} />);
+    expect(screen.getByRole('button', { name: 'Server filter' })).toBeInTheDocument();
+  });
+});
+
+describe('the server render and axe', () => {
+  it('renderToString gives the table, and hydrateRoot gives no console error', async () => {
+    const error = vi.spyOn(console, 'error');
+    const recoverable = vi.fn();
+    const view = <DataTable table={peopleTable} rows={PEOPLE} mode={server({ nextHref: '/n' })} label="People" />;
+    const container = document.createElement('div');
+    container.innerHTML = renderToString(view);
+    document.body.append(container);
+    expect(names()).toEqual(PEOPLE.map((person) => person.name));
+
+    const root = await act(() => hydrateRoot(container, view, { onRecoverableError: recoverable }));
+    expect(names()).toEqual(PEOPLE.map((person) => person.name));
+    expect(error).not.toHaveBeenCalled();
+    expect(recoverable).not.toHaveBeenCalled();
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+  });
+
+  it('has no axe violations in server mode with rows', async () => {
+    render(<DataTable table={peopleTable} rows={PEOPLE} mode={server({ previousHref: '/p', nextHref: '/n' })} label="People" />);
+    await expectNoAxeViolations();
+  });
+
+  it('has no axe violations with the empty state', async () => {
+    render(<DataTable table={peopleTable} rows={NONE} mode={server({ nextHref: '/n' })} label="People" empty={{ title: 'No people' }} />);
+    await expectNoAxeViolations();
+  });
+});

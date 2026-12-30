@@ -38,3 +38,33 @@ export const peopleTable = defineDataTable<Person>({
     col.display({ id: 'actions', header: 'Actions', headerHidden: true, cell: ({ row }) => <button type="button">Edit {row.original.name}</button> }),
   ],
 });
+
+export type Letter = {
+  readonly id: string;
+  readonly eventType: string;
+  readonly owner: string;
+  /** null means that the letter has no detail area. */
+  readonly payload: string | null;
+};
+
+export type LettersContext = { readonly org: string; readonly showOwner: boolean };
+
+export const LETTERS: readonly Letter[] = [
+  { id: 'l1', eventType: 'org.created', owner: 'iam', payload: '{"n":1}' },
+  { id: 'l2', eventType: 'team.deleted', owner: 'agents', payload: null },
+  { id: 'l3', eventType: 'key.revoked', owner: 'gateway', payload: '{"n":3}' },
+];
+
+/** The form of the dead-letter table: a detail area, and attributes on each part of a record. */
+export const lettersTable = defineDataTable<Letter, LettersContext>({
+  rowId: (row) => row.id,
+  columns: (col) => [
+    col.accessor('eventType', { header: 'Event type', cellProps: (row, context) => ({ className: 'font-mono', id: `event-${row.id}`, 'data-org': context.org, 'aria-label': `Event ${row.id}` }) }),
+    col.accessor('owner', { header: 'Owner' }),
+    col.display({ id: 'org', header: 'Organization', cell: ({ context }) => context.org }),
+  ],
+  rowProps: (row) => ({ 'data-testid': 'letter-row', 'data-id': row.id }),
+  detail: (row) => (row.payload === null ? null : <pre>{row.payload}</pre>),
+  recordProps: (row, context) => ({ 'data-testid': 'record', 'data-id': row.id, 'data-org': context.org }),
+  columnVisible: (columnId, context) => columnId !== 'owner' || context.showOwner,
+});
