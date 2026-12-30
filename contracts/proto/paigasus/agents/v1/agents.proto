@@ -1314,7 +1314,8 @@ message ExternalAgent {
   // It increases with each change of an admin. An archive does not increase it.
   int64 version = 13;
   // It increases with each change of a value that has an effect on the route: the URL, the protocol,
-  // the protocol version, `enabled`, the entry paths and `allow_system_messages`.
+  // the protocol version, `enabled`, the entry paths, `allow_system_messages` and the credential. A
+  // reseal of the credential does not increase it.
   int64 route_generation = 14;
   google.protobuf.Timestamp create_time = 15;
   google.protobuf.Timestamp update_time = 16;
@@ -1473,8 +1474,9 @@ message AgentChange {
   string api_key_id = 7;
   // The version of the agent after the change.
   int64 version = 8;
-  // The names of the changed fields of `ExternalAgent`, sorted. Empty for an archive, for the three
-  // credential actions, and for a registration with no credential.
+  // The names of the changed fields of `ExternalAgent`, sorted. The one name that is not a field of
+  // `ExternalAgent` is `credential`. Empty for an archive, for the three credential actions, and for
+  // a registration with no credential.
   repeated string changed_fields = 9;
   // Set for a registration and for a change of the URL.
   AgentUrlChange url_change = 10;
@@ -1531,7 +1533,8 @@ message SealedAgentCredential {
 message ListAgentRoutesRequest {
   string org_prn = 1;
   // True when the caller can open a sealed credential and send it. When it is false, the answer has
-  // no agent with a credential, so the caller never calls such an agent without it.
+  // no agent with a credential. After a write, a gateway can use its old route until it loads the
+  // routes again. This takes at most 30 s, or 300 s when it cannot load them.
   bool accepts_sealed_credentials = 2;
 }
 

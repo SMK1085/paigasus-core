@@ -1015,8 +1015,9 @@ class AgentChange(betterproto2.Message):
         9, betterproto2.TYPE_STRING, repeated=True
     )
     """
-    The names of the changed fields of `ExternalAgent`, sorted. Empty for an archive, for the three
-    credential actions, and for a registration with no credential.
+    The names of the changed fields of `ExternalAgent`, sorted. The one name that is not a field of
+    `ExternalAgent` is `credential`. Empty for an archive, for the three credential actions, and for
+    a registration with no credential.
     """
 
     url_change: "AgentUrlChange | None" = betterproto2.field(
@@ -2036,7 +2037,8 @@ class ExternalAgent(betterproto2.Message):
     route_generation: "int" = betterproto2.field(14, betterproto2.TYPE_INT64)
     """
     It increases with each change of a value that has an effect on the route: the URL, the protocol,
-    the protocol version, `enabled`, the entry paths and `allow_system_messages`.
+    the protocol version, `enabled`, the entry paths, `allow_system_messages` and the credential. A
+    reseal of the credential does not increase it.
     """
 
     create_time: "datetime.datetime | None" = betterproto2.field(
@@ -2633,7 +2635,8 @@ class ListAgentRoutesRequest(betterproto2.Message):
     accepts_sealed_credentials: "bool" = betterproto2.field(2, betterproto2.TYPE_BOOL)
     """
     True when the caller can open a sealed credential and send it. When it is false, the answer has
-    no agent with a credential, so the caller never calls such an agent without it.
+    no agent with a credential. After a write, a gateway can use its old route until it loads the
+    routes again. This takes at most 30 s, or 300 s when it cannot load them.
     """
 
 

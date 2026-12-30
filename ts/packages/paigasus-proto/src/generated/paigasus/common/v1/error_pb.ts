@@ -1571,7 +1571,7 @@ export enum ErrorReason {
 
   /**
    * Agents: the credential of an external agent (SMA-1045).
-   * 400: the URL changes, a credential is stored and the request does not keep or remove it.
+   * 400: the URL changes, a credential is stored and the request does not replace or remove it.
    *
    * @generated from enum value: ERROR_REASON_AGENT_CREDENTIAL_DECISION_REQUIRED = 949;
    */

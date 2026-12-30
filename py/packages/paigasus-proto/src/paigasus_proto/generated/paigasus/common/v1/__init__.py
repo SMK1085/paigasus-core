@@ -1493,7 +1493,7 @@ class ErrorReason(betterproto2.Enum):
     AGENT_CREDENTIAL_DECISION_REQUIRED = 949
     """
     Agents: the credential of an external agent (SMA-1045).
-    400: the URL changes, a credential is stored and the request does not keep or remove it.
+    400: the URL changes, a credential is stored and the request does not replace or remove it.
     """
 
     AGENT_CREDENTIAL_NOT_CONFIGURED = 950

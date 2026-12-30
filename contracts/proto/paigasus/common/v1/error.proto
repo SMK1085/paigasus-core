@@ -681,7 +681,7 @@ enum ErrorReason {
   ERROR_REASON_AGENT_ROUTE_CHANGED = 948;
 
   // Agents: the credential of an external agent (SMA-1045).
-  // 400: the URL changes, a credential is stored and the request does not keep or remove it.
+  // 400: the URL changes, a credential is stored and the request does not replace or remove it.
   ERROR_REASON_AGENT_CREDENTIAL_DECISION_REQUIRED = 949;
   // 400 (FAILED_PRECONDITION): the agent host has no public key setting.
   ERROR_REASON_AGENT_CREDENTIAL_NOT_CONFIGURED = 950;

@@ -289,8 +289,9 @@ impl AgentRoutes {
     /// The active and enabled agents of `org`, in order of the label.
     ///
     /// With `accepts_sealed` false, the answer leaves out each agent that has a credential, and counts
-    /// it (SMA-1045 spec 5.2). So a gateway that cannot send a credential never calls such an agent
-    /// with none.
+    /// it (SMA-1045 spec 5.2). So a gateway that cannot send a credential gets no new route of such an
+    /// agent. After a write, the gateway can use its old route, with no credential, until it loads the
+    /// routes again. This takes at most 30 s, or 300 s when it cannot load them.
     ///
     /// The scope of an API key is not a rule here (spec 6.2): only the IAM decision counts. An API
     /// key cannot have the Root scope, so with the scope rule one gateway could read one org only.
