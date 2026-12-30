@@ -38,8 +38,10 @@ title on a narrow screen. An empty slot renders no element.
 
 `title` is necessary. The card is a region, and the title is its accessible name.
 `description`, `actions`, and `footer` are optional. Put buttons in `actions`.
-Put a pager in `footer`. The card can shrink in a grid or flex parent. The card
-adds no scroll area: a wide `Table` scrolls sideways in its own wrapper.
+A `DataTable` shows its own pager. Do not put a pager in `footer`. A list that is
+not a `DataTable` puts its pager in `footer`. The card can shrink in a grid or
+flex parent. The card adds no scroll area: a wide `Table` scrolls sideways in its
+own wrapper.
 
 `description` takes phrasing content only (text, links, inline elements). Do not
 pass a `div`, a `p`, or a list, because it renders in a `p`.
@@ -123,6 +125,8 @@ holds a link, a token or a list of partial failures. Do not put a secret in a to
 
 ### Sort and filter
 
+New tables use `DataTable` (see "Tables (SMA-1133)").
+
 Use these only for a list that loads completely. Do not add them to a list that the server pages or
 cuts. A sort of one part of the data gives a wrong picture.
 
@@ -134,6 +138,131 @@ cuts. A sort of one part of the data gives a wrong picture.
 - When no row matches, show `EmptyState` with "Nothing matches this filter." and keep the filter
   visible.
 - The filter does not change the URL. A reload removes it.
+
+## Tables (SMA-1133)
+
+Use `DataTable` for a console table. It has one look for the header, the sort, the filter, the group
+rows, the pages and the empty state.
+
+- Import `DataTable` and `defineDataTable` from `@paigasus/ui/data-table`. The package root does not
+  export them.
+- Only the files in `src/data-table/` import the table library, `@tanstack/react-table`. A lint rule
+  refuses the import in all other files.
+
+### The definition file
+
+Each table has one client file. It starts with `'use client'` and it exports one definition. A server
+page can pass this definition to `DataTable`.
+
+```tsx
+'use client';
+
+import { defineDataTable } from '@paigasus/ui/data-table';
+
+export type MemberRow = { readonly id: string; readonly email: string; readonly role: string };
+
+export const membersTable = defineDataTable<MemberRow>({
+  rowId: (row) => row.id,
+  columns: (col) => [col.accessor('email', { header: 'Email', sort: true, filter: true, rowHeader: true }), col.accessor('role', { header: 'Role', sort: true, group: true })],
+});
+```
+
+Obey these three import rules:
+
+- Do not import a Server Action. The action comes in through `context`.
+- Import only types from a module that imports `server-only`.
+- Use the link component of the console, for example `ZoneLink`.
+
+### Columns
+
+`col.accessor(key, options)` reads one key of the row. `col.accessor(fn, options)` computes a value,
+and it needs an `id`. `col.display(options)` has no value, for example for row actions. It needs an
+`id`, and it cannot sort, filter or group.
+
+A column takes these options. It takes no option of the library.
+
+| Option         | Type                                | Meaning                                                                       |
+| -------------- | ----------------------------------- | ----------------------------------------------------------------------------- |
+| `id`           | `string`                            | necessary for a function accessor and for `col.display`                       |
+| `header`       | `string`                            | necessary; the header, the group control and the group row use it             |
+| `cell`         | `({ row, getValue, context })`      | the renderer; the default prints the value                                    |
+| `sort`         | `boolean`                           | the column can sort the table by the accessor value                           |
+| `filter`       | `boolean`                           | the text filter reads this column                                             |
+| `filterText`   | `(row) => string`                   | the text that the filter reads; the default is the value as text              |
+| `group`        | `boolean`                           | the column can group the table                                                |
+| `groupValue`   | `(row) => string \| number \| null` | the value that makes the groups; the default is the accessor value            |
+| `groupLabel`   | `(value) => string`                 | the text of a group value; a `null` or empty value always has the text "None" |
+| `headerHidden` | `boolean`                           | only a screen reader reads the header                                         |
+| `rowHeader`    | `boolean`                           | the cell is a `<th scope="row">`                                              |
+| `align`        | `'start' \| 'end'`                  | the alignment of the header and the cells                                     |
+| `cellProps`    | `(row, context) => attributes`      | `className`, `id`, `data-*` and `aria-*` of the `<td>`                        |
+
+A definition also has these keys:
+
+- `rowId(row)` is necessary. It gives a stable and unique id.
+- `rowProps(row, context)` gives attributes of the `<tr>`.
+- `detail(row, context)` renders an area below the row. `null` means no area.
+- `recordProps(row, context)` gives attributes of the `<tbody>` of a record. It needs `detail`.
+- `columnVisible(columnId, context)` hides a column on a condition. A hidden column does not sort or
+  group the table, and the text filter does not read it.
+
+Obey these rules for a header and for the sort:
+
+- A hidden header (`headerHidden`) has no sort button, also with `sort: true`.
+- An empty text sorts last in both directions, like `null` and `undefined`. In `useTableView`, an empty
+  text is first in the ascending direction.
+
+The second type parameter of `defineDataTable` is the type of `context`. When you set it, `DataTable`
+needs the `context` prop. A server page passes only serializable values and Server Actions in
+`context`. A client parent can also pass callbacks and state.
+
+### `DataTable` and its two modes
+
+`table`, `rows` and `mode` are necessary. Give the table an accessible name with `label` or
+`labelledBy`. `caption`, `empty`, `toolbar` and `data-testid` are optional.
+
+```tsx
+<DataTable table={membersTable} rows={rows} label="Members" mode={{ kind: 'complete', truncated }} />
+```
+
+```tsx
+<DataTable table={membersTable} rows={rows} label="Members" mode={{ kind: 'server', pager: { label: 'Member pages', previousHref, nextHref } }} empty={{ title: 'No members' }} />
+```
+
+- Use `complete` when the browser has the list. `truncated` is necessary.
+- `truncated` is true when the server cut the list. The table then has pages, but no sort, no filter
+  and no grouping. A sort of one part of the data gives a wrong picture. The page shows its own note
+  about the cut.
+- With `truncated: false`, the table sorts, filters, groups and pages the rows. A grouped table has no
+  pages.
+- `mode` takes three optional keys in `complete`:
+  - `pageSize` is the number of rows of a page. The default is 50. It also replaces a number below 1.
+  - `filterLabel` is the label of the filter input. The default is `'Filter'`.
+  - `groupLabel` is the label of the group control. The default is `'Group by'`. It is not the column
+    option of the same name.
+- The filter input shows when the table has more than `FILTER_MIN_ROWS` (10) rows and a visible column
+  has `filter: true`. After it showed, it stays when the rows become fewer.
+- The filter reads only visible columns. When the last visible filter column hides, the input goes away
+  and the table removes the filter.
+- The sort, the filter and the grouping are not in the URL. A reload removes them.
+- Use `server` when the browser has one page. The table shows the `Pager` with the hrefs of the page.
+  It ignores `sort`, `filter` and `group`. Use `pager: null` for a list with no pages.
+- A server-paged table gets sort when SMA-1134 is complete.
+
+With no rows and an `empty` prop, the table shows an `EmptyState`. `empty` has the shape
+`{ title, description?, headingLevel? }`. `headingLevel` is 2, 3 or 4, and the default is 3. With no
+rows and no `empty` prop, the table shows only the toolbar and the pager. In server mode, a page after
+the end of the list has no rows and a `previousHref`. The table then shows "No more rows.".
+
+### Rows
+
+Each field of `rows` goes into the page payload, also a field that no column shows. Make a view type
+that holds only the fields that the definition reads. Do not pass a proto message.
+
+### State in a cell
+
+A cell and a detail area hold no state that must stay after a change of the page, the grouping or the
+filter. The parent holds such state. For example, a list has one `ConfirmDialog` in the parent.
 
 ## The approval view (`src/approval/`)
 

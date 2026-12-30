@@ -486,7 +486,7 @@ MC_OFF="$(render)" || { echo "FAIL [model recipient key off]: expected a success
 if grep -qF -- "model-recipient" < <(printf '%s' "$MC_OFF"); then echo "FAIL [model recipient key off]: the default render holds model-recipient"; ec=1; else echo "  ok [model recipient key off]: the default render has no mount"; fi
 # SMA-1045: agentHost.externalAgents.recipientPublicKeySecret mounts the public key into the agent
 # host. The checksum is that of secretVersion, so a new version rolls the pod.
-# R14 refuses the value with a tag up to 0.11.0, so these rows name a later tag.
+# R14 refuses the value with a tag up to 0.11.1, so these rows name a later tag.
 AC=("${AH[@]}" --set agentHost.externalAgents.recipientPublicKeySecret=k --set-string agentHost.image.tag=0.12.0)
 AC_OUT="$(render "${AC[@]}" --set agentHost.externalAgents.secretVersion=v1)" || { echo "FAIL [agent credential key]: expected a successful render"; printf '%s\n' "$AC_OUT"; ec=1; AC_OUT=""; }
 AC_SUM="$(python3 -c 'import hashlib;print(hashlib.sha256(b"v1").hexdigest())')"
@@ -506,22 +506,22 @@ expect_fail "externalAgents a string" "agentHost.externalAgents must be a map" -
 AC_TOML='agentHost.configToml="[external_agents]\nrecipient_public_key_file = \"/k\"\n"'
 expect_fail "R13 the key file also in configToml" "also sets external_agents.recipient_public_key_file" "${AC[@]}" --set-json "$AC_TOML"
 expect_render "R13 the key file only in configToml" "${AH[@]}" --set-json "$AC_TOML"
-# R14: an agent host up to 0.11.0 refuses the unknown setting and does not start.
+# R14: an agent host up to 0.11.1 refuses the unknown setting and does not start.
 AC_OLD="does not know the setting"
 AC_KEY=(--set agentHost.externalAgents.recipientPublicKeySecret=k)
-for tag in 0.11.0 v0.11.0 0.10.1 0.11.0-rc.1 0.0.0; do
+for tag in 0.11.1 v0.11.1 0.11.1-rc.1 0.11.0 v0.11.0 0.10.1 0.11.0-rc.1 0.0.0; do
   expect_fail "agentHost R14 tag $tag" "agentHost.externalAgents.recipientPublicKeySecret is set, and the agent host image tag $tag $AC_OLD" \
     "${AC[@]}" --set-string "agentHost.image.tag=$tag"
 done
 # An empty tag is the appVersion. The row uses a copy of the chart with a fixed appVersion, so it does not
-# change when Chart.yaml moves to a version later than 0.11.0.
+# change when Chart.yaml moves to a version later than 0.11.1.
 AC_TMP="$(mktemp -d)"
 cp -R "$CHART" "$AC_TMP/chart"
-sed 's/^appVersion:.*$/appVersion: "0.11.0"/' "$CHART/Chart.yaml" >"$AC_TMP/chart/Chart.yaml"
-CHART="$AC_TMP/chart" expect_fail "agentHost R14 an empty tag is the appVersion" "the agent host image tag 0.11.0 $AC_OLD" \
+sed 's/^appVersion:.*$/appVersion: "0.11.1"/' "$CHART/Chart.yaml" >"$AC_TMP/chart/Chart.yaml"
+CHART="$AC_TMP/chart" expect_fail "agentHost R14 an empty tag is the appVersion" "the agent host image tag 0.11.1 $AC_OLD" \
   "${AC[@]}" --set-string agentHost.image.tag=
 rm -rf "$AC_TMP"
-for tag in 0.11.1 v0.12.0 0.11.10 1.0.0 0.12.0-rc.1 dev 0.11 latest sha-0a1b2c3 0.11.0@sha256:0123; do
+for tag in 0.11.2 v0.12.0 0.11.10 1.0.0 0.12.0-rc.1 dev 0.11 latest sha-0a1b2c3 0.11.0@sha256:0123; do
   expect_render "agentHost R14 tag $tag" "${AC[@]}" --set-string "agentHost.image.tag=$tag"
 done
 expect_render "agentHost R14 the default tag without the key" "${AH[@]}" --set agentHost.externalAgents.recipientPublicKeySecret=
