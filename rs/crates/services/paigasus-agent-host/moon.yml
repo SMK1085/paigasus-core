@@ -17,6 +17,9 @@ dependsOn:
   - 'paigasus-iam-core-rs'
   - 'paigasus-kernel-rs'
   - 'paigasus-logging-rs'
+  # SMA-1045: the seal of an agent credential. `{ workspace = true }` in Cargo.toml, so this edge is
+  # hand-written.
+  - 'paigasus-model-seal-rs'
   - 'paigasus-nats-creds-rs'
   # `{ workspace = true }` in Cargo.toml, so this edge is hand-written.
   - 'paigasus-net-guard-rs'
@@ -46,6 +49,8 @@ fileGroups:
     - '/rs/crates/libs/paigasus-kernel/Cargo.toml'
     - '/rs/crates/libs/paigasus-logging/src/**/*'
     - '/rs/crates/libs/paigasus-logging/Cargo.toml'
+    - '/rs/crates/libs/paigasus-model-seal/src/**/*'
+    - '/rs/crates/libs/paigasus-model-seal/Cargo.toml'
     - '/rs/crates/libs/paigasus-nats-creds/src/**/*'
     - '/rs/crates/libs/paigasus-nats-creds/Cargo.toml'
     - '/rs/crates/libs/paigasus-net-guard/src/**/*'

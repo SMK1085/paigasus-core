@@ -150,6 +150,67 @@ impl ExternalAgentFields {
     }
 }
 
+/// A sealed credential. Only the gateway can open it. `Debug` shows the length only.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SealedBlob(Vec<u8>);
+
+impl SealedBlob {
+    #[must_use]
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for SealedBlob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SealedBlob({} bytes)", self.0.len())
+    }
+}
+
+/// A sealed credential to store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewCredential {
+    /// The blob. Its seal holds the generation `expected_generation + 1`.
+    pub blob: SealedBlob,
+    /// The stored `credential_generation` that the caller read.
+    pub expected_generation: i64,
+}
+
+/// A stored blob that the gateway must seal again, with the values to which the blob is bound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResealCandidate {
+    pub agent: AgentId,
+    pub url: String,
+    pub blob: SealedBlob,
+    pub generation: i64,
+}
+
+/// A blob that the gateway sealed again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResealWrite {
+    pub agent: AgentId,
+    /// The generation of the blob that the gateway opened. The seal of `blob` holds the next one.
+    pub expected_generation: i64,
+    /// The key id of the blob that the gateway opened.
+    pub expected_key_id: [u8; 8],
+    pub blob: SealedBlob,
+}
+
+/// What an update does with the stored credential.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum CredentialChange {
+    /// The request says nothing about the credential.
+    #[default]
+    Keep,
+    Set(NewCredential),
+    Remove,
+}
+
 /// The result of the last health probe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reachability {
@@ -194,6 +255,10 @@ pub struct ExternalAgentRecord {
     pub fields: ExternalAgentFields,
     pub version: u64,
     pub route_generation: u64,
+    /// The sealed credential. `None` when the agent has no credential.
+    pub credential_blob: Option<SealedBlob>,
+    /// It increases with each write of a blob. A removal keeps it. 0 before the first blob.
+    pub credential_generation: i64,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
     pub archived_at: Option<Timestamp>,
@@ -225,11 +290,24 @@ pub enum ChangeAction {
     Enable,
     Disable,
     Archive,
+    SetCredential,
+    ClearCredential,
+    /// The gateway operator sealed the same credential for a new key.
+    ResealCredential,
 }
 
 impl ChangeAction {
     /// Every action.
-    pub const ALL: [Self; 5] = [Self::Register, Self::Update, Self::Enable, Self::Disable, Self::Archive];
+    pub const ALL: [Self; 8] = [
+        Self::Register,
+        Self::Update,
+        Self::Enable,
+        Self::Disable,
+        Self::Archive,
+        Self::SetCredential,
+        Self::ClearCredential,
+        Self::ResealCredential,
+    ];
 
     /// The stored word.
     #[must_use]
@@ -240,6 +318,9 @@ impl ChangeAction {
             Self::Enable => "enable",
             Self::Disable => "disable",
             Self::Archive => "archive",
+            Self::SetCredential => "set_credential",
+            Self::ClearCredential => "clear_credential",
+            Self::ResealCredential => "reseal_credential",
         }
     }
 
@@ -276,7 +357,8 @@ pub struct ChangeRecord {
     pub author: ChangeAuthor,
     /// The version of the agent after the change.
     pub version: u64,
-    /// The names of the changed fields, sorted. Empty for a registration and an archive.
+    /// The names of the changed fields, sorted. A registration names only `credential`, and only when
+    /// it stores one. Empty for an archive and for the three credential actions.
     pub changed_fields: Vec<String>,
     pub url: Option<UrlChange>,
 }
@@ -388,6 +470,23 @@ mod tests {
         assert_eq!(ExternalAgentProtocol::parse("ag_ui"), Some(ExternalAgentProtocol::AgUi));
         assert_eq!(ExternalAgentProtocol::parse("a2a"), None);
         assert_eq!(EntryPath::parse(""), None);
+    }
+
+    #[test]
+    fn the_words_of_the_credential_actions() {
+        let words = ChangeAction::ALL.map(ChangeAction::as_str);
+        assert_eq!(words, ["register", "update", "enable", "disable", "archive", "set_credential", "clear_credential", "reseal_credential"]);
+    }
+
+    /// SMA-1045. The blob is a part of several types that derive `Debug`.
+    #[test]
+    fn the_debug_text_of_a_blob_shows_the_length_only() {
+        let blob = SealedBlob::new(vec![171; 58]);
+        assert_eq!(blob.as_bytes(), [171; 58]);
+        assert_eq!(format!("{blob:?}"), "SealedBlob(58 bytes)");
+        let change = CredentialChange::Set(NewCredential { blob, expected_generation: 3 });
+        let text = format!("{change:?}");
+        assert!(text.contains("SealedBlob(58 bytes)") && !text.contains("171"), "{text}");
     }
 
     #[test]

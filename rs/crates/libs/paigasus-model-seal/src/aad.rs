@@ -1,11 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The additional authenticated data (AAD) of a sealed model credential.
+//! The additional authenticated data (AAD) of a sealed credential, and the two seal contexts.
 //!
-//! The AAD binds a blob to one credential row: its org, owner scope, id, generation, provider and
-//! base URL. A blob copied to another row, or kept across a secret replace, does not open.
+//! The AAD of a model credential binds a blob to one credential row: its org, owner scope, id,
+//! generation, provider and base URL. The AAD of an agent credential binds a blob to its org,
+//! agent, generation and URL. A blob copied to another row, or kept across a secret replace, does
+//! not open.
 
 use uuid::Uuid;
+
+/// Only this crate can implement [`SealContext`].
+pub(crate) mod sealed {
+    pub trait Sealed {}
+}
+
+/// The context of one type of sealed credential. A blob of one type does not open as another type.
+pub trait SealContext: sealed::Sealed {
+    /// The HPKE `info` of every seal of this type.
+    const INFO: &'static [u8];
+
+    /// The canonical AAD bytes.
+    fn encode(&self) -> Vec<u8>;
+}
+
+/// The first AAD field of an agent credential. It names the type.
+const AGENT_TAG: &[u8] = b"agent-credential";
 
 /// The owner scope of a credential, as the AAD encodes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -18,7 +37,7 @@ pub enum ScopeRef {
     Project(Uuid),
 }
 
-/// The fields that a sealed credential is bound to.
+/// The fields that a sealed model credential is bound to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CredentialAad<'a> {
     pub org: Uuid,
@@ -58,8 +77,48 @@ impl CredentialAad<'_> {
     }
 }
 
+impl sealed::Sealed for CredentialAad<'_> {}
+
+impl SealContext for CredentialAad<'_> {
+    const INFO: &'static [u8] = crate::blob::INFO;
+
+    fn encode(&self) -> Vec<u8> {
+        // The inherent method. It takes precedence over this trait method.
+        CredentialAad::encode(self)
+    }
+}
+
+/// The fields that a sealed agent credential is bound to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentCredentialAad<'a> {
+    pub org: Uuid,
+    pub agent_id: Uuid,
+    pub generation: i64,
+    pub url: &'a str,
+}
+
+impl sealed::Sealed for AgentCredentialAad<'_> {}
+
+impl SealContext for AgentCredentialAad<'_> {
+    const INFO: &'static [u8] = b"paigasus/agent-credential/v1";
+
+    /// For each field in the order tag (`agent-credential`), org, agent id, generation, URL: a
+    /// `u32` big-endian length, then the bytes. A UUID is its 16 bytes. The generation is 8 bytes
+    /// big-endian.
+    fn encode(&self) -> Vec<u8> {
+        let url = self.url.as_bytes();
+        let mut out = Vec::with_capacity(5 * 4 + AGENT_TAG.len() + 16 + 16 + 8 + url.len());
+        push_field(&mut out, AGENT_TAG);
+        push_field(&mut out, self.org.as_bytes());
+        push_field(&mut out, self.agent_id.as_bytes());
+        push_field(&mut out, &self.generation.to_be_bytes());
+        push_field(&mut out, url);
+        out
+    }
+}
+
 fn push_field(out: &mut Vec<u8>, bytes: &[u8]) {
-    // IAM validates the provider and the base URL long before a seal; no field comes near 4 GiB.
+    // The callers validate their text fields long before a seal; no field comes near 4 GiB.
     let len = u32::try_from(bytes.len()).expect("an AAD field is shorter than 4 GiB");
     out.extend_from_slice(&len.to_be_bytes());
     out.extend_from_slice(bytes);

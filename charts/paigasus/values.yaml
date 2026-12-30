@@ -354,13 +354,24 @@ agentHost:
   gateway:
     apiKeySecret: ""       # Optional. Key "api-key". Mounted read-only; the chart sets
                            # AGENT_HOST_GATEWAY__API_KEY_FILE to its path.
+  # The registry of external agents (SMA-1045).
+  externalAgents:
+    # Existing Secret with key `public-key` (32 raw bytes, the gateway's X25519 public key).
+    # Empty: the agent host does not store a bearer credential for an external agent.
+    # This value is separate from iam.modelCredentials.recipientPublicKeySecret. The chart does not
+    # copy the IAM value. An agent host up to 0.11.1 does not start with this value, so the chart
+    # refuses such an image tag. The agent host reads the key again for each seal.
+    recipientPublicKeySecret: ""
+    # NOT required. Change it after you rotate the Secret IN PLACE, so the agent-host pod restarts.
+    secretVersion: ""
   secretFiles: []          # Optional. [{name, secretName, key}]. Each is mounted read-only at
                            # /etc/paigasus/agent-host-secrets/<name>/<key>. The operator puts the
                            # path in configToml (permissions.iam_api_key_file, outbox.secret_key_file, …).
                            # The approval token keys use two entries, for example approvals-key and
                            # approvals-previous-key. Each name needs its own directory.
   secretsVersion: ""       # Bump after an in-place rotation of ANY agent-host Secret, so the pod
-                           # rolls. The agent host reads every secret once at boot.
+                           # rolls. The agent host reads every secret once at boot. The one
+                           # exception is the public key of externalAgents, above.
   configToml: ""           # agent-host.toml, verbatim. NO SECRET in it: it goes into a ConfigMap.
                            # It holds [approvals] (the key file paths and link_base_url) and
                            # [timers] enabled = true. The chart parses it only to refuse some keys.

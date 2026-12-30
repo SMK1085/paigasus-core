@@ -16,6 +16,7 @@ use uuid::Uuid;
 #[derive(Clone, Debug)]
 pub struct RoutesCall {
     pub org_prn: String,
+    pub accepts_sealed_credentials: bool,
     pub authorization: Option<String>,
 }
 
@@ -36,8 +37,10 @@ struct Fake {
 impl AgentRouteService for Fake {
     async fn list_agent_routes(&self, request: Request<pb::ListAgentRoutesRequest>) -> Result<Response<pb::ListAgentRoutesResponse>, Status> {
         let authorization = request.metadata().get("authorization").and_then(|v| v.to_str().ok()).map(str::to_owned);
+        let message = request.into_inner();
         self.calls.lock().unwrap().push(RoutesCall {
-            org_prn: request.into_inner().org_prn,
+            org_prn: message.org_prn,
+            accepts_sealed_credentials: message.accepts_sealed_credentials,
             authorization,
         });
         let answer = self.answer.lock().unwrap().clone();
@@ -117,5 +120,6 @@ pub fn route(org: Uuid, label: &str) -> pb::AgentRoute {
         route_generation: 1,
         entry_paths: vec![pb::AgentEntryPath::Interactive as i32],
         allow_system_messages: false,
+        sealed_credential: None,
     }
 }
