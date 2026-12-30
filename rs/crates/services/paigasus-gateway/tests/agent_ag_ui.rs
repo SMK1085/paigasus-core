@@ -702,6 +702,23 @@ async fn a_url_with_user_info_gets_no_call() {
     }
 }
 
+/// An `@` after the host is no user info.
+#[tokio::test]
+async fn a_url_with_an_at_sign_after_the_host_reaches_the_agent() {
+    let agent = TestAgent::start(echo).await;
+    for (n, end) in ["/a:b@c", "?user=a:b@c"].into_iter().enumerate() {
+        let url = agent.url() + end;
+        let gateway = gateway_with(Setup::default(), vec![sealed_route("bot", 1, &url)]).await;
+        let sent = run(&gateway, "key-a", &input("t")).await;
+        assert_eq!(sent.status, StatusCode::OK, "{url}: {}", sent.text());
+        let seen = agent.seen();
+        assert_eq!(seen.len(), n + 1, "{url}");
+        let values: Vec<_> = seen[n].headers.get_all("authorization").iter().collect();
+        assert_eq!(values, [AGENT_HEADER], "{url}");
+    }
+    assert_eq!(agent.seen()[0].path, "/run/a:b@c");
+}
+
 // ---- The failures of the agent ----------------------------------------------------------------------
 
 #[tokio::test]

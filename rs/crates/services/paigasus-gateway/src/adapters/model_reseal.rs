@@ -409,14 +409,15 @@ async fn connect(args: &ResealArgs, stdin: impl AsyncRead + Unpin) -> Result<Con
 }
 
 /// Check the CA file of the link `table`. tonic takes a file with no certificate and then trusts nothing,
-/// so a trial build of a client finds a bad file before the first call. The error has no path.
+/// so a trial build of a client finds a bad file before the first call. The trial build also refuses a file
+/// with one bad certificate, which tonic accepts. The error has no path.
 fn check_ca(table: &str, tls: &IamTlsConfig, timeout_ms: u64) -> Result<(), String> {
     let IamTlsConfig::Tls { ca_cert_path: Some(path), .. } = tls else { return Ok(()) };
     let key = format!("{table}.tls ca_cert_path");
     match build_extra_ca_client(&key, Some(path), Duration::from_millis(timeout_ms), |b| b) {
         Ok(_) => Ok(()),
         Err(_) => Err(format!(
-            "the file of {key} cannot be used (the path is not shown): it must be readable and have a certificate in PEM form"
+            "the file of {key} cannot be used (the path is not shown): it must be readable, have a certificate in PEM form, and each certificate in it must be valid"
         )),
     }
 }

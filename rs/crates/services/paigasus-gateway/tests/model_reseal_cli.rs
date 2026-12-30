@@ -942,21 +942,31 @@ async fn a_bad_agent_token_or_a_missing_target_key_is_exit_1_with_no_call() {
 }
 
 /// tonic takes a CA file with no certificate and then trusts nothing. So the command must find it before
-/// the model part writes.
+/// the model part writes. The command also refuses a file with a good certificate and a bad one.
 #[tokio::test]
 async fn a_ca_file_that_cannot_be_used_is_exit_1_with_no_call() {
+    let good = rcgen::generate_simple_self_signed(vec!["ca.example.test".to_owned()]).expect("a certificate").cert.pem();
+    let mixed = format!("{good}-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n");
     for table in ["iam", "agents.host"] {
+        let text = format!(
+            "error: the file of {table}.tls ca_cert_path cannot be used (the path is not shown): it must be readable, have a certificate in PEM form, and each certificate in it must be valid\n"
+        );
         let env = Env::with_host().await;
         env.script(vec![list(vec![org_row(1)]), list(vec![])], vec![written(GENERATION + 1)]);
         env.tls(table, "canary-ca.pem");
-        // The file does not exist. Then it has no certificate.
-        env.assert_no_call(&env.reseal_both(&[]).await, &format!("{table}.tls ca_cert_path"));
-        for text in ["", "not a certificate"] {
-            env.file("canary-ca.pem", text);
+        // The first run has no file. The other runs have a file that is not good.
+        let out = env.reseal_both(&[]).await;
+        env.assert_no_call(&out, "");
+        assert_eq!(out.stderr, text);
+        for pem in ["", "not a certificate", &mixed] {
+            env.file("canary-ca.pem", pem);
             let out = env.reseal_both(&[]).await;
-            env.assert_no_call(&out, &format!("{table}.tls ca_cert_path"));
-            assert!(!out.stderr.contains(&env.path("")), "{}", out.stderr);
+            env.assert_no_call(&out, "");
+            assert_eq!(out.stderr, text);
         }
+        // The good certificate alone passes the check. The fake servers have no TLS, so the run stops later.
+        env.file("canary-ca.pem", &good);
+        assert_eq!(env.reseal_both(&[]).await.code, Some(2), "{table}");
     }
 }
 

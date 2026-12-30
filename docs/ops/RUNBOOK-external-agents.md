@@ -144,7 +144,7 @@ ids must be values that nobody can guess.
 | 400 `agent-input-refused` | The run input breaks a rule, it is too large, or its `protocolVersion` has a major number that is not 1. The text names the rule. |
 | 502 `agent-credential-unavailable` | The gateway could not open the stored credential of the agent. It did not call the agent. See the alert [`GatewayAgentCredentialOpenFailure`](RUNBOOK-observability.md#gatewayagentcredentialopenfailure--the-gateway-cannot-open-the-credential-of-an-external-agent-warning). |
 | 502 `agent-credential-refused` | The agent answered 401 or 403: the credential is missing or wrong. Compare `credential_set` of the agent with the settings of the agent. Then set the credential again (section 7). |
-| 502 `agent-unavailable` | Each other failure of the agent. The field `outcome` of the log line `agent run ended` has the class. `address` means that the address is not permitted. |
+| 502 `agent-unavailable` | Each other failure of the agent. The field `outcome` of the log line `agent run ended` has the class. `address` means that the scheme or the address is not permitted, or that the URL has user info (`user:password@`). |
 | 429 `rate-limited` | The request rate of `[limits]`, or too many open runs of the caller or of the organization (section 5). For the open runs, the log line `agent call refused` has the `reason` `stream_cap`. |
 
 After the first byte, the status is 200. Then the gateway ends a run with one `RUN_ERROR` event. The `code` has the

@@ -1089,8 +1089,8 @@ prints a fixed text with no reason. The boot log of the gateway has the reason.
 | `--iam-credential-file and --agent-host-credential-file hold the same token` | Do step 3 for the second account. |
 | `with both credential files -, stdin must hold two lines` | Make `reseal-tokens` again (step 3, item 7). Give `-i` to `kubectl exec`. |
 | `the token of --iam-credential-file:` or `the token of --agent-host-credential-file:` | The token is empty, too large or not valid. With `it has a space`, the file has a label, but only one of the two files is `-`. Use a file with only the token. |
-| `the file of iam.tls ca_cert_path cannot be used (the path is not shown): it must be readable and have a certificate in PEM form` | Correct the CA file of `[iam.tls]` in this gateway, or its mount. Then run the command again. |
-| `the file of agents.host.tls ca_cert_path cannot be used (the path is not shown): it must be readable and have a certificate in PEM form` | Correct the CA file of `[agents.host.tls]` in this gateway, or its mount. Then run the command again. |
+| `the file of iam.tls ca_cert_path cannot be used (the path is not shown): it must be readable, have a certificate in PEM form, and each certificate in it must be valid` | Correct the CA file of `[iam.tls]` in this gateway, or its mount. If an entry in the file is not valid, remove the entry. Then run the command again. |
+| `the file of agents.host.tls ca_cert_path cannot be used (the path is not shown): it must be readable, have a certificate in PEM form, and each certificate in it must be valid` | Correct the CA file of `[agents.host.tls]` in this gateway, or its mount. If an entry in the file is not valid, remove the entry. Then run the command again. |
 
 **Exit 2.** A message that names a call has the form `the IAM call <call> failed with <code>
 (<reason>)` or `the agent host call <call> failed with <code> (<reason>)`. This table is for the
