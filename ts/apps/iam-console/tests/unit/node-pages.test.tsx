@@ -383,12 +383,24 @@ describe.each(LIST_PAGES)('$name', (page) => {
     expect(html).not.toContain('data-slot="card-footer"');
   });
 
+  it('shows the empty text for an empty list, with no table and no pager', async () => {
+    page.fill(0);
+
+    const html = await markup(page);
+
+    expect(html).toContain(`No ${page.title.toLowerCase()} yet`);
+    expect(html).not.toContain('<table');
+    expect(html).not.toContain(`aria-label="${page.pager}"`);
+  });
+
   it('says that there are no more rows for an offset after the end', async () => {
     const html = await markup(page, { offset: '50' });
 
     expect(html).toContain('No more rows.');
     expect(html).toContain(`aria-label="${page.pager}"`);
     expect(html).toContain('Previous');
+    // The zone link renders a same-zone href without `/iam`. Next adds that prefix at run time.
+    expect(html).toContain(`href="${page.base.slice('/iam'.length)}?offset=0"`);
     expect(html).not.toContain('<table');
     expect(html).not.toContain(`No ${page.title.toLowerCase()} yet`);
   });
