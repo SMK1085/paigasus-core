@@ -13,6 +13,7 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
+import { ToastProvider } from '@paigasus/ui';
 import type { ActionState, FormAction } from '@paigasus/console-core';
 import { ErrorDomain, ErrorReason, type PaigasusError } from '@paigasus/sdk/errors/types';
 import { FORM_REASON_COPY } from '../../app/_components/error-copy';
@@ -63,7 +64,9 @@ type Props = Omit<ManageSectionProps, 'node' | 'prn'>;
 function sectionAt(prn: string, props: Props): ReactNode {
   return (
     <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-      <ManageSection node="team" prn={prn} {...props} />
+      <ToastProvider>
+        <ManageSection node="team" prn={prn} {...props} />
+      </ToastProvider>
     </ZoneProvider>
   );
 }
@@ -79,8 +82,10 @@ function base(actions: Partial<Props['actions']>): Props {
 
 async function confirmArchive(user: ReturnType<typeof userEvent.setup>): Promise<void> {
   await user.click(screen.getByRole('button', { name: 'Archive' }));
-  await user.click(screen.getByRole('button', { name: 'Confirm archive' }));
+  await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Archive' }));
 }
+
+const toasts = (): string => screen.getByTestId('toast-region').textContent;
 
 /**
  * Renders the props of the refreshed page, and waits until React has committed them.
@@ -121,6 +126,8 @@ describe('ManageSection result region (spec § 6.4)', () => {
 
     expect(screen.queryByTestId('archive-team')).toBeNull();
     expect(screen.getByTestId('restore-team')).toBeDefined();
+    // The dialog went with the control.
+    expect(screen.queryByRole('alertdialog')).toBeNull();
     const region = screen.getByTestId('manage-result');
     expect(within(region).getByText(FORBIDDEN_COPY)).toBeDefined();
     expect(within(region).getByTestId('correlation-id').textContent).toBe('corr-unit-manage-403');
@@ -148,30 +155,33 @@ describe('ManageSection result region (spec § 6.4)', () => {
     expectOnce(CONFLICT_COPY);
   });
 
-  it('shows "Archived." after a successful archive and the refresh', async () => {
+  it('shows "Archived." as a toast after a successful archive, and the toast survives the refresh', async () => {
     const user = userEvent.setup();
     const props = base({ archive: answering({ ok: true }) });
     const { rerender } = render(section(props));
 
     await confirmArchive(user);
-    await within(screen.getByTestId('manage-result')).findByText('Archived.');
+    await within(screen.getByTestId('toast-region')).findByText('Archived.');
     await refresh(rerender, section({ ...props, lifecycle: ARCHIVED }));
 
-    expect(screen.getByTestId('manage-result').textContent).toBe('Archived.');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(toasts()).toContain('Archived.');
+    expect(screen.getByTestId('manage-result').textContent).toBe('');
     expectOnce('Archived.');
   });
 
-  it('shows "Restored." after a successful restore and the refresh', async () => {
+  it('shows "Restored." as a toast after a successful restore, with no confirm step', async () => {
     const user = userEvent.setup();
     const props = { ...base({ restore: answering({ ok: true }) }), lifecycle: ARCHIVED };
     const { rerender } = render(section(props));
 
     await user.click(screen.getByRole('button', { name: 'Restore' }));
-    await within(screen.getByTestId('manage-result')).findByText('Restored.');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    await within(screen.getByTestId('toast-region')).findByText('Restored.');
     await refresh(rerender, section({ ...props, lifecycle: ACTIVE }));
 
     expect(screen.queryByTestId('restore-team')).toBeNull();
-    expect(screen.getByTestId('manage-result').textContent).toBe('Restored.');
+    expect(toasts()).toContain('Restored.');
     expectOnce('Restored.');
   });
 
@@ -202,7 +212,7 @@ describe('ManageSection result region (spec § 6.4)', () => {
 
     await user.click(screen.getByRole('button', { name: 'Restore' }));
 
-    await within(screen.getByTestId('manage-result')).findByText('Restored.');
+    await within(screen.getByTestId('toast-region')).findByText('Restored.');
     expect(screen.queryByText(FORBIDDEN_COPY)).toBeNull();
     expect(screen.queryByTestId('correlation-id')).toBeNull();
   });
@@ -231,12 +241,11 @@ describe('ManageSection result region (spec § 6.4)', () => {
     await within(screen.getByTestId('rename-team-error')).findByText(CONFLICT_COPY);
 
     await confirmArchive(user);
-    await within(screen.getByTestId('manage-result')).findByText('Archived.');
+    await within(screen.getByTestId('toast-region')).findByText('Archived.');
     await refresh(rerender, section({ ...props, lifecycle: ARCHIVED }));
 
     expect(screen.queryByText(CONFLICT_COPY)).toBeNull();
     expect(screen.getByTestId('rename-team-error').textContent).toBe('');
-    expect(screen.getByTestId('manage-result').textContent).toBe('Archived.');
     expectOnce('Archived.');
   });
 
@@ -258,22 +267,22 @@ describe('ManageSection result region (spec § 6.4)', () => {
       await Promise.resolve();
     });
     await waitFor(() => {
-      expect(screen.getByTestId('manage-result').textContent).toBe('Archived.');
+      expect(toasts()).toContain('Archived.');
     });
     await refresh(rerender, section({ ...props, lifecycle: ARCHIVED }));
 
-    expect(screen.getByTestId('manage-result').textContent).toBe('Archived.');
+    expect(screen.getByTestId('manage-result').textContent).toBe('');
     expect(screen.queryByText('Renamed.')).toBeNull();
     expectOnce('Archived.');
   });
 
   it('empties the result region when the user moves to a different node (CR round 1)', async () => {
     const user = userEvent.setup();
-    const props = base({ archive: answering({ ok: true }) });
+    const props = base({ rename: answering({ ok: true }) });
     const { rerender } = render(section(props));
 
-    await confirmArchive(user);
-    await within(screen.getByTestId('manage-result')).findByText('Archived.');
+    await user.click(screen.getByRole('button', { name: 'Rename' }));
+    await within(screen.getByTestId('manage-result')).findByText('Renamed.');
 
     // A client navigation to a different node's page: a new PRN, name and slug, the same lifecycle
     // view. Without a key on ManageControls, React reuses the instance and node A's result shows on
@@ -282,6 +291,6 @@ describe('ManageSection result region (spec § 6.4)', () => {
     await refresh(rerender, sectionAt(OTHER_PRN, { ...props, name: 'Other Team', slug: 'other' }));
 
     expect(screen.getByTestId('manage-result').textContent).toBe('');
-    expect(screen.queryByText('Archived.')).toBeNull();
+    expect(screen.queryByText('Renamed.')).toBeNull();
   });
 });

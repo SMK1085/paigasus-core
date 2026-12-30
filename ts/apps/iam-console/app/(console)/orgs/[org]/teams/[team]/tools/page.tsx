@@ -2,6 +2,7 @@
 //
 // /iam/orgs/[org]/teams/[team]/tools (SMA-917). Thin: it loads the team, then the grant, and calls the
 // shared Tools page helper. mayI() only hides controls; IAM decides every read and write.
+import type { Metadata } from 'next';
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { PageError } from '../../../../../../_components/page-error';
@@ -10,6 +11,8 @@ import { NodeHeader } from '../../../../node-header';
 import { ToolsPage } from '../../../../_tools/tools-page';
 import { NodeTabs } from '../../../../node-tabs';
 import { loadTeam, loadTeamAccess, loadTeamTools } from '../load';
+
+export const metadata: Metadata = { title: 'Tools · Team' };
 
 type Props = { params: Promise<{ org: string; team: string }> };
 

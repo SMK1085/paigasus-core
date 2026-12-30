@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 'use client';
 
-import { useActionState, useEffect, useId, useRef, type ReactElement } from 'react';
-import { Field, Input, PRIMARY_BUTTON_CLASS } from '@paigasus/ui';
+import { useActionState, useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement } from 'react';
+import { Field, Input, SubmitButton } from '@paigasus/ui';
 // A TYPE import: verbatimModuleSyntax erases it, so no server-only module reaches the client bundle.
 import type { ActionState } from '@paigasus/console-core';
 import { FormError } from './form-error';
@@ -12,6 +12,9 @@ import { FormError } from './form-error';
  * It sits in a dialog, which shows the title and sets the width. `title` is the accessible name of the form.
  * A page renders it only when mayI() allowed it. The Server Action it posts to never asks mayI():
  * IAM decides (spec § 6.3). `hidden` carries the parent PRN.
+ *
+ * THE INPUTS ARE CONTROLLED, as in rename-form.tsx: React 19 resets a form before every action, so a
+ * refused create keeps the typed values. They are read-only while the action runs.
  */
 export type CreateFormProps = {
   readonly testId: string;
@@ -28,7 +31,11 @@ export type CreateFormProps = {
 export function CreateForm({ testId, title, submitLabel, action, hidden = {}, onCreated, onPendingChange }: CreateFormProps): ReactElement {
   const [state, formAction, pending] = useActionState(action, null);
   const id = useId();
-  useEffect(() => {
+  const [slug, setSlug] = useState('');
+  const [name, setName] = useState('');
+  // A layout effect runs in the commit that shows the result, so the dialog and the result change together. With
+  // a passive effect, the error shows first while the dialog is still pending: it refuses Escape and Close.
+  useLayoutEffect(() => {
     onPendingChange?.(pending);
   }, [pending, onPendingChange]);
   // React 19 resets a form before every action, so the result is read from the state, once per result object.
@@ -49,14 +56,12 @@ export function CreateForm({ testId, title, submitLabel, action, hidden = {}, on
         <input key={name} type="hidden" name={name} value={value} />
       ))}
       <Field label="Slug" htmlFor={`${id}-slug`}>
-        <Input name="slug" required autoComplete="off" />
+        <Input name="slug" required autoComplete="off" readOnly={pending} value={slug} onChange={(event) => setSlug(event.target.value)} />
       </Field>
       <Field label="Name" htmlFor={`${id}-name`}>
-        <Input name="name" required autoComplete="off" />
+        <Input name="name" required autoComplete="off" readOnly={pending} value={name} onChange={(event) => setName(event.target.value)} />
       </Field>
-      <button type="submit" disabled={pending} className={PRIMARY_BUTTON_CLASS}>
-        {submitLabel}
-      </button>
+      <SubmitButton disabled={pending}>{submitLabel}</SubmitButton>
       <div data-testid={`${testId}-error`} className="empty:hidden">
         <FormError error={state?.ok === false ? state.error : null} />
       </div>

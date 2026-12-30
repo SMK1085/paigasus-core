@@ -3,6 +3,7 @@
 // /agents/orgs/[org]/agents/external/new: register an external agent (SMA-1041). The page makes no call to
 // the agent host. A definite "no" of IAM for ManageExternalAgents gives the 403 page. mayI() fails open, so
 // the host still decides at the submit.
+import type { Metadata } from 'next';
 import type { ReactElement } from 'react';
 import { forbidden, notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
@@ -18,6 +19,8 @@ import { loadCanRegister } from '../../../load';
 import { registerExternalAgentAction } from '../actions';
 
 type Props = { params: Promise<{ org: string }> };
+
+export const metadata: Metadata = { title: 'Register external agent' };
 
 export default async function NewExternalAgentPage({ params }: Props): Promise<ReactElement> {
   const { org } = await params;

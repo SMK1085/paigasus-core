@@ -48,7 +48,7 @@ test('SMA-974: Root makes an invite link, and the invited person accepts it and 
   expect(link.pathname).toMatch(/^\/iam\/invite\/[A-Za-z0-9_-]{43}$/);
   await page.getByRole('button', { name: 'Done' }).click();
   const invited = page.getByRole('region', { name: 'Invited' });
-  await expect(invited.getByRole('row').filter({ hasText: INVITED_EMAIL })).toContainText('Made today');
+  await expect(invited.getByRole('row').filter({ hasText: INVITED_EMAIL })).toContainText(/Made \d{1,2} [A-Z][a-z]{2} \d{4}/);
 
   // Step 3: the invited person logs in through the link, in a new context, and accepts on the hydrated page.
   const context = await browser.newContext({ baseURL: `https://${CONSOLE_HOST}`, ignoreHTTPSErrors: true });

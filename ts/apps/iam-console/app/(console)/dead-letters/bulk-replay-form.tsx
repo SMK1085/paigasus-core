@@ -6,15 +6,15 @@
 // types only the row budget. The binding is a user-interface convention, not a server-enforced
 // property (R7): a Root caller can post any scope.
 //
-// ONE <form> wraps both steps, unlike ArchiveButton (which renders no form in step 1): the budget
-// and the hidden scope must be inside the element that submits. The budget is CONTROLLED state,
-// because the confirmation names it (AC 2), and the first button stays disabled until it is a whole
-// number from 1 to the ceiling. The form hands its FormData to the frame's runner, as every row
+// The budget and the hidden scope are inside ONE <form>: the confirm dialog reads its FormData. The
+// budget is CONTROLLED state, because the confirmation names it (AC 2), and the button stays disabled
+// until it is a whole number from 1 to the ceiling. The dialog stays open until the answer arrives,
+// and the answer shows in the frame's result region. The form hands its FormData to the frame's runner, as every row
 // control does; it never uses useActionState, because the frame owns the only result region.
 'use client';
 
-import { useState, type FormEvent, type ReactElement } from 'react';
-import { Field, Input, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
+import { useRef, useState, type ReactElement } from 'react';
+import { Button, ConfirmDialog, Field, Input } from '@paigasus/ui';
 import { useRunner } from './dead-letters-frame';
 import { MAX_ROWS_PATTERN } from './max-rows';
 
@@ -76,16 +76,13 @@ export function maxRowsOf(raw: string, ceiling: number): number | null {
 export function BulkReplayForm({ scope, ceiling }: { readonly scope: BulkReplayScope; readonly ceiling: number }): ReactElement {
   const runner = useRunner();
   const [maxRows, setMaxRows] = useState('');
-  const [confirming, setConfirming] = useState(false);
+  const [open, setOpen] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
   const rows = maxRowsOf(maxRows, ceiling);
 
-  function submit(event: FormEvent<HTMLFormElement>): void {
-    event.preventDefault();
-    // Enter in the budget input submits a form that has one text input and no submit button, even in
-    // step 1. Only the confirm button of step 2 may run the action.
-    if (!confirming) return;
-    runner.runBulk(new FormData(event.currentTarget));
-    setConfirming(false);
+  function confirm(): void {
+    if (formRef.current === null) return;
+    runner.runBulk(new FormData(formRef.current), () => setOpen(false));
   }
 
   return (
@@ -94,7 +91,8 @@ export function BulkReplayForm({ scope, ceiling }: { readonly scope: BulkReplayS
         Bulk replay
       </h2>
       <p className="text-sm">{bulkReplayScopeText(scope)}</p>
-      <form aria-label="Bulk replay" className="flex flex-col gap-2" onSubmit={submit}>
+      {/* Enter in the budget input submits a form with one text input. Only the dialog may run the action. */}
+      <form ref={formRef} aria-label="Bulk replay" className="flex flex-col gap-2" onSubmit={(event) => event.preventDefault()}>
         <input type="hidden" name="eventType" value={scope.eventType} />
         <input type="hidden" name="parkedFrom" value={scope.parkedFrom} />
         <input type="hidden" name="parkedTo" value={scope.parkedTo} />
@@ -105,46 +103,23 @@ export function BulkReplayForm({ scope, ceiling }: { readonly scope: BulkReplayS
             value={maxRows}
             inputMode="numeric"
             autoComplete="off"
-            readOnly={confirming}
             onChange={(event) => {
               setMaxRows(event.target.value);
             }}
           />
         </Field>
-        {confirming && rows !== null ? (
-          <div className="flex flex-col gap-2">
-            <p className="text-sm">{bulkReplayConfirmation({ ...scope, maxRows: rows })}</p>
-            <div className="flex flex-wrap gap-2">
-              <button type="submit" disabled={runner.busy} className={PRIMARY_BUTTON_CLASS}>
-                Confirm bulk replay
-              </button>
-              <button
-                type="button"
-                disabled={runner.busy}
-                className={SECONDARY_BUTTON_CLASS}
-                onClick={() => {
-                  setConfirming(false);
-                }}
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        ) : (
-          <div>
-            <button
-              type="button"
-              disabled={runner.busy || rows === null}
-              className={SECONDARY_BUTTON_CLASS}
-              onClick={() => {
-                setConfirming(true);
-              }}
-            >
-              Bulk replay…
-            </button>
-          </div>
-        )}
       </form>
+      <ConfirmDialog
+        open={open}
+        onOpenChange={setOpen}
+        trigger={<Button disabled={runner.busy || rows === null}>Bulk replay…</Button>}
+        title="Bulk replay"
+        description={rows === null ? '' : bulkReplayConfirmation({ ...scope, maxRows: rows })}
+        confirmLabel="Confirm bulk replay"
+        tone="primary"
+        pending={runner.busy}
+        onConfirm={confirm}
+      />
     </section>
   );
 }

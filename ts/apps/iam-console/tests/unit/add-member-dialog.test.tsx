@@ -4,6 +4,7 @@
 // The "Add a member" dialog (SMA-931 spec § 7.4). React 19 resets a form before every action, so the role
 // menu is controlled: a refused action must not put the default role back. The result renders in the form,
 // inside the dialog, and the dialog closes on a success.
+import { ToastProvider } from '@paigasus/ui';
 import type { ReactNode } from 'react';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -15,6 +16,7 @@ import type { PickerUser } from '../../app/(console)/orgs/commands';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { AddMemberDialog } from '../../app/(console)/orgs/_members/add-member-dialog';
 import { MEMBERS_COPY } from '../../app/(console)/orgs/_members/roles';
+import { readAtFirstShow } from '../support/first-show';
 
 vi.mock('next/link', () => ({
   default: ({ href, children }: { href: string; children?: ReactNode }) => <a href={href}>{children}</a>,
@@ -58,7 +60,9 @@ function stubAction(state: ActionState) {
 function mount(action: (previous: ActionState, form: FormData) => Promise<ActionState>, withRole = true) {
   return render(
     <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-      <AddMemberDialog nodePrn={TEAM_PRN} level="team" withRole={withRole} canSearchAll={false} action={action} search={NEVER} lookup={NEVER} />
+      <ToastProvider>
+        <AddMemberDialog nodePrn={TEAM_PRN} level="team" withRole={withRole} canSearchAll={false} action={action} search={NEVER} lookup={NEVER} />
+      </ToastProvider>
     </ZoneProvider>,
   );
 }
@@ -187,11 +191,9 @@ describe('AddMemberDialog', () => {
     await user.click(submit());
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(action).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('toast-region').textContent).toContain('Member added: prn:pgs:iam:::principal/x.');
   });
-});
 
-// SMA-974 D10: without the capability the dialog is the 0.9.0 one. A lookup miss offers no invite.
-describe('AddMemberDialog without the invite part', () => {
   it('without_the_capability_the_0_9_0_dialog_stays', async () => {
     const user = userEvent.setup();
     const missing: PaigasusError = { ...consoleError('x'), presentation: 'not-found', domain: ErrorDomain.IAM, reason: ErrorReason.NOT_FOUND, metadata: {}, transport: { kind: 'http', status: 404 } };
@@ -199,7 +201,9 @@ describe('AddMemberDialog without the invite part', () => {
     const search = (): Promise<IamResult<readonly PickerUser[]>> => Promise.resolve({ ok: true, value: [] });
     render(
       <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-        <AddMemberDialog nodePrn={TEAM_PRN} level="team" withRole canSearchAll={false} action={stubAction({ ok: true })} search={search} lookup={lookup} />
+        <ToastProvider>
+          <AddMemberDialog nodePrn={TEAM_PRN} level="team" withRole canSearchAll={false} action={stubAction({ ok: true })} search={search} lookup={lookup} />
+        </ToastProvider>
       </ZoneProvider>,
     );
     await user.click(screen.getByRole('button', { name: 'Add a member' }));
@@ -210,5 +214,52 @@ describe('AddMemberDialog without the invite part', () => {
     expect(await screen.findByText(/No user in this organization has this email, or this organization/)).toBeTruthy();
     expect(screen.queryByRole('radio')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Invite' })).toBeNull();
+  });
+
+  it('cannot_close_while_the_add_runs_and_shows_the_refusal_inside', async () => {
+    const user = userEvent.setup();
+    let finish: (state: ActionState) => void = () => undefined;
+    const action = vi.fn<(previous: ActionState, form: FormData) => Promise<ActionState>>(() => new Promise<ActionState>((resolve) => (finish = resolve)));
+    mount(action);
+    await open(user);
+    await typePrn(user);
+    await user.click(submit());
+    await waitFor(() => expect(action).toHaveBeenCalledTimes(1));
+    const dialog = screen.getByRole('dialog', { name: 'Add a member' });
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBe(dialog);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Close' }).disabled).toBe(true);
+    for (const control of [screen.getByLabelText('User'), screen.getByRole('button', { name: 'Search for a user' }), screen.getByLabelText('Role'), submit()])
+      expect(control.matches(':disabled')).toBe(true);
+
+    // The first DOM state that shows the refusal must already let the user close the dialog.
+    const atRefusal = readAtFirstShow('form-error', () => screen.getByRole<HTMLButtonElement>('button', { name: 'Close' }).disabled);
+    finish({ ok: false, error: consoleError('role-not-given') });
+    const error = await screen.findByTestId('form-error');
+    expect(dialog.contains(error)).toBe(true);
+    expect(atRefusal()).toBe(false);
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('names_the_chosen_person_in_the_success_toast', async () => {
+    const user = userEvent.setup();
+    const anna: PickerUser = { prn: 'prn:pgs:iam:::principal/anna', displayName: 'Anna Smith', email: 'anna@example.com', status: 'active' };
+    const search = (): Promise<IamResult<readonly PickerUser[]>> => Promise.resolve({ ok: true, value: [anna] });
+    render(
+      <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
+        <ToastProvider>
+          <AddMemberDialog nodePrn={TEAM_PRN} level="team" withRole canSearchAll={false} action={stubAction({ ok: true })} search={search} lookup={NEVER} />
+        </ToastProvider>
+      </ZoneProvider>,
+    );
+    await open(user);
+    await user.click(screen.getByLabelText('User'));
+    await user.type(screen.getByLabelText('User'), 'ann');
+    await user.click(await screen.findByRole('option', { name: 'Anna Smith <anna@example.com>' }));
+    await user.click(submit());
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByTestId('toast-region').textContent).toContain('Member added: Anna Smith <anna@example.com>.');
   });
 });

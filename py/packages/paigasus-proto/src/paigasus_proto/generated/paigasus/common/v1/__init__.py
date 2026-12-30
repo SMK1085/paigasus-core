@@ -1433,7 +1433,8 @@ class ErrorReason(betterproto2.Enum):
     """
     In the shared range (900-999). Emitted by the gateway (SMA-1040).
     "agent-registry-unavailable" — the gateway cannot read the registry of the external agents.
-    HTTP 503. Retryable.
+    HTTP 503. Retryable. In a run that started, it is the code of a RUN_ERROR event: the route of
+    the agent is older than the maximum stale time (SMA-1043).
     """
 
     AGENT_INPUT_REFUSED = 943
@@ -1461,7 +1462,8 @@ class ErrorReason(betterproto2.Enum):
     """
     In the shared range (900-999). Emitted by the gateway (SMA-1040), only as the code of a
     RUN_ERROR event.
-    "agent-stream-limit" — the run reached the time limit of the gateway.
+    "agent-stream-limit" — the run reached a time limit of the gateway: the total time, or the time
+    with no event of the agent.
     """
 
     AGENT_EVENT_REFUSED = 947
@@ -1470,6 +1472,13 @@ class ErrorReason(betterproto2.Enum):
     RUN_ERROR event.
     "agent-event-refused" — an event of the agent is too large, it is malformed, or it uses a name
     that belongs to the platform.
+    """
+
+    AGENT_ROUTE_CHANGED = 948
+    """
+    In the shared range (900-999). Emitted by the gateway (SMA-1043), only as the code of a
+    RUN_ERROR event.
+    "agent-route-changed" — the agent was disabled, archived or changed during the run.
     """
 
     @classmethod
@@ -1662,6 +1671,7 @@ class ErrorReason(betterproto2.Enum):
             945: "ERROR_REASON_AGENT_UNAVAILABLE",
             946: "ERROR_REASON_AGENT_STREAM_LIMIT",
             947: "ERROR_REASON_AGENT_EVENT_REFUSED",
+            948: "ERROR_REASON_AGENT_ROUTE_CHANGED",
         }
 
     @classmethod
@@ -1854,6 +1864,7 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_AGENT_UNAVAILABLE": 945,
             "ERROR_REASON_AGENT_STREAM_LIMIT": 946,
             "ERROR_REASON_AGENT_EVENT_REFUSED": 947,
+            "ERROR_REASON_AGENT_ROUTE_CHANGED": 948,
         }
 
 

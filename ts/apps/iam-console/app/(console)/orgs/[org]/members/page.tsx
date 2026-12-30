@@ -2,6 +2,7 @@
 //
 // /iam/orgs/[org]/members (SMA-931 spec § 7.3). Thin: it loads the organization and calls the shared
 // Members page helper.
+import type { Metadata } from 'next';
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { PageError } from '../../../../_components/page-error';
@@ -10,6 +11,8 @@ import { MembersPage } from '../../_members/members-page';
 import { NodeHeader } from '../../node-header';
 import { NodeTabs } from '../../node-tabs';
 import { loadOrganization, loadOrganizationAccess } from '../load';
+
+export const metadata: Metadata = { title: 'Members · Organization' };
 
 type Props = {
   params: Promise<{ org: string }>;

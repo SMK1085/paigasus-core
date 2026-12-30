@@ -9,7 +9,7 @@
 // Each member has its own failure: the result of one member says nothing about the roles of another.
 import { createContext, use, useCallback, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import type { FormAction } from '@paigasus/console-core';
-import { SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
+import { Button } from '@paigasus/ui';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { formMessage } from '../../../_components/error-copy';
 import { FormError } from '../../../_components/form-error';
@@ -90,18 +90,16 @@ export function RoleSaveFailures({ children }: { readonly children: ReactNode })
           shown.has(failure.dialog) ? null : (
             <div key={failure.principalPrn} className="flex items-start justify-between gap-3">
               <FormError error={failure.error} message={MEMBERS_COPY.saveFailedFor(failure.name, roleSaveErrorText(failure.error))} />
-              <button
-                type="button"
+              <Button
                 data-dismiss
                 aria-label={MEMBERS_COPY.dismissFailureFor(failure.name)}
-                className={SECONDARY_BUTTON_CLASS}
                 onClick={(event) => {
                   moveFocus(event.currentTarget);
                   forget(failure.principalPrn);
                 }}
               >
                 {MEMBERS_COPY.dismiss}
-              </button>
+              </Button>
             </div>
           ),
         )}
