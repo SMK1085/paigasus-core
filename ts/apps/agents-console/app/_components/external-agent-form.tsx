@@ -9,7 +9,7 @@ import { useEffect, useRef, useState, useTransition, type ReactElement } from 'r
 import { useRouter } from 'next/navigation';
 import { useHydrated, useToast } from '@paigasus/ui';
 import type { registerExternalAgentAction, updateExternalAgentAction } from '../(console)/orgs/[org]/agents/external/actions';
-import type { ExternalAgentFields } from '../(console)/orgs/[org]/agents/external/external-state';
+import type { ExternalAgentFields, ExternalFailure } from '../(console)/orgs/[org]/agents/external/external-state';
 import {
   canEnterAgain,
   changedFields,
@@ -48,6 +48,11 @@ function ExternalAgentForm({ initial, credentialPart, submit, ...view }: FormPro
   /** The last submit took a credential, and the user must enter it again. */
   const [enterAgain, setEnterAgain] = useState(false);
   const [outcome, setOutcome] = useState<ExternalFormResult | null>(null);
+  /**
+   * A call had no answer, so its write may be done. Nothing clears this: a later refusal says nothing about
+   * that write. The view shows it when it has no other refusal to show.
+   */
+  const [lost, setLost] = useState<ExternalFailure | null>(null);
   const lockRef = useRef(false);
   /**
    * The admin entered a credential, and no submit succeeded since then. A ref, not a state: the lock opens
@@ -84,6 +89,7 @@ function ExternalAgentForm({ initial, credentialPart, submit, ...view }: FormPro
           // the refusal show in the commit that ends the pending state, so the form controls are enabled then.
           startTransition(() => {
             setOutcome(took ? result : markEmptyCredential(result));
+            if (result.kind === 'failure' && result.failure === 'unknown') setLost(result);
             setEnterAgain(took && result.kind !== 'credential-owed' && canEnterAgain(result));
           });
           return false;
@@ -105,6 +111,7 @@ function ExternalAgentForm({ initial, credentialPart, submit, ...view }: FormPro
       {...view}
       values={values}
       outcome={outcome}
+      lost={lost}
       busy={pending || outcome?.kind === 'saved'}
       hydrated={hydrated}
       urlChange={view.mode === 'edit' && isNewUrl(initial.url, values.url)}
