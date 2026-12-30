@@ -17,6 +17,7 @@ import {
   isNewUrl,
   isPlainHttp,
   LOST,
+  markEmptyCredential,
   needsCredentialChoice,
   owedAfter,
   refuseOwed,
@@ -28,7 +29,15 @@ import { ExternalAgentFormView, type CredentialPart, type ExternalAgentFormViewP
 import { ExternalChangeOutcome } from '../../app/_components/external-agent-change-view';
 import { ExternalCredentialField } from '../../app/_components/external-credential-field';
 import { PRESENTATION_COPY } from '../../app/_components/error-copy';
-import { EXTERNAL_CHANGE_COPY, EXTERNAL_CREDENTIAL_COPY, EXTERNAL_FAILURE_COPY, EXTERNAL_FIELD_COPY, EXTERNAL_FORM_COPY, staleText } from '../../app/_components/external-copy';
+import {
+  EXTERNAL_CHANGE_COPY,
+  EXTERNAL_CREDENTIAL_CHANGE_COPY,
+  EXTERNAL_CREDENTIAL_COPY,
+  EXTERNAL_FAILURE_COPY,
+  EXTERNAL_FIELD_COPY,
+  EXTERNAL_FORM_COPY,
+  staleText,
+} from '../../app/_components/external-copy';
 import type { ExternalAgentFields, ExternalFailure, ExternalRefusal } from '../../app/(console)/orgs/[org]/agents/external/external-state';
 
 const VALUES = { label: 'planner', url: 'https://agent.example.com/run', description: '', entryPaths: [], allowSystemMessages: false, healthPath: '' } as const;
@@ -170,7 +179,7 @@ describe('ExternalAgentFormView', () => {
   });
 
   it('says at the URL field that a new URL ends the open runs', () => {
-    const text = 'A new URL ends the open runs of this agent. A change can need 30 seconds, and at most 300 seconds.';
+    const text = 'A new URL ends the open runs of this agent. The change takes effect after at most 30 seconds. If the gateway cannot load its routes, it can take 300 seconds.';
     const description = (html: string): string => new RegExp(`<[^>]*id="${EXTERNAL_FIELD_IDS.url}-description"[^>]*>([^<]*)<`).exec(html)?.[1] ?? '';
     const changed = description(render({ mode: 'edit', urlChange: true }));
     expect(changed).toContain(text);
@@ -220,12 +229,19 @@ describe('ExternalAgentFormView', () => {
     const text = 'The credential field is empty. Enter the credential again.';
     const outcome = failure('name-taken');
     const html = render({ credential: FIELD, outcome, enterAgain: true });
-    expect(html.slice(html.indexOf(`id="${EXTERNAL_MESSAGE_ID}"`))).toContain(text);
+    // At the field, one time, and not at the end of the form. It is no error.
+    expect(description(html)).toContain(text);
+    expect(html.split(text)).toHaveLength(2);
+    expect(html.slice(html.indexOf(`id="${EXTERNAL_MESSAGE_ID}"`))).not.toContain(text);
+    expect(/<input[^>]*type="password"[^>]*>/.exec(html)?.[0]).not.toContain('aria-invalid');
     expect(render({ credential: FIELD, outcome })).not.toContain(text);
     // The user corrected the label, so the outcome is gone. The field is still empty.
     expect(render({ credential: FIELD, enterAgain: true })).toContain(text);
   });
 });
+
+/** The markup of the description of the credential field. */
+const description = (html: string): string => new RegExp(`<p id="${EXTERNAL_FIELD_IDS.credential}-description"[^>]*>(.*?)</p>`).exec(html)?.[1] ?? '';
 
 describe('ExternalCredentialField', () => {
   const HTTP = 'This URL starts with http. The credential goes over the network with no encryption.';
@@ -248,6 +264,15 @@ describe('ExternalCredentialField', () => {
     expect(field({ plainHttp: true })).toContain(HTTP);
   });
 
+  it('shows the http text and the request to enter the credential again as own lines of the description', () => {
+    const again = 'The credential field is empty. Enter the credential again.';
+    const both = description(field({ plainHttp: true, enterAgain: true, error: EXTERNAL_FIELD_COPY.credential }));
+    expect(both).toMatch(new RegExp(`<span class="[^"]*block text-amber-700[^"]*">${HTTP}</span>`));
+    expect(both).toMatch(new RegExp(`<span class="[^"]*block[^"]*">${again}</span>`));
+    expect(description(field({ plainHttp: true }))).not.toContain(again);
+    expect(description(field())).not.toContain('<span');
+  });
+
   it('says if it is required, busy or wrong', () => {
     expect(field()).toContain('aria-required="true"');
     expect(field({ required: false })).not.toContain('aria-required');
@@ -267,6 +292,17 @@ describe('the dialogs', () => {
     expect(EXTERNAL_CHANGE_COPY.archive.body).toContain('You cannot restore an archived agent.');
   });
 
+  it('say when a change of the credential takes effect, and what the admin prepares', () => {
+    const { set, replace, remove } = EXTERNAL_CREDENTIAL_CHANGE_COPY;
+    const time = 'The change takes effect after at most 30 seconds. If the gateway cannot load its routes, it can take 300 seconds.';
+    for (const { body } of [set, replace, remove]) {
+      expect(body).toContain(time);
+      expect(body).not.toContain('can need 30 seconds');
+    }
+    expect(set.body).toContain(`${time} Until then, calls can have no credential.`);
+    expect(replace.body).toContain('Before you continue, set up the agent to accept the old and the new credential. Keep both for at least 300 seconds.');
+  });
+
   it('show each refusal', () => {
     expect(markup(<ExternalChangeOutcome outcome={failure('version-mismatch')} returnTo="/x" />)).toContain(EXTERNAL_FAILURE_COPY['version-mismatch']);
     expect(markup(<ExternalChangeOutcome outcome={{ kind: 'relogin' }} returnTo="/x" />)).toContain('Sign in again');
@@ -276,6 +312,27 @@ describe('the dialogs', () => {
   it('show the text of a wrong field, and the general text with no field', () => {
     expect(markup(<ExternalChangeOutcome outcome={{ kind: 'invalid', field: 'credential' }} returnTo="/x" />)).toContain(EXTERNAL_FIELD_COPY.credential);
     expect(markup(<ExternalChangeOutcome outcome={{ kind: 'invalid', field: null }} returnTo="/x" />)).toContain(PRESENTATION_COPY['invalid-input'].title);
+  });
+});
+
+describe('an empty credential', () => {
+  const EMPTY = 'Enter the credential.';
+  const wrong = { kind: 'invalid', field: 'credential' } as const;
+
+  it('has its own text at the field and in the messages, and a wrong value keeps the text of the format', () => {
+    const credential = choiceOf({ choice: 'new' });
+    const html = render({ mode: 'edit', credential, outcome: { ...wrong, empty: true } });
+    // At the field, and in the live region for a screen reader.
+    expect(html.split(EMPTY)).toHaveLength(3);
+    expect(html).toMatch(/<input[^>]*type="password"[^>]*aria-invalid="true"/);
+    expect(html).not.toContain(EXTERNAL_FIELD_COPY.credential);
+    expect(render({ mode: 'edit', credential, outcome: wrong })).not.toContain(EMPTY);
+    expect(markup(<ExternalChangeOutcome outcome={{ ...wrong, empty: true }} returnTo="/x" />)).toBe(`<p>${EMPTY}</p>`);
+  });
+
+  it('is marked only in a refusal of the credential', () => {
+    expect(markEmptyCredential(wrong)).toEqual({ ...wrong, empty: true });
+    for (const other of [{ kind: 'invalid', field: 'url' }, { kind: 'credential-owed' }, failure('name-taken')] as const) expect(markEmptyCredential(other)).toBe(other);
   });
 });
 

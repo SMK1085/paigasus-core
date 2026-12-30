@@ -16,14 +16,27 @@ export type ExternalCredentialFieldProps = {
   /** The URL of the agent starts with http://. */
   readonly plainHttp: boolean;
   readonly error?: string;
+  /** The last submit took the value, and the user must enter it again. It is a request, not an error. */
+  readonly enterAgain?: boolean;
   /** The user typed. It gets no value. */
   readonly onInput?: () => void;
 };
 
-export function ExternalCredentialField({ label, required, busy, plainHttp, error, onInput }: ExternalCredentialFieldProps): ReactElement {
-  const { hint, plainHttp: httpText } = EXTERNAL_CREDENTIAL_COPY;
+export function ExternalCredentialField({ label, required, busy, plainHttp, error, enterAgain = false, onInput }: ExternalCredentialFieldProps): ReactElement {
   return (
-    <Field label={label} htmlFor={EXTERNAL_FIELD_IDS.credential} description={plainHttp ? `${hint} ${httpText}` : hint} {...(error === undefined ? {} : { error })}>
+    <Field
+      label={label}
+      htmlFor={EXTERNAL_FIELD_IDS.credential}
+      description={
+        <>
+          {/* The space separates the texts in the accessible description. */}
+          {EXTERNAL_CREDENTIAL_COPY.hint} {/* The colours of the warning tone of Badge. */}
+          {plainHttp ? <span className="mt-1.5 block text-amber-700 dark:text-amber-300">{EXTERNAL_CREDENTIAL_COPY.plainHttp}</span> : null}{' '}
+          {enterAgain ? <span className="text-foreground mt-1.5 block">{EXTERNAL_CREDENTIAL_COPY.enterAgain}</span> : null}
+        </>
+      }
+      {...(error === undefined ? {} : { error })}
+    >
       <Input
         type="password"
         autoComplete="off"

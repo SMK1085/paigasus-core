@@ -17,7 +17,7 @@ import { Button, ConfirmDialog, SectionCard } from '@paigasus/ui';
 import type { clearExternalAgentCredentialAction, setExternalAgentCredentialAction } from '../(console)/orgs/[org]/agents/external/actions';
 import { ExternalChangeOutcome } from './external-agent-change-view';
 import { canEnterAgain, EXTERNAL_FIELD_IDS, isPlainHttp, takeCredential } from './external-agent-submit';
-import { EXTERNAL_CREDENTIAL_CHANGE_COPY, EXTERNAL_CREDENTIAL_COPY, EXTERNAL_FIELD_COPY, type ExternalCredentialChange } from './external-copy';
+import { EXTERNAL_CREDENTIAL_CHANGE_COPY, EXTERNAL_CREDENTIAL_COPY, externalInvalidText, type ExternalCredentialChange } from './external-copy';
 import { ExternalCredentialField } from './external-credential-field';
 import { Untrusted } from './untrusted';
 import { useExternalChange } from './use-external-change';
@@ -66,7 +66,7 @@ export function ExternalAgentCredential(props: ExternalAgentCredentialProps): Re
       const credential = takeCredential(credentialField());
       // Here and not in `submit`: a second Enter while a call runs takes nothing, and must not change this.
       setTook(credential !== '');
-      return credential === '' ? { kind: 'invalid', field: 'credential' } : props.setAction({ agentPrn, version: target.version, credential });
+      return credential === '' ? { kind: 'invalid', field: 'credential', empty: true } : props.setAction({ agentPrn, version: target.version, credential });
     },
     doneText: (name) => EXTERNAL_CREDENTIAL_CHANGE_COPY[name].done,
     focusAfter,
@@ -74,7 +74,7 @@ export function ExternalAgentCredential(props: ExternalAgentCredentialProps): Re
   const sets = change !== 'remove';
   const refused = outcome !== null && outcome.kind !== 'done';
   const wrongValue = outcome?.kind === 'invalid' && outcome.field === 'credential';
-  const fieldError = sets && wrongValue && !typed;
+  const fieldError = sets && wrongValue && !typed ? externalInvalidText(outcome) : null;
   const enterAgain = sets && took && !typed && outcome !== null && outcome.kind !== 'done' && canEnterAgain(outcome);
   const submit = (): void => {
     setTyped(false);
@@ -91,26 +91,28 @@ export function ExternalAgentCredential(props: ExternalAgentCredentialProps): Re
   const state = archived ? 'archived' : credentialSet ? 'isSet' : 'isNotSet';
   return (
     <SectionCard title="Credential" data-testid="external-credential">
-      <div className="flex flex-col items-start gap-2">
-        <p className="text-sm">{EXTERNAL_CREDENTIAL_COPY[state]}</p>
-        {archived || canSet ? null : <p className="text-sm">{EXTERNAL_CREDENTIAL_COPY.notConfigured}</p>}
-        <div className="flex flex-wrap gap-2">
-          {changes.map((name) => (
-            <Button
-              // One key for "Set" and "Replace", so the button keeps the focus through the refresh.
-              key={name === 'remove' ? 'remove' : 'set'}
-              disabled={!hydrated}
-              aria-haspopup="dialog"
-              data-testid={name === 'remove' ? 'external-credential-remove' : 'external-credential-set'}
-              onClick={(event) => {
-                setTarget({ url: props.url, version: props.version, label: props.label });
-                setTyped(false);
-                begin(name, event.currentTarget);
-              }}
-            >
-              {EXTERNAL_CREDENTIAL_CHANGE_COPY[name].button}
-            </Button>
-          ))}
+      <div className="flex flex-col items-start">
+        <div className="flex flex-col items-start gap-2">
+          <p className="text-sm">{EXTERNAL_CREDENTIAL_COPY[state]}</p>
+          {archived || canSet ? null : <p className="text-sm">{EXTERNAL_CREDENTIAL_COPY.notConfigured}</p>}
+          <div className="flex flex-wrap gap-2">
+            {changes.map((name) => (
+              <Button
+                // One key for "Set" and "Replace", so the button keeps the focus through the refresh.
+                key={name === 'remove' ? 'remove' : 'set'}
+                disabled={!hydrated}
+                aria-haspopup="dialog"
+                data-testid={name === 'remove' ? 'external-credential-remove' : 'external-credential-set'}
+                onClick={(event) => {
+                  setTarget({ url: props.url, version: props.version, label: props.label });
+                  setTyped(false);
+                  begin(name, event.currentTarget);
+                }}
+              >
+                {EXTERNAL_CREDENTIAL_CHANGE_COPY[name].button}
+              </Button>
+            ))}
+          </div>
         </div>
         <ConfirmDialog
           data-testid="external-credential-confirm"
@@ -131,10 +133,10 @@ export function ExternalAgentCredential(props: ExternalAgentCredentialProps): Re
               <div {...(sets && wrongValue ? { className: 'sr-only' } : {})}>
                 <ExternalChangeOutcome outcome={sets && wrongValue && typed ? null : outcome} returnTo={props.returnTo} />
               </div>
-              {enterAgain ? <p>{EXTERNAL_CREDENTIAL_COPY.enterAgain}</p> : null}
             </div>
           }
           onConfirm={submit}
+          {...(sets ? { initialFocus: credentialField } : {})}
           onCloseAutoFocus={closed}
         >
           <div className="flex flex-col gap-1 text-sm wrap-anywhere">
@@ -161,17 +163,19 @@ export function ExternalAgentCredential(props: ExternalAgentCredentialProps): Re
               }}
             >
               <ExternalCredentialField
-                label={EXTERNAL_CREDENTIAL_COPY.label}
+                label={EXTERNAL_CREDENTIAL_COPY[change === 'replace' ? 'newLabel' : 'label']}
                 required
                 busy={pending}
                 plainHttp={isPlainHttp(target.url)}
-                {...(fieldError ? { error: EXTERNAL_FIELD_COPY.credential } : {})}
+                enterAgain={enterAgain}
+                {...(fieldError === null ? {} : { error: fieldError })}
               />
             </form>
           ) : null}
         </ConfirmDialog>
-        {/* Always mounted, so a screen reader announces the text, and the focus has a place to go. */}
-        <div ref={messageRef} tabIndex={-1} role="status" data-testid="external-credential-message">
+        {/* Always mounted, so a screen reader announces the text, and the focus has a place to go. It is not in
+            the group with the gap, so it takes no space while it is empty. */}
+        <div ref={messageRef} tabIndex={-1} role="status" {...(message === null ? {} : { className: 'mt-2' })} data-testid="external-credential-message">
           {message === null ? null : <p className="text-sm">{message}</p>}
         </div>
       </div>

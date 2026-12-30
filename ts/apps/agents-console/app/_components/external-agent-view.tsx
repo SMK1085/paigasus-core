@@ -10,7 +10,7 @@ import type { ExternalAgentFields, ExternalField } from '../(console)/orgs/[org]
 import { PRESENTATION_COPY } from './error-copy';
 import { CorrelationReference, SignInAgain } from './error-reference';
 import { EXTERNAL_FIELD_IDS, EXTERNAL_MESSAGE_ID, isPlainHttp, type CredentialChoice, type ExternalFormResult } from './external-agent-submit';
-import { EXTERNAL_CREDENTIAL_COPY, EXTERNAL_FAILURE_COPY, EXTERNAL_FIELD_COPY, EXTERNAL_FORM_COPY, externalFailureText } from './external-copy';
+import { EXTERNAL_CREDENTIAL_COPY, EXTERNAL_FAILURE_COPY, EXTERNAL_FORM_COPY, externalFailureText, externalInvalidText } from './external-copy';
 import { ExternalCredentialField } from './external-credential-field';
 
 export type ExternalFormValues = ExternalAgentFields & { readonly label: string };
@@ -62,8 +62,8 @@ function Message({ mode, outcome, backHref, returnTo }: Pick<ExternalAgentFormVi
   if (outcome === null || outcome.kind === 'saved') return null;
   if (outcome.kind === 'credential-owed') return <p className="sr-only">{EXTERNAL_CREDENTIAL_COPY.owed}</p>;
   if (outcome.kind === 'invalid') {
-    if (outcome.field !== null) return <p className="sr-only">{EXTERNAL_FIELD_COPY[outcome.field]}</p>;
-    return <p>{PRESENTATION_COPY['invalid-input'].title}</p>;
+    // The text of a field shows at the field, so here it is only for a screen reader.
+    return <p {...(outcome.field === null ? {} : { className: 'sr-only' })}>{externalInvalidText(outcome)}</p>;
   }
   if (outcome.kind === 'relogin') {
     return (
@@ -153,7 +153,7 @@ function CredentialChoiceGroup({ busy, choice, canSet, error, onChoice }: Choice
 
 export function ExternalAgentFormView(props: ExternalAgentFormViewProps): ReactElement {
   const { values, outcome, mode, credential } = props;
-  const errorOf = (field: ExternalField): { error?: string } => (outcome?.kind === 'invalid' && outcome.field === field ? { error: EXTERNAL_FIELD_COPY[field] } : {});
+  const errorOf = (field: ExternalField): { error?: string } => (outcome?.kind === 'invalid' && outcome.field === field ? { error: externalInvalidText(outcome) } : {});
   const labelError = outcome?.kind === 'failure' && outcome.failure === 'name-taken' ? { error: EXTERNAL_FAILURE_COPY['name-taken'] } : errorOf('label');
   const owed = outcome?.kind === 'credential-owed';
   const entryError = errorOf('entryPaths').error;
@@ -220,6 +220,7 @@ export function ExternalAgentFormView(props: ExternalAgentFormViewProps): ReactE
           required={isNew}
           busy={props.busy}
           plainHttp={isPlainHttp(values.url)}
+          enterAgain={props.enterAgain}
           onInput={props.onCredentialInput}
           {...(owed ? { error: EXTERNAL_CREDENTIAL_COPY.owed } : errorOf('credential'))}
         />
@@ -288,7 +289,6 @@ export function ExternalAgentFormView(props: ExternalAgentFormViewProps): ReactE
       {/* Always mounted, so a screen reader announces the text that comes into it. */}
       <div id={EXTERNAL_MESSAGE_ID} tabIndex={-1} role="alert">
         <Message mode={mode} outcome={outcome} backHref={props.backHref} returnTo={props.returnTo} />
-        {props.enterAgain ? <p>{EXTERNAL_CREDENTIAL_COPY.enterAgain}</p> : null}
       </div>
       <div className="flex items-center gap-2">
         <Link prefetch={false} href={props.backHref} className={`${SECONDARY_BUTTON_CLASS} inline-block`}>

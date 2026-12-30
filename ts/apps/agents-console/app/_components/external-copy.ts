@@ -2,7 +2,7 @@
 //
 // The fixed texts of an external agent (SMA-1041). CLIENT-SAFE. No text repeats a message of the agent
 // host. An error that has no text here uses the copy of the zone (error-copy.ts).
-import type { ChangeExternalResult, ExternalFailure, ExternalField } from '../(console)/orgs/[org]/agents/external/external-state';
+import type { ChangeExternalResult, ExternalFailure, ExternalField, ExternalInvalid } from '../(console)/orgs/[org]/agents/external/external-state';
 import { PRESENTATION_COPY } from './error-copy';
 
 /** The text at a field that the console or the host refuses. */
@@ -28,6 +28,12 @@ export const EXTERNAL_FAILURE_COPY = {
   'credential-changed': 'The stored credential changed during the request. No change is saved. Try again.',
 } as const;
 
+/** The text of a refused value. */
+export function externalInvalidText(outcome: ExternalInvalid): string {
+  if (outcome.field === null) return PRESENTATION_COPY['invalid-input'].title;
+  return outcome.empty === true ? EXTERNAL_CREDENTIAL_COPY.empty : EXTERNAL_FIELD_COPY[outcome.field];
+}
+
 /** The text of a failure. The caller gives the text for a lost answer, because it names what may have happened. */
 export function externalFailureText(outcome: ExternalFailure, unknownText: string): string {
   if (outcome.failure === 'unknown') return unknownText;
@@ -49,7 +55,7 @@ export function staleText(outcome: ChangeExternalResult | null): string | null {
 export const EXTERNAL_FORM_COPY = {
   labelHint: 'The label is a part of the path at the gateway. It cannot change later.',
   urlHint: 'The full address of the AG-UI endpoint. Do not put a secret in it.',
-  urlChange: 'A new URL ends the open runs of this agent. A change can need 30 seconds, and at most 300 seconds.',
+  urlChange: 'A new URL ends the open runs of this agent. The change takes effect after at most 30 seconds. If the gateway cannot load its routes, it can take 300 seconds.',
   healthHint: 'A path on the same host, for example /ping.',
   entryLegend: 'Entry paths',
   interactive: 'Interactive: a live call through the gateway',
@@ -87,6 +93,7 @@ export const EXTERNAL_CREDENTIAL_COPY = {
   hint: 'The gateway sends it to the URL of the agent as a bearer token. The console never shows it again.',
   plainHttp: 'This URL starts with http. The credential goes over the network with no encryption.',
   notConfigured: 'The operator did not set up credentials for external agents.',
+  empty: 'Enter the credential.',
   enterAgain: 'The credential field is empty. Enter the credential again.',
   isSet: 'A credential is set. The gateway sends it with each call to this agent.',
   isNotSet: 'No credential is set. A call of the gateway to this agent has no credential.',
@@ -111,19 +118,19 @@ export const EXTERNAL_CREDENTIAL_CHANGE_COPY: Readonly<Record<ExternalCredential
   set: {
     button: 'Set credential',
     title: 'Set the credential?',
-    body: 'The agent must accept the credential before you set it. A change can need 30 seconds, and at most 300 seconds. Until then, calls can have no credential. The change ends the open runs of this agent.',
+    body: 'The agent must accept the credential before you set it. The change takes effect after at most 30 seconds. If the gateway cannot load its routes, it can take 300 seconds. Until then, calls can have no credential. The change ends the open runs of this agent.',
     done: 'The credential is set.',
   },
   replace: {
     button: 'Replace credential',
     title: 'Replace the credential?',
-    body: 'Let the agent accept the old and the new credential for 300 seconds. A change can need 30 seconds, and at most 300 seconds. The change ends the open runs of this agent.',
+    body: 'Before you continue, set up the agent to accept the old and the new credential. Keep both for at least 300 seconds. The change takes effect after at most 30 seconds. If the gateway cannot load its routes, it can take 300 seconds. The change ends the open runs of this agent.',
     done: 'The credential is replaced.',
   },
   remove: {
     button: 'Remove credential',
     title: 'Remove the credential?',
-    body: 'The gateway then calls this agent with no credential. A change can need 30 seconds, and at most 300 seconds. The change ends the open runs of this agent. To revoke the credential, revoke it at the agent.',
+    body: 'The gateway then calls this agent with no credential. The change takes effect after at most 30 seconds. If the gateway cannot load its routes, it can take 300 seconds. The change ends the open runs of this agent. To revoke the credential, revoke it at the agent.',
     done: 'The credential is removed.',
   },
 };

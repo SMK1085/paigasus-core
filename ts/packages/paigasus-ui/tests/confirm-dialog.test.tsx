@@ -192,6 +192,33 @@ describe('ConfirmDialog', () => {
     expect(screen.getByRole('button', { name: 'Delete key' })).toHaveClass('bg-destructive');
   });
 
+  it('opens with the focus on the element that the caller names', async () => {
+    render(
+      <Harness initialFocus={() => document.querySelector<HTMLElement>('#reason')}>
+        <input id="reason" />
+      </Harness>,
+    );
+    await open();
+    expect(screen.getByRole('textbox')).toHaveFocus();
+  });
+
+  it('opens with the focus on Cancel when the named element is absent', async () => {
+    render(<Harness initialFocus={() => null} />);
+    await open();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+  });
+
+  it('opens with the focus on the dialog while pending, also with a named element', async () => {
+    render(
+      <Harness pending initialFocus={() => document.querySelector<HTMLElement>('#reason')}>
+        <input id="reason" />
+      </Harness>,
+    );
+    await open();
+    await afterTimers();
+    expect(screen.getByRole('alertdialog')).toHaveFocus();
+  });
+
   it('calls onConfirm and stays open', async () => {
     const onConfirm = vi.fn();
     render(<Harness onConfirm={onConfirm} />);

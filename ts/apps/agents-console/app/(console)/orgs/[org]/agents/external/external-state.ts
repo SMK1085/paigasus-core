@@ -63,7 +63,9 @@ export type ExternalFailure = {
   readonly correlationId: string | null;
 };
 
-export type ExternalRefusal = { readonly kind: 'invalid'; readonly field: ExternalField | null } | { readonly kind: 'relogin' } | ExternalFailure;
+/** `empty`: the credential is refused because the field was empty. Only the browser sets it. */
+export type ExternalInvalid = { readonly kind: 'invalid'; readonly field: ExternalField | null; readonly empty?: true };
+export type ExternalRefusal = ExternalInvalid | { readonly kind: 'relogin' } | ExternalFailure;
 /** `credentialMissing`: the write is done, but the host did not store the credential that it got. */
 export type RegisterExternalResult = { readonly kind: 'registered'; readonly agentId: string; readonly credentialMissing?: true } | ExternalRefusal;
 export type ChangeExternalResult = { readonly kind: 'done'; readonly credentialMissing?: true } | ExternalRefusal;

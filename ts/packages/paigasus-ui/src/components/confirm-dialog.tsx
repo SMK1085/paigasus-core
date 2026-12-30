@@ -39,6 +39,11 @@ export type ConfirmDialogProps = {
    */
   readonly onConfirm: () => unknown;
   /**
+   * Gives the element for the first focus, for example the only field of `children`. Omit it for Cancel. Cancel also
+   * gets the focus when this gives null. While the dialog is pending, the content gets the focus in all cases.
+   */
+  readonly initialFocus?: () => HTMLElement | null;
+  /**
    * Runs when the dialog closes, before the focus moves. With a trigger, the focus goes to the
    * trigger. With no trigger, it goes back to the element that had the focus when the dialog opened.
    * If that element can be gone after the action (a deleted row), call preventDefault and move the
@@ -71,6 +76,7 @@ export function ConfirmDialog({
   pending = false,
   error,
   onConfirm,
+  initialFocus,
   onCloseAutoFocus,
   'data-testid': testId,
 }: ConfirmDialogProps): ReactElement {
@@ -125,10 +131,12 @@ export function ConfirmDialog({
   }
 
   function handleOpenAutoFocus(event: Event): void {
-    // Cancel is disabled, so it cannot take the focus.
-    if (!busy) return;
+    // While the dialog is pending, Cancel is disabled, so it cannot take the focus.
+    const target = busy ? contentRef.current : (initialFocus?.() ?? null);
+    // Radix gives the focus to Cancel.
+    if (target === null) return;
     event.preventDefault();
-    contentRef.current?.focus();
+    target.focus();
   }
 
   function handleCloseAutoFocus(event: Event): void {

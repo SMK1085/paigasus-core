@@ -283,7 +283,7 @@ test('the form permits a submit in the first state that shows a refusal', async 
   expect(await submitDisabled()).toBe(false);
 });
 
-const ENTER_AGAIN = 'The credential field is empty. Enter the credential again.';
+const AGAIN = /The credential field is empty\. Enter the credential again\./;
 const credentialDialog = (page: Page): Locator => page.getByTestId('external-credential-confirm');
 // Not getByLabel('Credential'): the card has that name too.
 const credentialField = (page: Page): Locator => page.locator('#external-agent-credential');
@@ -296,6 +296,8 @@ test('an admin sets, replaces and removes the credential', async ({ page, harnes
   await signIn(page, harness, AGENT_PATH);
   await expect(credentialState(page)).toHaveText('Not set');
   await setButton(page).click();
+  await expect(credentialField(page)).toBeFocused();
+  await expect(credentialField(page)).toHaveAccessibleName('Credential');
   await expect(credentialDialog(page)).toContainText('Set the credential?');
   await expect(credentialDialog(page)).toContainText(`Agent: ${EXTERNAL_AGENT_LABEL}`);
   await expect(credentialDialog(page)).toContainText(`URL: ${EXTERNAL_AGENT_URL}`);
@@ -311,6 +313,8 @@ test('an admin sets, replaces and removes the credential', async ({ page, harnes
 
   // Enter in the field submits the dialog.
   await setButton(page).click();
+  await expect(credentialField(page)).toBeFocused();
+  await expect(credentialField(page)).toHaveAccessibleName('New credential');
   await expect(credentialDialog(page)).toContainText('Replace the credential?');
   await expect(credentialField(page)).toHaveValue('');
   await credentialField(page).fill('second-credential-2');
@@ -322,6 +326,7 @@ test('an admin sets, replaces and removes the credential', async ({ page, harnes
   await expect(page.getByTestId('external-agent-registration').locator('dt', { hasText: 'Version' }).locator('+ dd')).toHaveText('3');
 
   await removeButton(page).click();
+  await expect(inDialog(page, 'Cancel')).toBeFocused();
   await expect(credentialDialog(page)).toContainText('The gateway then calls this agent with no credential.');
   await expect(credentialField(page)).toHaveCount(0);
   await inDialog(page, 'Remove credential').click();
@@ -344,16 +349,22 @@ test('a refused credential leaves an empty field', async ({ page, harness }) => 
     await expect(credentialField(page)).toBeFocused();
     await expect(credentialField(page)).toHaveValue('');
     await expect(credentialField(page)).toHaveAttribute('aria-invalid', 'true');
-    await expect(credentialField(page)).toHaveAccessibleDescription(/Do not add the word Bearer\./);
     // An empty submit took no value, so it shows only the error at the field.
-    const alert = credentialDialog(page).getByRole('alert');
-    if (value === '') await expect(alert).not.toContainText(ENTER_AGAIN);
-    else await expect(alert).toContainText(ENTER_AGAIN);
+    if (value === '') {
+      await expect(credentialField(page)).toHaveAccessibleDescription(/Enter the credential\.$/);
+      await expect(credentialField(page)).not.toHaveAccessibleDescription(/Do not add the word Bearer\./);
+      await expect(credentialField(page)).not.toHaveAccessibleDescription(AGAIN);
+    } else {
+      await expect(credentialField(page)).toHaveAccessibleDescription(/Do not add the word Bearer\./);
+      await expect(credentialField(page)).toHaveAccessibleDescription(AGAIN);
+    }
+    await expect(credentialDialog(page).getByText(AGAIN)).toHaveCount(value === '' ? 0 : 1);
+    await expect(credentialDialog(page).getByRole('alert')).not.toContainText(AGAIN);
     // The first character makes both texts false. The next refusal shows them again.
     await credentialField(page).press('x');
     await expect(credentialField(page)).toHaveValue('x');
     await expect(credentialField(page)).not.toHaveAttribute('aria-invalid', 'true');
-    await expect(credentialField(page)).not.toHaveAccessibleDescription(/Do not add the word Bearer\./);
+    await expect(credentialField(page)).not.toHaveAccessibleDescription(/Do not add the word Bearer\.|Enter the credential/);
     await expect(credentialDialog(page).getByRole('alert')).toBeEmpty();
   }
   expect(requests(harness, 'SetExternalAgentCredential')).toHaveLength(0);
@@ -405,6 +416,19 @@ test('a dialog that fits does not scroll', async ({ page, harness }) => {
   await setButton(page).click();
   await expect(credentialDialog(page)).toBeVisible();
   expect(await credentialDialog(page).evaluate((dialog) => dialog.scrollHeight - dialog.clientHeight)).toBe(0);
+});
+
+test('the message of the card takes no space while it is empty', async ({ page, harness }) => {
+  await signIn(page, harness, AGENT_PATH);
+  // The space between the last visible element of the card and its border is the padding of the card.
+  const gap = await page.getByTestId('external-credential').evaluate((card) => {
+    const last = card.querySelector('[data-testid="external-credential-set"]');
+    const { paddingBottom, borderBottomWidth } = getComputedStyle(card);
+    return card.getBoundingClientRect().bottom - (last?.getBoundingClientRect().bottom ?? 0) - Number.parseFloat(paddingBottom) - Number.parseFloat(borderBottomWidth);
+  });
+  expect(Math.abs(gap)).toBeLessThan(1);
+  await expect(page.getByTestId('external-credential-message')).toHaveCount(1);
+  await expect(page.getByTestId('external-credential-message')).toHaveRole('status');
 });
 
 test('Enter pressed two times while a set runs makes one request', async ({ page, harness }) => {
@@ -525,7 +549,7 @@ test('an old page does not send the credential to a new URL', async ({ page, har
   await inDialog(page, 'Set credential').click();
   await expect(credentialDialog(page).getByRole('alert')).toContainText('The agent changed after this page loaded.');
   // A second try in this dialog cannot work.
-  await expect(credentialDialog(page).getByRole('alert')).not.toContainText('Enter the credential again.');
+  await expect(credentialDialog(page)).not.toContainText('Enter the credential again.');
   expect(requests(harness, 'SetExternalAgentCredential')).toHaveLength(1);
   expect(requests(harness, 'SetExternalAgentCredential')[0]).toMatchObject({ version: 1n });
   await inDialog(page, 'Cancel').click();
@@ -645,13 +669,17 @@ test('a failed registration empties only the credential', async ({ page, harness
   await expect(page.getByLabel('Label')).toHaveValue('agent-01');
   await expect(page.getByLabel('URL')).toHaveValue('https://prices.example.com/run');
   await expect(credentialField(page)).toHaveValue('');
-  await expect(formMessage(page)).toContainText(ENTER_AGAIN);
+  await expect(credentialField(page)).toHaveAccessibleDescription(AGAIN);
+  await expect(credentialField(page)).not.toHaveAttribute('aria-invalid', 'true');
+  await expect(formMessage(page)).not.toContainText(AGAIN);
 
   // The text stays while the field is empty, also after the user corrects the label.
   await page.getByLabel('Label').fill('agent-01b');
-  await expect(formMessage(page)).toHaveText(ENTER_AGAIN);
+  await expect(credentialField(page)).toHaveAccessibleDescription(AGAIN);
+  await expect(formMessage(page)).toBeEmpty();
   await credentialField(page).press('x');
   await expect(credentialField(page)).toHaveValue('x');
+  await expect(credentialField(page)).not.toHaveAccessibleDescription(AGAIN);
   await expect(formMessage(page)).toBeEmpty();
 });
 
@@ -666,10 +694,12 @@ test('a refused credential shows at the field of the register form, and the firs
     await expect(credentialField(page)).toBeFocused();
     await expect(credentialField(page)).toHaveValue('');
     await expect(credentialField(page)).toHaveAccessibleDescription(/Do not add the word Bearer\./);
-    await expect(formMessage(page)).toContainText(ENTER_AGAIN);
+    await expect(credentialField(page)).toHaveAccessibleDescription(AGAIN);
+    await expect(page.getByText(AGAIN)).toHaveCount(1);
     await credentialField(page).press('x');
     await expect(credentialField(page)).toHaveValue('x');
     await expect(credentialField(page)).not.toHaveAttribute('aria-invalid', 'true');
+    await expect(credentialField(page)).not.toHaveAccessibleDescription(AGAIN);
     await expect(formMessage(page)).toBeEmpty();
   }
   expect(requests(harness, 'RegisterExternalAgent')).toHaveLength(0);
@@ -704,7 +734,9 @@ test('a new URL needs a decision', async ({ page, harness }) => {
   await expect(credentialField(page)).toBeFocused();
   await expect(credentialField(page)).toHaveAttribute('aria-invalid', 'true');
   // The submit took no value.
-  await expect(formMessage(page)).not.toContainText(ENTER_AGAIN);
+  await expect(credentialField(page)).toHaveAccessibleDescription(/Enter the credential\.$/);
+  await expect(credentialField(page)).not.toHaveAccessibleDescription(/Do not add the word Bearer\./);
+  await expect(credentialField(page)).not.toHaveAccessibleDescription(AGAIN);
   expect(requests(harness, 'UpdateExternalAgent')).toHaveLength(0);
 
   await credentialField(page).fill('second-credential-2');
@@ -716,7 +748,7 @@ test('a new URL needs a decision', async ({ page, harness }) => {
 });
 
 test('the edit form says what a new URL does, also with no stored credential', async ({ page, harness }) => {
-  const text = /A new URL ends the open runs of this agent\. A change can need 30 seconds, and at most 300 seconds\./;
+  const text = /A new URL ends the open runs of this agent\. The change takes effect after at most 30 seconds\. If the gateway cannot load its routes, it can take 300 seconds\./;
   const url = page.getByLabel('URL');
   await signIn(page, harness, EDIT_PATH);
   await expect(url).not.toHaveAccessibleDescription(text);
@@ -868,7 +900,7 @@ test('a late refresh does not change the target of an open edit form', async ({ 
   await expect(formMessage(page)).toContainText('The agent changed after this page loaded.');
   await expect(formMessage(page)).toBeFocused();
   // A second try with this page cannot work.
-  await expect(formMessage(page)).not.toContainText('Enter the credential again.');
+  await expect(page.getByText(AGAIN)).toHaveCount(0);
   await expect(credentialField(page)).toHaveValue('');
   expect(requests(harness, 'UpdateExternalAgent')).toHaveLength(1);
   expect(requests(harness, 'UpdateExternalAgent')[0]).toMatchObject({ version: 1n, url: OTHER_URL });
@@ -943,7 +975,8 @@ test('a lost answer of a registration does not drop the credential', async ({ pa
   await credentialField(page).fill('first-credential-1');
   await submit(page).click();
   await expect(formMessage(page)).toContainText('The agent may exist.');
-  await expect(formMessage(page)).toContainText(ENTER_AGAIN);
+  await expect(formMessage(page)).not.toContainText(AGAIN);
+  await expect(credentialField(page)).toHaveAccessibleDescription(AGAIN);
   await expect(formMessage(page)).toBeFocused();
   await expect(credentialField(page)).toHaveValue('');
   lose = false;
@@ -968,13 +1001,14 @@ test('the edit form asks for the credential again after a refusal that permits a
   await credentialField(page).fill('second-credential-2');
   await save(page).click();
   await expect(formMessage(page)).toContainText('The agent host could not encrypt the credential.');
-  await expect(formMessage(page)).toContainText(ENTER_AGAIN);
+  await expect(formMessage(page)).not.toContainText(AGAIN);
+  await expect(credentialField(page)).toHaveAccessibleDescription(AGAIN);
   await expect(formMessage(page)).toBeFocused();
   await expect(credentialField(page)).toHaveValue('');
   await expect(newChoice(page)).toBeChecked();
   await expect(withoutButton(page)).toHaveCount(0);
   await credentialField(page).press('x');
-  await expect(formMessage(page)).not.toContainText(ENTER_AGAIN);
+  await expect(credentialField(page)).not.toHaveAccessibleDescription(AGAIN);
 });
 
 test('a late refresh does not remove the credential field of the register form', async ({ page, harness }) => {

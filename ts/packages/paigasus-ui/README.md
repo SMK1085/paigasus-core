@@ -84,7 +84,8 @@ name of a button does not change while it is pending.
 
 Use it for each destructive action. Do not use `window.confirm` or a two-step button.
 
-- The first focus is on Cancel. Escape and Cancel close the dialog. A click outside does not.
+- The first focus is on Cancel. For a dialog with a field, `initialFocus` gives the field. Escape and
+  Cancel close the dialog. A click outside does not.
 - While `pending` is true, both buttons are disabled, and Escape does not close the dialog.
 - `onConfirm` does not close the dialog. The caller closes it after a success and shows the toast.
   After a refusal the dialog stays open and shows `error`. The caller clears `error` when it opens the

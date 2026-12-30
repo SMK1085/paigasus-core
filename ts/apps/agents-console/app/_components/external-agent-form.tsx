@@ -17,6 +17,7 @@ import {
   EXTERNAL_FIELD_IDS,
   externalFocusTarget,
   isNewUrl,
+  markEmptyCredential,
   needsCredentialChoice,
   outcomeAfterChange,
   owedAfter,
@@ -82,7 +83,7 @@ function ExternalAgentForm({ initial, credentialPart, submit, ...view }: FormPro
           // A state update after an `await` is not part of the transition. The second `startTransition` makes
           // the refusal show in the commit that ends the pending state, so the form controls are enabled then.
           startTransition(() => {
-            setOutcome(result);
+            setOutcome(took ? result : markEmptyCredential(result));
             setEnterAgain(took && result.kind !== 'credential-owed' && canEnterAgain(result));
           });
           return false;

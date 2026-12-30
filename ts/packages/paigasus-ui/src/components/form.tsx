@@ -30,7 +30,8 @@ export function Input({ className, ...props }: ComponentPropsWithoutRef<'input'>
 export interface FieldProps {
   label: string;
   htmlFor: string;
-  description?: string;
+  /** Phrasing content only (text, inline elements): it renders in a `p`. No `div`, `p` or list. */
+  description?: ReactNode;
   error?: string;
   children: ReactNode;
 }

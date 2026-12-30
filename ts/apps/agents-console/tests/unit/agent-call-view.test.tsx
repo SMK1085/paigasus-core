@@ -158,7 +158,7 @@ describe('the texts', () => {
 
   it('has a text for each credential answer of the gateway', () => {
     expect(CALL_FAILURE_COPY['credential-refused']).toBe(
-      'The agent refused the authentication of the gateway. The credential is missing or wrong. A change of the credential can need 30 seconds, and at most 300 seconds. Ask the administrator of the agent.',
+      'The agent refused the authentication of the gateway. The credential is missing or wrong. A change of the credential takes effect after at most 30 seconds. If the gateway cannot load its routes, it can take 300 seconds. Ask the administrator of the agent.',
     );
     expect(CALL_FAILURE_COPY['credential-unavailable']).toBe('The gateway could not open the credential of this agent. The agent did not get the message. Ask an operator.');
     // The gateway did not call the agent.

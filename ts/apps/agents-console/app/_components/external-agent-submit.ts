@@ -88,6 +88,11 @@ export function takeCredential(field: { value: string } | null): string {
   return value;
 }
 
+/** For a submit that took no credential: the text must ask for a value, and not for another format. */
+export function markEmptyCredential(result: ExternalFormResult): ExternalFormResult {
+  return result.kind === 'invalid' && result.field === 'credential' ? { ...result, empty: true } : result;
+}
+
 const NO_SECOND_TRY: readonly ExternalFailure['failure'][] = ['version-mismatch', 'archived', 'forbidden', 'credential-not-configured'];
 
 /** true when a second try with the same page can work, so the user must enter the credential again. */

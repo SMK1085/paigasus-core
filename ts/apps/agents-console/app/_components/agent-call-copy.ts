@@ -24,7 +24,7 @@ export const CALL_FAILURE_COPY: Readonly<Record<Exclude<CallFailureCode, 'other'
   'input-refused': 'The gateway did not accept the messages of this conversation. Start a new conversation.',
   'registry-unavailable': 'The gateway cannot read the list of the agents now. Try again in a moment.',
   'credential-refused':
-    'The agent refused the authentication of the gateway. The credential is missing or wrong. A change of the credential can need 30 seconds, and at most 300 seconds. Ask the administrator of the agent.',
+    'The agent refused the authentication of the gateway. The credential is missing or wrong. A change of the credential takes effect after at most 30 seconds. If the gateway cannot load its routes, it can take 300 seconds. Ask the administrator of the agent.',
   'credential-unavailable': 'The gateway could not open the credential of this agent. The agent did not get the message. Ask an operator.',
   'agent-unavailable': `The gateway got no valid answer from the agent. ${MAY_HAVE_STARTED}`,
   'rate-limited': 'Too many requests, or too many calls to agents that are open at the same time. Stop a call that you do not need, or wait a moment. Then send the message again.',
