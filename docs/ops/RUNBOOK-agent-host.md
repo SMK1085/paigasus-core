@@ -1329,11 +1329,12 @@ gateway cannot open a credential that the agent host seals to the new key.
    items 3 to 6.
 
 2. Replace the public key in this Secret. If IAM uses the same Secret and the same entry, you did this
-   already. Then continue at item 3. The command changes only this entry:
+   already. Then continue at item 3. The command changes only this entry. With the chart value
+   `recipientPublicKeySecret`, the name of the entry is `public-key`:
 
    ```bash
    AGENT_RECIPIENT_SECRET="<the name of the Secret>"
-   AGENT_RECIPIENT_ENTRY="public-key"
+   AGENT_RECIPIENT_ENTRY="<the name of the entry>"
    [ "$(wc -c < public-key)" -eq 32 ] &&
      kubectl -n <namespace> patch secret "$AGENT_RECIPIENT_SECRET" --type=merge \
        -p "{\"data\":{\"$AGENT_RECIPIENT_ENTRY\":\"$(base64 < public-key | tr -d '\n')\"}}"
@@ -1346,7 +1347,7 @@ gateway cannot open a credential that the agent host seals to the new key.
 
    ```bash
    AGENT_RECIPIENT_SECRET="<the name of the Secret>"
-   AGENT_RECIPIENT_ENTRY="public-key"
+   AGENT_RECIPIENT_ENTRY="<the name of the entry>"
    kubectl -n <namespace> get secret "$AGENT_RECIPIENT_SECRET" -o json |
      jq -er --arg entry "$AGENT_RECIPIENT_ENTRY" '.data[$entry]' |
      base64 -d | openssl dgst -sha256 -r | cut -c1-16
@@ -1386,8 +1387,16 @@ gateway cannot open a credential that the agent host seals to the new key.
    new time.
 
    **With no public key setting:** do item 1 again. No place must have the setting. Then ask **each** pod of
-   the list. A pod reads the setting only at its start, so an old pod can still have it. Start a port
-   forward to the pod in a second terminal, and send the request:
+   the list. A pod reads the setting only at its start, so an old pod can still have it.
+
+   All requests use the same local port. If the port forward to the pod before still runs, `curl` asks that
+   pod again, and its good result is no proof for this pod. So do this for **each** pod:
+
+   1. In the second terminal, stop the port forward that still runs there with Ctrl-C.
+   2. Start the port forward to this pod in that terminal. It must show `Forwarding from 127.0.0.1:8086`. If
+      it shows an error, do not send the request. Find the port forward that still uses the port, stop it, and
+      start again.
+   3. Send the request.
 
    ```bash
    kubectl -n <namespace> port-forward pod/<agent host pod> 8086:8086
@@ -1404,7 +1413,9 @@ gateway cannot open a credential that the agent host seals to the new key.
      item 1 has the setting, restart the agent host, and do this check again. If a place has it, use the
      correct row of item 1.
    - No output, or an error: this is no proof. Check the port forward, the token and the release of the agent
-     host. The release must be later than 0.11.0. Then send the request again.
+     host. The release must be later than 0.11.0. The agent host must also have the setting `grpc_addr`. In
+     the chart, this is `agentHost.grpcPort`, and it is empty by default. Without it, the list of capabilities
+     is empty, and the command of section 5 cannot call the agent host. Set it if it is missing. Then do this check again.
 
 6. Go back to section 5. If its step 2 sent you here, continue with step 3. The command of its step 4 seals
    the stored credentials to the new key. You do not set them again by hand.

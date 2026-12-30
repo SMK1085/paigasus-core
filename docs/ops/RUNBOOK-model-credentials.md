@@ -1089,6 +1089,8 @@ prints a fixed text with no reason. The boot log of the gateway has the reason.
 | `--iam-credential-file and --agent-host-credential-file hold the same token` | Do step 3 for the second account. |
 | `with both credential files -, stdin must hold two lines` | Make `reseal-tokens` again (step 3, item 7). Give `-i` to `kubectl exec`. |
 | `the token of --iam-credential-file:` or `the token of --agent-host-credential-file:` | The token is empty, too large or not valid. With `it has a space`, the file has a label, but only one of the two files is `-`. Use a file with only the token. |
+| `the file of iam.tls ca_cert_path cannot be used (the path is not shown): it must be readable and have a certificate in PEM form` | Correct the CA file of `[iam.tls]` in this gateway, or its mount. Then run the command again. |
+| `the file of agents.host.tls ca_cert_path cannot be used (the path is not shown): it must be readable and have a certificate in PEM form` | Correct the CA file of `[agents.host.tls]` in this gateway, or its mount. Then run the command again. |
 
 **Exit 2.** A message that names a call has the form `the IAM call <call> failed with <code>
 (<reason>)` or `the agent host call <call> failed with <code> (<reason>)`. This table is for the
@@ -1338,10 +1340,11 @@ with the two keys. Then do this:
 
 - **Only condition 6 is not true:** wait until the 300 s are over.
 - **Condition 1 is not true:** give the new private key to this gateway. Do items 4 to 8 of step 1.
-  If you deleted the local file of the key, first get it from the Secret of a different gateway: "To
-  add an old private key again" in step 5, with `<new key id>` in place of `<old key id>`. If the
-  boot log is no longer available, restart the gateway (step 1, item 7), and read it again. Then do
-  the next point.
+  If you deleted the local file of the key, first get it from the Secret of a different gateway. Use
+  "To add an old private key again" in step 5, with `<new key id>` in place of `<old key id>`. Do
+  only its items 1 to 3 before items 4 to 8 of step 1, and its item 6 after them. Do not run the
+  command now: step 7 removed its accounts. If the boot log is no longer available, restart the
+  gateway (step 1, item 7), and read it again. Then do the next point.
 - **In each other case:** correct the problem. Then make `admin-header` again, because step 7
   deleted it. Start the port forward, and set `IAM_URL` again. Do the IAM key check and the hard
   precondition of step 2. If an agent host exists, also do the agent host pod check. Then do steps 3
