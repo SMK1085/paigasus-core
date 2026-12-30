@@ -16,11 +16,6 @@ export function timestampMs(value: { readonly seconds: bigint; readonly nanos: n
   return Number(value.seconds) * 1000 + Math.floor(value.nanos / 1_000_000);
 }
 
-/** YYYY-MM-DD in UTC, or null. The server formats every date, so a client render never differs. */
-export function formatDate(ms: number | null): string | null {
-  return ms === null ? null : new Date(ms).toISOString().slice(0, 10);
-}
-
 /** § 5.7, in this order: account not active, revoked, expired, else active. */
 export function keyStatus(key: { readonly status: ApiKeyStatus; readonly expiresAtMs: number | null }, accountActive: boolean, nowMs: number): KeyStatus {
   if (!accountActive) return 'inactive';
