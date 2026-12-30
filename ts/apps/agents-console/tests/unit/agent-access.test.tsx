@@ -269,6 +269,18 @@ describe('the dialog that removes access', () => {
     });
   });
 
+  it('removes the grant that the user saw when the dialog opened', async () => {
+    const { rerender } = render(ui({ rows: [row()] }));
+    open();
+    // A refresh arrives while the dialog is open: another admin removed the grant and made a new one.
+    rerender(ui({ rows: [row({ grantId: 'g2', name: 'new@example.test' })] }));
+    expect(screen.getByRole('alertdialog').textContent).toContain(ann.email);
+    press('Remove access');
+    await waitFor(() => {
+      expect(revoke.mock.calls).toEqual([[{ agentPrn: 'prn:agent', principalPrn: ann.prn, grantId: 'g1' }]]);
+    });
+  });
+
   it('has no button for a role at the organization', () => {
     mount({ rows: [row({ atAgent: false, grantId: null, atOrganization: true })] });
     expect(screen.queryByTestId('access-remove')).toBeNull();
