@@ -19,7 +19,10 @@ export const EXTERNAL_FIELD_IDS: Readonly<Record<ExternalField, string>> = {
 export const EXTERNAL_MESSAGE_ID = 'external-agent-message';
 
 /** `path` has no base path: the router of Next adds it. */
-export type ExternalFormResult = { readonly kind: 'saved'; readonly path: string } | ExternalRefusal;
+export type ExternalFormResult = { readonly kind: 'saved'; readonly path: string } | CredentialOwed | ExternalRefusal;
+
+/** The register form made no call: an earlier submit took a credential, and the field is empty now. */
+export type CredentialOwed = { readonly kind: 'credential-owed' };
 
 /** The result of a call whose answer the browser lost. The host may have done the write. */
 export const LOST: ExternalRefusal = { kind: 'failure', failure: 'unknown', presentation: 'degraded', correlationId: null };
@@ -63,6 +66,7 @@ export function outcomeAfterChange(outcome: ExternalFormResult | null, change: P
     if (outcome.field in change) return null;
     if ('url' in change && (outcome.field === 'credential' || outcome.field === 'credentialChoice')) return null;
   }
+  if (outcome?.kind === 'credential-owed' && 'credential' in change) return null;
   if (outcome?.kind === 'failure' && outcome.failure === 'name-taken' && 'label' in change) return null;
   return outcome;
 }
@@ -70,6 +74,7 @@ export function outcomeAfterChange(outcome: ExternalFormResult | null, change: P
 /** The element that gets the focus after a refusal: the wrong field, else the message. */
 export function externalFocusTarget(result: ExternalFormResult | null): string | null {
   if (result === null || result.kind === 'saved') return null;
+  if (result.kind === 'credential-owed') return EXTERNAL_FIELD_IDS.credential;
   if (result.kind === 'invalid' && result.field !== null) return EXTERNAL_FIELD_IDS[result.field];
   if (result.kind === 'failure' && result.failure === 'name-taken') return EXTERNAL_FIELD_IDS.label;
   return EXTERNAL_MESSAGE_ID;
@@ -88,6 +93,19 @@ const NO_SECOND_TRY: readonly ExternalFailure['failure'][] = ['version-mismatch'
 /** true when a second try with the same page can work, so the user must enter the credential again. */
 export function canEnterAgain(outcome: ExternalRefusal): boolean {
   return outcome.kind !== 'failure' || !NO_SECOND_TRY.includes(outcome.failure);
+}
+
+/**
+ * The refusal of a registration that would drop a credential, or null when the call can run. `without`: the
+ * admin selected to register with no credential.
+ */
+export function refuseOwed(owed: boolean, credential: string, without: boolean): CredentialOwed | null {
+  return owed && credential === '' && !without ? { kind: 'credential-owed' } : null;
+}
+
+/** true when the admin entered a credential and no registration succeeded since then. */
+export function owedAfter(owed: boolean, took: boolean, result: ExternalFormResult): boolean {
+  return result.kind !== 'saved' && (owed || took);
 }
 
 /** true for an address that starts with http://, with no regard to case and to spaces around it. */

@@ -17,6 +17,8 @@ import {
   isPlainHttp,
   LOST,
   needsCredentialChoice,
+  owedAfter,
+  refuseOwed,
   submitOnce,
   takeCredential,
   type ExternalFormResult,
@@ -53,6 +55,7 @@ function render(over: Partial<ExternalAgentFormViewProps> = {}): string {
       onChange={vi.fn()}
       onChoice={vi.fn()}
       onCredentialInput={vi.fn()}
+      onRegisterWithout={vi.fn()}
       onSubmit={vi.fn()}
       {...over}
     />,
@@ -179,6 +182,20 @@ describe('ExternalAgentFormView', () => {
     const withUrl = (url: string): string => render({ credential, values: { ...VALUES, entryPaths: [], url } });
     expect(withUrl('http://agent.example.com/run')).toContain(EXTERNAL_CREDENTIAL_COPY.plainHttp);
     expect(withUrl('https://agent.example.com/run')).not.toContain(EXTERNAL_CREDENTIAL_COPY.plainHttp);
+  });
+
+  it('shows an owed credential at the field, with the button to register without it', () => {
+    const text = 'The credential field is empty. Enter the credential again, or select Register with no credential.';
+    const button = /<button[^>]*data-testid="external-register-without-credential"[^>]*>Register with no credential</;
+    const html = render({ credential: FIELD, outcome: { kind: 'credential-owed' } });
+    // At the field, and in the live region for a screen reader.
+    expect(html.split(text)).toHaveLength(3);
+    expect(html).toMatch(/<input[^>]*type="password"[^>]*aria-invalid="true"/);
+    expect(button.exec(html)?.[0]).toContain('type="button"');
+    expect(render({ credential: FIELD, outcome: { kind: 'credential-owed' }, busy: true })).toMatch(
+      /<button[^>]*data-testid="external-register-without-credential"[^>]*disabled=""|<button[^>]*disabled=""[^>]*data-testid="external-register-without-credential"/,
+    );
+    for (const outcome of [null, failure('name-taken'), { kind: 'invalid', field: 'credential' }] as const) expect(render({ credential: FIELD, outcome, enterAgain: true })).not.toMatch(button);
   });
 
   it('asks for the credential again', () => {
@@ -367,7 +384,43 @@ describe('credentialIntent', () => {
   });
 });
 
+describe('refuseOwed', () => {
+  it.each([
+    // owed, credential, without, refused
+    [true, '', false, true],
+    [true, 'x', false, false],
+    [true, '', true, false],
+    [false, '', false, false],
+    [false, 'x', false, false],
+  ])('owed: %s, credential: %j, without: %s -> refused: %s', (owed, credential, without, refused) => {
+    expect(refuseOwed(owed, credential, without)).toEqual(refused ? { kind: 'credential-owed' } : null);
+  });
+});
+
+describe('owedAfter', () => {
+  it.each<[boolean, boolean, ExternalFormResult, boolean]>([
+    [false, true, failure('name-taken'), true],
+    [false, true, LOST, true],
+    // Also when a second try with this page cannot work.
+    [false, true, failure('forbidden'), true],
+    [false, true, { kind: 'relogin' }, true],
+    [false, true, { kind: 'invalid', field: 'credential' }, true],
+    [false, false, failure('name-taken'), false],
+    [true, false, { kind: 'credential-owed' }, true],
+    [true, false, failure('name-taken'), true],
+    [true, true, { kind: 'saved', path: '/x' }, false],
+    [true, false, { kind: 'saved', path: '/x' }, false],
+  ])('owed: %s, took a value: %s, %j -> %s', (owed, took, result, expected) => {
+    expect(owedAfter(owed, took, result)).toBe(expected);
+  });
+});
+
 describe('outcomeAfterChange', () => {
+  it('clears an owed credential only when the user types it', () => {
+    expect(outcomeAfterChange({ kind: 'credential-owed' }, { credential: null })).toBeNull();
+    for (const change of [{ label: 'b' }, { url: 'https://b.example.com' }]) expect(outcomeAfterChange({ kind: 'credential-owed' }, change)).toEqual({ kind: 'credential-owed' });
+  });
+
   it('clears the error of the field that changes', () => {
     expect(outcomeAfterChange({ kind: 'invalid', field: 'url' }, { url: 'https://b.example.com' })).toBeNull();
     expect(outcomeAfterChange(failure('name-taken'), { label: 'b' })).toBeNull();
@@ -397,6 +450,7 @@ describe('externalFocusTarget', () => {
     [{ kind: 'invalid', field: null }, EXTERNAL_MESSAGE_ID],
     [failure('name-taken'), EXTERNAL_FIELD_IDS.label],
     [failure('forbidden'), EXTERNAL_MESSAGE_ID],
+    [{ kind: 'credential-owed' }, EXTERNAL_FIELD_IDS.credential],
   ])('%j -> %s', (result, expected) => {
     expect(externalFocusTarget(result)).toBe(expected);
   });

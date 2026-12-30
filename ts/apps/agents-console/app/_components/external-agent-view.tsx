@@ -5,7 +5,7 @@
 // renderToStaticMarkup. The rules of create-agent-view.tsx hold: no `action`, no `name`, `aria-required`,
 // and a field error that the live region says too.
 import type { ReactElement } from 'react';
-import { Field, Input, Link, SECONDARY_BUTTON_CLASS, SubmitButton } from '@paigasus/ui';
+import { Button, Field, Input, Link, SECONDARY_BUTTON_CLASS, SubmitButton } from '@paigasus/ui';
 import type { ExternalAgentFields, ExternalField } from '../(console)/orgs/[org]/agents/external/external-state';
 import { PRESENTATION_COPY } from './error-copy';
 import { CorrelationReference, SignInAgain } from './error-reference';
@@ -43,6 +43,8 @@ export type ExternalAgentFormViewProps = {
   readonly onChoice: (choice: CredentialChoice) => void;
   /** The user typed in the credential field. */
   readonly onCredentialInput: () => void;
+  /** The admin selected to register with no credential. */
+  readonly onRegisterWithout: () => void;
   readonly onSubmit: () => void;
 };
 
@@ -55,6 +57,7 @@ const CHOICE_ERROR_ID = `${EXTERNAL_FIELD_IDS.credentialChoice}-error`;
 
 function Message({ mode, outcome, backHref, returnTo }: Pick<ExternalAgentFormViewProps, 'mode' | 'outcome' | 'backHref' | 'returnTo'>): ReactElement | null {
   if (outcome === null || outcome.kind === 'saved') return null;
+  if (outcome.kind === 'credential-owed') return <p className="sr-only">{EXTERNAL_CREDENTIAL_COPY.owed}</p>;
   if (outcome.kind === 'invalid') {
     if (outcome.field !== null) return <p className="sr-only">{EXTERNAL_FIELD_COPY[outcome.field]}</p>;
     return <p>{PRESENTATION_COPY['invalid-input'].title}</p>;
@@ -143,6 +146,7 @@ export function ExternalAgentFormView(props: ExternalAgentFormViewProps): ReactE
   const { values, outcome, mode, credential } = props;
   const errorOf = (field: ExternalField): { error?: string } => (outcome?.kind === 'invalid' && outcome.field === field ? { error: EXTERNAL_FIELD_COPY[field] } : {});
   const labelError = outcome?.kind === 'failure' && outcome.failure === 'name-taken' ? { error: EXTERNAL_FAILURE_COPY['name-taken'] } : errorOf('label');
+  const owed = outcome?.kind === 'credential-owed';
   const entryError = errorOf('entryPaths').error;
   const isNew = credential.kind === 'choice' && credential.canSet && credential.choice === 'new';
   return (
@@ -203,7 +207,7 @@ export function ExternalAgentFormView(props: ExternalAgentFormViewProps): ReactE
           busy={props.busy}
           plainHttp={isPlainHttp(values.url)}
           onInput={props.onCredentialInput}
-          {...errorOf('credential')}
+          {...(owed ? { error: EXTERNAL_CREDENTIAL_COPY.owed } : errorOf('credential'))}
         />
       ) : null}
       <Field label="Description (optional)" htmlFor={EXTERNAL_FIELD_IDS.description} {...errorOf('description')}>
@@ -279,6 +283,12 @@ export function ExternalAgentFormView(props: ExternalAgentFormViewProps): ReactE
         <SubmitButton pending={props.busy} disabled={!props.hydrated}>
           {mode === 'register' ? 'Register agent' : 'Save changes'}
         </SubmitButton>
+        {owed ? (
+          // type="button" is the default, so Enter in a field never selects it.
+          <Button data-testid="external-register-without-credential" disabled={props.busy} onClick={props.onRegisterWithout}>
+            {EXTERNAL_CREDENTIAL_COPY.registerWithout}
+          </Button>
+        ) : null}
       </div>
     </form>
   );

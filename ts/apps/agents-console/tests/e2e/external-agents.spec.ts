@@ -6,13 +6,14 @@
 // `clickTwice`.
 import { Code } from '@connectrpc/connect';
 import { agentsError, createFakeExternalAgents } from '@paigasus/console-core/testing';
+import { NodeStatus } from '@paigasus/sdk/iam/types';
 import type { Locator, Page } from '@playwright/test';
 import { disabledAtFirstText } from './support/first-show';
 import { expect, test, type Harness } from './support/harness';
 import { ORG_ID } from './support/ids';
 import { signIn } from './support/login';
 import { AGENTS_PATH } from './support/ops-page';
-import { AGENTS_DESCRIPTOR, agentPrn, EXTERNAL_AGENT_ID, EXTERNAL_AGENT_LABEL, EXTERNAL_AGENT_URL, NEW_EXTERNAL_AGENT_ID, ORG_NAME, ORG_PRN } from './support/world';
+import { AGENTS_DESCRIPTOR, agentPrn, EXTERNAL_AGENT_ID, EXTERNAL_AGENT_LABEL, EXTERNAL_AGENT_URL, iamHandlers, NEW_EXTERNAL_AGENT_ID, ORG_NAME, ORG_PRN } from './support/world';
 
 const NEW_PATH = `${AGENTS_PATH}/external/new`;
 const AGENT_PATH = `${AGENTS_PATH}/external/${EXTERNAL_AGENT_ID}`;
@@ -714,4 +715,113 @@ test('the edit form permits a submit in the first state that shows a refusal', a
   await save(page).click();
   await expect(formMessage(page)).not.toBeEmpty();
   expect(await saveDisabled()).toBe(false);
+});
+
+const OWED = /The credential field is empty\. Enter the credential again, or select Register with no credential\./;
+const withoutButton = (page: Page): Locator => page.getByTestId('external-register-without-credential');
+
+for (const way of ['a new credential', 'no credential'] as const) {
+  test(`a refused registration does not drop the credential: ${way}`, async ({ page, harness }) => {
+    await signIn(page, harness, NEW_PATH);
+    await page.getByLabel('Label').fill('agent-01');
+    await page.getByLabel('URL').fill('https://prices.example.com/run');
+    await credentialField(page).fill('first-credential-1');
+    await submit(page).click();
+    await expect(page.getByLabel('Label')).toBeFocused();
+    await expect(withoutButton(page)).toHaveCount(0);
+    expect(requests(harness, 'RegisterExternalAgent')).toHaveLength(1);
+
+    // Enter with an empty field makes no request, however often the admin presses it.
+    await page.getByLabel('Label').fill('price-watch');
+    for (const field of [page.getByLabel('Label'), credentialField(page)]) {
+      await field.press('Enter');
+      await expect(credentialField(page)).toBeFocused();
+      await expect(credentialField(page)).toHaveAttribute('aria-invalid', 'true');
+      await expect(credentialField(page)).toHaveAccessibleDescription(OWED);
+      await expect(withoutButton(page)).toBeEnabled();
+    }
+    await submit(page).click();
+    await expect(credentialField(page)).toBeFocused();
+
+    // The first character hides the error and the button. An empty field is refused again.
+    await credentialField(page).press('x');
+    await expect(credentialField(page)).not.toHaveAttribute('aria-invalid', 'true');
+    await expect(withoutButton(page)).toHaveCount(0);
+    await credentialField(page).press('Backspace');
+    await credentialField(page).press('Enter');
+    await expect(withoutButton(page)).toBeVisible();
+    expect(requests(harness, 'RegisterExternalAgent')).toHaveLength(1);
+
+    if (way === 'a new credential') {
+      await credentialField(page).fill('second-credential-2');
+      await credentialField(page).press('Enter');
+    } else await clickTwice(withoutButton(page));
+    await page.waitForURL(harness.url(NEW_AGENT_PATH));
+    await expect(toasts(page)).toContainText('External agent registered.');
+    await expect(credentialState(page)).toHaveText(way === 'a new credential' ? 'Set' : 'Not set');
+    const sent = requests(harness, 'RegisterExternalAgent');
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toMatchObject({ label: 'price-watch' });
+    if (way === 'a new credential') expect(sent[1]).toMatchObject({ credential: { bearer: 'second-credential-2' } });
+    else expect(sent[1]?.['credential']).toBeUndefined();
+  });
+}
+
+test('a lost answer of a registration does not drop the credential', async ({ page, harness }) => {
+  await signIn(page, harness, NEW_PATH);
+  let lose = true;
+  await page.route('**/*', (route) => (lose && route.request().method() === 'POST' && route.request().headers()['next-action'] !== undefined ? route.abort() : route.fallback()));
+  await page.getByLabel('Label').fill('price-watch');
+  await page.getByLabel('URL').fill('https://prices.example.com/run');
+  await credentialField(page).fill('first-credential-1');
+  await submit(page).click();
+  await expect(formMessage(page)).toContainText('The agent may exist.');
+  await expect(formMessage(page)).toContainText(ENTER_AGAIN);
+  await expect(formMessage(page)).toBeFocused();
+  await expect(credentialField(page)).toHaveValue('');
+  lose = false;
+  await submit(page).click();
+  await expect(credentialField(page)).toBeFocused();
+  await expect(credentialField(page)).toHaveAccessibleDescription(OWED);
+  expect(requests(harness, 'RegisterExternalAgent')).toHaveLength(0);
+});
+
+test('the edit form asks for the credential again after a refusal that permits a second try', async ({ page, harness }) => {
+  harness.useWorld({
+    externalCredentialSet: true,
+    agents: {
+      updateExternalAgent: () => {
+        throw agentsError(Code.Unavailable, 'agent-credential-sealing-failed');
+      },
+    },
+  });
+  await signIn(page, harness, EDIT_PATH);
+  await page.getByLabel('URL').fill(OTHER_URL);
+  await newChoice(page).check();
+  await credentialField(page).fill('second-credential-2');
+  await save(page).click();
+  await expect(formMessage(page)).toContainText('The agent host could not encrypt the credential.');
+  await expect(formMessage(page)).toContainText(ENTER_AGAIN);
+  await expect(formMessage(page)).toBeFocused();
+  await expect(credentialField(page)).toHaveValue('');
+  await expect(newChoice(page)).toBeChecked();
+  await expect(withoutButton(page)).toHaveCount(0);
+  await credentialField(page).press('x');
+  await expect(formMessage(page)).not.toContainText(ENTER_AGAIN);
+});
+
+test('a late refresh does not remove the credential field of the register form', async ({ page, harness }) => {
+  await signIn(page, harness, NEW_PATH);
+  await credentialField(page).fill('first-credential-1');
+  harness.agentsHttp.setServiceInfo({ ...AGENTS_DESCRIPTOR, capabilities: AGENTS_DESCRIPTOR.capabilities.filter((capability) => capability !== 'agents.external.credential') });
+  // The new name in the breadcrumb shows that the refreshed page is there.
+  harness.iam.setHandlers({
+    ...iamHandlers(),
+    'tenancy.getOrganization': () => ({ organization: { prn: ORG_PRN, slug: 'acme', name: 'New Name', status: NodeStatus.ACTIVE, effectiveStatus: NodeStatus.ACTIVE } }),
+  });
+  await page.evaluate(() => {
+    (window as unknown as { next: { router: { refresh: () => void } } }).next.router.refresh();
+  });
+  await expect(page.getByText('New Name').first()).toBeVisible();
+  await expect(credentialField(page)).toHaveValue('first-credential-1');
 });

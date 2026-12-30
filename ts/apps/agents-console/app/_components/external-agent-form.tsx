@@ -18,6 +18,8 @@ import {
   externalFocusTarget,
   needsCredentialChoice,
   outcomeAfterChange,
+  owedAfter,
+  refuseOwed,
   submitOnce,
   takeCredential,
   type CredentialChoice,
@@ -46,11 +48,54 @@ function ExternalAgentForm({ initial, credentialPart, submit, ...view }: FormPro
   const [enterAgain, setEnterAgain] = useState(false);
   const [outcome, setOutcome] = useState<ExternalFormResult | null>(null);
   const lockRef = useRef(false);
+  /**
+   * The admin entered a credential, and no submit succeeded since then. A ref, not a state: the lock opens
+   * before the next render, and a submit in that time must see the new value.
+   */
+  const owedRef = useRef(false);
 
   useEffect(() => {
     const id = externalFocusTarget(outcome);
     if (id !== null) document.getElementById(id)?.focus();
   }, [outcome]);
+
+  /** `without`: the admin selected to register with no credential. */
+  const send = (without: boolean): void => {
+    if (lockRef.current) return;
+    // Not in the call: React shows a state update of the transition only when the call ends.
+    setEnterAgain(false);
+    let took = false;
+    const call = (): Promise<ExternalFormResult> => {
+      const credential = takeCredential(credentialField());
+      took = credential !== '';
+      // The edit form needs no such rule: its choice already refuses an empty credential.
+      const refused = view.mode === 'register' ? refuseOwed(owedRef.current, credential, without) : null;
+      return refused === null ? submit(values, choice, without ? '' : credential) : Promise.resolve(refused);
+    };
+    submitOnce<ExternalFormResult>(lockRef, call, {
+      run: startTransition,
+      settle: (result) => {
+        owedRef.current = owedAfter(owedRef.current, took, result);
+        if (result.kind !== 'saved') {
+          // A state update after an `await` is not part of the transition. The second `startTransition` makes
+          // the refusal show in the commit that ends the pending state, so the form controls are enabled then.
+          startTransition(() => {
+            setOutcome(result);
+            setEnterAgain(took && result.kind !== 'credential-owed' && canEnterAgain(result));
+          });
+          return false;
+        }
+        setOutcome(result);
+        // Back must not open the edit form again: it holds the old values and the old version. After a
+        // registration, Back opens an empty form.
+        if (view.mode === 'edit') router.replace(result.path);
+        else router.push(result.path);
+        // The browser keeps the pages of the history. So Back would show the list or the agent as it was.
+        router.refresh();
+        return true;
+      },
+    });
+  };
 
   return (
     <ExternalAgentFormView
@@ -84,37 +129,10 @@ function ExternalAgentForm({ initial, credentialPart, submit, ...view }: FormPro
         setOutcome((previous) => outcomeAfterChange(previous, { credential: null }));
       }}
       onSubmit={() => {
-        if (lockRef.current) return;
-        // Not in the call: React shows a state update of the transition only when the call ends.
-        setEnterAgain(false);
-        let took = false;
-        const call = (): Promise<ExternalFormResult> => {
-          const credential = takeCredential(credentialField());
-          took = credential !== '';
-          return submit(values, choice, credential);
-        };
-        submitOnce<ExternalFormResult>(lockRef, call, {
-          run: startTransition,
-          settle: (result) => {
-            if (result.kind !== 'saved') {
-              // A state update after an `await` is not part of the transition. The second `startTransition` makes
-              // the refusal show in the commit that ends the pending state, so the form controls are enabled then.
-              startTransition(() => {
-                setOutcome(result);
-                setEnterAgain(took && canEnterAgain(result));
-              });
-              return false;
-            }
-            setOutcome(result);
-            // Back must not open the edit form again: it holds the old values and the old version. After a
-            // registration, Back opens an empty form.
-            if (view.mode === 'edit') router.replace(result.path);
-            else router.push(result.path);
-            // The browser keeps the pages of the history. So Back would show the list or the agent as it was.
-            router.refresh();
-            return true;
-          },
-        });
+        send(false);
+      }}
+      onRegisterWithout={() => {
+        send(true);
       }}
     />
   );
@@ -131,12 +149,14 @@ export type RegisterExternalAgentFormProps = Links & {
 
 export function RegisterExternalAgentForm({ action, orgId, canSetCredential, ...links }: RegisterExternalAgentFormProps): ReactElement {
   const toast = useToast();
+  // As in the edit form: a later refresh of the page must not remove a field that holds a value.
+  const [canSet] = useState(canSetCredential);
   return (
     <ExternalAgentForm
       {...links}
       mode="register"
       initial={EMPTY}
-      credentialPart={() => (canSetCredential ? { kind: 'field' } : { kind: 'not-configured' })}
+      credentialPart={() => (canSet ? { kind: 'field' } : { kind: 'not-configured' })}
       submit={async (values, _choice, credential) => {
         const result = await action({ orgId, ...values, ...(credential === '' ? {} : { credential }) });
         // The form goes away after a success, so the message is a toast.

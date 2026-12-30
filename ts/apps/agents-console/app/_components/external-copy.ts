@@ -96,6 +96,8 @@ export const EXTERNAL_CREDENTIAL_COPY = {
   choiceHint: 'The stored credential does not move to a new URL. Select what happens to it.',
   choiceNew: 'Enter a new credential',
   choiceRemove: 'Remove the credential',
+  owed: 'The credential field is empty. Enter the credential again, or select Register with no credential.',
+  registerWithout: 'Register with no credential',
 } as const;
 
 export type ExternalCredentialChange = 'set' | 'replace' | 'remove';
