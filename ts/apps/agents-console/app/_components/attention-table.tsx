@@ -1,69 +1,55 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The inboxes of one organization that need attention: each has a dead event or an open approval.
-// The counts link to the tab that shows them. The text of an agent (its name) is a React text child.
+// The counts link to the tab that shows them. This server component builds one view row for each inbox.
+// Only the view rows go to the browser. The definition of the table is in `attention-table-definition.tsx`.
 import type { ReactElement } from 'react';
-import { Badge, Link, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
+import type { PagerProps } from '@paigasus/ui';
+import { DataTable } from '@paigasus/ui/data-table';
 import { inboxPath } from '../../lib/nav';
 import type { AttentionRow } from '../../lib/operator-view';
-import { Untrusted } from './untrusted';
+import { attentionTable, type AttentionTableRow } from './attention-table-definition';
+
+function rowOf(orgId: string, row: AttentionRow, labels: ReadonlyMap<string, string>): AttentionTableRow {
+  const href = inboxPath(orgId, row.inboxId);
+  return {
+    inboxId: row.inboxId,
+    agentName: row.agentName,
+    agentArchived: row.agentArchived,
+    principalLabel: labels.get(row.principalPrn) ?? row.principalPrn,
+    access: row.access,
+    deadEvents: row.deadEvents,
+    openApprovals: row.openApprovals,
+    href,
+    deadEventsHref: `${href}?tab=events&status=dead`,
+    openApprovalsHref: `${href}?tab=approvals`,
+  };
+}
 
 export function AttentionTable({
   orgId,
   rows,
   labels,
-  caption = 'Inboxes that need attention',
+  label,
+  emptyTitle,
+  pager = null,
 }: {
   readonly orgId: string;
   readonly rows: readonly AttentionRow[];
   readonly labels: ReadonlyMap<string, string>;
-  readonly caption?: string;
+  /** The accessible name of the table. */
+  readonly label: string;
+  readonly emptyTitle: string;
+  readonly pager?: PagerProps | null;
 }): ReactElement {
   return (
-    <Table data-testid="attention-table">
-      <caption className="sr-only">{caption}</caption>
-      <TableHeader>
-        <TableRow>
-          <TableHead>Agent</TableHead>
-          <TableHead>Principal</TableHead>
-          <TableHead>Your access</TableHead>
-          <TableHead>Dead events</TableHead>
-          <TableHead>Open approvals</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {rows.map((row) => {
-          const path = inboxPath(orgId, row.inboxId);
-          return (
-            <TableRow key={row.inboxId}>
-              <TableCell className="min-w-40 wrap-anywhere">
-                {/* No prefetch: a prefetch of each row calls the agent host once for each inbox. */}
-                <Link prefetch={false} href={path}>
-                  <Untrusted>{row.agentName}</Untrusted>
-                </Link>
-                {row.agentArchived ? (
-                  <>
-                    {' '}
-                    <Badge tone="muted">Archived</Badge>
-                  </>
-                ) : null}
-              </TableCell>
-              <TableCell className="break-all">{labels.get(row.principalPrn) ?? row.principalPrn}</TableCell>
-              <TableCell>{row.access}</TableCell>
-              <TableCell>
-                <Link prefetch={false} href={`${path}?tab=events&status=dead`}>
-                  {row.deadEvents}
-                </Link>
-              </TableCell>
-              <TableCell>
-                <Link prefetch={false} href={`${path}?tab=approvals`}>
-                  {row.openApprovals}
-                </Link>
-              </TableCell>
-            </TableRow>
-          );
-        })}
-      </TableBody>
-    </Table>
+    <DataTable
+      table={attentionTable}
+      rows={rows.map((row) => rowOf(orgId, row, labels))}
+      label={label}
+      mode={{ kind: 'server', pager }}
+      empty={{ title: emptyTitle, headingLevel: 3 }}
+      data-testid="attention-table"
+    />
   );
 }

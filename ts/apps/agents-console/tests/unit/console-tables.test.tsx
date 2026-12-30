@@ -8,12 +8,14 @@ import { describe, expect, it } from 'vitest';
 import type { PagerProps } from '@paigasus/ui';
 import type { Agent, Inbox } from '@paigasus/sdk/agents';
 import { AgentTable } from '../../app/_components/agent-table';
+import { AttentionTable } from '../../app/_components/attention-table';
 import { ExternalAgentTable } from '../../app/_components/external-agent-table';
 import { InboxTable } from '../../app/_components/inbox-table';
 import type { InboxTableRow } from '../../app/_components/inbox-table-definition';
 import { agentPrn } from '../../lib/agent-prn';
 import type { ExternalAgentRow } from '../../lib/external-view';
 import { inboxPrn } from '../../lib/inbox-prn';
+import type { AttentionRow } from '../../lib/operator-view';
 import { dataTableProps } from '../support/elements';
 
 const ORG = '0190a100-0000-7000-8000-00000000000a';
@@ -143,5 +145,68 @@ describe('InboxTable', () => {
     const props = dataTableProps(InboxTable({ inboxes: [], pager: PAGER }));
     expect(props.mode).toStrictEqual({ kind: 'server', pager: PAGER });
     expect(props.empty).toStrictEqual({ title: 'This agent has no inboxes.', headingLevel: 3 });
+  });
+});
+
+describe('AttentionTable', () => {
+  const ROW: AttentionRow = {
+    inboxId: '0190a1e0-0000-7000-8000-0000000000b1',
+    agentName: RTL,
+    agentArchived: true,
+    principalPrn: 'prn:p1',
+    access: 'Owner',
+    deadEvents: '2',
+    openApprovals: '0',
+  };
+  const LIVE: AttentionRow = { ...ROW, inboxId: '0190a1e0-0000-7000-8000-0000000000b2', agentName: 'billing', agentArchived: false };
+  const path = `/agents/orgs/${ORG}/inboxes/${ROW.inboxId}`;
+  const livePath = `/agents/orgs/${ORG}/inboxes/${LIVE.inboxId}`;
+  const NAMES = { label: 'Inboxes that need attention', emptyTitle: 'No inbox needs attention.' };
+
+  it('sends exactly the fields of the view row, with the label of the principal and no PRN', () => {
+    const rowsWith = (labels: ReadonlyMap<string, string>): readonly unknown[] => dataTableProps(AttentionTable({ orgId: ORG, rows: [ROW, LIVE], labels, ...NAMES })).rows;
+    const counts = { access: 'Owner', deadEvents: '2', openApprovals: '0' };
+    expect(rowsWith(new Map([['prn:p1', 'owner@example.test']]))).toStrictEqual([
+      {
+        inboxId: ROW.inboxId,
+        agentName: RTL,
+        agentArchived: true,
+        principalLabel: 'owner@example.test',
+        ...counts,
+        href: path,
+        deadEventsHref: `${path}?tab=events&status=dead`,
+        openApprovalsHref: `${path}?tab=approvals`,
+      },
+      {
+        inboxId: LIVE.inboxId,
+        agentName: 'billing',
+        agentArchived: false,
+        principalLabel: 'owner@example.test',
+        ...counts,
+        href: livePath,
+        deadEventsHref: `${livePath}?tab=events&status=dead`,
+        openApprovalsHref: `${livePath}?tab=approvals`,
+      },
+    ]);
+    // With no label, the text is the PRN.
+    expect(rowsWith(new Map())).toMatchObject([{ principalLabel: 'prn:p1' }, { principalLabel: 'prn:p1' }]);
+  });
+
+  it('has its name, its test id, its columns and its links', () => {
+    const html = renderToStaticMarkup(<AttentionTable orgId={ORG} rows={[ROW]} labels={new Map()} {...NAMES} />);
+    expect(html).toMatch(/<table [^>]*data-testid="attention-table"[^>]*aria-label="Inboxes that need attention"/);
+    expect(headers(html)).toEqual(['Agent', 'Principal', 'Your access', 'Dead events', 'Open approvals']);
+    expect(html).toContain(`<a href="${path}"><bdi>${RTL}</bdi></a>`);
+    expect(html).toContain(`<a href="${path}?tab=events&amp;status=dead">2</a>`);
+    expect(html).toContain(`<a href="${path}?tab=approvals">0</a>`);
+    expect(html).toContain('Archived');
+    expect(renderToStaticMarkup(<AttentionTable orgId={ORG} rows={[LIVE]} labels={new Map()} {...NAMES} />)).not.toContain('Archived');
+  });
+
+  it('passes the pager and the empty text, and has no pager by default', () => {
+    const props = dataTableProps(AttentionTable({ orgId: ORG, rows: [], labels: new Map(), ...NAMES, pager: PAGER }));
+    expect(props.mode).toStrictEqual({ kind: 'server', pager: PAGER });
+    expect(props.empty).toStrictEqual({ title: 'No inbox needs attention.', headingLevel: 3 });
+    expect(dataTableProps(AttentionTable({ orgId: ORG, rows: [], labels: new Map(), ...NAMES })).mode).toStrictEqual({ kind: 'server', pager: null });
   });
 });
