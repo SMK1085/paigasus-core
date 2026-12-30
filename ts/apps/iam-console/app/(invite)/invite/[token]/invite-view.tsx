@@ -4,8 +4,7 @@
 // returns the whole tree and a test can read every element of it. SERVER: the Accept form is the one client
 // component, and its props are the action and the org name, never the token.
 import type { ReactElement, ReactNode } from 'react';
-import { Card, ErrorState } from '@paigasus/ui';
-import { inviteDateText } from '../../../(console)/orgs/_members/invites';
+import { Card, ErrorState, formatDate } from '@paigasus/ui';
 import { PRESENTATION_COPY } from '../../../_components/error-copy';
 import { CorrelationReference } from '../../../_components/error-reference';
 import { IAM_BASE_PATH } from '../../../../lib/nav';
@@ -56,7 +55,7 @@ export function inviteView(state: InvitePageState, action: Action): ReactElement
     `Join ${preview.nodeName}`,
     <>
       <p className="text-sm">{inviteSentence(preview)}</p>
-      <p className="text-muted-foreground text-sm">{expirySentence(preview.email, inviteDateText(preview.expiresAt))}</p>
+      <p className="text-muted-foreground text-sm">{expirySentence(preview.email, formatDate(preview.expiresAt))}</p>
       {preview.emailMatches ? (
         <AcceptForm action={action} orgName={orgName} logOutAction={LOG_OUT_ACTION} />
       ) : (
