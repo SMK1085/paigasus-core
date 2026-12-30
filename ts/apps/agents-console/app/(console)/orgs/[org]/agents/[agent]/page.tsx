@@ -7,6 +7,7 @@
 // the page shows no text of it. That answer is for a caller who can read both organizations. A caller
 // without rights in the other organization gets PermissionDenied from the host, and sees the 403
 // page. When ListInboxes fails, the definition still shows and the inbox section shows the error.
+import type { Metadata } from 'next';
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
@@ -23,7 +24,7 @@ import { PageError } from '../../../../../_components/page-error';
 import { SectionError } from '../../../../../_components/section-error';
 import { agentsPath, orgPath } from '../../../../../../lib/nav';
 import { currentSession, myScopes } from '../../../../../../lib/console';
-import { agentsCrumbs, orgNameOf } from '../../../../../../lib/crumbs';
+import { agentLabel, agentsCrumbs, orgNameOf } from '../../../../../../lib/crumbs';
 import { nextHref, parsePageToken } from '../../../../../../lib/page-token';
 import { bindInboxAction, listBindableServiceAccountsAction } from '../actions';
 import { loadAgent } from './load';
@@ -32,6 +33,8 @@ type Props = {
   params: Promise<{ org: string; agent: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 };
+
+export const metadata: Metadata = { title: 'Agent' };
 
 export default async function AgentDetailPage({ params, searchParams }: Props): Promise<ReactElement> {
   const [{ org, agent }, query] = await Promise.all([params, searchParams]);
@@ -72,7 +75,12 @@ export default async function AgentDetailPage({ params, searchParams }: Props): 
       />
     );
   return (
-    <ConsolePage crumbs={[...crumbs, { label: data.agent.name }]} className="gap-6" data-testid="agent-detail" header={<PageHeader title={data.agent.name} className="wrap-anywhere" />}>
+    <ConsolePage
+      crumbs={[...crumbs, { label: agentLabel(data.agent.name) }]}
+      className="gap-6"
+      data-testid="agent-detail"
+      header={<PageHeader title={agentLabel(data.agent.name)} className="wrap-anywhere" />}
+    >
       <AgentDefinition agent={data.agent} />
       <SectionCard
         title="Inboxes"

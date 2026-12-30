@@ -119,7 +119,7 @@ test('the replay dialog names the type and the time of its event, and the button
   await button.click();
   const target = page.getByTestId('replay-target');
   await expect(target).toContainText('ticket.created');
-  await expect(target).toContainText(/received \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/);
+  await expect(target).toContainText(/received \d{1,2} [A-Z][a-z]{2} \d{4}, \d{2}:\d{2} UTC/);
 });
 
 test('an event that is not screened says only that a tool call can run again', async ({ page, harness }) => {
