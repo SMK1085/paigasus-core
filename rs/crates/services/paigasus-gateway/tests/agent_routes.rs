@@ -195,7 +195,7 @@ async fn an_answer_with_500_routes_of_the_maximum_size_decodes() {
     let found = running.agents.routes.route(ORG, &last).await;
     let found = found.unwrap_or_else(|e| panic!("{e:?}: {}", logs.text()));
     let sealed = found.expect("the last agent").sealed_credential.clone().expect("a credential");
-    assert_eq!((sealed.blob.len(), sealed.generation), (4096 + 57, i64::MAX));
+    assert_eq!((sealed.blob.as_bytes().len(), sealed.generation), (4096 + 57, i64::MAX));
 }
 
 #[tokio::test]

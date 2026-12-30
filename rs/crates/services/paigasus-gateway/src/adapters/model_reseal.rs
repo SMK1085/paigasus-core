@@ -19,7 +19,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use aws_lc_rs::constant_time::verify_slices_are_equal;
 use paigasus_kernel::Prn;
-use paigasus_model_seal::{KeyId, KeyRing, ScopeRef};
+use paigasus_model_seal::{KeyId, KeyRing, RecipientPublicKey, ScopeRef};
 use paigasus_proto::error::{AGENTS_DOMAIN, IAM_DOMAIN};
 use paigasus_proto::paigasus::agents::v1 as agents_pb;
 use paigasus_proto::paigasus::agents::v1::external_agent_service_client::ExternalAgentServiceClient;
@@ -38,8 +38,8 @@ use crate::adapters::model_source::iam::provider_of;
 use crate::adapters::policy_source::iam::{MAX_CREDENTIAL_BYTES, bearer_from, bearer_of, read_secret, read_service_bearer};
 use crate::adapters::upstream::build_extra_ca_client;
 use crate::application::model_reseal::{
-    AGENT_STORE, AgentArgs, AgentCandidate, AgentPart, BadRow, Candidate, Exit, MODEL_STORE, Page, ResealArgs, ResealStore, Stop, StoreText, TokenSource, USAGE, Written, agent_row_name, combined,
-    model_row_name, no_target_key, parse_args, reseal, split_stdin_tokens,
+    AGENT_STORE, AgentArgs, AgentCandidate, AgentPart, BadRow, Candidate, Exit, MODEL_STORE, Page, ResealArgs, ResealStore, Stop, StoreExit, StoreText, TokenSource, USAGE, Written, agent_row_name,
+    combined, model_row_name, parse_args, reseal, split_stdin_tokens,
 };
 use crate::config::{GatewayConfig, IamTlsConfig};
 
@@ -320,16 +320,16 @@ pub async fn run(args: Vec<String>, stdin: impl AsyncRead + Unpin, out: &mut (dy
             return Exit::BadArgs;
         }
     };
-    let Connected { iam, agents, ring } = match connect(&args, stdin).await {
+    let Connected { iam, agents, ring, target } = match connect(&args, stdin).await {
         Ok(parts) => parts,
         Err(text) => {
             let _ = writeln!(err, "error: {text}");
             return Exit::BadArgs;
         }
     };
-    let model = reseal_store(&iam, &ring, &args, out, err).await;
+    let model = reseal_store(&iam, &ring, &target, args.dry_run, out, err).await;
     let part = match agents {
-        Some(agents) => AgentPart::Ran(reseal_store(&agents, &ring, &args, out, err).await),
+        Some(agents) => AgentPart::Ran(reseal_store(&agents, &ring, &target, args.dry_run, out, err).await),
         None => {
             let (part, note) = if args.agents == AgentArgs::NoAgentHost {
                 (AgentPart::NoAgentHost, " (--no-agent-host)")
@@ -347,9 +347,9 @@ pub async fn run(args: Vec<String>, stdin: impl AsyncRead + Unpin, out: &mut (dy
     combined(model, part)
 }
 
-/// Run over one store and print its output block. A ring without the target key makes no call.
-async fn reseal_store<S: ResealStore>(store: &S, ring: &KeyRing, args: &ResealArgs, out: &mut (dyn Write + Send), err: &mut (dyn Write + Send)) -> Exit {
-    let (summary, exit) = reseal(store, ring, args.to, args.dry_run, err).await;
+/// Run over one store and print its output block.
+async fn reseal_store<S: ResealStore>(store: &S, ring: &KeyRing, target: &RecipientPublicKey, dry_run: bool, out: &mut (dyn Write + Send), err: &mut (dyn Write + Send)) -> StoreExit {
+    let (summary, exit) = reseal(store, ring, target, dry_run, err).await;
     let _ = write!(out, "{}:\n{summary}", store.text().heading).and_then(|()| out.flush());
     exit
 }
@@ -360,6 +360,8 @@ struct Connected {
     /// `None` when the gateway has no `[agents.host]`.
     agents: Option<AgentReseal>,
     ring: KeyRing,
+    /// The key of `--to-key-id`, from `ring`.
+    target: RecipientPublicKey,
 }
 
 /// Read the configuration, the private keys and the tokens, and make the clients. It sends nothing.
@@ -380,7 +382,7 @@ async fn connect(args: &ResealArgs, stdin: impl AsyncRead + Unpin) -> Result<Con
     };
     // This error names the path of a key file and never its bytes.
     let ring = KeyRing::load(&config.model_credentials.private_key_files).map_err(|e| format!("model_credentials.private_key_files: {e}"))?;
-    ring.public_key(&args.to).ok_or_else(|| no_target_key(args.to))?;
+    let target = ring.public_key(&args.to).ok_or_else(|| format!("the key ring does not have the target key {}", args.to))?.clone();
     let (iam_bearer, agent_bearer) = read_tokens(&args.token, agent_token, stdin).await?;
     check_ca("iam", &config.iam.tls, config.iam.call_timeout_ms)?;
     if let Some(host) = host {
@@ -405,7 +407,7 @@ async fn connect(args: &ResealArgs, stdin: impl AsyncRead + Unpin) -> Result<Con
         }
         None => None,
     };
-    Ok(Connected { iam, agents, ring })
+    Ok(Connected { iam, agents, ring, target })
 }
 
 /// Check the CA file of the link `table`. tonic takes a file with no certificate and then trusts nothing,

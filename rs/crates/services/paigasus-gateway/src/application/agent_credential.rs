@@ -24,12 +24,11 @@ use paigasus_observability::names;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::application::bearer::bearer_header;
 use crate::domain::agent_routes::{AgentRoute, SealedAgentCredential};
 
 /// The largest clear credential, in bytes.
 const MAX_BYTES: usize = 4096;
-/// The text before the credential in the `Authorization` header.
-const SCHEME: &str = "Bearer ";
 
 /// The clear credential of one agent. `Debug` shows `<credential>`. There is no `Display` and no
 /// `Clone`.
@@ -48,13 +47,7 @@ impl AgentBearer {
     /// nobody zeroizes. Make it directly before the request, and do not keep it.
     #[must_use]
     pub fn header_value(&self) -> HeaderValue {
-        // The full capacity at the start: a buffer that grows leaves a copy that is not zeroized.
-        let mut text = Zeroizing::new(String::with_capacity(SCHEME.len() + self.0.len()));
-        text.push_str(SCHEME);
-        text.push_str(&self.0);
-        let mut value = HeaderValue::from_str(&text).expect("new() permits only bytes that a header value permits");
-        value.set_sensitive(true);
-        value
+        bearer_header(&self.0).expect("new() permits only bytes that a header value permits")
     }
 }
 
@@ -74,12 +67,9 @@ pub trait AgentCredentialOpener: Send + Sync {
     fn open(&self, org: Uuid, route: &AgentRoute, sealed: &SealedAgentCredential) -> Result<AgentBearer, OpenError>;
 }
 
-/// Every open failure reason, to prime the counter.
-const OPEN_FAILURES: [OpenError; 4] = [OpenError::UnknownKeyId, OpenError::AadMismatch, OpenError::Format, OpenError::Internal];
-
 /// Sets `gateway_agent_credential_open_failures_total` to 0 for each reason.
 pub fn prime_agent_credential_metrics() {
-    for e in OPEN_FAILURES {
+    for e in OpenError::ALL {
         metrics::counter!(names::GATEWAY_AGENT_CREDENTIAL_OPEN_FAILURES_TOTAL, "reason" => e.as_reason()).increment(0);
     }
 }
@@ -119,13 +109,13 @@ impl AgentCredentialOpener for SealedAgentOpener {
             generation: sealed.generation,
             url: &route.url,
         };
-        (self.open)(&self.ring, &aad, &sealed.blob)
+        (self.open)(&self.ring, &aad, sealed.blob.as_bytes())
             .and_then(|secret| AgentBearer::new(secret).ok_or(OpenError::Format))
             .inspect_err(|e| {
                 let reason = e.as_reason();
                 metrics::counter!(names::GATEWAY_AGENT_CREDENTIAL_OPEN_FAILURES_TOTAL, "reason" => reason).increment(1);
                 // A field that is `None` is not in the line.
-                let key_id = (*e == OpenError::UnknownKeyId).then(|| blob_key_id(&sealed.blob)).flatten();
+                let key_id = (*e == OpenError::UnknownKeyId).then(|| blob_key_id(sealed.blob.as_bytes())).flatten();
                 let key_id = key_id.as_ref().map(tracing::field::display);
                 tracing::warn!(%org, agent = %route.agent_id, reason, key_id, "the agent credential could not be opened");
             })
@@ -142,6 +132,7 @@ mod tests {
 
     use super::*;
     use crate::domain::agent_routes::AgentProtocol;
+    use crate::domain::model_routes::SealedSecret;
 
     // Two X25519 key pairs from RFC 7748 section 6.1 (Alice and Bob).
     const SK1: &str = "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a";
@@ -198,7 +189,7 @@ mod tests {
             url: URL,
         };
         SealedAgentCredential {
-            blob: seal_agent_credential(&public(pk), &aad, secret).unwrap(),
+            blob: SealedSecret::new(seal_agent_credential(&public(pk), &aad, secret).unwrap()),
             generation: GENERATION,
         }
     }
@@ -275,11 +266,11 @@ mod tests {
             ..good.clone()
         };
         let empty = SealedAgentCredential {
-            blob: Vec::new(),
+            blob: SealedSecret::new(Vec::new()),
             generation: GENERATION,
         };
         let short = SealedAgentCredential {
-            blob: vec![1; 5],
+            blob: SealedSecret::new(vec![1; 5]),
             generation: GENERATION,
         };
         let real = SealedAgentOpener::new(ring());
@@ -304,7 +295,7 @@ mod tests {
             } else {
                 assert!(!text.contains("key_id="), "{text}");
             }
-            let blob = &sealed.blob;
+            let blob = sealed.blob.as_bytes();
             let mut needles = vec![CANARY.to_owned(), hex(CANARY.as_bytes()), "Bearer".to_owned(), URL.to_owned(), "Agent.Example.com".to_owned()];
             if !blob.is_empty() {
                 needles.extend([

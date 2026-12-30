@@ -27,7 +27,7 @@ use zeroize::Zeroizing;
 /// The usage text.
 pub const USAGE: &str = "usage: paigasus-gateway model-credentials reseal --to-key-id <16 hex> --iam-credential-file <path|-> (--agent-host-credential-file <path|-> | --no-agent-host) [--dry-run]";
 
-/// The exit codes of the command (SMA-994 § 5.5, SMA-1045 § 8.1), and of the run over one store.
+/// The exit codes of the command (SMA-994 § 5.5, SMA-1045 § 8.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {
     /// The last list of IAM was empty. The last list of the agent host was empty too, or the operator
@@ -49,11 +49,22 @@ impl Exit {
     }
 }
 
+/// The end of the run over one store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreExit {
+    /// The last list of the store was empty.
+    Done,
+    /// The run stopped early.
+    Stopped,
+    /// The run ended and credentials remain.
+    Remain,
+}
+
 /// What the command knows about the credentials of the external agents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentPart {
     /// The result of the run over the agent host.
-    Ran(Exit),
+    Ran(StoreExit),
     /// The operator said that no agent host exists.
     NoAgentHost,
     /// Nobody checked them.
@@ -65,15 +76,13 @@ pub enum AgentPart {
 /// the code:
 ///
 /// 1. A run stopped early, or nobody checked the agent host: [`Exit::Stopped`].
-/// 2. Bad arguments, or no target key: [`Exit::BadArgs`].
-/// 3. Credentials remain: [`Exit::Remain`].
+/// 2. Credentials remain: [`Exit::Remain`].
 #[must_use]
-pub fn combined(model: Exit, agents: AgentPart) -> Exit {
+pub fn combined(model: StoreExit, agents: AgentPart) -> Exit {
     match (model, agents) {
-        (Exit::Stopped, _) | (_, AgentPart::Ran(Exit::Stopped) | AgentPart::NotChecked) => Exit::Stopped,
-        (Exit::BadArgs, _) | (_, AgentPart::Ran(Exit::BadArgs)) => Exit::BadArgs,
-        (Exit::Remain, _) | (_, AgentPart::Ran(Exit::Remain)) => Exit::Remain,
-        (Exit::Done, AgentPart::Ran(Exit::Done) | AgentPart::NoAgentHost) => Exit::Done,
+        (StoreExit::Stopped, _) | (_, AgentPart::Ran(StoreExit::Stopped) | AgentPart::NotChecked) => Exit::Stopped,
+        (StoreExit::Remain, _) | (_, AgentPart::Ran(StoreExit::Remain)) => Exit::Remain,
+        (StoreExit::Done, AgentPart::Ran(StoreExit::Done) | AgentPart::NoAgentHost) => Exit::Done,
     }
 }
 
@@ -466,27 +475,18 @@ impl fmt::Display for Summary {
     }
 }
 
-/// The error text for a ring without the target key.
-#[must_use]
-pub fn no_target_key(to: KeyId) -> String {
-    format!("the key ring does not have the target key {to}")
-}
-
-/// Reseal each credential of `store` to the key `to`. A dry run opens each blob and writes nothing.
-/// Each problem goes to `err` when it occurs.
-pub async fn reseal<S: ResealStore>(store: &S, ring: &KeyRing, to: KeyId, dry_run: bool, err: &mut (dyn Write + Send)) -> (Summary, Exit) {
-    let mut summary = Summary::new(to, dry_run);
-    // A failed write to `err` has no other place to go.
-    let Some(target) = ring.public_key(&to) else {
-        let _ = writeln!(err, "{}", no_target_key(to));
-        return (summary, Exit::BadArgs);
-    };
+/// Reseal each credential of `store` to the key `target`. `ring` must have its private key, for the
+/// check of each new blob. A dry run opens each blob and writes nothing. Each problem goes to `err`
+/// when it occurs.
+pub async fn reseal<S: ResealStore>(store: &S, ring: &KeyRing, target: &RecipientPublicKey, dry_run: bool, err: &mut (dyn Write + Send)) -> (Summary, StoreExit) {
+    let mut summary = Summary::new(target.id(), dry_run);
     let exit = match run(store, ring, target, &mut summary, err).await {
-        Ok(()) if summary.remaining == Some(0) => Exit::Done,
-        Ok(()) => Exit::Remain,
+        Ok(()) if summary.remaining == Some(0) => StoreExit::Done,
+        Ok(()) => StoreExit::Remain,
         Err(Stop(text)) => {
+            // A failed write to `err` has no other place to go.
             let _ = writeln!(err, "{text}");
-            Exit::Stopped
+            StoreExit::Stopped
         }
     };
     (summary, exit)
@@ -853,9 +853,9 @@ mod tests {
         }
     }
 
-    async fn run<R: TestRow>(iam: &Fake<R>, dry_run: bool) -> (Summary, Exit, String) {
+    async fn run<R: TestRow>(iam: &Fake<R>, dry_run: bool) -> (Summary, StoreExit, String) {
         let mut err = Vec::new();
-        let (summary, exit) = reseal(iam, &full_ring(), to(), dry_run, &mut err).await;
+        let (summary, exit) = reseal(iam, &full_ring(), &pk_of(2), dry_run, &mut err).await;
         (summary, exit, String::from_utf8(err).expect("UTF-8"))
     }
 
@@ -946,32 +946,23 @@ mod tests {
     #[test]
     fn combined_gives_0_only_when_both_stores_are_complete() {
         use AgentPart::{NoAgentHost, NotChecked, Ran};
-        use Exit::{BadArgs, Done, Remain, Stopped};
+        use StoreExit::{Done, Remain, Stopped};
         let cases = [
-            (Done, Ran(Done), Done),
-            (Done, NoAgentHost, Done),
-            (Done, NotChecked, Stopped),
-            (Done, Ran(Remain), Remain),
-            (Done, Ran(Stopped), Stopped),
-            (Remain, Ran(Done), Remain),
-            (Remain, NoAgentHost, Remain),
-            (Remain, Ran(Remain), Remain),
-            (Remain, Ran(Stopped), Stopped),
-            (Remain, NotChecked, Stopped),
-            (Stopped, Ran(Done), Stopped),
-            (Stopped, Ran(BadArgs), Stopped),
-            (Stopped, Ran(Stopped), Stopped),
-            (Stopped, Ran(Remain), Stopped),
-            (Stopped, NoAgentHost, Stopped),
-            (Stopped, NotChecked, Stopped),
-            (BadArgs, Ran(Done), BadArgs),
-            (BadArgs, Ran(Remain), BadArgs),
-            (BadArgs, Ran(Stopped), Stopped),
-            (BadArgs, Ran(BadArgs), BadArgs),
-            (BadArgs, NoAgentHost, BadArgs),
-            (BadArgs, NotChecked, Stopped),
-            (Done, Ran(BadArgs), BadArgs),
-            (Remain, Ran(BadArgs), BadArgs),
+            (Done, Ran(Done), Exit::Done),
+            (Done, NoAgentHost, Exit::Done),
+            (Done, NotChecked, Exit::Stopped),
+            (Done, Ran(Remain), Exit::Remain),
+            (Done, Ran(Stopped), Exit::Stopped),
+            (Remain, Ran(Done), Exit::Remain),
+            (Remain, NoAgentHost, Exit::Remain),
+            (Remain, Ran(Remain), Exit::Remain),
+            (Remain, Ran(Stopped), Exit::Stopped),
+            (Remain, NotChecked, Exit::Stopped),
+            (Stopped, Ran(Done), Exit::Stopped),
+            (Stopped, Ran(Stopped), Exit::Stopped),
+            (Stopped, Ran(Remain), Exit::Stopped),
+            (Stopped, NoAgentHost, Exit::Stopped),
+            (Stopped, NotChecked, Exit::Stopped),
         ];
         for (model, agents, exit) in cases {
             let text = format!("{model:?} {agents:?}");
@@ -1016,10 +1007,12 @@ mod tests {
 
     #[test]
     fn the_usage_names_each_argument() {
-        assert_eq!(
-            USAGE,
-            "usage: paigasus-gateway model-credentials reseal --to-key-id <16 hex> --iam-credential-file <path|-> (--agent-host-credential-file <path|-> | --no-agent-host) [--dry-run]"
-        );
+        let unknown = args(&["--no-such-flag"]).unwrap_err();
+        let flags: Vec<&str> = USAGE.split(|c: char| c != '-' && !c.is_ascii_lowercase()).filter(|w| w.starts_with("--")).collect();
+        assert_eq!(flags.len(), 5, "{flags:?}");
+        for flag in flags {
+            assert_ne!(args(&[flag]).unwrap_err(), unknown, "{flag}");
+        }
     }
 
     #[test]
@@ -1076,7 +1069,7 @@ mod tests {
     async fn a_full_run_reseals_all_and_exits_0() {
         let iam = FakeIam::new(vec![candidate(1, 1), candidate(2, 1), candidate(3, 3)]);
         let (summary, exit, err) = run(&iam, false).await;
-        assert_eq!((counts(&summary), exit), ((3, 0, 0, 0, Some(0)), Exit::Done), "{err}");
+        assert_eq!((counts(&summary), exit), ((3, 0, 0, 0, Some(0)), StoreExit::Done), "{err}");
         // Two pages, then the second list.
         assert_eq!(iam.calls(), (3, 3));
         for n in 1..=3 {
@@ -1087,9 +1080,9 @@ mod tests {
     #[tokio::test]
     async fn a_second_run_finds_nothing() {
         let iam = FakeIam::new(vec![candidate(1, 1)]);
-        assert_eq!(run(&iam, false).await.1, Exit::Done);
+        assert_eq!(run(&iam, false).await.1, StoreExit::Done);
         let (summary, exit, _) = run(&iam, false).await;
-        assert_eq!((counts(&summary), exit), ((0, 0, 0, 0, Some(0)), Exit::Done));
+        assert_eq!((counts(&summary), exit), ((0, 0, 0, 0, Some(0)), StoreExit::Done));
         assert_eq!(iam.calls().1, 1);
     }
 
@@ -1097,20 +1090,20 @@ mod tests {
     async fn a_dry_run_writes_nothing() {
         let iam = FakeIam::new(vec![candidate(1, 1), candidate(2, 1), candidate(3, 3)]);
         let (summary, exit, _) = run(&iam, true).await;
-        assert_eq!((counts(&summary), exit), ((0, 0, 0, 0, Some(3)), Exit::Remain));
+        assert_eq!((counts(&summary), exit), ((0, 0, 0, 0, Some(3)), StoreExit::Remain));
         assert!(summary.dry_run);
         assert_eq!(iam.calls(), (2, 0));
 
         let empty = FakeIam::new(Vec::new());
         let (summary, exit, _) = run(&empty, true).await;
-        assert_eq!((summary.remaining, exit), (Some(0), Exit::Done));
+        assert_eq!((summary.remaining, exit), (Some(0), StoreExit::Done));
     }
 
     #[tokio::test]
     async fn a_dry_run_reports_a_blob_that_does_not_open() {
         let iam = FakeIam::new(vec![candidate(1, 1), candidate(2, 9)]);
         let (summary, exit, err) = run(&iam, true).await;
-        assert_eq!((counts(&summary), exit), ((0, 0, 0, 1, Some(2)), Exit::Remain));
+        assert_eq!((counts(&summary), exit), ((0, 0, 0, 1, Some(2)), StoreExit::Remain));
         assert!(err.contains("unknown_key_id"), "{err}");
         assert_eq!(iam.calls().1, 0);
     }
@@ -1129,7 +1122,7 @@ mod tests {
             });
         });
         let (summary, exit, err) = run(&iam, false).await;
-        assert_eq!((counts(&summary), exit), ((0, 1, 1, 0, Some(0)), Exit::Done), "{err}");
+        assert_eq!((counts(&summary), exit), ((0, 1, 1, 0, Some(0)), StoreExit::Done), "{err}");
     }
 
     #[tokio::test]
@@ -1140,7 +1133,7 @@ mod tests {
         header.blob = vec![7; 3];
         let iam = FakeIam::new(vec![candidate(1, 1), corrupt, candidate(3, 9), header, candidate(5, 1)]);
         let (summary, exit, err) = run(&iam, false).await;
-        assert_eq!((counts(&summary), exit), ((2, 0, 0, 3, Some(3)), Exit::Remain), "{err}");
+        assert_eq!((counts(&summary), exit), ((2, 0, 0, 3, Some(3)), StoreExit::Remain), "{err}");
         for (n, reason) in [(2, "aad_mismatch"), (3, "unknown_key_id"), (4, "format")] {
             let line = err.lines().find(|l| l.contains(&Uuid::from_u128(n).to_string())).expect("a line");
             assert!(line.contains(&format!("prn:pgs:iam::org/{n}")) && line.contains(reason), "{line}");
@@ -1155,7 +1148,7 @@ mod tests {
         let iam = FakeIam::new(vec![candidate(2, 1)]);
         iam.set(|s| s.bad.push((Uuid::from_u128(1), model_row_name("id\rbad", "prn:bad\n\u{1b}[2J"))));
         let (summary, exit, err) = run(&iam, false).await;
-        assert_eq!((counts(&summary), exit), ((1, 0, 0, 1, Some(1)), Exit::Remain), "{err}");
+        assert_eq!((counts(&summary), exit), ((1, 0, 0, 1, Some(1)), StoreExit::Remain), "{err}");
         assert_resealed(&iam, 2);
         assert_eq!(err.lines().count(), 1, "{err:?}");
         assert!(!err.trim_end_matches('\n').chars().any(char::is_control), "{err:?}");
@@ -1169,7 +1162,7 @@ mod tests {
         last.blob = seal(&pk_of(1), &aad(&last), &secret_of(1)).unwrap();
         let iam = FakeIam::new(vec![last]);
         let (summary, exit, err) = run(&iam, false).await;
-        assert_eq!((counts(&summary), exit), ((0, 0, 0, 1, Some(1)), Exit::Remain), "{err}");
+        assert_eq!((counts(&summary), exit), ((0, 0, 0, 1, Some(1)), StoreExit::Remain), "{err}");
         assert_eq!(iam.calls().1, 0);
     }
 
@@ -1180,20 +1173,10 @@ mod tests {
             let iam = FakeIam::new(vec![candidate(1, 1), candidate(2, 1), candidate(3, 1)]);
             iam.set(|s| s.other_recipient = Some((call, id_of(1))));
             let (summary, exit, err) = run(&iam, false).await;
-            assert_eq!((counts(&summary), exit), ((resealed, 0, 0, 0, None), Exit::Stopped), "call {call}: {err}");
+            assert_eq!((counts(&summary), exit), ((resealed, 0, 0, 0, None), StoreExit::Stopped), "call {call}: {err}");
             assert_eq!(iam.calls(), (call + 1, writes), "call {call}");
             assert!(err.contains(&id_of(1).to_hex()) && err.contains(&to().to_hex()), "{err}");
         }
-    }
-
-    #[tokio::test]
-    async fn a_missing_target_key_is_bad_args() {
-        let iam = FakeIam::new(vec![candidate(1, 1)]);
-        let mut err = Vec::new();
-        let (summary, exit) = reseal(&iam, &ring_of(&[1]), to(), false, &mut err).await;
-        assert_eq!((summary.remaining, exit), (None, Exit::BadArgs));
-        assert_eq!(iam.calls(), (0, 0));
-        assert!(String::from_utf8(err).unwrap().contains(&to().to_hex()));
     }
 
     #[tokio::test]
@@ -1201,7 +1184,7 @@ mod tests {
         let iam = FakeIam::new(vec![candidate(1, 1), candidate(2, 1), candidate(3, 1)]);
         iam.set(|s| s.stop_write = Some(1));
         let (summary, exit, err) = run(&iam, false).await;
-        assert_eq!((counts(&summary), exit), ((1, 0, 0, 0, None), Exit::Stopped));
+        assert_eq!((counts(&summary), exit), ((1, 0, 0, 0, None), StoreExit::Stopped));
         assert_eq!(iam.calls(), (1, 2));
         assert!(err.contains("IAM did not answer"), "{err}");
     }
@@ -1212,7 +1195,7 @@ mod tests {
             let iam = FakeIam::new(vec![candidate(1, 1), candidate(2, 1), candidate(3, 1)]);
             iam.set(|s| s.fixed_next = Some(next));
             let (summary, exit, _) = run(&iam, true).await;
-            assert_eq!((summary.remaining, exit), (None, Exit::Stopped));
+            assert_eq!((summary.remaining, exit), (None, StoreExit::Stopped));
             assert_eq!(iam.calls().0, 2);
         }
     }
@@ -1228,7 +1211,7 @@ mod tests {
             });
         });
         let (summary, exit, err) = run(&iam, false).await;
-        assert_eq!((counts(&summary), exit), ((1, 0, 0, 0, Some(1)), Exit::Remain), "{err}");
+        assert_eq!((counts(&summary), exit), ((1, 0, 0, 0, Some(1)), StoreExit::Remain), "{err}");
     }
 
     #[tokio::test]
@@ -1289,9 +1272,9 @@ mod tests {
             let (good, bad) = (make(), make());
             let (summary, exit, err) = run(&good, false).await;
             assert!(!err.is_empty());
-            let (bad_summary, bad_exit) = reseal(&bad, &full_ring(), to(), false, &mut BadWriter).await;
+            let (bad_summary, bad_exit) = reseal(&bad, &full_ring(), &pk_of(2), false, &mut BadWriter).await;
             assert_eq!((bad_summary.to_string(), bad_exit, bad.calls()), (summary.to_string(), exit, good.calls()));
-            assert_eq!(exit, if stop_write.is_some() { Exit::Stopped } else { Exit::Remain });
+            assert_eq!(exit, if stop_write.is_some() { StoreExit::Stopped } else { StoreExit::Remain });
         }
     }
 
@@ -1351,7 +1334,7 @@ mod tests {
         for bad_seal in [other_secret, other_aad, failed] {
             let iam = Fake::new(vec![BadSeal(candidate(1, 1), bad_seal)]);
             let (summary, exit, err) = run(&iam, false).await;
-            assert_eq!((counts(&summary), exit), ((0, 0, 0, 1, Some(1)), Exit::Remain), "{err}");
+            assert_eq!((counts(&summary), exit), ((0, 0, 0, 1, Some(1)), StoreExit::Remain), "{err}");
             assert_eq!(iam.calls().1, 0);
             assert!(err.contains("self_check") && !err.contains("secret"), "{err}");
         }
@@ -1381,7 +1364,7 @@ mod tests {
     async fn an_agent_blob_is_sealed_with_the_next_generation_and_the_same_url() {
         let store = FakeAgents::new(vec![agent(1, 1), agent(2, 1), agent(3, 3)]);
         let (summary, exit, err) = run(&store, false).await;
-        assert_eq!((counts(&summary), exit, err.as_str()), ((3, 0, 0, 0, Some(0)), Exit::Done, ""));
+        assert_eq!((counts(&summary), exit, err.as_str()), ((3, 0, 0, 0, Some(0)), StoreExit::Done, ""));
         assert_eq!(store.calls(), (3, 3));
         let new = ring_of(&[2]);
         for n in 1..=3 {
@@ -1402,7 +1385,7 @@ mod tests {
                 s.empty_first_page = empty_first_page;
             });
             let (summary, exit, err) = run(&store, dry_run).await;
-            assert_eq!((counts(&summary), exit, err.as_str()), ((0, 0, 0, 0, Some(0)), Exit::Done, ""));
+            assert_eq!((counts(&summary), exit, err.as_str()), ((0, 0, 0, 0, Some(0)), StoreExit::Done, ""));
             assert_eq!(store.calls(), (lists, 0));
         }
     }
@@ -1424,7 +1407,7 @@ mod tests {
                         }
                     });
                     let (summary, exit, err) = run(&store, dry_run).await;
-                    assert_eq!((counts(&summary), exit, err.as_str()), ((0, 0, 0, 0, None), Exit::Stopped, NO_KEY));
+                    assert_eq!((counts(&summary), exit, err.as_str()), ((0, 0, 0, 0, None), StoreExit::Stopped, NO_KEY));
                     assert_eq!(store.calls(), (lists, 0));
                 }
             }
@@ -1442,7 +1425,7 @@ mod tests {
             });
         });
         let (summary, exit, err) = run(&store, false).await;
-        assert_eq!((counts(&summary), exit, err.as_str()), ((1, 0, 0, 0, None), Exit::Stopped, NO_KEY));
+        assert_eq!((counts(&summary), exit, err.as_str()), ((1, 0, 0, 0, None), StoreExit::Stopped, NO_KEY));
         assert_eq!(store.calls(), (2, 1));
     }
 
@@ -1451,7 +1434,7 @@ mod tests {
         let store = FakeAgents::new(vec![agent(1, 1)]);
         store.set(|s| s.recipient = Some(id_of(3)));
         let (summary, exit, err) = run(&store, false).await;
-        assert_eq!((counts(&summary), exit), ((0, 0, 0, 0, None), Exit::Stopped));
+        assert_eq!((counts(&summary), exit), ((0, 0, 0, 0, None), StoreExit::Stopped));
         assert_eq!(err, format!("the agent host seals to the key {}, not to the target key {}: the command stops\n", id_of(3), to()));
         assert_eq!(store.calls(), (1, 0));
     }
@@ -1461,7 +1444,7 @@ mod tests {
         let store = FakeAgents::new(vec![agent(2, 9)]);
         store.set(|s| s.bad.push((Uuid::from_u128(1), agent_row_name("prn:bad\n\u{1b}[2J"))));
         let (summary, exit, err) = run(&store, false).await;
-        assert_eq!((counts(&summary), exit), ((0, 0, 0, 2, Some(2)), Exit::Remain));
+        assert_eq!((counts(&summary), exit), ((0, 0, 0, 2, Some(2)), StoreExit::Remain));
         assert_eq!(
             err,
             "cannot read the credential of the external agent prn:bad\\n\\u{1b}[2J\n\
@@ -1497,7 +1480,7 @@ mod tests {
             });
         });
         let (summary, exit, err) = run(&iam, false).await;
-        assert_eq!((counts(&summary), exit), ((1, 1, 1, 3, None), Exit::Stopped), "{err}");
+        assert_eq!((counts(&summary), exit), ((1, 1, 1, 3, None), StoreExit::Stopped), "{err}");
         let out = format!("{summary}{summary:?}{err}{debug}");
         for canary in ["canary-secret", "canary-url"] {
             assert!(!out.contains(canary), "{out}");

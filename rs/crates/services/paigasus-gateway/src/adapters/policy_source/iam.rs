@@ -12,6 +12,8 @@
 use std::path::PathBuf;
 
 use async_trait::async_trait;
+use axum::http::HeaderMap;
+use axum::http::header::AUTHORIZATION;
 use paigasus_gateway_core::{OnUnavailable, TenantMode};
 use paigasus_proto::paigasus::iam::v1::tool_policy_service_client::ToolPolicyServiceClient;
 use paigasus_proto::paigasus::iam::v1::{
@@ -19,13 +21,14 @@ use paigasus_proto::paigasus::iam::v1::{
     ToolPolicySetKind,
 };
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tonic::metadata::MetadataValue;
+use tonic::metadata::{MetadataMap, MetadataValue};
 use tonic::transport::Channel;
 use tonic::{Code, Request};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::adapters::iam::client::with_correlation;
+use crate::application::bearer::bearer_header;
 use crate::domain::tool_policy::{McpRoute, PolicySource, PolicyText, SourceError, TenantPolicies, TenantSettings};
 
 /// The largest credential file that the source reads. A real API key is far smaller.
@@ -95,7 +98,6 @@ pub(crate) async fn read_secret(mut reader: impl AsyncRead + Unpin, max: usize) 
 
 /// The bearer value of the credential `raw`. ASCII whitespace around it is not a part of it.
 pub(crate) fn bearer_of(raw: &[u8]) -> Result<MetadataValue<tonic::metadata::Ascii>, String> {
-    const SCHEME: &str = "Bearer ";
     if raw.len() > MAX_CREDENTIAL_BYTES {
         return Err(too_large(MAX_CREDENTIAL_BYTES));
     }
@@ -103,12 +105,12 @@ pub(crate) fn bearer_of(raw: &[u8]) -> Result<MetadataValue<tonic::metadata::Asc
     if key.is_empty() {
         return Err("empty".to_owned());
     }
-    let mut text = Zeroizing::new(String::with_capacity(SCHEME.len() + key.len()));
-    text.push_str(SCHEME);
-    text.push_str(key);
-    let mut value = MetadataValue::try_from(text.as_str()).map_err(|_| "invalid data".to_owned())?;
-    value.set_sensitive(true);
-    Ok(value)
+    // A header value permits a non-ASCII character. A metadata value does not.
+    let value = Some(key).filter(|k| k.is_ascii()).and_then(|k| bearer_header(k).ok()).ok_or("invalid data")?;
+    // tonic has no direct conversion. The map moves the value: it makes no new copy of the credential,
+    // and the value stays marked as sensitive.
+    let headers = HeaderMap::from_iter([(AUTHORIZATION, value)]);
+    Ok(MetadataMap::from_headers(headers).remove("authorization").expect("the map holds the value"))
 }
 
 fn too_large(max: usize) -> String {
@@ -285,6 +287,16 @@ mod tests {
     use super::*;
 
     const ORG: &str = "0190a100-0000-7000-8000-0000000000a1";
+
+    #[test]
+    fn a_bearer_value_is_sensitive_and_only_ascii_text_gives_one() {
+        let value = bearer_of(b" SERVICE-KEY\r\n").expect("a value");
+        assert_eq!(value.as_encoded_bytes(), b"Bearer SERVICE-KEY");
+        assert!(value.is_sensitive());
+        for raw in ["KEY\nKEY".as_bytes(), "KEY-ä".as_bytes(), b"KEY\xff"] {
+            assert_eq!(bearer_of(raw).err().as_deref(), Some("invalid data"));
+        }
+    }
 
     fn org() -> Uuid {
         Uuid::try_parse(ORG).expect("uuid")

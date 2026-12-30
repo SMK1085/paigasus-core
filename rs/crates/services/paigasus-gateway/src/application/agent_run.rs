@@ -618,6 +618,7 @@ mod tests {
     use super::*;
     use crate::application::agent_routes::AgentRouteSettings;
     use crate::domain::agent_routes::{AgentRouteSource, AgentSourceError, OrgAgentRoutes, SealedAgentCredential};
+    use crate::domain::model_routes::SealedSecret;
 
     #[test]
     fn each_call_error_has_a_primed_outcome() {
@@ -663,7 +664,7 @@ mod tests {
     /// A sealed credential. The relay does not open it.
     fn sealed(blob: &str, generation: i64) -> Option<SealedAgentCredential> {
         Some(SealedAgentCredential {
-            blob: blob.as_bytes().to_vec(),
+            blob: SealedSecret::new(blob.as_bytes().to_vec()),
             generation,
         })
     }

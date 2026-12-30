@@ -11,6 +11,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use uuid::Uuid;
 
+use crate::domain::model_routes::SealedSecret;
+
 /// The protocol of an external agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentProtocol {
@@ -44,18 +46,12 @@ impl EntryPath {
 
 /// The credential of an external agent, as the agent host stores it: a blob that only the gateway can
 /// open (SMA-1045). The bytes can be empty or wrong. That is a credential that does not open, never
-/// "no credential". Its `Debug` output does not show the blob.
-#[derive(Clone, PartialEq, Eq)]
+/// "no credential".
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SealedAgentCredential {
-    pub blob: Vec<u8>,
+    pub blob: SealedSecret,
     /// It increases with each write of a blob.
     pub generation: i64,
-}
-
-impl fmt::Debug for SealedAgentCredential {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SealedAgentCredential").field("generation", &self.generation).finish_non_exhaustive()
-    }
 }
 
 /// The route of one external agent. Its `Debug` output does not show the URL, because the path of a
@@ -193,13 +189,13 @@ mod tests {
     #[test]
     fn debug_shows_no_blob() {
         let sealed = SealedAgentCredential {
-            blob: b"canary-blob".to_vec(),
+            blob: SealedSecret::new(b"canary-blob".to_vec()),
             generation: 3,
         };
         let mut with_credential = route("a", AgentProtocol::AgUi, &[]);
         with_credential.sealed_credential = Some(sealed.clone());
-        let bytes = format!("{:?}", sealed.blob);
-        for text in [format!("{sealed:?}"), format!("{with_credential:?}")] {
+        let bytes = format!("{:?}", sealed.blob.as_bytes());
+        for text in [format!("{:?}", sealed.blob), format!("{sealed:?}"), format!("{with_credential:?}")] {
             assert!(!text.contains("canary") && !text.contains(&bytes), "{text}");
         }
         assert!(format!("{sealed:?}").contains("generation: 3"));
