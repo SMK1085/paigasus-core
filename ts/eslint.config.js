@@ -7,7 +7,7 @@ import reactPlugin from '@eslint-react/eslint-plugin';
 import reactHooks from 'eslint-plugin-react-hooks';
 import jsxA11y from 'eslint-plugin-jsx-a11y';
 import nextPlugin from '@next/eslint-plugin-next';
-import { boundaryRules, nextAppRules, sourceRules } from '@paigasus/next-config/eslint';
+import { boundaryRules, libraryRules, nextAppRules, sourceRules } from '@paigasus/next-config/eslint';
 
 const appsDir = path.join(import.meta.dirname, 'apps');
 
@@ -92,4 +92,7 @@ export default tseslint.config(
   // Turbopack does not resolve it to a `.ts` file. A SEPARATE export, never a boundaryRules block —
   // see its doc comment. paigasus-next-config-ts:test asserts this spread too.
   ...sourceRules,
+  // Only the table layer of @paigasus/ui imports the table library (SMA-1133, ADR-0038).
+  // paigasus-next-config-ts:test asserts this spread too.
+  ...libraryRules,
 );
