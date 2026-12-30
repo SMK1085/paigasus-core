@@ -207,9 +207,10 @@ build itself — they bite the first operator who deploys without reading this s
   consecutive failure an *already-ready* replica tolerates before it is withdrawn — size it for
   a database blip in steady state, not for the boot migration.
 
-  `/readyz` has three bodies and they are not interchangeable: `migrating` means the schema is not
-  yet applied, `unready` means the schema is there but the database ping failed, `ready` means
-  serving. Alert on sustained `migrating`, page on `unready`.
+  `/readyz` has three bodies and they are not interchangeable: `migrating` means the boot is not
+  complete (the migration, or a later step such as the NATS connection), `unready` means the schema
+  is there but the database ping failed, `ready` means serving. Alert on sustained `migrating`,
+  page on `unready`.
 
   **App routes answer differently from the probes, deliberately.** While a replica is migrating,
   every path except the probes (`/healthz`, `/readyz`, and `/metrics` when mounted) returns `503`
