@@ -769,8 +769,12 @@ yet".
    - run `cargo update --manifest-path rs/Cargo.toml -p paigasus-<svc> --offline`;
    - add a `## [<version>] - <date>` section to that crate's `CHANGELOG.md`.
    `repo:actionlint` check 11 fails the pull request when the changelog section is missing.
-2. Merge it. The `plan` job selects the service, because its version has no tag.
-3. Approve the `approve-images-<svc>` job. Each chain has its own approval job. All seven approval
+2. Merge it. The `plan` job selects the service, because this push changed its version and the
+   version has no tag. A later push that does not change the version skips the chain, so `main`
+   can stay open while the release waits for approval.
+3. Approve the `approve-images-<svc>` job in the run of the release commit. If the `plan` job
+   shows a warning about the before-commit, check that commit first. Each chain has its own
+   approval job. All seven approval
    jobs (`approve-release`, `approve-images-iam`, `approve-images-gateway`,
    `approve-images-iam-console`, `approve-images-gateway-console`, `approve-images-agent-host`,
    `approve-images-agents-console`) use
@@ -876,6 +880,25 @@ its own build and continues with the published one, so a re-run can never replac
 image. A rebuild never reproduces a digest: the chisel cut resolves the live Ubuntu archive on
 every build.
 
+### If a release run failed or was cancelled
+
+No later push repairs a release: a push starts an image chain only when that push changes the
+version.
+
+1. Re-run the failed jobs of the same run. For a cancelled run, or when the build artifacts have
+   expired (7 days), re-run all jobs. A re-run makes the same decision and builds the release
+   commit. This is the preferred way.
+2. If you cannot re-run it, dispatch the workflow: `gh workflow run release.yml --ref main`. A
+   dispatch starts every chain whose version has no tag.
+
+**Warning: a dispatch builds the current `main`, not the release commit.** `main` can hold newer
+content that the release pull request did not have. Before you approve, read
+`git log <release-commit>..origin/main`. If the newer content must not ship under this version,
+reject the run, and release a new version. A dispatch also always starts the kernel release jobs.
+One approval releases all chains that wait in the run.
+
+A rejected release stays without a tag, and later pushes do not start it again.
+
 ### If the release plan itself cannot be read
 
 `ci/release-plan/run.sh` has two failure paths (SMA-688).
@@ -916,9 +939,11 @@ above. The `release-images` and `release-approval` environments and the
      `charts/paigasus/tests/render.sh --update`.
    `repo:actionlint` check 11 fails the pull request when the changelog section is missing.
    `repo:helm-render` row 8a fails it when the chart tag differs from the version.
-2. Merge it. The `plan` job selects the console, because its version has no tag. From the merge
-   until the publish, the chart default names a tag that is not yet published.
-3. Approve the newest pending run. Reject older pending runs, if any. One approval releases every
+2. Merge it. The `plan` job selects the console, because this push changed its version and the
+   version has no tag. From the merge until the publish, the chart default names a tag that is not
+   yet published.
+3. Approve the run of the release commit, not simply the newest run. If that run failed or was
+   cancelled, see "If a release run failed or was cancelled". One approval releases every
    chain that waits in the same run, because all approval jobs use the `release-approval`
    environment.
 4. `publish-images-<key>` pushes, copies, signs and attests the image, exactly as for a service.

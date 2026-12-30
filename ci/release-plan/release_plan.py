@@ -23,6 +23,11 @@ that cannot be read RUNS (the fail-safe direction above). A registry that cannot
 chain at all: `--keys` then exits 3. ci/release-plan/run.sh then reads the keys from the registry
 with sed and writes every chain output fail-safe. It fails the plan job only when that read also
 finds no key (spec § 4.3).
+
+PUSH RANGE. A tag exists only after the approval, so between a release merge and its approval the
+tag test alone also builds every LATER push: the same version from other content. So on a push an
+image chain also needs a version change between the event's `before` commit and the checked-out
+head. See narrow_to_push_range. The kernel verdict above does not use this rule.
 """
 from __future__ import annotations
 
@@ -499,6 +504,88 @@ def service_state(repo_root: Path, tags: set[str]) -> dict[str, tuple[bool, str]
             print(f"release-plan: {key} is inconclusive ({type(exc).__name__}: {exc}) — run",
                   file=sys.stderr)
             out[key] = (False, "")
+    return out
+
+
+_SHA_RE = re.compile(r"[0-9a-f]{40}")
+
+
+def push_before(event_path: str) -> str:
+    """The `before` commit of the push event payload ($GITHUB_EVENT_PATH).
+
+    The payload, not the current `main`: a re-run of an old run gets the same payload and the same
+    checkout, so it makes the same decision.
+    """
+    try:
+        before = json.loads(Path(event_path).read_text(encoding="utf-8")).get("before")
+    except (OSError, ValueError, AttributeError) as exc:
+        raise InconclusiveError(f"cannot read the push event {event_path!r}: {exc}") from exc
+    if not isinstance(before, str) or _SHA_RE.fullmatch(before) is None or not before.strip("0"):
+        raise InconclusiveError(f"the push event names no before-commit (got {before!r})")
+    return before
+
+
+def _git(repo_root: Path, *args: str) -> str:
+    try:
+        return subprocess.run(["git", "-C", str(repo_root), *args],
+                              capture_output=True, check=True).stdout.decode("utf-8")
+    except (OSError, UnicodeDecodeError, subprocess.CalledProcessError) as exc:
+        raise InconclusiveError(f"git {args[0]} failed: {exc}") from exc
+
+
+def version_at(repo_root: Path, entry: dict[str, str], commit: str) -> str | None:
+    """The chain's version in `commit`, or None when that commit has no version file (a new chain)."""
+    path = entry["version_file"]
+    if not _git(repo_root, "ls-tree", "--name-only", commit, "--", path).strip():
+        return None
+    text = _git(repo_root, "show", f"{commit}:{path}")
+    doc = tomllib.loads(text).get("package") if entry["kind"] == "cargo" else json.loads(text)
+    version = doc.get("version") if isinstance(doc, dict) else None
+    if not isinstance(version, str):
+        raise InconclusiveError(f"{path} has no literal version in {commit}")
+    return version
+
+
+def narrow_to_push_range(repo_root: Path, state: dict[str, tuple[bool, str]],
+                         event_path: str) -> dict[str, tuple[bool, str]]:
+    """On a push, also skip each chain whose version the push did not change.
+
+    It compares the two END trees of the push, so a push of several commits counts as one range.
+    It only turns a run into a skip, never the reverse.
+
+    AN UNKNOWN BEFORE-COMMIT RUNS, with a `::warning::` on the run page. This keeps the fail-safe
+    direction of this file. A wrong run waits for a human, and the warning tells that human why
+    the run exists. A wrong skip has no gate and no reader: a release would silently not start.
+    Values from git and exceptions are printed with !r, so none can forge an output line.
+    """
+    if all(skip for skip, _version in state.values()):
+        return state
+    try:
+        before = push_before(event_path)
+        _git(repo_root, "cat-file", "-e", f"{before}^{{commit}}")
+        registry = chain_registry(repo_root)
+    except Exception as exc:  # deliberately broad; an unknown before-commit runs.
+        print(f"::warning::release-plan: the before-commit of this push is unknown ({str(exc)!r}). "
+              "Each image chain with an untagged version runs. Before you approve, check that this "
+              "push is the release.")
+        return state
+    out = dict(state)
+    for key, (skip, version) in state.items():
+        # An empty version is an unreadable head. service_state chose to run it; keep that.
+        if skip or not version:
+            continue
+        try:
+            old = version_at(repo_root, registry[key], before)
+        except Exception as exc:  # deliberately broad; one unreadable chain runs, alone.
+            print(f"::warning::release-plan: the version of {key} before this push is unknown "
+                  f"({str(exc)!r}) — run. Before you approve, check that this push is the release.")
+            continue
+        if old == version:
+            out[key] = (True, version)
+            print(f"release-plan: {key} {version} has no tag, but this push did not change the "
+                  "version — skip. A workflow_dispatch builds it anyway.")
+        else:
+            print(f"release-plan: this push changed {key} from {old!r} to {version!r} — run")
     return out
 
 
@@ -1693,6 +1780,155 @@ def _main_prints_every_chain_output() -> str | None:
         shutil.rmtree(tmp)
 
 
+def _commit_change(repo_root: Path, versions: dict[str, str], *, new_file: str = "") -> str:
+    """Set these chain versions, commit, and return the commit. The tree is a _complete_chain_tree,
+    which has already set the user and the maintenance settings of the repository."""
+    for key, version in versions.items():
+        path = repo_root / _FIXTURE_CHAINS[key]["version_file"]
+        text, n = re.subn(r'(version"?\s*[=:]\s*)"[^"]*"', rf'\g<1>"{version}"', path.read_text())
+        assert n == 1, f"{path} holds {n} version strings"
+        path.write_text(text)
+    if new_file:
+        (repo_root / new_file).write_text("other content\n")
+    git = ["git", "-C", str(repo_root)]
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "change"], check=True)
+    return _head(repo_root)
+
+
+def _head(repo_root: Path) -> str:
+    return _git(repo_root, "rev-parse", "HEAD").strip()
+
+
+def _plan(repo_root: Path, before: object, *, event_name: str = "push") -> tuple[dict[str, bool], str]:
+    """main() over the working tree, with an event payload. Returns ({key: skipped}, stdout)."""
+    event = repo_root / ".git" / "event.json"
+    event.write_text(json.dumps({"before": before}))
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        main(["--event-name", event_name, "--event-path", str(event), str(repo_root)])
+    found = re.findall(r"^skip_(\S+)=(true|false)$", out.getvalue(), re.M)
+    return {key: value == "true" for key, value in found}, out.getvalue()
+
+
+# The versions of the release f13173200 and of the commit before it.
+_REPLAY_OLD = {"iam": "0.13.0", "gateway": "0.11.0", "iam-console": "0.13.0", "gateway-console": "0.9.0"}
+_REPLAY_NEW = {"iam": "0.14.0", "gateway": "0.12.0", "iam-console": "0.14.0", "gateway-console": "0.10.0"}
+_ALL_RUN = dict.fromkeys(_REPLAY_OLD, False)
+_ALL_SKIP = dict.fromkeys(_REPLAY_OLD, True)
+
+
+def _replay_tree(tmp: str) -> tuple[Path, str]:
+    """The tree before the release: every version is tagged. Returns it with its commit."""
+    root = _complete_chain_tree(
+        tmp, versions=_REPLAY_OLD,
+        tags=tuple(tag_for(release_name(k), v) for k, v in _REPLAY_OLD.items()))
+    return root, _head(root)
+
+
+def _push_range_replay() -> str | None:
+    """The real case of 2026-12-30. The release push f13173200 builds. The next push 1bde1ee0e,
+    before the approval and so before the tags, skips. A dispatch on that second commit builds, and
+    a re-run of the release run builds again although a newer commit exists.
+
+    Mutation: delete the narrow_to_push_range call in main(), and the second push builds.
+    """
+    tmp = tempfile.mkdtemp()
+    try:
+        root, before = _replay_tree(tmp)
+        release = _commit_change(root, _REPLAY_NEW)
+        if (got := _plan(root, before)[0]) != _ALL_RUN:
+            return f"the release push gave {got!r}, want every chain to run"
+        later = _commit_change(root, {}, new_file="data-table.tsx")
+        got, text = _plan(root, release)
+        if got != _ALL_SKIP:
+            return f"the push after the release gave {got!r}, want every chain to skip"
+        if "version_iam=0.14.0" not in text.splitlines():
+            return f"a skipped chain lost its version output: {text!r}"
+        if (got := _plan(root, release, event_name="workflow_dispatch")[0]) != _ALL_RUN:
+            return f"a dispatch gave {got!r}, want every untagged chain to run"
+        subprocess.run(["git", "-C", tmp, "checkout", "-q", release], check=True)
+        if (got := _plan(root, before)[0]) != _ALL_RUN:
+            return f"the re-run of the release run gave {got!r} after {later}, want every chain to run"
+        return None
+    finally:
+        shutil.rmtree(tmp)
+
+
+def _push_range_covers_every_commit() -> str | None:
+    """One push of two commits, the bump first. Only the bumped chain runs.
+
+    Mutation: compare with HEAD~1 in place of the before-commit, and iam skips.
+    """
+    tmp = tempfile.mkdtemp()
+    try:
+        root, _ = _replay_tree(tmp)
+        # gateway is bumped by an EARLIER push and still has no tag.
+        before = _commit_change(root, {"gateway": "0.12.0"})
+        _commit_change(root, {"iam": "0.14.0"})
+        _commit_change(root, {}, new_file="later.txt")
+        got, _ = _plan(root, before)
+        if got != {**_ALL_SKIP, "iam": False}:
+            return f"a push of two commits gave {got!r}, want only iam to run"
+        return None
+    finally:
+        shutil.rmtree(tmp)
+
+
+def _push_range_unknown_before_runs() -> str | None:
+    """An unknown before-commit runs every untagged chain, and says so with a ::warning::.
+
+    Mutation: return a skip from the first `except` of narrow_to_push_range, and this row reds.
+    """
+    tmp = tempfile.mkdtemp()
+    try:
+        root, _ = _replay_tree(tmp)
+        _commit_change(root, _REPLAY_NEW)
+        # The version is unchanged in each case, so a KNOWN before-commit would skip.
+        tree = _git(root, "rev-parse", "HEAD^{tree}").strip()
+        for label, before in (("all zeros", "0" * 40), ("not fetched", "1" * 40), ("absent", None),
+                              ("an option, not a commit", "--help"), ("a tree", tree)):
+            got, text = _plan(root, before)
+            if got != _ALL_RUN or "::warning::release-plan: the before-commit" not in text:
+                return f"{label}: got {got!r} and {text!r}, want every chain to run with a warning"
+        # Tagged chains need no before-commit, so an ordinary push gives no warning.
+        subprocess.run(["git", "-C", tmp, "checkout", "-q", "HEAD~1"], check=True)
+        got, text = _plan(root, "0" * 40)
+        if got != _ALL_SKIP or "::warning::" in text:
+            return f"every chain is tagged, but the plan gave {got!r} and {text!r}"
+        return None
+    finally:
+        shutil.rmtree(tmp)
+
+
+def _push_range_one_unreadable_chain_runs() -> str | None:
+    """A chain with no readable version, or with no version file, before the push runs. The other
+    untagged chains still skip.
+
+    Mutation: return None from version_at for a non-string version, and the warning is missing.
+    """
+    tmp = tempfile.mkdtemp()
+    try:
+        root, _ = _replay_tree(tmp)
+        console = root / _FIXTURE_CHAINS["iam-console"]["version_file"]
+        gateway_console = root / _FIXTURE_CHAINS["gateway-console"]["version_file"]
+        saved = gateway_console.read_text()
+        console.write_text('{"version": 1}\n')
+        gateway_console.unlink()
+        before = _commit_change(root, {"iam": "0.14.0", "gateway": "0.12.0"})
+        console.write_text('{"version": "0.14.0"}\n')
+        gateway_console.write_text(saved)
+        _commit_change(root, {"gateway-console": "0.10.0"})
+        got, text = _plan(root, before)
+        if got != {"iam": True, "gateway": True, "iam-console": False, "gateway-console": False}:
+            return f"got {got!r}, want only the two consoles to run"
+        if text.count("::warning::") != 1 or "the version of iam-console before this push" not in text:
+            return f"want one warning, for iam-console: {text!r}"
+        return None
+    finally:
+        shutil.rmtree(tmp)
+
+
 def _cargo_version_file_mismatch_is_inconclusive() -> str | None:
     """The cargo reader finds the crate through the workspace members. The registry's
     version_file must name that same manifest, because ci/helm-render reads version_file directly.
@@ -1898,6 +2134,12 @@ COLLECTION_ROWS: tuple[tuple[str, Callable[[], str | None]], ...] = (
      _sed_parity_fixture_registry),
     ("SMA-708 a committed fixture repository starts no background git maintenance",
      _fixture_repo_starts_no_maintenance),
+    ("push range: the release push f13173200 builds and the next push 1bde1ee0e skips",
+     _push_range_replay),
+    ("push range: a push of several commits is one range", _push_range_covers_every_commit),
+    ("push range: an unknown before-commit runs, with a warning", _push_range_unknown_before_runs),
+    ("push range: a chain with no readable version before the push runs, alone",
+     _push_range_one_unreadable_chain_runs),
 )
 
 
@@ -1938,8 +2180,8 @@ def self_test() -> int:
     # The floor tracks the table (SMA-709). When the row count changes, in either direction, set
     # the floor to one below `--collection-count`. Change the twin in ci/actionlint/run.sh
     # check 11 in the same commit.
-    if len(COLLECTION_ROWS) < 40:
-        print(f"FAIL COLLECTION_ROWS has only {len(COLLECTION_ROWS)} row(s); the floor is 40 — "
+    if len(COLLECTION_ROWS) < 44:
+        print(f"FAIL COLLECTION_ROWS has only {len(COLLECTION_ROWS)} row(s); the floor is 44 — "
               "something emptied or gutted the collection-layer table; if the removal is "
               "intended, lower both floors in the same commit (SMA-709)", file=sys.stderr)
         rc = 3
@@ -2070,6 +2312,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--collection-count", action="store_true")
     ap.add_argument("--keys", action="store_true")
     ap.add_argument("--event-name", default="")
+    ap.add_argument("--event-path", default="")
     ap.add_argument("repo_root", nargs="?", default=".")
     args = ap.parse_args(argv)
 
@@ -2110,7 +2353,11 @@ def main(argv: list[str]) -> int:
         print(f"release-plan: tags are inconclusive ({type(exc).__name__}: {exc}) — run",
               file=sys.stderr)
         tags = set()
-    for key, (skip, version) in service_state(root, tags).items():
+    state = service_state(root, tags)
+    # Only a push. A workflow_dispatch keeps the tag test alone: it is the recovery lever.
+    if args.event_name == "push":
+        state = narrow_to_push_range(root, state, args.event_path)
+    for key, (skip, version) in state.items():
         print(f"skip_{key}={'true' if skip else 'false'}")
         print(f"version_{key}={version}")
     print(f"nothing_to_release={'true' if nothing else 'false'}")

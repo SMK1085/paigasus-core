@@ -29,6 +29,36 @@ The decision, `decide(event_name, packages, tags)`, returns `True` ("nothing to 
 the build") only when every package release-plz would tag already has that tag. Any other
 state builds.
 
+## Image chains: the push must also change the version
+
+A tag exists only after a human approves the release. So between the merge of a release and its
+approval, the tag test alone also builds every later push: the same version from other content. On
+2026-12-30 the release push `f13173200` waited for approval, and the push `1bde1ee0e` built all six
+images again. An approval of the second run would publish content that is not the release.
+
+So on a push, an image chain also needs a version change in that push. `narrow_to_push_range`
+reads `before` from the event payload (`$GITHUB_EVENT_PATH`) and compares the chain's version file
+in that commit with the checked-out head.
+
+| Event | Tag | Version, `before` to head | Chain |
+|---|---|---|---|
+| push | exists | any | skip |
+| push | missing | changed, or the version file is new | run |
+| push | missing | the same | skip |
+| push | missing | unknown | run, with a `::warning::` |
+| `workflow_dispatch` | exists | not read | skip |
+| `workflow_dispatch` | missing | not read | run |
+
+Version `0.0.0` always skips, and an unreadable head version always runs with an empty version.
+
+- The two end trees of the push are compared, so several commits in one push are one range.
+- A re-run has the same payload and the same checkout, so it makes the same decision.
+- "Unknown" is a `before` of all zeros, a commit that is not in the checkout, a git error or a
+  version that cannot be read. It runs, because a wrong run waits for a human and the warning tells
+  that human to check the push. A wrong skip has no such gate: a release would silently not start.
+
+The kernel verdict `nothing_to_release` does NOT use this rule. It reads tags only.
+
 The package set is DERIVED from `rs/Cargo.toml`'s `[workspace] members`, not from a hardcoded
 `crates/*/*` glob. That glob matched today's layout and nothing else: a publishable member
 declared anywhere outside it was invisible, no tag was ever demanded for it, and a release with
@@ -101,8 +131,9 @@ refuses to guess and builds instead.
 `run.sh` has four modes, and one of them is required:
 
 - `--self-test` — runs `release_plan.py --self-test` in-process: the pure `decide()` fixture
-  table (nine rows) plus forty-one collection-layer rows (SMA-688 raised this from fifteen;
-  SMA-708 added one; SMA-774 added three, for the `[workspace] exclude` branches).
+  table (nine rows) plus forty-five collection-layer rows (SMA-688 raised this from fifteen;
+  SMA-708 added one; SMA-774 added three, for the `[workspace] exclude` branches; the push range
+  added four, one of them a replay of the case of 2026-12-30).
   Most collection rows build a throwaway tree under `tempfile.mkdtemp()` to exercise a path the
   pure `decide()` fixture cannot reach. The first fifteen rows are the original set. The original
   six: a missing `release-plz.toml`, a `version.workspace = true` inheritance, a `git_tag_name` override,
@@ -124,7 +155,7 @@ refuses to guess and builds instead.
   and exits `0` (SMA-688). A registry that cannot be read prints no key and exits `3`. The
   `--github-output` arm reads this list to name the outputs it writes. `run.sh` has no `--keys`
   mode; call `release_plan.py --keys <repo_root>` directly.
-- `--negative-control` — thirteen rows against real and throwaway trees. Row 1 proves the checker's
+- `--negative-control` — fourteen rows against real and throwaway trees. Row 1 proves the checker's
   exit-3-to-1 translation; row 2 proves `--self-test` still notices a broken table. Rows 3 and 4
   each build their own throwaway git repository — one crate, one commit, tags added by the row
   — and invoke `release_plan.py` directly against it, asserting `nothing_to_release=true` when
@@ -168,7 +199,9 @@ refuses to guess and builds instead.
   the answer is empty, and in row 11 it holds `IAM_X`. Both rows copy the real `chains.toml`, and
   assert the sed read: exit `0` and the thirteen fail-safe lines. In rows 12 and 13 `--keys` fails,
   and `chains.toml` is missing (row 12) or empty (row 13). They assert exit `2` with
-  `nothing_to_release=false` as the only line.
+  `nothing_to_release=false` as the only line. **Row 14** runs the wrapper with the real checker in
+  a small repository with one untagged chain. The push that bumps the version must run, and the next
+  push must skip. It proves that the wrapper passes `GITHUB_EVENT_PATH` on.
 - `--assert` — runs `release_plan.py --assert` against the real repository: the derived
   releasable set must equal `EXPECTED_RELEASABLE`, and the repository must report at least one
   tag (a shallow checkout with no tags cannot exercise the real decision).
@@ -205,7 +238,7 @@ release skip until a fix.
 
 `--self-test`, `--negative-control`, and `--assert` keep the normal contract. CI runs those
 three as the actual gate; `--github-output` is exercised by the negative control's rows 5, 6
-and 9 to 13.
+and 9 to 14.
 
 ## The checker's own exit codes, and why 3
 

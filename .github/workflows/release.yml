@@ -79,6 +79,10 @@ on:
   # is the "build anyway" lever for the state where release-plz has already cut the tags but a
   # registry is still missing the artifact (the SMA-580 npm half, published by hand the first
   # time because a fresh dispatch found the tags already present and skipped every publish step).
+  # For the image chains it is the recovery path: a push builds an image only when that push changed
+  # the version, and a dispatch builds every version that has no tag. A dispatch builds the current
+  # `main`, not the release commit, so prefer a re-run of the release run
+  # (docs/ops/RUNBOOK-containers.md, "If a release run failed or was cancelled").
   # Removing the trigger would remove that lever with no replacement.
   #
   # This does NOT touch the authorization argument above: the boundary is still the environments
@@ -431,6 +435,11 @@ jobs:
   # This job is the ONLY holder of the literal flag gate now. `wheels`, `prebuild`, `proto-dist`
   # and `verify-crates` gate transitively through `needs: [plan]` — with the flag off this job skips,
   # and a job whose needs: dependency skipped is itself skipped.
+  #
+  # THE IMAGE CHAINS HAVE A SECOND TEST. A tag exists only after the approval, so the tag test alone
+  # built every push between a release merge and its approval: the same version from other content.
+  # So on a push, skip_<key> is also 'true' when the push did not change that chain's version. An
+  # unknown before-commit runs, with a warning on the run page. See ci/release-plan/README.md.
   plan:
     name: decide whether anything is releasable
     if: vars.PAIGASUS_RELEASE_ENABLED == 'true'
@@ -468,7 +477,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          # LOAD-BEARING. The tags ARE the signal, and a shallow checkout has none.
+          # LOAD-BEARING. The tags ARE the signal, and a shallow checkout has none. The image
+          # chains also read the before-commit of the push from this history.
           fetch-depth: 0
           persist-credentials: false
 
