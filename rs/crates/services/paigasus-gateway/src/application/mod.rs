@@ -4,6 +4,7 @@
 //! Flat files, like `paigasus-iam/src/application/`, except `tool_policy`: the first subdirectory,
 //! by SMA-752 spec § 6.3.
 
+pub mod agent_credential;
 pub mod agent_decision_export;
 pub mod agent_routes;
 pub mod agent_run;

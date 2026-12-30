@@ -104,6 +104,10 @@ pub const GATEWAY_AGENT_SCREEN_JUDGE_BUDGET_SKIPS_TOTAL: &str = "gateway_agent_s
 /// Sealed model credentials that the gateway could not open (SMA-986). `reason` = `unknown_key_id` |
 /// `aad_mismatch` | `format` | `internal`. No label carries an org, a key or a blob. Primed at 0 for all four.
 pub const GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL: &str = "gateway_model_credential_open_failures_total";
+/// Sealed agent credentials that the gateway could not open (SMA-1045). `reason` = `unknown_key_id` |
+/// `aad_mismatch` | `format` | `internal`. No label carries an org, an agent, a URL, a credential or a
+/// blob. Primed at 0 for all four.
+pub const GATEWAY_AGENT_CREDENTIAL_OPEN_FAILURES_TOTAL: &str = "gateway_agent_credential_open_failures_total";
 /// Tests of a stored vendor key that ran (SMA-995). `provider` = `anthropic` | `openai` |
 /// `openai_compatible`; `outcome` = the outcome of the test, for example `accepted` or
 /// `unreachable`. No label carries an org, a key or a URL. Primed at 0 for each pair.
@@ -1129,6 +1133,7 @@ pub const ALL: &[&str] = &[
     GATEWAY_TOOL_POLICY_JUDGE_CALLS_TOTAL,
     GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL,
     GATEWAY_AGENT_SCREEN_JUDGE_BUDGET_SKIPS_TOTAL,
+    GATEWAY_AGENT_CREDENTIAL_OPEN_FAILURES_TOTAL,
     GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL,
     GATEWAY_MODEL_CREDENTIAL_TESTS_TOTAL,
     GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL,
@@ -1418,6 +1423,12 @@ mod tests {
         assert!(ALL.contains(&GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL), "the open failure counter is missing from ALL");
         assert!(ALL.contains(&GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL), "the route lookup counter is missing from ALL");
         assert!(ALL.contains(&GATEWAY_MODEL_CREDENTIAL_TESTS_TOTAL), "the credential test counter is missing from ALL");
+    }
+
+    #[test]
+    fn the_gateway_agent_credential_family_is_registered() {
+        assert_eq!(GATEWAY_AGENT_CREDENTIAL_OPEN_FAILURES_TOTAL, "gateway_agent_credential_open_failures_total");
+        assert!(ALL.contains(&GATEWAY_AGENT_CREDENTIAL_OPEN_FAILURES_TOTAL), "the open failure counter is missing from ALL");
     }
 
     #[test]
