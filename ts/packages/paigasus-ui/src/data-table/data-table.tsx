@@ -24,10 +24,11 @@ function hasFullList(mode: DataTableMode): mode is DataTableMode & { readonly ki
 
 /**
  * The number of rows of a browser page, or `null` when the table shows all its rows. This is the one
- * condition for the pages: the cut of the rows and the page controls both read it.
+ * condition for the pages: the cut of the rows and the page controls both read it. A partial list has
+ * pages too, because a page does not change the order or the set of the rows.
  */
 function browserPageSize(mode: DataTableMode): number | null {
-  return hasFullList(mode) ? (mode.pageSize ?? DEFAULT_PAGE_SIZE) : null;
+  return mode.kind === 'complete' ? (mode.pageSize ?? DEFAULT_PAGE_SIZE) : null;
 }
 
 /**

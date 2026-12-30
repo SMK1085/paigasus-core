@@ -205,12 +205,27 @@ describe('the page after a change', () => {
   });
 });
 
-describe('a table with no page controls', () => {
-  it.each<[string, DataTableMode]>([
-    ['a truncated complete list', { kind: 'complete', truncated: true }],
-    ['server mode with no pager', { kind: 'server', pager: null }],
-  ])('%s shows all its rows', (_name, mode) => {
-    render(people(120, mode));
+describe('the pages in the other modes', () => {
+  it('a truncated complete list still has pages', async () => {
+    const user = userEvent.setup();
+    render(people(120, { kind: 'complete', truncated: true }));
+    expect(names()).toEqual(range(1, 50));
+    expect(pageText()).toBe('Page 1 of 3');
+    await user.click(next());
+    expect(names()).toEqual(range(51, 100));
+    expect(pageText()).toBe('Page 2 of 3');
+    for (const header of screen.getAllByRole('columnheader')) expect(within(header).queryByRole('button')).toBeNull();
+    expect(screen.queryByRole('searchbox')).toBeNull();
+  });
+
+  it('a truncated complete list obeys pageSize', () => {
+    render(people(120, { kind: 'complete', truncated: true, pageSize: 10 }));
+    expect(names()).toEqual(range(1, 10));
+    expect(pageText()).toBe('Page 1 of 12');
+  });
+
+  it('server mode with no pager shows all its rows', () => {
+    render(people(120, { kind: 'server', pager: null }));
     expect(names()).toEqual(range(1, 120));
     expectNoPages();
   });
