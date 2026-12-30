@@ -279,7 +279,7 @@ These families exist only when `[grpc_tls]` is set (SMA-1064). Each replica repo
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `agent_host_agent_routes_skipped_total` | counter | none | External agents that an answer of `ListAgentRoutes` left out. It counts one for each agent and each answer. The warning in the log names the agent and the cause. Cause 1: the row holds a word that this binary does not know. The usual reason is an old replica next to a newer release: replace the old replica. Cause 2: the agent has a credential, and the request did not set `accepts_sealed_credentials`. The gateway then answers 404 for this agent. No gateway release sends the credential yet. A later gateway release sends it. Until then, remove the credential if the gateway must call the agent. The gateway then calls it with no credential. |
+| `agent_host_agent_routes_skipped_total` | counter | none | External agents that an answer of `ListAgentRoutes` left out. It counts one for each agent and each answer. The warning in the log names the agent and the cause. Cause 1: the row holds a word that this binary does not know. The usual reason is an old replica next to a newer release: replace the old replica. Cause 2: the agent has a credential, and the request did not set `accepts_sealed_credentials`. The gateway is then too old: it cannot send the credential, and it answers 404 for this agent. Deploy a gateway later than 0.11.0. |
 
 ---
 
@@ -1259,11 +1259,12 @@ The README of the agent host, "The credential of an external agent", holds the r
 write and the reseal calls. Turn the credentials on in this order:
 
 1. Deploy IAM, and then the agent host on ALL replicas (see the section before this one).
-2. Deploy a gateway that can send the credential. No gateway release sends it yet. A later gateway
-   release sends it. An older gateway answers 404 `agent-not-found` for each agent with a credential.
+2. Deploy a gateway later than 0.11.0 on ALL replicas. It sends the credential. An older gateway answers
+   404 `agent-not-found` for each agent with a credential.
 3. Set the public key of the gateway: `external_agents.recipient_public_key_file`, or
    `agentHost.externalAgents.recipientPublicKeySecret` in the Helm chart. The host then reports
-   `agents.external.credential`, but only when `grpc_addr` is also set.
+   `agents.external.credential`, but only when `grpc_addr` is also set. The public key must belong to a
+   private key that **each** gateway has.
 4. Deploy the agents console. The current agents console has no field for the credential.
 
 **Errors of a write.** The answer holds the code. Only `agent-credential-sealing-failed` also writes a
@@ -1288,51 +1289,98 @@ gateway cannot load the routes, it uses the old state for at most 300 s. Then it
 **A removal is not a revocation.** A person who can write in the database can put back an old blob, and
 the gateway opens it. To revoke a credential, revoke it at the agent.
 
-**A change of the gateway key.** Each replica compares the blobs with the public key that it reads.
-First, give each gateway the new private key (`RUNBOOK-model-credentials.md`, section 5, step 1). Then
-give the agent host the new public key (see "Rotate a Secret" and
-`agentHost.externalAgents.secretVersion`). Make sure that each agent host replica has the new key, and that
-no agent host pod with the old key runs. Only a reseal list that you read after that counts. An empty
-list before that is no proof that nobody needs the old key.
+##### A change of the gateway key
 
-The reseal list is gRPC only, on `grpc_addr`: service `paigasus.agents.v1.ExternalAgentService`, method
-`ListExternalAgentCredentialsToReseal`. The caller needs the action `ResealAgentCredentials` at Root
-(role `agent_credential_resealer` or `platform_admin`). The host has no gRPC reflection, so give
-`grpcurl` the proto files. Make the file `admin-header` as `RUNBOOK-model-credentials.md`, section 5,
-"The administrator token", says. Start a port forward in a second terminal:
+This is the agent host part of a key rotation. The complete procedure is
+[section 5 of `RUNBOOK-model-credentials.md`](RUNBOOK-model-credentials.md#5-rotate-the-gateway-key).
+Step 2 of that section sends you here. `<new key id>` is the key id of its step 1, and `public-key` is a
+file in its working directory.
 
-```bash
-kubectl -n <namespace> port-forward deployment/<agent host deployment> 9096:<gRPC port>
-```
+**Do not start here.** First give each gateway the new private key
+([step 1](RUNBOOK-model-credentials.md#step-1-add-the-new-private-key-to-each-gateway)). If you do not, a
+gateway cannot open a credential that the agent host seals to the new key.
 
-Then read the list. With TLS on the gRPC port, replace `-plaintext` with `-cacert <CA file>` and
-`-authority <name in the certificate>`.
+1. Find the name of the Secret that the agent host uses:
 
-```bash
-ADMIN_TOKEN="$(sed 's/^Authorization: Bearer //' admin-header)" \
-  grpcurl -plaintext -expand-headers -H 'authorization: Bearer ${ADMIN_TOKEN}' \
-  -import-path <repository>/contracts/proto -proto paigasus/agents/v1/agents.proto \
-  -d '{"limit":100}' 127.0.0.1:9096 \
-  paigasus.agents.v1.ExternalAgentService/ListExternalAgentCredentialsToReseal > reseal-list.json
-jq -r '.recipientKeyId // ""' reseal-list.json | base64 -d | od -An -v -tx1 | tr -d ' \n'; echo
-jq -r '.credentials[]?.agentPrn' reseal-list.json
-jq -r '.nextCursor // empty' reseal-list.json
-```
+   ```bash
+   helm get values <release> -n <namespace> --all -o json |
+     jq -r .agentHost.externalAgents.recipientPublicKeySecret
+   ```
 
-**The first line must be `<new key id>`,** the 16 hex characters of step 1. It is the field
-`recipient_key_id`, which `grpcurl` shows in base64.
+   With a GitOps tool, find this value in the chart values of the tool. If the value is empty, the agent
+   host has no public key setting from the chart:
 
-- A different id: **stop**. The host does not read the new public key. Do not remove the old key.
-- An empty line: **stop**. The call failed, or the host has no public key setting.
+   - The agent host never stored a credential: nothing is necessary here. Go back to section 5, step 3.
+   - It stored credentials before, or you are not sure: make a Secret with the new `public-key`, and set
+     the value to its name. Continue at item 3.
 
-The next lines are the agents of the list. A last line that is a UUID is the cursor of the next page. Then
-read that page with `-d '{"cursor":"<cursor>","limit":100}'`. One answer comes from one replica only, so
-also do the check of each replica above.
+2. Replace the content of this Secret. If IAM uses the same Secret, you did this already. Then continue
+   at item 3.
 
-No release has a reseal command yet. Until then, an admin sets each listed credential again. Exit code 0
-of the command `model-credentials reseal` does not cover these credentials. Remove the old key only when
-the id is correct and the list is empty. Remove it only with step 8 of section 5 of
-`RUNBOOK-model-credentials.md`, which has more conditions.
+   ```bash
+   AGENT_RECIPIENT_SECRET="<the name of item 1>"
+   [ "$(wc -c < public-key)" -eq 32 ] &&
+     kubectl -n <namespace> create secret generic "$AGENT_RECIPIENT_SECRET" \
+       --from-file=public-key=./public-key --dry-run=client -o yaml |
+     kubectl -n <namespace> apply -f -
+   ```
+
+   With Sealed Secrets, use the commands of section 5, "Before you start", with
+   `SECRET="<the name of item 1>"`, `ENTRY="public-key"` and `SOURCE="./public-key"`.
+
+3. Make sure that the Secret **in the cluster** has the new public key:
+
+   ```bash
+   AGENT_RECIPIENT_SECRET="<the name of item 1>"
+   kubectl -n <namespace> get secret "$AGENT_RECIPIENT_SECRET" -o json |
+     jq -er '.data["public-key"]' | base64 -d | openssl dgst -sha256 -r | cut -c1-16
+   ```
+
+   The output must be `<new key id>`. If it is different, wait until your tool changes the Secret, and
+   look again. **Do not do item 4 before the output is correct.** Then write down the time:
+   `date -u +%Y-%m-%dT%H:%M:%SZ`.
+
+4. Change `agentHost.externalAgents.secretVersion` to a value that it did not have before. The agent host
+   pods then restart. The chart stops the old pods first, so the agent host does not answer for a short
+   time. For `<chart>` and `--version`, see "The Helm chart" in section 4.5 of
+   `RUNBOOK-model-credentials.md`.
+
+   ```bash
+   helm upgrade <release> <chart> -n <namespace> --reuse-values \
+     --set-string agentHost.externalAgents.secretVersion=<new value>
+   kubectl -n <namespace> rollout status deployment/<agent host deployment>
+   ```
+
+5. **The agent host pod check: no agent host pod has the old key.** Look at all agent host pods:
+
+   ```bash
+   kubectl -n <namespace> get pods -o json \
+     -l app.kubernetes.io/name=agent-host,app.kubernetes.io/instance=<release> |
+     jq -r '.items[].metadata
+       | [.name, .creationTimestamp, .deletionTimestamp // "<none>"]
+       | @tsv'
+   ```
+
+   Each line shows the name, the start time and the delete time of one pod. The list must have one line
+   for each replica. Each start time must be later than the time of item 3. Each delete time must be
+   `<none>`. A pod with a delete time still stops. Wait, and look again.
+
+   When you do this check again later, also do item 3 again. The output must still be `<new key id>`. Do
+   not write down a new time.
+
+6. Go back to section 5, step 3. The command of its step 4 seals the stored credentials to the new key.
+   You do not set them again by hand.
+
+If you run the agent host without the chart, use the setting `external_agents.recipient_public_key_file`
+in place of the chart value. Make sure that each agent host process that uses this database reads the new
+public key file.
+
+**Why each pod is important.** Each replica seals to the public key that it reads, and it lists the
+credentials for this key. The command asks one replica only. A replica with the old key can seal a new
+credential to the old key after the command found nothing.
+
+**Do not remove the old key from here.** All conditions for the removal are in one list:
+[step 8 of section 5](RUNBOOK-model-credentials.md#step-8-remove-the-old-private-key-from-the-gateways).
 
 #### Rollout order
 
@@ -1813,7 +1861,7 @@ Secret.
 The one exception is the public key of `agentHost.externalAgents.recipientPublicKeySecret`. The agent
 host reads it again for each seal, so a new key needs no restart. Kubernetes updates the mounted file
 after a delay. To use the new key at once, change `agentHost.externalAgents.secretVersion`. Before you
-remove the old gateway key, read "The credentials of external agents", "A change of the gateway key".
+change this key, read ["A change of the gateway key"](#a-change-of-the-gateway-key).
 
 ### Roll back
 

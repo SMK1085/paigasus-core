@@ -56,8 +56,10 @@ The calls are the same as in `RUNBOOK-tool-policies.md` section 1, steps 1 to 4.
   before the grant also gets the right.
 - The role is separate from `model_credential_resealer`. Use a different service account for each role. A
   role belongs to the account and not to the API key.
-- The agent host asks for this action in its two reseal calls: `ListExternalAgentCredentialsToReseal` and
-  `ResealExternalAgentCredential` (SMA-1045).
+- The command `model-credentials reseal` of the gateway uses the role (SMA-1045). It sends the token of
+  this account to the agent host, in the calls `ListExternalAgentCredentialsToReseal` and
+  `ResealExternalAgentCredential`. The steps to make the account and to remove it are in
+  [section 5 of `RUNBOOK-model-credentials.md`](RUNBOOK-model-credentials.md#step-3-make-two-new-service-accounts-for-the-run).
 - Before you upgrade IAM, look for a policy of your own with the id `agent_credential_resealer`. IAM does
   not start when it finds one. See `operator_collision` in `RUNBOOK-observability.md`.
 
@@ -137,10 +139,11 @@ ids must be values that nobody can guess.
 | Answer | Cause |
 |---|---|
 | 404 with no body | `[agents]` is off. |
-| 404 `agent-not-found` | The label does not exist, the agent is disabled, it has no path `interactive`, or the caller has no `InvokeAgent` on it. The client cannot see which. The log line `agent call refused` has the `reason`. An agent with a credential also gives this answer with each current gateway, because no gateway release sends the credential yet. The metric `agent_host_agent_routes_skipped_total` of the agent host counts these agents. |
+| 404 `agent-not-found` | The label does not exist, the agent is disabled, it has no path `interactive`, or the caller has no `InvokeAgent` on it. The client cannot see which. The log line `agent call refused` has the `reason`. An older gateway, which cannot send a credential, also gives this answer for each agent with a credential. The metric `agent_host_agent_routes_skipped_total` of the agent host counts these agents (section 7). |
 | 503 `agent-registry-unavailable` | The agent host does not answer and the routes in memory are older than 300 s. Or a name in the list of refused addresses did not resolve since the start. Look for `does not resolve` in the log: it names the config key. |
 | 400 `agent-input-refused` | The run input breaks a rule, it is too large, or its `protocolVersion` has a major number that is not 1. The text names the rule. |
-| 502 `agent-credential-refused` | The agent answered 401 or 403. |
+| 502 `agent-credential-unavailable` | The gateway could not open the stored credential of the agent. It did not call the agent. See the alert [`GatewayAgentCredentialOpenFailure`](RUNBOOK-observability.md#gatewayagentcredentialopenfailure--the-gateway-cannot-open-the-credential-of-an-external-agent-warning). |
+| 502 `agent-credential-refused` | The agent answered 401 or 403: the credential is missing or wrong. Compare `credential_set` of the agent with the settings of the agent. Then set the credential again (section 7). |
 | 502 `agent-unavailable` | Each other failure of the agent. The field `outcome` of the log line `agent run ended` has the class. `address` means that the address is not permitted. |
 | 429 `rate-limited` | The request rate of `[limits]`, or too many open runs of the caller or of the organization (section 5). For the open runs, the log line `agent call refused` has the `reason` `stream_cap`. |
 
@@ -215,7 +218,8 @@ run. This time is fixed.
   same times are true for an open stream: the gateway ends it with `agent-route-changed` or
   `agent-registry-unavailable`. A change of only the description or the health path ends no stream.
 - **Each change of `entry_paths` ends the open runs of that agent**, also when `interactive` stays in the list. Make
-  such a change when no important run is open.
+  such a change when no important run is open. A new credential, a removed credential and a new URL also end them
+  (section 7).
 - **An outage of the agent host of about 5 minutes ends each open run.** The gateway cannot see then if an agent was
   disabled.
 - **`agent-registry-unavailable` does not always mean that the agent host is down.** It can also come when a load of
@@ -242,3 +246,149 @@ run. This time is fixed.
   open connections. So do not put the agent host in a private target of these clients.
 - When the address of a platform service changes, the old address stays refused for 600 s. The new address is
   refused after the next lookup, 30 s at most.
+
+## 7. The credential of an agent
+
+An external agent can have one bearer credential (SMA-1045). The agent host seals it to the public key of the
+gateway and stores only the sealed blob. The gateway opens the blob for each call and sends
+`Authorization: Bearer <credential>` to the registered URL. The caller never sees the credential, and the
+gateway never sends the `Authorization` header of the caller to the agent.
+
+**Without a credential, only the network protects the agent.** Each program that can reach the agent can
+then call it.
+
+### The rollout order
+
+Deploy in this order: IAM, the agent host, the gateway, the public key setting of the agent host, the agents
+console. The details are in
+[`RUNBOOK-agent-host.md`, "The credentials of external agents"](RUNBOOK-agent-host.md#the-credentials-of-external-agents).
+
+**Set the first credential only when each gateway is later than 0.11.0.** An older gateway answers 404
+`agent-not-found` for each agent with a credential.
+
+**A rollback of the gateway has the same result.** After a rollback to an older gateway, each agent with a
+credential gives the 404. The credentials stay in the agent host. They work again when you deploy the newer
+gateway.
+
+### The rules of the value
+
+- The value has 1 to 4096 bytes. Each byte is from `0x21` to `0x7E`. So a space and a line end are refused.
+- Do not add the prefix `Bearer `. It has a space, so the agent host refuses it. The gateway adds the prefix.
+- The agent host does not trim the value. A bad value gives 400 `invalid-agent-field` for the field `credential`.
+- No answer shows the value. `credential_set` of the agent shows only if there is one.
+
+### The routes
+
+The routes are in the HTTP API of the agent host. The caller needs `ManageExternalAgents` at the organization:
+the role `external_agent_registrar` or `agent_admin`. `{agent}` is the UUID at the end of the agent PRN.
+
+| Purpose | Route |
+|---|---|
+| Set or replace | `PUT /v1/external-agents/{agent}/credential` with `{"version": <number>, "credential": "<value>"}` |
+| Remove | `DELETE /v1/external-agents/{agent}/credential?version=<number>` |
+| Set at the registration | `POST /v1/external-agents` with the field `credential` |
+| Change the URL | `PATCH /v1/external-agents/{agent}` with `url` and `credential` |
+
+`version` is the current version of the agent. An old version gives 409 `agent-version-mismatch`: read the agent
+again, and look at its URL. The other errors are in `RUNBOOK-agent-host.md`, "The credentials of external agents".
+
+**The credential belongs to one URL.** It never moves to a new URL. When you change the URL of an agent with a
+credential, the body must have a decision: `"credential": "<value>"` sets a new one, and `"credential": null`
+removes it. Without a decision, the answer is 400 `agent-credential-decision-required`.
+
+### The time until a change works
+
+After a write, a gateway can call the agent with the **old state** for at most 30 s. When the gateway cannot load the
+routes, this time is at most 300 s. So wait 300 s before you rely on the new state. The old state means:
+
+| Write | Calls in this time |
+|---|---|
+| The first credential of an agent | They can have no credential. |
+| A new credential in place of an old one | They can have the old credential. |
+| A removal | They can have the old credential. |
+
+An agent that you register with its credential has no such time.
+
+**A set, a removal and a new URL end the open runs of the agent** with `agent-route-changed`. A reseal
+(a rotation of the gateway key) does not end them.
+
+### Set or replace a credential
+
+1. Prepare the agent:
+   - It has no credential yet: let the agent accept the new credential. It must still accept calls with no
+     credential.
+   - It has a credential: let the agent accept the new credential **and** the old one.
+2. Make the file `admin-header` with one line: `Authorization: Bearer <token>`. It is the token of a person with
+   the right. Use the commands of "The administrator token" in
+   [`RUNBOOK-model-credentials.md`, "Before you start"](RUNBOOK-model-credentials.md#before-you-start). Never type a
+   token or a credential in a command.
+3. Set the address of the agent host. From your machine, you can use a port forward in a second terminal:
+
+   ```bash
+   kubectl -n <namespace> port-forward deployment/<agent host deployment> 8086:8086
+   ```
+
+   ```bash
+   AGENT_HOST_URL=http://127.0.0.1:8086
+   AGENT_ID="<the UUID at the end of the agent PRN>"
+   ```
+
+4. Read the agent. **Make sure that `url` is the correct address:** the gateway sends the credential to it.
+
+   ```bash
+   curl -sS "$AGENT_HOST_URL/v1/external-agents/$AGENT_ID" -H @admin-header |
+     jq '{label, url, version, credential_set, archived_at}'
+   ```
+
+5. Set the credential. Paste it at the prompt. The terminal does not show it. The commands send it from a file with
+   mode 0600, and then delete the file:
+
+   ```bash
+   VERSION=<the version of item 4>
+   (umask 077 && rm -f body.json &&
+     stty -icanon && printf 'Agent credential: ' && IFS= read -rs AGENT_CREDENTIAL && stty icanon && echo &&
+     [ -n "$AGENT_CREDENTIAL" ] &&
+     printf '%s' "$AGENT_CREDENTIAL" |
+       jq -Rsc --argjson version "$VERSION" '{version: $version, credential: .}' > body.json &&
+     curl -sS --fail-with-body -X PUT \
+       "$AGENT_HOST_URL/v1/external-agents/$AGENT_ID/credential" \
+       -H @admin-header -H "Content-Type: application/json" --data @body.json
+     rm -f body.json)
+   ```
+
+   The answer must have `"credential_set":true`. If you stop the commands with Ctrl-C, run `stty sane` and
+   `rm -f body.json`.
+6. Wait 300 s. Until then, keep the old state valid at the agent.
+7. Let the agent refuse calls with no credential. For a replacement, revoke the old credential at the agent.
+8. Send one run (section 2, item 6). The stream must end with `RUN_FINISHED`. Then delete `admin-header`.
+
+### Remove a credential
+
+After a removal, the gateway calls the agent **with no credential**. An agent that refuses such calls then gives 502
+`agent-credential-refused`.
+
+1. Do items 2 to 4 of "Set or replace a credential".
+2. Remove the credential:
+
+   ```bash
+   VERSION=<the version of the agent>
+   curl -sS --fail-with-body -X DELETE \
+     "$AGENT_HOST_URL/v1/external-agents/$AGENT_ID/credential?version=$VERSION" -H @admin-header
+   ```
+
+3. The answer must have `"credential_set":false`. Then delete `admin-header`.
+
+**A removal is not a revocation.** A person who can write in the database can put back an old blob. To revoke a
+credential, revoke it at the agent.
+
+An archive of the agent also removes the credential. A disabled agent keeps it.
+
+### Limits
+
+- **An agent must not put its request headers into a prompt or into an event.** The headers hold the credential.
+  The gateway does not search the stream for it, so the caller would see it. Tell this to each person who builds an
+  agent.
+- **With an `http` URL, the credential goes over the network with no encryption.** The gateway permits `http` only
+  to an address in `[[agents.private_target]]`. Use `https` when you can.
+- The gateway key also protects these credentials. Before you change it or remove an old key, read
+  [section 5 of `RUNBOOK-model-credentials.md`](RUNBOOK-model-credentials.md#5-rotate-the-gateway-key).
