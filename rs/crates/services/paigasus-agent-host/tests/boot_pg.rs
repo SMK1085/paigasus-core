@@ -1273,3 +1273,338 @@ async fn external_agents_of_other_orgs_give_no_message_at_the_start_of_a_worker(
         assert!(!log.contains(&id.uuid().to_string()), "a message about an external agent; log:\n{log}");
     }
 }
+
+/// The answers of the canary test, each as text with the name of its call.
+#[derive(Default)]
+struct Answers(Vec<(String, String)>);
+
+impl Answers {
+    /// Keep the answer of an RPC. The `Debug` text of a message can hide a field, so the text also
+    /// holds the bytes of the message. It gives the message, or the reason of the refusal.
+    fn rpc<M: prost::Message + std::fmt::Debug>(&mut self, call: &str, answer: Result<tonic::Response<M>, tonic::Status>) -> Result<M, String> {
+        use tonic_types::StatusExt;
+        match answer {
+            Ok(response) => {
+                let text = format!("{response:?} {}", String::from_utf8_lossy(&response.get_ref().encode_to_vec()));
+                self.0.push((format!("rpc {call}"), text));
+                Ok(response.into_inner())
+            }
+            Err(status) => {
+                let details = status.get_error_details();
+                self.0.push((format!("rpc {call}"), format!("{status:?} {details:?}")));
+                Err(details.error_info().map(|info| info.reason.clone()).unwrap_or_else(|| format!("{status:?}")))
+            }
+        }
+    }
+
+    /// Send a REST call with `body` and keep the answer. It gives the status and the JSON body.
+    async fn rest(&mut self, token: &str, method: reqwest::Method, url: String, body: Option<String>) -> (u16, serde_json::Value) {
+        let mut request = reqwest::Client::new().request(method.clone(), &url).bearer_auth(token);
+        if let Some(body) = body {
+            request = request.header("content-type", "application/json").body(body);
+        }
+        let response = request.send().await.expect("a REST answer");
+        let (status, headers) = (response.status().as_u16(), format!("{:?}", response.headers()));
+        let text = response.text().await.expect("a REST body");
+        let json = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{method} {url} {status}: {e}: {text}"));
+        self.0.push((format!("{method} {url}"), format!("{status} {headers} {text}")));
+        (status, json)
+    }
+}
+
+/// The JSON text of each row of a table.
+async fn rows_as_text(db: &sea_orm::DatabaseConnection, sql: &str) -> String {
+    let stmt = sea_orm::Statement::from_string(sea_orm::DatabaseBackend::Postgres, sql.to_owned());
+    let rows = db.query_all_raw(stmt).await.expect("read the rows");
+    rows.iter().map(|row| row.try_get::<String>("", "v").expect("a text") + "\n").collect()
+}
+
+/// SMA-1045, criterion 2: a credential that goes through the real binary is in no answer, no change
+/// row, no agent row, no metric and no output of the process. The host gets public keys only.
+#[tokio::test]
+async fn the_credential_canary_is_nowhere() {
+    use paigasus_model_seal::{AgentCredentialAad, RecipientPublicKey, seal_agent_credential};
+    use paigasus_proto::paigasus::agents::v1 as pb;
+    use paigasus_proto::paigasus::agents::v1::agent_route_service_client::AgentRouteServiceClient;
+    use paigasus_proto::paigasus::agents::v1::external_agent_service_client::ExternalAgentServiceClient;
+    use reqwest::Method;
+    use serde_json::json;
+    use support::fake_iam::{FakeIam, serve_grpc};
+    use support::leak_scan::{Secret, scan};
+
+    const ADMIN: &str = "boot-canary-admin";
+    const OPERATOR: &str = "boot-canary-operator";
+    const NEW_URL: &str = "https://second.example.com/run";
+    // Two public keys. This test holds no private key.
+    const OLD_KEY: [u8; 32] = [9; 32];
+    const NEW_KEY: [u8; 32] = [11; 32];
+
+    let Some((_node, url, db)) = support::inbox::migrated_postgres().await else {
+        eprintln!("skipping boot test: Docker unavailable");
+        return;
+    };
+    let canary = format!("CANARY-sma1045-{}", &uuid::Uuid::new_v4().simple().to_string()[..24]);
+    let org = uuid::Uuid::from_u128(5);
+    let (admin_id, operator_id) = (uuid::Uuid::from_u128(6), uuid::Uuid::from_u128(7));
+    let fake = FakeIam::new("boot-canary-key", uuid::Uuid::from_u128(4));
+    fake.add_oidc_user(ADMIN, admin_id, &[org]);
+    fake.add_oidc_user(OPERATOR, operator_id, &[org]);
+    fake.deny_action_for(admin_id, "ResealAgentCredentials");
+    fake.grant_action_at_root(operator_id, "ResealAgentCredentials");
+    let (iam, _server) = serve_grpc(fake).await;
+    let dir = tempfile::tempdir().expect("a directory");
+    let key_file = dir.path().join("public-key");
+    std::fs::write(&key_file, OLD_KEY).expect("write the public key");
+    let grpc_port = support::free_port();
+    let (mut child, port) = support::spawn_service_with(
+        &url,
+        &[
+            ("AGENT_HOST_IAM__GRPC_ADDR", format!("http://{iam}")),
+            ("AGENT_HOST_IAM__TLS__MODE", "loopback_insecure".to_owned()),
+            ("AGENT_HOST_GRPC_ADDR", format!("127.0.0.1:{grpc_port}")),
+            ("AGENT_HOST_EXTERNAL_AGENTS__RECIPIENT_PUBLIC_KEY_FILE", key_file.display().to_string()),
+            // The harness keeps only the first 16 KiB of the log, and the SQL lines fill it.
+            ("RUST_LOG", "info,sqlx=warn".to_owned()),
+        ],
+    );
+    support::wait_for_status(&mut child, port, "/readyz", 200, READY_BUDGET).await;
+    let capabilities = service_info_capabilities(port, ADMIN).await;
+    assert!(
+        capabilities.as_array().is_some_and(|all| all.contains(&json!("agents.external.credential"))),
+        "{capabilities}; log:\n{}",
+        child.tail()
+    );
+
+    let mut answers = Answers::default();
+    let org_prn = format!("prn:pgs:iam:::organization/{org}");
+    let secret = |value: &str| pb::AgentCredentialSecret { bearer: value.to_owned() };
+    let with_space = format!("Bearer {canary}");
+    let addr = format!("http://127.0.0.1:{grpc_port}");
+    let mut grpc = ExternalAgentServiceClient::connect(addr.clone()).await.expect("connect to grpc_addr");
+    let mut routes = AgentRouteServiceClient::connect(addr).await.expect("connect to grpc_addr");
+
+    // 1. Each RPC.
+    let register = |label: &str, value: &str| pb::RegisterExternalAgentRequest {
+        org_prn: org_prn.clone(),
+        label: label.to_owned(),
+        url: support::external::URL.to_owned(),
+        protocol: pb::ExternalAgentProtocol::AgUi.into(),
+        credential: Some(secret(value)),
+        ..Default::default()
+    };
+    let answer = grpc.register_external_agent(signed(ADMIN, register("rpc", &canary))).await;
+    let made = answers.rpc("Register", answer).expect("register").agent.expect("the agent");
+    assert!(made.credential_set);
+    let agent_prn = made.agent_prn;
+    let update = |version, value: &str| pb::UpdateExternalAgentRequest {
+        agent_prn: agent_prn.clone(),
+        version,
+        url: Some(NEW_URL.to_owned()),
+        credential_change: Some(pb::update_external_agent_request::CredentialChange::NewCredential(secret(value))),
+        ..Default::default()
+    };
+    let set = |agent_prn: &str, version, value: &str| pb::SetExternalAgentCredentialRequest {
+        agent_prn: agent_prn.to_owned(),
+        version,
+        credential: Some(secret(value)),
+    };
+    let answer = grpc.update_external_agent(signed(ADMIN, update(1, &canary))).await;
+    answers.rpc("Update", answer).expect("update");
+    let answer = grpc.set_external_agent_credential(signed(ADMIN, set(&agent_prn, 2, &canary))).await;
+    answers.rpc("SetCredential", answer).expect("set");
+    let get = pb::GetExternalAgentRequest { agent_prn: agent_prn.clone() };
+    let answer = grpc.get_external_agent(signed(ADMIN, get)).await;
+    answers.rpc("Get", answer).expect("get");
+    let list = pb::ListExternalAgentsRequest {
+        org_prn: org_prn.clone(),
+        ..Default::default()
+    };
+    let answer = grpc.list_external_agents(signed(ADMIN, list)).await;
+    assert_eq!(answers.rpc("List", answer).expect("list").agents.len(), 1);
+    for (accepts_sealed_credentials, count) in [(false, 0), (true, 1)] {
+        let request = pb::ListAgentRoutesRequest {
+            org_prn: org_prn.clone(),
+            accepts_sealed_credentials,
+        };
+        let answer = routes.list_agent_routes(signed(ADMIN, request)).await;
+        assert_eq!(answers.rpc("ListAgentRoutes", answer).expect("the routes").routes.len(), count);
+    }
+
+    // The operator moves the credential to a new key, as the reseal command of the gateway does.
+    std::fs::write(&key_file, NEW_KEY).expect("write the new public key");
+    let answer = grpc.list_external_agent_credentials_to_reseal(signed(ADMIN, Default::default())).await;
+    assert_eq!(answers.rpc("ListToReseal", answer).expect_err("the admin is no operator"), "forbidden");
+    let answer = grpc.list_external_agent_credentials_to_reseal(signed(OPERATOR, Default::default())).await;
+    let to_reseal = answers.rpc("ListToReseal", answer).expect("the list").credentials.remove(0);
+    let sealed = to_reseal.sealed.expect("a blob");
+    let aad = AgentCredentialAad {
+        org,
+        agent_id: agent_prn.rsplit('/').next().and_then(|id| id.parse().ok()).expect("the id"),
+        generation: sealed.generation + 1,
+        url: NEW_URL,
+    };
+    let reseal = pb::ResealExternalAgentCredentialRequest {
+        agent_prn: agent_prn.clone(),
+        expected_generation: sealed.generation,
+        expected_key_id: RecipientPublicKey::from_bytes(OLD_KEY).id().as_bytes().to_vec().into(),
+        sealed_blob: seal_agent_credential(&RecipientPublicKey::from_bytes(NEW_KEY), &aad, &canary).expect("a seal").into(),
+    };
+    let answer = grpc.reseal_external_agent_credential(signed(OPERATOR, reseal)).await;
+    assert_eq!(answers.rpc("Reseal", answer).expect("reseal").generation, sealed.generation + 1);
+
+    let enabled = pb::SetExternalAgentEnabledRequest {
+        agent_prn: agent_prn.clone(),
+        enabled: false,
+        version: None,
+    };
+    let answer = grpc.set_external_agent_enabled(signed(ADMIN, enabled)).await;
+    let version = answers.rpc("SetEnabled", answer).expect("disable").agent.expect("the agent").version;
+    let clear = pb::ClearExternalAgentCredentialRequest {
+        agent_prn: agent_prn.clone(),
+        version,
+    };
+    let answer = grpc.clear_external_agent_credential(signed(ADMIN, clear)).await;
+    assert!(!answers.rpc("ClearCredential", answer).expect("clear").agent.expect("the agent").credential_set);
+    let archive = pb::ArchiveExternalAgentRequest { agent_prn: agent_prn.clone() };
+    let answer = grpc.archive_external_agent(signed(ADMIN, archive)).await;
+    answers.rpc("Archive", answer).expect("archive");
+    let changes = pb::ListAgentChangesRequest {
+        agent_prn: agent_prn.clone(),
+        ..Default::default()
+    };
+    let answer = grpc.list_agent_changes(signed(ADMIN, changes)).await;
+    assert_eq!(answers.rpc("ListAgentChanges", answer).expect("the changes").changes.len(), 7);
+
+    // 2. Each REST route. `kept` stays, with its credential.
+    let all = format!("http://127.0.0.1:{port}/v1/external-agents");
+    let post = |label: &str, value: &str| json!({ "org": org_prn, "label": label, "url": support::external::URL, "protocol": "ag_ui", "credential": value });
+    let mut made = Vec::new();
+    for label in ["rest", "kept"] {
+        let (status, body) = answers.rest(ADMIN, Method::POST, all.clone(), Some(post(label, &canary).to_string())).await;
+        assert_eq!((status, &body["credential_set"]), (201, &json!(true)), "{body}");
+        made.push(body["agent"].as_str().expect("the PRN").to_owned());
+    }
+    let [agent, kept] = [&made[0], &made[1]].map(|prn| format!("{all}/{}", prn.rsplit('/').next().expect("the id")));
+    let patch = |version: u64, value: &str| json!({ "version": version, "url": NEW_URL, "credential": value });
+    let put = |version: u64, value: &str| json!({ "version": version, "credential": value });
+    for (method, path, body) in [
+        (Method::PATCH, agent.clone(), Some(patch(1, &canary))),
+        (Method::PUT, format!("{agent}/credential"), Some(put(2, &canary))),
+        (Method::PUT, format!("{agent}/enabled"), Some(json!({ "enabled": false, "version": 3 }))),
+        (Method::GET, agent.clone(), None),
+        (Method::GET, format!("{all}?org={org_prn}"), None),
+        (Method::DELETE, format!("{agent}/credential?version=4"), None),
+        (Method::DELETE, agent.clone(), None),
+        (Method::GET, format!("{agent}/changes"), None),
+    ] {
+        let (status, answer) = answers.rest(ADMIN, method.clone(), path.clone(), body.map(|b| b.to_string())).await;
+        assert_eq!(status, 200, "{method} {path}: {answer}");
+    }
+
+    // 3. Refused calls that carry the canary.
+    let (kept_prn, unknown_prn) = (made[1].as_str(), paigasus_agent_host_core::ids::AgentId::new(org, uuid::Uuid::from_u128(0xdead)).as_prn().canonical());
+    let (mismatch, field, schema) = ("agent-version-mismatch", "invalid-agent-field", "invalid-request-schema");
+    for (prn, version, value, reason) in [(kept_prn, 9, &canary, mismatch), (kept_prn, 1, &with_space, field), (&unknown_prn, 1, &canary, "forbidden")] {
+        let answer = grpc.set_external_agent_credential(signed(ADMIN, set(prn, version, value))).await;
+        assert_eq!(answers.rpc("SetCredential, refused", answer).expect_err("a refusal"), reason);
+        let request = pb::UpdateExternalAgentRequest {
+            agent_prn: prn.to_owned(),
+            ..update(version, value)
+        };
+        let answer = grpc.update_external_agent(signed(ADMIN, request)).await;
+        assert_eq!(answers.rpc("Update, refused", answer).expect_err("a refusal"), reason);
+    }
+    let answer = grpc.register_external_agent(signed(ADMIN, register("refused", &with_space))).await;
+    assert_eq!(answers.rpc("Register, refused", answer).expect_err("a refusal"), field);
+
+    let with = |mut body: serde_json::Value, key: &str, value: serde_json::Value| {
+        body[key] = value;
+        body.to_string()
+    };
+    let (unknown, credential) = (format!("{all}/{}", uuid::Uuid::from_u128(0xdead)), format!("{kept}/credential"));
+    let mut refused = vec![(Method::POST, all.clone(), post("refused", &with_space).to_string(), field)];
+    for (method, path, body) in [
+        (Method::POST, &all, post("refused", "x")),
+        (Method::PATCH, &kept, patch(1, "x")),
+        (Method::PUT, &credential, put(1, "x")),
+    ] {
+        // A wrong type, an unknown field and a body that ends too early.
+        refused.push((method.clone(), path.clone(), with(body.clone(), "credential", json!([canary])), schema));
+        refused.push((method.clone(), path.clone(), with(body.clone(), "credentialx", json!(canary)), schema));
+        refused.push((method, path.clone(), format!("{{\"credential\":\"{canary}"), "invalid-request-body"));
+    }
+    for (method, path, body) in [(Method::PATCH, "", patch as fn(u64, &str) -> serde_json::Value), (Method::PUT, "/credential", put)] {
+        refused.push((method.clone(), format!("{kept}{path}"), body(9, &canary).to_string(), mismatch));
+        refused.push((method.clone(), format!("{kept}{path}"), body(1, &with_space).to_string(), field));
+        refused.push((method, format!("{unknown}{path}"), body(1, &canary).to_string(), "forbidden"));
+    }
+    for (method, path, body, code) in refused {
+        let (status, answer) = answers.rest(ADMIN, method.clone(), path.clone(), Some(body)).await;
+        assert!((400..500).contains(&status), "{method} {path}: {status} {answer}");
+        assert_eq!(answer["error"]["code"], code, "{method} {path}: {answer}");
+    }
+
+    // 4. A set with no key file.
+    std::fs::remove_file(&key_file).expect("delete the public key");
+    let answer = grpc.set_external_agent_credential(signed(ADMIN, set(kept_prn, 1, &canary))).await;
+    assert_eq!(answers.rpc("SetCredential, no key file", answer).expect_err("a refusal"), "agent-credential-sealing-failed");
+    let (_, answer) = answers.rest(ADMIN, Method::PUT, credential, Some(put(1, &canary).to_string())).await;
+    assert_eq!(answer["error"]["code"], "agent-credential-sealing-failed", "{answer}");
+
+    // The places. The two last calls each log one line. A thread copies the log, so wait for both.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while child.tail().matches("cannot read the recipient public key file").count() < 2 {
+        assert!(std::time::Instant::now() < deadline, "the log of the last calls is missing; log:\n{}", child.tail());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let log = child.tail();
+    let (status, metrics) = support::http_status(port, "/metrics").await.expect("metrics");
+    assert_eq!(status, 200);
+    let changes = rows_as_text(&db, "SELECT row_to_json(c)::text AS v FROM agent_change c").await;
+    let agents = rows_as_text(&db, "SELECT row_to_json(x)::text AS v FROM agent_external x").await;
+    let mut places = vec![
+        ("the output of the process", log.as_str()),
+        ("/metrics", metrics.as_str()),
+        ("agent_change", changes.as_str()),
+        ("agent_external", agents.as_str()),
+    ];
+    places.extend(answers.0.iter().map(|(call, text)| (call.as_str(), text.as_str())));
+
+    // Postgres shows a `bytea` as hex, and `Debug` shows a `Vec<u8>` as a list of numbers.
+    let secrets = [
+        Secret {
+            label: "the credential",
+            value: canary.clone(),
+        },
+        Secret {
+            label: "the credential as hex",
+            value: canary.bytes().map(|b| format!("{b:02x}")).collect(),
+        },
+        Secret {
+            label: "the credential as numbers",
+            value: format!("{:?}", canary.as_bytes()).trim_matches(['[', ']']).to_owned(),
+        },
+    ];
+
+    // The controls, so that a green result means something.
+    assert!(log.len() < 16 * 1024, "the log is cut at the cap, so the scan proves nothing");
+    assert!(log.contains("the registry of external agents answered a write") && log.contains("SetExternalAgentCredential"), "{log}");
+    assert!(metrics.contains("agent_host_agent_routes_skipped_total"));
+    let stored_blobs = support::scalar_i64(&db, "SELECT count(credential_blob) AS n FROM agent_external").await;
+    assert_eq!(stored_blobs, 1, "a credential was stored");
+    assert_eq!((changes.lines().count(), agents.lines().count()), (14, 3), "the rows of three agents:\n{changes}");
+    let bytea = rows_as_text(&db, &format!("SELECT row_to_json(t)::text AS v FROM (SELECT convert_to('x{canary}x', 'UTF8') AS b) t")).await;
+    let controls = [format!("x{canary}x"), bytea, format!("{:?}", format!("x{canary}x").as_bytes())];
+    for (secret, text) in secrets.iter().zip(&controls) {
+        assert!(!scan(std::slice::from_ref(secret), &[("control", text)]).is_empty(), "the scan finds {}", secret.label);
+    }
+
+    assert_eq!(scan(&secrets, &places), Vec::new());
+}
+
+/// A gRPC request with the bearer token of a user.
+fn signed<T>(token: &str, message: T) -> tonic::Request<T> {
+    let mut request = tonic::Request::new(message);
+    request.metadata_mut().insert("authorization", format!("Bearer {token}").parse().expect("a header value"));
+    request
+}
