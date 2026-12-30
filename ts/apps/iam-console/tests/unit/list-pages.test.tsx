@@ -20,9 +20,16 @@ const mocks = vi.hoisted(() => ({
   searchUsers: vi.fn(),
   listAuditEntries: vi.fn(),
   listDeadLetters: vi.fn(),
+  dataTable: vi.fn(),
 }));
 
 vi.mock('server-only', () => ({}));
+// The real table renders. The spy records the props that the page gives to it.
+vi.mock('@paigasus/ui/data-table', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@paigasus/ui/data-table')>();
+  mocks.dataTable.mockImplementation(actual.DataTable);
+  return { ...actual, DataTable: mocks.dataTable };
+});
 vi.mock('../../lib/console', () => ({
   myScopes: () => Promise.resolve({ ok: true, value: { entries: [], grantsListed: true, hiddenCount: 0 } }),
   iamClients: () =>
@@ -49,10 +56,11 @@ const CAPABILITIES = ['iam.audit', 'iam.deadletters'];
 const AVAILABLE: ServiceState = { state: 'available', service: 'iam', descriptor: { service: 'iam', version: '1.0.0', capabilities: CAPABILITIES }, capabilities: CAPABILITIES };
 const DEGRADED: ServiceState = { state: 'degraded', service: 'iam', reason: 'timeout', descriptor: { service: 'iam', version: '1.0.0', capabilities: [] }, capabilities: [] };
 
-type PageFunction = (props: { searchParams: Promise<Record<string, string | string[] | undefined>> }) => Promise<ReactElement>;
+type SearchParams = Record<string, string | string[] | undefined>;
+type PageFunction = (props: { searchParams: Promise<SearchParams> }) => Promise<ReactElement>;
 
-async function framed(page: PageFunction) {
-  const element = await page({ searchParams: Promise.resolve({}) });
+async function framed(page: PageFunction, searchParams: SearchParams = {}) {
+  const element = await page({ searchParams: Promise.resolve(searchParams) });
   return (
     <Providers zone="iam" zones={{ iam: '/iam' }} session={null}>
       <ToastProvider>{element}</ToastProvider>
@@ -60,8 +68,8 @@ async function framed(page: PageFunction) {
   );
 }
 
-async function mount(page: PageFunction) {
-  document.body.innerHTML = renderToStaticMarkup(await framed(page));
+async function mount(page: PageFunction, searchParams?: SearchParams) {
+  document.body.innerHTML = renderToStaticMarkup(await framed(page, searchParams));
   return within(document.body);
 }
 
@@ -81,8 +89,13 @@ function footerOf(region: HTMLElement): HTMLElement | null {
   return region.querySelector<HTMLElement>('[data-slot="card-footer"]');
 }
 
+function organizations(count: number) {
+  return Array.from({ length: count }, (_, index) => ({ prn: `prn:o/${String(index)}`, slug: `o${String(index)}`, name: `Org ${String(index)}`, status: 1, effectiveStatus: 1 }));
+}
+
 beforeEach(() => {
   mocks.state.current = AVAILABLE;
+  mocks.dataTable.mockClear();
   mocks.may.mockReset();
   mocks.may.mockResolvedValue(true);
   mocks.listOrganizations.mockReset();
@@ -150,13 +163,34 @@ describe('/orgs', () => {
     expect(footerOf(all)).toBeNull();
   });
 
-  it('puts the pager in the card footer', async () => {
-    mocks.listOrganizations.mockResolvedValue({
-      organizations: Array.from({ length: 50 }, (_, index) => ({ prn: `prn:o/${String(index)}`, slug: `o${String(index)}`, name: `Org ${String(index)}`, status: 1, effectiveStatus: 1 })),
-    });
+  it('puts the pager in the table footer', async () => {
+    mocks.listOrganizations.mockResolvedValue({ organizations: organizations(50) });
     const screen = await mount(OrganizationsPage);
-    const footer = footerOf(screen.getByRole('region', { name: 'All organizations' })) as HTMLElement;
-    expect(within(footer).getByRole('link', { name: 'Next' })).toBeTruthy();
+    const all = screen.getByRole('region', { name: 'All organizations' });
+    const nav = within(all).getByRole('navigation', { name: 'Organization pages' });
+    expect(within(nav).getByRole('link', { name: 'Next' })).toBeTruthy();
+    expect(footerOf(all)).toBeNull();
+    const table = within(all).getByRole('table', { name: 'All organizations' });
+    expect(table.compareDocumentPosition(nav) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('an offset after the end shows "No more rows." and the Previous link', async () => {
+    const screen = await mount(OrganizationsPage, { offset: '50' });
+    const all = screen.getByRole('region', { name: 'All organizations' });
+    expect(within(all).getByText('No more rows.')).toBeTruthy();
+    expect(within(all).getByRole('link', { name: 'Previous' })).toBeTruthy();
+    expect(within(all).queryByRole('table')).toBeNull();
+    expect(within(all).queryByRole('heading', { name: 'No organizations' })).toBeNull();
+  });
+
+  it('the page passes only the fields of the view type', async () => {
+    mocks.listOrganizations.mockResolvedValue({ organizations: [{ ...organizations(1)[0], createdBy: 'prn:u/secret' }] });
+    await mount(OrganizationsPage);
+    expect(mocks.dataTable).toHaveBeenCalledTimes(1);
+    const [props] = mocks.dataTable.mock.calls[0] as [{ readonly rows: readonly Record<string, unknown>[] }];
+    const { rows } = props;
+    expect(rows.map((row) => Object.keys(row).sort())).toEqual([['name', 'orgId', 'prn', 'slug', 'status']]);
+    expect(rows[0]).toMatchObject({ prn: 'prn:o/0', name: 'Org 0', slug: 'o0', status: 'Active' });
   });
 });
 

@@ -564,7 +564,7 @@ gateway. The agent host seals the bearer credential of each external agent with 
   `AGENT_HOST_EXTERNAL_AGENTS__RECIPIENT_PUBLIC_KEY_FILE` to this path.
 - The value is separate from `iam.modelCredentials.recipientPublicKeySecret`. The chart does not copy
   the IAM value. To use one key for both, give the same Secret name to both values.
-- An agent host up to 0.11.0 does not start with this value, because it refuses an unknown setting.
+- An agent host up to 0.11.1 does not start with this value, because it refuses an unknown setting.
   The chart refuses such an image tag (R14). Set `agentHost.image.tag` to a later version first.
 - Change `agentHost.externalAgents.secretVersion` after an in-place rotation of the Secret. The
   agent-host pod then restarts.
@@ -644,7 +644,7 @@ The agent-host refusals live in `paigasus.validateAgentHost`. `tests/refusals.sh
   `0.10.1`, because that agent host has no TLS listener. A tag that is not a version `X.Y.Z` passes.
 - R13. `externalAgents.recipientPublicKeySecret` is set, and `configToml` sets
   `external_agents.recipient_public_key_file`.
-- R14. `externalAgents.recipientPublicKeySecret` is set, and `agentHost.image.tag` is `0.11.0` or
+- R14. `externalAgents.recipientPublicKeySecret` is set, and `agentHost.image.tag` is `0.11.1` or
   earlier. An empty tag is the `appVersion`. A tag that is not a version `X.Y.Z` passes.
 
 R1 to R14 apply only when `agentHost.enabled` is true.
