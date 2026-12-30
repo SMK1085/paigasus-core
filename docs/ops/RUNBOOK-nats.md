@@ -91,10 +91,11 @@ denied publish (§1) this does not reach the `event_callback` at all.
 
 ## 3. Boot fails with `jetstream stream IAM_EVENTS could not be ensured`
 
-**Symptom.** The process exits nonzero at boot, before any listener binds — no `/healthz` failure,
-no metrics scrape, `CrashLoopBackOff` under an orchestrator (see `RUNBOOK-observability.md`'s "NATS
-backend: boot hard-fails…" section for the general shape of this). The log's final line names the
-stream: `jetstream stream IAM_EVENTS could not be ensured` (`NatsPublisherError::Ensure`).
+**Symptom.** The process exits nonzero at boot, after its listeners bind and before it becomes
+ready: `/readyz` answers `503` for a short time, then `CrashLoopBackOff` under an orchestrator (see
+`RUNBOOK-observability.md`'s "NATS backend: boot hard-fails…" section for the general shape of
+this). The log line `boot failed after the listeners were bound; draining` names the stream in its
+`error` field: `jetstream stream IAM_EVENTS could not be ensured` (`NatsPublisherError::Ensure`).
 
 **Cause.** `NatsEventPublisher::connect` establishes the stream by probing
 `$JS.API.STREAM.INFO.IAM_EVENTS` first and falling through to `$JS.API.STREAM.CREATE.IAM_EVENTS`
@@ -112,7 +113,7 @@ without changing the grant reproduces the identical failure every time.
 
 ## 4. Boot fails naming the credentials file
 
-**Symptom.** Same boot-time, no-listener failure as §3, but the log names the credentials file:
+**Symptom.** Same boot-time failure as §3, but the log names the credentials file:
 `nats credentials file <path> could not be loaded` or `nats credentials file <path> could not be
 parsed`.
 
