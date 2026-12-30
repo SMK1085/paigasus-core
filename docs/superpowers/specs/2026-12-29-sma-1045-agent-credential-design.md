@@ -343,7 +343,8 @@ real call sends it.
 
 `paigasus-gateway model-credentials reseal` first does the model credentials in IAM, then the agent
 credentials in the agent host. It gets two new arguments: `--agent-host-credential-file` and
-`--no-agent-host`. Only one credential file can be `-` (standard input).
+`--no-agent-host`. Both credential files can be `-` (standard input). Then standard input holds two
+lines in any order, `iam <token>` and `agent-host <token>`. With one `-`, it holds only the token.
 
 Alternatives: a second command `agent-credentials reseal` is simpler to build, but an operator who
 forgets it gets exit 0 from the first command and then removes the key that the agents still need.
@@ -498,6 +499,10 @@ The planning found these points. They do not change the design.
 - The review of PR 1 found that "never called without the credential" was wrong for the time in which
   the gateway still has the old route (30 s, or 300 s). The text of 2, 5.2 and 12 now says this. The
   limits are the ones of ADR-0034 for each change of an agent.
+
+- **Both tokens of the reseal command can come from standard input** (Sven, 2026-12-30). The first text
+  permitted this for one file only. The gateway image has no shell, so the second token would then need
+  a Secret in the cluster. The labels prevent that a token goes to the wrong service.
 
 ## 15. Left to the builder
 
