@@ -528,7 +528,7 @@ fn describe_gateway_metrics() {
     );
     describe_counter!(
         names::GATEWAY_AGENT_RUNS_TOTAL,
-        "Calls to external agents that ended, labeled by outcome (completed, agent_error, client_closed, address, connect, timeout, redirect, credential, status, not_sse, broken, stream_limit, event_refused, idle_limit, route_changed, registry_unavailable, credential_unavailable) (SMA-1040)."
+        "Calls to external agents that ended, and with credential_unavailable the calls that the gateway did not send, labeled by outcome (completed, agent_error, client_closed, address, connect, timeout, redirect, credential, status, not_sse, broken, stream_limit, event_refused, idle_limit, route_changed, registry_unavailable, credential_unavailable) (SMA-1040, SMA-1045)."
     );
     describe_histogram!(
         names::GATEWAY_AGENT_RUN_DURATION_SECONDS,

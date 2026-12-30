@@ -122,10 +122,11 @@ pub const GATEWAY_AGENT_ROUTE_LOADS_TOTAL: &str = "gateway_agent_route_loads_tot
 /// The age in seconds of the oldest agent route entry in the cache (SMA-1063), set after each refresh pass. The
 /// gateway serves an entry below 300 s only, but the age goes on in a longer outage. 0 with no entry.
 pub const GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS: &str = "gateway_agent_routes_oldest_entry_age_seconds";
-/// Calls that the gateway sent to an external agent and that ended (SMA-1040). `outcome` = `completed` |
+/// Calls to external agents that ended (SMA-1040). With `credential_unavailable` (SMA-1045), also the calls
+/// that the gateway did not send, because the credential of the agent did not open. `outcome` = `completed` |
 /// `agent_error` | `client_closed` | `address` | `connect` | `timeout` | `redirect` | `credential` | `status` | `not_sse` |
 /// `broken` | `stream_limit` | `event_refused` | `idle_limit` | `route_changed` | `registry_unavailable` (the last three:
-/// SMA-1043). No label carries an org or an agent. Primed at 0 for all sixteen.
+/// SMA-1043) | `credential_unavailable`. No label carries an org or an agent. Primed at 0 for all 17.
 pub const GATEWAY_AGENT_RUNS_TOTAL: &str = "gateway_agent_runs_total";
 /// Seconds from the start of a call to an external agent to its end, with the stream (SMA-1040). `outcome` as above.
 pub const GATEWAY_AGENT_RUN_DURATION_SECONDS: &str = "gateway_agent_run_duration_seconds";
