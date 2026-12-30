@@ -105,10 +105,20 @@ updates:
         update-types:
           - minor
           - patch
+      # SMA-1123, ADR-0037: an upgrade of the chart library needs its own tests and new screenshots
+      # in light and in dark. So it has its own group.
+      tanstack-charts:
+        applies-to: version-updates
+        patterns:
+          - "@tanstack/charts"
+        update-types:
+          - minor
+          - patch
       npm-minor-patch:
         applies-to: version-updates
         exclude-patterns:
           - "@napi-rs/cli"
+          - "@tanstack/charts"
         update-types:
           - minor
           - patch

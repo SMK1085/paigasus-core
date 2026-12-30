@@ -16,6 +16,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@tanstack/charts": "catalog:",
     "clsx": "catalog:",
     "cmdk": "catalog:",
     "radix-ui": "catalog:",

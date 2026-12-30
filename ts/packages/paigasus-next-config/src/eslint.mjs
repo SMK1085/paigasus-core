@@ -35,6 +35,7 @@
 //
 // A SECOND EXPORT, `sourceRules`, carries the custom rule `paigasus/no-js-relative-specifier`
 // (SMA-511 spec § 7.2). It is not a boundaryRules block, on purpose: see its own doc comment.
+// A THIRD EXPORT, `libraryRules`, keeps the chart library behind paigasus-ui/src/charts/ (SMA-1123).
 //
 // The app-shell blocks are LIVE since SMA-510. They use the ALLOWLIST form, like the sdk block, and
 // a second block carries the fixture's narrow exception. @paigasus/auth has its own scope (the
@@ -397,10 +398,51 @@ export const noJsRelativeSpecifier = {
   },
 };
 
+/**
+ * `paigasus/no-chart-library-import` (SMA-1123, ADR-0037).
+ *
+ * The chart library has one owner: ts/packages/paigasus-ui/src/charts/. A console uses a wrapper
+ * from `@paigasus/ui`, so that all charts have the same colours, formats and data table. This rule
+ * reports an import declaration, an `export … from`, an `import()` and an `import()` type of
+ * `@tanstack/charts`, of its subpaths and of `@tanstack/react-charts`.
+ *
+ * @type {import('eslint').Rule.RuleModule}
+ */
+export const noChartLibraryImport = {
+  meta: {
+    type: 'problem',
+    docs: {
+      description: 'Disallow an import of the chart library outside the chart layer of @paigasus/ui',
+    },
+    schema: [],
+    messages: {
+      chartLibrary: "Do not import '{{specifier}}' here. Only packages/paigasus-ui/src/charts/ imports the chart library. Use a chart of @paigasus/ui (SMA-1123, ADR-0037).",
+    },
+  },
+  create(context) {
+    const check = (source) => {
+      if (source === null || source === undefined) return;
+      // A template literal with no expression is a constant text too.
+      const specifier = source.type === 'TemplateLiteral' && source.expressions.length === 0 ? source.quasis[0].value.cooked : source.value;
+      if (typeof specifier === 'string' && /^@tanstack\/(charts|react-charts)(\/|$)/.test(specifier)) {
+        context.report({ node: source, messageId: 'chartLibrary', data: { specifier } });
+      }
+    };
+    return {
+      ImportDeclaration: (node) => check(node.source),
+      ExportNamedDeclaration: (node) => check(node.source),
+      ExportAllDeclaration: (node) => check(node.source),
+      ImportExpression: (node) => check(node.source),
+      // `type C = import('x').C`. The parser gives the text in `source`.
+      TSImportType: (node) => check(node.source),
+    };
+  },
+};
+
 /** @type {import('eslint').ESLint.Plugin} */
 const paigasusPlugin = {
   meta: { name: '@paigasus/next-config/eslint' },
-  rules: { 'no-js-relative-specifier': noJsRelativeSpecifier },
+  rules: { 'no-js-relative-specifier': noJsRelativeSpecifier, 'no-chart-library-import': noChartLibraryImport },
 };
 
 /**
@@ -427,6 +469,26 @@ export const sourceRules = [
     ignores: ['**/*.test.*', '**/tests/**'],
     plugins: { paigasus: paigasusPlugin },
     rules: { 'paigasus/no-js-relative-specifier': 'error' },
+  },
+];
+
+/**
+ * The rules that keep a library behind its one owner, as an ESLint flat-config array (SMA-1123).
+ * `ts/eslint.config.js` spreads it, and `tests/boundaries.test.ts` pins that spread.
+ *
+ * It is not inside `boundaryRules` or `sourceRules`: its scope is the whole tree, tests included,
+ * with one directory that it ignores. It is a custom rule for the reason that `sourceRules` gives:
+ * a second `no-restricted-imports` block would replace the options of a boundary block.
+ *
+ * @type {import('eslint').Linter.Config[]}
+ */
+export const libraryRules = [
+  {
+    name: 'paigasus/library/no-chart-library-import',
+    files: ['{apps,packages}/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'],
+    ignores: ['packages/paigasus-ui/src/charts/**'],
+    plugins: { paigasus: paigasusPlugin },
+    rules: { 'paigasus/no-chart-library-import': 'error' },
   },
 ];
 

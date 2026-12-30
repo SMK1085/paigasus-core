@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { ESLint, type Linter } from 'eslint';
 import tseslint from 'typescript-eslint';
 import { describe, expect, it } from 'vitest';
-import { BOUNDARY_SCOPES, boundaryRules, sourceRules } from '../src/eslint.mjs';
+import { BOUNDARY_SCOPES, boundaryRules, libraryRules, sourceRules } from '../src/eslint.mjs';
 
 /**
  * A TypeScript-aware parser, with no type-checked rules attached. `boundaryRules` on its own
@@ -357,6 +357,28 @@ describe('the workspace eslint config actually applies the preset', () => {
       expect(shipped, `ts/eslint.config.js dropped the ${entry.name} block`).toContainEqual(expect.objectContaining({ files: entry.files, ignores: entry.ignores }));
     }
   });
+
+  // SMA-1123. The chart library rule is a third export with the same risk.
+  it('carries every libraryRules entry in its EXPORTED array', async () => {
+    const shipped = (await import('../../../eslint.config.js')).default as Array<{ files?: string[]; ignores?: string[] }>;
+    expect(libraryRules.length).toBeGreaterThan(0);
+    for (const entry of libraryRules) {
+      expect(shipped, `ts/eslint.config.js dropped the ${entry.name} block`).toContainEqual(expect.objectContaining({ files: entry.files, ignores: entry.ignores }));
+    }
+  });
+
+  // Through the REAL config, on a REAL tracked file, so a global `ignores` entry or a later block
+  // that switches the rule off fails here.
+  it('lints a chart library import in an app through the REAL config', async () => {
+    const eslint = new ESLint({ cwd: TS_ROOT });
+    const [result] = await eslint.lintText("import { barY } from '@tanstack/charts';\nexport const b = barY;\n", {
+      filePath: 'apps/gateway-console/app/(public)/page.tsx',
+      warnIgnored: false,
+    });
+    const messages = result?.messages ?? [];
+    expect(messages.filter((m) => m.fatal === true)).toEqual([]);
+    expect(messages.filter((m) => m.ruleId === 'paigasus/no-chart-library-import')).toHaveLength(1);
+  }, 120_000);
 
   // Lints through the REAL config, so a global `ignores` entry that silences packages/*/src fails
   // here. The path is a REAL, tracked file: the shipped config lints every .ts path with
