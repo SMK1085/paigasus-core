@@ -242,11 +242,11 @@ describe('toTimerView', () => {
 
   it('formats a schedule in its zone and a follow-up in UTC', () => {
     const schedule = toTimerView(timer(), InboxAccess.OWNER, NOW_MS);
-    expect(schedule.scheduledAt?.text).toBe('2026-12-22 09:00 Europe/Berlin');
+    expect(schedule.scheduledAt?.text).toBe('22 Dec 2026, 08:00 UTC (22 Dec 2026, 09:00 Europe/Berlin)');
     expect(schedule.cron).toBe('0 9 * * *');
     expect(schedule.fireCount).toBe(3);
     const followUp = toTimerView(timer({ kind: TimerKind.FOLLOW_UP, tz: 'Europe/Berlin', cron: 'x' }), InboxAccess.OWNER, NOW_MS);
-    expect(followUp.scheduledAt?.text).toBe('2026-12-22 08:00 UTC');
+    expect(followUp.scheduledAt?.text).toBe('22 Dec 2026, 08:00 UTC');
     expect(followUp.tz).toBeNull();
     expect(followUp.cron).toBeNull();
   });
@@ -254,7 +254,7 @@ describe('toTimerView', () => {
   it('uses UTC and sets zoneFallback for a zone that Intl does not know', () => {
     const view = toTimerView(timer({ tz: 'Mars/Base' }), InboxAccess.OWNER, NOW_MS);
     expect(view.zoneFallback).toBe(true);
-    expect(view.scheduledAt?.text).toBe('2026-12-22 08:00 UTC');
+    expect(view.scheduledAt?.text).toBe('22 Dec 2026, 08:00 UTC');
   });
 
   it('marks a back-off only for an active timer whose next fire is after its slot', () => {

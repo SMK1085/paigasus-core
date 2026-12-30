@@ -2,15 +2,18 @@
 //
 // /iam/audit (spec § 6.6, AC 4). The page asks discovery, not mayI(): the Audit nav entry is the
 // affordance and mayI() hides it (Task 15); a typed URL is a user action, and IAM answers it.
+import type { Metadata } from 'next';
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage, ZoneLink } from '@paigasus/app-shell';
-import { EmptyState, ErrorState, PageHeader, SectionCard, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
+import { DateTime, EmptyState, ErrorState, PageHeader, SectionCard, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
 import { PRESENTATION_COPY } from '../../_components/error-copy';
 import { PageError } from '../../_components/page-error';
 import { discovery, iamClients, sessionToken } from '../../../lib/console';
 import { parseCursor } from '../../../lib/paging';
 import { auditGate, loadAuditPage } from './load';
+
+export const metadata: Metadata = { title: 'Audit' };
 
 type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> };
 
@@ -21,7 +24,8 @@ export default async function AuditPage({ searchParams }: Props): Promise<ReactE
   if (gate === 'degraded') {
     return (
       <ConsolePage crumbs={[{ label: 'Audit' }]} className="gap-6" data-testid="audit-degraded" header={<PageHeader title="Audit log" />}>
-        <ErrorState title={PRESENTATION_COPY.degraded.title} description={PRESENTATION_COPY.degraded.body} />
+        {/* No card is around this view: the heading is one level below the h1 of the page. */}
+        <ErrorState headingLevel={2} title={PRESENTATION_COPY.degraded.title} description={PRESENTATION_COPY.degraded.body} />
       </ConsolePage>
     );
   }
@@ -73,7 +77,9 @@ export default async function AuditPage({ searchParams }: Props): Promise<ReactE
             <TableBody>
               {rows.map((row) => (
                 <TableRow key={row.id}>
-                  <TableCell>{row.occurredAt ?? '—'}</TableCell>
+                  <TableCell>
+                    <DateTime value={row.occurredAt} />
+                  </TableCell>
                   <TableCell>
                     <code className="text-xs">{row.actorPrn}</code>
                   </TableCell>

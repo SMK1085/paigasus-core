@@ -15,9 +15,9 @@ function view(over: Partial<TimerView> = {}): TimerView {
     status: 'active',
     cron: null,
     tz: null,
-    createdAt: at('2026-12-01 08:00 UTC'),
-    scheduledAt: at('2026-12-22 08:00 UTC'),
-    nextFireAt: at('2026-12-22 08:00 UTC'),
+    createdAt: at('1 Dec 2026, 08:00 UTC'),
+    scheduledAt: at('22 Dec 2026, 08:00 UTC'),
+    nextFireAt: at('22 Dec 2026, 08:00 UTC'),
     lastFiredAt: null,
     fireCount: 0,
     fireAttempts: 0,
@@ -61,25 +61,27 @@ describe('timeLines', () => {
     expect(timeLines(view({ ...schedule, nextFireAt: at('2026-12-22 09:00 Europe/Berlin') }))).toEqual(['Next 2026-12-22 09:00 Europe/Berlin', 'Fired 14 times']);
   });
   it('shows the next fire of an active follow-up', () => {
-    expect(timeLines(view())).toEqual(['Next 2026-12-22 08:00 UTC']);
+    expect(timeLines(view())).toEqual(['Next 22 Dec 2026, 08:00 UTC']);
   });
   it('shows the slot and the retry time of a back-off', () => {
-    expect(timeLines(view({ backOff: true, scheduledAt: at('2026-12-22 08:00 UTC'), nextFireAt: at('2026-12-22 08:10 UTC') }))).toEqual(['Slot 2026-12-22 08:00 UTC. Retry at 2026-12-22 08:10 UTC.']);
+    expect(timeLines(view({ backOff: true, scheduledAt: at('22 Dec 2026, 08:00 UTC'), nextFireAt: at('22 Dec 2026, 08:10 UTC') }))).toEqual([
+      'Slot 22 Dec 2026, 08:00 UTC. Retry at 22 Dec 2026, 08:10 UTC.',
+    ]);
   });
   it('shows the due time of a paused follow-up', () => {
-    expect(timeLines(view({ status: 'paused' }))).toEqual(['Due 2026-12-22 08:00 UTC']);
+    expect(timeLines(view({ status: 'paused' }))).toEqual(['Due 22 Dec 2026, 08:00 UTC']);
   });
   it('adds the fire-at-once line to a paused follow-up that is due', () => {
-    expect(timeLines(view({ status: 'paused', duePast: true }))).toEqual(['Due 2026-12-22 08:00 UTC', 'It fires at once when you resume it.']);
+    expect(timeLines(view({ status: 'paused', duePast: true }))).toEqual(['Due 22 Dec 2026, 08:00 UTC', 'It fires at once when you resume it.']);
   });
   it('shows the resume rule of a paused schedule', () => {
     expect(timeLines(view({ ...schedule, status: 'paused', fireCount: 1 }))).toEqual(['Paused. It fires at the first slot after a resume.', 'Fired 1 times']);
   });
   it('shows the due time and the tries of a failed timer', () => {
-    expect(timeLines(view({ status: 'failed', fireAttempts: 5 }))).toEqual(['Due 2026-12-22 08:00 UTC', 'Tried 5 times']);
+    expect(timeLines(view({ status: 'failed', fireAttempts: 5 }))).toEqual(['Due 22 Dec 2026, 08:00 UTC', 'Tried 5 times']);
   });
   it('adds the zone fallback note to a schedule', () => {
-    expect(timeLines(view({ ...schedule, zoneFallback: true, fireCount: 0 }))).toEqual(['Next 2026-12-22 08:00 UTC', 'Fired 0 times', 'The console does not know this zone. The times are in UTC.']);
+    expect(timeLines(view({ ...schedule, zoneFallback: true, fireCount: 0 }))).toEqual(['Next 22 Dec 2026, 08:00 UTC', 'Fired 0 times', 'The console does not know this zone. The times are in UTC.']);
   });
   it('an unknown status has no action and no time line', () => {
     const unknown = view({ status: 'unknown' });

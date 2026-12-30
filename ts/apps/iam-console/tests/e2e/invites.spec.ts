@@ -65,10 +65,10 @@ test('R23: an admin makes an invite link, the invited person opens it in a new c
   expect(created).toHaveLength(1);
   expect(created[0]?.request).toMatchObject({ email: EMAIL, roleKey: 'org_member' });
 
-  // Step 2: the Invited list has the row with `Made today`, and it shows no link.
+  // Step 2: the Invited list has the row with the day of the link, and it shows no link.
   const row = page.getByRole('row').filter({ hasText: EMAIL });
   await expect(row).toHaveCount(1);
-  await expect(row).toContainText('Made today');
+  await expect(row).toContainText(/Made \d{1,2} [A-Z][a-z]{2} \d{4}/);
   await expect(page.getByText(token ?? 'no-token')).toHaveCount(0);
 
   // Step 3: the invited person opens the link in a NEW context (a new session; SMA-652 never reuses a login page).

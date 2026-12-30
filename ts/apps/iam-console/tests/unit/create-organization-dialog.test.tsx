@@ -8,6 +8,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
+import { ToastProvider } from '@paigasus/ui';
 import type { ActionState } from '@paigasus/console-core';
 import { CreateForm } from '../../app/_components/create-form';
 import { CreateOrganizationDialog } from '../../app/(console)/orgs/create-organization-dialog';
@@ -17,7 +18,7 @@ vi.mock('next/navigation', async (importOriginal) => ({ ...(await importOriginal
 function zoned(child: ReactElement): ReactElement {
   return (
     <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-      {child}
+      <ToastProvider>{child}</ToastProvider>
     </ZoneProvider>
   );
 }
@@ -55,6 +56,7 @@ describe('CreateOrganizationDialog', () => {
       expect(screen.queryByRole('dialog')).toBeNull();
     });
     expect(action).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('toast-region').textContent).toContain('Organization created.');
   });
 });
 

@@ -3,6 +3,7 @@
 //
 // The members view (SMA-931 spec § 7.2). A server component, rendered here as a plain function with a fixed
 // view. There is no axe case: iam-console has no axe-core and the plan adds no dependency (pre-flight M5).
+import { ToastProvider } from '@paigasus/ui';
 import type { ReactElement, ReactNode } from 'react';
 import type { ActionState } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
@@ -70,7 +71,7 @@ function page(over: Partial<MembersPageView> = {}): MembersPageView {
 function mount(view: MembersPageView) {
   return render(
     <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-      {MembersView({ view })}
+      <ToastProvider>{MembersView({ view })}</ToastProvider>
     </ZoneProvider>,
   );
 }
@@ -298,7 +299,7 @@ describe('MembersView, a failed role save', () => {
 
   const element = (view: MembersPageView) => (
     <ZoneProvider zone="iam" zones={{ iam: '/iam' }}>
-      {MembersView({ view })}
+      <ToastProvider>{MembersView({ view })}</ToastProvider>
     </ZoneProvider>
   );
   const failed = (): Promise<ActionState> => Promise.resolve({ ok: false, error: PARTIAL });
@@ -463,7 +464,7 @@ describe('MembersView, a failed role save', () => {
   async function removeAnn(user: ReturnType<typeof userEvent.setup>): Promise<void> {
     await user.click(screen.getByRole('button', { name: 'Actions for Ann Lee' }));
     await user.click(screen.getByRole('menuitem', { name: 'Remove' }));
-    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }));
   }
 
   it('removes_the_message_when_the_member_is_removed', async () => {
@@ -474,7 +475,7 @@ describe('MembersView, a failed role save', () => {
       .mockClear()
       .mockImplementation(() => Promise.resolve({ ok: true }));
     await removeAnn(user);
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(alerts()).toEqual([]);
   });
 
@@ -484,7 +485,7 @@ describe('MembersView, a failed role save', () => {
     await failTheSaveOfAnn(user, rerender);
     vi.mocked(removeMemberAction).mockClear().mockImplementation(failed);
     await removeAnn(user);
-    await waitFor(() => expect(within(screen.getByRole('dialog')).getByTestId('form-error')).toBeTruthy());
+    await waitFor(() => expect(within(screen.getByRole('alertdialog')).getByTestId('form-error')).toBeTruthy());
     await user.keyboard('{Escape}');
     await waitFor(expectTheErrorOfAnn);
   });

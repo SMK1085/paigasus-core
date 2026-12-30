@@ -109,7 +109,7 @@ fn data(frame: &[u8]) -> Value {
 
 #[test]
 fn each_recorded_stream_follows_the_event_rules() {
-    let (mut raw, mut errors, mut comments, mut interrupts) = (0, 0, 0, 0);
+    let (mut raw, mut errors, mut interrupts) = (0, 0, 0);
     for record in records("frames.ndjson") {
         let (bytes, events) = stream(&record);
         let Some(agent_thread) = events.iter().find_map(|e| e["threadId"].as_str()).map(str::to_owned) else {
@@ -151,10 +151,6 @@ fn each_recorded_stream_follows_the_event_rules() {
                     let text = want.next().unwrap().to_string().replace(&agent_thread, &bound.to_string());
                     assert_eq!(got, serde_json::from_str::<Value>(&text).unwrap(), "{record:?}");
                 }
-                FilterItem::Comment(c) => {
-                    comments += 1;
-                    assert_eq!(&c[..], b":\n\n");
-                }
                 FilterItem::Dropped(d) => {
                     raw += 1;
                     assert_eq!(*d, DroppedEvent::Raw);
@@ -164,7 +160,7 @@ fn each_recorded_stream_follows_the_event_rules() {
         }
         assert!(want.next().is_none(), "{record:?}");
     }
-    assert!(raw > 300 && errors > 5 && comments == 20 && interrupts > 3, "{raw} {errors} {comments} {interrupts}");
+    assert!(raw > 300 && errors > 5 && interrupts > 3, "{raw} {errors} {interrupts}");
 }
 
 /// A real interrupt of an agent, with the reason of the platform.

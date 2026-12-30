@@ -14,6 +14,7 @@
 // section, and its errors are page errors.
 //
 // PageError is called as a function, so forbidden() and notFound() throw before the page renders.
+import type { Metadata } from 'next';
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
@@ -33,6 +34,8 @@ import { loadOrg } from './load';
 type Props = {
   params: Promise<{ org: string }>;
 };
+
+export const metadata: Metadata = { title: 'Organization' };
 
 export default async function OrgPage({ params }: Props): Promise<ReactElement> {
   const { org } = await params;

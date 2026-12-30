@@ -7,7 +7,7 @@
 // second has `true`. No state holds it. So a user who closes the second dialog and starts again has the
 // first form again, and the first submit sends false.
 import type { ReactElement } from 'react';
-import { DialogFooter, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
+import { Button, DialogFooter, SubmitButton } from '@paigasus/ui';
 import type { ReplayState } from '../(console)/orgs/[org]/inboxes/[inbox]/state';
 
 export type ReplayFormStage = 'first' | 'second';
@@ -73,12 +73,12 @@ export function ReplayForm({
         {pending && slow ? <div data-testid="replay-slow">{slowNotice}</div> : null}
       </div>
       <DialogFooter>
-        <button type="button" disabled={pending} onClick={onCancel} className={SECONDARY_BUTTON_CLASS} data-testid="replay-cancel">
+        <Button disabled={pending} onClick={onCancel} data-testid="replay-cancel">
           {cancelLabel}
-        </button>
-        <button type="submit" disabled={pending} className={PRIMARY_BUTTON_CLASS} data-testid={submitTestId}>
+        </Button>
+        <SubmitButton pending={pending} data-testid={submitTestId}>
           {submitLabel}
-        </button>
+        </SubmitButton>
       </DialogFooter>
     </form>
   );

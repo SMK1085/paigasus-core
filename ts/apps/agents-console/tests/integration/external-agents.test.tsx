@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
 import { organizationPrn, resetDiscoveryForTest } from '@paigasus/console-core';
+import { ToastProvider } from '@paigasus/ui';
 import { agentsError, createFakeExternalAgents, type FakeAgentsHandlers, type FakeExternalAgentsOptions } from '@paigasus/console-core/testing';
 import { agentPrn } from '../../lib/agent-prn';
 import { setRequestCookies } from '../support/next-headers';
@@ -102,7 +103,8 @@ afterEach(() => {
 const markup = (node: ReactNode): string =>
   renderToStaticMarkup(
     <ZoneProvider zone="agents" zones={{ agents: '/agents' }}>
-      {node}
+      {/* AppShell mounts it in the app. */}
+      <ToastProvider>{node}</ToastProvider>
     </ZoneProvider>,
   );
 const list = async (query: Record<string, string> = {}): Promise<string> => markup(await AgentsPage({ params: Promise.resolve({ org: ORG }), searchParams: Promise.resolve(query) }));

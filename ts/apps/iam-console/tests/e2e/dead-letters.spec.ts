@@ -23,12 +23,12 @@ test('R17: iam.deadletters reported and the user is Root, so the page lists, rep
   await page.goto(harness.url('/iam/dead-letters'));
   await waitForHydration(page);
   const rows = page.getByTestId('dead-letter-row');
-  const region = page.getByTestId('dead-letters-result');
   await expect(rows).toHaveCount(2);
 
   const replaysBefore = harness.iam.callsTo('outbox.replayDeadLetter').length;
   await page.getByTestId(`dead-letter-controls-${DEAD_LETTER_A_ID}`).getByRole('button', { name: 'Replay' }).click();
-  await expect(region).toContainText(`Replayed event ${DEAD_LETTER_A_ID}.`);
+  const toasts = page.getByTestId('toast-region');
+  await expect(toasts).toContainText(`Replayed event ${DEAD_LETTER_A_ID}.`);
   await expect(rows).toHaveCount(1);
   const replays = harness.iam.callsTo('outbox.replayDeadLetter').slice(replaysBefore);
   expect(replays).toHaveLength(1);
@@ -36,16 +36,18 @@ test('R17: iam.deadletters reported and the user is Root, so the page lists, rep
 
   const discardsBefore = harness.iam.callsTo('outbox.discardDeadLetter').length;
   const controlsB = page.getByTestId(`dead-letter-controls-${DEAD_LETTER_B_ID}`);
-  await controlsB.getByRole('button', { name: 'Discard' }).click();
-  await expect(controlsB.getByText(`Discard event ${DEAD_LETTER_B_ID}?`, { exact: false })).toBeVisible();
+  await controlsB.getByRole('button', { name: `Discard event ${DEAD_LETTER_B_ID}` }).click();
+  const discardDialog = page.getByRole('alertdialog', { name: 'Discard event' });
+  await expect(discardDialog.getByText(`Discard event ${DEAD_LETTER_B_ID}?`, { exact: false })).toBeVisible();
   expect(harness.iam.callsTo('outbox.discardDeadLetter').length).toBe(discardsBefore);
-  await controlsB.getByRole('button', { name: 'Confirm discard' }).click();
+  await discardDialog.getByRole('button', { name: 'Discard', exact: true }).click();
 
-  await expect(region).toContainText(`Discarded event ${DEAD_LETTER_B_ID}.`);
+  await expect(toasts).toContainText('Event discarded.');
+  await expect(discardDialog).toHaveCount(0);
   await expect(rows).toHaveCount(0);
   await expect(page.getByText('No dead letters')).toBeVisible();
-  // The frame outlived the swap from the table to the empty state, so the result is still there.
-  await expect(region).toContainText(`Discarded event ${DEAD_LETTER_B_ID}.`);
+  // The toast outlived the swap from the table to the empty state.
+  await expect(toasts).toContainText('Event discarded.');
   const discards = harness.iam.callsTo('outbox.discardDeadLetter').slice(discardsBefore);
   expect(discards).toHaveLength(1);
   expect(discards[0]?.request).toMatchObject({ id: DEAD_LETTER_B_ID });
@@ -122,10 +124,11 @@ test('R20: a parked-time filter reaches IAM and survives paging, and one bulk re
   const bulkBefore = harness.iam.callsTo('outbox.bulkReplayDeadLetters').length;
   const bulk = page.getByRole('form', { name: 'Bulk replay' });
   await bulk.getByLabel('Max rows').fill('5');
-  await bulk.getByRole('button', { name: 'Bulk replay…' }).click();
-  await expect(bulk.getByText('Replay up to 5 parked events.', { exact: false })).toBeVisible();
+  await page.getByRole('button', { name: 'Bulk replay…' }).click();
+  const bulkDialog = page.getByRole('alertdialog', { name: 'Bulk replay' });
+  await expect(bulkDialog.getByText('Replay up to 5 parked events.', { exact: false })).toBeVisible();
   expect(harness.iam.callsTo('outbox.bulkReplayDeadLetters').length).toBe(bulkBefore);
-  await bulk.getByRole('button', { name: 'Confirm bulk replay' }).click();
+  await bulkDialog.getByRole('button', { name: 'Confirm bulk replay' }).click();
 
   // A and B are in the window and C is not, so a budget of 5 replays 2.
   await expect(region).toContainText('Replayed 2 events.');
