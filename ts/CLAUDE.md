@@ -119,13 +119,16 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   server build cannot load the napi binding from an in-monorepo `file:` or `link:` dependency:
   pnpm installs a `file:` target once, at install time, by the package's `files` allowlist, and
   Turbopack refuses a `link:` symlink whose target is outside its root. So the kernel's `.` export
-  is the wasm entry under every condition, and the napi entry is `@paigasus/kernel/napi`, which only
+  is the wasm binding under every condition: `workerd` selects `src/workerd.ts` and every other
+  condition selects `src/wasm.ts` (SMA-432). The napi entry is `@paigasus/kernel/napi`, which only
   the kernel's own tests name. The published npm model of `@paigasus/node-bindings` (a loader-only
   package plus seven per-platform packages) is correct and unchanged.
   `rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.wasm` and its four glue files are **committed**,
   because pnpm links the crate before any build task runs. `moon run
   paigasus-kernel-ts:generate-wasm` is their only writer: run it after a Rust kernel or wasm-binding
-  edit, and commit all five. `paigasus-kernel-ts:test` holds them to the source with seven checks.
+  edit, and commit all five. The same directory holds two hand-written files, `workerd-entry.js` and
+  `workerd-entry.d.ts` (SMA-432). The package ships them, and `generate-wasm` does not write them.
+  `paigasus-kernel-ts:test` holds them to the source with seven checks.
   Check 1: the committed glue equals the glue of a fresh build.
   Check 2: the binary's import and export lists equal those of a fresh build.
   Check 3: the committed pair replays all six parity corpora.
@@ -179,6 +182,13 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   PRN pages, because `src/index.ts` re-exports the module and `@paigasus/wasm` is side-effectful.
   Node prints an `ExperimentalWarning` for the wasm import in every console vitest run; it is
   harmless.
+- **`@paigasus/kernel-workerd-smoke` runs the `workerd` entry of the kernel on the real workerd
+  binary** (SMA-432). It is private and no application depends on it, so the console images do not
+  install miniflare or workerd. Its `moon.yml` has no `dependsOn` and no `deps` on the kernel: the
+  test reads the committed artifacts, and an edge would compile Rust. Its `test` task runs
+  `vitest run` without `--passWithNoTests`, so a renamed test file cannot give a green task with no
+  test. `ts/pnpm-workspace.yaml` sets `workerd: false` in `allowBuilds`: the binary comes from a
+  per-platform optional package, so the postinstall script is not necessary.
 - The `ts` project's `sources` group names app code directories BY HAND (`apps/*/app/**/*`,
   `apps/*/lib/**/*`, `apps/*/proxy.ts`). `ts:lint` runs `eslint .` over the whole tree, but Moon
   re-runs it only for a file in its `sources` or `tests` group (or one of its config inputs), so a

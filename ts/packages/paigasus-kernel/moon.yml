@@ -71,7 +71,7 @@ tasks:
       # (SMA-667). The committed index.js and index.d.ts are not its outputs.
       - '/rs/crates/bindings/paigasus-node-bindings/Cargo.toml'
       - '/rs/crates/bindings/paigasus-node-bindings/package.json'
-      # SMA-536. The `tsc` of this task reads the INSTALLED copy of index.d.ts and of the two wasm
+      # SMA-536. The `tsc` of this task reads the INSTALLED copy of index.d.ts and of the wasm
       # typings through ts/node_modules (src/binding-parity.types.ts). The preflight
       # ts/scripts/check-installed-bindings.mjs runs first and fails unless the installed copies
       # equal the committed files. So `tsc` reads bytes equal to the committed files, and the

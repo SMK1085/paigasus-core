@@ -58,6 +58,10 @@ it too — a bad edit there already reds the ordinary `moon ci` build, so the im
 new coverage. The five committed wasm artifacts and `rs/crates/bindings/paigasus-wasm/package.json`
 are `inputs` of the console `build`/`test` tasks (`ts/apps/*/moon.yml`,
 `ts/packages/paigasus-console-core/moon.yml`) for this reason, and stay off the filter.
+The two hand-written files of that crate, `workerd-entry.js` and `workerd-entry.d.ts`, also stay
+off the filter (SMA-432). They are `inputs` of the console `test` tasks, and the `.d.ts` file is
+also an input of the console `typecheck` tasks. They are not inputs of the console `build` tasks,
+because the Next build does not select them.
 `rs/crates/bindings/paigasus-node-bindings/package.json` and its two siblings, `index.js` and
 `index.d.ts`, are `inputs` of `paigasus-kernel-ts:test` for the same reason, and stay off the
 filter. Since SMA-667 the build tasks do not write the two glue files, and

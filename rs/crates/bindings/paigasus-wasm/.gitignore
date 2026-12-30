@@ -1,6 +1,8 @@
 # wasm-pack emits the binary and the glue here. SMA-634: ALL FIVE are committed, and
-# `moon run paigasus-kernel-ts:generate-wasm` is their only writer. A console loads the committed
-# copy, because pnpm links a `file:` dependency once, at install time, before any build task runs.
+# `moon run paigasus-kernel-ts:generate-wasm` is their only writer. The package also ships two
+# hand-written files, `workerd-entry.js` and `workerd-entry.d.ts` (SMA-432). A console loads the
+# committed copy, because pnpm links a `file:` dependency once, at install time, before any build
+# task runs.
 #
 # NOTE: `wasm-pack build` CLEANS its --out-dir each run (it overwrites .gitignore with a bare `*`
 # and DELETES package.json, even with --no-pack), so every task builds into a gitignored scratch
@@ -24,5 +26,6 @@
 # dot-prefixed: `actions/upload-artifact` excludes hidden files by default, so a dot-prefixed path
 # uploads NOTHING and fails the job with "No files were found" — measured on prebuild.yml's first
 # run with the wasm build in it, after the build step had already reported success. prebuild.yml
-# copies the glue and the CRATE-ROOT package.json here, then uploads this directory (SMA-579).
+# copies the glue, the CRATE-ROOT package.json, the two hand-written workerd files and README.md
+# here, then uploads this directory (SMA-579, SMA-432).
 wasm-dist/
