@@ -142,6 +142,21 @@ describe('the groups', () => {
     ]);
   });
 
+  it('NaN and null are in one group with the label "None"', async () => {
+    const user = userEvent.setup();
+    const table = defineDataTable<Person>({
+      rowId: (row) => row.id,
+      columns: (col) => [col.accessor('name', { header: 'Name', rowHeader: true }), col.accessor('age', { header: 'Age', group: true })],
+    });
+    const person = (id: string, name: string, age: number | null): Person => ({ id, name, team: null, age, joined: '2024-01-01' });
+    render(people([person('a', 'One', Number.NaN), person('b', 'Two', 7), person('c', 'Three', null)], table));
+    await groupBy(user, 'Age');
+    expect(groups()).toEqual([
+      ['Age: None (2)', ['One', 'Three']],
+      ['Age: 7 (1)', ['Two']],
+    ]);
+  });
+
   it('an accessor value that is undefined or a boolean makes groups too', async () => {
     const user = userEvent.setup();
     const table = defineDataTable<Person>({

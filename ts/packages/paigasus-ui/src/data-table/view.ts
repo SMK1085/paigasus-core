@@ -11,16 +11,21 @@ export function filterMatches(text: string, input: string): boolean {
   return text.toLowerCase().includes(input.trim().toLowerCase());
 }
 
+/** The filter value of the library: the input of the user and the ids of the columns that the filter reads. */
+export type FilterValue = { readonly input: string; readonly columnIds: readonly string[] };
+
 /**
  * The text filter of the library, for a row. The library calls it for one column at a time. It ignores
- * that column and reads all columns with `filter: true`, so an input can span two columns.
+ * that column and reads all columns of the filter value, so an input can span two columns.
+ *
+ * The library keeps the filtered rows until the rows or the filter value change. It does not look at
+ * the visible columns. So this function takes the columns from the filter value, not from the table.
  */
-export function rowMatchesFilter(row: Row<LayerFeatures, LayerRow>, _columnId: string, input: string): boolean {
-  const texts = row.table.getAllLeafColumns().flatMap((column) => {
-    const options = column.columnDef.meta?.options;
-    if (options?.filter !== true) return [];
-    if (options.filterText !== undefined) return [options.filterText(row.original)];
-    const value: unknown = row.getValue(column.id);
+export function rowMatchesFilter(row: Row<LayerFeatures, LayerRow>, _columnId: string, { input, columnIds }: FilterValue): boolean {
+  const texts = columnIds.flatMap((id) => {
+    const filterText = row.table.getColumn(id)?.columnDef.meta?.options.filterText;
+    if (filterText !== undefined) return [filterText(row.original)];
+    const value: unknown = row.getValue(id);
     return value === null || value === undefined ? [] : [textOf(value)];
   });
   return filterMatches(texts.join(' '), input);
@@ -40,8 +45,8 @@ export function groupHeaderText(options: LayerColumnMeta['options'], value: Grou
   return `${options.header}: ${label} (${String(count)})`;
 }
 
-/** An empty text and `null` are the same group value. */
-const normalised = (value: GroupValue): GroupValue => (value === '' ? null : value);
+/** An empty text, a number that is not finite and `null` are the same group value. JSON has no `NaN`. */
+const normalised = (value: GroupValue): GroupValue => (value === '' || (typeof value === 'number' && !Number.isFinite(value)) ? null : value);
 
 /** The key of one group of one column. JSON keeps the two parts and the type of the value apart. */
 export function groupKey(columnId: string, value: GroupValue): string {

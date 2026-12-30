@@ -13,7 +13,7 @@ import { Header } from './header';
 import { Pagination } from './pagination';
 import { Toolbar } from './toolbar';
 import type { DataTableMode, DataTableProps } from './types';
-import { clampPage, groupHeaderText, groupKey, groupsInOrder, groupValueOf, rowMatchesFilter } from './view';
+import { clampPage, groupHeaderText, groupKey, groupsInOrder, groupValueOf, rowMatchesFilter, type FilterValue } from './view';
 
 const DEFAULT_PAGE_SIZE = 50;
 /** With fewer rows, a table has no grouping. */
@@ -29,9 +29,12 @@ function hasFullList(mode: DataTableMode): mode is DataTableMode & { readonly ki
  * The number of rows of a browser page, or `null` when the table shows all its rows. This is the one
  * condition for the pages: the cut of the rows and the page controls both read it. A partial list has
  * pages too, because a page does not change the order or the set of the rows. A grouped table has none.
+ * A page size below 1, or one that is not finite, gives no correct page count. The default replaces it.
  */
 function browserPageSize(mode: DataTableMode, grouped: boolean): number | null {
-  return mode.kind === 'complete' && !grouped ? (mode.pageSize ?? DEFAULT_PAGE_SIZE) : null;
+  if (mode.kind !== 'complete' || grouped) return null;
+  const { pageSize = DEFAULT_PAGE_SIZE } = mode;
+  return Number.isFinite(pageSize) && pageSize >= 1 ? pageSize : DEFAULT_PAGE_SIZE;
 }
 
 /**
@@ -53,6 +56,21 @@ function columnVisibility(definition: ResolvedDefinition, context: unknown): Rec
   const { columns, columnVisible } = definition;
   if (columnVisible === undefined) return {};
   return Object.fromEntries(columns.flatMap(({ id }) => (id === undefined ? [] : [[id, columnVisible(id, context)]])));
+}
+
+/** The ids of the columns that the text filter reads now. It does not read a hidden column. */
+function filterColumnIdsOf(definition: ResolvedDefinition, visibility: Record<string, boolean>): readonly string[] {
+  return definition.columns.flatMap(({ id, meta }) => (id === undefined || meta?.options.filter !== true || visibility[id] === false ? [] : [id]));
+}
+
+/**
+ * The filter value of the library. An empty input is no filter. The value is a new object when the
+ * input or the columns change, and only then. The library compares it to know when to filter again.
+ */
+function useFilterValue(input: string, columnIds: readonly string[]): FilterValue | '' {
+  // The array of ids is new on each render. Its text is not.
+  const idsText = JSON.stringify(columnIds);
+  return useMemo(() => (input === '' ? '' : { input, columnIds: JSON.parse(idsText) as readonly string[] }), [input, idsText]);
 }
 
 type GroupColumn = { readonly id: string; readonly header: string; readonly options: LayerColumnMeta['options'] };
@@ -106,6 +124,8 @@ export function DataTable<Row, Context>(props: DataTableProps<Row, Context>): Re
   // At most one column sorts the table.
   const [sorting, setSorting] = useState<SortingState>([]);
   const [filter, setFilter] = useState('');
+  const filterColumnIds = filterColumnIdsOf(definition, visibility);
+  const filterValue = useFilterValue(filter, filterColumnIds);
   const [pageIndex, setPageIndex] = useState(0);
   const [groupColumnId, setGroupColumnId] = useState<string | null>(null);
   // The keys of `groupKey`. A group that goes away keeps its key, so it comes back closed.
@@ -125,6 +145,11 @@ export function DataTable<Row, Context>(props: DataTableProps<Row, Context>): Re
     setSorting([]);
     setPageIndex(0);
   }
+  // With no visible filter column there is no input, so the user could not remove the filter.
+  if (filter !== '' && filterColumnIds.length === 0) {
+    setFilter('');
+    setPageIndex(0);
+  }
   // A hidden column cannot group the table either.
   if (groupColumnId !== null && visibility[groupColumnId] === false) changeGroupColumn(null);
   const table = useLayerTable({
@@ -134,7 +159,7 @@ export function DataTable<Row, Context>(props: DataTableProps<Row, Context>): Re
     getRowId: definition.rowId,
     meta: { context },
     globalFilterFn: rowMatchesFilter,
-    state: { columnVisibility: visibility, sorting, globalFilter: filter, pagination: { pageIndex, pageSize: pageSize ?? DEFAULT_PAGE_SIZE } },
+    state: { columnVisibility: visibility, sorting, globalFilter: filterValue, pagination: { pageIndex, pageSize: pageSize ?? DEFAULT_PAGE_SIZE } },
   });
   const visibleColumns = table.getVisibleLeafColumns();
   const onSort = (columnId: string): void => {
@@ -165,19 +190,19 @@ export function DataTable<Row, Context>(props: DataTableProps<Row, Context>): Re
     if (existing !== pageIndex) setPageIndex(existing);
   }
   const pagesName = label === undefined ? { 'aria-labelledby': labelledBy } : { 'aria-label': `${label} pages` };
-  const serverPager = mode.kind === 'server' && mode.pager !== null ? <Pager {...mode.pager} /> : null;
+  // With no href the `Pager` renders nothing, so it gets no footer element.
+  const serverPager = mode.kind === 'server' && mode.pager !== null && (mode.pager.previousHref !== null || mode.pager.nextHref !== null) ? <Pager {...mode.pager} /> : null;
   const footer = pageCount > 1 ? <Pagination name={pagesName} pageIndex={pageIndex} pageCount={pageCount} onPageChange={setPageIndex} /> : serverPager;
   // A caption is the name of the table. An aria attribute would replace it.
   const name = caption === undefined ? { 'aria-label': label, 'aria-labelledby': labelledBy } : {};
 
+  // With no rows, no `empty` prop, no toolbar and no pager, the wrapper has no child and takes no space.
   return (
-    <div className="flex min-w-0 flex-col gap-3">
+    <div className="flex min-w-0 flex-col gap-3 empty:hidden">
       <Toolbar
         page={toolbar}
         filter={
-          controls !== null && definition.columns.some((column) => column.meta?.options.filter === true)
-            ? { label: controls.filterLabel ?? 'Filter', value: filter, onValueChange: onFilterChange, shown: matchCount, total: rows.length }
-            : null
+          controls !== null && filterColumnIds.length > 0 ? { label: controls.filterLabel ?? 'Filter', value: filter, onValueChange: onFilterChange, shown: matchCount, total: rows.length } : null
         }
         group={canGroup ? { label: controls.groupLabel ?? 'Group by', value: groupColumn?.id ?? null, columns: groupColumns, onValueChange: onGroupChange } : null}
       />
@@ -199,8 +224,7 @@ export function DataTable<Row, Context>(props: DataTableProps<Row, Context>): Re
           />
         </Table>
       )}
-      {/* The pager is null with no href. The empty footer must then take no space. */}
-      {footer === null ? null : <div className="empty:hidden">{footer}</div>}
+      {footer === null ? null : <div>{footer}</div>}
     </div>
   );
 }

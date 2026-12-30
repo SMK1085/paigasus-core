@@ -216,11 +216,15 @@ describe('the states with no rows', () => {
     expect(screen.getByRole('heading', { name: 'No people' }).tagName).toBe(`H${String(headingLevel)}`);
   });
 
-  it('no rows and no empty prop renders no table and no heading', () => {
-    const { container } = render(<DataTable table={peopleTable} rows={NONE} mode={NO_PAGES} label="People" />);
-    expect(screen.queryByRole('table')).toBeNull();
-    expect(screen.queryByRole('heading')).toBeNull();
-    expect(container).toHaveTextContent('');
+  it.each([
+    ['server', NO_PAGES],
+    ['server, with a pager that has no href,', server()],
+    ['complete', COMPLETE],
+  ])('%s mode with no rows and no empty prop renders no content, and the empty wrapper takes no space', (_name, mode) => {
+    const { container } = render(<DataTable table={peopleTable} rows={NONE} mode={mode} label="People" />);
+    // The CSS `:empty` matches only an element with no child.
+    expect(container.firstElementChild).toBeEmptyDOMElement();
+    expect(container.firstElementChild).toHaveClass('empty:hidden');
   });
 
   it('server mode with no rows and a previousHref shows "No more rows." and the pager', () => {

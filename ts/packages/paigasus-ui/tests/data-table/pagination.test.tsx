@@ -32,10 +32,10 @@ function expectNoPages(): void {
 
 describe('the page controls', () => {
   it.each([12, 50])('the footer is absent when the rows fit on one page (%i rows)', (count) => {
-    const { container } = render(people(count));
+    render(people(count));
     expect(names()).toEqual(range(1, count));
     expectNoPages();
-    expect(container.querySelector('.empty\\:hidden')).toBeNull();
+    expect(screen.getByRole('table').parentElement?.nextElementSibling).toBeNull();
   });
 
   it('page 1 shows rows 1 to 50 and the text "Page 1 of 3"', () => {
@@ -111,6 +111,15 @@ describe('the page controls', () => {
     render(people(120, { ...COMPLETE, pageSize: 10 }));
     expect(pageText()).toBe('Page 1 of 12');
     expect(names()).toEqual(range(1, 10));
+  });
+
+  it.each([0, -5, 0.5, Number.NaN, Number.POSITIVE_INFINITY])('pageSize: %d gives the default page size', (pageSize) => {
+    const { rerender } = render(people(120, { ...COMPLETE, pageSize }));
+    expect(pageText()).toBe('Page 1 of 3');
+    expect(names()).toEqual(range(1, 50));
+    rerender(people(0, { ...COMPLETE, pageSize }));
+    expect(screen.queryByRole('table')).toBeNull();
+    expectNoPages();
   });
 
   it('the navigation has the name of the table', () => {

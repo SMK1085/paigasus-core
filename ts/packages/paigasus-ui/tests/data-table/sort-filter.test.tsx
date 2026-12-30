@@ -80,6 +80,16 @@ describe('the sort', () => {
     expect([names()[0], names().at(-1)]).toEqual(['Paul', 'Lena']);
   });
 
+  it('an empty text is last in both directions', async () => {
+    const user = userEvent.setup();
+    const noTeam: Person = { id: 'p00', name: 'Zoe', team: '', age: 20, joined: '2024-01-01' };
+    render(people([noTeam, ...PEOPLE.slice(0, 3)]));
+    await user.click(sortButton('Team'));
+    expect(names()).toEqual(['Adam', 'Mira', 'noor', 'Zoe']);
+    await user.click(sortButton('Team'));
+    expect(names()).toEqual(['Mira', 'noor', 'Adam', 'Zoe']);
+  });
+
   it('equal values keep the input order in both directions', async () => {
     const user = userEvent.setup();
     render(people());
@@ -244,6 +254,77 @@ describe('the text filter', () => {
     await user.type(screen.getByRole('searchbox'), 'xyz');
     expect(screen.getByRole('heading', { level: 4, name: 'Nothing matches this filter.' })).toBeInTheDocument();
     expect(screen.queryByText('Invite one.')).toBeNull();
+  });
+});
+
+describe('the text filter and a hidden column', () => {
+  type Shown = { readonly hidden: readonly string[] };
+  const table = defineDataTable<Person, Shown>({
+    rowId: (row) => row.id,
+    columns: (col) => [
+      col.accessor('id', { header: 'Id', rowHeader: true }),
+      col.accessor('name', { header: 'Name', filter: true }),
+      col.accessor('team', { header: 'Team', filter: true, filterText: (row) => row.team ?? '' }),
+    ],
+    columnVisible: (columnId, { hidden }) => !hidden.includes(columnId),
+  });
+  const view = (hidden: readonly string[], rows: readonly Person[] = PEOPLE, mode: DataTableMode = COMPLETE): ReactElement => (
+    <DataTable table={table} rows={rows} context={{ hidden }} mode={mode} label="People" />
+  );
+  const ALL_IDS = PEOPLE.map((person) => person.id);
+
+  it('the text of a column that is hidden from the start matches no row', async () => {
+    const user = userEvent.setup();
+    render(view(['team']));
+    await user.type(screen.getByRole('searchbox'), 'billing');
+    expect(screen.queryByRole('table')).toBeNull();
+    await user.clear(screen.getByRole('searchbox'));
+    await user.type(screen.getByRole('searchbox'), 'mira');
+    expect(names()).toEqual(['p01']);
+  });
+
+  it('the input is absent when each filter column is hidden', () => {
+    render(view(['name', 'team']));
+    expect(screen.queryByRole('searchbox')).toBeNull();
+    expect(names()).toEqual(ALL_IDS);
+  });
+
+  it('a column that hides while a filter is active no longer matches, and matches again when it comes back', async () => {
+    const user = userEvent.setup();
+    // The rows and the input do not change, so only the change of the columns can make a new result.
+    const { rerender } = render(view([]));
+    // The text "in" is in the team "Billing" and in the name "Ines".
+    await user.type(screen.getByRole('searchbox'), 'in');
+    expect(names()).toEqual(['p02', 'p06', 'p09', 'p11']);
+    rerender(view(['team']));
+    expect(names()).toEqual(['p11']);
+    expect(screen.getByText('1 of 12 match')).toBeInTheDocument();
+    rerender(view([]));
+    expect(names()).toEqual(['p02', 'p06', 'p09', 'p11']);
+  });
+
+  it('the filter goes away with its last visible column, and does not come back', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(view(['name']));
+    await user.type(screen.getByRole('searchbox'), 'billing');
+    expect(names()).toEqual(['p02', 'p06', 'p09']);
+    rerender(view(['name', 'team']));
+    expect(screen.queryByRole('searchbox')).toBeNull();
+    expect(names()).toEqual(ALL_IDS);
+    rerender(view(['name']));
+    expect(screen.getByRole('searchbox')).toHaveValue('');
+    expect(names()).toEqual(ALL_IDS);
+  });
+
+  it('a filter that the table drops with its last visible column goes to page 1', async () => {
+    const user = userEvent.setup();
+    const mode: DataTableMode = { ...COMPLETE, pageSize: 2 };
+    const { rerender } = render(view(['name'], PEOPLE, mode));
+    await user.type(screen.getByRole('searchbox'), 'billing');
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    rerender(view(['name', 'team'], PEOPLE, mode));
+    expect(screen.getByText('Page 1 of 6')).toBeInTheDocument();
+    expect(names()).toEqual(['p01', 'p02']);
   });
 });
 

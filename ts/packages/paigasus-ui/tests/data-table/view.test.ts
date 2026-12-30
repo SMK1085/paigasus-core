@@ -41,6 +41,13 @@ describe('groupsInOrder', () => {
     ]);
   });
 
+  it('puts a number that is not finite and null in one group with the value null', () => {
+    expect(summary(items(Number.NaN, 1, null, Number.POSITIVE_INFINITY))).toEqual([
+      [null, [0, 2, 3]],
+      [1, [1]],
+    ]);
+  });
+
   it('gives no group for no row', () => {
     expect(summary([])).toEqual([]);
   });

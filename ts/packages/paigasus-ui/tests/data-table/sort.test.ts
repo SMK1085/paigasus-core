@@ -23,4 +23,11 @@ describe('compareValues', () => {
     expect(compareValues(undefined, 1, direction)).toBeGreaterThan(0);
     expect(compareValues(null, undefined, direction)).toBe(0);
   });
+
+  it.each(['ascending', 'descending'] as const)('puts an empty text last in the %s direction', (direction) => {
+    expect(compareValues('', 'a', direction)).toBeGreaterThan(0);
+    expect(compareValues('a', '', direction)).toBeLessThan(0);
+    expect(compareValues('', 0, direction)).toBeGreaterThan(0);
+    expect(compareValues('', null, direction)).toBe(0);
+  });
 });

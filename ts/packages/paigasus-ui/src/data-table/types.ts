@@ -31,9 +31,9 @@ export type ColumnOptions<Row, Context, Value> = {
   readonly header: string;
   /** The renderer. The default prints the value. */
   readonly cell?: (args: CellArgs<Row, Context, Value>) => ReactNode;
-  /** The column can sort the table. The sort uses the accessor value. */
+  /** The column can sort the table. The sort uses the accessor value. An absent value or an empty text is last. */
   readonly sort?: boolean;
-  /** The text filter reads this column. */
+  /** The text filter reads this column while it is visible. */
   readonly filter?: boolean;
   /** The text that the filter reads. The default is the accessor value as text. */
   readonly filterText?: (row: Row) => string;
@@ -41,7 +41,7 @@ export type ColumnOptions<Row, Context, Value> = {
   readonly group?: boolean;
   /** The value that makes the groups. The default is the accessor value. */
   readonly groupValue?: (row: Row) => GroupValue;
-  /** The text of a group value. The default is the value as text. A `null` or empty value always has the text 'None'. */
+  /** The text of a group value. The default is the value as text. A `null` or empty value, or a number that is not finite, always has the text 'None'. */
   readonly groupLabel?: (value: GroupValue) => string;
   /** The header text is only for assistive technology. */
   readonly headerHidden?: boolean;
@@ -87,7 +87,7 @@ export type DataTableMode =
       readonly kind: 'complete';
       /** True when the server cut the list. The table then has no sort, no filter and no grouping. */
       readonly truncated: boolean;
-      /** The default is 50. */
+      /** The default is 50. It also replaces a number below 1 and a number that is not finite. */
       readonly pageSize?: number;
       /** The default is 'Filter'. */
       readonly filterLabel?: string;
