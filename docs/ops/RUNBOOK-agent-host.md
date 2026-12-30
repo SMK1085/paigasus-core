@@ -1335,6 +1335,8 @@ by default. Read `charts/paigasus/README.md` (section "The agent host") for the 
 | `agentHost.gateway.apiKeySecret` | Optional. A Secret with the key `api-key`. |
 | `agentHost.secretFiles` | Optional. A list of `{name, secretName, key}`. |
 | `agentHost.secretsVersion` | Optional. Change it to restart the pod. |
+| `agentHost.externalAgents.recipientPublicKeySecret` | Optional. A Secret with the key `public-key`: 32 raw bytes, the X25519 public key of the gateway. The chart refuses it with an image tag of `0.11.0` or earlier. |
+| `agentHost.externalAgents.secretVersion` | Optional. Change it after an in-place rotation of that Secret, so the pod restarts. |
 | `agentHost.configToml` | Required. The text of `agent-host.toml`. The chart writes it as given. The file always ends with one newline. This does not change the TOML. |
 | `agentHost.grpcPort` | Optional. The port of the gRPC listener. The agents console and the approval page need it. Set `grpc_addr` in `configToml` to the same port. |
 | `agentHost.resources` | Optional. Kubernetes resource requests and limits. |
@@ -1720,6 +1722,10 @@ The agent host reads every secret once at boot. Kubernetes updates a mounted fil
 changes, but the process does not read it again. After you change a Secret in place, change
 `agentHost.secretsVersion`. The pod then restarts. The chart cannot see the content of an external
 Secret.
+
+The one exception is the public key of `agentHost.externalAgents.recipientPublicKeySecret`. The agent
+host reads it again for each seal, so a new key needs no restart. Kubernetes updates the mounted file
+after a delay. To use the new key at once, change `agentHost.externalAgents.secretVersion`.
 
 ### Roll back
 

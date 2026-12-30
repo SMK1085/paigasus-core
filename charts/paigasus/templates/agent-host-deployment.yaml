@@ -37,7 +37,8 @@ spec:
         checksum/agent-host-config: {{ $c.raw | sha256sum }}
         checksum/agent-host-secrets: {{ toString (dig "secretsVersion" "" $a) | sha256sum }}
 {{- if $recipientSecret }}
-        # agentHost.externalAgents.secretVersion: the agent host reads the public key again on each
+        # The public key of agentHost.externalAgents is the exception to "every secret once at boot"
+        # above. agentHost.externalAgents.secretVersion: the agent host reads the public key again on each
         # seal, and the kubelet updates the mount (no subPath) after a delay. Bump the version after
         # an in-place rotation of the Secret to roll the pod, so the host uses the new key at once.
         checksum/agent-credential-recipient-secret: {{ $vw.v | toString | sha256sum }}

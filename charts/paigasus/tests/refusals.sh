@@ -486,7 +486,9 @@ MC_OFF="$(render)" || { echo "FAIL [model recipient key off]: expected a success
 if grep -qF -- "model-recipient" < <(printf '%s' "$MC_OFF"); then echo "FAIL [model recipient key off]: the default render holds model-recipient"; ec=1; else echo "  ok [model recipient key off]: the default render has no mount"; fi
 # SMA-1045: agentHost.externalAgents.recipientPublicKeySecret mounts the public key into the agent
 # host. The checksum is that of secretVersion, so a new version rolls the pod.
-AC_OUT="$(render "${AH[@]}" --set agentHost.externalAgents.recipientPublicKeySecret=k --set agentHost.externalAgents.secretVersion=v1)" || { echo "FAIL [agent credential key]: expected a successful render"; printf '%s\n' "$AC_OUT"; ec=1; AC_OUT=""; }
+# R14 refuses the value with a tag up to 0.11.0, so these rows name a later tag.
+AC=("${AH[@]}" --set agentHost.externalAgents.recipientPublicKeySecret=k --set-string agentHost.image.tag=0.12.0)
+AC_OUT="$(render "${AC[@]}" --set agentHost.externalAgents.secretVersion=v1)" || { echo "FAIL [agent credential key]: expected a successful render"; printf '%s\n' "$AC_OUT"; ec=1; AC_OUT=""; }
 AC_SUM="$(python3 -c 'import hashlib;print(hashlib.sha256(b"v1").hexdigest())')"
 for want in "AGENT_HOST_EXTERNAL_AGENTS__RECIPIENT_PUBLIC_KEY_FILE" "/etc/paigasus/agent-credential-recipient/public-key" "mountPath: /etc/paigasus/agent-credential-recipient" "secretName: \"k\"" "checksum/agent-credential-recipient-secret: $AC_SUM"; do
   if grep -qF -- "$want" < <(printf '%s' "$AC_OUT"); then echo "  ok [agent credential key]: renders $want"; else echo "FAIL [agent credential key]: no $want"; ec=1; fi
@@ -498,11 +500,26 @@ if grep -qF -- "agent-credential-recipient" < <(printf '%s' "$AC_OFF"); then ech
 # The value of IAM does not set the value of the agent host: an older agent host refuses the setting.
 AC_IAM="$(render "${AH[@]}" --set iam.modelCredentials.recipientPublicKeySecret=k)" || { echo "FAIL [agent credential key, IAM key set]: expected a successful render"; printf '%s\n' "$AC_IAM"; ec=1; AC_IAM=""; }
 if grep -qF -- "agent-credential-recipient" < <(printf '%s' "$AC_IAM"); then echo "FAIL [agent credential key, IAM key set]: the render holds agent-credential-recipient"; ec=1; else echo "  ok [agent credential key, IAM key set]: no mount"; fi
-expect_render "agentHost.externalAgents null (reuse-values)" "${AH[@]}" --set agentHost.externalAgents=null
+AC_NULL="$(render "${AH[@]}" --set agentHost.externalAgents=null)" || { echo "FAIL [agentHost.externalAgents null (reuse-values)]: expected a successful render"; printf '%s\n' "$AC_NULL"; ec=1; AC_NULL=""; }
+if grep -qF -- "agent-credential-recipient" < <(printf '%s' "$AC_NULL"); then echo "FAIL [agentHost.externalAgents null (reuse-values)]: the render holds agent-credential-recipient"; ec=1; else echo "  ok [agentHost.externalAgents null (reuse-values)]: no mount"; fi
 expect_fail "externalAgents a string" "agentHost.externalAgents must be a map" --set-string agentHost.externalAgents=x
 AC_TOML='agentHost.configToml="[external_agents]\nrecipient_public_key_file = \"/k\"\n"'
-expect_fail "R13 the key file also in configToml" "also sets external_agents.recipient_public_key_file" "${AH[@]}" --set agentHost.externalAgents.recipientPublicKeySecret=k --set-json "$AC_TOML"
+expect_fail "R13 the key file also in configToml" "also sets external_agents.recipient_public_key_file" "${AC[@]}" --set-json "$AC_TOML"
 expect_render "R13 the key file only in configToml" "${AH[@]}" --set-json "$AC_TOML"
+# R14: an agent host up to 0.11.0 refuses the unknown setting and does not start.
+AC_OLD="does not know the setting"
+AC_KEY=(--set agentHost.externalAgents.recipientPublicKeySecret=k)
+expect_fail "agentHost R14 the default tag" "$AC_OLD" "${AH[@]}" "${AC_KEY[@]}"
+for tag in 0.11.0 v0.11.0 0.10.1 0.11.0-rc.1 0.0.0; do
+  expect_fail "agentHost R14 tag $tag" "agentHost.externalAgents.recipientPublicKeySecret is set, and the agent host image tag $tag $AC_OLD" \
+    "${AC[@]}" --set-string "agentHost.image.tag=$tag"
+done
+expect_fail "agentHost R14 an empty tag is the appVersion" "$AC_OLD" "${AC[@]}" --set-string agentHost.image.tag=
+for tag in 0.11.1 v0.12.0 0.11.10 1.0.0 0.12.0-rc.1 dev 0.11 latest sha-0a1b2c3 0.11.0@sha256:0123; do
+  expect_render "agentHost R14 tag $tag" "${AC[@]}" --set-string "agentHost.image.tag=$tag"
+done
+expect_render "agentHost R14 the default tag without the key" "${AH[@]}" --set agentHost.externalAgents.recipientPublicKeySecret=
+expect_render "agentHost R14 does not run when disabled" "${AC_KEY[@]}"
 expect_render "R6 apiKeySecret with the golden config" "${AH[@]}" --set agentHost.gateway.apiKeySecret=k
 expect_fail "R7 grace equal to the floor" "agentHost.terminationGracePeriodSeconds is 42: it must be more than outbox.send_timeout_secs + 12 (42 s)" "${AH[@]}" --set agentHost.terminationGracePeriodSeconds=42
 expect_render "R7 grace one over the floor" "${AH[@]}" --set agentHost.terminationGracePeriodSeconds=43
