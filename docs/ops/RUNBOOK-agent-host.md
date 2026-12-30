@@ -1277,7 +1277,8 @@ log line.
 | `agent-credential-changed` (409) | For a set: the state changed in each of 3 tries. A reseal ran, or the host read a new public key. `GET /v1/external-agents/{agent}/changes` shows `reseal_credential` rows. For the reseal call: the stored generation or key id is not the expected one. | Do the write again after the reseal ends. For the reseal call, read the list again. |
 
 **Replace a credential at the agent.** A write reaches the gateway at the latest after 30 s. When the
-gateway cannot load the routes, it reaches the gateway at the latest after 300 s. Do these steps:
+gateway cannot load the routes, it uses the old state for at most 300 s. Then it answers 503
+(`agent-registry-unavailable`) until a load is successful. Do these steps:
 
 1. Let the agent accept the old and the new credential.
 2. Set the new credential with `PUT /v1/external-agents/{agent}/credential`. This ends the open runs of

@@ -981,8 +981,10 @@ one, and no field says nothing. In gRPC, the fields are `new_credential` and `re
 | yes or no | the request holds no `url` | new credential or remove | Refused with `invalid-agent-field` for the field `credential`. Use `PUT` or `DELETE` on the credential route. |
 
 **A write reaches the gateway with a delay.** The gateway uses the new state at the latest after 30 s.
-When it cannot load the routes, it uses the new state at the latest after 300 s. Until then, it can call the agent with the state before the write. So
-keep an old credential valid at the agent for this time.
+When it cannot load the routes, it uses the old state for at most 300 s. Then it answers 503
+(`agent-registry-unavailable`) until a load is successful. While it uses the old state, it can call the
+agent with the state before the write. So keep an old credential valid at the agent for 300 s after the
+write.
 
 **A removal is not a revocation.** A person who can write in the database can put back an old blob, and
 the gateway opens it. To revoke a credential, revoke it at the agent.
@@ -1096,8 +1098,8 @@ and the runbook: run m0015 before an agent definition lists a timer tool. Replac
 before an operator pauses a timer. The runbook `docs/ops/RUNBOOK-agent-host.md`, section "Upgrade
 order for migration m0015", gives the steps.
 
-If m0016 or m0017 is applied, roll them back first with their own blocks. Run the `#### m0017` block,
-and then the `#### m0016` block (both above).
+If m0017 is applied, first run its block (`#### m0017`, above). Then, if m0016 is applied, run its
+block (`#### m0016`, above). Do not run the block of a migration that is not applied: it fails.
 
 **Rollback.** The old binary does not run `down`. Do these steps in this order:
 
