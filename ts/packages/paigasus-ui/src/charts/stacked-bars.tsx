@@ -12,6 +12,7 @@ import { scaleLinear } from '@tanstack/charts/scales/linear';
 import { tooltip } from '@tanstack/charts/tooltip';
 import { useMemo, type ReactElement } from 'react';
 import { NO_VALUE_COLOR } from './colors';
+import { columnFocus } from './column-focus';
 import { formatAxisValue } from './format';
 import { ChartFrame } from './frame';
 import { axisLabels, prepareTimeSeries, type PreparedTimeSeries } from './time-series';
@@ -81,7 +82,7 @@ function definitionOf({ data, bucket, format, valueLabel }: DefinitionInput) {
         color: { domain: positions, range: data.series.map((entry) => entry.color) },
       };
     },
-    { focus: 'group-x', keyboard: false, tooltip: { use: tooltip, sticky: false } },
+    { ...columnFocus(), keyboard: false, tooltip: { use: tooltip, sticky: false } },
   );
 }
 

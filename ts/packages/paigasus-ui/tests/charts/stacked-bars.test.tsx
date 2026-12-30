@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StackedBarChart } from '../../src/charts/stacked-bars';
 import type { TimePoint, TimeSeriesProps } from '../../src/charts/types';
 import { expectNoAxeViolations } from '../axe';
-import { axisTexts, drawing, hover, marks, stubWidth } from './support';
+import { axisTexts, drawing, hover, marks, movePointer, openTooltip, stubWidth } from './support';
 
 const series = [{ label: 'Succeeded' }, { label: 'Failed or refused', color: 'danger' }] as const;
 
@@ -236,5 +236,64 @@ describe('StackedBarChart', () => {
   it('has no axe violation', async () => {
     const { container } = render(chart());
     await expectNoAxeViolations(container);
+  });
+});
+
+/*
+ * Seven daily buckets in a wide card (SMA-1123). A column is about 135 px wide, so the library
+ * default of 48 px does not reach its edge. Values: 500, 0, no value, 1, 200, 300, 400.
+ */
+describe('StackedBarChart, the column of a bucket', () => {
+  const week: TimePoint[] = [500, 0, null, 1, 200, 300, 400].map((value, index) => ({
+    at: new Date(Date.UTC(2026, 0, 1 + index, 12)).toISOString(),
+    values: [value],
+  }));
+
+  /** Renders the week. The grid lines of the y axis give the plot area. */
+  function wide() {
+    restoreWidth = stubWidth(1000);
+    const view = render(chart({ bucket: 'day', series: [{ label: 'Requests' }], points: week }));
+    const bars = marks(view.container, 'bar', FIRST).sort((a, b) => num(a, 'x') - num(b, 'x'));
+    const [first, second] = [bars[0]!, bars[1]!];
+    const step = center(second) - center(first);
+    const grid = [...drawing(view.container).querySelectorAll('.ts-chart__grid line')];
+    const heights = grid.map((line) => num(line, 'y1'));
+    return {
+      container: view.container,
+      step,
+      column: (index: number) => center(first) + index * step,
+      top: Math.min(...heights),
+      base: Math.max(...heights),
+      left: num(grid[0]!, 'x1'),
+    };
+  }
+
+  it.each([
+    ['the value 0', 1, '2 Jan', '0'],
+    ['no value', 2, '3 Jan', 'No value'],
+    ['a short bar', 3, '4 Jan', '1'],
+  ])('opens the tooltip far from the centre of a bucket with %s', async (_name, index, day, value) => {
+    const { container, column, step, top, base } = wide();
+    expect(step).toBeGreaterThan(120);
+    for (const offset of [-(step / 2 - 2), -60, 60, step / 2 - 2]) {
+      const tooltip = await hover(container, column(index) + offset, (top + base) / 2);
+      expect(tooltip).toHaveTextContent(day);
+      expect(within(tooltip).getByText(value)).toBeInTheDocument();
+    }
+  });
+
+  it.each(['above the plot', 'below the axis', 'left of the axis'])('has no tooltip %s', async (place) => {
+    const { container, column, top, base, left } = wide();
+    const [x, y] = {
+      'above the plot': [column(0), top - 4],
+      'below the axis': [column(0), base + 12],
+      'left of the axis': [left - 12, (top + base) / 2],
+    }[place]! as [number, number];
+    await movePointer(container, x, y);
+    expect(openTooltip(container)).toBeNull();
+    // A pointer that leaves the plot area closes an open tooltip.
+    await hover(container, column(0), (top + base) / 2);
+    await movePointer(container, x, y);
+    expect(openTooltip(container)).toBeNull();
   });
 });

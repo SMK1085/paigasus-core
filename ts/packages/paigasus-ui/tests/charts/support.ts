@@ -29,8 +29,8 @@ export function axisTexts(container: HTMLElement): string[] {
   return [...drawing(container).querySelectorAll('text')].filter((node) => node.closest('.ts-chart__marks') === null).map((node) => node.textContent ?? '');
 }
 
-/** Gives the drawing a rectangle of the size of its viewBox, moves the pointer, and waits for the tooltip. */
-export async function hover(container: HTMLElement, x: number, y: number): Promise<HTMLElement> {
+/** Gives the drawing a rectangle of the size of its viewBox, and moves the pointer in scene pixels. */
+export async function movePointer(container: HTMLElement, x: number, y: number): Promise<void> {
   const svg = drawing(container);
   const [, , width, height] = (svg.getAttribute('viewBox') ?? '').split(' ').map(Number) as [number, number, number, number];
   svg.getBoundingClientRect = () => new DOMRect(0, 0, width, height);
@@ -38,9 +38,20 @@ export async function hover(container: HTMLElement, x: number, y: number): Promi
     fireEvent.pointerMove(svg, { clientX: x, clientY: y });
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
+}
+
+/** The tooltip that the reader can see, or null. */
+export function openTooltip(container: HTMLElement): HTMLElement | null {
+  const tooltip = container.querySelector<HTMLElement>('.ts-chart-tooltip');
+  return tooltip === null || tooltip.textContent === '' || tooltip.hidden ? null : tooltip;
+}
+
+/** Moves the pointer and waits for the tooltip. */
+export async function hover(container: HTMLElement, x: number, y: number): Promise<HTMLElement> {
+  await movePointer(container, x, y);
   return waitFor(() => {
-    const tooltip = container.querySelector<HTMLElement>('.ts-chart-tooltip');
-    if (tooltip === null || tooltip.textContent === '' || tooltip.hidden) throw new Error('The chart has no tooltip.');
+    const tooltip = openTooltip(container);
+    if (tooltip === null) throw new Error('The chart has no tooltip.');
     return tooltip;
   });
 }
