@@ -33,6 +33,7 @@ vi.mock('next/navigation', async (importOriginal) => ({
 vi.mock('next/link', () => ({ default: ({ href, children }: { href: string; children?: ReactNode }) => createElement('a', { href }, children) }));
 
 const actions = await import('../../app/(console)/orgs/[org]/agents/external/actions');
+const { loadExternalAgent } = await import('../../app/(console)/orgs/[org]/agents/external/load');
 const { default: AgentsPage } = await import('../../app/(console)/orgs/[org]/agents/page');
 const { default: NewPage } = await import('../../app/(console)/orgs/[org]/agents/external/new/page');
 const { default: DetailPage } = await import('../../app/(console)/orgs/[org]/agents/external/[agent]/page');
@@ -477,5 +478,147 @@ describe('the changes of an agent', () => {
     expect(await actions.archiveExternalAgentAction(PRN)).toEqual({ kind: 'relogin' });
     expect(await registerWith()).toEqual({ kind: 'relogin' });
     expect(methods()).toEqual([]);
+  });
+});
+
+// SMA-1045. The credential of an external agent.
+const SECRET = 'canary-cred-4711';
+const URL_NEW = 'https://moved.example.com/run';
+const stored = (over: Partial<FakeExternalAgentsOptions> = {}): void => world({ seeds: [{ id: AGENT, label: 'planner', url: 'https://a.example.com/', credentialSet: true }], ...over });
+const withUrl = (credential: unknown) => actions.updateExternalAgentAction({ agentPrn: PRN, version: '1', changes: { url: URL_NEW, credential } as never });
+const setWith = (credential: string, version = '1') => actions.setExternalAgentCredentialAction({ agentPrn: PRN, version, credential });
+const clearAt = (version: string) => actions.clearExternalAgentCredentialAction({ agentPrn: PRN, version });
+const sentCredential = (): unknown => (lastRequest() as { credential?: unknown }).credential;
+
+describe('the credential of an external agent', () => {
+  it('trims a pasted credential', async () => {
+    expect(await registerWith({ credential: ` ${SECRET}\r\n` })).toEqual({ kind: 'registered', agentId: NEW });
+    expect(lastRequest()).toMatchObject({ credential: { bearer: SECRET } });
+  });
+
+  it.each(['', '  '])('sends no credential for the empty field %j', async (credential) => {
+    expect(await registerWith({ credential })).toEqual({ kind: 'registered', agentId: NEW });
+    expect(sentCredential()).toBeUndefined();
+  });
+
+  it.each(['Bearer abc', 'a\nb', 'é', 'x'.repeat(4097)])('refuses a wrong credential with no call: %j', async (credential) => {
+    const refused = { kind: 'invalid', field: 'credential' };
+    expect(await registerWith({ credential })).toEqual(refused);
+    expect(await withUrl({ kind: 'set', value: credential })).toEqual(refused);
+    expect(await setWith(credential)).toEqual(refused);
+    expect(methods()).toEqual([]);
+  });
+
+  it('refuses an empty value of a set or of a decision, and accepts 4,096 bytes', async () => {
+    expect(await setWith('')).toEqual({ kind: 'invalid', field: 'credential' });
+    expect(await withUrl({ kind: 'set', value: '  ' })).toEqual({ kind: 'invalid', field: 'credential' });
+    expect(methods()).toEqual([]);
+    expect(await setWith('x'.repeat(4096))).toEqual({ kind: 'done' });
+  });
+
+  it('sends the decision with the new URL', async () => {
+    stored();
+    expect(await withUrl({ kind: 'set', value: ` ${SECRET} ` })).toEqual({ kind: 'done' });
+    expect(lastRequest()).toMatchObject({ url: URL_NEW, credentialChange: { case: 'newCredential', value: { bearer: SECRET } } });
+    stored();
+    expect(await withUrl({ kind: 'remove' })).toEqual({ kind: 'done' });
+    expect(lastRequest()).toMatchObject({ url: URL_NEW, credentialChange: { case: 'removeCredential', value: true } });
+  });
+
+  it.each([{ kind: 'remove' }, { kind: 'set', value: SECRET }])('refuses a credential with no URL change, with no call: $kind', async (credential) => {
+    const result = await actions.updateExternalAgentAction({ agentPrn: PRN, version: '1', changes: { description: 'x', credential } as never });
+    expect(result).toEqual({ kind: 'invalid', field: 'credential' });
+    expect(methods()).toEqual([]);
+  });
+
+  it('sets and removes with the version', async () => {
+    expect(await setWith(SECRET)).toEqual({ kind: 'done' });
+    expect(lastRequest()).toMatchObject({ agentPrn: PRN, version: 1n, credential: { bearer: SECRET } });
+    expect(await clearAt('2')).toEqual({ kind: 'done' });
+    expect(lastRequest()).toMatchObject({ agentPrn: PRN, version: 2n });
+    expect(methods()).toEqual(['SetExternalAgentCredential', 'ClearExternalAgentCredential']);
+    expect(await setWith(SECRET, '1')).toMatchObject({ failure: 'version-mismatch' });
+    expect(await clearAt('1')).toMatchObject({ failure: 'version-mismatch' });
+  });
+
+  it('refuses input of another shape with no call', async () => {
+    const wrong = { kind: 'invalid', field: null };
+    expect(await actions.setExternalAgentCredentialAction({ agentPrn: PRN, version: '1', credential: 7 } as never)).toEqual(wrong);
+    expect(await setWith(SECRET, 'x')).toEqual(wrong);
+    expect(await actions.clearExternalAgentCredentialAction({ agentPrn: 'no', version: '1' })).toEqual(wrong);
+    expect(await withUrl({ kind: 'other' })).toEqual(wrong);
+    expect(methods()).toEqual([]);
+  });
+
+  it('says that the host did not store the credential', async () => {
+    const fake = createFakeExternalAgents({ orgId: ORG, newId: () => NEW, seeds: [{ id: AGENT, label: 'planner', url: 'https://a.example.com/' }] });
+    env.agents.setHandlers({
+      ...fake,
+      registerExternalAgent: (req) => fake.registerExternalAgent({ ...req, credential: undefined }),
+      updateExternalAgent: (req) => fake.updateExternalAgent({ ...req, credentialChange: { case: undefined } }),
+    });
+    expect(await registerWith({ credential: SECRET })).toEqual({ kind: 'registered', agentId: NEW, credentialMissing: true });
+    expect(await withUrl({ kind: 'set', value: SECRET })).toEqual({ kind: 'done', credentialMissing: true });
+  });
+
+  it.each([
+    ['agent-credential-decision-required', Code.InvalidArgument, 'credential-decision-required'],
+    ['agent-credential-not-configured', Code.FailedPrecondition, 'credential-not-configured'],
+    ['agent-credential-sealing-failed', Code.Unavailable, 'credential-sealing-failed'],
+    ['agent-credential-changed', Code.Aborted, 'credential-changed'],
+  ])('names the refusal %s', async (reason, code, failure) => {
+    world(
+      {},
+      {
+        setExternalAgentCredential: () => {
+          throw agentsError(code, reason);
+        },
+      },
+    );
+    expect(await setWith(SECRET)).toMatchObject({ kind: 'failure', failure });
+  });
+
+  it('never returns or logs the credential', async () => {
+    const lines: string[] = [];
+    const capture = (...args: unknown[]): boolean => {
+      lines.push(args.map(String).join(' '));
+      return true;
+    };
+    const fail = (): never => {
+      throw new ConnectError(SECRET, Code.Unavailable);
+    };
+    world({}, { setExternalAgentCredential: fail, registerExternalAgent: fail, updateExternalAgent: fail });
+    const spies = [
+      vi.spyOn(process.stdout, 'write').mockImplementation(capture),
+      vi.spyOn(process.stderr, 'write').mockImplementation(capture),
+      ...(['log', 'info', 'warn', 'error', 'debug', 'trace'] as const).map((level) => vi.spyOn(console, level).mockImplementation(capture)),
+    ];
+    try {
+      const results = [await setWith(SECRET), await registerWith({ credential: SECRET }), await withUrl({ kind: 'set', value: SECRET })];
+      expect(methods()).toEqual(['SetExternalAgentCredential', 'RegisterExternalAgent', 'UpdateExternalAgent']);
+      expect(JSON.stringify(results)).not.toContain(SECRET);
+      // The spies see the log lines of the three failed calls, so an absent value says something.
+      expect(lines.filter((line) => line.includes('agents.call_failed'))).toHaveLength(3);
+      expect(lines.join('\n')).not.toContain(SECRET);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  });
+
+  it('gives `relogin`, with no call, when there is no session', async () => {
+    setRequestCookies({});
+    expect(await setWith(SECRET)).toEqual({ kind: 'relogin' });
+    expect(await clearAt('1')).toEqual({ kind: 'relogin' });
+    expect(methods()).toEqual([]);
+  });
+
+  it.each([
+    [true, true, true],
+    [true, false, false],
+    [false, true, false],
+  ])('gives canSetCredential for the right %s and the capability %s', async (mayManage, capability, expected) => {
+    env.agentsHttp.setServiceInfo({ service: 'agents', version: '1', capabilities: capability ? [...CAPS, 'agents.external.credential'] : CAPS });
+    stored({ mayManage });
+    expect(await loadExternalAgent({ orgId: ORG, agentId: AGENT })).toMatchObject({ kind: 'ok', canSetCredential: expected, agent: { credentialSet: true } });
   });
 });

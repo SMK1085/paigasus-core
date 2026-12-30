@@ -13,6 +13,8 @@ export const EXTERNAL_FIELD_IDS: Readonly<Record<ExternalField, string>> = {
   url: 'external-agent-url',
   entryPaths: 'external-agent-interactive',
   healthPath: 'external-agent-health-path',
+  credential: 'external-agent-credential',
+  credentialChoice: 'external-agent-credential-choice',
 };
 export const EXTERNAL_MESSAGE_ID = 'external-agent-message';
 

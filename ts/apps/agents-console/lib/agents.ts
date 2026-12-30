@@ -51,7 +51,9 @@ export type AgentsMethod =
   | 'ListExternalAgents'
   | 'UpdateExternalAgent'
   | 'SetExternalAgentEnabled'
-  | 'ArchiveExternalAgent';
+  | 'ArchiveExternalAgent'
+  | 'SetExternalAgentCredential'
+  | 'ClearExternalAgentCredential';
 
 export type AgentsResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: PaigasusError };
 

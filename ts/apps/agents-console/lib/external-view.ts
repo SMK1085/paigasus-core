@@ -30,6 +30,8 @@ export type ExternalAgentView = ExternalAgentRow & {
   readonly address: { readonly url: string; readonly healthPath: string } | null;
   readonly entryPaths: EntryPathName[];
   readonly allowSystemMessages: boolean;
+  /** A credential is stored. The host never gives the value back. */
+  readonly credentialSet: boolean;
   /** An int64 as text, so a client component can hold it. */
   readonly version: string;
   /** The path of the gateway that calls this agent. */
@@ -92,6 +94,7 @@ export function toExternalView(orgId: string, agent: ExternalAgent): ExternalAge
     address: agent.addressRedacted ? null : { url: agent.url, healthPath: agent.healthPath },
     entryPaths: agent.entryPaths.flatMap((path) => ENTRY_PATHS.get(path) ?? []),
     allowSystemMessages: agent.allowSystemMessages,
+    credentialSet: agent.credentialSet,
     version: String(agent.version),
     gatewayRoute: `/agents/${agent.label}/ag-ui`,
     created: timeOf(agent.createTime),

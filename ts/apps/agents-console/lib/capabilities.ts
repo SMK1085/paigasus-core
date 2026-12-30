@@ -17,6 +17,7 @@ export const MEMORY_CAPABILITY = 'agents.memory';
 export const TIMERS_CAPABILITY = 'agents.timers';
 export const AUTHORING_CAPABILITY = 'agents.authoring';
 export const EXTERNAL_CAPABILITY = 'agents.external';
+export const EXTERNAL_CREDENTIAL_CAPABILITY = 'agents.external.credential';
 
 export type AgentsCapabilities = {
   readonly registry: boolean;
@@ -30,6 +31,8 @@ export type AgentsCapabilities = {
   readonly authoring: boolean;
   /** The host serves the registry of external agents. The section and the pages of an external agent show only then. */
   readonly external: boolean;
+  /** The host can store the credential of an external agent. A new credential can be set only then. */
+  readonly externalCredential: boolean;
   /** The host answered the probe with a descriptor. */
   readonly reachable: boolean;
 };
@@ -37,7 +40,8 @@ export type AgentsCapabilities = {
 export async function agentsCapabilities(): Promise<AgentsCapabilities> {
   const session = await currentSession();
   const state = await discovery().getServiceState('agents', session.accessToken);
-  if (state.state !== 'available') return { registry: false, operations: false, approvals: false, memory: false, timers: false, authoring: false, external: false, reachable: false };
+  if (state.state !== 'available')
+    return { registry: false, operations: false, approvals: false, memory: false, timers: false, authoring: false, external: false, externalCredential: false, reachable: false };
   return {
     registry: state.capabilities.includes(REGISTRY_CAPABILITY),
     operations: state.capabilities.includes(OPERATIONS_CAPABILITY),
@@ -46,6 +50,7 @@ export async function agentsCapabilities(): Promise<AgentsCapabilities> {
     timers: state.capabilities.includes(TIMERS_CAPABILITY),
     authoring: state.capabilities.includes(AUTHORING_CAPABILITY),
     external: state.capabilities.includes(EXTERNAL_CAPABILITY),
+    externalCredential: state.capabilities.includes(EXTERNAL_CREDENTIAL_CAPABILITY),
     reachable: true,
   };
 }

@@ -12,6 +12,8 @@ export const EXTERNAL_FIELD_COPY: Readonly<Record<ExternalField, string>> = {
   url: 'Enter an http or https address of at most 2,048 bytes, with no user name, password, query or fragment.',
   entryPaths: 'The host does not accept this entry path.',
   healthPath: 'Enter a path that starts with one / and has at most 256 bytes. A query, a fragment, a backslash and a dot segment are not permitted.',
+  credential: 'Enter 1 to 4,096 letters, digits or signs, with no space. Do not add the word Bearer.',
+  credentialChoice: 'Select what happens to the stored credential.',
 };
 
 export const EXTERNAL_FAILURE_COPY = {
@@ -20,6 +22,10 @@ export const EXTERNAL_FAILURE_COPY = {
   'version-mismatch': 'The agent changed after this page loaded. Reload the page, then make your change again.',
   archived: 'This agent is archived. It cannot change.',
   forbidden: 'You need the permission to manage external agents in this organization. Ask an administrator.',
+  'credential-decision-required': 'This agent has a stored credential, and the URL changes. Reload the page, then select what happens to the credential.',
+  'credential-not-configured': 'The operator did not set up credentials for external agents. No change is saved.',
+  'credential-sealing-failed': 'The agent host could not encrypt the credential. No change is saved. Try again. If it fails again, ask an operator.',
+  'credential-changed': 'The stored credential changed during the request. No change is saved. Try again.',
 } as const;
 
 /** The text of a failure. The caller gives the text for a lost answer, because it names what may have happened. */
