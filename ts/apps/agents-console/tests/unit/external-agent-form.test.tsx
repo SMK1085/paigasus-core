@@ -247,10 +247,12 @@ describe('ExternalCredentialField', () => {
   const HTTP = 'This URL starts with http. The credential goes over the network with no encryption.';
   const field = (over: Partial<Parameters<typeof ExternalCredentialField>[0]> = {}): string => markup(<ExternalCredentialField label="Credential" required busy={false} plainHttp={false} {...over} />);
 
-  it('is a password field with no name, no value and no autocomplete', () => {
+  it('is a password field with no name and no value, and asks for no saved password', () => {
     const html = field();
     expect(html).toContain('type="password"');
-    expect(html).toContain('autoComplete="off"');
+    // A browser ignores "off" on a password field, and it fills a saved password of this origin.
+    expect(html).toContain('autoComplete="new-password"');
+    for (const optOut of ['data-1p-ignore="true"', 'data-lpignore="true"', 'data-bwignore="true"']) expect(html).toContain(optOut);
     expect(html).toContain('spellCheck="false"');
     expect(html).toContain(`id="${EXTERNAL_FIELD_IDS.credential}"`);
     expect(html).not.toMatch(/ name="/);

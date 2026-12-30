@@ -39,7 +39,11 @@ export function ExternalCredentialField({ label, required, busy, plainHttp, erro
     >
       <Input
         type="password"
-        autoComplete="off"
+        // A browser ignores "off" on a password field. A saved password must not go to an agent unseen.
+        autoComplete="new-password"
+        data-1p-ignore="true"
+        data-lpignore="true"
+        data-bwignore="true"
         spellCheck={false}
         readOnly={busy}
         {...(required ? { 'aria-required': true } : {})}
