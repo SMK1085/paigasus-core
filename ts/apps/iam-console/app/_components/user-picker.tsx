@@ -21,8 +21,8 @@ export type UserPickerProps = {
   readonly inputId: string;
   /** Called with `true` when the form has a value to post: a chosen user, or the PRN field. */
   readonly onReadyChange?: (ready: boolean) => void;
-  /** Called with what the form would post now: the chosen PRN, the typed PRN, or `''`. */
-  readonly onSelectionChange?: (key: string) => void;
+  /** Called with what the form would post now (the chosen PRN, the typed PRN, or `''`) and the text that names it. */
+  readonly onSelectionChange?: (key: string, name: string) => void;
   /** True when the dialog offers "Invite by email". The not-found text then names it for a person outside the organization. */
   readonly inviteAvailable?: boolean;
 };
@@ -73,9 +73,10 @@ export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId, onR
     onReadyChange?.(ready);
   }, [ready, onReadyChange]);
   const selectionKey = mode === 'prn' ? prnText : (chosen?.prn ?? '');
+  const selectionName = mode === 'prn' || chosen === null ? selectionKey : labelOf(chosen);
   useEffect(() => {
-    onSelectionChange?.(selectionKey);
-  }, [selectionKey, onSelectionChange]);
+    onSelectionChange?.(selectionKey, selectionName);
+  }, [selectionKey, selectionName, onSelectionChange]);
 
   // A choice ends the search: a pending debounce never fires, and a search in flight is dropped.
   function cancelPendingSearch(): void {

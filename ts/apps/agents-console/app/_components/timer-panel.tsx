@@ -8,16 +8,16 @@
 // replaces the row. A call that throws is an unknown result (`timer-calls.ts`). After `not-active` or
 // `not-found` the panel reads the list again with the filter and the page token of the render.
 import { useEffect, useReducer, useRef, useState, type ReactElement } from 'react';
-import { EmptyState, Link, Pager, SECONDARY_BUTTON_CLASS, useHydrated } from '@paigasus/ui';
+import { Button, EmptyState, Link, Pager, useHydrated, useToast } from '@paigasus/ui';
 import type { TimerListView, TimerView } from '../../lib/operator-view';
 import { CorrelationReference, SignInAgain } from './error-reference';
 import type { TimerFilter } from './inbox-tabs';
 import { startPendingGuard, type GuardEnv } from './pending-guard';
 import { timerCalls, type TimerActions } from './timer-calls';
-import { TimerCancel } from './timer-cancel';
+import { TimerCancelDialog } from './timer-cancel';
 import { TIMER_COPY } from './timer-copy';
-import { needsReload, newAskTracker, newClock, nextHrefOf, panelReducer, rowActions, type TimerNotice } from './timer-model';
-import { TimerRows } from './timer-rows';
+import { needsReload, newAskTracker, newClock, nextHrefOf, panelReducer, rowActions, timeLines, type TimerNotice } from './timer-model';
+import { KIND, TimerRows, timerName } from './timer-rows';
 import type { TimerChange } from '../(console)/orgs/[org]/inboxes/[inbox]/timer-state';
 
 const browserEnv: GuardEnv = {
@@ -51,9 +51,9 @@ function changedText(notice: Extract<TimerNotice, { kind: 'changed' }>): string 
 
 function LoadListButton({ canLoad, onLoad }: { readonly canLoad: boolean; readonly onLoad: () => void }): ReactElement {
   return (
-    <button type="button" className={SECONDARY_BUTTON_CLASS} disabled={!canLoad} onClick={onLoad} data-testid="timer-reload">
+    <Button disabled={!canLoad} onClick={onLoad} data-testid="timer-reload">
       {TIMER_COPY.loadList}
-    </button>
+    </Button>
   );
 }
 
@@ -125,6 +125,35 @@ export function NoticeBody({
   }
 }
 
+/** The refusals that leave the cancel dialog open. Every other answer closes it, and the panel says what happened. */
+function cancelErrorOf(notice: TimerNotice | null, returnTo: string): ReactElement | null {
+  if (notice === null) return null;
+  let text: string;
+  let tail: ReactElement | null = null;
+  switch (notice.kind) {
+    case 'forbidden':
+      text = TIMER_COPY.noticeForbidden;
+      break;
+    case 'unavailable':
+    case 'unknown-result':
+      text = notice.kind === 'unavailable' ? TIMER_COPY.noticeUnavailable : TIMER_COPY.noticeUnknownResult;
+      tail = <CorrelationReference id={notice.correlationId} />;
+      break;
+    case 'relogin':
+      text = TIMER_COPY.noticeRelogin;
+      tail = <SignInAgain returnTo={returnTo} newTab />;
+      break;
+    default:
+      return null;
+  }
+  return (
+    <div role="alert" className="text-sm">
+      <p>{text}</p>
+      {tail}
+    </div>
+  );
+}
+
 export function TimerPanel({ actions, inboxPrn, filter, pageToken, path, keep, nextPageToken, initial, archived, returnTo, firstPage }: TimerPanelProps): ReactElement {
   const hydrated = useHydrated();
   // The calls of the first render: a new render sends the actions as new objects.
@@ -155,6 +184,19 @@ export function TimerPanel({ actions, inboxPrn, filter, pageToken, path, keep, n
   const [asks] = useState(newAskTracker);
   const clickedRef = useRef(false);
   const noticeRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const toast = useToast();
+  // The pressed button of a row, so only that one shows the pending state.
+  const [pressed, setPressed] = useState<TimerChange | null>(null);
+  // The cancel dialog of the list. The row stays in state while the dialog closes, so its text does not change.
+  const [cancel, setCancel] = useState<{ readonly open: boolean; readonly view: TimerView | null }>({ open: false, view: null });
+  // The send number of the cancel that the open dialog sent, or null. Its refusal shows in the dialog.
+  const [asked, setAsked] = useState<number | null>(null);
+  /** Where the focus goes when the dialog closes: `null` for the button that opened it. */
+  const afterCloseRef = useRef<'row' | 'notice' | null>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
+  /** The timer of the open cancel dialog, or null. A late answer reads it. */
+  const dialogTimerRef = useRef<string | null>(null);
   useEffect(() => {
     clickedRef.current = false;
   });
@@ -187,9 +229,22 @@ export function TimerPanel({ actions, inboxPrn, filter, pageToken, path, keep, n
     if (!enabled || clickedRef.current) return;
     clickedRef.current = true;
     const sentSeq = state.seq + 1;
+    setPressed(change);
+    if (change === 'cancel') setAsked(sentSeq);
     dispatch({ type: 'sent', timerId: view.timerId });
     void changeCall({ inboxPrn, timerId: view.timerId, change }).then(async (result) => {
       dispatch({ type: 'answered', seq: sentSeq, at: clock.tick(), result });
+      // The toast is called here, where the answer arrives, and not in an effect.
+      if (change === 'cancel') {
+        // A late answer can come when the user left the dialog, or has the dialog of another timer open.
+        // Then it does not close a dialog and does not move the focus, and the message names its timer.
+        const own = dialogTimerRef.current === view.timerId;
+        if (result.kind === 'changed') toast(own ? TIMER_COPY.changedCancelled : TIMER_COPY.cancelledNamed(timerName(view)));
+        if (own && (result.kind === 'changed' || needsReload(result) || result.kind === 'archived')) {
+          afterCloseRef.current = result.kind === 'changed' ? 'row' : 'notice';
+          setCancel((previous) => ({ ...previous, open: false }));
+        }
+      }
       if (needsReload(result)) await read(result.kind, sentSeq);
     });
   };
@@ -212,10 +267,24 @@ export function TimerPanel({ actions, inboxPrn, filter, pageToken, path, keep, n
   };
 
   const ctx = { archived: state.archived, access: state.access };
+  const cancelled = cancel.view;
+  const refusal = asked === state.seq && state.busy === null && !state.reloading ? cancelErrorOf(state.notice, returnTo) : null;
+  // A cancel that worked shows a toast, so the notice does not say it a second time.
+  const notice = state.notice?.kind === 'changed' && state.notice.change === 'cancel' ? null : state.notice;
+  const closeFocus = (event: Event): void => {
+    event.preventDefault();
+    const target = afterCloseRef.current;
+    afterCloseRef.current = null;
+    const row = cancelled === null ? null : (rootRef.current?.querySelector<HTMLElement>(`[data-timer-id="${CSS.escape(cancelled.timerId)}"]`) ?? null);
+    const opener = openerRef.current;
+    if (target === 'row' && row !== null) row.focus();
+    else if (target === null && refusal === null && opener !== null && opener.isConnected) opener.focus();
+    else noticeRef.current?.focus();
+  };
   return (
-    <div className="flex flex-col gap-4" data-testid="timer-panel">
+    <div ref={rootRef} className="flex flex-col gap-4" data-testid="timer-panel">
       <div ref={noticeRef} tabIndex={-1} role="status" aria-live="polite" data-testid="timer-notice" className="outline-none">
-        {state.notice === null ? null : <NoticeBody notice={state.notice} returnTo={returnTo} firstPage={firstPage} canLoad={hydrated && !asking && busy === null && !reloading} onLoad={ask} />}
+        {notice === null ? null : <NoticeBody notice={notice} returnTo={returnTo} firstPage={firstPage} canLoad={hydrated && !asking && busy === null && !reloading} onLoad={ask} />}
       </div>
       {state.timers.length === 0 ? (
         <EmptyState title={filter === 'failed' ? TIMER_COPY.emptyFailed : TIMER_COPY.emptyLive} headingLevel={3} />
@@ -228,47 +297,75 @@ export function TimerPanel({ actions, inboxPrn, filter, pageToken, path, keep, n
             return (
               <div className="flex gap-2" data-testid="timer-actions">
                 {offered.includes('pause') ? (
-                  <button
-                    type="button"
-                    className={SECONDARY_BUTTON_CLASS}
+                  <Button
                     disabled={!enabled}
+                    pending={busy === view.timerId && pressed === 'pause'}
+                    aria-describedby={`timer-head-${view.timerId}`}
                     onClick={() => {
                       send(view, 'pause');
                     }}
                     data-testid="timer-pause"
                   >
                     {TIMER_COPY.pause}
-                  </button>
+                  </Button>
                 ) : null}
                 {offered.includes('resume') ? (
-                  <button
-                    type="button"
-                    className={SECONDARY_BUTTON_CLASS}
+                  <Button
                     disabled={!enabled}
+                    pending={busy === view.timerId && pressed === 'resume'}
+                    aria-describedby={`timer-head-${view.timerId}`}
                     onClick={() => {
                       send(view, 'resume');
                     }}
                     data-testid="timer-resume"
                   >
                     {TIMER_COPY.resume}
-                  </button>
+                  </Button>
                 ) : null}
                 {offered.includes('cancel') ? (
-                  <TimerCancel
-                    enabled={enabled}
-                    focusAfterConfirm={() => {
-                      noticeRef.current?.focus();
+                  <Button
+                    disabled={!enabled}
+                    pending={busy === view.timerId && pressed === 'cancel'}
+                    aria-describedby={`timer-head-${view.timerId}`}
+                    aria-haspopup="dialog"
+                    onClick={(event) => {
+                      openerRef.current = event.currentTarget;
+                      afterCloseRef.current = null;
+                      setAsked(null);
+                      dialogTimerRef.current = view.timerId;
+                      setCancel({ open: true, view });
                     }}
-                    onConfirm={() => {
-                      send(view, 'cancel');
-                    }}
-                  />
+                    data-testid="timer-cancel"
+                  >
+                    {TIMER_COPY.cancel}
+                  </Button>
                 ) : null}
               </div>
             );
           }}
         />
       )}
+      <TimerCancelDialog
+        open={cancel.open}
+        onOpenChange={(open) => {
+          if (!open) dialogTimerRef.current = null;
+          setCancel((previous) => ({ ...previous, open }));
+        }}
+        target={
+          cancelled === null ? null : (
+            <p className="text-sm wrap-anywhere">
+              {KIND[cancelled.kind]}
+              {timeLines(cancelled)[0] === undefined ? null : `. ${timeLines(cancelled)[0]}`}
+            </p>
+          )
+        }
+        pending={cancelled !== null && busy === cancelled.timerId}
+        error={refusal}
+        onConfirm={() => {
+          if (cancelled !== null) send(cancelled, 'cancel');
+        }}
+        onCloseAutoFocus={closeFocus}
+      />
       <Pager label="Timers pages" previousHref={pageToken === '' ? null : firstPage} previousLabel="First page" nextHref={nextHrefOf(path, state.nextPageToken, keep)} prefetch={false} />
     </div>
   );

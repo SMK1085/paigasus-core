@@ -263,10 +263,6 @@ fn check_stream(input: &[u8], cuts: &[usize], max: usize) -> Result<(), TestCase
                 prop_assert!(lines.all(|l| l.starts_with("data: ")), "{text}");
                 check_event(&text.replace("\ndata: ", "\n")["data: ".len()..])?;
             }
-            FilterItem::Comment(c) => {
-                total += c.len();
-                prop_assert_eq!(&c[..], b":\n\n");
-            }
             FilterItem::Dropped(_) => {}
             FilterItem::Failed(_) => prop_assert_eq!(i, items.len() - 1),
         }

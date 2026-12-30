@@ -139,8 +139,8 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   await page.getByRole('button', { name: 'Register agent' }).click();
   await page.waitForURL(harness.url(EXTERNAL_PATH));
   await page.getByTestId('external-agent-disable').click();
-  await page.getByTestId('external-agent-confirm-button').click();
-  await expect(page.getByTestId('external-agent-change-message')).toHaveText('The agent is disabled.');
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Disable' }).click();
+  await expect(page.getByTestId('toast-region')).toContainText('The agent is disabled.');
   await expect(page.getByTestId('external-agent-state')).toHaveText('Disabled');
   await settled();
   // Document navigations: the same pages as HTML, and the 403 view.

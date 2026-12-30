@@ -17,6 +17,7 @@ vi.mock('next/link', () => ({
   ),
 }));
 
+const { ToastProvider } = await import('@paigasus/ui');
 const { TimerPanel, NoticeBody } = await import('../../app/_components/timer-panel');
 const { TimerCancelDialogText } = await import('../../app/_components/timer-cancel');
 const { TIMER_COPY } = await import('../../app/_components/timer-copy');
@@ -29,9 +30,9 @@ function view(over: Partial<TimerView> = {}): TimerView {
     status: 'active',
     cron: null,
     tz: null,
-    createdAt: at('2026-12-01 08:00 UTC'),
-    scheduledAt: at('2026-12-22 08:00 UTC'),
-    nextFireAt: at('2026-12-22 08:00 UTC'),
+    createdAt: at('1 Dec 2026, 08:00 UTC'),
+    scheduledAt: at('22 Dec 2026, 08:00 UTC'),
+    nextFireAt: at('22 Dec 2026, 08:00 UTC'),
     lastFiredAt: null,
     fireCount: 0,
     fireAttempts: 0,
@@ -48,20 +49,25 @@ const list = (timers: TimerView[], access: InboxAccess = InboxAccess.OWNER): Tim
 
 const panel = (initial: TimerListView, archived = false, nextPageToken = ''): string =>
   renderToStaticMarkup(
-    <TimerPanel
-      actions={ACTIONS}
-      inboxPrn="prn:pgs:agents::o:inbox/i"
-      filter="live"
-      pageToken=""
-      path="/agents/orgs/o/inboxes/i"
-      keep={{ tab: 'timers', timers: 'live' }}
-      nextPageToken={nextPageToken}
-      initial={initial}
-      archived={archived}
-      returnTo="/agents/orgs/o/inboxes/i?tab=timers"
-      firstPage="/agents/orgs/o/inboxes/i?tab=timers"
-    />,
+    <ToastProvider>
+      <TimerPanel
+        actions={ACTIONS}
+        inboxPrn="prn:pgs:agents::o:inbox/i"
+        filter="live"
+        pageToken=""
+        path="/agents/orgs/o/inboxes/i"
+        keep={{ tab: 'timers', timers: 'live' }}
+        nextPageToken={nextPageToken}
+        initial={initial}
+        archived={archived}
+        returnTo="/agents/orgs/o/inboxes/i?tab=timers"
+        firstPage="/agents/orgs/o/inboxes/i?tab=timers"
+      />
+    </ToastProvider>,
   );
+
+/** The opening tag of the button with a test id. The order of its attributes does not matter. */
+const buttonTag = (html: string, testId: string): string => new RegExp(`<button[^>]*data-testid="${testId}"[^>]*>`).exec(html)?.[0] ?? '';
 
 describe('the timer panel', () => {
   it('gives an active row Pause and Cancel, a paused row Resume and Cancel, a failed row none', () => {
@@ -79,8 +85,8 @@ describe('the timer panel', () => {
 
   it('disables each button before hydration', () => {
     const html = panel(list([view()]));
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*data-testid="timer-pause"/);
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*data-testid="timer-cancel"/);
+    expect(buttonTag(html, 'timer-pause')).toContain('disabled=""');
+    expect(buttonTag(html, 'timer-cancel')).toContain('disabled=""');
   });
 
   it('gives an archived agent no button', () => {
@@ -130,7 +136,7 @@ describe('the timer notices with a correlation id', () => {
       renderToStaticMarkup(<NoticeBody notice={{ kind: 'reload-failed', correlationId: null }} returnTo="/r" firstPage="/f" canLoad={canLoad} onLoad={() => undefined} />);
     expect(html(true)).toMatch(/<button[^>]*data-testid="timer-reload"[^>]*>Load the list<\/button>/);
     expect(html(true)).not.toMatch(/<button[^>]*disabled=""/);
-    expect(html(false)).toMatch(/<button[^>]*disabled=""[^>]*data-testid="timer-reload"/);
+    expect(buttonTag(html(false), 'timer-reload')).toContain('disabled=""');
   });
 });
 

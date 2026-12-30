@@ -9,6 +9,7 @@ import { within } from '@testing-library/react';
 import { Code, ConnectError } from '@connectrpc/connect';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ServiceState } from '@paigasus/discovery/types';
+import { ToastProvider } from '@paigasus/ui';
 
 type May = (action: string, resourcePrn: string) => Promise<boolean>;
 
@@ -54,7 +55,7 @@ async function framed(page: PageFunction) {
   const element = await page({ searchParams: Promise.resolve({}) });
   return (
     <Providers zone="iam" zones={{ iam: '/iam' }} session={null}>
-      {element}
+      <ToastProvider>{element}</ToastProvider>
     </Providers>
   );
 }

@@ -3,6 +3,7 @@
 // /agents/orgs/[org]/agents/external/[agent]: one external agent (SMA-1041). The host answers an unknown
 // id, and the id of a hosted agent, with PermissionDenied: that is the 403 page. The page has no Bind
 // inbox. The controls show only when the host says that the caller can manage external agents.
+import type { Metadata } from 'next';
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
@@ -13,12 +14,14 @@ import { ExternalAgentActions } from '../../../../../../_components/external-age
 import { ExternalAgentDetails } from '../../../../../../_components/external-agent-details';
 import { PageError } from '../../../../../../_components/page-error';
 import { myScopes } from '../../../../../../../lib/console';
-import { agentsCrumbs, orgNameOf } from '../../../../../../../lib/crumbs';
+import { agentLabel, agentsCrumbs, orgNameOf } from '../../../../../../../lib/crumbs';
 import { editExternalAgentPath, externalAgentPath } from '../../../../../../../lib/nav';
 import { archiveExternalAgentAction, setExternalAgentEnabledAction } from '../actions';
 import { loadExternalAgent } from '../load';
 
 type Props = { params: Promise<{ org: string; agent: string }> };
+
+export const metadata: Metadata = { title: 'External agent' };
 
 export default async function ExternalAgentPage({ params }: Props): Promise<ReactElement> {
   const { org, agent: segment } = await params;
@@ -59,7 +62,12 @@ export default async function ExternalAgentPage({ params }: Props): Promise<Reac
     />
   ) : undefined;
   return (
-    <ConsolePage crumbs={[...crumbs, { label: agent.label }]} className="gap-6" data-testid="external-agent" header={<PageHeader title={agent.label} className="wrap-anywhere" actions={edit} />}>
+    <ConsolePage
+      crumbs={[...crumbs, { label: agentLabel(agent.label) }]}
+      className="gap-6"
+      data-testid="external-agent"
+      header={<PageHeader title={agentLabel(agent.label)} className="wrap-anywhere" actions={edit} />}
+    >
       <ExternalAgentDetails agent={agent} actions={actions} />
     </ConsolePage>
   );

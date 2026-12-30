@@ -96,9 +96,9 @@ test('a long label, address and description of an external agent do not widen th
     await expect(page.getByTestId('external-agent-url')).toContainText(agent.url);
     await expectMainFits(page);
     await page.getByTestId('external-agent-disable').click();
-    await expect(page.getByRole('dialog')).toContainText(agent.label);
+    await expect(page.getByRole('alertdialog')).toContainText(agent.label);
     await page.keyboard.press('Escape');
-    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByRole('alertdialog')).toHaveCount(0);
   }
 });
 

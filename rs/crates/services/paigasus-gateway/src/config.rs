@@ -1350,6 +1350,9 @@ impl McpConfig {
 
 /// The upper limit of `agents.sse_max_stream_secs`: 7 days.
 const MAX_AGENT_STREAM_SECS: u64 = 604_800;
+/// The upper limit of `agents.keepalive_secs`. Some clients and proxies close a connection that is silent for
+/// 60 s, and `fetch` of Node.js does so after 300 s. The gateway sees a closed client at a write.
+const MAX_AGENT_KEEPALIVE_SECS: u64 = 55;
 
 /// `[agents]` (SMA-1063, ADR-0034): the external agents. Off by default. A misspelt key fails extraction.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -1375,10 +1378,18 @@ pub struct AgentsConfig {
     pub connect_timeout_ms: u64,
     /// The time limit from the start of the call to the answer headers of the agent.
     pub first_byte_timeout_ms: u64,
+    /// The longest time with no event of the agent. A comment of the agent is not an event.
+    pub sse_idle_timeout_ms: u64,
+    /// The gateway sends an SSE comment to the client after this time with no other frame.
+    pub keepalive_secs: u64,
     /// The longest time of one run, from the start of the call.
     pub sse_max_stream_secs: u64,
     /// The cap of one event of an agent.
     pub max_event_bytes: usize,
+    /// The cap of open runs of one organization, in one replica.
+    pub max_streams_per_org: u32,
+    /// The cap of open runs of one principal, in one replica.
+    pub max_streams_per_principal: u32,
 }
 
 impl Default for AgentsConfig {
@@ -1393,8 +1404,12 @@ impl Default for AgentsConfig {
             max_request_bytes: 4_194_304,
             connect_timeout_ms: 5_000,
             first_byte_timeout_ms: 30_000,
+            sse_idle_timeout_ms: 600_000,
+            keepalive_secs: 15,
             sse_max_stream_secs: 3_600,
             max_event_bytes: 4_194_304,
+            max_streams_per_org: 100,
+            max_streams_per_principal: 10,
         }
     }
 }
@@ -1494,16 +1509,26 @@ impl AgentsConfig {
             ("agents.max_request_bytes", self.max_request_bytes as u64),
             ("agents.connect_timeout_ms", self.connect_timeout_ms),
             ("agents.first_byte_timeout_ms", self.first_byte_timeout_ms),
+            ("agents.sse_idle_timeout_ms", self.sse_idle_timeout_ms),
+            ("agents.keepalive_secs", self.keepalive_secs),
             ("agents.sse_max_stream_secs", self.sse_max_stream_secs),
             ("agents.max_event_bytes", self.max_event_bytes as u64),
+            ("agents.max_streams_per_org", u64::from(self.max_streams_per_org)),
+            ("agents.max_streams_per_principal", u64::from(self.max_streams_per_principal)),
         ] {
             if value == 0 {
                 return Err(format!("{key} must be greater than 0"));
             }
         }
-        // The gateway adds the value to a clock, so it needs an upper limit.
-        if self.sse_max_stream_secs > MAX_AGENT_STREAM_SECS {
-            return Err(format!("agents.sse_max_stream_secs must be {MAX_AGENT_STREAM_SECS} at most"));
+        // The gateway adds the values to a clock, so each one needs an upper limit.
+        for (key, value, max) in [
+            ("agents.sse_max_stream_secs", self.sse_max_stream_secs, MAX_AGENT_STREAM_SECS),
+            ("agents.sse_idle_timeout_ms", self.sse_idle_timeout_ms, MAX_AGENT_STREAM_SECS * 1000),
+            ("agents.keepalive_secs", self.keepalive_secs, MAX_AGENT_KEEPALIVE_SECS),
+        ] {
+            if value > max {
+                return Err(format!("{key} must be {max} at most"));
+            }
         }
         if let Some(entry) = self.denied_targets.iter().find(|e| !is_denied_target(e)) {
             return Err(format!("agents.denied_targets: {entry:?} is not a CIDR range, an address or a host name"));
@@ -3165,6 +3190,16 @@ mod tests {
         assert_eq!(host.host_port(), Some(("agent-host.example.test".to_owned(), 9096)));
     }
 
+    /// Spec SMA-1038 part 1, section 8.7.
+    #[test]
+    fn the_agent_limits_have_the_defaults_of_the_spec() {
+        let cfg = agents("").expect("a config with no table");
+        assert_eq!((cfg.max_request_bytes, cfg.max_event_bytes), (4_194_304, 4_194_304));
+        assert_eq!((cfg.connect_timeout_ms, cfg.first_byte_timeout_ms, cfg.sse_idle_timeout_ms), (5_000, 30_000, 600_000));
+        assert_eq!((cfg.keepalive_secs, cfg.sse_max_stream_secs), (15, 3_600));
+        assert_eq!((cfg.max_streams_per_org, cfg.max_streams_per_principal), (100, 10));
+    }
+
     #[test]
     fn the_agent_host_address_is_https_or_loopback() {
         let link = |addr: &str, tls: &str| agents_host(&format!("grpc_addr = \"{addr}\"\nservice_credential_file = \"/agent-key\"\n{tls}"));
@@ -3208,6 +3243,12 @@ mod tests {
             (agents("[agents]\nsse_max_stream_secs = 0\n"), "agents.sse_max_stream_secs"),
             (agents("[agents]\nmax_event_bytes = 0\n"), "agents.max_event_bytes"),
             (agents("[agents]\nsse_max_stream_secs = 604801\n"), "agents.sse_max_stream_secs"),
+            (agents("[agents]\nsse_idle_timeout_ms = 0\n"), "agents.sse_idle_timeout_ms"),
+            (agents("[agents]\nsse_idle_timeout_ms = 604800001\n"), "agents.sse_idle_timeout_ms"),
+            (agents("[agents]\nkeepalive_secs = 0\n"), "agents.keepalive_secs"),
+            (agents("[agents]\nkeepalive_secs = 56\n"), "agents.keepalive_secs"),
+            (agents("[agents]\nmax_streams_per_org = 0\n"), "agents.max_streams_per_org"),
+            (agents("[agents]\nmax_streams_per_principal = 0\n"), "agents.max_streams_per_principal"),
             (agents("[agents]\nextra_ca_bundle_path = \" \"\n"), "agents.extra_ca_bundle_path"),
             (
                 agents("[[agents.private_target]]\norg = \"0190a100-0000-7000-8000-0000000000a1\"\ncidrs = [\"10.0.0.1/8\"]\n"),

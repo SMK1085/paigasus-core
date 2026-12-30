@@ -4,15 +4,15 @@
 // The type and the source come from the sender of the event, so they are React text children.
 // A server component: it passes the Server Actions to the client ReplayButton (SMA-976).
 import type { ReactElement } from 'react';
-import { Badge, Link, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
+import { Badge, DateTime, Link, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
 import { eventProgressAction, replayEventAction } from '../(console)/orgs/[org]/inboxes/[inbox]/actions';
 import { eventPath, inboxPath } from '../../lib/nav';
 import type { EventSummaryView, TimeView } from '../../lib/operator-view';
 import { ReplayButton } from './replay-button';
 import { Untrusted } from './untrusted';
 
-export function Time({ value }: { readonly value: TimeView }): ReactElement | null {
-  return value === null ? null : <time dateTime={value.iso}>{value.text}</time>;
+export function Time({ value }: { readonly value: TimeView }): ReactElement {
+  return <DateTime value={value} fallback={null} />;
 }
 
 const STATUS_TEXT = { pending: 'Pending', done: 'Done', dead: 'Dead', unknown: 'Unknown' } as const;

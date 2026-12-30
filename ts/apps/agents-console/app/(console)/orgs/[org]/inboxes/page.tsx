@@ -5,6 +5,7 @@
 // inboxes here.
 //
 // PageError is called as a function, so forbidden() and notFound() throw before the page renders.
+import type { Metadata } from 'next';
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
@@ -28,6 +29,8 @@ type Props = {
   params: Promise<{ org: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 };
+
+export const metadata: Metadata = { title: 'Inboxes' };
 
 export default async function InboxListPage({ params, searchParams }: Props): Promise<ReactElement> {
   const [{ org }, query] = await Promise.all([params, searchParams]);

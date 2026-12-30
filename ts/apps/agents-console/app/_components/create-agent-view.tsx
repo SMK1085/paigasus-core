@@ -12,7 +12,7 @@
 // A field error is the description of its control, and the live region says it too: the focus can
 // already be on that control, and then a screen reader would not read the description again.
 import type { ReactElement } from 'react';
-import { Field, Input, Link, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
+import { Field, Input, Link, SECONDARY_BUTTON_CLASS, SubmitButton } from '@paigasus/ui';
 import type { AgentField, CreateAgentResult } from '../(console)/orgs/[org]/agents/setup-state';
 import { FIELD_IDS, MESSAGE_ID } from './create-agent-submit';
 import { PRESENTATION_COPY } from './error-copy';
@@ -201,9 +201,9 @@ export function CreateAgentView(props: CreateAgentViewProps): ReactElement {
         <Link prefetch={false} href={props.agentsHref} className={`${SECONDARY_BUTTON_CLASS} inline-block`}>
           Cancel
         </Link>
-        <button type="submit" className={PRIMARY_BUTTON_CLASS} disabled={!props.hydrated || props.busy}>
+        <SubmitButton pending={props.busy} disabled={!props.hydrated}>
           Create agent
-        </button>
+        </SubmitButton>
       </div>
     </form>
   );

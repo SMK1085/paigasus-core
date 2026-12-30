@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { ZoneProvider } from '@paigasus/app-shell';
 import { organizationPrn, resetDiscoveryForTest } from '@paigasus/console-core';
 import { agentsError } from '@paigasus/console-core/testing';
+import { ToastProvider } from '@paigasus/ui';
 import { agentPrn } from '../../lib/agent-prn';
 import { setRequestCookies } from '../support/next-headers';
 import { installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
@@ -216,7 +217,7 @@ describe('createAgentAction', () => {
 
 async function renderPage(org: string = ORG): Promise<string> {
   const element = await NewAgentPage({ params: Promise.resolve({ org }) });
-  return renderToStaticMarkup(createElement(ZoneProvider, { zone: 'agents', zones: { agents: '/agents' }, children: element }));
+  return renderToStaticMarkup(createElement(ZoneProvider, { zone: 'agents', zones: { agents: '/agents' }, children: createElement(ToastProvider, { children: element }) }));
 }
 
 describe('the set of the timer tools', () => {

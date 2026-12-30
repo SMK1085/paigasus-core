@@ -257,6 +257,7 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.AGENT_UNAVAILABLE]: 'from-transport',
   [ErrorReason.AGENT_STREAM_LIMIT]: 'from-transport',
   [ErrorReason.AGENT_EVENT_REFUSED]: 'from-transport',
+  [ErrorReason.AGENT_ROUTE_CHANGED]: 'from-transport',
 };
 
 /**

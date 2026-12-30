@@ -8,9 +8,9 @@ import type { TimerView } from '../../lib/operator-view';
 import { PrivateField } from './private-field';
 import { TIMER_COPY } from './timer-copy';
 import { timeLines } from './timer-model';
-import { Untrusted } from './untrusted';
+import { isolated, Untrusted } from './untrusted';
 
-const KIND = { 'follow-up': TIMER_COPY.kindFollowUp, schedule: TIMER_COPY.kindSchedule, unknown: TIMER_COPY.kindUnknown } as const;
+export const KIND = { 'follow-up': TIMER_COPY.kindFollowUp, schedule: TIMER_COPY.kindSchedule, unknown: TIMER_COPY.kindUnknown } as const;
 const STATUS = {
   active: TIMER_COPY.statusActive,
   paused: TIMER_COPY.statusPaused,
@@ -20,12 +20,20 @@ const STATUS = {
   unknown: TIMER_COPY.statusUnknown,
 } as const;
 
+/** The name of one timer in a plain string: its kind, its cron text and its first time line. */
+export function timerName(view: TimerView): string {
+  const cron = view.kind === 'schedule' && view.cron !== null ? `, ${TIMER_COPY.cronLabel.toLowerCase()} ${isolated(view.cron)}` : '';
+  const line = timeLines(view)[0];
+  return `${KIND[view.kind]}${cron}${line === undefined ? '' : `. ${line}`}`;
+}
+
 export function TimerRows({ timers, actions }: { readonly timers: readonly TimerView[]; readonly actions?: (view: TimerView) => ReactNode }): ReactElement {
   return (
     <ul className="flex flex-col gap-3" data-testid="timer-rows">
       {timers.map((view) => (
-        <li key={view.timerId} className="flex flex-col gap-2 rounded border p-3 text-sm" data-testid="timer-row" data-timer-id={view.timerId} data-status={view.status}>
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        // The panel moves the focus to a row after a cancel.
+        <li key={view.timerId} tabIndex={-1} className="flex flex-col gap-2 rounded border p-3 text-sm" data-testid="timer-row" data-timer-id={view.timerId} data-status={view.status}>
+          <div id={`timer-head-${view.timerId}`} className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="font-medium" data-testid="timer-kind">
               {KIND[view.kind]}
             </span>
