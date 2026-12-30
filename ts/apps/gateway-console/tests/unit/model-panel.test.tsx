@@ -9,11 +9,13 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
+import { ToastProvider } from '@paigasus/ui';
 import { ErrorReason, type PaigasusError, type Presentation } from '@paigasus/sdk/errors/types';
 import { FORM_REASON_COPY } from '../../app/_components/error-copy';
 import { ModelPanel, type ModelActions } from '../../app/_components/model-panel';
 import { modelsBlock } from '../../app/(console)/models/block';
 import type { KeyRow, ModelRowView, ModelSaveState, ModelsView } from '../../app/(console)/models/view';
+import { readAtFirstShow } from '../support/first-show';
 
 vi.mock('next/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/navigation')>()), usePathname: () => '/orgs/o/models' }));
 
@@ -65,9 +67,13 @@ function actions(over: Partial<ModelActions> = {}): ModelActions {
   return { add: saved, edit: saved, setState: () => Promise.resolve({ ok: true }), remove: () => Promise.resolve({ ok: true }), ...over };
 }
 
+/** A button of the open confirm dialog. */
+const inDialog = (name: string): HTMLElement => within(screen.getByRole('alertdialog')).getByRole('button', { name });
+const toasts = (): HTMLElement => screen.getByTestId('toast-region');
+
 const zoned = (node: ReactNode) => (
   <ZoneProvider zone="gateway" zones={{ gateway: '/gateway' }}>
-    {node}
+    <ToastProvider>{node}</ToastProvider>
   </ZoneProvider>
 );
 
@@ -108,9 +114,14 @@ const NO_PRICES = { priceInput: '', priceOutput: '', priceCacheRead: '', priceCa
 
 describe('the server render', () => {
   it('has no control', () => {
-    const html = renderToStaticMarkup(<ModelPanel scopePrn={SCOPE} rows={[ROW]} keys={[KEY]} canHaveGrants actions={actions()} />);
+    const html = renderToStaticMarkup(
+      <ToastProvider>
+        <ModelPanel scopePrn={SCOPE} rows={[ROW]} keys={[KEY]} canHaveGrants actions={actions()} />
+      </ToastProvider>,
+    );
     expect(html).toContain(ROW.name);
-    expect(html).not.toContain('<button');
+    // The only buttons are the sort headers of the table.
+    expect(html.replace(/<th[\s\S]*?<\/th>/g, '')).not.toContain('<button');
   });
 });
 
@@ -564,10 +575,13 @@ describe('the row controls', () => {
     });
     panel({ remove }, [{ ...ROW, grantCount }]);
     await user.click(screen.getByRole('button', { name: `Delete ${ROW.name}` }));
-    expect(screen.getByRole('form', { name: 'Confirm delete' }).textContent).toContain(text);
+    expect(screen.getByRole('alertdialog').textContent).toContain(text);
     expect(remove).not.toHaveBeenCalled();
-    await user.click(screen.getByRole('button', { name: 'Confirm delete' }));
-    await screen.findByText('Model deleted.');
+    await user.click(inDialog('Delete'));
+    await waitFor(() => {
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+    });
+    expect(toasts().textContent).toContain('Model deleted.');
     expect(sent).toEqual([{ scopePrn: SCOPE, modelId: ROW.id, name: ROW.name }]);
   });
 
@@ -575,7 +589,7 @@ describe('the row controls', () => {
     const user = userEvent.setup();
     panel({}, [{ ...ROW, grantCount: null }], [KEY], false);
     await user.click(screen.getByRole('button', { name: `Delete ${ROW.name}` }));
-    const confirm = screen.getByRole('form', { name: 'Confirm delete' });
+    const confirm = screen.getByRole('alertdialog');
     expect(confirm.textContent).toContain(`Delete the model "${ROW.name}"? You cannot undo this.`);
     expect(confirm.textContent).not.toContain('grant');
   });
@@ -584,10 +598,11 @@ describe('the row controls', () => {
     const user = userEvent.setup();
     panel({ remove: () => Promise.reject(new Error('network')) });
     await user.click(screen.getByRole('button', { name: `Delete ${ROW.name}` }));
-    await user.click(screen.getByRole('button', { name: 'Confirm delete' }));
+    await user.click(inDialog('Delete'));
     await waitFor(() => {
-      expect(within(screen.getByTestId('model-result')).getByText(UNKNOWN)).toBeTruthy();
+      expect(within(screen.getByRole('alertdialog')).getByText(UNKNOWN)).toBeTruthy();
     });
+    expect(toasts().textContent).toBe('');
   });
 });
 
@@ -611,7 +626,12 @@ describe('the block', () => {
     render(zoned(await modelsBlock({ view: view(canManage), kind: 'organization', scopePrn: SCOPE, archived: !canManage })));
     const section = screen.getByTestId('models');
     expect(section.textContent).toContain(ROW.name);
-    expect(within(section).queryAllByRole('button')).toHaveLength(buttons);
+    // The sort headers of the table are not controls.
+    expect(
+      within(section)
+        .queryAllByRole('button')
+        .filter((button) => button.closest('th') === null),
+    ).toHaveLength(buttons);
   });
 
   it.each([
@@ -624,7 +644,7 @@ describe('the block', () => {
     const unknown: ModelsView = { ...base, models: { kind: 'ok', rows: [{ ...ROW, grantCount: null }] } };
     render(zoned(await modelsBlock({ view: unknown, kind, scopePrn: SCOPE, archived: false })));
     await user.click(within(screen.getByTestId('models')).getByRole('button', { name: `Delete ${ROW.name}` }));
-    expect(screen.getByRole('form', { name: 'Confirm delete' }).textContent.includes('This also removes its grants.')).toBe(speaks);
+    expect(screen.getByRole('alertdialog').textContent.includes('This also removes its grants.')).toBe(speaks);
   });
 });
 
@@ -761,10 +781,48 @@ describe('the focus', () => {
     const user = userEvent.setup();
     panel();
     await user.click(button(`Delete ${ROW.name}`));
-    await user.click(button('Confirm delete'));
+    await user.click(inDialog('Delete'));
     await waitFor(() => {
       expect(focusedElement()).toBe(screen.getByTestId('model-result'));
     });
+  });
+});
+
+describe('the first DOM state that shows a refusal', () => {
+  it('has an enabled form after a refused save', async () => {
+    const user = userEvent.setup();
+    panel({ add: () => Promise.resolve({ ok: false, error: errorWith('degraded'), unknownResult: true }) });
+    await fillAdd(user);
+    const cancelDisabled = readAtFirstShow('form-error', () => screen.getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled);
+    await save(user);
+    await screen.findByRole('alert');
+    expect(cancelDisabled()).toBe(false);
+  });
+
+  it('clears the old refusal of the form at once on a second save', async () => {
+    const user = userEvent.setup();
+    let release: () => void = () => undefined;
+    const refusal = { ok: false as const, error: errorWith('degraded'), unknownResult: true as const };
+    let calls = 0;
+    panel({
+      add: () => {
+        calls += 1;
+        if (calls === 1) return Promise.resolve(refusal);
+        return new Promise((resolve) => {
+          release = () => resolve(refusal);
+        });
+      },
+    });
+    await fillAdd(user);
+    await save(user);
+    await screen.findByRole('alert');
+    await save(user);
+    expect(screen.queryByTestId('form-error')).toBeNull();
+    await act(async () => {
+      release();
+      await Promise.resolve();
+    });
+    await screen.findByTestId('form-error');
   });
 });
 

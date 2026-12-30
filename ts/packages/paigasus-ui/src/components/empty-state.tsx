@@ -15,7 +15,7 @@ export interface EmptyStateProps {
   description?: string;
   action?: ReactNode;
   /** The level of the title heading. Use 1 when the view is the whole page, 3 below an `h2`. */
-  headingLevel?: 1 | 2 | 3;
+  headingLevel?: 1 | 2 | 3 | 4;
 }
 
 export function EmptyState({ title, description, action, headingLevel = 2 }: EmptyStateProps): ReactElement {

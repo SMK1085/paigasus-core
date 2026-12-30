@@ -35,6 +35,7 @@ use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Utc};
+use paigasus_iam_core::authn::redacted_name;
 use paigasus_iam_core::{ApiKeyId, PrincipalId, PrincipalStatus};
 use paigasus_kernel::Prn;
 use redis::AsyncCommands;
@@ -67,13 +68,41 @@ fn cache_key(key_id: ApiKeyId) -> String {
 /// `TenancyNodeRef::canonical` PRN, a non-secret string) rides along for the SAME reason: so
 /// introspection can surface the scope on a cache HIT with NO extra DB read (D11) — the gateway
 /// authorizes an `InvokeModel` against it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CachedValidation {
     pub principal_id: PrincipalId,
     pub sa_status: PrincipalStatus,
     pub expires_at: Option<DateTime<Utc>>,
     pub key_hash: Vec<u8>,
     pub scope_prn: String,
+    /// The display prefix of the key, never the token (SMA-1121).
+    pub key_prefix: String,
+    /// The name of the service account (SMA-1121). Empty when IAM could not read it.
+    pub principal_name: String,
+}
+
+/// Manual, so that no `{:?}` prints the name of the service account (SMA-1121).
+impl std::fmt::Debug for CachedValidation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let CachedValidation {
+            principal_id,
+            sa_status,
+            expires_at,
+            key_hash,
+            scope_prn,
+            key_prefix,
+            principal_name,
+        } = self;
+        f.debug_struct("CachedValidation")
+            .field("principal_id", principal_id)
+            .field("sa_status", sa_status)
+            .field("expires_at", expires_at)
+            .field("key_hash", key_hash)
+            .field("scope_prn", scope_prn)
+            .field("key_prefix", key_prefix)
+            .field("principal_name", &redacted_name(principal_name))
+            .finish()
+    }
 }
 
 /// The Redis wire payload for [`CachedValidation`]. `PrincipalId`/`PrincipalStatus` are pure
@@ -90,6 +119,11 @@ struct WireValidation {
     expires_at: Option<DateTime<Utc>>,
     key_hash: String,
     scope_prn: String,
+    // An entry that an older IAM wrote has neither field (SMA-1121).
+    #[serde(default)]
+    key_prefix: String,
+    #[serde(default)]
+    principal_name: String,
 }
 
 impl From<&CachedValidation> for WireValidation {
@@ -100,6 +134,8 @@ impl From<&CachedValidation> for WireValidation {
             expires_at: v.expires_at,
             key_hash: STANDARD.encode(&v.key_hash),
             scope_prn: v.scope_prn.clone(),
+            key_prefix: v.key_prefix.clone(),
+            principal_name: v.principal_name.clone(),
         }
     }
 }
@@ -117,6 +153,8 @@ impl TryFrom<WireValidation> for CachedValidation {
             expires_at: w.expires_at,
             key_hash,
             scope_prn: w.scope_prn,
+            key_prefix: w.key_prefix,
+            principal_name: w.principal_name,
         })
     }
 }
@@ -318,6 +356,8 @@ mod tests {
             expires_at: None,
             key_hash: vec![0xDE, 0xAD, 0xBE, 0xEF],
             scope_prn: "prn:pgs:iam:::organization/00000000-0000-0000-0000-000000000064".to_string(),
+            key_prefix: "pgs_sk_0190a1b2".to_string(),
+            principal_name: "ci-runner".to_string(),
         }
     }
 
@@ -342,6 +382,8 @@ mod tests {
             expires_at: Some(Utc::now()),
             key_hash: vec![1, 2, 3, 4, 5],
             scope_prn: "prn:pgs:iam:::organization/00000000-0000-0000-0000-0000000000c8".to_string(),
+            key_prefix: "pgs_sk_0190a1b2".to_string(),
+            principal_name: "ci-runner".to_string(),
         };
         c.put(id, &v).await;
         assert_eq!(c.get(id).await, Some(v));
@@ -370,6 +412,8 @@ mod tests {
             expires_at: Some(Utc::now()),
             key_hash: vec![0x00, 0xFF, 0x10, 0x20, 0x30],
             scope_prn: "prn:pgs:iam:::organization/00000000-0000-0000-0000-0000000000ff".to_string(),
+            key_prefix: "pgs_sk_0190a1b2".to_string(),
+            principal_name: "ci-runner".to_string(),
         };
         let bytes = serde_json::to_vec(&WireValidation::from(&v)).unwrap();
         let wire: WireValidation = serde_json::from_slice(&bytes).unwrap();
@@ -379,6 +423,20 @@ mod tests {
             round_tripped.scope_prn, v.scope_prn,
             "the key's tenancy scope_prn must survive the JSON wire round-trip (D11: a cache hit returns it with no DB read)"
         );
+    }
+
+    /// A Redis entry that an older IAM wrote has no prefix and no name. It must still decode.
+    #[test]
+    fn an_entry_of_an_older_version_still_decodes() {
+        let mut json = serde_json::to_value(WireValidation::from(&sample_validation())).unwrap();
+        let object = json.as_object_mut().unwrap();
+        assert!(object.remove("key_prefix").is_some(), "the new entry writes key_prefix");
+        assert!(object.remove("principal_name").is_some(), "the new entry writes principal_name");
+
+        let wire: WireValidation = serde_json::from_value(json).unwrap();
+        let v = CachedValidation::try_from(wire).unwrap();
+
+        assert_eq!((v.key_prefix.as_str(), v.principal_name.as_str()), ("", ""));
     }
 
     /// D5's fail-open contract, exercised without any live Redis: a `get` against an
@@ -427,5 +485,17 @@ mod tests {
             "took {elapsed:?} — stall backstop only: the count above proved no dial, so this is \
              probably runner load, not a breaker regression"
         );
+    }
+
+    /// SMA-1121: a `{:?}` of a cached validation has no service account name.
+    #[test]
+    fn debug_never_prints_the_service_account_name() {
+        let validation = CachedValidation {
+            principal_name: "MARKER-name".to_string(),
+            ..sample_validation()
+        };
+        let text = format!("{validation:?}");
+        assert!(!text.contains("MARKER"), "{text}");
+        assert!(text.contains("<redacted>") && text.contains("pgs_sk_0190a1b2"), "{text}");
     }
 }

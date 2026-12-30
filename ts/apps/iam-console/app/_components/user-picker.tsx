@@ -10,6 +10,7 @@ import { Combobox, Input } from '@paigasus/ui';
 import { ErrorReason } from '@paigasus/sdk/errors/types';
 import type { lookupUserAction, searchUsersAction } from '../(console)/orgs/actions';
 import type { PickerUser } from '../(console)/orgs/commands';
+import { personName } from '../../lib/person-name';
 import { formMessage } from './error-copy';
 
 export type UserPickerProps = {
@@ -21,8 +22,8 @@ export type UserPickerProps = {
   readonly inputId: string;
   /** Called with `true` when the form has a value to post: a chosen user, or the PRN field. */
   readonly onReadyChange?: (ready: boolean) => void;
-  /** Called with what the form would post now: the chosen PRN, the typed PRN, or `''`. */
-  readonly onSelectionChange?: (key: string) => void;
+  /** Called with what the form would post now (the chosen PRN, the typed PRN, or `''`) and the text that names it. */
+  readonly onSelectionChange?: (key: string, name: string) => void;
   /** True when the dialog offers "Invite by email". The not-found text then names it for a person outside the organization. */
   readonly inviteAvailable?: boolean;
 };
@@ -41,7 +42,11 @@ const INVITE_HINT = ' To add a person outside this organization, use Invite by e
 /** The answer to one search. `users` is empty for a refused search: no results, and the email path stays. */
 type Answer = { readonly text: string; readonly users: readonly PickerUser[] };
 
-const labelOf = (user: PickerUser): string => `${user.displayName} <${user.email}>`;
+// The label has no outer spaces: the field compares the trimmed draft with it.
+const labelOf = (user: PickerUser): string => {
+  const name = personName(user, user.prn);
+  return name === user.email.trim() || user.email === '' ? name : `${name} <${user.email}>`;
+};
 
 export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId, onReadyChange, onSelectionChange, inviteAvailable = false }: UserPickerProps): ReactElement {
   const [mode, setMode] = useState<'search' | 'prn'>('search');
@@ -73,9 +78,10 @@ export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId, onR
     onReadyChange?.(ready);
   }, [ready, onReadyChange]);
   const selectionKey = mode === 'prn' ? prnText : (chosen?.prn ?? '');
+  const selectionName = mode === 'prn' || chosen === null ? selectionKey : labelOf(chosen);
   useEffect(() => {
-    onSelectionChange?.(selectionKey);
-  }, [selectionKey, onSelectionChange]);
+    onSelectionChange?.(selectionKey, selectionName);
+  }, [selectionKey, selectionName, onSelectionChange]);
 
   // A choice ends the search: a pending debounce never fires, and a search in flight is dropped.
   function cancelPendingSearch(): void {

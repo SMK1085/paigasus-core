@@ -6,7 +6,7 @@
 // module never imports one (SMA-976).
 import { useEffect, useRef, useState, useTransition, type ReactElement } from 'react';
 import { useRouter } from 'next/navigation';
-import { useHydrated } from '@paigasus/ui';
+import { useHydrated, useToast } from '@paigasus/ui';
 import type { registerExternalAgentAction, updateExternalAgentAction } from '../(console)/orgs/[org]/agents/external/actions';
 import type { ExternalAgentFields } from '../(console)/orgs/[org]/agents/external/external-state';
 import { changedFields, externalFocusTarget, outcomeAfterChange, submitOnce, type ExternalFormResult } from './external-agent-submit';
@@ -45,11 +45,20 @@ function ExternalAgentForm({
         setOutcome((previous) => outcomeAfterChange(previous, change));
       }}
       onSubmit={() => {
+        // The old refusal goes at once. Else the same refusal changes nothing, and a screen reader says nothing.
+        if (!lockRef.current) setOutcome(null);
         submitOnce<ExternalFormResult>(lockRef, () => submit(values), {
           run: startTransition,
           settle: (result) => {
+            if (result.kind !== 'saved') {
+              // A state update after an `await` is not part of the transition. The second `startTransition`
+              // makes the refusal show in the commit that ends the pending state, so the form takes input then.
+              startTransition(() => {
+                setOutcome(result);
+              });
+              return false;
+            }
             setOutcome(result);
-            if (result.kind !== 'saved') return false;
             // Back must not open the edit form again: it holds the old values and the old version. After a
             // registration, Back opens an empty form.
             if (view.mode === 'edit') router.replace(result.path);
@@ -67,6 +76,7 @@ function ExternalAgentForm({
 const EMPTY: ExternalFormValues = { label: '', url: '', description: '', entryPaths: [], allowSystemMessages: false, healthPath: '' };
 
 export function RegisterExternalAgentForm({ action, orgId, ...links }: Links & { readonly action: typeof registerExternalAgentAction; readonly orgId: string }): ReactElement {
+  const toast = useToast();
   return (
     <ExternalAgentForm
       {...links}
@@ -74,6 +84,8 @@ export function RegisterExternalAgentForm({ action, orgId, ...links }: Links & {
       initial={EMPTY}
       submit={async (values) => {
         const result = await action({ orgId, ...values });
+        // The form goes away after a success, so the message is a toast.
+        if (result.kind === 'registered') toast('External agent registered.');
         return result.kind === 'registered' ? { kind: 'saved', path: `/orgs/${orgId}/agents/external/${result.agentId}` } : result;
       }}
     />
@@ -90,6 +102,7 @@ export type EditExternalAgentFormProps = Links & {
 };
 
 export function EditExternalAgentForm({ action, orgId, agentId, agentPrn, version, initial, ...links }: EditExternalAgentFormProps): ReactElement {
+  const toast = useToast();
   const saved: ExternalFormResult = { kind: 'saved', path: `/orgs/${orgId}/agents/external/${agentId}` };
   return (
     <ExternalAgentForm
@@ -101,7 +114,9 @@ export function EditExternalAgentForm({ action, orgId, agentId, agentPrn, versio
         // No change: no call.
         if (Object.keys(changes).length === 0) return saved;
         const result = await action({ agentPrn, version, changes });
-        return result.kind === 'done' ? saved : result;
+        if (result.kind !== 'done') return result;
+        toast('External agent saved.');
+        return saved;
       }}
     />
   );

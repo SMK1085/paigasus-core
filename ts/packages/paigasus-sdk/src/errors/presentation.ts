@@ -257,6 +257,12 @@ export const PRESENTATION: Record<Exclude<ErrorReason, ErrorReason.UNSPECIFIED>,
   [ErrorReason.AGENT_UNAVAILABLE]: 'from-transport',
   [ErrorReason.AGENT_STREAM_LIMIT]: 'from-transport',
   [ErrorReason.AGENT_EVENT_REFUSED]: 'from-transport',
+  [ErrorReason.AGENT_ROUTE_CHANGED]: 'from-transport',
+  // Agents: the credential of an external agent (SMA-1045).
+  [ErrorReason.AGENT_CREDENTIAL_DECISION_REQUIRED]: 'from-transport',
+  [ErrorReason.AGENT_CREDENTIAL_NOT_CONFIGURED]: 'from-transport',
+  [ErrorReason.AGENT_CREDENTIAL_SEALING_FAILED]: 'from-transport',
+  [ErrorReason.AGENT_CREDENTIAL_CHANGED]: 'from-transport',
 };
 
 /**

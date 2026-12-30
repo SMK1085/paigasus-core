@@ -1024,6 +1024,52 @@ mod tests {
         (format!("http://{addr}"), bodies)
     }
 
+    /// RUSTSEC-2026-0733 (SMA-1115): a byte order mark at the start of an event stream must not
+    /// panic a provider. The first two bytes of the body come alone, so the mark is split.
+    #[tokio::test]
+    async fn a_byte_order_mark_at_the_start_of_a_stream_does_not_panic_a_provider() {
+        const ANTHROPIC: &str = concat!(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"a\",\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n",
+            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello, nice to meet you!\"}}\n\n",
+            "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let key = write(&dir, "k", KEY.as_bytes());
+        for (model, sse) in [
+            (listed("m", 800), ANTHROPIC),
+            (listed_as("m", AvailableProvider::OpenAi, 800), include_str!("../../../tests/fixtures/openai/chat_text.sse")),
+            (responses_model("m", AvailableProvider::OpenAi), include_str!("../../../tests/fixtures/openai/responses_text.sse")),
+        ] {
+            // With two marks, the second mark stays. It must be on a line that has no effect.
+            for start in ["\u{feff}", "\u{feff}\u{feff}: c\n"] {
+                let body = format!("{start}{sse}").into_bytes();
+                let app = Router::new().fallback(move || {
+                    let parts = [body[..1].to_vec(), body[1..2].to_vec(), body[2..].to_vec()];
+                    let chunks = stream::iter(parts).then(|part| async move {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        Ok::<_, std::convert::Infallible>(part)
+                    });
+                    async move { ([("content-type", "text/event-stream")], axum::body::Body::from_stream(chunks)) }
+                });
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let url = format!("http://{}", listener.local_addr().unwrap());
+                tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+                let models = snapshot(&gateway(&url, &key, None), std::slice::from_ref(&model));
+                let mut answer = models["m"].0.invoke(request_with_args(["a", "b", "c"]), CancellationToken::new()).await.unwrap();
+                let mut text = String::new();
+                while let Some(event) = answer.next().await {
+                    if let ModelEvent::TokenDelta { text: delta } = event.unwrap() {
+                        text.push_str(&delta);
+                    }
+                }
+                assert!(!text.is_empty(), "{:?} {:?} {start:?}", model.provider, model.api_support);
+            }
+        }
+    }
+
     /// A request with one user turn and one tool call. The arguments have the keys in `keys`
     /// insertion order.
     fn request_with_args(keys: [&str; 3]) -> ModelRequest {

@@ -8,6 +8,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [0.10.0] - 2026-12-30
+
+### Added
+
+- The tables of models, vendor keys and people with model access can sort. A filter shows above 10 rows (SMA-1113,
+  #782).
+
+### Changed
+
+- Buttons, dates, confirm dialogs and error pages have one form in the three consoles (SMA-1113, #782). Each date shows in
+  UTC, for example `29 Dec 2026, 15:24 UTC`. Each destructive action asks for a confirmation in a dialog that names the
+  object. A short message shows after a change that closes its form or dialog. The pages have their own tab titles.
+- The console has its own 404 page (SMA-1111, #778).
+
+### Fixed
+
+- A page does not show a healthy service as "not answering" when a discovery record expires during a probe (SMA-1126,
+  #790).
+- A breadcrumb does not load its page before a click, and a name from a user in a breadcrumb cannot change the order of
+  the text around it (SMA-1109, #775).
+
 ## [0.9.0] - 2026-12-29
 
 ### Added

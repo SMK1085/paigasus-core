@@ -4,7 +4,8 @@
 //
 // R14 scripts STATEFUL handlers: the state lives in the test's closure, and each call changes both
 // `status` and `effectiveStatus`, as a real archive of the node itself does. Every button locator
-// uses `exact: true`, because "Confirm archive" contains "archive".
+// uses `exact: true`. The confirm button of the archive dialog has the name of the button that opens
+// it, so its locator is inside the `alertdialog`.
 import { ErrorReason } from '@paigasus/sdk/errors/types';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
 import { denial } from '@paigasus/console-core/testing';
@@ -17,7 +18,7 @@ import { expect, test } from './support/harness';
 const TEAM_PATH = `/iam/orgs/${ORG_ID}/teams/${TEAM_ID}`;
 const PROJECT_PATH = `${TEAM_PATH}/projects/${PROJECT_ID}`;
 
-test('R14: archive and restore a team, with a two-step archive (SMA-630)', async ({ page, harness }) => {
+test('R14: archive and restore a team, with a confirm dialog for the archive (SMA-630)', async ({ page, harness }) => {
   await signIn(page, harness);
   let status: NodeStatus = NodeStatus.ACTIVE;
   const team = () => ({ prn: TEAM_PRN, orgPrn: ORG_PRN, slug: 'platform', name: TEAM_NAME, status, effectiveStatus: status });
@@ -40,27 +41,28 @@ test('R14: archive and restore a team, with a two-step archive (SMA-630)', async
   const restoresBefore = harness.iam.callsTo('tenancy.restoreTeam').length;
   const badge = page.getByTestId('node-status');
   const archive = page.getByRole('button', { name: 'Archive', exact: true });
-  const confirm = page.getByRole('button', { name: 'Confirm archive', exact: true });
+  const dialog = page.getByRole('alertdialog', { name: `Archive ${TEAM_NAME}?` });
+  const confirm = dialog.getByRole('button', { name: 'Archive', exact: true });
   const restore = page.getByRole('button', { name: 'Restore', exact: true });
-  // The result region keeps the result through the page refresh (spec § 6.4).
-  const result = page.getByTestId('manage-result');
+  // The toast stays through the page refresh.
+  const result = page.getByTestId('toast-region');
   await expect(badge).toHaveCount(0);
 
-  // Step 1: the two-step archive.
+  // Step 1: the archive, with its confirm dialog.
   await archive.click();
   await confirm.click();
   await expect(badge).toHaveText(BADGE_LABEL.archived ?? '');
   await expect(restore).toBeVisible();
   await expect(archive).toHaveCount(0);
-  await expect(confirm).toHaveCount(0);
-  await expect(result).toHaveText('Archived.');
+  await expect(dialog).toHaveCount(0);
+  await expect(result).toContainText('Archived.');
 
   // Step 2: restore. The confirmation state of the first control is not kept.
   await restore.click();
   await expect(badge).toHaveCount(0);
   await expect(archive).toBeVisible();
-  await expect(confirm).toHaveCount(0);
-  await expect(result).toHaveText('Restored.');
+  await expect(dialog).toHaveCount(0);
+  await expect(result).toContainText('Restored.');
 
   // Step 3: exactly one call of each, with the team PRN.
   const prnOf = (call: { request: unknown }): string => (call.request as { prn: string }).prn;

@@ -57,6 +57,7 @@ fn router(repo: &Arc<FakeInbox>, iam: &Arc<StubIam>) -> Router {
             grpc: true,
             approvals: false,
             memory: false,
+            external_credential: false,
         }),
     )
 }
@@ -437,6 +438,7 @@ async fn service_info_accepts_an_unprovisioned_identity() {
                 grpc: false,
                 approvals: false,
                 memory: false,
+                external_credential: false,
             }),
         ),
         Some(TOKEN),
@@ -450,12 +452,15 @@ async fn service_info_accepts_an_unprovisioned_identity() {
 #[tokio::test]
 async fn service_info_reports_each_combination_of_served() {
     let cases = [
-        (false, false, false, json!([])),
-        (false, true, false, json!([])),
-        (false, false, true, json!([])),
-        (false, true, true, json!([])),
+        (false, false, false, false, json!([])),
+        (false, true, false, false, json!([])),
+        (false, false, true, false, json!([])),
+        (false, true, true, false, json!([])),
+        // The setting of the public key gives no capability with no gRPC listener.
+        (false, false, false, true, json!([])),
         (
             true,
+            false,
             false,
             false,
             json!(["agents.registry", "agents.operations", "agents.timers", "agents.authoring", "agents.external"]),
@@ -464,18 +469,21 @@ async fn service_info_reports_each_combination_of_served() {
             true,
             true,
             false,
+            false,
             json!(["agents.registry", "agents.operations", "agents.approvals", "agents.timers", "agents.authoring", "agents.external"]),
         ),
         (
             true,
             false,
             true,
+            false,
             json!(["agents.registry", "agents.operations", "agents.memory", "agents.timers", "agents.authoring", "agents.external"]),
         ),
         (
             true,
             true,
             true,
+            false,
             json!([
                 "agents.registry",
                 "agents.operations",
@@ -486,16 +494,32 @@ async fn service_info_reports_each_combination_of_served() {
                 "agents.external"
             ]),
         ),
+        (
+            true,
+            false,
+            false,
+            true,
+            json!([
+                "agents.registry",
+                "agents.operations",
+                "agents.timers",
+                "agents.authoring",
+                "agents.external",
+                "agents.external.credential"
+            ]),
+        ),
     ];
-    for (grpc, approvals, memory, want) in cases {
+    for (grpc, approvals, memory, external_credential, want) in cases {
         let (repo, iam) = owner_setup();
-        let (status, body) = get_info(&router_with(&repo, &iam, enabled(Served { grpc, approvals, memory })), Some(TOKEN)).await;
+        let served = Served {
+            grpc,
+            approvals,
+            memory,
+            external_credential,
+        };
+        let (status, body) = get_info(&router_with(&repo, &iam, enabled(served)), Some(TOKEN)).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(
-            as_json(&body),
-            json!({"service": "agents", "version": env!("CARGO_PKG_VERSION"), "capabilities": want}),
-            "grpc {grpc}, approvals {approvals}, memory {memory}"
-        );
+        assert_eq!(as_json(&body), json!({"service": "agents", "version": env!("CARGO_PKG_VERSION"), "capabilities": want}), "{served:?}");
     }
 }
 

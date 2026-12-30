@@ -91,12 +91,9 @@ other tag passes, because the chart cannot know its version.
 {{- fail "agentHost.grpcTls.existingSecret is set, and agentHost.grpcPort is not: there is no gRPC port that can use the certificate. Set agentHost.grpcPort, and grpc_addr with the same port in agentHost.configToml" -}}
 {{- end -}}
 {{- if include "paigasus.grpcTlsValue" (list $o.v "existingSecret") -}}
-{{- $tag := dig "image" "tag" "" $o.v | default (index . 0).Chart.AppVersion | toString -}}
-{{- if regexMatch "^v?(0|[1-9][0-9]{0,8})[.](0|[1-9][0-9]{0,8})[.](0|[1-9][0-9]{0,8})(-[0-9A-Za-z.-]+)?$" $tag -}}
-{{- $version := semver (regexFind "[0-9]+[.][0-9]+[.][0-9]+" $tag) -}}
-{{- if le ($version.Compare (semver "0.10.1")) 0 -}}
+{{- $tag := include "paigasus.agentHostTagUpTo" (list (index . 0) $o.v "0.10.1") -}}
+{{- if $tag -}}
 {{- fail (printf "agentHost.grpcTls.existingSecret is set, and the agent host image tag %s has no TLS on its gRPC port: it ignores the certificate and serves plain text, and the consoles cannot connect. Set agentHost.image.tag to a version later than 0.10.1, or remove agentHost.grpcTls.existingSecret" $tag) -}}
-{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

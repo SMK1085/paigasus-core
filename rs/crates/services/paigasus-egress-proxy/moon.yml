@@ -55,6 +55,8 @@ fileGroups:
     - '/rs/crates/libs/paigasus-kernel/Cargo.toml'
     - '/rs/crates/libs/paigasus-logging/src/**/*'
     - '/rs/crates/libs/paigasus-logging/Cargo.toml'
+    - '/rs/crates/libs/paigasus-model-seal/src/**/*'
+    - '/rs/crates/libs/paigasus-model-seal/Cargo.toml'
     - '/rs/crates/libs/paigasus-observability/src/**/*'
     - '/rs/crates/libs/paigasus-observability/Cargo.toml'
     - '/rs/crates/libs/paigasus-test-docker/src/**/*'

@@ -2764,6 +2764,24 @@ class GetScopeModelRoutesResponse(betterproto2.Message):
     Only the credentials that `models` use. Each id occurs once. Sorted by id.
     """
 
+    team_id: "str" = betterproto2.field(3, betterproto2.TYPE_STRING)
+    """
+    The next three fields describe the scope of the request.
+    The uuid of the team, for a team or a project scope. Empty for an organization scope, for a
+    scope that is not live, and when an older IAM answers.
+    """
+
+    team_name: "str" = betterproto2.field(4, betterproto2.TYPE_STRING)
+    """
+    The name of that team. Empty in the same cases as team_id.
+    """
+
+    project_name: "str" = betterproto2.field(5, betterproto2.TYPE_STRING)
+    """
+    The name of the project, for a project scope. Empty for a team or an organization scope, for a
+    scope that is not live, and when an older IAM answers.
+    """
+
 
 default_message_pool.register_message(
     "paigasus.iam.v1", "GetScopeModelRoutesResponse", GetScopeModelRoutesResponse
@@ -3267,6 +3285,16 @@ class IntrospectApiKeyResponse(betterproto2.Message):
     scope_prn: "str" = betterproto2.field(7, betterproto2.TYPE_STRING)
     """
     PRN of the key's tenancy scope node (gateway authorizes against it)
+    """
+
+    principal_name: "str" = betterproto2.field(8, betterproto2.TYPE_STRING)
+    """
+    The name of the service account. Empty when IAM cannot read it, or when an older IAM answers.
+    """
+
+    key_prefix: "str" = betterproto2.field(9, betterproto2.TYPE_STRING)
+    """
+    The display prefix of the key, never the token. Empty when an older IAM answers.
     """
 
 

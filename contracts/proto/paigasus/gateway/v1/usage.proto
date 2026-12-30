@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: Apache-2.0
+syntax = "proto3";
+
+package paigasus.gateway.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// The usage of the model calls of one scope. The caller sends a Bearer token or an API key.
+// The gateway selects the view: ReadUsage gives the scope, ReadOwnUsage gives the calls of the caller.
+service UsageService {
+  rpc GetUsageReport(GetUsageReportRequest) returns (GetUsageReportResponse);
+  rpc ListUsageFacets(ListUsageFacetsRequest) returns (ListUsageFacetsResponse);
+  rpc ListUsageRecords(ListUsageRecordsRequest) returns (ListUsageRecordsResponse);
+  rpc GetUsageRecord(GetUsageRecordRequest) returns (GetUsageRecordResponse);
+}
+
+enum UsageKind {
+  USAGE_KIND_UNSPECIFIED = 0;
+  USAGE_KIND_MODEL = 1;
+  USAGE_KIND_JUDGE = 2;
+}
+// UNSPECIFIED is the same as USER.
+enum UsageCalls {
+  USAGE_CALLS_UNSPECIFIED = 0;
+  USAGE_CALLS_USER = 1;
+  USAGE_CALLS_SYSTEM = 2;
+  USAGE_CALLS_ALL = 3;
+}
+enum UsageOutcome {
+  USAGE_OUTCOME_UNSPECIFIED = 0;
+  USAGE_OUTCOME_SUCCEEDED = 1;
+  USAGE_OUTCOME_UPSTREAM_ERROR = 2;
+  USAGE_OUTCOME_GATEWAY_ERROR = 3;
+  USAGE_OUTCOME_CANCELLED = 4;
+  USAGE_OUTCOME_REFUSED = 5;
+}
+enum UsageSource {
+  USAGE_SOURCE_UNSPECIFIED = 0;
+  USAGE_SOURCE_REPORTED = 1;
+  USAGE_SOURCE_ESTIMATED = 2;
+  USAGE_SOURCE_NONE = 3;
+}
+enum CostStatus {
+  COST_STATUS_UNSPECIFIED = 0;
+  COST_STATUS_PRICED = 1;
+  COST_STATUS_NO_PRICE = 2;
+  COST_STATUS_NO_TOKENS = 3;
+}
+enum UsageVisibility {
+  USAGE_VISIBILITY_UNSPECIFIED = 0;
+  USAGE_VISIBILITY_SCOPE = 1;
+  USAGE_VISIBILITY_OWN = 2;
+}
+enum UsageDimension {
+  USAGE_DIMENSION_UNSPECIFIED = 0;
+  USAGE_DIMENSION_MODEL = 1;
+  USAGE_DIMENSION_API_KEY = 2;
+  USAGE_DIMENSION_TEAM = 3;
+  USAGE_DIMENSION_PROJECT = 4;
+  USAGE_DIMENSION_PRINCIPAL = 5;
+}
+enum UsageBucket {
+  USAGE_BUCKET_UNSPECIFIED = 0;
+  USAGE_BUCKET_HOUR = 1;
+  USAGE_BUCKET_DAY = 2;
+}
+
+// Filters that a report and the record list share. An empty string means "no filter".
+// A filter does not select the view. The gateway applies it with AND on top of the view of the
+// caller, so it can only make the result smaller. For a caller that has only ReadOwnUsage, the
+// gateway always adds the principal of the caller. Then a principal_prn of another principal gives an
+// empty result, and it is not an error. An api_key_id gives an empty result too, because a call of
+// an API key is not an own call.
+message UsageFilter {
+  UsageCalls calls = 1;
+  string team_id = 2;
+  string project_id = 3;
+  string api_key_id = 4;
+  string principal_prn = 5;
+  string model_name = 6;
+}
+
+message UsageTotals {
+  int64 requests = 1;
+  int64 succeeded = 2;
+  int64 upstream_errors = 3;
+  int64 gateway_errors = 4;
+  int64 cancelled = 5;
+  int64 refused = 6;
+  int64 input_tokens = 7;
+  int64 output_tokens = 8;
+  int64 cache_read_tokens = 9;
+  int64 cache_write_tokens = 10;
+  // USD, as decimal text. Absent when no request is priced. Never "0" for a missing price.
+  optional string cost_usd = 11;
+  // The part of cost_usd that comes from estimated requests.
+  optional string estimated_cost_usd = 12;
+  int64 priced_requests = 13;
+  int64 no_price_requests = 14;
+  int64 estimated_requests = 15;
+}
+
+message UsagePoint {
+  google.protobuf.Timestamp start = 1;
+  UsageTotals totals = 2;
+}
+
+message UsageBreakdownRow {
+  // The model id, key id, team id, project id or principal PRN. Empty when the value is not known.
+  string id = 1;
+  string name = 2; // for a key: the service account name
+  string key_prefix = 3; // API_KEY only
+  UsageTotals totals = 4;
+}
+
+message UsageBreakdown {
+  UsageDimension dimension = 1;
+  repeated UsageBreakdownRow rows = 2;
+  // The sum of all rows that are not in `rows`. Absent when `rows` is complete.
+  UsageTotals other = 3;
+}
+
+message UsageLosses {
+  bool some_missing = 1;
+  // Absent in the OWN view, because the number counts the calls of all people.
+  optional int64 records = 2;
+}
+
+message GetUsageReportRequest {
+  string scope_prn = 1; // an organization, a team or a project
+  google.protobuf.Timestamp since = 2; // inclusive
+  google.protobuf.Timestamp until = 3; // exclusive, at most 366 days after since
+  // Applied on top of the view of the caller. It never makes the result larger. See UsageFilter.
+  UsageFilter filter = 4;
+  repeated UsageDimension breakdowns = 5;
+  int32 breakdown_limit = 6; // 0 means 10, at most 50
+}
+
+message GetUsageReportResponse {
+  UsageVisibility visibility = 1;
+  repeated UsageKind included_kinds = 2;
+  UsageBucket bucket = 3; // HOUR up to 48 hours, else DAY (UTC)
+  UsageTotals totals = 4;
+  repeated UsagePoint series = 5; // each bucket of the range, also an empty one
+  repeated UsageBreakdown breakdowns = 6;
+  UsageLosses losses = 7;
+  // The system calls that `calls = USER` left out. Absent in the OWN view.
+  optional int64 excluded_system_requests = 8;
+}
+
+message UsageFacet {
+  string id = 1;
+  string name = 2;
+  string key_prefix = 3;
+}
+
+message ListUsageFacetsRequest {
+  string scope_prn = 1;
+  google.protobuf.Timestamp since = 2;
+  google.protobuf.Timestamp until = 3;
+  UsageCalls calls = 4;
+}
+
+message ListUsageFacetsResponse {
+  UsageVisibility visibility = 1;
+  repeated UsageKind included_kinds = 2;
+  repeated UsageFacet models = 3; // at most 200 of each
+  repeated UsageFacet api_keys = 4;
+  repeated UsageFacet teams = 5;
+  repeated UsageFacet projects = 6;
+}
+
+message ListUsageRecordsRequest {
+  string scope_prn = 1;
+  google.protobuf.Timestamp since = 2;
+  google.protobuf.Timestamp until = 3;
+  // Applied on top of the view of the caller. It never makes the result larger. See UsageFilter.
+  UsageFilter filter = 4;
+  UsageOutcome outcome = 5;
+  bool only_no_price = 6;
+  bool only_estimated = 7;
+  string request_id = 8;
+  int32 page_size = 9; // 0 means 50, at most 200
+  string page_token = 10; // opaque, valid only with the same scope and filters
+}
+
+message ListUsageRecordsResponse {
+  UsageVisibility visibility = 1;
+  repeated UsageKind included_kinds = 2;
+  repeated UsageRecord records = 3; // newest first
+  string next_page_token = 4; // empty on the last page
+  UsageLosses losses = 5;
+}
+
+message GetUsageRecordRequest {
+  string scope_prn = 1;
+  string id = 2;
+}
+
+message GetUsageRecordResponse {
+  UsageVisibility visibility = 1;
+  repeated UsageKind included_kinds = 2;
+  UsageRecord record = 3;
+}
+
+// One model call. It never holds a prompt, an answer or the text of an upstream error.
+message UsageRecord {
+  string id = 1;
+  google.protobuf.Timestamp occurred_at = 2;
+  UsageKind kind = 3;
+  string parent_id = 4;
+  string org_id = 5;
+  string team_id = 6;
+  string project_id = 7;
+  string principal_prn = 8;
+  string api_key_id = 9;
+  string endpoint = 10;
+  bool stream = 11;
+  string model_name = 12;
+  string model_id = 13;
+  string model_credential_id = 14;
+  optional int64 credential_generation = 15;
+  string provider = 16;
+  string vendor_model = 17;
+  UsageOutcome outcome = 18;
+  optional int32 http_status = 19;
+  string error_code = 20;
+  UsageSource usage_source = 21;
+  bool usage_asked = 22;
+  // Absent means that the vendor did not report the number. The four numbers do not overlap.
+  optional int64 input_tokens = 23;
+  optional int64 output_tokens = 24;
+  optional int64 cache_read_tokens = 25;
+  optional int64 cache_write_tokens = 26;
+  // USD for one million tokens, at the time of the call, as decimal text.
+  optional string price_input = 27;
+  optional string price_output = 28;
+  optional string price_cache_read = 29;
+  optional string price_cache_write = 30;
+  optional string cost_usd = 31;
+  CostStatus cost_status = 32;
+  int64 duration_ms = 33;
+  optional int64 first_byte_ms = 34;
+  string request_id = 35;
+  string correlation_id = 36;
+  string team_name = 37;
+  string project_name = 38;
+  string principal_name = 39;
+  string key_prefix = 40;
+}

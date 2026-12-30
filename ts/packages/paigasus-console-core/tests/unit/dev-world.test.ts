@@ -14,6 +14,7 @@ const REQUIRED = [
   'authz.listRoleGrants',
   'authz.grantRole',
   'authz.revokeRole',
+  'authz.listPolicies',
   'tenancy.getOrganization',
   'tenancy.getTeam',
   'tenancy.getProject',
@@ -36,6 +37,7 @@ const REQUIRED = [
   'tenancy.attachMembership',
   'tenancy.detachMembership',
   'audit.listAuditEntries',
+  'users.findUserByEmail',
   'outbox.listDeadLetters',
   'outbox.replayDeadLetter',
   'outbox.discardDeadLetter',
@@ -52,10 +54,25 @@ const REQUIRED = [
   'models.listAvailableModels',
 ] as const;
 
+const DEV_PRINCIPAL_PRN = 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d001';
+
 describe('devWorld', () => {
   it('scripts every method the consoles reach', () => {
     const handlers = devWorld();
     for (const method of REQUIRED) expect(Object.keys(handlers)).toContain(method);
+  });
+
+  // SMA-1118. The user page of the IAM console reads the identities by email, and the memberships by principal.
+  it('answers the user page: one identity for the dev user, and a membership with a node', () => {
+    const handlers = devWorld();
+    const { users } = handlers['users.batchGetUsers']?.({ principalPrns: [DEV_PRINCIPAL_PRN] } as never, {} as never) as { users: { prn: string; email: string }[] };
+    const user = users[0]!;
+    const found = handlers['users.findUserByEmail']?.({ email: user.email } as never, {} as never) as { user: { prn: string; externalIdentities: unknown[] } };
+    expect(found.user.prn).toBe(user.prn);
+    expect(found.user.externalIdentities).toHaveLength(1);
+    expect(() => handlers['users.findUserByEmail']?.({ email: 'nobody@example.test' } as never, {} as never)).toThrowError(ConnectError);
+    const { memberships } = handlers['tenancy.listMemberships']?.({ filter: { case: 'principalPrn', value: user.prn } } as never, {} as never) as { memberships: { nodePrn: string }[] };
+    expect(memberships[0]?.nodePrn).toMatch(/^prn:pgs:iam:::organization\//);
   });
 
   // SMA-1019. One key, one model and one grant, so the Models page shows a row in each section.

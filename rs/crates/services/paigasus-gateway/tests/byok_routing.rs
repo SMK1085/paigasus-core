@@ -115,6 +115,7 @@ impl Iam for KeyedIam {
             memberships: Vec::new(),
             role_grants: Vec::new(),
             scope_prn: scope.clone(),
+            ..Default::default()
         })
     }
     async fn list_model_credentials(&self, _: &CallerCredential, _: &str) -> Result<Vec<paigasus_gateway::adapters::iam::client::CredentialSummary>, IamError> {

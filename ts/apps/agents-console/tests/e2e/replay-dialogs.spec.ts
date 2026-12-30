@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The two replay dialogs, and the replay after a result that the page cannot see (SMA-799 Task 11). The
-// client components have no DOM test (this app has no jsdom), so these tests are the only proof of the
+// client components have no DOM test (no unit test mounts them), so these tests are the only proof of the
 // dialogs. Each test has its own world. The calls of the fake host are the record of what the browser
 // sent: `replayFlags()` lists the `confirm_end_approval` value of each ReplayInboxEvent, in order.
 import { Code } from '@connectrpc/connect';
@@ -119,7 +119,7 @@ test('the replay dialog names the type and the time of its event, and the button
   await button.click();
   const target = page.getByTestId('replay-target');
   await expect(target).toContainText('ticket.created');
-  await expect(target).toContainText(/received \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/);
+  await expect(target).toContainText(/received \d{1,2} [A-Z][a-z]{2} \d{4}, \d{2}:\d{2} UTC/);
 });
 
 test('an event that is not screened says only that a tool call can run again', async ({ page, harness }) => {

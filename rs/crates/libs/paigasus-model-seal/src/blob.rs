@@ -4,11 +4,11 @@
 
 use zeroize::{Zeroize as _, Zeroizing};
 
-use crate::aad::CredentialAad;
+use crate::aad::{AgentCredentialAad, CredentialAad, SealContext};
 use crate::hpke::{self, ENC_LEN};
 use crate::keys::{KEY_ID_LEN, KeyId, KeyRing, RecipientPublicKey};
 
-/// The HPKE `info` of every model credential seal.
+/// The HPKE `info` of every model credential seal. [`SealContext::INFO`] holds the value of each type.
 pub const INFO: &[u8] = b"paigasus/model-credential/v1";
 
 /// The only blob version.
@@ -27,22 +27,22 @@ pub const BLOB_OVERHEAD: usize = HEADER_LEN + TAG_LEN;
 /// A seal failed. It holds no data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum SealError {
-    #[error("the model credential could not be sealed")]
+    #[error("the credential could not be sealed")]
     Seal,
 }
 
 /// An open failed. It holds no data. `as_reason` is the metric label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum OpenError {
-    #[error("the sealed model credential names a key id that is not in the key ring")]
+    #[error("the sealed credential names a key id that is not in the key ring")]
     UnknownKeyId,
-    #[error("the sealed model credential does not open for this credential")]
+    #[error("the sealed credential does not open for this credential")]
     AadMismatch,
-    #[error("the sealed model credential is not a valid blob")]
+    #[error("the sealed credential is not a valid blob")]
     Format,
     /// aws-lc could not make a context or a key (for example an allocation failure). It says
     /// nothing about the blob, so it is not reported as tampering.
-    #[error("the sealed model credential could not be opened because of an internal failure")]
+    #[error("the sealed credential could not be opened because of an internal failure")]
     Internal,
 }
 
@@ -57,17 +57,35 @@ impl OpenError {
     }
 }
 
-/// Seals `secret` to `pk`, bound to `aad`.
+/// Seals the vendor key of a model to `pk`, bound to `aad`.
 pub fn seal(pk: &RecipientPublicKey, aad: &CredentialAad<'_>, secret: &str) -> Result<Vec<u8>, SealError> {
-    let (enc, ct) = hpke::seal_base(pk.bytes(), INFO, &aad.encode(), secret.as_bytes()).map_err(|_| SealError::Seal)?;
+    seal_with(pk, aad, secret)
+}
+
+/// Opens a model credential `blob` with the key of its key id. The secret is zeroized on drop.
+pub fn open(ring: &KeyRing, aad: &CredentialAad<'_>, blob: &[u8]) -> Result<Zeroizing<String>, OpenError> {
+    open_with(ring, aad, blob)
+}
+
+/// Seals the bearer credential of an external agent to `pk`, bound to `aad`.
+pub fn seal_agent_credential(pk: &RecipientPublicKey, aad: &AgentCredentialAad<'_>, secret: &str) -> Result<Vec<u8>, SealError> {
+    seal_with(pk, aad, secret)
+}
+
+/// Opens an agent credential `blob` with the key of its key id. The secret is zeroized on drop.
+pub fn open_agent_credential(ring: &KeyRing, aad: &AgentCredentialAad<'_>, blob: &[u8]) -> Result<Zeroizing<String>, OpenError> {
+    open_with(ring, aad, blob)
+}
+
+fn seal_with<C: SealContext>(pk: &RecipientPublicKey, context: &C, secret: &str) -> Result<Vec<u8>, SealError> {
+    let (enc, ct) = hpke::seal_base(pk.bytes(), C::INFO, &context.encode(), secret.as_bytes()).map_err(|_| SealError::Seal)?;
     Ok(assemble(pk.id(), &enc, &ct))
 }
 
-/// Opens `blob` with the key of its key id. The secret is zeroized on drop.
-pub fn open(ring: &KeyRing, aad: &CredentialAad<'_>, blob: &[u8]) -> Result<Zeroizing<String>, OpenError> {
+fn open_with<C: SealContext>(ring: &KeyRing, context: &C, blob: &[u8]) -> Result<Zeroizing<String>, OpenError> {
     let (id, enc, ct) = parse(blob).ok_or(OpenError::Format)?;
     let sk = ring.find(&id).ok_or(OpenError::UnknownKeyId)?;
-    let pt = hpke::open_base(sk, enc, INFO, &aad.encode(), ct).map_err(open_error)?;
+    let pt = hpke::open_base(sk, enc, C::INFO, &context.encode(), ct).map_err(open_error)?;
     into_secret(pt)
 }
 
@@ -120,6 +138,7 @@ fn into_secret(mut pt: Zeroizing<Vec<u8>>) -> Result<Zeroizing<String>, OpenErro
 mod tests {
     use super::*;
     use crate::aad::ScopeRef;
+    use crate::aad::sealed::Sealed;
     use uuid::Uuid;
 
     const SK: [u8; 32] = [0x11; 32];
@@ -153,6 +172,41 @@ mod tests {
         let (enc, ct) = hpke::seal_base(pk.bytes(), b"paigasus/model-credential/v2", &aad().encode(), b"x").expect("seal");
         let ring = KeyRing::new(vec![Zeroizing::new(SK)]).expect("ring");
         assert_eq!(open(&ring, &aad(), &assemble(pk.id(), &enc, &ct)).err(), Some(OpenError::AadMismatch));
+    }
+
+    /// Two contexts with the same AAD bytes and the two real `INFO` values.
+    struct ModelInfo;
+    struct AgentInfo;
+
+    impl Sealed for ModelInfo {}
+    impl Sealed for AgentInfo {}
+
+    impl SealContext for ModelInfo {
+        const INFO: &'static [u8] = <CredentialAad<'static> as SealContext>::INFO;
+        fn encode(&self) -> Vec<u8> {
+            b"same".to_vec()
+        }
+    }
+
+    impl SealContext for AgentInfo {
+        const INFO: &'static [u8] = <AgentCredentialAad<'static> as SealContext>::INFO;
+        fn encode(&self) -> Vec<u8> {
+            b"same".to_vec()
+        }
+    }
+
+    #[test]
+    fn the_info_alone_keeps_the_types_apart() {
+        let pk = RecipientPublicKey::from_bytes(hpke::public_key_of(&SK).expect("pk"));
+        let ring = KeyRing::new(vec![Zeroizing::new(SK)]).expect("ring");
+        assert_eq!(ModelInfo.encode(), AgentInfo.encode());
+        let model = seal_with(&pk, &ModelInfo, "m").expect("seal");
+        let agent = seal_with(&pk, &AgentInfo, "a").expect("seal");
+        // Control: each blob opens as its own type.
+        assert_eq!(open_with(&ring, &ModelInfo, &model).expect("open").as_str(), "m");
+        assert_eq!(open_with(&ring, &AgentInfo, &agent).expect("open").as_str(), "a");
+        assert_eq!(open_with(&ring, &AgentInfo, &model).err(), Some(OpenError::AadMismatch));
+        assert_eq!(open_with(&ring, &ModelInfo, &agent).err(), Some(OpenError::AadMismatch));
     }
 
     #[test]

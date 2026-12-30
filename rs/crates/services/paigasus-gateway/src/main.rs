@@ -406,7 +406,7 @@ async fn serve() -> anyhow::Result<()> {
     runtime::supervise(servers, shutdown_signal(), tx, limits.charge_tasks, history.tasks, decision_log.tasks, None).await
 }
 
-/// Registers `# HELP`/`# TYPE` exposition text for the 60 metric families listed below (SMA-755 counted
+/// Registers `# HELP`/`# TYPE` exposition text for the 62 metric families listed below (SMA-755 counted
 /// them; the number is a plain count, not a gate). `paigasus-gateway` emits them (spec §4.1 and later), via the `names::` consts so this can't drift from `names::ALL`. Mirrors
 /// the meanings documented in `docs/ops/RUNBOOK-observability.md` §2.3.
 fn describe_gateway_metrics() {
@@ -523,11 +523,19 @@ fn describe_gateway_metrics() {
     );
     describe_counter!(
         names::GATEWAY_AGENT_RUNS_TOTAL,
-        "Calls to external agents that ended, labeled by outcome (completed, agent_error, client_closed, address, connect, timeout, redirect, credential, status, not_sse, broken, stream_limit, event_refused) (SMA-1040)."
+        "Calls to external agents that ended, labeled by outcome (completed, agent_error, client_closed, address, connect, timeout, redirect, credential, status, not_sse, broken, stream_limit, event_refused, idle_limit, route_changed, registry_unavailable) (SMA-1040)."
     );
     describe_histogram!(
         names::GATEWAY_AGENT_RUN_DURATION_SECONDS,
         "Seconds from the start of a call to an external agent to its end, with the event stream, labeled by outcome (SMA-1040)."
+    );
+    describe_gauge!(
+        names::GATEWAY_AGENT_STREAMS_OPEN,
+        "Runs of external agents that hold a slot of the stream caps now, over every org and principal (SMA-1043)."
+    );
+    describe_counter!(
+        names::GATEWAY_AGENT_EVENTS_TOTAL,
+        "Events that the gateway read from external agents, labeled by result (passed, dropped) (SMA-1043)."
     );
     describe_counter!(
         names::GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL,

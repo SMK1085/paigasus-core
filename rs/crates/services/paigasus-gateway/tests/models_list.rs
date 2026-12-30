@@ -106,6 +106,7 @@ impl ModelRouteSource for Routes {
             ],
             grants,
             project_teams: HashMap::new(),
+            scope_names: Default::default(),
         };
         let sealed = HashMap::from([(CRED_OPENAI, SealedSecret::new(vec![1]))]);
         Ok(scope_routes(&set, &sealed, key.caller))

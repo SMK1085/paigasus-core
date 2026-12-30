@@ -77,6 +77,7 @@ export const ALL_ACTIONS = [
   'ListMemberships',
   'ListRoleGrants',
   'ListAuditLog',
+  'ListPolicies',
   // SMA-928: the Users nav entry.
   'SearchUsers',
   // SMA-629: the Dead letters nav entry.
@@ -441,6 +442,9 @@ export function toolGrantHandlers(state: ToolGrantWorld): FakeIamHandlers {
  */
 const ACTIVE = { status: NodeStatus.ACTIVE, effectiveStatus: NodeStatus.ACTIVE };
 
+const E2E_USER = { prn: PRINCIPAL_PRN, email: 'e2e-user@paigasus.test', displayName: 'E2E User', status: 'active' };
+const E2E_USER_CREATED = { seconds: 1_788_000_000n, nanos: 0 };
+
 // Named constants, not `Map.get()` results, where a response lists them: the handlers are typed per
 // method (Task 11), and a repeated field must not hold `undefined`.
 const ORGANIZATION = { prn: ORG_PRN, slug: 'acme', name: ORG_NAME, ...ACTIVE };
@@ -475,6 +479,41 @@ function projectAt(prn: string): typeof PROJECT {
   return project;
 }
 
+/**
+ * The policies of the world (SMA-1117): two system role templates, the system static policy and one
+ * custom static policy.
+ */
+export const WORLD_POLICIES = [
+  {
+    policyId: 'platform_admin',
+    kind: 'template',
+    source: 'permit(principal == ?principal, action, resource in ?resource);',
+    description: 'Full platform authority: every action, anywhere in the hierarchy.',
+    system: true,
+  },
+  {
+    policyId: 'org_admin',
+    kind: 'template',
+    source: 'permit(principal == ?principal, action in [Pgs::Iam::Action::"GetOrganization", Pgs::Iam::Action::"RenameOrganization"], resource in ?resource);',
+    description: 'Manage an organization and everything under it, including role grants within it.',
+    system: true,
+  },
+  {
+    policyId: 'forbid-archived-writes',
+    kind: 'static',
+    source: 'forbid(principal, action, resource) when { resource has effective_status && resource.effective_status == "archived" };',
+    description: 'Forbid every write action on an archived resource.',
+    system: true,
+  },
+  {
+    policyId: 'disable-identity-link-writes',
+    kind: 'static',
+    source: 'forbid(principal, action == Pgs::Iam::Action::"LinkExternalIdentity", resource);',
+    description: 'Stop the link writes.',
+    system: false,
+  },
+];
+
 export function worldHandlers(options: WorldOptions = {}): FakeIamHandlers {
   const allow = new Set<string>(options.allow ?? ALL_ACTIONS);
   const withScopes = options.memberships ?? true;
@@ -508,8 +547,10 @@ export function worldHandlers(options: WorldOptions = {}): FakeIamHandlers {
         : [];
       // The e2e principal is a user: a service-account read (kind 2) finds none of its grants.
       if (req.principalKind === PrincipalKind.SERVICE_ACCOUNT) return { grants: [] };
-      return { grants: grants.filter((grant) => (req.scopePrn ?? '') === '' || grant.scopePrn === req.scopePrn) };
+      return { grants: grants.filter((grant) => ((req.scopePrn ?? '') === '' || grant.scopePrn === req.scopePrn) && ((req.roleKey ?? '') === '' || grant.roleKey === req.roleKey)) };
     },
+    // SMA-1117: the policies of the roles pages.
+    'authz.listPolicies': () => ({ policies: [...WORLD_POLICIES] }),
     'tenancy.getOrganization': (req: { prn: string }) => ({ organization: organizationAt(req.prn) }),
     'tenancy.getTeam': (req: { prn: string }) => ({ team: teamAt(req.prn) }),
     'tenancy.getProject': (req: { prn: string }) => ({ project: projectAt(req.prn) }),
@@ -521,12 +562,23 @@ export function worldHandlers(options: WorldOptions = {}): FakeIamHandlers {
       memberships:
         req.principalKind === PrincipalKind.SERVICE_ACCOUNT
           ? []
-          : [{ id: '0190a1d4-0000-7000-8000-0000000000f4', principalPrn: PRINCIPAL_PRN, nodePrn: req.filter.case === 'nodePrn' ? req.filter.value : '' }],
+          : [{ id: '0190a1d4-0000-7000-8000-0000000000f4', principalPrn: PRINCIPAL_PRN, nodePrn: req.filter.case === 'nodePrn' ? req.filter.value : ORG_PRN }],
     }),
     // SMA-931: the members page asks for the names of its rows.
     'users.batchGetUsers': (req) => ({
-      users: [{ prn: PRINCIPAL_PRN, email: 'e2e-user@paigasus.test', displayName: 'E2E User', status: 'active' }].filter((user) => req.principalPrns.includes(user.prn)),
+      users: [E2E_USER].filter((user) => req.principalPrns.includes(user.prn)),
     }),
+    // SMA-1118: the user page reads the identities of a user by email.
+    'users.findUserByEmail': (req: { email: string }) => {
+      if (req.email !== E2E_USER.email) throw notFound();
+      return {
+        user: {
+          ...E2E_USER,
+          audit: { createdAt: E2E_USER_CREATED },
+          externalIdentities: [{ id: '0190a1d4-0000-7000-8000-0000000000f8', issuer: 'https://idp.paigasus.test', subject: 'e2e-user', audit: { createdAt: E2E_USER_CREATED } }],
+        },
+      };
+    },
     'authz.grantRole': (req) => ({ grant: { id: '0190a1d4-0000-7000-8000-0000000000f7', principalPrn: req.principalPrn, roleKey: req.roleKey, scopePrn: req.scopePrn } }),
     'authz.revokeRole': () => ({}),
     'tenancy.createOrganization': (req: { slug: string; name: string }) => {

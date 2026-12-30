@@ -98,6 +98,7 @@ impl Iam for FakeIam {
                 memberships: Vec::new(),
                 role_grants: Vec::new(),
                 scope_prn: CALLER_SCOPE.to_owned(),
+                ..Default::default()
             }),
             ApiKeyOutcome::Unauthenticated => Err(IamError::Rpc(Status::unauthenticated("invalid key"))),
             ApiKeyOutcome::Connect => Err(IamError::Connect("test connect failure".to_owned())),

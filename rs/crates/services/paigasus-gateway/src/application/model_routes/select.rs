@@ -232,6 +232,7 @@ mod tests {
             ],
             grants,
             project_teams: HashMap::new(),
+            scope_names: Default::default(),
         }
     }
 

@@ -175,6 +175,19 @@ class Capability(betterproto2.Enum):
     gRPC listener is served, also with the worker off.
     """
 
+    GATEWAY_USAGE = 20
+    """
+    "gateway.usage" — the gateway keeps usage records and serves UsageService (SMA-1121). No
+    service advertises it yet.
+    """
+
+    AGENTS_EXTERNAL_CREDENTIAL = 22
+    """
+    "agents.external.credential" — the agent host can seal a credential of an external agent
+    (SMA-1045). Present when the public key setting is present. A client must not send a credential
+    without it: an older host ignores the field. 21 is reserved for another capability.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -198,6 +211,8 @@ class Capability(betterproto2.Enum):
             17: "CAPABILITY_AGENTS_AUTHORING",
             18: "CAPABILITY_GATEWAY_CREDENTIAL_TEST",
             19: "CAPABILITY_AGENTS_EXTERNAL",
+            20: "CAPABILITY_GATEWAY_USAGE",
+            22: "CAPABILITY_AGENTS_EXTERNAL_CREDENTIAL",
         }
 
     @classmethod
@@ -223,6 +238,8 @@ class Capability(betterproto2.Enum):
             "CAPABILITY_AGENTS_AUTHORING": 17,
             "CAPABILITY_GATEWAY_CREDENTIAL_TEST": 18,
             "CAPABILITY_AGENTS_EXTERNAL": 19,
+            "CAPABILITY_GATEWAY_USAGE": 20,
+            "CAPABILITY_AGENTS_EXTERNAL_CREDENTIAL": 22,
         }
 
 
@@ -1433,7 +1450,8 @@ class ErrorReason(betterproto2.Enum):
     """
     In the shared range (900-999). Emitted by the gateway (SMA-1040).
     "agent-registry-unavailable" — the gateway cannot read the registry of the external agents.
-    HTTP 503. Retryable.
+    HTTP 503. Retryable. In a run that started, it is the code of a RUN_ERROR event: the route of
+    the agent is older than the maximum stale time (SMA-1043).
     """
 
     AGENT_INPUT_REFUSED = 943
@@ -1461,7 +1479,8 @@ class ErrorReason(betterproto2.Enum):
     """
     In the shared range (900-999). Emitted by the gateway (SMA-1040), only as the code of a
     RUN_ERROR event.
-    "agent-stream-limit" — the run reached the time limit of the gateway.
+    "agent-stream-limit" — the run reached a time limit of the gateway: the total time, or the time
+    with no event of the agent.
     """
 
     AGENT_EVENT_REFUSED = 947
@@ -1470,6 +1489,34 @@ class ErrorReason(betterproto2.Enum):
     RUN_ERROR event.
     "agent-event-refused" — an event of the agent is too large, it is malformed, or it uses a name
     that belongs to the platform.
+    """
+
+    AGENT_ROUTE_CHANGED = 948
+    """
+    In the shared range (900-999). Emitted by the gateway (SMA-1043), only as the code of a
+    RUN_ERROR event.
+    "agent-route-changed" — the agent was disabled, archived or changed during the run.
+    """
+
+    AGENT_CREDENTIAL_DECISION_REQUIRED = 949
+    """
+    Agents: the credential of an external agent (SMA-1045).
+    400: the URL changes, a credential is stored and the request does not replace or remove it.
+    """
+
+    AGENT_CREDENTIAL_NOT_CONFIGURED = 950
+    """
+    400 (FAILED_PRECONDITION): the agent host has no public key setting.
+    """
+
+    AGENT_CREDENTIAL_SEALING_FAILED = 951
+    """
+    503: the public key file cannot be used, or the seal failed.
+    """
+
+    AGENT_CREDENTIAL_CHANGED = 952
+    """
+    409 (ABORTED): a different write changed the stored credential first.
     """
 
     @classmethod
@@ -1662,6 +1709,11 @@ class ErrorReason(betterproto2.Enum):
             945: "ERROR_REASON_AGENT_UNAVAILABLE",
             946: "ERROR_REASON_AGENT_STREAM_LIMIT",
             947: "ERROR_REASON_AGENT_EVENT_REFUSED",
+            948: "ERROR_REASON_AGENT_ROUTE_CHANGED",
+            949: "ERROR_REASON_AGENT_CREDENTIAL_DECISION_REQUIRED",
+            950: "ERROR_REASON_AGENT_CREDENTIAL_NOT_CONFIGURED",
+            951: "ERROR_REASON_AGENT_CREDENTIAL_SEALING_FAILED",
+            952: "ERROR_REASON_AGENT_CREDENTIAL_CHANGED",
         }
 
     @classmethod
@@ -1854,6 +1906,11 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_AGENT_UNAVAILABLE": 945,
             "ERROR_REASON_AGENT_STREAM_LIMIT": 946,
             "ERROR_REASON_AGENT_EVENT_REFUSED": 947,
+            "ERROR_REASON_AGENT_ROUTE_CHANGED": 948,
+            "ERROR_REASON_AGENT_CREDENTIAL_DECISION_REQUIRED": 949,
+            "ERROR_REASON_AGENT_CREDENTIAL_NOT_CONFIGURED": 950,
+            "ERROR_REASON_AGENT_CREDENTIAL_SEALING_FAILED": 951,
+            "ERROR_REASON_AGENT_CREDENTIAL_CHANGED": 952,
         }
 
 

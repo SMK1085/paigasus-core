@@ -17,11 +17,12 @@
 // is keyed by its typed value with a `!` prefix, so it never shares a frame with a valid view. The
 // four query parsers are pure and run before the degraded branch ONLY to compute that key; a
 // degraded IAM gets the degraded view whatever the query.
+import type { Metadata } from 'next';
 import type { ReactElement, ReactNode } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage, ZoneLink } from '@paigasus/app-shell';
 import { MAX_BULK_REPLAY_ROWS, ROOT_PRN } from '@paigasus/console-core';
-import { EmptyState, ErrorState, Field, Input, PageHeader, SECONDARY_BUTTON_CLASS, SectionCard } from '@paigasus/ui';
+import { Button, EmptyState, ErrorState, Field, Input, PageHeader, SectionCard } from '@paigasus/ui';
 import { PRESENTATION_COPY } from '../../_components/error-copy';
 import { PageError } from '../../_components/page-error';
 import { SectionError } from '../../_components/section-error';
@@ -32,6 +33,8 @@ import { BulkReplayForm } from './bulk-replay-form';
 import { DeadLetterTable } from './dead-letter-table';
 import { DeadLettersFrame } from './dead-letters-frame';
 import { deadLettersGate, loadDeadLettersPage } from './load';
+
+export const metadata: Metadata = { title: 'Dead letters' };
 
 type Props = { searchParams: Promise<Record<string, string | string[] | undefined>> };
 
@@ -87,9 +90,9 @@ function filterForm(filter: Filter): ReactElement {
       </Field>
       {parkedField('Parked from', 'dead-letters-parked-from', 'parkedFrom', filter.parkedFrom)}
       {parkedField('Parked to', 'dead-letters-parked-to', 'parkedTo', filter.parkedTo)}
-      <button type="submit" className={SECONDARY_BUTTON_CLASS}>
+      <Button type="submit" variant="secondary">
         Filter
-      </button>
+      </Button>
     </form>
   );
 }
@@ -109,7 +112,8 @@ export default async function DeadLettersPage({ searchParams }: Props): Promise<
     return shell(
       frameKey,
       <div data-testid="dead-letters-degraded">
-        <ErrorState title={PRESENTATION_COPY.degraded.title} description={PRESENTATION_COPY.degraded.body} />
+        {/* No card is around this view: the heading is one level below the h1 of the page. */}
+        <ErrorState headingLevel={2} title={PRESENTATION_COPY.degraded.title} description={PRESENTATION_COPY.degraded.body} />
       </div>,
     );
   }

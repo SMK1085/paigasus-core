@@ -68,3 +68,112 @@ impl ::core::fmt::Debug for paigasus::agents::v1::CredentialSecret {
         f.write_str("CredentialSecret([REDACTED])")
     }
 }
+
+/// The messages below hold the display name of a person, a service account, a team or a project.
+/// They have no derived `Debug` (`skip_debug` in `buf.gen.yaml`), so that no log line prints a name
+/// (SMA-1121). `names` prints only whether there is a name. An enum field prints as its number. The
+/// pattern names each field, so a new field of a message does not compile until it is in a list.
+macro_rules! debug_without_names {
+    ($message:ident in $package:ident { $($plain:ident),* ; names: $($name:ident),+ }) => {
+        const _: () = {
+            use crate::paigasus::$package::v1::$message;
+
+            impl ::core::fmt::Debug for $message {
+                fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                    let $message { $($plain,)* $($name,)+ } = self;
+                    f.debug_struct(stringify!($message))
+                        $(.field(stringify!($plain), $plain))*
+                        $(.field(stringify!($name), &if $name.is_empty() { "" } else { "<redacted>" }))+
+                        .finish()
+                }
+            }
+        };
+    };
+}
+
+debug_without_names!(IntrospectApiKeyResponse in iam {
+    principal_prn, status, key_id, expires_at, memberships, role_grants, scope_prn, key_prefix;
+    names: principal_name
+});
+
+debug_without_names!(GetScopeModelRoutesResponse in iam {
+    models, credentials, team_id;
+    names: team_name, project_name
+});
+
+debug_without_names!(UsageBreakdownRow in gateway {
+    id, key_prefix, totals;
+    names: name
+});
+
+debug_without_names!(UsageFacet in gateway {
+    id, key_prefix;
+    names: name
+});
+
+debug_without_names!(UsageRecord in gateway {
+    id, occurred_at, kind, parent_id, org_id, team_id, project_id, principal_prn, api_key_id,
+    endpoint, stream, model_name, model_id, model_credential_id, credential_generation, provider,
+    vendor_model, outcome, http_status, error_code, usage_source, usage_asked, input_tokens,
+    output_tokens, cache_read_tokens, cache_write_tokens, price_input, price_output,
+    price_cache_read, price_cache_write, cost_usd, cost_status, duration_ms, first_byte_ms,
+    request_id, correlation_id, key_prefix;
+    names: team_name, project_name, principal_name
+});
+
+/// SMA-1045: the same rule for the credential of an external agent.
+impl ::core::fmt::Debug for paigasus::agents::v1::AgentCredentialSecret {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.write_str("AgentCredentialSecret([REDACTED])")
+    }
+}
+
+/// The blob is not printed. The generation is not a secret.
+impl ::core::fmt::Debug for paigasus::agents::v1::SealedAgentCredential {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("SealedAgentCredential").field("generation", &self.generation).finish_non_exhaustive()
+    }
+}
+
+/// The blob and the key id are not printed.
+impl ::core::fmt::Debug for paigasus::agents::v1::ResealExternalAgentCredentialRequest {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        f.debug_struct("ResealExternalAgentCredentialRequest")
+            .field("agent_prn", &self.agent_prn)
+            .field("expected_generation", &self.expected_generation)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::paigasus::agents::v1::{AgentCredentialSecret, ExternalAgentCredentialToReseal, ResealExternalAgentCredentialRequest, SealedAgentCredential, SetExternalAgentCredentialRequest};
+
+    #[test]
+    fn no_debug_text_holds_an_agent_credential_or_a_blob() {
+        let secret = AgentCredentialSecret { bearer: "CANARY-VALUE".into() };
+        // The blob fields are `bytes::Bytes`. Its Debug prints ASCII as text.
+        let blob = b"CANARY-BLOB".to_vec();
+        let sealed = SealedAgentCredential {
+            blob: blob.clone().into(),
+            generation: 7,
+        };
+        let row = ExternalAgentCredentialToReseal {
+            sealed: Some(sealed.clone()),
+            ..Default::default()
+        };
+        let write = ResealExternalAgentCredentialRequest {
+            sealed_blob: blob.into(),
+            expected_generation: 7,
+            ..Default::default()
+        };
+        let set = SetExternalAgentCredentialRequest {
+            credential: Some(secret.clone()),
+            ..Default::default()
+        };
+        for text in [format!("{secret:?}"), format!("{set:?}"), format!("{sealed:?}"), format!("{row:?}"), format!("{write:?}")] {
+            assert!(!text.contains("CANARY"), "{text}");
+        }
+        assert!(format!("{sealed:?}").contains("generation: 7"));
+    }
+}

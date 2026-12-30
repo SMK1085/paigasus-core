@@ -162,6 +162,8 @@ MANIFEST = (
     ("rs/crates/services/paigasus-gateway/src/adapters/http/bytes.rs", "asserts", None, "test assertion only"),
     ("rs/crates/services/paigasus-gateway/src/adapters/http/mod.rs", "asserts", None, "test assertion only"),
     ("rs/crates/services/paigasus-gateway/src/adapters/http/anthropic_passthrough.rs", "asserts", None, "test assertion only"),
+    ("rs/crates/services/paigasus-gateway/src/application/agent_run.rs", "asserts", None,
+     "test assertions only: the code of the final event. The code itself comes from an ErrorReason LazyLock static"),
     ("rs/crates/services/paigasus-iam/src/application/create_user.rs", "asserts", None, "test assertion only"),
     ("rs/crates/services/paigasus-iam/src/application/invitation_accept.rs", "asserts", None,
      "test assertions only: the `reason` of a Denied audit record, taken from TenancyError::code()"),

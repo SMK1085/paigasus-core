@@ -8,12 +8,17 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use paigasus_agent_host_core::external_agent::{
-    ChangeAction, ChangeCredential, ChangeRecord, EntryPath, ExternalAgentFields, ExternalAgentPatch, ExternalAgentProtocol, ExternalAgentRecord, Reachability, UrlChange,
+    ChangeAction, ChangeCredential, ChangeRecord, EntryPath, ExternalAgentFields, ExternalAgentPatch, ExternalAgentProtocol, ExternalAgentRecord, Reachability, ResealCandidate, ResealWrite,
+    SealedBlob, UrlChange,
 };
+use paigasus_agent_host_core::ids::AgentId;
 use paigasus_proto::paigasus::agents::v1 as pb;
 use paigasus_proto::paigasus::agents::v1::agent_route_service_server::AgentRouteService;
 use paigasus_proto::paigasus::agents::v1::external_agent_service_server::ExternalAgentService;
+use paigasus_proto::paigasus::agents::v1::update_external_agent_request::CredentialChange;
 use tonic::{Request, Response, Status};
+use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use super::agent_service::{agent_key, invalid, org_of};
 use super::slot::{GrpcAdmin, GrpcSlot};
@@ -21,6 +26,7 @@ use crate::adapters::http::agents::dto::org_prn;
 use crate::adapters::http::auth::read_source;
 use crate::adapters::iam::Iam;
 use crate::application::agents::AdminError;
+use crate::application::external_agents::credential::CredentialIntent;
 use crate::application::external_agents::{AgentRoutes, ExternalAgentAdmin, ExternalAgentView};
 
 impl GrpcAdmin for ExternalAgentAdmin {
@@ -82,6 +88,15 @@ fn health_path_of(raw: String) -> Option<String> {
     (!raw.is_empty()).then_some(raw)
 }
 
+/// `remove_credential = false` says nothing, as an absent field.
+fn credential_of(change: Option<CredentialChange>) -> CredentialIntent {
+    match change {
+        Some(CredentialChange::NewCredential(new)) => CredentialIntent::Set(Zeroizing::new(new.bearer)),
+        Some(CredentialChange::RemoveCredential(true)) => CredentialIntent::Remove,
+        Some(CredentialChange::RemoveCredential(false)) | None => CredentialIntent::Nothing,
+    }
+}
+
 fn number(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
@@ -99,7 +114,11 @@ macro_rules! set_time {
 }
 
 fn agent_message(view: ExternalAgentView) -> pb::ExternalAgent {
-    let ExternalAgentView { record, address_redacted } = view;
+    let ExternalAgentView {
+        record,
+        address_redacted,
+        credential_set,
+    } = view;
     let mut observation = pb::ExternalAgentObservation {
         reachability: match record.observation.reachability {
             Reachability::NotChecked => pb::AgentReachability::NotChecked.into(),
@@ -135,6 +154,7 @@ fn agent_message(view: ExternalAgentView) -> pb::ExternalAgent {
         update_time: None,
         archive_time: None,
         observation: Some(observation),
+        credential_set,
     };
     set_time!(agent.create_time, record.created_at);
     set_time!(agent.update_time, record.updated_at);
@@ -165,6 +185,9 @@ fn change_message(change: ChangeRecord) -> pb::AgentChange {
         ChangeAction::Enable => pb::AgentChangeAction::Enable,
         ChangeAction::Disable => pb::AgentChangeAction::Disable,
         ChangeAction::Archive => pb::AgentChangeAction::Archive,
+        ChangeAction::SetCredential => pb::AgentChangeAction::SetCredential,
+        ChangeAction::ClearCredential => pb::AgentChangeAction::ClearCredential,
+        ChangeAction::ResealCredential => pb::AgentChangeAction::ResealCredential,
     };
     let mut message = pb::AgentChange {
         change_id: change.id.to_string(),
@@ -193,13 +216,40 @@ fn route_message(record: ExternalAgentRecord) -> pb::AgentRoute {
         route_generation: number(record.route_generation),
         entry_paths: entry_path_numbers(&record.fields.entry_paths),
         allow_system_messages: record.fields.allow_system_messages,
+        // SMA-1045: only a gateway that asks for it gets a record with a blob (`AgentRoutes::list`).
+        sealed_credential: record.credential_blob.map(|blob| pb::SealedAgentCredential {
+            blob: blob.as_bytes().to_vec().into(),
+            generation: record.credential_generation,
+        }),
     }
+}
+
+/// SMA-1045: one blob that the gateway must seal again.
+fn candidate_message(candidate: ResealCandidate) -> pb::ExternalAgentCredentialToReseal {
+    pb::ExternalAgentCredentialToReseal {
+        agent_prn: candidate.agent.as_prn().canonical(),
+        url: candidate.url,
+        sealed: Some(pb::SealedAgentCredential {
+            blob: candidate.blob.as_bytes().to_vec().into(),
+            generation: candidate.generation,
+        }),
+    }
+}
+
+/// The cursor of the reseal list: the id of the last agent. An empty text is the first page.
+fn cursor_of(raw: &str) -> Result<Option<Uuid>, AdminError> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    Uuid::parse_str(raw).map(Some).map_err(|_| AdminError::InvalidPageToken)
 }
 
 #[tonic::async_trait]
 impl ExternalAgentService for ExternalAgentGrpcSlot {
     async fn register_external_agent(&self, request: Request<pb::RegisterExternalAgentRequest>) -> Result<Response<pb::RegisterExternalAgentResponse>, Status> {
         self.call("RegisterExternalAgent", request, |admin, caller, m| async move {
+            // An empty message is an empty value. The application service refuses it after the right.
+            let credential = m.credential.map(|c| Zeroizing::new(c.bearer));
             let org = org_of(&m.org_prn)?;
             let fields = ExternalAgentFields {
                 description: m.description,
@@ -211,7 +261,7 @@ impl ExternalAgentService for ExternalAgentGrpcSlot {
                 allow_system_messages: m.allow_system_messages,
                 health_path: health_path_of(m.health_path),
             };
-            let view = admin.register(&caller, org, &m.label, fields).await?;
+            let view = admin.register(&caller, org, &m.label, fields, credential).await?;
             Ok(pb::RegisterExternalAgentResponse { agent: Some(agent_message(view)) })
         })
         .await
@@ -241,6 +291,7 @@ impl ExternalAgentService for ExternalAgentGrpcSlot {
 
     async fn update_external_agent(&self, request: Request<pb::UpdateExternalAgentRequest>) -> Result<Response<pb::UpdateExternalAgentResponse>, Status> {
         self.call("UpdateExternalAgent", request, |admin, caller, m| async move {
+            let credential = credential_of(m.credential_change);
             let key = agent_key(&m.agent_prn)?;
             let version = u64::try_from(m.version).map_err(|_| invalid("version"))?;
             let patch = ExternalAgentPatch {
@@ -253,7 +304,7 @@ impl ExternalAgentService for ExternalAgentGrpcSlot {
                 allow_system_messages: m.allow_system_messages,
                 health_path: m.health_path.map(health_path_of),
             };
-            let view = admin.update(&caller, key, version, patch).await?;
+            let view = admin.update(&caller, key, version, patch, credential).await?;
             Ok(pb::UpdateExternalAgentResponse { agent: Some(agent_message(view)) })
         })
         .await
@@ -288,13 +339,64 @@ impl ExternalAgentService for ExternalAgentGrpcSlot {
         })
         .await
     }
+
+    async fn set_external_agent_credential(&self, request: Request<pb::SetExternalAgentCredentialRequest>) -> Result<Response<pb::SetExternalAgentCredentialResponse>, Status> {
+        self.call("SetExternalAgentCredential", request, |admin, caller, m| async move {
+            // No message is an empty value. The application service refuses it after the right.
+            let bearer = Zeroizing::new(m.credential.unwrap_or_default().bearer);
+            let key = agent_key(&m.agent_prn)?;
+            let version = u64::try_from(m.version).map_err(|_| invalid("version"))?;
+            let view = admin.set_credential(&caller, key, version, bearer).await?;
+            Ok(pb::SetExternalAgentCredentialResponse { agent: Some(agent_message(view)) })
+        })
+        .await
+    }
+
+    async fn clear_external_agent_credential(&self, request: Request<pb::ClearExternalAgentCredentialRequest>) -> Result<Response<pb::ClearExternalAgentCredentialResponse>, Status> {
+        self.call("ClearExternalAgentCredential", request, |admin, caller, m| async move {
+            let key = agent_key(&m.agent_prn)?;
+            let version = u64::try_from(m.version).map_err(|_| invalid("version"))?;
+            let view = admin.clear_credential(&caller, key, version).await?;
+            Ok(pb::ClearExternalAgentCredentialResponse { agent: Some(agent_message(view)) })
+        })
+        .await
+    }
+
+    async fn list_external_agent_credentials_to_reseal(
+        &self,
+        request: Request<pb::ListExternalAgentCredentialsToResealRequest>,
+    ) -> Result<Response<pb::ListExternalAgentCredentialsToResealResponse>, Status> {
+        self.call("ListExternalAgentCredentialsToReseal", request, |admin, caller, m| async move {
+            let page = admin.reseal_candidates(&caller, cursor_of(&m.cursor)?, m.limit).await?;
+            Ok(pb::ListExternalAgentCredentialsToResealResponse {
+                recipient_key_id: page.recipient_key_id.map(|id| id.as_bytes().to_vec()).unwrap_or_default().into(),
+                credentials: page.candidates.into_iter().map(candidate_message).collect(),
+                next_cursor: page.next_cursor.map(|id| id.to_string()).unwrap_or_default(),
+            })
+        })
+        .await
+    }
+
+    async fn reseal_external_agent_credential(&self, request: Request<pb::ResealExternalAgentCredentialRequest>) -> Result<Response<pb::ResealExternalAgentCredentialResponse>, Status> {
+        self.call("ResealExternalAgentCredential", request, |admin, caller, m| async move {
+            let write = ResealWrite {
+                agent: AgentId::parse(&m.agent_prn).map_err(|_| invalid("agent_prn"))?,
+                expected_generation: m.expected_generation,
+                expected_key_id: m.expected_key_id.as_ref().try_into().map_err(|_| invalid("expected_key_id"))?,
+                blob: SealedBlob::new(m.sealed_blob.into()),
+            };
+            let generation = admin.reseal_credential(&caller, write).await?;
+            Ok(pb::ResealExternalAgentCredentialResponse { generation })
+        })
+        .await
+    }
 }
 
 #[tonic::async_trait]
 impl AgentRouteService for AgentRouteGrpcSlot {
     async fn list_agent_routes(&self, request: Request<pb::ListAgentRoutesRequest>) -> Result<Response<pb::ListAgentRoutesResponse>, Status> {
         self.call("ListAgentRoutes", request, |routes, caller, m| async move {
-            let items = routes.list(&caller, org_of(&m.org_prn)?).await?;
+            let items = routes.list(&caller, org_of(&m.org_prn)?, m.accepts_sealed_credentials).await?;
             Ok(pb::ListAgentRoutesResponse {
                 routes: items.into_iter().map(route_message).collect(),
             })

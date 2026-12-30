@@ -48,6 +48,38 @@ const PROJECT = { prn: PROJECT_PRN, teamPrn: TEAM_PRN, orgPrn: ORG_PRN, slug: 'g
 const DEV_CREDENTIAL_ID = '0190a1e7-0000-7000-8000-00000000d401';
 const DEV_MODEL_ID = '0190a1e8-0000-7000-8000-00000000d402';
 
+/** The policies of the dev stack (SMA-1117): the form of the policies of IAM, with short action lists. */
+const DEV_POLICIES = [
+  {
+    policyId: 'platform_admin',
+    kind: 'template',
+    source: 'permit(principal == ?principal, action, resource in ?resource);',
+    description: 'Full platform authority: every action, anywhere in the hierarchy.',
+    system: true,
+  },
+  {
+    policyId: 'org_admin',
+    kind: 'template',
+    source: 'permit(principal == ?principal, action in [Pgs::Iam::Action::"GetOrganization", Pgs::Iam::Action::"RenameOrganization"], resource in ?resource);',
+    description: 'Manage an organization and everything under it, including role grants within it.',
+    system: true,
+  },
+  {
+    policyId: 'forbid-archived-writes',
+    kind: 'static',
+    source: 'forbid(principal, action, resource) when { resource has effective_status && resource.effective_status == "archived" };',
+    description: 'Forbid every write action on an archived resource.',
+    system: true,
+  },
+  {
+    policyId: 'disable-identity-link-writes',
+    kind: 'static',
+    source: 'forbid(principal, action == Pgs::Iam::Action::"LinkExternalIdentity", resource);',
+    description: 'Stop the link writes.',
+    system: false,
+  },
+];
+
 type OrganizationNode = typeof ORGANIZATION;
 type TeamNode = typeof TEAM;
 type ProjectNode = typeof PROJECT;
@@ -149,6 +181,9 @@ const DEV_SERVICE_ACCOUNTS = [
   { prn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d301', ownerPrn: ORG_PRN, name: 'build-bot', status: 'active' },
   { prn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d302', ownerPrn: ORG_PRN, name: 'retired-bot', status: 'disabled' },
 ];
+
+const DEV_USER = { prn: PRINCIPAL_PRN, email: 'dev@example.test', displayName: 'Dev User', status: 'active' };
+const DEV_USER_CREATED = { seconds: 1_788_000_000n, nanos: 0 };
 
 /** The parent PRN of a list call. */
 function parentPrn(prn: string): string {
@@ -350,6 +385,8 @@ export function devWorld(): FakeIamHandlers {
       if (!invitations.delete(req.id)) throw notFound();
       return {};
     },
+    // SMA-1117: two system role templates and two static policies, for the roles pages.
+    'authz.listPolicies': () => ({ policies: [...DEV_POLICIES] }),
     'authz.listRoleGrants': (req) => ({
       grants: grants.filter(
         (grant) =>
@@ -398,7 +435,7 @@ export function devWorld(): FakeIamHandlers {
       memberships:
         req.principalKind === PrincipalKind.SERVICE_ACCOUNT
           ? []
-          : [{ id: '0190a1d4-0000-7000-8000-00000000d104', principalPrn: PRINCIPAL_PRN, nodePrn: req.filter.case === 'nodePrn' ? req.filter.value : '' }],
+          : [{ id: '0190a1d4-0000-7000-8000-00000000d104', principalPrn: PRINCIPAL_PRN, nodePrn: req.filter.case === 'nodePrn' ? req.filter.value : ORG_PRN }],
     }),
     'tenancy.createOrganization': (req: { slug: string; name: string }) => {
       const organization: OrganizationNode = { prn: `prn:pgs:iam:::organization/${randomUUID()}`, slug: req.slug, name: req.name, ...ACTIVE };
@@ -500,8 +537,19 @@ export function devWorld(): FakeIamHandlers {
     },
     // The agents console names the principal of an inbox. Only the dev user is a user.
     'users.batchGetUsers': (req: { principalPrns: readonly string[] }) => ({
-      users: req.principalPrns.includes(PRINCIPAL_PRN) ? [{ prn: PRINCIPAL_PRN, email: 'dev@example.test', displayName: 'Dev User', status: 'active' }] : [],
+      users: req.principalPrns.includes(PRINCIPAL_PRN) ? [DEV_USER] : [],
     }),
+    // SMA-1118: the user page of the IAM console reads the identities of a user by email.
+    'users.findUserByEmail': (req: { email: string }) => {
+      if (req.email !== DEV_USER.email) throw notFound();
+      return {
+        user: {
+          ...DEV_USER,
+          audit: { createdAt: DEV_USER_CREATED },
+          externalIdentities: [{ id: '0190a1d4-0000-7000-8000-00000000d105', issuer: 'https://idp.example.test', subject: 'dev-user', audit: { createdAt: DEV_USER_CREATED } }],
+        },
+      };
+    },
   };
 }
 

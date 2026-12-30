@@ -7,6 +7,10 @@
 {{- $configDir := include "paigasus.agentHostConfigMountPath" . -}}
 {{- $secretsDir := include "paigasus.agentHostSecretsMountPath" . -}}
 {{- $apiKeySecret := dig "gateway" "apiKeySecret" "" $a -}}
+{{- $rw := dict -}}{{- include "paigasus.agentHostWalk" (list $rw $a (list "externalAgents" "recipientPublicKeySecret") "") -}}
+{{- $recipientSecret := $rw.v -}}
+{{- $vw := dict -}}{{- include "paigasus.agentHostWalk" (list $vw $a (list "externalAgents" "secretVersion") "") -}}
+{{- $recipientDir := "/etc/paigasus/agent-credential-recipient" -}}
 {{- $files := dig "secretFiles" list $a }}
 apiVersion: apps/v1
 kind: Deployment
@@ -32,6 +36,13 @@ spec:
         # the pod.
         checksum/agent-host-config: {{ $c.raw | sha256sum }}
         checksum/agent-host-secrets: {{ toString (dig "secretsVersion" "" $a) | sha256sum }}
+{{- if $recipientSecret }}
+        # The public key of agentHost.externalAgents is the exception to "every secret once at boot"
+        # above. agentHost.externalAgents.secretVersion: the agent host reads the public key again on each
+        # seal, and the kubelet updates the mount (no subPath) after a delay. Bump the version after
+        # an in-place rotation of the Secret to roll the pod, so the host uses the new key at once.
+        checksum/agent-credential-recipient-secret: {{ $vw.v | toString | sha256sum }}
+{{- end }}
 {{- if and (include "paigasus.iamGrpcCaMounted" .) (include "paigasus.iamGrpcCaVersion" .) }}
         # zones.iam.backend.grpcTls.caBundle.version: the operator's signal that the CA changed. The
         # pod reads the CA once at start, so only a restart picks up a new one.
@@ -81,6 +92,13 @@ spec:
             - name: AGENT_HOST_GATEWAY__API_KEY_FILE
               value: {{ printf "%s/gateway/api-key" $secretsDir | quote }}
 {{- end }}
+{{- if $recipientSecret }}
+            # agentHost.externalAgents.recipientPublicKeySecret (SMA-1045):
+            # external_agents.recipient_public_key_file. The agent host seals each bearer credential
+            # of an external agent with this key.
+            - name: AGENT_HOST_EXTERNAL_AGENTS__RECIPIENT_PUBLIC_KEY_FILE
+              value: {{ printf "%s/public-key" $recipientDir | quote }}
+{{- end }}
 {{- if include "paigasus.agentHostGrpcTlsSecret" . }}
             # agentHost.grpcTls (SMA-1064). The agent host reads both files again every 60 s, so a
             # renewed certificate needs no restart.
@@ -123,6 +141,12 @@ spec:
               mountPath: {{ printf "%s/gateway" $secretsDir }}
               readOnly: true
 {{- end }}
+{{- if $recipientSecret }}
+            # No subPath: the kubelet does not update a subPath mount after a rotation.
+            - name: agent-credential-recipient
+              mountPath: {{ $recipientDir }}
+              readOnly: true
+{{- end }}
 {{- range $f := $files }}
             - name: {{ printf "secret-%s" ($f.name | toString) }}
               mountPath: {{ printf "%s/%s" $secretsDir ($f.name | toString) }}
@@ -152,6 +176,15 @@ spec:
             items:
               - key: api-key
                 path: api-key
+{{- end }}
+{{- if $recipientSecret }}
+        - name: agent-credential-recipient
+          secret:
+            secretName: {{ $recipientSecret | quote }}
+            defaultMode: 0440
+            items:
+              - key: public-key
+                path: public-key
 {{- end }}
 {{- range $f := $files }}
         - name: {{ printf "secret-%s" ($f.name | toString) }}

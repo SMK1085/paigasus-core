@@ -7,7 +7,7 @@
 // its next call, and that would send the old link back to the server. The action state holds only the error. The
 // link is in its own state, and Done clears it. Only Done closes the link view: a click outside or Escape would lose the link.
 import { useActionState, useId, useLayoutEffect, useRef, useState, type ReactElement } from 'react';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, Field, PRIMARY_BUTTON_CLASS } from '@paigasus/ui';
+import { Button, Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger, Field, SubmitButton } from '@paigasus/ui';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { FormError } from '../../../_components/form-error';
 import { AttachMembershipForm, type MembershipAction } from '../../../_components/membership-form';
@@ -55,6 +55,9 @@ export function InviteDialog({
     if (roleRef.current !== null) roleRef.current.value = role;
   }, [state, role, open, mode]);
   const error = made === null ? (state?.error ?? null) : null;
+  // The add of an org member runs inside `AttachMembershipForm`, which reports its pending state.
+  const [addPending, setAddPending] = useState(false);
+  const busy = pending || addPending;
 
   function done(): void {
     setMade(null);
@@ -66,9 +69,11 @@ export function InviteDialog({
 
   return (
     // A run in flight or a link on screen keeps the dialog open: closing then would lose the link that IAM shows once.
-    <Dialog open={open} onOpenChange={(next) => (next || (!pending && made === null) ? setOpen(next) : undefined)}>
-      <DialogTrigger className={PRIMARY_BUTTON_CLASS}>Invite</DialogTrigger>
-      <DialogContent closeDisabled={made !== null || pending}>
+    <Dialog open={open} onOpenChange={(next) => (next || (!busy && made === null) ? setOpen(next) : undefined)}>
+      <DialogTrigger asChild>
+        <Button variant="primary">Invite</Button>
+      </DialogTrigger>
+      <DialogContent closeDisabled={made !== null || busy}>
         {made === null ? (
           <>
             <DialogHeader>
@@ -77,11 +82,11 @@ export function InviteDialog({
             {orgPicker === null ? null : (
               <div role="radiogroup" aria-label="Who to invite" className="flex flex-col gap-1 text-sm">
                 <label className="flex items-center gap-2">
-                  <input type="radio" name={`${id}-mode`} checked={mode === 'invite'} disabled={pending} onChange={() => setMode('invite')} />
+                  <input type="radio" name={`${id}-mode`} checked={mode === 'invite'} disabled={busy} onChange={() => setMode('invite')} />
                   Invite by email
                 </label>
                 <label className="flex items-center gap-2">
-                  <input type="radio" name={`${id}-mode`} checked={mode === 'org'} disabled={pending} onChange={() => setMode('org')} />
+                  <input type="radio" name={`${id}-mode`} checked={mode === 'org'} disabled={busy} onChange={() => setMode('org')} />
                   Someone in this organization
                 </label>
               </div>
@@ -96,23 +101,24 @@ export function InviteDialog({
                 inviteAvailable
                 roleChoice={{ level }}
                 onAdded={done}
+                onPendingChange={setAddPending}
               />
             ) : (
               <form action={formAction} aria-label="Invite a person" className="flex max-w-md flex-col gap-3">
                 <input type="hidden" name="nodePrn" value={nodePrn} />
-                <Field label="Email" htmlFor={`${id}-email`}>
-                  <input id={`${id}-email`} type="email" name="inviteEmail" required autoComplete="off" value={email} onChange={(event) => setEmail(event.target.value)} className={FIELD_CLASS} />
-                </Field>
-                <Field label="Role" htmlFor={`${id}-role`}>
-                  <select ref={roleRef} id={`${id}-role`} name="role" value={role} onChange={(event) => setRole(event.target.value === 'admin' ? 'admin' : 'member')} className={FIELD_CLASS}>
-                    <option value="member">Member</option>
-                    <option value="admin">Admin</option>
-                  </select>
-                </Field>
+                <fieldset disabled={pending} className="m-0 flex min-w-0 flex-col gap-3 border-0 p-0">
+                  <Field label="Email" htmlFor={`${id}-email`}>
+                    <input id={`${id}-email`} type="email" name="inviteEmail" required autoComplete="off" value={email} onChange={(event) => setEmail(event.target.value)} className={FIELD_CLASS} />
+                  </Field>
+                  <Field label="Role" htmlFor={`${id}-role`}>
+                    <select ref={roleRef} id={`${id}-role`} name="role" value={role} onChange={(event) => setRole(event.target.value === 'admin' ? 'admin' : 'member')} className={FIELD_CLASS}>
+                      <option value="member">Member</option>
+                      <option value="admin">Admin</option>
+                    </select>
+                  </Field>
+                </fieldset>
                 <p className="text-muted-foreground text-sm">Paigasus sends no email. You get a link to send to the person.</p>
-                <button type="submit" disabled={pending} className={PRIMARY_BUTTON_CLASS}>
-                  Make invite
-                </button>
+                <SubmitButton disabled={pending}>Make invite</SubmitButton>
                 <FormError error={error} message={error === null ? undefined : consoleRuleMessage(error)} />
               </form>
             )}

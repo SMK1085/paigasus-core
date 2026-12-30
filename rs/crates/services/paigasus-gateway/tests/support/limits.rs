@@ -72,6 +72,7 @@ impl Iam for ScopedIam {
             memberships: Vec::new(),
             role_grants: Vec::new(),
             scope_prn: self.scope.clone(),
+            ..Default::default()
         })
     }
 

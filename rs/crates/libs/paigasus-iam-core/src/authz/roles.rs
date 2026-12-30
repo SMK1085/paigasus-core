@@ -108,7 +108,11 @@ pub const FORBID_ARCHIVED_WRITES_ID: &str = "forbid-archived-writes";
 ///
 /// `19`: SMA-1073 added `InvokeAgent` (a non-restore write) and the `agent_user` role. Revision 18 was
 /// a pull request of its own, so a deployment can already hold it.
-pub const STARTER_POLICY_REVISION: u32 = 19;
+///
+/// `20`: SMA-1045 added `ResealAgentCredentials` (a non-restore write) and the `agent_credential_resealer` role.
+///
+/// `21`: SMA-1121 added `ReadUsage` (administrators) and `ReadOwnUsage` (`org_member`).
+pub const STARTER_POLICY_REVISION: u32 = 21;
 
 /// Every `policy_id` [`starter_policies`] produces, in the order it produces them. A `const`
 /// so the reserved-namespace check in `PolicyStore::put_in` is a slice scan rather than nine
@@ -133,6 +137,7 @@ pub const STARTER_POLICY_IDS: &[&str] = &[
     "external_agent_registrar",
     "agent_gateway",
     "agent_user",
+    "agent_credential_resealer",
 ];
 
 /// Whether `id` is one of the code-owned starter policy ids. The public `PutPolicy` API
@@ -145,7 +150,7 @@ pub fn is_starter_policy_id(id: &str) -> bool {
 
 /// The pinned content hash guarding [`STARTER_POLICY_REVISION`] — see the test that reads it.
 #[cfg(test)]
-const EXPECTED_STARTER_CONTENT_HASH: &str = "b44ea5ed3823b64319a29edfd168cfd54b7d637ad849bc948ec97523cf419939";
+const EXPECTED_STARTER_CONTENT_HASH: &str = "0c7a6140d614ccada485d24fce1ce644ebdac25fbb255b82ea21c3cda60e4889";
 
 /// `platform_admin`'s role key — also its template's `policy_id` (see module docs).
 const PLATFORM_ADMIN_KEY: &str = "platform_admin";
@@ -205,6 +210,7 @@ const ORG_ADMIN_ACTIONS: &[Action] = &[
     Action::ManageModels,
     Action::ReadModels,
     Action::ManageModelGrants,
+    Action::ReadUsage,
 ];
 
 /// `org_member`: org/team/project reads only (design §3.2), with the tool catalog and the models
@@ -218,6 +224,7 @@ const ORG_MEMBER_ACTIONS: &[Action] = &[
     Action::ListProjects,
     Action::ReadToolCatalog,
     Action::ReadModels,
+    Action::ReadOwnUsage,
 ];
 
 /// `team_admin`: team + project writes/reads, membership, and grant management within the
@@ -253,6 +260,7 @@ const TEAM_ADMIN_ACTIONS: &[Action] = &[
     Action::ManageModels,
     Action::ReadModels,
     Action::ManageModelGrants,
+    Action::ReadUsage,
 ];
 
 /// `team_member`: team/project reads only (design §3.2).
@@ -285,6 +293,7 @@ const PROJECT_ADMIN_ACTIONS: &[Action] = &[
     Action::ReadToolGrants,
     Action::ManageModels,
     Action::ReadModels,
+    Action::ReadUsage,
 ];
 
 /// `project_member`: project reads only (design §3.2).
@@ -302,6 +311,12 @@ const MCP_USER_ACTIONS: &[Action] = &[Action::InvokeMcpTool];
 /// command (SMA-994). A holder can replace a vendor key, so no other listed role has the action,
 /// and the gateway role `tool_policy_reader` must never have it.
 const MODEL_CREDENTIAL_RESEALER_ACTIONS: &[Action] = &[Action::ResealModelCredentials];
+
+/// `agent_credential_resealer`: only [ResealAgentCredentials], at Root, for the operator's reseal
+/// command (SMA-1045). It is a separate role from `model_credential_resealer`. The operator token
+/// goes to the agent host. With the model right in that token, a compromised agent host can replace
+/// the vendor keys of all organizations (spec 8.2).
+const AGENT_CREDENTIAL_RESEALER_ACTIONS: &[Action] = &[Action::ResealAgentCredentials];
 
 /// `tool_policy_reader`: [ReadCompiledToolPolicies] and [ReadMcpServers], at Root, for the
 /// gateway's service identity (SMA-775). Of the Root roles, only this one and `platform_admin`
@@ -496,6 +511,13 @@ pub fn system_roles() -> Vec<Role> {
             description: "Call the agents of an organization, or one agent, through the gateway.".to_string(),
             system: true,
         },
+        Role {
+            key: "agent_credential_resealer".to_string(),
+            template_id: "agent_credential_resealer".to_string(),
+            scope_kinds: vec![NodeKind::Root],
+            description: "Seal the stored credentials of the external agents to a new gateway key (the operator's reseal command).".to_string(),
+            system: true,
+        },
     ]
 }
 
@@ -574,6 +596,7 @@ fn template_source(key: &str) -> String {
         "external_agent_registrar" => EXTERNAL_AGENT_REGISTRAR_ACTIONS,
         "agent_gateway" => AGENT_GATEWAY_ACTIONS,
         "agent_user" => AGENT_USER_ACTIONS,
+        "agent_credential_resealer" => AGENT_CREDENTIAL_RESEALER_ACTIONS,
         other => panic!("template_source: unknown system role key {other:?}"),
     };
     format!("permit(principal == ?principal, action in [{}], resource in ?resource);", action_refs(actions))
@@ -1549,6 +1572,77 @@ mod tests {
                 resource: uni.org_o.prn().clone(),
                 expect: Effect::Deny,
             },
+            // -- SMA-1045: the reseal of the agent credentials and its Root role.
+            Case {
+                name: "agent_credential_resealer at Root allows ResealAgentCredentials at Root (SMA-1045)",
+                grants: vec![grant(1030, &uni.principal, "agent_credential_resealer", GrantScope::Root)],
+                action: Action::ResealAgentCredentials,
+                resource: root_prn(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "platform_admin at Root allows ResealAgentCredentials at Root (SMA-1045)",
+                grants: vec![grant(1031, &uni.principal, "platform_admin", GrantScope::Root)],
+                action: Action::ResealAgentCredentials,
+                resource: root_prn(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "agent_credential_resealer at Root allows ResealAgentCredentials on an active org (SMA-1045)",
+                grants: vec![grant(1032, &uni.principal, "agent_credential_resealer", GrantScope::Root)],
+                action: Action::ResealAgentCredentials,
+                resource: uni.org_o.prn().clone(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "agent_credential_resealer at Root denies ResealAgentCredentials on an archived org (SMA-1045)",
+                grants: vec![grant(1033, &uni.principal, "agent_credential_resealer", GrantScope::Root)],
+                action: Action::ResealAgentCredentials,
+                resource: uni.archived_org.prn().clone(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "platform_admin at Root denies ResealAgentCredentials on an archived org (SMA-1045)",
+                grants: vec![grant(1034, &uni.principal, "platform_admin", GrantScope::Root)],
+                action: Action::ResealAgentCredentials,
+                resource: uni.archived_org.prn().clone(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "agent_credential_resealer at Root denies ResealModelCredentials at Root (SMA-1045)",
+                grants: vec![grant(1035, &uni.principal, "agent_credential_resealer", GrantScope::Root)],
+                action: Action::ResealModelCredentials,
+                resource: root_prn(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "model_credential_resealer at Root denies ResealAgentCredentials at Root (SMA-1045)",
+                grants: vec![grant(1036, &uni.principal, "model_credential_resealer", GrantScope::Root)],
+                action: Action::ResealAgentCredentials,
+                resource: root_prn(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "agent_gateway at Root denies ResealAgentCredentials at Root (SMA-1045)",
+                grants: vec![grant(1037, &uni.principal, "agent_gateway", GrantScope::Root)],
+                action: Action::ResealAgentCredentials,
+                resource: root_prn(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "org_admin of an organization denies ResealAgentCredentials at Root (SMA-1045)",
+                grants: vec![grant(1038, &uni.principal, "org_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ResealAgentCredentials,
+                resource: root_prn(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "agent_credential_resealer at Root denies ManageExternalAgents on an org (SMA-1045)",
+                grants: vec![grant(1039, &uni.principal, "agent_credential_resealer", GrantScope::Root)],
+                action: Action::ManageExternalAgents,
+                resource: uni.org_o.prn().clone(),
+                expect: Effect::Deny,
+            },
             // -- SMA-1039: the external agent actions and their two roles.
             Case {
                 name: "external_agent_registrar allows ManageExternalAgents on its org (SMA-1039)",
@@ -1711,6 +1805,98 @@ mod tests {
                 resource: uni.org_o.prn().clone(),
                 expect: Effect::Deny,
             },
+            // -- SMA-1121: the two usage read actions.
+            Case {
+                name: "org_admin allows ReadUsage on its own org (SMA-1121)",
+                grants: vec![grant(1121, &uni.principal, "org_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ReadUsage,
+                resource: uni.org_o.prn().clone(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "org_admin allows ReadUsage on a team of its org (SMA-1121)",
+                grants: vec![grant(1122, &uni.principal, "org_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ReadUsage,
+                resource: uni.team_o.prn().clone(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "org_admin allows ReadUsage on a project of its org (SMA-1121)",
+                grants: vec![grant(1123, &uni.principal, "org_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ReadUsage,
+                resource: uni.project_in_o.prn().clone(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "org_admin denies ReadUsage on another org (SMA-1121)",
+                grants: vec![grant(1124, &uni.principal, "org_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ReadUsage,
+                resource: uni.org_other.prn().clone(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "team_admin allows ReadUsage on its own team (SMA-1121)",
+                grants: vec![grant(1125, &uni.principal, "team_admin", GrantScope::Node(TenancyNodeRef::Team(uni.team_o.clone())))],
+                action: Action::ReadUsage,
+                resource: uni.team_o.prn().clone(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "team_admin denies ReadUsage on the org (SMA-1121)",
+                grants: vec![grant(1126, &uni.principal, "team_admin", GrantScope::Node(TenancyNodeRef::Team(uni.team_o.clone())))],
+                action: Action::ReadUsage,
+                resource: uni.org_o.prn().clone(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "project_admin allows ReadUsage on its own project (SMA-1121)",
+                grants: vec![grant(1127, &uni.principal, "project_admin", GrantScope::Node(TenancyNodeRef::Project(uni.project_in_o.clone())))],
+                action: Action::ReadUsage,
+                resource: uni.project_in_o.prn().clone(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "project_admin denies ReadUsage on the team (SMA-1121)",
+                grants: vec![grant(1128, &uni.principal, "project_admin", GrantScope::Node(TenancyNodeRef::Project(uni.project_in_o.clone())))],
+                action: Action::ReadUsage,
+                resource: uni.team_o.prn().clone(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "org_member allows ReadOwnUsage on its org (SMA-1121)",
+                grants: vec![grant(1129, &uni.principal, "org_member", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ReadOwnUsage,
+                resource: uni.org_o.prn().clone(),
+                expect: Effect::Allow,
+            },
+            Case {
+                name: "org_member denies ReadUsage on its org (SMA-1121)",
+                grants: vec![grant(1130, &uni.principal, "org_member", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ReadUsage,
+                resource: uni.org_o.prn().clone(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "gateway_user denies ReadUsage on its org (SMA-1121)",
+                grants: vec![grant(1131, &uni.principal, "gateway_user", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ReadUsage,
+                resource: uni.org_o.prn().clone(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "gateway_user denies ReadOwnUsage on its org (SMA-1121)",
+                grants: vec![grant(1132, &uni.principal, "gateway_user", GrantScope::Node(TenancyNodeRef::Organization(uni.org_o.clone())))],
+                action: Action::ReadOwnUsage,
+                resource: uni.org_o.prn().clone(),
+                expect: Effect::Deny,
+            },
+            Case {
+                name: "org_admin allows ReadUsage on an archived org, because it is a read (SMA-1121)",
+                grants: vec![grant(1133, &uni.principal, "org_admin", GrantScope::Node(TenancyNodeRef::Organization(uni.archived_org.clone())))],
+                action: Action::ReadUsage,
+                resource: uni.archived_org.prn().clone(),
+                expect: Effect::Allow,
+            },
         ];
 
         for case in cases {
@@ -1865,8 +2051,21 @@ mod tests {
                 Action::ListProjects,
                 Action::ReadToolCatalog,
                 Action::ReadModels,
+                Action::ReadOwnUsage,
             ]
         );
+    }
+
+    #[test]
+    fn only_administrators_read_the_usage_of_a_scope() {
+        for (role, actions) in [("org_admin", ORG_ADMIN_ACTIONS), ("team_admin", TEAM_ADMIN_ACTIONS), ("project_admin", PROJECT_ADMIN_ACTIONS)] {
+            assert!(actions.contains(&Action::ReadUsage), "{role}");
+            assert!(!actions.contains(&Action::ReadOwnUsage), "{role}");
+        }
+        assert!(ORG_MEMBER_ACTIONS.contains(&Action::ReadOwnUsage) && !ORG_MEMBER_ACTIONS.contains(&Action::ReadUsage));
+        for actions in [TEAM_MEMBER_ACTIONS, PROJECT_MEMBER_ACTIONS, GATEWAY_USER_ACTIONS] {
+            assert!(!actions.contains(&Action::ReadUsage) && !actions.contains(&Action::ReadOwnUsage));
+        }
     }
 
     #[test]
@@ -2048,6 +2247,19 @@ mod tests {
             );
         }
         assert!(forbid_archived_writes_source().contains(r#"Pgs::Iam::Action::"ResealModelCredentials""#));
+    }
+
+    /// SMA-1045: a holder can replace the credential of each external agent. So the action is on this
+    /// Root-only role and on no other listed role. `platform_admin` has it through its every-action template.
+    #[test]
+    fn agent_credential_resealer_is_root_only_and_holds_one_action() {
+        assert_eq!(role("agent_credential_resealer").unwrap().scope_kinds, vec![NodeKind::Root]);
+        assert_eq!(AGENT_CREDENTIAL_RESEALER_ACTIONS, &[Action::ResealAgentCredentials]);
+        for r in system_roles() {
+            let holds = template_source(&r.key).contains(r#"Pgs::Iam::Action::"ResealAgentCredentials""#);
+            assert_eq!(holds, r.key == "agent_credential_resealer", "{}", r.key);
+        }
+        assert!(forbid_archived_writes_source().contains(r#"Pgs::Iam::Action::"ResealAgentCredentials""#));
     }
 
     /// SMA-787: `agent_event_writer` is an Organization-only role. A team grant must not exist.

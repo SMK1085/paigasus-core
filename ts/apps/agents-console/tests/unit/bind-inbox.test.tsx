@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The Bind inbox dialog (SMA-1001). This app has no jsdom, so the steps render as static markup, and
+// The Bind inbox dialog (SMA-1001). This file uses no jsdom, so the steps render as static markup, and
 // the rules of the clicks run with plain stubs (bind-inbox-submit.ts). The real clicks and the focus
 // have browser tests.
 import type { ReactElement } from 'react';
@@ -49,7 +49,7 @@ const confirm = (over: Partial<BindConfirmStepProps> = {}): string =>
 describe('BindChooseStep', () => {
   it('offers the three choices', () => {
     const html = choose();
-    expect(html).toContain('Bind an inbox to Triage agent');
+    expect(html).toContain('Bind an inbox to <bdi>Triage agent</bdi>');
     expect(html).toContain('Me (Ada Example)');
     expect(html).toContain('A service account of this organization');
     expect(html).toContain('>build-bot</option>');
@@ -109,7 +109,7 @@ describe('BindChooseStep', () => {
 describe('the second step', () => {
   it('names the principal and gives the warning', () => {
     const html = confirm();
-    expect(html).toContain('Bind an inbox for build-bot?');
+    expect(html).toContain('Bind an inbox for <bdi>build-bot</bdi>?');
     expect(html).toContain('You cannot remove or move this inbox later. Only archiving the agent stops it.');
     expect(html).toContain('Back');
     expect(html).toContain('Bind inbox');

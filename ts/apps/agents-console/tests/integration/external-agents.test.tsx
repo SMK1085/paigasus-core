@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
 import { organizationPrn, resetDiscoveryForTest } from '@paigasus/console-core';
+import { ToastProvider } from '@paigasus/ui';
 import { agentsError, createFakeExternalAgents, type FakeAgentsHandlers, type FakeExternalAgentsOptions } from '@paigasus/console-core/testing';
 import { agentPrn } from '../../lib/agent-prn';
 import { setRequestCookies } from '../support/next-headers';
@@ -36,6 +37,8 @@ const { default: AgentsPage } = await import('../../app/(console)/orgs/[org]/age
 const { default: NewPage } = await import('../../app/(console)/orgs/[org]/agents/external/new/page');
 const { default: DetailPage } = await import('../../app/(console)/orgs/[org]/agents/external/[agent]/page');
 const { default: EditPage } = await import('../../app/(console)/orgs/[org]/agents/external/[agent]/edit/page');
+
+const { default: CallPage } = await import('../../app/(console)/orgs/[org]/agents/external/[agent]/call/page');
 
 const ORG = '0190a100-0000-7000-8000-000000000001';
 const OTHER_ORG = '0190a100-0000-7000-8000-000000000002';
@@ -102,7 +105,8 @@ afterEach(() => {
 const markup = (node: ReactNode): string =>
   renderToStaticMarkup(
     <ZoneProvider zone="agents" zones={{ agents: '/agents' }}>
-      {node}
+      {/* AppShell mounts it in the app. */}
+      <ToastProvider>{node}</ToastProvider>
     </ZoneProvider>,
   );
 const list = async (query: Record<string, string> = {}): Promise<string> => markup(await AgentsPage({ params: Promise.resolve({ org: ORG }), searchParams: Promise.resolve(query) }));
@@ -309,6 +313,16 @@ describe('the page of an external agent', () => {
     expect(await edit()).toContain('Agents are not available');
     expect(await register()).toContain('Agents are not available');
     expect(methods()).toEqual([]);
+  });
+});
+
+// SMA-1069. This file has no `gateway` entry in PAIGASUS_SERVICES. agent-call-page.test.tsx has one.
+describe('the call page with no gateway entry', () => {
+  it('gives the explanation, with no field and no error', async () => {
+    const html = markup(await CallPage({ params: Promise.resolve({ org: ORG, agent: AGENT }) }));
+    expect(html).toContain('The gateway is not configured');
+    expect(html).not.toContain('<textarea');
+    expect(html).not.toContain('data-testid="page-error"');
   });
 });
 

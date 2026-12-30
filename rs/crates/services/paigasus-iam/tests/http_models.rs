@@ -515,8 +515,19 @@ async fn the_scope_routes_of_each_level_are_those_of_grpc() {
     for ((level, id), prn) in levels.iter().zip([org_prn, team_prn, project_prn]) {
         let (status, routes) = env.call("GET", &format!("/v1/{level}/{id}/scope-model-routes"), None).await;
         assert_eq!(status, StatusCode::OK, "{level}: {routes}");
-        assert_eq!(keys(&routes), ["credentials", "models"], "{level}");
-        let want = pb_ids(&grpc_scope_routes(&env, &prn).await);
+        // The team and the names of the scope (SMA-1121). A key is absent when it does not apply.
+        let expected: &[&str] = match *level {
+            "projects" => &["credentials", "models", "project_name", "team_id", "team_name"],
+            "teams" => &["credentials", "models", "team_id", "team_name"],
+            _ => &["credentials", "models"],
+        };
+        assert_eq!(keys(&routes), expected, "{level}");
+        let grpc = grpc_scope_routes(&env, &prn).await;
+        for (key, value) in [("team_id", &grpc.team_id), ("team_name", &grpc.team_name), ("project_name", &grpc.project_name)] {
+            assert_eq!(routes[key].as_str().unwrap_or_default(), value, "{level}: {key}");
+            assert_eq!(value.is_empty(), !expected.contains(&key), "{level}: {key}");
+        }
+        let want = pb_ids(&grpc);
         assert_eq!(json_ids(&routes), want, "{level}");
         let project = *level == "projects";
         assert_eq!(want.0.len(), if project { 3 } else { 1 }, "{level}");

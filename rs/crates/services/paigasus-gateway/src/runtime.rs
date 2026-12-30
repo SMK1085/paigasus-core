@@ -142,6 +142,10 @@ impl AgentRuntime {
         let settings = AgentRunSettings {
             max_request_bytes: agents.max_request_bytes,
             max_stream: Duration::from_secs(agents.sse_max_stream_secs),
+            idle: Duration::from_millis(agents.sse_idle_timeout_ms),
+            keepalive: Duration::from_secs(agents.keepalive_secs),
+            max_streams_per_org: agents.max_streams_per_org,
+            max_streams_per_principal: agents.max_streams_per_principal,
             max_event_bytes: agents.max_event_bytes,
         };
         prime_agent_run_metrics();

@@ -8,11 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
-## [Unreleased]
+## [0.12.0] - 2026-12-30
 
 ### Added
 
-- `paigasus-gateway model-credentials reseal --help` prints the usage with exit code 0. Use it to check that a
+- The routes `GET /agents/{label}` and `POST /agents/{label}/ag-ui` (SMA-1040, #764). A person or a service account
+  can call a registered external agent over AG-UI through the gateway. The caller needs the action `InvokeAgent`, for
+  example from the role `agent_user`. **The routes exist only with `[agents] enabled = true`, and the default is off.**
+  Read `docs/ops/RUNBOOK-external-agents.md` section 1 before you turn it on.
+- The limits of a run (SMA-1043, #768), all in `[agents]` and all with a default: `max_request_bytes`,
+  `connect_timeout_ms`, `first_byte_timeout_ms`, `sse_idle_timeout_ms`, `keepalive_secs`, `sse_max_stream_secs`,
+  `max_event_bytes`, `max_streams_per_org` and `max_streams_per_principal`. See `gateway.toml.example`.
+- The metrics `gateway_agent_runs_total`, `gateway_agent_run_duration_seconds`, `gateway_agent_streams_open` and
+  `gateway_agent_events_total`.
+- `paigasus-gateway model-credentials reseal --help` prints the usage with exit code 0 (#780). Use it to check that a
   deployed gateway has the command. `--help` with other arguments is an error with exit code 1.
 
 ### Changed
@@ -20,6 +29,18 @@ manifest sets `publish = false` (SMA-658, spec § 3.1).
 - The summary of `model-credentials reseal` has the label `candidates at the start, for each old key id:`. The old
   label was `candidates for each old key id:`. A write run shows this list also when `remaining` is 0. Change a
   script that reads the old label.
+- The log lines of the crates `hyper_util`, `reqwest` and `rustls` have the level `info`, for each value of `log_level`
+  that does not name them (#764). At `debug`, these crates write the address of a target. `RUST_LOG` replaces this rule.
+- With `[agents]` on, the MCP clients and the model clients refuse the IP address of the agent host, for each port.
+
+### Upgrade notes
+
+- There is no migration and no new required setting. With `[agents]` off, the gateway starts with the configuration of
+  0.11.0.
+- A gateway 0.11.0 refuses the new keys of `[agents]`. Before a rollback, remove them from the configuration.
+- **Known limits of the external agents:** the gateway sends no credential to an agent (SMA-1045). It refuses each
+  request with `resume`, so nobody can answer an approval of an agent (SMA-1083). The thread key has no rotation. Each
+  replica counts its own open runs.
 
 ## [0.11.0] - 2026-12-29
 

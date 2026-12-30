@@ -344,6 +344,15 @@ message GetScopeModelRoutesResponse {
   repeated RouteModel models = 1;
   // Only the credentials that `models` use. Each id occurs once. Sorted by id.
   repeated RouteCredential credentials = 2;
+  // The next three fields describe the scope of the request.
+  // The uuid of the team, for a team or a project scope. Empty for an organization scope, for a
+  // scope that is not live, and when an older IAM answers.
+  string team_id = 3;
+  // The name of that team. Empty in the same cases as team_id.
+  string team_name = 4;
+  // The name of the project, for a project scope. Empty for a team or an organization scope, for a
+  // scope that is not live, and when an older IAM answers.
+  string project_name = 5;
 }
 
 message GetRouteCredentialRequest {

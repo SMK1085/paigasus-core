@@ -11,6 +11,9 @@
 // A RELOAD CAN CHANGE THE FORM. A typed PRN is used only while its field shows. A refused "Grant"
 // shows at its field, and in the result region when that field is not there.
 //
+// MESSAGES (SMA-1107 spec § 3.1, § 5). "Grant" keeps the form, so its text stays in the result
+// region. "Revoke" removes its row, so it asks in ONE ConfirmDialog of the panel and shows a toast.
+//
 // ONE WRITE AT A TIME, run as ./panel-action.tsx says. The write and the next load are one piece of
 // work, so no second write starts from a list that is old.
 //
@@ -18,11 +21,10 @@
 // message of a failed load, else to the heading.
 'use client';
 
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactElement } from 'react';
-import { Input, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
+import { startTransition, useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { Button, ConfirmDialog, Input, SubmitButton, useToast } from '@paigasus/ui';
 import { MODELS_COPY } from '../(console)/models/copy';
 import type { GrantChangeState, GrantPanelData, GranteeChoice, WriteFailure } from '../(console)/models/view';
-import { ConfirmButton } from './confirm-button';
 import { FIRST_FIELD, errorTarget, useFocusRequest, type FocusTarget } from './focus';
 import { FormError } from './form-error';
 import { ResultMessage, messageOf, runAction, useOneAction, type PanelResult } from './panel-action';
@@ -47,6 +49,9 @@ type Loaded = GrantPanelData | 'unreached' | null;
 /** Which field the person used last: the list, or the PRN field. */
 type Field = 'choice' | 'prn';
 type AddFailure = { readonly field: Field; readonly failure: WriteFailure | null; readonly text: string | null };
+
+/** The revoke question. The grantee stays here while the dialog closes. */
+type Question = { readonly open: boolean; readonly entry: GranteeChoice; readonly failure: WriteFailure | null } | null;
 
 function Choices({ choices }: { readonly choices: readonly GranteeChoice[] }): ReactElement {
   const group = (kind: GranteeChoice['kind'], label: string): ReactElement | null => {
@@ -93,6 +98,13 @@ export function GrantPanel({
   const [addFailure, setAddFailure] = useState<AddFailure | null>(null);
   const [result, setResult] = useState<PanelResult>(null);
   const { busy, run } = useOneAction();
+  const toast = useToast();
+  /** The action that runs, so only its button shows that it waits. */
+  const [running, setRunning] = useState('');
+  const [question, setQuestion] = useState<Question>(null);
+  /** The "Revoke" button that asked, and true after its grant was removed. */
+  const revokeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const revokedRef = useRef(false);
   const loadNumberRef = useRef(0);
   const requestFocus = useFocusRequest(!busy && loaded !== null);
   const panelRef = useRef<HTMLElement>(null);
@@ -143,9 +155,12 @@ export function GrantPanel({
     prn: answer !== null && !answer.complete,
   };
 
-  const start = (): void => {
+  const start = (name: string) => (): void => {
+    setRunning(name);
     setResult(null);
     setAddFailure(null);
+    // Here, not in the work: an update in the work is part of the transition, so it shows only at the end.
+    setQuestion((current) => (current === null ? null : { ...current, failure: null }));
   };
 
   function formOf(granteePrn: string): FormData {
@@ -171,34 +186,47 @@ export function GrantPanel({
       return;
     }
     const from = document.activeElement;
-    run(start, async () => {
+    run(start('add'), async () => {
       const state = await runAction(actions.put, formOf(granteePrn));
       if (state === null) return;
       if (state.ok) {
         setChoice('');
         setPrn('');
         setResult({ kind: 'done', message: MODELS_COPY.grantAdded });
-      } else if (state.unknownResult === true) {
-        // Not at the field: the form goes away when the grant was made after all.
-        setResult({ kind: 'failed', failure: state });
-      } else {
-        setAddFailure({ field, failure: state, text: null });
       }
       await reload();
+      // The refusal shows after the reload, because the action runs until then. `startTransition` makes it
+      // show in the commit that ends the pending state, so the form is enabled then.
+      if (!state.ok) {
+        startTransition(() => {
+          // An unknown result is not at the field: the form goes away when the grant was made after all.
+          if (state.unknownResult === true) setResult({ kind: 'failed', failure: state });
+          else setAddFailure({ field, failure: state, text: null });
+        });
+      }
       // A refusal goes to its field. A success goes back to "Grant", which a full list does not have.
       if (state.ok) requestFocus(() => submitRef.current ?? resultRef.current, from);
       else requestFocus(() => (state.unknownResult === true ? resultRef.current : (errorTarget(panelRef.current) ?? resultRef.current)), from);
     });
   }
 
-  function revoke(form: FormData): void {
-    const from = document.activeElement;
-    run(start, async () => {
-      const state = await runAction(actions.remove, form);
+  function revoke(entry: GranteeChoice): void {
+    run(start('revoke'), async () => {
+      const state = await runAction(actions.remove, formOf(entry.prn));
       if (state === null) return;
-      setResult(state.ok ? { kind: 'done', message: MODELS_COPY.grantRemoved } : { kind: 'failed', failure: state });
+      if (state.ok) {
+        revokedRef.current = true;
+        setQuestion((current) => (current === null ? null : { ...current, open: false }));
+        toast(MODELS_COPY.grantRemoved);
+      }
       await reload();
-      requestFocus(() => resultRef.current, from);
+      if (state.ok) return;
+      // The refusal shows after the reload, because the action runs until then. A state update after an
+      // `await` is not part of the transition. `startTransition` makes the refusal show in the commit
+      // that ends the pending state, so the dialog controls are enabled then.
+      startTransition(() => {
+        setQuestion((current) => (current === null ? null : { ...current, failure: state }));
+      });
     });
   }
 
@@ -234,9 +262,7 @@ export function GrantPanel({
               <FormError error={loaded.error} />
             )}
           </div>
-          <button
-            type="button"
-            className={SECONDARY_BUTTON_CLASS}
+          <Button
             onClick={() => {
               requestFocus(landing);
               setLoaded(null);
@@ -244,7 +270,7 @@ export function GrantPanel({
             }}
           >
             {MODELS_COPY.retryGrants}
-          </button>
+          </Button>
         </div>
       );
     }
@@ -260,16 +286,17 @@ export function GrantPanel({
               <li key={entry.prn} data-testid="grant-row" className="flex flex-wrap items-start gap-3 py-2">
                 <span className="text-muted-foreground">{MODELS_COPY.granteeKind[entry.kind]}</span>
                 <span className="font-medium break-all">{entry.label}</span>
-                <ConfirmButton
-                  testId="revoke-grant"
-                  label={MODELS_COPY.revokeGrant}
-                  confirmLabel={MODELS_COPY.confirmRevokeGrant}
-                  confirmation={MODELS_COPY.revokeGrantQuestion(entry.label)}
-                  hidden={{ modelId, granteePrn: entry.prn }}
+                <Button
                   disabled={busy}
-                  accessibleName={MODELS_COPY.rowAction(MODELS_COPY.revokeGrant, entry.label)}
-                  onConfirm={revoke}
-                />
+                  aria-label={MODELS_COPY.rowAction(MODELS_COPY.revokeGrant, entry.label)}
+                  onClick={(event) => {
+                    revokeButtonRef.current = event.currentTarget;
+                    revokedRef.current = false;
+                    setQuestion({ open: true, entry, failure: null });
+                  }}
+                >
+                  {MODELS_COPY.revokeGrant}
+                </Button>
               </li>
             ))}
           </ul>
@@ -316,9 +343,9 @@ export function GrantPanel({
                 {error('prn')}
               </>
             )}
-            <button ref={submitRef} type="submit" disabled={busy} className={PRIMARY_BUTTON_CLASS}>
+            <SubmitButton ref={submitRef} disabled={busy} pending={busy && running === 'add'}>
               {MODELS_COPY.addGrant}
-            </button>
+            </SubmitButton>
           </form>
         )}
       </>
@@ -336,9 +363,30 @@ export function GrantPanel({
         {addFailure === null || shows[addFailure.field] ? null : failureMessage(addFailure)}
       </div>
       {body()}
-      <button type="button" className={`${SECONDARY_BUTTON_CLASS} self-start`} onClick={onClose}>
-        {MODELS_COPY.closeGrants}
-      </button>
+      <Button onClick={onClose}>{MODELS_COPY.closeGrants}</Button>
+      {question === null ? null : (
+        <ConfirmDialog
+          data-testid="revoke-grant"
+          open={question.open}
+          onOpenChange={(next) => {
+            setQuestion((current) => (current === null ? null : { ...current, open: next }));
+          }}
+          title={MODELS_COPY.revokeGrantTitle}
+          description={MODELS_COPY.revokeGrantQuestion(question.entry.label)}
+          confirmLabel={MODELS_COPY.confirmRevokeGrant}
+          pending={busy && running === 'revoke'}
+          error={question.failure === null ? undefined : <ResultMessage result={{ kind: 'failed', failure: question.failure }} />}
+          onConfirm={() => {
+            revoke(question.entry);
+          }}
+          onCloseAutoFocus={(event) => {
+            // After a revoke the row and its button are gone, so the focus goes to the result region.
+            if (!revokedRef.current && revokeButtonRef.current?.isConnected === true) return;
+            event.preventDefault();
+            resultRef.current?.focus();
+          }}
+        />
+      )}
     </section>
   );
 }

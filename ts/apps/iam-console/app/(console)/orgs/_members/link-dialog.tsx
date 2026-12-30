@@ -5,15 +5,14 @@
 // dialog and its open state. The link is a secret that IAM shows once, so the view says so, and the caller keeps
 // the link only in the state of the action that made it.
 import { useRef, useState, type ReactElement } from 'react';
-import { DialogDescription, DialogHeader, DialogTitle, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
-import { inviteDateText } from './invites';
+import { Button, DialogDescription, DialogHeader, DialogTitle, formatDate } from '@paigasus/ui';
 
 const FIELD_CLASS = 'border-input bg-background text-foreground h-9 w-full border px-3 text-sm rounded-pgs';
 
 export function LinkView({ link, email, expiresAt, onDone }: { readonly link: string; readonly email: string; readonly expiresAt: string; readonly onDone: () => void }): ReactElement {
   const [copied, setCopied] = useState(false);
   const fieldRef = useRef<HTMLInputElement | null>(null);
-  const date = inviteDateText(expiresAt);
+  const date = formatDate(expiresAt);
   return (
     <>
       <DialogHeader>
@@ -24,9 +23,7 @@ export function LinkView({ link, email, expiresAt, onDone }: { readonly link: st
         <input ref={fieldRef} type="text" readOnly aria-label="Invite link" value={link} onFocus={(event) => event.currentTarget.select()} className={FIELD_CLASS} />
         <p className="text-sm font-medium">You cannot see this link again. If you lose it, make a new link.</p>
         <div className="flex justify-end gap-2">
-          <button
-            type="button"
-            className={SECONDARY_BUTTON_CLASS}
+          <Button
             onClick={() => {
               navigator.clipboard.writeText(link).then(
                 () => {
@@ -41,10 +38,10 @@ export function LinkView({ link, email, expiresAt, onDone }: { readonly link: st
             }}
           >
             {copied ? 'Copied' : 'Copy'}
-          </button>
-          <button type="button" className={PRIMARY_BUTTON_CLASS} onClick={onDone}>
+          </Button>
+          <Button variant="primary" onClick={onDone}>
             Done
-          </button>
+          </Button>
         </div>
       </div>
     </>

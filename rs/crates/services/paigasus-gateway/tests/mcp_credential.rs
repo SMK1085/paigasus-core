@@ -108,6 +108,7 @@ impl Iam for TwoOrgs {
             memberships: Vec::new(),
             role_grants: Vec::new(),
             scope_prn: scope.to_owned(),
+            ..Default::default()
         })
     }
 

@@ -4,19 +4,22 @@
 // Enable, disable and archive of an external agent (SMA-1041), each with a confirmation. The server page
 // passes the Server Actions: a client module never imports one (SMA-976).
 //
-// After a success the order is that of bind-inbox.tsx: the dialog closes, the message shows, the focus
-// goes to the message, then router.refresh() runs one time. The page mounts this component for an archived
-// agent too, with no button, so the message of an archive stays through the refresh. A refusal that says
-// that this page is old (staleText) goes the same way when the user closes the dialog.
+// After a success the dialog closes, a toast says what happened, the focus moves, then router.refresh()
+// runs one time. The focus goes to the button that opened the dialog, or after an archive to the heading
+// of the section, because the buttons go away. A refusal that says that this page is old (staleText) stays
+// in the dialog. When the user closes it, the message shows on the page, gets the focus, and the page
+// refreshes. The page mounts this component for an archived agent too, with no button, so that message
+// stays through the refresh.
 import { useRef, useState, useTransition, type ReactElement } from 'react';
 import { useRouter } from 'next/navigation';
-import { Dialog, DialogContent, SECONDARY_BUTTON_CLASS, useHydrated } from '@paigasus/ui';
+import { Button, ConfirmDialog, useHydrated, useToast } from '@paigasus/ui';
 import type { archiveExternalAgentAction, setExternalAgentEnabledAction } from '../(console)/orgs/[org]/agents/external/actions';
 import type { ChangeExternalResult } from '../(console)/orgs/[org]/agents/external/external-state';
 import { closeFocus } from './bind-inbox-submit';
-import { ExternalChangeStep } from './external-agent-change-view';
+import { ExternalChangeOutcome } from './external-agent-change-view';
 import { submitOnce } from './external-agent-submit';
 import { EXTERNAL_CHANGE_COPY, staleText, type ExternalChange } from './external-copy';
+import { Untrusted } from './untrusted';
 
 export type ExternalAgentActionsProps = {
   readonly setEnabledAction: typeof setExternalAgentEnabledAction;
@@ -33,6 +36,7 @@ export type ExternalAgentActionsProps = {
 export function ExternalAgentActions(props: ExternalAgentActionsProps): ReactElement {
   const router = useRouter();
   const hydrated = useHydrated();
+  const toast = useToast();
   const [pending, startTransition] = useTransition();
   const [open, setOpen] = useState(false);
   // It stays after a close, so the text does not change while the dialog goes away.
@@ -46,6 +50,8 @@ export function ExternalAgentActions(props: ExternalAgentActionsProps): ReactEle
   const lockRef = useRef(false);
   /** The page must refresh when the dialog is gone. */
   const refreshRef = useRef(false);
+  /** The change worked. */
+  const doneRef = useRef(false);
 
   const call = (): Promise<ChangeExternalResult> => {
     if (change === 'archive') return props.archiveAction(props.agentPrn);
@@ -61,14 +67,62 @@ export function ExternalAgentActions(props: ExternalAgentActionsProps): ReactEle
   };
 
   const changes: readonly ExternalChange[] = props.archived ? [] : [props.enabled ? 'disable' : 'enable', 'archive'];
+  const copy = EXTERNAL_CHANGE_COPY[change];
+  const confirm = (): void => {
+    submitOnce<ChangeExternalResult>(lockRef, call, {
+      run: startTransition,
+      settle: (result) => {
+        if (result.kind !== 'done') {
+          const text = staleText(result);
+          if (text !== null) refreshRef.current = true;
+          // A state update after an `await` is not part of the transition. The second `startTransition`
+          // makes the refusal show in the commit that ends the pending state, so the dialog controls are
+          // enabled then.
+          startTransition(() => {
+            setOutcome(result);
+            if (text !== null) setStale(text);
+          });
+          return false;
+        }
+        refreshRef.current = true;
+        doneRef.current = true;
+        // Called where the answer arrives, not in an effect.
+        toast(copy.done);
+        setOpen(false);
+        return true;
+      },
+    });
+  };
+  const closed = (event: Event): void => {
+    event.preventDefault();
+    const done = doneRef.current;
+    doneRef.current = false;
+    closeFocus(refreshRef, {
+      focusMessage: () => {
+        if (!done) {
+          messageRef.current?.focus();
+          return;
+        }
+        if (change !== 'archive') {
+          triggerRef.current?.focus();
+          return;
+        }
+        const heading = document.querySelector<HTMLElement>('[data-testid="external-agent-registration"] h2');
+        heading?.setAttribute('tabindex', '-1');
+        heading?.focus();
+      },
+      focusTrigger: () => triggerRef.current?.focus(),
+      refresh: () => {
+        router.refresh();
+      },
+    });
+  };
   return (
     <div className="flex flex-col items-start gap-2">
       <div className="flex gap-2">
         {changes.map((name) => (
-          <button
+          <Button
             key={name === 'archive' ? 'archive' : 'enabled'}
-            type="button"
-            className={SECONDARY_BUTTON_CLASS}
             disabled={!hydrated}
             aria-haspopup="dialog"
             data-testid={`external-agent-${name}`}
@@ -76,6 +130,7 @@ export function ExternalAgentActions(props: ExternalAgentActionsProps): ReactEle
               triggerRef.current = event.currentTarget;
               lockRef.current = false;
               refreshRef.current = false;
+              doneRef.current = false;
               setChange(name);
               setOutcome(null);
               setMessage(null);
@@ -84,61 +139,37 @@ export function ExternalAgentActions(props: ExternalAgentActionsProps): ReactEle
             }}
           >
             {EXTERNAL_CHANGE_COPY[name].button}
-          </button>
+          </Button>
         ))}
       </div>
-      <Dialog
+      <ConfirmDialog
+        data-testid="external-agent-confirm"
         open={open}
         onOpenChange={(next) => {
-          // While a change runs, Escape, the close button and a click outside do nothing.
+          // While a change runs, the dialog does not call this.
           if (!next) close();
         }}
+        title={copy.title}
+        description={copy.body}
+        confirmLabel={copy.button}
+        tone={change === 'enable' ? 'primary' : 'danger'}
+        pending={pending}
+        error={
+          // Always mounted, so a screen reader announces the text that comes into it.
+          <div role="alert" className="text-sm">
+            <ExternalChangeOutcome outcome={outcome} returnTo={props.returnTo} />
+          </div>
+        }
+        onConfirm={() => {
+          setOutcome(null);
+          confirm();
+        }}
+        onCloseAutoFocus={closed}
       >
-        <DialogContent
-          closeDisabled={pending}
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
-            closeFocus(refreshRef, {
-              focusMessage: () => messageRef.current?.focus(),
-              focusTrigger: () => triggerRef.current?.focus(),
-              refresh: () => {
-                router.refresh();
-              },
-            });
-          }}
-        >
-          <ExternalChangeStep
-            change={change}
-            label={props.label}
-            outcome={outcome}
-            busy={pending}
-            returnTo={props.returnTo}
-            onCancel={() => {
-              close();
-            }}
-            onConfirm={() => {
-              submitOnce<ChangeExternalResult>(lockRef, call, {
-                run: startTransition,
-                settle: (result) => {
-                  if (result.kind !== 'done') {
-                    setOutcome(result);
-                    const text = staleText(result);
-                    if (text !== null) {
-                      setStale(text);
-                      refreshRef.current = true;
-                    }
-                    return false;
-                  }
-                  refreshRef.current = true;
-                  setMessage(EXTERNAL_CHANGE_COPY[change].done);
-                  setOpen(false);
-                  return true;
-                },
-              });
-            }}
-          />
-        </DialogContent>
-      </Dialog>
+        <p className="text-sm wrap-anywhere">
+          Agent: <Untrusted>{props.label}</Untrusted>
+        </p>
+      </ConfirmDialog>
       {/* Always mounted, so a screen reader announces the text, and the focus has a place to go. */}
       <div ref={messageRef} tabIndex={-1} role="status" data-testid="external-agent-change-message">
         {message === null ? null : <p className="text-sm">{message}</p>}

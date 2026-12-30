@@ -10,6 +10,7 @@ import userEvent from '@testing-library/user-event';
 import type { ReactElement, ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
+import { ToastProvider } from '@paigasus/ui';
 import { serviceAccountsBlock } from '../../app/(console)/service-accounts/block';
 import type { SectionOk } from '../../app/(console)/service-accounts/view';
 
@@ -36,7 +37,7 @@ const ORG_ID = '0190a100-0000-7000-8000-00000000000a';
 const OWNER = `prn:pgs:iam:::organization/${ORG_ID}`;
 const SA_ID = '0190a1e5-0000-7000-8000-0000000000a1';
 const SA_PRN = `prn:pgs:iam:::principal/${SA_ID}`;
-const ACCOUNT = { prn: SA_PRN, id: SA_ID, name: 'ci-bot', created: '2026-09-18', active: true };
+const ACCOUNT = { prn: SA_PRN, id: SA_ID, name: 'ci-bot', created: Date.parse('2026-09-18T10:00:00Z'), active: true };
 
 const VIEW: SectionOk = {
   kind: 'ok',
@@ -62,9 +63,11 @@ describe('a token that cannot reach the TokenPanel', () => {
   it('says loudly that a key was issued, and names its prefix', async () => {
     const user = userEvent.setup();
     render(
-      <ZoneProvider zone="gateway" zones={{ gateway: '/gateway' }}>
-        {await serviceAccountsBlock({ view: VIEW, ownerKind: 'organization', ownerPrn: OWNER, path: `/gateway/orgs/${ORG_ID}` })}
-      </ZoneProvider>,
+      <ToastProvider>
+        <ZoneProvider zone="gateway" zones={{ gateway: '/gateway' }}>
+          {await serviceAccountsBlock({ view: VIEW, ownerKind: 'organization', ownerPrn: OWNER, path: `/gateway/orgs/${ORG_ID}` })}
+        </ZoneProvider>
+      </ToastProvider>,
     );
 
     await user.click(within(screen.getByTestId('sa-panel')).getByRole('button', { name: 'Issue key' }));

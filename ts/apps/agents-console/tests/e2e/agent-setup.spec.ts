@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // The setup of an agent (SMA-1001): Create agent and Bind inbox, against the fake IAM and the fake host.
-// This app has no jsdom, so these tests are the only proof of the mounted wiring: the locks, the focus,
+// No unit test proves this, so these tests are the only proof of the mounted wiring: the locks, the focus,
 // the steps of the dialog and the one refresh after a bind.
 //
 // TWO CLICKS. A real double click is two events, and React renders between them, so a disabled button
@@ -105,6 +105,8 @@ test('a user creates an agent from the Agents page, then binds an inbox to "Me" 
   await createButton(page).click();
 
   await page.waitForURL(harness.url(NEW_AGENT_PATH));
+  // The form is gone, so the message is a toast. It stays through the navigation.
+  await expect(page.getByTestId('toast-region')).toContainText('Agent created.');
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Triage agent');
   expect(creates(harness)).toHaveLength(1);
   expect(creates(harness)[0]).toMatchObject({
@@ -194,6 +196,8 @@ test('after an error the focus goes to the wrong field or to the message, and th
   await expect(page.getByLabel('Name')).toHaveValue('Taken');
   await expect(page.getByLabel('Model')).toHaveValue('claude-opus-5-5');
   await expect(page.getByLabel('Instructions')).toHaveValue('First line.\nSecond line.');
+  // A refusal gives no toast.
+  await expect(page.getByTestId('toast-region')).not.toContainText('Agent created.');
   await expect(page.getByRole('checkbox', { name: 'memory' })).toBeChecked();
   expect(new URL(page.url()).pathname).toBe(NEW_PATH);
   expect(creates(harness).map((create) => create.instructions)).toEqual(['First line.\nSecond line.']);
