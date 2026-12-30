@@ -8,6 +8,7 @@
 // isolate`, so a bidirectional control character in it cannot reorder the text around it. A long word
 // breaks, and the prompt keeps its line breaks.
 import type { ReactElement } from 'react';
+import { DateTime } from '../components/date-time';
 import { APPROVAL_COPY, type ApprovalView } from './state';
 
 export type ApprovalDetailsProps = {
@@ -67,7 +68,9 @@ export function ApprovalDetails({ approval, headingLevel = 1, showState = true }
         </div>
         <div>
           <dt className="text-muted-foreground">Expires at</dt>
-          <dd data-testid="approval-expires">{approval.expiresAt === '' ? APPROVAL_COPY.expiresUnknown : approval.expiresAt}</dd>
+          <dd data-testid="approval-expires">
+            <DateTime value={approval.expiresAt} fallback={APPROVAL_COPY.expiresUnknown} />
+          </dd>
         </div>
         {showState ? (
           <div>

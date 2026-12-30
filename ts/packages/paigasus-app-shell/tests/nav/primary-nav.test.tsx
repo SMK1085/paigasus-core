@@ -128,12 +128,29 @@ describe('the active entry (spec § 7.4)', () => {
   const TEAMS: NavEntry = { zone: 'iam', href: '/iam/orgs/teams', label: 'Teams', state: AVAILABLE };
   const HOME: NavEntry = { zone: 'iam', href: '/iam', label: 'Home', state: AVAILABLE };
 
-  it('only the LONGEST matching entry is current', () => {
-    setPathname('/orgs/teams/t1');
+  // The active style is on one entry: the longest match. aria-current="page" is only for the page
+  // itself (SMA-1109).
+  const expectActive = (name: string): void => {
+    for (const link of screen.getAllByRole('link')) {
+      if (link.textContent === name) expect(link).toHaveClass('bg-muted', 'font-medium');
+      else expect(link).not.toHaveClass('bg-muted');
+    }
+  };
+
+  it('only the LONGEST matching entry is active, and it is current on its own page', () => {
+    setPathname('/orgs/teams');
     render(inShell(<PrimaryNav entries={[HOME, ORGS, TEAMS]} />));
+    expectActive('Teams');
     expect(screen.getByRole('link', { name: 'Teams' })).toHaveAttribute('aria-current', 'page');
     expect(screen.getByRole('link', { name: 'Orgs' })).not.toHaveAttribute('aria-current');
     expect(screen.getByRole('link', { name: 'Home' })).not.toHaveAttribute('aria-current');
+  });
+
+  it('on a child page the parent entry stays active but has no aria-current (SMA-1109)', () => {
+    setPathname('/orgs/teams/t1');
+    render(inShell(<PrimaryNav entries={[HOME, ORGS, TEAMS]} />));
+    expectActive('Teams');
+    for (const link of screen.getAllByRole('link')) expect(link).not.toHaveAttribute('aria-current');
   });
 
   it('a "/" entry is current only on an exact match', () => {

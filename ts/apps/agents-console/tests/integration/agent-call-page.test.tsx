@@ -7,6 +7,7 @@ import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
+import { ToastProvider } from '@paigasus/ui';
 import { resetDiscoveryForTest } from '@paigasus/console-core';
 import { createFakeExternalAgents } from '@paigasus/console-core/testing';
 import { installSession, startIntegrationEnv, stopIntegrationEnv, type IntegrationEnv } from './support';
@@ -70,7 +71,7 @@ afterEach(() => {
 const markup = (node: ReactNode): string =>
   renderToStaticMarkup(
     <ZoneProvider zone="agents" zones={{ agents: '/agents' }}>
-      {node}
+      <ToastProvider>{node}</ToastProvider>
     </ZoneProvider>,
   );
 const props = (agent: string, org = ORG) => ({ params: Promise.resolve({ org, agent }) });

@@ -31,6 +31,7 @@ export default async function ProjectToolsPage({ params }: Props): Promise<React
     <ToolsPage
       view={view}
       noun="project"
+      name={node.name}
       breadcrumbs={[
         { label: 'Organizations', href: '/iam/orgs' },
         { label: 'Organization', href: `/iam/orgs/${node.orgId}` },

@@ -1,9 +1,12 @@
-# RUNBOOK: external agents on the gateway (SMA-1040)
+# RUNBOOK: external agents on the gateway (SMA-1040, SMA-1043)
 
 This runbook is for the platform operator. It explains the group `[agents]` of the gateway and the routes
 `GET /agents/{label}` and `POST /agents/{label}/ag-ui`. The design is
 `docs/superpowers/specs/2026-12-28-sma-1038-external-agents-design.md`. The permissions are in
 `RUNBOOK-agent-permissions.md`. Each setting is in `gateway.toml.example`.
+
+The two routes, and the limits of section 5, are in images later than gateway 0.11.0. Gateway 0.11.0 reads the
+registry only, and it has no route to call an agent.
 
 ## 1. Before you set `enabled = true`
 
@@ -100,8 +103,9 @@ text, and the `https://` address then gives no connection.
    gateway.
 
 **Do not register an agent that waits for an approval in a run** before SMA-1083 and SMA-1072 are done. The
-gateway passes the interrupt to the client, but it refuses each body with `resume` until SMA-1083. So nobody
-can answer the question of the agent, and the open approval blocks the thread.
+gateway passes the interrupt to the client, but it refuses each body with `resume`, for each caller, until
+SMA-1083. So nobody can answer the question of the agent. The tool does not run, and the open approval blocks the
+thread.
 
 ## 3. The thread key
 
@@ -122,9 +126,59 @@ ids must be values that nobody can guess.
 | 400 `agent-input-refused` | The run input breaks a rule, it is too large, or its `protocolVersion` has a major number that is not 1. The text names the rule. |
 | 502 `agent-credential-refused` | The agent answered 401 or 403. |
 | 502 `agent-unavailable` | Each other failure of the agent. The field `outcome` of the log line `agent run ended` has the class. `address` means that the address is not permitted. |
-| An event `RUN_ERROR` with `agent-stream-limit`, `agent-event-refused` or `agent-unavailable` | The gateway ended the stream: the time limit, an event that is too large or not valid, a broken connection, or a stream that ended before the end of the run. |
+| 429 `rate-limited` | The request rate of `[limits]`, or too many open runs of the caller or of the organization (section 5). For the open runs, the log line `agent call refused` has the `reason` `stream_cap`. |
 
-## 5. Know these points
+After the first byte, the status is 200. Then the gateway ends a run with one `RUN_ERROR` event. The `code` has the
+reason, and the field `outcome` of the log line `agent run ended` is more exact:
+
+| `code` | `outcome` | Cause |
+|---|---|---|
+| `agent-stream-limit` | `stream_limit` | The run reached `sse_max_stream_secs`. |
+| `agent-stream-limit` | `idle_limit` | The agent sent no event for `sse_idle_timeout_ms`. |
+| `agent-event-refused` | `event_refused` | An event is too large, is not valid, or uses a name of the platform. |
+| `agent-unavailable` | `broken` | The connection broke, or the agent closed the stream before the end of the run. |
+| `agent-route-changed` | `route_changed` | The agent was disabled, archived or changed. |
+| `agent-registry-unavailable` | `registry_unavailable` | The agent host does not answer, the routes in memory are 300 s old, and one more load failed. Or that load waited more than 3 s for its place (section 6). |
+
+A client gets one final event: `RUN_FINISHED` or `RUN_ERROR` of the agent, or one of these. After the final event of
+the agent, the gateway sends nothing more. It waits 5 s at most for the agent to close the stream, and then it ends the
+run. This time is fixed.
+
+## 5. The limits of a run
+
+| Setting in `[agents]` | Default | Effect |
+|---|---|---|
+| `sse_idle_timeout_ms` | 600000 | The longest time with no event of the agent. |
+| `keepalive_secs` | 15 | The gateway sends the comment `:` to the client after this time with no other frame. |
+| `sse_max_stream_secs` | 3600 | The longest time of one run. |
+| `max_streams_per_principal` | 10 | The open runs of one user or one service account, over all its keys and organizations. |
+| `max_streams_per_org` | 100 | The open runs of one organization. |
+
+- **A tool that sends no event for more than `sse_idle_timeout_ms` breaks its run.** An SSE comment of the agent is
+  not an event. A Helikon agent sends comments, so for this limit it is equal to the other agents. An event that the
+  gateway drops, for example `RAW`, is an event. When an agent has longer tools, increase the setting, or let the agent
+  send an event from time to time. The time in which a slow client does not read does not count.
+- The comments of the gateway keep the connection of the client open. `fetch` of Node.js ends an answer after 300 s
+  with no byte, and many proxies do so after 60 s. The gateway drops the comments of the agent.
+- **A closed client.** When a client closes its connection, the gateway closes the connection to the agent in less
+  than 1 s. One case takes longer: the client sent more bytes after its request on the same HTTP/1.1 connection. Then
+  the gateway sees the close at its next writes, normally in two times `keepalive_secs`. The settings of a proxy
+  between the client and the gateway can add time.
+- **Each replica counts its own runs.** With three replicas, an organization can have three times the value.
+- A run takes its place in the count before the call to the agent. It gives the place back when the stream of the
+  client ends. A client that does not read keeps its place, also after the gateway ended the run, until it closes the
+  connection. The gauge `gateway_agent_streams_open` counts these places.
+- After the final event, a run keeps its place for 5 s at most while the agent holds the connection. This matters only
+  when the limit is very small.
+- **A few callers can fill the places of an organization.** With the defaults, ten callers with 10 open runs each hold
+  all 100 places of the organization in a replica. Clients that do not read hold their places too. Then each other
+  caller of the organization gets the 429. Decrease `max_streams_per_principal` or increase `max_streams_per_org` when
+  this is a risk. The log line `agent run ended` has the `principal` of each run, but only after its end.
+- **The end of a stream does not stop a tool that runs.** The gateway closes the connection to the agent. A tool of
+  Strands or LangGraph that runs can run to its end. This is true for each limit, for a disabled agent and for a
+  client that stops.
+
+## 6. Know these points
 
 - A caller who names an org that they have no relation to gets the 404. The gateway does not load the routes
   of that org, and the call does not count for the request rate of the org.
@@ -141,8 +195,18 @@ ids must be values that nobody can guess.
 - At the log level `debug`, the HTTP and TLS crates write the address of an agent. The gateway keeps them at
   `info` for each value of `log_level` that does not name them. `RUST_LOG` replaces this rule: with it, add
   `hyper_util=info,reqwest=info,rustls=info`.
-- After you disable an agent, new calls stop in 30 s at most, and in 300 s when the agent host is down. An
-  open stream runs to its end or to `sse_max_stream_secs`.
+- After you disable or change an agent, new calls stop in 30 s at most, and in 300 s when the agent host is down. The
+  same times are true for an open stream: the gateway ends it with `agent-route-changed` or
+  `agent-registry-unavailable`. A change of only the description or the health path ends no stream.
+- **Each change of `entry_paths` ends the open runs of that agent**, also when `interactive` stays in the list. Make
+  such a change when no important run is open.
+- **An outage of the agent host of about 5 minutes ends each open run.** The gateway cannot see then if an agent was
+  disabled.
+- **`agent-registry-unavailable` does not always mean that the agent host is down.** It can also come when a load of
+  the routes waited more than 3 s for its place. A replica does 8 loads at the same time.
+- **Known limit (SMA-1106).** With about 1000 or more organizations with open runs in one replica and a slow agent host,
+  the loads for the open runs can use all 8 places. Then a call for an organization whose routes are not in memory
+  gets the 503 `agent-registry-unavailable` for a time.
 - A revoke of `agent_user` stops the next call when IAM has one replica, or when its replicas share the Redis
   of `[authz.cache]`. Several replicas with the cache in memory, or a Redis that is down, can need
   `authz.policy_cache_ttl_secs` + `authz.refresh_interval_secs`: 31 s with the defaults. An open stream does
@@ -150,22 +214,14 @@ ids must be values that nobody can guess.
   than 2 s, IAM decides on the old policies.
 - When the agent host is down, the calls work for about 5 minutes with the routes in memory. After that,
   each call gives the 503 `agent-registry-unavailable`, also for a label that does not exist.
-- When a client goes away, the gateway closes the connection to the agent. This does not always stop a tool
-  that already runs in the agent. It can run to its end.
 - After a stream that stopped in a tool call, the history of the client has a call with no result. The next
   turn gives the 400 `agent-input-refused` until the client adds a `tool` message for that call, for example
   with an error text.
 - The `outcome` of the log line `agent run ended` and of `gateway_agent_runs_total` tells how the run ended.
-  `completed` is a `RUN_FINISHED`, also with an interrupt. `agent_error` is a `RUN_ERROR` of the agent: look
+  `completed` is a `RUN_FINISHED`, also with an interrupt. It means that the gateway handed over the last event, not
+  that the client received it. `agent_error` is a `RUN_ERROR` of the agent: look
   in the log of the agent, because the gateway does not pass its text. A client that goes away after the last
   event does not change the outcome.
-- `completed` means that the gateway handed over the last event. It does not mean that the client received it:
-  the client can have closed the connection before.
-- The gateway does not see a close when the client sent a second request on the same connection. The call to
-  the agent then ends at `sse_max_stream_secs`. SMA-1043 corrects this.
-- The gateway sends no bytes while the agent is silent, until SMA-1043 adds a keep-alive. A client can have its
-  own limit: the `fetch` of Node.js, which the console uses, ends an answer after 300 s with no byte. Such a
-  run has the outcome `client_closed`.
 - The MCP and model clients refuse the address of the agent host too, but only for a new connection. They keep
   open connections. So do not put the agent host in a private target of these clients.
 - When the address of a platform service changes, the old address stays refused for 600 s. The new address is

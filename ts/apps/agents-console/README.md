@@ -141,12 +141,23 @@ and shows the answer while it arrives. Each tool call shows with its name, its a
   then says that the answer reached a limit of the gateway. The chart ends an answer after 10 minutes, also when the
   agent sends events (`zones.agents.console.httpRouteTimeouts.request`).
 
+## Patterns of the pages
+
+The shared parts come from `@paigasus/ui`. Do not copy one.
+
+- Each page exports a static `metadata.title`. The layout adds `· Paigasus Agents`. A title holds no name from the data.
+- A button is `Button` or `SubmitButton`. A `Link` that looks like a button keeps the class constant, because `Button` has no link form.
+- A destructive or final action asks in a `ConfirmDialog`. The console calls no `window.confirm`. The only dialog of the browser is the `beforeunload` guard of the memory editor.
+- A success shows a toast when the form, the dialog or the row goes away. The console calls the toast where the answer arrives, never in an effect. An error stays on the page.
+- A time is a `DateTime` (`22 Dec 2026, 08:00 UTC`). The timer texts use `formatDateTime`.
+- The memory file list sorts by path, and has a filter when it has more than 10 files.
+
 ## Rules that the code depends on
 
 - Every file in `lib/` starts with `import 'server-only'`. A client component that imports one fails the build.
 - The browser never gets an access token or the address of the agent host.
 - Use `callAgents` (`lib/agents.ts`) for every call to the agent host. It logs the event `agents.call_failed`. The log line holds no path and no text of an agent.
-- Show the text of an agent as plain text only. This holds for an event body, a prompt, arguments, an output and an error. Each such text is isolated against bidirectional control characters (`<bdi>`, or `unicode-bidi: isolate` for a block). A title or a crumb takes a string. There the agent text is in a block of its own, or between U+2068 and U+2069. `inboxLabel` (`lib/crumbs.ts`) also removes the bidi controls from the name.
+- Show the text of an agent as plain text only. This holds for an event body, a prompt, arguments, an output and an error. Each such text is isolated against bidirectional control characters (`<bdi>`, or `unicode-bidi: isolate` for a block). A title or a crumb takes a string. `agentLabel` and `inboxLabel` (`lib/crumbs.ts`) remove the bidi controls from the name. The breadcrumbs isolate each label.
 - A page file exports only its default function. Put a text constant in a component file.
 - A list of runs cuts a run output and a run error at 20 000 characters on the server. The event page shows all of it.
 - The server removes the private fields for an admin. A page reads them only through `lib/operator-view.ts`, and only when the ACCESS value of the answer allows it. For an admin the page shows "Only the owner can see this". It never decides from an empty value.
@@ -169,6 +180,9 @@ a plain argument object and never as a form field, because a form field changes 
 
 - The tab is hidden without `agents.memory`. A direct `?tab=memory` then shows Events. A host with
   `memory.backend = "s3"` does not report the capability, so it has no Memory tab.
+- A delete asks in a dialog. The dialog stays until the answer is there, and it shows a refusal. A
+  conflict closes it, because the page shows what to do next.
+- Opening another file, a new file or Close asks "Leave without saving?" when the text is not saved.
 - A save needs a change. The button is off while the text equals the loaded text.
 - A file with a CR character is view only, because a textarea changes CR to LF. A file over 131,072 bytes is
   view only. The editor limit is the smaller value of the host limit and 131,072 bytes. The user who may edit can
@@ -198,8 +212,9 @@ with the opaque `pageToken`, 50 rows for each page.
   it, whatever the host sent. This holds also for the answer of a change.
 - A timer row has no button for an archived agent, for a `failed`, `done` or `cancelled` timer, and
   for an unknown status of a newer host. The page then shows "Unknown status".
-- The server makes every time text, in the form `YYYY-MM-DD HH:mm <zone>`. A schedule uses its own
-  zone. A follow-up uses `UTC`. A zone that the console does not know falls back to UTC, with a note.
+- The server makes every time text of a timer, such as `22 Dec 2026, 08:00 UTC`. A schedule with its
+  own zone shows both: `22 Dec 2026, 08:00 UTC (22 Dec 2026, 09:00 Europe/Berlin)`. A follow-up uses
+  `UTC`. A zone that the console does not know falls back to UTC, with a note.
 - A paused follow-up whose time is past says that it fires at once on a resume. A paused schedule
   says that it fires at the first slot after a resume. The console server decides "past" with its own
   clock. The host decides with the database clock, so the hint can differ by a few seconds.
@@ -288,5 +303,5 @@ No task needs Docker or a live service. `test-e2e` needs the Chromium of Playwri
 - Each list pages with an opaque token. The Inboxes page uses `inboxPageToken`.
 - The Agents page pages with an opaque `pageToken`. It has a Next link and a First page link, and no previous link.
 - The organization list comes from `myScopes()`, which reads at most 50 scopes. An archived organization is not in the list.
-- `lib/auth.ts`, `lib/console.ts`, `proxy.ts` and the error views are per-app copies. Nothing compares them with the copies of the other zones.
+- `lib/auth.ts`, `lib/console.ts`, `proxy.ts` and the adapters of the error views are per-app copies. Nothing compares them with the copies of the other zones. The markup of the error views is in `@paigasus/app-shell`.
 - The state `absent` of the agent host does not occur in a deployment: `lib/config.ts` refuses a service map with no `agents` entry.

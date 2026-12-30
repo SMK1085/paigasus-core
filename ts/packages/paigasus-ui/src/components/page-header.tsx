@@ -27,7 +27,9 @@ export function PageHeader({ title, badge, meta, actions, className, 'data-testi
     <header data-slot="page-header" data-testid={testId} className={cn('flex min-w-0 flex-wrap items-start justify-between gap-4', className)}>
       <div className="flex min-w-0 flex-1 basis-60 flex-col gap-1 break-words">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <h1 className="min-w-0 text-2xl leading-tight font-semibold break-words">{title}</h1>
+          <h1 dir="auto" className="min-w-0 text-2xl leading-tight font-semibold break-words">
+            {title}
+          </h1>
           {isAbsent(badge) ? null : <div data-slot="page-header-badge">{badge}</div>}
         </div>
         {isAbsent(meta) ? null : (

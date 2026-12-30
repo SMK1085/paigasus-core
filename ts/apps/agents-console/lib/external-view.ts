@@ -12,8 +12,6 @@ import { AgentEntryPath, AgentReachability, ExternalAgentProtocol, type External
 import type { EntryPathName } from '../app/(console)/orgs/[org]/agents/external/external-state';
 import { timeOf } from './time';
 
-type Time = { readonly iso: string; readonly text: string };
-
 export type ExternalAgentRow = {
   readonly id: string;
   readonly label: string;
@@ -36,10 +34,10 @@ export type ExternalAgentView = ExternalAgentRow & {
   readonly version: string;
   /** The path of the gateway that calls this agent. */
   readonly gatewayRoute: string;
-  readonly created: Time | null;
-  readonly updated: Time | null;
-  readonly archivedAt: Time | null;
-  readonly checked: Time | null;
+  readonly created: string | null;
+  readonly updated: string | null;
+  readonly archivedAt: string | null;
+  readonly checked: string | null;
 };
 
 const ENTRY_PATHS: ReadonlyMap<AgentEntryPath, EntryPathName> = new Map([

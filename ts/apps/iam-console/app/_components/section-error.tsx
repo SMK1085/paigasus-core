@@ -6,30 +6,20 @@
 // PaigasusError is right here (unlike the page-level view, spec § 6.2).
 import type { ReactElement } from 'react';
 import type { PaigasusError } from '@paigasus/sdk/errors';
-import { EmptyState, ErrorState } from '@paigasus/ui';
+import { SectionErrorView } from '@paigasus/app-shell';
 import { errorTail } from './error-tail';
 import { PRESENTATION_COPY } from './error-copy';
 
 export async function SectionError({
   error,
-  headingLevel = 2,
+  headingLevel = 3,
 }: {
   readonly error: PaigasusError;
-  /** 3 in the body of a `SectionCard`, below its `h2`. */
+  /** The default 3 is for the body of a `SectionCard`, below its `h2`. */
   readonly headingLevel?: 2 | 3;
 }): Promise<ReactElement> {
   const copy = PRESENTATION_COPY[error.presentation];
-  if (error.presentation === 'disabled' || error.presentation === 'not-found') {
-    return (
-      <div data-testid="section-error" data-presentation={error.presentation}>
-        <EmptyState headingLevel={headingLevel} title={copy.title} description={copy.body} />
-      </div>
-    );
-  }
-  return (
-    <div data-testid="section-error" data-presentation={error.presentation}>
-      <ErrorState title={copy.title} description={copy.body} />
-      {await errorTail(error)}
-    </div>
-  );
+  const view = { presentation: error.presentation, title: copy.title, body: copy.body, headingLevel };
+  if (error.presentation === 'disabled' || error.presentation === 'not-found') return <SectionErrorView {...view} tone="empty" />;
+  return <SectionErrorView {...view} tail={await errorTail(error)} />;
 }

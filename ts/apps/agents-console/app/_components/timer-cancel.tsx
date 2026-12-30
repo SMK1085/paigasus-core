@@ -1,76 +1,46 @@
 // SPDX-License-Identifier: Apache-2.0
 'use client';
 
-// The Cancel button of a timer row and its dialog. A cancel is final, so only the confirm button sends.
-// A dialog that closes gives the focus back to the row button.
-import { useRef, type ComponentPropsWithoutRef, type ReactElement } from 'react';
-import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
+// The dialog that asks before a timer is cancelled. A cancel is final, so only the confirm button sends.
+// The panel holds one dialog for all rows: a row can go away while its dialog is open.
+import type { ComponentPropsWithoutRef, ReactElement, ReactNode } from 'react';
+import { ConfirmDialog } from '@paigasus/ui';
 import { TIMER_COPY } from './timer-copy';
 
 /** The text of the dialog. Apart from the dialog, so a static render shows it. In the dialog it is the description. */
-export function TimerCancelDialogText(props: ComponentPropsWithoutRef<'p'>): ReactElement {
+export function TimerCancelDialogText(props: ComponentPropsWithoutRef<'span'>): ReactElement {
   return (
-    <p {...props} className="text-foreground text-sm" data-testid="timer-cancel-text">
+    <span {...props} className="text-foreground text-sm" data-testid="timer-cancel-text">
       {TIMER_COPY.cancelBody}
-    </p>
+    </span>
   );
 }
 
-export function TimerCancel({
-  enabled,
-  onConfirm,
-  focusAfterConfirm,
-}: {
-  readonly enabled: boolean;
+export function TimerCancelDialog(props: {
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  /** Names the timer of the row. */
+  readonly target: ReactNode;
+  readonly pending: boolean;
+  readonly error: ReactNode;
   readonly onConfirm: () => void;
-  /** After a confirm the row button is disabled or gone, so the panel takes the focus. */
-  readonly focusAfterConfirm: () => void;
+  readonly onCloseAutoFocus: (event: Event) => void;
 }): ReactElement {
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const confirmedRef = useRef(false);
   return (
-    <Dialog>
-      <DialogTrigger asChild>
-        <button ref={triggerRef} type="button" className={SECONDARY_BUTTON_CLASS} disabled={!enabled} data-testid="timer-cancel">
-          {TIMER_COPY.cancel}
-        </button>
-      </DialogTrigger>
-      <DialogContent
-        onCloseAutoFocus={(event) => {
-          event.preventDefault();
-          if (confirmedRef.current) {
-            confirmedRef.current = false;
-            focusAfterConfirm();
-          } else triggerRef.current?.focus();
-        }}
-      >
-        <DialogHeader>
-          <DialogTitle>{TIMER_COPY.cancelTitle}</DialogTitle>
-          <DialogDescription asChild>
-            <TimerCancelDialogText />
-          </DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <DialogClose asChild>
-            <button type="button" className={SECONDARY_BUTTON_CLASS} data-testid="timer-cancel-keep">
-              {TIMER_COPY.cancelKeep}
-            </button>
-          </DialogClose>
-          <DialogClose asChild>
-            <button
-              type="button"
-              className={PRIMARY_BUTTON_CLASS}
-              data-testid="timer-cancel-confirm"
-              onClick={() => {
-                confirmedRef.current = true;
-                onConfirm();
-              }}
-            >
-              {TIMER_COPY.cancelConfirm}
-            </button>
-          </DialogClose>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+    <ConfirmDialog
+      data-testid="timer-cancel-dialog"
+      open={props.open}
+      onOpenChange={props.onOpenChange}
+      title={TIMER_COPY.cancelTitle}
+      description={<TimerCancelDialogText />}
+      confirmLabel={TIMER_COPY.cancelConfirm}
+      cancelLabel={TIMER_COPY.cancelKeep}
+      pending={props.pending}
+      error={props.error}
+      onConfirm={props.onConfirm}
+      onCloseAutoFocus={props.onCloseAutoFocus}
+    >
+      {props.target}
+    </ConfirmDialog>
   );
 }

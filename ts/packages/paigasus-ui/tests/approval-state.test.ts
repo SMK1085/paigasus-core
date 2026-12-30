@@ -95,9 +95,12 @@ function valueImports(source: string): string[] {
   return found;
 }
 
-describe('state.ts imports no value', () => {
-  it('is usable from a server component and a client component: every import is type-only', () => {
-    expect(valueImports(readFileSync(STATE_FILE, 'utf8'))).toEqual([]);
+describe('state.ts imports only the date format', () => {
+  it('is usable from a server component and a client component: the one value import is pure', () => {
+    expect(valueImports(readFileSync(STATE_FILE, 'utf8'))).toEqual(['../lib/date-time']);
+    const dateTime = readFileSync(join(process.cwd(), 'src', 'lib', 'date-time.ts'), 'utf8');
+    expect(valueImports(dateTime)).toEqual([]);
+    expect(dateTime).not.toMatch(/^['"]use client['"]/m);
   });
 
   it('the checker bites: it finds a value import', () => {
@@ -112,12 +115,24 @@ describe('storedDecisionText', () => {
   const base = { agentName: 'a', tool: 't', prompt: 'p', displayArgs: '{}', displayArgsTruncated: false, argsHash: 'h', expiresAt: '2026-12-18T10:00:00Z', state: 'decided' } as const;
   const at = '2026-12-15T09:00:00Z';
   it.each([
-    ['approve', at, APPROVAL_COPY.approvedAt(at)],
-    ['deny', at, APPROVAL_COPY.deniedAt(at)],
+    ['approve', at, APPROVAL_COPY.approvedAt('15 Dec 2026, 09:00 UTC')],
+    ['deny', at, APPROVAL_COPY.deniedAt('15 Dec 2026, 09:00 UTC')],
     ['approve', null, APPROVAL_COPY.approvedNoTime],
     ['deny', null, APPROVAL_COPY.deniedNoTime],
     [null, null, APPROVAL_COPY.closed],
   ] as const)('%s at %s', (decision, decidedAt, text) => {
     expect(storedDecisionText({ ...base, decision, decidedAt })).toBe(text);
+  });
+
+  it('writes the time in the one date format', () => {
+    const row = { ...base, decision: 'approve', decidedAt: '2026-12-18T10:00:00Z' } as const;
+    expect(storedDecisionText(row)).toBe('This request was approved at 18 Dec 2026, 10:00 UTC.');
+  });
+
+  it.each([
+    ['approve', APPROVAL_COPY.approvedNoTime],
+    ['deny', APPROVAL_COPY.deniedNoTime],
+  ] as const)('%s with a time that cannot be read gets the neutral text', (decision, text) => {
+    expect(storedDecisionText({ ...base, decision, decidedAt: 'soon' })).toBe(text);
   });
 });

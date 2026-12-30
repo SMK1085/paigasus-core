@@ -110,7 +110,7 @@ describe('the inbox page: the events tab', () => {
     const html = await renderPage();
     expect(html).toMatch(/data-testid="inbox-title".*?<h1[^>]*>support<\/h1>/s);
     // The trail ends at the inbox, and the facts stay above the tabs.
-    expect(html).toContain('<span aria-current="page">\u2068support\u2069 (owner@example.test)</span>');
+    expect(html).toContain('<span aria-current="page"><span class="[unicode-bidi:isolate]">\u2068support\u2069 (owner@example.test)</span></span>');
     expect(html).toContain(`href="/orgs/${ORG}/inboxes"`);
     const facts = html.indexOf('data-testid="inbox-header"');
     const tabs = html.indexOf('data-testid="inbox-tabs"');
@@ -386,7 +386,7 @@ describe('the inbox page: the approvals tab', () => {
     expect(html.match(/<h1[ >]/g)).toHaveLength(1);
     expect(html).toMatch(/<h3 class="text-lg font-semibold">Approval request<\/h3>/);
     // The expiry is a server-formatted time.
-    expect(html).toContain('<dd data-testid="approval-expires">2100-01-01T00:00:00Z</dd>');
+    expect(html).toContain('<dd data-testid="approval-expires"><time dateTime="2100-01-01T00:00:00Z" title="2100-01-01T00:00:00Z">1 Jan 2100, 00:00 UTC</time></dd>');
   });
 
   it('says that approvals are not configured, with no call, when the host has no agents.approvals; the other tabs work', async () => {
@@ -670,7 +670,7 @@ describe('the inbox page: the facts of a run, an approval and an inbox', () => {
   it('shows the creation time and the access of a pending approval', async () => {
     env.agents.setHandlers({ getOperatedInbox: () => ({ inbox: operatedInbox() }), listPendingApprovals: () => ({ approvals: [pending()] }) });
     const html = await renderPage({ tab: 'approvals' });
-    expect(html).toContain('data-testid="pending-created">Created <time dateTime="2023-11-14T22:13:20Z">');
+    expect(html).toContain('data-testid="pending-created">Created <time dateTime="2023-11-14T22:13:20Z" title="2023-11-14T22:13:20Z">');
     expect(html).toContain('data-testid="pending-access">Your access: Owner<');
   });
 
@@ -918,7 +918,7 @@ describe('the inbox page: the timers tab', () => {
     expect(html).toContain(`data-timer-id="${T1}"`);
     expect(html).toContain(`data-timer-id="${T2}"`);
     expect(html).not.toContain(`data-timer-id="${T3}"`);
-    expect(html).toContain('Next 2099-01-01 00:00 UTC');
+    expect(html).toContain('Next 1 Jan 2099, 00:00 UTC');
     expect(html).toContain('It fires at once when you resume it.');
     expect(html).toContain('A pause stops this timer.');
   });
@@ -983,7 +983,7 @@ describe('the inbox page: the timers tab', () => {
       timers: [{ inboxPrn: inboxPrnOf(), seed: { timerId: T3, kind: 'schedule', status: 'failed', createdAt: 3n, scheduledAt: PAST, cron: '0 9 * * *', tz: 'Mars/Olympus', fireAttempts: 2 } }],
     });
     const html = await renderPage({ tab: 'timers', timers: 'failed' });
-    expect(html).toContain('Due 2020-01-01 00:00 UTC');
+    expect(html).toContain('Due 1 Jan 2020, 00:00 UTC');
     expect(html).toContain('The console does not know this zone. The times are in UTC.');
     expect(html).toContain('Mars/Olympus');
   });

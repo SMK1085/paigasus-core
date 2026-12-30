@@ -7,6 +7,7 @@
 // probe of the agent host and one read of the scopes in each request.
 //
 // The page is /agents/overview and not /agents/, because (public)/page.tsx has that path.
+import type { Metadata } from 'next';
 import type { ReactElement } from 'react';
 import { ConsolePage } from '@paigasus/app-shell';
 import { switcherOrgs } from '@paigasus/console-core';
@@ -22,6 +23,8 @@ const STATE_COPY: Readonly<Record<ServiceState['state'], string>> = {
   degraded: 'The agent host is not available. Try again in a moment.',
   absent: 'The agent host is not configured.',
 };
+
+export const metadata: Metadata = { title: 'Home' };
 
 export default async function OverviewPage(): Promise<ReactElement> {
   const session = await currentSession();

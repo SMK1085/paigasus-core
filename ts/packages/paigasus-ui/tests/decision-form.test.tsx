@@ -129,6 +129,34 @@ describe('DecisionForm', () => {
   });
 
   it.each([
+    ['Approve', 'Deny'],
+    ['Deny', 'Approve'],
+  ] as const)('only the pressed button %s is pending while the action runs', async (pressed, other) => {
+    const user = userEvent.setup();
+    let release: (state: DecideState) => void = () => undefined;
+    renderForm(() => new Promise<DecideState>((resolve) => (release = resolve)));
+
+    await user.click(screen.getByRole('button', { name: pressed }));
+
+    await waitFor(() => expect(screen.getByRole('button', { name: pressed })).toHaveAttribute('aria-busy', 'true'));
+    expect(screen.getByRole('button', { name: pressed })).toBeDisabled();
+    expect(screen.getByRole('button', { name: other })).toBeDisabled();
+    expect(screen.getByRole('button', { name: other })).not.toHaveAttribute('aria-busy');
+    release(null);
+  });
+
+  it('shows Approve as the primary button and Deny as the secondary button, both type submit', () => {
+    renderForm(() => Promise.resolve(null));
+    const approve = screen.getByRole('button', { name: 'Approve' });
+    const deny = screen.getByRole('button', { name: 'Deny' });
+    expect(approve).toHaveClass('bg-primary');
+    expect(deny).toHaveClass('border-input');
+    expect(deny).not.toHaveClass('bg-primary');
+    expect(approve).toHaveAttribute('type', 'submit');
+    expect(deny).toHaveAttribute('type', 'submit');
+  });
+
+  it.each([
     ['approve', APPROVAL_COPY.recordedApprove],
     ['deny', APPROVAL_COPY.recordedDeny],
   ] as const)('the %s result replaces the buttons', async (decision, copy) => {
@@ -142,8 +170,8 @@ describe('DecisionForm', () => {
   });
 
   it.each([
-    ['a stored approve', { kind: 'closed', approval: VIEW }, APPROVAL_COPY.approvedAt('2026-12-15T09:00:00Z')],
-    ['a stored deny', { kind: 'closed', approval: { ...VIEW, decision: 'deny' } }, APPROVAL_COPY.deniedAt('2026-12-15T09:00:00Z')],
+    ['a stored approve', { kind: 'closed', approval: VIEW }, APPROVAL_COPY.approvedAt('15 Dec 2026, 09:00 UTC')],
+    ['a stored deny', { kind: 'closed', approval: { ...VIEW, decision: 'deny' } }, APPROVAL_COPY.deniedAt('15 Dec 2026, 09:00 UTC')],
     ['a stored approve with no time', { kind: 'closed', approval: { ...VIEW, decidedAt: null } }, APPROVAL_COPY.approvedNoTime],
     ['a stored deny with no time', { kind: 'closed', approval: { ...VIEW, decision: 'deny', decidedAt: null } }, APPROVAL_COPY.deniedNoTime],
     ['a closed row with no decision', { kind: 'closed', approval: { ...VIEW, decision: null, decidedAt: null, state: 'superseded' } }, APPROVAL_COPY.closed],

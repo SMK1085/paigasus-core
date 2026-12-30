@@ -83,9 +83,15 @@ fn decisions(args: &[String]) -> std::process::ExitCode {
 
 /// `model-credentials reseal` (SMA-994 § 5.5): seal the vendor keys in IAM to a new gateway key. Exit codes:
 /// 0 the last list of IAM was empty, 1 bad arguments or bad configuration, 2 the command stopped early because of
-/// an answer of IAM, 3 credentials remain.
+/// an answer of IAM, 3 credentials remain. `--help` alone prints the usage with 0.
 fn model_credentials(args: &[String]) -> std::process::ExitCode {
     use paigasus_gateway::application::model_reseal::{Exit, USAGE};
+    // Only `--help` alone. Exit code 0 of a run means that no candidate remains, so `--help` with
+    // other arguments stays an error.
+    if args == ["--help"] || args == ["reseal", "--help"] {
+        println!("{USAGE}");
+        return std::process::ExitCode::SUCCESS;
+    }
     let Some(("reseal", rest)) = args.split_first().map(|(name, rest)| (name.as_str(), rest)) else {
         eprintln!("{USAGE}");
         return std::process::ExitCode::from(Exit::BadArgs.code());
@@ -399,7 +405,7 @@ async fn serve() -> anyhow::Result<()> {
     runtime::supervise(servers, shutdown_signal(), tx, limits.charge_tasks, history.tasks, decision_log.tasks).await
 }
 
-/// Registers `# HELP`/`# TYPE` exposition text for the 40 metric families listed below (SMA-755 counted
+/// Registers `# HELP`/`# TYPE` exposition text for the 42 metric families listed below (SMA-755 counted
 /// them; the number is a plain count, not a gate). `paigasus-gateway` emits them (spec §4.1 and later), via the `names::` consts so this can't drift from `names::ALL`. Mirrors
 /// the meanings documented in `docs/ops/RUNBOOK-observability.md` §2.3.
 fn describe_gateway_metrics() {
@@ -516,11 +522,19 @@ fn describe_gateway_metrics() {
     );
     describe_counter!(
         names::GATEWAY_AGENT_RUNS_TOTAL,
-        "Calls to external agents that ended, labeled by outcome (completed, agent_error, client_closed, address, connect, timeout, redirect, credential, status, not_sse, broken, stream_limit, event_refused) (SMA-1040)."
+        "Calls to external agents that ended, labeled by outcome (completed, agent_error, client_closed, address, connect, timeout, redirect, credential, status, not_sse, broken, stream_limit, event_refused, idle_limit, route_changed, registry_unavailable) (SMA-1040)."
     );
     describe_histogram!(
         names::GATEWAY_AGENT_RUN_DURATION_SECONDS,
         "Seconds from the start of a call to an external agent to its end, with the event stream, labeled by outcome (SMA-1040)."
+    );
+    describe_gauge!(
+        names::GATEWAY_AGENT_STREAMS_OPEN,
+        "Runs of external agents that hold a slot of the stream caps now, over every org and principal (SMA-1043)."
+    );
+    describe_counter!(
+        names::GATEWAY_AGENT_EVENTS_TOTAL,
+        "Events that the gateway read from external agents, labeled by result (passed, dropped) (SMA-1043)."
     );
     describe_counter!(
         names::GATEWAY_TOOL_HISTORY_STORE_ERRORS_TOTAL,

@@ -300,11 +300,29 @@ function compareAnswered(state: EditorState, result: MemoryFileResult): EditorSt
   return { ...settled, inflight: null, compare: { newer: file } };
 }
 
+/** A list without the path confirms that a lost delete worked. */
+export function listConfirmsDelete(result: MemoryListResult, path: string): boolean {
+  return result.kind === 'ok' && !result.list.files.some((entry) => entry.path === path);
+}
+
+/**
+ * Two things can confirm one delete: its answer and the list read after a lost answer. The function gives
+ * true one time for each write number, so the user gets one message.
+ */
+export function newDeleteAnnouncer(): (writeNumber: number) => boolean {
+  const told = new Set<number>();
+  return (writeNumber) => {
+    if (told.has(writeNumber)) return false;
+    told.add(writeNumber);
+    return true;
+  };
+}
+
 function listAnswered(state: EditorState, result: MemoryListResult): EditorState {
   if (!state.reading || state.phase !== 'idle') return state;
   const settled: EditorState = { ...state, reading: false, readProblem: null };
   if (result.kind !== 'ok') return { ...settled, readProblem: problemOf(result, 'compare') };
-  if (result.list.files.some((entry) => entry.path === state.path)) return { ...settled, ...NO_FLOW, notice: 'delete-not-done' };
+  if (!listConfirmsDelete(result, state.path)) return { ...settled, ...NO_FLOW, notice: 'delete-not-done' };
   return afterDelete(state, state.deleteSent);
 }
 
