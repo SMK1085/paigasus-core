@@ -620,6 +620,7 @@ mod tests {
             generation,
             entry_paths: BTreeSet::from([EntryPath::Interactive]),
             allow_system_messages: false,
+            sealed_credential: None,
         }
     }
 

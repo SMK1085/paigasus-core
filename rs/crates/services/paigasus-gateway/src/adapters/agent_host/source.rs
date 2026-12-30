@@ -24,7 +24,17 @@ use uuid::Uuid;
 use super::AgentHostAddress;
 use crate::adapters::iam::client::with_correlation;
 use crate::adapters::policy_source::iam::read_service_bearer;
-use crate::domain::agent_routes::{AgentProtocol, AgentRoute, AgentRouteSource, AgentSourceError, EntryPath, OrgAgentRoutes};
+use crate::domain::agent_routes::{AgentProtocol, AgentRoute, AgentRouteSource, AgentSourceError, EntryPath, OrgAgentRoutes, SealedAgentCredential};
+
+/// The largest `ListAgentRoutes` answer that the gateway decodes: 8 MiB. The answer has no pages, and
+/// the tonic default of 4 MiB is too small (SMA-1045).
+///
+/// The largest route, in bytes: PRN 95, label 64, description 2048 (512 characters of 4 bytes), URL
+/// 2048, blob 4153 (4096 + 57), and tags, lengths and numbers at most 48. The total is 8456. 500
+/// routes are 4 228 000 bytes. The agent host sets these limits: the 500 is the largest value of
+/// `external_agents.max_per_org`, and it also limits the description to 512 characters, the URL to
+/// 2048 bytes and the credential to 4096 bytes. When one of them changes, change this value too.
+pub const AGENT_ROUTES_DECODE_LIMIT: usize = 8 * 1024 * 1024;
 
 /// The credential of the link to the agent host.
 #[derive(Clone)]
@@ -66,7 +76,7 @@ impl GrpcAgentRouteSource {
     /// A source over `channel`. It makes no call before `address` is resolved.
     pub fn new(channel: Channel, credential: LinkCredential, call_timeout: Duration, address: Arc<AgentHostAddress>) -> Self {
         Self {
-            client: AgentRouteServiceClient::new(channel),
+            client: AgentRouteServiceClient::new(channel).max_decoding_message_size(AGENT_ROUTES_DECODE_LIMIT),
             credential,
             call_timeout,
             address,
@@ -83,9 +93,8 @@ impl AgentRouteSource for GrpcAgentRouteSource {
         let bearer = self.credential.read().await.map_err(AgentSourceError::Unavailable)?;
         let mut req = with_correlation(Request::new(pb::ListAgentRoutesRequest {
             org_prn: format!("prn:pgs:iam:::organization/{}", org.hyphenated()),
-            // SMA-1045: the gateway cannot open a sealed credential yet, so the host leaves out each
-            // agent that has one. PR 3 of SMA-1045 sends true.
-            accepts_sealed_credentials: false,
+            // SMA-1045: without this, the host leaves out each agent that has a credential.
+            accepts_sealed_credentials: true,
         }));
         req.metadata_mut().insert("authorization", bearer);
         // The timer covers the complete call: the connection, the headers, the message and the trailers.
@@ -129,6 +138,11 @@ fn routes_from_response(org: Uuid, answer: pb::ListAgentRoutesResponse) -> Resul
             generation: r.route_generation,
             entry_paths,
             allow_system_messages: r.allow_system_messages,
+            // A present message is a credential, also with a bad blob. The open refuses that blob.
+            sealed_credential: r.sealed_credential.map(|s| SealedAgentCredential {
+                blob: s.blob.into(),
+                generation: s.generation,
+            }),
         });
         if !added {
             return Err(AgentSourceError::Decode("a label occurs twice"));
@@ -161,6 +175,7 @@ fn agent_id_of(org: Uuid, text: &str) -> Result<Uuid, AgentSourceError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::agent_routes::SealedAgentCredential;
 
     const ORG: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000a1);
     const AGENT: Uuid = Uuid::from_u128(0x0190a100_0000_7000_8000_0000000000b2);
@@ -184,9 +199,15 @@ mod tests {
         routes_from_response(ORG, pb::ListAgentRoutesResponse { routes: rows })
     }
 
+    fn sealed(blob: Vec<u8>, generation: i64) -> Option<pb::SealedAgentCredential> {
+        Some(pb::SealedAgentCredential { blob: blob.into(), generation })
+    }
+
     #[test]
     fn each_field_of_a_route_is_read() {
-        let routes = read(vec![row()]).expect("routes");
+        let mut r = row();
+        r.sealed_credential = sealed(vec![0x5a; 60], 3);
+        let routes = read(vec![r]).expect("routes");
         let route = routes.get("bot").expect("the route");
         assert_eq!(
             **route,
@@ -200,9 +221,33 @@ mod tests {
                 generation: 7,
                 entry_paths: BTreeSet::from([EntryPath::Interactive]),
                 allow_system_messages: true,
+                sealed_credential: Some(SealedAgentCredential { blob: vec![0x5a; 60], generation: 3 }),
             }
         );
         assert!(route.permits(EntryPath::Interactive));
+    }
+
+    /// A message that is present is a credential. The open of the blob fails later, for that agent only.
+    #[test]
+    fn a_credential_with_a_bad_blob_is_still_a_credential() {
+        let mut empty = row();
+        empty.sealed_credential = sealed(Vec::new(), 1);
+        let mut short = row();
+        short.label = "other".to_owned();
+        short.sealed_credential = sealed(vec![7; 5], 2);
+        let routes = read(vec![empty, short]).expect("the answer is good");
+        assert_eq!(routes.iter().count(), 2);
+        assert_eq!(routes.get("bot").expect("the route").sealed_credential, Some(SealedAgentCredential { blob: Vec::new(), generation: 1 }));
+        assert_eq!(
+            routes.get("other").expect("the route").sealed_credential,
+            Some(SealedAgentCredential { blob: vec![7; 5], generation: 2 })
+        );
+    }
+
+    #[test]
+    fn no_message_is_no_credential() {
+        let routes = read(vec![row()]).expect("routes");
+        assert_eq!(routes.get("bot").expect("the route").sealed_credential, None);
     }
 
     #[test]

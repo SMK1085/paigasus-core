@@ -17,12 +17,14 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use futures::future::BoxFuture;
+use paigasus_gateway::adapters::agent_host::AGENT_ROUTES_DECODE_LIMIT;
 use paigasus_gateway::application::agent_routes::AgentRegistryUnavailable;
 use paigasus_gateway::config::GatewayConfig;
 use paigasus_gateway::domain::agent_routes::EntryPath;
 use paigasus_gateway::runtime::{AgentRuntime, build_agents};
 use paigasus_iam_core::model_registry::OwnerScope;
 use paigasus_net_guard::{Lookup, SystemLookup};
+use paigasus_proto::paigasus::agents::v1 as pb;
 use paigasus_proto::paigasus::iam::v1 as iam_pb;
 use prost::Message as _;
 use support::MockOpenAi;
@@ -149,9 +151,46 @@ async fn the_first_lookup_loads_the_routes_with_the_credential_of_the_link_and_t
     let calls = host.calls();
     assert_eq!(calls.len(), 1, "{calls:?}");
     assert_eq!(calls[0].org_prn, org_prn(ORG));
-    // SMA-1045: the gateway cannot send a credential yet. PR 3 changes this to true.
-    assert!(!calls[0].accepts_sealed_credentials);
+    assert!(calls[0].accepts_sealed_credentials);
     assert_eq!(calls[0].authorization.as_deref(), Some(format!("Bearer {AGENT_KEY}").as_str()));
+}
+
+/// The agent host has no pages. So 500 routes with the longest values and blobs are one answer, and it
+/// is larger than the tonic default of 4 MiB (SMA-1045). The source decodes up to
+/// `AGENT_ROUTES_DECODE_LIMIT`.
+#[tokio::test]
+async fn an_answer_with_500_routes_of_the_maximum_size_decodes() {
+    let url_prefix = "https://agent.example.test/";
+    let routes: Vec<_> = (0..500u128)
+        .map(|i| {
+            let mut r = route(ORG, &format!("agent-{i:058}"));
+            r.agent_prn = format!("prn:pgs:agents::{ORG}:agent/{}", Uuid::from_u128(i + 1));
+            r.description = "\u{1F600}".repeat(512);
+            r.url = format!("{url_prefix}{}", "a".repeat(2048 - url_prefix.len()));
+            r.route_generation = i64::MAX;
+            r.entry_paths = vec![1, 2, 3];
+            r.allow_system_messages = true;
+            r.sealed_credential = Some(pb::SealedAgentCredential {
+                blob: vec![0x5a; 4096 + 57].into(),
+                generation: i64::MAX,
+            });
+            r
+        })
+        .collect();
+    let last = routes[499].label.clone();
+    assert_eq!((routes[499].agent_prn.len(), last.len(), routes[499].url.len()), (95, 64, 2048));
+    let answer = pb::ListAgentRoutesResponse { routes };
+    assert!(answer.encoded_len() > 4 * 1024 * 1024, "{}", answer.encoded_len());
+    assert!(answer.encoded_len() < AGENT_ROUTES_DECODE_LIMIT, "{}", answer.encoded_len());
+
+    let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+    let host = FakeAgentHost::start().await;
+    host.serve(answer.routes);
+    let running = on(&host).await;
+    let found = running.agents.routes.route(ORG, &last).await;
+    let found = found.unwrap_or_else(|e| panic!("{e:?}: {}", logs.text()));
+    let sealed = found.expect("the last agent").sealed_credential.clone().expect("a credential");
+    assert_eq!((sealed.blob.len(), sealed.generation), (4096 + 57, i64::MAX));
 }
 
 #[tokio::test]
