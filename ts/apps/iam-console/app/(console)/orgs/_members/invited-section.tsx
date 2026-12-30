@@ -113,15 +113,17 @@ export function InvitedSection({
     startCancel(async () => {
       try {
         const result = await cancel(null, invitationForm(row.id));
-        setCancelState(result);
-        if (result === null) return;
+        if (result === null) return setCancelState(result);
         const removed = result.ok || isGone(result.error);
-        if (!removed) return;
+        // A refusal shows in the dialog. A state update after an `await` is not part of the transition. The
+        // second `startCancel` makes it show in the commit that ends the pending state.
+        if (!removed) return startCancel(() => setCancelState(result));
+        setCancelState(result);
         goneRef.current = true;
         if (result.ok) toast(confirmCopy(row).done);
         setCancelling((current) => ({ ...current, open: false }));
       } catch {
-        setCancelState({ ok: false, error: unreachedError() });
+        startCancel(() => setCancelState({ ok: false, error: unreachedError() }));
       }
     });
   }
@@ -141,10 +143,13 @@ export function InvitedSection({
             goneRef.current = true;
             setRenewGone(result.error);
             setRenewing((current) => ({ ...current, open: false }));
-          } else setRenewError(result.error);
+          } else {
+            // The same reason as in `confirmCancel`.
+            startRenew(() => setRenewError(result.error));
+          }
         }
       } catch {
-        setRenewError(unreachedError());
+        startRenew(() => setRenewError(unreachedError()));
       }
     });
   }

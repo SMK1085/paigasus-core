@@ -8,6 +8,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false`.
 
+## [0.11.1] - 2026-12-30
+
+### Fixed
+
+- A model stream that starts with a UTF-8 byte order mark does not stop a worker task (RUSTSEC-2026-0733, SMA-1115,
+  #779). The new Helikon releases guard the parser: `paigasus-helikon` 0.15.0, the Anthropic provider 0.5.17 and the
+  OpenAI provider 0.6.19.
+
+### Changed
+
+These changes come with the new Helikon releases.
+
+- The deny rules for shell commands also read the commands inside substitutions, for example `echo $(sudo id)`. An agent
+  without an approval handler can get more denials.
+- Responses API: a tool call whose item ends with the status `incomplete` or `in_progress` does not run, and the run
+  fails with `ToolCallsNotRun`. Before this version, a cut call could run with partial arguments. Look for a WARN line
+  with the log target `paigasus::openai::responses`.
+- Chat Completions API: a turn is complete when the body is cut after a complete turn.
+
+### Upgrade notes
+
+- There is no migration and no new configuration. A rollback to 0.11.0 is possible, and the fault of the byte order mark
+  then comes back.
+
 ## [0.11.0] - 2026-12-29
 
 Before this version, deploy IAM 0.13.0. It knows the actions `ManageExternalAgents` and `ReadAgentRoutes`.
