@@ -204,6 +204,11 @@ After the "Cause" paragraph, add a table that tells the causes of this error apa
 wrong `inbox_prefix`, a broker that does not answer, and no JetStream. At the end of section 2, say
 that the inbox mismatch fails the boot (found in code review round 1).
 
+Code review round 2 found that section 2 then contradicts the new table: it says that the log has no
+line for an inbox mismatch. A measurement on a running IAM showed the line `nats server error: …
+Permissions Violation for Subscription to "_INBOX.…"`, once, when the broker refused the
+subscription. Correct section 2, and add the sign to `ops/nats/permissions.md` section 7.
+
 ### 5.7 `RUNBOOK-nats.md` section 4, "Symptom"
 
 Replace "Same boot-time, no-listener failure as §3" with "Same boot-time failure as §3".

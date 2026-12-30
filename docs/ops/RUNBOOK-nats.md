@@ -61,22 +61,23 @@ single most likely misconfiguration in the whole design, and it presents as late
    connection carries the permission set from its original `CONNECT`, so the affected service needs
    to reconnect (restart it, or wait for its own reconnect) before the wider grant takes effect.
 
-## 2. Every publish times out and nothing appears in the log — the inbox-prefix mismatch
+## 2. Every publish times out and the log names an `_INBOX` subscription — the inbox-prefix mismatch
 
 **Symptom.** Identical to §1 from the outside — publishes time out, `IamOutboxPublishFailures`
-fires, `iam_nats_publish_duration_seconds` creeps toward `publish_timeout_secs` — but grepping for
-`nats server error` finds **nothing**. No permissions violation, no client error, no line on the
-connection at all.
+fires, `iam_nats_publish_duration_seconds` creeps toward `publish_timeout_secs` — but the
+`nats server error` line names a **subscription**, not a publish: `Permissions Violation for
+Subscription to "_INBOX.…"`. The broker sends it when it refuses the subscription, not for each
+publish. So look for it from the last connect or permission change, not only near the failed
+publishes (measured on nats-server 2.15.3).
 
 **Cause.** `[outbox.publisher].inbox_prefix` does not match the connecting identity's `subscribe`
 grant. A JetStream publish is a request/reply under the hood: the client publishes, then waits for
 the broker's `PubAck` on its own inbox. That inbox subscription is scoped by
 `ConnectOptions::custom_inbox_prefix`, which `inbox_prefix` feeds directly (`config.rs`). Left
 unset, async-nats falls back to its library default `_INBOX`, which matches **none** of
-`subjects.env`'s three grants (`_INBOX_IAM_PUB`, `_INBOX_GW`, `_INBOX_PROV`). The design decision
-this stems from (D4) states the consequence plainly: the mismatch "presents as publish timeouts
-with no mention of permissions" — the ack genuinely has nowhere to land, and unlike an outright
-denied publish (§1) this does not reach the `event_callback` at all.
+`subjects.env`'s three grants (`_INBOX_IAM_PUB`, `_INBOX_GW`, `_INBOX_PROV`). The broker
+accepts the publish, but the ack has nowhere to land, so the publish itself fails as an ordinary
+timeout with no mention of permissions. Only the `event_callback` line above names the cause.
 
 **Remediation.**
 1. Confirm `[outbox.publisher].inbox_prefix` is set and matches the deploying identity's prefix in
