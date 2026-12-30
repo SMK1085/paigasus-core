@@ -139,6 +139,8 @@ A new field for a secret must have these properties:
 - It has `autoComplete="new-password"`.
 - The submit empties it.
 
+The console also has these rules:
+
 - After a refused submit, the page says "Enter the credential again" only when the submit took a value and a second
   try can work (`canEnterAgain`).
 - A registration can take a credential and then fail. A submit with an empty field then makes no call. Enter the

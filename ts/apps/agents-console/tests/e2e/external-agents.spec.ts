@@ -8,12 +8,13 @@
 import { Code } from '@connectrpc/connect';
 import { agentsError, createFakeExternalAgents } from '@paigasus/console-core/testing';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
-import type { Locator, Page, Request } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { disabledAtFirstText } from './support/first-show';
 import { expect, test, type Harness } from './support/harness';
 import { ORG_ID } from './support/ids';
 import { signIn } from './support/login';
 import { AGENTS_PATH } from './support/ops-page';
+import { isServerAction } from './support/server-action';
 import { AGENTS_DESCRIPTOR, agentPrn, EXTERNAL_AGENT_ID, EXTERNAL_AGENT_LABEL, EXTERNAL_AGENT_URL, iamHandlers, NEW_EXTERNAL_AGENT_ID, ORG_NAME, ORG_PRN } from './support/world';
 
 const NEW_PATH = `${AGENTS_PATH}/external/new`;
@@ -31,8 +32,6 @@ const refuse = (): never => {
   throw agentsError(Code.PermissionDenied, 'forbidden');
 };
 const DIALOG_CANCEL = { alert: '[role="alertdialog"] [role="alert"]', button: '[role="alertdialog"] button', name: 'Cancel' } as const;
-
-const isServerAction = (request: Request): boolean => request.method() === 'POST' && request.headers()['next-action'] !== undefined;
 
 /** The host then reports no capability for a credential. */
 function withoutCredentialCapability(harness: Harness): void {

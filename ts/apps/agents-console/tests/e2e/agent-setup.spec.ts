@@ -13,6 +13,7 @@ import { agentsError } from '@paigasus/console-core/testing';
 import { expect, test, type Harness } from './support/harness';
 import { signIn, waitForHydration } from './support/login';
 import { AGENTS_PATH, open, ORG_PATH } from './support/ops-page';
+import { isServerAction } from './support/server-action';
 import { AGENT_OPTIONS, agentId, agentPrn, BUILD_BOT_PRN, iamHandlers, NEW_AGENT_ID, newInboxId, ORG_PRN, PRINCIPAL_PRN } from './support/world';
 
 const NEW_PATH = `${ORG_PATH}/agents/new`;
@@ -26,8 +27,6 @@ const creates = (harness: Harness): { orgPrn: string; name: string; model: strin
 const binds = (harness: Harness): { agentPrn: string; principalPrn: string }[] => hostRequests(harness, 'CreateInbox');
 /** The fake IAM keeps its calls for the whole worker, so a test compares with the count at its start. */
 const accountLists = (harness: Harness): number => harness.iam.callsTo('serviceAccounts.listServiceAccounts').length;
-
-const isAction = (request: Request): boolean => request.method() === 'POST' && request.headers()['next-action'] !== undefined;
 
 async function clickTwice(button: Locator): Promise<void> {
   await expect(button).toBeEnabled();
@@ -298,7 +297,7 @@ test('the dialog reads the list each time it opens, and Continue and a double cl
 
   const actions: Request[] = [];
   page.on('request', (request) => {
-    if (isAction(request)) actions.push(request);
+    if (isServerAction(request)) actions.push(request);
   });
   // Enter in the first step is Continue.
   await page.getByRole('radio', { name: 'Me' }).press('Enter');
