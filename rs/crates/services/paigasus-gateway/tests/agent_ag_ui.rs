@@ -5,6 +5,7 @@
 
 mod support;
 
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::path::Path;
 use std::sync::Arc;
@@ -14,15 +15,18 @@ use std::time::{Duration, Instant};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
+use base64::Engine as _;
 use bytes::Bytes;
 use futures::StreamExt;
+use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
 use paigasus_gateway::adapters::iam::CallerCredential;
 use paigasus_gateway::adapters::limits::MemoryLimitStore;
+use paigasus_observability::names;
 use paigasus_proto::paigasus::agents::v1 as pb;
 use serde_json::{Value, json};
-use support::agent_proxy::{AGENT_NAME, Names, ORG, OTHER_ORG, PLATFORM, ROOT, Seen, Setup, TestAgent, TestGateway, Who, agent_prn, principal, route_to, sse};
+use support::agent_proxy::{AGENT_NAME, Names, ORG, OTHER_ORG, PLATFORM, ROOT, Seen, Setup, TestAgent, TestGateway, Who, agent_prn, principal, route_to, sealed_for, sealed_to, sse};
 use support::limits::{Sent, limits, rules};
-use support::model_iam::org_prn;
+use support::model_iam::{OTHER_PUBLIC_KEY, org_prn};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -677,6 +681,44 @@ async fn the_start_warns_when_a_forwarder_can_hide_a_platform_service() {
     }
 }
 
+/// `reqwest` makes a second `Authorization` header of the user info in a URL.
+#[tokio::test]
+async fn a_url_with_user_info_gets_no_call() {
+    let agent = TestAgent::start(echo).await;
+    for user_info in ["canary-user:canary-password", "canary-user", ":canary-password"] {
+        let url = agent.url().replacen("http://", &format!("http://{user_info}@"), 1);
+        for route in [route_to(ORG, "bot", 1, &url), sealed_route("bot", 1, &url)] {
+            let gateway = gateway_with(Setup::default(), vec![route]).await;
+            let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+            let sent = run(&gateway, "key-a", &input("t")).await;
+            refused(&sent, 502, "agent-unavailable");
+            assert!(agent.seen().is_empty(), "{user_info}");
+            let text = logs.text();
+            assert_eq!(field(run_lines(&text)[0], "outcome"), "address");
+            for needle in ["canary-user", "canary-password"] {
+                assert!(!text.contains(needle) && !sent.text().contains(needle), "{needle}: {text}");
+            }
+        }
+    }
+}
+
+/// An `@` after the host is no user info.
+#[tokio::test]
+async fn a_url_with_an_at_sign_after_the_host_reaches_the_agent() {
+    let agent = TestAgent::start(echo).await;
+    for (n, end) in ["/a:b@c", "?user=a:b@c"].into_iter().enumerate() {
+        let url = agent.url() + end;
+        let gateway = gateway_with(Setup::default(), vec![sealed_route("bot", 1, &url)]).await;
+        let sent = run(&gateway, "key-a", &input("t")).await;
+        assert_eq!(sent.status, StatusCode::OK, "{url}: {}", sent.text());
+        let seen = agent.seen();
+        assert_eq!(seen.len(), n + 1, "{url}");
+        let values: Vec<_> = seen[n].headers.get_all("authorization").iter().collect();
+        assert_eq!(values, [AGENT_HEADER], "{url}");
+    }
+    assert_eq!(agent.seen()[0].path, "/run/a:b@c");
+}
+
 // ---- The failures of the agent ----------------------------------------------------------------------
 
 #[tokio::test]
@@ -706,6 +748,9 @@ async fn an_answer_that_is_no_event_stream_gives_a_fixed_error() {
         let gateway = TestGateway::with_agent(Setup::default(), &agent).await;
         let sent = run(&gateway, "key-a", &input("t")).await;
         refused(&sent, 502, code);
+        if code == "agent-credential-refused" {
+            assert_eq!(sent.json()["error"]["message"], "The agent refused the authentication of the gateway.", "{status}");
+        }
         assert!(!sent.text().contains(SECRET) && !format!("{:?}", sent.headers).contains(SECRET));
         assert_eq!(agent.seen().len(), 1, "no redirect and no second try");
         let text = logs.text();
@@ -1039,6 +1084,54 @@ async fn a_disabled_agent_ends_its_open_stream() {
     assert_eq!(field(run_lines(&logs.text())[0], "outcome"), "route_changed");
 }
 
+/// SMA-1045: a reseal writes a new blob and keeps the route generation. The new blob has a different value here,
+/// which a real reseal does not do. So the header at the agent shows which blob the gateway opened.
+#[tokio::test]
+async fn a_reseal_keeps_the_open_stream_and_the_next_call_uses_the_new_blob() {
+    let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+    let (agent, dropped) = holding(text_event("first")).await;
+    let url = agent.url();
+    let gateway = gateway_with(Setup::default(), vec![sealed_route("bot", 1, &url)]).await;
+    let answer = gateway.app.clone().oneshot(call("bot", &input("t"))).await.unwrap();
+    let mut body = answer.into_body().into_data_stream();
+    let first = body.next().await.unwrap().unwrap();
+    assert_eq!(events(std::str::from_utf8(&first).unwrap())[0]["delta"], "first");
+
+    let resealed = sealed_for(ORG, 1, &url, 8, "canary-resealed-credential");
+    gateway.host.serve(vec![pb::AgentRoute {
+        sealed_credential: Some(resealed),
+        ..route_to(ORG, "bot", 1, &url)
+    }]);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::time::resume();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let route = gateway.runtime.routes.route(ORG, "bot").await.expect("available").expect("a route");
+            if route.sealed_credential.as_ref().is_some_and(|s| s.generation == 8) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the cache gets the new blob");
+
+    let second = gateway.app.clone().oneshot(call("bot", &input("t2"))).await.unwrap();
+    assert_eq!(second.status(), StatusCode::OK);
+    let seen = agent.seen();
+    let values: Vec<_> = seen.iter().map(|s| s.headers["authorization"].to_str().unwrap()).collect();
+    assert_eq!(values, [AGENT_HEADER, "Bearer canary-resealed-credential"]);
+
+    // The first stream has no end and no new event, only the comments of the 31 s. `second` holds the body of
+    // the second run. The second call lets the relay task of the first stream see the route change first.
+    while let std::task::Poll::Ready(frame) = futures::poll!(body.next()) {
+        assert_eq!(frame.expect("the stream is open").unwrap(), ":\n\n");
+    }
+    assert!(!dropped.load(Ordering::SeqCst));
+    assert!(run_lines(&logs.text()).is_empty(), "{}", logs.text());
+}
+
 /// A client that opens a real connection, sends a run and reads nothing.
 async fn silent_client(gateway: &TestGateway) -> tokio::net::TcpStream {
     use tokio::io::AsyncWriteExt;
@@ -1179,6 +1272,289 @@ async fn raw_events_and_the_error_text_of_the_agent_do_not_reach_the_client() {
     let (open, _) = holding(Bytes::from(format!("data: {}\n\n", json!({"type": "RUN_ERROR", "message": SECRET})))).await;
     let (got, outcome) = finished(&open, "sse_max_stream_secs = 1").await;
     assert_eq!((got.len(), outcome.as_str()), (1, "agent_error"));
+}
+
+// ---- The credential of the agent (SMA-1045) -----------------------------------------------------------
+
+/// The credential of an agent in the registry.
+const AGENT_SECRET: &str = "canary-agent-credential";
+const AGENT_HEADER: &str = "Bearer canary-agent-credential";
+
+/// The route of the agent `id` with its sealed credential. The generation of the credential differs from the
+/// generation of the route.
+fn sealed_route(label: &str, id: u128, url: &str) -> pb::AgentRoute {
+    pb::AgentRoute {
+        sealed_credential: Some(sealed_for(ORG, id, url, 7, AGENT_SECRET)),
+        ..route_to(ORG, label, id, url)
+    }
+}
+
+/// The gateway with `routes`, and the key `key-a` with a right on each agent of [`ORG`].
+async fn gateway_with(setup: Setup, routes: Vec<pb::AgentRoute>) -> TestGateway {
+    let gateway = TestGateway::start(setup).await;
+    gateway.host.serve(routes);
+    gateway.iam.caller("key-a", Who::Key(10, "key-id-a", org_prn(ORG)));
+    gateway.iam.grant(10, &org_prn(ORG));
+    gateway
+}
+
+fn call(label: &str, body: &Value) -> Request<Body> {
+    request("POST", &format!("/agents/{label}/ag-ui"), "key-a", &[("content-type", "application/json")], body.to_string())
+}
+
+/// An agent that answers 401 to each request without exactly one correct `Authorization` header.
+async fn strict_agent() -> TestAgent {
+    TestAgent::start(|seen| {
+        let values: Vec<_> = seen.headers.get_all("authorization").iter().collect();
+        if values == [AGENT_HEADER] {
+            echo(seen)
+        } else {
+            Response::builder().status(401).body(Body::empty()).unwrap()
+        }
+    })
+    .await
+}
+
+/// The values of the counter `name` by its one label. A snapshot sets the counters back to 0.
+fn counts(snapshotter: &Snapshotter, name: &str) -> BTreeMap<String, u64> {
+    let mut out = BTreeMap::new();
+    for (key, _, _, value) in snapshotter.snapshot().into_vec() {
+        if key.key().name() == name
+            && let DebugValue::Counter(n) = value
+        {
+            out.insert(key.key().labels().next().expect("a label").value().to_owned(), n);
+        }
+    }
+    out
+}
+
+/// The open failures since the last snapshot, with no reason that has no count.
+fn open_failures(snapshotter: &Snapshotter) -> Vec<(String, u64)> {
+    let all = counts(snapshotter, names::GATEWAY_AGENT_CREDENTIAL_OPEN_FAILURES_TOTAL);
+    all.into_iter().filter(|(_, n)| *n > 0).collect()
+}
+
+#[tokio::test]
+async fn an_agent_that_needs_its_credential_gets_it() {
+    let agent = strict_agent().await;
+    let gateway = gateway_with(Setup::default(), vec![sealed_route("bot", 1, &agent.url())]).await;
+    let sent = run(&gateway, "key-a", &input("t")).await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.text());
+    assert_eq!(events(&sent.text()).last().unwrap()["type"], "RUN_FINISHED");
+    let seen = agent.seen();
+    assert_eq!(seen.len(), 1);
+    let mut names: Vec<&str> = seen[0].headers.keys().map(|n| n.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["accept", "authorization", "content-length", "content-type", "host", "user-agent"]);
+    assert_eq!(seen[0].headers["authorization"], AGENT_HEADER);
+}
+
+#[tokio::test]
+async fn the_credential_of_the_caller_never_reaches_an_agent() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (with, without) = (TestAgent::start(echo).await, TestAgent::start(echo).await);
+    let gateway = gateway_with(Setup::default(), vec![sealed_route("with", 1, &with.url()), route_to(ORG, "without", 2, &without.url())]).await;
+    let addr = serve(&gateway).await;
+    let body = input("t").to_string();
+    for label in ["with", "without"] {
+        let path = format!("/agents/{label}/ag-ui");
+        let sent = send(&gateway, request("POST", &path, "key-a", &[("x-api-key", SECRET), ("cookie", SECRET)], body.clone())).await;
+        assert_eq!(sent.status, StatusCode::OK, "{label}: {}", sent.text());
+        // Two headers, in each order, and with a different letter case on the connection.
+        for (first, second) in [("key-a", SECRET), (SECRET, "key-a"), ("key-a", "key-a")] {
+            let raw = format!(
+                "POST {path} HTTP/1.1\r\nhost: gateway\r\nauthorization: Bearer {first}\r\nAUTHORIZATION: Bearer {second}\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+            client.write_all(raw.as_bytes()).await.unwrap();
+            let mut answer = String::new();
+            client.read_to_string(&mut answer).await.unwrap();
+            assert!(answer.starts_with("HTTP/1.1 "), "{answer}");
+        }
+    }
+    let (with, without) = (with.seen(), without.seen());
+    assert!(!with.is_empty() && !without.is_empty());
+    for seen in &with {
+        let values: Vec<_> = seen.headers.get_all("authorization").iter().collect();
+        assert_eq!(values, [AGENT_HEADER]);
+    }
+    assert!(without.iter().all(|s| !s.headers.contains_key("authorization")));
+    for seen in with.iter().chain(&without) {
+        assert!(!seen.headers.contains_key("x-api-key") && !seen.headers.contains_key("cookie"));
+        for value in seen.headers.values() {
+            let value = value.to_str().unwrap();
+            assert!(!value.contains(SECRET) && !value.contains("key-a"), "{value}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_blob_that_does_not_open_gives_502_and_no_call() {
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    let (agent, good) = (TestAgent::start(echo).await, strict_agent().await);
+    let url = agent.url();
+    let message = |blob: Bytes, generation: i64| pb::SealedAgentCredential { blob, generation };
+    let rows = [
+        ("other-key", sealed_to(OTHER_PUBLIC_KEY, ORG, 1, &url, 7, AGENT_SECRET), "unknown_key_id"),
+        ("other-agent", sealed_for(ORG, 9, &url, 7, AGENT_SECRET), "aad_mismatch"),
+        ("old-generation", message(sealed_for(ORG, 3, &url, 6, AGENT_SECRET).blob, 7), "aad_mismatch"),
+        ("other-url", sealed_for(ORG, 4, &format!("{url}/x"), 7, AGENT_SECRET), "aad_mismatch"),
+        ("empty", message(Bytes::new(), 7), "format"),
+    ];
+    let mut routes: Vec<_> = rows
+        .iter()
+        .zip(1..)
+        .map(|((label, sealed, _), id)| pb::AgentRoute {
+            sealed_credential: Some(sealed.clone()),
+            ..route_to(ORG, label, id, &url)
+        })
+        .collect();
+    routes.push(sealed_route("good", 9, &good.url()));
+    let gateway = gateway_with(Setup::default(), routes).await;
+    for (label, _, reason) in &rows {
+        let _ = snapshotter.snapshot();
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        let sent = send(&gateway, call(label, &input("t"))).await;
+        refused(&sent, 502, "agent-credential-unavailable");
+        assert!(agent.seen().is_empty(), "{label}");
+        let text = logs.text();
+        let lines = run_lines(&text);
+        assert_eq!(lines.len(), 1, "{label}: {text}");
+        assert_eq!((field(lines[0], "outcome"), field(lines[0], "status")), ("credential_unavailable", "502"), "{label}");
+        assert_eq!(open_failures(&snapshotter), [((*reason).to_owned(), 1)], "{label}");
+    }
+    let sent = send(&gateway, call("good", &input("t"))).await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.text());
+    assert!(agent.seen().is_empty());
+    assert_eq!(good.seen().len(), 1);
+}
+
+#[tokio::test]
+async fn a_blob_that_does_not_open_takes_no_slot() {
+    let (agent, _dropped) = holding(text_event("first")).await;
+    let mut bad = sealed_route("bad", 2, &agent.url());
+    bad.sealed_credential.as_mut().unwrap().generation += 1;
+    let setup = Setup {
+        agents: "max_streams_per_principal = 1".to_owned(),
+        ..Setup::default()
+    };
+    let gateway = gateway_with(setup, vec![sealed_route("bot", 1, &agent.url()), bad]).await;
+    let open = gateway.app.clone().oneshot(call("bot", &input("t"))).await.unwrap();
+    assert_eq!(open.status(), StatusCode::OK);
+    refused(&send(&gateway, call("bad", &input("t"))).await, 502, "agent-credential-unavailable");
+    // The slot of the caller is in use.
+    refused(&run(&gateway, "key-a", &input("t")).await, 429, "rate-limited");
+    drop(open);
+}
+
+#[tokio::test]
+async fn a_bad_body_comes_before_the_open() {
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _local = metrics::set_default_local_recorder(&recorder);
+    let agent = TestAgent::start(echo).await;
+    let mut bad = sealed_route("bot", 1, &agent.url());
+    bad.sealed_credential.as_mut().unwrap().generation += 1;
+    let gateway = gateway_with(Setup::default(), vec![bad]).await;
+    refused(&run(&gateway, "key-a", &json!({})).await, 400, "agent-input-refused");
+    assert_eq!(open_failures(&snapshotter), []);
+    // The same agent with a good body: the counter works.
+    refused(&run(&gateway, "key-a", &input("t")).await, 502, "agent-credential-unavailable");
+    assert_eq!(open_failures(&snapshotter), [("aad_mismatch".to_owned(), 1)]);
+    assert!(agent.seen().is_empty());
+}
+
+#[tokio::test]
+async fn a_redirect_does_not_get_the_credential() {
+    for status in [307, 308] {
+        let second = TestAgent::start(echo).await;
+        let to = second.url();
+        let agent = TestAgent::start(move |_| Response::builder().status(status).header("location", &to).body(Body::empty()).unwrap()).await;
+        let gateway = gateway_with(Setup::default(), vec![sealed_route("bot", 1, &agent.url())]).await;
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        refused(&run(&gateway, "key-a", &input("t")).await, 502, "agent-unavailable");
+        assert_eq!(agent.seen()[0].headers["authorization"], AGENT_HEADER);
+        assert!(second.seen().is_empty(), "{status}");
+        assert_eq!(field(run_lines(&logs.text())[0], "outcome"), "redirect");
+    }
+}
+
+/// The agent repeats the credential in the headers and in the body of each answer that is no event stream.
+/// `reqwest` logs through the crate `log`. The bridge brings these lines into the capture, as the logger of
+/// the process does.
+#[tokio::test]
+async fn the_credential_is_in_no_output() {
+    tracing_log::LogTracer::init().expect("no other logger");
+    let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+    let repeat = |status: u16| {
+        TestAgent::start(move |_| {
+            Response::builder()
+                .status(status)
+                .header("location", format!("/{AGENT_SECRET}"))
+                .header("www-authenticate", AGENT_HEADER)
+                .body(Body::from(AGENT_HEADER))
+                .unwrap()
+        })
+    };
+    let good = TestAgent::start(|seen| {
+        let mut answer = echo(seen);
+        answer.headers_mut().insert("x-seen", seen.headers["authorization"].clone());
+        answer
+    })
+    .await;
+    let (refusing, redirect) = (repeat(401).await, repeat(307).await);
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+    let mut bad = sealed_route("bad", 5, &good.url());
+    bad.sealed_credential.as_mut().unwrap().generation += 1;
+    let routes = vec![
+        sealed_route("good", 1, &good.url()),
+        sealed_route("refusing", 2, &refusing.url()),
+        sealed_route("redirect", 3, &redirect.url()),
+        sealed_route("closed", 4, &format!("http://{AGENT_NAME}:{}/run", closed.port())),
+        bad,
+    ];
+    let mut needles = vec![AGENT_SECRET.to_owned(), hex(AGENT_SECRET.as_bytes())];
+    let base64 = |bytes: &[u8]| {
+        use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
+        [STANDARD_NO_PAD.encode(bytes), URL_SAFE_NO_PAD.encode(bytes)]
+    };
+    needles.extend(base64(AGENT_SECRET.as_bytes()));
+    needles.extend(base64(AGENT_HEADER.as_bytes()));
+    for route in &routes {
+        let blob = &route.sealed_credential.as_ref().unwrap().blob;
+        needles.extend(base64(blob));
+        needles.extend([hex(blob), format!("{blob:?}"), format!("{:?}", blob.to_vec())]);
+    }
+    let gateway = gateway_with(Setup::default(), routes).await;
+    for (label, status, outcome) in [
+        ("good", 200, "completed"),
+        ("refusing", 502, "credential"),
+        ("redirect", 502, "redirect"),
+        ("closed", 502, "connect"),
+        ("bad", 502, "credential_unavailable"),
+    ] {
+        let sent = send(&gateway, call(label, &input("t"))).await;
+        assert_eq!(sent.status.as_u16(), status, "{label}: {}", sent.text());
+        let text = logs.text();
+        assert_eq!(field(run_lines(&text).last().unwrap(), "outcome"), outcome, "{label}");
+        let answer = format!("{} {:?}", sent.text(), sent.headers);
+        for needle in &needles {
+            assert!(!answer.contains(needle), "{label}: the answer holds {needle}");
+        }
+    }
+    let text = logs.text();
+    assert!(text.contains("starting new connection"), "the capture has the lines of reqwest");
+    for needle in &needles {
+        let lines: Vec<&str> = text.lines().filter(|l| l.contains(needle.as_str())).collect();
+        assert!(lines.is_empty(), "the log holds {needle}: {lines:?}");
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 // ---- The records of the spike (SMA-1065) --------------------------------------------------------------

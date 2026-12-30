@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! `paigasus-gateway model-credentials reseal` (SMA-994 § 5.5): the built binary against the fake
-//! IAM. The operator removes the old private key when the command exits with 0, so these tests show
-//! that no row, cursor or answer of IAM is lost on the way.
+//! `paigasus-gateway model-credentials reseal` (SMA-994 § 5.5, SMA-1045 § 8): the built binary against
+//! the fake IAM and the fake agent host. The operator removes the old private key when the command
+//! exits with 0, so these tests show that no row, cursor or answer of a store is lost on the way.
 
 mod support;
 
@@ -10,8 +10,10 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-use paigasus_model_seal::{CredentialAad, KeyId, KeyRing, ScopeRef, open, seal};
+use paigasus_model_seal::{AgentCredentialAad, CredentialAad, KeyId, KeyRing, ScopeRef, open, open_agent_credential, seal, seal_agent_credential};
+use paigasus_proto::paigasus::agents::v1 as agents_pb;
 use paigasus_proto::paigasus::iam::v1 as pb;
+use support::agent_host::{AgentResealCall, FakeAgentHost};
 use support::model_iam::{FakeModelIam, ResealCall, Scripted, org_prn, project_prn, team_prn};
 use tempfile::TempDir;
 use tonic::{Code, Status};
@@ -28,9 +30,12 @@ const GENERATION: i64 = 4;
 /// Long enough for a loaded CI host.
 const LONG_MS: u64 = 10_000;
 const OPERATOR: &str = "Bearer operator-token";
+const AGENT_OPERATOR: &str = "Bearer agent-operator-token";
 
 type Lists = Vec<Scripted<pb::ListResealCandidatesResponse>>;
 type Writes = Vec<Scripted<pb::ResealModelCredentialResponse>>;
+type AgentLists = Vec<Scripted<agents_pb::ListExternalAgentCredentialsToResealResponse>>;
+type AgentWrites = Vec<Scripted<agents_pb::ResealExternalAgentCredentialResponse>>;
 
 fn ring(seeds: &[u8]) -> KeyRing {
     KeyRing::new(seeds.iter().map(|s| Zeroizing::new([*s; 32])).collect()).expect("a ring")
@@ -120,6 +125,8 @@ struct Output {
 struct Env {
     dir: TempDir,
     iam: FakeModelIam,
+    /// With it, the configuration has `[agents.host]`, and `[agents]` is off.
+    host: Option<FakeAgentHost>,
     /// Holds the port of `http_addr`, so a command that opens the port fails.
     _port: std::net::TcpListener,
 }
@@ -130,13 +137,28 @@ impl Env {
     }
 
     async fn with_timeout(call_timeout_ms: u64) -> Self {
+        Self::build(call_timeout_ms, None).await
+    }
+
+    /// A gateway with an agent host that needs nothing. IAM needs nothing too.
+    async fn with_host() -> Self {
+        let env = Self::build(LONG_MS, Some(FakeAgentHost::start().await)).await;
+        env.script(vec![list(vec![])], vec![]);
+        env.script_agents(vec![agent_list(vec![])], vec![]);
+        env
+    }
+
+    async fn build(call_timeout_ms: u64, host: Option<FakeAgentHost>) -> Self {
         let env = Self {
             dir: TempDir::new().expect("tempdir"),
             iam: FakeModelIam::start().await,
+            host,
             _port: std::net::TcpListener::bind("127.0.0.1:0").expect("bind"),
         };
         env.file("gateway-key", "gateway-credential\n");
         env.file("token", "operator-token\n");
+        env.file("agent-link-key", "agent-link-credential\n");
+        env.file("agent-token", "agent-operator-token\n");
         for seed in [OLD, NEW] {
             std::fs::write(env.dir.path().join(format!("key-{seed}")), [seed; 32]).expect("write");
         }
@@ -154,14 +176,32 @@ impl Env {
 
     fn config(&self, call_timeout_ms: u64, seeds: &[u8]) {
         let keys: Vec<String> = seeds.iter().map(|s| self.path(&format!("key-{s}"))).collect();
-        let text = format!(
+        let mut text = format!(
             "http_addr = \"{}\"\n[iam]\ngrpc_addr = \"http://{}\"\nservice_credential_file = {:?}\ncall_timeout_ms = {call_timeout_ms}\ntls = {{ mode = \"loopback_insecure\" }}\n\
              [model_credentials]\nprivate_key_files = {keys:?}\n",
             self._port.local_addr().expect("addr"),
             self.iam.addr,
             self.path("gateway-key"),
         );
+        if let Some(host) = &self.host {
+            text += &format!(
+                "[agents]\nenabled = false\n[agents.host]\ngrpc_addr = \"http://{}\"\nservice_credential_file = {:?}\ncall_timeout_ms = {call_timeout_ms}\n\
+                 tls = {{ mode = \"loopback_insecure\" }}\n",
+                host.addr,
+                self.path("agent-link-key"),
+            );
+        }
         self.file("gateway.toml", &text);
+    }
+
+    /// Change the link of `table` to the mode `tls` with the CA file `ca`.
+    fn tls(&self, table: &str, ca: &str) {
+        let text = std::fs::read_to_string(self.dir.path().join("gateway.toml")).expect("read");
+        let (before, link) = text.split_once(&format!("[{table}]\n")).expect("the table");
+        let link = link
+            .replacen("http://", "https://", 1)
+            .replacen("mode = \"loopback_insecure\"", &format!("mode = \"tls\", ca_cert_path = {:?}", self.path(ca)), 1);
+        self.file("gateway.toml", &format!("{before}[{table}]\n{link}"));
     }
 
     /// Run the binary with `args` as they are.
@@ -183,24 +223,67 @@ impl Env {
             stdout: String::from_utf8(output.stdout).expect("UTF-8"),
             stderr: String::from_utf8(output.stderr).expect("UTF-8"),
         };
-        for secret in ["canary", "operator-token", "gateway-credential"] {
+        for secret in ["canary", "operator-token", "gateway-credential", "agent-operator-token", "agent-link-credential"] {
             assert!(!output.stdout.contains(secret) && !output.stderr.contains(secret), "{secret}: {}{}", output.stdout, output.stderr);
         }
         output
     }
 
-    /// Run `model-credentials reseal` to the new key, with the token file.
+    /// Run `model-credentials reseal` to the new key, with the token file and no agent host.
     async fn reseal(&self, more: &[&str]) -> Output {
         let (to, token) = (key_id(NEW).to_hex(), self.path("token"));
-        let mut args = vec!["model-credentials", "reseal", "--to-key-id", &to, "--iam-credential-file", &token];
+        let mut args = vec!["model-credentials", "reseal", "--to-key-id", &to, "--iam-credential-file", &token, "--no-agent-host"];
         args.extend(more);
         self.command(&args, "").await
     }
 
-    /// Run `model-credentials reseal` to the new key, with the token on stdin.
+    /// Run `model-credentials reseal` to the new key, with the token on stdin and no agent host.
     async fn reseal_with_stdin(&self, stdin: &str) -> Output {
         let to = key_id(NEW).to_hex();
-        self.command(&["model-credentials", "reseal", "--to-key-id", &to, "--iam-credential-file", "-"], stdin).await
+        self.command(&["model-credentials", "reseal", "--to-key-id", &to, "--iam-credential-file", "-", "--no-agent-host"], stdin)
+            .await
+    }
+
+    /// Run `model-credentials reseal` to the new key, with the two values of the credential files.
+    async fn reseal_tokens(&self, iam: &str, agents: &str, more: &[&str], stdin: &str) -> Output {
+        let to = key_id(NEW).to_hex();
+        let mut args = vec!["model-credentials", "reseal", "--to-key-id", &to, "--iam-credential-file", iam, "--agent-host-credential-file", agents];
+        args.extend(more);
+        self.command(&args, stdin).await
+    }
+
+    /// Run `model-credentials reseal` to the new key, with the two token files.
+    async fn reseal_both(&self, more: &[&str]) -> Output {
+        self.reseal_tokens(&self.path("token"), &self.path("agent-token"), more, "").await
+    }
+
+    fn host(&self) -> &FakeAgentHost {
+        self.host.as_ref().expect("an agent host")
+    }
+
+    fn script_agents(&self, lists: AgentLists, writes: AgentWrites) {
+        self.host().script_reseal_lists(lists);
+        self.host().script_reseals(writes);
+    }
+
+    /// The numbers of list calls and write calls of the agent host.
+    fn agent_calls(&self) -> (usize, usize) {
+        (self.host().reseal_list_calls().len(), self.host().reseal_calls().len())
+    }
+
+    /// The command ended with 1 before the first call, and stderr has `text`.
+    fn assert_no_call(&self, out: &Output, text: &str) {
+        assert_eq!((out.code, out.stdout.as_str()), (Some(1), ""), "{}", out.stderr);
+        assert_eq!((self.calls(), self.agent_calls()), ((0, 0), (0, 0)), "{}", out.stderr);
+        assert!(out.stderr.contains(text), "{}", out.stderr);
+    }
+
+    /// Each call of the agent host has the token of its operator.
+    fn assert_agent_operator(&self) {
+        let lists = self.host().reseal_list_calls().into_iter().map(|c| c.authorization);
+        let writes = self.host().reseal_calls().into_iter().map(|c| c.authorization);
+        let all: Vec<Option<String>> = lists.chain(writes).collect();
+        assert!(!all.is_empty() && all.iter().all(|a| a.as_deref() == Some(AGENT_OPERATOR)), "{all:?}");
     }
 
     fn script(&self, lists: Lists, writes: Writes) {
@@ -234,6 +317,68 @@ fn old_keys(n: usize) -> String {
     format!("candidates at the start, for each old key id:\n  {}: {n}\n", key_id(OLD))
 }
 
+/// The stdout of a run with `--no-agent-host`: `model` is the summary of the model credentials.
+fn alone(model: &str) -> String {
+    format!("model credentials:\n{model}external agent credentials: not checked (--no-agent-host)\n")
+}
+
+/// The stdout of a run over the two stores.
+fn both(model: &str, agents: &str) -> String {
+    format!("model credentials:\n{model}external agent credentials:\n{agents}")
+}
+
+const AGENT_URL: &str = "https://canary-agent.example/invocations";
+const AGENT_SECRET: &str = "canary-agent-secret";
+
+fn agent_prn(n: u128) -> String {
+    format!("prn:pgs:agents::{ORG}:agent/{}", Uuid::from_u128(n))
+}
+
+fn agent_aad(n: u128, generation: i64) -> AgentCredentialAad<'static> {
+    AgentCredentialAad {
+        org: ORG,
+        agent_id: Uuid::from_u128(n),
+        generation,
+        url: AGENT_URL,
+    }
+}
+
+/// The credential of the agent with the id `n`, sealed to the old key.
+fn agent_row(n: u128) -> agents_pb::ExternalAgentCredentialToReseal {
+    let blob = seal_agent_credential(ring(&[OLD]).public_key(&key_id(OLD)).expect("a key"), &agent_aad(n, GENERATION), AGENT_SECRET).expect("a seal");
+    agents_pb::ExternalAgentCredentialToReseal {
+        agent_prn: agent_prn(n),
+        url: AGENT_URL.to_owned(),
+        sealed: Some(agents_pb::SealedAgentCredential {
+            blob: blob.into(),
+            generation: GENERATION,
+        }),
+    }
+}
+
+/// A page of an agent host that seals to the new key.
+fn agent_page(credentials: Vec<agents_pb::ExternalAgentCredentialToReseal>, next_cursor: &str) -> agents_pb::ListExternalAgentCredentialsToResealResponse {
+    agents_pb::ListExternalAgentCredentialsToResealResponse {
+        recipient_key_id: key_id(NEW).as_bytes().to_vec().into(),
+        credentials,
+        next_cursor: next_cursor.to_owned(),
+    }
+}
+
+fn agent_list(rows: Vec<agents_pb::ExternalAgentCredentialToReseal>) -> Scripted<agents_pb::ListExternalAgentCredentialsToResealResponse> {
+    Scripted::Answer(agent_page(rows, ""))
+}
+
+fn agent_written(generation: i64) -> Scripted<agents_pb::ResealExternalAgentCredentialResponse> {
+    Scripted::Answer(agents_pb::ResealExternalAgentCredentialResponse { generation })
+}
+
+/// A refusal of the agent host. No test may find its message in an output.
+fn agent_fail<T>(code: Code, reason: &str) -> Scripted<T> {
+    let details = ErrorDetails::with_error_info(reason, paigasus_proto::error::AGENTS_DOMAIN.as_str(), HashMap::new());
+    Scripted::Fail(Status::with_error_details(code, "canary-message", details))
+}
+
 #[tokio::test]
 async fn a_run_over_grpc_reseals_and_exits_0() {
     const URL: &str = "https://canary-url.example/v1";
@@ -251,7 +396,7 @@ async fn a_run_over_grpc_reseals_and_exits_0() {
     );
     let out = env.reseal(&[]).await;
     assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{}", out.stdout);
-    assert_eq!(out.stdout, summary(3, 0, 0, 0, "0") + &old_keys(3));
+    assert_eq!(out.stdout, alone(&(summary(3, 0, 0, 0, "0") + &old_keys(3))));
     env.assert_operator();
     let cursors: Vec<String> = env.iam.reseal_list_calls().into_iter().map(|c| c.cursor).collect();
     assert_eq!(cursors, ["", &cursor, ""]);
@@ -274,7 +419,7 @@ async fn a_dry_run_over_grpc_writes_nothing() {
     env.script(vec![list(vec![org_row(1)])], vec![written(GENERATION + 1)]);
     let out = env.reseal(&["--dry-run"]).await;
     assert_eq!((out.code, out.stderr.as_str()), (Some(3), ""), "{}", out.stdout);
-    assert_eq!(out.stdout, format!("dry run: nothing was written\n{}{}", summary(0, 0, 0, 0, "1"), old_keys(1)));
+    assert_eq!(out.stdout, alone(&format!("dry run: nothing was written\n{}{}", summary(0, 0, 0, 0, "1"), old_keys(1))));
     assert_eq!(env.calls(), (1, 0));
 }
 
@@ -289,9 +434,10 @@ async fn the_summary_shows_the_target_key_of_a_run_to_the_old_key() {
     };
     env.script(vec![Scripted::Answer(old_iam)], vec![]);
     let (to, token) = (key_id(OLD).to_hex(), env.path("token"));
-    let out = env.command(&["model-credentials", "reseal", "--to-key-id", &to, "--iam-credential-file", &token], "").await;
+    let args = ["model-credentials", "reseal", "--to-key-id", &to, "--iam-credential-file", &token, "--no-agent-host"];
+    let out = env.command(&args, "").await;
     assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
-    assert_eq!(out.stdout.lines().next(), Some(format!("target key: {to}").as_str()), "{}", out.stdout);
+    assert_eq!(out.stdout.lines().nth(1), Some(format!("target key: {to}").as_str()), "{}", out.stdout);
 }
 
 #[tokio::test]
@@ -347,9 +493,8 @@ async fn a_missing_file_a_bad_config_and_a_missing_target_key_are_exit_1() {
 
     env.config(LONG_MS, &[OLD]);
     let out = env.reseal(&[]).await;
-    assert_eq!(out.code, Some(1), "{}", out.stderr);
-    assert!(out.stderr.contains(&to), "{}", out.stderr);
-    assert_eq!(out.stdout, summary(0, 0, 0, 0, "unknown"));
+    assert_eq!((out.code, out.stdout.as_str()), (Some(1), ""), "{}", out.stderr);
+    assert_eq!(out.stderr, format!("error: the key ring does not have the target key {to}\n"));
 
     // The key file does not exist.
     env.config(LONG_MS, &[OLD, NEW, 9]);
@@ -384,7 +529,7 @@ async fn an_unavailable_iam_is_tried_three_times() {
         env.script(vec![failure()], vec![]);
         let out = env.reseal(&[]).await;
         assert_eq!(out.code, Some(2), "{}", out.stderr);
-        assert_eq!(out.stdout, summary(0, 0, 0, 0, "unknown"));
+        assert_eq!(out.stdout, alone(&summary(0, 0, 0, 0, "unknown")));
         assert!(out.stderr.contains(code) && out.stderr.contains("3 tries"), "{}", out.stderr);
         lists += 3;
         assert_eq!(env.calls(), (lists, 0));
@@ -411,7 +556,7 @@ async fn an_unavailable_iam_is_tried_three_times_for_a_write() {
         "{}",
         out.stderr
     );
-    assert_eq!(out.stdout, summary(0, 0, 0, 0, "unknown") + &old_keys(1));
+    assert_eq!(out.stdout, alone(&(summary(0, 0, 0, 0, "unknown") + &old_keys(1))));
 }
 
 /// IAM stored the blob, and the answer was lost. The next try then finds another credential.
@@ -423,7 +568,7 @@ async fn a_lost_answer_to_a_write_is_changed() {
         env.script(vec![list(vec![org_row(1)]), list(vec![])], vec![lost, fail(Code::Aborted, Some("model-credential-changed"))]);
         let out = env.reseal(&[]).await;
         assert_eq!(out.code, Some(0), "{}", out.stderr);
-        assert_eq!(out.stdout, summary(0, 1, 0, 0, "0") + &old_keys(1));
+        assert_eq!(out.stdout, alone(&(summary(0, 1, 0, 0, "0") + &old_keys(1))));
         let writes = env.iam.reseal_calls();
         assert_eq!(writes.len(), 2 * (n + 1));
         assert!(writes[2 * n].request == writes[2 * n + 1].request, "each try sends the same request");
@@ -445,7 +590,7 @@ async fn other_answers_stop_at_once() {
         let out = env.reseal(&[]).await;
         assert_eq!((out.code, env.calls()), (Some(2), (1, 0)), "{}", out.stderr);
         assert!(out.stderr.contains(&format!("{code:?}")) && out.stderr.contains(reason), "{}", out.stderr);
-        assert_eq!(out.stdout, summary(0, 0, 0, 0, "unknown"));
+        assert_eq!(out.stdout, alone(&summary(0, 0, 0, 0, "unknown")));
         // A list call sends no blob, so the recipient key is not the cause.
         assert!(!out.stderr.contains(HINT), "{}", out.stderr);
 
@@ -455,7 +600,7 @@ async fn other_answers_stop_at_once() {
         let out = env.reseal(&[]).await;
         assert_eq!((out.code, env.calls()), (Some(2), (1, 2)), "{}", out.stderr);
         assert!(out.stderr.contains(&format!("{code:?}")) && out.stderr.contains(reason), "{}", out.stderr);
-        assert_eq!(out.stdout, summary(1, 0, 0, 0, "unknown") + &old_keys(2));
+        assert_eq!(out.stdout, alone(&(summary(1, 0, 0, 0, "unknown") + &old_keys(2))));
         assert_eq!(out.stderr.contains(HINT), reason == "model-field-invalid", "{}", out.stderr);
     }
 }
@@ -494,7 +639,7 @@ async fn changed_and_not_found_continue() {
     env.script(vec![list(vec![org_row(1), org_row(2), org_row(3)]), list(vec![])], vec![changed(), gone(), written(GENERATION + 1)]);
     let out = env.reseal(&[]).await;
     assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
-    assert_eq!(out.stdout, summary(1, 1, 1, 0, "0") + &old_keys(3));
+    assert_eq!(out.stdout, alone(&(summary(1, 1, 1, 0, "0") + &old_keys(3))));
 
     // The code alone is not enough: the reason decides.
     for (code, reason) in [
@@ -519,7 +664,7 @@ async fn another_generation_in_the_answer_stops_the_run() {
         let out = env.reseal(&[]).await;
         assert_eq!((out.code, env.calls()), (Some(2), (1, 1)), "{}", out.stderr);
         assert!(out.stderr.contains("generation"), "{}", out.stderr);
-        assert_eq!(out.stdout, summary(0, 0, 0, 0, "unknown") + &old_keys(1));
+        assert_eq!(out.stdout, alone(&(summary(0, 0, 0, 0, "unknown") + &old_keys(1))));
     }
 }
 
@@ -545,7 +690,7 @@ async fn a_candidate_that_cannot_be_read_is_failed() {
     env.script(vec![list(rows), list(bad_rows()[..3].to_vec())], vec![written(GENERATION + 1)]);
     let out = env.reseal(&[]).await;
     assert_eq!(out.code, Some(3), "{}", out.stderr);
-    assert_eq!(out.stdout, summary(1, 0, 0, 3, "3") + &old_keys(1));
+    assert_eq!(out.stdout, alone(&(summary(1, 0, 0, 3, "3") + &old_keys(1))));
     assert_eq!(out.stderr.lines().count(), 3, "{}", out.stderr);
 }
 
@@ -558,7 +703,7 @@ async fn no_bad_row_is_dropped() {
         env.script(vec![list(vec![bad])], vec![]);
         let out = env.reseal(&[]).await;
         assert_eq!((out.code, env.calls()), (Some(3), (2, 0)), "row {n}: {}", out.stderr);
-        assert_eq!(out.stdout, summary(0, 0, 0, 1, "1"), "row {n}");
+        assert_eq!(out.stdout, alone(&summary(0, 0, 0, 1, "1")), "row {n}");
         assert!(out.stderr.contains(&id) && out.stderr.contains(&scope), "row {n}: {}", out.stderr);
         assert!(!out.stderr.trim_end().chars().any(char::is_control), "row {n}: {:?}", out.stderr);
     }
@@ -630,4 +775,422 @@ async fn help_with_other_arguments_is_exit_1() {
         assert!(out.stderr.contains("usage: paigasus-gateway model-credentials reseal"), "{args:?}: {}", out.stderr);
     }
     assert_eq!(env.calls(), (0, 0));
+}
+
+#[tokio::test]
+async fn both_stores_reseal_and_exit_0() {
+    let env = Env::with_host().await;
+    env.script(vec![list(vec![org_row(1)]), list(vec![])], vec![written(GENERATION + 1)]);
+    let cursor = Uuid::from_u128(12).to_string();
+    env.script_agents(
+        vec![
+            Scripted::Answer(agent_page(vec![agent_row(11), agent_row(12)], &cursor)),
+            agent_list(vec![agent_row(13)]),
+            agent_list(vec![]),
+        ],
+        vec![agent_written(GENERATION + 1)],
+    );
+    let out = env.reseal_both(&[]).await;
+    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{}", out.stdout);
+    assert_eq!(out.stdout, both(&(summary(1, 0, 0, 0, "0") + &old_keys(1)), &(summary(3, 0, 0, 0, "0") + &old_keys(3))));
+    assert_eq!(env.calls(), (2, 1));
+    let cursors: Vec<String> = env.host().reseal_list_calls().into_iter().map(|c| c.cursor).collect();
+    assert_eq!(cursors, ["", &cursor, ""]);
+
+    let writes = env.host().reseal_calls();
+    assert_eq!(writes.len(), 3);
+    for (AgentResealCall { request, .. }, n) in writes.iter().zip(11..) {
+        assert_eq!((request.agent_prn.as_str(), request.expected_generation), (agent_prn(n).as_str(), GENERATION));
+        assert_eq!(request.expected_key_id.as_ref(), key_id(OLD).as_bytes());
+        // Only the new key opens the new blob, with the generation plus 1 and the URL of the row.
+        let secret = open_agent_credential(&ring(&[NEW]), &agent_aad(n, GENERATION + 1), &request.sealed_blob).expect("opens");
+        assert_eq!(secret.as_str(), AGENT_SECRET);
+    }
+}
+
+#[tokio::test]
+async fn each_token_goes_to_its_own_service() {
+    let env = Env::with_host().await;
+    env.script(vec![list(vec![org_row(1)]), list(vec![])], vec![written(GENERATION + 1)]);
+    env.script_agents(vec![agent_list(vec![agent_row(11)]), agent_list(vec![])], vec![agent_written(GENERATION + 1)]);
+    let out = env.reseal_both(&[]).await;
+    assert_eq!((out.code, env.calls(), env.agent_calls()), (Some(0), (2, 1), (2, 1)), "{}", out.stderr);
+    // The two service credentials of the gateway are other values, so no call has one of them.
+    env.assert_operator();
+    env.assert_agent_operator();
+}
+
+#[tokio::test]
+async fn two_equal_tokens_are_exit_1_with_no_call() {
+    const TEXT: &str = "hold the same token";
+    let env = Env::with_host().await;
+    let (iam, agents) = (env.path("token"), env.path("agent-token"));
+    env.file("token", "operator-token");
+    // The newline is not a part of the token.
+    env.file("agent-token", "operator-token\n");
+    env.assert_no_call(&env.reseal_both(&[]).await, TEXT);
+    env.assert_no_call(&env.reseal_tokens("-", &agents, &[], "operator-token").await, TEXT);
+    env.assert_no_call(&env.reseal_tokens(&iam, "-", &[], "operator-token\r\n").await, TEXT);
+    env.assert_no_call(&env.reseal_tokens("-", "-", &[], "iam operator-token\nagent-host operator-token\n").await, TEXT);
+}
+
+#[tokio::test]
+async fn the_agent_token_can_come_from_stdin() {
+    let env = Env::with_host().await;
+    let out = env.reseal_tokens(&env.path("token"), "-", &[], "agent-operator-token\n").await;
+    assert_eq!((out.code, env.calls(), env.agent_calls()), (Some(0), (2, 0), (2, 0)), "{}", out.stderr);
+    env.assert_operator();
+    env.assert_agent_operator();
+}
+
+#[tokio::test]
+async fn both_tokens_can_come_from_stdin() {
+    for stdin in ["iam operator-token\nagent-host agent-operator-token\n", "agent-host agent-operator-token\r\niam operator-token"] {
+        let env = Env::with_host().await;
+        let out = env.reseal_tokens("-", "-", &[], stdin).await;
+        assert_eq!((out.code, env.calls(), env.agent_calls()), (Some(0), (2, 0), (2, 0)), "{}", out.stderr);
+        env.assert_operator();
+        env.assert_agent_operator();
+    }
+}
+
+#[tokio::test]
+async fn two_bare_tokens_on_stdin_are_exit_1_with_no_call() {
+    const TEXT: &str = "with both credential files -, stdin must hold two lines: \"iam <token>\" and \"agent-host <token>\"";
+    let env = Env::with_host().await;
+    for stdin in ["operator-token\nagent-operator-token\n", "operator-token\n", ""] {
+        env.assert_no_call(&env.reseal_tokens("-", "-", &[], stdin).await, TEXT);
+    }
+}
+
+/// Each token has the limit of a token file, also when stdin holds the two of them.
+#[tokio::test]
+async fn a_token_that_is_too_large_on_a_shared_stdin_is_exit_1_with_no_call() {
+    let env = Env::with_host().await;
+    let (largest, larger) = ("x".repeat(4096 - 1), "x".repeat(4096 + 1));
+    let out = env.reseal_tokens("-", "-", &[], &format!("iam {largest}y\r\nagent-host {largest}z\r\n")).await;
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    let calls = (env.calls(), env.agent_calls());
+
+    for stdin in [
+        format!("iam {larger}\nagent-host agent-operator-token\n"),
+        format!("iam operator-token\nagent-host {larger}\n"),
+        format!("iam {larger}\nagent-host {larger}\n{larger}"),
+    ] {
+        let out = env.reseal_tokens("-", "-", &[], &stdin).await;
+        assert_eq!((out.code, out.stdout.as_str()), (Some(1), ""), "{}", out.stderr);
+        assert!(out.stderr.contains("too large") && !out.stderr.contains("xx"), "{}", out.stderr);
+    }
+    assert_eq!((env.calls(), env.agent_calls()), calls);
+}
+
+/// The text of a labelled line must not go to a service as a token.
+#[tokio::test]
+async fn a_labelled_line_with_one_stdin_file_is_exit_1_with_no_call() {
+    let env = Env::with_host().await;
+    let (iam, agents) = (env.path("token"), env.path("agent-token"));
+    const SPACE: &str = "invalid data (it has a space)";
+    env.assert_no_call(
+        &env.reseal_tokens("-", &agents, &[], "iam operator-token\n").await,
+        &format!("the token of --iam-credential-file: {SPACE}"),
+    );
+    env.assert_no_call(
+        &env.reseal_tokens(&iam, "-", &[], "agent-host agent-operator-token\n").await,
+        &format!("the token of --agent-host-credential-file: {SPACE}"),
+    );
+
+    let env = Env::new().await;
+    env.script(vec![list(vec![])], vec![]);
+    let out = env.reseal_with_stdin("iam operator-token\n").await;
+    assert_eq!((out.code, out.stdout.as_str(), env.calls()), (Some(1), "", (0, 0)), "{}", out.stderr);
+}
+
+#[tokio::test]
+async fn a_missing_agent_token_argument_is_exit_1_with_no_call() {
+    let env = Env::with_host().await;
+    let (to, token) = (key_id(NEW).to_hex(), env.path("token"));
+    let out = env.command(&["model-credentials", "reseal", "--to-key-id", &to, "--iam-credential-file", &token], "").await;
+    env.assert_no_call(&out, "--agent-host-credential-file");
+}
+
+#[tokio::test]
+async fn no_agent_host_with_a_configured_agent_host_is_exit_1() {
+    let env = Env::with_host().await;
+    let out = env.reseal(&[]).await;
+    env.assert_no_call(&out, "--no-agent-host");
+    assert!(out.stderr.contains("[agents.host]"), "{}", out.stderr);
+}
+
+/// A bad token of the agent host stops the command before the model part writes.
+#[tokio::test]
+async fn a_bad_agent_token_or_a_missing_target_key_is_exit_1_with_no_call() {
+    let env = Env::with_host().await;
+    env.script(vec![list(vec![org_row(1)])], vec![written(GENERATION + 1)]);
+    for (text, reason) in [("", "empty"), ("agent-operator-token\nagent-operator-token", "invalid data")] {
+        env.file("agent-token", text);
+        let out = env.reseal_both(&[]).await;
+        env.assert_no_call(&out, reason);
+        assert!(out.stderr.contains("--agent-host-credential-file"), "{}", out.stderr);
+    }
+    env.assert_no_call(&env.reseal_tokens(&env.path("token"), "canary-path", &[], "").await, "not found");
+
+    env.file("agent-token", "agent-operator-token\n");
+    env.config(LONG_MS, &[OLD]);
+    let out = env.reseal_both(&[]).await;
+    env.assert_no_call(&out, "the key ring does not have the target key");
+    assert_eq!(out.stderr.lines().count(), 1, "{}", out.stderr);
+}
+
+/// tonic takes a CA file with no certificate and then trusts nothing. So the command must find it before
+/// the model part writes. The command also refuses a file with a good certificate and a bad one.
+#[tokio::test]
+async fn a_ca_file_that_cannot_be_used_is_exit_1_with_no_call() {
+    let good = rcgen::generate_simple_self_signed(vec!["ca.example.test".to_owned()]).expect("a certificate").cert.pem();
+    let mixed = format!("{good}-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n");
+    for table in ["iam", "agents.host"] {
+        let text = format!(
+            "error: the file of {table}.tls ca_cert_path cannot be used (the path is not shown): it must be readable, have a certificate in PEM form, and each certificate in it must be valid\n"
+        );
+        let env = Env::with_host().await;
+        env.script(vec![list(vec![org_row(1)]), list(vec![])], vec![written(GENERATION + 1)]);
+        env.tls(table, "canary-ca.pem");
+        // The first run has no file. The other runs have a file that is not good.
+        let out = env.reseal_both(&[]).await;
+        env.assert_no_call(&out, "");
+        assert_eq!(out.stderr, text);
+        for pem in ["", "not a certificate", &mixed] {
+            env.file("canary-ca.pem", pem);
+            let out = env.reseal_both(&[]).await;
+            env.assert_no_call(&out, "");
+            assert_eq!(out.stderr, text);
+        }
+        // The good certificate alone passes the check. The fake servers have no TLS, so the run stops later.
+        env.file("canary-ca.pem", &good);
+        assert_eq!(env.reseal_both(&[]).await.code, Some(2), "{table}");
+    }
+}
+
+/// Exit code 0 lets the operator remove the old key. So it needs an answer about the agent host.
+#[tokio::test]
+async fn without_an_agent_host_the_model_part_runs_and_the_exit_is_2() {
+    let env = Env::new().await;
+    let (to, token, agent_token) = (key_id(NEW).to_hex(), env.path("token"), env.path("agent-token"));
+    let args = [
+        "model-credentials",
+        "reseal",
+        "--to-key-id",
+        &to,
+        "--iam-credential-file",
+        &token,
+        "--agent-host-credential-file",
+        &agent_token,
+    ];
+    // An agent token does not help when the gateway has no address to send it to.
+    for (n, args) in [&args[..6], &args[..]].into_iter().enumerate() {
+        env.script(vec![list(vec![org_row(1)]), list(vec![])], vec![written(GENERATION + 1)]);
+        let out = env.command(args, "").await;
+        assert_eq!((out.code, env.calls()), (Some(2), (2 * (n + 1), n + 1)), "{}", out.stderr);
+        assert_eq!(
+            out.stdout,
+            format!("model credentials:\n{}{}external agent credentials: not checked\n", summary(1, 0, 0, 0, "0"), old_keys(1))
+        );
+        assert_eq!(
+            out.stderr,
+            "nobody checked the credentials of the external agents: this gateway has no [agents.host]. Run the command in a gateway that has it, or give --no-agent-host when no agent host exists\n"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_failure_of_one_store_does_not_stop_the_other() {
+    let env = Env::with_host().await;
+    env.script(vec![fail(Code::PermissionDenied, Some("permission-denied"))], vec![]);
+    env.script_agents(vec![agent_list(vec![agent_row(11)]), agent_list(vec![])], vec![agent_written(GENERATION + 1)]);
+    let out = env.reseal_both(&[]).await;
+    assert_eq!((out.code, env.calls(), env.agent_calls()), (Some(2), (1, 0), (2, 1)), "{}", out.stderr);
+    assert_eq!(out.stdout, both(&summary(0, 0, 0, 0, "unknown"), &(summary(1, 0, 0, 0, "0") + &old_keys(1))));
+
+    let env = Env::with_host().await;
+    env.script(vec![list(vec![org_row(1)]), list(vec![])], vec![written(GENERATION + 1)]);
+    env.script_agents(vec![agent_fail(Code::PermissionDenied, "forbidden")], vec![]);
+    let out = env.reseal_both(&[]).await;
+    assert_eq!((out.code, env.calls(), env.agent_calls()), (Some(2), (2, 1), (1, 0)), "{}", out.stderr);
+    assert_eq!(out.stdout, both(&(summary(1, 0, 0, 0, "0") + &old_keys(1)), &summary(0, 0, 0, 0, "unknown")));
+    assert!(out.stderr.contains("PermissionDenied (forbidden)") && out.stderr.contains("agent host"), "{}", out.stderr);
+}
+
+#[tokio::test]
+async fn an_old_agent_host_is_exit_2() {
+    let env = Env::build(LONG_MS, Some(FakeAgentHost::start_with_routes_only().await)).await;
+    env.script(vec![list(vec![])], vec![]);
+    let out = env.reseal_both(&[]).await;
+    assert_eq!((out.code, env.calls()), (Some(2), (2, 0)), "{}", out.stderr);
+    for text in ["Unimplemented", "update the agent host", "agents.host.grpc_addr can also be wrong"] {
+        assert!(out.stderr.contains(text), "{text}: {}", out.stderr);
+    }
+}
+
+#[tokio::test]
+async fn an_agent_host_that_does_not_answer_is_exit_2() {
+    // One second is short for a test and long enough for the first connection.
+    let env = Env::build(1000, Some(FakeAgentHost::start().await)).await;
+    let cases: AgentLists = vec![agent_fail(Code::Unavailable, "service-migrating"), Scripted::Hang];
+    for (n, (failure, code)) in cases.into_iter().zip(["Unavailable", "DeadlineExceeded"]).enumerate() {
+        env.script(vec![list(vec![])], vec![]);
+        env.script_agents(vec![failure], vec![]);
+        let out = env.reseal_both(&[]).await;
+        assert_eq!((out.code, env.agent_calls()), (Some(2), (3 * (n + 1), 0)), "{}", out.stderr);
+        assert!(out.stderr.contains(code) && out.stderr.contains("3 tries"), "{}", out.stderr);
+        assert_eq!(out.stdout, both(&summary(0, 0, 0, 0, "0"), &summary(0, 0, 0, 0, "unknown")));
+    }
+
+    // Nothing listens at the address.
+    let mut env = Env::with_host().await;
+    env.host.take().expect("an agent host").stop().await;
+    let out = env.reseal_both(&[]).await;
+    assert_eq!((out.code, env.calls()), (Some(2), (2, 0)), "{}", out.stderr);
+    assert!(out.stderr.contains("Unavailable") && out.stderr.contains("3 tries"), "{}", out.stderr);
+}
+
+#[tokio::test]
+async fn an_agent_host_with_a_different_key_is_exit_2() {
+    for rows in [vec![], vec![agent_row(11)]] {
+        let env = Env::with_host().await;
+        let answer = agents_pb::ListExternalAgentCredentialsToResealResponse {
+            recipient_key_id: key_id(OLD).as_bytes().to_vec().into(),
+            ..agent_page(rows, "")
+        };
+        env.script_agents(vec![Scripted::Answer(answer)], vec![agent_written(GENERATION + 1)]);
+        let out = env.reseal_both(&[]).await;
+        assert_eq!((out.code, env.agent_calls()), (Some(2), (1, 0)), "{}", out.stderr);
+        assert!(out.stderr.contains(&format!("the agent host seals to the key {}", key_id(OLD))), "{}", out.stderr);
+    }
+}
+
+#[tokio::test]
+async fn an_agent_host_with_no_key_setting() {
+    let answer = |rows| {
+        Scripted::Answer(agents_pb::ListExternalAgentCredentialsToResealResponse {
+            recipient_key_id: Vec::new().into(),
+            ..agent_page(rows, "")
+        })
+    };
+    let env = Env::with_host().await;
+    env.script_agents(vec![answer(vec![])], vec![]);
+    let out = env.reseal_both(&[]).await;
+    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{}", out.stdout);
+    assert_eq!(out.stdout, both(&summary(0, 0, 0, 0, "0"), &summary(0, 0, 0, 0, "0")));
+
+    let env = Env::with_host().await;
+    env.script_agents(vec![answer(vec![agent_row(11)])], vec![agent_written(GENERATION + 1)]);
+    let out = env.reseal_both(&[]).await;
+    assert_eq!((out.code, env.agent_calls()), (Some(2), (1, 0)), "{}", out.stderr);
+    assert!(out.stderr.contains("external_agents.recipient_public_key_file"), "{}", out.stderr);
+}
+
+#[tokio::test]
+async fn a_changed_agent_credential_continues() {
+    let env = Env::with_host().await;
+    env.script_agents(
+        vec![agent_list(vec![agent_row(11), agent_row(12)]), agent_list(vec![])],
+        vec![agent_fail(Code::Aborted, "agent-credential-changed"), agent_written(GENERATION + 1)],
+    );
+    let out = env.reseal_both(&[]).await;
+    assert_eq!((out.code, out.stderr.as_str(), env.agent_calls()), (Some(0), "", (2, 2)));
+    assert_eq!(out.stdout, both(&summary(0, 0, 0, 0, "0"), &(summary(1, 1, 0, 0, "0") + &old_keys(2))));
+
+    // The code, the reason and the domain of the agent host decide. Each other answer stops the run.
+    for failure in [
+        agent_fail(Code::Aborted, "agent-version-mismatch"),
+        agent_fail(Code::Internal, "agent-credential-changed"),
+        fail(Code::Aborted, Some("agent-credential-changed")),
+        fail(Code::Aborted, None),
+        agent_fail(Code::InvalidArgument, "invalid-agent-field"),
+    ] {
+        let env = Env::with_host().await;
+        env.script_agents(vec![agent_list(vec![agent_row(11), agent_row(12)]), agent_list(vec![])], vec![failure]);
+        let out = env.reseal_both(&[]).await;
+        assert_eq!((out.code, env.agent_calls()), (Some(2), (1, 1)), "{}", out.stderr);
+        assert_eq!(out.stderr.contains("another recipient key"), out.stderr.contains("InvalidArgument"), "{}", out.stderr);
+    }
+}
+
+/// The agent host stored the blob, and the answer was lost.
+#[tokio::test]
+async fn a_lost_answer_to_an_agent_write_is_changed() {
+    let env = Env::with_host().await;
+    env.script_agents(
+        vec![agent_list(vec![agent_row(11)]), agent_list(vec![])],
+        vec![agent_fail(Code::Unavailable, "store-unavailable"), agent_fail(Code::Aborted, "agent-credential-changed")],
+    );
+    let out = env.reseal_both(&[]).await;
+    assert_eq!((out.code, env.agent_calls()), (Some(0), (2, 2)), "{}", out.stderr);
+    let writes = env.host().reseal_calls();
+    assert!(writes[0].request == writes[1].request, "each try sends the same request");
+    env.assert_agent_operator();
+}
+
+#[tokio::test]
+async fn a_dry_run_covers_both_stores() {
+    const DRY: &str = "dry run: nothing was written\n";
+    let env = Env::with_host().await;
+    env.script_agents(vec![agent_list(vec![agent_row(11)])], vec![agent_written(GENERATION + 1)]);
+    let out = env.reseal_both(&["--dry-run"]).await;
+    assert_eq!((out.code, out.stderr.as_str()), (Some(3), ""), "{}", out.stdout);
+    assert_eq!((env.calls(), env.agent_calls()), ((1, 0), (1, 0)));
+    let (model, agents) = (summary(0, 0, 0, 0, "0"), summary(0, 0, 0, 0, "1") + &old_keys(1));
+    assert_eq!(out.stdout, both(&format!("{DRY}{model}"), &format!("{DRY}{agents}")));
+}
+
+#[tokio::test]
+async fn an_agent_row_that_cannot_be_read_is_failed() {
+    let mut bad: Vec<agents_pb::ExternalAgentCredentialToReseal> = (11..=16).map(agent_row).collect();
+    bad[0].agent_prn = "bad-agent\u{1b}[2J".to_owned();
+    bad[1].agent_prn = agent_prn(12).replace(":agent/", ":inbox/");
+    bad[2].agent_prn = agent_prn(13).replace(":agents:", ":iam:");
+    bad[3].agent_prn = format!("prn:pgs:agents:::agent/{}", Uuid::from_u128(14));
+    bad[4].url = String::new();
+    bad[5].sealed = None;
+    for (n, bad) in bad.into_iter().enumerate() {
+        let env = Env::with_host().await;
+        let name = bad.agent_prn.escape_debug().to_string();
+        // The good row after the bad one is written.
+        env.script_agents(vec![agent_list(vec![bad.clone(), agent_row(20)]), agent_list(vec![bad])], vec![agent_written(GENERATION + 1)]);
+        let out = env.reseal_both(&[]).await;
+        assert_eq!((out.code, env.agent_calls()), (Some(3), (2, 1)), "row {n}: {}", out.stderr);
+        assert_eq!(out.stdout, both(&summary(0, 0, 0, 0, "0"), &(summary(1, 0, 0, 1, "1") + &old_keys(1))), "row {n}");
+        assert!(out.stderr.contains(&name), "row {n}: {}", out.stderr);
+        assert!(!out.stderr.trim_end().chars().any(char::is_control), "row {n}: {:?}", out.stderr);
+    }
+}
+
+#[tokio::test]
+async fn an_agent_answer_that_cannot_be_read_stops() {
+    let cursor = Uuid::from_u128(12).to_string();
+    let short_key = agents_pb::ListExternalAgentCredentialsToResealResponse {
+        recipient_key_id: vec![1; 7].into(),
+        ..agent_page(vec![], "")
+    };
+    let cases = [
+        (vec![Scripted::Answer(short_key)], 1, "key id"),
+        (vec![Scripted::Answer(agent_page(vec![], "canary-cursor"))], 1, "cursor"),
+        // The last answer repeats, so the second page has the same cursor.
+        (vec![Scripted::Answer(agent_page(vec![], &cursor))], 2, "cursor"),
+    ];
+    for (lists, calls, text) in cases {
+        let env = Env::with_host().await;
+        env.script_agents(lists, vec![]);
+        let out = env.reseal_both(&[]).await;
+        assert_eq!((out.code, env.agent_calls()), (Some(2), (calls, 0)), "{}", out.stderr);
+        assert!(out.stderr.contains(text) && out.stderr.contains("the agent host"), "{}", out.stderr);
+    }
+
+    for generation in [0, GENERATION, GENERATION + 2] {
+        let env = Env::with_host().await;
+        env.script_agents(vec![agent_list(vec![agent_row(11)]), agent_list(vec![])], vec![agent_written(generation)]);
+        let out = env.reseal_both(&[]).await;
+        assert_eq!((out.code, env.agent_calls()), (Some(2), (1, 1)), "{}", out.stderr);
+        assert!(out.stderr.contains("unexpected generation"), "{}", out.stderr);
+        assert_eq!(out.stdout, both(&summary(0, 0, 0, 0, "0"), &(summary(0, 0, 0, 0, "unknown") + &old_keys(1))));
+    }
 }

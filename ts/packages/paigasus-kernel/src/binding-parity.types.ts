@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 export {}; // module marker (isolatedModules); no runtime exports.
 // Compile-time guard (SMA-427 M5 / SMA-448): the wasm and napi FFI surfaces must stay
-// type-identical. Since SMA-634, `@paigasus/kernel`'s `.` export resolves unconditionally to the
-// wasm entry, so an ordinary typecheck of the package (through its export map) only ever sees the
+// type-identical. Since SMA-634, `@paigasus/kernel`'s `.` export is the wasm binding under every
+// condition (since SMA-432, `workerd` selects `src/workerd.ts` and every other condition selects
+// `src/wasm.ts`), so an ordinary typecheck of the package (through its export map) only ever sees the
 // wasm surface; the napi entry is reached only via the explicit `./napi` subpath. This guard is
 // what keeps the two bindings' signatures in lockstep. No runtime effect; `tsc --noEmit` fails the
 // build if any binding signature drifts.
@@ -31,3 +32,17 @@ void _mintUuid7;
 void _prnCedarEntityType;
 void _prnCedarEntityId;
 void _prnParseFields;
+
+// SMA-432: the two entries that `.` can select must have the same surface. `typeof import()` holds
+// values only, so the second check compares the `PrnParseResult` type.
+// `Exact` distributes over a union, and it then gives `true` for two unequal `PrnParseResult` unions
+// (measured, SMA-432). `ExactWhole` compares each type as one unit.
+type WasmEntry = typeof import('./wasm');
+type WorkerdEntry = typeof import('./workerd');
+type ExactWhole<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never;
+
+const _workerdEntry: ExactWhole<WasmEntry, WorkerdEntry> = true;
+const _workerdPrnParseResult: ExactWhole<import('./wasm').PrnParseResult, import('./workerd').PrnParseResult> = true;
+
+void _workerdEntry;
+void _workerdPrnParseResult;

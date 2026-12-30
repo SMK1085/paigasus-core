@@ -83,7 +83,9 @@ change the size.
 ## 2. Make the key pair
 
 The gateway key is an X25519 key pair. The private key is for the gateways. The public key is for
-IAM. Use OpenSSL 3 or later.
+IAM. It is also for the agent host, when the agent host stores credentials of external agents
+([`RUNBOOK-agent-host.md`](RUNBOOK-agent-host.md#the-credentials-of-external-agents)). Use OpenSSL 3 or
+later.
 
 On macOS, `/usr/bin/openssl` is LibreSSL. It has no X25519 and fails with
 `Algorithm X25519 not found`. `tail -c 32` then writes an empty file. Use the Homebrew `openssl`
@@ -398,28 +400,27 @@ stopped.
 
 ## 5. Rotate the gateway key
 
-A rotation replaces the gateway key pair. The stored blobs are sealed to the old key. The command
-`model-credentials reseal` opens each blob and seals the same vendor key to the new key. The
-vendor keys do not change, and model calls continue to work during the run.
+A rotation replaces the gateway key pair. Two databases hold blobs that are sealed to the old key:
+the database of IAM (the vendor keys) and the database of the agent host (the credentials of the
+external agents). The command `model-credentials reseal` opens each blob and seals the same value to
+the new key. The values do not change. Model calls and agent calls continue to work during the run.
 
-> **WARNING: a lost private key does not come back.** Each vendor key that is still sealed to it is
-> then lost. Do the 8 steps in their order. Do not skip a step. Never write over a key file, and
-> never use the name of an existing Secret entry again.
+> **WARNING: a lost private key does not come back.** Each vendor key and each agent credential that
+> is still sealed to it is then lost. Do the 8 steps in their order. Do not skip a step. Never write
+> over a key file, and never use the name of an existing Secret entry again.
 
 > **WARNING: a rotation is not a repair for a stolen private key.** A person with the old private
-> key and an old copy of the IAM database can still read the vendor keys. In that case, the
-> admins must also replace each vendor key at the vendor.
+> key and an old copy of a database can still read the values in it. This applies to the IAM
+> database and to the agent host database. In that case, the admins must also replace each vendor
+> key at the vendor and each credential at its external agent.
 
-> **WARNING: the credentials of external agents use the same key.** The agent host seals them to the
-> public key of the gateway. `model-credentials reseal` does not read them, so its exit code 0 does
-> not cover them. If the agent host has `external_agents.recipient_public_key_file` (chart value
-> `agentHost.externalAgents.recipientPublicKeySecret`), or had it before, first do "A change of the
-> gateway key" in `RUNBOOK-agent-host.md`. Do not remove the old key while
-> `ListExternalAgentCredentialsToReseal` gives a row, or while its `recipient_key_id` is not the new
-> key id. If you do, you can lose each such credential.
+> **WARNING: an older gateway does not read the credentials of external agents.** Gateway 0.10.0,
+> 0.11.0 and 0.12.0 have the command, but they cover only the vendor keys. Their exit code 0 is no
+> proof for the agent credentials. A gateway later than 0.12.0 covers both databases.
+> "Before you start" shows how to find out which one you have.
 
-**To stop.** You can stop before step 8 at any time. If you made the account of step 3, do step 7
-before you stop. That account must not stay. Always delete the token of the administrator with
+**To stop.** You can stop before step 8 at any time. If you made an account of step 3, do step 7
+before you stop. No account of step 3 must stay. Always delete the token of the administrator with
 `rm -f admin-header`. Each gateway must keep all its private keys until step 8.
 
 **To continue later.** Keep the new key id of step 1, and continue with the same new key. First go
@@ -427,40 +428,71 @@ into the working directory. If it has no file `admin-header`, make that file aga
 port forward, and set the shell variables again.
 
 - If you did not complete step 2, continue at the first item that you did not complete.
-- If step 2 is complete, do the IAM key check of step 2 again. Then start at step 3 with a new
-  account.
+- If step 2 is complete, do the IAM key check of step 2 again. If an agent host exists, also do the
+  [agent host pod check](RUNBOOK-agent-host.md#a-change-of-the-gateway-key) again. Then start at
+  step 3 with new accounts.
 - If you lost `public-key` or the private key file before you used it, start again at step 1.
 
 You can also start again at step 1. That makes a different new key with a different name. Each
 earlier key is then an old key, also the new key of the first try. Keep all of them until step 8.
 
 **Backups.** A backup of the IAM database or of the agent host database from before the change needs
-the old private key. Step 8 makes a copy of that key. **Keep the copy while one such backup
-exists.** For the IAM database, start to count the retention time on the day when step 6 gives exit
-code 0. For the agent host database, start on the day when its reseal list is empty.
+the old private key. Step 8 makes a copy of that key. **Keep the copy while one such backup of one
+of the two databases exists.** Start to count the retention time on the day when step 6 gives exit
+code 0.
 
 Also look for backups and volume snapshots that a person made. A retention rule possibly does not
-delete them, so they can exist for much longer. If you restore such a backup, add the old key again
-(see step 5). For an IAM backup, then do steps 3 to 8 again. For an agent host backup, then do "A
-change of the gateway key" in `RUNBOOK-agent-host.md` again, before you remove the old key.
+delete them, so they can exist for much longer. If you restore such a backup of IAM or of the agent
+host, add the old key again: do ["Add a missing private key to a
+gateway"](#add-a-missing-private-key-to-a-gateway). It also says how to do steps 3 to 8 again.
 
-Tell the admins this: a reseal increases the generation of a vendor key and changes its update
-time. The field `updated_by` then has the service account of step 3. The vendor key does not change.
+Tell the admins this:
+
+- A reseal increases the generation of a vendor key and changes its update time. The field
+  `updated_by` then has the first service account of step 3. The vendor key does not change.
+- A reseal adds a row `reseal_credential` to the change record of an external agent. The row has the
+  second service account of step 3. The version of the agent and the credential do not change. The
+  open runs of the agent continue.
 
 ### Before you start
 
-- IAM and the gateways must have a release that has the command: IAM 0.12.0 and gateway 0.10.0, or
-  later. Deploy IAM first. This call shows that the gateway has the command. It changes nothing:
+- Deploy the necessary releases in this order: IAM, the agent host, the gateways. If no agent host
+  exists, IAM 0.12.0 or later is sufficient.
+
+  | Service | Release | Why |
+  |---|---|---|
+  | IAM | later than 0.13.0 | It has the role `agent_credential_resealer`. |
+  | Agent host | later than 0.11.1 | It has the two reseal calls. |
+  | Gateway | later than 0.12.0 | Its command covers the two databases. |
+
+  This call shows if the gateway has the correct command. It changes nothing:
 
   ```bash
   kubectl -n <namespace> exec deployment/<gateway deployment> -c <gateway container> -- \
     /usr/local/bin/paigasus-service model-credentials reseal --help
   ```
 
-  The output must start with `usage: paigasus-gateway model-credentials reseal`. Gateway 0.10.0 and
-  0.11.0 have the command, but they do not know `--help`. They show `error: unknown argument` before
-  the usage, with exit code 1. This is also a correct result. An older gateway shows
+  The output must start with `usage: paigasus-gateway model-credentials reseal`, and it must contain
+  `--agent-host-credential-file`. **If it does not contain this argument, the gateway is too old: do
+  not start.** Gateway 0.12.0 shows the usage text without this argument. Gateway 0.10.0 and 0.11.0
+  show `error: unknown argument` and an old usage text. An older gateway shows
   `unknown argument "model-credentials"`.
+- **IAM must have a public key setting** (section 3.1), also when no organization has a vendor key.
+  Without it, the part of the command for the vendor keys stops with exit code 2. The command can
+  then never give exit code 0, and you cannot do step 8. If IAM has no setting, set it in step 2 to
+  the new public key.
+- **Find out if an agent host exists.** Look for each agent host that your gateways or your consoles
+  use, also when its registry of external agents is empty.
+  - An agent host exists: run the command in a gateway that has `[agents.host]` with the address of
+    this agent host. `[agents] enabled = false` is permitted for the command. If no gateway has
+    `[agents.host]`, add it to one gateway (section 1 of `RUNBOOK-external-agents.md`).
+  - An agent host with no public key setting is also an agent host. Do all steps for it: the command
+    must prove that it stores no credential.
+  - Two gateways have different agent hosts: do steps 4 and 6 one time for each agent host, in a
+    gateway that has it.
+  - No agent host exists: give the option `--no-agent-host` in steps 4 and 6. **Never use this
+    option to go around an error.** Nobody then checks the agent credentials, and step 8 can destroy
+    them.
 - You need a platform administrator sign-in, `kubectl`, `jq`, OpenSSL 3 or later (section 2), and
   `curl` 7.76 or later.
 - Get the id of the **old** key from the boot log line `model credential keys loaded` of **each**
@@ -648,10 +680,13 @@ stop the commands with Ctrl-C, run `stty sane`.
    rm "model-key-<new key id>"
    ```
 
-Do not go to step 2 while one gateway does not show all ids. IAM would then seal new vendor keys
-to a key that this gateway does not have.
+**The order is a rule: first each gateway gets the new private key, and then IAM and the agent host
+get the new public key.** Do not go to step 2 while one gateway does not show all ids. IAM and the
+agent host would then seal new values to a key that this gateway does not have.
 
-### Step 2. Give IAM the new public key
+### Step 2. Give IAM and the agent host the new public key
+
+Items 1 to 7 are for IAM. Item 8 is for the agent host.
 
 1. Find the name of the Secret that IAM uses. The examples use `paigasus-model-recipient`:
 
@@ -660,15 +695,16 @@ to a key that this gateway does not have.
      jq -r .iam.modelCredentials.recipientPublicKeySecret
    ```
 
-   With a GitOps tool, find this value in the chart values of the tool.
+   With a GitOps tool, find this value in the chart values of the tool. If the value is empty, IAM
+   has no public key setting. Then make the Secret with the new `public-key` and set the value
+   (section 3.1). Continue at item 3.
 
-2. Replace the content of this Secret:
+2. Replace the public key in this Secret. The command changes only this entry:
 
    ```bash
    [ "$(wc -c < public-key)" -eq 32 ] &&
-     kubectl -n <namespace> create secret generic paigasus-model-recipient \
-       --from-file=public-key=./public-key --dry-run=client -o yaml |
-     kubectl -n <namespace> apply -f -
+     kubectl -n <namespace> patch secret paigasus-model-recipient --type=merge \
+       -p "{\"data\":{\"public-key\":\"$(base64 < public-key | tr -d '\n')\"}}"
    ```
 
 3. Make sure that the Secret **in the cluster** has the new public key. The command shows the key id
@@ -676,12 +712,13 @@ to a key that this gateway does not have.
 
    ```bash
    kubectl -n <namespace> get secret paigasus-model-recipient -o json |
-     jq -er '.data["public-key"]' | base64 -d | openssl dgst -sha256 -r | cut -c1-16
+     jq -er '.data["public-key"] // empty' | base64 -d | openssl dgst -sha256 -r | cut -c1-16
    ```
 
    The output must be `<new key id>`. If it is different, wait until your tool changes the Secret,
-   and look again. **Do not do item 4 before the output is correct.** Then write down the time:
-   `date -u +%Y-%m-%dT%H:%M:%SZ`.
+   and look again. The output `e3b0c44298fc1c14` is the hash of empty input: the command did not find
+   the Secret or its entry `public-key`. **Do not do item 4 before the output is correct.** Then write
+   down the time: `date -u +%Y-%m-%dT%H:%M:%SZ`.
 4. Change `iam.modelCredentials.secretVersion` to a value that it did not have before. The IAM pod
    then restarts. See "The Helm chart" in section 4.5 for `<chart>` and `--version`.
 
@@ -741,24 +778,57 @@ the moment of the run. You can lose a vendor key that the old pod sealed later.
 If you run IAM without the chart, use the setting `recipient_public_key_file` in place of the chart
 value. Make sure that each IAM process that uses this database reads the new public key file.
 
-### Step 3. Make a new service account for the run
+8. **Give the agent host the new public key.** If no agent host exists, go to step 3. Else do ["A
+   change of the gateway key" in
+   `RUNBOOK-agent-host.md`](RUNBOOK-agent-host.md#a-change-of-the-gateway-key). Do this for each
+   agent host. Its item 1 finds one of these two states:
+   - The agent host has a public key setting. It gets the new public key.
+   - The agent host has **no public key setting**. It gets no key, and it refuses each new
+     credential. The command of step 4 must then find no stored credential.
 
-The command needs the action `ResealModelCredentials` at Root. A holder of this action can replace
-each vendor key with a different one. So give it to a new account, for one rotation only.
+   In the two states, do its item 5, the **agent host pod check**. It proves the state for each pod.
 
-> **Never give the role `model_credential_resealer` to the service account of a gateway.** A
-> person who steals the credential of a running gateway could then replace vendor keys.
+An agent host pod with the old key seals each new agent credential to the old key. The command asks
+one pod only, so it cannot find such a pod. Go to step 3 only when all of these are correct: the IAM
+key check, the hard precondition for the IAM pods and, if an agent host exists, the agent host pod
+check. The dry run of step 4 compares the key of the agent host with the new key id. It stops when
+they are different.
 
-The credential of the command is **not** `iam.service_credential_file`. That file holds the
-credential of the gateway, and the command does not use it. The command uses only the token that
-you give to `--iam-credential-file`.
+### Step 3. Make two new service accounts for the run
 
-These calls are the same as in
-[section 1 of the tool policies runbook](RUNBOOK-tool-policies.md#1-provision-the-gateway-identity).
-Only the account and the role are different. The commands use `IAM_URL` of step 2 and `admin-header`.
+The command sends one token to IAM and a different token to the agent host. So it needs two
+accounts:
+
+| | First account | Second account |
+|---|---|---|
+| Label | `iam` | `agent-host` |
+| Name | `model-reseal-<date>` | `agent-reseal-<date>` |
+| Role at Root | `model_credential_resealer` | `agent_credential_resealer` |
+| Action of the role | `ResealModelCredentials` | `ResealAgentCredentials` |
+| What a holder can do | Replace each vendor key with a different one | Replace each agent credential with a different one |
+
+If no agent host exists, make only the first account.
+
+**Never give the two roles to one account.** A role belongs to the account and not to the token. The
+agent host sees the second token. With the two roles, a person who controls the agent host could
+replace vendor keys. The command refuses two equal tokens, but **it cannot see that two tokens
+belong to one account.** You must check it (item 6).
+
+> **Never give one of these roles to the service account of a gateway.** A person who steals the
+> credential of a running gateway could then replace vendor keys or agent credentials. Make new
+> accounts for each rotation.
+
+The credentials of the command are **not** `iam.service_credential_file` and
+`agents.host.service_credential_file`. These files hold the credentials of the gateway, and the
+command does not send them. The command sends only the tokens that you give to
+`--iam-credential-file` and `--agent-host-credential-file`.
+
+These calls are the same as in [section 1 of the tool policies
+runbook](RUNBOOK-tool-policies.md#1-provision-the-gateway-identity). Only the accounts and the roles
+are different. The commands use `IAM_URL` of step 2 and `admin-header`.
 
 1. Get the PRN of the operator-owned organization, for example `paigasus-platform`. Before the grant
-   of item 4, an admin of the organization can issue an API key for the account. After the grant,
+   of item 5, an admin of the organization can issue an API key for an account. After the grant,
    that key also has the rights of the account at Root. **So only platform administrators can be
    admins of this organization, and no tenant uses it.** The organization that owns the gateway
    account is not always such an organization. If you are not sure, make a new one.
@@ -770,28 +840,47 @@ Only the account and the role are different. The commands use `IAM_URL` of step 
 
    If the organization does not exist, do step 1 of that section.
 
-2. Make a service account with a name that no account had before. Write down the `prn` of the
-   response. The last part of the PRN is the UUID of the account.
+2. Set the variables of the account. **Do items 2 to 6 for the first account, and then again for the
+   second account.**
+
+   First account:
+
+   ```bash
+   LABEL="iam"
+   SA_NAME="model-reseal-<date>"
+   ROLE="model_credential_resealer"
+   ```
+
+   Second account:
+
+   ```bash
+   LABEL="agent-host"
+   SA_NAME="agent-reseal-<date>"
+   ROLE="agent_credential_resealer"
+   ```
+
+3. Make the service account with a name that no account had before. Write down the `prn` of the
+   response with the label. The last part of the PRN is the UUID of the account.
 
    ```bash
    curl -sS -X POST "$IAM_URL/v1/service-accounts" \
      -H @admin-header -H "Content-Type: application/json" \
-     --data "{\"owner_prn\": \"$ORG_PRN\", \"name\": \"model-reseal-<date>\"}"
+     --data "{\"owner_prn\": \"$ORG_PRN\", \"name\": \"$SA_NAME\"}"
    SA_PRN="<the prn of the response>"
    SA_ID="<the UUID at the end of that prn>"
    ```
 
-3. Issue one API key with a short expiry, for example one day. `<expiry time>` is a UTC time in the
-   form `YYYY-MM-DDThh:mm:ssZ`. The commands write the token to the file `reseal-token` with mode
-   0600. They print the key id only. Write down this key id for step 7.
+4. Issue one API key with a short expiry, for example one day. `<expiry time>` is a UTC time in the
+   form `YYYY-MM-DDThh:mm:ssZ`. The commands write the token to the file `token-iam` or
+   `token-agent-host` with mode 0600. They print the key id only. Write down this key id for step 7.
 
    ```bash
-   (umask 077 && rm -f issue.json reseal-token &&
+   (umask 077 && rm -f issue.json "token-$LABEL" &&
      curl -sS --fail-with-body -X POST "$IAM_URL/v1/service-accounts/$SA_ID/api-keys" \
        -H @admin-header -H "Content-Type: application/json" \
        --data "{\"scope_prn\": \"$ORG_PRN\", \"expires_at\": \"<expiry time>\"}" \
        -o issue.json &&
-     jq -er .token issue.json > reseal-token &&
+     jq -er .token issue.json > "token-$LABEL" &&
      jq -er .api_key.id issue.json &&
      rm issue.json)
    ```
@@ -804,67 +893,105 @@ Only the account and the role are different. The commands use `IAM_URL` of step 
    rm issue.json
    ```
 
-   If the file has an `api_key`, IAM made the key. Revoke that key with the first call of step 7, and
-   then do this item again.
+   If the file has an `api_key`, IAM made the key. Revoke that key with the first call of step 7,
+   and then do this item again.
 
-4. Grant the role at Root. Write down the `id` of the response for step 7.
+5. Grant the role at Root. Write down the `id` of the response for step 7.
 
    ```bash
    ROOT_PRN="prn:pgs:iam:::root/00000000-0000-0000-0000-000000000000"
    curl -sS -X POST "$IAM_URL/v1/authz/role-grants" \
      -H @admin-header -H "Content-Type: application/json" \
      --data "{\"principal_prn\": \"$SA_PRN\",
-              \"role_key\": \"model_credential_resealer\",
+              \"role_key\": \"$ROLE\",
               \"scope_prn\": \"$ROOT_PRN\"}"
    ```
 
-5. Make sure that the account has no other key. Do this item **after** the grant: IAM then refuses a
-   new key from a person who cannot grant the role at Root. The list must have exactly one entry
-   with the `status` `active`. Its `id` must be the key id of item 3:
+6. Check the account. Do this item **after** the grant: IAM then refuses a new key from a person who
+   cannot grant the role at Root.
 
    ```bash
    curl -sS "$IAM_URL/v1/service-accounts/$SA_ID/api-keys" -H @admin-header
+   curl -sS -G "$IAM_URL/v1/authz/role-grants" -H @admin-header \
+     --data-urlencode "principal_prn=$SA_PRN" | jq -r '.[].role_key'
    ```
 
-   If the list has a different active key, do not start step 4. Do step 7 now, and find out who made
-   the key. Then do step 3 again with a new account.
+   - The first list must have exactly one entry with the `status` `active`. Its `id` must be the key
+     id of item 4. If the list has a different active key, do not start step 4. Do step 7 now, and
+     find out who made the key. Then do step 3 again with new accounts.
+   - The second output must be one line: the role of this account in the table. If it shows the two
+     roles, you used one account two times. Do step 7 now. Then do step 3 again with new accounts.
+
+   After the first account, go back to item 2 for the second account. After the second account, do
+   item 7.
+
+7. Compare the two PRNs that you wrote down. **They must be different.** Then put the two tokens
+   into the file `reseal-tokens`. Each line starts with the label of its token:
+
+   ```bash
+   (umask 077 && rm -f reseal-tokens &&
+     { printf 'iam ' && cat token-iam && printf 'agent-host ' && cat token-agent-host; } > reseal-tokens &&
+     cut -d ' ' -f 1 reseal-tokens)
+   ```
+
+   The output must be the two lines `iam` and `agent-host`. The labels prevent that a token goes to
+   the wrong service. If no agent host exists, do not do this item: step 4 then uses the file
+   `token-iam`.
 
 ### Step 4. Run the command
 
 The command runs in a gateway pod, because only the gateway has the private keys. It reads the
-configuration and the key files of that pod. It connects to IAM and opens no port.
+configuration and the key files of that pod. It connects to IAM and to the agent host, and it opens
+no port. First it does the vendor keys in IAM, and then the agent credentials in the agent host. A
+stop in one part does not prevent the other part.
 
 `kubectl exec` with `deployment/<name>` selects **one** pod of the Deployment. One pod is
 sufficient, because each gateway has the old key and the new key after step 1. With more than one
-gateway Deployment, one run in one of them is sufficient. If the gateways do not have the same old
-keys, the command can report `unknown_key_id` (step 5).
+gateway Deployment, one run in one of them is sufficient, if all gateways have the same agent host.
+Select a Deployment that has `[agents.host]`. If the gateways do not have the same old keys, the
+command can report `unknown_key_id` (step 5).
 
 ```
-paigasus-gateway model-credentials reseal --to-key-id <16 hex> --iam-credential-file <path|-> [--dry-run]
+paigasus-gateway model-credentials reseal --to-key-id <16 hex> --iam-credential-file <path|-> (--agent-host-credential-file <path|-> | --no-agent-host) [--dry-run]
 ```
 
 | Argument | Meaning |
 |---|---|
 | `--to-key-id` | Required. The **new** key id that you wrote down in step 1. Do not copy an id from an error message. |
-| `--iam-credential-file` | Required. The file with the token of step 3. The value `-` reads the token from stdin. |
-| `--dry-run` | Open each blob and write nothing. |
+| `--iam-credential-file` | Required. The file with the first token of step 3. The value `-` reads the token from stdin. |
+| `--agent-host-credential-file` | Required when the gateway has `[agents.host]`. The file with the second token of step 3. The value `-` reads the token from stdin. |
+| `--no-agent-host` | You say that **no agent host exists**. The command then does not check the agent credentials. A gateway with `[agents.host]` refuses this option. |
+| `--dry-run` | Open each blob and write nothing. It applies to the two parts. |
+
+When the two files are `-`, stdin must hold the two lines of `reseal-tokens`. When only one file is
+`-`, stdin must hold only the token, with no label.
 
 The commands name the container with `-c`. Without `-c`, `kubectl` selects a container, and that can
 be a different one.
 
-The image has no shell, and the binary is `/usr/local/bin/paigasus-service`. The token goes through
-stdin and is never an argument. First do a dry run:
+The image has no shell, and the binary is `/usr/local/bin/paigasus-service`. The tokens go through
+stdin and are never an argument. First do a dry run:
 
 ```sh
 kubectl -n <namespace> exec -i deployment/<gateway deployment> -c <gateway container> -- \
   /usr/local/bin/paigasus-service model-credentials reseal \
-  --to-key-id <new key id> --iam-credential-file - --dry-run < ./reseal-token
+  --to-key-id <new key id> --iam-credential-file - --agent-host-credential-file - \
+  --dry-run < ./reseal-tokens
 echo $?
+```
+
+**Only if no agent host exists**, use these arguments and this file in each command of steps 4 and
+6:
+
+```sh
+  --to-key-id <new key id> --iam-credential-file - --no-agent-host \
+  --dry-run < ./token-iam
 ```
 
 A dry run that finds work looks like this, with exit code 3:
 
 ```
+model credentials:
 dry run: nothing was written
 target key: <new key id>
 resealed: 0
@@ -874,122 +1001,167 @@ failed: 0
 remaining: 12
 candidates at the start, for each old key id:
   <old key id>: 12
+external agent credentials:
+dry run: nothing was written
+target key: <new key id>
+resealed: 0
+changed: 0
+gone: 0
+failed: 0
+remaining: 3
+candidates at the start, for each old key id:
+  <old key id>: 3
 ```
 
-**The stop rule.** Compare the line `target key:` with the `<new key id>` that you wrote down in
-step 1. **Stop if they are different.** With the old key id and an IAM that still has the old public
-key, the command also finds nothing and exits with 0.
+The output has one block for each part. With `--no-agent-host`, the second block is only the line
+`external agent credentials: not checked (--no-agent-host)`.
 
-**If this first dry run shows `remaining: 0` and your organizations have vendor keys, do not continue
-at once.** This is not usual. Compare `target key:` with the id in your notes of step 1 again, and do
-the IAM key check of step 2 again:
+**The stop rule.** Compare the line `target key:` of each block with the `<new key id>` that you
+wrote down in step 1. **Stop if they are different.** With the old key id, and with an IAM and an
+agent host that still have the old public key, the command also finds nothing and exits with 0.
 
-- Both show `<new key id>`: the result is correct. No stored blob names an old key. This occurs after
-  an earlier write run, or when the admins replaced or deleted all old credentials after step 2.
-  Continue with step 6.
-- One of them shows a different id: **stop**. The result is for the wrong key.
+`target key:` is only the value of `--to-key-id`. It does not show which key IAM or the agent host
+has. The proof is that the command does not stop: the exit code is 0 or 3, and `remaining:` has a
+number in each block. The command compares the key of each service with the target key, and it stops
+with exit code 2 when they are different. There is one exception: an agent host with no public key
+setting and no stored credential does not stop the command. It refuses each new credential, so
+nothing needs the old key.
+
+**If this first dry run shows `remaining: 0` in a block, and you know that the block must have
+credentials, do not continue at once.** This is not usual. Do these checks:
+
+- Compare `target key:` with the id in your notes of step 1 again. A different id: **stop**. The
+  result is for the wrong key.
+- For the vendor keys, do the IAM key check of step 2 again. A different id: **stop**.
+- For the agent credentials, compare `agents.host.grpc_addr` of this gateway with the address of
+  your agent host. A different agent host: **stop**. Run the command in the correct gateway.
+
+If the checks are correct, the result is correct. No stored blob names an old key. This occurs after
+an earlier write run, or when the admins replaced or deleted all old credentials after step 2. If
+the two blocks show `remaining: 0`, continue with step 6.
 
 Then run the same command without `--dry-run`:
 
 ```sh
 kubectl -n <namespace> exec -i deployment/<gateway deployment> -c <gateway container> -- \
   /usr/local/bin/paigasus-service model-credentials reseal \
-  --to-key-id <new key id> --iam-credential-file - < ./reseal-token
+  --to-key-id <new key id> --iam-credential-file - --agent-host-credential-file - \
+  < ./reseal-tokens
 echo $?
 ```
 
 You can stop the command and run it again at any time. Ctrl-C can stop only the local `kubectl`. The
-command in the pod can then continue. This loses no data. Step 7 ends its access to IAM.
+command in the pod can then continue. This loses no data. Step 7 ends its access to IAM and to the
+agent host.
 
-The summary goes to stdout. The problems go to stderr.
+The two blocks go to stdout. The problems go to stderr.
 
 | Line | Meaning |
 |---|---|
 | `target key` | The value of `--to-key-id`. All other lines are about this key. |
 | `resealed` | The blobs that the command replaced. |
-| `changed` | The credential changed after the command read it, for example because an admin changed the secret. It can also mean that a write of the command succeeded and its answer was lost. |
-| `gone` | An admin deleted the credential during the run. |
+| `changed` | The credential changed after the command read it, for example because an admin changed the secret. For an agent, it can also mean that an admin removed the credential or archived the agent. It can also mean that a write of the command succeeded and its answer was lost. |
+| `gone` | An admin deleted the vendor key during the run. In the block of the agents, it is always 0. |
 | `failed` | The credentials that the command could not reseal. Each one has a line on stderr. |
 | `remaining` | The credentials that are not sealed to the target key. In a dry run, this is each credential that needs a reseal. `unknown` means that the command stopped before it knew the number. |
-| `candidates at the start, for each old key id` | The credentials of the first list, by the key id of their blob. `unreadable` is a blob with a bad header. After a write run, these numbers do **not** tell what remains: look at `remaining`. Gateway 0.10.0 and 0.11.0 show the label `candidates for each old key id`. |
+| `candidates at the start, for each old key id` | The credentials of the first list, by the key id of their blob. `unreadable` is a blob with a bad header. After a write run, these numbers do **not** tell what remains: look at `remaining`. |
 
 | Exit code | Meaning | What you do |
 |---|---|---|
-| 0 | The last list was empty: no stored blob names a key other than the target key. With `--dry-run`: the same. **Exit 0 does not prove that each blob opens.** It reads the key id of each blob only. It proves the state of that moment. | Compare `target key:` with `<new key id>`. If they are different, the result is for the wrong key: stop. After the first dry run, see the stop rule. After a write run, do step 6. After step 6, continue with step 7. |
-| 1 | Bad arguments, a bad configuration, a bad token file, or the private keys of the pod do not include the target key. The command wrote nothing. | Correct the problem that stderr shows. |
-| 2 | The command stopped early because of an answer of IAM. It can have resealed some credentials. | See the table below. Then run the command again. |
-| 3 | The run ended and credentials remain. With `--dry-run`: credentials need a reseal. | After a dry run, do the write run. After a write run, do step 5. |
+| 0 | The last lists of IAM and of the agent host were empty: no stored blob names a key other than the target key. With `--dry-run`: the same. With `--no-agent-host`, it is true only for IAM. **Exit 0 does not prove that each blob opens.** It reads the key id of each blob only. It proves the state of that moment. | Compare `target key:` with `<new key id>`. If they are different, the result is for the wrong key: stop. After the first dry run, see the stop rule. After a write run, do step 6. After step 6, continue with step 7. |
+| 1 | Bad arguments, a bad configuration, a bad token file, or the private keys of the pod do not include the target key. The command made no call and wrote nothing. | Correct the problem that stderr shows. |
+| 2 | One part stopped early, or nobody checked the agent credentials. The command can have resealed some credentials. | See the tables below. Then run the command again. |
+| 3 | The run ended and credentials remain in one or in the two databases. With `--dry-run`: credentials need a reseal. | After a dry run, do the write run. After a write run, do step 5. |
+
+Exit code 2 has priority over 3. So with exit code 2, credentials can also remain in the part that
+did not stop. Read the two blocks.
 
 A different exit code, or a lost connection, means that you do not know the result. `kubectl` can
 also exit 1 when it cannot start the command. Read stderr, and run the command again.
 
 After a write run, `failed: 0` with a `remaining` of more than 0 means that something sealed to an
-old key during the run. Do the hard precondition of step 2 again.
+old key during the run. For the vendor keys, do the hard precondition of step 2 again. For the agent
+credentials, do the [agent host pod check](RUNBOOK-agent-host.md#a-change-of-the-gateway-key) again.
 
-**Exit 1.** The command prints `error:` and the cause, or
-`the key ring does not have the target key <id>`. With a configuration that does not load or is not
-valid, the command prints a fixed text with no reason. The boot log of the gateway has the reason.
-For the key ring message, check `<new key id>` and step 1.
+**Exit 1.** The command prints one line with `error:` and the cause. It prints no block. For a wrong
+argument, it also prints the usage. With a configuration that does not load or is not valid, it
+prints a fixed text with no reason. The boot log of the gateway has the reason.
 
-**Exit 2.** A message that names a call has the form
-`the IAM call <call> failed with <code> (<reason>)`.
+| Message contains | What you do |
+|---|---|
+| `the key ring does not have the target key <id>` | Compare `<id>` with `<new key id>`. If they are equal, this gateway does not have the new private key: do items 4 to 8 of step 1 for it. |
+| `--agent-host-credential-file is required: this gateway has [agents.host]` | Give the second token. |
+| `--no-agent-host is wrong: this gateway has [agents.host]` | An agent host exists. Remove the option, and give the second token. |
+| `--iam-credential-file and --agent-host-credential-file hold the same token` | Do step 3 for the second account. |
+| `with both credential files -, stdin must hold two lines` | Make `reseal-tokens` again (step 3, item 7). Give `-i` to `kubectl exec`. |
+| `the token of --iam-credential-file:` or `the token of --agent-host-credential-file:` | The token is empty, too large or not valid. With `it has a space`, the file has a label, but only one of the two files is `-`. Use a file with only the token. |
+| `the file of iam.tls ca_cert_path cannot be used (the path is not shown): it must be readable, have a certificate in PEM form, and each certificate in it must be valid` | Correct the CA file of `[iam.tls]` in this gateway, or its mount. If an entry in the file is not valid, remove the entry. Then run the command again. |
+| `the file of agents.host.tls ca_cert_path cannot be used (the path is not shown): it must be readable, have a certificate in PEM form, and each certificate in it must be valid` | Correct the CA file of `[agents.host.tls]` in this gateway, or its mount. If an entry in the file is not valid, remove the entry. Then run the command again. |
+
+**Exit 2.** A message that names a call has the form `the IAM call <call> failed with <code>
+(<reason>)` or `the agent host call <call> failed with <code> (<reason>)`. This table is for the
+vendor keys in IAM:
 
 | Message contains | Cause | What you do |
 |---|---|---|
-| `Unauthenticated` | The token is wrong, expired or revoked. | Revoke the old API key: the first call of step 7. Then do only items 3 and 5 of step 3 again, for the **same** account. Do not make a second account. |
-| `PermissionDenied` | The account does not have the role at Root. | Check the grant of step 3. |
+| `Unauthenticated` | The token is wrong, expired or revoked. | Revoke the old API key: the first call of step 7. Then set `LABEL`, `SA_PRN` and `SA_ID` of the first account again. Do only items 4, 6 and 7 of step 3, for the **same** account. Do not make a new account. |
+| `PermissionDenied` | The first account does not have the role `model_credential_resealer` at Root. | Check the grant of step 3. |
 | `Unavailable` or `DeadlineExceeded`, `after 3 tries` | IAM did not answer. | Check IAM and the `[iam]` settings of the gateway. Run again. |
-| `Unimplemented`, `the capability iam.models is off in IAM` | IAM has no public key setting. | See section 3.1. |
+| `Unimplemented`, `the capability iam.models is off in IAM` | IAM has no public key setting. | Set the new public key (section 3.1). Then do items 3 to 7 of step 2, and run the command again. |
 | `Unimplemented`, `IAM is too old` | IAM does not have the two calls. | Deploy the new IAM. |
 | `IAM seals to the key <a>, not to the target key <b>` | IAM uses a different public key, or `--to-key-id` is wrong. | Compare `<b>` with the new key id of step 1. Then do the IAM key check of step 2. |
 | `InvalidArgument`, `model-field-invalid`, `IAM can have another recipient key` | The public key of IAM changed during the run. | Do the IAM key check of step 2. |
 | `Internal` | IAM failed. For example, it cannot read its public key file. | Read the IAM log (section 3.1). |
 | Any other text | An answer that the command cannot use. | Keep all private keys. Read the IAM log. |
 
+This table is for the agent credentials in the agent host:
+
+| Message contains | Cause | What you do |
+|---|---|---|
+| `nobody checked the credentials of the external agents` | This gateway has no `[agents.host]`. | Run the command in a gateway that has it. Give `--no-agent-host` only when no agent host exists. |
+| `Unauthenticated` | The token is wrong, expired or revoked. | Revoke the old API key: the first call of step 7. Then set `LABEL`, `SA_PRN` and `SA_ID` of the second account again. Do only items 4, 6 and 7 of step 3, for the **same** account. |
+| `PermissionDenied` | The second account does not have the role `agent_credential_resealer` at Root. | Check the grant of step 3. |
+| `Unavailable`, `(iam-unavailable)` | The agent host cannot ask IAM, or IAM is too old and does not know the action. | Check IAM and its release ("Before you start"). |
+| `Unavailable`, `(agent-credential-sealing-failed)` | The agent host cannot read its public key file. | Read the `error` lines of the agent host. Correct the file or the Secret. |
+| `Unavailable` or `DeadlineExceeded`, `after 3 tries`, with another reason or no reason | The agent host did not answer. | Check the agent host and the `[agents.host]` settings of the gateway. Run again. |
+| `Unimplemented`, `the agent host is too old and does not have this call` | The agent host has no reseal calls, or the address is not an agent host. | Check `agents.host.grpc_addr`. If it is correct, update the agent host. **Do not use `--no-agent-host`.** |
+| `the agent host seals to the key <a>, not to the target key <b>` | The agent host uses a different public key, or `--to-key-id` is wrong. This agent host has a public key setting, also when you found none. | Compare `<b>` with the new key id of step 1. If they are equal, follow the paragraph for this message in ["A change of the gateway key"](RUNBOOK-agent-host.md#a-change-of-the-gateway-key). |
+| `the agent host has no public key setting (external_agents.recipient_public_key_file) and has stored credentials` | The agent host had a public key before, and somebody removed the setting. | Set the new public key: the paragraph "set the public key" in item 1 of ["A change of the gateway key"](RUNBOOK-agent-host.md#a-change-of-the-gateway-key), and then its items 3 to 6. Then run the command again. |
+| `InvalidArgument`, `the agent host can have another recipient key` | The public key of the agent host changed during the run. | Do item 8 of step 2 again. |
+| Any other text | An answer that the command cannot use. | Keep all private keys. Read the log of the agent host. |
+
 ### Step 5. Handle each credential that failed
 
 If no credential failed, go to step 6. A line on stderr names each credential that failed:
-`cannot reseal the model credential <id> of <scope PRN>: <reason>`.
+
+- A vendor key: `cannot reseal the model credential <id> of <scope PRN>: <reason>`.
+- An agent credential: `cannot reseal the credential of the external agent <agent PRN>: <reason>`.
+
+"Replace the value" in this table means one of these:
+
+- A vendor key: "To replace a vendor key, or to delete it" below.
+- An agent credential: "To set an agent credential again" below.
 
 | Reason | Meaning | What you do |
 |---|---|---|
-| `unknown_key_id` | The private key of this blob is not in this gateway. | **Do not replace the vendor key yet.** Find that private key, and add it again (see below). Replace the vendor key only when the private key is lost. |
-| `aad_mismatch` | The blob does not open for this credential. It was copied from a different row, or the key is wrong. A model call with it does not work either. | Replace the vendor key. |
-| `format` | The blob has a bad header, or its content is not text. The command cannot reseal it. | An admin must enter the vendor key again. |
+| `unknown_key_id` | The private key of this blob is not in this gateway. | **Do not replace the value yet.** Find that private key, and add it again (see below). Replace the value only when the private key is lost. |
+| `aad_mismatch` | The blob does not open for this credential. It was copied from a different row, or the key is wrong. A call with it does not work either. | Replace the value. |
+| `format` | The blob has a bad header, or its content is not text. The command cannot reseal it. | Replace the value. |
 | `internal` | The cryptographic library failed. It says nothing about the blob. | Run the command again. |
 | `self_check` | The new blob did not pass the check of the command. The command wrote nothing. | Run the command again. If it occurs again, keep all private keys and report the problem. |
-| `generation` | The generation of the credential cannot increase. | Replace the vendor key. |
+| `generation` | The generation of the credential cannot increase. A normal write cannot cause this. | Vendor key: replace it. Agent credential: keep all private keys and report the problem. |
 
 A line `cannot read the model credential <id> of <scope PRN>` has no reason. The gateway does not
 understand the row, for example because it is older than IAM and does not know the provider. Deploy
 the gateway of the same release as IAM, and run again. Do not replace the vendor key for this.
 
-**To add an old private key again.** The summary shows the old key ids. `<old key id>` is the id of
-the key that is missing.
+A line `cannot read the credential of the external agent <agent PRN>` also has no reason. The
+gateway does not understand the row. Deploy the gateway of the same release as the agent host, and
+run again. If the line stays, keep all private keys and report the problem.
 
-1. Find the private key. Look in the Secrets of the other gateways and in the copies of step 8 of
-   earlier rotations. The commands of step 8, item 1 make a copy from a Secret.
-2. Put a copy into the working directory with the name `model-key-<old key id>`. Never use the name
-   of an existing Secret entry.
-3. Calculate the key id of the file. The 16 bytes of `printf` are the DER header of an X25519 key.
-
-   ```bash
-   KEY_ENTRY="model-key-<old key id>"
-   (printf '\060\056\002\001\000\060\005\006\003\053\145\156\004\042\004\040' &&
-     cat "$KEY_ENTRY") |
-     openssl pkey -inform DER -pubout -outform DER | tail -c 32 |
-     openssl dgst -sha256 -r | cut -c1-16
-   ```
-
-   The output must be `<old key id>`. If it is different, this is not the correct key. Find the
-   correct file.
-
-4. Do items 4 to 8 of step 1 for each Secret and each Deployment that does not have the key. In these
-   items, use `<old key id>` in place of `<new key id>`. Keep all other entries and paths. Do not do
-   items 1 to 3 of step 1, because they make a new key pair.
-5. Run the command of step 4 again. The `--to-key-id` stays the new key id.
-6. When each boot log shows `<old key id>`, delete the copy in the working directory. Keep the
-   original.
+**To add an old private key again.** The summary shows the old key ids. Do items 1 to 5 of ["Add a
+missing private key to a gateway"](#add-a-missing-private-key-to-a-gateway) for the old key that is
+missing. Then run the command of step 4 again. The `--to-key-id` stays the new key id.
 
 **To replace a vendor key, or to delete it.** The last part of the scope PRN is
 `organization/<id>`, `team/<id>` or `project/<id>`. In the HTTP paths, `<level>` is
@@ -1026,25 +1198,60 @@ A restored scope is active again, and its API keys and models can work again. Ke
 After the change, archive each scope that you restored (`POST /v1/<level>/<id>/archive`). Start with
 the lowest scope.
 
+**To set an agent credential again.** The last part of the agent PRN is the UUID of the agent. The
+person who manages the agent has the value. Do one of these:
+
+- Set the credential again with `PUT /v1/external-agents/{agent}/credential`. The steps are in
+  [`RUNBOOK-external-agents.md`, "Set or replace a
+  credential"](RUNBOOK-external-agents.md#set-or-replace-a-credential). The agent host seals the
+  value to the new key. This ends the open runs of the agent. With the same value, do only items 2
+  to 5 of these steps: the agent does not change. If the platform administrator of this section also
+  has the role, use the `admin-header` of this section. Do not delete it: step 7 needs it. Another
+  person uses their own directory and their own file.
+- If nobody uses the agent, archive it with `DELETE /v1/external-agents/{agent}`. This removes the
+  blob.
+
+The caller needs the role `external_agent_registrar` or `agent_admin` at the organization. The role
+`org_admin` is not sufficient.
+
+The agent host refuses these changes in an archived organization, because IAM refuses the right. So
+first restore the organization, and archive it again after the change. See the two paragraphs before
+this one.
+
+After each change, run the command of step 4 again.
+
 ### Step 6. Do a dry run again
 
-Do the hard precondition of step 2 again. Then run the `--dry-run` command of step 4.
+Do the hard precondition of step 2 (the IAM pods) again. If an agent host exists, also do the
+[agent host pod check](RUNBOOK-agent-host.md#a-change-of-the-gateway-key) again. An agent host with
+no public key setting must still have none. Then run the `--dry-run` command of step 4.
 
 **Continue only when all of these are true:**
 
 - The exit code is 0.
-- The line `target key:` shows the `<new key id>` that you wrote down in step 1.
-- The summary shows `remaining: 0`.
+- The line `target key:` of each block shows the `<new key id>` that you wrote down in step 1.
+- The two blocks show `remaining: 0`. If no agent host exists, the second block is the line
+  `external agent credentials: not checked (--no-agent-host)`.
+
+Write down the time of this result. Step 8 needs it: `date -u +%Y-%m-%dT%H:%M:%SZ`. If you do this
+step more than one time, use the time of the last result.
+
+**A result from before the end of step 2 is no proof.** This applies to an empty list and to exit
+code 0. At that time, IAM or the agent host could still seal to the old key.
+
+With more than one agent host, all of this must be true for each of them.
 
 The check reads key ids only. It does not prove that each blob opens. To test a key, see
 section 11.
 
-### Step 7. Remove the account of the run
+### Step 7. Remove the accounts of the run
 
-1. Remove the access. `<key id>` and `<grant id>` are the two ids of step 3. If you issued more than
-   one API key, do the first call for each of them.
+1. Remove the access. **Do this item for each account of step 3.** `<account id>` is the UUID of the
+   account. `<key id>` and `<grant id>` are the ids that you wrote down for this account. If you
+   issued more than one API key for the account, do the first call for each of them.
 
    ```bash
+   SA_ID="<account id>"
    curl -sS --fail-with-body -X DELETE \
      "$IAM_URL/v1/service-accounts/$SA_ID/api-keys/<key id>" -H @admin-header
    curl -sS --fail-with-body -X DELETE \
@@ -1056,26 +1263,32 @@ section 11.
    The three calls revoke the API key, revoke the role grant and archive the service account. A
    call that succeeds prints nothing. Do not archive the operator-owned organization.
 
-2. Make sure that no account has the role. The output must be `[]`:
+2. Make sure that no account has one of the two roles. Each of the two outputs must be `[]`:
 
    ```bash
-   curl -sS -G "$IAM_URL/v1/authz/role-grants" -H @admin-header \
-     --data-urlencode "scope_prn=prn:pgs:iam:::root/00000000-0000-0000-0000-000000000000" \
-     --data-urlencode "role_key=model_credential_resealer"
+   for ROLE in model_credential_resealer agent_credential_resealer; do
+     echo "$ROLE:"
+     curl -sS -G "$IAM_URL/v1/authz/role-grants" -H @admin-header \
+       --data-urlencode "scope_prn=prn:pgs:iam:::root/00000000-0000-0000-0000-000000000000" \
+       --data-urlencode "role_key=$ROLE"
+     echo
+   done
    ```
 
-   If the list has a grant, it is from this run or from an earlier rotation. Revoke it with the
+   If a list has a grant, it is from this run or from an earlier rotation. Revoke it with the
    second call of item 1, and look again.
 
 3. Delete the files of the run:
 
    ```bash
-   rm -f reseal-token issue.json patch.json body.json
+   rm -f reseal-tokens token-iam token-agent-host issue.json patch.json body.json
    ```
 
 4. Do one of these:
-   - You continue with step 8 now: do the IAM key check of step 2 again. **The output must be
-     `<new key id>`.** If it is not, do not do step 8.
+   - You continue with step 8 now: do the IAM key check of step 2 again. **The output must be `<new
+     key id>`.** Also do the hard precondition of step 2 (the IAM pods) again. If an agent host
+     exists, do the agent host pod check again. An agent host with no public key setting must still
+     have none. If one of these checks is not correct, do not do step 8.
    - You stop here, or step 8 must wait: do no check now.
 5. In each case, delete the token of the administrator now. Step 8 does not use it:
 
@@ -1085,25 +1298,46 @@ section 11.
 
 ### Step 8. Remove the old private key from the gateways
 
-Do this step only when all of these are true:
+**After this step, a blob that still needs the old key does not open.** Do this step only when all
+of these are true:
 
-- Step 6 gave exit code 0 for `<new key id>`.
-- No IAM pod has the old key.
-- The IAM key check directly before this step showed `<new key id>`.
-- The agent host does not need the old key. Exit code 0 does not cover the credentials of external
-  agents. This applies when the agent host has `external_agents.recipient_public_key_file` (chart
-  value `agentHost.externalAgents.recipientPublicKeySecret`), or had it before. Then do "A change of
-  the gateway key" in `RUNBOOK-agent-host.md`. The `recipient_key_id` of
-  `ListExternalAgentCredentialsToReseal` must be `<new key id>`. That section shows how to compare
-  it. A different id: **stop**. Do not remove the old key. The list must also give no row.
+1. **Each pod of each gateway has the new private key now.** Its boot log shows `<new key id>` in
+   `key_ids` (step 1, item 8). Look at all pods again.
+2. No pod can seal a new value to the old key. You did these checks directly before this step (step
+   7, item 4):
+   - Each IAM pod reads the new public key.
+   - If an agent host exists, each of its pods reads the new public key. **Or** the agent host has
+     no public key setting, and the command found no stored credential: step 6 gave `remaining: 0`
+     for it.
+3. **After the change of the public keys**, step 6 gave exit code 0 for `<new key id>`, with
+   `remaining: 0` in the two blocks. This is true **for each agent host**. An empty list or exit
+   code 0 from before the change is no proof.
+4. No run of step 6 used `--no-agent-host`. The only exception: no agent host exists. Then the
+   second block is `external agent credentials: not checked (--no-agent-host)`.
+5. The IAM key check directly before this step showed `<new key id>`.
+6. 300 s passed after the last time that you wrote down in step 6. Then no gateway uses an old route
+   from its cache.
 
-Do step 8 directly after step 7. If you waited, make `admin-header` again, do the IAM key check, and
-do steps 3, 6 and 7 again.
+If one of them is not true, or if you are not sure, **stop** and keep the old key. The gateways work
+with the two keys. Then do this:
 
-`<old entry>` is the name of an **old** private key in the Secret and in the mount. In the example of
-step 1, it is `model-key-1`. After a later rotation, it is `model-key-<old key id>`. In the boot log,
-`key_ids` has the same order as `private_key_files`. Use this to find the entry of each key id. If
-there is more than one old key, do each item for all of them.
+- **Only condition 6 is not true:** wait until the 300 s are over.
+- **Condition 1 is not true:** give the new private key to this gateway. Do ["Add a missing private
+  key to a gateway"](#add-a-missing-private-key-to-a-gateway) for the new key. Do not run the command
+  of step 4 now: step 7 removed its accounts. If the boot log is no longer available, restart the
+  gateway (step 1, item 7), and read it again. Then do the next point.
+- **In each other case:** correct the problem. Then make `admin-header` again, because step 7
+  deleted it. Start the port forward, and set `IAM_URL` again. Do the IAM key check and the hard
+  precondition of step 2. If an agent host exists, also do the agent host pod check. Then do steps 3
+  to 7 again, and look at this list again.
+
+Do step 8 directly after step 7 and after the wait of 300 s. If you stopped for longer, do the last
+point of this list first.
+
+`<old entry>` is the name of an **old** private key in the Secret and in the mount. In the example
+of step 1, it is `model-key-1`. After a later rotation, it is `model-key-<old key id>`. In the boot
+log, `key_ids` has the same order as `private_key_files`. Use this to find the entry of each key id.
+If there is more than one old key, do each item for all of them.
 
 With more than one gateway, complete each item for **all** Secrets or **all** Deployments before you
 start the next item.
@@ -1118,7 +1352,7 @@ start the next item.
    GATEWAY_SECRET="paigasus-gateway-model-key"
    [ ! -e "$OLD_COPY" ] &&
      (umask 077 && kubectl -n <namespace> get secret "$GATEWAY_SECRET" -o json |
-       jq -er --arg entry "$OLD_ENTRY" '.data[$entry]' | base64 -d > "$OLD_COPY") &&
+       jq -er --arg entry "$OLD_ENTRY" '.data[$entry] // empty' | base64 -d > "$OLD_COPY") &&
      wc -c "$OLD_COPY"
    ```
 
@@ -1127,17 +1361,18 @@ start the next item.
    not, delete the file, and do the command again.
 
    **`wc -c` must show 32. If it does not, stop.** The copy is not good, and item 5 deletes the
-   original. Also calculate the key id of the copy (step 5, "To add an old private key again", item
-   3). It must be `<old key id>`. If it is different, `<old entry>` is the name of another key: stop.
+   original. Also calculate the key id of the copy: do item 3 of ["Add a missing private key to a
+   gateway"](#add-a-missing-private-key-to-a-gateway). It must be `<old key id>`. If it is different,
+   `<old entry>` is the name of another key: stop.
 
    Put the copy in a safe place, for example a password manager or a secret store that only the
    operators can read. It must not be in the same place as the database backups: the key and a
-   backup together disclose the vendor keys. The key is binary, so a text field needs its base64
-   form. Read the copy back from that place, and do `wc -c` and the key id calculation with it. If
-   the safe place already has a copy, do the same check with that copy. Then delete the local file.
-   See "Backups" at the start of this section for the time that you must keep the copy. If two
-   Secrets have a key with the same key id, make and check a copy from each Secret. Then keep one
-   copy.
+   backup together disclose the vendor keys or the agent credentials. The key is binary, so a text
+   field needs its base64 form. Read the copy back from that place, and do `wc -c` and the key id
+   calculation with it. If the safe place already has a copy, do the same check with that copy. Then
+   delete the local file. See "Backups" at the start of this section for the time that you must keep
+   the copy. If two Secrets have a key with the same key id, make and check a copy from each Secret.
+   Then keep one copy.
 
 2. For each Deployment, remove the old path from `private_key_files`, and remove the old file from
    the Deployment. A listed file that does not exist stops the boot.
@@ -1176,20 +1411,148 @@ start the next item.
    has the encrypted entry: revert the change, and wait until the list shows the entry.
 
    If you cannot get the entry back, do steps 1 and 2 with another new key. In step 1, item 6,
-   **replace** the path of the missing file, and its entry in a volume, with the new one. Do not keep
-   that path: a gateway does not start without a file of its list. In step 1, items 8 and 9, the boot
-   logs cannot show the id of the lost key. They must show the id of each other key and the id of the
-   new key. After step 2, the admins must enter each vendor key again. If the agent host seals agent
-   credentials, also give it the new public key. Then the admins must set each agent credential again
-   (see "A change of the gateway key" in `RUNBOOK-agent-host.md`).
+   **replace** the path of the missing file, and its entry in a volume, with the new one. Do not
+   keep that path: a gateway does not start without a file of its list. In step 1, items 8 and 9,
+   the boot logs cannot show the id of the lost key. They must show the id of each other key and the
+   id of the new key. After step 2, the admins must enter each vendor key again. If the agent host
+   seals agent credentials, also give it the new public key (step 2, item 8). Then the admins must
+   set each agent credential again ("To set an agent credential again" in step 5).
 
 6. Make sure that the working directory has no private key and no token. Then delete the directory.
 
-A blob that still names the old key does not open. The call fails with 503
-`model-credential-unavailable`, and the counter
-`gateway_model_credential_open_failures_total{reason="unknown_key_id"}` increases. Then add the old
-key again (see step 5), and do steps 3 to 8 again. **This recovery needs the copy of item 1.** With
-no copy, the vendor key is lost, and an admin must replace it.
+**If a blob still names the old key**, it does not open:
+
+| Blob | Answer to the call | Counter that increases |
+|---|---|---|
+| A vendor key | 503 `model-credential-unavailable` | `gateway_model_credential_open_failures_total{reason="unknown_key_id"}` |
+| An agent credential | 502 `agent-credential-unavailable` | `gateway_agent_credential_open_failures_total{reason="unknown_key_id"}` |
+
+Then add the old key again, and do steps 3 to 8 again, as the next section says. **This recovery
+needs the copy of item 1.** With no copy, the value is lost, and an admin must enter it
+again. This also occurs after a restore of an old backup of one of the two databases.
+
+### Add a missing private key to a gateway
+
+Use this procedure when a gateway does not have a private key that a stored blob needs. The old key
+or the new key can be missing. In both cases, add the key that exists. **Do not make a new key while
+a copy of the missing key exists.** Items 1 to 5 do not run the reseal.
+
+**Preparation.** First read ["Before you start"](#before-you-start). You need OpenSSL 3 or later,
+`kubectl` and `jq`. The rules for a GitOps tool and for more than one gateway Deployment also apply
+here. Go into the working directory. Step 8 deletes it, so make it again if it does not exist.
+
+`<missing key id>` is the id of the key that the gateway does not have. For an agent credential, the
+field `key_id` of the gateway log line shows it. The summary of step 4 shows the old key ids.
+
+During a rotation, the **new key** is the key of step 1, with the `<new key id>`. When no rotation
+runs, it is the key to which IAM and the agent host seal now. Each other key is an old key. If you do
+not know the new key id, make `admin-header` ("Before you start"), and do items 6 and 7 of
+[step 2](#step-2-give-iam-and-the-agent-host-the-new-public-key). Item 7 shows the key id that IAM
+uses now. This is the new key id only when step 2 is complete.
+
+1. Find the private key. If the working directory still has the file `model-key-<missing key id>`, go
+   to item 3. If not, look in the Secrets of the other gateways. With Sealed Secrets, an earlier Git
+   commit can have the encrypted entry. For an old key, also look in the copies of step 8 of earlier
+   rotations. The commands of step 8, item 1 make a copy from a Secret. If you find no copy, go to
+   "If no copy of the key exists" below.
+2. Put a copy into the working directory with the name `model-key-<missing key id>`. Never use the
+   name of an existing Secret entry.
+3. Calculate the key id of the file. The 16 bytes of `printf` are the DER header of an X25519 key.
+
+   ```bash
+   KEY_ENTRY="model-key-<missing key id>"
+   [ "$(wc -c < "$KEY_ENTRY")" -eq 32 ] &&
+     (printf '\060\056\002\001\000\060\005\006\003\053\145\156\004\042\004\040' &&
+       cat "$KEY_ENTRY") |
+     openssl pkey -inform DER -pubout -outform DER | tail -c 32 |
+     openssl dgst -sha256 -r | cut -c1-16
+   ```
+
+   The output must be `<missing key id>`.
+
+   - `e3b0c44298fc1c14`: **this is no key id, and the key can be good.** It is the hash of empty
+     input: `openssl` failed. Look at `openssl version`. On macOS, `/usr/bin/openssl` is LibreSSL and
+     does not know X25519 (section 2). Use OpenSSL 3 or later, and do this item again.
+   - No output: the file does not exist, or it does not have 32 bytes. A copy in base64 form is
+     longer: decode it first.
+   - A different id: this is not the correct key. Find the correct file.
+
+4. Do items 4 to 8 of [step 1](#step-1-add-the-new-private-key-to-each-gateway) for each Secret and
+   each Deployment that does not have the key. In these items, use `<missing key id>` in place of
+   `<new key id>`. Keep all other entries and paths. If the list has a path for this key and its file
+   does not exist any more, replace this path in item 6: a gateway does not start without a file of
+   its list. Do not do items 1 to 3 of step 1, because they make a new key pair.
+5. When each boot log shows `<missing key id>`, delete the copy in the working directory. Keep the
+   original.
+
+Then do one of these:
+
+- **The new key was missing.** No reseal is necessary. If a step of this section sent you here, go
+  back to it.
+- **An old key was missing, and step 5 sent you here.** Go back to step 5.
+- **An old key was missing, in each other case.** Now do the reseal, also when the rotation ended
+  some time ago:
+  1. Do "To continue later" in [section 5](#5-rotate-the-gateway-key). It makes `admin-header`, the
+     port forward and the shell variables again. It also completes step 2, or does its checks again.
+  2. The checks of the pods need the time that you wrote down in step 2. If you do not have it any
+     more, do items 3 to 7 of step 2 again. If an agent host with a public key setting exists, also do
+     items 3 to 5 of [its key change](RUNBOOK-agent-host.md#a-change-of-the-gateway-key) again.
+  3. Do [step 3](#step-3-make-two-new-service-accounts-for-the-run) to
+     [step 8](#step-8-remove-the-old-private-key-from-the-gateways). Do not start with step 4: it
+     needs the accounts and the token files of step 3.
+
+**If no copy of the key exists**, each value that is sealed to this key is lost, and an admin must
+enter it again ([step 5](#step-5-handle-each-credential-that-failed)). These rules apply:
+
+- **Do not replace a value while IAM or the agent host still seals to the lost key.** The new value
+  would also be lost.
+- **Do not restart a gateway before the items below tell you.** Read the boot log of each pod that
+  runs (step 1, item 8). A pod that shows the lost key id in `key_ids` has the key in memory, and it
+  opens the values until it stops. If a boot log is not available, assume that the pod has the key.
+- A gateway does not start without a file of its list. So in step 1, item 6, **replace** the path of
+  the lost file, and its entry in a volume. In step 1, items 8 and 9, the boot logs cannot show the
+  lost key id.
+
+**An old key is lost:**
+
+1. Use one row:
+
+   | State | What you do |
+   |---|---|
+   | No pod has the lost key in memory. | Do item 2. |
+   | A pod has it, and step 2 is complete. | The admins first replace each value that they know. Then do item 2. |
+   | A pod has it, step 2 is not complete, and each gateway has the new key. | Complete step 2 first. It restarts no gateway. Then use the row before this one. |
+   | A pod has it, and a gateway does not have the new key. | Do item 2. The restart is necessary. The lost values do not work until an admin replaces them after step 2. |
+
+2. Correct each gateway that has the path of the lost file in its list:
+   - The list has a different key: remove the path, and its entry in a volume. Then do items 7 and 8
+     of step 1.
+   - The lost file is the only path: an empty list also stops the boot. If the new key exists, do
+     items 1 to 5 of this section for it. If not, do step 1. Replace the path as the rule says.
+3. Use one row:
+
+   | State | What you do |
+   |---|---|
+   | Step 5 sent you here. | Go back to step 5, and replace the lost values. The accounts and the token files of step 3 still exist: do not make new ones. |
+   | Each other case | Do items 1 and 2 of the reseal of an old key (see above). Then do steps 3 to 8. The command reports `unknown_key_id` for each lost value that remains. An admin replaces it in step 5. Do step 8 only for the old keys that the gateways still have. If they have none, stop after step 7. |
+
+**The new key is lost.** The lost values are the ones that an admin entered after IAM or the agent
+host got its public key, and the ones that step 4 resealed. A value that is still sealed to an old
+key is not lost while the gateways have that old private key. So keep all old keys. The restart in
+item 1 is necessary, and the lost values do not work from then until an admin replaces them. So first
+ask the admins to have the values ready.
+
+1. Do [step 1](#step-1-add-the-new-private-key-to-each-gateway) with another new key. Replace the path
+   as the rule says.
+2. Do [step 2](#step-2-give-iam-and-the-agent-host-the-new-public-key) with this key, for IAM and for
+   the agent host. "Before you start" shows how to make `admin-header`.
+3. Use one row. If the accounts and the token files of step 3 still exist, use them and do not do step
+   3 again:
+
+   | State | What you do |
+   |---|---|
+   | The gateways have an old key. | Do steps 3 to 8. The command reports `unknown_key_id` for each lost value. An admin replaces it in step 5. |
+   | The gateways have no old key, for example because step 8 is complete. | Each stored value is lost. An admin replaces each vendor key and sets each agent credential again. To find a value that you forgot, do steps 3 to 7: step 6 must give exit code 0. |
 
 ---
 

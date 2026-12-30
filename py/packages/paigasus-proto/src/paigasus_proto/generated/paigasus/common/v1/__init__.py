@@ -1537,6 +1537,13 @@ class ErrorReason(betterproto2.Enum):
     409 (ABORTED): a different write changed the stored credential first.
     """
 
+    AGENT_CREDENTIAL_UNAVAILABLE = 953
+    """
+    "agent-credential-unavailable" — the gateway could not open the sealed credential of the agent,
+    so it did not call the agent. HTTP 502. An operator checks the gateway key, or an administrator
+    sets the credential again.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -1733,6 +1740,7 @@ class ErrorReason(betterproto2.Enum):
             950: "ERROR_REASON_AGENT_CREDENTIAL_NOT_CONFIGURED",
             951: "ERROR_REASON_AGENT_CREDENTIAL_SEALING_FAILED",
             952: "ERROR_REASON_AGENT_CREDENTIAL_CHANGED",
+            953: "ERROR_REASON_AGENT_CREDENTIAL_UNAVAILABLE",
         }
 
     @classmethod
@@ -1931,6 +1939,7 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_AGENT_CREDENTIAL_NOT_CONFIGURED": 950,
             "ERROR_REASON_AGENT_CREDENTIAL_SEALING_FAILED": 951,
             "ERROR_REASON_AGENT_CREDENTIAL_CHANGED": 952,
+            "ERROR_REASON_AGENT_CREDENTIAL_UNAVAILABLE": 953,
         }
 
 

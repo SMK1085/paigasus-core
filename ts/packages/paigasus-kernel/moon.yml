@@ -71,7 +71,7 @@ tasks:
       # (SMA-667). The committed index.js and index.d.ts are not its outputs.
       - '/rs/crates/bindings/paigasus-node-bindings/Cargo.toml'
       - '/rs/crates/bindings/paigasus-node-bindings/package.json'
-      # SMA-536. The `tsc` of this task reads the INSTALLED copy of index.d.ts and of the two wasm
+      # SMA-536. The `tsc` of this task reads the INSTALLED copy of index.d.ts and of the wasm
       # typings through ts/node_modules (src/binding-parity.types.ts). The preflight
       # ts/scripts/check-installed-bindings.mjs runs first and fails unless the installed copies
       # equal the committed files. So `tsc` reads bytes equal to the committed files, and the
@@ -80,6 +80,8 @@ tasks:
       - '/rs/crates/bindings/paigasus-node-bindings/index.d.ts'
       - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm.d.ts'
       - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.wasm.d.ts'
+      # SMA-432: one of the two hand-written files beside the generated artifacts.
+      - '/rs/crates/bindings/paigasus-wasm/workerd-entry.d.ts'
       - '/ts/scripts/check-installed-bindings.mjs'
       # wasm binding: same cache-input completeness as the napi crate — a kernel or wasm-binding src
       # edit or a manifest change must re-key this task. Since SMA-634 this task does not build the
@@ -134,6 +136,8 @@ tasks:
       - '/rs/crates/bindings/paigasus-node-bindings/package.json'
       - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm.d.ts'
       - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.wasm.d.ts'
+      # SMA-432: one of the two hand-written files beside the generated artifacts.
+      - '/rs/crates/bindings/paigasus-wasm/workerd-entry.d.ts'
       - '/rs/crates/bindings/paigasus-wasm/package.json'
       - '/ts/scripts/check-installed-bindings.mjs'
   # Rebuild the .node fresh (cache-bust on a Rust edit, review F4), THEN run vitest. The py
@@ -220,6 +224,9 @@ tasks:
       - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm.js'
       - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm.d.ts'
       - '/rs/crates/bindings/paigasus-wasm/paigasus_wasm_bg.wasm.d.ts'
+      # SMA-432: the two hand-written files. tests/workerd-entry-exports.test.ts reads the .js file.
+      - '/rs/crates/bindings/paigasus-wasm/workerd-entry.js'
+      - '/rs/crates/bindings/paigasus-wasm/workerd-entry.d.ts'
       # SMA-667: the two committed napi glue files that tests/committed-napi-glue.test.ts compares
       # with this task's scratch build. Named one by one, not as an `index.*` glob, so the scratch
       # files `index.fresh.*` cannot re-key this task.

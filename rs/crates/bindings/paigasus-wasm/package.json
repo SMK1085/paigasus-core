@@ -14,13 +14,15 @@
   "main": "paigasus_wasm.js",
   "module": "paigasus_wasm.js",
   "types": "paigasus_wasm.d.ts",
-  "sideEffects": ["./paigasus_wasm.js", "./snippets/*"],
+  "sideEffects": ["./paigasus_wasm.js", "./workerd-entry.js", "./snippets/*"],
   "files": [
     "paigasus_wasm.js",
     "paigasus_wasm_bg.js",
     "paigasus_wasm_bg.wasm",
     "paigasus_wasm.d.ts",
-    "paigasus_wasm_bg.wasm.d.ts"
+    "paigasus_wasm_bg.wasm.d.ts",
+    "workerd-entry.js",
+    "workerd-entry.d.ts"
   ],
   "publishConfig": {
     "access": "public"

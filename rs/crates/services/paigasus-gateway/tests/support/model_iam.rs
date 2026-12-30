@@ -94,11 +94,11 @@ pub enum Scripted<T> {
 }
 
 /// The answers of one reseal call, in order. The last answer repeats.
-type Script<T> = Mutex<VecDeque<Scripted<T>>>;
+pub(super) type Script<T> = Mutex<VecDeque<Scripted<T>>>;
 
 /// The next answer of `script`. A call with no script fails, as each other call that a test does
 /// not use.
-async fn play<T: Clone>(script: &Script<T>) -> Result<Response<T>, Status> {
+pub(super) async fn play<T: Clone>(script: &Script<T>) -> Result<Response<T>, Status> {
     let step = {
         let mut script = script.lock().unwrap();
         if script.len() > 1 { script.pop_front() } else { script.front().cloned() }

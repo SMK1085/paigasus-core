@@ -262,8 +262,11 @@
 # SMA-986: the HPKE private keys that open the sealed model credentials of IAM. REQUIRED.
 # Each file holds one raw 32-byte X25519 private key (an absolute path). The gateway loads the files
 # at boot and logs the key ids. It never logs the key bytes. During a rotation, list the new key and
-# keep the old key. Remove the old key only after `model-credentials reseal --dry-run` exits with 0
-# and no IAM pod has the old public key. See docs/ops/RUNBOOK-model-credentials.md section 5.
+# keep the old key. The same keys open the credentials of the external agents (SMA-1045). Remove the
+# old key only when all conditions of docs/ops/RUNBOOK-model-credentials.md section 5 step 8 are true.
+# Two of them: no IAM pod and no agent host pod has the old public key, and after that,
+# `model-credentials reseal --dry-run` exits with 0 for the vendor keys in IAM and for the agent
+# credentials in the agent host.
 # [model_credentials]
 # private_key_files = ["/run/secrets/model-key-1"]   # env GATEWAY_MODEL_CREDENTIALS__PRIVATE_KEY_FILES='["/a","/b"]'
 #
@@ -453,6 +456,8 @@
 # The MCP clients and the model clients refuse the address of the agent host when its name resolved. They
 # do not wait for it, and an open connection is not checked again. So keep the address out of each
 # [[mcp.private_target]] and [[models.private_target]] too.
+# The command `model-credentials reseal` also uses this link, also with enabled = false. It does not send
+# service_credential_file: the operator gives it a token of its own.
 # [agents.host]
 # grpc_addr               = "https://agent-host.example.com:9096"
 # An IAM API key of a service account that holds only the role agent_gateway, at Root. It must not be

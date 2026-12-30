@@ -41,6 +41,7 @@ use crate::adapters::nats::PolicyEvents;
 use crate::adapters::policy_source::file::FilePolicySource;
 use crate::adapters::policy_source::iam::IamPolicySource;
 use crate::adapters::upstream::{ExtraCaError, build_extra_ca_client};
+use crate::application::agent_credential::{AgentCredentialOpener, prime_agent_credential_metrics};
 use crate::application::agent_routes::{AgentRouteCache, AgentRouteSettings};
 use crate::application::agent_run::{AgentProxy, AgentRunSettings, prime_agent_run_metrics};
 use crate::application::agent_screen::{AgentScreen, OptIns, ScreenSettings};
@@ -134,7 +135,13 @@ impl AgentRuntime {
     /// # Errors
     ///
     /// A client that does not build.
-    pub fn proxy(&self, config: &GatewayConfig, lookup: Arc<dyn paigasus_net_guard::Lookup>, authz: Arc<dyn AgentAuthz>) -> anyhow::Result<Arc<AgentProxy>> {
+    pub fn proxy(
+        &self,
+        config: &GatewayConfig,
+        lookup: Arc<dyn paigasus_net_guard::Lookup>,
+        authz: Arc<dyn AgentAuthz>,
+        credentials: Arc<dyn AgentCredentialOpener>,
+    ) -> anyhow::Result<Arc<AgentProxy>> {
         let agents = &config.agents;
         let clients = AgentClients::build(agents, Arc::clone(&self.denied), lookup)?;
         let thread_key = paigasus_gateway_core::agui::ThreadKey::from_bytes(self.thread_key.as_bytes())?;
@@ -148,7 +155,9 @@ impl AgentRuntime {
             max_event_bytes: agents.max_event_bytes,
         };
         prime_agent_run_metrics();
-        Ok(Arc::new(AgentProxy::new(Arc::clone(&self.routes), clients, Arc::clone(&self.denied), authz, thread_key, settings)))
+        prime_agent_credential_metrics();
+        let (routes, denied) = (Arc::clone(&self.routes), Arc::clone(&self.denied));
+        Ok(Arc::new(AgentProxy::new(routes, clients, denied, authz, credentials, thread_key, settings)))
     }
 }
 

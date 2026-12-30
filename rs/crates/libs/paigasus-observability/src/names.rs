@@ -104,6 +104,10 @@ pub const GATEWAY_AGENT_SCREEN_JUDGE_BUDGET_SKIPS_TOTAL: &str = "gateway_agent_s
 /// Sealed model credentials that the gateway could not open (SMA-986). `reason` = `unknown_key_id` |
 /// `aad_mismatch` | `format` | `internal`. No label carries an org, a key or a blob. Primed at 0 for all four.
 pub const GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL: &str = "gateway_model_credential_open_failures_total";
+/// Sealed agent credentials that the gateway could not open (SMA-1045). `reason` = `unknown_key_id` |
+/// `aad_mismatch` | `format` | `internal`. No label carries an org, an agent, a URL, a credential or a
+/// blob. Primed at 0 for all four.
+pub const GATEWAY_AGENT_CREDENTIAL_OPEN_FAILURES_TOTAL: &str = "gateway_agent_credential_open_failures_total";
 /// Tests of a stored vendor key that ran (SMA-995). `provider` = `anthropic` | `openai` |
 /// `openai_compatible`; `outcome` = the outcome of the test, for example `accepted` or
 /// `unreachable`. No label carries an org, a key or a URL. Primed at 0 for each pair.
@@ -118,12 +122,14 @@ pub const GATEWAY_AGENT_ROUTE_LOADS_TOTAL: &str = "gateway_agent_route_loads_tot
 /// The age in seconds of the oldest agent route entry in the cache (SMA-1063), set after each refresh pass. The
 /// gateway serves an entry below 300 s only, but the age goes on in a longer outage. 0 with no entry.
 pub const GATEWAY_AGENT_ROUTES_OLDEST_ENTRY_AGE_SECONDS: &str = "gateway_agent_routes_oldest_entry_age_seconds";
-/// Calls that the gateway sent to an external agent and that ended (SMA-1040). `outcome` = `completed` |
+/// Calls to external agents that ended (SMA-1040). The metric also counts the calls that the gateway did not
+/// send, with `credential_unavailable` (SMA-1045) or `address`. `outcome` = `completed` |
 /// `agent_error` | `client_closed` | `address` | `connect` | `timeout` | `redirect` | `credential` | `status` | `not_sse` |
 /// `broken` | `stream_limit` | `event_refused` | `idle_limit` | `route_changed` | `registry_unavailable` (the last three:
-/// SMA-1043). No label carries an org or an agent. Primed at 0 for all sixteen.
+/// SMA-1043) | `credential_unavailable`. No label carries an org or an agent. Primed at 0 for all 17.
 pub const GATEWAY_AGENT_RUNS_TOTAL: &str = "gateway_agent_runs_total";
 /// Seconds from the start of a call to an external agent to its end, with the stream (SMA-1040). `outcome` as above.
+/// A call with `credential_unavailable` adds a sample of almost 0 s, because the gateway does not send it.
 pub const GATEWAY_AGENT_RUN_DURATION_SECONDS: &str = "gateway_agent_run_duration_seconds";
 /// Runs of external agents that hold a slot of the stream caps now, over every org and principal (SMA-1043). No label.
 /// Primed at 0.
@@ -1129,6 +1135,7 @@ pub const ALL: &[&str] = &[
     GATEWAY_TOOL_POLICY_JUDGE_CALLS_TOTAL,
     GATEWAY_TOOL_POLICY_JUDGE_TOKENS_TOTAL,
     GATEWAY_AGENT_SCREEN_JUDGE_BUDGET_SKIPS_TOTAL,
+    GATEWAY_AGENT_CREDENTIAL_OPEN_FAILURES_TOTAL,
     GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL,
     GATEWAY_MODEL_CREDENTIAL_TESTS_TOTAL,
     GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL,
@@ -1418,6 +1425,12 @@ mod tests {
         assert!(ALL.contains(&GATEWAY_MODEL_CREDENTIAL_OPEN_FAILURES_TOTAL), "the open failure counter is missing from ALL");
         assert!(ALL.contains(&GATEWAY_MODEL_ROUTE_LOOKUPS_TOTAL), "the route lookup counter is missing from ALL");
         assert!(ALL.contains(&GATEWAY_MODEL_CREDENTIAL_TESTS_TOTAL), "the credential test counter is missing from ALL");
+    }
+
+    #[test]
+    fn the_gateway_agent_credential_family_is_registered() {
+        assert_eq!(GATEWAY_AGENT_CREDENTIAL_OPEN_FAILURES_TOTAL, "gateway_agent_credential_open_failures_total");
+        assert!(ALL.contains(&GATEWAY_AGENT_CREDENTIAL_OPEN_FAILURES_TOTAL), "the open failure counter is missing from ALL");
     }
 
     #[test]

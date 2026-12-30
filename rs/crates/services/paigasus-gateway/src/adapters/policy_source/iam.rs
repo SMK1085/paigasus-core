@@ -12,6 +12,8 @@
 use std::path::PathBuf;
 
 use async_trait::async_trait;
+use axum::http::HeaderMap;
+use axum::http::header::AUTHORIZATION;
 use paigasus_gateway_core::{OnUnavailable, TenantMode};
 use paigasus_proto::paigasus::iam::v1::tool_policy_service_client::ToolPolicyServiceClient;
 use paigasus_proto::paigasus::iam::v1::{
@@ -19,16 +21,18 @@ use paigasus_proto::paigasus::iam::v1::{
     ToolPolicySetKind,
 };
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tonic::metadata::MetadataValue;
+use tonic::metadata::{MetadataMap, MetadataValue};
 use tonic::transport::Channel;
 use tonic::{Code, Request};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::adapters::iam::client::with_correlation;
+use crate::application::bearer::bearer_header;
 use crate::domain::tool_policy::{McpRoute, PolicySource, PolicyText, SourceError, TenantPolicies, TenantSettings};
 
 /// The largest credential file that the source reads. A real API key is far smaller.
-const MAX_CREDENTIAL_BYTES: u64 = 4096;
+pub(crate) const MAX_CREDENTIAL_BYTES: usize = 4096;
 
 /// Fetches the tool policies from IAM.
 #[derive(Debug, Clone)]
@@ -70,20 +74,47 @@ pub(crate) async fn read_service_bearer(path: &std::path::Path) -> Result<Metada
 /// The bearer value of the credential in `reader`, with the rules of [`read_service_bearer`]. The
 /// reseal command also reads its token from stdin with it (SMA-994).
 pub(crate) async fn bearer_from(reader: impl AsyncRead + Unpin) -> Result<MetadataValue<tonic::metadata::Ascii>, String> {
-    // Read at most one byte more than the cap, so an oversized file is detected without
-    // reading it whole.
-    let mut raw = Vec::new();
-    reader.take(MAX_CREDENTIAL_BYTES + 1).read_to_end(&mut raw).await.map_err(|e| e.kind().to_string())?;
-    if raw.len() as u64 > MAX_CREDENTIAL_BYTES {
-        return Err("too large (over 4096 bytes)".to_owned());
+    bearer_of(&read_secret(reader, MAX_CREDENTIAL_BYTES).await?)
+}
+
+/// All bytes of `reader`, at most `max`. The buffer has its full size from the start: a buffer that
+/// grows leaves a copy of the secret that nothing clears.
+pub(crate) async fn read_secret(mut reader: impl AsyncRead + Unpin, max: usize) -> Result<Zeroizing<Vec<u8>>, String> {
+    // One byte more than the limit, so an oversized file is detected without reading it whole.
+    let mut raw = Zeroizing::new(vec![0; max + 1]);
+    let mut len = 0;
+    while len < raw.len() {
+        match reader.read(&mut raw[len..]).await.map_err(|e| e.kind().to_string())? {
+            0 => break,
+            n => len += n,
+        }
     }
-    let key = std::str::from_utf8(&raw).map_err(|_| "invalid data".to_owned())?.trim_matches(|c: char| c.is_ascii_whitespace());
+    if len > max {
+        return Err(too_large(max));
+    }
+    raw.truncate(len);
+    Ok(raw)
+}
+
+/// The bearer value of the credential `raw`. ASCII whitespace around it is not a part of it.
+pub(crate) fn bearer_of(raw: &[u8]) -> Result<MetadataValue<tonic::metadata::Ascii>, String> {
+    if raw.len() > MAX_CREDENTIAL_BYTES {
+        return Err(too_large(MAX_CREDENTIAL_BYTES));
+    }
+    let key = std::str::from_utf8(raw).map_err(|_| "invalid data".to_owned())?.trim_matches(|c: char| c.is_ascii_whitespace());
     if key.is_empty() {
         return Err("empty".to_owned());
     }
-    let mut value = MetadataValue::try_from(format!("Bearer {key}")).map_err(|_| "invalid data".to_owned())?;
-    value.set_sensitive(true);
-    Ok(value)
+    // A header value permits a non-ASCII character. A metadata value does not.
+    let value = Some(key).filter(|k| k.is_ascii()).and_then(|k| bearer_header(k).ok()).ok_or("invalid data")?;
+    // tonic has no direct conversion. The map moves the value: it makes no new copy of the credential,
+    // and the value stays marked as sensitive.
+    let headers = HeaderMap::from_iter([(AUTHORIZATION, value)]);
+    Ok(MetadataMap::from_headers(headers).remove("authorization").expect("the map holds the value"))
+}
+
+fn too_large(max: usize) -> String {
+    format!("too large (over {max} bytes)")
 }
 
 fn credential_error(detail: &str) -> SourceError {
@@ -256,6 +287,16 @@ mod tests {
     use super::*;
 
     const ORG: &str = "0190a100-0000-7000-8000-0000000000a1";
+
+    #[test]
+    fn a_bearer_value_is_sensitive_and_only_ascii_text_gives_one() {
+        let value = bearer_of(b" SERVICE-KEY\r\n").expect("a value");
+        assert_eq!(value.as_encoded_bytes(), b"Bearer SERVICE-KEY");
+        assert!(value.is_sensitive());
+        for raw in ["KEY\nKEY".as_bytes(), "KEY-ä".as_bytes(), b"KEY\xff"] {
+            assert_eq!(bearer_of(raw).err().as_deref(), Some("invalid data"));
+        }
+    }
 
     fn org() -> Uuid {
         Uuid::try_parse(ORG).expect("uuid")
