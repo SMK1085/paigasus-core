@@ -105,7 +105,7 @@ mod tests {
 
     const BASE: [Capability; 2] = [Capability::AgentsRegistry, Capability::AgentsOperations];
 
-    /// Every combination of the three flags, with the list that `enabled` must give.
+    /// Every combination of the four flags, with the list that `enabled` must give.
     #[test]
     fn each_combination_of_served_gives_its_capabilities() {
         for grpc in [false, true] {

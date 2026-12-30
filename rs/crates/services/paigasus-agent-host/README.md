@@ -38,7 +38,7 @@ prefix is `AGENT_HOST_`. A double underscore sets a nested key, for example
 | `claim.max_attempts` | `AGENT_HOST_CLAIM__MAX_ATTEMPTS` | `5` | Number of attempts after which an event is dead. Range 1 to 100. |
 | `claim.thread_ttl_secs` | `AGENT_HOST_CLAIM__THREAD_TTL_SECS` | `86400` | Time to live of a thread. Range 60 to 31536000. |
 | `external_agents.max_per_org` | `AGENT_HOST_EXTERNAL_AGENTS__MAX_PER_ORG` | `50` | The most active external agents of one organization. Range 1 to 500. A smaller value archives no agent: it only refuses the next registration. See "External agents". |
-| `external_agents.recipient_public_key_file` | `AGENT_HOST_EXTERNAL_AGENTS__RECIPIENT_PUBLIC_KEY_FILE` | none | Absolute path of the file with the public key of the gateway (32 bytes). The host seals the credential of an external agent to this key, and it cannot open the result. The host reads the file again on each seal. A missing file does not stop the start: a write of a credential then fails. With no setting, the host refuses each write of a credential. |
+| `external_agents.recipient_public_key_file` | `AGENT_HOST_EXTERNAL_AGENTS__RECIPIENT_PUBLIC_KEY_FILE` | none | Absolute path of the file with the public key of the gateway (32 bytes). The host seals the credential of an external agent to this key, and it cannot open the result. The host reads the file again on each seal. A missing file does not stop the start: a write of a credential then fails. With no setting, the host refuses a new or a resealed credential. It can still clear a credential. |
 | `ingress.max_body_bytes` | `AGENT_HOST_INGRESS__MAX_BODY_BYTES` | `262144` | Largest request body of the ingress. Range 1024 to 4194304. |
 | `iam.grpc_addr` | `AGENT_HOST_IAM__GRPC_ADDR` | none | Address of the IAM gRPC endpoint. Required when you set `[iam]`. |
 | `iam.tls` | `AGENT_HOST_IAM__TLS` | none (required in `[iam]`) | `{ mode = "tls" }` with the optional `ca_cert_path`, `client_cert_path` and `client_key_path`. Or `{ mode = "loopback_insecure" }` for a loopback `iam.grpc_addr` only. A `ca_cert_path` replaces the trust store. Set `client_cert_path` and `client_key_path` together. |
@@ -851,6 +851,10 @@ works at once, with no restart.
 | 400 | `invalid-uuid` | A path segment is not a UUID. REST only. |
 | 413 | `request-too-large` | The body is larger than the limit. REST only. |
 | 409 | `agent-name-taken` | An active agent of the organization has this name. The agent can be an external agent, which `ListAgents` does not show. The text of the error says it. |
+| 400 | `agent-credential-decision-required` | The URL of an external agent changes, a credential is stored, and the request does not say what happens to it. There is no metadata. |
+| 400 | `agent-credential-not-configured` | The host has no `external_agents.recipient_public_key_file`, so it cannot seal a credential. The gRPC code is `FAILED_PRECONDITION`. There is no metadata. |
+| 503 | `agent-credential-sealing-failed` | The host cannot use the public key file, or the seal failed. There is no metadata. |
+| 409 | `agent-credential-changed` | A reseal ran or the public key changed during the call, and 3 tries failed. For the reseal call, see "The reseal calls". The gRPC code is `ABORTED`. There is no metadata. |
 | 409 | `external-agent-limit-reached` | The organization has the maximum number of active external agents. The metadata key `limit` holds the number. The gRPC code is `FAILED_PRECONDITION`. |
 | 409 | `agent-version-mismatch` | The `version` is not the current version. The metadata key `version` holds the current one. |
 | 409 | `agent-archived` | The agent is archived. |
@@ -884,9 +888,11 @@ The API needs `[iam]`. It also works on a host with `worker.enabled = false`.
 | `POST /v1/external-agents` | `RegisterExternalAgent` | Register an agent. Answer 201. |
 | `GET /v1/external-agents?org=<org PRN>` | `ListExternalAgents` | List the agents. The same optional parameters as `GET /v1/agents`. |
 | `GET /v1/external-agents/{agent}` | `GetExternalAgent` | Read one agent. |
-| `PATCH /v1/external-agents/{agent}` | `UpdateExternalAgent` | Change the fields that the body holds. The body needs the current `version`. |
+| `PATCH /v1/external-agents/{agent}` | `UpdateExternalAgent` | Change the fields that the body holds. The body needs the current `version`. A change of the URL can need a decision about the credential. |
 | `PUT /v1/external-agents/{agent}/enabled` | `SetExternalAgentEnabled` | Set `enabled`. With no `version` there is no version check. |
-| `DELETE /v1/external-agents/{agent}` | `ArchiveExternalAgent` | Archive the agent. It keeps the row and frees the label. |
+| `PUT /v1/external-agents/{agent}/credential` | `SetExternalAgentCredential` | Set or replace the credential. The body is `{"version": <number>, "credential": "<value>"}`. |
+| `DELETE /v1/external-agents/{agent}/credential?version=<number>` | `ClearExternalAgentCredential` | Remove the credential. |
+| `DELETE /v1/external-agents/{agent}` | `ArchiveExternalAgent` | Archive the agent. It keeps the row, frees the label and removes the credential. |
 | `GET /v1/external-agents/{agent}/changes` | `ListAgentChanges` | List the change record, newest first. |
 
 ```sh
@@ -906,7 +912,8 @@ curl -sS -X POST http://localhost:8086/v1/external-agents \
 - `health_path` starts with one `/` and has at most 256 bytes. An empty text clears it.
 
 `version` increases with each change of a value. `route_generation` increases only with a change of
-the URL, the protocol, the protocol version, `enabled`, the entry paths or `allow_system_messages`.
+the URL, the protocol, the protocol version, `enabled`, the entry paths, `allow_system_messages` or the
+credential. A reseal changes neither number.
 A change of the URL or of the health path clears the result of the last health probe.
 
 **Rights.** A write needs the IAM action `ManageExternalAgents` on the organization. The role
@@ -920,6 +927,10 @@ principal, the type of the credential, the id of the API key, the version and th
 changed fields. A change of the URL also holds the old and the new origin and the SHA-256 digests of
 the two full URLs. No row holds a path.
 
+Three actions are for the credential: `set_credential`, `clear_credential` and `reseal_credential`.
+Their rows have no changed fields. A registration or an update that also writes the credential stays one
+row, with `credential` in the changed fields. No row holds a value, a blob or a key id.
+
 **Routes for the gateway.** The gRPC call `AgentRouteService.ListAgentRoutes` returns the enabled and
 active external agents of one organization. It has no REST route. It needs the IAM action
 `ReadAgentRoutes`, which the role `agent_gateway` holds at Root. The scope of the API key is not a
@@ -927,13 +938,70 @@ rule for this call: only the IAM decision counts. The answer leaves out an agent
 
 - The row holds a word that this binary does not know.
 - The agent has a credential, and the request does not set `accepts_sealed_credentials`. So a gateway
-  that cannot send the credential never calls the agent with no credential.
+  that cannot send the credential answers 404 `agent-not-found` for this agent after its next load of
+  the routes. No gateway release sets the field yet. A later gateway release sends the credential.
 
 For each agent that it leaves out, the host logs a warning and adds 1 to
 `agent_host_agent_routes_skipped_total`. A route with a credential holds the sealed blob and its
 generation. The host cannot open the blob.
 
 IAM must know the three actions first. An older IAM gives `InvalidAction`, and the API answers 503.
+
+#### The credential of an external agent
+
+An admin can give each external agent one bearer credential (SMA-1045). The host seals it to the public
+key of the gateway and stores only the sealed blob. The host cannot open the blob. The setting is
+`external_agents.recipient_public_key_file`. The capability `agents.external.credential` shows that the
+host has the setting.
+
+- **The value** has 1 to 4096 bytes, each one from `0x21` to `0x7E`. So a space, a line end and the
+  prefix `Bearer ` are refused with `invalid-agent-field` for the field `credential`. The host does not
+  trim the value.
+- **No answer returns the value.** Each answer with an agent holds `credential_set`. Each reader of the
+  agent can see it.
+- **A set and a clear need `version`.** An old version gives `agent-version-mismatch`. So a credential
+  never goes to a URL that the admin did not see. An archived agent gives `agent-archived`.
+- **A clear** needs no public key. With no stored credential, it changes nothing and adds no change row.
+- **A registration** accepts the optional field `credential`. For REST, `null` is the same as no field.
+- **A disabled agent** keeps its credential. An archive removes it.
+
+**Change the URL.** The credential belongs to one URL, and it never moves to a new URL. In the body of
+`PATCH`, the field `credential` is the decision. A string is a new credential, `null` removes the stored
+one, and no field says nothing. In gRPC, the fields are `new_credential` and `remove_credential`.
+`remove_credential = false` says nothing. The host compares the stored form of the URL.
+
+| Credential stored | URL changes | The request says | Result |
+|---|---|---|---|
+| yes | yes | nothing | Refused with `agent-credential-decision-required`. |
+| yes | yes | new credential | New URL and new credential, in one transaction. |
+| yes | yes | remove | New URL and no credential. |
+| no | yes | nothing or remove | New URL and no credential. |
+| no | yes | new credential | New URL and new credential. |
+| yes or no | no, but the request holds a `url` | new credential or remove | The host sets or removes the credential. |
+| yes or no | the request holds no `url` | new credential or remove | Refused with `invalid-agent-field` for the field `credential`. Use `PUT` or `DELETE` on the credential route. |
+
+**A write reaches the gateway with a delay.** The gateway uses the new state after 30 s, or after 300 s
+when it cannot load the routes. Until then, it can call the agent with the state before the write. So
+keep an old credential valid at the agent for this time.
+
+**A removal is not a revocation.** A person who can write in the database can put back an old blob, and
+the gateway opens it. To revoke a credential, revoke it at the agent.
+
+**The reseal calls.** After a change of the gateway key, an operator seals each credential again. The
+two calls have no REST route:
+
+- `ListExternalAgentCredentialsToReseal` lists the blobs that are not for the current public key, over
+  all organizations. The list holds the disabled agents too. With no public key setting, it holds each
+  blob, and `recipient_key_id` is empty.
+- `ResealExternalAgentCredential` stores a new blob for one agent. If the stored generation or key id is
+  not the expected one, the answer is `agent-credential-changed`. An agent that is unknown or has no
+  credential gives the same answer.
+
+Both calls need the IAM action `ResealAgentCredentials` at Root. The role `agent_credential_resealer`
+holds only this action, and `platform_admin` holds it too. The scope of the API key is not a rule here.
+An IAM that does not know the action makes both calls fail with `iam-unavailable`. The other calls work.
+
+The operator steps are in `docs/ops/RUNBOOK-agent-host.md`, "The credentials of external agents".
 
 ### Rollback
 
