@@ -3,8 +3,10 @@
 // The members view of a node page (SMA-931 spec § 7.2). A SERVER component: it passes the Server Actions
 // to the client dialogs as props. It renders only from a loaded `MembersPageView`.
 import type { ReactElement } from 'react';
+import { ZoneLink } from '@paigasus/app-shell';
 import { Badge, Button, EmptyState, SectionCard, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
 import { listHref, MAX_SEARCH_TEXT, PAGE_SIZE } from '../../../../lib/paging';
+import { userHref } from '../../../../lib/users';
 import { pagerFooter } from '../../../_components/pager-footer';
 import { addMemberAction, cancelInviteAction, editRolesAction, inviteMemberAction, lookupUserAction, removeMemberAction, renewLinkAction, searchUsersAction } from '../actions';
 import type { MemberRowView, MembersPageView } from './load';
@@ -31,11 +33,24 @@ function emailCell(row: MemberRowView): string {
   return row.user?.kind === 'unknown' ? MEMBERS_COPY.unknownUser : '';
 }
 
-function NameCell({ row }: { row: MemberRowView }): ReactElement {
+// The user page answers only a caller who can search all users, and only for a user (SMA-1118). A
+// service account also has a principal PRN, so the kind of the row decides, not the PRN.
+function MemberName({ row, linked }: { row: MemberRowView; linked: boolean }): ReactElement {
+  if (!linked || row.user?.kind !== 'found') return <span>{displayName(row)}</span>;
+  const href = userHref(row.principalPrn);
+  if (href === null) return <span>{displayName(row)}</span>;
+  return (
+    <ZoneLink href={href} prefetch={false} className="hover:underline">
+      {displayName(row) || row.user.user.email || row.principalPrn}
+    </ZoneLink>
+  );
+}
+
+function NameCell({ row, linked }: { row: MemberRowView; linked: boolean }): ReactElement {
   const status = row.user?.kind === 'found' ? userStatusLabel(row.user.user.status) : null;
   return (
     <span className="flex items-center gap-2">
-      <span>{displayName(row)}</span>
+      <MemberName row={row} linked={linked} />
       {status === null ? null : <Badge tone="muted">{status}</Badge>}
     </span>
   );
@@ -124,7 +139,7 @@ export function MembersView({ view }: { readonly view: MembersPageView }): React
                   {view.rows.map((row) => (
                     <TableRow key={row.principalPrn}>
                       <TableCell>
-                        <NameCell row={row} />
+                        <NameCell row={row} linked={view.canSearchAll} />
                       </TableCell>
                       <TableCell>{emailCell(row)}</TableCell>
                       {rolesKnown ? (
