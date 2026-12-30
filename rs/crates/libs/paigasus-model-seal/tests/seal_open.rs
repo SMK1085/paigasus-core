@@ -478,9 +478,22 @@ fn neither_type_opens_as_the_other() {
 fn the_agent_context_is_pinned() {
     assert_eq!(<AgentCredentialAad<'_> as SealContext>::INFO, b"paigasus/agent-credential/v1");
     assert_eq!(<CredentialAad<'_> as SealContext>::INFO, b"paigasus/model-credential/v1");
-    let e = agent_aad().encode();
-    assert_eq!(&e[..20], b"\x00\x00\x00\x10agent-credential");
-    assert_eq!(e.len(), 20 + 20 + 20 + 12 + 4 + agent_aad().url.len());
+    // Stored blobs depend on these bytes. A change here means that they do not open.
+    assert_eq!(
+        hex(&agent_aad().encode()),
+        concat!(
+            "00000010",
+            "6167656e742d63726564656e7469616c",
+            "00000010",
+            "01930000000070008000000000000001",
+            "00000010",
+            "01930000000070008000000000000003",
+            "00000008",
+            "0000000000000003",
+            "00000019",
+            "68747470733a2f2f612e6578616d706c652e636f6d2f72756e",
+        )
+    );
 }
 
 #[test]
@@ -491,6 +504,9 @@ fn the_error_texts_name_no_type() {
         OpenError::AadMismatch.to_string(),
         OpenError::Format.to_string(),
         OpenError::Internal.to_string(),
+        KeyRingError::Empty.to_string(),
+        KeyRingError::DuplicateKey.to_string(),
+        KeyRingError::InvalidKey.to_string(),
     ] {
         assert!(!text.contains("model"), "{text}");
     }
