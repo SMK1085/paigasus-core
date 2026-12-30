@@ -890,6 +890,9 @@ version.
    - Re-run ALL jobs when `plan` shows a `::warning::`, when the run was cancelled, or when the
      build artifacts have expired (7 days). A re-run of the failed jobs keeps the old outputs of
      `plan`, for example an empty version.
+   - Exception: if the `release` job of that run already made kernel tags, do NOT re-run all jobs.
+     The new `plan` finds the tags and skips the npm and PyPI jobs. Repair the kernel release first
+     (`RUNBOOK-release-activation.md`, § 7.3 and § 7.4).
 2. Dispatch the workflow when a re-run is not possible, or when the release commit itself needed a
    repair: `gh workflow run release.yml --ref main`. The push of the repair does not start the
    chain, because it does not change the version. A dispatch starts every chain whose version has
