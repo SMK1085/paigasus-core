@@ -3,11 +3,12 @@
 //
 // The page /iam/users/[user] (SMA-1118): the header, the four cards, their empty states and their
 // errors. The page's own accessors are mocked at the lib/console boundary.
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 import { renderToReadableStream } from 'react-dom/server';
 import { within } from '@testing-library/react';
 import { Code, ConnectError } from '@connectrpc/connect';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { expectNoAxeViolations } from '../support/axe';
 
 const mocks = vi.hoisted(() => ({
   iamClients: vi.fn(),
@@ -19,6 +20,14 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('server-only', () => ({}));
+// The mock shows the prefetch prop: each link from this page must turn prefetch off.
+vi.mock('next/link', () => ({
+  default: ({ href, prefetch, children, ...rest }: { href: string; prefetch?: boolean; children?: ReactNode }) => (
+    <a {...rest} href={href} data-prefetch={String(prefetch)}>
+      {children}
+    </a>
+  ),
+}));
 vi.mock('../../lib/console', () => ({ iamClients: mocks.iamClients }));
 
 const { default: UserPage, metadata } = await import('../../app/(console)/users/[user]/page');
@@ -171,6 +180,27 @@ describe('the roles card', () => {
     expect(within(roles).getByText('Custom policies can also permit or forbid access.')).toBeTruthy();
   });
 
+  it('links the name of Platform admin to its role page, without prefetch', async () => {
+    mocks.listRoleGrants.mockResolvedValue({
+      grants: [
+        { id: 'g1', roleKey: 'org_admin', scopePrn: ORG_PRN },
+        { id: 'g3', roleKey: 'platform_admin', scopePrn: ROOT },
+        { id: 'g4', roleKey: 'tool_policy_reader', scopePrn: ROOT },
+      ],
+    });
+    const roles = card(await mount(), 'Roles');
+    const link = within(roles).getByRole('link', { name: 'Platform admin' });
+    // ZoneLink gives next/link the path without the base path of the zone. The app adds it again.
+    expect(link.getAttribute('href')).toBe('/roles/platform_admin');
+    expect(link.getAttribute('data-prefetch')).toBe('false');
+    // No other role has a link on its name.
+    expect(
+      within(roles)
+        .getAllByRole('link')
+        .map((found) => found.textContent),
+    ).toEqual(['Platform admin', 'Members']);
+  });
+
   it('shows the empty state for no role', async () => {
     mocks.listRoleGrants.mockResolvedValue({ grants: [] });
     const roles = card(await mount(), 'Roles');
@@ -200,6 +230,13 @@ describe('the memberships card', () => {
       Promise.resolve({ memberships: Array.from({ length: limit }, (_, index) => ({ id: `m${String(offset)}-${String(index)}`, nodePrn: ORG_PRN })) }),
     );
     expect(within(card(await mount(), 'Memberships')).getByText('The list shows the first 1000 memberships.')).toBeTruthy();
+  });
+});
+
+describe('accessibility', () => {
+  it('has no axe violation with full data', async () => {
+    await mount();
+    await expectNoAxeViolations();
   });
 });
 

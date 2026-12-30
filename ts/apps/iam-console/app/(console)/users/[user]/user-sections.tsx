@@ -107,7 +107,14 @@ function rolesBody(grants: UserPageData['grants'], orgNames: UserPageData['orgNa
                       {': '}
                     </>
                   )}
-                  {line.role}
+                  {/* The role page of platform_admin grants and revokes the role (design section 5). */}
+                  {line.roleKey === 'platform_admin' ? (
+                    <ZoneLink href="/iam/roles/platform_admin" prefetch={false} className="underline">
+                      {line.role}
+                    </ZoneLink>
+                  ) : (
+                    line.role
+                  )}
                 </span>
                 {line.link === null ? null : (
                   <ZoneLink href={line.link.href} prefetch={false} className="underline">

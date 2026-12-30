@@ -182,6 +182,9 @@ const DEV_SERVICE_ACCOUNTS = [
   { prn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-00000000d302', ownerPrn: ORG_PRN, name: 'retired-bot', status: 'disabled' },
 ];
 
+const DEV_USER = { prn: PRINCIPAL_PRN, email: 'dev@example.test', displayName: 'Dev User', status: 'active' };
+const DEV_USER_CREATED = { seconds: 1_788_000_000n, nanos: 0 };
+
 /** The parent PRN of a list call. */
 function parentPrn(prn: string): string {
   if (prn === '') throw denial({ code: Code.InvalidArgument, reason: 'invalid-prn' });
@@ -432,7 +435,7 @@ export function devWorld(): FakeIamHandlers {
       memberships:
         req.principalKind === PrincipalKind.SERVICE_ACCOUNT
           ? []
-          : [{ id: '0190a1d4-0000-7000-8000-00000000d104', principalPrn: PRINCIPAL_PRN, nodePrn: req.filter.case === 'nodePrn' ? req.filter.value : '' }],
+          : [{ id: '0190a1d4-0000-7000-8000-00000000d104', principalPrn: PRINCIPAL_PRN, nodePrn: req.filter.case === 'nodePrn' ? req.filter.value : ORG_PRN }],
     }),
     'tenancy.createOrganization': (req: { slug: string; name: string }) => {
       const organization: OrganizationNode = { prn: `prn:pgs:iam:::organization/${randomUUID()}`, slug: req.slug, name: req.name, ...ACTIVE };
@@ -534,8 +537,19 @@ export function devWorld(): FakeIamHandlers {
     },
     // The agents console names the principal of an inbox. Only the dev user is a user.
     'users.batchGetUsers': (req: { principalPrns: readonly string[] }) => ({
-      users: req.principalPrns.includes(PRINCIPAL_PRN) ? [{ prn: PRINCIPAL_PRN, email: 'dev@example.test', displayName: 'Dev User', status: 'active' }] : [],
+      users: req.principalPrns.includes(PRINCIPAL_PRN) ? [DEV_USER] : [],
     }),
+    // SMA-1118: the user page of the IAM console reads the identities of a user by email.
+    'users.findUserByEmail': (req: { email: string }) => {
+      if (req.email !== DEV_USER.email) throw notFound();
+      return {
+        user: {
+          ...DEV_USER,
+          audit: { createdAt: DEV_USER_CREATED },
+          externalIdentities: [{ id: '0190a1d4-0000-7000-8000-00000000d105', issuer: 'https://idp.example.test', subject: 'dev-user', audit: { createdAt: DEV_USER_CREATED } }],
+        },
+      };
+    },
   };
 }
 
