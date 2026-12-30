@@ -359,7 +359,7 @@ agentHost:
     # Existing Secret with key `public-key` (32 raw bytes, the gateway's X25519 public key).
     # Empty: the agent host does not store a bearer credential for an external agent.
     # This value is separate from iam.modelCredentials.recipientPublicKeySecret. The chart does not
-    # copy the IAM value. An agent host up to 0.11.0 does not start with this value, so the chart
+    # copy the IAM value. An agent host up to 0.11.1 does not start with this value, so the chart
     # refuses such an image tag. The agent host reads the key again for each seal.
     recipientPublicKeySecret: ""
     # NOT required. Change it after you rotate the Secret IN PLACE, so the agent-host pod restarts.

@@ -227,9 +227,9 @@ is true.
 {{- if $w.v -}}
 {{- fail "agentHost.externalAgents.recipientPublicKeySecret is set, and agentHost.configToml also sets external_agents.recipient_public_key_file; the chart's AGENT_HOST_EXTERNAL_AGENTS__RECIPIENT_PUBLIC_KEY_FILE overrides it in silence. Remove one of the two" -}}
 {{- end -}}
-{{- /* R14 (SMA-1045). An agent host up to 0.11.0 refuses the unknown setting at boot. */ -}}
-{{- with include "paigasus.agentHostTagUpTo" (list $ $a "0.11.0") -}}
-{{- fail (printf "agentHost.externalAgents.recipientPublicKeySecret is set, and the agent host image tag %s does not know the setting: it refuses an unknown key and does not start. Set agentHost.image.tag to a version later than 0.11.0, or remove agentHost.externalAgents.recipientPublicKeySecret" .) -}}
+{{- /* R14 (SMA-1045). An agent host up to 0.11.1 refuses the unknown setting at boot. */ -}}
+{{- with include "paigasus.agentHostTagUpTo" (list $ $a "0.11.1") -}}
+{{- fail (printf "agentHost.externalAgents.recipientPublicKeySecret is set, and the agent host image tag %s does not know the setting: it refuses an unknown key and does not start. Set agentHost.image.tag to a version later than 0.11.1, or remove agentHost.externalAgents.recipientPublicKeySecret" .) -}}
 {{- end -}}
 {{- end -}}
 {{- /* R6b. SMA-986: the agent host reads its models from IAM. Its Config::validate refuses [[models]]. A TOML comment is not parsed, so only a real table is refused. */ -}}
