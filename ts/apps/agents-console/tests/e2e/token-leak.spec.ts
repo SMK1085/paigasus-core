@@ -12,8 +12,9 @@
 // route: a stream, an error before the stream and an answer with no session.
 //
 // The walk also gives a credential to an external agent (SMA-1045): at the registration, then a refused
-// value, a replacement, a new URL in the edit form and a removal. The third test searches each response, each URL, the console, the
-// browser storage, the page, the input fields and the server log for each of these values.
+// value, a replacement, a new URL in the edit form and a removal. The third test searches for each of these
+// values. It reads each response, each URL, the console, the browser storage, the page, the input fields and
+// the server log.
 //
 // The last test is the positive control. It walks the same pages with the same needles, and the fake
 // host puts the needles into the instructions of an agent. The scan must find them in the HTML document
@@ -174,8 +175,6 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   const settled = async (): Promise<void> => {
     expect(await scan.settle(), 'the page did not go quiet before a full navigation').toBe(true);
   };
-  // The output of the server is that of the worker, so it also holds the lines of earlier tests.
-  const outputBefore = harness.serverOutput().length;
   const issuedBefore = harness.idp.issued.length;
   const idTokensBefore = harness.idp.idTokens.length;
 
@@ -274,7 +273,8 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   await expect(page.getByTestId('external-agent-state')).toHaveText('Disabled');
   await settled();
   // The credential of the agent (SMA-1045): a value that the console refuses, then a replacement, then a
-  // new URL with a new credential in the edit form, then a removal. Each read of the browser comes after the result, when a copy of the value could be there.
+  // new URL with a new credential in the edit form, then a removal. Each read of the browser comes after the
+  // result. A copy of the value could be there then.
   const dialog = page.getByTestId('external-credential-confirm');
   /** Fills the field of the open dialog and sends it. */
   const sendCredential = async (value: string): Promise<void> => {
@@ -312,6 +312,9 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   await expect(page.getByTestId('external-agent-credential-state')).toHaveText('Not set');
   await settled();
   browser.push(...(await browserTexts(page, 'after the removal')));
+  // The check of the log line after the loop reads only the output from here. The output is that of the worker,
+  // so it also holds the lines of earlier steps and of earlier tests.
+  const outputBefore = harness.serverOutput().length;
   // Document navigations: the same pages as HTML, and the 403 view.
   for (const path of [
     ORG_PATH,

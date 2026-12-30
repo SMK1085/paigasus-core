@@ -3,6 +3,7 @@
 // The external agents (SMA-1041): the section on the Agents page, the page and the edit page of one agent,
 // the register page and the four Server Actions, with the REAL session, discovery and clients, a fake
 // agent host with the rules of the registry, and a fake IAM.
+import { inspect } from 'node:util';
 import { createElement, type ReactNode } from 'react';
 import { Code, ConnectError } from '@connectrpc/connect';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -569,7 +570,12 @@ describe('the credential of an external agent', () => {
     expect(sentCredential()).toBeUndefined();
   });
 
-  it.each(['Bearer abc', 'a\nb', 'é', 'x'.repeat(4097)])('refuses a wrong credential with no call: %j', async (credential) => {
+  it.each([
+    ['a space', 'Bearer abc'],
+    ['a line end', 'a\nb'],
+    ['a letter that is not ASCII', 'é'],
+    ['4,097 bytes', 'x'.repeat(4097)],
+  ])('refuses a wrong credential with no call: %s', async (_name, credential) => {
     const refused = { kind: 'invalid', field: 'credential' };
     expect(await registerWith({ credential })).toEqual(refused);
     expect(await withUrl({ kind: 'set', value: credential })).toEqual(refused);
@@ -648,8 +654,14 @@ describe('the credential of an external agent', () => {
 
   it('never returns or logs the credential', async () => {
     const lines: string[] = [];
+    // `inspect` also shows a value in an object or in the `cause` of an error. It shows bytes as numbers
+    // only, so bytes become text.
+    const textOf = (arg: unknown): string => {
+      if (typeof arg === 'string') return arg;
+      return arg instanceof Uint8Array ? Buffer.from(arg).toString() : inspect(arg, { depth: null });
+    };
     const capture = (...args: unknown[]): boolean => {
-      lines.push(args.map(String).join(' '));
+      lines.push(args.map(textOf).join(' '));
       return true;
     };
     const fail = (): never => {

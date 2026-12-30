@@ -161,7 +161,8 @@ export function createFakeExternalAgents(options: FakeExternalAgentsOptions): Fa
     allowSystemMessages: seed.allowSystemMessages ?? false,
     healthPath: seed.healthPath ?? '',
     reachability: seed.reachability ?? AgentReachability.NOT_CHECKED,
-    credentialSet: seed.credentialSet ?? false,
+    // An archive removes the credential.
+    credentialSet: seed.archived !== true && (seed.credentialSet ?? false),
     version: seed.version ?? 1n,
     routeGeneration: 1n,
     createTime: start,

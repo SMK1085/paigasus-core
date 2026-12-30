@@ -195,6 +195,7 @@ describe('createFakeExternalAgents: the credential', () => {
     ['a registration with a value, with no key, at the limit', () => registerWith(bare({ ...NO_KEY, limit: 1 }), 'k'), 'agent-credential-not-configured'],
     ['a set on an archived agent with no key', () => set(sealed(NO_KEY, { archived: true }), 'k'), 'agent-archived'],
     ['a set with an old version and no key', () => set(bare(NO_KEY), 'k', 2n), 'agent-version-mismatch'],
+    ['an update with a value, an old version and no key', () => update(bare(NO_KEY), { version: 2n, url: NEW_URL, credentialChange: secret('k') }), 'agent-version-mismatch'],
     ['a set with a negative version', () => set(bare(), 'k', -1n), 'invalid-agent-field:version'],
     ['a clear with a negative version', () => clear(sealed(), -1n), 'invalid-agent-field:version'],
     ['a clear with an old version', () => clear(sealed(), 2n), 'agent-version-mismatch'],
@@ -211,6 +212,10 @@ describe('createFakeExternalAgents: the credential', () => {
   it('has no credential by default, and takes a version from the seed', () => {
     expect(stored(bare())).toMatchObject({ credentialSet: false, version: 1n });
     expect(stored(sealed({}, { version: 7n }))).toMatchObject({ credentialSet: false, version: 7n });
+  });
+
+  it('has no credential for a seed that is archived', () => {
+    expect(stored(sealed({}, { archived: true, credentialSet: true }))).toMatchObject({ credentialSet: false });
   });
 
   it('gives credential_set to a caller with only ReadAgents', () => {
