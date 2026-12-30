@@ -33,6 +33,10 @@ tasks:
     # Forcing the project-service path restores the 8.72.0 behaviour. Remove once #13109 is fixed.
     env:
       TSESTREE_SINGLE_RUN: 'false'
+      # One ESLint process holds the type information of every package. Measured on 2026-12-30
+      # (SMA-432): the whole tree needs between 4096 and 4224 MB on macOS arm64, and the default
+      # Node limit there is 4192 MB. ESLint then stops with "JavaScript heap out of memory".
+      NODE_OPTIONS: '--max-old-space-size=6144'
     inputs:
       - '@group(sources)'
       - '@group(tests)'
