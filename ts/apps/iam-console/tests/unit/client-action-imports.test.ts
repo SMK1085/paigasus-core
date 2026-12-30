@@ -47,7 +47,20 @@ function resolve(from: string, specifier: string): string | null {
   return null;
 }
 
-/** The directive and the imports and re-exports that are not type-only. */
+/** The specifiers of the `import('…')` calls at any depth. A `typeof import('…')` type is not a call. */
+function dynamicImports(node: ts.Node): string[] {
+  const found: string[] = [];
+  if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+    const [argument, ...rest] = node.arguments;
+    if (argument !== undefined && rest.length === 0 && ts.isStringLiteral(argument)) found.push(argument.text);
+  }
+  ts.forEachChild(node, (child) => {
+    found.push(...dynamicImports(child));
+  });
+  return found;
+}
+
+/** The directive, the imports and re-exports that are not type-only, and the dynamic imports. */
 export function readModule(file: string, text: string): Module {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const first = source.statements[0];
@@ -66,6 +79,7 @@ export function readModule(file: string, text: string): Module {
       valueImports.push(statement.moduleSpecifier.text);
     }
   }
+  valueImports.push(...dynamicImports(source));
   return { client, server, valueImports };
 }
 
@@ -161,6 +175,27 @@ describe('client modules and Server Actions (SMA-976)', () => {
       expect(readModule('a.ts', "import { type A } from './actions';").valueImports).toEqual(['./actions']);
       expect(readModule('a.ts', "import { type A, b } from './actions';").valueImports).toEqual(['./actions']);
       expect(readModule('a.ts', "'use client';\nimport { b } from './actions';").client).toBe(true);
+    });
+
+    it('finds a direct dynamic import in a client module', () => {
+      const modules = new Map([
+        ['/x/button.ts', readModule('/x/button.ts', "'use client';\nexport const load = () => import('./actions');")],
+        ['/x/actions.ts', actions],
+      ]);
+      expect(clientActionImports(modules, resolveFake)).toHaveLength(1);
+    });
+
+    it('finds a dynamic import in a plain module that a client module imports', () => {
+      const modules = new Map([
+        ['/x/panel.ts', client(['./calls'])],
+        ['/x/calls.ts', readModule('/x/calls.ts', "export async function call() { const { a } = await import('./actions'); return a(); }")],
+        ['/x/actions.ts', actions],
+      ]);
+      expect(clientActionImports(modules, resolveFake)).toHaveLength(1);
+    });
+
+    it('does not read an import type query as a dependency', () => {
+      expect(readModule('a.ts', "'use client';\nexport type T = typeof import('./actions');").valueImports).toEqual([]);
     });
 
     it('finds an action module by its directive, not by its name', () => {
