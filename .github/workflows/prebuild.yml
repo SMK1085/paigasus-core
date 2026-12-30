@@ -460,7 +460,10 @@ jobs:
           python3 - "$RUNNER_TEMP/wasm-pack.json" <<'PY'
           import json, sys
           files = {f["path"] for f in json.load(open(sys.argv[1]))[0]["files"]}
-          required = ["paigasus_wasm_bg.wasm", "workerd-entry.js", "workerd-entry.d.ts", "README.md"]
+          required = [
+              "paigasus_wasm.js", "paigasus_wasm.d.ts", "paigasus_wasm_bg.js", "paigasus_wasm_bg.wasm",
+              "paigasus_wasm_bg.wasm.d.ts", "workerd-entry.js", "workerd-entry.d.ts", "README.md",
+          ]
           missing = [name for name in required if name not in files]
           if missing:
               print("::error::the wasm tarball does not contain:", ", ".join(missing))
