@@ -14,27 +14,40 @@
 //! `GrantRole` and the bootstrap grant do not take the lock. They can only add a right.
 
 use super::entities::{policy, role_grant};
+use super::map_err;
 use super::pg_policies::model_to_doc;
 use super::pg_role_grants::{KNOWN_SCOPE_KINDS, model_to_grant};
 use super::uow::recover_txn;
 use crate::application::policies::PLATFORM_ACCESS_LOCK_TIMEOUT;
 use async_trait::async_trait;
-use paigasus_iam_core::{AuthzError, PlatformAccess, PlatformAccessGuard, PrincipalId, Transaction};
+use paigasus_iam_core::{AuthzError, PlatformAccess, PlatformAccessGuard, PrincipalId, RepositoryError, Transaction};
 use sea_orm::{ColumnTrait, ConnectionTrait, DbBackend, DbErr, EntityTrait, QueryFilter, RuntimeErr, Statement};
 
 /// The SQLSTATE `lock_not_available`: the `lock_timeout` ended a wait.
 const LOCK_NOT_AVAILABLE: &str = "55P03";
 
+/// True if the `lock_timeout` of the transaction ended the statement. It writes the log line for it.
+fn is_lock_timeout(e: &DbErr) -> bool {
+    let (DbErr::Exec(RuntimeErr::SqlxError(cause)) | DbErr::Query(RuntimeErr::SqlxError(cause))) = e else {
+        return false;
+    };
+    let timed_out = cause.as_database_error().and_then(|d| d.code()).is_some_and(|code| code == LOCK_NOT_AVAILABLE);
+    if timed_out {
+        tracing::warn!(error = %e, "a lock was not free in time; look for a database session with an open transaction on the policy, role_grant, event_outbox or audit_log table");
+    }
+    timed_out
+}
+
 /// Maps an error of a statement that can wait for a lock: a lock timeout is `AuthzError::LockTimeout`,
 /// and each other error is `AuthzError::Backend`.
 pub(super) fn map_lock_err(e: DbErr) -> AuthzError {
-    if let DbErr::Exec(RuntimeErr::SqlxError(cause)) | DbErr::Query(RuntimeErr::SqlxError(cause)) = &e
-        && cause.as_database_error().and_then(|d| d.code()).is_some_and(|code| code == LOCK_NOT_AVAILABLE)
-    {
-        tracing::warn!(error = %e, "platform_access: a lock was not free in time; look for a database session with an open transaction on the policy or role_grant table");
-        return AuthzError::LockTimeout;
-    }
-    AuthzError::Backend(Box::new(e))
+    if is_lock_timeout(&e) { AuthzError::LockTimeout } else { AuthzError::Backend(Box::new(e)) }
+}
+
+/// The same for the event and the audit entry, which are the last writes of the transaction. Each other
+/// error is mapped as in every repository.
+pub(super) fn map_record_err(e: DbErr) -> RepositoryError {
+    if is_lock_timeout(&e) { RepositoryError::LockTimeout } else { map_err(e) }
 }
 
 /// Takes the platform access lock until the transaction ends.
@@ -151,9 +164,11 @@ mod tests {
     fn only_a_lock_timeout_is_a_lock_timeout() {
         for wrap in [DbErr::Exec, DbErr::Query] {
             assert!(matches!(map_lock_err(wrap(runtime_err("55P03"))), AuthzError::LockTimeout));
+            assert!(matches!(map_record_err(wrap(runtime_err("55P03"))), RepositoryError::LockTimeout));
             // A deadlock, and the cancel of a statement.
             for other in ["40P01", "57014"] {
                 assert!(matches!(map_lock_err(wrap(runtime_err(other))), AuthzError::Backend(_)), "{other}");
+                assert!(matches!(map_record_err(wrap(runtime_err(other))), RepositoryError::Backend(_)), "{other}");
             }
         }
         assert!(matches!(map_lock_err(DbErr::Custom("55P03".to_string())), AuthzError::Backend(_)));

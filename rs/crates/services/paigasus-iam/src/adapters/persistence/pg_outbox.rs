@@ -15,6 +15,7 @@
 
 use super::entities::event_outbox;
 use super::map_err;
+use super::pg_platform_access::map_record_err;
 use super::uow::recover_txn;
 use async_trait::async_trait;
 use metrics::counter;
@@ -72,7 +73,7 @@ const WAKE_CHANNEL: &str = "iam_outbox_event";
 impl Outbox for PgOutbox {
     async fn enqueue(&self, tx: &dyn Transaction, ev: &DomainEvent) -> Result<(), RepositoryError> {
         let txn = recover_txn(tx)?;
-        event_to_model(ev).insert(txn).await.map_err(map_err)?;
+        event_to_model(ev).insert(txn).await.map_err(map_record_err)?;
         if self.notify {
             // SMA-489 D2. Emitted INSIDE the caller's transaction on purpose: Postgres buffers
             // the notification and delivers it ONLY if that transaction commits, discarding it

@@ -310,6 +310,7 @@ pub enum TenancyError {
     #[error("this change takes away your own right to put or delete policies; change it, or ask another platform administrator")]
     PolicySelfLockout,
     /// SMA-1120. A policy change, or the revoke of `platform_admin` at Root, waited too long for a lock.
+    /// The retirement of a system row can give it too, when its event or its audit entry waits too long.
     /// It changed nothing.
     #[error("a different change holds the lock; nothing changed, try again later")]
     PlatformAccessBusy,
@@ -664,6 +665,7 @@ impl From<RepositoryError> for TenancyError {
                 PreconditionKind::NodeArchived => Self::NodeArchived,
                 PreconditionKind::MissingOrgMembership => Self::MissingOrgMembership,
             },
+            RepositoryError::LockTimeout => Self::PlatformAccessBusy,
             RepositoryError::Backend(_) => Self::Internal,
         }
     }
@@ -926,6 +928,7 @@ mod tests {
     fn a_duplicate_grant_that_escapes_the_grant_path_is_internal() {
         assert_eq!(TenancyError::from(AuthzError::DuplicateGrant), TenancyError::Internal);
         assert_eq!(TenancyError::from(AuthzError::LockTimeout), TenancyError::PlatformAccessBusy);
+        assert_eq!(TenancyError::from(RepositoryError::LockTimeout), TenancyError::PlatformAccessBusy);
         assert_eq!(TenancyError::from(AuthzError::StarterPolicyIdCollision(vec!["agent_event_writer".to_string()])), TenancyError::Internal);
     }
 

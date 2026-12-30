@@ -464,6 +464,37 @@ async fn a_wait_for_the_platform_access_lock_has_a_limit() {
     assert_eq!([put, delete, revoke], [const { Err(TenancyError::PlatformAccessBusy) }; 3]);
 }
 
+/// The last writes of the transaction are the event and the audit entry. The lock timeout is also in force
+/// there, for example when a partition of `audit_log` is attached. The client gets the same answer.
+#[tokio::test]
+async fn a_lock_timeout_in_the_event_or_the_audit_insert_is_store_unavailable() {
+    let Some(f) = fixture().await else { return };
+    let (_, key, account_prn) = support::gateway_key_without_grant(&f.state, f.admin.prn()).await;
+    grant_platform_admin(&f.state, u(0xaf), &PrincipalId::from_prn(Prn::parse(&account_prn).unwrap())).await;
+    let before = traces(&f.db).await;
+
+    for table in ["event_outbox", "audit_log"] {
+        let holder = begin(&f.db).await;
+        recover_txn(&*holder)
+            .unwrap()
+            .execute_unprepared(&format!("LOCK TABLE {table} IN SHARE ROW EXCLUSIVE MODE"))
+            .await
+            .unwrap();
+
+        let body = json!({"policy_id": "p", "kind": "static", "source": PERMIT, "description": ""});
+        let answer = support::send_raw(&f.app, "POST", "/v1/authz/policies", Some(body), Some(&key));
+        let answer = tokio::time::timeout(LOCK_TIMEOUT_BUDGET, answer).await.expect("the insert has no limit");
+        assert_eq!(answer.status(), axum::http::StatusCode::SERVICE_UNAVAILABLE, "{table}");
+        assert_eq!(answer.headers()[axum::http::header::RETRY_AFTER], "5", "{table}");
+        let bytes = axum::body::to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+        let refused: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(refused["error"]["code"], "store-unavailable", "{table}");
+
+        drop(holder);
+        assert_eq!(traces(&f.db).await, before, "{table}: a refused write leaves no trace");
+    }
+}
+
 /// SMA-1120 changed this. Two creates of one id at the same time run in series, and the second one is an
 /// update: it succeeds, its text stays, and `created_at` stays from the first one. Before, the second one
 /// was a `PolicyConflict`.
