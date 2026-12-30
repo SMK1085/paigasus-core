@@ -10,7 +10,7 @@ import { cleanValue } from './time-series';
 import type { ChartItem } from './types';
 
 /** The height of the row of one item, in CSS pixels. */
-const ROW = 28;
+export const ROW = 28;
 const ELLIPSIS = '…';
 
 export interface RankingRow {

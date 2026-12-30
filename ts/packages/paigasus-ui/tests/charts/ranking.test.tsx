@@ -239,6 +239,15 @@ describe('RankingChart', () => {
     warn.mockRestore();
   });
 
+  // "…" alone needs 9 px. The label space is smaller only in a drawing below 23 px.
+  it('keeps the full label in the table when no label fits at the axis', () => {
+    restoreWidth = stubWidth(20);
+    const { container } = render(chart({ items: [{ label: LONG, value: 1 }] }));
+    expect(itemTexts(container).map((node) => node.textContent)).toEqual(['']);
+    expect(container.innerHTML).not.toMatch(/NaN|Infinity/);
+    expect(within(screen.getByRole('table')).getByRole('rowheader', { name: LONG })).toBeInTheDocument();
+  });
+
   it('keeps HTML in a label as text', async () => {
     const label = '<img src=x onerror=alert(1)>';
     const { container } = render(chart({ items: [{ label, value: 1 }] }));
@@ -425,5 +434,86 @@ describe('RankingChart', () => {
   it('has no axe violation', async () => {
     const { container } = render(chart());
     await expectNoAxeViolations(container);
+  });
+});
+
+/*
+ * The place of the tooltip card (SMA-1130). The card must not cover the hovered row. jsdom has no
+ * layout, so the test gives the card a size. The library then writes the real position to its style.
+ */
+describe('RankingChart, the place of the tooltip', () => {
+  /** The space that the library keeps to the edge of the drawing. */
+  const EDGE = 8;
+
+  function sizeCard(width: number, height: number): void {
+    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, get: () => width });
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => height });
+  }
+
+  afterEach(() => {
+    delete (HTMLElement.prototype as { offsetWidth?: number }).offsetWidth;
+    delete (HTMLElement.prototype as { offsetHeight?: number }).offsetHeight;
+  });
+
+  // The first row has the longest bar. The list also has a zero and an item with no value.
+  const many: ChartItem[] = [100, 80, 60, 40, 20, 10, 0, null, 5, 2, 1].map((value, index) => ({ label: index === 1 ? LONG : `model-${String(index)}`, value }));
+
+  /** Hovers one row and returns the card, the row and the drawing in scene pixels. */
+  async function place(container: HTMLElement, position: number, count: number, size: { width: number; height: number }) {
+    const plot = plotArea(container);
+    const step = (plot.base - plot.top) / (count + 0.2);
+    const center = num(itemTexts(container)[position]!, 'y');
+    const tooltip = await hover(container, plot.left + 5, center);
+    const [left, top] = [Number.parseFloat(tooltip.style.left), Number.parseFloat(tooltip.style.top)];
+    const [, , width, height] = viewBox(container) as [number, number, number, number];
+    return { card: { left, top, right: left + size.width, bottom: top + size.height }, row: { top: center - step / 2, bottom: center + step / 2 }, plot, surface: { width, height } };
+  }
+
+  it.each([
+    [900, { width: 480, height: 58 }],
+    [356, { width: 220, height: 58 }],
+    [256, { width: 240, height: 78 }],
+  ])('keeps the card off the hovered row and inside the drawing at the width %s', async (width, size) => {
+    restoreWidth = stubWidth(width);
+    sizeCard(size.width, size.height);
+    const { container } = render(chart({ items: many }));
+    for (let position = 0; position < many.length; position += 1) {
+      const { card, row, surface } = await place(container, position, many.length, size);
+      // The card is completely below or completely above the row. The library rounds to two decimals.
+      expect(card.top >= row.bottom - 0.01 || card.bottom <= row.top + 0.01, `row ${String(position)}`).toBe(true);
+      expect(card.left).toBeGreaterThanOrEqual(EDGE);
+      expect(card.right).toBeLessThanOrEqual(surface.width - EDGE);
+      expect(card.top).toBeGreaterThanOrEqual(EDGE);
+      expect(card.bottom).toBeLessThanOrEqual(surface.height - EDGE);
+    }
+  });
+
+  it('puts the card below the first row and above the last row, at the right side of the plot', async () => {
+    restoreWidth = stubWidth(900);
+    const size = { width: 200, height: 58 };
+    sizeCard(size.width, size.height);
+    const { container } = render(chart({ items: many }));
+    const first = await place(container, 0, many.length, size);
+    expect(first.card.top).toBeGreaterThanOrEqual(first.row.bottom - 0.01);
+    expect(first.card.right).toBeLessThanOrEqual(first.plot.right);
+    expect(first.card.right).toBeGreaterThan(first.plot.right - 20);
+    const last = await place(container, many.length - 1, many.length, size);
+    expect(last.card.bottom).toBeLessThanOrEqual(last.row.top + 0.01);
+  });
+
+  // A chart of one to three items is too low for a card above or below the row.
+  it.each([
+    [1, 0],
+    [2, 1],
+    [3, 2],
+  ])('leaves the label and the start of the bar free in a chart of %s items', async (count, position) => {
+    restoreWidth = stubWidth(900);
+    const size = { width: 480, height: 58 };
+    sizeCard(size.width, size.height);
+    const { container } = render(chart({ items: many.slice(0, count) }));
+    const { card, plot, surface } = await place(container, position, count, size);
+    // The card is wide, and the label space is at its limit. So only a short start of the bar stays.
+    expect(card.left).toBeGreaterThan(plot.left + 8);
+    expect(card.right).toBeLessThanOrEqual(surface.width - EDGE);
   });
 });

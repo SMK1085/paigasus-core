@@ -51,6 +51,10 @@ describe('fitLabel', () => {
     expect(fitLabel('gpt-6', 36)).toBe('gpt-6');
   });
 
+  it('gives no text when "…" alone does not fit', () => {
+    expect(fitLabel('a long label', 8)).toBe('');
+  });
+
   it('cuts a long label', () => {
     expect(fitLabel('a'.repeat(60), 72)).toBe(`${'a'.repeat(9)}…`);
   });

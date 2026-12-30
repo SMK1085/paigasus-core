@@ -210,6 +210,8 @@ import { RankingChart } from '@paigasus/ui/charts';
 - The height comes from the number of items: 28 pixels for each item and 52 pixels for the margins. There
   is no `height` prop. There is no limit of 120 pixels, but the empty state uses at least that height.
 - A value above zero has a bar at least 1 pixel wide. The table and the tooltip show the true value.
+- The tooltip card opens below the hovered row, or above it at the bottom of the chart. It hangs from
+  the right side of the plot. In a chart of one to three items, it can cover a part of the hovered row.
 - `itemLabel` is the head of the item column in the table. The item axis has no text.
 
 To upgrade the library, change the exact version in the catalog of `ts/pnpm-workspace.yaml`. Dependabot

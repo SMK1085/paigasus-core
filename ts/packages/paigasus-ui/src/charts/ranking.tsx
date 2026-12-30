@@ -17,7 +17,7 @@ import { BAND_PADDING, focusBand } from './focus-band';
 import { formatAxisValue } from './format';
 import { ChartFrame, MIN_CHART_HEIGHT } from './frame';
 import { MARGIN } from './margin';
-import { fitLabel, prepareRanking, rankingHeight, textWidth, type RankingRow } from './ranking-items';
+import { fitLabel, prepareRanking, rankingHeight, ROW, textWidth, type RankingRow } from './ranking-items';
 import { TooltipCard } from './tooltip-card';
 import type { ChartFormat, ItemChartProps } from './types';
 import { stackDomain } from './value-domain';
@@ -36,6 +36,14 @@ const BESIDE_LABEL = 12;
 const LABEL_SHARE = 0.4;
 /** The space at the right of the last value text, and the smallest space between two value texts. */
 const GAP = 4;
+
+/*
+ * The place of the tooltip card. It must not cover the hovered row. So its corner is a half row below
+ * the centre of the row, or above it if there is no room below. It hangs to the left from the right side
+ * of the plot, so it stays away from the labels and from the start of the bars. The library keeps the
+ * card in the drawing. In a chart of one to three items, the card can cover a part of the hovered row.
+ */
+const TOOLTIP_PLACE = { anchor: { x: 'plot-right', y: 'point' }, placement: ['bottom-left', 'top-left'], offset: ROW / 2 } as const;
 
 /**
  * The value axis of a plot of `pixels` pixels. If two value texts would be too near, only zero and the
@@ -98,7 +106,7 @@ function definitionOf({ rows, format, valueLabel }: DefinitionInput) {
       };
     },
     // No focus ring: it hides the mark of a missing value. A bar needs no point marker.
-    { ...rowFocus(), focusRing: false, keyboard: false, tooltip: { use: tooltip, sticky: false } },
+    { ...rowFocus(), focusRing: false, keyboard: false, tooltip: { use: tooltip, sticky: false, ...TOOLTIP_PLACE } },
   );
 }
 
