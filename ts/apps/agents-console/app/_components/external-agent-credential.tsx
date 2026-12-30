@@ -39,6 +39,10 @@ export type ExternalAgentCredentialProps = {
 
 const credentialField = (): HTMLInputElement | null => document.querySelector<HTMLInputElement>(`#${EXTERNAL_FIELD_IDS.credential}`);
 
+/** The error at the field, else the alert of the dialog. */
+const refusalText = (): HTMLElement | null =>
+  document.querySelector<HTMLElement>(`#${EXTERNAL_FIELD_IDS.credential}-error`) ?? document.querySelector<HTMLElement>('[data-testid="external-credential-confirm"] [role="alert"]');
+
 /** The set button, or the heading of the card when the host cannot store a credential. */
 function focusAfter(): void {
   const button = document.querySelector<HTMLElement>('[data-testid="external-credential-set"]');
@@ -83,7 +87,10 @@ export function ExternalAgentCredential(props: ExternalAgentCredentialProps): Re
 
   // The hook sets `outcome` to null before each call, so this runs for a second equal refusal too.
   useEffect(() => {
-    if (sets && refused) credentialField()?.focus();
+    if (!sets || !refused) return;
+    credentialField()?.focus();
+    // On a short screen the dialog scrolls, and the focus does not move a field that is in view. The text is below it.
+    refusalText()?.scrollIntoView({ block: 'nearest' });
   }, [sets, refused, outcome]);
 
   const changes: readonly ExternalCredentialChange[] = archived ? [] : [...(canSet ? ([credentialSet ? 'replace' : 'set'] as const) : []), ...(credentialSet ? (['remove'] as const) : [])];

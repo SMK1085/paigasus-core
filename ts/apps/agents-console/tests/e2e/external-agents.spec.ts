@@ -387,6 +387,11 @@ for (const [width, height] of [
     await credentialField(page).press('Enter');
     await expect(credentialField(page)).toHaveAttribute('aria-invalid', 'true');
 
+    // The person sees the reason and the field before the first scroll.
+    await expect(credentialDialog(page).locator('#external-agent-credential-error')).toBeInViewport({ ratio: 1 });
+    await expect(credentialField(page)).toBeInViewport({ ratio: 1 });
+    await expect(credentialField(page)).toBeFocused();
+
     // The complete dialog is on the screen.
     const box = await credentialDialog(page).boundingBox();
     expect(box?.y).toBeGreaterThanOrEqual(0);
@@ -407,6 +412,32 @@ for (const [width, height] of [
     await button.click();
     await expect(credentialDialog(page)).toHaveCount(0);
     expect(requests(harness, 'SetExternalAgentCredential')).toHaveLength(1);
+  });
+}
+
+for (const [width, height] of [
+  [667, 375],
+  [375, 500],
+] as const) {
+  test(`a failure text is in view on a short screen: ${width}x${height}`, async ({ page, harness }) => {
+    harness.useWorld({
+      externalUrl: 'http://travel.example.com/run',
+      agents: {
+        setExternalAgentCredential: () => {
+          throw agentsError(Code.Unavailable, 'agent-credential-sealing-failed');
+        },
+      },
+    });
+    await signIn(page, harness, AGENT_PATH);
+    await page.setViewportSize({ width, height });
+    await setButton(page).click();
+    await credentialField(page).fill('first-credential-1');
+    await credentialField(page).press('Enter');
+    const alert = credentialDialog(page).getByRole('alert');
+    await expect(alert).toContainText('The agent host could not encrypt the credential.');
+    await expect(alert).toBeInViewport({ ratio: 1 });
+    await expect(credentialField(page)).toBeInViewport({ ratio: 1 });
+    await expect(credentialField(page)).toBeFocused();
   });
 }
 
