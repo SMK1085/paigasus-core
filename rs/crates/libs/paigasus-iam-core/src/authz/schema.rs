@@ -41,7 +41,7 @@ namespace Pgs::Iam {
          ManageCredentials, ReadCredentials,
          ManageToolGrants, ReadToolGrants,
          ManageModels, ReadModels, ManageModelGrants, ReadModelRoutes,
-         ResealModelCredentials
+         ResealModelCredentials, ResealAgentCredentials
     appliesTo { principal: [Principal], resource: [Root, Organization, Team, Project] };
 
   action GrantRole, RevokeRole, ListRoleGrants
@@ -170,6 +170,13 @@ mod tests {
             assert!(validate_policy(&src).is_ok(), "{name} must be declared in SCHEMA_SRC");
         }
     }
+    /// SMA-1045: the reseal of the agent credentials must be declared in `SCHEMA_SRC`.
+    #[test]
+    fn the_agent_reseal_action_validates_against_the_embedded_schema() {
+        let src = r#"permit(principal, action == Pgs::Iam::Action::"ResealAgentCredentials", resource);"#;
+        assert!(validate_policy(src).is_ok());
+    }
+
     /// SMA-794: the two credential actions must be declared in `SCHEMA_SRC`.
     #[test]
     fn credential_actions_are_declared_in_the_schema() {
