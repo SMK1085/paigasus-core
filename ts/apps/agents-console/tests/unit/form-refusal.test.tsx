@@ -56,7 +56,7 @@ const FORMS = [
     submit: 'Register agent',
     message: EXTERNAL_MESSAGE_ID,
     field: 'Label',
-    render: (action: Action) => <RegisterExternalAgentForm {...links} action={action} orgId="o" />,
+    render: (action: Action) => <RegisterExternalAgentForm {...links} action={action} orgId="o" canSetCredential={false} />,
   },
   {
     form: 'Save changes',
@@ -72,6 +72,8 @@ const FORMS = [
         agentPrn="prn:pgs:agents::o:agent/a"
         version="1"
         initial={{ description: '', url: 'https://agent.example.com/run', healthPath: '', entryPaths: [], allowSystemMessages: false }}
+        canSetCredential={false}
+        credentialSet={false}
       />
     ),
   },
