@@ -168,7 +168,7 @@ import { StackedBarChart } from '@paigasus/ui/charts';
 - There are 8 series colours. `color` can name a number from 1 to 8, `'danger'` or `'other'`. A series
   after the eighth gets the colour `'other'`. Group such series before the call.
 - A value above zero and below 0.01 shows as `< 0.01`. The drawing shows a very small value as a bar of
-  at least 1 pixel. The table and the tooltip show the true value.
+  at least 1 pixel, also with up to 30 series. The table and the tooltip show the true value.
 - A disclosure below the chart shows a table with each number. Its default name is "Show data" (prop
   `dataLabel`). It is a native `<details>` element.
 - The disclosure is the only tab stop. The drawing is hidden from a screen reader and takes no focus, also
@@ -176,7 +176,8 @@ import { StackedBarChart } from '@paigasus/ui/charts';
   a value. The tooltip does not pin.
 - A chart with no value shows an `EmptyState`. The table stays if there are buckets.
 - There is no loading state. The server draws the chart at a width of 640 pixels, and the client draws it
-  again at the real width. The height is fixed (`height`, default 240).
+  again at the real width. The height is fixed (`height`, default 240). The smallest height is 120 pixels.
+  The chart draws a smaller value as 120.
 
 To upgrade the library, change the exact version in the catalog of `ts/pnpm-workspace.yaml`. Dependabot
 opens a separate pull request for it. Run the tests of this package, and add new screenshots of a chart in

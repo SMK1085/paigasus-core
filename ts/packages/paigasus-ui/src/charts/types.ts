@@ -44,7 +44,7 @@ export interface TimeSeriesProps extends ChartFrameProps {
   /** All buckets in time order. The chart fills no gap. */
   readonly points: readonly TimePoint[];
   readonly bucket: 'hour' | 'day';
-  /** The height of the drawing in CSS pixels. The default is 240. */
+  /** The height of the drawing in CSS pixels. The default is 240. A value below 120 counts as 120. */
   readonly height?: number;
 }
 

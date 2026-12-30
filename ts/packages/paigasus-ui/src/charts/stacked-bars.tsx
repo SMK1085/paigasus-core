@@ -14,10 +14,11 @@ import { useMemo, type ReactElement } from 'react';
 import { NO_VALUE_COLOR } from './colors';
 import { columnFocus } from './column-focus';
 import { formatAxisValue } from './format';
-import { ChartFrame } from './frame';
+import { ChartFrame, chartHeight } from './frame';
 import { axisLabels, prepareTimeSeries, type PreparedTimeSeries } from './time-series';
 import { TooltipCard } from './tooltip-card';
 import type { ChartFormat, TimeSeriesProps } from './types';
+import { stackDomain } from './value-domain';
 
 /** One bar segment, or the mark of a bucket with a missing value. */
 interface Datum {
@@ -29,8 +30,11 @@ interface Datum {
   readonly drawn: number;
 }
 
-/** The space of the margins and the axis texts below and above the plot, in CSS pixels. */
-const MARGINS = 64;
+/*
+ * The space above and below the plot, in CSS pixels. It is fixed, so the plot height is exact. The axis
+ * texts have a fixed size of 11 px, so the space does not depend on the data.
+ */
+const MARGIN = { top: 10, bottom: 42 };
 const NARROW = 420;
 
 interface DefinitionInput {
@@ -44,16 +48,15 @@ function definitionOf({ data, bucket, format, valueLabel }: DefinitionInput) {
   const drawn = data.rows.filter((row) => row.drawn);
   const ids = drawn.map((row) => String(row.index));
   const positions = data.series.map((_, position) => String(position));
-  const sums = drawn.map((row) => row.values.reduce<number>((sum, value) => sum + (value ?? 0), 0));
-  const top = sums.reduce((max, sum) => Math.max(max, sum), 0) || 1;
+  const stacks = drawn.map((row) => row.values.map((value) => value ?? 0));
   const missing: Datum[] = drawn.filter((row) => row.values.includes(null)).map((row) => ({ index: row.index, series: '', drawn: 0 }));
 
   return defineChart(
     ({ width, height }) => {
       // A value above zero is at least 1 pixel high.
-      const smallest = top / Math.max(height - MARGINS, 1);
+      const { top, floor, ticks } = stackDomain(stacks, height - MARGIN.top - MARGIN.bottom);
       const bars: Datum[] = drawn.flatMap((row) =>
-        row.values.flatMap((value, position) => (value === null ? [] : [{ index: row.index, series: String(position), drawn: value > 0 ? Math.max(value, smallest) : 0 }])),
+        row.values.flatMap((value, position) => (value === null ? [] : [{ index: row.index, series: String(position), drawn: value > 0 ? Math.max(value, floor) : 0 }])),
       );
       const labels = axisLabels(data.rows, bucket, width < NARROW ? 4 : 8);
       return {
@@ -74,12 +77,12 @@ function definitionOf({ data, bucket, format, valueLabel }: DefinitionInput) {
           },
           y: {
             scale: scaleLinear().domain([0, top]),
-            nice: true,
             grid: true,
-            axis: { label: valueLabel, ticks: { format: (value: number) => formatAxisValue(value, format) } },
+            axis: { label: valueLabel, ticks: { values: ticks, format: (value: number) => formatAxisValue(value, format) } },
           },
         },
         color: { domain: positions, range: data.series.map((entry) => entry.color) },
+        margin: MARGIN,
       };
     },
     // No focus ring: its default fill is white also in the dark theme, and it hides the mark of a
@@ -89,8 +92,9 @@ function definitionOf({ data, bucket, format, valueLabel }: DefinitionInput) {
 }
 
 export function StackedBarChart(props: TimeSeriesProps): ReactElement {
-  const { series, points, bucket, height = 240, ...frame } = props;
+  const { series, points, bucket, height: requested, ...frame } = props;
   const { title, valueLabel, format = 'number' } = frame;
+  const height = chartHeight(requested);
   const data = useMemo(() => prepareTimeSeries({ series, points, bucket }, { allowNegative: false }), [series, points, bucket]);
   const definition = useMemo(() => definitionOf({ data, bucket, format, valueLabel }), [data, bucket, format, valueLabel]);
   return (

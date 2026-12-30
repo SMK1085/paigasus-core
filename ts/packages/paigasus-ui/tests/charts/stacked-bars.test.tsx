@@ -308,3 +308,67 @@ describe('StackedBarChart, the column of a bucket', () => {
     expect(openTooltip(container)).toBeNull();
   });
 });
+
+/* The smallest bar (SMA-1123). Each case has a value that is too small for 1 px on its own. */
+describe('StackedBarChart, a very small value', () => {
+  const three = [{ label: 'a' }, { label: 'b', color: 2 }, { label: 'c', color: 3 }] as const;
+  const buckets = (rows: number[][]): TimePoint[] => rows.map((values, index) => ({ at: new Date(Date.UTC(2026, 0, 1 + index)).toISOString(), values }));
+
+  /** The plot area from the grid lines, and the height of each bar with a height above zero. */
+  function drawn(rows: number[][], height?: number) {
+    const series = three.slice(0, rows[0]!.length);
+    const { container } = render(chart({ bucket: 'day', series, points: buckets(rows), ...(height === undefined ? {} : { height }) }));
+    const lines = [...drawing(container).querySelectorAll('.ts-chart__grid line')].map((line) => num(line, 'y1'));
+    const bars = ['var(--pgs-chart-1)', 'var(--pgs-chart-2)', 'var(--pgs-chart-3)'].flatMap((color) => marks(container, 'bar', color)).filter((node) => num(node, 'height') > 0);
+    return {
+      plot: Math.max(...lines) - Math.min(...lines),
+      top: Math.min(...lines),
+      highest: Math.min(...bars.map((node) => num(node, 'y'))),
+      heights: bars.map((node) => num(node, 'height')),
+      view: Number(drawing(container).getAttribute('viewBox')!.split(' ')[3]),
+    };
+  }
+
+  it.each<[string, number[][], number | undefined]>([
+    ['a highest bucket of 11', [[11], [0.001]], undefined],
+    ['a highest bucket of 101', [[101], [0.001]], undefined],
+    [
+      'raised segments in the highest bucket of 100',
+      [
+        [99.998, 0.001, 0.001],
+        [50, 0, 0],
+      ],
+      undefined,
+    ],
+    [
+      'many raised segments',
+      [
+        [0.001, 0.001, 0.001],
+        [100, 0, 0],
+      ],
+      undefined,
+    ],
+    ['the smallest height', [[100], [1]], 120],
+    ['a height below the smallest one', [[100], [1]], 40],
+  ])('has a bar of at least 1 px, below the top grid line, with %s', (_name, rows, height) => {
+    const result = drawn(rows, height);
+    expect(Math.min(...result.heights)).toBeGreaterThanOrEqual(0.999);
+    // A small value stays small: it does not fill the plot.
+    expect(Math.min(...result.heights)).toBeLessThan(2);
+    // The large value has a bar that a reader can compare: the plot is not collapsed.
+    expect(Math.max(...result.heights)).toBeGreaterThan(30);
+    // The library does not clip a mark. So the domain must hold the raised segments.
+    expect(result.highest).toBeGreaterThanOrEqual(result.top - 0.001);
+  });
+
+  it.each([
+    [40, 120],
+    [0, 120],
+    [119, 120],
+    [120, 120],
+    [300, 300],
+    [Number.NaN, 240],
+  ])('draws the height %s as %s', (height, view) => {
+    expect(drawn([[100], [1]], height).view).toBe(view);
+  });
+});

@@ -22,6 +22,15 @@ import type { ChartFrameProps } from './types';
  * disclosure is closed. The disclosure is the only tab stop.
  */
 
+/** The smallest height of a drawing in CSS pixels. Below it, the axis texts leave no useful plot. */
+export const MIN_CHART_HEIGHT = 120;
+const DEFAULT_CHART_HEIGHT = 240;
+
+/** The height of a drawing. A wrapper uses it for the `height` prop. */
+export function chartHeight(height: number | undefined): number {
+  return height === undefined || Number.isNaN(height) ? DEFAULT_CHART_HEIGHT : Math.max(height, MIN_CHART_HEIGHT);
+}
+
 export interface FrameLegendEntry {
   readonly label: string;
   readonly color: string;
