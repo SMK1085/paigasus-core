@@ -24,70 +24,94 @@ type Answer = Extract<SnapshotMessage, { role: 'assistant' }>;
 type Merged = { readonly parts: readonly Part[]; readonly unassigned: boolean };
 
 /** The index of the question of this run, or -1. */
-function questionIndex(messages: readonly SnapshotMessage[], request: readonly HistoryMessage[]): number {
+function questionIndex(messages: readonly SnapshotMessage[], request: readonly HistoryMessage[], leftOut: readonly HistoryMessage[]): number {
+  const known = [...leftOut, ...request];
   let at = messages.length - 1;
   while (at >= 0 && messages[at]?.role !== 'user') at -= 1;
   const asked = messages[at];
   const question = request.at(-1);
   if (asked === undefined || question === undefined) return -1;
   if (asked.id === question.id) return at;
-  if (asked.content !== question.content || (asked.id !== null && request.some((message) => message.id === asked.id))) return -1;
+  if (asked.content !== question.content || (asked.id !== null && known.some((message) => message.id === asked.id))) return -1;
   // The person can send the same text again. A snapshot from before the question then ends with the older one.
   const count = (list: readonly { readonly role: string; readonly content?: string }[]): number => list.filter((message) => message.role === 'user' && message.content === question.content).length;
-  return count(messages) >= count(request) ? at : -1;
+  return count(messages) >= count(known) ? at : -1;
 }
 
-type FoundText = { readonly at: number; readonly text: string; readonly differs: boolean };
+/** `more` is the text that the snapshot has after the streamed one. */
+type FoundText = { readonly at: number; readonly more: string; readonly differs: boolean };
 
-/** The streamed part of each text of the snapshot, and the streamed texts that have no partner. */
-function matchTexts(parts: readonly Part[], answers: readonly Answer[]): { readonly found: ReadonlyMap<Answer, FoundText>; readonly open: ReadonlySet<number> } {
+/**
+ * The streamed part of each text of the snapshot. `open` holds the streamed texts that have no partner: the index
+ * of the part, and its text. When the partner is only the start of a part, the rest of that part stays open.
+ */
+function matchTexts(parts: readonly Part[], answers: readonly Answer[]): { readonly found: ReadonlyMap<Answer, FoundText>; readonly open: ReadonlyMap<number, string> } {
   const found = new Map<Answer, FoundText>();
-  const open = new Set<number>();
-  const byId = new Map<string, { text: string; last: number; readonly at: number[]; readonly single: Map<string, number> }>();
+  const open = new Map<number, string>();
+  const byId = new Map<string, { readonly at: number[]; next: number; readonly words: Map<string, number[]> }>();
   parts.forEach((part, at) => {
     if (part.kind !== 'text' || part.text === '') return;
-    open.add(at);
+    open.set(at, part.text);
     if (part.messageId === null) return;
-    const known = byId.get(part.messageId);
-    if (known === undefined) byId.set(part.messageId, { text: part.text, last: at, at: [at], single: new Map([[part.text.trim(), at]]) });
-    else {
-      known.text += part.text;
-      known.last = at;
-      known.at.push(at);
-      known.single.set(part.text.trim(), at);
-    }
+    const known = byId.get(part.messageId) ?? { at: [], next: 0, words: new Map<string, number[]>() };
+    byId.set(part.messageId, known);
+    known.at.push(at);
+    const same = known.words.get(part.text.trim());
+    if (same === undefined) known.words.set(part.text.trim(), [at]);
+    else same.push(at);
   });
   const texts = answers.filter((answer) => answer.content !== '');
   for (const answer of texts) {
     const known = answer.id === null ? undefined : byId.get(answer.id);
     if (known === undefined) continue;
-    for (const at of known.at.splice(0)) open.delete(at);
-    const single = known.single.get(answer.content.trim());
-    const streamed = parts[single ?? known.last];
-    const text = streamed?.kind === 'text' ? streamed.text : '';
-    if (single !== undefined || known.text.startsWith(answer.content)) found.set(answer, { at: single ?? known.last, text, differs: false });
-    else if (answer.content.startsWith(known.text)) {
-      // The agent streamed only the start of this message.
-      found.set(answer, { at: known.last, text: text + answer.content.slice(known.text.length), differs: false });
-      known.text = answer.content;
-    } else found.set(answer, { at: known.last, text, differs: true });
+    // The last one stays: a snapshot can have a message two times.
+    const same = known.words.get(answer.content.trim());
+    const whole = same !== undefined && same.length > 1 ? same.shift() : same?.[0];
+    if (whole !== undefined) {
+      open.delete(whole);
+      found.set(answer, { at: whole, more: '', differs: false });
+      continue;
+    }
+    // Follow the message through the open parts with its id.
+    const last = known.at.at(-1) ?? 0;
+    const { content } = answer;
+    let end = 0;
+    let match: FoundText | null = null;
+    let index = known.next;
+    for (; index < known.at.length && match === null; index += 1) {
+      const at = known.at[index] ?? last;
+      const text = open.get(at);
+      if (text === undefined) continue;
+      if (content.startsWith(text, end)) {
+        end += text.length;
+        open.delete(at);
+        if (end === content.length) match = { at, more: '', differs: false };
+        continue;
+      }
+      const isStart = text.startsWith(content.slice(end));
+      if (isStart) open.set(at, text.slice(content.length - end));
+      match = { at, more: '', differs: !isStart };
+      break;
+    }
+    // A form of its own: no other text can be the partner of these parts.
+    if (match?.differs === true) for (; index < known.at.length; index += 1) open.delete(known.at[index] ?? last);
+    known.next = index;
+    found.set(answer, match ?? (end > 0 ? { at: last, more: content.slice(end), differs: false } : { at: last, more: '', differs: true }));
   }
+  for (const [at, text] of open) if (text.trim() === '') open.delete(at);
   const byText = new Map<string, number[]>();
   // From the end, so that `pop` gives the first one.
-  for (const at of [...open].reverse()) {
-    const part = parts[at];
-    if (part?.kind !== 'text') continue;
-    const same = byText.get(part.text.trim());
-    if (same === undefined) byText.set(part.text.trim(), [at]);
+  for (const [at, text] of [...open].reverse()) {
+    const same = byText.get(text.trim());
+    if (same === undefined) byText.set(text.trim(), [at]);
     else same.push(at);
   }
   for (const answer of texts) {
     if (found.has(answer)) continue;
     const at = byText.get(answer.content.trim())?.pop();
-    const part = at === undefined ? undefined : parts[at];
-    if (at === undefined || part?.kind !== 'text') continue;
+    if (at === undefined) continue;
     open.delete(at);
-    found.set(answer, { at, text: part.text, differs: false });
+    found.set(answer, { at, more: '', differs: false });
   }
   return { found, open };
 }
@@ -106,56 +130,88 @@ function withoutQuestion(parts: readonly Part[], messages: readonly SnapshotMess
 /** One text or one call of the snapshot. `at` is its streamed part, and `made` is a new part. */
 type Item = { readonly message: number; readonly at: number | null; readonly made: Part | null };
 
-export function mergeSnapshot(parts: readonly Part[], { messages, seen }: HeldSnapshot, request: readonly HistoryMessage[]): Merged {
+/** What `mergeSnapshot` needs of a run. */
+export type SnapshotOf = {
+  readonly request: readonly HistoryMessage[];
+  /** The questions before this run that the request does not hold. The agent can have them. */
+  readonly leftOut: readonly HistoryMessage[];
+  /** The streamed results whose call was not streamed. */
+  readonly results: ReadonlyMap<string, LooseResult>;
+};
+export type LooseResult = { readonly content: string; readonly id: string | null };
+
+export function mergeSnapshot(parts: readonly Part[], { messages, seen }: HeldSnapshot, { request, leftOut, results: streamedResults }: SnapshotOf): Merged {
   if (messages === null) return { parts, unassigned: true };
-  const question = questionIndex(messages, request);
+  const question = questionIndex(messages, request, leftOut);
   if (question === -1) return withoutQuestion(parts, messages, request);
 
   const sent = new Set(request.map((message) => message.id));
   const isSent = (id: string | null): boolean => id !== null && sent.has(id);
   const after = messages.slice(question + 1);
   const answers = after.filter((message) => message.role === 'assistant');
-  const results = new Map(after.flatMap((message) => (message.role === 'tool' && !isSent(message.id) ? [[message.callId, message] as const] : [])));
+  // A result belongs to its call, so the id of its message does not matter.
+  const results = new Map([...after.flatMap((message) => (message.role === 'tool' ? [[message.callId, message] as const] : [])), ...streamedResults]);
   const { found, open } = matchTexts(parts, answers);
   const calls = new Map(parts.flatMap((part, at) => (part.kind === 'tool' ? [[part.callId, at] as const] : [])));
   const inSnapshot = new Set(answers.flatMap((answer) => answer.calls.map((call) => call.id)));
-  const textIsOpen = [...open].some((at) => at < seen);
+  const textIsOpen = [...open.keys()].some((at) => at < seen);
   const callIsOpen = parts.some((part, at) => at < seen && part.kind === 'tool' && !inSnapshot.has(part.callId));
 
   let unassigned = false;
   const next = [...parts];
   const items: Item[] = [];
+  /** The message of the snapshot that a streamed group belongs to. */
+  const owners = new Map<number, number>();
+  answers.forEach((answer, message) => {
+    const text = found.get(answer);
+    const group = text === undefined ? undefined : parts[text.at]?.group;
+    if (group !== undefined && !owners.has(group)) owners.set(group, message);
+  });
   answers.forEach((answer, message) => {
     const { id: messageId, content } = answer;
-    // The parts of one message are one group. A negative number is a group that the stream does not have.
-    const known = answer.calls.map((call) => calls.get(call.id)).find((at) => at !== undefined);
     const text = found.get(answer);
-    const home = parts[text?.at ?? known ?? -1]?.group;
-    const group = home ?? -1 - message;
+    const isNewText = text === undefined && content !== '' && !textIsOpen && !isSent(messageId);
+    // The parts of one message are one group. A negative number is a group that the stream does not have.
+    const own = -1 - message;
+    let home = text === undefined ? null : (parts[text.at]?.group ?? null);
+    if (isNewText) home = own;
     if (text !== undefined) {
-      const streamed = next[text.at];
-      if (streamed?.kind === 'text') next[text.at] = { ...streamed, text: text.text };
-      if (text.differs) unassigned = true;
+      if (text.more !== '' && !textIsOpen) {
+        const streamed = next[text.at];
+        if (streamed?.kind === 'text') next[text.at] = { ...streamed, text: streamed.text + text.more };
+      } else if (text.more !== '' || text.differs) unassigned = true;
       items.push({ message, at: text.at, made: null });
-    } else if (content !== '') {
-      if (textIsOpen || isSent(messageId)) unassigned = true;
-      else items.push({ message, at: null, made: { kind: 'text', key: 0, group, messageId, text: content } });
+    } else if (isNewText) items.push({ message, at: null, made: { kind: 'text', key: 0, group: own, messageId, text: content } });
+    else if (content !== '') unassigned = true;
+
+    // First the streamed calls, because they can give the group of the new ones.
+    for (const call of answer.calls) {
+      const at = calls.get(call.id);
+      const streamed = at === undefined ? undefined : next[at];
+      if (at === undefined || streamed?.kind !== 'tool') continue;
+      const { group } = streamed;
+      const owner = owners.get(group);
+      // The stream can put the calls of two messages into one group. The snapshot keeps them apart.
+      const moves = group !== home && (isNewText || (owner !== undefined && owner !== message));
+      if (!moves) owners.set(group, message);
+      home ??= moves ? own : group;
+      const result = streamed.result === null ? results.get(call.id) : undefined;
+      const whole: ToolPart = { ...streamed, args: streamed.args === '' ? call.args : streamed.args, ...(moves ? { group: home, messageId: messageId ?? streamed.messageId } : {}) };
+      next[at] = result === undefined ? whole : { ...whole, result: result.content, resultId: result.id };
     }
     for (const call of answer.calls) {
       const at = calls.get(call.id);
       const result = results.get(call.id);
-      const streamed = at === undefined ? undefined : next[at];
-      if (at !== undefined && streamed?.kind === 'tool') {
-        const whole: ToolPart = { ...streamed, args: streamed.args === '' ? call.args : streamed.args };
-        next[at] = whole.result === null && result !== undefined ? { ...whole, result: result.content, resultId: result.id } : whole;
-        items.push({ message, at, made: null });
-      } else if (callIsOpen || isSent(messageId)) unassigned = true;
-      else
+      if (at !== undefined) items.push({ message, at, made: null });
+      else if (callIsOpen || isSent(messageId)) unassigned = true;
+      else {
+        home ??= own;
         items.push({
           message,
           at: null,
-          made: { kind: 'tool', key: 0, group, messageId, callId: call.id, name: call.name, args: call.args, result: result?.content ?? null, resultId: result?.id ?? null },
+          made: { kind: 'tool', key: 0, group: home, messageId, callId: call.id, name: call.name, args: call.args, result: result?.content ?? null, resultId: result?.id ?? null },
         });
+      }
     }
   });
   return { parts: inOrder(next, items, seen), unassigned };

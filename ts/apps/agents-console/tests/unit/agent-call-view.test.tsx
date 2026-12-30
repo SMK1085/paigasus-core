@@ -273,6 +273,15 @@ describe('runAgentCall', () => {
     expect(onCancel).toHaveBeenCalledOnce();
   });
 
+  it('has nothing to close later for a call that reads no rest', async () => {
+    const controller = new AbortController();
+    const input = { run: newRun('r', 'q'), body: BODY, signal: controller.signal, onChange: vi.fn() };
+    // createDrains then does not count such a call, so it closes no other one.
+    expect(await runAgentCall({ ...input, fetch: () => Promise.resolve(new Response(null, { status: 429 })) })).toEqual({ closed: null });
+    expect(await runAgentCall({ ...input, fetch: () => Promise.reject(new TypeError('x')) })).toEqual({ closed: null });
+    expect(await runAgentCall({ ...input, fetch: () => Promise.resolve(new Response(stream([say('m', 'a')]), { headers: HEADERS })) })).toEqual({ closed: null });
+  });
+
   it('closes the request at once when an unreadable event follows an interrupt', async () => {
     const onCancel = vi.fn();
     const chunks = [sse({ type: 'CUSTOM', name: 'on_interrupt', value: 'x' }), 'data: x\n\n'];
@@ -333,6 +342,7 @@ describe('the calls that read the rest of an answer', () => {
     const drains = createDrains();
     const calls = [open(), open()];
     for (const call of calls) drains.add(call.controller, call.closed);
+    drains.add(new AbortController(), null);
     drains.closeAll();
     expect(calls.map((call) => call.controller.signal.aborted)).toEqual([true, true]);
   });

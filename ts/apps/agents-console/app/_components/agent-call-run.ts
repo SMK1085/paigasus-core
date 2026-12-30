@@ -21,12 +21,13 @@ export const MAX_DRAINS = 3;
 export type AgentRunBody = { readonly org: string; readonly agent: string; readonly threadId: string; readonly runId: string; readonly messages: readonly HistoryMessage[] };
 
 /** The calls whose run is over and whose answer is still open. The page closes them when it does not need them. */
-export type Drains = { readonly add: (controller: AbortController, closed: Promise<void>) => void; readonly closeAll: () => void };
+export type Drains = { readonly add: (controller: AbortController, closed: Promise<void> | null) => void; readonly closeAll: () => void };
 
 export function createDrains(): Drains {
   const open = new Set<AbortController>();
   return {
     add(controller, closed) {
+      if (closed === null) return;
       open.add(controller);
       void closed.then(() => open.delete(controller));
       const [oldest] = open;
@@ -46,7 +47,8 @@ export function createDrains(): Drains {
  * throws. An abort of `signal` ends the run as `stopped`, and closes the request.
  *
  * It returns when the run is over, so the next message does not wait. The request can then be open for DRAIN_MS
- * at most. `closed` resolves when it is closed, and an abort closes it at once.
+ * at most. `closed` resolves when it is closed, and an abort closes it at once. It is
+ * `null` when nothing is open.
  */
 export async function runAgentCall(input: {
   readonly run: Run;
@@ -54,7 +56,7 @@ export async function runAgentCall(input: {
   readonly signal: AbortSignal;
   readonly onChange: (run: Run) => void;
   readonly fetch?: typeof fetch;
-}): Promise<{ readonly closed: Promise<void> }> {
+}): Promise<{ readonly closed: Promise<void> | null }> {
   const { signal, onChange } = input;
   let run = input.run;
   const set = (next: Run): void => {
@@ -62,7 +64,7 @@ export async function runAgentCall(input: {
     run = next;
     onChange(run);
   };
-  const over = { closed: Promise.resolve() };
+  const over = { closed: null };
   let started = false;
   try {
     const response = await (input.fetch ?? fetch)(AGENT_RUN_PATH, {

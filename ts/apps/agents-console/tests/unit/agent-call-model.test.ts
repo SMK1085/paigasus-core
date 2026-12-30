@@ -11,6 +11,7 @@ import {
   historyOf,
   isBlocked,
   isLeftOut,
+  leftOutMessages,
   MAX_RUN_CHARS,
   newRun,
   NO_RESULT_TEXT,
@@ -364,6 +365,58 @@ describe('an answer that is only in a snapshot', () => {
     // The ids of the old messages are known, so nothing is missing.
     const known = applyEvents(newRun('r', 'yes', before), [snapshot(user('yes', 'q0'), assistant('Old.', 'a0')), text('New.', 'm'), DONE]);
     expect(known).toMatchObject({ unassigned: false, parts: [{ text: 'New.' }] });
+  });
+
+  it('shows no text two times when the agent streams two messages with one id', () => {
+    const snap = snapshot(user('question r'), assistant('A.', 'm', 't'), found('t'), assistant('B.', 'x'));
+    const parts = run('r', text('A.', 'm'), tool('t'), result('t', 'found'), { type: 'text', messageId: 'm', delta: 'B.', start: true }, snap, DONE);
+    expect(parts).toMatchObject({ unassigned: false, parts: [{ text: 'A.' }, { callId: 't' }, { text: 'B.' }] });
+    expect(parts.parts).toHaveLength(3);
+    const joined = run('r', text('A.', 'm'), text('B.', 'm'), snapshot(user('question r'), assistant('A.', 'm'), assistant('B.', 'x')), DONE);
+    expect(joined).toMatchObject({ unassigned: false });
+    expect(texts(joined)).toEqual(['A.B.']);
+    // The snapshot has both texts in one message, and the stream has them in two.
+    const split = run('r', text('A.', 'm'), text('B.', 'y'), snapshot(user('question r'), assistant('A.B.', 'm')), DONE);
+    expect(split).toMatchObject({ unassigned: true });
+    expect(texts(split)).toEqual(['A.', 'B.']);
+  });
+
+  it('keeps the messages of the snapshot apart in the next request, in the order of the page', () => {
+    const ask = user('question r');
+    const added = run('r', text('Checking.', 'm1'), tool('t'), snapshot(ask, assistant('Checking.', 'm1'), assistant('Calling.', 'm2', 't'), found('t')), DONE);
+    expect(history(added).map((message) => [message.id, message.content])).toEqual([
+      ['r-user', 'question r'],
+      ['m1', 'Checking.'],
+      ['m2', 'Calling.'],
+      ['r-tool-2', 'found'],
+      ['next-user', 'and now?'],
+    ]);
+    const between = run('r', text('Checking.', 'm1'), tool('t'), snapshot(ask, assistant('Checking.', 'm1'), assistant('Between.', 'mx'), assistant('', 'm2', 't'), found('t')), DONE);
+    expect(texts(between)).toEqual(['Checking.', 'Between.', 't']);
+    expect(history(between).map((message) => message.id)).toEqual(['r-user', 'm1', 'mx', 'm2', 'r-tool-2', 'next-user']);
+  });
+
+  it('keeps a streamed result whose call comes only in the snapshot', () => {
+    const state = run('r', text('Hi.', 'm1'), snapshot(user('question r'), assistant('Hi.', 'm1', 't')), result('t', 'ok', 'res'), DONE);
+    expect(state.parts).toMatchObject([{ text: 'Hi.' }, { callId: 't', result: 'ok', resultId: 'res' }]);
+    history(state);
+  });
+
+  it('takes the result of a call of this run also when its message has an id of an older message', () => {
+    const before = request(['user', 'q0', 'a'], ['tool', 'res-0', 'old'], ['user', 'r-user', 'question r']);
+    const state = applyEvents(newRun('r', 'question r', before), [tool('t'), snapshot(user('question r'), assistant('', 'a1', 't'), { role: 'tool', id: 'res-0', callId: 't', content: 'new' }), DONE]);
+    expect(state.parts).toMatchObject([{ callId: 't', result: 'new' }]);
+  });
+
+  it('shows no old answer after a second send of a question that the request does not hold', () => {
+    const failed = run('r0', { type: 'failed', code: null });
+    const again = { id: 'r', question: failed.question };
+    const start = newRun(again.id, again.question, historyOf([failed], again), leftOutMessages([failed]));
+    const stale = applyEvents(start, [snapshot(user(again.question, 'x0'), assistant('Old.', 'x1')), text('New.', 'm'), DONE]);
+    expect(texts(stale)).toEqual(['New.']);
+    expect(stale.unassigned).toBe(true);
+    const whole = applyEvents(start, [snapshot(user(again.question, 'x0'), user(again.question, 'x2'), assistant('New.', 'x3')), DONE]);
+    expect(whole).toMatchObject({ unassigned: false, parts: [{ text: 'New.' }] });
   });
 
   it.each<RecordName>(['strands', 'strandsTool', 'strandsInterrupt', 'langgraph', 'langgraphLong', 'langgraphInterrupt'])(

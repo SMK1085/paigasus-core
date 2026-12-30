@@ -10,7 +10,7 @@ import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { ConfirmDialog, useHydrated, useToast } from '@paigasus/ui';
 import { CALL_COPY, newConversationText } from './agent-call-copy';
 import { AgentCallView } from './agent-call-view';
-import { draftAfter, historyOf, isBlocked, newRun, type Run } from './agent-call-model';
+import { draftAfter, historyOf, isBlocked, leftOutMessages, newRun, type Run } from './agent-call-model';
 import { createDrains, runAgentCall } from './agent-call-run';
 import { Untrusted } from './untrusted';
 
@@ -50,7 +50,7 @@ export function AgentCall({ orgId, label, returnTo }: { readonly orgId: string; 
     threadIdRef.current ??= crypto.randomUUID();
     const id = crypto.randomUUID();
     const messages = historyOf(runs, { id, question });
-    const run = newRun(id, question, messages);
+    const run = newRun(id, question, messages, leftOutMessages(runs));
     setRuns((all) => [...all, run]);
     setDraft('');
     // The Send button is now disabled, and a disabled button drops the focus.
