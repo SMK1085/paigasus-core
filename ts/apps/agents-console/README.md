@@ -165,6 +165,8 @@ The shared parts come from `@paigasus/ui`. Do not copy one.
 - A success shows a toast when the form, the dialog or the row goes away. The console calls the toast where the answer arrives, never in an effect. An error stays on the page.
 - A time is a `DateTime` (`22 Dec 2026, 08:00 UTC`). The timer texts use `formatDateTime`.
 - The memory file list sorts by path, and has a filter when it has more than 10 files.
+- A table is a `DataTable`. `app/_components/<name>-table.tsx` is a server component that makes the view rows. `<name>-table-definition.tsx` is the client file with the columns. A row holds only the fields that the table reads, because each field goes to the browser.
+- A table shows its own pager (`tablePager`). The approvals are not a table, so their pager is in the footer of the card (`listPager`).
 
 ## Rules that the code depends on
 
@@ -178,6 +180,7 @@ The shared parts come from `@paigasus/ui`. Do not copy one.
 - The operator pages (inbox, event, approvals, the Inboxes page and the inbox card of the organization page) pass plain views to a component, never a whole proto message. A view holds the fields that the page shows. The agent list and the agent detail still pass `Agent` and `Inbox` messages to server components. These two messages hold no private field.
 - `lib/console.ts` holds the only `createConsoleRuntime()` call. It exports only the accessors that the app uses.
 - `proxy.ts` imports only `@paigasus/auth/middleware` and `next/server`.
+- The cell of the Replay button keeps the `key` on its root element. A second death of an event changes the key, and the user gets a new button.
 - Relative imports have no file extension (Turbopack, see `ts/CLAUDE.md`).
 - No `NEXT_PUBLIC_` variable (`repo:next-public-free`). The server reads every deployment value at request time.
 - No `loading.tsx` under `app/(console)`. It makes Next send status 200 before a page can answer 403.
@@ -318,4 +321,5 @@ No task needs Docker or a live service. `test-e2e` needs the Chromium of Playwri
 - The Agents page pages with an opaque `pageToken`. It has a Next link and a First page link, and no previous link.
 - The organization list comes from `myScopes()`, which reads at most 50 scopes. An archived organization is not in the list.
 - `lib/auth.ts`, `lib/console.ts`, `proxy.ts` and the adapters of the error views are per-app copies. Nothing compares them with the copies of the other zones. The markup of the error views is in `@paigasus/app-shell`.
+- A page after the end of a list shows "No more rows." and a First page link.
 - The state `absent` of the agent host does not occur in a deployment: `lib/config.ts` refuses a service map with no `agents` entry.

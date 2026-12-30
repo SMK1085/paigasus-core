@@ -320,6 +320,8 @@ describe('EventTable', () => {
 
   it('gives each of two dead events the values of its own row', () => {
     const [a, b] = rows([EVENT_A, EVENT_B]).map((row) => button(row)?.props);
+    // The cell passes each value of the context to the button.
+    expect(a).toMatchObject(context());
     expect(a).toMatchObject({
       eventId: EVENT_A.eventId.toLowerCase(),
       screened: true,

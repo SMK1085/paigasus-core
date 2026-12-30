@@ -155,7 +155,7 @@ describe('the agent list page', () => {
     env.agents.setHandlers({ listAgents: () => ({ agents: [] }) });
     const html = await renderPage(ORG, { pageToken: 'xyz' });
     expect(html).toContain('No more rows.');
-    expect(html).toContain('First page');
+    expect(html).toMatch(new RegExp(`<a [^>]*href="/agents/orgs/${ORG}/agents"[^>]*>First page</a>`));
     expect(html).not.toContain('This organization has no agents.');
   });
 

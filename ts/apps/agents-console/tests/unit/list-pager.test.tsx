@@ -22,6 +22,7 @@ describe('tablePager', () => {
   it('listPager renders the same links', () => {
     const html = renderToStaticMarkup(listPager({ label: 'Approvals pages', firstHref: '/a', nextHref: null }));
     expect(html).toContain('aria-label="Approvals pages"');
+    expect(html).toContain('href="/a"');
     expect(html).toContain('First page');
     expect(html).not.toContain('Next');
   });

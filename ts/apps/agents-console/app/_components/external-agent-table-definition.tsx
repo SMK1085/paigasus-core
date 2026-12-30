@@ -28,13 +28,11 @@ export const externalAgentsTable = defineDataTable<ExternalAgentTableRow>({
     col.accessor('label', {
       header: 'Label',
       cellProps: () => ({ className: 'min-w-40 wrap-anywhere' }),
+      // No prefetch: a prefetch of each row calls the agent host once for each agent.
       cell: ({ row }) => (
-        <>
-          {/* No prefetch: a prefetch of each row calls the agent host once for each agent. */}
-          <Link prefetch={false} href={row.original.href}>
-            <Untrusted>{row.original.label}</Untrusted>
-          </Link>
-        </>
+        <Link prefetch={false} href={row.original.href}>
+          <Untrusted>{row.original.label}</Untrusted>
+        </Link>
       ),
     }),
     col.accessor('origin', {
