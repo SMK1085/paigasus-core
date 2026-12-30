@@ -11,3 +11,13 @@ export function Untrusted({ children }: { readonly children: ReactNode }): React
 
 /** The style of a block of untrusted text (a <pre>): its own bidirectional run. */
 export const ISOLATE = { unicodeBidi: 'isolate' } as const;
+
+const BIDI_CONTROLS = /[\u202A-\u202E\u2066-\u2069]/g;
+
+/**
+ * An untrusted text inside a plain string, for example a toast. It loses its bidi controls, and U+2068 and
+ * U+2069 isolate it. In markup use `<Untrusted>`.
+ */
+export function isolated(text: string): string {
+  return `\u2068${text.replace(BIDI_CONTROLS, '')}\u2069`;
+}

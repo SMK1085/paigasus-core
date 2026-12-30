@@ -112,7 +112,7 @@ describe('the agent detail page', () => {
     const html = await renderPage();
 
     for (const text of ['claude-sonnet-5-5', 'Be kind.', 'search', 'example.com', 'Five minutes', 'Summarize', PRINCIPAL_1, PRINCIPAL_2]) expect(html).toContain(text);
-    expect(html).toContain('<time dateTime="2023-11-14T22:13:20Z">2023-11-14 22:13 UTC</time>');
+    expect(html).toContain('<time dateTime="2023-11-14T22:13:20Z" title="2023-11-14T22:13:20Z">14 Nov 2023, 22:13 UTC</time>');
     // compact_at_tokens is absent.
     expect(html).toContain('Compact at (tokens)</dt><dd class="min-w-0 break-words">Default<');
     expect(methods()).toEqual(['GetAgent', 'ListInboxes']);
@@ -274,7 +274,7 @@ describe('the agent detail page', () => {
     env.agents.setHandlers({ getAgent: () => ({ agent: agent({ archiveTime: { seconds: 1_700_086_400n, nanos: 0 } }) }), listInboxes: () => ({ inboxes: [] }) });
     const html = await renderPage();
     expect(html).toContain('Archived');
-    expect(html).toContain('2023-11-15 22:13 UTC');
+    expect(html).toContain('15 Nov 2023, 22:13 UTC');
   });
 
   it('says that agents are not available, with no call, when the host has no registry', async () => {

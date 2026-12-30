@@ -85,11 +85,11 @@ describe('the agent list page', () => {
 
     const html = await renderPage();
 
-    expect(html).toContain(`<a href="/agents/orgs/${ORG}/agents/${AGENT_1}">support</a>`);
-    expect(html).toContain(`<a href="/agents/orgs/${ORG}/agents/${AGENT_2}">billing</a>`);
+    expect(html).toContain(`<a href="/agents/orgs/${ORG}/agents/${AGENT_1}"><bdi>support</bdi></a>`);
+    expect(html).toContain(`<a href="/agents/orgs/${ORG}/agents/${AGENT_2}"><bdi>billing</bdi></a>`);
     expect(html).toContain('claude-sonnet-5-5');
     expect(html).toContain('claude-haiku-5-5');
-    expect(html).toContain('<time dateTime="2023-11-14T22:13:20Z">2023-11-14 22:13 UTC</time>');
+    expect(html).toContain('<time dateTime="2023-11-14T22:13:20Z" title="2023-11-14T22:13:20Z">14 Nov 2023, 22:13 UTC</time>');
     expect(html).toContain('>7<');
     // Only the archived row has the badge.
     expect(html.match(/Archived/g)).toHaveLength(1);

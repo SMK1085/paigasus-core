@@ -95,7 +95,7 @@ describe('the event page for an owner', () => {
     expect(html).toContain('ticket.created');
     expect(html).toContain('helpdesk');
     expect(html).toContain('owner@example.test');
-    expect(html).toContain('<time dateTime="2023-11-14T22:13:20Z">2023-11-14 22:13 UTC</time>');
+    expect(html).toContain('<time dateTime="2023-11-14T22:13:20Z" title="2023-11-14T22:13:20Z">14 Nov 2023, 22:13 UTC</time>');
     expect(html).toMatch(/<pre[^>]*>\{&quot;note&quot;:&quot;SECRET-BODY-4711&quot;\}<\/pre>/);
     expect(html).toContain(SECRET.subject);
     expect(html).toContain(SECRET.lastError);
@@ -307,7 +307,7 @@ describe('the facts of a run on the event page', () => {
   it('shows the finish time, the tokens and the report of each run', async () => {
     serve({ runs: [run({ report: 'message' })] });
     const html = await renderPage();
-    expect(html).toContain('data-testid="run-finished"><time dateTime="2023-11-14T22:14:20Z">2023-11-14 22:14 UTC</time>');
+    expect(html).toContain('data-testid="run-finished"><time dateTime="2023-11-14T22:14:20Z" title="2023-11-14T22:14:20Z">14 Nov 2023, 22:14 UTC</time>');
     expect(html).toContain('data-testid="run-tokens">120 in, 30 out<');
     expect(html).toContain('data-testid="run-report">message<');
   });

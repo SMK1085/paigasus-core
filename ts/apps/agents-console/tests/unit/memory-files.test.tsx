@@ -26,3 +26,20 @@ describe('the limit line of the memory list', () => {
     expect(renderToStaticMarkup(<MemoryFiles list={list(EDITOR_MAX_BYTES)} />)).toContain('A file has at most 131072 bytes.');
   });
 });
+
+describe('the sort and the filter of the memory list', () => {
+  const files = (count: number): MemoryListView => ({ ...list(1024), files: Array.from({ length: count }, (_, index) => ({ path: `/f${String(index)}.md`, sizeBytes: 1 })) });
+
+  it('has a sort button on the path column only', () => {
+    const html = renderToStaticMarkup(<MemoryFiles list={files(2)} />);
+    expect(html).toMatch(/<th[^>]*><button[^>]*>Path<\/button><\/th>/);
+    expect(html).toMatch(/<th[^>]*>Size<\/th>/);
+  });
+
+  it('shows the filter only for a list with more than 10 files', () => {
+    expect(renderToStaticMarkup(<MemoryFiles list={files(10)} />)).not.toContain('Filter files');
+    const html = renderToStaticMarkup(<MemoryFiles list={files(11)} />);
+    expect(html).toContain('Filter files');
+    expect(html).toContain('type="search"');
+  });
+});

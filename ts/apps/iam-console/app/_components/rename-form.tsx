@@ -2,7 +2,7 @@
 'use client';
 
 import { useActionState, useId, useState, type ReactElement } from 'react';
-import { Field, Input, PRIMARY_BUTTON_CLASS } from '@paigasus/ui';
+import { Field, Input, SubmitButton } from '@paigasus/ui';
 import type { FormAction } from '@paigasus/console-core';
 import { FormError } from './form-error';
 
@@ -65,9 +65,7 @@ export function RenameForm({ testId, title, prn, slug: currentSlug, name: curren
           }}
         />
       </Field>
-      <button type="submit" disabled={pending} className={PRIMARY_BUTTON_CLASS}>
-        Rename
-      </button>
+      <SubmitButton disabled={pending}>Rename</SubmitButton>
       <div data-testid={`${testId}-error`}>
         <FormError error={state?.ok === false ? state.error : null} />
       </div>

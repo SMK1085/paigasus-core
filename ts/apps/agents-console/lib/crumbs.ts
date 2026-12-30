@@ -33,9 +33,17 @@ export function inboxesCrumbs(orgId: string, orgName: string): Crumb[] {
 const BIDI_CONTROLS = /[\u202A-\u202E\u2066-\u2069]/g;
 
 /**
+ * An agent name for a crumb or a title. It loses its bidi controls: an admin can type one, and it must not change the text
+ * around the name. `Breadcrumbs` isolates each label and the `h1` is its own block (SMA-1109). In a cell or a dialog use `<Untrusted>`.
+ */
+export function agentLabel(name: string): string {
+  return name.replace(BIDI_CONTROLS, '');
+}
+
+/**
  * The crumb of one inbox. U+2068 and U+2069 isolate the agent name, so its direction cannot change the
  * principal. A control in the name could end the isolate early, so the name loses its bidi controls.
  */
 export function inboxLabel(agentName: string, principal: string): string {
-  return `\u2068${agentName.replace(BIDI_CONTROLS, '')}\u2069 (${principal})`;
+  return `\u2068${agentLabel(agentName)}\u2069 (${principal})`;
 }
