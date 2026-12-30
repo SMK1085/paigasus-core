@@ -350,6 +350,15 @@ agentHost:
   gateway:
     apiKeySecret: ""       # Optional. Key "api-key". Mounted read-only; the chart sets
                            # AGENT_HOST_GATEWAY__API_KEY_FILE to its path.
+  # The registry of external agents (SMA-1045).
+  externalAgents:
+    # Existing Secret with key `public-key` (32 raw bytes, the gateway's X25519 public key).
+    # Empty: the agent host does not store a bearer credential for an external agent.
+    # This value is separate from iam.modelCredentials.recipientPublicKeySecret. The chart does not
+    # copy the IAM value. An agent host up to 0.11.0 does not start with this value.
+    recipientPublicKeySecret: ""
+    # NOT required. Change it after you rotate the Secret IN PLACE, so the agent-host pod restarts.
+    secretVersion: ""
   secretFiles: []          # Optional. [{name, secretName, key}]. Each is mounted read-only at
                            # /etc/paigasus/agent-host-secrets/<name>/<key>. The operator puts the
                            # path in configToml (permissions.iam_api_key_file, outbox.secret_key_file, …).

@@ -106,7 +106,7 @@ checks, and that file renders on every install. The chart refuses:
   while `caBundle` names a source. For every address: a `ca_cert_path` under
   `/etc/paigasus/iam-grpc-ca` that is not the file that `caBundle` mounts;
 - `httpRoute` that is not a map, or `httpRoute.enabled` that is not a boolean;
-- a bad `agentHost` block (refusals R0 to R12): see `charts/paigasus/README.md` ("The agent host") and
+- a bad `agentHost` block (refusals R0 to R13): see `charts/paigasus/README.md` ("The agent host") and
   `docs/ops/RUNBOOK-agent-host.md` section 6;
 - with `httpRoute.enabled: true`: an absent, null, empty or non-list `httpRoute.parentRefs`; a
   parentRef without a string `name`; a parentRef with neither `sectionName` nor `port`; an

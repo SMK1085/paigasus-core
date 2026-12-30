@@ -484,6 +484,25 @@ for want in "IAM_MODEL_CREDENTIALS__RECIPIENT_PUBLIC_KEY_FILE" "/run/secrets/pai
 done
 MC_OFF="$(render)" || { echo "FAIL [model recipient key off]: expected a successful default render"; printf '%s\n' "$MC_OFF"; ec=1; MC_OFF=""; }
 if grep -qF -- "model-recipient" < <(printf '%s' "$MC_OFF"); then echo "FAIL [model recipient key off]: the default render holds model-recipient"; ec=1; else echo "  ok [model recipient key off]: the default render has no mount"; fi
+# SMA-1045: agentHost.externalAgents.recipientPublicKeySecret mounts the public key into the agent
+# host. The checksum is that of secretVersion, so a new version rolls the pod.
+AC_OUT="$(render "${AH[@]}" --set agentHost.externalAgents.recipientPublicKeySecret=k --set agentHost.externalAgents.secretVersion=v1)" || { echo "FAIL [agent credential key]: expected a successful render"; printf '%s\n' "$AC_OUT"; ec=1; AC_OUT=""; }
+AC_SUM="$(python3 -c 'import hashlib;print(hashlib.sha256(b"v1").hexdigest())')"
+for want in "AGENT_HOST_EXTERNAL_AGENTS__RECIPIENT_PUBLIC_KEY_FILE" "/etc/paigasus/agent-credential-recipient/public-key" "mountPath: /etc/paigasus/agent-credential-recipient" "secretName: \"k\"" "checksum/agent-credential-recipient-secret: $AC_SUM"; do
+  if grep -qF -- "$want" < <(printf '%s' "$AC_OUT"); then echo "  ok [agent credential key]: renders $want"; else echo "FAIL [agent credential key]: no $want"; ec=1; fi
+done
+# Only a YAML line counts: a comment can contain the word.
+if grep -qE -- '^[^#]*subPath:' < <(printf '%s' "$AC_OUT"); then echo "FAIL [agent credential key]: the render holds subPath, so the kubelet does not update the key"; ec=1; else echo "  ok [agent credential key]: no subPath"; fi
+AC_OFF="$(render "${AH[@]}")" || { echo "FAIL [agent credential key off]: expected a successful render"; printf '%s\n' "$AC_OFF"; ec=1; AC_OFF=""; }
+if grep -qF -- "agent-credential-recipient" < <(printf '%s' "$AC_OFF"); then echo "FAIL [agent credential key off]: the render holds agent-credential-recipient"; ec=1; else echo "  ok [agent credential key off]: no mount"; fi
+# The value of IAM does not set the value of the agent host: an older agent host refuses the setting.
+AC_IAM="$(render "${AH[@]}" --set iam.modelCredentials.recipientPublicKeySecret=k)" || { echo "FAIL [agent credential key, IAM key set]: expected a successful render"; printf '%s\n' "$AC_IAM"; ec=1; AC_IAM=""; }
+if grep -qF -- "agent-credential-recipient" < <(printf '%s' "$AC_IAM"); then echo "FAIL [agent credential key, IAM key set]: the render holds agent-credential-recipient"; ec=1; else echo "  ok [agent credential key, IAM key set]: no mount"; fi
+expect_render "agentHost.externalAgents null (reuse-values)" "${AH[@]}" --set agentHost.externalAgents=null
+expect_fail "externalAgents a string" "agentHost.externalAgents must be a map" --set-string agentHost.externalAgents=x
+AC_TOML='agentHost.configToml="[external_agents]\nrecipient_public_key_file = \"/k\"\n"'
+expect_fail "R13 the key file also in configToml" "also sets external_agents.recipient_public_key_file" "${AH[@]}" --set agentHost.externalAgents.recipientPublicKeySecret=k --set-json "$AC_TOML"
+expect_render "R13 the key file only in configToml" "${AH[@]}" --set-json "$AC_TOML"
 expect_render "R6 apiKeySecret with the golden config" "${AH[@]}" --set agentHost.gateway.apiKeySecret=k
 expect_fail "R7 grace equal to the floor" "agentHost.terminationGracePeriodSeconds is 42: it must be more than outbox.send_timeout_secs + 12 (42 s)" "${AH[@]}" --set agentHost.terminationGracePeriodSeconds=42
 expect_render "R7 grace one over the floor" "${AH[@]}" --set agentHost.terminationGracePeriodSeconds=43
