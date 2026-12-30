@@ -10,6 +10,7 @@ import { PageError } from '../../_components/page-error';
 import { pagerFooter } from '../../_components/pager-footer';
 import { iamClients } from '../../../lib/console';
 import { listHref, MAX_SEARCH_TEXT, parseCursor, parseSearchText } from '../../../lib/paging';
+import { personName } from '../../../lib/person-name';
 import { userHref, type UserRow } from '../../../lib/users';
 import { loadUsersPage } from './load';
 
@@ -21,10 +22,11 @@ const PATH = '/iam/users';
 
 function NameCell({ user }: { readonly user: UserRow }): ReactElement {
   const href = userHref(user.prn);
-  if (href === null) return <>{user.displayName}</>;
+  const name = personName(user, user.prn);
+  if (href === null) return <>{name}</>;
   return (
     <ZoneLink href={href} prefetch={false} className="hover:underline">
-      {user.displayName === '' ? user.email || user.prn : user.displayName}
+      {name}
     </ZoneLink>
   );
 }

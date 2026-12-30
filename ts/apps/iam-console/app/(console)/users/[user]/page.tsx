@@ -11,6 +11,7 @@ import { isUuid } from '@paigasus/console-core';
 import { Badge, PageHeader } from '@paigasus/ui';
 import { PageError } from '../../../_components/page-error';
 import { discovery, iamClients, sessionToken } from '../../../../lib/console';
+import { personName } from '../../../../lib/person-name';
 import { loadUserPage } from './load';
 import { IdentitiesSection, MembershipsSection, ProfileSection, RolesSection, statusText } from './user-sections';
 
@@ -28,15 +29,15 @@ export default async function UserPage({ params }: Props): Promise<ReactElement>
   if (!loaded.ok) return <PageError error={loaded.error} />;
   if (loaded.value === null) notFound();
   const { user, identities, grants, memberships, orgNames } = loaded.value;
-  const name = user.displayName === '' ? user.email : user.displayName;
+  const name = personName(user, user.prn);
   const badge = <Badge tone={user.status === 'disabled' ? 'warning' : 'neutral'}>{statusText(user.status)}</Badge>;
 
   return (
     <ConsolePage
       crumbs={[{ label: 'Users', href: '/iam/users' }, { label: name }]}
       className="gap-6"
-      // With no display name the title is the email, so the meta line does not repeat it.
-      header={<PageHeader title={name} badge={badge} {...(user.displayName === '' || user.email === '' ? {} : { meta: user.email })} />}
+      // With no visible display name the title is the email, so the meta line does not repeat it.
+      header={<PageHeader title={name} badge={badge} {...(user.displayName.trim() === '' || user.email === '' ? {} : { meta: user.email })} />}
     >
       <ProfileSection user={user} identities={identities} />
       <IdentitiesSection identities={identities} />

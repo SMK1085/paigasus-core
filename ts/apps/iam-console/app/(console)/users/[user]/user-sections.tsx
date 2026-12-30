@@ -35,7 +35,7 @@ export function ProfileSection({ user, identities }: { readonly user: UserRow; r
     <SectionCard title="Profile">
       <dl className="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-2 text-sm">
         <Fact term="Name">
-          <bdi>{user.displayName === '' ? '—' : user.displayName}</bdi>
+          <bdi>{user.displayName.trim() || '—'}</bdi>
         </Fact>
         <Fact term="Email">{user.email === '' ? '—' : user.email}</Fact>
         <Fact term="Status">{statusText(user.status)}</Fact>

@@ -41,7 +41,7 @@ function MemberName({ row, linked }: { row: MemberRowView; linked: boolean }): R
   if (href === null) return <span>{displayName(row)}</span>;
   return (
     <ZoneLink href={href} prefetch={false} className="hover:underline">
-      {displayName(row) || row.user.user.email || row.principalPrn}
+      {displayName(row)}
     </ZoneLink>
   );
 }

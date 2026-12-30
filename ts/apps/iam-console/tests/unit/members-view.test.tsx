@@ -547,9 +547,15 @@ describe('the links from the member list to the user page', () => {
     expect(link.getAttribute('data-prefetch')).toBe('false');
   });
 
-  it('shows the email as the link of a user with no name', () => {
-    mount(page({ rows: [found('')], canSearchAll: true }));
+  it.each(['', '   ', '\t', '\u00a0'])('shows the email as the link of a user with no visible name: %j', (displayName) => {
+    mount(page({ rows: [found(displayName)], canSearchAll: true }));
     expect(screen.getByRole('link', { name: 'ann@example.com' }).getAttribute('href')).toBe(`/users/${USER_ID}`);
+  });
+
+  it('shows the email of a user with no visible name also when there is no link', () => {
+    mount(page({ rows: [found('  ')], canSearchAll: false }));
+    const cells = within(screen.getByRole('row', { name: /ann@example.com/ })).getAllByRole('cell');
+    expect(cells[0]?.textContent).toBe('ann@example.com');
   });
 
   it('gives no link to a row that is not a found user', () => {

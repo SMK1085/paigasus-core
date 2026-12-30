@@ -113,6 +113,13 @@ describe('the header', () => {
     expect(metadata.title).toBe('User');
   });
 
+  it('removes the outer spaces of the name', async () => {
+    mocks.batchGetUsers.mockResolvedValue({ users: [{ ...summary, displayName: '  Ada Lovelace ' }] });
+    const screen = await mount();
+    expect(headings()).toEqual(['Ada Lovelace']);
+    expect(fact(card(screen, 'Profile'), 'Name').textContent).toBe('Ada Lovelace');
+  });
+
   it('shows Disabled for a disabled user', async () => {
     mocks.batchGetUsers.mockResolvedValue({ users: [{ ...summary, status: 'disabled' }] });
     const screen = await mount();
@@ -120,9 +127,10 @@ describe('the header', () => {
     expect(fact(card(screen, 'Profile'), 'Status').textContent).toBe('Disabled');
   });
 
-  it('uses the email when the user has no display name', async () => {
-    mocks.batchGetUsers.mockResolvedValue({ users: [{ ...summary, displayName: '' }] });
-    await mount();
+  it.each(['', '   ', '\t', '\u00a0'])('uses the email when the user has no visible display name: %j', async (displayName) => {
+    mocks.batchGetUsers.mockResolvedValue({ users: [{ ...summary, displayName }] });
+    const screen = await mount();
+    expect(fact(card(screen, 'Profile'), 'Name').textContent).toBe('—');
     expect(headings()).toEqual(['ada@example.com']);
     expect(document.body.querySelector('[aria-current="page"]')?.textContent).toBe('ada@example.com');
     expect(document.body.querySelector('[data-slot="page-header-meta"]')).toBeNull();

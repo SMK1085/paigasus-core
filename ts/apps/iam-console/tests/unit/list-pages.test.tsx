@@ -228,8 +228,8 @@ describe('the links to the user page', () => {
     expect(link.getAttribute('data-prefetch')).toBe('false');
   });
 
-  it('shows the email as the link of a user with no name', async () => {
-    answer({ displayName: '' });
+  it.each(['', '   ', '\t', '\u00a0'])('shows the email as the link of a user with no visible name: %j', async (displayName) => {
+    answer({ displayName });
     const view = await mountStreamed(UsersPage);
     expect(view.getByRole('link', { name: 'ada@example.com' }).getAttribute('href')).toBe(`/users/${USER_ID}`);
   });
