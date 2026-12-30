@@ -8,6 +8,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ServiceState } from '@paigasus/discovery/types';
 import { ROLE_SCOPES } from '../../app/(console)/roles/role-catalog';
+import { tableProps } from '../support/data-table-spy';
 
 const mocks = vi.hoisted(() => ({
   state: { current: null as ServiceState | null },
@@ -17,11 +18,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('server-only', () => ({}));
 // The real table renders. The spy records the props that the page gives to it.
-vi.mock('@paigasus/ui/data-table', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@paigasus/ui/data-table')>();
-  mocks.dataTable.mockImplementation(actual.DataTable);
-  return { ...actual, DataTable: mocks.dataTable };
-});
+vi.mock('@paigasus/ui/data-table', async (importOriginal) => (await import('../support/data-table-spy')).spyOnDataTable(importOriginal, mocks.dataTable));
 vi.mock('../../lib/console', () => ({
   iamClients: () => Promise.resolve({ authz: { listPolicies: mocks.listPolicies } }),
   sessionToken: () => Promise.resolve('tok-page'),
@@ -59,11 +56,11 @@ async function mount(policies: readonly (typeof POLICIES)[number][] = POLICIES) 
   );
 }
 
-/** IAM with more policies than the console reads: each page is full, and `first` is in the first page. */
-function cut(first: readonly (typeof POLICIES)[number][]): void {
+/** IAM with more policies than the console reads: each page is full, and `POLICIES` are in the first page. */
+function cut(): void {
   mocks.listPolicies.mockImplementation(({ limit, offset }: { limit: number; offset: bigint }) => {
     const custom = Array.from({ length: limit }, (_, i) => ({ policyId: `custom-${String(offset)}-${String(i)}`, kind: 'static', source: 'x', description: '', system: false }));
-    return Promise.resolve({ policies: offset === 0n ? [...first, ...custom.slice(first.length)] : custom });
+    return Promise.resolve({ policies: offset === 0n ? [...POLICIES, ...custom.slice(POLICIES.length)] : custom });
   });
 }
 
@@ -83,12 +80,6 @@ function controls(): HTMLElement[] {
     ...card.queryAllByRole('combobox', { name: 'Group by' }),
     ...card.queryAllByRole('navigation', { name: 'System roles pages' }),
   ];
-}
-
-/** The props of the first render of the table. */
-function tableProps(): { readonly rows: readonly Record<string, unknown>[] } {
-  const [props] = mocks.dataTable.mock.calls[0] as [{ readonly rows: readonly Record<string, unknown>[] }];
-  return props;
 }
 
 beforeEach(() => {
@@ -163,7 +154,7 @@ describe('the roles table', () => {
   });
 
   it('gives a cut list no control', async () => {
-    cut(POLICIES);
+    cut();
     render(
       <Providers zone="iam" zones={{ iam: '/iam' }} session={null}>
         {await RolesPage()}
@@ -174,15 +165,11 @@ describe('the roles table', () => {
     expect(screen.getByText('IAM has more than 1000 policies. A role can be missing here.')).toBeTruthy();
   });
 
-  it('passes only the fields of the view type', async () => {
+  it('passes only the fields of the view type, with no policy text', async () => {
     await mount();
-    expect(Object.keys(tableProps().rows[0] ?? {}).sort()).toEqual(['actionsRank', 'actionsText', 'description', 'key', 'label', 'scope']);
-    expect(screen.getByRole('table', { name: 'System roles' })).toBeTruthy();
-  });
-
-  it('sends no policy text to the browser', async () => {
-    await mount();
+    const props = tableProps(mocks.dataTable);
+    expect(Object.keys(props.rows[0] ?? {}).sort()).toEqual(['actionsRank', 'actionsText', 'description', 'key', 'label', 'scope']);
     // `JSON.stringify` leaves out the functions of the definition.
-    expect(JSON.stringify(tableProps())).not.toContain('permit(');
+    expect(JSON.stringify(props)).not.toContain('permit(');
   });
 });

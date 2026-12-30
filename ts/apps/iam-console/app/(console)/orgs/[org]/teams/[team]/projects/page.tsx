@@ -27,7 +27,6 @@ type Props = {
 };
 
 function ProjectTable({ base, list }: { readonly base: string; readonly list: ProjectList }): ReactElement {
-  // Each field of a row goes to the browser, so the row is built field by field.
   const rows = list.rows.map((row): ProjectTableRow => ({
     prn: row.prn,
     href: row.projectId === null ? null : `${base}/projects/${row.projectId}`,

@@ -3,11 +3,11 @@
 //
 // The two tables of the user page (SMA-1137). The test renders the page, so it proves the `mode` that
 // each card gives to its table: a complete list sorts, filters and groups, a cut list does not.
-import type { ReactNode } from 'react';
 import { Code, ConnectError } from '@connectrpc/connect';
 import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { tableProps } from '../support/data-table-spy';
 
 const mocks = vi.hoisted(() => ({
   iamClients: vi.fn(),
@@ -21,19 +21,8 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('server-only', () => ({}));
-vi.mock('next/link', () => ({
-  default: ({ href, prefetch, children, ...rest }: { href: string; prefetch?: boolean; children?: ReactNode }) => (
-    <a {...rest} href={href} data-prefetch={String(prefetch)}>
-      {children}
-    </a>
-  ),
-}));
 // The real table renders. The spy records the props that the page gives to it.
-vi.mock('@paigasus/ui/data-table', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@paigasus/ui/data-table')>();
-  mocks.dataTable.mockImplementation(actual.DataTable);
-  return { ...actual, DataTable: mocks.dataTable };
-});
+vi.mock('@paigasus/ui/data-table', async (importOriginal) => (await import('../support/data-table-spy')).spyOnDataTable(importOriginal, mocks.dataTable));
 vi.mock('../../lib/console', () => ({
   iamClients: mocks.iamClients,
   sessionToken: () => Promise.resolve('token'),
@@ -51,7 +40,6 @@ const TEAM = '0190a1b2-0000-7000-8000-0000000000a1';
 const ORG_PRN = `prn:pgs:iam:::organization/${ORG_A}`;
 const ORG_B_PRN = `prn:pgs:iam:::organization/${ORG_B}`;
 const TEAM_PRN = `prn:pgs:iam::${ORG_A}:team/${TEAM}`;
-const ROOT = 'prn:pgs:iam:::root/00000000-0000-0000-0000-000000000000';
 const ISSUER = 'https://idp.example.com';
 const at = { seconds: 1_788_000_000n, nanos: 0 };
 const summary = { prn: PRN, email: 'ada@example.com', displayName: 'Ada Lovelace', status: 'active' };
@@ -80,11 +68,7 @@ const rowsOf = (region: HTMLElement): string[][] =>
   [...region.querySelectorAll('tbody tr')].filter((row) => row.querySelector('td') !== null).map((row) => [...row.querySelectorAll('td')].map((cell) => cell.textContent));
 
 /** The keys of the first row that the page gave to the table with this name. */
-function rowKeys(label: string): string[] {
-  const calls = mocks.dataTable.mock.calls as unknown as [{ readonly label?: string; readonly rows: readonly Record<string, unknown>[] }][];
-  const found = calls.find(([props]) => props.label === label);
-  return Object.keys(found?.[0].rows[0] ?? {}).sort();
-}
+const rowKeys = (label: string): string[] => Object.keys(tableProps(mocks.dataTable, label).rows[0] ?? {}).sort();
 
 beforeEach(() => {
   for (const mock of Object.values(mocks)) if (mock !== mocks.dataTable) mock.mockReset();
@@ -97,13 +81,7 @@ beforeEach(() => {
   });
   mocks.batchGetUsers.mockResolvedValue({ users: [summary] });
   giveIdentities(1);
-  mocks.listRoleGrants.mockResolvedValue({
-    grants: [
-      { id: 'g1', roleKey: 'org_admin', scopePrn: ORG_PRN },
-      { id: 'g2', roleKey: 'team_admin', scopePrn: TEAM_PRN },
-      { id: 'g3', roleKey: 'platform_admin', scopePrn: ROOT },
-    ],
-  });
+  mocks.listRoleGrants.mockResolvedValue({ grants: [] });
   giveMemberships([TEAM_PRN]);
   mocks.listOrganizations.mockResolvedValue({ organizations: [{ prn: ORG_PRN, name: 'Acme' }] });
 });

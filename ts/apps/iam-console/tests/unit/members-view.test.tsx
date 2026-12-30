@@ -16,16 +16,13 @@ import { MembersView } from '../../app/(console)/orgs/_members/members-view';
 import type { MemberRowView, MembersPageView } from '../../app/(console)/orgs/_members/load';
 import { MEMBERS_COPY } from '../../app/(console)/orgs/_members/roles';
 import { readAtFirstShow } from '../support/first-show';
+import { tableProps } from '../support/data-table-spy';
 
 const mocks = vi.hoisted(() => ({ dataTable: vi.fn() }));
 
 vi.mock('server-only', () => ({}));
 // The real table renders. The spy records the props that the view gives to it.
-vi.mock('@paigasus/ui/data-table', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@paigasus/ui/data-table')>();
-  mocks.dataTable.mockImplementation(actual.DataTable);
-  return { ...actual, DataTable: mocks.dataTable };
-});
+vi.mock('@paigasus/ui/data-table', async (importOriginal) => (await import('../support/data-table-spy')).spyOnDataTable(importOriginal, mocks.dataTable));
 vi.mock('next/link', () => ({
   default: ({ href, prefetch, children }: { href: string; prefetch?: boolean; children?: ReactNode }) => (
     <a href={href} data-prefetch={String(prefetch)}>
@@ -267,8 +264,7 @@ describe('MembersView', () => {
     const withMenu = row({ actions: { remove: true } });
     const plain = row({ principalPrn: 'prn:pgs:iam:::principal/b2', membershipId: 'membership-secret', grants: [{ id: 'grant-secret', roleKey: 'team_member' }] });
     mount(page({ rows: [withMenu, plain], total: 2 }));
-    const calls = mocks.dataTable.mock.calls as [{ readonly label?: string; readonly rows: readonly Record<string, unknown>[] }][];
-    const rows = calls.find(([props]) => props.label === 'Members')?.[0].rows ?? [];
+    const { rows } = tableProps(mocks.dataTable, 'Members');
     expect(rows).toEqual([
       { principalPrn: ANN.principalPrn, name: 'Ann Lee', href: null, statusLabel: null, email: 'ann@example.com', roleKeys: ['team_admin', 'agent_host'], menu: withMenu },
       { principalPrn: plain.principalPrn, name: 'Ann Lee', href: null, statusLabel: null, email: 'ann@example.com', roleKeys: ['team_member'], menu: null },

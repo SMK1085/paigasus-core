@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The table of the audit entries (SMA-1137). The server page passes this definition to `DataTable`,
-// so this file is a client module and imports no server-only module. The row type is the view type of
-// `load.ts`, which holds only what the table reads. All the fields of a row go to the browser.
+// The table of the audit entries (SMA-1137). The row type is the view type of `load.ts`.
 'use client';
 
 import { DateTime } from '@paigasus/ui';

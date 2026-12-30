@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The table of the holders of a role (SMA-1117, SMA-1137). The definition is at module scope, so it
-// holds no state.
+// The table of the holders of a role (SMA-1117, SMA-1137).
 'use client';
 
 import { defineDataTable } from '@paigasus/ui/data-table';

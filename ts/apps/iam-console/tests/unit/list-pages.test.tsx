@@ -10,6 +10,7 @@ import { Code, ConnectError } from '@connectrpc/connect';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ServiceState } from '@paigasus/discovery/types';
 import { ToastProvider } from '@paigasus/ui';
+import { tableProps } from '../support/data-table-spy';
 
 type May = (action: string, resourcePrn: string) => Promise<boolean>;
 
@@ -25,11 +26,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('server-only', () => ({}));
 // The real table renders. The spy records the props that the page gives to it.
-vi.mock('@paigasus/ui/data-table', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@paigasus/ui/data-table')>();
-  mocks.dataTable.mockImplementation(actual.DataTable);
-  return { ...actual, DataTable: mocks.dataTable };
-});
+vi.mock('@paigasus/ui/data-table', async (importOriginal) => (await import('../support/data-table-spy')).spyOnDataTable(importOriginal, mocks.dataTable));
 vi.mock('../../lib/console', () => ({
   myScopes: () => Promise.resolve({ ok: true, value: { entries: [], grantsListed: true, hiddenCount: 0 } }),
   iamClients: () =>
@@ -201,8 +198,7 @@ describe('/orgs', () => {
     mocks.listOrganizations.mockResolvedValue({ organizations: [{ ...organizations(1)[0], createdBy: 'prn:u/secret' }] });
     await mount(OrganizationsPage);
     expect(mocks.dataTable).toHaveBeenCalledTimes(1);
-    const [props] = mocks.dataTable.mock.calls[0] as [{ readonly rows: readonly Record<string, unknown>[] }];
-    const { rows } = props;
+    const { rows } = tableProps(mocks.dataTable);
     expect(rows.map((row) => Object.keys(row).sort())).toEqual([['name', 'orgId', 'prn', 'slug', 'status']]);
     expect(rows[0]).toMatchObject({ prn: 'prn:o/0', name: 'Org 0', slug: 'o0', status: 'Active' });
   });
@@ -223,32 +219,23 @@ describe('the empty state of a card', () => {
 });
 
 describe('the cards of the other lists', () => {
-  it.each<[string, PageFunction, string, string, string]>([
-    ['users', UsersPage, 'User directory', 'User pages', '/users?cursor=c2'],
-    ['audit', AuditPage, 'Entries', 'Audit pages', '/audit?cursor=c2'],
-  ])('%s: the pager is below the table, not in the footer', async (_name, page, title, pager, next) => {
+  it.each<[string, PageFunction, string, string, string, string]>([
+    ['users', UsersPage, 'User directory', 'User directory', 'User pages', '/users?cursor=c2'],
+    ['audit', AuditPage, 'Entries', 'Entries', 'Audit pages', '/audit?cursor=c2'],
+    // The caption of the dead letter table is its name.
+    ['dead letters', DeadLettersPage, 'Parked events', CAPTION, 'Dead-letter pages', '/dead-letters?cursor=c2'],
+  ])('%s: the pager is below the table, not in the footer', async (_name, page, title, tableName, pager, next) => {
     mocks.searchUsers.mockResolvedValue({ users: [{ prn: 'prn:u/1', email: 'ada@example.com', displayName: 'Ada', status: 'active' }], nextCursor: 'c2' });
     mocks.listAuditEntries.mockResolvedValue({ entries: [{ id: 'audit-1', actorPrn: '', action: 'CreateTeam', resourcePrn: '', outcome: 'allow', correlationId: '' }], nextCursor: 'c2' });
-    const screen = await mount(page);
-    const card = screen.getByRole('region', { name: title });
-    const table = within(card).getByRole('table', { name: title });
-    const nav = within(card).getByRole('navigation', { name: pager });
-    expect(within(nav).getByRole('link', { name: 'Next' }).getAttribute('href')).toBe(next);
-    expect(within(nav).queryByRole('link', { name: 'First page' })).toBeNull();
-    expect(table.compareDocumentPosition(nav) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(footerOf(card)).toBeNull();
-  });
-
-  it('dead letters: the pager is below the table, not in the footer', async () => {
     mocks.listDeadLetters.mockResolvedValue({
       entries: [{ id: '0190a1f0-0000-7000-8000-0000000000d1', eventType: 'orders', schemaVersion: 1, aggregatePrn: '', actorPrn: '', payload: '{}', correlationId: '', attempts: 3, lastError: '' }],
       nextCursor: 'c2',
     });
-    const screen = await mount(DeadLettersPage);
-    const card = screen.getByRole('region', { name: 'Parked events' });
-    const table = within(card).getByRole('table', { name: CAPTION });
-    const nav = within(card).getByRole('navigation', { name: 'Dead-letter pages' });
-    expect(within(nav).getByRole('link', { name: 'Next' }).getAttribute('href')).toBe('/dead-letters?cursor=c2');
+    const screen = await mount(page);
+    const card = screen.getByRole('region', { name: title });
+    const table = within(card).getByRole('table', { name: tableName });
+    const nav = within(card).getByRole('navigation', { name: pager });
+    expect(within(nav).getByRole('link', { name: 'Next' }).getAttribute('href')).toBe(next);
     expect(within(nav).queryByRole('link', { name: 'First page' })).toBeNull();
     expect(table.compareDocumentPosition(nav) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(footerOf(card)).toBeNull();
@@ -262,9 +249,11 @@ describe('the cards of the other lists', () => {
   it.each<[string, PageFunction, string, string, string, string]>([
     ['users', UsersPage, 'User directory', 'No users found', '/users', '/users?cursor=c2'],
     ['audit', AuditPage, 'Entries', 'No audit entries', '/audit', '/audit?cursor=c2'],
+    ['dead letters', DeadLettersPage, 'Parked events', 'No dead letters', '/dead-letters', '/dead-letters?cursor=c2'],
   ])('%s: a cursor page with no rows says so, and keeps both links', async (_name, page, title, empty, first, next) => {
     mocks.searchUsers.mockResolvedValue({ users: [], nextCursor: 'c2' });
     mocks.listAuditEntries.mockResolvedValue({ entries: [], nextCursor: 'c2' });
+    mocks.listDeadLetters.mockResolvedValue({ entries: [], nextCursor: 'c2' });
     const card = within((await mount(page, { cursor: 'c1' })).getByRole('region', { name: title }));
     expect(card.getByText('No more rows.')).toBeTruthy();
     expect(card.getByRole('link', { name: 'First page' }).getAttribute('href')).toBe(first);
@@ -277,15 +266,6 @@ describe('the cards of the other lists', () => {
     const card = within((await mount(UsersPage, { q: 'ada', cursor: 'c1' })).getByRole('region', { name: 'User directory' }));
     expect(card.getByRole('link', { name: 'First page' }).getAttribute('href')).toBe('/users?q=ada');
     expect(card.getByRole('link', { name: 'Next' }).getAttribute('href')).toBe('/users?q=ada&cursor=c2');
-  });
-
-  it('dead letters: a cursor page with no rows says so, and keeps both links', async () => {
-    mocks.listDeadLetters.mockResolvedValue({ entries: [], nextCursor: 'c2' });
-    const card = within((await mount(DeadLettersPage, { cursor: 'c1' })).getByRole('region', { name: 'Parked events' }));
-    expect(card.getByText('No more rows.')).toBeTruthy();
-    expect(card.getByRole('link', { name: 'First page' }).getAttribute('href')).toBe('/dead-letters');
-    expect(card.getByRole('link', { name: 'Next' }).getAttribute('href')).toBe('/dead-letters?cursor=c2');
-    expect(card.queryByRole('heading', { name: 'No dead letters' })).toBeNull();
   });
 
   it('dead letters: the page passes only the fields of the view type', async () => {
@@ -310,8 +290,7 @@ describe('the cards of the other lists', () => {
     });
     const screen = await mount(DeadLettersPage);
     expect(screen.getByRole('table', { name: CAPTION })).toBeTruthy();
-    const [props] = mocks.dataTable.mock.calls[0] as [{ readonly rows: readonly Record<string, unknown>[] }];
-    expect(props.rows.map((row) => Object.keys(row).sort())).toEqual([
+    expect(tableProps(mocks.dataTable).rows.map((row) => Object.keys(row).sort())).toEqual([
       ['actorPrn', 'aggregatePrn', 'attempts', 'correlationId', 'eventType', 'id', 'lastError', 'occurredAt', 'parkedAt', 'payload', 'schemaVersion'],
     ]);
   });
@@ -319,8 +298,7 @@ describe('the cards of the other lists', () => {
   it('users: the page passes only the fields of the view type', async () => {
     mocks.searchUsers.mockResolvedValue({ users: [{ prn: USER_PRN, email: 'ada@example.com', displayName: 'Ada', status: 'active', createdBy: 'prn:u/secret' }], nextCursor: '' });
     await mount(UsersPage);
-    const [props] = mocks.dataTable.mock.calls[0] as [{ readonly rows: unknown }];
-    expect(props.rows).toEqual([{ prn: USER_PRN, href: `/iam/users/${USER_ID}`, name: 'Ada', email: 'ada@example.com', status: 'active' }]);
+    expect(tableProps(mocks.dataTable).rows).toEqual([{ prn: USER_PRN, href: `/iam/users/${USER_ID}`, name: 'Ada', email: 'ada@example.com', status: 'active' }]);
   });
 
   it('audit: the page passes only the fields of the view type', async () => {
@@ -329,8 +307,7 @@ describe('the cards of the other lists', () => {
       nextCursor: '',
     });
     await mount(AuditPage);
-    const [props] = mocks.dataTable.mock.calls[0] as [{ readonly rows: readonly Record<string, unknown>[] }];
-    expect(props.rows.map((row) => Object.keys(row).sort())).toEqual([['action', 'actorPrn', 'correlationId', 'id', 'occurredAt', 'outcome', 'resourcePrn']]);
+    expect(tableProps(mocks.dataTable).rows.map((row) => Object.keys(row).sort())).toEqual([['action', 'actorPrn', 'correlationId', 'id', 'occurredAt', 'outcome', 'resourcePrn']]);
   });
 
   it.each<[string, PageFunction, string]>([

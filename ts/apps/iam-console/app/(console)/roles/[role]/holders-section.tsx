@@ -16,7 +16,6 @@ export type HoldersView = { readonly kind: 'unknown-scope' } | { readonly kind: 
 function RootHolders({ data }: { readonly data: IamResult<RoleHolders> }): ReactElement {
   if (!data.ok) return <SectionError error={data.error} />;
   const { holders, cut } = data.value;
-  // It names each field: each field of a row goes to the browser.
   const rows = holders.map((holder): HolderTableRow => ({ grantId: holder.grantId, principalPrn: holder.principalPrn, name: holder.name, email: holder.email }));
   return (
     <div className="flex flex-col gap-3">

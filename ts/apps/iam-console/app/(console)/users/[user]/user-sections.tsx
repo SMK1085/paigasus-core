@@ -125,7 +125,6 @@ function membershipsBody(memberships: UserPageData['memberships'], orgNames: Use
   if (!memberships.ok) return <SectionError error={memberships.error} />;
   const { truncated } = memberships.value;
   const names = orgNames.ok ? orgNames.value : NO_NAMES;
-  // It names each field: each field of a row goes to the browser.
   const rows = memberships.value.rows.map((membership): MembershipTableRow => {
     const cells = nodeCells(membership.nodePrn, names);
     return { id: membership.id, nodePrn: membership.nodePrn, orgId: cells.orgId, organization: cells.organization, node: cells.node, since: membership.since };

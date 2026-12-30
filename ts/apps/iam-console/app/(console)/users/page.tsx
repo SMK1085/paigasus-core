@@ -34,7 +34,6 @@ export default async function UsersPage({ searchParams }: Props): Promise<ReactE
   if (!data.ok) return <PageError error={data.error} />;
   const { users, nextCursor } = data.value;
 
-  // Each field of a row goes to the browser, so the row is built field by field.
   const rows = users.map((user): UserTableRow => ({ prn: user.prn, href: userHref(user.prn), name: personName(user, user.prn), email: user.email, status: user.status }));
 
   return (

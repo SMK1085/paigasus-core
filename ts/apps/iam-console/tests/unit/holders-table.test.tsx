@@ -7,6 +7,7 @@ import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ServiceState } from '@paigasus/discovery/types';
+import { tableProps } from '../support/data-table-spy';
 
 const mocks = vi.hoisted(() => ({
   state: { current: null as ServiceState | null },
@@ -18,11 +19,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('server-only', () => ({}));
 // The real table renders. The spy records the props that the page gives to it.
-vi.mock('@paigasus/ui/data-table', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@paigasus/ui/data-table')>();
-  mocks.dataTable.mockImplementation(actual.DataTable);
-  return { ...actual, DataTable: mocks.dataTable };
-});
+vi.mock('@paigasus/ui/data-table', async (importOriginal) => (await import('../support/data-table-spy')).spyOnDataTable(importOriginal, mocks.dataTable));
 vi.mock('../../lib/console', () => ({
   iamClients: () =>
     Promise.resolve({
@@ -125,8 +122,7 @@ describe('the table of the role holders', () => {
 
   it('passes only the fields of the view type', async () => {
     await mount([{ name: 'Ada' }]);
-    const [props] = mocks.dataTable.mock.calls[0] as [{ readonly rows: readonly Record<string, unknown>[] }];
-    expect(Object.keys(props.rows[0] ?? {}).sort()).toEqual(['email', 'grantId', 'name', 'principalPrn']);
+    expect(Object.keys(tableProps(mocks.dataTable).rows[0] ?? {}).sort()).toEqual(['email', 'grantId', 'name', 'principalPrn']);
     expect(screen.getByRole('table', { name: 'Who has this role' })).toBeTruthy();
   });
 });

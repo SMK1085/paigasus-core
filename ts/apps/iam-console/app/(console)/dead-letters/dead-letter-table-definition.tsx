@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The table of the dead letters (SMA-1137). `DeadLetterTable` passes this definition to `DataTable`,
-// so this file is a client module and imports no server-only module. All the fields of a row go to the
-// browser. The payload and the last error render as TEXT in a <pre>: React escapes them, and the page
-// never parses the payload and never renders it as HTML. The payload has no size bound (only
-// last_error has one, 1 KB), so each <pre> has a maximum height and scrolls.
+// The table of the dead letters (SMA-1137). The payload and the last error render as TEXT in a <pre>:
+// React escapes them, and the page never parses the payload and never renders it as HTML. The payload
+// has no size bound (only last_error has one, 1 KB), so each <pre> has a maximum height and scrolls.
 'use client';
 
 import type { ReactElement } from 'react';

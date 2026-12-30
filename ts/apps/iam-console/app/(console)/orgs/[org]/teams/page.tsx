@@ -27,7 +27,6 @@ type Props = {
 };
 
 function TeamTable({ orgId, list }: { readonly orgId: string; readonly list: TeamList }): ReactElement {
-  // Each field of a row goes to the browser, so the row is built field by field.
   const rows = list.rows.map((row): TeamTableRow => ({
     prn: row.prn,
     href: row.teamId === null ? null : `/iam/orgs/${orgId}/teams/${row.teamId}`,

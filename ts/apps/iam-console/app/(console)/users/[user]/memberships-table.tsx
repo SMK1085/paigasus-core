@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The table of the memberships of a user (SMA-1118, SMA-1137). The definition is at module scope, so it
-// holds no state.
+// The table of the memberships of a user (SMA-1118, SMA-1137).
 'use client';
 
 import { DateTime } from '@paigasus/ui';
@@ -26,7 +25,7 @@ export const membershipsTable = defineDataTable<MembershipTableRow>({
       filter: true,
       group: true,
       // Two organizations can have one name. So the group value also holds the id, and the label cuts it off.
-      groupValue: (row) => (row.orgId === null ? null : `${row.organization ?? ''} ${row.orgId}`),
+      groupValue: (row) => (row.organization === null || row.orgId === null ? null : `${row.organization} ${row.orgId}`),
       groupLabel: (value) => String(value).slice(0, String(value).lastIndexOf(' ')),
       cell: ({ row }) => <bdi>{row.original.organization ?? '—'}</bdi>,
     }),

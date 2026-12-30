@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The table of the user directory (SMA-1137). The server page passes this definition to `DataTable`,
-// so this file is a client module and imports no server-only module. The page builds the rows. All the
-// fields of a row go to the browser, so the view type holds only what the table reads.
+// The table of the user directory (SMA-1137).
 'use client';
 
 import { ZoneLink } from '@paigasus/app-shell';

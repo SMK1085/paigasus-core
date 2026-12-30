@@ -31,7 +31,6 @@ function emailCell(row: MemberRowView): string {
   return row.user?.kind === 'unknown' ? MEMBERS_COPY.unknownUser : '';
 }
 
-// Each field of a row goes to the browser, so the row is built field by field.
 function toMemberTableRow(row: MemberRowView, canSearchAll: boolean): MemberTableRow {
   const found = row.user?.kind === 'found' ? row.user.user : null;
   return {

@@ -13,6 +13,7 @@ import { NodeStatus } from '@paigasus/sdk/iam/types';
 import type { NodeLevel } from '../../app/(console)/orgs/_members/roles';
 import type { NodeTabId } from '../../app/(console)/orgs/node-tabs';
 import { ToastProvider } from '@paigasus/ui';
+import { tableProps } from '../support/data-table-spy';
 
 type May = (action: string, resourcePrn: string) => Promise<boolean>;
 
@@ -33,11 +34,7 @@ const mocks = vi.hoisted(() => ({
 const spies = vi.hoisted(() => ({ dataTable: vi.fn() }));
 
 // The real table renders. The spy records the props that the page gives to it.
-vi.mock('@paigasus/ui/data-table', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@paigasus/ui/data-table')>();
-  spies.dataTable.mockImplementation(actual.DataTable);
-  return { ...actual, DataTable: spies.dataTable };
-});
+vi.mock('@paigasus/ui/data-table', async (importOriginal) => (await import('../support/data-table-spy')).spyOnDataTable(importOriginal, spies.dataTable));
 
 vi.mock('../../lib/console', () => ({
   iamClients: () =>
@@ -257,11 +254,13 @@ type ListPage = {
   /** The path that each row link starts with. */
   base: string;
   list: 'listTeams' | 'listProjects';
-  fill: (count: number) => void;
+  fill: (count: number, statuses?: NodeStatuses) => void;
 };
 
-const nodes = (count: number, prn: (id: string) => string) =>
-  Array.from({ length: count }, (_, index) => ({ prn: prn(`0190a1c3-0000-7000-8000-${String(index).padStart(12, '0')}`), slug: `n-${String(index)}`, name: `Node ${String(index)}` }));
+type NodeStatuses = { readonly status?: NodeStatus; readonly effectiveStatus?: NodeStatus };
+
+const nodes = (count: number, prn: (id: string) => string, statuses: NodeStatuses = {}) =>
+  Array.from({ length: count }, (_, index) => ({ prn: prn(`0190a1c3-0000-7000-8000-${String(index).padStart(12, '0')}`), slug: `n-${String(index)}`, name: `Node ${String(index)}`, ...statuses }));
 
 const LIST_PAGES: ListPage[] = [
   {
@@ -273,7 +272,7 @@ const LIST_PAGES: ListPage[] = [
     pager: 'Team pages',
     base: `/iam/orgs/${ORG_ID}/teams`,
     list: 'listTeams',
-    fill: (count) => mocks.listTeams.mockResolvedValue({ teams: nodes(count, (id) => teamPrn(ORG_ID, id)) }),
+    fill: (count, statuses) => mocks.listTeams.mockResolvedValue({ teams: nodes(count, (id) => teamPrn(ORG_ID, id), statuses) }),
   },
   {
     name: 'the projects page',
@@ -284,7 +283,7 @@ const LIST_PAGES: ListPage[] = [
     pager: 'Project pages',
     base: `/iam/orgs/${ORG_ID}/teams/${TEAM_ID}/projects`,
     list: 'listProjects',
-    fill: (count) => mocks.listProjects.mockResolvedValue({ projects: nodes(count, (id) => projectPrn(ORG_ID, id)) }),
+    fill: (count, statuses) => mocks.listProjects.mockResolvedValue({ projects: nodes(count, (id) => projectPrn(ORG_ID, id), statuses) }),
   },
 ];
 
@@ -406,13 +405,12 @@ describe.each(LIST_PAGES)('$name', (page) => {
   });
 
   it('passes only the fields of the view type', async () => {
-    page.fill(1);
+    // The two status fields differ, so the label shows that the row reads both of them.
+    page.fill(1, { status: NodeStatus.ACTIVE, effectiveStatus: NodeStatus.ARCHIVED });
     await markup(page);
 
-    const [props] = spies.dataTable.mock.calls[0] as [{ readonly rows: readonly Record<string, unknown>[] }];
-    const { prn, ...row } = props.rows[0] ?? {};
+    const { prn, ...row } = tableProps(spies.dataTable).rows[0] ?? {};
     expect(typeof prn).toBe('string');
-    // The nodes of `fill` have no status, so the status text is "Unknown".
-    expect(row).toEqual({ href: `${page.base}/0190a1c3-0000-7000-8000-000000000000`, name: 'Node 0', slug: 'n-0', status: 'Unknown' });
+    expect(row).toEqual({ href: `${page.base}/0190a1c3-0000-7000-8000-000000000000`, name: 'Node 0', slug: 'n-0', status: 'Archived (parent)' });
   });
 });

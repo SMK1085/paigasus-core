@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The table of the members of a node (SMA-931 spec § 7.2). The definition is at module scope, so it holds
-// no state. The view gives the node, the role flag and the Server Action in `context`.
+// The table of the members of a node (SMA-931 spec § 7.2). The view gives the node, the role flag and the
+// Server Action in `context`.
 'use client';
 
 import { ZoneLink } from '@paigasus/app-shell';
