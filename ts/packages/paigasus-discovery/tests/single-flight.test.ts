@@ -311,6 +311,66 @@ describe('failure handling', () => {
     expect(events).toContain('discovery.write_fenced');
   });
 
+  // The double-check of a cold caller finds the record of another caller, already 2 ms old and not
+  // fresh. The caller probes, and `duringProbe` changes the cache before its fenced write.
+  async function resolveWithFencedWrite(outcome: ProbeOutcome, duringProbe: (race: { cache: DescriptorCache; expire: () => void }) => Promise<void>) {
+    let clock = 0;
+    const cache = createMemoryDescriptorCache(() => clock);
+    const events: string[] = [];
+    const logger = { event: (n: string) => events.push(n) };
+    const timings = { ...DEFAULT_TIMINGS, negativeMs: 1, freshMs: 2, staleMs: 3 };
+    let reads = 0;
+    const racing: DescriptorCache = {
+      ...cache,
+      get: async (service: string) => {
+        reads += 1;
+        if (reads === 2) {
+          await cache.set(service, storedRecord({ outcomeAt: 0 }), timings.staleMs, null);
+          clock = 2;
+        }
+        return cache.get(service);
+      },
+    };
+    const probe = async (): Promise<ProbeOutcome> => {
+      await duringProbe({
+        cache,
+        expire: () => {
+          clock = timings.staleMs;
+        },
+      });
+      return outcome;
+    };
+    const state = await resolveService(deps({ cache: racing, logger, timings, probe, now: () => clock }), 'iam', 'tok');
+    // The race happened: without this, a changed read order would make the cases pass with no fence.
+    expect(events).toContain('discovery.write_fenced');
+    return state;
+  }
+
+  it('a refused write with no record left reports a successful probe as available', async () => {
+    const state = await resolveWithFencedWrite({ ok: true, descriptor }, ({ expire }) => {
+      expire();
+      return Promise.resolve();
+    });
+    expect(state).toEqual({ state: 'available', service: 'iam', descriptor, capabilities: descriptor.capabilities });
+  });
+
+  it('a refused write with no record left keeps the reason of a failed probe', async () => {
+    const state = await resolveWithFencedWrite({ ok: false, reason: 'server-error' }, ({ expire }) => {
+      expire();
+      return Promise.resolve();
+    });
+    // The descriptor of the expired record stays, as after each other failed probe.
+    expect(state).toEqual({ state: 'degraded', service: 'iam', reason: 'server-error', descriptor, capabilities: descriptor.capabilities });
+  });
+
+  it('a refused write gives way to the record that is there', async () => {
+    const newer: ServiceDescriptor = { ...descriptor, version: '2.0.0', capabilities: ['iam.audit', 'iam.newer'] };
+    const state = await resolveWithFencedWrite({ ok: false, reason: 'server-error' }, async ({ cache }) => {
+      expect(await cache.set('iam', storedRecord({ rev: 2, outcomeAt: 2, descriptor: newer }), 1_000, 1)).toBe(true);
+    });
+    expect(state).toEqual({ state: 'available', service: 'iam', descriptor: newer, capabilities: newer.capabilities });
+  });
+
   it('deletes and re-probes a record that is internally impossible', async () => {
     // A `version: 99` record never reaches this module at all: the memory adapter's OWN
     // `parseRecord` guard rejects and deletes it inside `get`, so `readRecord` sees a plain

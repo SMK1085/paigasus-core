@@ -187,11 +187,9 @@ async function settleProbe(deps: ResolveDeps, service: string, fresh: CacheRecor
     safeLog(deps, 'discovery.write_fenced', { service });
     const winner = await readRecord(deps, service);
     if (winner !== null) return toState(service, winner) ?? degraded(service, 'network', winner);
-    // The CAS failed (a newer write existed) yet a re-read now finds nothing: the record expired
-    // or was deleted concurrently. The cache itself answered fine both times, so this is NOT a
-    // `cache-unavailable` failure — there is simply no descriptor to serve. `network` is the same
-    // generic fallback `toState` uses when a stored record carries no more specific reason.
-    return degraded(service, 'network', null);
+    // The write was refused, yet a re-read finds nothing: the record expired or was deleted
+    // concurrently. No newer answer exists, so this probe's own outcome is the best one. A fixed
+    // `degraded` here would report a healthy service as unreachable.
   }
   return toState(service, next) ?? degraded(service, 'network', next);
 }
