@@ -454,6 +454,39 @@ describe('bulk replay through the runner (SMA-661 spec § 6.1, § 6.7)', () => {
 describe('the announcement of a bulk answer (SMA-1112)', () => {
   // The answer comes while the confirm dialog is open. Radix then hides the page from a screen reader,
   // except the elements with an explicit aria-live attribute.
+  // The dialog gives the focus to its button when it closes. A disabled button cannot take it, so the
+  // dialog must close in the commit that ends the pending state.
+  it.each<[string, BulkReplayAction]>([
+    ['an answer', () => Promise.resolve({ ok: true, replayed: 2 })],
+    ['a refusal', () => Promise.resolve({ ok: false, error: errorWith('degraded') })],
+    ['a rejected action', () => Promise.reject(new Error('network'))],
+  ])('gives the focus back to "Bulk replay…" after %s', async (_label, bulkReplay) => {
+    const user = userEvent.setup();
+    render(frame(<BulkReplayForm scope={{ eventType: '', parkedFrom: '', parkedTo: '' }} ceiling={100} />, actions({ bulkReplay })));
+    await user.type(screen.getByRole('textbox', { name: /Max rows/ }), '5');
+    const trigger = screen.getByRole<HTMLButtonElement>('button', { name: 'Bulk replay…' });
+    await user.click(trigger);
+
+    // Read at the first DOM state with no dialog.
+    let disabledAtClose: boolean | undefined;
+    const observer = new MutationObserver(() => {
+      if (screen.queryByRole('alertdialog') !== null) return;
+      observer.disconnect();
+      disabledAtClose = trigger.disabled;
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+
+    await user.click(screen.getByRole('button', { name: 'Confirm bulk replay' }));
+
+    await waitFor(() => {
+      expect(disabledAtClose).toBeDefined();
+    });
+    expect(disabledAtClose).toBe(false);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(trigger);
+    });
+  });
+
   it('keeps the result region visible to a screen reader while the confirm dialog is open', async () => {
     const user = userEvent.setup();
     render(frame(<BulkReplayForm scope={{ eventType: '', parkedFrom: '', parkedTo: '' }} ceiling={100} />, actions()));

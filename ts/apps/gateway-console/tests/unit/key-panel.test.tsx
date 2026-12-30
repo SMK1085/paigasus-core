@@ -20,6 +20,7 @@ import { modelsBlock } from '../../app/(console)/models/block';
 import { MODELS_COPY } from '../../app/(console)/models/copy';
 import { KEY_TEST_COPY, type KeyTestOutcome, type KeyTestState } from '../../app/(console)/models/key-test';
 import type { KeyRow, KeySaveState, ModelsView } from '../../app/(console)/models/view';
+import { readAtFirstShow } from '../support/first-show';
 
 vi.mock('next/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/navigation')>()), usePathname: () => '/orgs/o/models' }));
 
@@ -67,6 +68,13 @@ function actions(over: Partial<KeyActions> = {}): KeyActions {
 /** A button of the open confirm dialog. */
 const inDialog = (name: string): HTMLElement => within(screen.getByRole('alertdialog')).getByRole('button', { name });
 const toasts = (): HTMLElement => screen.getByTestId('toast-region');
+/** Is "Cancel" of the dialog disabled in the first DOM state that shows the refusal? It must be enabled then. */
+const cancelDisabledAtRefusal = (): (() => boolean | undefined) =>
+  readAtFirstShow(
+    'form-error',
+    () => (inDialog('Cancel') as HTMLButtonElement).disabled,
+    () => screen.queryByRole('alertdialog'),
+  );
 
 const zoned = (node: ReactNode) => (
   <ZoneProvider zone="gateway" zones={{ gateway: '/gateway' }}>
@@ -794,8 +802,10 @@ describe('the focus', () => {
     const user = userEvent.setup();
     panel({ remove: () => Promise.resolve({ ok: false, error: errorWith('conflict', ErrorReason.MODEL_CREDENTIAL_IN_USE, { models: 'claude-main' }) }) });
     await user.click(button('Delete local'));
+    const cancelDisabled = cancelDisabledAtRefusal();
     await user.click(inDialog('Delete'));
     await within(screen.getByRole('alertdialog')).findByRole('alert');
+    expect(cancelDisabled()).toBe(false);
     expect(screen.getByRole('alertdialog').contains(focusedElement())).toBe(true);
     await user.click(inDialog('Cancel'));
     await waitFor(() => {
@@ -829,6 +839,60 @@ describe('the delete question', () => {
     await user.click(inDialog('Cancel'));
     await user.click(button('Delete local'));
     expect(within(screen.getByRole('alertdialog')).queryByRole('alert')).toBeNull();
+  });
+});
+
+describe('the first DOM state that shows a refusal', () => {
+  it('lets the user delete again at once', async () => {
+    const user = userEvent.setup();
+    const remove = vi.fn<KeyActions['remove']>(() => Promise.resolve({ ok: false, error: errorWith('degraded') }));
+    panel({ remove });
+    await user.click(button('Delete local'));
+    const callsAfterClick = readAtFirstShow('form-error', () => {
+      inDialog('Delete').click();
+      return remove.mock.calls.length;
+    });
+    await user.click(inDialog('Delete'));
+    await within(screen.getByRole('alertdialog')).findByRole('alert');
+    expect(callsAfterClick()).toBe(2);
+  });
+
+  it('has an enabled form after a refused save', async () => {
+    const user = userEvent.setup();
+    panel({ add: () => Promise.resolve({ ok: false, error: errorWith('degraded'), unknownResult: true }) });
+    await fillAdd(user);
+    const cancelDisabled = readAtFirstShow('form-error', () => screen.getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled);
+    await user.click(button('Save'));
+    await screen.findByRole('alert');
+    expect(cancelDisabled()).toBe(false);
+  });
+
+  it('clears the old refusal of the form at once on a second save', async () => {
+    const user = userEvent.setup();
+    let release: () => void = () => undefined;
+    const refusal = { ok: false as const, error: errorWith('degraded'), unknownResult: true as const };
+    let calls = 0;
+    panel({
+      add: () => {
+        calls += 1;
+        if (calls === 1) return Promise.resolve(refusal);
+        return new Promise((resolve) => {
+          release = () => resolve(refusal);
+        });
+      },
+    });
+    await fillAdd(user);
+    await user.click(button('Save'));
+    await screen.findByRole('alert');
+    // The form cleared the key at the first submit.
+    await user.type(secretField(), SECRET);
+    await user.click(button('Save'));
+    expect(screen.queryByTestId('form-error')).toBeNull();
+    await act(async () => {
+      release();
+      await Promise.resolve();
+    });
+    await screen.findByTestId('form-error');
   });
 });
 

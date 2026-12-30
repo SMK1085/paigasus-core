@@ -6,7 +6,7 @@
 // that the revalidated page sends — the technique of iam-console's manage-controls.test.tsx.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { ReactNode } from 'react';
+import { startTransition, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
@@ -149,9 +149,20 @@ async function createAccount(user: ReturnType<typeof userEvent.setup>, name = 'c
   await user.click(within(dialog).getByRole('button', { name: 'Create' }));
 }
 
+/**
+ * The "Revoke" button of the first key, when it takes a click. The token of an issue shows one commit or
+ * more BEFORE the issue action ends, and the button is disabled until then. A click on it does nothing.
+ */
+async function readyRevoke(): Promise<HTMLButtonElement> {
+  const button = (): HTMLButtonElement => within(within(panel()).getByTestId('api-key-row')).getByRole<HTMLButtonElement>('button', { name: 'Revoke' });
+  await waitFor(() => {
+    expect(button().disabled).toBe(false);
+  });
+  return button();
+}
+
 async function revokeFirstKey(user: ReturnType<typeof userEvent.setup>): Promise<void> {
-  const row = within(panel()).getByTestId('api-key-row');
-  await user.click(within(row).getByRole('button', { name: 'Revoke' }));
+  await user.click(await readyRevoke());
   await confirmIn(user, 'Revoke');
 }
 
@@ -547,6 +558,37 @@ describe('the token (§ 5.4)', () => {
     });
     window.dispatchEvent(new PageTransitionEvent('pagehide'));
     expect(within(panel()).getByRole<HTMLButtonElement>('button', { name: 'Issue key' }).disabled).toBe(false);
+  });
+
+  it('takes a "Revoke" after the issue action ends, also when the person starts at the first moment the token shows', async () => {
+    const user = userEvent.setup();
+    render(section(view(), actions()));
+    // A held transition of the test keeps each transition pending, so the state "the token is on the screen
+    // and the issue action still runs" stays until `release`. It does not depend on the React scheduler.
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    act(() => {
+      startTransition(async () => {
+        await held;
+      });
+    });
+
+    await user.click(within(panel()).getByRole('button', { name: 'Issue key' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('token-value').textContent).toBe(TOKEN);
+    });
+    expect(within(panel()).getByRole<HTMLButtonElement>('button', { name: 'Revoke' }).disabled).toBe(true);
+
+    const pressed = readyRevoke().then((button) => fireEvent.click(button));
+    await act(async () => {
+      release();
+      await held;
+    });
+    await pressed;
+
+    expect(question()).toBeDefined();
   });
 
   it('keeps the token panel open after a revoke, so key rotation works (rule 6)', async () => {
