@@ -235,7 +235,7 @@ catalog:
   '@playwright/test': ^1.66.1
   # Starts Keycloak and Redis for the E2E tier. The Rust side uses testcontainers-modules; this is
   # the TS equivalent. GitHub Actions `services:` cannot do the cert copy and realm import.
-  testcontainers: ^12.2.3
+  testcontainers: ^12.2.4
   # SMA-641: runs ts/tooling/dev-stack.ts. The dev stack imports @paigasus/console-core/testing,
   # whose exports map points at TypeScript source with EXTENSIONLESS relative imports. Node 26
   # strips types but resolves specifiers literally, so plain `node` cannot load it.
@@ -251,7 +251,7 @@ catalog:
   # pins exactly ("1.1.23") where cmdk uses a caret ("^1.1.6"), so a bump past cmdk's range
   # splits them silently. @paigasus/ui therefore never composes across Radix copies (cmdk's
   # Command.Dialog is banned; see src/components/command.tsx).
-  radix-ui: ^1.10.0
+  radix-ui: ^1.10.1
   cmdk: ^1.1.1
   clsx: ^2.1.1
   'tailwind-merge': ^3.7.3
