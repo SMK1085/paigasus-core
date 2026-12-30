@@ -107,12 +107,14 @@ test('R5: mayI says yes and IAM denies, so the 403 renders inline in the section
 });
 
 test('R6: mayI says no, so the button hides, the reads render, and a POST from the form still reaches IAM (AC 2)', async ({ page, harness }) => {
-  // The organizations table is a client table with a definition from the server page (SMA-1133). A
-  // hydration error or a render error of it goes to the console.
-  const consoleErrors: string[] = [];
+  // The organizations table is a client table with a definition from the server page (SMA-1133).
+  // `pageerror` sees a hydration error, which React sends to `reportError`, and an uncaught error.
+  // `console` sees only a `console.error` call, for example an error that an error boundary catches.
+  const clientErrors: string[] = [];
   page.on('console', (message) => {
-    if (message.type() === 'error') consoleErrors.push(message.text());
+    if (message.type() === 'error') clientErrors.push(message.text());
   });
+  page.on('pageerror', (error) => clientErrors.push(error.message));
   await signIn(page, harness);
   await page.getByRole('button', { name: 'Add organization' }).click();
   const form = page.getByRole('dialog').getByRole('form', { name: 'Create organization' });
@@ -140,7 +142,7 @@ test('R6: mayI says no, so the button hides, the reads render, and a POST from t
   // when Next matches the path to the page: Next 16.3.4 still refreshes the page for any path.
   const createdLink = page.getByRole('region', { name: 'All organizations' }).getByRole('link', { name: 'E2E Org' });
   await expect(createdLink).toBeVisible();
-  expect(consoleErrors).toEqual([]);
+  expect(clientErrors).toEqual([]);
 
   // The name link of the table goes to the organization page.
   const href = await createdLink.getAttribute('href');
