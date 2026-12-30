@@ -16,6 +16,7 @@ import type { PickerUser } from '../../app/(console)/orgs/commands';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { AddMemberDialog } from '../../app/(console)/orgs/_members/add-member-dialog';
 import { MEMBERS_COPY } from '../../app/(console)/orgs/_members/roles';
+import { readAtFirstShow } from '../support/first-show';
 
 vi.mock('next/link', () => ({
   default: ({ href, children }: { href: string; children?: ReactNode }) => <a href={href}>{children}</a>,
@@ -232,9 +233,12 @@ describe('AddMemberDialog', () => {
     for (const control of [screen.getByLabelText('User'), screen.getByRole('button', { name: 'Search for a user' }), screen.getByLabelText('Role'), submit()])
       expect(control.matches(':disabled')).toBe(true);
 
+    // The first DOM state that shows the refusal must already let the user close the dialog.
+    const atRefusal = readAtFirstShow('form-error', () => screen.getByRole<HTMLButtonElement>('button', { name: 'Close' }).disabled);
     finish({ ok: false, error: consoleError('role-not-given') });
     const error = await screen.findByTestId('form-error');
     expect(dialog.contains(error)).toBe(true);
+    expect(atRefusal()).toBe(false);
     await user.keyboard('{Escape}');
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
