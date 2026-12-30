@@ -9,7 +9,7 @@ import type { Page } from '@playwright/test';
 import { agentsError } from '@paigasus/console-core/testing';
 import { signIn } from './support/login';
 import { expect, test } from './support/harness';
-import { EVENT_PATH, EVENTS_TAB_PATH, replayFlags, signInAt } from './support/ops-page';
+import { EVENT_PATH, EVENTS_TAB_PATH, hostCalls, replayFlags, signInAt } from './support/ops-page';
 
 const SECOND_TEXT = 'This replay ends your open approval request.';
 const REFUSAL_TEXT = 'This replay ends an approval request of the owner. Only the owner can confirm it.';
@@ -158,6 +158,25 @@ for (const [name, path] of [
     expect(replayFlags(harness)).toEqual([false, false]);
   });
 }
+
+// The key of the Replay button must make a new button inside the data table (SMA-1136). The test stays on one
+// filter: a change of the filter removes the row, and then the test passes with no key.
+test('a second death gives a new Replay button on the Events tab after a client navigation to the same filter', async ({ page, harness }) => {
+  harness.useWorld({ ops: { secondDeath: true, pendingReads: 1 } });
+  await signInAt(page, harness, EVENTS_TAB_PATH);
+  await page.evaluate(() => {
+    document.documentElement.dataset['e2eMark'] = 'kept';
+  });
+  await startReplay(page);
+  await expect(page.getByTestId('replay-progress')).toHaveAttribute('data-kind', 'dead', { timeout: 30_000 });
+
+  const reads = hostCalls(harness, 'ListInboxEvents').length;
+  await page.getByTestId('status-dead').click();
+  await expect.poll(() => hostCalls(harness, 'ListInboxEvents').length).toBeGreaterThan(reads);
+  await expect(page.getByTestId('replay-progress')).toHaveCount(0);
+  await expect(page.getByTestId('replay-button')).toBeEnabled();
+  await expect(page.locator('html')).toHaveAttribute('data-e2e-mark', 'kept');
+});
 
 for (const [name, path, link] of [
   ['the event page', EVENT_PATH, 'Reload'],
