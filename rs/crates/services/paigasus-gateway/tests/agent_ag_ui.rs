@@ -1046,6 +1046,54 @@ async fn a_disabled_agent_ends_its_open_stream() {
     assert_eq!(field(run_lines(&logs.text())[0], "outcome"), "route_changed");
 }
 
+/// SMA-1045: a reseal writes a new blob and keeps the route generation. The new blob has a different value here,
+/// which a real reseal does not do. So the header at the agent shows which blob the gateway opened.
+#[tokio::test]
+async fn a_reseal_keeps_the_open_stream_and_the_next_call_uses_the_new_blob() {
+    let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+    let (agent, dropped) = holding(text_event("first")).await;
+    let url = agent.url();
+    let gateway = gateway_with(Setup::default(), vec![sealed_route("bot", 1, &url)]).await;
+    let answer = gateway.app.clone().oneshot(call("bot", &input("t"))).await.unwrap();
+    let mut body = answer.into_body().into_data_stream();
+    let first = body.next().await.unwrap().unwrap();
+    assert_eq!(events(std::str::from_utf8(&first).unwrap())[0]["delta"], "first");
+
+    let resealed = sealed_for(ORG, 1, &url, 8, "canary-resealed-credential");
+    gateway.host.serve(vec![pb::AgentRoute {
+        sealed_credential: Some(resealed),
+        ..route_to(ORG, "bot", 1, &url)
+    }]);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::time::resume();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let route = gateway.runtime.routes.route(ORG, "bot").await.expect("available").expect("a route");
+            if route.sealed_credential.as_ref().is_some_and(|s| s.generation == 8) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the refresh reads the new blob");
+
+    let second = gateway.app.clone().oneshot(call("bot", &input("t2"))).await.unwrap();
+    assert_eq!(second.status(), StatusCode::OK);
+    let seen = agent.seen();
+    let values: Vec<_> = seen.iter().map(|s| s.headers["authorization"].to_str().unwrap()).collect();
+    assert_eq!(values, [AGENT_HEADER, "Bearer canary-resealed-credential"]);
+
+    // The first stream has no end and no new event, only the comments of the 31 s. `second` holds the body of
+    // the second run.
+    while let std::task::Poll::Ready(frame) = futures::poll!(body.next()) {
+        assert_eq!(frame.expect("the stream is open").unwrap(), ":\n\n");
+    }
+    assert!(!dropped.load(Ordering::SeqCst));
+    assert!(run_lines(&logs.text()).is_empty(), "{}", logs.text());
+}
+
 /// A client that opens a real connection, sends a run and reads nothing.
 async fn silent_client(gateway: &TestGateway) -> tokio::net::TcpStream {
     use tokio::io::AsyncWriteExt;

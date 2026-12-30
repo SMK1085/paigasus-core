@@ -617,7 +617,7 @@ mod tests {
 
     use super::*;
     use crate::application::agent_routes::AgentRouteSettings;
-    use crate::domain::agent_routes::{AgentRouteSource, AgentSourceError, OrgAgentRoutes};
+    use crate::domain::agent_routes::{AgentRouteSource, AgentSourceError, OrgAgentRoutes, SealedAgentCredential};
 
     #[test]
     fn each_call_error_has_a_primed_outcome() {
@@ -634,10 +634,12 @@ mod tests {
     const RAW: &str = "data: {\"type\":\"RAW\",\"event\":1}\n\n";
     const TEXT: &str = "data: {\"type\":\"X\"}\n\n";
 
-    /// The registry: the generation of the agent `bot`, or `None` for a disabled agent, or an outage.
-    #[derive(Clone, Copy)]
+    /// The registry: the generation of the agent `bot`, or `None` for a disabled agent, or its complete route, or
+    /// an outage.
+    #[derive(Clone)]
     enum Registry {
         Bot(Option<i64>),
+        Route(Box<AgentRoute>),
         Down,
     }
 
@@ -658,13 +660,26 @@ mod tests {
         }
     }
 
+    /// A sealed credential. The relay does not open it.
+    fn sealed(blob: &str, generation: i64) -> Option<SealedAgentCredential> {
+        Some(SealedAgentCredential {
+            blob: blob.as_bytes().to_vec(),
+            generation,
+        })
+    }
+
     #[async_trait::async_trait]
     impl AgentRouteSource for Source {
         async fn routes(&self, _: Uuid) -> Result<OrgAgentRoutes, AgentSourceError> {
             let mut routes = OrgAgentRoutes::default();
-            match *self.0.lock().unwrap() {
+            match &*self.0.lock().unwrap() {
                 Registry::Down => return Err(AgentSourceError::Unavailable("down".to_owned())),
-                Registry::Bot(generation) => generation.map(|g| routes.insert(bot(g))),
+                Registry::Bot(generation) => {
+                    generation.map(|g| routes.insert(bot(g)));
+                }
+                Registry::Route(route) => {
+                    routes.insert(AgentRoute::clone(route));
+                }
             };
             Ok(routes)
         }
@@ -674,6 +689,7 @@ mod tests {
     struct Running {
         frames: stream::BoxStream<'static, Bytes>,
         source: Arc<Source>,
+        routes: Arc<AgentRouteCache>,
         started: Instant,
         logs: paigasus_logging::test_support::LogBuffer,
         _guard: tracing::subscriber::DefaultGuard,
@@ -682,8 +698,13 @@ mod tests {
 
     impl Running {
         async fn start(steps: impl IntoIterator<Item = (u64, &'static str), IntoIter: Send + 'static>) -> Self {
+            Self::start_with(Registry::Bot(Some(1)), steps).await
+        }
+
+        /// [`Running::start`] with a registry that has a different route at the start.
+        async fn start_with(registry: Registry, steps: impl IntoIterator<Item = (u64, &'static str), IntoIter: Send + 'static>) -> Self {
             let (logs, guard) = paigasus_logging::test_support::capture_logs();
-            let source = Arc::new(Source(Mutex::new(Registry::Bot(Some(1)))));
+            let source = Arc::new(Source(Mutex::new(registry)));
             let routes = AgentRouteCache::new(Arc::clone(&source) as Arc<dyn AgentRouteSource>, AgentRouteSettings::default());
             let route = routes.route(ORG, "bot").await.expect("available").expect("a route");
             let (stop, stopped) = watch::channel(());
@@ -715,7 +736,7 @@ mod tests {
                 filter: EventFilter::new(4096, &bound, "t"),
                 ready: VecDeque::new(),
                 clock: Clock::new(started + Duration::from_secs(3600), Duration::from_secs(600), Duration::from_secs(15)),
-                routes,
+                routes: Arc::clone(&routes),
                 record: RunRecord::new(&caller, ORG, &route, None),
                 route,
             };
@@ -723,6 +744,7 @@ mod tests {
             Self {
                 frames: relay.spawn(slot).boxed(),
                 source,
+                routes,
                 started,
                 logs,
                 _guard: guard,
@@ -809,7 +831,7 @@ mod tests {
             for reads in [true, false] {
                 let run = Running::start(std::iter::repeat((1, TEXT))).await;
                 tokio::time::sleep(Duration::from_secs(100)).await;
-                run.registry(registry);
+                run.registry(registry.clone());
                 if !reads {
                     tokio::time::sleep(Duration::from_secs(50)).await;
                     assert!(run.logs.text().contains("route_changed"), "a client that does not read does not hold the stream");
@@ -819,6 +841,50 @@ mod tests {
                 assert_eq!((&events.last().unwrap()["type"], &events.last().unwrap()["code"]), (&"RUN_ERROR".into(), &"agent-route-changed".into()));
                 assert_eq!(kinds(&events).iter().filter(|k| **k == "RUN_ERROR").count(), 1);
             }
+        }
+    }
+
+    /// SMA-1045: a reseal changes the blob and the generation of the credential. It does not change the route
+    /// generation, so the stream stays open.
+    #[tokio::test(start_paused = true)]
+    async fn a_reseal_does_not_end_the_stream() {
+        let route = |generation, blob, credential| {
+            Registry::Route(Box::new(AgentRoute {
+                sealed_credential: sealed(blob, credential),
+                ..bot(generation)
+            }))
+        };
+        let run = Running::start_with(route(1, "old", 1), std::iter::repeat((1, TEXT))).await;
+        tokio::time::sleep(Duration::from_secs(100)).await;
+        run.registry(route(1, "new", 2));
+        tokio::time::sleep(Duration::from_secs(55)).await;
+        let cached = run.routes.route(ORG, "bot").await.expect("available").expect("a route");
+        assert_eq!(cached.sealed_credential.as_ref().map(|s| s.generation), Some(2), "the cache has the new blob");
+        tokio::time::sleep(Duration::from_secs(45)).await;
+        run.registry(route(2, "new", 2));
+        let (_, _, secs, outcome) = run.finish().await;
+        assert_eq!((secs, outcome.as_str()), (210, "route_changed"), "the stream lived through the refreshes at 120, 150 and 180 s");
+    }
+
+    /// SMA-1045: each of these changes has a new route generation, so it ends the stream.
+    #[tokio::test(start_paused = true)]
+    async fn a_set_a_clear_and_a_new_url_end_the_stream() {
+        let with = |generation| AgentRoute {
+            sealed_credential: sealed("blob", 1),
+            ..bot(generation)
+        };
+        let moved = AgentRoute {
+            url: "https://other.example.test/".to_owned(),
+            ..bot(2)
+        };
+        for (change, before, after) in [("a set", bot(1), with(2)), ("a clear", with(1), bot(2)), ("a new url", bot(1), moved)] {
+            let run = Running::start_with(Registry::Route(Box::new(before)), std::iter::repeat((1, TEXT))).await;
+            tokio::time::sleep(Duration::from_secs(100)).await;
+            run.registry(Registry::Route(Box::new(after)));
+            let (events, _, secs, outcome) = run.finish().await;
+            assert_eq!((secs, outcome.as_str()), (120, "route_changed"), "{change}");
+            assert_eq!(events.last().unwrap()["code"], "agent-route-changed", "{change}");
+            assert_eq!(kinds(&events).iter().filter(|k| **k == "RUN_ERROR").count(), 1, "{change}");
         }
     }
 
