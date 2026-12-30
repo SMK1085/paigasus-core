@@ -619,6 +619,23 @@ async fn parallel_reseals_and_sets_pass_one_time() {
     assert_eq!(change_count(&registry, &agent(1)).await, 2, "the registration and one write");
 }
 
+/// The gateway removes its old key when the reseal list is empty. So a row that cannot be read is an
+/// error, and the list never leaves it out. The test makes `url` of one of two rows unreadable.
+#[tokio::test]
+async fn the_reseal_list_never_leaves_out_a_row() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let registry = PgExternalAgentRegistry::new(db.clone());
+    register_sealed(&registry, &agent(1), "a").await;
+    register_sealed(&registry, &agent(2), "b").await;
+    assert_eq!(registry.reseal_candidates(None, None, 100).await.expect("the candidates").len(), 2);
+    db.execute_unprepared("ALTER TABLE agent_external ALTER COLUMN url DROP NOT NULL").await.expect("alter");
+    db.execute_unprepared(&format!("UPDATE agent_external SET url = NULL WHERE agent_id = '{}'", u(2)))
+        .await
+        .expect("update");
+    let found = registry.reseal_candidates(None, None, 100).await;
+    assert!(matches!(found, Err(RegistryError::Store(_))), "the list must not be short: {:?}", found.map(|rows| rows.len()));
+}
+
 /// An update that does not change the URL keeps the blob too.
 #[tokio::test]
 async fn a_disable_keeps_the_blob() {
