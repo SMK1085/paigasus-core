@@ -121,8 +121,8 @@ overrides:
   'undici@>=6.0.0 <6.29.1': '>=6.29.1 <7'
   'undici@>=7.0.0 <7.30.1': '>=7.30.1 <8'
   # GHSA-rx28-c24h-x234 / GHSA-w7p6-25gg-jppr (CVE-2026-162252, CVE-2026-162253) — ws: two denial
-  # of service faults. Fixed in 8.23.2 on the 8.x line. Reaches the graph only through miniflare (@paigasus/kernel-workerd-smoke, a devDependency), which pins ws 8.23.1
-  # exactly.
+  # of service faults. Fixed in 8.23.2 on the 8.x line. Reaches the graph only
+  # through miniflare (@paigasus/kernel-workerd-smoke, a devDependency), which pins 8.23.1 exactly.
   'ws@>=8.0.0 <8.23.2': '>=8.23.2 <9'
   # GHSA-mrhx-c7xc-m3w5 (CVE-2023-54404) — zod, fixed in 4.6.6. The catalog already asks for
   # ^4.6.7, but @eslint-react/shared and eslint-plugin-react-hooks (via zod-validation-error)
