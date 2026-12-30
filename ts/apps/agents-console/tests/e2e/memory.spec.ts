@@ -110,10 +110,9 @@ test('the file list sorts by path and by size, and the filter reads the path onl
   await filter.fill('LOGS/1');
   await expect(paths).toHaveText(['/logs/10.md']);
   await expect(page.getByText('1 of 12 match')).toBeVisible();
-  // "bytes" is in the size column only.
-  await filter.fill('bytes');
-  await expect(page.getByText('Nothing matches this filter.')).toBeVisible();
-  await expect(page.getByTestId('memory-files')).toHaveCount(0);
+  // "9" is in one path, and it is the size of /b.md. A filter that also reads the size shows /b.md too.
+  await filter.fill('9');
+  await expect(paths).toHaveText(['/logs/09.md']);
 });
 
 test('an edit changes only the edited bytes, and a file with CR line ends has no text field', async ({ page, harness }) => {
