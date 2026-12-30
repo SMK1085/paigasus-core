@@ -303,6 +303,13 @@ describe('ConfirmDialog', () => {
     expect(durations(document.querySelector('.bg-overlay'))).toEqual(content);
   });
 
+  // jsdom has no layout. tests/e2e/external-agents.spec.ts of the agents console proves the scroll in a browser.
+  it('has a maximum height and scrolls, so the title and the buttons are in reach on a short screen', async () => {
+    render(<Harness />);
+    await open();
+    expect(screen.getByRole('alertdialog')).toHaveClass('max-h-[calc(100dvh-2rem)]', 'overflow-y-auto');
+  });
+
   it('has no axe violations while open', async () => {
     render(<Harness />);
     await open();

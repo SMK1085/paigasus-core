@@ -362,6 +362,51 @@ test('a refused credential leaves an empty field', async ({ page, harness }) => 
   await expect(setButton(page)).toBeFocused();
 });
 
+for (const [width, height] of [
+  [667, 375],
+  [375, 500],
+] as const) {
+  test(`a tall dialog scrolls on a short screen: ${width}x${height}`, async ({ page, harness }) => {
+    // The http text makes the dialog taller.
+    harness.useWorld({ externalUrl: 'http://travel.example.com/run' });
+    await signIn(page, harness, AGENT_PATH);
+    await page.setViewportSize({ width, height });
+    await setButton(page).click();
+    await credentialField(page).fill('Bearer abc');
+    await credentialField(page).press('Enter');
+    await expect(credentialField(page)).toHaveAttribute('aria-invalid', 'true');
+
+    // The complete dialog is on the screen.
+    const box = await credentialDialog(page).boundingBox();
+    expect(box?.y).toBeGreaterThanOrEqual(0);
+    expect((box?.y ?? 0) + (box?.height ?? 0)).toBeLessThanOrEqual(height);
+
+    // The wheel scrolls it, as a person does. `ratio: 1`: no part of the element is cut.
+    const title = credentialDialog(page).getByRole('heading', { name: 'Set the credential?' });
+    const button = inDialog(page, 'Set credential');
+    await page.mouse.move(width / 2, height / 2);
+    await page.mouse.wheel(0, 2000);
+    await expect(button).toBeInViewport({ ratio: 1 });
+    await page.mouse.wheel(0, -2000);
+    await expect(title).toBeInViewport({ ratio: 1 });
+
+    await credentialField(page).fill('first-credential-1');
+    await button.scrollIntoViewIfNeeded();
+    await expect(button).toBeInViewport({ ratio: 1 });
+    await button.click();
+    await expect(credentialDialog(page)).toHaveCount(0);
+    expect(requests(harness, 'SetExternalAgentCredential')).toHaveLength(1);
+  });
+}
+
+test('a dialog that fits does not scroll', async ({ page, harness }) => {
+  await signIn(page, harness, AGENT_PATH);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await setButton(page).click();
+  await expect(credentialDialog(page)).toBeVisible();
+  expect(await credentialDialog(page).evaluate((dialog) => dialog.scrollHeight - dialog.clientHeight)).toBe(0);
+});
+
 test('Enter pressed two times while a set runs makes one request', async ({ page, harness }) => {
   const fake = createFakeExternalAgents({ orgId: ORG_ID, seeds: [{ id: EXTERNAL_AGENT_ID, label: EXTERNAL_AGENT_LABEL, url: EXTERNAL_AGENT_URL }] });
   let release = (): void => undefined;

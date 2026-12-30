@@ -56,6 +56,7 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
  * A question before a destructive action. It uses AlertDialog, so a click outside does not close it.
  * The confirm button is not AlertDialog.Action, because that part closes the dialog on each click.
  * The overlay and content classes are those of dialog.tsx. See the note there about `duration-200`.
+ * The content also has a maximum height and scrolls, so a tall dialog stays on a short screen.
  */
 export function ConfirmDialog({
   open,
@@ -151,7 +152,7 @@ export function ConfirmDialog({
           ref={contentRef}
           tabIndex={-1}
           data-testid={testId}
-          className="bg-popover text-popover-foreground border-border data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 fixed top-1/2 left-1/2 z-50 grid w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 border p-6 shadow-lg duration-200 rounded-pgs"
+          className="bg-popover text-popover-foreground border-border data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 overflow-y-auto border p-6 shadow-lg duration-200 rounded-pgs"
           onEscapeKeyDown={(event) => {
             if (busy) event.preventDefault();
           }}
