@@ -27,7 +27,7 @@
 'use client';
 
 import { useId, useState, type ReactElement } from 'react';
-import { Field, Input, PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
+import { Button, Field, Input, SubmitButton } from '@paigasus/ui';
 import { ErrorReason } from '@paigasus/sdk/errors/types';
 import { MODELS_COPY } from '../(console)/models/copy';
 import { API_SUPPORT_LABEL, PROVIDER_LABEL, type ApiSupportName, type KeyRow, type ModelRowView, type WriteFailure } from '../(console)/models/view';
@@ -99,6 +99,8 @@ export type ModelFormProps = {
   /** The keys of this level. */
   readonly keys: readonly KeyRow[];
   readonly busy: boolean;
+  /** True while the save of this form runs. */
+  readonly saving?: boolean;
   readonly failure: WriteFailure | null;
   readonly onSubmit: (form: FormData) => void;
   /** A try to save, also one that a field check then stops. */
@@ -106,7 +108,7 @@ export type ModelFormProps = {
   readonly onCancel: () => void;
 };
 
-export function ModelForm({ scopePrn, target, keys, busy, failure, onSubmit, onTrySave, onCancel }: ModelFormProps): ReactElement {
+export function ModelForm({ scopePrn, target, keys, busy, saving = false, failure, onSubmit, onTrySave, onCancel }: ModelFormProps): ReactElement {
   const id = useId();
   const [local, setLocal] = useState<FieldErrors>({});
   // Controlled, so the choice survives a new key list. A key that is not in the list gives no choice.
@@ -207,20 +209,19 @@ export function ModelForm({ scopePrn, target, keys, busy, failure, onSubmit, onT
         ))}
       </fieldset>
       <div className="flex flex-wrap gap-2">
-        <button
-          type="submit"
+        <SubmitButton
           disabled={busy}
-          className={PRIMARY_BUTTON_CLASS}
+          pending={saving}
           onClick={() => {
             setLocal({});
             onTrySave?.();
           }}
         >
           {MODELS_COPY.save}
-        </button>
-        <button type="button" disabled={busy} className={SECONDARY_BUTTON_CLASS} onClick={onCancel}>
+        </SubmitButton>
+        <Button disabled={busy} onClick={onCancel}>
           {MODELS_COPY.cancel}
-        </button>
+        </Button>
       </div>
       {failure === null || at !== undefined ? null : (
         <div tabIndex={-1} data-form-message>

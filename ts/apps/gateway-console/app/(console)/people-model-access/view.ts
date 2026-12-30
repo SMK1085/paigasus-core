@@ -44,4 +44,10 @@ export const PEOPLE_COPY = {
   choose: 'Choose a person',
   grant: 'Grant model access',
   revoke: 'Revoke',
+  revokeTitle: 'Revoke model access',
+  revokeQuestion: (person: string): string => `Revoke model access of ${person}? The person loses the gateway_user role at this organization.`,
+  revoked: 'Model access revoked.',
+  columnPerson: 'Person',
+  filter: 'Filter people',
+  noMatch: 'Nothing matches this filter.',
 } as const;

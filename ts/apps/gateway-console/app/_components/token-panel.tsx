@@ -20,7 +20,7 @@
 
 import { useEffect, useImperativeHandle, useState, type ReactElement, type Ref } from 'react';
 import { flushSync } from 'react-dom';
-import { PRIMARY_BUTTON_CLASS, SECONDARY_BUTTON_CLASS } from '@paigasus/ui';
+import { Button } from '@paigasus/ui';
 
 export type TokenPanelHandle = { show(token: string, prefix: string): void };
 
@@ -81,9 +81,7 @@ export function TokenPanel({ ref, onClosed }: TokenPanelProps): ReactElement | n
       </code>
       <p className="text-sm font-medium">You cannot see this token again.</p>
       <div className="flex flex-wrap gap-2">
-        <button
-          type="button"
-          className={SECONDARY_BUTTON_CLASS}
+        <Button
           onClick={() => {
             navigator.clipboard.writeText(issued.token).then(
               () => {
@@ -96,17 +94,16 @@ export function TokenPanel({ ref, onClosed }: TokenPanelProps): ReactElement | n
           }}
         >
           Copy
-        </button>
-        <button
-          type="button"
-          className={PRIMARY_BUTTON_CLASS}
+        </Button>
+        <Button
+          variant="primary"
           onClick={() => {
             setIssued(null);
             onClosed?.();
           }}
         >
           Done
-        </button>
+        </Button>
       </div>
       {copied ? (
         <p role="status" className="text-sm">
