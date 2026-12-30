@@ -79,7 +79,10 @@ describe('the table of the memory list', () => {
 
   it('disables each file button while the editor cannot open a file', () => {
     const html = renderToStaticMarkup(<MemoryFiles list={two} open={{ ...open, enabled: false }} />);
-    for (const row of rows(html)) expect(row).toMatch(/<button[^>]*disabled=""/);
+    const all = rows(html);
+    // Without this count, a table with no rows passes the loop with no assertion.
+    expect(all).toHaveLength(2);
+    for (const row of all) expect(row).toMatch(/<button[^>]*disabled=""/);
   });
 
   it('shows the empty state, and no table, for a list with no files', () => {
