@@ -35,6 +35,7 @@ use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Utc};
+use paigasus_iam_core::authn::redacted_name;
 use paigasus_iam_core::{ApiKeyId, PrincipalId, PrincipalStatus};
 use paigasus_kernel::Prn;
 use redis::AsyncCommands;
@@ -67,7 +68,7 @@ fn cache_key(key_id: ApiKeyId) -> String {
 /// `TenancyNodeRef::canonical` PRN, a non-secret string) rides along for the SAME reason: so
 /// introspection can surface the scope on a cache HIT with NO extra DB read (D11) — the gateway
 /// authorizes an `InvokeModel` against it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CachedValidation {
     pub principal_id: PrincipalId,
     pub sa_status: PrincipalStatus,
@@ -78,6 +79,30 @@ pub struct CachedValidation {
     pub key_prefix: String,
     /// The name of the service account (SMA-1121). Empty when IAM could not read it.
     pub principal_name: String,
+}
+
+/// Manual, so that no `{:?}` prints the name of the service account (SMA-1121).
+impl std::fmt::Debug for CachedValidation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let CachedValidation {
+            principal_id,
+            sa_status,
+            expires_at,
+            key_hash,
+            scope_prn,
+            key_prefix,
+            principal_name,
+        } = self;
+        f.debug_struct("CachedValidation")
+            .field("principal_id", principal_id)
+            .field("sa_status", sa_status)
+            .field("expires_at", expires_at)
+            .field("key_hash", key_hash)
+            .field("scope_prn", scope_prn)
+            .field("key_prefix", key_prefix)
+            .field("principal_name", &redacted_name(principal_name))
+            .finish()
+    }
 }
 
 /// The Redis wire payload for [`CachedValidation`]. `PrincipalId`/`PrincipalStatus` are pure
@@ -460,5 +485,17 @@ mod tests {
             "took {elapsed:?} — stall backstop only: the count above proved no dial, so this is \
              probably runner load, not a breaker regression"
         );
+    }
+
+    /// SMA-1121: a `{:?}` of a cached validation has no service account name.
+    #[test]
+    fn debug_never_prints_the_service_account_name() {
+        let validation = CachedValidation {
+            principal_name: "MARKER-name".to_string(),
+            ..sample_validation()
+        };
+        let text = format!("{validation:?}");
+        assert!(!text.contains("MARKER"), "{text}");
+        assert!(text.contains("<redacted>") && text.contains("pgs_sk_0190a1b2"), "{text}");
     }
 }

@@ -732,6 +732,7 @@ pub struct UsagePoint {
     pub totals: ::core::option::Option<UsageTotals>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[prost(skip_debug)]
 pub struct UsageBreakdownRow {
     /// The model id, key id, team id, project id or principal PRN. Empty when the value is not known.
     #[prost(string, tag="1")]
@@ -806,6 +807,7 @@ pub struct GetUsageReportResponse {
     pub excluded_system_requests: ::core::option::Option<i64>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[prost(skip_debug)]
 pub struct UsageFacet {
     #[prost(string, tag="1")]
     pub id: ::prost::alloc::string::String,
@@ -900,6 +902,7 @@ pub struct GetUsageRecordResponse {
 }
 /// One model call. It never holds a prompt, an answer or the text of an upstream error.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[prost(skip_debug)]
 pub struct UsageRecord {
     #[prost(string, tag="1")]
     pub id: ::prost::alloc::string::String,

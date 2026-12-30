@@ -859,7 +859,7 @@ pub struct IntrospectApiKeyRequestBody {
 /// exactly (`IntrospectApiKeyResponse.key_id`). `scope_prn` (SMA-446) carries the key's tenancy
 /// scope for the gateway to authorize against — threaded off the credential, so a cache HIT
 /// supplies it with NO extra DB read (D11).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Serialize)]
 pub struct IntrospectApiKeyResponseDto {
     pub principal_prn: String,
     pub status: String,
@@ -872,6 +872,34 @@ pub struct IntrospectApiKeyResponseDto {
     pub principal_name: String,
     /// The display prefix of the key, never the token (SMA-1121).
     pub key_prefix: String,
+}
+
+/// Manual, so that no `{:?}` prints the name of the service account (SMA-1121).
+impl std::fmt::Debug for IntrospectApiKeyResponseDto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let IntrospectApiKeyResponseDto {
+            principal_prn,
+            status,
+            key_id,
+            expires_at,
+            memberships,
+            role_grants,
+            scope_prn,
+            principal_name,
+            key_prefix,
+        } = self;
+        f.debug_struct("IntrospectApiKeyResponseDto")
+            .field("principal_prn", principal_prn)
+            .field("status", status)
+            .field("key_id", key_id)
+            .field("expires_at", expires_at)
+            .field("memberships", memberships)
+            .field("role_grants", role_grants)
+            .field("scope_prn", scope_prn)
+            .field("principal_name", &paigasus_iam_core::authn::redacted_name(principal_name))
+            .field("key_prefix", key_prefix)
+            .finish()
+    }
 }
 
 impl From<PrincipalContext> for IntrospectApiKeyResponseDto {
@@ -1301,6 +1329,16 @@ mod tests {
         assert_eq!(unlink.reason, None);
         let change: ChangeUserEmailBody = serde_json::from_str("{}").unwrap();
         assert_eq!((change.email, change.reason), (None, None));
+    }
+
+    /// SMA-1121: a `{:?}` of the introspect answer has no service account name.
+    #[test]
+    fn introspect_api_key_dto_debug_never_prints_the_name() {
+        let mut dto = IntrospectApiKeyResponseDto::from(api_key_context(None));
+        dto.principal_name = "MARKER-name".to_string();
+        let text = format!("{dto:?}");
+        assert!(!text.contains("MARKER"), "{text}");
+        assert!(text.contains("<redacted>"), "{text}");
     }
 }
 

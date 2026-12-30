@@ -455,6 +455,7 @@ pub struct IntrospectApiKeyRequest {
     pub token: ::prost::alloc::string::String,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
 pub struct IntrospectApiKeyResponse {
     #[prost(string, tag="1")]
     pub principal_prn: ::prost::alloc::string::String,
@@ -3493,6 +3494,7 @@ pub struct GetScopeModelRoutesRequest {
     pub scope_prn: ::prost::alloc::string::String,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
+#[prost(skip_debug)]
 pub struct GetScopeModelRoutesResponse {
     /// The models that the scope can use, after the grant and shadowing rules. Each name occurs once.
     /// A disabled model is in the list. Sorted by name.

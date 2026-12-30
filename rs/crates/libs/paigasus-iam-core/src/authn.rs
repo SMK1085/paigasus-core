@@ -152,7 +152,7 @@ pub struct ValidatedClaims {
 /// two credential kinds carry genuinely different data (an OIDC subject has no equivalent
 /// for an API key, and vice versa) — a shared flat shape would let callers read a
 /// `subject`/`issuer` that never meaningfully applied to an `ApiKey`-authenticated request.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Credential {
     Oidc {
         issuer: Issuer,
@@ -177,6 +177,49 @@ pub enum Credential {
         /// write it to a log or an audit row.
         principal_name: String,
     },
+}
+
+/// What a manual `Debug` prints for a display name (SMA-1121): only whether there is one.
+#[must_use]
+pub fn redacted_name(name: &str) -> &'static str {
+    if name.is_empty() { "" } else { "<redacted>" }
+}
+
+/// Manual, so that no `{:?}` of a credential, or of a value that holds one, prints the name of a
+/// service account. Each field is named here, so a new field does not compile until it has a line.
+impl fmt::Debug for Credential {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Credential::Oidc {
+                issuer,
+                subject,
+                expires_at,
+                authorized_party,
+                email,
+            } => f
+                .debug_struct("Oidc")
+                .field("issuer", issuer)
+                .field("subject", subject)
+                .field("expires_at", expires_at)
+                .field("authorized_party", authorized_party)
+                .field("email", email)
+                .finish(),
+            Credential::ApiKey {
+                key_id,
+                expires_at,
+                scope_prn,
+                key_prefix,
+                principal_name,
+            } => f
+                .debug_struct("ApiKey")
+                .field("key_id", key_id)
+                .field("expires_at", expires_at)
+                .field("scope_prn", scope_prn)
+                .field("key_prefix", key_prefix)
+                .field("principal_name", &redacted_name(principal_name))
+                .finish(),
+        }
+    }
 }
 
 /// A principal resolved from a validated credential: the local identity plus the
@@ -488,5 +531,32 @@ mod tests {
     fn the_new_authn_errors_display_no_detail() {
         assert_eq!(AuthnError::DpopQuotaExceeded { retry_after_secs: 7 }.to_string(), "DPoP proof quota exceeded");
         assert_eq!(AuthnError::InvalidDpopProof(ProofDefect::Htu).to_string(), "invalid DPoP proof: Htu");
+    }
+
+    /// SMA-1121: a `{:?}` of a resolved credential, or of a value that holds one, has no name.
+    #[test]
+    fn debug_never_prints_the_service_account_name() {
+        let credential = Credential::ApiKey {
+            key_id: ApiKeyId::from_uuid(Uuid::from_u128(1)),
+            expires_at: None,
+            scope_prn: "scope".to_string(),
+            key_prefix: "pgs_sk_0190a1b2".to_string(),
+            principal_name: "MARKER-name".to_string(),
+        };
+        let principal = AuthnPrincipal {
+            principal_id: pid(),
+            kind: PrincipalKind::ServiceAccount,
+            status: PrincipalStatus::Active,
+            credential: credential.clone(),
+        };
+        let context = PrincipalContext {
+            principal: principal.clone(),
+            memberships: Vec::new(),
+            role_grants: Vec::new(),
+        };
+        for text in [format!("{credential:?}"), format!("{principal:?}"), format!("{context:#?}")] {
+            assert!(!text.contains("MARKER"), "{text}");
+            assert!(text.contains("<redacted>") && text.contains("pgs_sk_0190a1b2"), "{text}");
+        }
     }
 }

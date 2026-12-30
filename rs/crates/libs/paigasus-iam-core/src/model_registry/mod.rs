@@ -183,11 +183,23 @@ pub struct RouteGrant {
 }
 
 /// The team and the display names of a caller scope. Each value is `None` when it does not apply.
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, PartialEq, Eq, Default)]
 pub struct ScopeNames {
     pub team_id: Option<Uuid>,
     pub team_name: Option<String>,
     pub project_name: Option<String>,
+}
+
+/// Manual, so that no `{:?}` of a route set prints a team name or a project name (SMA-1121).
+impl std::fmt::Debug for ScopeNames {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let ScopeNames { team_id, team_name, project_name } = self;
+        f.debug_struct("ScopeNames")
+            .field("team_id", team_id)
+            .field("team_name", &team_name.as_deref().map(crate::authn::redacted_name))
+            .field("project_name", &project_name.as_deref().map(crate::authn::redacted_name))
+            .finish()
+    }
 }
 
 /// All records of one organization that the resolver needs.
@@ -202,4 +214,22 @@ pub struct RouteSet {
     /// The team and the names of the caller scope. Only a scope read sets it. The full set of an
     /// organization and a scope that is not live keep the default.
     pub scope_names: ScopeNames,
+}
+
+#[cfg(test)]
+mod scope_names_tests {
+    use super::ScopeNames;
+
+    /// SMA-1121: a `{:?}` of the scope names has no name.
+    #[test]
+    fn debug_never_prints_a_name() {
+        let names = ScopeNames {
+            team_id: Some(uuid::Uuid::from_u128(7)),
+            team_name: Some("MARKER-team".to_string()),
+            project_name: Some("MARKER-project".to_string()),
+        };
+        let text = format!("{names:?}");
+        assert!(!text.contains("MARKER"), "{text}");
+        assert!(text.contains("<redacted>") && text.contains("00000000-0000-0000-0000-000000000007"), "{text}");
+    }
 }
