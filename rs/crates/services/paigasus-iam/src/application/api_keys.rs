@@ -788,6 +788,8 @@ mod tests {
                     expires_at: None,
                     key_hash: b"hash".to_vec(),
                     scope_prn: owner_org(1).canonical(),
+                    key_prefix: String::new(),
+                    principal_name: String::new(),
                 },
             )
             .await;
@@ -879,6 +881,8 @@ mod tests {
                     expires_at: None,
                     key_hash: b"hash".to_vec(),
                     scope_prn: owner_org(1).canonical(),
+                    key_prefix: String::new(),
+                    principal_name: String::new(),
                 },
             )
             .await;
@@ -944,6 +948,8 @@ mod tests {
                     expires_at: None,
                     key_hash: b"hash".to_vec(),
                     scope_prn: owner_org(1).canonical(),
+                    key_prefix: String::new(),
+                    principal_name: String::new(),
                 },
             )
             .await;

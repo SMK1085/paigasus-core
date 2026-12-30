@@ -36,8 +36,8 @@
 use crate::adapters::api_keys::{ApiKeyValidationCache, CachedValidation};
 use crate::config::ApiKeyConfig;
 use paigasus_iam_core::{
-    ApiKeyDefect, ApiKeyId, ApiKeyRepository, ApiKeyStatus, AuthnError, AuthnPrincipal, Clock, Credential, MembershipRepository, ParsedToken, PrincipalContext, PrincipalKind, PrincipalRepository,
-    PrincipalStatus, RepositoryError, SecretHasher, TokenDefect, parse_token,
+    ApiKeyDefect, ApiKeyId, ApiKeyRepository, ApiKeyStatus, AuthnError, AuthnPrincipal, Clock, Credential, MembershipRepository, ParsedToken, PrincipalContext, PrincipalId, PrincipalKind,
+    PrincipalRepository, PrincipalStatus, RepositoryError, SecretHasher, ServiceAccountRepository, TokenDefect, parse_token,
 };
 use std::sync::Arc;
 
@@ -84,6 +84,7 @@ pub struct AuthenticateApiKey<K, P, H, C, M> {
     cache: Arc<dyn ApiKeyValidationCache>,
     memberships: M,
     config: ApiKeyConfig,
+    accounts: Arc<dyn ServiceAccountRepository>,
 }
 
 impl<K, P, H, C, M> AuthenticateApiKey<K, P, H, C, M>
@@ -95,7 +96,7 @@ where
     M: MembershipRepository,
 {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(keys: K, principals: P, hasher: H, clock: C, cache: Arc<dyn ApiKeyValidationCache>, memberships: M, config: ApiKeyConfig) -> Self {
+    pub fn new(keys: K, principals: P, hasher: H, clock: C, cache: Arc<dyn ApiKeyValidationCache>, memberships: M, config: ApiKeyConfig, accounts: Arc<dyn ServiceAccountRepository>) -> Self {
         AuthenticateApiKey {
             keys,
             principals,
@@ -104,6 +105,7 @@ where
             cache,
             memberships,
             config,
+            accounts,
         }
     }
 
@@ -158,6 +160,8 @@ where
                 // D11, the load-bearing line: the key's tenancy scope comes straight from the
                 // cached validation, so a HIT surfaces `scope_prn` for introspection with NO DB read.
                 scope_prn: cached.scope_prn.clone(),
+                key_prefix: cached.key_prefix,
+                principal_name: cached.principal_name,
             },
         })
     }
@@ -218,6 +222,10 @@ where
         // `scope_prn`) — computed once and threaded into BOTH the cached validation and the
         // returned credential, so a later cache HIT can return it without re-reading the DB (D11).
         let scope_prn = api_key.scope.canonical();
+        // The name of the caller (SMA-1121). It is read only here, on a cache miss. A new name shows
+        // after the cache entry ends.
+        let principal_name = self.account_name(&sa_principal.id).await;
+        let key_prefix = api_key.prefix;
 
         // Cache the stored hash (and scope) alongside so the hit path can re-verify the secret and
         // surface the scope without a DB read (`stored_hash` is unused after this — move it in).
@@ -230,6 +238,8 @@ where
                     expires_at: api_key.expires_at,
                     key_hash: stored_hash,
                     scope_prn: scope_prn.clone(),
+                    key_prefix: key_prefix.clone(),
+                    principal_name: principal_name.clone(),
                 },
             )
             .await;
@@ -246,8 +256,26 @@ where
                 key_id,
                 expires_at: api_key.expires_at,
                 scope_prn,
+                key_prefix,
+                principal_name,
             },
         })
+    }
+
+    /// The name of the service account `id`. A failed read or a missing row gives empty text, because
+    /// a name must never refuse a valid key.
+    async fn account_name(&self, id: &PrincipalId) -> String {
+        match self.accounts.find(id).await {
+            Ok(Some(record)) => record.account.name,
+            Ok(None) => {
+                tracing::warn!(principal_prn = %id.canonical(), "no service account row for an API key, so its name is empty");
+                String::new()
+            }
+            Err(err) => {
+                tracing::warn!(principal_prn = %id.canonical(), error = %err, "cannot read the service account of an API key, so its name is empty");
+                String::new()
+            }
+        }
     }
 
     /// Full authorization context for an API-key-authenticated request: `resolve` plus every
@@ -274,14 +302,16 @@ where
 mod tests {
     use super::*;
     use crate::adapters::api_keys::MemoryApiKeyCache;
-    use crate::application::fakes::{FakeSecretHasher, FixedClock, InMemoryApiKeys};
+    use crate::application::fakes::{FakeSecretHasher, FixedClock, InMemoryApiKeys, InMemoryServiceAccounts};
     use async_trait::async_trait;
     use chrono::{Duration, TimeZone, Utc};
-    use paigasus_iam_core::{ApiKey, MembershipRecord, Principal, RepositoryError, TenancyNodeRef, User, display_prefix, format_token};
-    use paigasus_iam_core::{OrganizationId, PrincipalId};
+    use paigasus_iam_core::OrganizationId;
+    use paigasus_iam_core::{ApiKey, MembershipRecord, Principal, RepositoryError, ServiceAccount, ServiceAccountRecord, TenancyNodeRef, User, display_prefix, format_token};
     use paigasus_kernel::Prn;
+    use paigasus_logging::test_support::capture_logs;
     use std::collections::HashMap;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use uuid::Uuid;
 
     fn epoch() -> chrono::DateTime<Utc> {
@@ -469,7 +499,149 @@ mod tests {
         cache: Arc<dyn ApiKeyValidationCache>,
         memberships: InMemoryMemberships,
     ) -> AuthenticateApiKey<InMemoryApiKeys, InMemoryPrincipals, FakeSecretHasher, FixedClock, InMemoryMemberships> {
-        AuthenticateApiKey::new(keys, principals, FakeSecretHasher, FixedClock::default(), cache, memberships, ApiKeyConfig::default())
+        AuthenticateApiKey::new(
+            keys,
+            principals,
+            FakeSecretHasher,
+            FixedClock::default(),
+            cache,
+            memberships,
+            ApiKeyConfig::default(),
+            Arc::new(InMemoryServiceAccounts::default()),
+        )
+    }
+
+    /// A `ServiceAccountRepository` that counts the reads by id, and can fail them.
+    #[derive(Clone, Default)]
+    struct CountingAccounts {
+        inner: InMemoryServiceAccounts,
+        finds: Arc<AtomicUsize>,
+        fail: bool,
+    }
+
+    impl CountingAccounts {
+        fn seed(&self, id: &PrincipalId, name: &str) {
+            let account = ServiceAccount::new(id.clone(), scope(), name, epoch()).unwrap();
+            self.inner.accounts.lock().unwrap().insert(id.uuid(), account);
+        }
+
+        fn finds(&self) -> usize {
+            self.finds.load(Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait]
+    impl ServiceAccountRepository for CountingAccounts {
+        async fn create(&self, principal: &Principal, sa: &ServiceAccount) -> Result<(), RepositoryError> {
+            self.inner.create(principal, sa).await
+        }
+        async fn create_in(&self, tx: &dyn paigasus_iam_core::Transaction, principal: &Principal, sa: &ServiceAccount) -> Result<(), RepositoryError> {
+            self.inner.create_in(tx, principal, sa).await
+        }
+        async fn find(&self, id: &PrincipalId) -> Result<Option<ServiceAccountRecord>, RepositoryError> {
+            self.finds.fetch_add(1, Ordering::SeqCst);
+            if self.fail {
+                return Err(RepositoryError::Backend("the database is down".into()));
+            }
+            self.inner.find(id).await
+        }
+        async fn list_by_owner(&self, owner: &TenancyNodeRef, limit: u64, offset: u64) -> Result<Vec<ServiceAccountRecord>, RepositoryError> {
+            self.inner.list_by_owner(owner, limit, offset).await
+        }
+        async fn set_principal_status(&self, id: &PrincipalId, status: PrincipalStatus) -> Result<(), RepositoryError> {
+            self.inner.set_principal_status(id, status).await
+        }
+        async fn set_principal_status_in(&self, tx: &dyn paigasus_iam_core::Transaction, id: &PrincipalId, status: PrincipalStatus) -> Result<(), RepositoryError> {
+            self.inner.set_principal_status_in(tx, id, status).await
+        }
+    }
+
+    fn names(principal: AuthnPrincipal) -> (String, String) {
+        match principal.credential {
+            Credential::ApiKey { key_prefix, principal_name, .. } => (key_prefix, principal_name),
+            other => panic!("expected an ApiKey credential, got {other:?}"),
+        }
+    }
+
+    fn service_with_accounts(
+        keys: InMemoryApiKeys,
+        principals: InMemoryPrincipals,
+        accounts: CountingAccounts,
+    ) -> AuthenticateApiKey<InMemoryApiKeys, InMemoryPrincipals, FakeSecretHasher, FixedClock, InMemoryMemberships> {
+        AuthenticateApiKey::new(
+            keys,
+            principals,
+            FakeSecretHasher,
+            FixedClock::default(),
+            Arc::new(MemoryApiKeyCache::new(30)),
+            InMemoryMemberships::default(),
+            ApiKeyConfig::default(),
+            Arc::new(accounts),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_key_carries_its_prefix_and_the_account_name() {
+        let keys = InMemoryApiKeys::default();
+        let principals = InMemoryPrincipals::default();
+        let (plaintext, id, sa_id) = seed_active_key(&keys, &principals, 21, None);
+        let accounts = CountingAccounts::default();
+        accounts.seed(&sa_id, "ci-runner");
+        let svc = service_with_accounts(keys, principals, accounts);
+
+        // The miss, then the hit from the cache.
+        for _ in 0..2 {
+            let (key_prefix, principal_name) = names(svc.resolve(&plaintext).await.unwrap());
+            assert_eq!((key_prefix.as_str(), principal_name.as_str()), (display_prefix("pgs_sk_", id).as_str(), "ci-runner"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cache_hit_does_not_read_the_account() {
+        let keys = InMemoryApiKeys::default();
+        let principals = InMemoryPrincipals::default();
+        let (plaintext, _, sa_id) = seed_active_key(&keys, &principals, 22, None);
+        let accounts = CountingAccounts::default();
+        accounts.seed(&sa_id, "ci-runner");
+        let svc = service_with_accounts(keys, principals, accounts.clone());
+
+        svc.resolve(&plaintext).await.unwrap();
+        svc.resolve(&plaintext).await.unwrap();
+
+        assert_eq!(accounts.finds(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_name_read_does_not_refuse_the_key() {
+        let keys = InMemoryApiKeys::default();
+        let principals = InMemoryPrincipals::default();
+        let (plaintext, _, sa_id) = seed_active_key(&keys, &principals, 23, None);
+        let accounts = CountingAccounts { fail: true, ..Default::default() };
+        accounts.seed(&sa_id, "ci-runner");
+        let svc = service_with_accounts(keys, principals, accounts);
+        let (logs, _guard) = capture_logs();
+
+        let result = svc.resolve(&plaintext).await;
+
+        let (_, principal_name) = names(result.expect("the key still authenticates"));
+        assert_eq!(principal_name, "");
+        let text = logs.text();
+        assert!(text.contains(&sa_id.canonical()), "{text}");
+        assert!(!text.contains("ci-runner"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_missing_account_row_gives_an_empty_name() {
+        let keys = InMemoryApiKeys::default();
+        let principals = InMemoryPrincipals::default();
+        let (plaintext, _, sa_id) = seed_active_key(&keys, &principals, 24, None);
+        let svc = service_with_accounts(keys, principals, CountingAccounts::default());
+        let (logs, _guard) = capture_logs();
+
+        let (_, principal_name) = names(svc.resolve(&plaintext).await.expect("the key still authenticates"));
+
+        assert_eq!(principal_name, "");
+        assert!(logs.text().contains(&sa_id.canonical()), "{}", logs.text());
     }
 
     #[tokio::test]
@@ -548,6 +720,7 @@ mod tests {
             Arc::new(MemoryApiKeyCache::new(30)) as Arc<dyn ApiKeyValidationCache>,
             InMemoryMemberships::default(),
             ApiKeyConfig::default(),
+            Arc::new(InMemoryServiceAccounts::default()),
         );
 
         let err = svc.resolve("not-even-shaped-like-a-key").await.unwrap_err();
@@ -607,6 +780,8 @@ mod tests {
                     expires_at: None,
                     key_hash: FakeSecretHasher.hash(&secret),
                     scope_prn: scope().canonical(),
+                    key_prefix: String::new(),
+                    principal_name: String::new(),
                 },
             )
             .await;
@@ -619,6 +794,7 @@ mod tests {
             cache as Arc<dyn ApiKeyValidationCache>,
             InMemoryMemberships::default(),
             ApiKeyConfig::default(),
+            Arc::new(InMemoryServiceAccounts::default()),
         );
 
         let token = format_token("pgs_sk_", id, &secret);
@@ -649,6 +825,8 @@ mod tests {
                     expires_at: None,
                     key_hash: FakeSecretHasher.hash(&secret),
                     scope_prn: expected_scope.clone(),
+                    key_prefix: String::new(),
+                    principal_name: String::new(),
                 },
             )
             .await;
@@ -661,6 +839,7 @@ mod tests {
             cache as Arc<dyn ApiKeyValidationCache>,
             InMemoryMemberships::default(),
             ApiKeyConfig::default(),
+            Arc::new(InMemoryServiceAccounts::default()),
         );
 
         let token = format_token("pgs_sk_", id, &secret);
@@ -694,6 +873,8 @@ mod tests {
                     expires_at: None,
                     key_hash: FakeSecretHasher.hash(&correct),
                     scope_prn: scope().canonical(),
+                    key_prefix: String::new(),
+                    principal_name: String::new(),
                 },
             )
             .await;
@@ -706,6 +887,7 @@ mod tests {
             cache.clone() as Arc<dyn ApiKeyValidationCache>,
             InMemoryMemberships::default(),
             ApiKeyConfig::default(),
+            Arc::new(InMemoryServiceAccounts::default()),
         );
 
         // SAME key_id, DIFFERENT secret.
@@ -733,6 +915,8 @@ mod tests {
                     expires_at: Some(epoch() - Duration::seconds(1)),
                     key_hash: FakeSecretHasher.hash(&secret),
                     scope_prn: scope().canonical(),
+                    key_prefix: String::new(),
+                    principal_name: String::new(),
                 },
             )
             .await;
@@ -745,6 +929,7 @@ mod tests {
             cache.clone() as Arc<dyn ApiKeyValidationCache>,
             InMemoryMemberships::default(),
             ApiKeyConfig::default(),
+            Arc::new(InMemoryServiceAccounts::default()),
         );
 
         // Correct secret, so verification passes and the expiry check is actually reached.
@@ -769,6 +954,8 @@ mod tests {
                     expires_at: None,
                     key_hash: FakeSecretHasher.hash(&secret),
                     scope_prn: scope().canonical(),
+                    key_prefix: String::new(),
+                    principal_name: String::new(),
                 },
             )
             .await;
@@ -781,6 +968,7 @@ mod tests {
             cache as Arc<dyn ApiKeyValidationCache>,
             InMemoryMemberships::default(),
             ApiKeyConfig::default(),
+            Arc::new(InMemoryServiceAccounts::default()),
         );
 
         // Correct secret, so verification passes and the sa_status check is actually reached.

@@ -4,6 +4,7 @@
 // only types, so a client component can import it. The pure row functions live in `model.ts`.
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import type { MemberRow } from './model';
+import { personName } from '../../../../lib/person-name';
 
 export type NodeLevel = 'organization' | 'team' | 'project';
 export type LevelRole = 'admin' | 'member';
@@ -84,9 +85,9 @@ export function rolesMayHaveChanged(error: PaigasusError): boolean {
   return error.metadata[CONSOLE_PARTIAL_KEY] === 'unknown';
 }
 
-/** The name of a row: the user's display name, else the principal PRN. */
+/** The name of a row: the name of the user (lib/person-name.ts), else the principal PRN. */
 export function displayName(row: MemberRow): string {
-  return row.user !== null && row.user.kind === 'found' ? row.user.user.displayName : row.principalPrn;
+  return row.user !== null && row.user.kind === 'found' ? personName(row.user.user, row.principalPrn) : row.principalPrn;
 }
 
 export const MEMBERS_COPY = {

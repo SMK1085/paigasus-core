@@ -18,7 +18,7 @@ use super::uow::recover_txn;
 use async_trait::async_trait;
 use paigasus_iam_core::model_registry::{
     ApiSupport, CallerScope, CredentialRow, Decimal, GrantFilter, GrantRow, GrantedModelRow, Grantee, ModelProvider, ModelRegistryRepository, ModelRow, ModelView, OwnerScope, Prices, RecordState,
-    RouteCredential, RouteGrant, RouteModel, RouteSet, SealedBlobs, SourceKind, parse_price,
+    RouteCredential, RouteGrant, RouteModel, RouteSet, ScopeNames, SealedBlobs, SourceKind, parse_price,
 };
 use paigasus_iam_core::{RepositoryError, Transaction};
 use sea_orm::sea_query::{Expr, OnConflict};
@@ -278,12 +278,12 @@ fn live_caller_query(org: Uuid, caller: CallerScope) -> (&'static str, Vec<Value
     match caller {
         CallerScope::Org => (r#"SELECT o.id FROM "organization" o WHERE o.id = $1 AND o.status <> 'archived'"#, vec![org.into()]),
         CallerScope::Team(t) => (
-            r#"SELECT t.id FROM "team" t JOIN "organization" o ON o.id = t.org_id
+            r#"SELECT t.id AS team_id, t.name AS team_name FROM "team" t JOIN "organization" o ON o.id = t.org_id
                WHERE t.org_id = $1 AND t.id = $2 AND t.status <> 'archived' AND o.status <> 'archived'"#,
             vec![org.into(), t.into()],
         ),
         CallerScope::Project(p) => (
-            r#"SELECT p.team_id FROM "project" p JOIN "team" t ON t.id = p.team_id JOIN "organization" o ON o.id = p.org_id
+            r#"SELECT p.team_id, t.name AS team_name, p.name AS project_name FROM "project" p JOIN "team" t ON t.id = p.team_id JOIN "organization" o ON o.id = p.org_id
                WHERE p.org_id = $1 AND p.id = $2 AND p.status <> 'archived' AND t.status <> 'archived' AND o.status <> 'archived'"#,
             vec![org.into(), p.into()],
         ),
@@ -723,6 +723,7 @@ impl ModelRegistryRepository for PgModelRegistryRepository {
                 models,
                 grants,
                 project_teams,
+                scope_names: ScopeNames::default(),
             },
             blobs,
         ))
@@ -735,6 +736,7 @@ impl ModelRegistryRepository for PgModelRegistryRepository {
             models: Vec::new(),
             grants: Vec::new(),
             project_teams: HashMap::new(),
+            scope_names: ScopeNames::default(),
         };
         let txn = read_snapshot(&self.db).await?;
         let Some(live) = txn.query_one_raw(live_caller(org, caller)).await.map_err(map_err)? else {
@@ -748,6 +750,20 @@ impl ModelRegistryRepository for PgModelRegistryRepository {
                 Some(team)
             }
             CallerScope::Org | CallerScope::Team(_) => None,
+        };
+        // The names come from the row that proves that the scope is live, so from the same snapshot.
+        set.scope_names = match caller {
+            CallerScope::Org => ScopeNames::default(),
+            CallerScope::Team(_) => ScopeNames {
+                team_id: Some(live.try_get("", "team_id").map_err(map_err)?),
+                team_name: Some(live.try_get("", "team_name").map_err(map_err)?),
+                project_name: None,
+            },
+            CallerScope::Project(_) => ScopeNames {
+                team_id: team,
+                team_name: Some(live.try_get("", "team_name").map_err(map_err)?),
+                project_name: Some(live.try_get("", "project_name").map_err(map_err)?),
+            },
         };
         let rows = txn.query_all_raw(scope_models(org, caller, team)).await.map_err(map_err)?;
         set.models = rows.iter().map(route_model).collect::<Result<_, _>>()?;

@@ -731,6 +731,16 @@ async fn a_gateway_service_principal_can_read_the_routes_of_an_org_a_team_and_a_
             .into_inner();
         let names: Vec<(&str, &str)> = routes.models.iter().map(|m| (m.name.as_str(), m.scope_prn.as_str())).collect();
         assert_eq!(names, [(name, scope.as_str())]);
+        // The team and the names of the scope (SMA-1121). Each one is empty when it does not apply.
+        let team_uuid = Prn::parse(&team).unwrap().resource_id().to_string();
+        let want = if scope == &org {
+            ("", "", "")
+        } else if scope == &team {
+            (team_uuid.as_str(), "Core", "")
+        } else {
+            (team_uuid.as_str(), "Core", "App")
+        };
+        assert_eq!((routes.team_id.as_str(), routes.team_name.as_str(), routes.project_name.as_str()), want, "{scope}");
         assert_eq!(routes.credentials.len(), 1, "{scope}");
         assert_eq!(routes.credentials[0].id, routes.models[0].credential_id);
         let Some(pb::route_credential::Source::Sealed(sealed)) = &routes.credentials[0].source else {
