@@ -97,7 +97,7 @@ export function GrantPanel({
   const [prn, setPrn] = useState('');
   const [addFailure, setAddFailure] = useState<AddFailure | null>(null);
   const [result, setResult] = useState<PanelResult>(null);
-  const { busy, run } = useOneAction();
+  const { busy, run, showAtEnd } = useOneAction();
   const toast = useToast();
   /** The action that runs, so only its button shows that it waits. */
   const [running, setRunning] = useState('');
@@ -214,7 +214,8 @@ export function GrantPanel({
         setQuestion((current) => (current === null ? null : { ...current, open: false }));
         toast(MODELS_COPY.grantRemoved);
       } else {
-        setQuestion((current) => (current === null ? null : { ...current, failure: state }));
+        // It shows after the reload, because the dialog stays disabled until then.
+        showAtEnd(() => setQuestion((current) => (current === null ? null : { ...current, failure: state })));
       }
       await reload();
     });

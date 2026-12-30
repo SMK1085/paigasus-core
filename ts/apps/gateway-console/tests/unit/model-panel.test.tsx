@@ -15,6 +15,7 @@ import { FORM_REASON_COPY } from '../../app/_components/error-copy';
 import { ModelPanel, type ModelActions } from '../../app/_components/model-panel';
 import { modelsBlock } from '../../app/(console)/models/block';
 import type { KeyRow, ModelRowView, ModelSaveState, ModelsView } from '../../app/(console)/models/view';
+import { readAtFirstShow } from '../support/first-show';
 
 vi.mock('next/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/navigation')>()), usePathname: () => '/orgs/o/models' }));
 
@@ -68,6 +69,15 @@ function actions(over: Partial<ModelActions> = {}): ModelActions {
 
 /** A button of the open confirm dialog. */
 const inDialog = (name: string): HTMLElement => within(screen.getByRole('alertdialog')).getByRole('button', { name });
+/** Is "Cancel" of the dialog disabled in the first DOM state that shows the refusal? It must be enabled then. */
+const cancelDisabledAtRefusal = (): (() => boolean | undefined) =>
+  readAtFirstShow(
+    'form-error',
+    () => (inDialog('Cancel') as HTMLButtonElement).disabled,
+    () => screen.queryByRole('alertdialog'),
+  );
+/** The same question for "Cancel" of the open form. */
+const formCancelDisabledAtRefusal = (): (() => boolean | undefined) => readAtFirstShow('form-error', () => screen.getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled);
 const toasts = (): HTMLElement => screen.getByTestId('toast-region');
 
 const zoned = (node: ReactNode) => (
@@ -94,7 +104,7 @@ async function fillAdd(user: User, over: Record<string, string> = {}): Promise<H
 
 const save = (user: User) => user.click(screen.getByRole('button', { name: 'Save' }));
 
-/** The text of an error can show before the save ends, and the fields are read only until then. */
+/** The fields are read only until the save ends. */
 const saveEnds = () =>
   waitFor(() => {
     expect(field('Name').readOnly).toBe(false);
@@ -784,6 +794,31 @@ describe('the focus', () => {
     await waitFor(() => {
       expect(focusedElement()).toBe(screen.getByTestId('model-result'));
     });
+  });
+});
+
+describe('the first DOM state that shows a refusal', () => {
+  it.each([
+    ['a refused delete', () => Promise.resolve({ ok: false as const, error: errorWith('degraded') })],
+    ['a rejected delete', () => Promise.reject(new Error('network'))],
+  ])('has an enabled dialog after %s', async (_label, remove) => {
+    const user = userEvent.setup();
+    panel({ remove });
+    await user.click(screen.getByRole('button', { name: `Delete ${ROW.name}` }));
+    const cancelDisabled = cancelDisabledAtRefusal();
+    await user.click(inDialog('Delete'));
+    await within(screen.getByRole('alertdialog')).findByRole('alert');
+    expect(cancelDisabled()).toBe(false);
+  });
+
+  it('has an enabled form after a refused save', async () => {
+    const user = userEvent.setup();
+    panel({ add: () => Promise.resolve({ ok: false, error: errorWith('degraded'), unknownResult: true }) });
+    await fillAdd(user);
+    const cancelDisabled = formCancelDisabledAtRefusal();
+    await save(user);
+    await screen.findByRole('alert');
+    expect(cancelDisabled()).toBe(false);
   });
 });
 

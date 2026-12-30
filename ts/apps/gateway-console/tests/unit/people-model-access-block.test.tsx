@@ -21,6 +21,7 @@ import type { ActionState } from '@paigasus/console-core';
 import type { PaigasusError } from '@paigasus/sdk/errors/types';
 import { peopleModelAccessBlock } from '../../app/(console)/people-model-access/block';
 import { PEOPLE_COPY, type PeopleModelAccessOk, type PeopleModelAccessView } from '../../app/(console)/people-model-access/view';
+import { readAtFirstShow } from '../support/first-show';
 
 // An explicit type argument gives each mock its 2-argument arity (so `.mock.calls[0]?.[1]` below
 // type-checks) without a named-but-unused parameter, which would trip @typescript-eslint/no-unused-vars
@@ -72,6 +73,13 @@ async function revoke(user: ReturnType<typeof userEvent.setup>, row: HTMLElement
   await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: PEOPLE_COPY.revoke }));
 }
 
+/** Is "Cancel" of the dialog disabled in the first DOM state that shows the refusal? It must be enabled then. */
+const cancelDisabledAtRefusal = (): (() => boolean | undefined) =>
+  readAtFirstShow(
+    'form-error',
+    () => within(screen.getByRole('alertdialog')).getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled,
+    () => screen.queryByRole('alertdialog'),
+  );
 const people = (): (string | null)[] => screen.getAllByRole('rowheader').map((cell) => cell.textContent);
 const holders = (length: number) => Array.from({ length }, (_, index) => ({ grantId: `g${String(index)}`, principalPrn: `prn:p${String(index)}`, member: true }));
 
@@ -193,8 +201,10 @@ describe('peopleModelAccessBlock', () => {
     const user = userEvent.setup();
     actions.revoke.mockRejectedValueOnce(new Error('network'));
     render(await block(ok()));
+    const cancelDisabled = cancelDisabledAtRefusal();
     await revoke(user, screen.getAllByTestId('people-holder-row')[0] as HTMLElement);
     expect(await within(screen.getByRole('alertdialog')).findByRole('alert')).toBeDefined();
+    expect(cancelDisabled()).toBe(false);
     expect(screen.getByTestId('toast-region').textContent).toBe('');
   });
 
@@ -250,9 +260,11 @@ describe('peopleModelAccessBlock', () => {
     const user = userEvent.setup();
     actions.revoke.mockResolvedValueOnce({ ok: false, error: { ...ERROR, message: 'MARKER-REVOKE-DO-NOT-SHOW' } });
     render(await block(ok()));
+    const cancelDisabled = cancelDisabledAtRefusal();
     await revoke(user, screen.getAllByTestId('people-holder-row')[0] as HTMLElement);
     expect(await within(screen.getByRole('alertdialog')).findByTestId('form-error')).toBeDefined();
     expect(screen.queryByText('MARKER-REVOKE-DO-NOT-SHOW')).toBeNull();
+    expect(cancelDisabled()).toBe(false);
   });
 
   it('keeps the grant form error across a revalidated render with the same candidates (remount ruling)', async () => {

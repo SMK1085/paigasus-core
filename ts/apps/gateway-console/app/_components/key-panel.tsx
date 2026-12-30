@@ -87,7 +87,7 @@ export function KeyPanel({
   const hydrated = useHydrated();
   const [open, setOpen] = useState<OpenForm>(null);
   const [result, setResult] = useState<PanelResult>(null);
-  const { busy, run: runOne } = useOneAction();
+  const { busy, run: runOne, showAtEnd } = useOneAction();
   const toast = useToast();
   /** The action that runs, so only its button shows that it waits. */
   const [running, setRunning] = useState('');
@@ -169,7 +169,7 @@ export function KeyPanel({
       } else {
         if (target !== null && changedKey(state)) forgetTest(target.id);
         requestFocus(() => errorTarget(formRef.current), from);
-        setOpen({ target, failure: state });
+        showAtEnd(() => setOpen({ target, failure: state }));
       }
     });
   }
@@ -201,7 +201,7 @@ export function KeyPanel({
         setQuestion((current) => (current === null ? null : { ...current, open: false }));
         toast(MODELS_COPY.keyDeleted);
       } else {
-        setQuestion((current) => (current === null ? null : { ...current, failure: state }));
+        showAtEnd(() => setQuestion((current) => (current === null ? null : { ...current, failure: state })));
       }
     });
   }

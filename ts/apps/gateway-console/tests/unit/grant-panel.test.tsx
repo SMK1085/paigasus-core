@@ -15,6 +15,7 @@ import type { GrantActions } from '../../app/_components/grant-panel';
 import { ModelPanel, type ModelActions } from '../../app/_components/model-panel';
 import { modelsBlock } from '../../app/(console)/models/block';
 import type { GrantChangeState, GrantPanelData, GranteeChoice, ModelRowView, ModelsView } from '../../app/(console)/models/view';
+import { readAtFirstShow } from '../support/first-show';
 
 vi.mock('next/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof import('next/navigation')>()), usePathname: () => '/orgs/o/models' }));
 
@@ -92,6 +93,13 @@ const MODEL_ACTIONS: ModelActions = {
 
 /** A button of the open confirm dialog. */
 const inDialog = (name: string): HTMLElement => within(screen.getByRole('alertdialog')).getByRole('button', { name });
+/** Is "Cancel" of the dialog disabled in the first DOM state that shows the refusal? It must be enabled then. */
+const cancelDisabledAtRefusal = (): (() => boolean | undefined) =>
+  readAtFirstShow(
+    'form-error',
+    () => (inDialog('Cancel') as HTMLButtonElement).disabled,
+    () => screen.queryByRole('alertdialog'),
+  );
 const toasts = (): HTMLElement => screen.getByTestId('toast-region');
 
 const zoned = (node: ReactNode) => (
@@ -592,9 +600,21 @@ describe('a refused revoke', () => {
     const user = userEvent.setup();
     await open(user, { load: () => Promise.resolve(data({ granted: [PROJECT] })), remove: () => Promise.resolve({ ok: false, error: errorWith('degraded') }) });
     await user.click(await screen.findByRole('button', { name: `Revoke ${PROJECT.label}` }));
+    const cancelDisabled = cancelDisabledAtRefusal();
     await user.click(inDialog('Revoke'));
     expect(await within(screen.getByRole('alertdialog')).findByRole('alert')).toBeTruthy();
     expect(toasts().textContent).toBe('');
+    expect(cancelDisabled()).toBe(false);
+  });
+
+  it('has an enabled dialog when the action rejects', async () => {
+    const user = userEvent.setup();
+    await open(user, { load: () => Promise.resolve(data({ granted: [PROJECT] })), remove: () => Promise.reject(new Error('network')) });
+    await user.click(await screen.findByRole('button', { name: `Revoke ${PROJECT.label}` }));
+    const cancelDisabled = cancelDisabledAtRefusal();
+    await user.click(inDialog('Revoke'));
+    await within(screen.getByRole('alertdialog')).findByRole('alert');
+    expect(cancelDisabled()).toBe(false);
   });
 });
 

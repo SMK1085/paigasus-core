@@ -106,7 +106,7 @@ function GrantForm({ orgPrn, candidates, grant }: { readonly orgPrn: string; rea
 export function PeopleModelAccessSection({ view, actions }: { readonly view: PeopleModelAccessOk; readonly actions: PeopleModelAccessActions }): ReactElement {
   const hydrated = useHydrated();
   const toast = useToast();
-  const { busy, run } = useOneAction();
+  const { busy, run, showAtEnd } = useOneAction();
   const [question, setQuestion] = useState<Question>(null);
   /** The "Revoke" button that asked, and true after its grant was removed. */
   const revokeButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -139,7 +139,7 @@ export function PeopleModelAccessSection({ view, actions }: { readonly view: Peo
           setQuestion((current) => (current === null ? null : { ...current, open: false }));
           toast(PEOPLE_COPY.revoked);
         } else {
-          setQuestion((current) => (current === null ? null : { ...current, failure: state }));
+          showAtEnd(() => setQuestion((current) => (current === null ? null : { ...current, failure: state })));
         }
       },
     );

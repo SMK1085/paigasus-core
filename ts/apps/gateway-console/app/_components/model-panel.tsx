@@ -59,7 +59,7 @@ export function ModelPanel({
   const hydrated = useHydrated();
   const [open, setOpen] = useState<OpenForm>(null);
   const [result, setResult] = useState<PanelResult>(null);
-  const { busy, run: runOne } = useOneAction();
+  const { busy, run: runOne, showAtEnd } = useOneAction();
   const toast = useToast();
   /** The action that runs, so only its button shows that it waits. */
   const [running, setRunning] = useState('');
@@ -105,7 +105,7 @@ export function ModelPanel({
         toast(state.replacedExisting ? MODELS_COPY.modelReplaced : MODELS_COPY.modelSaved);
       } else {
         requestFocus(() => errorTarget(formRef.current), from);
-        setOpen({ target, failure: state });
+        showAtEnd(() => setOpen({ target, failure: state }));
       }
     });
   }
@@ -135,7 +135,7 @@ export function ModelPanel({
         setQuestion((current) => (current === null ? null : { ...current, open: false }));
         toast(MODELS_COPY.modelDeleted);
       } else {
-        setQuestion((current) => (current === null ? null : { ...current, failure: state }));
+        showAtEnd(() => setQuestion((current) => (current === null ? null : { ...current, failure: state })));
       }
     });
   }

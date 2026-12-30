@@ -17,6 +17,7 @@ import { FORM_REASON_COPY } from '../../app/_components/error-copy';
 import { ServiceAccountFrame, type SectionRunner } from '../../app/_components/service-account-frame';
 import { ServiceAccountSection } from '../../app/_components/service-account-section';
 import type { ApiKeyRowView, IssueKeyState, SectionOk, SelectedView, ServiceAccountActions, ServiceAccountRowView } from '../../app/(console)/service-accounts/view';
+import { readAtFirstShow } from '../support/first-show';
 
 vi.mock('next/link', () => ({
   default: ({ href, children }: { href: string; children?: ReactNode }) => <a href={href}>{children}</a>,
@@ -156,6 +157,13 @@ async function revokeFirstKey(user: ReturnType<typeof userEvent.setup>): Promise
 }
 
 const question = (): HTMLElement => screen.getByRole('alertdialog');
+/** Is "Cancel" of the dialog disabled in the first DOM state that shows the refusal? It must be enabled then. */
+const cancelDisabledAtRefusal = (): (() => boolean | undefined) =>
+  readAtFirstShow(
+    'form-error',
+    () => within(question()).getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled,
+    () => screen.queryByRole('alertdialog'),
+  );
 const toasts = (): HTMLElement => screen.getByTestId('toast-region');
 
 /** Presses the confirm button of the open question. */
@@ -717,10 +725,24 @@ describe('the question before "Archive" and "Revoke" (SMA-1107 spec § 5)', () =
     render(section(view(), actions({ archive: () => Promise.resolve({ ok: false, error: errorWith('generic') }) })));
 
     await user.click(within(panel()).getByRole('button', { name: 'Archive' }));
+    const cancelDisabled = cancelDisabledAtRefusal();
     await confirmIn(user, 'Archive');
 
     expect(await within(question()).findByTestId('form-error')).toBeDefined();
     expect(screen.queryByText('Service account archived.')).toBeNull();
+    expect(cancelDisabled()).toBe(false);
+  });
+
+  it('has an enabled dialog when the action rejects', async () => {
+    const user = userEvent.setup();
+    render(section(view(), actions({ archive: () => Promise.reject(new TypeError('Failed to fetch')) })));
+
+    await user.click(within(panel()).getByRole('button', { name: 'Archive' }));
+    const cancelDisabled = cancelDisabledAtRefusal();
+    await confirmIn(user, 'Archive');
+
+    expect(await within(question()).findByTestId('form-error')).toBeDefined();
+    expect(cancelDisabled()).toBe(false);
   });
 
   it('shows the dates of a key, and a toast never holds a token', async () => {

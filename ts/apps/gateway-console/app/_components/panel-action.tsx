@@ -16,7 +16,17 @@ import { MODELS_COPY } from '../(console)/models/copy';
 import type { KeyFailure, WriteFailure } from '../(console)/models/view';
 import { FormError } from './form-error';
 
-export function useOneAction(): { readonly busy: boolean; readonly run: (onStart: () => void, work: () => Promise<void>) => void } {
+export type OneAction = {
+  readonly busy: boolean;
+  readonly run: (onStart: () => void, work: () => Promise<void>) => void;
+  /**
+   * For the refusal, inside `work`. A state update after an `await` is not part of the transition. This
+   * second transition makes the refusal show in the commit that ends `busy`, so the controls are enabled then.
+   */
+  readonly showAtEnd: (update: () => void) => void;
+};
+
+export function useOneAction(): OneAction {
   const [busy, startWork] = useTransition();
   const runningRef = useRef(false);
   const run = (onStart: () => void, work: () => Promise<void>): void => {
@@ -32,7 +42,7 @@ export function useOneAction(): { readonly busy: boolean; readonly run: (onStart
       }
     });
   };
-  return { busy, run };
+  return { busy, run, showAtEnd: startWork };
 }
 
 /** A client-built error for a rejected action. It can have run on the server. */
