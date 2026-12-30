@@ -4,6 +4,30 @@ The IAM zone of the Paigasus console (ADR-0017). It is a Next.js 16 app, mounted
 runs as a standalone server. It has the login, the console shell, the tenancy screens, the 403
 view and the capability-gated audit screen. Design: `docs/superpowers/specs/2026-09-11-sma-511-iam-console-design.md`.
 
+## Screens
+
+One line for each page under `app/(console)`. Each path starts at the ingress.
+
+- `/iam/orgs`: your organizations, and the list of all organizations.
+- `/iam/orgs/[org]`: the overview of an organization.
+- `/iam/orgs/[org]/general`: the name and the lifecycle of an organization.
+- `/iam/orgs/[org]/members`: the members and the invites of an organization.
+- `/iam/orgs/[org]/teams`: the teams of an organization.
+- `/iam/orgs/[org]/teams/[team]`: the overview of a team.
+- `/iam/orgs/[org]/teams/[team]/general`: the name and the lifecycle of a team.
+- `/iam/orgs/[org]/teams/[team]/members`: the members of a team.
+- `/iam/orgs/[org]/teams/[team]/projects`: the projects of a team.
+- `/iam/orgs/[org]/teams/[team]/tools`: the tool grants of a team.
+- `/iam/orgs/[org]/teams/[team]/projects/[project]`: the overview of a project.
+- `/iam/orgs/[org]/teams/[team]/projects/[project]/general`: the name and the lifecycle of a project.
+- `/iam/orgs/[org]/teams/[team]/projects/[project]/members`: the members of a project.
+- `/iam/orgs/[org]/teams/[team]/projects/[project]/tools`: the tool grants of a project.
+- `/iam/users`: the user directory. Root only.
+- `/iam/roles`: Root only. Needs `iam.authz.cedar`. The action list comes from the policy text of IAM.
+- `/iam/roles/[role]`: Root only. Needs `iam.authz.cedar`. The action list comes from the policy text of IAM.
+- `/iam/audit`: the audit log. Root only. Needs `iam.audit`.
+- `/iam/dead-letters`: the parked outbox events. Root only. Needs `iam.deadletters`.
+
 ## Run it locally
 
 `next dev` cannot start this app on its own: nine environment variables have no default, two of them
@@ -105,7 +129,7 @@ No tier needs Docker or a live service.
 
 - **Unit and integration** (`tests/unit`, `tests/integration`, vitest). The integration tests talk real gRPC to an in-process fake IAM (`@paigasus/console-core`'s `testing/fake-iam.ts`), and MSW serves `GET /v1/service-info`. Loaders (`load.ts`) take their IAM client and `mayI` as arguments, and commands (`commands.ts`) take their IAM client only, so the tests call them with no session and no Next runtime.
 - **Client boundary** (`tests/build-guard/client-boundary.test.ts`). `next build` on `tests/fixtures/client-imports-sdk` must fail with the `server-only` error; the same code in a server component (`tests/fixtures/server-imports-sdk`) must build.
-- **Browser** (`tests/e2e`, Playwright). A production build runs through the standalone server behind an in-process TLS terminator, with the fake IAM and a fake HTTPS IdP. The session store is `memory`, so the zone map holds one zone. Each row of the spec's § 9.4 table is one test (`R1`–`R26`); `tests/unit/e2e-rows.test.ts` holds that.
+- **Browser** (`tests/e2e`, Playwright). A production build runs through the standalone server behind an in-process TLS terminator, with the fake IAM and a fake HTTPS IdP. The session store is `memory`, so the zone map holds one zone. Each row of the spec's § 9.4 table is one test (`R1`–`R29`); `tests/unit/e2e-rows.test.ts` holds that.
 
 ## Known limits
 

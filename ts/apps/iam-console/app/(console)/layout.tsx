@@ -2,8 +2,9 @@
 //
 // Every page that needs a session (spec § 5.4). It resolves the session FIRST — requireSession()
 // redirects to login when there is none — then builds the shell from six request-scoped reads, and
-// asks mayI() two questions in parallel: ListAuditLog and ListOutboxDeadLetters, both at Root. Each
-// question is one IsAuthorized call, so SMA-629 added one IAM call to every console render.
+// asks mayI() four questions in parallel, all at Root: ListAuditLog, ListOutboxDeadLetters,
+// SearchUsers and ListPolicies. Each question is one IsAuthorized call on every console render
+// (SMA-629 and SMA-1117 each added one).
 //
 // This layout does NOT guard Server Actions: an action is its own request, and each one gets its
 // token through iamClients(), which calls requireSession() itself (spec § 3.3, § 5.3).
@@ -39,8 +40,13 @@ export default async function ConsoleLayout({ children }: { children: ReactNode 
     mayI(),
     myScopes(),
   ]);
-  const [auditAllowed, deadLettersAllowed, usersAllowed] = await Promise.all([may('ListAuditLog', ROOT_PRN), may('ListOutboxDeadLetters', ROOT_PRN), may('SearchUsers', ROOT_PRN)]);
-  const nav = buildNavEntries({ iam, auditAllowed, deadLettersAllowed, usersAllowed });
+  const [auditAllowed, deadLettersAllowed, usersAllowed, accessAllowed] = await Promise.all([
+    may('ListAuditLog', ROOT_PRN),
+    may('ListOutboxDeadLetters', ROOT_PRN),
+    may('SearchUsers', ROOT_PRN),
+    may('ListPolicies', ROOT_PRN),
+  ]);
+  const nav = buildNavEntries({ iam, auditAllowed, deadLettersAllowed, usersAllowed, accessAllowed });
   const consoles = buildConsoleEntries({ iam, gateway, agents, zones });
   return (
     <Providers zone={zone} zones={zones} session={toSessionView(session)}>

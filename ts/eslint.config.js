@@ -93,6 +93,7 @@ export default tseslint.config(
   // see its doc comment. paigasus-next-config-ts:test asserts this spread too.
   ...sourceRules,
   // The chart library is only for packages/paigasus-ui/src/charts/ (SMA-1123, ADR-0037).
+  // Only the table layer of @paigasus/ui imports the table library (SMA-1133, ADR-0038).
   // paigasus-next-config-ts:test asserts this spread too.
   ...libraryRules,
 );

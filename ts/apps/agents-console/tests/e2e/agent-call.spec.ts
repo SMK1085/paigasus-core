@@ -353,6 +353,65 @@ test('an answer that is only in a snapshot shows, and the next request holds it'
   expect(bodies(harness)[1]?.messages.map((message) => message.content)).toEqual(['one', 'Answer 1', 'two']);
 });
 
+test('a final message that is only in the snapshot shows after the streamed text, one time, and the next request holds it', async ({ page, harness }) => {
+  await signIn(page, harness, CALL_PATH);
+  harness.gateway.setAnswer((run) => {
+    const { messages } = run.body as SentBody;
+    const answers = [
+      { id: 'm1', role: 'assistant', content: 'Checking.' },
+      { id: 'm2', role: 'assistant', content: 'Order cancelled.' },
+    ];
+    return stream(say('m1', 'Checking.'), sse({ type: 'MESSAGES_SNAPSHOT', messages: [...messages, ...answers] }, FINISHED));
+  });
+  await send(page, 'one');
+  await expectEnd(page, 'done');
+  await expect(lastRun(page).getByTestId('answer-text')).toHaveText(['Checking.', 'Order cancelled.']);
+  await expect(page.getByTestId('call-state')).toHaveText('The answer is complete.');
+
+  harness.gateway.setAnswer((run) =>
+    stream(say('m3', 'Hi.'), sse({ type: 'MESSAGES_SNAPSHOT', messages: [...(run.body as SentBody).messages, { id: 'other', role: 'assistant', content: 'Hi, all.' }] }, FINISHED)),
+  );
+  await send(page, 'two');
+  await expect(lastRun(page).getByTestId('answer-text')).toHaveText('Hi.');
+  await expect(lastRun(page).getByTestId('unassigned')).toContainText('A part of the answer can be missing here.');
+  await expect(page.getByTestId('call-state')).toHaveText('The answer ended. The page does not show all of it.');
+  expect(bodies(harness)[1]?.messages.map((message) => message.content)).toEqual(['one', 'Checking.', 'Order cancelled.', 'two']);
+});
+
+test('an error page of a proxy says that the agent may have the message', async ({ page, harness }) => {
+  await signIn(page, harness, CALL_PATH);
+  await page.route(`**${RUN_PATH}`, (route) => route.fulfill({ status: 504, contentType: 'text/html', body: '<html>upstream request timeout</html>' }));
+  await send(page, 'Cancel the order.');
+  await expectEnd(page, 'refused');
+  await expect(problem(page)).toContainText('The agent may have the message. Check its effects before you send it again.');
+  await expect(problem(page)).not.toContainText('Try again');
+});
+
+test('a message that the next request does not hold goes back into the field, but never over a new text', async ({ page, harness }) => {
+  await signIn(page, harness, CALL_PATH);
+  const error = sse({ type: 'RUN_ERROR', message: RAW_GATEWAY_TEXT, code: 'THREAD_BUSY' });
+  harness.gateway.setAnswer(stream(error));
+  await send(page, 'order 17');
+  await expectEnd(page, 'failed');
+  await expect(field(page)).toHaveValue('order 17');
+  await expect(lastRun(page).getByTestId('left-out')).toContainText('The next message does not hold this message.');
+
+  harness.gateway.setAnswer(stream(sse(STARTED), HOLD, error));
+  await button(page, 'Send').click();
+  await expect.poll(() => harness.gateway.runs.length).toBe(2);
+  await field(page).fill('a new text');
+  harness.gateway.release();
+  await expectEnd(page, 'failed');
+  await expect(field(page)).toHaveValue('a new text');
+  await expect(page.getByTestId('left-out')).toHaveCount(2);
+
+  harness.gateway.setAnswer(stream(say('m1', 'Hi.'), sse(FINISHED)));
+  await button(page, 'Send').click();
+  await expectEnd(page, 'done');
+  await expect(page.getByTestId('left-out')).toHaveCount(2);
+  expect(bodies(harness)[2]?.messages.map((message) => message.content)).toEqual(['a new text']);
+});
+
 test('a text with very many line ends, a long id and half of a character do not break the conversation', async ({ page, harness }) => {
   await signIn(page, harness, CALL_PATH);
   const id = 'c'.repeat(317);
@@ -372,18 +431,36 @@ test('a text with very many line ends, a long id and half of a character do not 
   expect(bodies(harness)[1]?.messages[1]?.id).toHaveLength(257);
 });
 
-test('after the end of a run the page reads the rest for a short time, and the next message can go at once', async ({ page, harness }) => {
+test('after the end of a run the page reads the rest for longer than the 5 s of the gateway, and the next message can go at once', async ({ page, harness }) => {
   await signIn(page, harness, CALL_PATH);
   harness.gateway.setAnswer(stream(say('m1', 'One'), sse(FINISHED), HOLD));
   await send(page, 'one');
   await expectEnd(page, 'done');
+  const ended = Date.now();
   expect(harness.gateway.closed()).toBe(0);
   harness.gateway.setAnswer(stream(say('m2', 'Two'), sse(FINISHED)));
   await send(page, 'two');
   await expect(lastRun(page).getByTestId('answer-text')).toHaveText('Two');
   expect(harness.gateway.closed()).toBe(0);
+  await page.waitForTimeout(5_500 - (Date.now() - ended));
+  expect(harness.gateway.closed()).toBe(0);
   // The agent holds the first stream open, so the page closes it.
   await expect.poll(() => harness.gateway.closed()).toBe(1);
+});
+
+test('a new conversation and a navigation away close a request that reads the rest at once', async ({ page, harness }) => {
+  await signIn(page, harness, CALL_PATH);
+  harness.gateway.setAnswer(stream(say('m1', 'One'), sse(FINISHED), HOLD));
+  await send(page, 'one');
+  await expectEnd(page, 'done');
+  expect(harness.gateway.closed()).toBe(0);
+  await startAgain(page);
+  await expect.poll(() => harness.gateway.closed(), { timeout: 3_000 }).toBe(1);
+  await send(page, 'two');
+  await expectEnd(page, 'done');
+  expect(harness.gateway.closed()).toBe(1);
+  await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: EXTERNAL_AGENT_LABEL }).click();
+  await expect.poll(() => harness.gateway.closed(), { timeout: 3_000 }).toBe(2);
 });
 
 test('an interrupt says that the page cannot answer, and only a new conversation goes on', async ({ page, harness }) => {
@@ -397,6 +474,16 @@ test('an interrupt says that the page cannot answer, and only a new conversation
   await expect(problem(page)).toHaveCount(0);
   await field(page).fill('Hello.');
   await expect(button(page, 'Send')).toBeEnabled();
+});
+
+test('an error after an interrupt keeps the conversation blocked', async ({ page, harness }) => {
+  // The gateway adds a RUN_ERROR when the agent ends its stream with no terminal event.
+  harness.gateway.setAnswer(stream(callTool('t1', 'pay', '{}'), sse({ type: 'CUSTOM', name: 'on_interrupt', value: '{}' })));
+  await signIn(page, harness, CALL_PATH);
+  await send(page, 'Pay.');
+  await expectEnd(page, 'interrupted');
+  await expect(problem(page)).toContainText('The agent waits for an approval.');
+  await expect(field(page)).toHaveAttribute('readonly', '');
 });
 
 test('a Stop after an interrupt keeps the conversation blocked', async ({ page, harness }) => {

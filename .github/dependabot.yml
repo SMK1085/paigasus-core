@@ -114,11 +114,24 @@ updates:
         update-types:
           - minor
           - patch
+      # SMA-1133, ADR-0038: the table layer of @paigasus/ui pins TanStack Table to an exact version.
+      # Its own group keeps a bump in one PR that runs the tests of the layer and of the consoles,
+      # so a table change does not block the other JS updates.
+      tanstack-table:
+        applies-to: version-updates
+        patterns:
+          - "@tanstack/react-table"
+          - "@tanstack/table-core"
+        update-types:
+          - minor
+          - patch
       npm-minor-patch:
         applies-to: version-updates
         exclude-patterns:
           - "@napi-rs/cli"
           - "@tanstack/charts"
+          - "@tanstack/react-table"
+          - "@tanstack/table-core"
         update-types:
           - minor
           - patch
