@@ -10,12 +10,12 @@ import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
 import { ConsolePage } from '@paigasus/app-shell';
 import { isUuid } from '@paigasus/console-core';
-import { EmptyState, PageHeader, SectionCard } from '@paigasus/ui';
+import { PageHeader, SectionCard } from '@paigasus/ui';
 import { AgentsUnavailable } from '../../../../_components/agents-unavailable';
 import { AttentionTable } from '../../../../_components/attention-table';
 import { BadToken } from '../../../../_components/bad-token';
 import { InboxFilter } from '../../../../_components/inbox-filter';
-import { listPager } from '../../../../_components/list-pager';
+import { tablePager } from '../../../../_components/list-pager';
 import { OperationsNotConfigured } from '../../../../_components/operations-not-configured';
 import { PageError } from '../../../../_components/page-error';
 import { myScopes } from '../../../../../lib/console';
@@ -54,20 +54,18 @@ export default async function InboxListPage({ params, searchParams }: Props): Pr
       ) : list.kind === 'no-operations' ? (
         <OperationsNotConfigured />
       ) : (
-        <SectionCard
-          title={filter === 'all' ? 'All inboxes' : 'Needs attention'}
-          data-testid="inboxes-section"
-          actions={<InboxFilter path={path} filter={filter} />}
-          footer={
-            list.kind === 'ok' ? listPager({ label: 'Inboxes pages', firstHref: pageToken === '' ? null : first, nextHref: nextHref(path, list.nextPageToken, keep, 'inboxPageToken') }) : undefined
-          }
-        >
+        <SectionCard title={filter === 'all' ? 'All inboxes' : 'Needs attention'} data-testid="inboxes-section" actions={<InboxFilter path={path} filter={filter} />}>
           {list.kind === 'bad-token' ? (
             <BadToken first={first} />
-          ) : list.rows.length === 0 ? (
-            <EmptyState title={filter === 'attention' ? 'No inbox needs attention.' : 'You operate no inbox in this organization.'} headingLevel={3} />
           ) : (
-            <AttentionTable orgId={orgId} rows={list.rows} labels={list.labels} caption={filter === 'attention' ? 'Inboxes that need attention' : 'Inboxes'} />
+            <AttentionTable
+              orgId={orgId}
+              rows={list.rows}
+              labels={list.labels}
+              label={filter === 'attention' ? 'Inboxes that need attention' : 'Inboxes'}
+              emptyTitle={filter === 'attention' ? 'No inbox needs attention.' : 'You operate no inbox in this organization.'}
+              pager={tablePager({ label: 'Inboxes pages', firstHref: pageToken === '' ? null : first, nextHref: nextHref(path, list.nextPageToken, keep, 'inboxPageToken') })}
+            />
           )}
         </SectionCard>
       )}

@@ -160,7 +160,7 @@ describe('the organization page with a host that has operations', () => {
     expect(html).not.toContain('data-testid="inbox-filter"');
     expect(html).not.toContain('Pending approvals');
     expect(html.match(/<h1[ >]/g)).toHaveLength(1);
-    expect(html).toContain('<caption');
+    expect(html).toMatch(/<table [^>]*aria-label="Inboxes that need attention"/);
     expect((env.agents.operatorCalls[0]?.request as { needsAttention: boolean; orgPrn: string }).needsAttention).toBe(true);
     expect((env.agents.operatorCalls[0]?.request as { orgPrn: string }).orgPrn).toBe(organizationPrn(ORG));
   });
