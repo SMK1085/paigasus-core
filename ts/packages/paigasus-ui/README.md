@@ -185,6 +185,33 @@ import { StackedBarChart } from '@paigasus/ui/charts';
   again at the real width. The height is fixed (`height`, default 240). The smallest height is 120 pixels.
   The chart draws a smaller value as 120.
 
+`RankingChart` shows a breakdown, such as spend by model, as horizontal bars.
+
+```tsx
+import { RankingChart } from '@paigasus/ui/charts';
+
+<RankingChart
+  title="Spend by model"
+  valueLabel="USD"
+  format="usd"
+  itemLabel="Model"
+  items={[
+    { label: 'gpt-6', value: 10 },
+    { label: 'Other', value: 3, color: 'other' },
+  ]}
+/>;
+```
+
+- The chart does not sort. The order of `items` is the order from top to bottom.
+- All bars have colour 1. Give the "Other" row the colour `'other'`, and a failed item the colour
+  `'danger'`. A number as a colour has no effect.
+- A long label is cut at the axis only. The label space is at most 40 % of the drawing width. The table and
+  the tooltip show the full label.
+- The height comes from the number of items: 28 pixels for each item and 52 pixels for the margins. There
+  is no `height` prop. There is no limit of 120 pixels, but the empty state uses at least that height.
+- A value above zero has a bar at least 1 pixel wide. The table and the tooltip show the true value.
+- `itemLabel` is the head of the item column in the table. The item axis has no text.
+
 To upgrade the library, change the exact version in the catalog of `ts/pnpm-workspace.yaml`. Dependabot
 opens a separate pull request for it. Run the tests of this package, and add new screenshots of a chart in
 light and in dark to that pull request.
