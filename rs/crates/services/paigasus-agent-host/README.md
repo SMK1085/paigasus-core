@@ -933,6 +933,34 @@ boot runs the migrations first. The migrator reads `agent_host_migrations` befor
 anything, and it stops with an error for each row that has no migration in the binary. So a
 rollback past a migration always needs a manual step.
 
+#### m0017: the credentials of the external agents
+
+Migration `m0017_add_agent_credential` adds two columns to `agent_external`. `credential_blob` holds
+the sealed credential of an external agent. `credential_generation` counts the changes of the
+credential. Each existing external agent has no credential and the generation 0. The host and the
+egress-proxy sidecar of this release need the migration. An old binary that RESTARTS after m0017
+does not start, because it does not know the migration.
+
+**Rollback.** The old binary does not run `down`. Do these steps in this order:
+
+1. Stop every pod of the new version and the egress-proxy sidecar first.
+2. Run the block below. The block loses every credential of an external agent. After a new upgrade,
+   an admin must set each credential again. The block also deletes the change rows with the words
+   `set_credential`, `clear_credential` and `reseal_credential`, because an older host cannot read a
+   list that holds them. It keeps every agent and every other change row.
+
+The sidecar of the m0016 release waits for `m0016_create_external_agent`, and it starts after step 2.
+
+```sql
+BEGIN;
+DELETE FROM agent_change WHERE action IN ('set_credential', 'clear_credential', 'reseal_credential');
+ALTER TABLE agent_external DROP COLUMN credential_blob, DROP COLUMN credential_generation;
+DELETE FROM agent_host_migrations WHERE version = 'm0017_add_agent_credential';
+COMMIT;
+```
+
+The test `the_manual_rollback_of_m0017_in_the_readme_works` in `tests/schema_pg.rs` runs this block.
+
 #### m0016: the external agents
 
 Migration `m0016_create_external_agent` adds the column `kind` to `agent`. Each existing agent gets
@@ -951,6 +979,8 @@ The `Recreate` strategy does this (the chart uses it).
 An old binary that still runs does not know the kind. It shows an external agent as an agent with
 no model. So replace all replicas before you register the first external agent. An old binary that
 RESTARTS after m0016 does not start, because it does not know the migration.
+
+If m0017 is applied, roll it back first with its own block (`#### m0017` above).
 
 **Rollback.** The old binary does not run `down`. Do these steps in this order:
 
@@ -989,7 +1019,8 @@ and the runbook: run m0015 before an agent definition lists a timer tool. Replac
 before an operator pauses a timer. The runbook `docs/ops/RUNBOOK-agent-host.md`, section "Upgrade
 order for migration m0015", gives the steps.
 
-If m0016 is applied, roll it back first with its own block (`#### m0016` above).
+If m0016 or m0017 is applied, roll them back first with their own blocks. Run the `#### m0017` block,
+and then the `#### m0016` block (both above).
 
 **Rollback.** The old binary does not run `down`. Do these steps in this order:
 
@@ -2310,9 +2341,9 @@ each replica reports the same value. A dashboard must use `max()`, not `sum()`. 
 1. Deploy IAM, and the gateway that maps the `APPROVAL` basis of a decision record. This IAM
    must return `authorized_party` (SMA-954). An older IAM returns none, and every approval is 403.
 2. Deploy the agent host with no `[approvals]` section. The boot runs all migrations.
-   The egress sidecar waits for the last one, `m0016_create_external_agent`. Deploy the host first,
+   The egress sidecar waits for the last one, `m0017_add_agent_credential`. Deploy the host first,
    and the sidecar after it or together with it (see the runbook, "Upgrade order for migration
-   m0014" and the two sections after it).
+   m0014" and the three sections after it).
 3. Deploy the gateway-console confirmation page of the second release (PR 2). Set `grpc_addr` and
    point `PAIGASUS_AGENTS_GRPC_URL` of gateway-console at it. The host serves
    `ApprovalService` only when `[approvals]` is on. First check the console env. It must hold

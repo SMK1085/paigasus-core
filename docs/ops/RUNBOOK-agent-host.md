@@ -1214,7 +1214,8 @@ timers. Run the m0015 block before the m0014 block.
 
 Migration `m0016_create_external_agent` adds a column to `agent` and to `inbox`, and three tables for
 the external agents (SMA-1039). Each hosted agent and each inbox keeps its values. The egress sidecar
-waits for this migration, because it is the last one. Do the upgrade in this order:
+of this release waits for the last migration, `m0017_add_agent_credential` (see the next section). Do
+the upgrade in this order:
 
 1. Deploy the IAM that knows the actions `ManageExternalAgents` and `ReadAgentRoutes`. An older IAM
    makes the new API answer 503. The other APIs do not change.
@@ -1231,12 +1232,27 @@ waits for this migration, because it is the last one. Do the upgrade in this ord
 **Rollback.** See the README of the agent host, section "Rollback", `#### m0016`. The block deletes the
 external agents and their change record. Run the m0016 block before the m0015 block.
 
+#### Upgrade order for migration m0017
+
+Migration `m0017_add_agent_credential` adds the columns for the credential of an external agent to
+`agent_external` (SMA-1045). Each existing external agent has no credential. The egress sidecar waits
+for this migration, because it is the last one. Do the upgrade in this order:
+
+1. Deploy the IAM of the first release of SMA-1045 before the host.
+2. Deploy the new agent host. Its boot applies the migration.
+3. Deploy the new egress sidecar after the host, or together with it. A new sidecar next to an old
+   host waits with no time limit.
+
+**Rollback.** See the README of the agent host, section "Rollback", `#### m0017`. The block loses the
+credentials of the external agents. An admin must set them again. Run the m0017 block before the m0016
+block.
+
 #### Rollout order
 
 1. Deploy IAM and the gateway first. An older IAM makes every Defer a Deny. This is safe. An older
    IAM also sends an empty `authorized_party` (SMA-954), so every approval is 403.
 2. Deploy the agent host with no `[approvals]` section. The boot runs all migrations.
-   The egress sidecar of the same release waits for the last migration, `m0016_create_external_agent`. Deploy
+   The egress sidecar of the same release waits for the last migration, `m0017_add_agent_credential`. Deploy
    the sidecar and the host together. A new sidecar next to an old host waits with no time limit.
 3. Deploy the gateway-console confirmation page of the second release (PR 2). With the Helm chart,
    set `agentHost.grpcPort` and put `grpc_addr` with the same port in `configToml`. The chart then
@@ -1464,15 +1480,15 @@ organization in the agents console. It does not show that a user may read an inb
 
 #### Upgrade order for the operator API
 
-Do the upgrade in this order. Section 5, "Upgrade order for migration m0014" and the two sections after it, give the order for
+Do the upgrade in this order. Section 5, "Upgrade order for migration m0014" and the three sections after it, give the order for
 the migration and the sidecar. Follow it.
 
-1. Deploy the new agent host. Its boot applies m0014, m0015 and m0016. The new capabilities appear on
+1. Deploy the new agent host. Its boot applies m0014, m0015, m0016 and m0017. The new capabilities appear on
    `/v1/service-info`.
 2. Deploy the new egress sidecar after the host, or together with it.
 3. Check the host after the upgrade. `GET /v1/service-info` must list `agents.operations`. The
-   table `agent_host_migrations` must hold the rows `m0014_add_replay`, `m0015_add_timer_paused` and
-   `m0016_create_external_agent`.
+   table `agent_host_migrations` must hold the rows `m0014_add_replay`, `m0015_add_timer_paused`,
+   `m0016_create_external_agent` and `m0017_add_agent_credential`.
    No pod may wait for them.
 4. Deploy the new agents console after the host. An older host has no `agents.operations`, and the
    console hides the inbox pages for it.
