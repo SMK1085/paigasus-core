@@ -33,6 +33,11 @@ tasks:
     # Forcing the project-service path restores the 8.72.0 behaviour. Remove once #13109 is fixed.
     env:
       TSESTREE_SINGLE_RUN: 'false'
+      # SMA-1133: the lint ran out of heap at the Node default limit of 4192 MB. The heap near the
+      # end of the lint was about 3870 to 3945 MB at the merge base and about 4000 to 4055 MB with
+      # the table layer. With a limit of 8192 MB the lint passed, with a maximum resident set of
+      # 5.2 GB.
+      NODE_OPTIONS: '--max-old-space-size=6144'
     inputs:
       - '@group(sources)'
       - '@group(tests)'
