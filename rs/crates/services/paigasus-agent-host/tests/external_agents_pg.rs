@@ -519,6 +519,64 @@ async fn set_and_clear_check_archived_then_version_then_generation() {
     assert_eq!(change_count(&registry, &id).await, 2, "the registration and the archive");
 }
 
+/// An update with a credential change has the same order: archived, then version, then the rules of
+/// the credential. A new URL with `Keep` and a wrong generation each get the earlier refusal.
+#[tokio::test]
+async fn an_update_with_a_credential_change_checks_archived_then_version() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let registry = PgExternalAgentRegistry::new(db);
+    let (id, by) = (agent(1), key_author());
+    let made = register_sealed(&registry, &id, "a").await;
+    let new_url = patch(|p| p.url = Some("https://b.example.com/run".to_owned()));
+    let rows = [
+        (new_url.clone(), CredentialChange::Keep),
+        (ExternalAgentPatch::default(), CredentialChange::Set(new_credential(2, 9))),
+        (new_url, CredentialChange::Set(new_credential(2, 9))),
+    ];
+    for (change, credential) in &rows {
+        let answer = registry.update(&id, Some(9), change, credential, &by).await;
+        assert_eq!(answer, Err(RegistryError::VersionMismatch { current: 1 }), "{change:?}, {credential:?}");
+    }
+    assert_eq!(registry.get(u(1)).await, Ok(Some(made)));
+    assert_eq!(change_count(&registry, &id).await, 1);
+
+    let archived = registry.archive(&id, &by).await.expect("archive");
+    for (change, credential) in &rows {
+        for version in [1, 9] {
+            let answer = registry.update(&id, Some(version), change, credential, &by).await;
+            assert_eq!(answer, Err(RegistryError::Archived), "{version}, {change:?}, {credential:?}");
+        }
+    }
+    assert_eq!(registry.get(u(1)).await, Ok(Some(archived)));
+    assert_eq!(change_count(&registry, &id).await, 2, "the registration and the archive");
+}
+
+/// Eight writes with the same version and the same generation: exactly one passes. The row lock
+/// makes each write read the agent after the write before it.
+#[tokio::test]
+async fn parallel_credential_writes_pass_one_time() {
+    let Some((_node, _url, db)) = migrated_postgres().await else { return };
+    let registry = PgExternalAgentRegistry::new(db.clone());
+    register_sealed(&registry, &agent(1), "a").await;
+    let tasks: Vec<_> = (2..10_u8)
+        .map(|n| {
+            let registry = PgExternalAgentRegistry::new(db.clone());
+            tokio::spawn(async move { registry.set_credential(&agent(1), 1, &new_credential(n, 1), &key_author()).await.map(drop) })
+        })
+        .collect();
+    let mut passed = 0;
+    for task in tasks {
+        match task.await.expect("the task") {
+            Ok(()) => passed += 1,
+            Err(e) => assert_eq!(e, RegistryError::VersionMismatch { current: 2 }),
+        }
+    }
+    assert_eq!(passed, 1);
+    let after = registry.get(u(1)).await.expect("get").expect("the agent");
+    assert_eq!(numbers(&after), (2, 2, 2, true));
+    assert_eq!(change_count(&registry, &agent(1)).await, 2, "the registration and one write");
+}
+
 /// An update that does not change the URL keeps the blob too.
 #[tokio::test]
 async fn a_disable_keeps_the_blob() {
