@@ -75,9 +75,9 @@ export function groupRoles(grants: readonly GrantRow[], orgNames: ReadonlyMap<st
   return groups;
 }
 
-/** The organization and the node of a membership. */
-export function nodeCells(nodePrn: string, orgNames: ReadonlyMap<string, string>): { readonly organization: string; readonly node: string } {
+/** The organization and the node of a membership. Both organization fields are null for a PRN that cannot be read. */
+export function nodeCells(nodePrn: string, orgNames: ReadonlyMap<string, string>): { readonly orgId: string | null; readonly organization: string | null; readonly node: string } {
   const scope = scopeOf(nodePrn);
-  if (scope === null) return { organization: '—', node: nodePrn };
-  return { organization: orgTitle(scope.orgId, orgNames), node: scope.node };
+  if (scope === null) return { orgId: null, organization: null, node: nodePrn };
+  return { orgId: scope.orgId, organization: orgTitle(scope.orgId, orgNames), node: scope.node };
 }
