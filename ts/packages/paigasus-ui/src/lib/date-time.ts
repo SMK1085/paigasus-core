@@ -52,3 +52,15 @@ export function formatDate(value: DateInput): string | null {
   const date = toDate(value);
   return date === null ? null : dayText(date);
 }
+
+/** The short text of an hour at a chart axis, for example `14:00`. The hour is the hour in UTC. */
+export function formatAxisHour(value: DateInput): string | null {
+  const date = toDate(value);
+  return date === null ? null : `${twoDigits(date.getUTCHours())}:${twoDigits(date.getUTCMinutes())}`;
+}
+
+/** The short text of a day at a chart axis, for example `28 Dec`. The day is the day in UTC. */
+export function formatAxisDay(value: DateInput): string | null {
+  const date = toDate(value);
+  return date === null ? null : `${date.getUTCDate()} ${MONTHS[date.getUTCMonth()]}`;
+}

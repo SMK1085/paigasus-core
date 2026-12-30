@@ -175,6 +175,19 @@ class Capability(betterproto2.Enum):
     gRPC listener is served, also with the worker off.
     """
 
+    GATEWAY_USAGE = 20
+    """
+    "gateway.usage" — the gateway keeps usage records and serves UsageService (SMA-1121). No
+    service advertises it yet.
+    """
+
+    AGENTS_EXTERNAL_CREDENTIAL = 22
+    """
+    "agents.external.credential" — the agent host can seal a credential of an external agent
+    (SMA-1045). Present when the public key setting is present. A client must not send a credential
+    without it: an older host ignores the field. 21 is reserved for another capability.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -198,6 +211,8 @@ class Capability(betterproto2.Enum):
             17: "CAPABILITY_AGENTS_AUTHORING",
             18: "CAPABILITY_GATEWAY_CREDENTIAL_TEST",
             19: "CAPABILITY_AGENTS_EXTERNAL",
+            20: "CAPABILITY_GATEWAY_USAGE",
+            22: "CAPABILITY_AGENTS_EXTERNAL_CREDENTIAL",
         }
 
     @classmethod
@@ -223,6 +238,8 @@ class Capability(betterproto2.Enum):
             "CAPABILITY_AGENTS_AUTHORING": 17,
             "CAPABILITY_GATEWAY_CREDENTIAL_TEST": 18,
             "CAPABILITY_AGENTS_EXTERNAL": 19,
+            "CAPABILITY_GATEWAY_USAGE": 20,
+            "CAPABILITY_AGENTS_EXTERNAL_CREDENTIAL": 22,
         }
 
 
@@ -1481,6 +1498,27 @@ class ErrorReason(betterproto2.Enum):
     "agent-route-changed" — the agent was disabled, archived or changed during the run.
     """
 
+    AGENT_CREDENTIAL_DECISION_REQUIRED = 949
+    """
+    Agents: the credential of an external agent (SMA-1045).
+    400: the URL changes, a credential is stored and the request does not replace or remove it.
+    """
+
+    AGENT_CREDENTIAL_NOT_CONFIGURED = 950
+    """
+    400 (FAILED_PRECONDITION): the agent host has no public key setting.
+    """
+
+    AGENT_CREDENTIAL_SEALING_FAILED = 951
+    """
+    503: the public key file cannot be used, or the seal failed.
+    """
+
+    AGENT_CREDENTIAL_CHANGED = 952
+    """
+    409 (ABORTED): a different write changed the stored credential first.
+    """
+
     @classmethod
     def betterproto_value_to_renamed_proto_names(cls) -> dict[int, str]:
         return {
@@ -1672,6 +1710,10 @@ class ErrorReason(betterproto2.Enum):
             946: "ERROR_REASON_AGENT_STREAM_LIMIT",
             947: "ERROR_REASON_AGENT_EVENT_REFUSED",
             948: "ERROR_REASON_AGENT_ROUTE_CHANGED",
+            949: "ERROR_REASON_AGENT_CREDENTIAL_DECISION_REQUIRED",
+            950: "ERROR_REASON_AGENT_CREDENTIAL_NOT_CONFIGURED",
+            951: "ERROR_REASON_AGENT_CREDENTIAL_SEALING_FAILED",
+            952: "ERROR_REASON_AGENT_CREDENTIAL_CHANGED",
         }
 
     @classmethod
@@ -1865,6 +1907,10 @@ class ErrorReason(betterproto2.Enum):
             "ERROR_REASON_AGENT_STREAM_LIMIT": 946,
             "ERROR_REASON_AGENT_EVENT_REFUSED": 947,
             "ERROR_REASON_AGENT_ROUTE_CHANGED": 948,
+            "ERROR_REASON_AGENT_CREDENTIAL_DECISION_REQUIRED": 949,
+            "ERROR_REASON_AGENT_CREDENTIAL_NOT_CONFIGURED": 950,
+            "ERROR_REASON_AGENT_CREDENTIAL_SEALING_FAILED": 951,
+            "ERROR_REASON_AGENT_CREDENTIAL_CHANGED": 952,
         }
 
 

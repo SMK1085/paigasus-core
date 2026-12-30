@@ -180,8 +180,10 @@ describe('the accept page (SMA-974 spec § 9.3)', () => {
     mocks.preview.mockResolvedValue(preview({ nodePrn: PROJECT_PRN, nodeName: 'Web', orgName: 'Acme', roleKey: 'project_admin' }));
     expect(text((await visit()).html)).toContain('Sven Maschek invited you to the project Web in the organization Acme as Project admin.');
 
-    mocks.preview.mockResolvedValue(preview({ inviterName: '', roleKey: 'org_admin' }));
-    expect(text((await visit()).html)).toContain('You are invited to the organization Acme as Admin.');
+    for (const inviterName of ['', ' \t\u00a0 ']) {
+      mocks.preview.mockResolvedValue(preview({ inviterName, roleKey: 'org_admin' }));
+      expect(text((await visit()).html)).toContain('You are invited to the organization Acme as Admin.');
+    }
   });
 
   it('a_mismatch_shows_log_out_and_no_accept', async () => {

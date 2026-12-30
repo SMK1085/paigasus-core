@@ -49,7 +49,7 @@ describe('loadRoleHolders', () => {
   it('shows the email as the name of a user with an empty display name', async () => {
     iam.setHandlers({
       'authz.listRoleGrants': () => ({ grants: [grant('g0', USER)] }),
-      'users.batchGetUsers': () => ({ users: [user('')] }),
+      'users.batchGetUsers': () => ({ users: [user(' \t\u00a0 ')] }),
     });
     const result = await loadRoleHolders(clientsFor(iam), 'platform_admin');
     if (!result.ok) throw new Error('expected holders');

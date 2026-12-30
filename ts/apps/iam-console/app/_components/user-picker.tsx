@@ -10,6 +10,7 @@ import { Combobox, Input } from '@paigasus/ui';
 import { ErrorReason } from '@paigasus/sdk/errors/types';
 import type { lookupUserAction, searchUsersAction } from '../(console)/orgs/actions';
 import type { PickerUser } from '../(console)/orgs/commands';
+import { personName } from '../../lib/person-name';
 import { formMessage } from './error-copy';
 
 export type UserPickerProps = {
@@ -41,7 +42,11 @@ const INVITE_HINT = ' To add a person outside this organization, use Invite by e
 /** The answer to one search. `users` is empty for a refused search: no results, and the email path stays. */
 type Answer = { readonly text: string; readonly users: readonly PickerUser[] };
 
-const labelOf = (user: PickerUser): string => `${user.displayName} <${user.email}>`;
+// The label has no outer spaces: the field compares the trimmed draft with it.
+const labelOf = (user: PickerUser): string => {
+  const name = personName(user, user.prn);
+  return name === user.email.trim() || user.email === '' ? name : `${name} <${user.email}>`;
+};
 
 export function UserPicker({ nodePrn, canSearchAll, search, lookup, inputId, onReadyChange, onSelectionChange, inviteAvailable = false }: UserPickerProps): ReactElement {
   const [mode, setMode] = useState<'search' | 'prn'>('search');

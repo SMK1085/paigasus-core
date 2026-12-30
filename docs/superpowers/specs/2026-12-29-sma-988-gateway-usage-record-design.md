@@ -113,7 +113,8 @@ The work fails if one of these is true, also when all tests pass.
 - The Postgres pattern of the repository: SeaORM, migrations under an advisory lock, monthly
   partitions with a maintainer (`IAM/adapters/persistence/pg_partition_maintainer.rs`), and a direct
   `sqlx` line for aws-lc-rs TLS (ADR-0029).
-- `@paigasus/ui` has no chart component, and `ts/` has no chart library.
+- `@paigasus/ui` has a chart layer since SMA-1123, at `@paigasus/ui/charts`. Its design is
+  [`2026-12-30-ui-chart-layer-design.md`](2026-12-30-ui-chart-layer-design.md).
 - **IAM seals vendor keys to the gateway.** `paigasus-model-seal` binds each blob to its row. Its
   rule: a new type of blob must join the proof of `paigasus-gateway model-credentials reseal
   --dry-run`.
@@ -967,11 +968,11 @@ and the table components.
 | Gateway or database not available | `SectionError` in the cards. The page head and the filters stay |
 | Records were lost in the range | One line below the filters, with `role="status"` |
 
-**Charts.** One new hand-written component, `BarChart`, in `@paigasus/ui`: vertical bars in SVG, one
-or two stacked series, a label for each axis, and a data table for screen readers. It renders on the
-server and needs no client code. It uses the tokens `primary`, `destructive` and `muted-foreground`,
-so no new colour token is necessary. The series also differ by a legend and by their position. A
-library such as Recharts adds D3 packages and client code for three simple charts, so it is not used.
+**Charts.** The pages use `StackedBarChart` from `@paigasus/ui/charts`: vertical bars for one or two
+stacked series, with a label for each axis. It is a client component with a tooltip and a data table. A
+server page can use it. The chart library is TanStack Charts, by the decision of the user on 2026-12-30
+(ADR-0037). The colours are the chart tokens of `@paigasus/ui`, and "Failed or refused" uses the
+colour of a destructive action. The series also differ by a legend and by their position.
 
 ## Tests
 
@@ -1037,7 +1038,7 @@ library such as Recharts adds D3 packages and client code for three simple chart
 
 **Console**
 
-- Unit tests and axe cases for `BarChart` and the pages. The exact list of calls for each page, as
+- Unit tests and axe cases for `StackedBarChart` and the pages. The exact list of calls for each page, as
   the control on "no fan-out". 403 and 404 for each new page. The view of a member. The text of each
   choice of "Calls". "No price", "est." and "Other".
 - Playwright with a fake gRPC `UsageService`, as the suite of the agents console does for the
@@ -1062,7 +1063,7 @@ group has Linear keys. The other sub-issues have no key yet.
 |---|---|---|---|---|
 | 1 | SMA-1121 | **Contracts and IAM rights:** `usage.proto`, capability `gateway.usage`, `ReadUsage` and `ReadOwnUsage` with their roles, the additive attribution fields (team of a project key, names, key prefix) | ADR | IAM tests, `buf breaking` |
 | 2 | SMA-1122 | **Capture:** record, split readers, cost, meter, `UsageSink` port, fan-out with worker, its metrics, `[usage] enabled` (off by default; `true` stops the boot, because no store exists) | the attribution fields of 1, for its last step only | A memory backend |
-| 3 | SMA-1123 | **`BarChart`** in `@paigasus/ui` | – | Unit and axe tests |
+| 3 | SMA-1123 | **`StackedBarChart`** in `@paigasus/ui/charts` | – | Unit and axe tests |
 | 4 | SMA-1124 | **"Ask for usage" in IAM:** proto field, column, validation, the field in the routes that the gateway loads | 1 | IAM tests, `buf breaking` |
 | 5 | – | **Postgres store:** `[usage.store]` configuration, migrations, writer, rollup, losses, maintainer, the store metric, alerts, the deny list entry, runbook | 2 | Docker tests |
 | 6 | – | **Judge rows:** the draft in the judge adapter, usage in the error, attribution, the shed rule | 2 | A memory sink and a fake judge server |

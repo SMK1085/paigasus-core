@@ -103,6 +103,24 @@ describe('UserPicker', () => {
     expect(search).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['   ', 'ann@example.com'],
+    ['  Ann Lee ', 'Ann Lee <ann@example.com>'],
+  ])('labels a user with the name %j as %j, and keeps the choice', async (displayName, label) => {
+    const user = typer();
+    mount(
+      vi.fn<Search>(() => ok([{ ...ANN, displayName }])),
+      vi.fn<Lookup>(),
+    );
+    await enter(user, 'an');
+    await settle();
+    const option = screen.getByRole('option');
+    expect(option.textContent).toBe(label);
+    await user.click(option);
+    expect(screen.getByLabelText<HTMLInputElement>('User').value).toBe(label);
+    expect(hidden()).toBe(ANN.prn);
+  });
+
   it('searches with all=true for a Root caller and all=false otherwise', async () => {
     const user = typer();
     const root = vi.fn<Search>(() => ok([]));

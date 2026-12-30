@@ -78,6 +78,7 @@ impl Iam for McpIam {
             memberships: Vec::new(),
             role_grants: Vec::new(),
             scope_prn: ORG_A_PRN.to_owned(),
+            ..Default::default()
         })
     }
 

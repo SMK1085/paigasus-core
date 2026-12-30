@@ -4666,6 +4666,124 @@ pub mod external_agent_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        pub async fn set_external_agent_credential(
+            &mut self,
+            request: impl tonic::IntoRequest<super::SetExternalAgentCredentialRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::SetExternalAgentCredentialResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.agents.v1.ExternalAgentService/SetExternalAgentCredential",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "paigasus.agents.v1.ExternalAgentService",
+                        "SetExternalAgentCredential",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        pub async fn clear_external_agent_credential(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ClearExternalAgentCredentialRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ClearExternalAgentCredentialResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.agents.v1.ExternalAgentService/ClearExternalAgentCredential",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "paigasus.agents.v1.ExternalAgentService",
+                        "ClearExternalAgentCredential",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        pub async fn list_external_agent_credentials_to_reseal(
+            &mut self,
+            request: impl tonic::IntoRequest<
+                super::ListExternalAgentCredentialsToResealRequest,
+            >,
+        ) -> std::result::Result<
+            tonic::Response<super::ListExternalAgentCredentialsToResealResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.agents.v1.ExternalAgentService/ListExternalAgentCredentialsToReseal",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "paigasus.agents.v1.ExternalAgentService",
+                        "ListExternalAgentCredentialsToReseal",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        pub async fn reseal_external_agent_credential(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ResealExternalAgentCredentialRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ResealExternalAgentCredentialResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/paigasus.agents.v1.ExternalAgentService/ResealExternalAgentCredential",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "paigasus.agents.v1.ExternalAgentService",
+                        "ResealExternalAgentCredential",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
     }
 }
 /// Generated server implementations.
@@ -4728,6 +4846,34 @@ pub mod external_agent_service_server {
             request: tonic::Request<super::ListAgentChangesRequest>,
         ) -> std::result::Result<
             tonic::Response<super::ListAgentChangesResponse>,
+            tonic::Status,
+        >;
+        async fn set_external_agent_credential(
+            &self,
+            request: tonic::Request<super::SetExternalAgentCredentialRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::SetExternalAgentCredentialResponse>,
+            tonic::Status,
+        >;
+        async fn clear_external_agent_credential(
+            &self,
+            request: tonic::Request<super::ClearExternalAgentCredentialRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ClearExternalAgentCredentialResponse>,
+            tonic::Status,
+        >;
+        async fn list_external_agent_credentials_to_reseal(
+            &self,
+            request: tonic::Request<super::ListExternalAgentCredentialsToResealRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListExternalAgentCredentialsToResealResponse>,
+            tonic::Status,
+        >;
+        async fn reseal_external_agent_credential(
+            &self,
+            request: tonic::Request<super::ResealExternalAgentCredentialRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ResealExternalAgentCredentialResponse>,
             tonic::Status,
         >;
     }
@@ -5140,6 +5286,224 @@ pub mod external_agent_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = ListAgentChangesSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.agents.v1.ExternalAgentService/SetExternalAgentCredential" => {
+                    #[allow(non_camel_case_types)]
+                    struct SetExternalAgentCredentialSvc<T: ExternalAgentService>(
+                        pub Arc<T>,
+                    );
+                    impl<
+                        T: ExternalAgentService,
+                    > tonic::server::UnaryService<
+                        super::SetExternalAgentCredentialRequest,
+                    > for SetExternalAgentCredentialSvc<T> {
+                        type Response = super::SetExternalAgentCredentialResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<
+                                super::SetExternalAgentCredentialRequest,
+                            >,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as ExternalAgentService>::set_external_agent_credential(
+                                        &inner,
+                                        request,
+                                    )
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = SetExternalAgentCredentialSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.agents.v1.ExternalAgentService/ClearExternalAgentCredential" => {
+                    #[allow(non_camel_case_types)]
+                    struct ClearExternalAgentCredentialSvc<T: ExternalAgentService>(
+                        pub Arc<T>,
+                    );
+                    impl<
+                        T: ExternalAgentService,
+                    > tonic::server::UnaryService<
+                        super::ClearExternalAgentCredentialRequest,
+                    > for ClearExternalAgentCredentialSvc<T> {
+                        type Response = super::ClearExternalAgentCredentialResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<
+                                super::ClearExternalAgentCredentialRequest,
+                            >,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as ExternalAgentService>::clear_external_agent_credential(
+                                        &inner,
+                                        request,
+                                    )
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ClearExternalAgentCredentialSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.agents.v1.ExternalAgentService/ListExternalAgentCredentialsToReseal" => {
+                    #[allow(non_camel_case_types)]
+                    struct ListExternalAgentCredentialsToResealSvc<
+                        T: ExternalAgentService,
+                    >(
+                        pub Arc<T>,
+                    );
+                    impl<
+                        T: ExternalAgentService,
+                    > tonic::server::UnaryService<
+                        super::ListExternalAgentCredentialsToResealRequest,
+                    > for ListExternalAgentCredentialsToResealSvc<T> {
+                        type Response = super::ListExternalAgentCredentialsToResealResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<
+                                super::ListExternalAgentCredentialsToResealRequest,
+                            >,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as ExternalAgentService>::list_external_agent_credentials_to_reseal(
+                                        &inner,
+                                        request,
+                                    )
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ListExternalAgentCredentialsToResealSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/paigasus.agents.v1.ExternalAgentService/ResealExternalAgentCredential" => {
+                    #[allow(non_camel_case_types)]
+                    struct ResealExternalAgentCredentialSvc<T: ExternalAgentService>(
+                        pub Arc<T>,
+                    );
+                    impl<
+                        T: ExternalAgentService,
+                    > tonic::server::UnaryService<
+                        super::ResealExternalAgentCredentialRequest,
+                    > for ResealExternalAgentCredentialSvc<T> {
+                        type Response = super::ResealExternalAgentCredentialResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<
+                                super::ResealExternalAgentCredentialRequest,
+                            >,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as ExternalAgentService>::reseal_external_agent_credential(
+                                        &inner,
+                                        request,
+                                    )
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ResealExternalAgentCredentialSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

@@ -149,6 +149,8 @@ async fn the_first_lookup_loads_the_routes_with_the_credential_of_the_link_and_t
     let calls = host.calls();
     assert_eq!(calls.len(), 1, "{calls:?}");
     assert_eq!(calls[0].org_prn, org_prn(ORG));
+    // SMA-1045: the gateway cannot send a credential yet. PR 3 changes this to true.
+    assert!(!calls[0].accepts_sealed_credentials);
     assert_eq!(calls[0].authorization.as_deref(), Some(format!("Bearer {AGENT_KEY}").as_str()));
 }
 
