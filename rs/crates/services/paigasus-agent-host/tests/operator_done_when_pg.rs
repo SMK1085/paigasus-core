@@ -267,6 +267,7 @@ async fn rig() -> Option<Rig> {
             grpc: true,
             approvals: true,
             memory: true,
+            external_credential: false,
         },
         &operator_slot,
     )

@@ -666,7 +666,9 @@ when `[iam]` and `[approvals]` are set, because the approval desk then exists. I
 is set, because `OperatorService` holds the timer RPCs. It reports `agents.authoring` when
 `grpc_addr` is set, because the host then serves `GetAgentOptions`. It reports `agents.external`
 when `grpc_addr` is set, because the host then serves `ExternalAgentService` and
-`AgentRouteService`. Without `grpc_addr` the
+`AgentRouteService`. It reports `agents.external.credential` when `grpc_addr` and
+`external_agents.recipient_public_key_file` are set, also when the file is missing. It shows that the
+host can seal a credential of an external agent. Without `grpc_addr` the
 capability list is empty.
 
 ### Authentication and authorisation
@@ -1605,7 +1607,9 @@ after the commit can have no `info` line and no count. The write itself is corre
 **Capabilities.** `GET /v1/service-info` reports `agents.operations` (number 11) when `grpc_addr` is
 set, and `agents.approvals` (number 12) when the approval desk exists. It reports `agents.memory`
 (number 13) when `grpc_addr` is set and `memory.backend` is `postgres`. It reports
-`agents.authoring` (number 17) and `agents.external` (number 19) when `grpc_addr` is set. A host with `s3` memory
+`agents.authoring` (number 17) and `agents.external` (number 19) when `grpc_addr` is set. It reports
+`agents.external.credential` (number 22) when `grpc_addr` and
+`external_agents.recipient_public_key_file` are set. A host with `s3` memory
 does not report `agents.memory`, because the config refuses `s3` with a worker pool, so no run reads that
 store. The memory RPCs still work on `s3`. `CAPABILITY_IAM_INVITATIONS` keeps number 10. The
 console hides each section whose key is absent, so a host with `s3` memory has no Memory tab.

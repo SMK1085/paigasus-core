@@ -1439,6 +1439,7 @@ The host reports these capabilities on `/v1/service-info`:
 | `agents.timers` | 14 | `grpc_addr` is set. The timer RPCs use Postgres only, so a replica with no scheduler also reports it. |
 | `agents.authoring` | 17 | `grpc_addr` is set. It shows that the host serves `GetAgentOptions`. |
 | `agents.external` | 19 | `grpc_addr` is set. It shows that the host serves `ExternalAgentService` and `AgentRouteService`. |
+| `agents.external.credential` | 22 | `grpc_addr` and `external_agents.recipient_public_key_file` are set. It shows that the host can seal a credential of an external agent. The host reports it also when the file is missing. |
 
 Each console page makes no gRPC call without the capability of its section. The Memory tab of an
 inbox needs `agents.memory`. The Timers tab needs `agents.timers`. Without
@@ -1453,7 +1454,8 @@ kubectl port-forward svc/<agent host Service name> 8086:8086
 curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8086/v1/service-info
 ```
 
-The answer of a host with `grpc_addr`, `[approvals]` and Postgres memory holds
+The answer of a host with `grpc_addr`, `[approvals]`, Postgres memory and no
+`external_agents.recipient_public_key_file` holds
 `"capabilities":["agents.registry","agents.operations","agents.approvals","agents.memory","agents.timers","agents.authoring","agents.external"]`. Read
 another answer as follows:
 
@@ -1468,6 +1470,14 @@ another answer as follows:
 - No `agents.authoring`: the host is too old. It does not serve `GetAgentOptions`. The console hides
   **Create agent**. **Bind inbox** still works.
 - No `agents.external`: the host is too old. It has no registry of external agents.
+- No `agents.external.credential`: the host cannot seal a credential.
+  `external_agents.recipient_public_key_file` is not set, `grpc_addr` is not set, or the host is too
+  old. Do not send a credential to such a host. A host with no setting refuses each write of a
+  credential. A host that is too old ignores the field: it registers the agent with no credential and
+  gives no error.
+- `agents.external.credential` is present, but a write of a credential fails with
+  `agent-credential-sealing-failed`: the host cannot use the file of the public key, or the seal
+  failed. Make sure that the file is at the path and holds the 32 bytes of the key.
 - 404: `configToml` has no `[iam]` section. The route is then off.
 - 401: the host refuses the token.
 

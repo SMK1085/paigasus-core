@@ -42,6 +42,10 @@ pub struct Served {
     /// The memory backend is Postgres. The config refuses S3 with a worker pool, so a run reads
     /// only this store. The memory calls answer on both backends, but only this one is reported.
     pub memory: bool,
+    /// `external_agents.recipient_public_key_file` is set, so the host can seal a credential of an
+    /// external agent. It is true also when the file is missing, because the host reads the file on
+    /// each seal (SMA-1045).
+    pub external_credential: bool,
 }
 
 impl Served {
@@ -52,6 +56,7 @@ impl Served {
             grpc: config.grpc_addr.is_some(),
             approvals: config.iam.is_some() && config.approvals.is_some(),
             memory: config.memory.backend == crate::config::MemoryBackend::Postgres,
+            external_credential: config.external_agents.recipient_public_key_file.is_some(),
         }
     }
 }
@@ -63,7 +68,9 @@ impl Served {
 /// `agents.timers` needs only the gRPC listener. `agents.authoring` means that
 /// `AgentService.GetAgentOptions` is served. `agents.external` means that `ExternalAgentService` and
 /// `AgentRouteService` are served (SMA-1039). Both need only the gRPC listener. A host with no worker
-/// and no model reports them too. `agents.external` is last.
+/// and no model reports them too. `agents.external.credential` means that the host can seal a
+/// credential of an external agent (SMA-1045). It needs the gRPC listener and the setting
+/// `external_agents.recipient_public_key_file`. When the host reports it, it is last.
 /// A host with no gRPC listener reports nothing, also when it has a desk.
 #[must_use]
 pub fn enabled(served: Served) -> Vec<Capability> {
@@ -81,6 +88,9 @@ pub fn enabled(served: Served) -> Vec<Capability> {
     capabilities.push(Capability::AgentsTimers);
     capabilities.push(Capability::AgentsAuthoring);
     capabilities.push(Capability::AgentsExternal);
+    if served.external_credential {
+        capabilities.push(Capability::AgentsExternalCredential);
+    }
     capabilities
 }
 
@@ -100,7 +110,7 @@ mod tests {
     fn each_combination_of_served_gives_its_capabilities() {
         for grpc in [false, true] {
             for approvals in [false, true] {
-                for memory in [false, true] {
+                for (memory, external_credential) in [(false, false), (false, true), (true, false), (true, true)] {
                     let mut want: Vec<Capability> = Vec::new();
                     if grpc {
                         want.extend(BASE);
@@ -115,8 +125,17 @@ mod tests {
                         want.push(Capability::AgentsTimers);
                         want.push(Capability::AgentsAuthoring);
                         want.push(Capability::AgentsExternal);
+                        if external_credential {
+                            want.push(Capability::AgentsExternalCredential);
+                        }
                     }
-                    assert_eq!(enabled(Served { grpc, approvals, memory }), want, "grpc {grpc}, approvals {approvals}, memory {memory}");
+                    let served = Served {
+                        grpc,
+                        approvals,
+                        memory,
+                        external_credential,
+                    };
+                    assert_eq!(enabled(served), want, "{served:?}");
                 }
             }
         }
@@ -125,16 +144,39 @@ mod tests {
     #[test]
     fn the_timer_authoring_and_external_capabilities_are_last_with_grpc_and_absent_without() {
         for (approvals, memory) in [(false, false), (true, false), (false, true), (true, true)] {
-            let with = enabled(Served { grpc: true, approvals, memory });
+            let with = enabled(Served {
+                grpc: true,
+                approvals,
+                memory,
+                external_credential: false,
+            });
             assert!(
                 with.ends_with(&[Capability::AgentsTimers, Capability::AgentsAuthoring, Capability::AgentsExternal]),
                 "approvals {approvals}, memory {memory}"
             );
-            let without = enabled(Served { grpc: false, approvals, memory });
+            let without = enabled(Served {
+                grpc: false,
+                approvals,
+                memory,
+                external_credential: false,
+            });
             assert!(!without.contains(&Capability::AgentsTimers), "approvals {approvals}, memory {memory}");
             assert!(!without.contains(&Capability::AgentsAuthoring), "approvals {approvals}, memory {memory}");
             assert!(!without.contains(&Capability::AgentsExternal), "approvals {approvals}, memory {memory}");
         }
+    }
+
+    #[test]
+    fn the_credential_capability_needs_the_setting_and_the_listener() {
+        let served = |grpc, external_credential| Served {
+            grpc,
+            approvals: false,
+            memory: false,
+            external_credential,
+        };
+        assert_eq!(enabled(served(true, true)).last(), Some(&Capability::AgentsExternalCredential));
+        assert!(!enabled(served(true, false)).contains(&Capability::AgentsExternalCredential));
+        assert!(enabled(served(false, true)).is_empty());
     }
 
     #[test]
@@ -143,7 +185,8 @@ mod tests {
             enabled(Served {
                 grpc: false,
                 approvals: true,
-                memory: true
+                memory: true,
+                external_credential: true
             })
             .is_empty()
         );
@@ -185,6 +228,18 @@ mod tests {
                 Capability::AgentsExternal
             ]
         );
+    }
+
+    /// The setting alone gives the capability. The host reads the file on each seal, so a file that
+    /// is not there does not remove the capability.
+    #[test]
+    fn the_recipient_public_key_setting_gives_the_credential_capability() {
+        let without = served_from("[worker]\nenabled = false\n", true);
+        assert!(!without.external_credential);
+        let toml = "[worker]\nenabled = false\n[external_agents]\nrecipient_public_key_file = \"/no/such/public-key\"\n";
+        let with = served_from(toml, true);
+        assert!(with.external_credential);
+        assert_eq!(enabled(with).last(), Some(&Capability::AgentsExternalCredential));
     }
 
     #[test]
