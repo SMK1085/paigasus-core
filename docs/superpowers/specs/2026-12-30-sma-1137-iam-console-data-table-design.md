@@ -39,7 +39,7 @@ The old tools are the `Table` primitives, `SortableTableHead`, `TableFilter` and
 - A field in the payload that the page did not send before.
 - A changed test id, or a weaker assertion with no replacement.
 - An import of a Server Action, or a value import of a `server-only` module, in a definition file.
-- A second copy of a cell part or of a pager rule.
+- A second copy of a cell part, or a pager rule outside the layer.
 
 ## Current state [Fact]
 
@@ -68,9 +68,14 @@ More facts that the design uses:
 - The dead-letter rows have the key `row.id` on a `Fragment`. The `<details>` element is in the second
   `<tr>` of that fragment.
 - An offset after the end shows a table with only a header on the Teams and Projects pages.
-- Members, orgs and the invites table are the only places of `IAM` with the layer. The Members pages load
-  its code already, because `members-view.tsx` always imports `InvitedSection`.
-- `IAM` has no test like `client-action-imports.test.ts` of the agents console.
+- Only the organizations table and the invites table of `IAM` use the layer today. The members table does
+  not. The Members pages load the layer code already, because `members-view.tsx` always imports
+  `InvitedSection`.
+- `IAM` has no test like `client-action-imports.test.ts` of the agents console. A script with the same rules
+  read `app` and `lib` for this document. It found 30 client modules. None reaches a Server Action module or
+  a module that imports `server-only`.
+- The layer shows no pager when both hrefs are `null` (`data-table.tsx:193-194`). "No more rows." reads only
+  `previousHref` (`empty.tsx:21`). So a pager with two `null` hrefs is the same as `pager: null`.
 
 ## Constraints
 
@@ -117,7 +122,8 @@ More facts that the design uses:
 
 ### 2. Rows
 
-All fields are `readonly`. All values are strings, numbers, booleans or `null`, except `menu`.
+All fields are `readonly`. All values are strings, numbers or `null`, except `roleKeys` and `menu`. `roleKeys`
+is an array of strings, and `menu` is an object or `null`.
 
 ```ts
 type UserTableRow = { prn: string; href: string | null; name: string; email: string; status: string };
@@ -139,7 +145,7 @@ type TeamTableRow = { prn: string; href: string | null; name: string; slug: stri
 type ProjectTableRow = { prn: string; href: string | null; name: string; slug: string; status: string };
 type RoleTableRow = { key: string; label: string; scope: string; description: string; actionsText: string; actionsRank: number | null };
 type HolderTableRow = { grantId: string; principalPrn: string; name: string | null; email: string | null };
-type MembershipTableRow = { id: string; nodePrn: string; organization: string; node: string; since: string | null };
+type MembershipTableRow = { id: string; nodePrn: string; orgId: string | null; organization: string | null; node: string; since: string | null };
 ```
 
 What the server computes, and what each row must not hold:
@@ -154,7 +160,7 @@ What the server computes, and what each row must not hold:
 | 7 | `actionsText`, `actionsRank` | `source`, the action list, any policy object |
 | 8 | nothing new | the role key and the scope of the grant |
 | 9 | nothing new | the audit data of the identity |
-| 10 | `organization` and `node` from `nodeCells` | the map of organization names |
+| 10 | `orgId`, `organization` and `node` from `nodeCells` | the map of organization names |
 
 - `DeadLetterRow`, `AuditRow` and `Identity` are the types of the loaders. The loaders build them field by
   field. A second type with the same fields adds nothing **[Call]**. The payload tests pin their keys.
@@ -164,8 +170,12 @@ What the server computes, and what each row must not hold:
 - `menu` is the `MemberRowView` of the row if `actions.editRoles` or `actions.remove` is true. If not, it
   is `null`. `MemberRowActions`, `EditRolesDialog` and `RemoveMemberDialog` read `principalPrn`, `kind`,
   `user`, `membershipId`, `grants` and `actions`, so they keep their input type **[Call]**.
-- `menu` is the same object as the loader row, not a copy. `EditRolesDialog` compares row objects to see
-  that a refreshed page arrived.
+- The cell passes `row.original.menu` with no copy. One payload gives one stable object, and a new payload
+  gives a new one. `EditRolesDialog` compares these objects in the browser (`M/edit-roles-dialog.tsx:92,96`).
+  A new object tells it that a refreshed page arrived.
+- `nodeCells` in `P/users/[user]/model.ts` also returns `orgId`. For a PRN that it cannot read, `orgId` and
+  `organization` are `null`. Today `organization` is then the text "—". The cell prints "—" for `null`. The
+  row thus sorts last and is in the group "None".
 - `actionsRank` is `null` for an unknown list, `Number.MAX_SAFE_INTEGER` for "All", or the count. The
   rule moves from `roles-table.tsx` to a function `toRoleTableRow` in `P/roles/model.ts`.
 
@@ -174,10 +184,10 @@ What the server computes, and what each row must not hold:
 | # | Mode | `sort` | `filter` | `group` |
 |---|---|---|---|---|
 | 1-6 | server, with `mode.pager` | none | none | none |
-| 7 Roles | complete, `truncated` from the loader | all four | Role (label and key), Description | "Can be granted on" |
-| 8 Holders | complete, `truncated: cut` | all three | all three | none |
-| 9 Identities | complete, `truncated: false` | all three | Issuer, Subject | none |
-| 10 Memberships | complete, `truncated` from the loader | all three | Organization, Node | Organization |
+| 7 Roles | complete, `truncated` from the loader, `pageSize: LIST_ROW_CAP` | all four | Role (label and key), Description | "Can be granted on" |
+| 8 Holders | complete, `truncated: cut`, default `pageSize` (50) | all three | all three | none |
+| 9 Identities | complete, `truncated: false`, `pageSize: LIST_ROW_CAP` | all three | Issuer, Subject | none |
+| 10 Memberships | complete, `truncated` from the loader, `pageSize: LIST_ROW_CAP` | all three | Organization, Node | Organization |
 
 Reasons for the controls **[Call]**:
 
@@ -196,12 +206,21 @@ memberships". The label of each group select is the default "Group by".
 
 The layer shows the filter only with more than 10 rows, and the group select only with two or more rows.
 
-A complete table has browser pages of 50 rows. Tables 7, 9 and 10 use this default. Table 8 never has a
-second page, because the loader reads at most 50 holders. At exactly 50 rows it counts as cut, as today,
-so it has no controls.
+**Page size of the complete tables [Call].** Today each of these tables shows all its rows at once. This stays.
+The default of the layer is 50 rows for each browser page, also for a cut list.
 
-`groupLabel` of the layer gets only the value. Two organizations with the same name are thus one group.
-The rows still show the node, and its `title` holds the full PRN. This limit is accepted **[Call]**.
+- Roles and Memberships: the loaders read at most `LIST_ROW_CAP` (1000) rows. With `pageSize: LIST_ROW_CAP`,
+  the table never has a second page. A cut list also shows its 1000 rows with no page controls.
+- Identities: the loader has no limit, but a person has few identities. The same `pageSize` keeps them on one
+  page.
+- Holders: the loader reads at most 50 holders, so the default gives one page. At exactly 50 rows the list
+  counts as cut, as today. It then has no sort button and no filter.
+- `LIST_ROW_CAP` is in `lib/bounded-read.ts`, which is `server-only`. The page imports it and gives the number
+  in `mode`. The definition file does not import it.
+
+**The groups of Memberships.** `groupValue` returns the organization name, a space and `orgId`, or `null` when
+`orgId` is `null`. `groupLabel` removes the last space and the id, so the user sees only the name. Two
+organizations with the same name thus stay two groups, as in the "Roles" card.
 
 ### 4. Columns and cells
 
@@ -210,7 +229,8 @@ Each column keeps its header text, its cell content, its elements and its class 
 - Audit and Dead letters keep `DateTime` and `<code className="text-xs">`.
 - Holders keeps `<span dir="auto">` for a name, "Service account" and "—".
 - Identities keeps `break-all` through `cellProps`, and `<bdi dir="ltr">` in the cell.
-- Memberships keeps `<bdi>` for the organization and `<span title={nodePrn}>` for the node.
+- Memberships keeps `<bdi>` for the organization, prints "—" for `null`, and keeps
+  `<span title={nodePrn}>` for the node.
 - Users and Members keep `ZoneLink` with `prefetch={false}`. Teams and Projects keep the default prefetch.
 - The Role link stays `/iam/roles/{encodeURIComponent(key)}`, made in the cell. It needs no server helper.
 - The "Actions" header of Members is `headerHidden`. The "Actions" header of Dead letters is visible.
@@ -222,7 +242,7 @@ Each column keeps its header text, its cell content, its elements and its class 
 change. So each table uses `label` with the text of its card title. This is the "All organizations"
 pattern of `P/orgs/page.tsx`.
 
-| # | `label` | Pager name (server) or browser pages name |
+| # | `label` | Pager name |
 |---|---|---|
 | 1 | "Parked events" (required by the type; the caption is the accessible name) | "Dead-letter pages" |
 | 2 | "Entries" | "Audit pages" |
@@ -230,32 +250,28 @@ pattern of `P/orgs/page.tsx`.
 | 4 | "Members" | "Member pages" |
 | 5 | "Teams" | "Team pages" |
 | 6 | "Projects" | "Project pages" |
-| 7 | "System roles" | "System roles pages" |
+| 7 | "System roles" | none |
 | 8 | "Who has this role" | none |
-| 9 | "External identities" | "External identities pages" |
-| 10 | "Memberships" | "Memberships pages" |
+| 9 | "External identities" | none |
+| 10 | "Memberships" | none |
 
 - The dead-letter `caption` keeps its text and stays visible. The layer uses the class names of today.
 - **The name clash of SMA-1133.** With `labelledBy`, the browser pages `<nav>` has the same name as the
-  table. With `label`, the layer adds " pages". A server pager has its own `label`. So no table of this
-  work has the clash.
+  table. With `label`, the layer adds " pages". A server pager has its own `label`. Also, no complete table
+  of this work has browser pages. So no table of this work has the clash.
 - A table and its card region now have the same name, but different roles. No test selects by the name
   only.
 
 ### 6. Pager
 
-A new file `C/table-pager.ts` replaces `C/pager-footer.tsx` **[Call]**:
+There is no helper **[Call]**. Each page of tables 2 to 6 gives `pager: { label, previousLabel?, ...hrefs }`
+directly in `mode`. With two `null` hrefs, the layer shows no pager (see "Current state").
 
-```ts
-/** The pager value of a server table, or `null` when there is no link. */
-export function tablePager(props: PagerProps): PagerProps | null;
-```
-
-- The name is the name of the same helper in the agents console (`tablePager` in `list-pager.tsx`).
-- The callers are tables 1 to 6 and `P/orgs/page.tsx`. The orgs page has the same rule inline today.
-- `offsetPagerHrefs` does not change. It gives the two hrefs, and `tablePager({ label, ...hrefs })` makes
-  the pager. The issue text says that it changes, but no change is necessary.
-- `pager-footer.tsx` has no user left, so the work deletes it.
+- `DeadLetterTable` keeps its required prop `pager: PagerProps | null`. The page passes the object. A test of
+  the frame can pass `null`.
+- `P/orgs/page.tsx` does not change. Its inline check is not necessary, but it is correct.
+- `offsetPagerHrefs` does not change. The issue text says that it changes, but no change is necessary.
+- `C/pager-footer.tsx` has no user left, so the work deletes it.
 - The two hand-made `<nav>` elements go away. `Pager` has the same class names, `aria-label` and link
   texts. Audit, Users and Dead letters pass `previousLabel: 'First page'`.
 - The hrefs do not change. The dead-letter hrefs keep the canonical filter (`kept`).
@@ -281,8 +297,11 @@ Each page always renders `DataTable` and gives today's title in `empty`, with he
 
 - A truncated roles list with no role gets no `empty` prop. The layer then renders nothing, and the notice
   about 1000 policies stays, as today.
+- "No more rows." can show above a Next link: a page with a cursor can have no rows and also a next cursor.
 - The notices stay in the pages: the two "The list shows the first …" texts, "Organization names are not
   available." and the notices of the Members page.
+- "Organization names are not available." shows only with one or more memberships, as today. With no membership,
+  only "No memberships" shows (`user-sections.tsx:144`).
 - `SectionError`, `PageError`, the degraded views and "Not available" do not change.
 
 ### 8. The members table
@@ -296,7 +315,8 @@ and stay always mounted. The cells read their React contexts, because `DataTable
   change when Role goes away. When the roles are not known, the loader gives no grants, so `roleKeys` is empty.
 - The "Actions" cell returns `null` if `menu` is `null`. If not, it returns
   `<MemberRowActions row={menu} node editRoles />`. The `key` on `MemberRowActions` is no longer necessary,
-  because the row has the key `principalPrn`.
+  because the row has the key `principalPrn`. The comment in `M/member-row-actions.tsx:16-18` says that the
+  table keys this component. The work changes it: `rowId` of the definition gives the key.
 
 **The state of `MemberRowActions` across a refresh.** The open dialog, `opening` and the trigger ref must
 stay when a refresh gives new rows. From the code this holds **[Fact]**:
@@ -310,6 +330,11 @@ stay when a refresh gives new rows. From the code this holds **[Fact]**:
 
 The unit tests of the failed role save, and one new test, prove this in jsdom (section 12). If a test shows
 that the state goes away, the builder stops and reports. The layer would then need a change.
+
+**The rule of the layer about state.** `UI/README.md:312-315` has a rule for a cell and a detail area. They
+hold no state that must stay after a change of the page, the grouping or the filter. `MemberRowActions` and `<details>` hold
+such state. This is correct only because tables 1 and 4 are in server mode: they have no browser page, no
+grouping and no browser filter. "Costs and risks" has the note for SMA-1134.
 
 ### 9. The dead-letters table
 
@@ -339,21 +364,20 @@ that the state goes away, the builder stops and reports. The layer would then ne
    the ascending direction.
 6. **New controls.** Roles gets a "Group by" select. Holders, Identities and Memberships get sort buttons
    in their headers, and a filter with more than 10 rows. Memberships gets a "Group by" select.
-7. **Memberships, pages.** A list with more than 50 rows shows pages of 50 rows. Today all rows, up to
-   1000, show at the same time. The text search of the browser then finds only the rows of the page.
-8. **Accessible names.** Tables 2 to 10 get a name. Today they have none. Table 1 keeps its caption name.
-9. **Dead letters, the HTML.** Each record has its own `<tbody>`. With two or more records, the last record
+7. **Accessible names.** Tables 2 to 10 get a name. Today they have none. Table 1 keeps its caption name.
+8. **Dead letters, the HTML.** Each record has its own `<tbody>`. With two or more records, the last record
    also gets a line below it. Today the last row has no line.
-10. **Page weight.** About +21 kB gzip for each page that gets its first `DataTable` (measured in
-    SMA-1133). These are the pages of tables 1, 2, 3, 5 and 6, the roles page, the role page and the user
-    page. The Members pages and the orgs page already load this code.
+9. **Page weight.** About +21 kB gzip for each page that gets its first `DataTable` (measured in
+   SMA-1133). These are the pages of tables 1, 2, 3, 5 and 6, the roles page, the role page and the user
+   page. The Members pages and the orgs page already load this code.
 
 ### 11. Data that goes to the browser
 
 - The rows replace the serialized element tree of today, because the old primitives are client components.
   The shown data is in the payload and in the HTML today.
-- Two row fields are not shown as text, and both are in the payload today: the row ids (React keys) and
-  `menu`. Today the full `MemberRowView` goes to the browser only for a row with a menu. This stays.
+- Three row fields are not shown as text, and their data is in the payload today: the row ids (React keys),
+  `orgId` (a part of `nodePrn`) and `menu`. Today the full `MemberRowView` goes to the browser only for a
+  row with a menu. This stays.
 - `key` of a role is in the payload today and in the link.
 - The roles page sends less: the policy text and the action lists go away.
 - `editRolesAction` goes to the client today, as a prop of each row. It goes one time in `context` now.
@@ -365,12 +389,13 @@ that the state goes away, the builder stops and reports. The layer would then ne
 | File | Change and reason |
 |---|---|
 | `list-pages.test.tsx` | The two "footer holds the Next link" tests assert a `<nav>` after the table and no card footer. The orgs test is the pattern. The "single page has no footer" cases also assert that the card has no navigation. If not, they would pass for nothing |
-| `node-pages.test.tsx` | "puts the pager into the card footer" asserts the pager name, no card footer, and a pager after the table. "no card footer for a short list" keeps the assertion that the pager name is absent |
-| `members-view.test.tsx` | `puts_the_add_button_in_the_card_header` reads Next from the footer. It reads it from the navigation "Member pages", and asserts no footer. All other tests stay unchanged |
-| `dead-letters-page.test.ts` | It walks the element tree and does not render `DeadLetterTable`. The hrefs and the label come from the `pager` prop of `DeadLetterTable`. The empty page has one `DeadLetterTable` with no rows and `pager: null`. `list-pages.test.tsx` already renders the title "No dead letters" |
+| `node-pages.test.tsx` | "puts the pager into the card footer" asserts the pager name, no card footer, and a pager after the table. "no card footer for a short list" keeps the assertion that the pager name is absent. "keeps the create button beside a failed list, with no footer" (line 341) also asserts that the pager navigation is absent |
+| `members-view.test.tsx` | `puts_the_add_button_in_the_card_header` reads Next from the footer. It reads it from the navigation "Member pages", and asserts no footer. The "no footer" assertion for one page (line 213) also asserts that this navigation is absent. All other tests stay unchanged |
+| `dead-letters-page.test.ts` | It walks the element tree and does not render `DeadLetterTable`. The hrefs and the label come from the `pager` prop of `DeadLetterTable`. The empty page has one `DeadLetterTable` with no rows and a pager with both hrefs `null`. `list-pages.test.tsx` already renders the title "No dead letters" |
 | `dead-letters-frame.test.tsx`, `bulk-replay-form.test.tsx` | Each `<DeadLetterTable>` gets `pager={null}`, because the prop is required. No assertion changes |
-| `audit-page-dates.test.ts` | It walks for `DateTime` elements, which are now in the definition. It renders the page to HTML and asserts the `datetime` and the text of the one `<time>`. This is stronger |
-| `roles-table.test.tsx` | It renders `DataTable` with `rolesTable` and rows from `toRoleTableRow`. The assertions stay |
+| `audit-page-dates.test.ts` | Its new name is `audit-page-dates.test.tsx`. It walks for `DateTime` elements, which are now in the definition. It renders the page to HTML in the `Providers` wrapper of `list-pages.test.tsx` (`framed()`), and asserts the `datetime` and the text of the one `<time>`. This is stronger |
+| `roles-table.test.tsx` | It renders `await RolesPage()` in `Providers`, with the mocks of `roles-pages.test.tsx`. It does not render `DataTable` with a `mode` of its own. The assertions stay, with the changes of section 10 (items 3 to 5) |
+| `user-detail-model.test.ts` | The three `nodeCells` results (lines 119-127) get `orgId`. The unreadable PRN gives `null` for `orgId` and `organization`, not "—" |
 | `roles-pages.test.tsx`, `user-detail-page.test.tsx` | No assertion changes. The header texts, the cell texts, the `row` counts and the axe tests must pass as they are |
 | `e2e-rows.test.ts` | The new row R32: the list length, the comment and the title. `IAM/README.md` names `R1`–`R32` |
 
@@ -380,22 +405,39 @@ text, test id, region and navigation name.
 
 **New unit tests.**
 
-- `tablePager`: `null` with no href, and the same props with one href.
+- **Tables 7 to 10 through their page.** Each test renders the page (`RolesPage`, `RolePage`, `UserPage`) or the
+  section in `Providers`. A test that makes its own `mode` does not prove the wiring of the page. Each table has
+  one case with more than 10 rows. That case finds the filter by its label: "Filter roles", "Filter holders",
+  "Filter identities" or "Filter memberships".
+- **`client-action-imports.test.ts`.** The model is the file with the same name in the agents console. One test:
+  no module that a client module reaches imports an actions module as a value. One test: no client module reaches
+  a module that imports `server-only`. The names of agents-console files do not go into the copy. The builder
+  adds one wrong import for each test, sees the test fail, and removes it. If the existing code violates a rule,
+  the builder stops and reports the list.
 - Payload: the row has exactly the fields of section 2, for each of the 10 tables. The pattern is "the page
   passes only the fields of the view type" in `list-pages.test.tsx`. The members test has one row with a
   menu and one with none. The second row must hold no grant id and no membership id.
-- Roles payload: the streamed HTML and the props hold no `permit(` text. Negative control: with `source` in
-  the row, the test fails.
+- Roles payload: the props of `DataTable` hold no `permit(` text. Negative control: with `source` in the row,
+  this assertion must fail. A check of the HTML of `react-dom/server` cannot fail, because that HTML has no
+  payload. R32 checks the real document.
 - Name: each table has the accessible name of section 5. The dead-letter table has its caption as its name.
 - "No more rows." for one cursor page (dead letters) and one offset page (members, with a search text).
-- Roles, cut list: no sort button, no filter, no group select, and the notice shows. A cut list with no role
-  shows no "No roles" heading (this test exists).
+- "No more rows." for Teams and Projects: one case in the `LIST_PAGES` loop of `node-pages.test.tsx:305`, with an
+  offset above 0 and no rows. The helper `visit` passes no search parameters today, so it gets a parameter.
+- Roles, cut list: no sort button, no filter, no group select and no page controls, and the notice shows.
+  A cut list with no role shows no "No roles" heading (this test exists).
 - Roles: an empty description is last in both directions. A filter with no match shows the layer text.
-- Holders: at 50 rows there are no controls and no browser pages. A sort by Name uses "Service account".
-- Memberships: 51 rows give two pages with the name "Memberships pages". A group shows its count. A cut list
-  has no controls.
+- Holders: at 50 rows there is no sort button, no filter and no page control. A sort by Name uses "Service account".
+- Identities: 51 rows all show, with no page controls.
+- Memberships: 51 rows all show, with no page controls. A cut list has no sort button, no filter, no group select
+  and no page controls, and all its 1000 rows show.
+- Memberships, groups: a group shows its count. Two organizations with one name give two groups, and no group
+  header shows an id. An unreadable PRN shows "—", sorts last and is in the group "None".
+- Memberships, empty: with no membership and no organization names, only "No memberships" shows.
 - Members: the Edit roles dialog is open, a refresh gives new row objects, and the dialog stays open with the
   selection of the user. Negative control: a `rowId` that changes with each render makes the test fail.
+- Members, a stopped save, through `DataTable`: after the save, a render with the same `rows` keeps Save locked.
+  A render with new row objects unlocks it.
 - Dead letters: an open `<details>` stays open after a refresh that removes a different row. Negative control:
   the same change of `rowId`.
 - Dead letters: after a discard inside a `SectionCard`, the focus is on the `h2` of the card. Today's test
@@ -406,6 +448,8 @@ text, test id, region and navigation name.
 - It records each `pageerror` and each `console` message of the type `error`, as R6 does.
 - It opens the page of each of the 10 tables with `page.goto` and waits for hydration. It expects the table by
   its accessible name and one known cell. At the end, the list of errors is empty.
+- It expects that the document of `/iam/roles` holds no `permit(`. The policies of the default world have that
+  text (`tests/e2e/support/world.ts:486-497`), and the document holds the payload.
 - The user page holds tables 9 and 10, so there are 9 page loads.
 - The world needs `DEAD_LETTERS_DESCRIPTOR` and two overrides. `users.searchUsers` gives one user.
   `authz.listRoleGrants` gives one `platform_admin` grant at Root for the holders page. It keeps the answers of
@@ -439,11 +483,13 @@ Nothing. No table needs a new option of the layer.
 
 - **State in a cell.** The members table depends on stable keys and a stable cell function (section 8). The
   new test is the control for a later change of the layer.
-- **No guard for action imports.** `IAM` has no test that refuses a Server Action in a client module. Next
-  gives no error for such an import, and the image parity check would fail later. The review checks the 10
-  files by hand. A copy of the test of the agents console is not in this work **[Call]**.
-- **Large lists.** Memberships can have 1000 rows. All are in the payload, as today. The table renders 50, or
-  all of them in a grouping. A cut list has no grouping.
+- **SMA-1134 and state.** SMA-1134 adds sort, filter and grouping to server-paged lists. A grouping in the
+  browser can then remove a row of table 1 or 4 from the page and lose its state. SMA-1134 must first move the
+  state of `MemberRowActions` and `<details>` to a parent, or keep these rows mounted.
+- **Action imports.** Next gives no error when a client module imports a Server Action. The two builds of
+  `images.yml` then get different chunk names (`docs/ops/RUNBOOK-containers.md:565-571`). The new test
+  `client-action-imports.test.ts` is the guard. It does not copy the check of the built chunks **[Call]**.
+- **Large lists.** Memberships can have 1000 rows. All are in the payload and all show, as today.
 - **Merge order.** SMA-1138 removes the old tools after this work. If this work is late, SMA-1138 cannot
   remove them.
 
@@ -451,23 +497,27 @@ Nothing. No table needs a new option of the layer.
 
 One pull request. A possible order of the tasks:
 
-1. `tablePager`, with `P/orgs/page.tsx` as its first user. `pager-footer.tsx` stays until task 5.
+1. `client-action-imports.test.ts`, before the first new client file.
 2. The simple server tables: Audit, Teams, Projects, Users.
 3. The complete tables: Roles, Holders, Identities, Memberships.
 4. Dead letters.
-5. Members, last, because it has the most state. Then delete `pager-footer.tsx`.
-6. R32, the README text, and the search for old imports.
+5. Members, last of the tables, because it has the most state. Then delete `pager-footer.tsx`.
+6. R32, the README and RUNBOOK texts, and the search for old imports.
 
-Tasks 2, 3 and 4 are independent of each other after task 1.
+Tasks 2, 3 and 4 are independent of each other.
 
 `IAM/README.md` changes in two places. The rule "A table is in a `SectionCard`" also says that a table is a
 `DataTable` with a definition file. The e2e row range becomes `R1`–`R32`.
+
+`docs/ops/RUNBOOK-containers.md` section 6 says that the IAM and gateway consoles have no import test. The work
+changes that sentence: the IAM console has the source test, and the gateway console has none.
 
 ## Done when
 
 - No file in `IAM` imports the `Table` primitives, `SortableTableHead`, `TableFilter` or `useTableView` of
   `@paigasus/ui`.
 - `C/pager-footer.tsx` and the two hand-made `<nav>` pagers are gone.
+- `client-action-imports.test.ts` passes, and each of its two tests failed one time in its negative control.
 - The gates of section 12 pass.
 - R32 passes against a production build, and its negative control failed one time for each kind of mode.
 - `git diff` against `main` shows changes only in `ts/apps/iam-console/**` and `docs/**`.
@@ -482,3 +532,26 @@ Tasks 2, 3 and 4 are independent of each other after task 1.
 ## Open questions for the user
 
 None.
+
+## Review record
+
+The review of `dc1aad712` had 16 points. The author checked each point in the code. All 16 are applied.
+
+| # | Point | Change |
+|---|---|---|
+| 1 | Pages of 50 rows in Memberships | Each complete table states its page size. All rows show at once, as today (sections 3, 5, 10, 12) |
+| 2 | The roles test loses the wiring of the page | The tests of tables 7 to 10 render the page or the section, with more than 10 rows (section 12) |
+| 3 | The reason for the `menu` identity was wrong | New reason in section 2, and a test of the locked Save button |
+| 4 | The import guard was a manual check | New `client-action-imports.test.ts`, with a negative control (section 12) |
+| 5 | The pager helper is not necessary | The helper is removed. Each page passes the pager object (section 6) |
+| 6 | Two organizations with one name were one group | `groupValue` holds the id. The accepted limit is removed (section 3) |
+| 7 | "—" was a text value | `organization` is `string \| null`, and the cell prints "—" (sections 2 and 4) |
+| 8 | The names notice with no memberships | It shows only with one or more memberships (section 7) |
+| 9 | The `permit(` check of the HTML cannot fail | The props assertion has the negative control, and R32 checks the document (section 12) |
+| 10 | Two more "no footer" assertions become empty | Both also assert that the pager navigation is absent (section 12) |
+| 11 | `audit-page-dates.test.ts` renders JSX | It becomes `.tsx` and uses the `Providers` wrapper (section 12) |
+| 12 | "No controls" was not exact | The text names the sort button, the filter, the group select and the page controls (sections 3 and 12) |
+| 13 | No test of "No more rows." on Teams and Projects | One case in the `LIST_PAGES` loop (section 12) |
+| 14 | State in a cell against the layer rule | The reason is in section 8, and the note for SMA-1134 is in "Costs and risks" |
+| 15 | "No more rows." above a Next link | One sentence in section 7 |
+| 16 | Three text errors | `roleKeys` is an array, the members table is not on the layer today, and the comment on the key changes |
