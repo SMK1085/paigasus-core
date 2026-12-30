@@ -6,7 +6,7 @@
 // that the revalidated page sends — the technique of iam-console's manage-controls.test.tsx.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { ReactNode } from 'react';
+import { startTransition, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
@@ -17,7 +17,6 @@ import { FORM_REASON_COPY } from '../../app/_components/error-copy';
 import { ServiceAccountFrame, type SectionRunner } from '../../app/_components/service-account-frame';
 import { ServiceAccountSection } from '../../app/_components/service-account-section';
 import type { ApiKeyRowView, IssueKeyState, SectionOk, SelectedView, ServiceAccountActions, ServiceAccountRowView } from '../../app/(console)/service-accounts/view';
-import { readAtFirstShow } from '../support/first-show';
 
 vi.mock('next/link', () => ({
   default: ({ href, children }: { href: string; children?: ReactNode }) => <a href={href}>{children}</a>,
@@ -564,22 +563,31 @@ describe('the token (§ 5.4)', () => {
   it('takes a "Revoke" after the issue action ends, also when the person starts at the first moment the token shows', async () => {
     const user = userEvent.setup();
     render(section(view(), actions()));
-    let disabledAtFirstShow: boolean | undefined;
-    let pressed: Promise<boolean> | undefined;
-    const atFirstShow = readAtFirstShow('token-value', () => {
-      disabledAtFirstShow = within(panel()).getByRole<HTMLButtonElement>('button', { name: 'Revoke' }).disabled;
-      pressed = readyRevoke().then((button) => fireEvent.click(button));
-      return true;
+    // A held transition of the test keeps each transition pending, so the state "the token is on the screen
+    // and the issue action still runs" stays until `release`. It does not depend on the React scheduler.
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    act(() => {
+      startTransition(async () => {
+        await held;
+      });
     });
 
     await user.click(within(panel()).getByRole('button', { name: 'Issue key' }));
     await waitFor(() => {
-      expect(atFirstShow()).toBe(true);
+      expect(screen.getByTestId('token-value').textContent).toBe(TOKEN);
+    });
+    expect(within(panel()).getByRole<HTMLButtonElement>('button', { name: 'Revoke' }).disabled).toBe(true);
+
+    const pressed = readyRevoke().then((button) => fireEvent.click(button));
+    await act(async () => {
+      release();
+      await held;
     });
     await pressed;
 
-    // The token is on the screen and the action still runs.
-    expect(disabledAtFirstShow).toBe(true);
     expect(question()).toBeDefined();
   });
 
