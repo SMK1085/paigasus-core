@@ -707,7 +707,7 @@ Items 1 to 7 are for IAM. Item 8 is for the agent host.
 
    ```bash
    kubectl -n <namespace> get secret paigasus-model-recipient -o json |
-     jq -er '.data["public-key"]' | base64 -d | openssl dgst -sha256 -r | cut -c1-16
+     jq -er '.data["public-key"] // empty' | base64 -d | openssl dgst -sha256 -r | cut -c1-16
    ```
 
    The output must be `<new key id>`. If it is different, wait until your tool changes the Secret,
@@ -1347,7 +1347,7 @@ start the next item.
    GATEWAY_SECRET="paigasus-gateway-model-key"
    [ ! -e "$OLD_COPY" ] &&
      (umask 077 && kubectl -n <namespace> get secret "$GATEWAY_SECRET" -o json |
-       jq -er --arg entry "$OLD_ENTRY" '.data[$entry]' | base64 -d > "$OLD_COPY") &&
+       jq -er --arg entry "$OLD_ENTRY" '.data[$entry] // empty' | base64 -d > "$OLD_COPY") &&
      wc -c "$OLD_COPY"
    ```
 
@@ -1474,8 +1474,9 @@ uses now. This is the new key id only when step 2 is complete.
 
 4. Do items 4 to 8 of [step 1](#step-1-add-the-new-private-key-to-each-gateway) for each Secret and
    each Deployment that does not have the key. In these items, use `<missing key id>` in place of
-   `<new key id>`. Keep all other entries and paths. Do not do items 1 to 3 of step 1, because they
-   make a new key pair.
+   `<new key id>`. Keep all other entries and paths. If the list has a path for this key and its file
+   does not exist any more, replace this path in item 6: a gateway does not start without a file of
+   its list. Do not do items 1 to 3 of step 1, because they make a new key pair.
 5. When each boot log shows `<missing key id>`, delete the copy in the working directory. Keep the
    original.
 
@@ -1495,33 +1496,58 @@ Then do one of these:
      [step 8](#step-8-remove-the-old-private-key-from-the-gateways). Do not start with step 4: it
      needs the accounts and the token files of step 3.
 
-**If no copy of the key exists**, each value that is sealed to this key is lost. No tool can open it.
-**Do not replace a value while IAM or the agent host still seals to the lost key.** The new value
-would also be lost. A running gateway can still have the key in memory. Do not restart it before the
-items below tell you.
+**If no copy of the key exists**, each value that is sealed to this key is lost, and an admin must
+enter it again ([step 5](#step-5-handle-each-credential-that-failed)). These rules apply:
 
-- **An old key is lost.**
-  1. If the list of a gateway has the path of the lost file, remove the path, and remove its entry
-     from a volume. A gateway does not start without a file of its list. It also does not start with
-     an empty list: if the list has no other key, first do step 1.
-  2. Do items 1 and 2 of the reseal of an old key (see above). Step 2 must be complete before item 3.
-  3. Do steps 3 to 8. The command reports `unknown_key_id` for each lost value. An admin replaces
-     these values ([step 5](#step-5-handle-each-credential-that-failed)). Do step 8 only for the old
-     keys that the gateways still have. If they have none, stop after step 7.
-- **The new key is lost.** The lost values are the ones that an admin entered after IAM or the agent
-  host got its public key, and the ones that step 4 resealed. A value that is still sealed to an old
-  key is not lost while the gateways have that old private key. So keep all old keys.
-  1. Do [step 1](#step-1-add-the-new-private-key-to-each-gateway) with another new key. In its item
-     6, **replace** the path of the lost file, and its entry in a volume. In its items 8 and 9, the
-     boot logs cannot show the id of the lost key.
-  2. Do [step 2](#step-2-give-iam-and-the-agent-host-the-new-public-key) with this key, for IAM and
-     for the agent host. "Before you start" shows how to make `admin-header`.
-  3. If the gateways have an old key, do steps 3 to 8. The command reports `unknown_key_id` for each
-     lost value. An admin replaces these values in step 5.
-  4. If the gateways have no old key, for example because step 8 is complete, each stored value is
-     lost. An admin replaces each vendor key and sets each agent credential again
-     ([step 5](#step-5-handle-each-credential-that-failed)). To find a value that you forgot, do
-     steps 3 to 7: step 6 must give exit code 0.
+- **Do not replace a value while IAM or the agent host still seals to the lost key.** The new value
+  would also be lost.
+- **Do not restart a gateway before the items below tell you.** Read the boot log of each pod that
+  runs (step 1, item 8). A pod that shows the lost key id in `key_ids` has the key in memory, and it
+  opens the values until it stops. If a boot log is not available, assume that the pod has the key.
+- A gateway does not start without a file of its list. So in step 1, item 6, **replace** the path of
+  the lost file, and its entry in a volume. In step 1, items 8 and 9, the boot logs cannot show the
+  lost key id.
+
+**An old key is lost:**
+
+1. Use one row:
+
+   | State | What you do |
+   |---|---|
+   | No pod has the lost key in memory. | Do item 2. |
+   | A pod has it, and step 2 is complete. | The admins first replace each value that they know. Then do item 2. |
+   | A pod has it, step 2 is not complete, and each gateway has the new key. | Complete step 2 first. It restarts no gateway. Then use the row before this one. |
+   | A pod has it, and a gateway does not have the new key. | Do item 2. The restart is necessary. The lost values do not work until an admin replaces them after step 2. |
+
+2. Correct each gateway that has the path of the lost file in its list:
+   - The list has a different key: remove the path, and its entry in a volume. Then do items 7 and 8
+     of step 1.
+   - The lost file is the only path: an empty list also stops the boot. If the new key exists, do
+     items 1 to 5 of this section for it. If not, do step 1. Replace the path as the rule says.
+3. Use one row:
+
+   | State | What you do |
+   |---|---|
+   | Step 5 sent you here. | Go back to step 5, and replace the lost values. The accounts and the token files of step 3 still exist: do not make new ones. |
+   | Each other case | Do items 1 and 2 of the reseal of an old key (see above). Then do steps 3 to 8. The command reports `unknown_key_id` for each lost value that remains. An admin replaces it in step 5. Do step 8 only for the old keys that the gateways still have. If they have none, stop after step 7. |
+
+**The new key is lost.** The lost values are the ones that an admin entered after IAM or the agent
+host got its public key, and the ones that step 4 resealed. A value that is still sealed to an old
+key is not lost while the gateways have that old private key. So keep all old keys. The restart in
+item 1 is necessary, and the lost values do not work from then until an admin replaces them. So first
+ask the admins to have the values ready.
+
+1. Do [step 1](#step-1-add-the-new-private-key-to-each-gateway) with another new key. Replace the path
+   as the rule says.
+2. Do [step 2](#step-2-give-iam-and-the-agent-host-the-new-public-key) with this key, for IAM and for
+   the agent host. "Before you start" shows how to make `admin-header`.
+3. Use one row. If the accounts and the token files of step 3 still exist, use them and do not do step
+   3 again:
+
+   | State | What you do |
+   |---|---|
+   | The gateways have an old key. | Do steps 3 to 8. The command reports `unknown_key_id` for each lost value. An admin replaces it in step 5. |
+   | The gateways have no old key, for example because step 8 is complete. | Each stored value is lost. An admin replaces each vendor key and sets each agent credential again. To find a value that you forgot, do steps 3 to 7: step 6 must give exit code 0. |
 
 ---
 
