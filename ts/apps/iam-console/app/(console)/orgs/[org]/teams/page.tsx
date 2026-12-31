@@ -4,11 +4,11 @@
 import type { Metadata } from 'next';
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
-import { ConsolePage, ZoneLink } from '@paigasus/app-shell';
-import { EmptyState, SectionCard, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
+import { ConsolePage } from '@paigasus/app-shell';
+import { SectionCard } from '@paigasus/ui';
+import { DataTable } from '@paigasus/ui/data-table';
 import { CreateDialog } from '../../../../_components/create-dialog';
 import { PageError } from '../../../../_components/page-error';
-import { pagerFooter } from '../../../../_components/pager-footer';
 import { SectionError } from '../../../../_components/section-error';
 import { iamClients, mayI } from '../../../../../lib/console';
 import { offsetPagerHrefs, parseOffset } from '../../../../../lib/paging';
@@ -17,6 +17,7 @@ import { NodeHeader } from '../../node-header';
 import { NodeTabs } from '../../node-tabs';
 import { createTeamAction } from '../actions';
 import { loadOrganization, loadOrganizationAccess, loadTeamList, type TeamList } from '../load';
+import { teamsTable, type TeamTableRow } from './teams-table';
 
 export const metadata: Metadata = { title: 'Teams · Organization' };
 
@@ -26,35 +27,15 @@ type Props = {
 };
 
 function TeamTable({ orgId, list }: { readonly orgId: string; readonly list: TeamList }): ReactElement {
-  if (list.rows.length === 0 && list.offset === 0) return <EmptyState headingLevel={3} title="No teams yet" />;
-  return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>Name</TableHead>
-          <TableHead>Slug</TableHead>
-          <TableHead>Status</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {list.rows.map((row) => (
-          <TableRow key={row.prn}>
-            <TableCell>
-              {row.teamId === null ? (
-                row.name
-              ) : (
-                <ZoneLink href={`/iam/orgs/${orgId}/teams/${row.teamId}`} className="hover:underline">
-                  {row.name}
-                </ZoneLink>
-              )}
-            </TableCell>
-            <TableCell>{row.slug}</TableCell>
-            <TableCell>{statusColumnLabel(row.lifecycle)}</TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
-  );
+  const rows = list.rows.map((row): TeamTableRow => ({
+    prn: row.prn,
+    href: row.teamId === null ? null : `/iam/orgs/${orgId}/teams/${row.teamId}`,
+    name: row.name,
+    slug: row.slug,
+    status: statusColumnLabel(row.lifecycle),
+  }));
+  const pager = { label: 'Team pages', ...offsetPagerHrefs(`/iam/orgs/${orgId}/teams`, 'offset', list.offset, list.nextOffset) };
+  return <DataTable table={teamsTable} rows={rows} label="Teams" mode={{ kind: 'server', pager }} empty={{ title: 'No teams yet' }} />;
 }
 
 export default async function OrganizationTeamsPage({ params, searchParams }: Props): Promise<ReactElement> {
@@ -79,7 +60,6 @@ export default async function OrganizationTeamsPage({ params, searchParams }: Pr
             <CreateDialog label="Create team" testId="create-team" formTitle="Create team" createdMessage="Team created." action={createTeamAction} hidden={{ orgPrn: node.prn }} />
           ) : undefined
         }
-        footer={teams.ok ? pagerFooter({ label: 'Team pages', ...offsetPagerHrefs(`/iam/orgs/${node.orgId}/teams`, 'offset', teams.value.offset, teams.value.nextOffset) }) : undefined}
       >
         {teams.ok ? <TeamTable orgId={node.orgId} list={teams.value} /> : <SectionError headingLevel={3} error={teams.error} />}
       </SectionCard>

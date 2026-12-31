@@ -25,7 +25,16 @@ function Row({ label, testId, children }: { readonly label: string; readonly tes
 
 const LIST_CLASS = 'grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2 text-sm';
 
-export function ExternalAgentDetails({ agent, actions }: { readonly agent: ExternalAgentView; readonly actions?: ReactElement | undefined }): ReactElement {
+export type ExternalAgentDetailsProps = {
+  readonly agent: ExternalAgentView;
+  readonly actions?: ReactElement | undefined;
+  /** The card with the credential controls, between the two cards. */
+  readonly credential?: ReactElement | undefined;
+  /** The card that shows who can call the agent, below the credential. */
+  readonly access?: ReactElement | undefined;
+};
+
+export function ExternalAgentDetails({ agent, actions, credential, access }: ExternalAgentDetailsProps): ReactElement {
   return (
     <>
       <SectionCard title="Registration" data-testid="external-agent-registration" actions={actions}>
@@ -49,6 +58,9 @@ export function ExternalAgentDetails({ agent, actions }: { readonly agent: Exter
             )}
           </Row>
           {agent.address === null ? null : <Row label="Health path">{agent.address.healthPath === '' ? 'None' : <Untrusted>{agent.address.healthPath}</Untrusted>}</Row>}
+          <Row label="Credential" testId="external-agent-credential-state">
+            {agent.credentialSet ? 'Set' : 'Not set'}
+          </Row>
           <Row label="Gateway route" testId="external-agent-route">
             <code>
               <Untrusted>{agent.gatewayRoute}</Untrusted>
@@ -72,6 +84,8 @@ export function ExternalAgentDetails({ agent, actions }: { readonly agent: Exter
           )}
         </dl>
       </SectionCard>
+      {credential}
+      {access}
       <SectionCard title="Observed state" data-testid="external-agent-observed">
         <dl className={LIST_CLASS}>
           <Row label="Health">{agent.health}</Row>

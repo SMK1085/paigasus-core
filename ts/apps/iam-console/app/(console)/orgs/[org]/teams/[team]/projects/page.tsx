@@ -4,11 +4,11 @@
 import type { Metadata } from 'next';
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
-import { ConsolePage, ZoneLink } from '@paigasus/app-shell';
-import { EmptyState, SectionCard, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
+import { ConsolePage } from '@paigasus/app-shell';
+import { SectionCard } from '@paigasus/ui';
+import { DataTable } from '@paigasus/ui/data-table';
 import { CreateDialog } from '../../../../../../_components/create-dialog';
 import { PageError } from '../../../../../../_components/page-error';
-import { pagerFooter } from '../../../../../../_components/pager-footer';
 import { SectionError } from '../../../../../../_components/section-error';
 import { discovery, iamClients, mayI, sessionToken } from '../../../../../../../lib/console';
 import { offsetPagerHrefs, parseOffset } from '../../../../../../../lib/paging';
@@ -17,6 +17,7 @@ import { NodeHeader } from '../../../../node-header';
 import { NodeTabs } from '../../../../node-tabs';
 import { createProjectAction } from '../actions';
 import { loadProjectList, loadTeam, loadTeamAccess, type ProjectList } from '../load';
+import { projectsTable, type ProjectTableRow } from './projects-table';
 
 export const metadata: Metadata = { title: 'Projects · Team' };
 
@@ -26,35 +27,15 @@ type Props = {
 };
 
 function ProjectTable({ base, list }: { readonly base: string; readonly list: ProjectList }): ReactElement {
-  if (list.rows.length === 0 && list.offset === 0) return <EmptyState headingLevel={3} title="No projects yet" />;
-  return (
-    <Table>
-      <TableHeader>
-        <TableRow>
-          <TableHead>Name</TableHead>
-          <TableHead>Slug</TableHead>
-          <TableHead>Status</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {list.rows.map((row) => (
-          <TableRow key={row.prn}>
-            <TableCell>
-              {row.projectId === null ? (
-                row.name
-              ) : (
-                <ZoneLink href={`${base}/projects/${row.projectId}`} className="hover:underline">
-                  {row.name}
-                </ZoneLink>
-              )}
-            </TableCell>
-            <TableCell>{row.slug}</TableCell>
-            <TableCell>{statusColumnLabel(row.lifecycle)}</TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
-  );
+  const rows = list.rows.map((row): ProjectTableRow => ({
+    prn: row.prn,
+    href: row.projectId === null ? null : `${base}/projects/${row.projectId}`,
+    name: row.name,
+    slug: row.slug,
+    status: statusColumnLabel(row.lifecycle),
+  }));
+  const pager = { label: 'Project pages', ...offsetPagerHrefs(`${base}/projects`, 'offset', list.offset, list.nextOffset) };
+  return <DataTable table={projectsTable} rows={rows} label="Projects" mode={{ kind: 'server', pager }} empty={{ title: 'No projects yet' }} />;
 }
 
 export default async function TeamProjectsPage({ params, searchParams }: Props): Promise<ReactElement> {
@@ -84,7 +65,6 @@ export default async function TeamProjectsPage({ params, searchParams }: Props):
             <CreateDialog label="Create project" testId="create-project" formTitle="Create project" createdMessage="Project created." action={createProjectAction} hidden={{ teamPrn: node.prn }} />
           ) : undefined
         }
-        footer={projects.ok ? pagerFooter({ label: 'Project pages', ...offsetPagerHrefs(`${base}/projects`, 'offset', projects.value.offset, projects.value.nextOffset) }) : undefined}
       >
         {projects.ok ? <ProjectTable base={base} list={projects.value} /> : <SectionError headingLevel={3} error={projects.error} />}
       </SectionCard>

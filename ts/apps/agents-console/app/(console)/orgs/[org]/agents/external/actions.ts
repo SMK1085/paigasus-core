@@ -6,8 +6,16 @@
 // access. There is no revalidatePath and no navigation: the client goes to the next page, or refreshes
 // this one, itself.
 import { agentClientsForAction } from '../../../../../../lib/agents';
-import { archiveExternal, registerExternal, setExternalEnabled, updateExternal } from './commands';
-import type { ChangeExternalResult, RegisterExternalInput, RegisterExternalResult, SetExternalEnabledInput, UpdateExternalInput } from './external-state';
+import { archiveExternal, clearExternalCredential, registerExternal, setExternalCredential, setExternalEnabled, updateExternal } from './commands';
+import type {
+  ChangeExternalResult,
+  ClearExternalCredentialInput,
+  RegisterExternalInput,
+  RegisterExternalResult,
+  SetExternalCredentialInput,
+  SetExternalEnabledInput,
+  UpdateExternalInput,
+} from './external-state';
 
 export async function registerExternalAgentAction(input: RegisterExternalInput): Promise<RegisterExternalResult> {
   const access = await agentClientsForAction();
@@ -31,4 +39,16 @@ export async function archiveExternalAgentAction(agentPrn: string): Promise<Chan
   const access = await agentClientsForAction();
   if (access.kind === 'relogin') return { kind: 'relogin' };
   return archiveExternal({ external: access.external }, agentPrn);
+}
+
+export async function setExternalAgentCredentialAction(input: SetExternalCredentialInput): Promise<ChangeExternalResult> {
+  const access = await agentClientsForAction();
+  if (access.kind === 'relogin') return { kind: 'relogin' };
+  return setExternalCredential({ external: access.external }, input);
+}
+
+export async function clearExternalAgentCredentialAction(input: ClearExternalCredentialInput): Promise<ChangeExternalResult> {
+  const access = await agentClientsForAction();
+  if (access.kind === 'relogin') return { kind: 'relogin' };
+  return clearExternalCredential({ external: access.external }, input);
 }

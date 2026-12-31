@@ -300,7 +300,8 @@ test('each other answer of the gateway has its own text', async ({ page, harness
     [gatewayError(403, 'insufficient-permissions'), 'The gateway did not permit this call. The right to read or to manage an agent does not include the right to call it.'],
     [gatewayError(429, 'rate-limited'), 'Too many requests, or too many calls to agents that are open at the same time.'],
     [gatewayError(502, 'agent-unavailable'), 'The gateway got no valid answer from the agent.'],
-    [gatewayError(502, 'agent-credential-refused'), 'The agent refused the credential of the gateway.'],
+    [gatewayError(502, 'agent-credential-refused'), 'The agent refused the authentication of the gateway.'],
+    [gatewayError(502, 'agent-credential-unavailable'), 'The gateway could not open the credential of this agent.'],
     [gatewayError(503, 'agent-registry-unavailable'), 'The gateway cannot read the list of the agents now.'],
   ];
   for (const [answer, text] of cases) {

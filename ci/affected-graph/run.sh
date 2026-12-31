@@ -379,6 +379,17 @@ run_suite() {
   # one-directional: paigasus-kernel-rs deliberately absent (a binding edit must not rebuild the kernel).
   run_case "binding-oneway-wasm" "rs/crates/bindings/paigasus-wasm/src/lib.rs" \
     "paigasus-wasm-rs,paigasus-kernel-ts"
+  # The same edit while a napi lock file exists beside the crates. `napi build` (@napi-rs/cli 3.13)
+  # writes `.napi-rs-filesystem-reconciliation.<hash>.swp` files directly into rs/crates/bindings/.
+  # A Moon project glob that matches a FILE makes its parent directory a project, so without the
+  # `!rs/crates/bindings/.*` glob in .moon/workspace.yml Moon reports a project `bindings` here.
+  # *.swp is git-ignored, and the trap removes the file when the gate stops early.
+  LOOSE_FILE="$REPO_ROOT/rs/crates/bindings/.napi-rs-filesystem-reconciliation.affected-smoke-$$.swp"
+  trap 'rm -f "$LOOSE_FILE"' EXIT
+  : >"$LOOSE_FILE"
+  run_case "binding-napi-lock-file" "rs/crates/bindings/paigasus-wasm/src/lib.rs" \
+    "paigasus-wasm-rs,paigasus-kernel-ts"
+  rm -f "$LOOSE_FILE"
   # parity crate edit -> only the parity crate. One-directional w.r.t. the kernel: a parity edit
   # must NOT rebuild the kernel (paigasus-kernel-rs deliberately absent), now enforced implicitly by
   # strict equality. Confirms Moon treats the cross-project corpus `inputs` of the py/ts test tasks

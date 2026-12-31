@@ -108,11 +108,20 @@ describe('devAgentsWorld', () => {
     expect(ConnectError.from(thrown).details).toMatchObject([{ value: { reason: 'forbidden', domain: 'agents.paigasus.io' } }]);
   });
 
-  it('reports the seven capabilities', () => {
+  it('seeds a credential for the first external agent only', () => {
+    const request = { orgPrn: ORG_PRN, includeArchived: false, pageSize: 0, pageToken: '' };
+    const listed = devAgentsWorld().listExternalAgents?.(request as never) as { agents: { label: string; credentialSet: boolean }[] };
+    expect(listed.agents.map((agent) => [agent.label, agent.credentialSet])).toEqual([
+      ['travel-planner', true],
+      ['price-watch', false],
+    ]);
+  });
+
+  it('reports the eight capabilities', () => {
     expect(DEV_AGENTS_DESCRIPTOR).toEqual({
       service: 'agents',
       version: '0.0.0-dev',
-      capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory', 'agents.timers', 'agents.authoring', 'agents.external'],
+      capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory', 'agents.timers', 'agents.authoring', 'agents.external', 'agents.external.credential'],
     });
   });
 

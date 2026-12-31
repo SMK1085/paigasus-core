@@ -118,11 +118,11 @@ describe.each([
 
 describe('nodeCells', () => {
   it('names the node of a membership', () => {
-    expect(nodeCells(teamPrn, new Map([[IDS.orgA, 'Acme']]))).toEqual({ organization: 'Acme', node: `Team ${IDS.teamA1}` });
-    expect(nodeCells(orgPrn(IDS.orgB), new Map())).toEqual({ organization: `Organization ${IDS.orgB}`, node: 'Organization' });
+    expect(nodeCells(teamPrn, new Map([[IDS.orgA, 'Acme']]))).toEqual({ orgId: IDS.orgA, organization: 'Acme', node: `Team ${IDS.teamA1}` });
+    expect(nodeCells(orgPrn(IDS.orgB), new Map())).toEqual({ orgId: IDS.orgB, organization: `Organization ${IDS.orgB}`, node: 'Organization' });
   });
 
   it('shows a PRN that it cannot read as it is', () => {
-    expect(nodeCells('not-a-prn', new Map())).toEqual({ organization: '—', node: 'not-a-prn' });
+    expect(nodeCells('not-a-prn', new Map())).toEqual({ orgId: null, organization: null, node: 'not-a-prn' });
   });
 });

@@ -9,6 +9,7 @@ import { Code } from '@connectrpc/connect';
 import { agentsError, createFakeExternalAgents, denial, type FakeAgentsHandlers, type FakeIamHandlers } from '@paigasus/console-core/testing';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
 
+import { createFakeAgentAccess, type FakeAgentAccessOptions } from '../../support/fake-agent-access';
 import { agentId, agentPrn, INBOX_PRINCIPAL_PRN, ORG_ID, ORG_PRN, PRINCIPAL_PRN } from './ids';
 import { createOps, INBOX_A_AGENT_INDEX, INBOX_A_PRN, INBOX_B_AGENT_INDEX, INBOX_B_PRN, type Ops, type OpsOptions } from './ops-world';
 
@@ -37,6 +38,12 @@ export const EXTERNAL_AGENT_LABEL = 'travel-planner';
 export const EXTERNAL_AGENT_URL = 'https://travel.example.com/private-name/run';
 export const NEW_EXTERNAL_AGENT_ID = agentId(2001);
 
+/**
+ * The credentials that the leak scan gives to an external agent (SMA-1045). The characters `<&">` prove
+ * the escaped forms of `variants()` (leak.ts). The `refused` value has spaces, so the console refuses it.
+ */
+export const AGENT_CREDENTIAL_CANARIES = { registered: 'canary-<&">-registered-81c2', replaced: 'canary-<&">-replaced-93d4', moved: 'canary-<&">-moved-a5e6', refused: 'canary refused 5b7e' } as const;
+
 const CREATED = { seconds: 1_788_000_000n, nanos: 0 };
 
 export type Descriptor = { service: string; version: string; capabilities: string[] };
@@ -44,7 +51,7 @@ export const IAM_DESCRIPTOR: Descriptor = { service: 'iam', version: '0.0.0-e2e'
 export const AGENTS_DESCRIPTOR: Descriptor = {
   service: 'agents',
   version: '0.0.0-e2e',
-  capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory', 'agents.timers', 'agents.authoring', 'agents.external'],
+  capabilities: ['agents.registry', 'agents.operations', 'agents.approvals', 'agents.memory', 'agents.timers', 'agents.authoring', 'agents.external', 'agents.external.credential'],
 };
 
 /** What a new agent can use on the fake host (SMA-1001). */
@@ -65,7 +72,13 @@ const SERVICE_ACCOUNTS = [
   { prn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000c2', ownerPrn: ORG_PRN, name: 'retired-bot', status: 'disabled' },
 ];
 
+/** Two people of the organization, for the access card (SMA-1073). */
+export const ANN = { prn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000d1', email: 'ann@example.test', displayName: 'Ann Lee' } as const;
+export const BOB = { prn: 'prn:pgs:iam:::principal/0190a1e5-0000-7000-8000-0000000000d2', email: 'bob@example.test', displayName: 'Bob Ray' } as const;
+
 export type WorldOptions = {
+  /** The grants of the role `agent_user`, and what IAM permits (SMA-1073). */
+  readonly access?: Partial<FakeAgentAccessOptions>;
   /** The instructions of every agent. */
   readonly instructions?: string;
   /** Give the first agent a name and a model id of 120 characters with no space (LONG_NAME, LONG_MODEL). */
@@ -79,25 +92,29 @@ export type WorldOptions = {
   readonly rights?: 'registrar' | 'none';
   /** The external agent of the world is archived. */
   readonly externalArchived?: boolean;
+  /** The external agent of the world has a stored credential. */
+  readonly externalCredentialSet?: boolean;
+  /** The host has the public key setting. The default is true. */
+  readonly externalCredentialsConfigured?: boolean;
+  /** The URL of the external agent, in its parsed form. The default is EXTERNAL_AGENT_URL. */
+  readonly externalUrl?: string;
+  /** The version of the external agent. The default is 1. */
+  readonly externalVersion?: bigint;
   /** Replace single handlers of the agent host, for example with one that throws agentsError(). */
   readonly agents?: FakeAgentsHandlers;
   /** The operator side of the host: inboxes, events, runs and approvals (ops-world.ts). */
   readonly ops?: OpsOptions;
 };
 
-export function iamHandlers(): FakeIamHandlers {
+export function iamHandlers(options: WorldOptions = {}): FakeIamHandlers {
   return {
+    ...createFakeAgentAccess({ orgPrn: ORG_PRN, people: [ANN, BOB], accounts: SERVICE_ACCOUNTS, ...options.access }).handlers,
     'authn.whoAmI': () => ({
       principalPrn: PRINCIPAL_PRN,
       status: 'active',
       issuer: 'fake-idp',
       subject: 'e2e-user',
       memberships: [{ id: '0190a1d4-0000-7000-8000-0000000000f1', principalPrn: PRINCIPAL_PRN, nodePrn: ORG_PRN }],
-    }),
-    'authz.listRoleGrants': () => ({ grants: [] }),
-    'authz.isAuthorized': () => ({ allowed: true, determiningPolicies: [], reason: '' }),
-    'serviceAccounts.listServiceAccounts': (req) => ({
-      serviceAccounts: SERVICE_ACCOUNTS.filter((account) => account.ownerPrn === req.ownerPrn).slice(Number(req.offset), Number(req.offset) + req.limit),
     }),
     'tenancy.getOrganization': (req) => {
       if (req.prn !== ORG_PRN) throw denial({ code: Code.NotFound, reason: 'not-found' });
@@ -143,7 +160,19 @@ export function agentsHandlers(options: WorldOptions = {}, ops: Ops = createOps(
     hostedNames: () => agents.map((agent) => agent.name),
     newId: () => NEW_EXTERNAL_AGENT_ID,
     now: () => CREATED.seconds,
-    seeds: [{ id: EXTERNAL_AGENT_ID, label: EXTERNAL_AGENT_LABEL, description: 'Plans a trip.', url: EXTERNAL_AGENT_URL, healthPath: '/ping', archived: options.externalArchived === true }],
+    credentialsConfigured: options.externalCredentialsConfigured ?? true,
+    seeds: [
+      {
+        id: EXTERNAL_AGENT_ID,
+        label: EXTERNAL_AGENT_LABEL,
+        description: 'Plans a trip.',
+        url: options.externalUrl ?? EXTERNAL_AGENT_URL,
+        healthPath: '/ping',
+        archived: options.externalArchived === true,
+        credentialSet: options.externalCredentialSet === true,
+        version: options.externalVersion ?? 1n,
+      },
+    ],
   });
   return {
     ...external,

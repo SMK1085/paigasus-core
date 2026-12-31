@@ -142,7 +142,8 @@ describe('the key field', () => {
     panel();
     await openAdd(user);
     expect(secretField().type).toBe('password');
-    expect(secretField().getAttribute('autocomplete')).toBe('off');
+    expect(secretField().getAttribute('autocomplete')).toBe('new-password');
+    for (const optOut of ['data-1p-ignore', 'data-lpignore', 'data-bwignore']) expect(secretField().getAttribute(optOut)).toBe('true');
     expect(secretField().required).toBe(true);
     expect(secretField().value).toBe('');
   });

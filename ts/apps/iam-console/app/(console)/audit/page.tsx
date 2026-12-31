@@ -5,12 +5,14 @@
 import type { Metadata } from 'next';
 import type { ReactElement } from 'react';
 import { notFound } from 'next/navigation';
-import { ConsolePage, ZoneLink } from '@paigasus/app-shell';
-import { DateTime, EmptyState, ErrorState, PageHeader, SectionCard, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@paigasus/ui';
+import { ConsolePage } from '@paigasus/app-shell';
+import { ErrorState, PageHeader, SectionCard } from '@paigasus/ui';
+import { DataTable } from '@paigasus/ui/data-table';
 import { PRESENTATION_COPY } from '../../_components/error-copy';
 import { PageError } from '../../_components/page-error';
 import { discovery, iamClients, sessionToken } from '../../../lib/console';
 import { parseCursor } from '../../../lib/paging';
+import { auditTable } from './audit-table';
 import { auditGate, loadAuditPage } from './load';
 
 export const metadata: Metadata = { title: 'Audit' };
@@ -40,62 +42,24 @@ export default async function AuditPage({ searchParams }: Props): Promise<ReactE
   if (!data.ok) return <PageError error={data.error} />;
   const { rows, cursor, nextCursor } = data.value;
 
-  // No link, no footer: the card then has no empty part.
-  const pages =
-    cursor === '' && nextCursor === null ? undefined : (
-      <nav aria-label="Audit pages" className="flex gap-4 text-sm">
-        {cursor === '' ? null : (
-          <ZoneLink href="/iam/audit" className="hover:underline">
-            First page
-          </ZoneLink>
-        )}
-        {nextCursor === null ? null : (
-          <ZoneLink href={`/iam/audit?cursor=${encodeURIComponent(nextCursor)}`} className="hover:underline">
-            Next
-          </ZoneLink>
-        )}
-      </nav>
-    );
-
   return (
     <ConsolePage crumbs={[{ label: 'Audit' }]} className="gap-6" header={<PageHeader title="Audit log" />}>
-      <SectionCard title="Entries" footer={pages}>
-        {rows.length === 0 ? (
-          <EmptyState headingLevel={3} title="No audit entries" />
-        ) : (
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Time</TableHead>
-                <TableHead>Actor</TableHead>
-                <TableHead>Action</TableHead>
-                <TableHead>Resource</TableHead>
-                <TableHead>Outcome</TableHead>
-                <TableHead>Correlation id</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map((row) => (
-                <TableRow key={row.id}>
-                  <TableCell>
-                    <DateTime value={row.occurredAt} />
-                  </TableCell>
-                  <TableCell>
-                    <code className="text-xs">{row.actorPrn}</code>
-                  </TableCell>
-                  <TableCell>{row.action}</TableCell>
-                  <TableCell>
-                    <code className="text-xs">{row.resourcePrn}</code>
-                  </TableCell>
-                  <TableCell>{row.outcome}</TableCell>
-                  <TableCell>
-                    <code className="text-xs">{row.correlationId}</code>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        )}
+      <SectionCard title="Entries">
+        <DataTable
+          table={auditTable}
+          rows={rows}
+          label="Entries"
+          mode={{
+            kind: 'server',
+            pager: {
+              label: 'Audit pages',
+              previousHref: cursor === '' ? null : '/iam/audit',
+              previousLabel: 'First page',
+              nextHref: nextCursor === null ? null : `/iam/audit?cursor=${encodeURIComponent(nextCursor)}`,
+            },
+          }}
+          empty={{ title: 'No audit entries' }}
+        />
       </SectionCard>
     </ConsolePage>
   );

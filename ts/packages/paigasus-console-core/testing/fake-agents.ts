@@ -79,6 +79,10 @@ import {
   type SetExternalAgentEnabledResponseSchema,
   type ArchiveExternalAgentRequest,
   type ArchiveExternalAgentResponseSchema,
+  type SetExternalAgentCredentialRequest,
+  type SetExternalAgentCredentialResponseSchema,
+  type ClearExternalAgentCredentialRequest,
+  type ClearExternalAgentCredentialResponseSchema,
 } from '@paigasus/proto/agents';
 import type { TlsMaterial } from './tls';
 
@@ -100,7 +104,15 @@ export type FakeAgentsRegistryCall = {
 
 /** One call of ExternalAgentService (SMA-1041). */
 export type FakeAgentsExternalCall = {
-  readonly method: 'RegisterExternalAgent' | 'GetExternalAgent' | 'ListExternalAgents' | 'UpdateExternalAgent' | 'SetExternalAgentEnabled' | 'ArchiveExternalAgent';
+  readonly method:
+    | 'RegisterExternalAgent'
+    | 'GetExternalAgent'
+    | 'ListExternalAgents'
+    | 'UpdateExternalAgent'
+    | 'SetExternalAgentEnabled'
+    | 'ArchiveExternalAgent'
+    | 'SetExternalAgentCredential'
+    | 'ClearExternalAgentCredential';
   readonly authorization: string | null;
   /** The decoded request message. A test asserts on its fields. */
   readonly request: unknown;
@@ -171,6 +183,8 @@ export type FakeAgentsHandlers = {
   updateExternalAgent?: (req: UpdateExternalAgentRequest) => Answer<MessageInitShape<typeof UpdateExternalAgentResponseSchema>>;
   setExternalAgentEnabled?: (req: SetExternalAgentEnabledRequest) => Answer<MessageInitShape<typeof SetExternalAgentEnabledResponseSchema>>;
   archiveExternalAgent?: (req: ArchiveExternalAgentRequest) => Answer<MessageInitShape<typeof ArchiveExternalAgentResponseSchema>>;
+  setExternalAgentCredential?: (req: SetExternalAgentCredentialRequest) => Answer<MessageInitShape<typeof SetExternalAgentCredentialResponseSchema>>;
+  clearExternalAgentCredential?: (req: ClearExternalAgentCredentialRequest) => Answer<MessageInitShape<typeof ClearExternalAgentCredentialResponseSchema>>;
 };
 
 export type FakeAgents = {
@@ -345,6 +359,16 @@ export async function startFakeAgents(opts: { handlers?: FakeAgentsHandlers; tls
           externalCalls.push({ method: 'ArchiveExternalAgent', authorization: ctx.requestHeader.get('authorization'), request: req });
           if (handlers.archiveExternalAgent === undefined) throw registryForbidden();
           return handlers.archiveExternalAgent(req);
+        },
+        setExternalAgentCredential(req: SetExternalAgentCredentialRequest, ctx: HandlerContext) {
+          externalCalls.push({ method: 'SetExternalAgentCredential', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.setExternalAgentCredential === undefined) throw registryForbidden();
+          return handlers.setExternalAgentCredential(req);
+        },
+        clearExternalAgentCredential(req: ClearExternalAgentCredentialRequest, ctx: HandlerContext) {
+          externalCalls.push({ method: 'ClearExternalAgentCredential', authorization: ctx.requestHeader.get('authorization'), request: req });
+          if (handlers.clearExternalAgentCredential === undefined) throw registryForbidden();
+          return handlers.clearExternalAgentCredential(req);
         },
       });
       router.service(ApprovalService, {

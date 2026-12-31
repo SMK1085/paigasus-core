@@ -5,6 +5,7 @@
 import 'server-only';
 import type { Crumb } from '@paigasus/app-shell';
 import { switcherOrgs } from '@paigasus/console-core';
+import { NodeStatus } from '@paigasus/sdk/iam/types';
 import { AGENTS_BASE_PATH, agentsPath, inboxesPath, orgPath } from './nav';
 
 export const homeCrumb: Crumb = { label: 'Home', href: `${AGENTS_BASE_PATH}/overview` };
@@ -15,6 +16,13 @@ export const homeCrumb: Crumb = { label: 'Home', href: `${AGENTS_BASE_PATH}/over
  */
 export function orgNameOf(scopes: Parameters<typeof switcherOrgs>[0], orgId: string): string {
   return switcherOrgs(scopes).find((entry) => entry.orgId.toLowerCase() === orgId)?.label ?? orgId;
+}
+
+/** True only when IAM says that the organization is archived. A failed read gives false: IAM decides at each write. */
+export function orgArchived(scopes: Parameters<typeof switcherOrgs>[0], orgId: string): boolean {
+  if (!scopes.ok) return false;
+  const entry = scopes.value.entries.find((candidate) => candidate.kind === 'organization' && candidate.orgId.toLowerCase() === orgId);
+  return entry?.lifecycle?.status === NodeStatus.ARCHIVED;
 }
 
 export function orgCrumbs(orgId: string, orgName: string): Crumb[] {

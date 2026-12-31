@@ -5,7 +5,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ZoneProvider } from '@paigasus/app-shell';
-import { CALL_FAILURE_CODES, readCallFailure, type CallFailure } from '../../app/_components/agent-call-failure';
+import { CALL_FAILURE_CODES, MAY_HAVE_MESSAGE, readCallFailure, type CallFailure } from '../../app/_components/agent-call-failure';
 import { CALL_FAILURE_COPY, newConversationText, notCallable, runProblemText, runStateText } from '../../app/_components/agent-call-copy';
 import { applyEvents, endRun, newRun, type Run, type RunEnd } from '../../app/_components/agent-call-model';
 import { createDrains, DRAIN_MS, MAX_DRAINS, runAgentCall } from '../../app/_components/agent-call-run';
@@ -152,8 +152,18 @@ describe('AgentCallView', () => {
 describe('the texts', () => {
   it('names the role for a 404 of the gateway, and has a text for each code', () => {
     expect(CALL_FAILURE_COPY['agent-not-found']).toContain('agent_user');
+    expect(CALL_FAILURE_COPY['agent-not-found']).toMatch(/ A change of the agent takes effect after at most 30 seconds\. If the gateway cannot load its routes, it can take 300 seconds\.$/);
     expect(Object.keys(CALL_FAILURE_COPY).sort()).toEqual(CALL_FAILURE_CODES.filter((code) => code !== 'other').sort());
     expect(runProblemText({ kind: 'refused', failure: { code: 'other', presentation: 'forbidden', correlationId: null } })).toContain('You do not have access');
+  });
+
+  it('has a text for each credential answer of the gateway', () => {
+    expect(CALL_FAILURE_COPY['credential-refused']).toBe(
+      'The agent refused the authentication of the gateway. The credential is missing or wrong. A change of the credential takes effect after at most 30 seconds. If the gateway cannot load its routes, it can take 300 seconds. Ask the administrator of the agent.',
+    );
+    expect(CALL_FAILURE_COPY['credential-unavailable']).toBe('The gateway could not open the credential of this agent. The agent did not get the message. Ask an operator.');
+    // The gateway did not call the agent.
+    expect(MAY_HAVE_MESSAGE.has('credential-unavailable')).toBe(false);
   });
 
   it.each(['agent-unavailable', 'agent-stream-limit', 'agent-event-refused', 'agent-route-changed', 'agent-registry-unavailable'])('has an own text for the stream code %s', (code) => {
