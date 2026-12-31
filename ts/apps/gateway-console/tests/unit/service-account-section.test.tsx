@@ -873,6 +873,16 @@ describe('the two tables (SMA-1138)', () => {
     expect(within(screen.getByRole('table', { name: 'API keys' })).getByRole('rowheader').textContent).toContain('pgs_unit_old');
   });
 
+  it.each([
+    ['no Revoke column to a viewer', false, 0],
+    ['the Revoke column to a person who can revoke', true, 1],
+  ])('gives %s of the API keys', (_name, revoke, count) => {
+    render(section(view({ selected: selected({ controls: { ...ALL_CONTROLS, revoke } }) }), actions()));
+
+    const table = within(panel()).getByRole('table', { name: 'API keys' });
+    expect(within(table).queryAllByRole('columnheader', { name: 'Revoke' })).toHaveLength(count);
+  });
+
   it('gives no Revoke to a viewer, and none to a key that is not active', () => {
     const { rerender } = render(section(view({ selected: selected({ controls: { ...ALL_CONTROLS, revoke: false } }) }), actions()));
     expect(within(panel()).getByTestId('api-key-row')).toBeDefined();

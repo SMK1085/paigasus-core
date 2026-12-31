@@ -7,6 +7,7 @@
  * code. This file has no 'use client' directive. Each wrapper has its own.
  */
 export { LineChart } from './line';
+export { RankingChart } from './ranking';
 export { Sparkline } from './sparkline';
 export { StackedBarChart } from './stacked-bars';
 export type { ChartColor, ChartFormat, ChartFrameProps, ChartItem, ChartSeries, ItemChartProps, SparklineProps, TimePoint, TimeSeriesProps } from './types';

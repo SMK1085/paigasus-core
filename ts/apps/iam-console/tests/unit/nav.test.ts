@@ -60,21 +60,24 @@ describe('buildNavEntries', () => {
     expect(off.map((e) => e.label)).toEqual(['Organizations']);
   });
 
-  it('shows Roles in the group Access, between Directory and Administration', () => {
+  it('shows Roles and Policies in the group Access, between Directory and Administration', () => {
     const entries = buildNavEntries({ iam: iamUp(['iam.authz.cedar', 'iam.audit']), auditAllowed: true, deadLettersAllowed: false, usersAllowed: true, accessAllowed: true });
     expect(entries.map((e) => [e.label, e.href, e.group])).toEqual([
       ['Organizations', '/iam/orgs', 'Directory'],
       ['Users', '/iam/users', 'Directory'],
       ['Roles', '/iam/roles', 'Access'],
+      ['Policies', '/iam/policies', 'Access'],
       ['Audit', '/iam/audit', 'Administration'],
     ]);
   });
 
-  it('omits Roles when mayI says no, and makes it absent without iam.authz.cedar', () => {
+  it('omits Roles and Policies when mayI says no, and makes them absent without iam.authz.cedar', () => {
     const input = { auditAllowed: false, deadLettersAllowed: false, usersAllowed: false };
-    expect(byLabel(buildNavEntries({ ...input, iam: iamUp(['iam.authz.cedar']), accessAllowed: false }))['Roles']).toBeUndefined();
-    expect(byLabel(buildNavEntries({ ...input, iam: iamUp([]), accessAllowed: true }))['Roles']?.state).toEqual({ state: 'absent' });
-    expect(byLabel(buildNavEntries({ ...input, iam: IAM_DOWN, accessAllowed: true }))['Roles']?.state).toEqual(DEGRADED);
+    for (const label of ['Roles', 'Policies']) {
+      expect(byLabel(buildNavEntries({ ...input, iam: iamUp(['iam.authz.cedar']), accessAllowed: false }))[label]).toBeUndefined();
+      expect(byLabel(buildNavEntries({ ...input, iam: iamUp([]), accessAllowed: true }))[label]?.state).toEqual({ state: 'absent' });
+      expect(byLabel(buildNavEntries({ ...input, iam: IAM_DOWN, accessAllowed: true }))[label]?.state).toEqual(DEGRADED);
+    }
   });
 
   it('makes Audit absent when IAM does not report iam.audit', () => {

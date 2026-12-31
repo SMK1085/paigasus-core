@@ -14,6 +14,8 @@
 // The SMA-1118 plan (docs/superpowers/plans/2026-12-29-sma-1118-iam-console-user-detail.md, Task 5)
 // adds two, R30 and R31. The SMA-1137 plan
 // (docs/superpowers/plans/2026-12-30-sma-1137-iam-console-data-table.md, Task 9) adds one, R32.
+// The SMA-1119 plan (docs/superpowers/plans/2026-12-29-sma-1119-iam-console-policies-read-only.md,
+// Task 4) adds two, R33 and R34.
 // Each row must have exactly one Playwright test whose title starts with its row id. A deleted
 // or renamed scenario then fails this vitest suite, which runs in iam-console-ts:test on every PR
 // that touches the app, even when the e2e task does not run.
@@ -23,9 +25,9 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const E2E_DIR = fileURLToPath(new URL('../e2e', import.meta.url));
-const ROWS = Array.from({ length: 32 }, (_, index) => `R${String(index + 1)}`);
+const ROWS = Array.from({ length: 34 }, (_, index) => `R${String(index + 1)}`);
 
-describe('the e2e tier covers every row of SMA-511 § 9.4, SMA-630 § 9.3, SMA-629 § 7.4, SMA-661 § 7.5 SMA-931 § 7.7, SMA-917 § 6 SMA-930 § 11 SMA-1097 R24, SMA-1111 R25-R26 SMA-1117 R27-R29 SMA-1118 R30-R31 and SMA-1137 R32', () => {
+describe('the e2e tier covers every row of SMA-511 § 9.4, SMA-630 § 9.3, SMA-629 § 7.4, SMA-661 § 7.5 SMA-931 § 7.7, SMA-917 § 6 SMA-930 § 11 SMA-1097 R24, SMA-1111 R25-R26 SMA-1117 R27-R29 SMA-1118 R30-R31, SMA-1137 R32 and SMA-1119 R33-R34', () => {
   const titles = readdirSync(E2E_DIR)
     .filter((file) => file.endsWith('.spec.ts'))
     .flatMap((file) => [...readFileSync(path.join(E2E_DIR, file), 'utf8').matchAll(/^test\('(R\d+):/gm)].map((match) => match[1]));
