@@ -8,6 +8,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [0.12.0] - 2026-12-31
+
+The credential of an external agent needs agent host 0.12.0 with the public key of the gateway (capability
+`agents.external.credential`), and gateway 0.13.0. The access card needs IAM 0.13.0 with the capability
+`iam.authz.cedar`. All other pages work with the older versions.
+
+### Added
+
+- The credential of an external agent (SMA-1045, #818). A person with `ManageExternalAgents` can set, replace and
+  remove it on the page of the agent, and can give one at the registration. A new URL asks what happens to the stored
+  credential. The console never shows the value. Without the capability, the console shows no credential field, and
+  **Remove credential** stays.
+- The card "Who can call this agent" (SMA-1073, #820). It lists the people and the service accounts with the role
+  `agent_user` at the agent or at the organization. An administrator of the organization can give the role at this
+  agent and remove it. **To give access, IAM needs the setting `authz.agent_grants_enabled`, which is off by
+  default.** When it is off, the dialog says that nothing is changed. The list and **Remove** work without the
+  setting.
+- The page "Call" has its own text for `agent-credential-unavailable` (#818).
+- The memory files can be sorted by size (#806).
+
+### Changed
+
+- All tables use one shared table (SMA-1133, #806; SMA-1136, #816). The pager is directly below the table. A page
+  after the end of a list shows "No more rows." The memory files have pages of 50 rows.
+- Dependency updates, with radix-ui 1.10.1 (#809).
+
+### Fixed
+
+- The controls of a form or a dialog work as soon as it shows a refusal (SMA-1114, #803).
+- "Enable" sends the version of the agent from the time when the dialog opened. The host then refuses to enable a
+  state that the person did not see (#821).
+- A confirm dialog that is taller than the screen scrolls (#818).
+
 ## [0.11.0] - 2026-12-30
 
 The pages for external agents need agent host 0.11.0 (capability `agents.external`). The page "Call" also needs gateway
