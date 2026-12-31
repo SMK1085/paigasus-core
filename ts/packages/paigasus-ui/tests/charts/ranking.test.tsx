@@ -501,6 +501,15 @@ describe('RankingChart, the place of the tooltip', () => {
     expect(last.card.bottom).toBeLessThanOrEqual(last.row.top + 0.01);
   });
 
+  // The library measures the card at its old place. So the width must not depend on that place: else
+  // the card grows over some frames. jsdom has no layout, so this test pins the classes only.
+  it('gives the card a width that does not depend on its place', async () => {
+    const { container } = render(chart({ items: many }));
+    const tooltip = await hover(container, plotArea(container).left + 5, num(itemTexts(container)[0]!, 'y'));
+    // The library sets "max-width: none" on the element, so the limit needs "!".
+    expect(tooltip).toHaveClass('w-max!', 'max-w-[min(30rem,calc(100%-1rem))]!');
+  });
+
   // A chart of one to three items is too low for a card above or below the row.
   it.each([
     [1, 0],

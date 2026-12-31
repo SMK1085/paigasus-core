@@ -45,6 +45,15 @@ const GAP = 4;
  */
 const TOOLTIP_PLACE = { anchor: { x: 'plot-right', y: 'point' }, placement: ['bottom-left', 'top-left'], offset: ROW / 2 } as const;
 
+/*
+ * The width of the card element. The library measures the card while it is still at its old place. Without
+ * a width of its own, the space to the right of that place limits it, and a long card grows over some
+ * frames. `w-max` is the width of the content. The limit is the drawing less 8 px at each side, and 30rem,
+ * so that a very long label does not make a card as wide as the drawing. The library sets
+ * "max-width: none" inline, so both classes need "!".
+ */
+const TOOLTIP_WIDTH = 'w-max! max-w-[min(30rem,calc(100%-1rem))]!';
+
 /**
  * The value axis of a plot of `pixels` pixels. If two value texts would be too near, only zero and the
  * top tick have a text. The grid lines stay.
@@ -106,7 +115,7 @@ function definitionOf({ rows, format, valueLabel }: DefinitionInput) {
       };
     },
     // No focus ring: it hides the mark of a missing value. A bar needs no point marker.
-    { ...rowFocus(), focusRing: false, keyboard: false, tooltip: { use: tooltip, sticky: false, ...TOOLTIP_PLACE } },
+    { ...rowFocus(), focusRing: false, keyboard: false, tooltip: { use: tooltip, sticky: false, className: TOOLTIP_WIDTH, ...TOOLTIP_PLACE } },
   );
 }
 
