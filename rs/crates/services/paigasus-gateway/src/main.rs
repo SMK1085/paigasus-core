@@ -3,18 +3,21 @@
 //! paigasus-gateway composition root: load + validate config, init logging, construct the IAM +
 //! OpenAI clients, assemble the shared [`AppState`], serve `/healthz`+`/readyz` and the protected
 //! `/v1/chat/completions` proxy on one HTTP port, and shut down gracefully on SIGINT/SIGTERM. The
-//! gateway is simpler than `paigasus-iam` — one HTTP port, no gRPC server, no DB, no background
-//! relays.
+//! gateway is simpler than `paigasus-iam`: one HTTP port and no gRPC server. It has a database only
+//! with `[usage] enabled = true`, and it boots and serves without that database (SMA-1148).
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use paigasus_gateway::adapters::deny_list::DenyRules;
 use paigasus_gateway::adapters::http::{AppState, MessagesSettings, ResponsesSettings, router};
 use paigasus_gateway::adapters::iam::IamClient;
 use paigasus_gateway::adapters::limits::build_limits;
+use paigasus_gateway::adapters::usage_store::StoreTaskTimes;
 use paigasus_gateway::application::agent_credential::SealedAgentOpener;
 use paigasus_gateway::application::model_routes::{FanOut, ModelRouteObserver, SealedResolver, SecretResolver};
 use paigasus_gateway::application::tool_policy::Invalidate;
+use paigasus_gateway::application::usage_fanout::UsageQueueSettings;
 use paigasus_gateway::config::GatewayConfig;
 use paigasus_gateway::domain::decision_log::OsEntropy;
 use paigasus_gateway::domain::limits::SystemClock;
@@ -183,8 +186,13 @@ async fn serve() -> anyhow::Result<()> {
     // SMA-1063: the external agents. The agent host can be down or have no name yet. SMA-1040: the model and
     // MCP clients refuse its address when the name resolves.
     let agents = runtime::build_agents(&config, Arc::new(paigasus_net_guard::SystemLookup)).await?;
-    let agent_host_denied = agents.as_ref().map(|a| Arc::clone(&a.host_denied));
-    let clients = Arc::new(runtime::build_model_clients(&config, agent_host_denied.clone()).await?);
+    // SMA-1148: the usage capture, after the metrics. It opens no connection.
+    let usage = runtime::build_usage(&config, Arc::new(SystemClock), Arc::new(OsEntropy), UsageQueueSettings::default(), StoreTaskTimes::default())?;
+    // The model and MCP clients refuse the address of the agent host and of the usage store. Without agents,
+    // a list of its own holds the store.
+    let usage_denied = runtime::build_usage_deny_list(&config, Arc::new(paigasus_net_guard::SystemLookup));
+    let client_denied = agents.as_ref().map(|a| Arc::clone(&a.host_denied)).or_else(|| usage_denied.clone());
+    let clients = Arc::new(runtime::build_model_clients(&config, client_denied.clone()).await?);
 
     // SMA-752 D19: the tool policy. Only after `validate` above (see `build_tool_policy`).
     // SMA-755: one recorder for the decider, the request side and the report site (P-8). The decision log
@@ -257,7 +265,7 @@ async fn serve() -> anyhow::Result<()> {
     let (decision_trace, agent_export) = decision_trace;
 
     // SMA-756: the MCP proxy over the tool-policy cache, only with `[mcp] enabled = true`.
-    let mcp = runtime::build_mcp(&config, &tool_policy_runtime, agent_host_denied).await?;
+    let mcp = runtime::build_mcp(&config, &tool_policy_runtime, client_denied).await?;
     // SMA-986: one IAM source of the model routes. The cache reads it, and so does the vendor key
     // test (SMA-995), which does not use the cache.
     let model_source = runtime::build_model_source(&config)?;
@@ -293,7 +301,7 @@ async fn serve() -> anyhow::Result<()> {
             })
         }),
         messages,
-        usage: None,
+        usage: usage.as_ref().map(|u| Arc::clone(&u.capture)),
     };
     if config.dpop.enabled {
         tracing::info!("DPoP is on: the protected routes accept Authorization: DPoP with one DPoP proof header; IAM must have authn.dpop on");
@@ -405,14 +413,34 @@ async fn serve() -> anyhow::Result<()> {
         });
     }
 
+    // SMA-1148: the store task and the refused list of the store end only with the shutdown.
+    let usage_tasks = usage.map(|usage| {
+        let rx = rx.clone();
+        servers.spawn(async move {
+            usage.store.run(rx).await;
+            Ok(())
+        });
+        usage.tasks
+    });
+    if let Some(list) = usage_denied {
+        let mut rx = rx.clone();
+        servers.spawn(async move {
+            tokio::select! {
+                _ = rx.changed() => {}
+                () = list.run(DenyRules::default()) => {}
+            }
+            Ok(())
+        });
+    }
+
     tracing::info!(%config.http_addr, "paigasus-gateway started");
 
     // Supervise: stop on the first of a shutdown signal or any task ending, broadcast graceful
     // shutdown to the rest, and surface the first error (SMA-463).
-    runtime::supervise(servers, shutdown_signal(), tx, limits.charge_tasks, history.tasks, decision_log.tasks, None).await
+    runtime::supervise(servers, shutdown_signal(), tx, limits.charge_tasks, history.tasks, decision_log.tasks, usage_tasks).await
 }
 
-/// Registers `# HELP`/`# TYPE` exposition text for the 62 metric families listed below (SMA-755 counted
+/// Registers `# HELP`/`# TYPE` exposition text for the 63 metric families listed below (SMA-755 counted
 /// them; the number is a plain count, not a gate). `paigasus-gateway` emits them (spec §4.1 and later), via the `names::` consts so this can't drift from `names::ALL`. Mirrors
 /// the meanings documented in `docs/ops/RUNBOOK-observability.md` §2.3.
 fn describe_gateway_metrics() {
@@ -618,6 +646,10 @@ fn describe_gateway_metrics() {
     describe_gauge!(
         names::GATEWAY_USAGE_QUEUE_DEPTH,
         "Usage records that wait in the queue and in the batch of the worker, labeled by sink (store)."
+    );
+    describe_gauge!(
+        names::GATEWAY_USAGE_STORE_UP,
+        "1 when the usage store is migrated, the last ping was good and the last write of records did not fail (SMA-1148)."
     );
 }
 

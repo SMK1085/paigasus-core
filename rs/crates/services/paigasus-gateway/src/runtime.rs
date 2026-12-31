@@ -15,6 +15,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use anyhow::Context;
 use metrics::counter;
 use paigasus_gateway_core::{AllowAll, ToolCallDecider};
 use paigasus_kernel::tool_policy::history::HistoryDigester;
@@ -41,6 +42,7 @@ use crate::adapters::nats::PolicyEvents;
 use crate::adapters::policy_source::file::FilePolicySource;
 use crate::adapters::policy_source::iam::IamPolicySource;
 use crate::adapters::upstream::{ExtraCaError, build_extra_ca_client};
+use crate::adapters::usage_store::{PgUsageWriter, StoreHealth, StoreTaskTimes, UsageRetention, UsageStoreTask};
 use crate::application::agent_credential::{AgentCredentialOpener, prime_agent_credential_metrics};
 use crate::application::agent_routes::{AgentRouteCache, AgentRouteSettings};
 use crate::application::agent_run::{AgentProxy, AgentRunSettings, prime_agent_run_metrics};
@@ -53,17 +55,20 @@ use crate::application::detectors::pipeline::{JudgeSelect, JudgeStage};
 use crate::application::detectors::{prime_judge_metrics, prime_judge_not_configured};
 use crate::application::limits::Limits;
 use crate::application::mcp::{McpPolicy, McpProxy, McpSettings, ModernSettings, StreamCounter, prime_mcp_metrics};
+use crate::application::request_meter::UsageCapture;
 use crate::application::tool_history::ToolHistory;
 use crate::application::tool_policy::{CacheSettings, CedarDecider, FindingLabels, Invalidate, PolicyCache, RequestToolPolicy, prime_tool_policy_metrics};
 use crate::application::usage_fanout::UsageTasks;
+use crate::application::usage_fanout::{UsageFanout, UsageQueueSettings};
 use crate::config::{
     DEFAULT_JUDGE_MAX_MESSAGE_BYTES, DependencyHost, EnvReader, GatewayConfig, IamTlsConfig, JudgeBilling, JudgeConfig, PolicySourceConfig, ProcessEnv, ProviderSecrets, ToolHistoryConfig,
-    load_judge_key, load_webhook_secrets,
+    UsageStoreConfig, load_judge_key, load_webhook_secrets,
 };
 use crate::domain::decision_log::{Entropy, TracingDecisionLog};
 use crate::domain::detectors::{WebhookEntry, WebhookRegistry};
 use crate::domain::limits::{ChargeDropReason, Clock, SystemClock};
 use crate::domain::tool_policy::PolicySource;
+use crate::domain::usage::UsageBackend;
 
 /// SMA-986: the model route source over the IAM channel. The channel is lazy, so an IAM that is down at boot
 /// does not stop the gateway. `GatewayConfig::validate` requires `iam.service_credential_file` at all times.
@@ -81,6 +86,54 @@ pub fn build_model_routes(
 ) -> Arc<crate::application::model_routes::ModelRouteCache> {
     use crate::application::model_routes::{ModelRouteCache, ModelRouteSettings};
     ModelRouteCache::new(source, ModelRouteSettings::default(), Arc::new(SystemClock), observer)
+}
+
+/// SMA-1148: the usage capture and the task of its store.
+pub struct UsageRuntime {
+    /// Goes into the `AppState`.
+    pub capture: Arc<UsageCapture>,
+    /// For the drain of the shutdown.
+    pub tasks: UsageTasks,
+    /// The composition root spawns it: it waits for the database and migrates.
+    pub store: UsageStoreTask,
+}
+
+/// The usage capture, when `[usage] enabled = true`. It opens no connection, so a database that is down does
+/// not stop the boot. It starts the worker of the queue, so it needs a Tokio runtime.
+///
+/// # Errors
+/// No `[usage.store]`, or a database URL that is not usable.
+pub fn build_usage(config: &GatewayConfig, clock: Arc<dyn Clock>, entropy: Arc<dyn Entropy>, queue: UsageQueueSettings, times: StoreTaskTimes) -> anyhow::Result<Option<UsageRuntime>> {
+    if !config.usage.enabled {
+        return Ok(None);
+    }
+    let store = config.usage.store.as_ref().context("usage.enabled = true requires [usage.store]")?;
+    let health = StoreHealth::new();
+    // A new backend is a new arm.
+    let (backend, task): (Arc<dyn UsageBackend>, UsageStoreTask) = match store {
+        UsageStoreConfig::Postgres(postgres) => {
+            let options = postgres.connect_options().map_err(anyhow::Error::msg)?;
+            let retention = UsageRetention {
+                record_months: postgres.record_retention_months,
+                rollup_months: postgres.rollup_retention_months,
+            };
+            let lock_wait = Duration::from_secs(postgres.migration_lock_wait_secs);
+            tracing::info!(
+                kind = "postgres",
+                record_retention_months = retention.record_months,
+                rollup_retention_months = retention.rollup_months,
+                "usage is on (SMA-1148)"
+            );
+            let writer = PgUsageWriter::new(options.clone(), Arc::clone(&health));
+            (Arc::new(writer), UsageStoreTask::new(options, retention, lock_wait, health, times))
+        }
+    };
+    let (sink, tasks) = UsageFanout::start(backend, queue);
+    Ok(Some(UsageRuntime {
+        capture: Arc::new(UsageCapture { sink, clock, entropy }),
+        tasks,
+        store: task,
+    }))
 }
 
 /// SMA-1063: what the composition root wires for the external agents.
@@ -121,10 +174,17 @@ impl AgentRuntime {
     }
 
     /// Spec section 8.6: with a forwarder on loopback, the gateway does not know the real address of the
-    /// platform service behind it. The names say it only after they resolved.
+    /// platform service behind it. The names say it only after they resolved. The first look is after the
+    /// names that the agent client waits for. A name with no wait gets a second look, so it warns too.
     async fn check_loopback(&self) {
+        if !self.warn_on_loopback {
+            return;
+        }
         self.denied.wait_ready().await;
-        if self.warn_on_loopback && self.denied.holds_loopback() {
+        if !self.denied.holds_loopback() {
+            self.denied.wait_all().await;
+        }
+        if self.denied.holds_loopback() {
             tracing::warn!(
                 "a dependency of the gateway is on loopback, [[agents.private_target]] is set and agents.denied_targets is empty: an agent URL can reach the real address of a platform service; put these addresses in agents.denied_targets"
             );
@@ -214,14 +274,37 @@ pub async fn build_agents(config: &GatewayConfig, lookup: Arc<dyn paigasus_net_g
     }))
 }
 
+/// SMA-1148: the refused addresses of the model and MCP clients when no agent runtime exists: the address of the
+/// usage store. `None` with usage off, with agents on (the lists of the agent runtime hold the store then), and
+/// for a Unix socket. The name resolves in the background, so a name that does not resolve stops no start.
+pub fn build_usage_deny_list(config: &GatewayConfig, lookup: Arc<dyn paigasus_net_guard::Lookup>) -> Option<Arc<DenyList>> {
+    if config.agents.enabled {
+        return None;
+    }
+    let store = config.usage.store_dependency()?;
+    let name = DenyName {
+        host: store.host,
+        port: store.port,
+        origin: store.origin,
+        wait: true,
+    };
+    Some(Arc::new(DenyList::new(vec![name], Vec::new(), lookup)))
+}
+
 /// The refused addresses of the agent client, and those that the MCP and model clients add (spec section 8.6).
+/// Both lists hold the usage store (SMA-1148). The agent client does not wait for the store name: the store is
+/// optional, so its name must not stop agent calls. Until it resolved, [`DenyList::holds_back`] refuses a target
+/// on the store port or with the store host name.
 fn agent_deny_lists(config: &GatewayConfig, lookup: &Arc<dyn paigasus_net_guard::Lookup>) -> anyhow::Result<(Arc<DenyList>, Arc<DenyList>)> {
     let name = |d: DependencyHost| DenyName {
         host: d.host,
         port: d.port,
         origin: d.origin,
+        wait: true,
     };
+    let store = || config.usage.store_dependency().map(|d| DenyName { wait: false, ..name(d) });
     let mut names: Vec<DenyName> = config.agent_dependency_hosts().map_err(anyhow::Error::msg)?.into_iter().map(name).collect();
+    names.extend(store());
     let mut nets = Vec::new();
     for (i, entry) in config.agents.denied_targets.iter().enumerate() {
         if entry.contains('/') {
@@ -231,10 +314,11 @@ fn agent_deny_lists(config: &GatewayConfig, lookup: &Arc<dyn paigasus_net_guard:
                 host: entry.clone(),
                 port: 0,
                 origin: format!("agents.denied_targets (entry {})", i + 1),
+                wait: true,
             });
         }
     }
-    let host: Vec<DenyName> = config.agents.host_dependency().into_iter().map(name).collect();
+    let host: Vec<DenyName> = config.agents.host_dependency().map(name).into_iter().chain(store()).collect();
     Ok((Arc::new(DenyList::new(names, nets, Arc::clone(lookup))), Arc::new(DenyList::new(host, Vec::new(), Arc::clone(lookup)))))
 }
 
@@ -1044,6 +1128,123 @@ mod mcp_tests {
         }
     }
 
+    /// Answers `10.0.0.1` for each name, and `10.9.9.9` for `db.example.test` while `store` is true.
+    #[derive(Default)]
+    struct StoreName {
+        store: std::sync::atomic::AtomicBool,
+    }
+
+    impl paigasus_net_guard::Lookup for StoreName {
+        fn lookup(&self, host: &str, port: u16) -> futures::future::BoxFuture<'static, std::io::Result<Vec<SocketAddr>>> {
+            let ip = if host == "db.example.test" {
+                self.store.load(std::sync::atomic::Ordering::SeqCst).then(|| IpAddr::from([10, 9, 9, 9]))
+            } else {
+                Some(IpAddr::from([10, 0, 0, 1]))
+            };
+            Box::pin(async move { ip.map(|ip| vec![SocketAddr::new(ip, port)]).ok_or_else(|| std::io::Error::other("no such name")) })
+        }
+    }
+
+    fn store_config(usage: bool, agents: bool) -> GatewayConfig {
+        let mut toml = format!("[usage]\nenabled = {usage}\n[usage.store]\nkind = \"postgres\"\ndatabase_url = \"postgres://u:p@db.example.test/usage\"\n");
+        if agents {
+            toml.push_str(
+                "[agents]\nenabled = true\n[agents.host]\ngrpc_addr = \"https://agent-host.example.test:9096\"\n\
+                 service_credential_file = \"/k\"\n[agents.host.tls]\nmode = \"tls\"\n",
+            );
+        }
+        load(&toml)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_usage_store_is_a_refused_address_with_and_without_agents() {
+        let store: IpAddr = IpAddr::from([10, 9, 9, 9]);
+        let spawn = |list: &Arc<DenyList>| {
+            let list = Arc::clone(list);
+            tokio::spawn(async move { list.run(DenyRules::default()).await });
+        };
+
+        // Agents off: a list for the store alone.
+        let lookup = Arc::new(StoreName::default());
+        lookup.store.store(true, std::sync::atomic::Ordering::SeqCst);
+        let cfg = store_config(true, false);
+        let list = build_usage_deny_list(&cfg, lookup.clone()).expect("a list");
+        spawn(&list);
+        list.wait_ready().await;
+        assert!(list.denies(store));
+        assert!(cfg.model_dependency_hosts().unwrap().iter().all(|h| h.host != "db.example.test"));
+        assert!(build_usage_deny_list(&store_config(false, false), lookup).is_none());
+
+        // Agents on: both lists of the agent runtime hold the store, and there is no third list.
+        let lookup = Arc::new(StoreName::default());
+        let cfg = store_config(true, true);
+        assert!(build_usage_deny_list(&cfg, lookup.clone()).is_none());
+        assert!(cfg.model_dependency_hosts().unwrap().iter().all(|h| h.host != "db.example.test"));
+        let dyn_lookup: Arc<dyn paigasus_net_guard::Lookup> = lookup.clone();
+        let (denied, host_denied) = agent_deny_lists(&cfg, &dyn_lookup).expect("lists");
+        spawn(&denied);
+        spawn(&host_denied);
+        tokio::time::sleep(Duration::from_secs(40)).await;
+        // The agent client does not wait for the store name. It holds back what can be the store.
+        assert!(denied.ready() && !denied.denies(store));
+        assert!(denied.holds_back("db.example.test", 1) && denied.holds_back("elsewhere.example.test", 5432));
+        assert!(!denied.holds_back("elsewhere.example.test", 443));
+        lookup.store.store(true, std::sync::atomic::Ordering::SeqCst);
+        tokio::time::timeout(Duration::from_secs(60), denied.wait_all()).await.expect("resolved");
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        // From now the address is refused, on each port, and the store port elsewhere is not.
+        assert!(denied.denies(store) && host_denied.denies(store));
+        assert!(!denied.holds_back("elsewhere.example.test", 5432) && !denied.holds_back("db.example.test", 1));
+    }
+
+    /// SMA-1148: the warning about a dependency on loopback does not wait for a store name that does not
+    /// resolve.
+    #[tokio::test]
+    async fn the_loopback_warning_does_not_wait_for_the_store_name() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        let dir = tempfile::TempDir::new().expect("dir");
+        let (key, credential) = (dir.path().join("key"), dir.path().join("credential"));
+        std::fs::write(&key, [7_u8; 32]).expect("key");
+        std::fs::write(&credential, "pg_credential").expect("credential");
+        let mut cfg = store_config(true, true);
+        cfg.agents.thread_key_file = Some(key);
+        cfg.agents.host.as_mut().expect("a host").service_credential_file = credential.display().to_string();
+        cfg.agents.private_target = vec![crate::config::PrivateTarget {
+            org: uuid::Uuid::from_u128(1),
+            cidrs: vec!["10.20.0.0/16".to_owned()],
+        }];
+        // The IAM address of the test config is on loopback, and the store name never resolves.
+        let agents = build_agents(&cfg, Arc::new(StoreName::default())).await.expect("builds").expect("agents");
+        let resolve = async { tokio::join!(agents.denied.run(DenyRules::default()), agents.check_loopback()) };
+        let _ = tokio::time::timeout(Duration::from_secs(2), resolve).await;
+        assert!(logs.text().contains("an agent URL can reach the real address"), "{}", logs.text());
+    }
+
+    fn build(config: &GatewayConfig) -> Option<UsageRuntime> {
+        use crate::domain::decision_log::OsEntropy;
+        build_usage(config, Arc::new(SystemClock), Arc::new(OsEntropy), UsageQueueSettings::default(), StoreTaskTimes::default()).expect("builds")
+    }
+
+    #[tokio::test]
+    async fn usage_off_builds_nothing() {
+        assert!(build(&store_config(false, false)).is_none());
+    }
+
+    /// A store that is down does not stop the boot, and the drain of the shutdown ends.
+    #[tokio::test]
+    async fn usage_on_builds_with_no_database() {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr");
+        let cfg = load(&format!(
+            "[usage]\nenabled = true\n[usage.store]\nkind = \"postgres\"\ndatabase_url = \"postgres://u:p@{closed}/usage\"\n"
+        ));
+        let started = std::time::Instant::now();
+        let runtime = build(&cfg).expect("usage is on");
+        assert!(started.elapsed() < Duration::from_secs(1));
+        tokio::time::timeout(Duration::from_secs(5), runtime.tasks.drain(Duration::from_millis(100)))
+            .await
+            .expect("the drain ends");
+    }
+
     fn dep(host: &str, port: u16, origin: &str) -> DependencyHost {
         DependencyHost {
             host: host.to_owned(),
@@ -1809,7 +2010,6 @@ mod tool_policy_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::usage_fanout::{UsageFanout, UsageQueueSettings};
     use std::future::{pending, ready};
 
     #[test]
@@ -2010,6 +2210,10 @@ mod tests {
     impl crate::domain::usage::UsageBackend for CountingBackend {
         async fn write(&self, batch: &[Arc<crate::domain::usage::UsageRecord>]) -> Result<(), crate::domain::usage::UsageBackendError> {
             self.0.fetch_add(batch.len(), Ordering::SeqCst);
+            Ok(())
+        }
+
+        async fn write_losses(&self, _batch: uuid::Uuid, _losses: &[crate::domain::usage::UsageLoss]) -> Result<(), crate::domain::usage::UsageBackendError> {
             Ok(())
         }
     }

@@ -8,8 +8,10 @@
 //! each other name of this list, resolves in the background and again while the gateway runs. The clients
 //! read the list for each lookup and for each IP literal.
 //!
-//! - [`DenyList::ready`] is true after each name resolved one time. The agent client makes no call before
-//!   that. The MCP and model clients do not wait: the agent host must not stop them.
+//! - [`DenyList::ready`] is true after each name with [`DenyName::wait`] resolved one time. The agent client
+//!   makes no call before that. The MCP and model clients do not wait: the agent host must not stop them.
+//! - A name with no wait (the usage store, SMA-1148) stops no call. Until it resolved, [`DenyList::holds_back`]
+//!   refuses a target on its port or with its host name.
 //! - An address stays in the list for [`DenyRules::hold`] after the last answer that had it, because one
 //!   DNS answer can hold only a part of the addresses of a name. A failed lookup removes nothing.
 //! - One loopback address in the list refuses the whole loopback range, as in the egress guard.
@@ -61,6 +63,8 @@ pub struct DenyName {
     pub port: u16,
     /// The config key, for the log lines.
     pub origin: String,
+    /// `false`: [`DenyList::ready`] does not wait for this name.
+    pub wait: bool,
 }
 
 /// The addresses of one name: `None` until it resolved, then each address with its last answer.
@@ -73,6 +77,8 @@ pub struct DenyList {
     lookup: Arc<dyn Lookup>,
     seen: RwLock<Vec<Seen>>,
     ready: watch::Sender<bool>,
+    /// As `ready`, but for each name.
+    all: watch::Sender<bool>,
 }
 
 impl DenyList {
@@ -86,6 +92,7 @@ impl DenyList {
             lookup,
             seen: RwLock::new(seen),
             ready: watch::Sender::new(false),
+            all: watch::Sender::new(false),
         };
         for (i, name) in list.names.iter().enumerate() {
             if let Ok(ip) = name.host.parse::<IpAddr>() {
@@ -104,7 +111,7 @@ impl DenyList {
         self.nets.iter().any(|n| n.contains(ip)) || self.any(|denied| denied == canon || (is_loopback && denied.is_loopback()))
     }
 
-    /// True after each name resolved one time.
+    /// True after each name with [`DenyName::wait`] resolved one time.
     #[must_use]
     pub fn ready(&self) -> bool {
         *self.ready.borrow()
@@ -114,6 +121,26 @@ impl DenyList {
     pub async fn wait_ready(&self) {
         // The sender lives in `self`, so the wait cannot fail.
         let _ = self.ready.subscribe().wait_for(|ready| *ready).await;
+    }
+
+    /// Wait until each name resolved one time, also the names with no wait.
+    pub async fn wait_all(&self) {
+        let _ = self.all.subscribe().wait_for(|all| *all).await;
+    }
+
+    /// True while a name with no wait is not resolved, and the target `host` and `port` can be its server:
+    /// the same port, or the same host name. The case and a dot at the end do not count. It does not refuse
+    /// another port of that server under an address or another name.
+    #[must_use]
+    pub fn holds_back(&self, host: &str, port: u16) -> bool {
+        fn plain(host: &str) -> &str {
+            host.strip_suffix('.').unwrap_or(host)
+        }
+        let seen = self.seen.read().unwrap_or_else(PoisonError::into_inner);
+        self.names
+            .iter()
+            .zip(seen.iter())
+            .any(|(name, seen)| !name.wait && seen.is_none() && (port == name.port || plain(host).eq_ignore_ascii_case(plain(&name.host))))
     }
 
     /// True when a name of the list has a loopback address.
@@ -167,8 +194,13 @@ impl DenyList {
     }
 
     fn update_ready(&self) {
-        let ready = self.seen.read().unwrap_or_else(PoisonError::into_inner).iter().all(Option::is_some);
+        let (ready, all) = {
+            let seen = self.seen.read().unwrap_or_else(PoisonError::into_inner);
+            let ready = self.names.iter().zip(seen.iter()).all(|(name, seen)| !name.wait || seen.is_some());
+            (ready, seen.iter().all(Option::is_some))
+        };
         self.ready.send_if_modified(|r| std::mem::replace(r, ready) != ready);
+        self.all.send_if_modified(|a| std::mem::replace(a, all) != all);
     }
 
     fn any(&self, matches: impl Fn(IpAddr) -> bool) -> bool {
@@ -225,6 +257,7 @@ mod tests {
             host: host.to_owned(),
             port: 1,
             origin: format!("key.of.{}", host.len()),
+            wait: true,
         }
     }
 
@@ -273,6 +306,32 @@ mod tests {
         names.set("b.test", &["10.0.0.2"]);
         tokio::time::timeout(Duration::from_secs(31), list.wait_ready()).await.expect("ready");
         assert!(list.denies(ip("10.0.0.2")));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_name_with_no_wait_holds_its_port_and_its_host_until_it_resolved() {
+        let names = Arc::new(Names::default());
+        names.set("a.test", &["10.0.0.1"]);
+        let store = DenyName {
+            host: "Db.Test.".to_owned(),
+            port: 5432,
+            origin: "store".to_owned(),
+            wait: false,
+        };
+        let list = Arc::new(DenyList::new(vec![name("a.test"), store], Vec::new(), Arc::clone(&names) as Arc<dyn Lookup>));
+        assert!(!list.ready(), "the other name waits");
+        spawn(&list);
+        tokio::time::sleep(Duration::from_secs(40)).await;
+        assert!(list.ready(), "the name with no wait holds nothing back from `ready`");
+        assert!(list.holds_back("other.test", 5432));
+        for host in ["db.test", "DB.TEST", "db.test.", "Db.Test."] {
+            assert!(list.holds_back(host, 80), "{host}");
+        }
+        assert!(!list.holds_back("other.test", 80) && !list.holds_back("db.test.other", 80) && !list.holds_back("a.test", 1));
+        names.set("Db.Test.", &["10.0.0.2"]);
+        tokio::time::timeout(Duration::from_secs(31), list.wait_all()).await.expect("resolved");
+        assert!(!list.holds_back("other.test", 5432) && !list.holds_back("db.test", 80));
+        assert!(list.denies(ip("10.0.0.2")) && !list.denies(ip("10.0.0.3")));
     }
 
     #[tokio::test(start_paused = true)]

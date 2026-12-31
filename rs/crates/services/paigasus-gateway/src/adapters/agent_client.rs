@@ -4,7 +4,8 @@
 //!
 //! It is built with [`EgressGuard`], as the MCP client is: no proxy, no redirect, `https` to global
 //! addresses only, and private addresses only through `[[agents.private_target]]`. It refuses each address
-//! of the [`DenyList`], and it makes no call before that list is complete. It keeps no idle connection, so
+//! of the [`DenyList`], and it makes no call before that list is ready. A target that can be a server whose name did not
+//! resolve yet is refused ([`DenyList::holds_back`]). It keeps no idle connection, so
 //! each call makes a new connection and the address check runs each time. It never sends a call again: by
 //! default, `reqwest` does this for some HTTP/2 errors.
 //!
@@ -120,6 +121,12 @@ impl AgentClients {
         if !self.denied.ready() {
             return Err(AgentCallError::Address);
         }
+        // A server whose name did not resolve yet: the list cannot refuse its address.
+        if let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default())
+            && self.denied.holds_back(host, port)
+        {
+            return Err(AgentCallError::Address);
+        }
         // An IP literal does not reach the resolver.
         if literal_ip(&url).is_some_and(|ip| !guarded.permits(ip)) {
             return Err(AgentCallError::Address);
@@ -157,5 +164,62 @@ impl AgentClients {
             return Err(AgentCallError::NotSse);
         }
         Ok(answer.bytes_stream().map_err(|_| StreamBroken).boxed())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::adapters::deny_list::DenyName;
+    use crate::config::PrivateTarget;
+    use futures::future::BoxFuture;
+    use std::net::SocketAddr;
+    use tokio::net::TcpListener;
+
+    struct NoNames;
+
+    impl Lookup for NoNames {
+        fn lookup(&self, _host: &str, _port: u16) -> BoxFuture<'static, std::io::Result<Vec<SocketAddr>>> {
+            Box::pin(async { Err(std::io::Error::other("no such name")) })
+        }
+    }
+
+    /// SMA-1148: while the store name is not resolved, a target on its port or with its host name gets no
+    /// connection. Another target is called.
+    #[tokio::test]
+    async fn a_target_that_can_be_an_unresolved_server_is_not_called() {
+        let store = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let other = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let (store_port, other_port) = (store.local_addr().expect("address").port(), other.local_addr().expect("address").port());
+        let org = Uuid::from_u128(1);
+        let cfg = AgentsConfig {
+            private_target: vec![PrivateTarget {
+                org,
+                cidrs: vec!["127.0.0.0/8".to_owned()],
+            }],
+            ..AgentsConfig::default()
+        };
+        let name = DenyName {
+            host: "db.example.test".to_owned(),
+            port: store_port,
+            origin: "usage.store.database_url".to_owned(),
+            wait: false,
+        };
+        let denied = Arc::new(DenyList::new(vec![name], Vec::new(), Arc::new(NoNames)));
+        let clients = AgentClients::build(&cfg, denied, Arc::new(NoNames)).expect("clients");
+
+        for url in [format!("http://127.0.0.1:{store_port}/run"), format!("http://DB.Example.Test.:{other_port}/run")] {
+            let result = clients.start(org, &url, None, Vec::new()).await;
+            assert_eq!(result.err(), Some(AgentCallError::Address), "{url}");
+        }
+
+        let url = format!("http://127.0.0.1:{other_port}/run");
+        let (result, connected) = tokio::join!(clients.start(org, &url, None, Vec::new()), async {
+            tokio::time::timeout(Duration::from_secs(10), other.accept()).await.map(drop)
+        });
+        assert!(connected.is_ok(), "a connection to the other target");
+        assert_eq!(result.err(), Some(AgentCallError::Connect));
+        assert!(tokio::time::timeout(Duration::from_millis(100), store.accept()).await.is_err(), "a connection to the store port");
     }
 }

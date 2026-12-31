@@ -97,7 +97,7 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   it to a skip, since that hatch is checked before any classification happens. A stray `CI=false` still counts as "CI present" (the
   check is presence-based, not value-based) — clear it with `env -u CI cargo nextest run -p
   paigasus-iam`.
-- **The Postgres tests of `paigasus-iam`, `paigasus-agent-host` and `paigasus-egress-proxy` share one
+- **The Postgres tests of `paigasus-iam`, `paigasus-agent-host`, `paigasus-egress-proxy` and `paigasus-gateway` share one
   server for each crate in a nextest run** (`paigasus_test_docker::postgres`, feature `postgres`). Each
   test gets its own database, a copy of a migrated template. The key is `NEXTEST_RUN_ID`. `cargo test`,
   or `PAIGASUS_TEST_POSTGRES=own`, gives each test its own container. `pg_stat_activity`, `pg_locks`,
@@ -107,7 +107,8 @@ The root CLAUDE.md holds the repo-wide rules and the two gate-checked blocks. --
   `own_migrated_postgres` in the agent host). The server stops itself after 180 s without a client, so
   a `postgres` container with the label `dev.paigasus.test` can outlive a run.
 - The gateway also has Docker-backed suites now (SMA-677). It has a `docker_preflight` canary.
-  It has two Redis test binaries in the nextest `docker-containers` group. Its Moon task
+  It has two Redis test binaries in the nextest `docker-containers` group, and the Postgres binaries
+  `usage_store_*_pg` of the usage store (SMA-1148) in the same group. Its Moon task
   `paigasus-gateway-rs:test` runs on the `heavy-integration` mutex.
 - This repo has **twenty** CA-bundle config knobs and they do NOT share semantics (counted from the config
   structs, SMA-972). A twenty-first knob must pick a side and say which in its doc. In Rust the `extra_`

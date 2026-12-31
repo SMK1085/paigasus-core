@@ -5,12 +5,13 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Code } from '@connectrpc/connect';
 import { organizationPrn, projectPrn, teamPrn } from '@paigasus/console-core';
-import { startFakeUsage, usageError, type FakeUsage } from '@paigasus/console-core/testing';
+import { devUsageWorld, startFakeUsage, usageError, type FakeUsage } from '@paigasus/console-core/testing';
 import { createUsageClient, disposeTransports } from '@paigasus/sdk/usage';
 import { UsageCalls, UsageDimension } from '@paigasus/sdk/usage/types';
 import { breakdownsOf, loadUsage, type UsageLoadDeps, type UsageScope } from '../../app/(console)/usage/load';
+import { parseUsageQuery } from '../../app/(console)/usage/query';
 import { IDS } from './support';
-import { usageAnswers } from '../support/usage-handlers';
+import { FACET_IDS, usageAnswers } from '../support/usage-handlers';
 
 const ORG: UsageScope = { kind: 'organization', orgId: IDS.orgA };
 const NOW = new Date('2026-12-31T23:30:00Z');
@@ -75,9 +76,9 @@ describe('loadUsage', () => {
       facets: {
         failed: false,
         models: [{ value: 'gpt', label: 'gpt' }],
-        keys: [{ value: 'k1', label: 'seeded-bot (pgs_1a2b)' }],
-        teams: [{ value: 't1', label: 'Team one' }],
-        projects: [{ value: 'p1', label: 'p1' }],
+        keys: [{ value: FACET_IDS.key, label: 'seeded-bot (pgs_1a2b)' }],
+        teams: [{ value: FACET_IDS.team, label: 'Team one' }],
+        projects: [{ value: FACET_IDS.project, label: FACET_IDS.project }],
       },
     });
   });
@@ -91,7 +92,7 @@ describe('loadUsage', () => {
   });
 
   it('runs the facets call only for a bad filter, and no report', async () => {
-    expect(await loadUsage(deps(), ORG, { team: 'x' })).toMatchObject({ kind: 'refused', facets: { view: 'scope', teams: [{ value: 't1' }] } });
+    expect(await loadUsage(deps(), ORG, { team: 'x' })).toMatchObject({ kind: 'refused', facets: { view: 'scope', teams: [{ value: FACET_IDS.team }] } });
     expect(usage.calls.map((call) => [call.method, call.request.scopePrn])).toEqual([['ListUsageFacets', organizationPrn(IDS.orgA)]]);
   });
 
@@ -132,7 +133,25 @@ describe('loadUsage', () => {
 
   it('adds a selected value that is not in its list', async () => {
     const loaded = await loadUsage(deps(), ORG, { team: IDS.teamA1 });
-    expect(loaded).toMatchObject({ kind: 'ok', facets: { teams: [{ value: 't1' }, { value: IDS.teamA1, label: IDS.teamA1 }] } });
+    expect(loaded).toMatchObject({ kind: 'ok', facets: { teams: [{ value: FACET_IDS.team }, { value: IDS.teamA1, label: IDS.teamA1 }] } });
+  });
+});
+
+// The bar sends each value of a list back in the URL. So the parser must accept each value that the
+// data of the dev stack and of the tests gives (SMA-1150).
+describe.each([
+  ['the dev stack', devUsageWorld()],
+  ['the integration tests', usageAnswers()],
+])('the filter lists of %s', (_name, handlers) => {
+  it('give only values that parseUsageQuery accepts', async () => {
+    usage.setHandlers(handlers);
+    const loaded = await loadUsage(deps(), ORG, {});
+    if (loaded.kind !== 'ok') throw new Error(loaded.kind);
+    const { models, keys, teams, projects } = loaded.facets;
+    for (const [name, list] of Object.entries({ model: models, key: keys, team: teams, project: projects })) {
+      expect(list.length, name).toBeGreaterThan(0);
+      for (const { value } of list) expect(parseUsageQuery({ [name]: value }, deps().now), `${name}=${value}`).toMatchObject({ ok: true });
+    }
   });
 });
 

@@ -22,6 +22,7 @@ import { getPublicConfig } from '../../../../../../lib/config';
 import { iamManageHref, HOME_CRUMB } from '../../../../../../lib/nav';
 import { nodePath, nodeTabs } from '../../../../../../lib/node-tabs';
 import { parseOffset } from '../../../../../../lib/paging';
+import { usageState } from '../../../../../../lib/usage';
 import { statusColumnLabel } from '../../../../node-status';
 import { loadSettingsPrelude } from '../../../../settings-prelude';
 import { serviceAccountsBlock } from '../../../../service-accounts/block';
@@ -69,7 +70,7 @@ export default async function ProjectSettingsPage({ params, searchParams }: Prop
           manage={manage}
         />
       }
-      tabs={<TabNav label="Sections" items={nodeTabs({ kind: 'project', orgId: data.orgId, projectId: data.projectId })} current="overview" />}
+      tabs={<TabNav label="Sections" items={nodeTabs({ kind: 'project', orgId: data.orgId, projectId: data.projectId }, { usage: usageState(gateway) !== 'absent' })} current="overview" />}
       data-testid="project-settings"
     >
       {await serviceAccountsBlock({ view: data.section, ownerKind: 'project', ownerPrn: data.projectPrn, path })}
