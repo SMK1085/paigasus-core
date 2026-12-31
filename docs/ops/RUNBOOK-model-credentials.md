@@ -396,6 +396,58 @@ If the old IAM is also older than `m0025_model_grant_grantee_idx`, do section 4.
 the gateway first. Then run the SQL of this section and the SQL of section 4.5 while IAM is
 stopped.
 
+### 4.7 Roll back IAM over m0028
+
+IAM adds the migration `m0028_model_ask_stream_usage`. It adds the column `model.ask_stream_usage`.
+This is the model setting "ask for usage in chat streams". An older IAM does not start on a database
+that holds this migration. The error is `Migration file of version 'm0028_model_ask_stream_usage' is
+missing`.
+
+**At the upgrade**, deploy IAM first, then the gateway. The gateway does not use the setting yet. An
+older gateway ignores it.
+
+**You lose the stored values.** After the next upgrade, an administrator must set them again.
+
+The gateway needs no rollback for this migration. Do these steps:
+
+1. Stop all IAM pods.
+2. Record the models that have the setting. Run this query on the IAM database, and keep the result:
+
+   ```sql
+   SELECT id FROM model WHERE ask_stream_usage;
+   ```
+
+3. Run this SQL on the IAM database:
+
+   ```sql
+   BEGIN;
+   ALTER TABLE model DROP COLUMN IF EXISTS ask_stream_usage;
+   DELETE FROM seaql_migrations WHERE version = 'm0028_model_ask_stream_usage';
+   COMMIT;
+   ```
+
+4. Start the old IAM.
+
+Do not delete only the `seaql_migrations` row and keep the column. The next upgrade then fails,
+because the migration adds a column that exists.
+
+With the Helm chart, do not use `helm rollback`. Do steps 2 to 5 of "The Helm chart" in section
+4.5, and use the query and the SQL of this section at step 4.
+
+If you already ran `helm rollback`, a new IAM pod can still run and accept writes. Do steps 2 and 3
+of "The Helm chart" in section 4.5 first. Step 3 stops IAM and waits until the pod is gone. Run the
+query and then the SQL of this section. Then do step 5 of "The Helm chart" in section 4.5. It sets
+the old IAM tag and the replica count.
+
+**An older IAM can need more rollbacks.** Each step runs while IAM is stopped.
+
+- If the old IAM does not have `m0027_role_grant_agent_scope`, do this section first. Then do the
+  rollback in `RUNBOOK-agent-permissions.md`.
+- If the old IAM does not have `m0026_model_api_support`, do this section first. Then do section
+  4.6.
+- If the old IAM does not have `m0025_model_grant_grantee_idx`, do section 4.5 too. Roll back the
+  gateway first.
+
 ---
 
 ## 5. Rotate the gateway key

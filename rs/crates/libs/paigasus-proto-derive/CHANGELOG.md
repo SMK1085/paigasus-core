@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0](https://github.com/SMK1085/paigasus-core/compare/paigasus-proto-derive-v0.12.0...paigasus-proto-derive-v0.13.0) - 2026-12-31
+
+### Added
+
+- *(rs)* model setting ask_stream_usage in IAM and in the model routes (SMA-1124) ([#829](https://github.com/SMK1085/paigasus-core/pull/829))
+- *(rs)* IAM refuses a policy that does not compile, a self-lockout and the loss of the last admin (SMA-1120) ([#817](https://github.com/SMK1085/paigasus-core/pull/817))
+
 ## [0.12.0](https://github.com/SMK1085/paigasus-core/compare/paigasus-proto-derive-v0.11.0...paigasus-proto-derive-v0.12.0) - 2026-12-31
 
 ### Added

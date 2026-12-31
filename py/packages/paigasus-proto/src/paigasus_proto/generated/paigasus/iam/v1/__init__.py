@@ -4345,6 +4345,12 @@ class Model(betterproto2.Message):
     `UNSPECIFIED` on an OpenAI-family model as `BOTH`: an older IAM sends it.
     """
 
+    ask_stream_usage: "bool" = betterproto2.field(13, betterproto2.TYPE_BOOL)
+    """
+    True when the gateway adds `stream_options.include_usage` to a chat stream of this model. It is
+    the value that applies: always false for an `anthropic` credential. An older IAM sends false.
+    """
+
 
 default_message_pool.register_message("paigasus.iam.v1", "Model", Model)
 
@@ -4847,6 +4853,16 @@ class PutModelRequest(betterproto2.Message):
     OpenAI adapter spec). `UNSPECIFIED` clears the stored value, for each provider. IAM refuses a set
     value (not `UNSPECIFIED`) with an `anthropic` credential, and an unknown number:
     `model-field-invalid`, field `api_support` (D15).
+    """
+
+    ask_stream_usage: "bool | None" = betterproto2.field(
+        10, betterproto2.TYPE_BOOL, optional=True
+    )
+    """
+    The gateway adds `stream_options.include_usage` to a chat stream of this model. Absent keeps the
+    stored value on an update and gives false on a create. IAM refuses true with an `anthropic`
+    credential: `model-field-invalid`, field `ask_stream_usage`. So the value that applies is always
+    false for an `anthropic` credential.
     """
 
 
@@ -5679,6 +5695,12 @@ class RouteModel(betterproto2.Message):
     model it is the stored value, or `BOTH` if IAM stores none. An `anthropic` model always has
     `UNSPECIFIED`, also if IAM keeps a value from an earlier provider. A reader treats
     `UNSPECIFIED` on an OpenAI-family model as `BOTH`: an older IAM sends it.
+    """
+
+    ask_stream_usage: "bool" = betterproto2.field(12, betterproto2.TYPE_BOOL)
+    """
+    True when the gateway adds `stream_options.include_usage` to a chat stream of this model. It is
+    the value that applies: always false for an `anthropic` credential. An older IAM sends false.
     """
 
 

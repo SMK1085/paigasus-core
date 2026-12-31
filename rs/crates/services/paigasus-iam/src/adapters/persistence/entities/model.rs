@@ -32,6 +32,7 @@ pub struct Model {
     pub price_cache_write: Option<String>,
     #[sea_orm(column_type = "Text", nullable)]
     pub api_support: Option<String>,
+    pub ask_stream_usage: bool,
     pub created_at: DateTimeUtc,
     pub updated_at: DateTimeUtc,
     pub created_by: String,
