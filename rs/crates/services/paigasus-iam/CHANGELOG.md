@@ -8,6 +8,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. release-plz does not process this crate, because its Cargo
 manifest sets `publish = false` (SMA-658, spec § 3.1).
 
+## [0.16.0] - 2026-12-31
+
+### Added
+
+- `PutPolicy` refuses a policy that the policy load cannot compile, for example two statements in one policy, an empty
+  text, or an id that starts with `grant:` (SMA-1120, #817). The code is `policy-invalid`. Before this version, such a
+  policy stopped each later policy load and the next start of IAM.
+- `PutPolicy` and `DeletePolicy` refuse a change that takes away the caller's own right to put or delete policies. The
+  new code is `policy-self-lockout` (409, `FAILED_PRECONDITION`). The check protects only the caller.
+- `RevokeRole` refuses to revoke `platform_admin` at Root when no other active user with a linked identity holds the
+  role. The code is `last-admin` (409). **A service account does not count as another holder.**
+- The capability `iam.authz.guards` (21). IAM reports it together with `iam.authz.cedar`. The guards have no switch.
+
+### Changed
+
+- The text of a schema error of a policy has one readable line for each error.
+- A policy change, or the revoke of `platform_admin` at Root, that waits too long for a database lock gives
+  `store-unavailable` (503) with a retry time of 5 seconds.
+- Two calls that create one policy id at the same time run one after the other. The second call is an update. Before
+  this version it gave `policy-conflict` when the text was different.
+
+### Upgrade notes
+
+- There is no migration and no new setting. The starter policy stays at revision 21.
+- The policy load at the start does not change, so the guards refuse no stored policy and stop no start. **This version
+  does not repair a stored row that does not compile.** Look for such a row before the upgrade. See
+  `docs/ops/RUNBOOK-observability.md`, "Before the upgrade to the version with these guards".
+- If only service accounts hold `platform_admin` at Root, IAM starts as before, but it refuses the revoke of an active
+  one. First grant the role to a user with a linked identity. See the same runbook, "Replace or contain the last admin
+  of a node".
+- IAM still permits the unlink of the last identity of the last platform administrator.
+- A rollback to 0.15.0 needs no change of the database. The guards are then off. A rollback was not tested.
+
 ## [0.15.0] - 2026-12-31
 
 ### Added
