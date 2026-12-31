@@ -764,10 +764,6 @@ mod tests {
         f.svc.search_sorted(&actor(), "", "", cursor, limit, order).await
     }
 
-    fn request(field: i32, direction: i32) -> SortRequest {
-        SortRequest { field, direction }
-    }
-
     #[tokio::test]
     async fn each_cursor_format_belongs_to_its_effective_sort() {
         let f = fixture();
@@ -776,20 +772,20 @@ mod tests {
         f.user(11, "b@x.io", "Ben");
         f.user(12, "c@x.io", "Cat");
         let bare = f.svc.search(&actor(), "", "", "", 1).await.unwrap().next_cursor.unwrap();
-        let explicit = sorted_search(&f, "", 1, request(1, 1)).await.unwrap().next_cursor.unwrap();
+        let explicit = sorted_search(&f, "", 1, SortRequest::new(1, 1)).await.unwrap().next_cursor.unwrap();
         assert_eq!(explicit, bare, "the explicit default sort makes the cursor of the default sort");
         let sorted = sorted_search(&f, "", 1, EMAIL_ASC).await.unwrap().next_cursor.unwrap();
 
-        for (cursor, order) in [(&bare, SortRequest::default()), (&bare, request(1, 1)), (&sorted, EMAIL_ASC)] {
+        for (cursor, order) in [(&bare, SortRequest::default()), (&bare, SortRequest::new(1, 1)), (&sorted, EMAIL_ASC)] {
             let page = sorted_search(&f, cursor, 1, order).await.unwrap();
             assert_eq!(ids(&page), vec![pid(11)], "{order:?}");
         }
         for (cursor, order) in [
             (&bare, EMAIL_ASC),
             (&sorted, SortRequest::default()),
-            (&sorted, request(1, 1)),
-            (&sorted, request(2, 2)),
-            (&sorted, request(1, 2)),
+            (&sorted, SortRequest::new(1, 1)),
+            (&sorted, SortRequest::new(2, 2)),
+            (&sorted, SortRequest::new(1, 2)),
         ] {
             assert_eq!(sorted_search(&f, cursor, 1, order).await.unwrap_err(), TenancyError::InvalidCursor("cursor"), "{order:?}");
         }
@@ -799,13 +795,13 @@ mod tests {
     async fn search_authorizes_before_it_checks_the_sort_the_query_and_the_cursor() {
         let f = fixture();
         let long = "a".repeat(201);
-        for (query, cursor, order) in [("", "", request(99, 1)), (long.as_str(), "", SortRequest::default()), ("", "!!", SortRequest::default())] {
+        for (query, cursor, order) in [("", "", SortRequest::new(99, 1)), (long.as_str(), "", SortRequest::default()), ("", "!!", SortRequest::default())] {
             let err = f.svc.search_sorted(&actor(), query, "", cursor, 10, order).await.unwrap_err();
             assert_eq!(err, TenancyError::Forbidden);
         }
         f.allow_root();
         // The sort comes before the query, and the query comes before the cursor.
-        let err = f.svc.search_sorted(&actor(), &long, "", "!!", 10, request(99, 1)).await.unwrap_err();
+        let err = f.svc.search_sorted(&actor(), &long, "", "!!", 10, SortRequest::new(99, 1)).await.unwrap_err();
         assert_eq!(err, TenancyError::InvalidSort("order_by"));
         let err = f.svc.search_sorted(&actor(), &long, "", "!!", 10, EMAIL_ASC).await.unwrap_err();
         assert_eq!(err, TenancyError::InvalidPagination);
@@ -828,7 +824,12 @@ mod tests {
         f.allow_root();
         f.user(14, "\u{e4}nna@x.io", "\u{e4}rger");
         f.user(15, "\u{c4}nna@x.io", "\u{c4}rger");
-        for (order, expected) in [(request(1, 1), [14, 15]), (request(1, 2), [15, 14]), (request(2, 1), [15, 14]), (request(2, 2), [14, 15])] {
+        for (order, expected) in [
+            (SortRequest::new(1, 1), [14, 15]),
+            (SortRequest::new(1, 2), [15, 14]),
+            (SortRequest::new(2, 1), [15, 14]),
+            (SortRequest::new(2, 2), [14, 15]),
+        ] {
             let first = sorted_search(&f, "", 1, order).await.unwrap();
             assert_eq!(ids(&first), vec![pid(expected[0])], "{order:?}");
             let second = sorted_search(&f, &first.next_cursor.unwrap(), 1, order).await.unwrap();
@@ -847,7 +848,7 @@ mod tests {
         let mut got = Vec::new();
         let mut cursor = String::new();
         for _ in 0..4 {
-            let page = sorted_search(&f, &cursor, 1, request(1, 2)).await.unwrap();
+            let page = sorted_search(&f, &cursor, 1, SortRequest::new(1, 2)).await.unwrap();
             got.extend(ids(&page));
             match page.next_cursor {
                 Some(next) => cursor = next,

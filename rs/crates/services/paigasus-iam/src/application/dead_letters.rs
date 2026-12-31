@@ -297,7 +297,6 @@ impl DeadLetterService {
 mod tests {
     use super::*;
     use crate::application::fakes::{FailingDeadLetters, FakeAuditLog, FakeAuthorizer, FakeDeadLetters, FakeUnitOfWork, FixedClock, SeqIds};
-    use crate::application::list_cursor::encode_sorted;
     use chrono::{DateTime, Utc};
     use paigasus_iam_core::{AuditOutcome, SortDirection};
     use std::future::Future;
@@ -646,10 +645,6 @@ mod tests {
         assert_eq!(uow.commits(), 0, "a mid-txn store failure must never commit");
     }
 
-    fn order(field: i32, direction: i32) -> SortRequest {
-        SortRequest { field, direction }
-    }
-
     async fn page(f: &Fixture, limit: u64, sort: SortRequest, cursor: &str) -> Result<DeadLetterPage, TenancyError> {
         f.svc.list_page(&actor(), DeadLetterFilter { limit, ..filter() }, sort, cursor).await
     }
@@ -657,12 +652,12 @@ mod tests {
     #[tokio::test]
     async fn list_page_authorizes_before_it_checks_the_sort_and_the_cursor() {
         let denied = fixture(&[]);
-        assert!(matches!(page(&denied, 50, order(99, 1), "").await, Err(TenancyError::Forbidden)));
-        assert!(matches!(page(&denied, 50, order(0, 0), "nope").await, Err(TenancyError::Forbidden)));
+        assert!(matches!(page(&denied, 50, SortRequest::new(99, 1), "").await, Err(TenancyError::Forbidden)));
+        assert!(matches!(page(&denied, 50, SortRequest::new(0, 0), "nope").await, Err(TenancyError::Forbidden)));
 
         let allowed = fixture(&[Action::ListOutboxDeadLetters]);
-        assert!(matches!(page(&allowed, 50, order(99, 1), "").await, Err(TenancyError::InvalidSort("order_by"))));
-        assert!(matches!(page(&allowed, 50, order(0, 0), "nope").await, Err(TenancyError::InvalidCursor("cursor"))));
+        assert!(matches!(page(&allowed, 50, SortRequest::new(99, 1), "").await, Err(TenancyError::InvalidSort("order_by"))));
+        assert!(matches!(page(&allowed, 50, SortRequest::new(0, 0), "nope").await, Err(TenancyError::InvalidCursor("cursor"))));
     }
 
     /// A fixed park time with no part below one microsecond.
@@ -676,7 +671,7 @@ mod tests {
         let mut ids = Vec::new();
         // The bound stops the loop when a row comes back again.
         for _ in 0..10 {
-            let got = page(f, 1, order(2, 1), &cursor).await.unwrap();
+            let got = page(f, 1, SortRequest::new(2, 1), &cursor).await.unwrap();
             ids.extend(got.entries.iter().map(|e| e.id.as_u128()));
             let Some(next) = got.next_cursor else { break };
             cursor = next;
@@ -704,7 +699,7 @@ mod tests {
         for (id, micros) in [(1, 1), (2, 2), (3, 3)] {
             f.dead.seed(entry_parked_at(id, park_time(micros)));
         }
-        let of = |s: (i32, i32)| order(s.0, s.1);
+        let of = |s: (i32, i32)| SortRequest::new(s.0, s.1);
         let refused = |r: Result<DeadLetterPage, TenancyError>| matches!(r, Err(TenancyError::InvalidCursor("cursor")));
 
         // The default sort, named or not, keeps the bare uuid of the last row.
@@ -742,7 +737,7 @@ mod tests {
     async fn a_short_page_has_no_next_cursor() {
         let f = fixture(&[Action::ListOutboxDeadLetters]);
         f.dead.seed(entry(1));
-        let got = page(&f, 2, order(0, 0), "").await.unwrap();
+        let got = page(&f, 2, SortRequest::new(0, 0), "").await.unwrap();
         assert_eq!(got.entries.len(), 1);
         assert_eq!(got.next_cursor, None);
     }

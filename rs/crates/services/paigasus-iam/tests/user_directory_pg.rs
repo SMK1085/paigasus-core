@@ -860,6 +860,23 @@ async fn read_pages(dir: &PgUserDirectory, base: UserSearchQuery) -> Vec<Princip
     panic!("the list does not end: {base:?}");
 }
 
+/// Reads each field of `orders` in both directions. `Asc` must give the users in the listed order,
+/// and `Desc` in the reverse order. A page of one row puts a cursor between each two rows.
+async fn assert_pages_in_both_directions<const N: usize>(dir: &PgUserDirectory, orders: [(UserSortField, [u128; N]); 2]) {
+    for (field, ascending) in orders {
+        for direction in [SortDirection::Asc, SortDirection::Desc] {
+            let mut expected: Vec<PrincipalId> = ascending.iter().map(|n| pid(*n)).collect();
+            if direction == SortDirection::Desc {
+                expected.reverse();
+            }
+            let sort = Sort { field, direction };
+            for limit in [1, 4] {
+                assert_eq!(read_all(dir, sort, limit).await, expected, "{sort:?}, limit {limit}");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn each_user_sort_pages_without_gaps_or_repeats_in_both_directions() {
     let Some((_node, db)) = support::start_migrated_postgres().await else {
@@ -877,18 +894,7 @@ async fn each_user_sort_pages_without_gaps_or_repeats_in_both_directions() {
         seed_user(&db, n, email, name, "active").await;
     }
     let dir = PgUserDirectory::new(db.clone());
-    for (field, ascending) in [(UserSortField::Email, [3u128, 2, 1, 6, 4, 5]), (UserSortField::Name, [6, 2, 3, 5, 1, 4])] {
-        for direction in [SortDirection::Asc, SortDirection::Desc] {
-            let mut expected: Vec<PrincipalId> = ascending.iter().map(|n| pid(*n)).collect();
-            if direction == SortDirection::Desc {
-                expected.reverse();
-            }
-            let sort = Sort { field, direction };
-            for limit in [1, 4] {
-                assert_eq!(read_all(&dir, sort, limit).await, expected, "{sort:?}, limit {limit}");
-            }
-        }
-    }
+    assert_pages_in_both_directions(&dir, [(UserSortField::Email, [3, 2, 1, 6, 4, 5]), (UserSortField::Name, [6, 2, 3, 5, 1, 4])]).await;
 }
 
 #[tokio::test]
@@ -931,19 +937,7 @@ async fn the_name_sort_folds_a_non_ascii_letter_and_the_email_sort_does_not() {
     seed_user(&db, 1, "\u{e4}nna@x.io", "\u{e4}rger", "active").await;
     seed_user(&db, 2, "\u{c4}nna@x.io", "\u{c4}rger", "active").await;
     let dir = PgUserDirectory::new(db.clone());
-    for (field, ascending) in [(UserSortField::Name, [1u128, 2]), (UserSortField::Email, [2, 1])] {
-        for direction in [SortDirection::Asc, SortDirection::Desc] {
-            let mut expected: Vec<PrincipalId> = ascending.iter().map(|n| pid(*n)).collect();
-            if direction == SortDirection::Desc {
-                expected.reverse();
-            }
-            let sort = Sort { field, direction };
-            // A page of one row puts a cursor between the two rows.
-            for limit in [1, 4] {
-                assert_eq!(read_all(&dir, sort, limit).await, expected, "{sort:?}, limit {limit}");
-            }
-        }
-    }
+    assert_pages_in_both_directions(&dir, [(UserSortField::Name, [1, 2]), (UserSortField::Email, [2, 1])]).await;
 }
 
 /// Two emails that differ only by ASCII case have the same sort value. The PRN orders them.

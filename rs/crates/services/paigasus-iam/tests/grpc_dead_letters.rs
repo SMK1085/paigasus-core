@@ -36,7 +36,6 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tonic::Code;
 use tonic::transport::Channel;
-use tonic_types::StatusExt;
 use uuid::Uuid;
 
 /// Seeds a parked `event_outbox` row directly — the dead-letter state. Copied from
@@ -450,8 +449,7 @@ async fn list_dead_letters_sorts_by_park_time_and_pages() {
     };
     let err = client.list_dead_letters(authed(opposite, &token)).await.unwrap_err();
     assert_eq!(err.code(), Code::InvalidArgument, "{err:?}");
-    let reason = err.get_details_error_info().expect("error info").reason;
-    assert_eq!(reason, "invalid-cursor");
+    assert_eq!(support::reason_of(&err), "invalid-cursor");
 
     server.abort();
 }
