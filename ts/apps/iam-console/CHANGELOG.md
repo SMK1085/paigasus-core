@@ -8,6 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [0.16.0] - 2026-12-31
+
+### Added
+
+- The pages `/policies` and `/policies/detail` with the entry "Policies" in the side menu (SMA-1119, #827). They show
+  the custom and the system Cedar policies and their text. They are read-only, and only a caller with the right to list
+  policies at Root can open them. They need the IAM capability `iam.authz.cedar`.
+- A character that hides text shows as its code in a policy, for example `U+202E` (#827).
+- The badge "Not known to this console" on a system policy that this version does not know (#827).
+
+### Changed
+
+- The page of a role links to the policies (#827).
+
 ## [0.15.0] - 2026-12-31
 
 ### Added
