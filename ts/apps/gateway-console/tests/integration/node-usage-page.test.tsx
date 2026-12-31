@@ -10,6 +10,7 @@ import { ZoneProvider } from '@paigasus/app-shell';
 import { organizationPrn, projectPrn, resetDiscoveryForTest, teamPrn } from '@paigasus/console-core';
 import { startFakeUsage, type FakeIamHandlers, type FakeUsage } from '@paigasus/console-core/testing';
 import { disposeTransports } from '@paigasus/sdk/usage';
+import { ToastProvider } from '@paigasus/ui';
 import { NodeStatus } from '@paigasus/sdk/iam/types';
 import { UsageDimension } from '@paigasus/sdk/usage/types';
 import { usageAnswers } from '../support/usage-handlers';
@@ -24,7 +25,11 @@ vi.mock('next/link', () => ({
   ),
 }));
 
+import ProjectModelsPage from '../../app/(console)/orgs/[org]/projects/[project]/models/page';
+import ProjectPage from '../../app/(console)/orgs/[org]/projects/[project]/page';
 import ProjectUsagePage from '../../app/(console)/orgs/[org]/projects/[project]/usage/page';
+import TeamModelsPage from '../../app/(console)/orgs/[org]/teams/[team]/models/page';
+import TeamPage from '../../app/(console)/orgs/[org]/teams/[team]/page';
 import TeamUsagePage from '../../app/(console)/orgs/[org]/teams/[team]/usage/page';
 
 let env: IntegrationEnv;
@@ -75,7 +80,7 @@ const projectPage = (query: Record<string, string> = {}): Promise<ReactElement> 
 function render(element: ReactElement): string {
   return renderToStaticMarkup(
     <ZoneProvider zone="gateway" zones={{ gateway: '/gateway' }}>
-      {element}
+      <ToastProvider>{element}</ToastProvider>
     </ZoneProvider>,
   );
 }
@@ -129,5 +134,30 @@ describe('the tab Usage of a project', () => {
     const html = render(await projectPage());
     expect(regionNames(html)).toEqual(['Requests', 'Tokens', 'Usage by model', 'Usage by API key', 'Spend', 'Spend by model', 'Spend by API key']);
     expect(usage.calls.map((call) => call.request.scopePrn)).toEqual([PROJECT_A1, PROJECT_A1]);
+  });
+});
+
+describe('the tab Usage on the other tabs of a node', () => {
+  const team = { org: IDS.orgA, team: IDS.teamA1 };
+  const project = { org: IDS.orgA, project: IDS.projectA1 };
+  const teamHref = `href="/orgs/${IDS.orgA}/teams/${IDS.teamA1}/usage"`;
+  const projectHref = `href="/orgs/${IDS.orgA}/projects/${IDS.projectA1}/usage"`;
+  const PAGES = [
+    ['the Overview tab of a team', () => TeamPage({ params: Promise.resolve(team) }), teamHref],
+    ['the Models tab of a team', () => TeamModelsPage({ params: Promise.resolve(team) }), teamHref],
+    ['the Overview tab of a project', () => ProjectPage({ params: Promise.resolve(project), searchParams: Promise.resolve({}) }), projectHref],
+    ['the Models tab of a project', () => ProjectModelsPage({ params: Promise.resolve(project) }), projectHref],
+  ] as const;
+
+  it.each(PAGES)('%s has it when usage is available, with no usage call', async (_name, open, href) => {
+    expect(render(await open())).toContain(href);
+    expect(usage.calls).toEqual([]);
+  });
+
+  it.each(PAGES)('%s does not have it for a gateway without the capability', async (_name, open, href) => {
+    env.gateway.setServiceInfo({ service: 'gateway', version: '1', capabilities: ['gateway.chat.stream'] });
+    const html = render(await open());
+    expect(html).toContain('>Models</a>');
+    expect(html).not.toContain(href);
   });
 });
