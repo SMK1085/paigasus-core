@@ -846,8 +846,10 @@ async fn a_nul_character_is_invalid_input_and_no_store_fault() {
 /// A database that cannot hold a character of a filter refuses it with SQLSTATE class 22.
 #[tokio::test]
 async fn a_value_that_the_database_refuses_is_invalid_input() {
-    let Some((_pg, url, db)) = usage_pg::migrated_postgres().await else { return };
-    let name = format!("latin_{}", std::process::id());
+    // Its own server: the test makes a database, which the shared server does not permit.
+    let Some((_pg, url)) = usage_pg::own_empty_postgres().await else { return };
+    let db = usage_pg::connect(&url).await;
+    let name = "latin";
     execute(&db, &format!("CREATE DATABASE {name} TEMPLATE template0 ENCODING 'LATIN1' LC_COLLATE 'C' LC_CTYPE 'C'")).await;
     let (server, _) = url.rsplit_once('/').expect("a database URL");
     let latin = format!("{server}/{name}");
