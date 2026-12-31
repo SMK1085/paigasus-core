@@ -77,6 +77,9 @@ const ROWS = [
   'R47',
   'R48',
   'R49',
+  'R50',
+  'R51',
+  'R52',
 ];
 
 describe('the e2e tier covers every row this zone ships', () => {
