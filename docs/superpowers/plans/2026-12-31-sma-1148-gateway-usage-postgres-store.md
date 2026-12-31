@@ -31,7 +31,7 @@ Process:
 
 Behaviour (values from the design):
 
-- A store fault never fails and never delays a gateway call. `/readyz` does not read the store. As built, there is one exception: see R9.
+- A store fault never fails and never delays a gateway call. `/readyz` does not read the store. There is one exception: see R9.
 - Configuration: `kind = "postgres"`, `database_url`, `record_retention_months = 3`, `rollup_retention_months = 25`, `migration_lock_wait_secs = 120`. A retention of `0` means "keep". The losses follow the rollup retention.
 - The secret variable is `GATEWAY_USAGE__STORE__DATABASE_URL`. No log line, no error and no dump holds the URL, the user or the password.
 - `enabled = true` with no store stops the boot. An unknown `kind` stops the boot. A database that is down does not stop the boot.
@@ -60,7 +60,7 @@ The design leaves these points open, or the code on main needs a decision. Follo
 | R6 | Token sums in the rollup are `numeric(38,0)`, not `bigint`. Two vendor numbers near the `bigint` limit overflow a `bigint` sum, and the rollup row then rejects each later record. | 5 to 10 bytes more for each sum, and a cast in the read issue. |
 | R7 | Token numbers above `i64::MAX` are stored as `i64::MAX`. | A nonsense number of a vendor is stored as a different nonsense number. |
 | R8 | The writer owns one raw `PgConnection`, not a pool (the reason is in `paigasus-iam/src/adapters/persistence/db_ping.rs`). The background task uses one connection at a time. | A pool can hold a dead socket until TCP gives up. |
-| R9 | **Not built; the owner decision is open.** Planned: the store address goes into the refused addresses of the model, MCP and external agent clients, and the external agent client does not wait for this name (`DenyName.wait = false`). **As built:** there is no `wait` flag. With `[agents] enabled = true`, the `/agents/` routes answer 503 after a start until the store name resolved one time. Model and MCP calls do not wait. A later DNS fault changes nothing. | As built, a store name that does not resolve after a start stops all external agent calls. With `wait = false`, an agent call before the first DNS answer can reach the database address. |
+| R9 | **Built as the third option, owner decision 2026-12-31.** The store address goes into the refused addresses of the model, MCP and external agent clients. The external agent client does not wait for the store name (`DenyName.wait = false`). While the name is not resolved, the agent client refuses a target on the store port, and a target with the store host name (`DenyList::holds_back`). | Until the name resolves, this does not protect another port of the database server, or an IP literal or a DNS alias of that server on another port. An agent on the store port of another server is refused in that time. |
 | R10 | A database on loopback refuses the whole loopback range for organization targets. That is what `DenyList` does today. The operator's own upstreams stay allowed. | A development setup with an organization model on loopback needs a different database address. |
 | R11 | SQLSTATE classes 22, 23 and 54 are `Rejected`. Class 28, `42501` and `3D000` are `Refused`. Each other error is `Retry`. | A data error in another class blocks the queue until an operator acts. The alert shows it. |
 | R12 | `gateway_usage_store_up` is 1 only when the migration is done, the last ping was good, and the last write did not fail. A ping alone shows 1 while each write fails. | The alert can fire for a write fault while the server answers. That is intended. |

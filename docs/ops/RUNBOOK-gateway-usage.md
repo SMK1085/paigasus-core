@@ -55,13 +55,23 @@ Use `sslmode=verify-full` and `sslrootcert=<path>` in the URL. If the server is 
 The gateway refuses the address of the store as a target of models, MCP servers and external agents.
 If the store is on loopback, the gateway also refuses the loopback targets of organizations.
 
-With `[agents] enabled = true`, external agent calls wait until each name of the refused list
-resolved one time. The store name is in that list. If the store name does not resolve after a start,
-the routes under `/agents/` answer `503 agent-registry-unavailable` until it resolves one time.
-Model calls and MCP calls do not wait. A DNS fault after that changes nothing. This is the only way
-in which the store changes an answer.
+The gateway resolves the store name in the background. The name stops no start and no call. Until it
+resolved one time after a start, the gateway does not know the address. In that time, an external
+agent URL is refused when it has the port of the store, or the host name of the store (the case and
+a dot at the end do not count). This applies only with `[agents] enabled = true`. After the name
+resolved, the address rule applies: the address is refused on each port, and the port of the store
+is free for other servers.
+
+Until the name resolved, the gateway does not refuse these targets:
+
+- another port of the database server,
+- an IP address of that server, or another DNS name of it, with another port.
+
+Models and MCP servers do not wait and have no port or name rule. The gateway refuses the address for
+them after the name resolved.
+
 The gateway writes `a name in the list of refused addresses does not resolve` with the key
-`usage.store.database_url`. Repair the name, or set `usage.enabled = false` and restart.
+`usage.store.database_url`. Repair the name.
 
 ## Size
 

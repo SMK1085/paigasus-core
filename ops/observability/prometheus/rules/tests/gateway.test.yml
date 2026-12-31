@@ -780,7 +780,7 @@ tests:
           - exp_labels: { severity: warning, job: paigasus-gateway }
             exp_annotations:
               summary: "Gateway usage store is down"
-              description: 'For 5m at least one gateway replica had no usable usage store: the migration is not done, the ping failed or the last write of records failed. Model and MCP requests are not affected. The records wait in a bounded queue, and a full queue loses them. See RUNBOOK-observability.md, section "GatewayUsageStoreDown".'
+              description: 'For 5m at least one gateway replica had no usable usage store: the migration is not done, the ping failed or the last write of records failed. Requests are not affected, except that until the store host name resolved one time after a start, an external agent URL on the store port or with that host name is refused. The records wait in a bounded queue, and a full queue loses them. See RUNBOOK-observability.md, section "GatewayUsageStoreDown".'
               runbook_url: "docs/ops/RUNBOOK-observability.md#gatewayusagestoredown--the-usage-store-is-down-warning"
 
   # GatewayUsageStoreDown quiet: down for 3m only, as at a boot.

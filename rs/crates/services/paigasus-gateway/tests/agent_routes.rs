@@ -409,11 +409,10 @@ async fn t1_t2_the_gateway_starts_and_serves_models_without_the_agent_host() {
     }
 }
 
-/// SMA-1148: the one way in which the usage store can change an answer. With the agents on, the agent routes
-/// wait until each name of the refused list resolved one time, and the store name is in that list. Model calls
-/// do not wait. The control with a store name that resolves shows that the store name is the cause.
+/// SMA-1148: a store name that does not resolve holds no agent route and no model call. The control with a
+/// store name that resolves gives the same answers.
 #[tokio::test]
-async fn a_store_name_that_does_not_resolve_holds_the_agent_routes_and_no_model_call() {
+async fn a_store_name_that_does_not_resolve_holds_no_agent_route() {
     for (store, resolves) in [("127.0.0.1:9", true), ("usage-db.invalid", false)] {
         let (iam, upstream) = (fake_iam().await, upstream().await);
         let host = FakeAgentHost::start().await;
@@ -428,15 +427,7 @@ async fn a_store_name_that_does_not_resolve_holds_the_agent_routes_and_no_model_
         let mut gateway = Gateway::start(dir, addr, &text);
         gateway.wait_ready().await;
         assert_eq!(gateway.chat().await, StatusCode::OK, "{store}: {}", gateway.log());
-        let agent = || gateway.http.get(format!("{}/agents/bot", gateway.url)).header("authorization", "Bearer caller-key").send();
-        if resolves {
-            // The other names of the list are addresses, and the agent host is up: no route has the label.
-            let deadline = std::time::Instant::now() + Duration::from_secs(20);
-            while agent().await.expect("an answer").status() != StatusCode::NOT_FOUND {
-                assert!(std::time::Instant::now() < deadline, "{}", gateway.log());
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        } else {
+        if !resolves {
             tokio::time::timeout(Duration::from_secs(20), async {
                 while !gateway.log().contains("does not resolve") {
                     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -444,10 +435,13 @@ async fn a_store_name_that_does_not_resolve_holds_the_agent_routes_and_no_model_
             })
             .await
             .expect("the log names the failed lookup");
-            let answer = agent().await.expect("an answer");
-            assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE, "{}", gateway.log());
-            assert!(answer.text().await.unwrap().contains("agent-registry-unavailable"));
-            assert!(host.calls().is_empty(), "no call to the agent host");
+        }
+        // The other names of the list are addresses, and the agent host is up: no route has the label.
+        let agent = || gateway.http.get(format!("{}/agents/bot", gateway.url)).header("authorization", "Bearer caller-key").send();
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while agent().await.expect("an answer").status() != StatusCode::NOT_FOUND {
+            assert!(std::time::Instant::now() < deadline, "{store}: {}", gateway.log());
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
 }

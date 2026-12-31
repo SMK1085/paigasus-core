@@ -2692,10 +2692,10 @@ organization.
 ### `GatewayUsageStoreDown` — the usage store is down (warning)
 
 **Meaning.** For 5 minutes at least one replica had `gateway_usage_store_up` 0. The migration is not
-done, the last ping failed, or the last write of records failed. Model and MCP requests are not
-affected. With `[agents] enabled = true`, the routes under `/agents/` answer 503 when the store host
-name did not resolve one time since the start. The records wait in
-a queue of 10000 records, and a full queue loses them.
+done, the last ping failed, or the last write of records failed. Requests are not affected, except
+that until the store host name resolved one time after a start, an external agent URL on the store
+port or with that host name is refused. The records wait in a queue of 10000 records, and a full
+queue loses them.
 
 **Confirm.** Read the warnings of the gateway: `the usage store is not ready` names the cause of the
 start, and a failed write logs its SQLSTATE and class. Connect to the database from the network of

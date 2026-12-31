@@ -482,9 +482,10 @@ enabled = false
 
 # The store of the usage records: a Postgres 15 or newer database that belongs to the gateway only.
 # A database that is down does not stop the boot, and no database fault changes an answer of the
-# gateway, with one exception. With [agents] enabled = true, the routes under /agents/ answer 503
-# after a start until the host name of this URL resolved one time. Model calls and MCP calls do not
-# wait, and a later DNS fault changes nothing. See docs/ops/RUNBOOK-gateway-usage.md.
+# gateway, with one exception. With [agents] enabled = true, until the host name of this URL resolved
+# one time after a start, an agent URL on the port of this URL or with its host name is refused.
+# The gateway refuses the address of the store as a target of models, MCP servers and agents.
+# See docs/ops/RUNBOOK-gateway-usage.md.
 # [usage.store]
 # kind = "postgres"
 # The URL holds credentials: set it in GATEWAY_USAGE__STORE__DATABASE_URL, not in this file. With a

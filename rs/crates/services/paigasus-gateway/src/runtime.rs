@@ -174,10 +174,17 @@ impl AgentRuntime {
     }
 
     /// Spec section 8.6: with a forwarder on loopback, the gateway does not know the real address of the
-    /// platform service behind it. The names say it only after they resolved.
+    /// platform service behind it. The names say it only after they resolved. The first look is after the
+    /// names that the agent client waits for. A name with no wait gets a second look, so it warns too.
     async fn check_loopback(&self) {
+        if !self.warn_on_loopback {
+            return;
+        }
         self.denied.wait_ready().await;
-        if self.warn_on_loopback && self.denied.holds_loopback() {
+        if !self.denied.holds_loopback() {
+            self.denied.wait_all().await;
+        }
+        if self.denied.holds_loopback() {
             tracing::warn!(
                 "a dependency of the gateway is on loopback, [[agents.private_target]] is set and agents.denied_targets is empty: an agent URL can reach the real address of a platform service; put these addresses in agents.denied_targets"
             );
@@ -279,21 +286,25 @@ pub fn build_usage_deny_list(config: &GatewayConfig, lookup: Arc<dyn paigasus_ne
         host: store.host,
         port: store.port,
         origin: store.origin,
+        wait: true,
     };
     Some(Arc::new(DenyList::new(vec![name], Vec::new(), lookup)))
 }
 
 /// The refused addresses of the agent client, and those that the MCP and model clients add (spec section 8.6).
-/// Both lists hold the usage store (SMA-1148). The agent client waits until each name of its list resolved, the
-/// store name included.
+/// Both lists hold the usage store (SMA-1148). The agent client does not wait for the store name: the store is
+/// optional, so its name must not stop agent calls. Until it resolved, [`DenyList::holds_back`] refuses a target
+/// on the store port or with the store host name.
 fn agent_deny_lists(config: &GatewayConfig, lookup: &Arc<dyn paigasus_net_guard::Lookup>) -> anyhow::Result<(Arc<DenyList>, Arc<DenyList>)> {
     let name = |d: DependencyHost| DenyName {
         host: d.host,
         port: d.port,
         origin: d.origin,
+        wait: true,
     };
+    let store = || config.usage.store_dependency().map(|d| DenyName { wait: false, ..name(d) });
     let mut names: Vec<DenyName> = config.agent_dependency_hosts().map_err(anyhow::Error::msg)?.into_iter().map(name).collect();
-    names.extend(config.usage.store_dependency().map(name));
+    names.extend(store());
     let mut nets = Vec::new();
     for (i, entry) in config.agents.denied_targets.iter().enumerate() {
         if entry.contains('/') {
@@ -303,10 +314,11 @@ fn agent_deny_lists(config: &GatewayConfig, lookup: &Arc<dyn paigasus_net_guard:
                 host: entry.clone(),
                 port: 0,
                 origin: format!("agents.denied_targets (entry {})", i + 1),
+                wait: true,
             });
         }
     }
-    let host: Vec<DenyName> = config.agents.host_dependency().into_iter().chain(config.usage.store_dependency()).map(name).collect();
+    let host: Vec<DenyName> = config.agents.host_dependency().map(name).into_iter().chain(store()).collect();
     Ok((Arc::new(DenyList::new(names, nets, Arc::clone(lookup))), Arc::new(DenyList::new(host, Vec::new(), Arc::clone(lookup)))))
 }
 
@@ -1173,12 +1185,39 @@ mod mcp_tests {
         spawn(&denied);
         spawn(&host_denied);
         tokio::time::sleep(Duration::from_secs(40)).await;
-        // The agent client waits for each name of its list, the store name included.
-        assert!(!denied.ready() && !denied.denies(store));
+        // The agent client does not wait for the store name. It holds back what can be the store.
+        assert!(denied.ready() && !denied.denies(store));
+        assert!(denied.holds_back("db.example.test", 1) && denied.holds_back("elsewhere.example.test", 5432));
+        assert!(!denied.holds_back("elsewhere.example.test", 443));
         lookup.store.store(true, std::sync::atomic::Ordering::SeqCst);
-        tokio::time::timeout(Duration::from_secs(60), denied.wait_ready()).await.expect("ready");
+        tokio::time::timeout(Duration::from_secs(60), denied.wait_all()).await.expect("resolved");
         tokio::time::sleep(Duration::from_secs(60)).await;
+        // From now the address is refused, on each port, and the store port elsewhere is not.
         assert!(denied.denies(store) && host_denied.denies(store));
+        assert!(!denied.holds_back("elsewhere.example.test", 5432) && !denied.holds_back("db.example.test", 1));
+    }
+
+    /// SMA-1148: the warning about a dependency on loopback does not wait for a store name that does not
+    /// resolve.
+    #[tokio::test]
+    async fn the_loopback_warning_does_not_wait_for_the_store_name() {
+        let (logs, _guard) = paigasus_logging::test_support::capture_logs();
+        let dir = tempfile::TempDir::new().expect("dir");
+        let (key, credential) = (dir.path().join("key"), dir.path().join("credential"));
+        std::fs::write(&key, [7_u8; 32]).expect("key");
+        std::fs::write(&credential, "pg_credential").expect("credential");
+        let mut cfg = store_config(true, true);
+        cfg.agents.thread_key_file = Some(key);
+        cfg.agents.host.as_mut().expect("a host").service_credential_file = credential.display().to_string();
+        cfg.agents.private_target = vec![crate::config::PrivateTarget {
+            org: uuid::Uuid::from_u128(1),
+            cidrs: vec!["10.20.0.0/16".to_owned()],
+        }];
+        // The IAM address of the test config is on loopback, and the store name never resolves.
+        let agents = build_agents(&cfg, Arc::new(StoreName::default())).await.expect("builds").expect("agents");
+        let resolve = async { tokio::join!(agents.denied.run(DenyRules::default()), agents.check_loopback()) };
+        let _ = tokio::time::timeout(Duration::from_secs(2), resolve).await;
+        assert!(logs.text().contains("an agent URL can reach the real address"), "{}", logs.text());
     }
 
     fn build(config: &GatewayConfig) -> Option<UsageRuntime> {
