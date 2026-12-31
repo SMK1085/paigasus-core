@@ -16,10 +16,13 @@ export function kindLabel(kind: string): string {
   return kind === 'template' ? 'Template' : kind;
 }
 
+/** False for a system policy that this console does not know. A newer IAM can have one. */
+export function isKnownPolicy(policy: Pick<PolicyDoc, 'id' | 'system'>): boolean {
+  return !policy.system || isKnownRole(policy.id) || policy.id === ARCHIVE_GUARD;
+}
+
 function toRow(policy: PolicyDoc): PolicyRow {
-  // A newer IAM can have a system policy that this console does not know.
-  const known = !policy.system || isKnownRole(policy.id) || policy.id === ARCHIVE_GUARD;
-  return { id: policy.id, kind: kindLabel(policy.kind), description: policy.description, known };
+  return { id: policy.id, kind: kindLabel(policy.kind), description: policy.description, known: isKnownPolicy(policy) };
 }
 
 /** Custom and system policies, each by id. `known` is true for a custom policy. */
@@ -40,19 +43,21 @@ export type TextPart = { readonly text: string; readonly mark: string | null };
 
 /**
  * The code points that do not show, or that change the text direction: the control characters without
- * tab, line feed and carriage return, the bidi controls, the zero-width characters, the line and
- * paragraph separators, and the byte order mark.
+ * tab, line feed and carriage return, the soft hyphen, the bidi controls, the zero-width characters,
+ * the line and paragraph separators, the byte order mark and the tag characters.
  */
 const HIDDEN_RANGES: readonly (readonly [number, number])[] = [
   [0x0000, 0x0008],
   [0x000b, 0x000c],
   [0x000e, 0x001f],
   [0x007f, 0x009f],
+  [0x00ad, 0x00ad],
   [0x061c, 0x061c],
   [0x200b, 0x200f],
   [0x2028, 0x202e],
   [0x2060, 0x2069],
   [0xfeff, 0xfeff],
+  [0xe0000, 0xe007f],
 ];
 
 const CR = 0x000d;
@@ -67,13 +72,16 @@ function isHidden(point: number, next: string | undefined): boolean {
 export function markHidden(text: string): readonly TextPart[] {
   const parts: TextPart[] = [];
   let start = 0;
-  // Each hidden character is one UTF-16 code unit, so an index of the string is sufficient.
-  for (let index = 0; index < text.length; index += 1) {
-    const point = text.charCodeAt(index);
-    if (!isHidden(point, text[index + 1])) continue;
-    if (index > start) parts.push({ text: text.slice(start, index), mark: null });
-    parts.push({ text: text.charAt(index), mark: `U+${point.toString(16).toUpperCase().padStart(4, '0')}` });
-    start = index + 1;
+  // `index` counts UTF-16 code units. A tag character has two.
+  for (let index = 0; index < text.length; ) {
+    const point = text.codePointAt(index) ?? 0;
+    const end = index + (point > 0xffff ? 2 : 1);
+    if (isHidden(point, text[end])) {
+      if (index > start) parts.push({ text: text.slice(start, index), mark: null });
+      parts.push({ text: text.slice(index, end), mark: `U+${point.toString(16).toUpperCase().padStart(4, '0')}` });
+      start = end;
+    }
+    index = end;
   }
   if (start < text.length) parts.push({ text: text.slice(start), mark: null });
   return parts;

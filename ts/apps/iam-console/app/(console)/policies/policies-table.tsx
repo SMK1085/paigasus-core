@@ -5,9 +5,9 @@
 'use client';
 
 import { ZoneLink } from '@paigasus/app-shell';
-import { Badge } from '@paigasus/ui';
 import { defineDataTable } from '@paigasus/ui/data-table';
 import { MarkedText } from './marked-text';
+import { UnknownBadge } from './unknown-badge';
 import { policyHref, type PolicyRow } from './model';
 
 export const policiesTable = defineDataTable<PolicyRow>({
@@ -22,7 +22,7 @@ export const policiesTable = defineDataTable<PolicyRow>({
           <ZoneLink href={policyHref(row.original.id)} prefetch={false} className="break-all hover:underline">
             <MarkedText text={row.original.id} />
           </ZoneLink>
-          {row.original.known ? null : <Badge tone="warning">Not known to this console</Badge>}
+          {row.original.known ? null : <UnknownBadge />}
         </span>
       ),
     }),

@@ -136,6 +136,12 @@ describe('/policies', () => {
     for (const bdi of document.body.querySelectorAll('td bdi')) expect(bdi.getAttribute('dir')).toBe('ltr');
   });
 
+  it('marks a soft hyphen and a tag character', async () => {
+    mocks.listPolicies.mockResolvedValue({ policies: [policy('a\u00ADb', false, { description: `x${String.fromCodePoint(0xe0041)}y` })] });
+    const view = await mountStreamed(PoliciesPage());
+    expect(cells(region(view, 'Custom policies'))).toEqual([['aU+00ADb', 'Static', 'xU+E0041y']]);
+  });
+
   it('shows a dash for an empty description', async () => {
     mocks.listPolicies.mockResolvedValue({ policies: [policy('a', false, { description: '' })] });
     const view = await mountStreamed(PoliciesPage());
@@ -219,6 +225,28 @@ describe('/policies/detail', () => {
     // next/link adds the base path /iam only in a Next build.
     expect(view.getByRole('link', { name: 'Policies' }).getAttribute('href')).toBe('/policies');
     expect(mocks.listPolicies).toHaveBeenCalledTimes(1);
+  });
+
+  it('says that the console does not know a system policy', async () => {
+    mocks.listPolicies.mockResolvedValue({ policies: [policy('gone', true)] });
+    const view = await mountStreamed(detail('gone'));
+    const header = document.body.querySelector<HTMLElement>('[data-slot="page-header-badge"]');
+    expect([...(header?.querySelectorAll('[data-slot="badge"]') ?? [])].map((element) => [element.textContent, element.getAttribute('data-tone')])).toEqual([
+      ['System', 'muted'],
+      ['Not known to this console', 'warning'],
+    ]);
+    expect(view.queryByRole('link', { name: /^Role: / })).toBeNull();
+    await expectNoAxeViolations();
+  });
+
+  it.each([
+    ['org_admin', true],
+    ['forbid-archived-writes', true],
+    ['gone', false],
+  ])('gives no "Not known" badge for %s (system: %s)', async (id, system) => {
+    mocks.listPolicies.mockResolvedValue({ policies: [policy(id, system)] });
+    const view = await mountStreamed(detail(id));
+    expect(view.queryByText('Not known to this console')).toBeNull();
   });
 
   it('links a role template to its role page', async () => {

@@ -16,7 +16,8 @@ import { accessGate, readPolicies, type PolicyDoc } from '../../_access/load';
 import { roleLabel } from '../../orgs/_members/roles';
 import { isKnownRole } from '../../roles/role-catalog';
 import { MarkedText } from '../marked-text';
-import { kindLabel, visibleText } from '../model';
+import { isKnownPolicy, kindLabel, visibleText } from '../model';
+import { UnknownBadge } from '../unknown-badge';
 
 export const metadata: Metadata = { title: 'Policy' };
 
@@ -57,6 +58,15 @@ function DetailsCard({ policy }: { readonly policy: PolicyDoc }): ReactElement {
   );
 }
 
+function PolicyBadges({ policy }: { readonly policy: PolicyDoc }): ReactElement {
+  return (
+    <span className="flex flex-wrap items-center gap-2">
+      <Badge tone="muted">{policy.system ? 'System' : 'Custom'}</Badge>
+      {isKnownPolicy(policy) ? null : <UnknownBadge />}
+    </span>
+  );
+}
+
 export default async function PolicyPage({ searchParams }: Props): Promise<ReactElement> {
   const [{ id }, token] = await Promise.all([searchParams, sessionToken()]);
   // No id, an empty id or two ids name no policy, so the page makes no IAM call.
@@ -78,7 +88,7 @@ export default async function PolicyPage({ searchParams }: Props): Promise<React
   }
 
   return (
-    <ConsolePage crumbs={crumbs} className="gap-6" header={<PageHeader title={name} badge={<Badge tone="muted">{policy.system ? 'System' : 'Custom'}</Badge>} />}>
+    <ConsolePage crumbs={crumbs} className="gap-6" header={<PageHeader title={name} badge={<PolicyBadges policy={policy} />} />}>
       <DetailsCard policy={policy} />
       <SectionCard title="Policy text">
         {/* A long policy line scrolls sideways. A keyboard user needs the focus to scroll it. */}

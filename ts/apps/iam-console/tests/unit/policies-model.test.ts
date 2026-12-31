@@ -6,7 +6,7 @@ import type { PolicyDoc } from '../../app/(console)/_access/load';
 import { kindLabel, markHidden, policyHref, splitPolicies, visibleText } from '../../app/(console)/policies/model';
 
 /** Each character that the pages mark: the two ends of each range, as a code point. */
-const HIDDEN = [0x0, 0x8, 0xb, 0xc, 0xe, 0x1f, 0x7f, 0x9f, 0x61c, 0x200b, 0x200f, 0x2028, 0x202e, 0x2060, 0x2069, 0xfeff];
+const HIDDEN = [0x0, 0x8, 0xb, 0xc, 0xe, 0x1f, 0x7f, 0x9f, 0x61c, 0x200b, 0x200f, 0x2028, 0x202e, 0x2060, 0x2069, 0xfeff, 0xad, 0xe0000, 0xe0001, 0xe007f];
 const codeOf = (point: number): string => `U+${point.toString(16).toUpperCase().padStart(4, '0')}`;
 
 describe('markHidden', () => {
@@ -25,6 +25,23 @@ describe('markHidden', () => {
 
   it.each(HIDDEN)('marks the code point %d', (point) => {
     expect(markHidden(String.fromCodePoint(point)).map((part) => part.mark)).toEqual([codeOf(point)]);
+  });
+
+  it('marks a tag character as one part, although it is two code units', () => {
+    const tag = String.fromCodePoint(0xe0041);
+    expect(markHidden(`a${tag}${tag}b`)).toEqual([
+      { text: 'a', mark: null },
+      { text: tag, mark: 'U+E0041' },
+      { text: tag, mark: 'U+E0041' },
+      { text: 'b', mark: null },
+    ]);
+    expect(visibleText(`a${tag}`)).toBe('aU+E0041');
+    expect(visibleText('a\u00ADb')).toBe('aU+00ADb');
+  });
+
+  it('keeps the characters next to the tag block and other characters outside the BMP', () => {
+    const text = String.fromCodePoint(0x1f600, 0xdffff, 0xe0080, 0x20000, 0x00ac, 0x00ae);
+    expect(markHidden(text)).toEqual([{ text, mark: null }]);
   });
 
   it('keeps a tab, a line feed, a space and letters that are not ASCII', () => {
