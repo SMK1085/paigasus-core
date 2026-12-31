@@ -59,10 +59,13 @@ enum Lost {
     /// The worker ended while the gateway runs.
     WorkerDead,
     Shutdown,
+    /// The backend rejected a loss batch. The records of that batch were already counted under their
+    /// own reason; this counts them again, because their numbers are not in the store.
+    LossRejected,
 }
 
 impl Lost {
-    const ALL: [Lost; 7] = [
+    const ALL: [Lost; 8] = [
         Lost::QueueFull,
         Lost::RefusalShed,
         Lost::SystemShed,
@@ -70,6 +73,7 @@ impl Lost {
         Lost::BackendPanic,
         Lost::WorkerDead,
         Lost::Shutdown,
+        Lost::LossRejected,
     ];
 
     fn as_label(self) -> &'static str {
@@ -81,6 +85,7 @@ impl Lost {
             Lost::BackendPanic => "backend_panic",
             Lost::WorkerDead => "worker_dead",
             Lost::Shutdown => "shutdown",
+            Lost::LossRejected => "loss_rejected",
         }
     }
 }
@@ -139,6 +144,8 @@ struct Losses {
     warns: WarnLimiter<()>,
     /// Its own limit, so that a warn of another drop cannot hide the first panic.
     panics: WarnLimiter<()>,
+    /// Its own limit, so that a warn of another drop cannot hide a rejected loss batch.
+    rejections: WarnLimiter<()>,
     /// The lock is never held over an `await`.
     tally: Mutex<Tally>,
 }
@@ -168,6 +175,12 @@ impl Losses {
             if let Some(suppressed) = self.panics.admit((), Instant::now()) {
                 // Not the text of the panic: it can hold a part of a record.
                 tracing::error!(sink = STORE, count, suppressed, "the usage backend panicked; its records are lost");
+            }
+            return;
+        }
+        if reason == Lost::LossRejected {
+            if let Some(suppressed) = self.rejections.admit((), Instant::now()) {
+                tracing::error!(sink = STORE, count, suppressed, "the usage store rejected a batch of loss numbers; the batch is dropped");
             }
             return;
         }
@@ -204,6 +217,7 @@ impl UsageFanout {
             depth: AtomicUsize::new(0),
             warns: WarnLimiter::new(WARN_WINDOW),
             panics: WarnLimiter::new(WARN_WINDOW),
+            rejections: WarnLimiter::new(WARN_WINDOW),
             tally: Mutex::new(Tally::default()),
         });
         let stop = CancellationToken::new();
@@ -357,9 +371,10 @@ impl Worker {
         }
     }
 
-    /// Writes the batch of losses that waits, and then the newer numbers. After an error or a panic the
-    /// batch waits for the next good batch of records, or for the next time of the timer. The newer
-    /// numbers stay in the tally until then.
+    /// Writes the batch of losses that waits, and then the newer numbers. After `Retry`, `Refused` or a
+    /// panic the batch waits for the next good batch of records, or for the next time of the timer. The
+    /// newer numbers stay in the tally until then. A rejected batch is dropped, because the store
+    /// rejects it on each try and it would hold all newer numbers.
     async fn write_losses(&mut self) {
         // Two at most: a queue that loses records all the time must not hold the worker here.
         for _ in 0..2 {
@@ -377,7 +392,12 @@ impl Worker {
             let batch = self.pending.insert(batch);
             match AssertUnwindSafe(async { self.backend.write_losses(batch.id, &batch.losses).await }).catch_unwind().await {
                 Ok(Ok(())) => self.pending = None,
-                Ok(Err(_)) => return,
+                Ok(Err(UsageBackendError::Rejected)) => {
+                    let records = batch.losses.iter().fold(0u64, |sum, loss| sum.saturating_add(loss.count));
+                    self.pending = None;
+                    self.losses.drop_records(Lost::LossRejected, records);
+                }
+                Ok(Err(UsageBackendError::Retry | UsageBackendError::Refused)) => return,
                 Err(_) => {
                     if let Some(suppressed) = self.losses.panics.admit((), Instant::now()) {
                         // Not the text of the panic.
@@ -508,6 +528,7 @@ mod tests {
         Ok,
         Retry,
         Refused,
+        Rejected,
         Never,
         Panic,
     }
@@ -559,6 +580,7 @@ mod tests {
             match step {
                 Step::Retry => return Err(UsageBackendError::Retry),
                 Step::Refused => return Err(UsageBackendError::Refused),
+                Step::Rejected => return Err(UsageBackendError::Rejected),
                 Step::Never => std::future::pending().await,
                 Step::Panic => panic!("canary-panic"),
                 Step::Ok => {}
@@ -581,6 +603,8 @@ mod tests {
                     Ok(())
                 }
                 Step::Panic => panic!("canary-panic"),
+                Step::Rejected => Err(UsageBackendError::Rejected),
+                Step::Refused => Err(UsageBackendError::Refused),
                 _ => Err(UsageBackendError::Retry),
             }
         }
@@ -977,6 +1001,51 @@ mod tests {
         let ids = backend.loss_ids.lock().unwrap().clone();
         assert_eq!(calls, vec![vec![loss(ORG_A, 11, "rejected", 1)]; 3]);
         assert!(ids.len() == 3 && ids[0] == ids[1] && ids[1] != ids[2], "{ids:?}");
+    }
+
+    /// A rejected loss batch is rejected on each try. The worker drops it, counts it, and writes the
+    /// newer numbers.
+    #[tokio::test(start_paused = true)]
+    async fn a_rejected_loss_batch_is_dropped() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let backend = MemoryBackend::scripted(&[]);
+        backend.loss_script.lock().unwrap().push_back(Step::Rejected);
+        let (fanout, _tasks) = UsageFanout::start(backend.clone(), UsageQueueSettings::default());
+        let bad = || UsageRecord {
+            model_name: "bad".to_owned(),
+            ..record_at(ORG_A, ELEVEN)
+        };
+        for r in [bad(), record_at(ORG_A, ELEVEN)] {
+            fanout.record(r);
+        }
+        sleep(Duration::from_secs(2)).await;
+        for r in [bad(), bad(), record_at(ORG_A, ELEVEN)] {
+            fanout.record(r);
+        }
+        sleep(Duration::from_secs(120)).await;
+        let calls = backend.loss_calls.lock().unwrap().clone();
+        let ids = backend.loss_ids.lock().unwrap().clone();
+        assert_eq!(calls, vec![vec![loss(ORG_A, 11, "rejected", 1)], vec![loss(ORG_A, 11, "rejected", 2)]]);
+        assert!(ids.len() == 2 && ids[0] != ids[1], "{ids:?}");
+        assert_eq!(Seen::take(&snapshotter).dropped("loss_rejected"), Some(1.0));
+    }
+
+    /// A refused write can succeed later: the batch stays.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_loss_batch_stays() {
+        let backend = MemoryBackend::scripted(&[]);
+        backend.loss_script.lock().unwrap().push_back(Step::Refused);
+        let (fanout, _tasks) = UsageFanout::start(backend.clone(), UsageQueueSettings::default());
+        fanout.record(UsageRecord {
+            model_name: "bad".to_owned(),
+            ..record_at(ORG_A, ELEVEN)
+        });
+        sleep(Duration::from_secs(120)).await;
+        let ids = backend.loss_ids.lock().unwrap().clone();
+        assert!(ids.len() == 2 && ids[0] == ids[1], "{ids:?}");
+        assert_eq!(*backend.losses.lock().unwrap(), vec![loss(ORG_A, 11, "rejected", 1)]);
     }
 
     #[test]

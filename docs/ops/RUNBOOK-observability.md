@@ -192,7 +192,7 @@ own bounded `route` template) so scrape/health traffic doesn't dominate the RED 
 | `gateway_mcp_tool_exports_total` | counter | `outcome` | SMA-756. Tool exports of `GET /mcp/{label}/tools`. `outcome` ∈ `ok` / `unauthorized` / `limit` / `too_many` / `unavailable`. Primed at 0 for all five values. |
 | `gateway_usage_records_total` | counter | `kind` | SMA-1122. Usage records that the capture made. `kind` ∈ `model` / `judge`. Primed at 0. The five usage families exist only when usage is on. |
 | `gateway_usage_written_total` | counter | `sink` | SMA-1122. Usage records that a backend accepted. `sink` = `store`. Primed at 0. |
-| `gateway_usage_dropped_total` | counter | `sink`, `reason` | SMA-1122. Usage records that were lost. `sink` = `store`. `reason` ∈ `queue_full` / `refusal_shed` / `system_shed` / `rejected` / `backend_panic` / `worker_dead` / `shutdown`. Primed at 0 for all seven values. |
+| `gateway_usage_dropped_total` | counter | `sink`, `reason` | SMA-1122. Usage records that were lost. `sink` = `store`. `reason` ∈ `queue_full` / `refusal_shed` / `system_shed` / `rejected` / `backend_panic` / `worker_dead` / `shutdown` / `loss_rejected`. Primed at 0 for all eight values. |
 | `gateway_usage_queue_depth` | gauge | `sink` | SMA-1122. Usage records that wait in the queue and in the batch of the worker. `sink` = `store`. |
 | `gateway_usage_store_up` | gauge | – | SMA-1148. 1 when the migration is done, the last ping was good and the last write of records did not fail. Each replica sets its own value. It exists only when usage is on. |
 | `gateway_usage_retention_blocked_total` | counter | – | SMA-1148. Maintenance ticks that deleted nothing, because the clock of the gateway and the clock of the usage database differ by more than 1 hour. Primed at 0. It exists only when usage is on. The alert `GatewayUsageRetentionBlocked` reads it. See [`RUNBOOK-gateway-usage.md`](./RUNBOOK-gateway-usage.md). |
@@ -219,6 +219,9 @@ fails a request. `gateway_usage_dropped_total` counts each lost record with its 
   until a restart. This is a defect of the gateway: restart it and report it.
 - `shutdown`: the record arrived after the queue closed, or the worker did not write it in the
   5 s drain budget.
+- `loss_rejected`: the database rejected a batch of loss numbers for `usage_loss`, and the gateway
+  dropped that batch. These records are already in the metric with their first reason. Do not add
+  this reason to the other reasons.
 
 The warning `usage records were dropped` appears at most one time in each minute. The queue is in
 memory only. If the process stops hard, the records in the queue are lost and no counter shows them.
@@ -2686,6 +2689,7 @@ when the process stops before the next good write.
 | `rejected` | The database refused the data of a record. | Read the warning of the gateway with the SQLSTATE. This is a defect of the gateway or a manual change of the tables. Report it. |
 | `backend_panic` | The store code panicked. | Report it. The capture goes on with the next batch. |
 | `worker_dead` | The task that writes the records ended. | Restart the gateway and report it. |
+| `loss_rejected` | The database refused a write into `usage_loss` or `usage_loss_batch`. The gateway dropped the batch of numbers. | Read the warning `a write to the usage store failed` with the SQLSTATE. Look for a constraint or a manual change on these tables, and remove it. The dropped numbers are not in `usage_loss`. Their records are also counted under another reason. |
 | `shutdown` | The record was not written in the drain of a shutdown. | This alert does not count it. No action is necessary for a normal restart. |
 
 A lost record cannot be made again. The log line `chat completion metered` still has the tokens per

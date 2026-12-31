@@ -119,6 +119,10 @@ and hour into `usage_loss` after the database is back. It tries that after each 
 - The records in the queue when the process stops hard.
 - The losses that the gateway did not write into `usage_loss` before it stopped. The metric has
   them until the last scrape.
+- The database rejects a batch of numbers, for example because an operator added a constraint to
+  `usage_loss`. The gateway drops that batch, and it does not try it again. The log says
+  `the usage store rejected a batch of loss numbers`, and `gateway_usage_dropped_total` counts the
+  records of the batch with `reason="loss_rejected"`. One bad row drops the full batch.
 
 ## Retention
 
