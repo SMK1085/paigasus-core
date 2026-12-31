@@ -8,6 +8,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 A maintainer writes this file by hand. The version source is the `version` field of this app's
 `package.json`. release-plz does not process this app (SMA-688, spec D1).
 
+## [0.11.0] - 2026-12-31
+
+### Added
+
+- "Group by" in the tables of the vendor keys, the models, the granted models, the available models and the people with
+  model access (SMA-1138, #825). A value that the page does not know is in the group "Not known".
+- The models can sort by the API, and the people with model access can sort by the membership (#825).
+
+### Changed
+
+- All tables use the shared table of the three consoles (SMA-1138, #825). The pager of the service accounts is directly
+  below the table. A page after the end of a list shows "No more rows."
+- An empty value is last in both sort directions. The count of a filter says "N of M match" (#825).
+- A person who cannot revoke an API key does not see the empty column "Revoke" (#830).
+- A change of the grouping closes nothing, but an open "Grants" panel loads its list again. Input in the panel that is
+  not saved is lost (#825).
+
 ## [0.10.1] - 2026-12-31
 
 ### Fixed
