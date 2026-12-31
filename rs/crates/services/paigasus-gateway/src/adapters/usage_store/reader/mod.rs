@@ -7,6 +7,7 @@
 //!
 //! A log line holds the SQLSTATE and the class of an error only.
 
+mod facets;
 mod pool;
 mod report;
 mod scope;
@@ -109,8 +110,12 @@ impl UsageReader for PgUsageReader {
         Ok(report)
     }
 
-    async fn facets(&self, _view: &UsageView, _query: &FacetsQuery) -> Result<Facets, UsageReadError> {
-        Err(UsageReadError::Unavailable)
+    async fn facets(&self, view: &UsageView, query: &FacetsQuery) -> Result<Facets, UsageReadError> {
+        let mut connection = self.connection().await?;
+        let mut snapshot = connection.begin_with(SNAPSHOT).await.map_err(|e| self.failed(&e))?;
+        let facets = facets::read(&mut snapshot, view, query).await.map_err(|e| self.failed(&e))?;
+        snapshot.commit().await.map_err(|e| self.failed(&e))?;
+        Ok(facets)
     }
 
     async fn records(&self, _view: &UsageView, _query: &RecordsQuery) -> Result<RecordPage, UsageReadError> {

@@ -10,14 +10,17 @@ use std::time::Duration;
 use paigasus_gateway::adapters::usage_store::{PgUsageReader, StoreHealth};
 use paigasus_gateway::domain::usage::{UsageKind, UsageOutcome, UsageRecord, UsageSource};
 use paigasus_gateway::domain::usage_read::{
-    BreakdownOrder, BreakdownRow, Bucket, CallsFilter, Dimension, FacetsQuery, Losses, ReadFilter, ReadRange, ReportQuery, Totals, UsageReadError, UsageReader, UsageReport, UsageScope, UsageView,
+    BreakdownOrder, BreakdownRow, Bucket, CallsFilter, Dimension, Facet, Facets, FacetsQuery, Losses, ReadFilter, ReadRange, ReportQuery, Totals, UsageReadError, UsageReader, UsageReport, UsageScope,
+    UsageView,
 };
 use paigasus_logging::test_support::capture_logs;
 use sea_orm::sqlx::postgres::PgConnectOptions;
 use sea_orm::{ConnectionTrait as _, TransactionTrait as _};
 use support::tcp_gate::{GateMode, TcpGate};
 use support::usage_pg::{self, execute, scalar_i64};
-use support::usage_seed::{A, B, TEN, at, december, expected, lost, model, of_judge, of_key, org, person, project, range, record, seed_two_tenants, service_account, team, tokens, with_model, write};
+use support::usage_seed::{
+    A, B, TEN, api_key, at, december, expected, lost, model, of_judge, of_key, org, person, project, range, record, seed_two_tenants, service_account, team, tokens, with_model, write,
+};
 use uuid::Uuid;
 
 const ALL_DIMENSIONS: [Dimension; 5] = [Dimension::Model, Dimension::ApiKey, Dimension::Team, Dimension::Project, Dimension::Principal];
@@ -397,7 +400,7 @@ async fn a_filter_for_another_principal_is_empty_in_the_own_view() {
             ..ReadFilter::default()
         },
         ReadFilter {
-            api_key_id: Some(support::usage_seed::api_key(A, 1)),
+            api_key_id: Some(api_key(A, 1)),
             ..ReadFilter::default()
         },
     ] {
@@ -429,10 +432,10 @@ async fn each_filter_of_a_report_selects() {
         ),
         (
             ReadFilter {
-                api_key_id: Some(support::usage_seed::api_key(A, 2)),
+                api_key_id: Some(api_key(A, 2)),
                 ..ReadFilter::default()
             },
-            Box::new(|r| r.api_key_id == Some(support::usage_seed::api_key(A, 2))),
+            Box::new(|r| r.api_key_id == Some(api_key(A, 2))),
         ),
         (
             ReadFilter {
@@ -754,4 +757,102 @@ async fn a_name_with_hidden_characters_is_returned_unchanged() {
     assert_eq!(rows(&got, Dimension::ApiKey)[0].name, name);
     assert_eq!(rows(&got, Dimension::ApiKey)[0].key_prefix, "a-key-1");
     assert_eq!(rows(&got, Dimension::Principal)[0].name, name);
+}
+
+// ---- the facets ----
+
+async fn facets(reader: &PgUsageReader, view: &UsageView, calls: CallsFilter) -> Facets {
+    reader.facets(view, &FacetsQuery { range: december(), calls }).await.expect("facets")
+}
+
+fn facet(id: &str, name: &str, key_prefix: &str) -> Facet {
+    Facet {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        key_prefix: key_prefix.to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn isolation_facets() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    seed_two_tenants(&url).await;
+    let key = |o: u128, n: u128, p: &str| facet(&api_key(o, n).to_string(), &format!("{p}-account-{n}"), &format!("{p}-key-{n}"));
+    for (o, p) in [(A, "a"), (B, "b")] {
+        let got = facets(&reader, &org_view(o), CallsFilter::All).await;
+        assert_eq!(got.included_kinds, [UsageKind::Model, UsageKind::Judge]);
+        // By requests, then by id and name.
+        let models: Vec<&str> = got.models.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(models, ["fast".to_owned(), format!("judge-{o:x}"), "slow".to_owned()]);
+        assert_eq!(got.models[1].id, "");
+        assert_eq!(got.api_keys, [key(o, 1, p), key(o, 2, p)]);
+        assert_eq!(
+            got.teams,
+            [facet(&team(o, 1).to_string(), &format!("{p}-team-1"), ""), facet(&team(o, 2).to_string(), &format!("{p}-team-2"), "")]
+        );
+        assert_eq!(
+            got.projects,
+            [
+                facet(&project(o, 1).to_string(), &format!("{p}-project-1"), ""),
+                facet(&project(o, 2).to_string(), &format!("{p}-project-2"), "")
+            ]
+        );
+
+        let got = facets(&reader, &team_view(o, team(o, 2)), CallsFilter::All).await;
+        assert_eq!(got.api_keys, [key(o, 2, p)]);
+        assert_eq!(got.teams, [facet(&team(o, 2).to_string(), &format!("{p}-team-2"), "")]);
+        assert_eq!(got.projects, [facet(&project(o, 2).to_string(), &format!("{p}-project-2"), "")]);
+        let got = facets(&reader, &project_view(o, project(o, 1)), CallsFilter::All).await;
+        assert_eq!(got.api_keys, [key(o, 1, p)]);
+        assert_eq!(got.teams, [facet(&team(o, 1).to_string(), &format!("{p}-team-1"), "")]);
+    }
+    // A foreign organization slot reads nothing.
+    let got = facets(&reader, &team_view(B, team(A, 1)), CallsFilter::All).await;
+    assert!(got.models.is_empty() && got.api_keys.is_empty() && got.teams.is_empty() && got.projects.is_empty());
+}
+
+#[tokio::test]
+async fn facets_have_at_most_200_entries() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    let records: Vec<UsageRecord> = (1..=201).map(|n| with_model(record(A, n, TEN), n, &format!("m{n}"))).collect();
+    write(&url, &records).await;
+    let got = facets(&reader, &org_view(A), CallsFilter::User).await;
+    assert_eq!(got.models.len(), 200);
+    // The model with the largest id is the one that the limit leaves out.
+    assert!(!got.models.iter().any(|f| f.id == model(201).to_string()));
+}
+
+#[tokio::test]
+async fn the_own_view_lists_no_key_of_another_principal() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    seed_two_tenants(&url).await;
+    let got = facets(&reader, &own_view(A, 2), CallsFilter::All).await;
+    assert!(got.api_keys.is_empty() && got.teams.is_empty() && got.projects.is_empty(), "{got:?}");
+    assert_eq!(got.models, [facet(&model(2).to_string(), "slow", "")]);
+    assert_eq!(got.included_kinds, [UsageKind::Model]);
+}
+
+#[tokio::test]
+async fn facets_follow_the_calls_filter() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    seed_two_tenants(&url).await;
+    let got = facets(&reader, &org_view(A), CallsFilter::System).await;
+    assert_eq!(got.models, [facet("", "judge-a", "")]);
+    assert!(got.api_keys.is_empty());
+    let got = facets(&reader, &org_view(A), CallsFilter::User).await;
+    assert!(got.models.iter().all(|f| !f.id.is_empty()), "{got:?}");
+    let got = facets(&reader, &own_view(A, 1), CallsFilter::System).await;
+    assert!(got.models.is_empty() && got.included_kinds.is_empty());
+}
+
+#[tokio::test]
+async fn facets_round_the_range_to_whole_hours() {
+    let Some(((_pg, url, _db), reader)) = database().await else { return };
+    write(&url, &[record(A, 1, TEN)]).await;
+    let query = FacetsQuery {
+        range: range("2026-12-05T10:30:00Z", "2026-12-05T10:45:00Z"),
+        calls: CallsFilter::User,
+    };
+    let got = reader.facets(&org_view(A), &query).await.expect("facets");
+    assert_eq!(got.models, [facet(&model(1).to_string(), "fast", "")]);
 }
