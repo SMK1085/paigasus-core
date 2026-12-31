@@ -426,8 +426,9 @@ async fn list_and_bulk_replay_agree_on_the_same_filtered_id_set() {
 
     // `list` and `replay_matching_in` (pg_dead_letters.rs) both build the
     // `event_type`/`parked_from`/`parked_to` semantics with `filter_clauses`. They agree today,
-    // but nothing pins that a future edit to either one keeps them in sync — a divergence means "what an operator listed" no longer
-    // equals "what a bulk replay actually un-parked", discovered only after the fact.
+    // but nothing pins that a future edit to either one keeps them in sync — a divergence means
+    // "what an operator listed" no longer equals "what a bulk replay actually un-parked",
+    // discovered only after the fact.
     //
     // Ids are deliberately INTERLEAVED (matches at 700/702/704, decoys at 701/703/705/706)
     // rather than grouped at one end of the id range, and both calls below pass a limit/max_rows

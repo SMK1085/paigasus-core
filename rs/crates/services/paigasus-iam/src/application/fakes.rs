@@ -9,7 +9,7 @@
 
 use crate::application::tenancy_nodes::TenancyNodes;
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SubsecRound, Utc};
 use paigasus_iam_core::agent_policy::{AgentPolicyRepository, AgentPolicyVersion};
 use paigasus_iam_core::authz::model::{ContextValue, EntitySlice, ROOT_ENTITY, SliceEntity, root_prn};
 use paigasus_iam_core::authz::roles::starter_policies;
@@ -1743,11 +1743,12 @@ impl FakeDeadLetters {
 
 #[async_trait]
 impl DeadLetters for FakeDeadLetters {
-    /// The sort, the keyset and the limit of the adapter. It does not apply the filters.
+    /// The sort, the keyset and the limit of the adapter. It does not apply the filters. It cuts
+    /// each time to microseconds, as Postgres does.
     async fn list(&self, f: &DeadLetterFilter) -> Result<Vec<DeadLetterEntry>, RepositoryError> {
         let key = |id: Uuid, parked_at: Option<DateTime<Utc>>| match f.sort.field {
             DeadLetterSortField::Recorded => (DateTime::UNIX_EPOCH, id),
-            DeadLetterSortField::ParkedAt => (parked_at.unwrap_or(DateTime::UNIX_EPOCH), id),
+            DeadLetterSortField::ParkedAt => (parked_at.map_or(DateTime::UNIX_EPOCH, |t| t.trunc_subsecs(6)), id),
         };
         let mut entries = self.entries.lock().unwrap().clone();
         entries.sort_by_key(|e| key(e.id, e.parked_at));

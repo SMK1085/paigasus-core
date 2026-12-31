@@ -665,6 +665,34 @@ mod tests {
         assert!(matches!(page(&allowed, 50, order(0, 0), "nope").await, Err(TenancyError::InvalidCursor("cursor"))));
     }
 
+    /// A fixed park time with no part below one microsecond.
+    fn park_time(micros_after: i64) -> DateTime<Utc> {
+        DateTime::from_timestamp_micros(1_780_000_000_000_000 + micros_after).unwrap()
+    }
+
+    /// The row ids of all pages with `PARKED_AT` ascending and one row for each page.
+    async fn ids_by_park_time(f: &Fixture) -> Vec<u128> {
+        let mut cursor = String::new();
+        let mut ids = Vec::new();
+        // The bound stops the loop when a row comes back again.
+        for _ in 0..10 {
+            let got = page(f, 1, order(2, 1), &cursor).await.unwrap();
+            ids.extend(got.entries.iter().map(|e| e.id.as_u128()));
+            let Some(next) = got.next_cursor else { break };
+            cursor = next;
+        }
+        ids
+    }
+
+    #[tokio::test]
+    async fn a_park_time_below_one_microsecond_does_not_repeat_a_row() {
+        let f = fixture(&[Action::ListOutboxDeadLetters]);
+        f.dead.seed(entry_parked_at(1, park_time(0)));
+        f.dead.seed(entry_parked_at(2, park_time(1) + chrono::Duration::nanoseconds(500)));
+        f.dead.seed(entry_parked_at(3, park_time(2)));
+        assert_eq!(ids_by_park_time(&f).await, [1, 2, 3]);
+    }
+
     #[tokio::test]
     async fn each_dead_letter_cursor_belongs_to_its_effective_sort() {
         const DEFAULT: (i32, i32) = (0, 0);
@@ -673,8 +701,8 @@ mod tests {
         const PARKED_AT_ASC: (i32, i32) = (2, 1);
         const PARKED_AT_DESC: (i32, i32) = (2, 2);
         let f = fixture(&[Action::ListOutboxDeadLetters]);
-        for id in 1..=3 {
-            f.dead.seed(entry(id));
+        for (id, micros) in [(1, 1), (2, 2), (3, 3)] {
+            f.dead.seed(entry_parked_at(id, park_time(micros)));
         }
         let of = |s: (i32, i32)| order(s.0, s.1);
         let refused = |r: Result<DeadLetterPage, TenancyError>| matches!(r, Err(TenancyError::InvalidCursor("cursor")));
@@ -704,6 +732,10 @@ mod tests {
         };
         let differs = encode_sorted(recorded, &Uuid::from_u128(1).to_string(), &Uuid::from_u128(2).to_string());
         assert!(refused(page(&f, 2, of(RECORDED_ASC), &differs).await));
+
+        // A row with no park time sorts first, and its cursor leads to the next row.
+        f.dead.seed(DeadLetterEntry { parked_at: None, ..entry(4) });
+        assert_eq!(ids_by_park_time(&f).await, [4, 1, 2, 3]);
     }
 
     #[tokio::test]
