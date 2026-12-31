@@ -56,6 +56,9 @@ ruleTester.run('paigasus/no-table-primitive-import', noTablePrimitiveImport, {
     invalid("export { TableHeader as Header } from '@paigasus/ui';", 'TableHeader'),
     wholeRoot("import * as ui from '@paigasus/ui';"),
     wholeRoot("export * from '@paigasus/ui';"),
+    wholeRoot("export * as ui from '@paigasus/ui';"),
+    invalid("export { 'Table' as T } from '@paigasus/ui';", 'Table'),
+    invalid("export type { Table } from '@paigasus/ui';", 'Table'),
     invalid("type T = import('@paigasus/ui').Table;", 'Table'),
     invalid("type T = typeof import('@paigasus/ui').Table;", 'Table'),
   ],
@@ -80,6 +83,9 @@ async function lint(filePath: string): Promise<Linter.LintMessage[]> {
 it('the rule has each exported component of table.tsx', () => {
   // Text, not an import: this package has no React.
   const source = readFileSync(new URL('../../paigasus-ui/src/components/table.tsx', import.meta.url), 'utf8');
+  // A different export form, for example `export const`, would not be in the list of names below.
+  const otherExports = source.split('\n').filter((line) => line.startsWith('export') && !line.startsWith('export function '));
+  expect(otherExports).toEqual([]);
   const exported = [...source.matchAll(/^export function (\w+)/gm)].map((match) => match[1]);
   expect(exported).toHaveLength(6);
   expect([...TABLE_PRIMITIVES].sort()).toEqual(exported.sort());

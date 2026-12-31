@@ -360,11 +360,12 @@ describe('the workspace eslint config actually applies the preset', () => {
 
   // SMA-1123. The chart library rule is a third export with the same risk.
   it('carries every libraryRules entry in its EXPORTED array', async () => {
-    const shipped = (await import('../../../eslint.config.js')).default as Array<{ files?: string[]; ignores?: string[] }>;
+    const shipped = (await import('../../../eslint.config.js')).default as Array<{ name?: string; files?: string[]; ignores?: string[] }>;
     expect(libraryRules.length).toBeGreaterThan(0);
     for (const entry of libraryRules) {
       // A block can have no `ignores`. `ignores: undefined` matches no property, so leave the key out.
-      const block = { files: entry.files, ...(entry.ignores === undefined ? {} : { ignores: entry.ignores }) };
+      // `name` is necessary: a boundary block has the same `files` as one library block.
+      const block = { name: entry.name, files: entry.files, ...(entry.ignores === undefined ? {} : { ignores: entry.ignores }) };
       expect(shipped, `ts/eslint.config.js dropped the ${entry.name} block`).toContainEqual(expect.objectContaining(block));
     }
   });
@@ -404,10 +405,11 @@ describe('the workspace eslint config actually applies the preset', () => {
 
   // SMA-1133. The library rules are a SEPARATE export too, so neither check above sees them.
   it('carries every libraryRules entry in its EXPORTED array', async () => {
-    const shipped = (await import('../../../eslint.config.js')).default as Array<{ files?: string[]; ignores?: string[] }>;
+    const shipped = (await import('../../../eslint.config.js')).default as Array<{ name?: string; files?: string[]; ignores?: string[] }>;
     for (const entry of libraryRules) {
       // A block can have no `ignores`. `ignores: undefined` matches no property, so leave the key out.
-      const block = { files: entry.files, ...(entry.ignores === undefined ? {} : { ignores: entry.ignores }) };
+      // `name` is necessary: a boundary block has the same `files` as one library block.
+      const block = { name: entry.name, files: entry.files, ...(entry.ignores === undefined ? {} : { ignores: entry.ignores }) };
       expect(shipped, `ts/eslint.config.js dropped the ${entry.name} block`).toContainEqual(expect.objectContaining(block));
     }
   });
