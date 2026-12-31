@@ -24,3 +24,6 @@ tasks:
       # asserts. Without this input, Moon serves a cached PASS on the PR that adds a second app —
       # the exact PR the assertion exists to catch.
       - '/ts/apps/*/package.json'
+      # SMA-1138: tests/no-table-primitive-import.test.ts reads this file for the names of the Table
+      # primitives. Without this input, an edit of the file gives a cached pass.
+      - '/ts/packages/paigasus-ui/src/components/table.tsx'

@@ -363,7 +363,9 @@ describe('the workspace eslint config actually applies the preset', () => {
     const shipped = (await import('../../../eslint.config.js')).default as Array<{ files?: string[]; ignores?: string[] }>;
     expect(libraryRules.length).toBeGreaterThan(0);
     for (const entry of libraryRules) {
-      expect(shipped, `ts/eslint.config.js dropped the ${entry.name} block`).toContainEqual(expect.objectContaining({ files: entry.files, ignores: entry.ignores }));
+      // A block can have no `ignores`. `ignores: undefined` matches no property, so leave the key out.
+      const block = { files: entry.files, ...(entry.ignores === undefined ? {} : { ignores: entry.ignores }) };
+      expect(shipped, `ts/eslint.config.js dropped the ${entry.name} block`).toContainEqual(expect.objectContaining(block));
     }
   });
 
@@ -404,7 +406,9 @@ describe('the workspace eslint config actually applies the preset', () => {
   it('carries every libraryRules entry in its EXPORTED array', async () => {
     const shipped = (await import('../../../eslint.config.js')).default as Array<{ files?: string[]; ignores?: string[] }>;
     for (const entry of libraryRules) {
-      expect(shipped, `ts/eslint.config.js dropped the ${entry.name} block`).toContainEqual(expect.objectContaining({ files: entry.files, ignores: entry.ignores }));
+      // A block can have no `ignores`. `ignores: undefined` matches no property, so leave the key out.
+      const block = { files: entry.files, ...(entry.ignores === undefined ? {} : { ignores: entry.ignores }) };
+      expect(shipped, `ts/eslint.config.js dropped the ${entry.name} block`).toContainEqual(expect.objectContaining(block));
     }
   });
 
@@ -421,6 +425,22 @@ describe('the workspace eslint config actually applies the preset', () => {
       const messages = result?.messages ?? [];
       expect(messages.filter((m) => m.fatal === true)).toEqual([]);
       expect(messages.filter((m) => m.ruleId === 'paigasus/no-table-library-import')).toHaveLength(1);
+    },
+    REAL_CONFIG_TIMEOUT,
+  );
+
+  // SMA-1138. The same proof for the rule on the Table primitives.
+  it(
+    'lints a Table primitive import in an app through the REAL config',
+    async () => {
+      const eslint = new ESLint({ cwd: TS_ROOT });
+      const [result] = await eslint.lintText("import { Table } from '@paigasus/ui';\nexport const x = Table;\n", {
+        filePath: 'apps/gateway-console/app/probe.mjs',
+        warnIgnored: false,
+      });
+      const messages = result?.messages ?? [];
+      expect(messages.filter((m) => m.fatal === true)).toEqual([]);
+      expect(messages.filter((m) => m.ruleId === 'paigasus/no-table-primitive-import')).toHaveLength(1);
     },
     REAL_CONFIG_TIMEOUT,
   );
