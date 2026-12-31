@@ -8,11 +8,15 @@
 // Hrefs are FULL paths, as the ingress sees them (SMA-510 spec § 6.2).
 import 'server-only';
 import { navStateOf, type NavEntry, type ZoneMap } from '@paigasus/app-shell';
-import type { ServiceState } from '@paigasus/discovery/types';
+import type { CapabilityKey, ServiceState } from '@paigasus/discovery/types';
 import { MODELS_CAPABILITY } from '../app/(console)/models/load';
 import { GATEWAY_BASE_PATH } from './base-path';
 
 export { GATEWAY_BASE_PATH };
+
+// The capability of the usage pages. lib/usage.ts imports lib/console.ts, so this module does not
+// import lib/usage.ts and has the name here.
+const USAGE_CAPABILITY: CapabilityKey = 'gateway.usage';
 
 /** The first crumb of each page of an organization. */
 export const HOME_CRUMB = { label: 'Home', href: `${GATEWAY_BASE_PATH}/overview` } as const;
@@ -23,8 +27,8 @@ export const HOME_CRUMB = { label: 'Home', href: `${GATEWAY_BASE_PATH}/overview`
  * that its page needs. Since SMA-783 the nav lists this console's pages only; IAM is reached through
  * the console switcher (buildConsoleEntries, below).
  */
-export function buildNavEntries(input: { readonly iam: ServiceState; readonly gateway: ServiceState }): NavEntry[] {
-  const { iam, gateway } = input;
+export function buildNavEntries(input: { readonly iam: ServiceState; readonly gateway: ServiceState; readonly usageConfigured: boolean }): NavEntry[] {
+  const { iam, gateway, usageConfigured } = input;
   const organization = (label: string, orgSuffix: string, state: NavEntry['state']): NavEntry => ({
     zone: 'gateway',
     group: 'Organization',
@@ -38,6 +42,8 @@ export function buildNavEntries(input: { readonly iam: ServiceState; readonly ga
     organization('Overview', '', navStateOf(iam)),
     organization('Models', '/models', navStateOf(iam, MODELS_CAPABILITY)),
     organization('API keys', '/keys', navStateOf(iam)),
+    // No gRPC address: no entry at all (SMA-1149).
+    ...(usageConfigured ? [organization('Usage', '/usage', navStateOf(gateway, USAGE_CAPABILITY))] : []),
     organization('Playground', '/playground', navStateOf(gateway)),
     organization('Decision trace', '/decision-trace', navStateOf(gateway)),
   ];
