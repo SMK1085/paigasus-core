@@ -228,6 +228,7 @@ pub(crate) fn model_to_pb(view: &ModelView) -> pb::Model {
         created_at: Some(convert::ts(m.created_at)),
         updated_at: Some(convert::ts(m.updated_at)),
         api_support: api_support_to_wire(view.api_support()),
+        ask_stream_usage: false,
     }
 }
 
@@ -301,6 +302,7 @@ fn route_model_to_pb(org: Uuid, m: &RouteModel, api_support: Option<ApiSupport>)
         context_window_tokens: m.context_window_tokens,
         state: state_to_pb(m.state),
         api_support: api_support_to_wire(api_support),
+        ask_stream_usage: false,
     }
 }
 

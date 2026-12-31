@@ -307,6 +307,7 @@ fn put_model(scope: &str, name: &str, credential_id: &str) -> pb::PutModelReques
         context_window_tokens: 8192,
         prices: None,
         api_support: None,
+        ..Default::default()
     }
 }
 

@@ -397,6 +397,7 @@ mod tests {
             context_window_tokens: 1,
             state: pb::ModelState::Active as i32,
             api_support: 0,
+            ..Default::default()
         }
     }
 

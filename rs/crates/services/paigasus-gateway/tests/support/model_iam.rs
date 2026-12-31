@@ -898,6 +898,7 @@ impl RoutesBuilder {
             context_window_tokens: m.context_window_tokens,
             state: pb_state(m.state),
             api_support: api_support_to_wire(m.api_support),
+            ..Default::default()
         }
     }
 
