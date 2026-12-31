@@ -516,7 +516,13 @@ describe('RankingChart, the place of the tooltip', () => {
  * tooltip. The soft band stays. The table holds the values and the full names.
  */
 describe('RankingChart, a small chart', () => {
-  const small = (count: number): ChartItem[] => [{ label: LONG, value: 100 }, { label: 'claude', value: null }, { label: 'zero', value: 0 }, { label: 'Other', value: 3, color: 'other' as const }].slice(0, count);
+  const small = (count: number): ChartItem[] =>
+    [
+      { label: LONG, value: 100 },
+      { label: 'claude', value: null },
+      { label: 'zero', value: 0 },
+      { label: 'Other', value: 3, color: 'other' as const },
+    ].slice(0, count);
 
   it('needs four items for a tooltip', () => {
     expect(TOOLTIP_MIN_ITEMS).toBe(4);
@@ -537,7 +543,11 @@ describe('RankingChart, a small chart', () => {
   it.each([1, 2, 3])('has each value and each full name in the table with %s items', (count) => {
     render(chart({ items: small(count) }));
     const table = screen.getByRole('table');
-    expect(within(table).getAllByRole('rowheader').map((head) => head.textContent)).toEqual(small(count).map((item) => item.label));
+    expect(
+      within(table)
+        .getAllByRole('rowheader')
+        .map((head) => head.textContent),
+    ).toEqual(small(count).map((item) => item.label));
     expect(within(table).getByRole('row', { name: new RegExp(LONG) })).toHaveTextContent('$100.00');
   });
 
