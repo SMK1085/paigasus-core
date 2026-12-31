@@ -18,7 +18,9 @@
 // work, so no second write starts from a list that is old.
 //
 // THE FOCUS (./focus.ts) goes into the panel after its first load: to the first field, else to the
-// message of a failed load, else to the heading.
+// message of a failed load, else to the heading. The panel takes the focus only on the mount that
+// follows the click on "Grants". A change of the grouping mounts the panel again. It then loads its
+// list again and leaves the focus where it is.
 'use client';
 
 import { startTransition, useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactElement } from 'react';
@@ -82,12 +84,15 @@ export function GrantPanel({
   modelName,
   actions,
   onClose,
+  takeFocus,
 }: {
   readonly scopePrn: string;
   readonly modelId: string;
   readonly modelName: string;
   readonly actions: GrantActions;
   readonly onClose: () => void;
+  /** True one time after the click that opens the panel, and false after that. */
+  readonly takeFocus: () => boolean;
 }): ReactElement {
   // The first function is kept: a refresh of the page can give a new reference to the same action,
   // and that must not start one more load.
@@ -139,10 +144,13 @@ export function GrantPanel({
     [],
   );
 
-  // The person opened the panel, and the control that did it still has the focus.
+  // The person opened the panel, and the control that did it still has the focus. A later mount takes
+  // no focus. In StrictMode the first run of the effect makes the request, and the hook keeps it.
+  // The first function is kept, as for `load`: each render of the parent gives a new one.
+  const [takeFirstFocus] = useState(() => takeFocus);
   useEffect(() => {
-    requestFocus(landing);
-  }, [requestFocus, landing]);
+    if (takeFirstFocus()) requestFocus(landing);
+  }, [takeFirstFocus, requestFocus, landing]);
 
   const answer = loaded !== null && loaded !== 'unreached' && loaded.ok ? loaded : null;
   const held = new Set(answer?.granted.map((entry) => entry.prn));

@@ -493,8 +493,8 @@ run_suite() {
   # Two anchors on opposite sides of the glob are what make the strict-equality set a real
   # proof of the glob's WIDTH rather than of one path inside it.
   # The expected set is DERIVED, with the same no-flag `moon query tasks --affected` traversal
-  # `_assert_task_case_impl` uses, not copied from the case above; it happens to match, because
-  # both files sit inside the same declared input glob.
+  # `_assert_task_case_impl` uses, not copied from the case above.
+  # SMA-1138: this set also has paigasus-next-config-ts:test, because that test reads table.tsx.
   # SMA-510: paigasus-app-shell-ts:{build,test,test-e2e} join this set — app-shell's inputs name
   # this package's sources.
   # SMA-511: iam-console-ts:{build,test,test-e2e} join this set — the app's inputs name this
@@ -504,7 +504,7 @@ run_suite() {
   # the COMPONENT-side anchor of the pair, so it is what proves that glob is not narrowable to
   # src/styles/ for the new zone either.
   run_task_case_ci "ui-components->console" "ts/packages/paigasus-ui/src/components/table.tsx" \
-    "paigasus-app-shell-ts:build,paigasus-app-shell-ts:test,paigasus-app-shell-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,paigasus-ui-ts:build,paigasus-ui-ts:test,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-app-shell-ts:typecheck,paigasus-ui-ts:typecheck,agents-console-ts:build,agents-console-ts:test,agents-console-ts:test-e2e,agents-console-ts:typecheck"
+    "paigasus-app-shell-ts:build,paigasus-app-shell-ts:test,paigasus-app-shell-ts:test-e2e,iam-console-ts:build,iam-console-ts:test,iam-console-ts:test-e2e,gateway-console-ts:build,gateway-console-ts:test,gateway-console-ts:test-e2e,paigasus-ui-ts:build,paigasus-ui-ts:test,ts:lint,gateway-console-ts:typecheck,iam-console-ts:typecheck,paigasus-app-shell-ts:typecheck,paigasus-ui-ts:typecheck,agents-console-ts:build,agents-console-ts:test,agents-console-ts:test-e2e,agents-console-ts:typecheck,paigasus-next-config-ts:test"
   # SMA-506 — a @paigasus/auth SOURCE edit must select its own build/test AND the new
   # Docker-backed `test-e2e` task (`^:build`-free — the filter widening above admits it) — plus
   # `ts:lint`. Nothing asserted this task was reachable from an edit to the package before this

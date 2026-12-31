@@ -73,10 +73,17 @@ export function ModelPanel({
   const resultRef = useRef<HTMLDivElement>(null);
   /** The row button that opened the form, or null for "Add a model". */
   const openerRef = useRef<HTMLButtonElement | null>(null);
-  /** The "Grants" button that opened the panel. */
+  /** The "Grants" button of the open panel. It is the button in the document, also after a new mount. */
   const grantsButtonRef = useRef<HTMLButtonElement | null>(null);
   /** The id of the model whose "Grants" panel is open. */
   const [grantsFor, setGrantsFor] = useState<string | null>(null);
+  /** True after a click that opens the panel, until the panel takes it. */
+  const grantsOpenedRef = useRef(false);
+  const takeGrantsFocus = (): boolean => {
+    const opened = grantsOpenedRef.current;
+    grantsOpenedRef.current = false;
+    return opened;
+  };
   /** A model needs a key. */
   const usableKeys = keys !== null && keys.length > 0 ? keys : null;
   // With no key, neither form can save, and an unmounted form loses its typed values. So it closes,
@@ -199,10 +206,11 @@ export function ModelPanel({
     <div className="flex flex-wrap items-start gap-2 pt-1">
       {grants === undefined ? null : (
         <Button
+          ref={grantsFor === row.id ? grantsButtonRef : undefined}
           aria-expanded={grantsFor === row.id}
           aria-label={MODELS_COPY.rowAction(MODELS_COPY.grants(row.grantCount), row.name)}
-          onClick={(event) => {
-            grantsButtonRef.current = event.currentTarget;
+          onClick={() => {
+            grantsOpenedRef.current = grantsFor !== row.id;
             setGrantsFor((current) => (current === row.id ? null : row.id));
           }}
         >
@@ -218,6 +226,7 @@ export function ModelPanel({
             modelId={row.id}
             modelName={row.name}
             actions={grants}
+            takeFocus={takeGrantsFocus}
             onClose={() => {
               // At once, not with requestFocus: that waits for the end of a model write, and holds
               // only one request. No write disables the "Grants" button.
