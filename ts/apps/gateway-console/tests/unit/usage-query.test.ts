@@ -70,7 +70,7 @@ describe('parseUsageQuery', () => {
     [{ calls: ['user', 'all'] }, INVALID],
     [{ model: 'x'.repeat(257) }, INVALID],
   ])('refuses %o', (raw, message) => {
-    expect(parseUsageQuery(raw as RawQuery, NOW)).toMatchObject({ ok: false, message });
+    expect(parseUsageQuery(raw, NOW)).toMatchObject({ ok: false, message });
   });
 
   it('keeps the typed dates of a refused range, cut to 32 characters, and defaults the refused filters', () => {
