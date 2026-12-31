@@ -38,6 +38,7 @@ pub mod responses;
 pub mod responses_usage;
 pub mod service_info;
 pub mod usage;
+pub(crate) mod usage_filter;
 
 pub use auth::{AuthState, require_authenticated, require_iam_auth};
 pub use dto::ChatCompletionRequest;

@@ -436,7 +436,7 @@ impl UsageScanner {
 /// `"usage"` + optional whitespace + `:` + optional whitespace + `{`. With `include_usage`,
 /// OpenAI sends `"usage":null` in every chunk, so a match on `"usage"` alone would parse every
 /// record.
-fn has_usage_object(data: &[u8]) -> bool {
+pub(super) fn has_usage_object(data: &[u8]) -> bool {
     has_key(data, b"\"usage\"", |first| first == b'{')
 }
 
