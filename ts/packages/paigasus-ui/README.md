@@ -193,6 +193,59 @@ import { Sparkline } from '@paigasus/ui/charts';
 - Its vertical axis goes from the smallest to the largest value. It does not include zero.
 - It has only `<span>` and `<svg>` elements. So it is valid inside a link and inside a paragraph.
 
+### `RankingChart` (SMA-1130)
+
+`RankingChart` shows a breakdown, such as spend by model, as horizontal bars.
+
+```tsx
+import { RankingChart } from '@paigasus/ui/charts';
+
+<RankingChart
+  title="Spend by model"
+  valueLabel="USD"
+  format="usd"
+  itemLabel="Model"
+  items={[
+    { label: 'gpt-6', value: 10 },
+    { label: 'Other', value: 3, color: 'other' },
+  ]}
+/>;
+```
+
+- The chart does not sort. The order of `items` is the order from top to bottom.
+- All bars have colour 1. Give the "Other" row the colour `'other'`, and a failed item the colour
+  `'danger'`. A number as a colour has no effect.
+- A long label is cut at the axis only. The label space is at most 40 % of the drawing width. The table and
+  the tooltip show the full label. The heading of the tooltip card has at most three lines, in each chart.
+- The label widths are estimates, not measurements. Some characters are wider than the estimate. Then
+  the start of a long label can go out of the drawing on the left. It does not cover another row. The
+  table has the full label. With the macOS system font, the limit is:
+  - Latin, Greek and Cyrillic: 73 rare characters are wider, by 40 % at most (for example "Ѡ", "©").
+  - Other scripts and symbols below U+2E80: a character can be four times its estimate (for example
+    Myanmar "ဪ", Kannada "ೋ", the long dash U+2E3B).
+  - At U+2E80 and above: CJK text and emoji are inside the estimate. Some Arabic ligatures are not
+    (U+FDFD is 35 pixels wide, the estimate is 14).
+- An emoji of many parts is estimated too wide. Its label is cut earlier than necessary.
+- The height comes from the number of items: 28 pixels for each item and 52 pixels for the margins. There
+  is no `height` prop. There is no limit of 120 pixels, but the empty state uses at least that height.
+- A value above zero has a bar at least 1 pixel wide. The table and the tooltip show the true value.
+- Each chart has a tooltip, also a chart of 1 item. The card is in the top layer of the page (the `portal`
+  option of the chart library), so it can extend below the chart. It opens below the hovered row, or
+  above it if the viewport has no room below. It does not cover the hovered row.
+- The left side of the card is at one place, 14 px from the left side of the drawing. If that side is
+  out of the viewport (a scrolled or a zoomed page), the card starts at the left side of the viewport.
+  The card is at most as wide as the drawing less 24 px, and it stays in the viewport. It covers labels
+  and bars of other rows.
+- The card is hidden from a screen reader. The table holds the same numbers.
+- A browser with no popover support (for example Safari 16) gets the card at the end of `<body>`. The
+  place and the width limit are the same there. A theme that is set on a part of the page, and not on
+  `<html>` or `<body>`, does not apply to that card.
+- A row can be partly visible, with its centre out of the viewport. Then the card opens at the side of
+  the row that is visible. A scroll does not move the anchor point. The next pointer move does.
+- A card above its row can be at a wrong height for one frame, when its heading gets more or fewer
+  lines. This occurs only if the viewport has no room below the row.
+- `itemLabel` is the head of the item column in the table. The item axis has no text.
+
 To upgrade the library, change the exact version in the catalog of `ts/pnpm-workspace.yaml`. Dependabot
 opens a separate pull request for it. Run the tests of this package, and add new screenshots of a chart in
 light and in dark to that pull request.

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import type { ChartBounds, ChartFocusResolveContext, ChartPoint, ChartSpatialIndexFactoryContext, ChartValue } from '@tanstack/charts';
-import { focusGroupX } from '@tanstack/charts/focus';
+import { focusGroupX, focusGroupY } from '@tanstack/charts/focus';
+
+type Group = typeof focusGroupX;
 
 /**
  * The focus options of a chart with one column for each x value (SMA-1123). The tooltip opens in the
@@ -17,13 +19,26 @@ import { focusGroupX } from '@tanstack/charts/focus';
  * opens the first bucket, and up to `slack` pixels right of the plot the last one.
  */
 export function columnFocus(slack = 0) {
+  return plotFocus(focusGroupX, slack);
+}
+
+/**
+ * The same rule as `columnFocus`, for a chart with one row for each y value (SMA-1130). The tooltip opens
+ * in the whole row, and only in the plot area.
+ */
+export function rowFocus() {
+  return plotFocus(focusGroupY);
+}
+
+/** `group`, only for a pointer in the plot area, or `slack` pixels beside it, at any distance from a point. */
+function plotFocus(group: Group, slack = 0) {
   let plot: ChartBounds | undefined;
   const focus = {
-    ...focusGroupX,
+    ...group,
     resolve<TDatum, TXValue extends ChartValue, TYValue extends ChartValue>(points: readonly ChartPoint<TDatum, TXValue, TYValue>[], context: ChartFocusResolveContext) {
       const { x, y } = context;
       const inside = plot !== undefined && x >= plot.x - slack && x <= plot.x + plot.width + slack && y >= plot.y && y <= plot.y + plot.height;
-      return inside ? focusGroupX.resolve(points, context) : [];
+      return inside ? group.resolve(points, context) : [];
     },
   };
   // The factory is generic, so that the definition of each mark type accepts it.
