@@ -234,6 +234,15 @@ import { RankingChart } from '@paigasus/ui/charts';
   `'danger'`. A number as a colour has no effect.
 - A long label is cut at the axis only. The label space is at most 40 % of the drawing width. The table and
   the tooltip show the full label. The heading of the tooltip card has at most three lines, in each chart.
+- The label widths are estimates, not measurements. Some characters are wider than the estimate. Then
+  the start of a long label can go out of the drawing on the left. It does not cover another row. The
+  table has the full label. With the macOS system font, the limit is:
+  - Latin, Greek and Cyrillic: 73 rare characters are wider, by 40 % at most (for example "Ѡ", "©").
+  - Other scripts and symbols below U+2E80: a character can be four times its estimate (for example
+    Myanmar "ဪ", Kannada "ೋ", the long dash U+2E3B).
+  - At U+2E80 and above: CJK text and emoji are inside the estimate. Some Arabic ligatures are not
+    (U+FDFD is 35 pixels wide, the estimate is 14).
+- An emoji of many parts is estimated too wide. Its label is cut earlier than necessary.
 - The height comes from the number of items: 28 pixels for each item and 52 pixels for the margins. There
   is no `height` prop. There is no limit of 120 pixels, but the empty state uses at least that height.
 - A value above zero has a bar at least 1 pixel wide. The table and the tooltip show the true value.

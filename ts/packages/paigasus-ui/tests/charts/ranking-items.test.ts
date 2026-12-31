@@ -41,6 +41,15 @@ describe('textWidth', () => {
     ['', 0],
     ['模型', 28],
     ['😀', 15],
+    // A combining mark and a joiner have no width of their own.
+    ['e\u0301', 7],
+    ['a\u200db', 14],
+    // A Latin letter with an accent is as wide as its base letter.
+    ['é', 7],
+    ['Ŵ', 11],
+    // Other letters of Latin, Greek and Cyrillic can be as wide as "W". The digraphs are wider.
+    ['Щ', 11],
+    ['\u01c4', 16],
   ])('estimates the width of "%s"', (text, width) => {
     expect(textWidth(text)).toBeCloseTo(width);
   });
