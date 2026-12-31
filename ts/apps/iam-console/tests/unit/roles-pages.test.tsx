@@ -159,7 +159,8 @@ describe('/roles/[role]', () => {
     expect(details.getByText('Organization')).toBeTruthy();
     const actions = region(view, 'Actions (2)');
     expect(actions.getAllByRole('listitem').map((item) => item.textContent)).toEqual(['GetOrganization', 'RenameOrganization']);
-    expect(actions.getByText('A custom policy can permit or forbid more.')).toBeTruthy();
+    expect(actions.getByRole('link', { name: 'Policies' }).closest('p')?.textContent).toBe('A custom policy can permit or forbid more. See Policies.');
+    expect(actions.getByRole('link', { name: 'Policies' }).getAttribute('href')).toBe('/policies');
     const holders = region(view, 'Who has this role');
     expect(holders.getByText('Open the Members page of an organization, a team or a project and filter by this role.')).toBeTruthy();
     expect(holders.getByRole('link', { name: 'Organizations' }).getAttribute('href')).toBe('/orgs');

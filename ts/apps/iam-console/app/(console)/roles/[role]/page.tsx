@@ -7,7 +7,7 @@
 import type { ReactElement } from 'react';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
-import { ConsolePage } from '@paigasus/app-shell';
+import { ConsolePage, ZoneLink } from '@paigasus/app-shell';
 import { PageHeader, SectionCard } from '@paigasus/ui';
 import { PageError } from '../../../_components/page-error';
 import { discovery, iamClients, sessionToken } from '../../../../lib/console';
@@ -60,7 +60,13 @@ function ActionsCard({ role }: { readonly role: RoleView }): ReactElement {
             ))}
           </ul>
         ) : null}
-        <p className="text-muted-foreground">A custom policy can permit or forbid more.</p>
+        <p className="text-muted-foreground">
+          A custom policy can permit or forbid more. See{' '}
+          <ZoneLink href="/iam/policies" prefetch={false} className="underline">
+            Policies
+          </ZoneLink>
+          .
+        </p>
       </div>
     </SectionCard>
   );
