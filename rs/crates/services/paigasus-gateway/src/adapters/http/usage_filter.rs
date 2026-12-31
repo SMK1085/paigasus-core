@@ -29,8 +29,6 @@ pub(crate) struct UsageRecordFilter {
 }
 
 impl UsageRecordFilter {
-    // The pipeline is the caller, in the next commit.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn new() -> Self {
         Self::default()
     }

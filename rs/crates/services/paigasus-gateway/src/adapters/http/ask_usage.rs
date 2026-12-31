@@ -4,9 +4,6 @@
 //! `stream_options.include_usage` into a chat completions body and keep every other byte. The body
 //! is not parsed and serialized again.
 
-// The pipeline is the caller, in the next commit.
-#![cfg_attr(not(test), allow(dead_code))]
-
 use bytes::Bytes;
 
 use super::json_member::{Member, member};

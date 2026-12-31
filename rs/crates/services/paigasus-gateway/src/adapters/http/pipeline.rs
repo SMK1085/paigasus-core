@@ -17,7 +17,8 @@
 //!   Anthropic client also gets the [`Forward`] value of the handler: the raw query and the
 //!   `anthropic-*` headers only (SMA-750 I2). The OpenAI routes pass an empty one.
 //! - The upstream response is forwarded verbatim: a full body (non-stream) or an UNBUFFERED SSE
-//!   stream. A non-2xx upstream (the provider's own error envelope) passes through unchanged,
+//!   stream. The one exception (SMA-1155): a chat stream for which the gateway added
+//!   `include_usage` loses the usage record. A non-2xx upstream (the provider's own error envelope) passes through unchanged,
 //!   with the upstream `content-type` (`application/json` when the client reports none, which is
 //!   always the case for OpenAI). The D8 headers of [`ResponseHead::apply`] go on every
 //!   forwarded answer; the OpenAI client reports none.
@@ -38,12 +39,14 @@ use paigasus_observability::correlation::RETRYABLE_HEADER;
 use paigasus_observability::names;
 
 use super::AppState;
+use super::ask_usage::ask_for_usage;
 use super::bytes::EnvelopeBytes;
 use super::error::GatewayError;
 use super::interception::{self, ToolInterception};
 use super::model_rewrite::{has_duplicate_model, rewrite_model};
 use super::relay::terminal_sse_error_stream;
 use super::usage::{BodyRecord, BodyUsage, StreamUsage, bytes_to_tokens};
+use super::usage_filter::UsageRecordFilter;
 use crate::adapters::anthropic::{AnthropicClient, AnthropicRoute, Forward};
 use crate::adapters::key_scrub::{scrub_body, scrub_stream};
 use crate::adapters::openai::{OpenAiClient, UpstreamRoute};
@@ -113,11 +116,13 @@ pub struct Endpoint {
 /// Proxy one request through `endpoint`. See the module docs for the rules that bind it.
 ///
 /// The body arrives as the house [`EnvelopeBytes`] that the handler extracted, and is unwrapped
-/// here. The wrapped bytes are the ORIGINAL request bytes, and they go upstream unchanged (D5).
+/// here. The wrapped bytes are the ORIGINAL request bytes. They go upstream unchanged (D5), except
+/// the edits of the tool policy, the vendor model name, and `include_usage` for a model with
+/// `ask_stream_usage` (SMA-1155).
 /// `fwd` goes to the Anthropic client only.
 pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: CallerContext, fwd: Forward, body: EnvelopeBytes) -> Response {
     let EnvelopeBytes(body) = body;
-    // Parse a COPY only to read the facts; the ORIGINAL `body` bytes flow upstream verbatim.
+    // Parse a COPY only to read the facts; the parse changes no byte of `body`.
     // The parse function splits its failures (SMA-588): a body that PARSED but did not match the
     // type is reported distinctly from one that could not be read at all.
     let strict = state.tool_interception.is_some() || (endpoint.strict_with_policy && state.tool_policy.is_some());
@@ -293,6 +298,18 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
     // inactive, and nothing is parsed.
     let mut meter = RequestMeter { guard, usage: draft };
 
+    // SMA-1155: a chat stream of a model with `ask_stream_usage` asks the vendor for the token
+    // numbers. It is the last edit of the body, and a refused request never gets it.
+    let asks = stream && endpoint.upstream == Upstream::OpenAi(UpstreamRoute::ChatCompletions) && selected.route.model.ask_stream_usage && meter.is_active();
+    let asked = asks.then(|| ask_for_usage(&body)).flatten();
+    let usage_asked = asked.is_some();
+    if let Some(asked) = asked {
+        body = asked;
+        if let Some(draft) = meter.usage.as_mut() {
+            draft.set_usage_asked();
+        }
+    }
+
     let started = Instant::now();
     // EGRESS HYGIENE: only the raw body bytes cross the boundary — never the caller's headers.
     let result = match &client {
@@ -416,7 +433,7 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
                             upstream,
                             meter,
                             usage,
-                            None,
+                            usage_asked.then(UsageRecordFilter::new),
                             ti,
                             ctx,
                             turn,
@@ -425,7 +442,7 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
                         ),
                         overhead.take(),
                     )),
-                    None => Body::from_stream(terminal_sse_error_stream(upstream, meter, usage, None, endpoint.terminal)),
+                    None => Body::from_stream(terminal_sse_error_stream(upstream, meter, usage, usage_asked.then(UsageRecordFilter::new), endpoint.terminal)),
                 };
                 let mut resp = (status, [(header::CONTENT_TYPE, "text/event-stream")], out).into_response();
                 head.apply(resp.headers_mut());
@@ -558,6 +575,7 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
             model_credential_id = %selected.route.credential.id,
             credential_generation = selected.route.credential.generation,
             anthropic_beta = anthropic_beta.as_deref(),
+            usage_asked = usage_asked.then_some(true),
             "chat completion proxied"
         ),
         Credential::Oidc => tracing::info!(
@@ -572,6 +590,7 @@ pub(crate) async fn proxy(endpoint: &'static Endpoint, state: AppState, caller: 
             model_credential_id = %selected.route.credential.id,
             credential_generation = selected.route.credential.generation,
             anthropic_beta = anthropic_beta.as_deref(),
+            usage_asked = usage_asked.then_some(true),
             "chat completion proxied"
         ),
     }

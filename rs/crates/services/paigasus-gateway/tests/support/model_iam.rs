@@ -421,6 +421,8 @@ pub struct StaticRoutes {
     pub projects: Vec<Uuid>,
     /// Extra org models: `(name, vendor id, provider)`.
     pub extra: Vec<(String, String, ModelProvider)>,
+    /// The setting `ask_stream_usage` of each model (SMA-1155).
+    pub ask_stream_usage: bool,
 }
 
 fn route_id(org: Uuid, n: u128) -> Uuid {
@@ -462,7 +464,7 @@ impl StaticRoutes {
                     context_window_tokens: 200_000,
                     prices: Prices::default(),
                     api_support: None,
-                    ask_stream_usage: false,
+                    ask_stream_usage: self.ask_stream_usage,
                     created_at: chrono::DateTime::UNIX_EPOCH,
                 });
             };
@@ -594,6 +596,7 @@ impl StaticRoutes {
             teams: vec![TEST_TEAM],
             projects: vec![TEST_PROJECT],
             extra: Vec::new(),
+            ask_stream_usage: false,
         }
     }
 }
