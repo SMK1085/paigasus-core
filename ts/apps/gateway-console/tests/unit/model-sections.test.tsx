@@ -272,7 +272,33 @@ describe('the models table', () => {
     const select = screen.getByLabelText<HTMLSelectElement>('Group models by');
     expect([...select.options].map((option) => option.textContent)).toEqual(['No grouping', MODELS_COPY.columnProvider, MODELS_COPY.columnApi, MODELS_COPY.columnKey, MODELS_COPY.columnStatus]);
     await user.selectOptions(select, MODELS_COPY.columnProvider);
-    expect(screen.getByRole('button', { name: 'Provider: None (1)' })).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Provider: Not known (1)' })).toBeDefined();
+    expect(screen.queryByText(/Provider: None/)).toBeNull();
+  });
+
+  it('groups a key name that is not known as "Not known"', async () => {
+    const user = userEvent.setup();
+    render(<ModelsSection rows={[model('a'), model('b', { keyName: null })]} />);
+    await user.selectOptions(screen.getByLabelText('Group models by'), MODELS_COPY.columnKey);
+    expect(screen.getByRole('button', { name: `${MODELS_COPY.columnKey}: Not known (1)` })).toBeDefined();
+    expect(screen.queryByText(new RegExp(`${MODELS_COPY.columnKey}: None`))).toBeNull();
+  });
+
+  it('groups an API that is not known as "Not known", and the API of an Anthropic model as "None"', async () => {
+    const user = userEvent.setup();
+    render(
+      <ModelsSection
+        rows={[
+          model('newer', { provider: 'openai', apiSupport: null, apiSupportUnknown: true }),
+          model('no-provider', { provider: null }),
+          model('new-provider', { provider: 'unknown' }),
+          model('anthropic'),
+          model('stored', { provider: null, apiSupport: 'responses' }),
+        ]}
+      />,
+    );
+    await user.selectOptions(screen.getByLabelText('Group models by'), MODELS_COPY.columnApi);
+    for (const name of ['Not known (3)', 'None (1)', 'Responses (1)']) expect(screen.getByRole('button', { name: `${MODELS_COPY.columnApi}: ${name}` })).toBeDefined();
   });
 
   it('shows more than 50 models on one page', () => {
@@ -314,6 +340,14 @@ describe('the granted and available tables', () => {
     expect(screen.getByRole('button', { name: 'Status: Not known (1)' })).toBeDefined();
     expect(screen.getByRole('button', { name: 'Status: Usable (1)' })).toBeDefined();
     expect(screen.queryByText(/Status: None/)).toBeNull();
+  });
+
+  it('groups a provider that is not known as "Not known"', async () => {
+    const user = userEvent.setup();
+    render(<GrantedSection rows={[granted('none', { provider: null }), granted('openai')]} kind="team" />);
+    await user.selectOptions(screen.getByLabelText('Group granted models by'), MODELS_COPY.columnProvider);
+    expect(screen.getByRole('button', { name: `${MODELS_COPY.columnProvider}: Not known (1)` })).toBeDefined();
+    expect(screen.queryByText(new RegExp(`${MODELS_COPY.columnProvider}: None`))).toBeNull();
   });
 
   it('groups an owner that is not known as "Not known"', async () => {

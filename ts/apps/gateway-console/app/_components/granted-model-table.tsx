@@ -6,7 +6,7 @@
 import { defineDataTable } from '@paigasus/ui/data-table';
 import { MODELS_COPY } from '../(console)/models/copy';
 import type { GrantedRow } from '../(console)/models/view';
-import { ownerGroupValue, providerText, wrap } from './model-table-text';
+import { ownerGroupValue, providerGroupValue, providerText, wrap } from './model-table-text';
 
 /** `null` when the page cannot say if the model is usable. The cell is then empty, and a sort puts the row last. */
 const statusValue = (row: GrantedRow): string | null => (row.statusKnown ? (row.notUsable ?? MODELS_COPY.usable) : null);
@@ -16,7 +16,7 @@ export const grantedModelTable = defineDataTable<GrantedRow>({
   rowProps: () => ({ 'data-testid': 'granted-row' }),
   columns: (col) => [
     col.accessor('name', { header: MODELS_COPY.columnName, sort: true, filter: true, rowHeader: true, cellProps: wrap }),
-    col.accessor((row) => providerText(row.provider), { id: 'provider', header: MODELS_COPY.columnProvider, sort: true, filter: true, group: true, cellProps: wrap }),
+    col.accessor((row) => providerText(row.provider), { id: 'provider', header: MODELS_COPY.columnProvider, sort: true, filter: true, group: true, groupValue: providerGroupValue, cellProps: wrap }),
     col.accessor('ownerLabel', {
       id: 'owner',
       header: MODELS_COPY.columnOwner,

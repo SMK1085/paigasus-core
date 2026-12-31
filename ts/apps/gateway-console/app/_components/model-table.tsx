@@ -7,8 +7,8 @@
 import { defineDataTable } from '@paigasus/ui/data-table';
 import type { ReactNode } from 'react';
 import { MODELS_COPY } from '../(console)/models/copy';
-import { API_SUPPORT_LABEL, type ModelRowView } from '../(console)/models/view';
-import { count, plural, priceLine, providerText, statusText, wrap } from './model-table-text';
+import type { ModelRowView } from '../(console)/models/view';
+import { apiGroupValue, apiText, count, keyGroupValue, plural, priceLine, providerGroupValue, providerText, statusText, wrap } from './model-table-text';
 
 export type ModelTableContext = {
   /** The controls of one row. `undefined` for a person who cannot change a model or its grants. */
@@ -31,10 +31,10 @@ export const modelTable = defineDataTable<ModelRowView, ModelTableContext>({
   ),
   columns: (col) => [
     col.accessor('name', { header: MODELS_COPY.columnName, sort: true, filter: true, rowHeader: true, cellProps: wrap }),
-    col.accessor((row) => providerText(row.provider), { id: 'provider', header: MODELS_COPY.columnProvider, sort: true, filter: true, group: true, cellProps: wrap }),
+    col.accessor((row) => providerText(row.provider), { id: 'provider', header: MODELS_COPY.columnProvider, sort: true, filter: true, group: true, groupValue: providerGroupValue, cellProps: wrap }),
     col.accessor('vendorModel', { header: MODELS_COPY.columnVendorModel, sort: true, filter: true, cellProps: wrap }),
-    col.accessor((row) => (row.apiSupport === null ? '' : API_SUPPORT_LABEL[row.apiSupport]), { id: 'api', header: MODELS_COPY.columnApi, sort: true, group: true, cellProps: wrap }),
-    col.accessor((row) => row.keyName, { id: 'key', header: MODELS_COPY.columnKey, sort: true, group: true, cellProps: wrap }),
+    col.accessor((row) => apiText(row.apiSupport), { id: 'api', header: MODELS_COPY.columnApi, sort: true, group: true, groupValue: apiGroupValue, cellProps: wrap }),
+    col.accessor((row) => row.keyName, { id: 'key', header: MODELS_COPY.columnKey, sort: true, group: true, groupValue: keyGroupValue, cellProps: wrap }),
     col.accessor((row) => row.notUsable ?? statusText(row.active), { id: 'status', header: MODELS_COPY.columnStatus, sort: true, group: true, cellProps: wrap }),
   ],
 });
