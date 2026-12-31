@@ -13,16 +13,17 @@
 //! (SMA-444 Task 20b).
 
 use super::entities::{organization, role_grant, team};
+use super::list_order::{folded, sql_order, text_filter};
 use super::map_err;
 use super::uow::{SeaOrmTransaction, recover_txn};
 use crate::adapters::authz::Generations;
 use async_trait::async_trait;
 use paigasus_iam_core::{
-    GrantScope, Mutated, NodeStatus, NodeView, Organization, OrganizationId, OrganizationRepository, PreconditionKind, PrincipalId, RepositoryError, RoleGrant, Slug, Stamp, Team, TenancyNodeRef,
-    Transaction,
+    GrantScope, ListQuery, Mutated, NodeSortField, NodeStatus, NodeView, Organization, OrganizationId, OrganizationRepository, PreconditionKind, PrincipalId, RepositoryError, RoleGrant, Slug, Stamp,
+    Team, TenancyNodeRef, Transaction,
 };
 use paigasus_kernel::Prn;
-use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, IntoActiveModel, QueryOrder, QuerySelect, Set, TransactionTrait};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, DbBackend, EntityTrait, IntoActiveModel, QueryFilter, QueryOrder, QuerySelect, QueryTrait, Select, Set, Statement, TransactionTrait};
 use uuid::Uuid;
 
 // `Clone` lets the composition root (`http::AppState::new`) hold a repo handle inside a
@@ -166,6 +167,27 @@ fn org_view(org: Organization) -> NodeView<Organization> {
     NodeView { node: org, effective_status }
 }
 
+fn list_query(q: &ListQuery<NodeSortField>) -> Select<organization::Entity> {
+    let order = sql_order(q.sort.direction);
+    let mut select = organization::Entity::find();
+    if let Some(text) = &q.text {
+        select = select.filter(text_filter(&[r#""organization"."name""#, r#""organization"."slug""#], text));
+    }
+    let select = match q.sort.field {
+        NodeSortField::CreatedAt => select.order_by(organization::Column::CreatedAt, order.clone()),
+        NodeSortField::Name => select.order_by(folded(r#""organization"."name""#), order.clone()),
+        NodeSortField::Slug => select.order_by(folded(r#""organization"."slug""#), order.clone()),
+    };
+    select.order_by(organization::Column::Id, order).limit(q.limit).offset(q.offset)
+}
+
+/// The statement that `list` runs. `pub` so a test can run `EXPLAIN` on it.
+#[doc(hidden)]
+#[must_use]
+pub fn list_statement(q: &ListQuery<NodeSortField>) -> Statement {
+    list_query(q).build(DbBackend::Postgres)
+}
+
 #[async_trait]
 impl OrganizationRepository for PgOrganizationRepository {
     async fn create(&self, org: &Organization, default_team: &Team, owner_grant: &RoleGrant, stamp: &Stamp) -> Result<(), RepositoryError> {
@@ -208,15 +230,8 @@ impl OrganizationRepository for PgOrganizationRepository {
         Ok(Some(org_view(model_to_org(model)?)))
     }
 
-    async fn list(&self, limit: u64, offset: u64) -> Result<Vec<NodeView<Organization>>, RepositoryError> {
-        let models = organization::Entity::find()
-            .order_by_asc(organization::Column::CreatedAt)
-            .order_by_asc(organization::Column::Id)
-            .limit(limit)
-            .offset(offset)
-            .all(&self.db)
-            .await
-            .map_err(map_err)?;
+    async fn list(&self, q: &ListQuery<NodeSortField>) -> Result<Vec<NodeView<Organization>>, RepositoryError> {
+        let models = list_query(q).all(&self.db).await.map_err(map_err)?;
 
         models.into_iter().map(|m| model_to_org(m).map(org_view)).collect()
     }

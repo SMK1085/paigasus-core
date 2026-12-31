@@ -82,6 +82,7 @@ use super::convert;
 use crate::adapters::auth::AuthContext;
 use crate::adapters::http::AppState;
 use crate::application::error::TenancyError;
+use crate::application::list_args::{ListArgs, SortRequest};
 use crate::application::memberships::MembershipFilter;
 
 /// The `TenancyService` gRPC server — a thin adapter over the same `AppState` services the
@@ -297,7 +298,14 @@ impl TenancyService for TenancyGrpc {
             }
             let req = request.into_inner();
             let page = convert::to_page(req.limit, req.offset).map_err(convert::status_to_grpc)?;
-            let views = self.state.orgs.list(page).await.map_err(convert::status_to_grpc)?;
+            let args = ListArgs {
+                order: SortRequest {
+                    field: req.order_by,
+                    direction: req.order_direction,
+                },
+                query: req.query,
+            };
+            let views = self.state.orgs.list(page, &args).await.map_err(convert::status_to_grpc)?;
             Ok(Response::new(ListOrganizationsResponse {
                 organizations: views.iter().map(convert::to_proto_org).collect(),
             }))
@@ -417,7 +425,14 @@ impl TenancyService for TenancyGrpc {
             // wrong parent, and that outranks judging its contents. Mirrors the HTTP twin, which
             // builds its `Page` after the authorize block.
             let page = convert::to_page(req.limit, req.offset).map_err(convert::status_to_grpc)?;
-            let views = self.state.teams.list_by_org(org_id, page).await.map_err(convert::status_to_grpc)?;
+            let args = ListArgs {
+                order: SortRequest {
+                    field: req.order_by,
+                    direction: req.order_direction,
+                },
+                query: req.query,
+            };
+            let views = self.state.teams.list_by_org(org_id, page, &args).await.map_err(convert::status_to_grpc)?;
             Ok(Response::new(ListTeamsResponse {
                 teams: views.iter().map(convert::to_proto_team).collect(),
             }))
@@ -534,7 +549,14 @@ impl TenancyService for TenancyGrpc {
             load_team_checked(&self.state, &actor, Action::ListProjects, team_id, &canonical, "ListProjects").await?;
             // `to_page` runs AFTER the check — see the note in `list_teams`.
             let page = convert::to_page(req.limit, req.offset).map_err(convert::status_to_grpc)?;
-            let views = self.state.projects.list_by_team(team_id, page).await.map_err(convert::status_to_grpc)?;
+            let args = ListArgs {
+                order: SortRequest {
+                    field: req.order_by,
+                    direction: req.order_direction,
+                },
+                query: req.query,
+            };
+            let views = self.state.projects.list_by_team(team_id, page, &args).await.map_err(convert::status_to_grpc)?;
             Ok(Response::new(ListProjectsResponse {
                 projects: views.iter().map(convert::to_proto_project).collect(),
             }))

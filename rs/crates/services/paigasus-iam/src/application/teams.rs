@@ -14,6 +14,7 @@
 //! audit entry are written, but the post-commit `entity_gen` bump still runs unconditionally.
 
 use crate::application::error::TenancyError;
+use crate::application::list_args::ListArgs;
 use crate::application::pagination::Page;
 use paigasus_iam_core::{
     Action, AuditEntry, AuditLog, AuditOutcome, Clock, DomainEvent, EntityGenBumper, EventType, IdGenerator, NodeStatus, NodeView, Outbox, PrincipalId, Slug, Stamp, Team, TeamRepository, UnitOfWork,
@@ -162,9 +163,10 @@ where
         self.repo.find(id).await?.ok_or(TenancyError::NotFound)
     }
 
-    /// Lists teams under `org`, `ORDER BY created_at, id` (design doc §5.1 rule 9).
-    pub async fn list_by_org(&self, org: Uuid, page: Page) -> Result<Vec<NodeView<Team>>, TenancyError> {
-        Ok(self.repo.list_by_org(org, page.limit, page.offset).await?)
+    /// Lists teams under `org`, with the sort and the filter of `args`. The default
+    /// is `ORDER BY created_at, id` (design doc §5.1 rule 9).
+    pub async fn list_by_org(&self, org: Uuid, page: Page, args: &ListArgs) -> Result<Vec<NodeView<Team>>, TenancyError> {
+        Ok(self.repo.list_by_org(org, &args.resolve(page)?).await?)
     }
 
     /// Renames the slug and/or display name. Requires at least one field
@@ -475,12 +477,12 @@ mod tests {
         clock.set(t0 + Duration::seconds(2));
         let c = svc.create(org, "charlie", "Charlie", &actor(1)).await.unwrap();
 
-        let page = svc.list_by_org(org, Page::new(Some(2), Some(0)).unwrap()).await.unwrap();
+        let page = svc.list_by_org(org, Page::new(Some(2), Some(0)).unwrap(), &ListArgs::default()).await.unwrap();
         assert_eq!(page.len(), 2);
         assert_eq!(page[0].node.id.uuid(), a.node.id.uuid());
         assert_eq!(page[1].node.id.uuid(), b.node.id.uuid());
 
-        let page2 = svc.list_by_org(org, Page::new(Some(2), Some(2)).unwrap()).await.unwrap();
+        let page2 = svc.list_by_org(org, Page::new(Some(2), Some(2)).unwrap(), &ListArgs::default()).await.unwrap();
         assert_eq!(page2.len(), 1);
         assert_eq!(page2[0].node.id.uuid(), c.node.id.uuid());
     }

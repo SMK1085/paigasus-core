@@ -60,6 +60,7 @@
 
 use crate::application::authorize::Authorize;
 use crate::application::error::TenancyError;
+use crate::application::list_args::resolve_query_text;
 use crate::application::memberships::parse_principal_prn;
 use crate::application::pagination::{DEFAULT_LIMIT, MAX_LIMIT};
 use crate::application::tenancy_nodes::TenancyNodes;
@@ -103,9 +104,6 @@ pub struct UserDirectoryService {
     ids: Arc<dyn IdGenerator>,
     clock: Arc<dyn Clock>,
 }
-
-/// The longest search text IAM accepts, in characters. The console uses the same value.
-const MAX_QUERY_CHARS: usize = 200;
 
 /// One page of a user search. `next_cursor` is `None` on the last page.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,23 +205,13 @@ impl UserDirectoryService {
         // The query length drives the ILIKE cost. The cursor has no length limit: IAM issues a
         // cursor that holds a long display name, and it must accept that cursor again.
         // A NUL in the text is refused too: Postgres rejects a zero byte in text.
-        if query.trim().chars().count() > MAX_QUERY_CHARS || query.contains('\0') {
-            return Err(TenancyError::InvalidPagination);
-        }
+        let text = resolve_query_text(query)?.unwrap_or_default();
         let after = decode_cursor(cursor)?;
         let limit = match u64::from(limit) {
             0 => DEFAULT_LIMIT,
             n => n.min(MAX_LIMIT),
         };
-        let hits = self
-            .directory
-            .search(&UserSearchQuery {
-                text: query.trim().to_string(),
-                scope,
-                after,
-                limit,
-            })
-            .await?;
+        let hits = self.directory.search(&UserSearchQuery { text, scope, after, limit }).await?;
         let next_cursor = match hits.last() {
             Some(last) if hits.len() as u64 == limit => Some(encode_cursor(&last.key)),
             _ => None,

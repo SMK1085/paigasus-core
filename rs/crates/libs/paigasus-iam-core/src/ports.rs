@@ -9,6 +9,7 @@ use crate::authn::{AuthnError, ExternalIdentity, Issuer, Jkt, ProofDefect, Token
 use crate::authz::model::RoleGrant;
 use crate::domain_event::DomainEvent;
 use crate::invitation::{Invitation, InvitationLink, LinkHash};
+use crate::list_sort::{ListQuery, NodeSortField};
 use crate::principal::{Principal, PrincipalKind, PrincipalStatus};
 use crate::service_account::{ServiceAccount, ServiceAccountRecord};
 use crate::tenancy::{Membership, NodeStatus, Organization, OrganizationId, Project, ProjectId, Slug, Team, TeamId, TenancyNodeRef};
@@ -264,8 +265,9 @@ pub trait OrganizationRepository: Send + Sync {
     /// [`EntityGenBumper`]/[`PolicyGenBumper`] (D7).
     async fn create_in(&self, tx: &dyn Transaction, org: &Organization, default_team: &Team, owner_grant: &RoleGrant, stamp: &Stamp) -> Result<(), RepositoryError>;
     async fn find(&self, id: Uuid) -> Result<Option<NodeView<Organization>>, RepositoryError>;
-    /// ORDER BY created_at, id (rule 9).
-    async fn list(&self, limit: u64, offset: u64) -> Result<Vec<NodeView<Organization>>, RepositoryError>;
+    /// The order is `q.sort`, then id in the same direction. The default is `created_at`, id
+    /// (rule 9). `q.text` matches the name or the slug as a substring, without case.
+    async fn list(&self, q: &ListQuery<NodeSortField>) -> Result<Vec<NodeView<Organization>>, RepositoryError>;
     /// In-txn guard: NotFound if missing; Precondition(NodeArchived) if own status archived.
     async fn rename(&self, id: Uuid, new_slug: Option<&Slug>, new_name: Option<&str>, stamp: &Stamp) -> Result<NodeView<Organization>, RepositoryError>;
     /// Txn-scoped twin of [`OrganizationRepository::rename`]. `Mutated::changed` is `false`
@@ -291,7 +293,8 @@ pub trait TeamRepository: Send + Sync {
     /// post-commit, through [`EntityGenBumper`] (D7).
     async fn create_in(&self, tx: &dyn Transaction, team: &Team, stamp: &Stamp) -> Result<(), RepositoryError>;
     async fn find(&self, id: Uuid) -> Result<Option<NodeView<Team>>, RepositoryError>;
-    async fn list_by_org(&self, org: Uuid, limit: u64, offset: u64) -> Result<Vec<NodeView<Team>>, RepositoryError>;
+    /// Sort and filter as [`OrganizationRepository::list`].
+    async fn list_by_org(&self, org: Uuid, q: &ListQuery<NodeSortField>) -> Result<Vec<NodeView<Team>>, RepositoryError>;
     /// Guard: Precondition(NodeArchived) if team is EFFECTIVELY archived (own or org).
     async fn rename(&self, id: Uuid, new_slug: Option<&Slug>, new_name: Option<&str>, stamp: &Stamp) -> Result<NodeView<Team>, RepositoryError>;
     /// Txn-scoped twin of [`TeamRepository::rename`]. `Mutated::changed` is `false`
@@ -316,7 +319,8 @@ pub trait ProjectRepository: Send + Sync {
     /// post-commit, through [`EntityGenBumper`] (D7).
     async fn create_in(&self, tx: &dyn Transaction, project: &Project, stamp: &Stamp) -> Result<(), RepositoryError>;
     async fn find(&self, id: Uuid) -> Result<Option<NodeView<Project>>, RepositoryError>;
-    async fn list_by_team(&self, team: Uuid, limit: u64, offset: u64) -> Result<Vec<NodeView<Project>>, RepositoryError>;
+    /// Sort and filter as [`OrganizationRepository::list`].
+    async fn list_by_team(&self, team: Uuid, q: &ListQuery<NodeSortField>) -> Result<Vec<NodeView<Project>>, RepositoryError>;
     async fn rename(&self, id: Uuid, new_slug: Option<&Slug>, new_name: Option<&str>, stamp: &Stamp) -> Result<NodeView<Project>, RepositoryError>;
     /// Txn-scoped twin of [`ProjectRepository::rename`]. `Mutated::changed` is `false`
     /// when every supplied field already equalled the stored one — the SMA-440 D5 no-op — and

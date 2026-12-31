@@ -33,6 +33,7 @@ use paigasus_iam_core::{
     UserSearchQuery, UserSortKey, UserSummary, UserWithIdentities,
 };
 use paigasus_iam_core::{EntitySliceLoader, GrantScope, PlatformAccess, PlatformAccessGuard};
+use paigasus_iam_core::{ListQuery, NodeSortField, SortDirection};
 use paigasus_kernel::{Prn, to_cedar_uid};
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -82,6 +83,35 @@ pub struct TenancyStore {
 #[derive(Clone, Default)]
 pub struct InMemoryOrgs(pub TenancyStore);
 
+/// The sort key of a fake list row: `created_at` or the folded text, then the id.
+type NodeRowKey = (Option<DateTime<Utc>>, String, Uuid);
+
+/// The fake twin of the Postgres list query: the text filter, then the sort with the id as the
+/// tiebreak, then the window. `key` gives `(created_at, name, slug, id)`.
+fn node_page<'a, T>(items: impl Iterator<Item = &'a T>, q: &ListQuery<NodeSortField>, key: impl Fn(&'a T) -> (DateTime<Utc>, &'a str, &'a str, Uuid)) -> Vec<&'a T> {
+    let text = q.text.as_ref().map(|t| t.to_lowercase());
+    let mut rows: Vec<(NodeRowKey, &'a T)> = items
+        .filter_map(|item| {
+            let (created_at, name, slug, id) = key(item);
+            let (name, slug) = (name.to_lowercase(), slug.to_lowercase());
+            if text.as_ref().is_some_and(|t| !name.contains(t) && !slug.contains(t)) {
+                return None;
+            }
+            let value = match q.sort.field {
+                NodeSortField::CreatedAt => (Some(created_at), String::new(), id),
+                NodeSortField::Name => (None, name, id),
+                NodeSortField::Slug => (None, slug, id),
+            };
+            Some((value, item))
+        })
+        .collect();
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    if q.sort.direction == SortDirection::Desc {
+        rows.reverse();
+    }
+    rows.into_iter().map(|(_, item)| item).skip(q.offset as usize).take(q.limit as usize).collect()
+}
+
 /// Orgs have no ancestors, but effective status is still computed via the shared rule
 /// (D1/D10) rather than hand-rolled as "effective == own".
 fn org_view(org: &Organization) -> NodeView<Organization> {
@@ -114,11 +144,10 @@ impl OrganizationRepository for InMemoryOrgs {
         Ok(self.0.orgs.lock().unwrap().get(&id).map(org_view))
     }
 
-    async fn list(&self, limit: u64, offset: u64) -> Result<Vec<NodeView<Organization>>, RepositoryError> {
+    async fn list(&self, q: &ListQuery<NodeSortField>) -> Result<Vec<NodeView<Organization>>, RepositoryError> {
         let orgs = self.0.orgs.lock().unwrap();
-        let mut items: Vec<&Organization> = orgs.values().collect();
-        items.sort_by_key(|o| (o.created_at, o.id.uuid()));
-        Ok(items.into_iter().skip(offset as usize).take(limit as usize).map(org_view).collect())
+        let page = node_page(orgs.values(), q, |o| (o.created_at, o.name.as_str(), o.slug.as_str(), o.id.uuid()));
+        Ok(page.into_iter().map(org_view).collect())
     }
 
     async fn rename(&self, id: Uuid, new_slug: Option<&Slug>, new_name: Option<&str>, stamp: &Stamp) -> Result<NodeView<Organization>, RepositoryError> {
@@ -207,8 +236,8 @@ impl OrganizationRepository for FailingRenameOrgs {
         self.0.find(id).await
     }
 
-    async fn list(&self, limit: u64, offset: u64) -> Result<Vec<NodeView<Organization>>, RepositoryError> {
-        self.0.list(limit, offset).await
+    async fn list(&self, q: &ListQuery<NodeSortField>) -> Result<Vec<NodeView<Organization>>, RepositoryError> {
+        self.0.list(q).await
     }
 
     async fn rename(&self, id: Uuid, new_slug: Option<&Slug>, new_name: Option<&str>, stamp: &Stamp) -> Result<NodeView<Organization>, RepositoryError> {
@@ -275,11 +304,11 @@ impl TeamRepository for InMemoryTeams {
         Ok(self.0.teams.lock().unwrap().get(&id).map(|t| team_view(&self.0, t)))
     }
 
-    async fn list_by_org(&self, org: Uuid, limit: u64, offset: u64) -> Result<Vec<NodeView<Team>>, RepositoryError> {
+    async fn list_by_org(&self, org: Uuid, q: &ListQuery<NodeSortField>) -> Result<Vec<NodeView<Team>>, RepositoryError> {
         let teams = self.0.teams.lock().unwrap();
-        let mut items: Vec<&Team> = teams.values().filter(|t| t.id.org_uuid() == org).collect();
-        items.sort_by_key(|t| (t.created_at, t.id.uuid()));
-        Ok(items.into_iter().skip(offset as usize).take(limit as usize).map(|t| team_view(&self.0, t)).collect())
+        let below = teams.values().filter(|t| t.id.org_uuid() == org);
+        let page = node_page(below, q, |t| (t.created_at, t.name.as_str(), t.slug.as_str(), t.id.uuid()));
+        Ok(page.into_iter().map(|t| team_view(&self.0, t)).collect())
     }
 
     async fn rename(&self, id: Uuid, new_slug: Option<&Slug>, new_name: Option<&str>, stamp: &Stamp) -> Result<NodeView<Team>, RepositoryError> {
@@ -410,11 +439,11 @@ impl ProjectRepository for InMemoryProjects {
         Ok(self.0.projects.lock().unwrap().get(&id).map(|p| project_view(&self.0, p)))
     }
 
-    async fn list_by_team(&self, team: Uuid, limit: u64, offset: u64) -> Result<Vec<NodeView<Project>>, RepositoryError> {
+    async fn list_by_team(&self, team: Uuid, q: &ListQuery<NodeSortField>) -> Result<Vec<NodeView<Project>>, RepositoryError> {
         let projects = self.0.projects.lock().unwrap();
-        let mut items: Vec<&Project> = projects.values().filter(|p| p.team_id.uuid() == team).collect();
-        items.sort_by_key(|p| (p.created_at, p.id.uuid()));
-        Ok(items.into_iter().skip(offset as usize).take(limit as usize).map(|p| project_view(&self.0, p)).collect())
+        let below = projects.values().filter(|p| p.team_id.uuid() == team);
+        let page = node_page(below, q, |p| (p.created_at, p.name.as_str(), p.slug.as_str(), p.id.uuid()));
+        Ok(page.into_iter().map(|p| project_view(&self.0, p)).collect())
     }
 
     async fn rename(&self, id: Uuid, new_slug: Option<&Slug>, new_name: Option<&str>, stamp: &Stamp) -> Result<NodeView<Project>, RepositoryError> {
