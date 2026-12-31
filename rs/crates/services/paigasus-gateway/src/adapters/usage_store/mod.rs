@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The Postgres store of the usage records (SMA-1148): the migration, the writer, the partition
-//! maintainer and the background task. The store is behind the port
-//! [`UsageBackend`](crate::domain::usage::UsageBackend). A fault of the database never changes an
+//! maintainer, the background task and the reader. The writes are behind the port
+//! [`UsageBackend`](crate::domain::usage::UsageBackend), and the reads behind
+//! [`UsageReader`](crate::domain::usage_read::UsageReader). A fault of the database never changes an
 //! answer of the gateway.
 
 pub mod health;
 pub mod maintainer;
 pub mod migration_lock;
 pub mod persistence;
+pub mod reader;
 mod sql_error;
 pub mod task;
 pub mod writer;
@@ -17,6 +19,7 @@ pub use health::StoreHealth;
 pub use maintainer::{TickReport, UsageRetention, tick, tick_at};
 pub use migration_lock::{MIGRATION_LOCK_KEY, PARTITION_LOCK_KEY, migrate_under_lock};
 pub use persistence::migration::{MIGRATION_TABLE, Migrator};
+pub use reader::{PgUsageReader, READ_ACQUIRE_TIMEOUT, READ_CONNECTIONS, READ_STATEMENT_TIMEOUT};
 pub use task::{StoreTaskTimes, UsageStoreTask};
 pub use writer::{PgUsageWriter, WRITE_LIMIT};
 
