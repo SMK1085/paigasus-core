@@ -2,7 +2,7 @@
 //! Embedded Cedar schema (ADR-0013) + write-time policy validation. Parsed once.
 
 use super::model::AuthzError;
-use cedar_policy::Schema;
+use cedar_policy::{PolicySet, Schema, ValidationMode, Validator};
 use std::str::FromStr;
 use std::sync::OnceLock;
 
@@ -67,16 +67,23 @@ pub fn schema() -> &'static Schema {
     SCHEMA.get_or_init(|| Schema::from_str(SCHEMA_SRC).expect("embedded Cedar schema is valid"))
 }
 
-/// Validate a policy's syntax + schema conformance at write time.
+/// Validate a policy's syntax + schema conformance. It accepts any number of statements, so it does not
+/// tell if a policy load compiles `src`. `PolicyEngine::check_document` does.
 pub fn validate_policy(src: &str) -> Result<(), AuthzError> {
-    use cedar_policy::{PolicySet, ValidationMode, Validator};
     let pset = PolicySet::from_str(src).map_err(|e| AuthzError::PolicyParse(e.to_string()))?;
-    let result = Validator::new(schema().clone()).validate(&pset, ValidationMode::default());
+    validate_policy_set(&pset)
+}
+
+/// Validates parsed policies against the embedded schema. The error has one line for each validation
+/// error, for a person to read.
+pub(super) fn validate_policy_set(pset: &PolicySet) -> Result<(), AuthzError> {
+    let result = Validator::new(schema().clone()).validate(pset, ValidationMode::default());
     if result.validation_passed() {
-        Ok(())
-    } else {
-        Err(AuthzError::SchemaValidation(format!("{result:?}")))
+        return Ok(());
     }
+    // A text from the policy can hold a line break. It must not start a new line of the list.
+    let lines: Vec<String> = result.validation_errors().map(|e| e.to_string().replace(['\r', '\n'], " ")).collect();
+    Err(AuthzError::SchemaValidation(lines.join("\n")))
 }
 
 #[cfg(test)]
@@ -218,5 +225,18 @@ mod tests {
         assert!(validate_policy(ok).is_ok());
         let unknown_key = r#"forbid(principal, action == Pgs::Iam::Action::"InvokeAgent", resource) when { context.other == "x" };"#;
         assert!(validate_policy(unknown_key).is_err());
+    }
+    #[test]
+    fn a_schema_error_is_one_readable_line_for_each_error() {
+        let src = "permit(principal, action in [Pgs::Iam::Action::\"Nope\", Pgs::Iam::Action::\"Nada\"], resource);\n";
+        let Err(AuthzError::SchemaValidation(text)) = validate_policy(src) else {
+            panic!("expected a schema error")
+        };
+        assert!(text.contains("Nope") && text.contains("Nada"), "{text}");
+        for debug_form in ["ValidationResult", "Error(", "Loc", "source_loc"] {
+            assert!(!text.contains(debug_form), "{debug_form} in {text}");
+        }
+        assert!(text.lines().count() >= 2, "one line for each error: {text}");
+        assert!(text.lines().all(|line| !line.trim().is_empty()), "{text}");
     }
 }

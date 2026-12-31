@@ -23,6 +23,7 @@
 
 use super::entities::audit_log;
 use super::map_err;
+use super::pg_platform_access::map_record_err;
 use super::uow::recover_txn;
 use async_trait::async_trait;
 use chrono::Utc;
@@ -154,7 +155,7 @@ impl AuditLog for PgAuditLog {
             }
             Err(err) => {
                 record_metric(e, "error");
-                Err(map_err(err))
+                Err(map_record_err(err))
             }
         }
     }

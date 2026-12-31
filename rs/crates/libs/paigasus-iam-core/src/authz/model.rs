@@ -376,6 +376,10 @@ pub enum AuthzError {
     /// `RoleService::grant` answers it with the existing grant; nothing else may see it.
     #[error("a grant for this principal, role and scope already exists")]
     DuplicateGrant,
+    /// A lock was not free within the lock timeout of the transaction (SMA-1120). The transaction is
+    /// aborted and changed nothing. The same call can pass later.
+    #[error("a lock was not free in time")]
+    LockTimeout,
     /// Boot found operator-authored policies at starter policy ids. An older release accepted
     /// each id because it did not know it as a starter id. Boot does not overwrite these rows,
     /// because the operator's policy would then silently stop governing decisions. Boot refuses

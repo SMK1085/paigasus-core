@@ -29,7 +29,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The three capability toggles, projected out of `IamConfig` at wiring time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capabilities {
-    /// `authz.admin_enabled` -> `iam.authz.cedar`.
+    /// `authz.admin_enabled` -> `iam.authz.cedar` and `iam.authz.guards`.
     pub authz_admin: bool,
     /// `api_keys.management_enabled` -> `iam.apikeys`.
     pub apikeys_management: bool,
@@ -70,6 +70,9 @@ impl Capabilities {
         let mut caps = Vec::new();
         if self.authz_admin {
             caps.push(Capability::IamAuthzCedar);
+            // SMA-1120: the guards of the policy calls and of `RevokeRole` have no switch of their own, so
+            // the key is present exactly when these calls are.
+            caps.push(Capability::IamAuthzGuards);
         }
         if self.apikeys_management {
             caps.push(Capability::IamApikeys);
@@ -131,6 +134,7 @@ mod tests {
             caps(true, true, true, true, true),
             HashSet::from([
                 Capability::IamAuthzCedar,
+                Capability::IamAuthzGuards,
                 Capability::IamApikeys,
                 Capability::IamAudit,
                 Capability::IamToolPolicies,
@@ -165,20 +169,23 @@ mod tests {
 
     /// AC 3's central assertion. Asserting only "the key is absent" would pass against an
     /// implementation returning an empty list unconditionally, so every case ALSO asserts the
-    /// siblings survive. Each case compares the full key set.
+    /// siblings survive. Each case compares the full key set. `authz_admin` has two keys (SMA-1120): the
+    /// guards are part of the calls that it switches.
     #[test]
-    fn disabling_one_flag_removes_exactly_its_key() {
+    fn disabling_one_flag_removes_exactly_its_keys() {
         let all = caps(true, true, true, true, true);
-        for (off, key) in [
-            (caps(false, true, true, true, true), Capability::IamAuthzCedar),
-            (caps(true, false, true, true, true), Capability::IamApikeys),
-            (caps(true, true, false, true, true), Capability::IamAudit),
-            (caps(true, true, true, false, true), Capability::IamToolPolicies),
-            (caps(true, true, true, true, false), Capability::IamModels),
+        for (off, keys) in [
+            (caps(false, true, true, true, true), vec![Capability::IamAuthzCedar, Capability::IamAuthzGuards]),
+            (caps(true, false, true, true, true), vec![Capability::IamApikeys]),
+            (caps(true, true, false, true, true), vec![Capability::IamAudit]),
+            (caps(true, true, true, false, true), vec![Capability::IamToolPolicies]),
+            (caps(true, true, true, true, false), vec![Capability::IamModels]),
         ] {
             let mut expected = all.clone();
-            assert!(expected.remove(&key));
-            assert_eq!(off, expected, "disabling {key:?}");
+            for key in &keys {
+                assert!(expected.remove(key));
+            }
+            assert_eq!(off, expected, "disabling {keys:?}");
         }
     }
 
@@ -195,6 +202,7 @@ mod tests {
                             let mut expected = HashSet::from([Capability::IamInvitations, Capability::IamInvitationLinks, Capability::IamDeadletters, Capability::IamAuthnGrants]);
                             for (flag, key) in [
                                 (authz, Capability::IamAuthzCedar),
+                                (authz, Capability::IamAuthzGuards),
                                 (apikeys, Capability::IamApikeys),
                                 (audit, Capability::IamAudit),
                                 (tool_policies, Capability::IamToolPolicies),

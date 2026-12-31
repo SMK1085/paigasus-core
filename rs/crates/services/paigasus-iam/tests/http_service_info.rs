@@ -51,6 +51,7 @@ async fn the_descriptor_requires_a_bearer_and_reports_every_enabled_capability()
         capability_set(&body),
         std::collections::HashSet::from([
             "iam.authz.cedar".to_string(),
+            "iam.authz.guards".to_string(),
             "iam.apikeys".to_string(),
             "iam.audit".to_string(),
             "iam.deadletters".to_string(),
@@ -152,7 +153,7 @@ async fn disabling_authz_admin_removes_policy_role_grant_and_retirement_routes()
 
     let (_, body) = send(&app, "GET", "/v1/service-info", None, Some(token.as_str())).await;
     let caps = capability_set(&body);
-    assert!(!caps.contains("iam.authz.cedar"), "{body}");
+    assert!(!caps.contains("iam.authz.cedar") && !caps.contains("iam.authz.guards"), "{body}");
     assert!(
         caps.contains("iam.apikeys") && caps.contains("iam.audit") && caps.contains("iam.deadletters") && caps.contains("iam.authn.grants"),
         "siblings must survive: {body}"

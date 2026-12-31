@@ -31,6 +31,7 @@
 //! (`revoke_in`'s `bool`).
 
 use super::entities::{organization, project, role_grant, team};
+use super::pg_platform_access::{lock_platform_access, map_lock_err};
 use super::uow::{SeaOrmTransaction, recover_txn};
 use crate::adapters::authz::Generations;
 use async_trait::async_trait;
@@ -170,7 +171,7 @@ fn grant_to_model(g: &RoleGrant) -> role_grant::ActiveModel {
 /// rather than joining back to the `principal` table (mirrors
 /// `application/memberships.rs`'s/`authenticate_token.rs`'s precedent). A `scope_kind` that is not in
 /// [`KNOWN_SCOPE_KINDS`] is an error, also when its PRN is the PRN of a tenancy node.
-fn model_to_grant(m: role_grant::Model) -> Result<RoleGrant, AuthzError> {
+pub(super) fn model_to_grant(m: role_grant::Model) -> Result<RoleGrant, AuthzError> {
     let prn = || Prn::parse(&m.scope_node_prn).map_err(backend_err);
     let scope = match m.scope_kind.as_str() {
         "root" => GrantScope::Root,
@@ -190,7 +191,7 @@ fn model_to_grant(m: role_grant::Model) -> Result<RoleGrant, AuthzError> {
 }
 
 /// The values of `scope_kind` that [`model_to_grant`] can read.
-const KNOWN_SCOPE_KINDS: [&str; 5] = ["root", "organization", "team", "project", "agent"];
+pub(super) const KNOWN_SCOPE_KINDS: [&str; 5] = ["root", "organization", "team", "project", "agent"];
 
 /// Decides if the policy load can go on without `unknown`, the grants with a `scope_kind` that this
 /// binary does not know (SMA-1073). A later version wrote them. An error here would stop the load for
@@ -245,7 +246,7 @@ impl RoleGrantStore for PgRoleGrantStore {
         // before Slice B, just re-expressed over the txn-scoped primitive so the insert
         // logic lives in exactly one place.
         let txn = self.db.begin().await.map_err(map_err)?;
-        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction { txn });
+        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction::new(txn));
         // A `uq_role_grant_principal_role_scope` violation surfaces here as
         // `AuthzError::DuplicateGrant` (SMA-676 D9; `map_grant_err`). A
         // `uq_role_grant_linked_policy` violation stays `AuthzError::Backend`. Either way
@@ -259,7 +260,7 @@ impl RoleGrantStore for PgRoleGrantStore {
     async fn revoke(&self, id: Uuid) -> Result<(), AuthzError> {
         // Thin one-shot-`UnitOfWork` wrapper, mirroring `grant`'s above.
         let txn = self.db.begin().await.map_err(map_err)?;
-        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction { txn });
+        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction::new(txn));
         let existed = self.revoke_in(&*tx, id).await?;
         tx.commit().await.map_err(map_txn_err)?;
         // Idempotent: revoking an id that was never granted (or already revoked) is a no-op
@@ -282,7 +283,7 @@ impl RoleGrantStore for PgRoleGrantStore {
 
     async fn revoke_in(&self, tx: &dyn Transaction, id: Uuid) -> Result<bool, AuthzError> {
         let txn = recover_txn(tx).map_err(map_txn_err)?;
-        let result = role_grant::Entity::delete_by_id(id).exec(txn).await.map_err(map_err)?;
+        let result = role_grant::Entity::delete_by_id(id).exec(txn).await.map_err(map_lock_err)?;
         Ok(result.rows_affected > 0)
     }
 
@@ -346,15 +347,42 @@ impl AgentGrantRemover for PgRoleGrantStore {
     }
 }
 
+/// Who is left when the `platform_admin` grant `$1` of the principal `$2` is gone (SMA-1120). `$3` is the
+/// role key. The rule is in the documentation of [`LastAdminGuard`].
+const LAST_PLATFORM_ADMIN_SQL: &str = r#"SELECT EXISTS (SELECT 1 FROM "role_grant" g JOIN "principal" p ON p.id = g.principal_id
+                       WHERE g.id = $1 AND p.status = 'active')
+          AND NOT EXISTS (SELECT 1 FROM "role_grant" g JOIN "principal" p ON p.id = g.principal_id
+                       WHERE g.scope_kind = 'root' AND g.role_key = $3 AND g.principal_id <> $2
+                         AND p.kind = 'user' AND p.status = 'active'
+                         AND EXISTS (SELECT 1 FROM "external_identity" e WHERE e.principal_id = p.id)) AS last"#;
+
+/// The `last` column of a last-admin statement.
+async fn is_last(txn: &impl ConnectionTrait, stmt: Statement) -> Result<bool, AuthzError> {
+    let row = txn.query_one_raw(stmt).await.map_err(map_lock_err)?;
+    let Some(row) = row else { return Err(backend_err("last-admin check returned no row")) };
+    row.try_get::<bool>("", "last").map_err(map_err)
+}
+
 /// The last-admin check (SMA-932). Both statements run on the caller's transaction.
 #[async_trait]
 impl LastAdminGuard for PgRoleGrantStore {
     async fn removes_last_admin_in(&self, tx: &dyn Transaction, grant: &RoleGrant) -> Result<bool, AuthzError> {
-        let GrantScope::Node(node) = &grant.scope else { return Ok(false) };
         if !is_admin_role_at(&grant.role_key, grant.scope.kind()) {
             return Ok(false);
         }
         let txn = recover_txn(tx).map_err(map_txn_err)?;
+        let node = match &grant.scope {
+            GrantScope::Node(node) => node,
+            // Root has no row to lock, so the lock is the platform access lock. The count is a NEW
+            // statement for the reason below.
+            GrantScope::Root => {
+                lock_platform_access(tx).await?;
+                let values = [grant.id.into(), grant.principal.uuid().into(), grant.role_key.clone().into()];
+                return is_last(txn, Statement::from_sql_and_values(DbBackend::Postgres, LAST_PLATFORM_ADMIN_SQL, values)).await;
+            }
+            // No admin role fits an agent, so the check above already returned.
+            GrantScope::Agent(_) => return Ok(false),
+        };
         let node_id = node.resource_uuid();
 
         // Statement 1: lock the node row, as rename and archive do. A second revoke at this node
@@ -380,9 +408,7 @@ impl LastAdminGuard for PgRoleGrantStore {
                                WHERE g.{scope_column} = $2 AND g.role_key = $3 AND g.id <> $1 AND p.status = 'active') AS last"#
         );
         let stmt = Statement::from_sql_and_values(DbBackend::Postgres, sql, [grant.id.into(), node_id.into(), grant.role_key.clone().into()]);
-        let row = txn.query_one_raw(stmt).await.map_err(map_err)?;
-        let Some(row) = row else { return Err(backend_err("last-admin check returned no row")) };
-        row.try_get::<bool>("", "last").map_err(map_err)
+        is_last(txn, stmt).await
     }
 }
 

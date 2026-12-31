@@ -171,7 +171,7 @@ pub fn status_to_grpc(e: TenancyError) -> Status {
     if let Some(models) = &models {
         extra.push(("models", models));
     }
-    iam_status(code, e.code(), e.to_string(), tenancy_retryable(e.class()), &extra)
+    iam_status_with_retry(code, e.code(), e.to_string(), tenancy_retryable(&e), &extra, e.retry_after())
 }
 
 /// Maps an `AuthnError` to a `tonic::Status` for the gRPC authn surface (spec §6.3, D12).
@@ -1041,6 +1041,23 @@ mod tests {
             let info = details.error_info().expect("ErrorInfo");
             assert_eq!(info.reason, reason);
             assert!(!format!("{:?}", info.metadata).contains("secret db detail"), "metadata must never carry backend text");
+        }
+    }
+
+    /// SMA-1120: the lock timeout is retryable, and only it carries `RetryInfo` among the tenancy errors.
+    #[test]
+    fn a_platform_access_lock_timeout_is_unavailable_with_retry_info() {
+        use strum::IntoEnumIterator;
+        let status = status_to_grpc(TenancyError::PlatformAccessBusy);
+        assert_eq!(status.code(), Code::Unavailable);
+        let details = status.get_error_details();
+        let info = details.error_info().expect("ErrorInfo");
+        assert_eq!(info.reason, "store-unavailable");
+        assert_eq!(info.metadata["retryable"], "true");
+        assert_eq!(details.retry_info().expect("RetryInfo").retry_delay, Some(std::time::Duration::from_secs(5)));
+
+        for err in TenancyError::iter().filter(|e| *e != TenancyError::PlatformAccessBusy) {
+            assert!(status_to_grpc(err.clone()).get_error_details().retry_info().is_none(), "{err:?}");
         }
     }
 

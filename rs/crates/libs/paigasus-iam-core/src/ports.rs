@@ -56,6 +56,11 @@ pub enum RepositoryError {
     PrnMismatch,
     #[error("precondition failed: {0:?}")]
     Precondition(PreconditionKind),
+    /// A lock was not free within the lock timeout of the transaction (SMA-1120). The transaction is
+    /// aborted and changed nothing. The same call can pass later. Only `Outbox::enqueue` and
+    /// `AuditLog::record` raise it.
+    #[error("a lock was not free in time")]
+    LockTimeout,
     #[error("backend error")]
     Backend(#[from] Box<dyn std::error::Error + Send + Sync>),
 }

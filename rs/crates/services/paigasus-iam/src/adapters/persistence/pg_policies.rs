@@ -4,8 +4,8 @@
 //! thin one-shot-`UnitOfWork` wrappers around [`PolicyStore::put_in`]/[`PolicyStore::
 //! delete_in`] — the exact reference pattern `PgRoleGrantStore::grant`/`revoke` establish
 //! over `grant_in`/`revoke_in` (B4): open a `SeaOrmTransaction`, drive the write on it,
-//! commit, then best-effort bump. `put_in` validates the Cedar source against the embedded
-//! schema before touching the database, and — like `delete_in` — rejects any mutation of an
+//! commit, then best-effort bump. `put_in` checks the document as the policy load compiles
+//! it (`PolicyEngine::check_document`, SMA-1120) before touching the database, and — like `delete_in` — rejects any mutation of an
 //! existing `system = true` row (`AuthzError::SystemImmutable`); a *new* row with
 //! `system = true` (the seeding path, Task 17) is not rejected, only edits/deletes of an
 //! already-persisted system row are. `list_all` reads every row in one REPEATABLE READ
@@ -51,10 +51,12 @@
 //! `NotSet` for every operator-authored write.
 
 use super::entities::policy;
+use super::pg_platform_access::map_lock_err;
 use super::uow::{SeaOrmTransaction, recover_txn};
 use crate::adapters::authz::Generations;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use paigasus_iam_core::authz::engine::PolicyEngine;
 use paigasus_iam_core::authz::model::PolicyKind;
 use paigasus_iam_core::authz::reconcile::{StarterPolicyOutcome, StoredPolicyRow, classify_starter_policy, content_fingerprint, policy_kind_str};
 use paigasus_iam_core::authz::roles as authz_roles;
@@ -221,7 +223,7 @@ fn doc_to_model(doc: &PolicyDocument, created_at: DateTime<Utc>) -> policy::Acti
     }
 }
 
-fn model_to_doc(model: policy::Model) -> Result<PolicyDocument, AuthzError> {
+pub(super) fn model_to_doc(model: policy::Model) -> Result<PolicyDocument, AuthzError> {
     Ok(PolicyDocument {
         policy_id: model.policy_id,
         kind: kind_from_str(&model.kind)?,
@@ -251,7 +253,7 @@ impl PolicyStore for PgPolicyStore {
         // `put_in`, commit, then best-effort bump — skipped entirely when the outcome is an
         // idempotent absorb (module docs: the winning writer already bumped for this row).
         let txn = self.db.begin().await.map_err(map_db_err)?;
-        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction { txn });
+        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction::new(txn));
         let outcome = self.put_in(&*tx, doc).await?;
         tx.commit().await.map_err(map_txn_err)?;
         if !matches!(outcome, PutOutcome::AbsorbedIdempotent) {
@@ -264,7 +266,7 @@ impl PolicyStore for PgPolicyStore {
         // Thin one-shot-`UnitOfWork` wrapper, mirroring `put` above / `PgRoleGrantStore::
         // revoke`.
         let txn = self.db.begin().await.map_err(map_db_err)?;
-        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction { txn });
+        let tx: Box<dyn Transaction> = Box::new(SeaOrmTransaction::new(txn));
         let existed = self.delete_in(&*tx, policy_id).await?;
         tx.commit().await.map_err(map_txn_err)?;
         if existed {
@@ -274,7 +276,9 @@ impl PolicyStore for PgPolicyStore {
     }
 
     async fn put_in(&self, tx: &dyn Transaction, doc: &PolicyDocument) -> Result<PutOutcome, AuthzError> {
-        validate_policy(&doc.source)?;
+        // SMA-1120: the parse of the policy load, not only the schema. A row that the load cannot
+        // compile stops every later policy and grant change, and the next start of IAM.
+        PolicyEngine::check_document(doc)?;
 
         // SMA-477 D6: the starter policy ids are code-owned, reserved whether or not they are
         // seeded yet. Rejecting on the ID (not on a stored row's `system` flag) is what closes
@@ -287,7 +291,7 @@ impl PolicyStore for PgPolicyStore {
 
         let txn = recover_txn(tx).map_err(map_txn_err)?;
 
-        let existing = policy::Entity::find_by_id(doc.policy_id.clone()).lock_exclusive().one(txn).await.map_err(map_db_err)?;
+        let existing = policy::Entity::find_by_id(doc.policy_id.clone()).lock_exclusive().one(txn).await.map_err(map_lock_err)?;
         if let Some(existing) = &existing
             && existing.system
         {
@@ -300,7 +304,7 @@ impl PolicyStore for PgPolicyStore {
         match existing {
             Some(existing) => {
                 let active = doc_to_model(doc, existing.created_at);
-                active.update(txn).await.map_err(map_db_err)?;
+                active.update(txn).await.map_err(map_lock_err)?;
                 Ok(PutOutcome::Updated)
             }
             None => {
@@ -313,16 +317,16 @@ impl PolicyStore for PgPolicyStore {
                 // note) — so a unique-constraint violation rolls back only the savepoint, not
                 // the caller's outer `tx`.
                 let active = doc_to_model(doc, doc.created_at);
-                let sp = txn.begin().await.map_err(map_db_err)?;
+                let sp = txn.begin().await.map_err(map_lock_err)?;
                 match active.insert(&sp).await {
                     Ok(_) => {
-                        sp.commit().await.map_err(map_db_err)?;
+                        sp.commit().await.map_err(map_lock_err)?;
                         Ok(PutOutcome::Inserted)
                     }
                     Err(e) if matches!(e.sql_err(), Some(SqlErr::UniqueConstraintViolation(_))) => {
                         // `ROLLBACK TO SAVEPOINT`: discards only the failed INSERT — the
                         // caller's outer `tx` stays alive and usable (savepoint isolation).
-                        sp.rollback().await.map_err(map_db_err)?;
+                        sp.rollback().await.map_err(map_lock_err)?;
 
                         // Re-read the row that won the race, WITHIN the same outer UoW txn
                         // (no fresh connection needed — the savepoint rollback cleared the
@@ -347,7 +351,7 @@ impl PolicyStore for PgPolicyStore {
                         let winner = policy::Entity::find_by_id(doc.policy_id.clone())
                             .one(txn)
                             .await
-                            .map_err(map_db_err)?
+                            .map_err(map_lock_err)?
                             .ok_or_else(|| backend_err(format!("policy {}: unique-constraint violation on insert but no row found on re-read", doc.policy_id)))?;
 
                         if policy_content_matches(&winner, doc) {
@@ -361,7 +365,7 @@ impl PolicyStore for PgPolicyStore {
                     // The failed INSERT aborted only the savepoint (already rolled back
                     // implicitly by dropping `sp` here without commit); the outer `tx`
                     // remains usable by the caller.
-                    Err(e) => Err(map_db_err(e)),
+                    Err(e) => Err(map_lock_err(e)),
                 }
             }
         }
@@ -370,7 +374,7 @@ impl PolicyStore for PgPolicyStore {
     async fn delete_in(&self, tx: &dyn Transaction, policy_id: &str) -> Result<bool, AuthzError> {
         let txn = recover_txn(tx).map_err(map_txn_err)?;
 
-        let Some(existing) = policy::Entity::find_by_id(policy_id.to_string()).lock_exclusive().one(txn).await.map_err(map_db_err)? else {
+        let Some(existing) = policy::Entity::find_by_id(policy_id.to_string()).lock_exclusive().one(txn).await.map_err(map_lock_err)? else {
             // Idempotent: nothing to delete, nothing to invalidate — mirrors
             // `RoleGrantStore::revoke_in`'s posture.
             return Ok(false);
@@ -379,7 +383,7 @@ impl PolicyStore for PgPolicyStore {
             return Err(AuthzError::SystemImmutable(policy_id.to_string()));
         }
 
-        policy::Entity::delete_by_id(policy_id.to_string()).exec(txn).await.map_err(map_db_err)?;
+        policy::Entity::delete_by_id(policy_id.to_string()).exec(txn).await.map_err(map_lock_err)?;
         Ok(true)
     }
 

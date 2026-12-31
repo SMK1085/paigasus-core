@@ -302,6 +302,19 @@ pub enum TenancyError {
     /// SMA-932. The revoke would remove the last active admin of a node.
     #[error("this grant is the last admin of the node; grant the role to another principal first")]
     LastAdmin,
+    /// SMA-1120. The same for `platform_admin` at Root. It has the code of `LastAdmin`, because a client
+    /// acts on it in the same way, and its own text, because at Root not every holder counts.
+    #[error("no other active user with a linked identity holds platform_admin; grant it to one first")]
+    LastPlatformAdmin,
+    /// SMA-1120. The policy change takes away `PutPolicy` or `DeletePolicy` at Root from its caller.
+    #[error("this change takes away your own right to put or delete policies; change it, or ask another platform administrator")]
+    PolicySelfLockout,
+    /// SMA-1120. A policy change, or the revoke of `platform_admin` at Root, waited too long for a lock.
+    /// The retirement of a system row can give it too, when its event or its audit entry waits too long.
+    /// The same applies to a COMMIT that waits too long, for example for the notification queue.
+    /// It changed nothing.
+    #[error("a different change holds the lock; nothing changed, try again later")]
+    PlatformAccessBusy,
     /// SMA-930. An invite names an email that a user already holds.
     #[error("a user with this email already exists")]
     UserAlreadyExists,
@@ -363,7 +376,7 @@ impl TenancyError {
             Self::InvalidPagination => "invalid-pagination",
             Self::NothingToRename => "nothing-to-rename",
             Self::NotFound => "not-found",
-            Self::AuditStoreUnavailable => "store-unavailable",
+            Self::AuditStoreUnavailable | Self::PlatformAccessBusy => "store-unavailable",
             Self::ParentArchived => "parent-archived",
             Self::NodeArchived => "node-archived",
             Self::MissingOrgMembership => "missing-org-membership",
@@ -411,7 +424,8 @@ impl TenancyError {
             Self::ModelFieldInvalid { .. } => "model-field-invalid",
             Self::ModelCredentialChanged => "model-credential-changed",
             Self::AgentGrantsDisabled => "agent-grants-disabled",
-            Self::LastAdmin => "last-admin",
+            Self::LastAdmin | Self::LastPlatformAdmin => "last-admin",
+            Self::PolicySelfLockout => "policy-self-lockout",
             Self::UserAlreadyExists => "user-already-exists",
             Self::InvitationAlreadyExists => "invitation-already-exists",
             Self::InvitationsUnavailable => "invitations-unavailable",
@@ -493,13 +507,15 @@ impl TenancyError {
             | Self::ModelGrantLimitExceeded
             | Self::AgentGrantsDisabled
             | Self::LastAdmin
+            | Self::LastPlatformAdmin
+            | Self::PolicySelfLockout
             | Self::InvitationsUnavailable
             | Self::InvitationNodeArchived => ErrorClass::Precondition,
             Self::InvitationInvalid => ErrorClass::NotFound,
             Self::InvitationExpired => ErrorClass::Gone,
             Self::InvitationEmailMismatch | Self::InvitationEmailNotVerified | Self::InvitationInviterNotPermitted | Self::InvitationOrgMembershipRequired => ErrorClass::Forbidden,
             Self::ToolPolicyVersionConflict | Self::ModelCredentialChanged => ErrorClass::Aborted,
-            Self::ToolPolicyCompilerUnavailable | Self::AuditStoreUnavailable => ErrorClass::Unavailable,
+            Self::ToolPolicyCompilerUnavailable | Self::AuditStoreUnavailable | Self::PlatformAccessBusy => ErrorClass::Unavailable,
             Self::ToolPolicyCompilerBusy => ErrorClass::Exhausted,
             Self::Forbidden => ErrorClass::Forbidden,
             Self::Internal => ErrorClass::Internal,
@@ -594,6 +610,9 @@ impl TenancyError {
             | Self::ModelCredentialChanged
             | Self::AgentGrantsDisabled
             | Self::LastAdmin
+            | Self::LastPlatformAdmin
+            | Self::PolicySelfLockout
+            | Self::PlatformAccessBusy
             | Self::UserAlreadyExists
             | Self::InvitationAlreadyExists
             | Self::InvitationsUnavailable
@@ -606,6 +625,12 @@ impl TenancyError {
             | Self::InvitationOrgMembershipRequired
             | Self::Internal => None,
         }
+    }
+
+    /// How long the client must wait before it sends the same request again. `Some` only for an error
+    /// that is known to pass later (SMA-1120).
+    pub fn retry_after(&self) -> Option<std::time::Duration> {
+        matches!(self, Self::PlatformAccessBusy).then_some(crate::application::policies::PLATFORM_ACCESS_LOCK_TIMEOUT)
     }
 }
 
@@ -641,6 +666,7 @@ impl From<RepositoryError> for TenancyError {
                 PreconditionKind::NodeArchived => Self::NodeArchived,
                 PreconditionKind::MissingOrgMembership => Self::MissingOrgMembership,
             },
+            RepositoryError::LockTimeout => Self::PlatformAccessBusy,
             RepositoryError::Backend(_) => Self::Internal,
         }
     }
@@ -685,6 +711,7 @@ impl From<AuthzError> for TenancyError {
             AuthzError::SystemImmutable(s) => Self::SystemImmutable(s),
             AuthzError::PolicyParse(s) | AuthzError::SchemaValidation(s) | AuthzError::TemplateLink(s) => Self::PolicyInvalid(s),
             AuthzError::Conflict(s) => Self::PolicyConflict(s),
+            AuthzError::LockTimeout => Self::PlatformAccessBusy,
             // SMA-676 D9: `RoleService::grant` consumes `DuplicateGrant`. Reaching this funnel
             // means another path let it through — a defect, so `Internal`, not a 409.
             // `StarterPolicyIdCollision` is a boot-only error (`reconcile_policies`). No request
@@ -731,6 +758,7 @@ mod tests {
             (TenancyError::ToolPolicyRecompilePending, "tool-policy-recompile-pending", ErrorClass::Precondition),
             (TenancyError::ToolPolicyCompilerUnavailable, "tool-policy-compiler-unavailable", ErrorClass::Unavailable),
             (TenancyError::AuditStoreUnavailable, "store-unavailable", ErrorClass::Unavailable),
+            (TenancyError::PlatformAccessBusy, "store-unavailable", ErrorClass::Unavailable),
             (TenancyError::ToolPolicyCompilerBusy, "tool-policy-compiler-busy", ErrorClass::Exhausted),
             (TenancyError::ToolPolicyVersionNotFound, "tool-policy-version-not-found", ErrorClass::NotFound),
             (TenancyError::ToolPolicyModeTransitionInvalid, "tool-policy-mode-transition-invalid", ErrorClass::Precondition),
@@ -844,6 +872,29 @@ mod tests {
         assert_eq!(err.to_string(), "this grant is the last admin of the node; grant the role to another principal first");
     }
 
+    /// SMA-1120: one code for a node and for Root, because a client acts on it in the same way. The text
+    /// says who counts at Root.
+    #[test]
+    fn the_last_platform_admin_error_has_the_code_of_last_admin_and_its_own_text() {
+        let err = TenancyError::LastPlatformAdmin;
+        assert_eq!(err.code(), TenancyError::LastAdmin.code());
+        assert_eq!(err.class(), ErrorClass::Precondition);
+        assert_eq!(err.field(), None);
+        assert_eq!(err.to_string(), "no other active user with a linked identity holds platform_admin; grant it to one first");
+    }
+
+    #[test]
+    fn the_self_lockout_error_is_a_precondition_with_its_own_code() {
+        let err = TenancyError::PolicySelfLockout;
+        assert_eq!(err.code(), "policy-self-lockout");
+        assert_eq!(err.class(), ErrorClass::Precondition);
+        assert_eq!(err.field(), None);
+        assert_eq!(
+            err.to_string(),
+            "this change takes away your own right to put or delete policies; change it, or ask another platform administrator"
+        );
+    }
+
     /// SMA-774: the compare-and-set conflict of the version write is the version conflict, not
     /// `Internal`.
     #[test]
@@ -877,6 +928,8 @@ mod tests {
     #[test]
     fn a_duplicate_grant_that_escapes_the_grant_path_is_internal() {
         assert_eq!(TenancyError::from(AuthzError::DuplicateGrant), TenancyError::Internal);
+        assert_eq!(TenancyError::from(AuthzError::LockTimeout), TenancyError::PlatformAccessBusy);
+        assert_eq!(TenancyError::from(RepositoryError::LockTimeout), TenancyError::PlatformAccessBusy);
         assert_eq!(TenancyError::from(AuthzError::StarterPolicyIdCollision(vec!["agent_event_writer".to_string()])), TenancyError::Internal);
     }
 
