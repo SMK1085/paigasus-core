@@ -20,7 +20,16 @@ export const grantedModelTable = defineDataTable<GrantedRow>({
   columns: (col) => [
     col.accessor('name', { header: MODELS_COPY.columnName, sort: true, filter: true, rowHeader: true, cellProps: wrap }),
     col.accessor((row) => providerText(row.provider), { id: 'provider', header: MODELS_COPY.columnProvider, sort: true, filter: true, group: true, cellProps: wrap }),
-    col.accessor('ownerLabel', { id: 'owner', header: MODELS_COPY.columnOwner, sort: true, filter: true, group: true, cellProps: wrap }),
+    // The layer writes "None" for an empty group value. "Owner: None" reads as a fact.
+    col.accessor('ownerLabel', {
+      id: 'owner',
+      header: MODELS_COPY.columnOwner,
+      sort: true,
+      filter: true,
+      group: true,
+      groupValue: (row) => (row.ownerLabel === '' ? 'Not known' : row.ownerLabel),
+      cellProps: wrap,
+    }),
     // The layer writes "None" for a `null` group value. That reads as a fact, so the group has its own text.
     col.accessor(statusValue, { id: 'status', header: MODELS_COPY.columnStatus, sort: true, group: true, groupValue: (row) => statusValue(row) ?? 'Not known', cellProps: wrap }),
   ],
