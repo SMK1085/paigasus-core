@@ -13,6 +13,14 @@ import { resetNextHeaders } from './next-headers';
 // command rather than report a confusing assertion.
 assertInstalledWasmMatchesCommitted();
 
+// jsdom has no ResizeObserver, and the charts of @paigasus/ui/charts measure themselves with one
+// (the same stub as ts/packages/paigasus-ui/tests/setup.ts).
+globalThis.ResizeObserver ??= class {
+  observe(): void {}
+  unobserve(): void {}
+  disconnect(): void {}
+} as unknown as typeof ResizeObserver;
+
 beforeEach(() => {
   resetNextHeaders();
   resetNextCache();

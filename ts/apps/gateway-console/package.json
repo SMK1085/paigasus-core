@@ -37,6 +37,7 @@
     "@types/node": "catalog:",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
+    "axe-core": "catalog:",
     "jsdom": "catalog:",
     "testcontainers": "catalog:",
     "typescript": "catalog:",

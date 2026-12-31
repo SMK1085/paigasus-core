@@ -1,7 +1,7 @@
 {
   "name": "@paigasus/sdk",
   "_comment_exports": "Source-only exports. Bundler-aware consumers only (Next/Vitest/tsc walk through TS via moduleResolution: bundler). Switch to ./dist/index.js when tsup wiring lands — must happen IN LOCKSTEP with flipping `private: false` for publishable packages.",
-  "_comment_entries": "Seven entry points: `.` (the root barrel), `./agents` (the Connect-ES `ApprovalService` client and `createAgentsClient`, SMA-795), `./iam` (the generated Connect-ES clients and createIamClient), `./iam/types` (the NodeStatus enum only, deliberately unguarded, SMA-630), `./chat` (the gateway's OpenAI-compatible chat client — the ONLY hand-written HTTP surface, enforced by tests/http-surface.test.ts, SMA-575), `./errors`, and `./errors/types` (types only, deliberately unguarded). tests/server-guard.test.ts is driven off THIS map, so a new entry is covered the day it is added. tests/http-surface.test.ts asserts every target stays under ./src/.",
+  "_comment_entries": "Nine entry points: `.` (the root barrel), `./agents` (the Connect-ES `ApprovalService` client and `createAgentsClient`, SMA-795), `./iam` (the generated Connect-ES clients and createIamClient), `./iam/types` (the NodeStatus enum only, deliberately unguarded, SMA-630), `./chat` (the gateway's OpenAI-compatible chat client — the ONLY hand-written HTTP surface, enforced by tests/http-surface.test.ts, SMA-575), `./errors`, `./errors/types` (types only, deliberately unguarded), `./usage` (the Connect-ES `UsageService` client and `createUsageClient`, SMA-1149), and `./usage/types` (the usage enums only, deliberately unguarded). tests/server-guard.test.ts is driven off THIS map, so a new entry is covered the day it is added. tests/http-surface.test.ts asserts every target stays under ./src/.",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -9,7 +9,7 @@
     "node": ">=26"
   },
   "license": "Apache-2.0",
-  "description": "Server-only Connect-ES clients for the Paigasus IAM and agents gRPC services.",
+  "description": "Server-only Connect-ES clients for the Paigasus IAM, agents and gateway usage gRPC services.",
   "exports": {
     ".": "./src/index.ts",
     "./agents": "./src/agents.ts",
@@ -17,7 +17,9 @@
     "./iam": "./src/iam.ts",
     "./iam/types": "./src/iam/types.ts",
     "./errors": "./src/errors.ts",
-    "./errors/types": "./src/errors/types.ts"
+    "./errors/types": "./src/errors/types.ts",
+    "./usage": "./src/usage.ts",
+    "./usage/types": "./src/usage/types.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit"
