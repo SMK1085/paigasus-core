@@ -102,7 +102,8 @@ text, and the `https://` address then gives no connection.
    gives the `prn`. The caller needs `GetUser` at Root, which a `platform_admin` has. IAM makes the user at
    the first login. Before that, the answer is a 404, unless an administrator made the user.
 5. **Permit the call.** Grant `agent_user` to the person or to the service account, at the organization or at
-   the agent. A grant at one agent needs the setting `authz.agent_grants_enabled` of IAM, which is off by
+   the agent. For one agent, you can use the card **Who can call this agent** on the page of the agent in the
+   agents console. A grant at one agent needs the setting `authz.agent_grants_enabled` of IAM, which is off by
    default. When it is off, IAM answers 409 `agent-grants-disabled`. See `RUNBOOK-agent-permissions.md`
    section 2. The filter `agent_org_prn` of `GET /v1/authz/role-grants` lists the grants at the agents of an
    organization.

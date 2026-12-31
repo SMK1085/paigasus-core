@@ -15,7 +15,7 @@ import { AccessDegraded } from '../../_access/degraded';
 import { accessGate, readPolicies } from '../../_access/load';
 import { roleLabel } from '../../orgs/_members/roles';
 import { toRoles, type RoleView } from '../model';
-import { isKnownRole, isRootOnly, scopeText } from '../role-catalog';
+import { isKnownRole, isGrantedAtAgents, isRootOnly, scopeText } from '../role-catalog';
 import { HoldersSection, type HoldersView } from './holders-section';
 import { loadRoleHolders } from './load';
 
@@ -83,7 +83,7 @@ export default async function RolePage({ params }: Props): Promise<ReactElement>
 
   let holders: HoldersView;
   if (!isKnownRole(key)) holders = { kind: 'unknown-scope' };
-  else if (!isRootOnly(key)) holders = { kind: 'members' };
+  else if (!isRootOnly(key)) holders = { kind: 'members', atAgents: isGrantedAtAgents(key) };
   else holders = { kind: 'root', data: await loadRoleHolders({ authz: clients.authz, users: clients.users }, key) };
 
   return (

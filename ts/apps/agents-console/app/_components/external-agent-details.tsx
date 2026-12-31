@@ -30,9 +30,11 @@ export type ExternalAgentDetailsProps = {
   readonly actions?: ReactElement | undefined;
   /** The card with the credential controls, between the two cards. */
   readonly credential?: ReactElement | undefined;
+  /** The card that shows who can call the agent, below the credential. */
+  readonly access?: ReactElement | undefined;
 };
 
-export function ExternalAgentDetails({ agent, actions, credential }: ExternalAgentDetailsProps): ReactElement {
+export function ExternalAgentDetails({ agent, actions, credential, access }: ExternalAgentDetailsProps): ReactElement {
   return (
     <>
       <SectionCard title="Registration" data-testid="external-agent-registration" actions={actions}>
@@ -83,6 +85,7 @@ export function ExternalAgentDetails({ agent, actions, credential }: ExternalAge
         </dl>
       </SectionCard>
       {credential}
+      {access}
       <SectionCard title="Observed state" data-testid="external-agent-observed">
         <dl className={LIST_CLASS}>
           <Row label="Health">{agent.health}</Row>

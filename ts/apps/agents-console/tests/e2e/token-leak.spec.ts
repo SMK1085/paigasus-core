@@ -9,7 +9,8 @@
 // ones where a token could end up next to agent text. It also covers the setup of an agent (SMA-1001): the
 // create page, the Bind inbox dialog and their three actions. It covers an external agent (SMA-1041): the
 // register page, the agent page and its actions. It covers the call page (SMA-1069) with the answers of its
-// route: a stream, an error before the stream and an answer with no session.
+// route: a stream, an error before the stream and an answer with no session. It covers the access card (SMA-1073)
+// with its three actions.
 //
 // The walk also gives a credential to an external agent (SMA-1045): at the registration, then a refused
 // value, a replacement, a new URL in the edit form and a removal. The third test searches for each of these
@@ -35,6 +36,7 @@ import {
   AGENT_CREDENTIAL_CANARIES,
   agentId,
   agentName,
+  ANN,
   EXTERNAL_AGENT_ID,
   EXTERNAL_AGENT_URL,
   NEW_AGENT_ID,
@@ -312,6 +314,17 @@ async function scanFlows(page: Page, harness: Harness, afterSignIn: (accessToken
   await expect(page.getByTestId('external-agent-credential-state')).toHaveText('Not set');
   await settled();
   browser.push(...(await browserTexts(page, 'after the removal')));
+  // Who can call the agent (SMA-1073): a search, a grant and a removal.
+  const access = page.getByTestId('access-confirm');
+  await page.getByTestId('access-give').click();
+  await access.getByRole('combobox').fill('ann');
+  await page.getByRole('option', { name: ANN.displayName }).click();
+  await access.getByRole('button', { name: 'Give access' }).click();
+  await expect(page.getByTestId('access-row')).toHaveCount(1);
+  await page.getByTestId('access-remove').click();
+  await access.getByRole('button', { name: 'Remove access' }).click();
+  await expect(page.getByTestId('access-row')).toHaveCount(0);
+  await settled();
   // The check of the log line after the loop reads only the output from here. The output is that of the worker,
   // so it also holds the lines of earlier steps and of earlier tests.
   const outputBefore = harness.serverOutput().length;

@@ -43,6 +43,7 @@ describe('no zone hand-rolls the session cookie name', () => {
         'lib/agent-run-route.ts',
         'lib/agents.ts',
         'lib/auth.ts',
+        'lib/bounded-read.ts',
         'lib/capabilities.ts',
         'lib/config.ts',
         'lib/console.ts',
