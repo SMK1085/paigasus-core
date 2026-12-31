@@ -12,6 +12,8 @@ export type UsageWorldOptions = {
   readonly own?: boolean;
   /** Each other scope is denied. */
   readonly onlyScope?: string;
+  /** true: the call for the filter lists fails as for a store that is not available. */
+  readonly facetsFail?: boolean;
 };
 
 const TOTALS = { requests: 12n, succeeded: 10n, upstreamErrors: 1n, refused: 1n, inputTokens: 1_200n, outputTokens: 300n };
@@ -39,6 +41,7 @@ export function usageHandlers(options: UsageWorldOptions = {}): FakeUsageHandler
     },
     listUsageFacets: (request) => {
       check(request.scopePrn);
+      if (options.facetsFail === true) throw usageError(Code.Unavailable, 'store-unavailable');
       return { models: [{ id: 'm1', name: 'e2e-model' }] };
     },
   };

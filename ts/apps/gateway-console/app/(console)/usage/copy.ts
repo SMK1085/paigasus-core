@@ -10,6 +10,7 @@ export const USAGE_COPY = {
   empty: 'No requests in this period.',
   removeFilters: 'Remove all filters',
   refused: 'The gateway refused this filter. Change it and try again.',
+  listsFailed: 'The filter lists are not available. Try again in a moment.',
   errorTitle: 'Usage is not available',
   notAnswering: 'The gateway or its usage store did not answer. Try again in a moment.',
   failed: 'The usage request failed. Try again.',

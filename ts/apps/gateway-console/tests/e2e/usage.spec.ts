@@ -21,6 +21,12 @@ test('R47: an administrator opens Usage from the menu and changes the range (SMA
   await page.waitForURL((url) => url.pathname === USAGE_PATH && url.searchParams.get('range') === '24h');
   await page.getByRole('region', { name: 'Requests' }).getByText('Show data').click();
   await expect(page.getByRole('table', { name: 'Requests' }).getByRole('row')).toHaveCount(25);
+  // The lists fail and the report does not: the page says so, and the team of the URL stays selected.
+  harness.useWorld({ usageCapability: true, usage: usageHandlers({ facetsFail: true }) });
+  await page.goto(harness.url(`${USAGE_PATH}?team=${TEAM_ID}`));
+  await expect(page.getByRole('search', { name: 'Filter usage' }).getByRole('status')).toHaveText('The filter lists are not available. Try again in a moment.');
+  await expect(page.getByLabel('Team')).toHaveValue(TEAM_ID);
+  await expect(page.getByRole('region', { name: 'Requests' })).toBeVisible();
 });
 
 test('R48: a member sees only the own view, and 403 for a team (SMA-1149)', async ({ page, harness }) => {

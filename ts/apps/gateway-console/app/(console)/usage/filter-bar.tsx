@@ -4,6 +4,7 @@
 // The action is the full path, because a path without the base path leaves the zone.
 import type { ReactElement } from 'react';
 import { Button, Field, Input } from '@paigasus/ui';
+import { USAGE_COPY } from './copy';
 import { isDateMessage, isDateText, type UsageQuery } from './query';
 import type { FacetsView, FacetView } from './load';
 
@@ -104,6 +105,12 @@ export function FilterBar({ path, query, facets, own, node, message }: FilterBar
       <div className="pt-5">
         <Button type="submit">Apply</Button>
       </div>
+      {/* The report does not depend on the lists, so an empty list must not look like a fact. */}
+      {facets.failed ? (
+        <p role="status" className="text-destructive w-full text-sm">
+          {USAGE_COPY.listsFailed}
+        </p>
+      ) : null}
       {message === null || dateMessage !== null ? null : (
         <p role="alert" className="text-destructive w-full text-sm">
           {message}

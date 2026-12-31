@@ -245,6 +245,49 @@ describe('the other states', () => {
   });
 });
 
+describe('the filter lists that failed', () => {
+  const TEXT = 'The filter lists are not available. Try again in a moment.';
+  const TEAM = '0190a1b2-0000-7000-8000-0000000000e2';
+
+  function failedLoad(input: AnswerInput = {}, raw: RawQuery = {}): UsageLoad {
+    const load = okLoad(input, raw);
+    if (load.kind !== 'ok') throw new Error('the load must be ok');
+    // What facetsView gives when the call fails: each list holds the selected value only.
+    const teams = load.query.team === null ? [] : [{ value: load.query.team, label: load.query.team }];
+    return { ...load, facets: { models: [], keys: [], teams, projects: [], failed: true } };
+  }
+
+  it('says so at the filter bar, in a status line that names no service', async () => {
+    await show(failedLoad());
+    const line = within(screen.getByRole('search', { name: 'Filter usage' })).getByRole('status');
+    expect(line.textContent).toBe(TEXT);
+    expect(line.textContent).not.toContain('IAM');
+    expect(screen.getByRole('region', { name: 'Requests' })).toBeTruthy();
+  });
+
+  it('keeps the value of the URL selected in its list', async () => {
+    await show(failedLoad({}, { team: TEAM }));
+    const team = screen.getByLabelText<HTMLSelectElement>('Team');
+    expect(team.value).toBe(TEAM);
+    expect(team.selectedOptions[0]?.textContent).toBe(TEAM);
+  });
+
+  it('says so in the own view too', async () => {
+    await show(failedLoad({ visibility: UsageVisibility.OWN }));
+    expect(screen.getByRole('status').textContent).toBe(TEXT);
+  });
+
+  it('says nothing when the lists did not fail', async () => {
+    await show(okLoad());
+    expect(screen.queryByText(TEXT)).toBeNull();
+  });
+
+  it('has no axe violation', async () => {
+    const view = await show(failedLoad());
+    await expectNoAxeViolations(view.container);
+  });
+});
+
 describe('the names of a tenant', () => {
   const long = `${'m'.repeat(255)}x`;
 
