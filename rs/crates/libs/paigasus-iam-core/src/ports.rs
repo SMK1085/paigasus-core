@@ -9,7 +9,7 @@ use crate::authn::{AuthnError, ExternalIdentity, Issuer, Jkt, ProofDefect, Token
 use crate::authz::model::RoleGrant;
 use crate::domain_event::DomainEvent;
 use crate::invitation::{Invitation, InvitationLink, LinkHash};
-use crate::list_sort::{ListQuery, NodeSortField};
+use crate::list_sort::{ApiKeySortField, ListQuery, NodeSortField, ServiceAccountSortField, Sort};
 use crate::principal::{Principal, PrincipalKind, PrincipalStatus};
 use crate::service_account::{ServiceAccount, ServiceAccountRecord};
 use crate::tenancy::{Membership, NodeStatus, Organization, OrganizationId, Project, ProjectId, Slug, Team, TeamId, TenancyNodeRef};
@@ -550,9 +550,11 @@ pub trait ServiceAccountRepository: Send + Sync {
     /// Returns the `ServiceAccount` alongside its owning `Principal`'s lifecycle status (D16:
     /// status lives on the `Principal`, so a read of the account also reads the principal row).
     async fn find(&self, id: &PrincipalId) -> Result<Option<ServiceAccountRecord>, RepositoryError>;
-    /// ORDER BY created_at, id (rule 9). Each entry's `status` is its own principal's status
-    /// (mirrors `find`'s doc) — not the queried owner's, which has no status of its own here.
-    async fn list_by_owner(&self, owner: &TenancyNodeRef, limit: u64, offset: u64) -> Result<Vec<ServiceAccountRecord>, RepositoryError>;
+    /// The accounts of `owner`, with the sort, the text filter (on the name) and the window of
+    /// `q`. The id is the tiebreak, in the direction of the sort. The default sort is
+    /// `created_at, id` (rule 9). Each entry's `status` is its own principal's status (mirrors
+    /// `find`'s doc) — not the queried owner's, which has no status of its own here.
+    async fn list_by_owner(&self, owner: &TenancyNodeRef, q: &ListQuery<ServiceAccountSortField>) -> Result<Vec<ServiceAccountRecord>, RepositoryError>;
     /// Sets the lifecycle status on the underlying `Principal` row (D16: status lives on
     /// `Principal`, not `ServiceAccount`).
     async fn set_principal_status(&self, id: &PrincipalId, status: PrincipalStatus) -> Result<(), RepositoryError>;
@@ -593,8 +595,10 @@ pub trait ApiKeyRepository: Send + Sync {
     /// after every successful commit regardless of this bool — even a no-op revoke call must
     /// still clear any stale cached validation for `id`.
     async fn revoke_in(&self, tx: &dyn Transaction, id: ApiKeyId, now: DateTime<Utc>) -> Result<bool, RepositoryError>;
-    /// ORDER BY created_at, id (rule 9).
-    async fn list_by_service_account(&self, sa: &PrincipalId, limit: u64, offset: u64) -> Result<Vec<ApiKey>, RepositoryError>;
+    /// The keys of `sa`, with `sort` and the window. The id is the tiebreak, in the direction of
+    /// the sort. A missing time is last in both directions. The default sort is `created_at, id`
+    /// (rule 9).
+    async fn list_by_service_account(&self, sa: &PrincipalId, sort: Sort<ApiKeySortField>, limit: u64, offset: u64) -> Result<Vec<ApiKey>, RepositoryError>;
     /// All key ids owned by a service account, for archive-evict (revoking every key when its
     /// service account is archived) — no pagination, the whole set is needed at once.
     async fn list_ids_by_service_account(&self, sa: &PrincipalId) -> Result<Vec<ApiKeyId>, RepositoryError>;

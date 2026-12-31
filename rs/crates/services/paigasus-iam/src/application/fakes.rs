@@ -28,12 +28,12 @@ use paigasus_iam_core::{
     PrincipalId, PrincipalKind, PrincipalRepository, PrincipalStatus, Project, ProjectId, ProjectRepository, PutOutcome, RepositoryError, RoleGrant, RoleGrantFilter, RoleGrantQuery, RoleGrantStore,
     Savepoint, SecretHasher, ServiceAccount, ServiceAccountRecord, ServiceAccountRepository, Slug, Stamp, Team, TeamId, TeamRepository, TenancyNodeRef, Transaction, UnitOfWork, User,
 };
+use paigasus_iam_core::{ApiKeySortField, ListQuery, NodeSortField, ServiceAccountSortField, Sort, SortDirection};
 use paigasus_iam_core::{
     Email, EmailChange, ExternalIdentity, INVITATION_RETENTION_DAYS, IdentityLinkStore, Invitation, InvitationLink, InvitationStore, Issuer, LinkHash, UserBatchQuery, UserDirectory, UserSearchHit,
     UserSearchQuery, UserSortKey, UserSummary, UserWithIdentities,
 };
 use paigasus_iam_core::{EntitySliceLoader, GrantScope, PlatformAccess, PlatformAccessGuard};
-use paigasus_iam_core::{ListQuery, NodeSortField, SortDirection};
 use paigasus_kernel::{Prn, to_cedar_uid};
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -1370,17 +1370,28 @@ impl ServiceAccountRepository for InMemoryServiceAccounts {
         Ok(Some(ServiceAccountRecord { account, status }))
     }
 
-    async fn list_by_owner(&self, owner: &TenancyNodeRef, limit: u64, offset: u64) -> Result<Vec<ServiceAccountRecord>, RepositoryError> {
+    async fn list_by_owner(&self, owner: &TenancyNodeRef, q: &ListQuery<ServiceAccountSortField>) -> Result<Vec<ServiceAccountRecord>, RepositoryError> {
+        let text = q.text.as_ref().map(|t| t.to_lowercase());
         let accounts = self.accounts.lock().unwrap();
-        let mut items: Vec<ServiceAccount> = accounts.values().filter(|sa| &sa.owner == owner).cloned().collect();
+        let mut items: Vec<ServiceAccount> = accounts
+            .values()
+            .filter(|sa| &sa.owner == owner && text.as_ref().is_none_or(|t| sa.name.to_lowercase().contains(t)))
+            .cloned()
+            .collect();
         drop(accounts);
-        items.sort_by_key(|sa| (sa.created_at, sa.principal_id.uuid()));
+        match q.sort.field {
+            ServiceAccountSortField::CreatedAt => items.sort_by_key(|sa| (sa.created_at, sa.principal_id.uuid())),
+            ServiceAccountSortField::Name => items.sort_by_key(|sa| (sa.name.to_lowercase(), sa.principal_id.uuid())),
+        }
+        if q.sort.direction == SortDirection::Desc {
+            items.reverse();
+        }
 
         let statuses = self.statuses.lock().unwrap();
         Ok(items
             .into_iter()
-            .skip(offset as usize)
-            .take(limit as usize)
+            .skip(q.offset as usize)
+            .take(q.limit as usize)
             .map(|account| {
                 let status = statuses.get(&account.principal_id.uuid()).copied().unwrap_or(PrincipalStatus::Active);
                 ServiceAccountRecord { account, status }
@@ -1477,10 +1488,22 @@ impl ApiKeyRepository for InMemoryApiKeys {
         Ok(true)
     }
 
-    async fn list_by_service_account(&self, sa: &PrincipalId, limit: u64, offset: u64) -> Result<Vec<ApiKey>, RepositoryError> {
+    async fn list_by_service_account(&self, sa: &PrincipalId, sort: Sort<ApiKeySortField>, limit: u64, offset: u64) -> Result<Vec<ApiKey>, RepositoryError> {
         let keys = self.0.lock().unwrap();
         let mut items: Vec<&ApiKey> = keys.values().map(|(k, _)| k).filter(|k| &k.service_account_id == sa).collect();
-        items.sort_by_key(|k| (k.created_at, k.id.uuid()));
+        let time = |k: &ApiKey| match sort.field {
+            ApiKeySortField::CreatedAt => Some(k.created_at),
+            ApiKeySortField::ExpiresAt => k.expires_at,
+            ApiKeySortField::LastUsedAt => k.last_used_at,
+        };
+        // A missing time is last in both directions.
+        items.sort_by(|a, b| {
+            let (x, y) = (time(a), time(b));
+            x.is_none().cmp(&y.is_none()).then_with(|| {
+                let order = (x, a.id.uuid()).cmp(&(y, b.id.uuid()));
+                if sort.direction == SortDirection::Desc { order.reverse() } else { order }
+            })
+        });
         Ok(items.into_iter().skip(offset as usize).take(limit as usize).cloned().collect())
     }
 

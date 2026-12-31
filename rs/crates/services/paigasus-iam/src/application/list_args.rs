@@ -95,6 +95,16 @@ mod tests {
     }
 
     #[test]
+    fn the_sort_is_checked_before_the_query() {
+        let args = ListArgs {
+            order: SortRequest { field: 99, direction: 1 },
+            query: "a".repeat(201),
+        };
+        let page = Page::new(None, None).unwrap();
+        assert_eq!(args.resolve::<NodeSortField>(page), Err(TenancyError::InvalidSort("order_by")));
+    }
+
+    #[test]
     fn the_query_text_is_trimmed_and_limited() {
         assert_eq!(resolve_query_text(""), Ok(None));
         assert_eq!(resolve_query_text("   "), Ok(None));
